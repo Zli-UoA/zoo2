@@ -139,7 +139,8 @@
     "candidates": "成員建議",
     "usersLoading": "載入緊用戶…",
     "usersError": "載入唔到用戶。",
-    "usersEmpty": "搵唔到符合嘅用戶。"
+    "usersEmpty": "搵唔到符合嘅用戶。",
+    "back": "返去頻道"
   },
   "moderation": {
     "archived": "已封存",
@@ -272,13 +273,6 @@
     "download": "下載{{name}}",
     "downloadShort": "下載",
     "downloadError": "下載唔到檔案。",
-    "downloadSaved": "已存成 {{name}}。",
-    "downloadDestinationUnsupported": "呢個位置存唔到檔案。請揀第二個資料夾，或者喺設定嘅「下載」改儲存位置。",
-    "downloadTooMany": "同時下載嘅數量已經到上限。等其他下載完成之後再試。",
-    "downloading": "下載緊",
-    "saving": "儲存緊…",
-    "cancelDownload": "取消下載 {{name}}",
-    "cancelDownloadShort": "取消",
     "retry": "再試",
     "sensitive": "敏感圖片",
     "markSensitive": "將圖片標記為敏感內容",
@@ -300,8 +294,7 @@
       "to": "收件者",
       "cc": "副本",
       "date": "日期"
-    },
-    "downloadDestinationUnsupportedAskEveryTimeOff": "呢個位置存唔到檔案。請喺設定嘅「下載」改儲存位置，或者開返「每次儲存都確認」。"
+    }
   },
   "threads": {
     "title": "子討論",
@@ -336,10 +329,6 @@
     "participants_other": "參加者 {{count}} 人",
     "participantsMore": "仲有 {{count}} 人",
     "participantsEmpty": "冇參加者",
-    "threadStarter": "討論串發起人",
-    "participantsSearch": "搜尋個名",
-    "participantsFilterPartial": "淨係喺載入咗嘅頭 {{loaded}} 人入面搵（仲有 {{count}} 人搵唔到）。",
-    "participantsDescription": "已經加入呢個討論串嘅人。",
     "joinToReply": "參加之後就可以喺呢個討論串回覆。",
     "reopenAndJoin": "重開並參加"
   },
@@ -375,6 +364,7 @@
     "noSearchResults": "搵唔到符合嘅表情",
     "tabEmoji": "表情符號",
     "tabKitchen": "Emoji Kitchen",
+    "emojiDescription": "可以喺所有表情符號度揀。",
     "emojiLoading": "載入緊表情符號…",
     "recent": "最近用過嘅表情符號",
     "skinTone": "膚色"
@@ -504,19 +494,6 @@
     "desktopTitle": "通知",
     "desktopValue": "系統通知",
     "desktopDescription": "App 會用系統通知話你知有人提及你同埋收到 DM。如果你喺系統設定度熄咗 zoo2 嘅通知，請喺嗰度都開返。"
-  },
-  "downloads": {
-    "desktopTitle": "下載",
-    "desktopDescription": "附件檔案嘅儲存位置。你可以揀每次儲存都確認位置，或者預先設定資料夾。",
-    "askEveryTime": "每次儲存都確認",
-    "noFolder": "未揀選資料夾",
-    "chooseFolder": "揀資料夾",
-    "resetDirectory": "清除資料夾並每次儲存都確認",
-    "olderAppValue": "App 預設儲存位置",
-    "olderAppDescription": "呢個版本嘅 app 會將附件儲存喺 app 決定嘅位置。想改儲存位置，就要更新 app。",
-    "loadError": "儲存位置嘅設定載入唔到。",
-    "retry": "再載入",
-    "error": "未能更改下載設定，請再試一次。"
   },
   "mfm": {
     "suggestions": "MFM 建議",
@@ -1877,52 +1854,6 @@
     "speaker": "揚聲器",
     "waiting": "正在等候來電",
     "dmCall": "通話"
-  },
-  "globalSearch": {
-    "title": "搵嘢",
-    "placeholder": "搵訊息同檔案",
-    "kinds": {
-      "all": "全部",
-      "messages": "訊息",
-      "files": "檔案"
-    },
-    "prompt": "請輸入要搵嘅字詞。用空格分開嘅話，會搵包含晒所有字詞嘅結果。",
-    "empty": "搵唔到結果。",
-    "emptyOlder": "到 {{month}} 為止搵唔到結果。可以再搵更早嘅內容。",
-    "searchedUntil": "已經搵到 {{month}}",
-    "searchOlder": "搵更早嘅結果",
-    "loading": "搵緊…",
-    "loadError": "搵唔到。",
-    "retry": "再試",
-    "tooManyTerms": "最多可以搜尋 {{max}} 個詞。請減少啲詞。",
-    "termTooLong": "每個詞最多 {{max}} 個字。請將個詞縮短啲。",
-    "encryptedNote": "加密頻道唔喺搜尋範圍入面。",
-    "openNav": "搵嘢",
-    "inThread": "子討論回覆",
-    "filters": {
-      "label": "篩選",
-      "from": "傳送者",
-      "in": "頻道",
-      "period": "日期",
-      "anytime": "唔限",
-      "last7": "過去 7 日",
-      "last30": "過去 30 日",
-      "last365": "過去 1 年",
-      "custom": "揀日期",
-      "after": "開始日期",
-      "before": "結束日期",
-      "reversed": "開始日期唔可以遲過結束日期。",
-      "reset": "重設條件",
-      "me": "{{name}}（我）",
-      "searchPeople": "用名搵",
-      "searchChannels": "搵頻道",
-      "noMatches": "搵唔到",
-      "clearSelection": "取消揀選",
-      "selectedCount": "{{label}}：{{count}} 個",
-      "max": "最多可以揀 {{count}} 個",
-      "mine": "我有參與嘅",
-      "noBots": "唔包機械人"
-    }
   },
   "catchUp": {
     "navUnread_one": "{{count}} 個未讀對話待睇",

@@ -11,14 +11,7 @@ import {
   DialogTitle,
 } from "../../ui/dialog";
 import { EmojiKitchenPicker } from "./EmojiKitchenPicker";
-import {
-  CustomEmojiMatches,
-  CustomEmojiPicker,
-  EmojiGrid,
-  EmojiPickerRoot,
-  EmojiSearchBar,
-  useCustomEmojiSearch,
-} from "./EmojiPicker";
+import { EmojiPicker, CustomEmojiPicker } from "./EmojiPicker";
 import { addRecentEmoji } from "../../../lib/emoji/recents";
 
 type ReactionTab = "emoji" | "kitchen" | "custom";
@@ -39,27 +32,12 @@ export function ReactionPicker({
 }) {
   const { t } = useTranslation();
   const [tab, setTab] = useState<ReactionTab>("emoji");
+  const [dialogElement, setDialogElement] = useState<HTMLDivElement | null>(null);
   const select = (emoji: string) => {
     addRecentEmoji(emoji);
     onSelect(purpose === "message" ? kitchenShortcode(emoji) : emoji);
     onOpenChange(false);
   };
-
-  const [query, setQuery] = useState("");
-  const [dialogElement, setDialogElement] = useState<HTMLDivElement | null>(null);
-  const customEmojis = useCustomEmojiSearch(query);
-  // While searching, emoji and custom emoji results are shown together.
-  const searching = query.trim() !== "";
-  const changeQuery = (value: string) => {
-    setQuery(value);
-    // Emoji Kitchen has no search; typing returns to the emoji results.
-    if (value.trim() !== "" && tab === "kitchen") setTab("emoji");
-  };
-  const searchResults = (
-    <EmojiGrid hideEmpty={searching && (customEmojis.filtered.length > 0 || customEmojis.failed)}>
-      {searching ? <CustomEmojiMatches search={customEmojis} onSelect={select} /> : null}
-    </EmojiGrid>
-  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -71,57 +49,47 @@ export function ReactionPicker({
           <DialogTitle>
             {t(purpose === "message" ? "reactions.tabEmoji" : "reactions.add")}
           </DialogTitle>
-          {tab === "kitchen" ? (
-            <DialogDescription>{t("reactions.kitchenDescription")}</DialogDescription>
-          ) : null}
+          <DialogDescription>
+            {tab === "kitchen"
+              ? t("reactions.kitchenDescription")
+              : t("reactions.emojiDescription")}
+          </DialogDescription>
         </DialogHeader>
-        <EmojiPickerRoot
-          onSelect={select}
-          className="flex-1 gap-3"
-          gridVisible={tab === "emoji" || (tab === "custom" && searching)}
+        <Tabs.Root
+          value={tab}
+          onValueChange={(value) => {
+            if (value === "emoji" || value === "kitchen" || value === "custom") setTab(value);
+          }}
+          className="flex min-h-0 flex-1 flex-col gap-3"
         >
-          <EmojiSearchBar query={query} onQueryChange={changeQuery} />
-          <Tabs.Root
-            value={tab}
-            onValueChange={(value) => {
-              if (value === "emoji" || value === "kitchen" || value === "custom") setTab(value);
-            }}
-            className="flex min-h-0 flex-1 flex-col gap-3"
+          <Tabs.List
+            aria-label={t("reactions.picker")}
+            className="flex shrink-0 gap-1 rounded-lg bg-muted p-1"
           >
-            <Tabs.List
-              aria-label={t("reactions.picker")}
-              className="flex shrink-0 gap-1 rounded-lg bg-muted p-1"
-            >
-              <Tabs.Tab value="emoji" className={tabClassName}>
-                {t("reactions.tabEmoji")}
-              </Tabs.Tab>
-              <Tabs.Tab value="custom" className={tabClassName}>
-                {t("home.customEmojis")}
-              </Tabs.Tab>
-              <Tabs.Tab value="kitchen" className={tabClassName}>
-                {t("reactions.tabKitchen")}
-              </Tabs.Tab>
-            </Tabs.List>
-            <Tabs.Panel value="emoji" className="flex min-h-0 flex-1 flex-col">
-              {/* A panel that is leaving must not render a second copy of the results. */}
-              {tab === "emoji" ? searchResults : null}
-            </Tabs.Panel>
-            <Tabs.Panel value="custom" className="min-h-0 flex-1">
-              {tab !== "custom" ? null : searching ? (
-                <div className="flex h-full min-h-0 flex-col">{searchResults}</div>
-              ) : (
-                <CustomEmojiPicker onSelect={select} search={customEmojis} />
-              )}
-            </Tabs.Panel>
-            <Tabs.Panel value="kitchen" className="min-h-0 flex-1">
-              <EmojiKitchenPicker
-                active={open && tab === "kitchen"}
-                onSelect={select}
-                dialogElement={dialogElement}
-              />
-            </Tabs.Panel>
-          </Tabs.Root>
-        </EmojiPickerRoot>
+            <Tabs.Tab value="emoji" className={tabClassName}>
+              {t("reactions.tabEmoji")}
+            </Tabs.Tab>
+            <Tabs.Tab value="kitchen" className={tabClassName}>
+              {t("reactions.tabKitchen")}
+            </Tabs.Tab>
+            <Tabs.Tab value="custom" className={tabClassName}>
+              {t("home.customEmojis")}
+            </Tabs.Tab>
+          </Tabs.List>
+          <Tabs.Panel value="emoji" className="min-h-0 flex-1">
+            <EmojiPicker onSelect={select} />
+          </Tabs.Panel>
+          <Tabs.Panel value="custom" className="min-h-0 flex-1">
+            <CustomEmojiPicker onSelect={select} />
+          </Tabs.Panel>
+          <Tabs.Panel value="kitchen" className="min-h-0 flex-1">
+            <EmojiKitchenPicker
+              active={open && tab === "kitchen"}
+              onSelect={select}
+              dialogElement={dialogElement}
+            />
+          </Tabs.Panel>
+        </Tabs.Root>
       </DialogContent>
     </Dialog>
   );

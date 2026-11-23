@@ -13,10 +13,7 @@ vi.mock("../../../lib/electric/collections-context", () => ({
 }));
 vi.mock("../../../lib/api/client", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../lib/api/client")>()),
-  createConfiguredApiClient: () => ({
-    // /api/emojis returns a list; reaction-options returns an object.
-    get: async (path: string) => (path === "/api/emojis" ? [] : { emojis: [] }),
-  }),
+  createConfiguredApiClient: () => ({ get: async () => ({ emojis: [] }) }),
 }));
 
 vi.mock("../../../hooks/useKitchenCatalog", () => ({

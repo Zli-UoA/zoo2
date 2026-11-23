@@ -134,7 +134,6 @@
         "MobileSections",
         "Pinned",
         "MobilePinned",
-        "PinnedThreads",
         "PinnedReorderError"
       ]
     },
@@ -178,17 +177,12 @@
       ]
     },
     {
-      "file": "src/components/chat/ChannelMembersDialog.stories.tsx",
-      "states": [
-        "Default",
-        "AddCandidates",
-        "Archived",
-        "PrivateNotJoined",
-        "UserAvatar",
-        "EncryptedUnreadableMember",
-        "Mobile",
-        "MobilePublicNotJoined"
-      ]
+      "file": "src/components/chat/MembersScreen.stories.tsx",
+      "states": ["Default", "PublicNotJoined"]
+    },
+    {
+      "file": "src/components/chat/MembersPanel.stories.tsx",
+      "states": ["Default", "AddCandidates", "Archived", "PrivateNotJoined", "UserAvatar"]
     },
     {
       "file": "src/components/chat/CatchUpScreen.stories.tsx",
@@ -210,33 +204,6 @@
     {
       "file": "src/components/chat/NotificationsButton.stories.tsx",
       "states": ["Unread", "SingleUnread", "AllRead"]
-    },
-    {
-      "file": "src/components/chat/search/SearchScreen.stories.tsx",
-      "states": [
-        "Prompt",
-        "SubmitQuery",
-        "All",
-        "Highlight",
-        "OpenFromRow",
-        "TooManyTerms",
-        "TermTooLong",
-        "CustomDates",
-        "ReversedDates",
-        "RejectedThenNavigate",
-        "NarrowLateHit",
-        "Filters",
-        "FromPicker",
-        "LoadOlder",
-        "Files",
-        "SwitchKind",
-        "Loading",
-        "Empty",
-        "EmptyWithOlder",
-        "LoadError",
-        "LongJapanese",
-        "Mobile"
-      ]
     },
     {
       "file": "src/components/chat/NotificationsScreen.stories.tsx",
@@ -343,8 +310,6 @@
       "file": "src/components/chat/messages/MessageRow.stories.tsx",
       "states": [
         "Default",
-        "MentionedMessage",
-        "MentionedChannelMessage",
         "EncryptedBeforeEncryptionRow",
         "EncryptedUnencryptedAfterEncryptedRow",
         "OwnMessage",
@@ -386,7 +351,6 @@
         "InlineLinks",
         "LongUrl",
         "CodeAndMath",
-        "SearchHighlight",
         "EmojiAndFallback",
         "JoinedEmoji",
         "Formatting",
@@ -440,8 +404,6 @@
         "MembershipFailed",
         "ReopenArchived",
         "WithParticipants",
-        "ParticipantsJoinFromDialog",
-        "ParticipantsMembershipFailed",
         "ReopenAndJoin",
         "MembershipLoadingBlocksComposer",
         "LeftWithNoParticipants",
@@ -592,33 +554,6 @@
     {
       "file": "src/components/desktop/DesktopNotificationSelect.stories.tsx",
       "states": ["On", "TurnOff", "Off", "OlderApp"]
-    },
-    {
-      "file": "src/components/desktop/DownloadProgressButton.stories.tsx",
-      "states": [
-        "Idle",
-        "Preparing",
-        "Downloading",
-        "UnknownSize",
-        "Finishing",
-        "Complete",
-        "WithLabel",
-        "FinishingWithLabel",
-        "Pending"
-      ]
-    },
-    {
-      "file": "src/components/desktop/DesktopDownloadSettings.stories.tsx",
-      "states": [
-        "AskEveryTime",
-        "SaveToFolder",
-        "ToggleOff",
-        "ChooseFolder",
-        "ResetFolder",
-        "OlderApp",
-        "LoadError",
-        "LongPath"
-      ]
     },
     {
       "file": "src/components/pwa/AppUpdateNotice.stories.tsx",
@@ -1153,13 +1088,7 @@
       "file": "src/components/chat/PinnedSection.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
       "composed": true,
-      "reason": "Pinned・MobilePinned Story でピン留め行の順序、NSFW の印、DM 行、アーカイブ中の非表示、下へ移動の PATCH を確認し、PinnedThreads でピン留め行の下にもスレッドのツリーが出ることを確認し、PinnedReorderError でエラー表示を確認する。最後のピン解除後のフォーカス維持と、行とスレッドの行を囲むブロックを1つの置き先にする並べ替え（線はスレッドの行の下、ほかのドラッグは受け付けない）は ChannelSidebar.browser.test.tsx で検証する。"
-    },
-    {
-      "file": "src/components/chat/DropIndicator.tsx",
-      "story": "src/components/chat/ChannelListItem.stories.tsx",
-      "composed": true,
-      "reason": "ドラッグ中の挿入位置の線。ChannelListItem・DmListItemのStoryで、前・後ろの線が出ることを確認する。ピン留めの行とスレッドの行を囲むブロックでの置き先と、線がスレッドの行の下に出ることは、ChannelSidebar.browser.test.tsxで検証する。"
+      "reason": "Pinned・MobilePinned Story でピン留め行の順序、NSFW の印、DM 行、アーカイブ中の非表示、下へ移動の PATCH を確認し、PinnedReorderError でエラー表示を確認する。最後のピン解除後のフォーカス維持は ChannelSidebar.browser.test.tsx で検証する。"
     },
     {
       "file": "src/components/chat/ChannelThreadItems.tsx",
@@ -1189,8 +1118,8 @@
       "reason": "Default・Empty・Loading・LoadError・UsersError の一覧状態と、PinFromMenu で実際の行メニューからピン留めする操作を確認する。"
     },
     {
-      "file": "src/components/chat/ChannelMembersDialog.tsx",
-      "story": "src/components/chat/ChannelMembersDialog.stories.tsx"
+      "file": "src/components/chat/MembersPanel.tsx",
+      "story": "src/components/chat/MembersPanel.stories.tsx"
     },
     {
       "file": "src/components/chat/CatchUpButton.tsx",
@@ -1210,22 +1139,6 @@
     {
       "file": "src/components/chat/NotificationsButton.tsx",
       "story": "src/components/chat/NotificationsButton.stories.tsx"
-    },
-    {
-      "file": "src/components/chat/search/SearchScreen.tsx",
-      "story": "src/components/chat/search/SearchScreen.stories.tsx"
-    },
-    {
-      "file": "src/components/chat/search/SearchFilterPicker.tsx",
-      "story": "src/components/chat/search/SearchScreen.stories.tsx",
-      "composed": true,
-      "reason": "FiltersとFromPickerで、送信者・チャンネルの検索欄、アイコン付きの複数選択、該当なしを実描画する。"
-    },
-    {
-      "file": "src/components/chat/search/SearchResultRow.tsx",
-      "story": "src/components/chat/search/SearchScreen.stories.tsx",
-      "composed": true,
-      "reason": "AllとFilesでメッセージ・スレッドの返信・DM・Appの投稿者・ファイルの各行、LongJapaneseで長い名前と本文の折り返しを実描画する。"
     },
     {
       "file": "src/components/chat/NotificationsScreen.tsx",
@@ -1333,18 +1246,6 @@
       "reason": "ThreadPaneのNotParticipating・ReopenAndJoin・PostingForbiddenNotJoinedで、参加の案内・再Openして参加・権限がないときの理由だけの表示を確認する。チャンネルの参加案内はMessagePaneのNotJoinedで確認する。"
     },
     {
-      "file": "src/components/chat/messages/ThreadParticipantsDialog.tsx",
-      "story": "src/components/chat/messages/ThreadPane.stories.tsx",
-      "composed": true,
-      "reason": "ThreadPaneのWithParticipantsで、画面中央のダイアログの並び（スレ主が先頭）・「スレ主」「あなた」の印・名前の絞り込み・退出・Escapeで閉じてフォーカスが戻ることを、ParticipantsJoinFromDialogで未参加の「参加する」を、ParticipantsMembershipFailedで参加・退出の失敗と再試行がダイアログの中に出ることを、WithParticipantsで50人を超えるときの検索の注記も、Participatingで人数が未取得でも退出できることを確認する。ThreadPane.browser.test.tsxで、狭幅・再Openして参加・投稿権限がないとき・メンバーでないときを検証する。"
-    },
-    {
-      "file": "src/components/chat/MemberRow.tsx",
-      "story": "src/components/chat/ChannelMembersDialog.stories.tsx",
-      "composed": true,
-      "reason": "チャンネルのメンバーのダイアログ（ChannelMembersDialog）とスレッドのメンバーのダイアログ（ThreadParticipantsDialog）が共有する1行。ChannelMembersDialogのStoryで作成者・あなた・Bot・暗号化の警告・キックの表示を、ThreadPaneのWithParticipantsでスレ主・あなたの印を確認する。"
-    },
-    {
       "file": "src/components/chat/messages/ThreadPaneStatus.tsx",
       "story": "src/components/chat/messages/ThreadPane.stories.tsx",
       "composed": true,
@@ -1414,14 +1315,6 @@
     {
       "file": "src/components/desktop/DesktopNotificationSelect.tsx",
       "story": "src/components/desktop/DesktopNotificationSelect.stories.tsx"
-    },
-    {
-      "file": "src/components/desktop/DownloadProgressButton.tsx",
-      "story": "src/components/desktop/DownloadProgressButton.stories.tsx"
-    },
-    {
-      "file": "src/components/desktop/DesktopDownloadSettings.tsx",
-      "story": "src/components/desktop/DesktopDownloadSettings.stories.tsx"
     },
     {
       "file": "src/components/desktop/DesktopBridge.tsx",
@@ -1562,12 +1455,6 @@
       "story": "src/components/chat/NotificationsScreen.stories.tsx",
       "composed": true,
       "reason": "LoadingとBodiesReadyTogetherで初回の全体Spinner、LoadingOnScrollで一覧を残した追加読込の下部Spinnerを確認する。"
-    },
-    {
-      "file": "src/components/ui/highlighted-text.tsx",
-      "story": "src/components/chat/search/SearchScreen.stories.tsx",
-      "composed": true,
-      "reason": "Highlightで検索結果の本文の抜粋（MFMの太字の中を含む）とファイル名の検索語を実描画する。"
     },
     {
       "file": "src/components/ui/external-link.tsx",

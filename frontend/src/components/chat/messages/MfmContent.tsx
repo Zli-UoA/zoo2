@@ -18,7 +18,6 @@ import { useKitchenCatalog } from "../../../hooks/useKitchenCatalog";
 import { kitchenFromShortcode, kitchenImageUrl, kitchenLabel } from "../../../lib/emoji/kitchen";
 import { useShortcodes } from "../../../lib/emoji/shortcodes";
 import { ExternalLink, inlineLinkClassName } from "../../ui/external-link";
-import { highlightText } from "../../ui/highlighted-text";
 import { MfmSearch } from "./MfmSearch";
 import { ChannelHashtag } from "./MfmChannels";
 import { AccountGlyph } from "./MfmAccounts";
@@ -42,11 +41,6 @@ export interface MfmContentProps {
    * 省くと（平文のメッセージ）、今までどおり本文の `@name` をすべてメンションとして表示する。
    */
   mentions?: MentionAllowlist;
-  /**
-   * 検索結果で強調する語。本文の文字（リンクの文字を含む）の中で当たった部分を `<mark>` にする。
-   * コード・数式・絵文字・メンションの中は強調しない。
-   */
-  highlight?: readonly string[];
 }
 const ShortcodeContext = createContext<Readonly<Record<string, string>>>({});
 const linkClass = `${inlineLinkClassName} underline`;
@@ -57,24 +51,17 @@ function externalLink(url: string, children: ReactNode): ReactNode {
     </ExternalLink>
   );
 }
-function text(
-  content: string,
-  mentions?: MentionAllowlist,
-  highlight?: readonly string[],
-): ReactNode {
+function text(content: string, mentions?: MentionAllowlist): ReactNode {
   return messageTextSegments(content).map((segment, index) => (
     <Fragment key={index}>
       {segment.kind === "link" ? (
-        externalLink(
-          segment.value,
-          highlightText(segment.value.replace(/^https?:\/\//i, ""), highlight),
-        )
+        externalLink(segment.value, segment.value.replace(/^https?:\/\//i, ""))
       ) : segment.kind === "mention" && (!mentions || isAllowedMention(segment.value, mentions)) ? (
         <span className="rounded bg-brand-muted px-0.5 font-medium text-brand-muted-foreground">
           <AccountGlyph name={segment.value.slice(1)} mention />
         </span>
       ) : (
-        highlightText(segment.value, highlight)
+        segment.value
       )}
     </Fragment>
   ));
@@ -213,9 +200,7 @@ function renderNode(
   const children = () => render(node.children ?? []);
   switch (node.type) {
     case "text":
-      return inLink
-        ? highlightText(node.props.text, options.highlight)
-        : text(node.props.text, options.mentions, options.highlight);
+      return inLink ? node.props.text : text(node.props.text, options.mentions);
     case "unicodeEmoji":
       return node.props.emoji;
     case "emojiCode":
@@ -238,11 +223,7 @@ function renderNode(
     case "blockCode":
       return <CodeBlock {...node.props} />;
     case "plain":
-      // 再解析はせず、MFM の記法を文字のまま出す（強調だけ付ける）。
-      return highlightText(
-        node.children.map((child) => child.props.text).join(""),
-        options.highlight,
-      );
+      return node.children.map((child) => child.props.text).join("");
     case "quote":
       return (
         <blockquote className="border-l-2 border-muted-foreground pl-3">{children()}</blockquote>
@@ -253,7 +234,7 @@ function renderNode(
     case "mathBlock":
       return <MathFormula formula={node.props.formula} block={node.type === "mathBlock"} />;
     case "url":
-      return inLink ? node.props.url : text(node.props.url, options.mentions, options.highlight);
+      return inLink ? node.props.url : text(node.props.url, options.mentions);
     case "link": {
       if (inLink) return children();
       const label = node.children.map((child, index) => (

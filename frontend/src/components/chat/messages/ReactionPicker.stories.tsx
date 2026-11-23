@@ -72,10 +72,6 @@ export const Kitchen: Story = {
 };
 
 export const SearchEmpty: Story = {
-  parameters: {
-    // カスタム絵文字の取得に失敗すると「検索結果なし」ではなく再試行を出すため、空の一覧を返す。
-    msw: { handlers: [http.get("*/api/emojis", () => HttpResponse.json([]))] },
-  },
   play: playForImplementation(async () => {
     const search = await screen.findByPlaceholderText("絵文字を検索");
     await userEvent.type(search, "zzzzzzzz");
@@ -124,6 +120,8 @@ export const ManyCustomEmojis: Story = {
     await userEvent.click(within(dialog).getByRole("tab", { name: "カスタム絵文字" }));
     const last = await within(dialog).findByRole("button", { name: ":scroll_199:" });
     const viewport = within(dialog).getByRole("region", { name: "カスタム絵文字" });
+    // 画像の寸法で折り返しと高さが変わるため、読み込み完了後にスクロールする。
+    await Promise.all(Array.from(viewport.querySelectorAll("img"), (image) => image.decode()));
     await expect(viewport.clientHeight).toBeGreaterThan(0);
     await expect(viewport.scrollHeight).toBeGreaterThan(viewport.clientHeight);
     await expect(viewport.getBoundingClientRect().bottom).toBeLessThanOrEqual(
@@ -131,15 +129,12 @@ export const ManyCustomEmojis: Story = {
     );
     viewport.scrollTo({ top: viewport.scrollHeight });
     await waitFor(() => expect(viewport.scrollTop).toBeGreaterThan(0));
-    // スクロールが滑らかに進む場合があるため、最後の絵文字が見えるまで待つ。
-    await waitFor(() =>
-      expect(last.getBoundingClientRect().bottom).toBeLessThanOrEqual(
-        viewport.getBoundingClientRect().bottom,
-      ),
+    await expect(last.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      viewport.getBoundingClientRect().bottom,
     );
     // 開始アニメーション中は親ダイアログのopacityが0でも、入力欄はDOMから取得できる。
     await waitFor(() =>
-      expect(within(dialog).getByRole("searchbox", { name: "絵文字を検索" })).toBeVisible(),
+      expect(within(dialog).getByRole("textbox", { name: "絵文字を検索" })).toBeVisible(),
     );
     await userEvent.click(last);
     await expect(args.onSelect).toHaveBeenCalledWith(":scroll_199:");
