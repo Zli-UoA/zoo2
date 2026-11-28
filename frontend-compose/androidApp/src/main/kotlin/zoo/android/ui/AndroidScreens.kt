@@ -196,6 +196,8 @@ internal sealed interface AndroidScreen {
         val description2: String? = null,
         val loading: Boolean = false,
         val notice: String? = null,
+        /** レールで選ぶ親のタブ。公開プロフィールの編集は設定から開くので [TopPage.Settings]。 */
+        val parent: TopPage = TopPage.Channels,
     ) : AndroidScreen
     data class Directory(
         val title: String, val query: String, val results: List<SelectionItem>,
@@ -393,7 +395,8 @@ private fun RenderAndroidScreen(
     val toggle = { id: String, value: Boolean -> dispatch(AndroidUiAction.Toggle(id, value)) }
     val section = top ?: when (screen) {
         is AndroidScreen.Conversation, is AndroidScreen.Thread, is AndroidScreen.OpeningConversation,
-        is AndroidScreen.ChannelSettings, is AndroidScreen.EditChannel, is AndroidScreen.Directory -> TopPage.Channels
+        is AndroidScreen.ChannelSettings, is AndroidScreen.Directory -> TopPage.Channels
+        is AndroidScreen.EditChannel -> screen.parent
         is AndroidScreen.Post, is AndroidScreen.Profile, is AndroidScreen.NewPost, is AndroidScreen.PostLoading -> TopPage.Home
         is AndroidScreen.SettingsDetail -> TopPage.Settings
         else -> null

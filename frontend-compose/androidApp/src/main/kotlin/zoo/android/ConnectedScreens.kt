@@ -514,6 +514,7 @@ internal fun ConnectedScreens(
                 state.publicProfileFailed -> session.t("common.writeError")
                 else -> null
             },
+            parent = TopPage.Settings,
         )
         state.overlay == "create" || state.overlay == "rename" -> AndroidScreen.EditChannel(
             if (state.overlay == "create") "チャンネルを作成" else "チャンネルを編集",

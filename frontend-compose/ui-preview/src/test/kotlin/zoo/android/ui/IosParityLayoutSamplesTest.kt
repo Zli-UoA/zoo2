@@ -87,6 +87,33 @@ class IosParityLayoutSamplesTest {
     }
 
     @Test
+    fun aPageThatFailsToRenderCanBeRetried() {
+        var calls = 0
+        ui.setContent {
+            DocumentViewer("release-notes.pdf", false, DocumentViewerState.Ready(1), ratio = { 1.414f },
+                page = { index, width -> if (calls++ == 0) null else fakePage(index, width).asImageBitmap() },
+                save = {}, retry = {}, dismiss = {})
+        }
+        ui.onNodeWithTag("document-page-failed", useUnmergedTree = true).assertExists()
+        capture("document-page-failed-light", dialog = true)
+        ui.onNodeWithText("再試行").performClick()
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("document-page-failed", useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
+        ui.runOnIdle { assertEquals(2, calls) }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w840dp-h900dp-xhdpi")
+    fun publicProfileEditorKeepsSettingsSelected() {
+        ui.setContent {
+            AndroidScreens(AndroidScreen.EditChannel("プロフィールを編集", "", "", "保存", true, parent = TopPage.Settings),
+                false, true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        val rail = hasAnyAncestor(hasTestTag("navigation-rail"))
+        ui.onNode(rail and hasText("設定") and isSelected(), useUnmergedTree = false).assertExists()
+        ui.onNode(rail and hasText("チャンネル") and isSelected()).assertDoesNotExist()
+    }
+
+    @Test
     fun publicProfileEditorUsesTheProfileLabels() {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)

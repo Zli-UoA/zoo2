@@ -29,8 +29,13 @@ class DocumentPreviewTest {
         for ((w, h) in listOf(1000 to 4000, 100 to 100_000, 4000 to 100)) {
             val (width, height) = PdfPages.pageSize(w, h, 2400)
             assertTrue("$w x $h -> $width x $height", width.toLong() * height <= PdfPages.MAX_PAGE_PIXELS)
+            // 各辺もテクスチャの上限に収める（100 x 100,000 のページが 64 x 64,000 にならない）。
+            assertTrue("$w x $h -> $width x $height", width <= PdfPages.MAX_PAGE_SIDE && height <= PdfPages.MAX_PAGE_SIDE)
             assertTrue(width >= 1 && height >= 1)
         }
+        // 縦横比は保つ。
+        val (narrow, tall) = PdfPages.pageSize(100, 100_000, 2400)
+        assertEquals(4 to 4000, narrow to tall)
         // キャッシュ 6 枚が上限いっぱいでも、合計はバイト数の上限で抑える。
         assertTrue(PdfPages.MAX_CACHED_BYTES < PdfPages.MAX_CACHED_PAGES * PdfPages.MAX_PAGE_PIXELS * 4)
     }
