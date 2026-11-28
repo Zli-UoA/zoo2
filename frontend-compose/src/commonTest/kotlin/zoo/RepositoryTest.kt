@@ -1051,6 +1051,49 @@ class RepositoryTest {
     }
 
     @Test
+    fun reopeningChannelLoadsTheFirstPageWhenSyncCompletionIsOnlyInTheHeader() = runTest {
+        var subsetCalls = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/messages") awaitCancellation()
+                    val parameters = request.url.parameters
+                    when {
+                        parameters["subset__where"] != null -> {
+                            subsetCalls++
+                            respond(snapshot(listOf(message(subsetCalls))), headers = protocolHeaders())
+                        }
+                        parameters["live"] == "true" -> awaitCancellation()
+                        subsetCalls == 0 -> respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+                        else -> respond("[]", headers = Headers.build {
+                            appendAll(protocolHeaders())
+                            append("electric-up-to-date", "true")
+                        })
+                    }
+                }
+            }
+        }
+        val repo = Repository(config.copy(apiBaseUrl = "https://header-only-reopen.zoo.test"), FakePlatform(), http, backgroundScope)
+        val channel = "header-only-reopen"
+        try {
+            val first = repo.messages(channel)
+            runCurrent()
+            assertTrue(first.initialSyncReady.value)
+            assertEquals(1, subsetCalls)
+            repo.releaseChannel(channel)
+
+            val reopened = repo.messages(channel)
+            runCurrent()
+            assertTrue(reopened.initialSyncReady.value)
+            assertEquals(2, subsetCalls)
+            assertEquals(listOf("m002"), reopened.rows.value.map { it.text("id") })
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
     fun foregroundRecoveryKeepsPartialNotificationCatchUpPrivate() = runTest {
         val finishCatchUp = CompletableDeferred<Unit>()
         var waitingForReadUpdate = false
