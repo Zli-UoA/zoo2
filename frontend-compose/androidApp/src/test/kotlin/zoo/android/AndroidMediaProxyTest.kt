@@ -43,6 +43,20 @@ class AndroidMediaProxyTest {
         assertEquals(ImageRequest("$base/api/home/images/ab"), imageRequest(base, "/api/home/images/ab", ""))
         assertNull(imageRequest(base, "//remote.test/picture.png", "/proxy"))
     }
+    @Test fun dedicatedHttpsImageOriginsBypassTheProxy() {
+        for (host in listOf("attachments.zliusercontent.com", "avater.zliusercontent.com",
+            "emoji.zliusercontent.com", "emoji.zli.works")) {
+            val url = "https://$host/picture.png"
+            assertEquals(ImageRequest(url), imageRequest(base, url, "/proxy"))
+        }
+        for (url in listOf("http://emoji.zliusercontent.com/picture.png",
+            "https://emoji.zliusercontent.com:8443/picture.png",
+            "https://emoji.zliusercontent.com.evil.test/picture.png",
+            "https://media-proxy.zliusercontent.com/picture.png")) {
+            assertTrue(assertNotNull(imageRequest(base, url, "/proxy")).proxied)
+        }
+    }
+
     @Test fun httpSourceIsOnlyUsedThroughHttpsProxy() {
         val http = "http://remote.test/image.png"
         assertNull(imageRequest(base, http, ""))
@@ -100,7 +114,7 @@ class AndroidMediaProxyTest {
                 fixture.server.enqueue(MockResponse().setHeader("Cache-Control", "public, max-age=3600").setBody("cached"))
                 fixture.server.enqueue(MockResponse().setBody("unexpected download"))
                 fixture.cache().use { cache ->
-                    cache.download(route, 1024)
+                    cache.download(route, 1024, source = source)
                     val proxy = AndroidMediaProxy(context, base) { 86_400_001 }
                     assertEquals("cached", proxy.image(source, http, cache, push = true).decodeToString())
                 }
@@ -127,7 +141,7 @@ class AndroidMediaProxyTest {
                     prefs.edit().remove(base).apply()
                     val freshProxy = AndroidMediaProxy(context, base) { 86_400_001 }
                     val failure = assertFailsWith<IllegalArgumentException> {
-                        freshProxy.image(source, http, cache, push = true)
+                        freshProxy.image("https://remote.test/uncached.png", http, cache, push = true)
                     }
                     assertEquals("Image proxy lookup timed out", failure.message)
                 }

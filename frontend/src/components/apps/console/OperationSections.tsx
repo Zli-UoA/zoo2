@@ -6,10 +6,9 @@ import { Input } from "../../ui/input";
 import { Select } from "../../ui/select";
 import { ConfirmActionDialog } from "../../ui/confirm-action-dialog";
 import { SettingsSection } from "../../ui/control-panel";
-import { inputClassName } from "../../ui/input-styles";
 import { describeApiError } from "../../../hooks/useChannelAdmin";
 import { useCurrentUser } from "../../../hooks/useCurrentUser";
-import { useActiveChannels, useUsers } from "../../../hooks/useRealtime";
+import { useActiveChannels, useAllUsers } from "../../../hooks/useRealtime";
 import { AppCredentials } from "../../chat/AppSettingsSections";
 import { type ChannelWebhook, WebhookItem } from "../../chat/ChannelWebhooksDialog";
 import type { SectionProps } from "./AppConsole";
@@ -482,7 +481,7 @@ type AuditEntry = { id: string; actor_id: string; action: string; created_at: st
 
 export function HistorySection(props: SectionProps) {
   const { t, i18n } = useTranslation();
-  const people = useUsers().data ?? [];
+  const people = useAllUsers().data ?? [];
   const base = `/api/apps/${encodeURIComponent(props.detail.id)}`;
   const versions = useAppResource<Version[]>(props, `${base}/records/versions`, []);
   const audit = useAppResource<AuditEntry[]>(props, `${base}/records/audit`, []);
@@ -589,7 +588,6 @@ export function WebhooksSection(props: SectionProps) {
             <label className="flex min-w-40 flex-1 flex-col gap-1 text-sm">
               {t("webhooks.name")}
               <Input
-                className={inputClassName()}
                 value={name}
                 maxLength={80}
                 onChange={(event) => setName(event.target.value)}

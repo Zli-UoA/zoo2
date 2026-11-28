@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { mediaPreviewKind } from "../../lib/attachments";
 import { imageAspectRatio, type ImageMetadata } from "../../lib/imageMetadata";
@@ -13,7 +13,9 @@ import { Spinner } from "./spinner";
 /** Shared display and accessible enlargement for channel, encrypted and APub media. */
 export function MediaPreview({
   src,
+  thumbnailSrc,
   name,
+  alt,
   contentType,
   loading,
   failed,
@@ -28,7 +30,9 @@ export function MediaPreview({
   ...metadata
 }: ImageMetadata & {
   src?: string | null;
+  thumbnailSrc?: string;
   name: string;
+  alt?: string;
   contentType: string;
   loading?: boolean;
   failed?: boolean;
@@ -55,6 +59,7 @@ export function MediaPreview({
         : `preview:${name}:${crypto.randomUUID?.() ?? Math.random().toString(36).slice(2)}`),
   );
   const [open, setOpen] = useState(initialOpen);
+  const [brokenThumbnail, setBrokenThumbnail] = useState<string | null>(null);
   const [brokenSrc, setBrokenSrc] = useState<string | null>(null);
   const kind = mediaPreviewKind(contentType, name);
   const error = failed || (!!src && brokenSrc === src);
@@ -88,27 +93,38 @@ export function MediaPreview({
         <div role="status" aria-label={t("attachments.loading")} aria-busy="true">
           <ImagePreview
             {...metadata}
-            alt={name}
-            className="w-full max-h-96"
-            style={{ aspectRatio: imageAspectRatio(metadata) }}
+            alt={alt || name}
+            className="aspect-(--preview-aspect) w-full max-h-96"
+            style={{ "--preview-aspect": imageAspectRatio(metadata) } as CSSProperties}
           />
         </div>
       ) : (
         <Spinner label={t("attachments.loading")} className="min-h-32" />
       );
-    if (kind === "image")
+    if (kind === "image") {
+      const thumbnail =
+        !expanded && thumbnailSrc && brokenThumbnail !== thumbnailSrc ? thumbnailSrc : null;
       return (
         <ImagePreview
           {...metadata}
-          src={src}
-          alt={name}
+          src={thumbnail ?? src}
+          alt={alt || name}
           className={
-            expanded ? (embedded ? "h-full w-full" : "h-[75dvh] w-full") : "w-full max-h-96"
+            expanded
+              ? embedded
+                ? "h-full w-full"
+                : "h-[75dvh] w-full"
+              : "aspect-(--preview-aspect) w-full max-h-96"
           }
-          style={expanded ? undefined : { aspectRatio: imageAspectRatio(metadata) }}
-          onError={errorHandler}
+          style={
+            expanded
+              ? undefined
+              : ({ "--preview-aspect": imageAspectRatio(metadata) } as CSSProperties)
+          }
+          onError={thumbnail ? () => setBrokenThumbnail(thumbnail) : errorHandler}
         />
       );
+    }
     if (kind === "video")
       return (
         <video
@@ -181,10 +197,14 @@ export function MediaPreview({
       <div
         style={
           kind === "image"
-            ? { aspectRatio: imageAspectRatio(metadata), minHeight: 80, maxHeight: 384 }
+            ? ({ "--preview-aspect": imageAspectRatio(metadata) } as CSSProperties)
             : undefined
         }
-        className="w-full overflow-auto"
+        className={
+          kind === "image"
+            ? "aspect-(--preview-aspect) w-full min-h-20 max-h-96 overflow-auto"
+            : "w-full overflow-auto"
+        }
       >
         {kind === "image" && !error && src && !loading ? (
           <button
