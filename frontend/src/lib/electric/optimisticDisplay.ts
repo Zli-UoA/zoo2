@@ -2,7 +2,7 @@ import type { MessageRow, MessageReactionRow, MessageDisplayData } from "./types
 
 import type { WorkspaceEmoji } from "../emoji/workspace";
 
-// @types/node 26 が esnext.disposable を含むため、ReadonlyMap.keys() は
+// @types/node は esnext.disposable を参照するため、ReadonlyMap.keys() は
 // MapIterator ([Symbol.dispose] を持つ) を返す。@tanstack/db の CollectionBase が
 // 返す IterableIterator と構造的に一致しなくなるので、利用する get() と keys()
 // だけを要求し、イテレータの具体型には依存しないようにする。

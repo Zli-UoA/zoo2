@@ -3,6 +3,7 @@
 { pkgs ? import <nixpkgs> {} }:
   let
     overrides = (builtins.fromTOML (builtins.readFile ./rust-toolchain.toml));
+    devTools = import ./dev-tools.nix { inherit pkgs; };
     libPath = with pkgs; lib.makeLibraryPath [
       # load external libraries that you need in your rust project here
     ];
@@ -14,8 +15,8 @@ in
       llvmPackages.bintools
       rustup
       gnumake
-      nodejs_22
-      pnpm
+      devTools.nodejs
+      devTools.pnpm
     ];
     RUSTC_VERSION = overrides.toolchain.channel;
     # https://github.com/rust-lang/rust-bindgen#environment-variables
