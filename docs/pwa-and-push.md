@@ -13,7 +13,7 @@ Android の Chrome でインストール済みの PWA を開いた直後に出�
 
 スプラッシュの背景は OS の配色設定に従わず、常に manifest の `background_color`（黒）になる。一方、起動後のステータスバーは `<meta name="theme-color">` が OS の明深色に合わせて黄色／黒を切り替える。OS ダークでは変更前の黄色から黒に変わる。どちらもアプリ内のテーマ設定（`zoo-theme`）には従わないため、OS がダークでアプリ内がライトの場合はステータスバーが黒、画面がライトになる。
 
-`public/sw.js` は `/manifest.webmanifest` をキャッシュ対象から外し、Service Worker を通さずサーバーから取得する。旧 Service Worker がキャッシュした manifest を返す経路も、sw.js の更新時に install が走ることで解消される。`/offline.html` は取得できたときだけ保存し、失敗したときは保存済みの案内を返す。OS がスプラッシュの配色自体をキャッシュしている場合は、端末側の更新または再インストールが必要になることがある。
+`public/sw.js` は `/manifest.webmanifest` をキャッシュ対象から外し、Service Worker を通さずサーバーから取得する。旧 Service Worker がキャッシュした manifest を返す経路も、sw.js の更新時に install が走ることで解消される。`/offline.html` は取得できたときだけ保存し、失敗したときは保存済みの案内を返す。新版の install で案内を取得できなかった場合は、同じ CSP ポリシー（同じ `POLICY_PREFIX`）の旧キャッシュから保存済みの案内をコピーする。旧ポリシーの案内は持ち越さず、有効な案内が見つかったのにコピーできなければ install を失敗させて旧キャッシュを残す。OS がスプラッシュの配色自体をキャッシュしている場合は、端末側の更新または再インストールが必要になることがある。
 
 オフライン用の `public/offline.html` も OS のダーク設定に合わせて背景を黒にする。アプリ本体のスケルトンは既存の dark テーマの `--background` に従う。
 
