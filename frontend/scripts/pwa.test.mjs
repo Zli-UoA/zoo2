@@ -382,7 +382,8 @@ test("an offline page from an old policy is not carried over", async () => {
     },
   });
   await dispatch(handlers, "install");
-  const cache = await cacheContext.api.open("zoo-shell-v2");
+  const cache = await cacheContext.api.open("zoo-shell-v3-new-v2");
+  assert.ok(await cache.match(`${ORIGIN}/index.html`));
   assert.equal(await cache.match(`${ORIGIN}/offline.html`), undefined);
 });
 
