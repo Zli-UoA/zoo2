@@ -359,6 +359,73 @@ test("a legacy offline page is carried over when the new build cannot fetch it",
   assert.equal(await response.text(), legacy);
 });
 
+test("an offline page from an old policy is not carried over", async () => {
+  const legacy = '<meta name="zoo-offline" content="true" />old policy';
+  const cacheContext = memoryCaches([
+    [
+      "zoo-shell-v3-old",
+      `${ORIGIN}/offline.html`,
+      basicResponse(legacy, { headers: { "content-type": "text/html" } }),
+    ],
+  ]);
+  const old = await cacheContext.api.open("zoo-shell-v3-old");
+  await old.put(`${ORIGIN}/__zoo_shell_meta__`, new Response("1"));
+  const { handlers } = worker({
+    policyVersion: "new",
+    caches: cacheContext.api,
+    fetch: async (input) => {
+      if (requestKey(input) === `${ORIGIN}/offline.html`)
+        return basicResponse("<html>app shell</html>", {
+          headers: { "content-type": "text/html" },
+        });
+      return basicResponse(`network:${requestKey(input)}`);
+    },
+  });
+  await dispatch(handlers, "install");
+  const cache = await cacheContext.api.open("zoo-shell-v2");
+  assert.equal(await cache.match(`${ORIGIN}/offline.html`), undefined);
+});
+
+test("a failed offline page carry-over keeps the old cache by failing install", async () => {
+  const legacy = '<meta name="zoo-offline" content="true" />saved';
+  const cacheContext = memoryCaches([
+    [
+      "zoo-shell-v2",
+      `${ORIGIN}/offline.html`,
+      basicResponse(legacy, { headers: { "content-type": "text/html" } }),
+    ],
+  ]);
+  const realOpen = cacheContext.api.open.bind(cacheContext.api);
+  await realOpen("zoo-shell-v2");
+  cacheContext.api.open = async (name) => {
+    const cache = await realOpen(name);
+    return {
+      ...cache,
+      put: async (request, response) => {
+        if (requestKey(request) === `${ORIGIN}/offline.html`) throw new Error("QuotaExceeded");
+        return cache.put(request, response);
+      },
+    };
+  };
+  const { handlers } = worker({
+    caches: cacheContext.api,
+    fetch: async (input) => {
+      const key = requestKey(input);
+      if (key === `${ORIGIN}/` || key === `${ORIGIN}/index.html`)
+        return basicResponse('<html><script src="/assets/index-new.js"></script></html>', {
+          headers: { "content-type": "text/html" },
+        });
+      if (key === `${ORIGIN}/offline.html`)
+        return basicResponse("<html>app shell</html>", {
+          headers: { "content-type": "text/html" },
+        });
+      return basicResponse(`network:${key}`);
+    },
+  });
+  await assert.rejects(dispatch(handlers, "install"), /carry over/);
+  assert.ok(await (await realOpen("zoo-shell-v2")).match(`${ORIGIN}/offline.html`));
+});
+
 test("install precaches the hashed assets referenced by the app shell", async () => {
   const { handlers, cacheContext } = worker({
     fetch: async (input) => {

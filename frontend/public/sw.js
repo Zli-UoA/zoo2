@@ -259,19 +259,27 @@ async function precacheShell() {
     }),
   );
   // 新版から案内を取得できなかった場合は、activate で旧キャッシュが消える前に引き継ぐ。
+  // 旧 CSP ポリシーの応答は持ち越さない。
   if (!(await cache.match("/offline.html"))) {
-    const sources = (await caches.keys()).filter((source) => source !== name);
+    const sources = (await caches.keys()).filter(
+      (source) => source !== name && source.startsWith(POLICY_PREFIX),
+    );
+    let found = false;
+    let carriedOver = false;
     for (const source of sources) {
       try {
         const saved = await (await caches.open(source)).match("/offline.html");
-        if (saved && (await isOfflinePage(saved))) {
-          await cache.put("/offline.html", saved.clone());
-          break;
-        }
+        if (!saved || !(await isOfflinePage(saved))) continue;
+        found = true;
+        await cache.put("/offline.html", saved.clone());
+        carriedOver = true;
+        break;
       } catch {
         /* Try the next cache. */
       }
     }
+    // 有効なコピーを見つけたのに保存できなければ、旧キャッシュを残すため install を失敗させる。
+    if (found && !carriedOver) throw new Error("Cannot carry over the cached offline page");
   }
   // Write the marker last so a partially precached cache is not selected.
   await cache.put(META_PATH, new Response(String(Date.now())));
