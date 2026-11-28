@@ -282,10 +282,23 @@ Keychainへ保存し、退出成功後に削除します。通信に失敗した
 
 ## TestFlightへの自動配布
 
-配布元は `Zli-UoA/zoo2` の `release-ios` です。`main` を `release-ios` へマージして更新すると、
+配布元は `Zli-UoA/zoo2` の `release-ios` です。`main` を `release-ios` へfast-forwardで取り込むと、
 Xcode Cloudで `ios/Zoo.xcodeproj` の `Zoo` スキームをReleaseアーカイブし、内部グループ「zli」へ配布します。
-開始条件はブランチの更新なので、`release-ios` への直接pushでも配布が始まります。
+配布準備の前にmainの履歴を取得し、配布対象のコミットがmainに含まれない場合は停止します。
 `main` の更新だけでは配布しません。PR・タグ・定期実行の開始条件は追加しません。
+
+`release-ios` は更新できるユーザーを `ressharu` に限定し、管理者にも保護を適用して、
+強制push・削除・マージコミットを禁止する設定で運用します。main側のPRレビューと必須チェックを通ったコミットを、
+通常のpushでfast-forwardします。履歴が分岐していたら、強制更新せず原因を確認します。
+GitHubのブランチ保護を設定し、実際の設定を確認してから最初の配布を行います。
+
+リポジトリのルートから、次の手順でmainを反映します。
+
+```sh
+git fetch origin main release-ios
+git merge-base --is-ancestor origin/release-ios origin/main
+git push origin origin/main:refs/heads/release-ios
+```
 
 Xcode Cloudの設定はApple側で管理します。接続・保存しただけでは、このリポジトリの未反映の変更は使われません。
 `ios/ci_scripts/ci_post_clone.sh` を `main` に取り込み、その `main` を `release-ios` へマージしてから配布します。
@@ -309,8 +322,11 @@ Cloud上の署名・アップロード・配布は、スクリプトの反映後
 ローカルMacにはNixがないため、`nix develop .#ios` の起動とツールの実行はGitHub ActionsのmacOSランナーで検証し、成功しました。
 GitHub Actionsの[iOSビルド環境の検証](../.github/workflows/ci-ios.yaml)では、macOSの一時ランナーで
 同じ開発シェルを起動し、ツールの実行・固定Rust版・両iOSターゲットの存在を確認します。
+さらにCloudと共通の `ios/Scripts/prepare-cloud-build.sh` を実行し、Homebrewのrustupによる準備から
+実機・シミュレーター向けXCFramework生成まで確認します。配布元の判定は、通常・浅いcloneと不正な配布元のテストで確認します。
+このCIは暗号コアとFFIクレートの変更でも実行します。
 
-clone後のスクリプトは、`rust-toolchain.toml` の固定版RustとiOS向けターゲットをrustupで用意し、
+clone後のスクリプトは、配布元を検査した後、共通の準備スクリプトで `rust-toolchain.toml` の固定版RustとiOS向けターゲットをrustupで用意し、
 既存の `ios/Scripts/build-crypto-xcframework.sh` で `ZooCrypto` を生成します。
 Xcode Cloudは管理者権限を使えないため、Nixのインストールは行いません。
 ローカルの `nix develop .#ios` でも同じRustとターゲット、およびrustupを利用できます。

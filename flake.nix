@@ -315,7 +315,7 @@
               iosToolchain
               pkgs.gnumake
               pkgs.xcodegen
-              # Xcode Cloudでもrust-toolchain.tomlと同じ版を用意する。
+              # Homebrewを使う配布準備もローカルで検証できるようにする。
               pkgs.rustup
             ];
           };
