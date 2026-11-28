@@ -3,7 +3,15 @@
 { pkgs ? import <nixpkgs> {} }:
   let
     overrides = (builtins.fromTOML (builtins.readFile ./rust-toolchain.toml));
-    devTools = import ./dev-tools.nix { inherit pkgs; };
+    # dev-tools.nix の pnpm override は flake.lock の nixpkgs 定義を前提にしている。
+    # 利用者の <nixpkgs> が古いと評価エラーになるため、devTools には flake.lock と
+    # 同じリビジョンの nixpkgs を渡す。
+    lockedNixpkgs = (builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.nixpkgs.locked;
+    lockedPkgs = import (builtins.fetchTarball {
+      url = "https://github.com/${lockedNixpkgs.owner}/${lockedNixpkgs.repo}/archive/${lockedNixpkgs.rev}.tar.gz";
+      sha256 = lockedNixpkgs.narHash;
+    }) { };
+    devTools = import ./dev-tools.nix { pkgs = lockedPkgs; };
     libPath = with pkgs; lib.makeLibraryPath [
       # load external libraries that you need in your rust project here
     ];
