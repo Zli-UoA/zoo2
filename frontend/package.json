@@ -93,13 +93,13 @@
     "@tanstack/router-cli": "1.168.0",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.8",
-    "@types/node": "^22.10.2",
+    "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "@vitest/browser-playwright": "5.1.1",
-    "@x18n/cli": "0.1.13",
-    "@x18n/core": "0.1.13",
+    "@x18n/cli": "0.1.14",
+    "@x18n/core": "0.1.14",
     "emojibase-data": "18.0.0",
     "happy-dom": "^21.0.4",
     "msw": "^3.0.8",
@@ -112,7 +112,7 @@
   "devEngines": {
     "packageManager": {
       "name": "pnpm",
-      "version": "12.11.2",
+      "version": "12.23.0",
       "onFail": "warn"
     }
   },

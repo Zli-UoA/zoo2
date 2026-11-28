@@ -18,6 +18,14 @@
           sha256 = "sha256-zm3dyIY2T414ZRR3EhLOvptzG6gta4WZUcawzMUWtqI=";
         };
         pkgs = nixpkgs.legacyPackages.${system};
+        # nixpkgs (flake.lock の版) の pnpm は 12.9.0 で、frontend の devEngines と CI の
+        # pnpm/action-setup (12.23.0) より古い。nixpkgs の pnpm 12 の定義に同じ版の
+        # ソースとハッシュを渡して 12.23.0 に揃える（ストアパスは書かない）。
+        pnpm = pkgs.pnpm.override {
+          version = "12.23.0";
+          srcHash = "sha256-8LujKGpWu3jsqy7/xZe7Zx+xt2AyIQtiwZtOT+kjPgQ=";
+          cargoHash = "sha256-3GXa7NEx3duTsyusOUIQ7NLS3mChGSNis6J+Gpyqf9I=";
+        };
         rustPlatform = pkgs.makeRustPlatform {
           cargo = toolchain;
           rustc = toolchain;
@@ -268,7 +276,7 @@
             toolchain
             gcc
             gnumake
-            nodejs_22
+            nodejs_24
             pnpm
             openssl.dev
             pkg-config
