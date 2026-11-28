@@ -111,7 +111,7 @@ pnpm test:e2e:i18n    # 本番ビルド + Playwright。バックエンド不要
 
 ## 必要環境
 
-- Nix devShell（Node.js 22 と pnpm を供給）。リポジトリルートで `nix develop`。
+- Nix devShell（Node.js 24 と pnpm を供給）。リポジトリルートで `nix develop`。
 - バックエンド / Electric を動かす場合はルートで `make db-up && make migrate`。
 
 ## セットアップ
