@@ -14,6 +14,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -109,6 +110,18 @@ class IosParitySamplesTest {
         ui.onNodeWithText("さらに表示").assertDoesNotExist()
         ui.onNodeWithText("再試行").performClick()
         ui.runOnIdle { assertEquals(AndroidUiAction.RetryThreads, actions.last()) }
+    }
+
+    @Test
+    fun theRetryIsDisabledWhileThreadsLoad() {
+        val actions = mutableListOf<AndroidUiAction>()
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Channels(listOf(ChannelSection("参加中", listOf(ChannelItem("dev", "開発")))),
+                moreThreads = true, threadsFailed = true, threadsLoading = true), false, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithText("再試行").assertIsNotEnabled().performClick()
+        ui.runOnIdle { assertTrue(actions.none { it == AndroidUiAction.RetryThreads }) }
+        capture("channels-threads-retrying-light")
     }
 
     @Test

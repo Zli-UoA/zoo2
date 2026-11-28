@@ -1,10 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { parseSource } from './source-test-selection.mjs';
 
-const requireFrontend = createRequire(new URL('../../frontend/package.json', import.meta.url));
 const root = fileURLToPath(new URL('../../', import.meta.url));
-export const loadTypeScript = () => requireFrontend('typescript');
 
 export function parseHunks(diff) {
   return [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(m => ({
@@ -13,9 +11,9 @@ export function parseHunks(diff) {
   }));
 }
 
-function testRanges(source, ts) {
-  const ast = ts.createSourceFile('test.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  if (ast.parseDiagnostics.length) return null;
+function testRanges(source) {
+  const { ast, parseDiagnostics, ts } = parseSource('test.tsx', source);
+  if (parseDiagnostics.length) return null;
   // Serial suites can intentionally pass state between cases.
   if (/\b(?:test\.describe|describe)\.(?:serial|sequential|configure)\s*\(/.test(source)) return null;
   const lines = source.split('\n');
@@ -42,7 +40,7 @@ function testRanges(source, ts) {
         return; // Runtime test.skip() calls inside a case are not new test cases.
       }
     }
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   }
   visit(ast);
   return ranges;
@@ -51,9 +49,9 @@ function testRanges(source, ts) {
 // Only narrow cases when every edited line is inside a test declaration in both
 // revisions. Imports, hooks, shared helpers, describe setup and removed cases
 // fall back to the entire file/suite instead of guessing their dependencies.
-export function selectChangedCases(before, after, hunks, ts, { requireTitle = true } = {}) {
-  const oldCases = testRanges(before, ts);
-  const newCases = testRanges(after, ts);
+export function selectChangedCases(before, after, hunks, { requireTitle = true } = {}) {
+  const oldCases = testRanges(before);
+  const newCases = testRanges(after);
   if (!oldCases || !newCases || !hunks.length) return null;
   const selected = new Map();
   const containing = (cases, span) => {
@@ -79,13 +77,13 @@ export function selectChangedCases(before, after, hunks, ts, { requireTitle = tr
   return selected.size ? [...selected.values()] : null;
 }
 
-export function readChangedCases(base, path, { git = execFileSync, compiler, requireTitle = true } = {}) {
+export function readChangedCases(base, path, { git = execFileSync, requireTitle = true } = {}) {
   if (!/^[a-f0-9]{40}$/.test(base ?? '')) throw new Error('Invalid base SHA');
   const options = { cwd: root, encoding: 'utf8', timeout: 30000 };
   const before = git('git', ['show', `${base}:${path}`], options);
   const after = git('git', ['show', `HEAD:${path}`], options);
   const diff = git('git', ['diff', '--no-ext-diff', '--no-renames', '--unified=0', base, 'HEAD', '--', path], options);
-  return selectChangedCases(before, after, parseHunks(diff), compiler ?? loadTypeScript(), { requireTitle });
+  return selectChangedCases(before, after, parseHunks(diff), { requireTitle });
 }
 
 export const escapePattern = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -334,6 +334,7 @@
     "hideSensitiveVideo": "隱藏影片",
     "openOriginal": "原始檔案",
     "imagePreviewFailed": "無法載入圖片",
+    "altText": "圖片說明",
     "sensitiveShort": "敏感圖片",
     "documentSummary": "內文同儲存格嘅簡單預覽，格式同版面可能同原檔唔同。",
     "previewLimit": "預覽超出大小、檔案數量或處理時間限制，請下載檔案查看。",
@@ -354,6 +355,16 @@
     "downloadDestinationUnsupportedAskEveryTimeOff": "呢個位置存唔到檔案。請喺設定嘅「下載」改儲存位置，或者開返「每次儲存都確認」。"
   },
   "threads": {
+    "loadingDetails": {
+      "channel": "載入緊頻道資料",
+      "sync": "等緊訊息開始同步",
+      "messages": "載入緊第一頁訊息",
+      "readPosition": "檢查緊上次睇到邊度",
+      "unread": "載入緊較早嘅未讀訊息",
+      "position": "還原緊對話入面嘅位置",
+      "pageRetry": "載入唔到第一頁訊息，重試緊…",
+      "syncError": "同步訊息嗰陣出現錯誤"
+    },
     "title": "子討論",
     "close": "閂咗個子討論",
     "open": "開子討論",
@@ -1837,8 +1848,8 @@
     "title": "應用程式更新"
   },
   "androidAttachmentCache": {
-    "title": "附件圖片快取",
-    "description": "將呢個帳戶用簽署連結嘅附件圖片儲存喺部裝置。調低上限會先刪除最耐冇用嘅圖片。關閉會清除已儲存嘅圖片。公開圖片用另一個快取。"
+    "title": "圖片快取",
+    "description": "將呢個帳戶嘅圖片儲存喺部裝置。調低上限會先刪除最耐冇用嘅圖片。關閉會清除已儲存嘅圖片。"
   },
   "androidNavigationCache": {
     "title": "頁面切換快取",

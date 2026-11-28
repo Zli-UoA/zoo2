@@ -335,6 +335,7 @@
     "hideSensitiveVideo": "Hide video",
     "openOriginal": "Original file",
     "imagePreviewFailed": "Could not load the image",
+    "altText": "Image description",
     "sensitiveShort": "Sensitive",
     "documentSummary": "Simplified text and cell preview. Formatting and layout may differ from the original.",
     "previewLimit": "This preview exceeds the size, file count or processing time limit. Download the file to view it.",
@@ -354,6 +355,16 @@
     }
   },
   "threads": {
+    "loadingDetails": {
+      "channel": "Loading channel information",
+      "sync": "Waiting for message sync to start",
+      "messages": "Waiting for the first page of messages",
+      "readPosition": "Checking where you last read",
+      "unread": "Loading older unread messages",
+      "position": "Restoring your position in the conversation",
+      "pageRetry": "Could not load the first page of messages. Retrying…",
+      "syncError": "Message sync encountered an error"
+    },
     "title": "Thread",
     "close": "Close thread",
     "open": "Open thread",
@@ -1837,8 +1848,8 @@
     "title": "App updates"
   },
   "androidAttachmentCache": {
-    "title": "Attachment image cache",
-    "description": "Stores this account’s signed attachment images on this device. Lowering the limit removes the least recently used images first. Turning it off clears saved images. Public images use a separate cache."
+    "title": "Image cache",
+    "description": "Stores images for this account on this device. Lowering the limit removes the least recently used images first. Turning it off clears saved images."
   },
   "androidNavigationCache": {
     "title": "Navigation cache",

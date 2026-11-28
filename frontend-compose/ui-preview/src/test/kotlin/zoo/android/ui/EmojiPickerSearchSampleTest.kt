@@ -29,6 +29,26 @@ class EmojiPickerSearchSampleTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun customTabPrefetchesEveryDistinctImageRegardlessOfSearch() {
+        val images = List(200) { "image-$it" }
+        val custom = (images + images.first()).mapIndexed { index, image ->
+            EmojiChoice(":emoji-$index:", "", "emoji-$index", image)
+        }
+        val batches = mutableListOf<List<String>>()
+        ui.setContent {
+            EmojiPicker(
+                "絵文字", AndroidColors(false), unicode = emptyList(), custom = custom,
+                loadKitchen = { null }, loadImage = { null }, dismiss = {},
+                prefetchCustomImages = { batches.add(it) }, select = {},
+            )
+        }
+        ui.runOnIdle { assertTrue(batches.isEmpty()) }
+        ui.onNodeWithText("カスタム").performClick()
+        ui.onNodeWithTag("emoji-search").performTextInput("emoji-199")
+        ui.runOnIdle { assertEquals(listOf(images), batches) }
+    }
+
+    @Test
     fun customEmojiSearchShowsTheExactMatchFirst() {
         val image = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(AndroidColor.rgb(255, 128, 0)) }
         val names = listOf("xkusa", "kusa_hayasu", "kusa", "kusaa")
@@ -67,6 +87,34 @@ class EmojiPickerSearchSampleTest {
     }
 
     @Test
+    fun unicodeSearchKeepsCategoryOrderAndRanksNameMatchesFirst() {
+        val faces = "スマイリーと感情"
+        val animals = "動物と自然"
+        val choices = listOf(
+            EmojiChoice("😀", "😀", "grinning", category = faces),
+            EmojiChoice("🐦‍🔥", "🐦‍🔥", "phoenix", keywords = "red fire bird rebirth rising rare", category = animals),
+            EmojiChoice("🦍", "🦍", "gorilla", category = animals),
+            EmojiChoice("🦏", "🦏", "rhinoceros", category = animals),
+        )
+        ui.setContent {
+            EmojiPicker(
+                "絵文字", AndroidColors(false), unicode = choices, custom = emptyList(),
+                loadKitchen = { null }, loadImage = { null }, dismiss = {}, select = {},
+            )
+        }
+        ui.onNodeWithTag("emoji-search").performTextInput("r")
+        ui.onNodeWithText(faces).assertIsDisplayed()
+        ui.onNodeWithText(animals).assertIsDisplayed()
+        val names = choices.map { it.name }.toSet()
+        val order = ui.onAllNodes(hasClickAction()).fetchSemanticsNodes().mapNotNull { node ->
+            if (SemanticsProperties.ContentDescription in node.config) {
+                node.config[SemanticsProperties.ContentDescription].firstOrNull()
+            } else null
+        }.filter { it in names }
+        assertEquals(listOf("grinning", "rhinoceros", "gorilla", "phoenix"), order)
+    }
+
+    @Test
     fun thePickerHandleMovesBeforeRelease() {
         ui.setContent {
             EmojiPicker(
@@ -83,6 +131,7 @@ class EmojiPickerSearchSampleTest {
     }
 
     private fun capture(name: String) {
+        ui.recordControlBounds(name)
         ui.runOnIdle {
             val view = ui.activity.findViewById<View>(android.R.id.content)
             val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)

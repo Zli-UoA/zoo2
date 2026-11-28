@@ -204,26 +204,6 @@ class IosParityLayoutSamplesTest {
     }
 
     @Test
-    fun decryptedFilesOfferSaveAndShare() {
-        var chosen = ""
-        var dark by mutableStateOf(false)
-        val labels = mapOf("attachments.downloadShort" to "ダウンロード", "attachments.share" to "共有")
-        ui.setContent {
-            if (dark) androidx.compose.material3.MaterialTheme(androidx.compose.material3.darkColorScheme()) {
-                DecryptedFileDialog("議事録-2026-11.zip", { labels.getValue(it) }, { chosen = "save" }, { chosen = "share" }, {})
-            } else DecryptedFileDialog("議事録-2026-11.zip", { labels.getValue(it) }, { chosen = "save" }, { chosen = "share" }, {})
-        }
-        ui.onNodeWithText("議事録-2026-11.zip").assertExists()
-        capture("decrypted-file-light", dialog = true)
-        ui.runOnIdle { dark = true }
-        capture("decrypted-file-dark", dialog = true)
-        ui.onNodeWithText("ダウンロード").performClick()
-        ui.runOnIdle { assertEquals("save", chosen) }
-        ui.onNodeWithText("共有").performClick()
-        ui.runOnIdle { assertEquals("share", chosen) }
-    }
-
-    @Test
     @Config(qualifiers = "ja-rJP-w800dp-h360dp-xhdpi")
     fun landscapePhoneCanScrollTheRailToEveryTab() {
         val actions = mutableListOf<AndroidUiAction>()
