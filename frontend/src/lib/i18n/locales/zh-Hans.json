@@ -333,6 +333,7 @@
     "hideSensitiveVideo": "隐藏视频",
     "openOriginal": "原始文件",
     "imagePreviewFailed": "无法加载图片",
+    "altText": "图片说明",
     "sensitiveShort": "敏感图片",
     "documentSummary": "正文与单元格的简化预览，格式和布局可能与原文件不同。",
     "previewLimit": "预览超出大小、文件数量或处理时间限制，请下载文件查看。",
@@ -353,6 +354,16 @@
     "downloadDestinationUnsupportedAskEveryTimeOff": "无法保存到此位置。请在设置的“下载”中更改保存位置，或开启“每次保存时确认”。"
   },
   "threads": {
+    "loadingDetails": {
+      "channel": "正在加载频道信息",
+      "sync": "正在等待消息同步开始",
+      "messages": "正在加载第一页消息",
+      "readPosition": "正在检查上次阅读的位置",
+      "unread": "正在加载较早的未读消息",
+      "position": "正在恢复对话中的位置",
+      "pageRetry": "未能加载第一页消息，正在重试…",
+      "syncError": "同步消息时出错"
+    },
     "title": "子线程",
     "close": "关闭子线程",
     "open": "打开子线程",
@@ -1836,8 +1847,8 @@
     "title": "应用更新"
   },
   "androidAttachmentCache": {
-    "title": "附件图片缓存",
-    "description": "将此账号使用签名链接的附件图片保存在设备上。降低上限时，优先删除最久未使用的图片。关闭后会清除已保存的图片。公开图片使用单独的缓存。"
+    "title": "图片缓存",
+    "description": "将此账号的图片保存在设备上。降低上限时，优先删除最久未使用的图片。关闭后会清除已保存的图片。"
   },
   "androidNavigationCache": {
     "title": "页面切换缓存",

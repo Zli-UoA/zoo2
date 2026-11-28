@@ -3,6 +3,9 @@ package zoo.android
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import org.robolectric.RuntimeEnvironment
 import kotlin.test.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -15,10 +18,67 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetwork
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26, 35], manifest = Config.NONE)
 class NetworkStatusTest {
+    @Test
+    fun switchingAppsReconnectsOnTheFirstResumeEvenIfTheActivityNeverStopped() {
+        val activity = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+
+        val observer = NetworkLifecycleObserver()
+        activity.lifecycle.addObserver(observer)
+        activity.lifecycle.currentState = Lifecycle.State.RESUMED
+        var visible = true
+        val reconnects = mutableListOf<Lifecycle.State>()
+        observer.bind(observer.reconnectRevision) { nowVisible, returning, _ ->
+            visible = nowVisible
+            if (returning) reconnects += activity.lifecycle.currentState
+        }
+        assertTrue(reconnects.isEmpty(), "Installing the observer must not restart active connections")
+
+        activity.lifecycle.currentState = Lifecycle.State.STARTED
+        assertTrue(visible)
+        activity.lifecycle.currentState = Lifecycle.State.RESUMED
+        assertEquals(listOf(Lifecycle.State.RESUMED), reconnects)
+
+        activity.lifecycle.currentState = Lifecycle.State.CREATED
+        assertFalse(visible)
+        activity.lifecycle.currentState = Lifecycle.State.RESUMED
+        assertEquals(listOf(Lifecycle.State.RESUMED, Lifecycle.State.RESUMED), reconnects)
+    }
+
+    @Test
+    fun sessionRestorationReceivesTheResumeEvenWhenItFinishesAfterThePause() {
+        for (bindAfterResume in listOf(false, true)) {
+            val activity = object : LifecycleOwner {
+                override val lifecycle = LifecycleRegistry.createUnsafe(this)
+            }
+
+            val observer = NetworkLifecycleObserver()
+            activity.lifecycle.addObserver(observer)
+            activity.lifecycle.currentState = Lifecycle.State.RESUMED
+            activity.lifecycle.currentState = Lifecycle.State.STARTED
+            val revisionAtSessionStart = observer.reconnectRevision
+
+            if (bindAfterResume) activity.lifecycle.currentState = Lifecycle.State.RESUMED
+            var reconnects = 0
+            val unbind = observer.bind(revisionAtSessionStart) { _, returning, _ ->
+                if (returning) reconnects++
+            }
+            if (!bindAfterResume) activity.lifecycle.currentState = Lifecycle.State.RESUMED
+            assertEquals(1, reconnects)
+
+            unbind()
+            activity.lifecycle.currentState = Lifecycle.State.STARTED
+            activity.lifecycle.currentState = Lifecycle.State.RESUMED
+            assertEquals(1, reconnects)
+        }
+    }
+
     @Test
     @Config(sdk = [28, 35], manifest = Config.NONE)
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -52,6 +112,38 @@ class NetworkStatusTest {
         visibleAndOffline.value = false
         advanceTimeBy(10_000)
         assertEquals(2, checks)
+    }
+
+    @Test
+    @Config(sdk = [35], manifest = Config.NONE)
+    fun unblockingAStillReportedDefaultNetworkSignalsAnotherReconnectOnce() {
+        val connectivity = RuntimeEnvironment.getApplication().getSystemService(ConnectivityManager::class.java)
+        val manager = shadowOf(connectivity)
+        val network = assertNotNull(connectivity.activeNetwork)
+        val capabilities = NetworkCapabilities()
+        shadowOf(capabilities).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        manager.setNetworkCapabilities(network, capabilities)
+        val reconnects = mutableListOf<Network>()
+        val callback = DefaultNetworkCallback { unblocked ->
+            connectivity.activeInternetNetwork()?.takeIf { it == unblocked }?.let(reconnects::add)
+        }
+        callback.onBlockedStatusChanged(network, false)
+        callback.onBlockedStatusChanged(network, true)
+        assertEquals(network, connectivity.activeInternetNetwork())
+        callback.onBlockedStatusChanged(network, false)
+        callback.onBlockedStatusChanged(network, false)
+        assertEquals(listOf(network), reconnects)
+
+        callback.onBlockedStatusChanged(network, true)
+        callback.onLost(network)
+        callback.onBlockedStatusChanged(network, false)
+        assertEquals(listOf(network), reconnects)
+
+        callback.onBlockedStatusChanged(network, true)
+        callback.onAvailable(ShadowNetwork.newInstance(100))
+        callback.onAvailable(network)
+        callback.onBlockedStatusChanged(network, false)
+        assertEquals(listOf(network), reconnects)
     }
 
     @Test

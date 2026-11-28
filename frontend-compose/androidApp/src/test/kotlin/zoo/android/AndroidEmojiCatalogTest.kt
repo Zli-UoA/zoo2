@@ -1,5 +1,9 @@
 package zoo.android
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
@@ -8,9 +12,30 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import zoo.android.ui.rankEmojiChoices
 import zoo.obj
 
 class AndroidEmojiCatalogTest {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun prefetchesEveryImageWithBoundedConcurrencyEvenIfAnImageFails() = runTest {
+        val urls = List(20) { "emoji-$it" }
+        val started = mutableListOf<String>()
+        val release = CompletableDeferred<Unit>()
+        val prefetch = launch {
+            prefetchEmojiImages(urls) { url ->
+                started.add(url)
+                release.await()
+                if (url == urls.first()) error("Image unavailable")
+            }
+        }
+        runCurrent()
+        assertEquals(urls.take(FOREGROUND_IMAGE_PARALLELISM), started)
+        release.complete(Unit)
+        prefetch.join()
+        assertEquals(urls.size, started.size)
+        assertEquals(urls.toSet(), started.toSet())
+    }
+
     @Test fun bundledCatalogsProvideUnicodeAndKitchenChoices() = runTest {
         val catalog = AndroidEmojiCatalog(readAsset = ::readBundledAsset)
         val unicode = catalog.unicode()
@@ -33,6 +58,13 @@ class AndroidEmojiCatalogTest {
     @Test fun standardCategoriesFollowTheAppLocale() = runTest {
         val catalog = AndroidEmojiCatalog("en", "Uncategorized", ::readBundledAsset)
         assertEquals("animals & nature", catalog.unicode().single { it.glyph == "🐱" }.category)
+    }
+
+    @Test fun japaneseNameMatchRanksBeforeTagMatch() = runTest {
+        val catalog = AndroidEmojiCatalog("ja", "未分類", ::readBundledAsset)
+        val candidates = catalog.unicode().filter { it.glyph in setOf("😵", "🥴") }
+        assertEquals(listOf("🥴", "😵"), candidates.map { it.glyph })
+        assertEquals(listOf("😵", "🥴"), rankEmojiChoices(candidates, "めまい").map { it.glyph })
     }
 
     private fun readBundledAsset(name: String): String {

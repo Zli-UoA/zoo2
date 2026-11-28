@@ -1,7 +1,11 @@
 package zoo.android
 
 import android.content.Context
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import zoo.Row
@@ -42,13 +46,17 @@ internal class AndroidEmojiCatalog(
         read("shortcodes.json").entries.groupBy({ it.value.jsonPrimitive.content }, { it.key })
             .map { (glyph, names) ->
                 val row = metadata[glyph.withoutVariationSelector()]
-                EmojiChoice(
+                val choice = EmojiChoice(
                     glyph, glyph, names.first().replace('_', ' '),
-                    keywords = (names + listOfNotNull(row?.text("label")) +
+                    localizedName = row?.text("label").orEmpty(),
+                    keywords = (names +
                         row?.array("tags").orEmpty().map { it.jsonPrimitive.content }).joinToString(" "),
                     category = groups[row?.text("group")] ?: uncategorized,
-                ) to (row?.text("group")?.toIntOrNull() ?: Int.MAX_VALUE)
-            }.sortedBy { it.second }.map { it.first }
+                )
+                val group = row?.text("group")?.toIntOrNull() ?: Int.MAX_VALUE
+                val order = row?.text("order")?.toIntOrNull() ?: Int.MAX_VALUE
+                Triple(group, order, choice)
+            }.sortedWith(compareBy({ it.first }, { it.second })).map { it.third }
     }
     private val kitchen by lazy { parseKitchen(read("emoji-kitchen.json")) }
 
@@ -110,6 +118,24 @@ private fun parseKitchen(data: JsonObject): KitchenChoices {
             val code = listOf(first.value, second.value).map(::kitchenComponentCode).sorted().joinToString("_")
             second.copy(value = "kitchen:$code", glyph = first.glyph + second.glyph,
                 image = "https://www.gstatic.com/android/keyboard/emojikitchen/$date/$left/${left}_$right.png")
+        }
+    }
+}
+
+internal suspend fun prefetchEmojiImages(urls: List<String>, load: suspend (String) -> Unit) = coroutineScope {
+    val next = AtomicInteger()
+    repeat(minOf(urls.size, FOREGROUND_IMAGE_PARALLELISM)) {
+        launch {
+            while (true) {
+                val url = urls.getOrNull(next.getAndIncrement()) ?: break
+                try {
+                    load(url)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Keep warming the rest of the catalog if this image is unavailable.
+                }
+            }
         }
     }
 }

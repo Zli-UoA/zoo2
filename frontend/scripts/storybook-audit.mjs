@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import ts from "typescript";
+import { closeSourceParser, parseSource } from "../../.github/scripts/source-test-selection.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const read = (file) => readFileSync(path.join(root, file), "utf8");
@@ -29,13 +29,7 @@ const titles = new Set();
 let stateCount = 0;
 const parsed = new Map();
 for (const file of storyFiles) {
-  const ast = ts.createSourceFile(
-    file,
-    read(file),
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX,
-  );
+  const { ast, ts } = parseSource(file, read(file));
   let title;
   const states = new Set();
   for (const node of ast.statements) {
@@ -88,13 +82,7 @@ const importCache = new Map();
 function importsFrom(file) {
   if (importCache.has(file)) return importCache.get(file);
   const dependencies = [];
-  const ast = ts.createSourceFile(
-    file,
-    read(file),
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX,
-  );
+  const { ast, ts } = parseSource(file, read(file));
   for (const node of ast.statements) {
     if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier)) continue;
     const specifier = node.moduleSpecifier.text;
@@ -143,6 +131,7 @@ for (const entry of catalog.modules) {
   }
 }
 for (const file of modules) check(registeredModules.has(file), `unregistered UI module: ${file}`);
+closeSourceParser();
 if (errors.length) {
   for (const error of errors) process.stderr.write(`${error}\n`);
   process.exitCode = 1;
