@@ -49,7 +49,11 @@ function isPrivatePath(pathname) {
 
 async function isOfflinePage(response) {
   try {
-    return (await response.clone().text()).includes('name="zoo-offline"');
+    const text = await response.clone().text();
+    // マーカー導入前の案内ページも有効として扱う。
+    return (
+      text.includes('name="zoo-offline"') || /<title>\s*Zoo — Offline\s*<\/title\s*>/.test(text)
+    );
   } catch {
     return false;
   }
@@ -254,6 +258,21 @@ async function precacheShell() {
       }
     }),
   );
+  // 新版から案内を取得できなかった場合は、activate で旧キャッシュが消える前に引き継ぐ。
+  if (!(await cache.match("/offline.html"))) {
+    const sources = (await caches.keys()).filter((source) => source !== name);
+    for (const source of sources) {
+      try {
+        const saved = await (await caches.open(source)).match("/offline.html");
+        if (saved && (await isOfflinePage(saved))) {
+          await cache.put("/offline.html", saved.clone());
+          break;
+        }
+      } catch {
+        /* Try the next cache. */
+      }
+    }
+  }
   // Write the marker last so a partially precached cache is not selected.
   await cache.put(META_PATH, new Response(String(Date.now())));
 }

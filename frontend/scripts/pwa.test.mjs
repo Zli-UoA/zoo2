@@ -326,6 +326,39 @@ test("install does not save a non-offline response as the offline page", async (
   assert.equal(await cache.match(`${ORIGIN}/offline.html`), undefined);
 });
 
+test("a legacy offline page is carried over when the new build cannot fetch it", async () => {
+  const legacy = "<html><title>Zoo — Offline</title\n><body>旧案内</body></html>";
+  const cacheContext = memoryCaches([
+    [
+      "zoo-shell-old",
+      `${ORIGIN}/offline.html`,
+      basicResponse(legacy, { headers: { "content-type": "text/html" } }),
+    ],
+  ]);
+  const old = await cacheContext.api.open("zoo-shell-old");
+  await old.put(`${ORIGIN}/__zoo_shell_meta__`, new Response("1"));
+  const { handlers } = worker({
+    caches: cacheContext.api,
+    fetch: async (input) => {
+      if (requestKey(input) === `${ORIGIN}/offline.html`)
+        return basicResponse("<html>app shell</html>", {
+          headers: { "content-type": "text/html" },
+        });
+      return basicResponse(`network:${requestKey(input)}`);
+    },
+  });
+  await dispatch(handlers, "install");
+  await dispatch(handlers, "activate");
+  const offline = worker({
+    caches: cacheContext.api,
+    fetch: async () => {
+      throw new Error("offline");
+    },
+  });
+  const response = await fetchThrough(offline.handlers, navigation(`${ORIGIN}/offline.html`));
+  assert.equal(await response.text(), legacy);
+});
+
 test("install precaches the hashed assets referenced by the app shell", async () => {
   const { handlers, cacheContext } = worker({
     fetch: async (input) => {
