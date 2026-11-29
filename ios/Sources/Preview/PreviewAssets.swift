@@ -56,10 +56,27 @@ enum PreviewImage {
 // 可変な共有状態を持たず、UI テスト専用画像を同期で返して外部配信に依存させない。
 final class PreviewEmojiURLProtocol: URLProtocol, @unchecked Sendable {
     override class func canInit(with request: URLRequest) -> Bool {
-        request.url?.host == "ui.test.invalid" && ["/stamp.png", "/tall.png", "/wide.png"].contains(request.url?.path ?? "")
+        request.url?.host == "ui.test.invalid"
     }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
+        if let url = request.url, ["/summaly-endpoint", "/media-proxy-endpoint", "/summaly", "/proxy"].contains(url.path) {
+            let type: String
+            let data: Data
+            switch url.path {
+            case "/summaly-endpoint": type = "text/plain"; data = Data("https://ui.test.invalid/summaly".utf8)
+            case "/media-proxy-endpoint": type = "text/plain"; data = Data("https://ui.test.invalid/proxy".utf8)
+            case "/summaly":
+                type = "application/json"
+                data = Data(#"{"title":"リンクプレビューの資料","description":"画像・タイトル・説明を表示します。","thumbnail":"https://ui.test.invalid/wide.png","icon":"https://ui.test.invalid/stamp.png","sitename":"Zooの資料"}"#.utf8)
+            default: type = "image/png"; data = PreviewImage.data(for: "/wide.png") ?? Data()
+            }
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": type])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         guard let url = request.url,
               let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
                                              headerFields: ["Content-Type": "image/png"]),

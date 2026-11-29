@@ -7,6 +7,10 @@ struct NativeChatClient: ChatClient {
     var serverURL: String { api.settings.server }
     var shapes: ShapeStream { ShapeStream(api: api, sync: sync) }
 
+    func observeLinkedMessages(channelID: String, demand: LinkedMessageDemand, receive: @escaping @MainActor (String, Message?) -> Void) async throws {
+        try await LinkedMessageSync(api: api, sync: sync, channelID: segment(channelID)).observe(demand, receive: receive)
+    }
+
     func channels() async throws -> [Channel] {
         guard let sync else { return try await api.get("api/channels") }
         var version = sync.revocationVersion(for: "workspace:channels")
@@ -489,7 +493,7 @@ struct NativeChatClient: ChatClient {
     }
 
     private func segment(_ id: String) throws -> String {
-        guard UUID(uuidString: id) != nil else { throw ZooError.invalidResponse }
+        guard MessageLinks.validID(id) else { throw ZooError.invalidResponse }
         return id
     }
 }

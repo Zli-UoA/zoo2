@@ -37,7 +37,8 @@ struct MfmMessageView: View {
         let key = MfmRenderKey(fontSize: fontSize, width: state.width, dark: colorScheme == .dark,
                                emojis: imageKeys, mentions: mentions, channels: channels,
                                restrictedMentions: message.e2eeMentions != nil || message.ciphertext != nil,
-                               revealed: state.revealed, locale: locale.identifier, timeZone: TimeZone.current.identifier, displayScale: displayScale)
+                               revealed: state.revealed, locale: locale.identifier, timeZone: TimeZone.current.identifier, displayScale: displayScale,
+                               linkLabels: workspace.linkLabels(in: state.document))
         let blocks = state.prepare(key: key, images: images)
         let paused = reducedMotion || !isVisible || scenePhase != .active || !state.document.animated
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: paused)) { timeline in
