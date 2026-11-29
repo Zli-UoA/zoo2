@@ -83,6 +83,8 @@ export function ChannelScreen({
   const [tab, setTab] = useState<"messages" | "notes">("messages");
   const [notesDirty, setNotesDirty] = useState(false);
   const [notesBusy, setNotesBusy] = useState(false);
+  const messagesTabRef = useRef<HTMLButtonElement>(null);
+  const notesTabRef = useRef<HTMLButtonElement>(null);
   const previousTarget = useRef({ message: targetMessageId, thread: targetThreadId });
   const showMessages = useCallback(() => {
     if (notesBusy) return;
@@ -206,13 +208,45 @@ export function ChannelScreen({
           role="tablist"
           aria-label={t("notes.tabs")}
           className="flex shrink-0 items-center gap-1 border-b px-2 py-1"
+          onKeyDown={(event) => {
+            if (
+              event.key !== "ArrowLeft" &&
+              event.key !== "ArrowRight" &&
+              event.key !== "Home" &&
+              event.key !== "End"
+            ) {
+              return;
+            }
+            // 手動アクティベーション: 矢印キーはフォーカスだけを移し、Enter / Space の
+            // ネイティブな click で既存の確認・保存中ガードを通して切り替える。
+            event.preventDefault();
+            const current =
+              event.target === notesTabRef.current
+                ? "notes"
+                : event.target === messagesTabRef.current
+                  ? "messages"
+                  : tab;
+            const target =
+              event.key === "Home"
+                ? "messages"
+                : event.key === "End"
+                  ? "notes"
+                  : current === "notes"
+                    ? "messages"
+                    : "notes";
+            const element = target === "messages" ? messagesTabRef.current : notesTabRef.current;
+            // 無効なタブ（保存中のメッセージタブなど）へは移らず、フォーカスを保つ。
+            if (element && !element.disabled) element.focus();
+          }}
         >
           <button
+            ref={messagesTabRef}
             type="button"
             role="tab"
             id={`channel-messages-tab-${channel.id}`}
             aria-selected={tab === "messages"}
             aria-controls={`channel-messages-panel-${channel.id}`}
+            tabIndex={tab === "messages" ? 0 : -1}
             className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
             onClick={showMessages}
             disabled={notesBusy}
@@ -220,11 +254,13 @@ export function ChannelScreen({
             {t("notes.messagesTab")}
           </button>
           <button
+            ref={notesTabRef}
             type="button"
             role="tab"
             id={`channel-notes-tab-${channel.id}`}
             aria-selected={tab === "notes"}
             aria-controls={`channel-notes-panel-${channel.id}`}
+            tabIndex={tab === "notes" ? 0 : -1}
             className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
             onClick={() => setTab("notes")}
           >

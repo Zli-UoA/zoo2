@@ -268,6 +268,8 @@ export function ChannelNotesScreen({
   const activeRequest = useRef(0);
   const deletedRequest = useRef(0);
   const detailRequest = useRef(0);
+  /** 削除済み ⇔ 有効の表示切り替え回数。復元中の画面切り替えを検出する。 */
+  const viewGeneration = useRef(0);
   const activeController = useRef<AbortController | null>(null);
   const deletedController = useRef<AbortController | null>(null);
   const detailController = useRef<AbortController | null>(null);
@@ -332,6 +334,7 @@ export function ChannelNotesScreen({
       activeRequest.current += 1;
       deletedRequest.current += 1;
       detailRequest.current += 1;
+      viewGeneration.current += 1;
       navigationGuardRef.current = false;
       saveInFlight.current = false;
       deleteInFlight.current = false;
@@ -389,6 +392,15 @@ export function ChannelNotesScreen({
 
   const isCurrent = (epoch: number) => epoch === sessionEpoch.current;
 
+  /**
+   * state と ref を同時に更新する。一覧の確認は `editorRef` を同期的に読むため、
+   * `setEditor` の反映を待たずに `unknownCreate` を観測できるようにする。
+   */
+  const setEditorSync = useCallback((next: EditorState | null) => {
+    editorRef.current = next;
+    setEditor(next);
+  }, []);
+
   const loadActive = useCallback(
     async (
       mode: "reset" | "more",
@@ -396,6 +408,12 @@ export function ChannelNotesScreen({
       onReadyNotice?: NoteNoticeSuffix,
     ): Promise<void> => {
       if (!canReadRef.current) return;
+      // 新規ノートは末尾（MAX(position) + 1）に入るため、既存が 50 件以上あると
+      // 先頭ページだけでは作成結果を確認できない。確認中は全ページを取得する。
+      const confirmingUnknownCreate =
+        mode === "reset" &&
+        Boolean(editorRef.current?.unknownCreate) &&
+        editorRef.current?.unknownCreate !== "ready";
       const epoch = sessionEpoch.current;
       const request = ++activeRequest.current;
       const controller = new AbortController();
@@ -413,11 +431,41 @@ export function ChannelNotesScreen({
         setActive((previous) => ({ ...previous, loadingMore: true, loadingMoreError: null }));
       }
       const currentItems = activeRef.current.items;
-      const after =
+      let after =
         mode === "more" && currentItems.length
           ? activeNotesCursor(currentItems[currentItems.length - 1]!)
           : undefined;
       try {
+        if (confirmingUnknownCreate) {
+          const items: ChannelNoteSummary[] = [];
+          const seen = new Set<string>();
+          while (items.length < MAX_ACTIVE_NOTES) {
+            const data = await api.list(channelId, { after, signal: controller.signal });
+            if (!isCurrent(epoch) || request !== activeRequest.current) return;
+            for (const note of data) {
+              if (seen.has(note.id)) continue;
+              seen.add(note.id);
+              items.push(note);
+            }
+            if (data.length < NOTES_PAGE_SIZE || items.length >= MAX_ACTIVE_NOTES) break;
+            after = activeNotesCursor(data[data.length - 1]!);
+          }
+          // すべてのページを確認できてから、再送を許可する。
+          setActive({
+            status: "ready",
+            items,
+            error: null,
+            hasMore: false,
+            loadingMore: false,
+            loadingMoreError: null,
+          });
+          const previous = editorRef.current;
+          if (previous?.unknownCreate && previous.unknownCreate !== "ready") {
+            setEditorSync({ ...previous, unknownCreate: "ready" });
+          }
+          setNotice({ tone: "error", key: "createUnknown" });
+          return;
+        }
         const data = await api.list(channelId, { after, signal: controller.signal });
         if (!isCurrent(epoch) || request !== activeRequest.current) return;
         setActive((previous) => ({
@@ -434,20 +482,7 @@ export function ChannelNotesScreen({
           loadingMore: false,
           loadingMoreError: null,
         }));
-        // 作成結果不明の下書きを残したまま一覧を取り直したら、確認完了として再送を許す。
-        // 確認中の遷移はここに集約し、作成側は一覧の取得を待たない。
-        const confirmUnknownCreate =
-          mode === "reset" &&
-          Boolean(editorRef.current?.unknownCreate) &&
-          editorRef.current?.unknownCreate !== "ready";
-        if (confirmUnknownCreate) {
-          setEditor((previous) =>
-            previous?.unknownCreate && previous.unknownCreate !== "ready"
-              ? { ...previous, unknownCreate: "ready" }
-              : previous,
-          );
-          setNotice({ tone: "error", key: "createUnknown" });
-        } else if (onReadyNotice) {
+        if (onReadyNotice) {
           // 先頭からの取り直しが成功してから、元の操作の案内を出す。
           setNotice({ tone: "info", key: onReadyNotice });
         }
@@ -455,6 +490,10 @@ export function ChannelNotesScreen({
       } catch (error) {
         if (!isCurrent(epoch) || request !== activeRequest.current || controller.signal.aborted)
           return;
+        if (confirmingUnknownCreate && apiStatus(error) === 409 && attempt < 2) {
+          // 確認中の全ページ取得で並び・構成が変わったら、先頭から有限回だけ取り直す。
+          return loadActive("reset", attempt + 1, onReadyNotice);
+        }
         if (mode === "more" && apiStatus(error) === 409 && attempt < 2) {
           // 前ページ取得後に並び・構成が変わった。位置カーソルでは続きを特定できないため、
           // 先頭から取り直す（有限回）。古い操作は自動で適用し直さない。
@@ -468,12 +507,12 @@ export function ChannelNotesScreen({
             loadingMore: false,
           }));
           // 確認中の一覧取得にも失敗したら、確認中で止めず再試行できる状態にする。
-          if (editorRef.current?.unknownCreate === "checking") {
-            setEditor((previous) =>
-              previous?.unknownCreate === "checking"
-                ? { ...previous, unknownCreate: "error" }
-                : previous,
-            );
+          // 全ページを確認できるまでは ready にしない（再送は保留のまま）。
+          const current = editorRef.current;
+          if (current?.unknownCreate && current.unknownCreate !== "ready") {
+            if (current.unknownCreate !== "error") {
+              setEditorSync({ ...current, unknownCreate: "error" });
+            }
             setNotice({ tone: "error", key: "createUnknownRefreshFailed" });
           }
         } else {
@@ -486,7 +525,7 @@ export function ChannelNotesScreen({
         return;
       }
     },
-    [api, channelId],
+    [api, channelId, setEditorSync],
   );
 
   const loadDeleted = useCallback(
@@ -533,6 +572,26 @@ export function ChannelNotesScreen({
       } catch (error) {
         if (!isCurrent(epoch) || request !== deletedRequest.current || controller.signal.aborted)
           return;
+        const status = apiStatus(error);
+        if (status === 403 || status === 404) {
+          // 権限・対象が変わった削除済み一覧は、前回の項目を残さず対象外にする。
+          // 遅れて届く選択中の削除済み本文も破棄する。
+          setDeleted({
+            status: "error",
+            items: [],
+            error: listErrorKey(error, true),
+            hasMore: false,
+            loadingMore: false,
+            loadingMoreError: null,
+          });
+          if (selectionRef.current?.kind === "deleted") {
+            setSelection(null);
+            setDetail(null);
+            detailRequest.current += 1;
+            detailController.current?.abort();
+          }
+          return;
+        }
         if (mode === "reset") {
           setDeleted((previous) => ({
             ...previous,
@@ -641,6 +700,7 @@ export function ChannelNotesScreen({
     setDeletedOpen(false);
     setDeleted(emptyList());
     deletedRequest.current += 1;
+    viewGeneration.current += 1;
     deletedController.current?.abort();
     deletedConfirmController.current?.abort();
     deletedConfirmController.current = null;
@@ -774,6 +834,7 @@ export function ChannelNotesScreen({
     closeReorder();
     setCheckingListWithDraft(false);
     const next = !deletedOpen;
+    viewGeneration.current += 1;
     setDeletedOpen(next);
     setSelection(null);
     setDetail(null);
@@ -822,11 +883,11 @@ export function ChannelNotesScreen({
       if (isUnknownCreateOutcome(error)) {
         // 一覧の再取得が終わるまでは、同じ下書きの再送を許さない。状態遷移は
         // loadActive("reset") に任せ、保存のロックはすぐ解放して操作を続けられるようにする。
-        setEditor((previous) =>
-          previous
-            ? { ...previous, saving: false, unknownCreate: "checking", error: null }
-            : previous,
-        );
+        // loadActive は editorRef から確認範囲を決めるため、ref も同期的に更新する。
+        const previous = editorRef.current;
+        if (previous) {
+          setEditorSync({ ...previous, saving: false, unknownCreate: "checking", error: null });
+        }
         setNotice({ tone: "error", key: "createUnknownChecking" });
         void loadActive("reset");
         return;
@@ -839,12 +900,10 @@ export function ChannelNotesScreen({
 
   /** 作成結果不明のまま一覧の取得に失敗したとき、利用者の操作で確認をやり直す。 */
   function retryUnknownCreateList() {
-    if (!editorRef.current?.unknownCreate) return;
-    setEditor((previous) =>
-      previous?.unknownCreate
-        ? { ...previous, saving: false, unknownCreate: "checking", error: null }
-        : previous,
-    );
+    const current = editorRef.current;
+    if (!current?.unknownCreate) return;
+    // loadActive が同期的に確認中を観測できるよう、ref も先に更新する。
+    setEditorSync({ ...current, saving: false, unknownCreate: "checking", error: null });
     setNotice({ tone: "error", key: "createUnknownChecking" });
     void loadActive("reset");
   }
@@ -1086,6 +1145,9 @@ export function ChannelNotesScreen({
   function useLatest() {
     const latest = editorRef.current?.conflictLatest;
     if (!latest) return;
+    // 最新版を採用したら、編集中に始まった古い本文取得を捨てて表示も最新にする。
+    detailRequest.current += 1;
+    detailController.current?.abort();
     setEditor((previous) =>
       previous
         ? {
@@ -1102,6 +1164,7 @@ export function ChannelNotesScreen({
           }
         : previous,
     );
+    setDetail({ status: "ready", note: latest, deletedNote: null, error: null });
   }
 
   async function copyDraft() {
@@ -1125,6 +1188,9 @@ export function ChannelNotesScreen({
     try {
       await api.remove(channelId, note.id, note.version);
       if (!isCurrent(epoch)) return;
+      // 削除前に始まった無通知の本文取得が、削除済みの本文を画面へ戻さないようにする。
+      detailRequest.current += 1;
+      detailController.current?.abort();
       setDeleteOpen(false);
       setSelection(null);
       setDetail(null);
@@ -1163,6 +1229,7 @@ export function ChannelNotesScreen({
     const editorSnapshot = editorRef.current;
     const selectionSnapshot = selectionRef.current;
     const deletedOpenSnapshot = deletedOpenRef.current;
+    const viewGenSnapshot = viewGeneration.current;
     setRestoringId(note.id);
     setNotice(null);
     const stillOnSameView = () =>
@@ -1170,7 +1237,8 @@ export function ChannelNotesScreen({
       isMemberRef.current &&
       editorRef.current === editorSnapshot &&
       selectionRef.current === selectionSnapshot &&
-      deletedOpenRef.current === deletedOpenSnapshot;
+      deletedOpenRef.current === deletedOpenSnapshot &&
+      viewGeneration.current === viewGenSnapshot;
     try {
       const saved = await api.restore(channelId, note.id);
       if (!isCurrent(epoch)) return;

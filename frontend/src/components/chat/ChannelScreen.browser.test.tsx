@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
 import { ChannelScreen } from "./ChannelScreen";
 
@@ -69,11 +69,17 @@ vi.mock("./notes/ChannelNotesScreen", () => ({
     canWrite: boolean;
     isMember: boolean;
     isArchived: boolean;
+    onDirtyChange?: (dirty: boolean) => void;
   }) => (
-    <p>
-      notes:{props.channelId}:{String(props.canRead)}:{String(props.canWrite)}:
-      {String(props.isMember)}:{String(props.isArchived)}
-    </p>
+    <>
+      <p>
+        notes:{props.channelId}:{String(props.canRead)}:{String(props.canWrite)}:
+        {String(props.isMember)}:{String(props.isArchived)}
+      </p>
+      <button type="button" onClick={() => props.onDirtyChange?.(true)}>
+        mark-notes-dirty
+      </button>
+    </>
   ),
 }));
 
@@ -81,6 +87,10 @@ beforeEach(() => {
   state.query.data = [channel()];
   state.query.isInitialSyncLoading = true;
   state.access = access();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 it("waits for initial sync when the requested channel is absent from the cache", () => {
@@ -160,4 +170,59 @@ it("does not show notes when the channel is not readable", () => {
   render(<ChannelScreen channelId="cached" />);
   expect(screen.queryByRole("tab", { name: "notes.title" })).toBeNull();
   expect(screen.getByText("channels.privateMessages")).toBeTruthy();
+});
+
+it("moves tab focus manually and activates the focused tab on Enter", async () => {
+  state.query.isInitialSyncLoading = false;
+  render(<ChannelScreen channelId="cached" />);
+
+  const messages = screen.getByRole("tab", { name: "notes.messagesTab" });
+  const notes = screen.getByRole("tab", { name: "notes.title" });
+  expect(messages.tabIndex).toBe(0);
+  expect(notes.tabIndex).toBe(-1);
+
+  messages.focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(notes);
+  // 矢印キーはフォーカスだけを移し、選択は変えない（手動アクティベーション）。
+  expect(messages.getAttribute("aria-selected")).toBe("true");
+  expect(notes.tabIndex).toBe(-1);
+  expect(screen.getByText("messages:cached:true")).toBeTruthy();
+  expect(screen.queryByText(/^notes:cached/)).toBeNull();
+
+  await userEvent.keyboard("{Enter}");
+  expect(notes.getAttribute("aria-selected")).toBe("true");
+  expect(notes.tabIndex).toBe(0);
+  expect(messages.tabIndex).toBe(-1);
+  expect(screen.getByText("notes:cached:true:true:true:false")).toBeTruthy();
+
+  await userEvent.keyboard("{ArrowLeft}");
+  expect(document.activeElement).toBe(messages);
+  expect(notes.getAttribute("aria-selected")).toBe("true");
+  await userEvent.keyboard("{End}");
+  expect(document.activeElement).toBe(notes);
+  await userEvent.keyboard("{Home}");
+  expect(document.activeElement).toBe(messages);
+});
+
+it("keeps the notes tab when the unsaved draft confirmation is cancelled", async () => {
+  state.query.isInitialSyncLoading = false;
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  render(<ChannelScreen channelId="cached" />);
+
+  const messages = screen.getByRole("tab", { name: "notes.messagesTab" });
+  const notes = screen.getByRole("tab", { name: "notes.title" });
+  await userEvent.click(notes);
+  await userEvent.click(screen.getByRole("button", { name: "mark-notes-dirty" }));
+
+  notes.focus();
+  await userEvent.keyboard("{ArrowLeft}");
+  expect(document.activeElement).toBe(messages);
+  await userEvent.keyboard("{Enter}");
+  expect(confirm).toHaveBeenCalledWith("notes.leaveUnsaved");
+  expect(notes.getAttribute("aria-selected")).toBe("true");
+
+  confirm.mockReturnValue(true);
+  await userEvent.keyboard("{Enter}");
+  expect(messages.getAttribute("aria-selected")).toBe("true");
 });
