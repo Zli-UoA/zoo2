@@ -1,4 +1,29 @@
 import SwiftUI
+import Synchronization
+
+final class LinkPreviewMeasurements: Sendable {
+    private struct Key: Hashable {
+        let url: URL
+        let width: CGFloat
+        let type: DynamicTypeSize
+    }
+    private let heights = Mutex<[Key: CGFloat]>([:])
+
+    func height(for url: URL, width: CGFloat, type: DynamicTypeSize) -> CGFloat? {
+        heights.withLock { $0[Key(url: url, width: width.rounded(), type: type)] }
+    }
+
+    func record(_ size: CGSize, for url: URL, type: DynamicTypeSize) {
+        guard size.width.isFinite, size.width > 0, size.height.isFinite, size.height > 0 else { return }
+        let key = Key(url: url, width: size.width.rounded(), type: type)
+        heights.withLock {
+            if $0[key] == nil, $0.count >= 256, let evicted = $0.keys.first { $0[evicted] = nil }
+            $0[key] = size.height
+        }
+    }
+
+    func clear() { heights.withLock { $0 = [:] } }
+}
 
 enum ChannelLinkInfo {
     case loading, unavailable(Bool), failed
@@ -24,12 +49,13 @@ extension WorkspaceStore {
     }
 
     func shortLinkLabel(_ url: URL) -> String? {
-        switch linkInfo(url) {
-        case .channel(let channel): return MessageLinks.channelLabel(channel)
-        case .message(let channel, let message):
-            return "💬 \(message.display_data?.author?.name ?? people[message.user_id]?.name ?? "不明なユーザー")さん: \(MessageLinks.channelLabel(channel))"
-        default: return nil
-        }
+        guard let target = MessageLink.target(url, serverURL: client.serverURL), !target.invalid,
+              let channel = channels.first(where: { $0.id == target.channelID && $0.deleted_at == nil }) else { return nil }
+        let label = MessageLinks.channelLabel(channel)
+        // 取得結果で本文の折り返しを変えないよう、投稿者はカードだけに表示する。
+        if target.messageID != nil { return "💬 \(label) のメッセージ" }
+        if target.threadID != nil { return "💬 \(label) のスレッド" }
+        return label
     }
 
     func linkLabels(in document: MfmDocument) -> [String: String] {
@@ -105,19 +131,19 @@ struct MessageLinkPreviews: View {
 
     @ViewBuilder private func internalCard(_ info: ChannelLinkInfo, url: URL) -> some View {
         switch info {
-        case .loading: notice("リンク先を読み込み中", symbol: "clock")
-        case .failed: notice("リンク先を読み込めませんでした", symbol: "wifi.slash")
-        case .unavailable(let message): notice(message ? "メッセージを表示できません" : "チャンネルを表示できません", symbol: "eye.slash")
+        case .loading: notice("リンク先を読み込み中", symbol: "clock", url: url, loading: true)
+        case .failed: notice("リンク先を読み込めませんでした", symbol: "wifi.slash", url: url)
+        case .unavailable(let message): notice(message ? "メッセージを表示できません" : "チャンネルを表示できません", symbol: "eye.slash", url: url)
         case .channel(let channel):
             Button { openURL(url) } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(MessageLinks.channelLabel(channel)).font(.subheadline.bold()).foregroundStyle(AppDesign.externalLink)
+                    Text(MessageLinks.channelLabel(channel)).font(.subheadline.bold()).foregroundStyle(AppDesign.externalLink).lineLimit(1)
                     if workspace.linkChannelEncrypted(channel) { Label("暗号化チャンネル", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary) }
                     else if channel.is_private && !channel.is_dm { Label("非公開チャンネル", systemImage: "lock").font(.caption).foregroundStyle(.secondary) }
                     if let description = channel.description, !description.isEmpty { Text(description).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-            }.buttonStyle(.plain).modifier(LinkCardStyle())
+            }.buttonStyle(.plain).modifier(LinkCardStyle(url: url, measurements: workspace.linkPreviewMeasurements))
         case .message(let channel, let linked):
             Button {
                 guard let target = MessageLink.target(url, serverURL: workspace.client.serverURL) else { return }
@@ -135,18 +161,20 @@ struct MessageLinkPreviews: View {
                                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                         }
-                        Text(MessageLinks.channelLabel(channel) + (linked.parent_id == nil ? "" : " のスレッド")).font(.caption).foregroundStyle(.secondary)
+                        Text(MessageLinks.channelLabel(channel) + (linked.parent_id == nil ? "" : " のスレッド")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         Text(MessageLinks.excerpt(linked, encrypted: workspace.linkChannelEncrypted(channel)))
                             .font(.subheadline).lineLimit(3)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
-            }.buttonStyle(.plain).modifier(LinkCardStyle())
+            }.buttonStyle(.plain).modifier(LinkCardStyle(url: url, measurements: workspace.linkPreviewMeasurements))
         }
     }
 
-    private func notice(_ text: String, symbol: String) -> some View {
+    private func notice(_ text: String, symbol: String, url: URL, loading: Bool = false) -> some View {
         Label(text, systemImage: symbol).font(.subheadline).foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading).modifier(LinkCardStyle())
+            .lineLimit(loading ? 1 : nil)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .modifier(LinkCardStyle(url: url, measurements: workspace.linkPreviewMeasurements, loading: loading))
     }
 
     private func externalCard(_ url: URL) -> some View {
@@ -156,13 +184,10 @@ struct MessageLinkPreviews: View {
         let icon = LinkPreviewStore.proxyURL(endpoint: state.mediaEndpoint, source: data?.icon.flatMap(MessageLinks.safeURL))
         return Button { openURL(url) } label: {
             HStack(alignment: .top, spacing: 10) {
-                CachedRemoteImage(url: isVisible && scenePhase == .active ? image : nil) { image in
-                    if let image { image.resizable().scaledToFill() }
-                    else { Rectangle().fill(AppDesign.surface) }
-                }.frame(width: 84, height: 108).clipped().accessibilityHidden(true)
+                Color.clear.frame(width: 84).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(String((data?.title.flatMap { $0.isEmpty ? nil : $0 } ?? url.absoluteString).prefix(300)))
-                        .font(.subheadline.bold()).lineLimit(2)
+                        .font(.subheadline.bold()).lineLimit(data == nil ? 1 : 2)
                     if let description = data?.description, !description.isEmpty {
                         Text(String(description.prefix(1000))).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
@@ -174,14 +199,52 @@ struct MessageLinkPreviews: View {
                     }.font(.caption2).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.foregroundStyle(.primary)
-        }.buttonStyle(.plain).modifier(LinkCardStyle()).accessibilityIdentifier("link-preview-" + url.absoluteString)
+                .background(alignment: .leading) {
+                    GeometryReader { geometry in
+                        CachedRemoteImage(url: isVisible && scenePhase == .active ? image : nil) { image in
+                            if let image { image.resizable().scaledToFill() }
+                            else { Rectangle().fill(AppDesign.surface) }
+                        }.frame(width: 84, height: geometry.size.height).clipped()
+                    }.accessibilityHidden(true).allowsHitTesting(false)
+                }
+        }.buttonStyle(.plain)
+            .modifier(LinkCardStyle(url: url, measurements: workspace.linkPreviewMeasurements, loading: data == nil))
+            .accessibilityIdentifier("link-preview-" + url.absoluteString)
     }
 }
 
 private struct LinkCardStyle: ViewModifier {
+    let url: URL
+    let measurements: LinkPreviewMeasurements
+    var loading = false
+    @Environment(\.dynamicTypeSize) private var type
     func body(content: Content) -> some View {
-        content.padding(10).frame(maxWidth: 440, alignment: .leading)
-            .background(AppDesign.surface.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.25)))
+        LinkCardLayout(url: url, measurements: measurements, loading: loading, type: type) {
+            content.padding(10).frame(maxWidth: 440, alignment: .leading)
+        }
+        .background(AppDesign.surface.opacity(0.4), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.25)))
+    }
+}
+
+private struct LinkCardLayout: Layout {
+    let url: URL
+    let measurements: LinkPreviewMeasurements
+    let loading: Bool
+    let type: DynamicTypeSize
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        let size = content.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        guard loading, let height = measurements.height(for: url, width: size.width, type: type) else { return size }
+        return CGSize(width: size.width, height: max(size.height, height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let content = subviews.first else { return }
+        let natural = ProposedViewSize(width: bounds.width, height: nil)
+        content.place(at: bounds.origin, anchor: .topLeading, proposal: natural)
+        // 本文を保持せず、実際に配置した寸法だけを次回の読み込み表示へ引き継ぐ。
+        if !loading { measurements.record(content.sizeThatFits(natural), for: url, type: type) }
     }
 }

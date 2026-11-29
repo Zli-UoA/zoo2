@@ -1,6 +1,28 @@
 import XCTest
 
 final class LinkPreviewUITests: XCTestCase {
+    @MainActor func testDelayedPreviewKeepsPositionAfterReopening() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-workspace", "--uitesting-link-previews", "--uitesting-delayed-link-previews", "--uitesting-paged-history"]
+        app.launch()
+        var previous: CGRect?
+        for _ in 0..<2 {
+            app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+            XCTAssertTrue(app.staticTexts["リンク先を読み込み中"].waitForExistence(timeout: 10))
+            let body = app.staticTexts["message-content-22222222-2222-4222-8222-222222222222"]
+            let initial = body.frame
+            if let previous {
+                XCTAssertEqual(initial.height, previous.height, accuracy: 1)
+            }
+            app.buttons["preview-release-history"].tap()
+            XCTAssertTrue(app.staticTexts["明日の作業の手順をまとめました。"].waitForExistence(timeout: 10))
+            XCTAssertEqual(body.frame.height, initial.height, accuracy: 1)
+            if previous != nil { XCTAssertEqual(body.frame.minY, initial.minY, accuracy: 2) }
+            previous = body.frame
+            app.navigationBars.buttons.firstMatch.tap()
+        }
+    }
+
     @MainActor func testCardsAndNavigation() {
         cards(dark: false)
     }
