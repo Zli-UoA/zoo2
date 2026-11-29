@@ -638,26 +638,23 @@ export function formatMunhwaoPairs(
   return `${pairs.slice(0, maxPairs).join(", ")} (+${pairs.length - maxPairs})`;
 }
 
+export interface MunhwaoUndoState {
+  readonly lastText: string;
+  readonly start: number;
+  readonly end: number;
+  readonly rawSegment: string;
+  readonly convertedSegment: string;
+}
+
 /**
- * Safely revert a previous conversion inside `currentValue` without discarding edits the user
- * made before or after the converted segment. Returns `null` when the converted segment can no
- * longer be located unambiguously so user edits are never overwritten.
+ * Create an exact tracked span representing the minimal diff between `previousValue` and
+ * `convertedValue` so later edits can shift or invalidate the Undo range without heuristics.
  */
-export function revertMunhwaoConversion(
-  currentValue: string,
+export function createMunhwaoUndoState(
   previousValue: string,
   convertedValue: string,
-): string | null {
-  if (currentValue === convertedValue) {
-    return previousValue;
-  }
-  if (currentValue.startsWith(convertedValue)) {
-    return previousValue + currentValue.slice(convertedValue.length);
-  }
-  if (currentValue.endsWith(convertedValue)) {
-    return currentValue.slice(0, currentValue.length - convertedValue.length) + previousValue;
-  }
-
+): MunhwaoUndoState | null {
+  if (previousValue === convertedValue) return null;
   let prefixLen = 0;
   const minLen = Math.min(previousValue.length, convertedValue.length);
   while (prefixLen < minLen && previousValue[prefixLen] === convertedValue[prefixLen]) {
@@ -671,18 +668,79 @@ export function revertMunhwaoConversion(
   ) {
     suffixLen++;
   }
-
+  const end = convertedValue.length - suffixLen;
   const rawSegment = previousValue.slice(prefixLen, previousValue.length - suffixLen);
-  const convertedSegment = convertedValue.slice(prefixLen, convertedValue.length - suffixLen);
+  const convertedSegment = convertedValue.slice(prefixLen, end);
   if (!convertedSegment) return null;
+  return {
+    lastText: convertedValue,
+    start: prefixLen,
+    end,
+    rawSegment,
+    convertedSegment,
+  };
+}
 
-  const firstIndex = currentValue.indexOf(convertedSegment);
-  if (firstIndex === -1 || currentValue.indexOf(convertedSegment, firstIndex + 1) !== -1) {
+/**
+ * Update a tracked Undo span across an edit from `state.lastText` to `nextText`.
+ * Returns `null` if the edit overlaps or alters the converted span itself.
+ */
+export function trackMunhwaoUndoState(
+  state: MunhwaoUndoState,
+  nextText: string,
+): MunhwaoUndoState | null {
+  const prevText = state.lastText;
+  if (nextText === prevText) return state;
+
+  let commonPrefix = 0;
+  const minLen = Math.min(prevText.length, nextText.length);
+  while (commonPrefix < minLen && prevText[commonPrefix] === nextText[commonPrefix]) {
+    commonPrefix++;
+  }
+  let commonSuffix = 0;
+  while (
+    commonSuffix < minLen - commonPrefix &&
+    prevText[prevText.length - 1 - commonSuffix] === nextText[nextText.length - 1 - commonSuffix]
+  ) {
+    commonSuffix++;
+  }
+
+  const editStart = commonPrefix;
+  const prevEditEnd = prevText.length - commonSuffix;
+  const nextEditEnd = nextText.length - commonSuffix;
+
+  let nextStart = state.start;
+  let nextEnd = state.end;
+  if (editStart >= state.end) {
+    // Edit strictly after the converted span.
+  } else if (prevEditEnd <= state.start) {
+    const delta = nextEditEnd - prevEditEnd;
+    nextStart += delta;
+    nextEnd += delta;
+  } else {
+    // Edit overlaps or modifies the converted span itself.
     return null;
   }
+
+  if (nextStart < 0 || nextEnd > nextText.length) return null;
+  if (nextText.slice(nextStart, nextEnd) !== state.convertedSegment) return null;
+
+  return {
+    ...state,
+    lastText: nextText,
+    start: nextStart,
+    end: nextEnd,
+  };
+}
+
+/** Apply a tracked Undo span to `currentValue`, returning `null` if no longer valid. */
+export function applyMunhwaoUndoState(
+  state: MunhwaoUndoState,
+  currentValue: string,
+): string | null {
+  const tracked = trackMunhwaoUndoState(state, currentValue);
+  if (!tracked) return null;
   return (
-    currentValue.slice(0, firstIndex) +
-    rawSegment +
-    currentValue.slice(firstIndex + convertedSegment.length)
+    currentValue.slice(0, tracked.start) + tracked.rawSegment + currentValue.slice(tracked.end)
   );
 }

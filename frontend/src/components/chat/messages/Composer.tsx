@@ -162,6 +162,8 @@ export function Composer({
   const resolvedPlaceholder = placeholder ?? t("messages.compose");
   const resolvedAriaLabel = ariaLabel ?? t("messages.compose");
   const [value, setValue] = useState("");
+  const valueRef = useRef(value);
+  valueRef.current = value;
   const [caret, setCaret] = useState(0);
   const [activeOption, setActiveOption] = useState(0);
   const [dismissed, setDismissed] = useState(false);
@@ -450,10 +452,12 @@ export function Composer({
     if (!sent) {
       if (draftVersion.current === version) {
         setSelectedCommand(selectedCommand);
-        restoreBypassed(restoreBypassedSources);
       }
       // 失敗時は下書きを戻す。ただし待っている間に次の入力を始めていたら邪魔しない。
-      setValue((current) => (current.length > 0 ? current : content));
+      if (valueRef.current.length === 0) {
+        restoreBypassed(restoreBypassedSources);
+        setValue(content);
+      }
       updateDrafts([...draftsRef.current, ...restoreDrafts]);
       return;
     }

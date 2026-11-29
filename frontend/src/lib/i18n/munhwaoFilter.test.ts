@@ -2,9 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   applyMunhwaoFilter,
+  applyMunhwaoUndoState,
+  createMunhwaoUndoState,
   formatMunhwaoPairs,
   MUNHWAO_RULES,
-  revertMunhwaoConversion,
+  trackMunhwaoUndoState,
 } from "./munhwaoFilter";
 import { isMunhwaoFilterEnabled, setMunhwaoFilterEnabled } from "./munhwaoFilterPreference";
 
@@ -206,14 +208,30 @@ describe("munhwaoFilterPreference", () => {
   });
 });
 
-describe("revertMunhwaoConversion", () => {
+describe("tracked Munhwaŏ undo", () => {
   it("preserves user edits made before or after the converted segment", () => {
-    expect(revertMunhwaoConversion("과일단물 ", "주스 ", "과일단물 ")).toBe("주스 ");
-    expect(revertMunhwaoConversion("과일단물 마시자", "주스 ", "과일단물 ")).toBe("주스 마시자");
-    expect(revertMunhwaoConversion("오늘 과일단물 ", "주스 ", "과일단물 ")).toBe("오늘 주스 ");
-    expect(revertMunhwaoConversion("오늘 과일단물 마시자", "주스 ", "과일단물 ")).toBe(
-      "오늘 주스 마시자",
-    );
-    expect(revertMunhwaoConversion("오늘 커피 마시자", "주스 ", "과일단물 ")).toBeNull();
+    const initial = createMunhwaoUndoState("주스 ", "과일단물 ")!;
+    expect(applyMunhwaoUndoState(initial, "과일단물 ")).toBe("주스 ");
+    expect(applyMunhwaoUndoState(initial, "과일단물 마시자")).toBe("주스 마시자");
+
+    const prepended = trackMunhwaoUndoState(initial, "오늘 과일단물 ")!;
+    expect(applyMunhwaoUndoState(prepended, "오늘 과일단물 ")).toBe("오늘 주스 ");
+
+    const bothSides = trackMunhwaoUndoState(prepended, "오늘 과일단물 마시자")!;
+    expect(applyMunhwaoUndoState(bothSides, "오늘 과일단물 마시자")).toBe("오늘 주스 마시자");
+  });
+
+  it("invalidates undo when the converted span is deleted even if an identical word exists earlier", () => {
+    const state = createMunhwaoUndoState("동지 오빠 ", "동지 동지 ")!;
+    expect(state.start).toBe(3);
+    expect(state.end).toBe(5);
+
+    // Deleting the converted second "동지" must NOT revert the pre-existing first "동지"
+    expect(trackMunhwaoUndoState(state, "동지  ")).toBeNull();
+    expect(applyMunhwaoUndoState(state, "동지  ")).toBeNull();
+
+    // Prepending text before the first "동지" shifts the span and still reverts only the second
+    const shifted = trackMunhwaoUndoState(state, "안녕 동지 동지 ")!;
+    expect(applyMunhwaoUndoState(shifted, "안녕 동지 동지 ")).toBe("안녕 동지 오빠 ");
   });
 });

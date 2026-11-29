@@ -4,10 +4,13 @@ import { toast } from "sonner";
 
 import {
   applyMunhwaoFilter,
+  applyMunhwaoUndoState,
+  createMunhwaoUndoState,
   formatMunhwaoPairs,
-  revertMunhwaoConversion,
+  trackMunhwaoUndoState,
   type MunhwaoFilterOptions,
   type MunhwaoFilterResult,
+  type MunhwaoUndoState,
 } from "../lib/i18n/munhwaoFilter";
 import {
   isMunhwaoFilterEnabled,
@@ -23,8 +26,8 @@ export interface UseMunhwaoInputFilterOptions {
   readonly onRestore?: (restoredValue: string) => void;
 }
 
-interface UndoContext {
-  readonly previousValue: string;
+interface ActiveUndo {
+  readonly state: MunhwaoUndoState;
   readonly previousCaret: number;
   readonly convertedValue: string;
   readonly sources: readonly string[];
@@ -49,7 +52,7 @@ export function useMunhwaoInputFilter(
   const pendingCaretRef = useRef<number | null>(null);
   const bypassedSourcesRef = useRef<Set<string>>(new Set());
   const draftTokenRef = useRef(0);
-  const activeUndoRef = useRef<UndoContext | null>(null);
+  const activeUndoRef = useRef<ActiveUndo | null>(null);
   const onRestoreRef = useRef(hookOptions.onRestore);
   onRestoreRef.current = hookOptions.onRestore;
 
@@ -73,7 +76,7 @@ export function useMunhwaoInputFilter(
   }, []);
 
   const notify = useCallback(
-    (result: MunhwaoFilterResult, undo?: UndoContext) => {
+    (result: MunhwaoFilterResult, undo?: ActiveUndo) => {
       if (result.replacements.length === 0) return;
       const hasOppa = result.replacements.some((item) => item.notice === "oppa");
       const otherReplacements = result.replacements.filter((item) => item.notice !== "oppa");
@@ -88,22 +91,19 @@ export function useMunhwaoInputFilter(
               label: t("munhwaoFilter.undo"),
               onClick: () => {
                 if (draftTokenRef.current !== capturedToken) return;
+                const currentUndo = activeUndoRef.current;
                 const restore = onRestoreRef.current;
-                if (!restore) return;
-                const currentValue = textareaRef?.current?.value ?? undo.convertedValue;
-                const reverted = revertMunhwaoConversion(
-                  currentValue,
-                  undo.previousValue,
-                  undo.convertedValue,
-                );
-                for (const source of undo.sources) {
-                  bypassedSourcesRef.current.add(source);
-                }
+                if (!currentUndo || !restore) return;
+                const currentValue = textareaRef?.current?.value ?? currentUndo.state.lastText;
+                const reverted = applyMunhwaoUndoState(currentUndo.state, currentValue);
                 activeUndoRef.current = null;
                 toast.dismiss(MUNHWAO_TOAST_ID);
                 if (reverted === null) return;
-                if (textareaRef && currentValue === undo.convertedValue) {
-                  pendingCaretRef.current = undo.previousCaret;
+                for (const source of currentUndo.sources) {
+                  bypassedSourcesRef.current.add(source);
+                }
+                if (textareaRef && currentValue === currentUndo.convertedValue) {
+                  pendingCaretRef.current = currentUndo.previousCaret;
                 }
                 restore(reverted);
               },
@@ -145,21 +145,25 @@ export function useMunhwaoInputFilter(
         if (textareaRef) {
           pendingCaretRef.current = result.caret;
         }
-        notify(result, {
-          previousValue: text,
-          previousCaret: caret,
-          convertedValue: result.value,
-          sources: result.replacements.map((item) => item.source),
-        });
-      } else if (
-        activeUndoRef.current &&
-        revertMunhwaoConversion(
-          text,
-          activeUndoRef.current.previousValue,
-          activeUndoRef.current.convertedValue,
-        ) === null
-      ) {
-        dismissActiveUndo();
+        const state = createMunhwaoUndoState(text, result.value);
+        notify(
+          result,
+          state
+            ? {
+                state,
+                previousCaret: caret,
+                convertedValue: result.value,
+                sources: result.replacements.map((item) => item.source),
+              }
+            : undefined,
+        );
+      } else if (activeUndoRef.current) {
+        const nextState = trackMunhwaoUndoState(activeUndoRef.current.state, text);
+        if (nextState) {
+          activeUndoRef.current = { ...activeUndoRef.current, state: nextState };
+        } else {
+          dismissActiveUndo();
+        }
       }
       return result;
     },
