@@ -15,6 +15,7 @@ struct MfmRenderKey: Equatable {
     let locale: String
     let timeZone: String
     var displayScale: CGFloat = 3
+    var linkLabels: [String: String] = [:]
 }
 
 struct MfmTextBlock: Identifiable {
@@ -221,7 +222,7 @@ private final class MfmTextBuilder {
             case .link(let text, let url):
                 var linked = style
                 if linked.link == nil { linked.link = Self.safeURL(url.absoluteString) }
-                return literal(text, style: linked)
+                return literal(key.linkLabels[url.absoluteString] ?? text, style: linked)
             }
         }
         return join(runs[...])
@@ -301,6 +302,9 @@ private final class MfmTextBuilder {
             if style.link == nil {
                 guard let target = Self.safeURL(node.argument) else { return literal(node.source, style: style) }
                 style.link = target
+            }
+            if let label = key.linkLabels[node.argument], node.children.isEmpty || node.children.map(\.plainText).joined() == node.argument {
+                return literal(label, style: style)
             }
             if node.children.isEmpty { return literal(node.value, style: style) }
         case .hashtag:

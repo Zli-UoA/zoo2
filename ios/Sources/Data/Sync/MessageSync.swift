@@ -95,7 +95,7 @@ struct MessageSyncState: Codable, Sendable, Equatable {
         shape.query.merging(["log": "changes_only", "replica": "full"]) { _, value in value }
     }
 
-    mutating func apply(_ data: Data, response: HTTPURLResponse) throws {
+    mutating func apply(_ data: Data, response: HTTPURLResponse, onEncrypted: (() -> Void)? = nil) throws {
         if response.statusCode == 409 {
             self = MessageSyncState()
             shape.reset(handle: response.value(forHTTPHeaderField: "electric-handle"))
@@ -114,6 +114,7 @@ struct MessageSyncState: Codable, Sendable, Equatable {
         shape.cursor = response.value(forHTTPHeaderField: "electric-cursor") ?? shape.cursor
         guard shape.handle != nil, shape.offset != "now" else { throw ZooError.invalidResponse }
         for event in events {
+            if Self.encryptedRow(event.value) { onEncrypted?() }
             try shape.applyMove(event.headers)
             if let lsn = event.headers.lsn.flatMap(UInt64.init) {
                 boundaries.removeAll { (UInt64($0.database_lsn) ?? .max) <= lsn }
@@ -148,6 +149,10 @@ struct MessageSyncState: Codable, Sendable, Equatable {
         if response.statusCode == 204 || response.value(forHTTPHeaderField: "electric-up-to-date") != nil { shape.isLive = true }
     }
 
+    private static func encryptedRow(_ row: [String: JSONValue]?) -> Bool {
+        ["ciphertext", "epoch"].contains { key in row?[key].map { $0 != .null } ?? false }
+    }
+
     private func includes(_ row: [String: JSONValue]) -> Bool {
         let parent = row["parent_id"]?.text
         guard let window = windows[parent ?? "root"] else { return false }
@@ -156,7 +161,7 @@ struct MessageSyncState: Codable, Sendable, Equatable {
         return date > oldest || (date == oldest && id >= (window.oldestID ?? ""))
     }
 
-    mutating func addSnapshot(_ data: Data, response: HTTPURLResponse) throws -> [[String: JSONValue]] {
+    mutating func addSnapshot(_ data: Data, response: HTTPURLResponse, onEncrypted: (() -> Void)? = nil) throws -> [[String: JSONValue]] {
         struct Subset: Decodable { let data: [ShapeEvent]; var metadata: SnapshotBoundary }
         try HTTPTransport.check(data, response)
         guard response.value(forHTTPHeaderField: "electric-handle") == shape.handle else { throw MessageSyncError.reset }
@@ -166,6 +171,7 @@ struct MessageSyncState: Codable, Sendable, Equatable {
         var values: [[String: JSONValue]] = []
         for event in subset.data {
             guard let key = event.key, let value = event.value, event.headers.operation == "insert" else { throw ZooError.invalidResponse }
+            if Self.encryptedRow(value) { onEncrypted?() }
             shape.rows[key] = value
             shape.recordTags(event.headers, key: key)
             subset.metadata.keys.insert(key)
@@ -295,7 +301,7 @@ struct MessageSync {
             var parameters: [String: String] = [:]
             var predicates = ["deleted_at IS NULL"]
             if let parent = request.parentID {
-                guard UUID(uuidString: parent) != nil else { throw ZooError.invalidResponse }
+                guard MessageLinks.validID(parent) else { throw ZooError.invalidResponse }
                 parameters["1"] = parent
                 predicates.append("parent_id = $1")
             } else { predicates.append("parent_id IS NULL") }
@@ -323,7 +329,7 @@ struct MessageSync {
     }
 
     private func loadMessage(_ id: String, state: inout MessageSyncState) async throws {
-        guard UUID(uuidString: id) != nil else { throw ZooError.invalidResponse }
+        guard MessageLinks.validID(id) else { throw ZooError.invalidResponse }
         if state.shape.rows.values.contains(where: { $0["id"]?.text == id }) { return }
         let rows = try await subset(where: "id = $1", parameters: ["1": id], limit: 1, state: &state)
         if let parent = rows.first?["parent_id"]?.text, parent != id,
