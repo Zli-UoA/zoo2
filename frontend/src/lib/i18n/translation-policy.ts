@@ -166,11 +166,11 @@ const KO_KP_PARTICLE_RULES = KO_KP_PARTICLE_NOUNS.map((noun) => {
   return { noun, pattern, kind };
 });
 
-/** Multi-syllable count-noun suffixes (e.g. 화일, 첨부화일) where " 수" means "number of N". */
-const COMPOUND_COUNT_NOUN_SUFFIXES = ["화일", "파일"] as const;
+/** Count-noun suffixes that do not collide with verb -ㄹ endings (e.g. 화일, 첨부화일, 글, 공개글). */
+const COMPOUND_COUNT_NOUN_SUFFIXES = ["화일", "파일", "글"] as const;
 
 /** Exact 1-syllable count nouns ending in ㄹ (matched strictly so verbs like 떠날/보낼 are never exempted). */
-const EXACT_COUNT_NOUNS = new Set(["글", "줄", "열", "셀", "칸", "달", "날"]);
+const EXACT_COUNT_NOUNS = new Set(["줄", "열", "셀", "칸", "달", "날"]);
 
 /** Predicates after " 수(도|가|는|만|밖에)" that mark the bound noun 수 ("can / cannot"). */
 const ABILITY_AFTER_SU_RE = /^(?:있|없)/;

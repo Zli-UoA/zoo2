@@ -119,6 +119,7 @@ describe("translations", () => {
     expect(
       koKpPolicyViolations({
         okCount: "미리보기의 크기, 화일 수 및 첨부화일 수 제한",
+        okPublicPostCount: "공개글 수 제한",
         okColumnCount: "열 수 설정과 줄 수 표시, 날 수 계산",
         okReverse: "알파벳 역순 (Z → A)",
       }),
