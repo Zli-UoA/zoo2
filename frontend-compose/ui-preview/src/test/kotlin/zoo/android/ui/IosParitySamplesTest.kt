@@ -63,6 +63,21 @@ class IosParitySamplesTest {
     }
 
     @Test
+    fun nsfwChannelsKeepEveryAttachmentSensitive() {
+        val actions = mutableListOf<AndroidUiAction>()
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("art", "イラスト", "", messages,
+                InputState("", files = listOf("f1" to "screen.png", "f2" to "draft.pdf"), sensitiveFiles = setOf("f1", "f2"),
+                    sensitiveLocked = true)), false, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
+        }
+        // チャンネルの設定で全添付がセンシティブになるので、オンのまま操作できない。
+        ui.onNodeWithContentDescription("screen.png: センシティブ").assertIsOn().assertIsNotEnabled()
+        ui.onNodeWithContentDescription("draft.pdf: センシティブ").assertIsOn().assertIsNotEnabled().performClick()
+        ui.runOnIdle { assertTrue(actions.none { it is AndroidUiAction.ToggleFileSensitive }) }
+        capture("conversation-nsfw-sensitive-locked-light")
+    }
+
+    @Test
     fun encryptedConversationsOfferNoPerFileToggle() {
         ui.setContent {
             AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", messages,

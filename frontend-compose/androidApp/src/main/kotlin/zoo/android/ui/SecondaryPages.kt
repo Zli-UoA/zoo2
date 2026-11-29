@@ -277,6 +277,14 @@ internal fun ChannelEditorPage(
         screen.description2?.let { Text(it, color = colors.secondary, fontSize = 14.sp) }
         if (screen.loading) {
             androidx.compose.material3.CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally), color = colors.accent)
+        } else if (screen.loadFailed) {
+            Row(Modifier.fillMaxWidth().testTag("editor-load-failed"), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(androidLabel("activitypubSettings.loadError", "プロフィールを読み込めませんでした"), Modifier.weight(1f), color = colors.secondary, fontSize = 14.sp)
+                TextAction(androidLabel("offline.retry", "再試行"), colors, icon = UiIcon.Refresh) {
+                    dispatch(AndroidUiAction.RetryPublicProfile)
+                }
+            }
         } else {
             LabeledField(screen.nameLabel ?: androidLabel("android.channelEditor.name", "チャンネル名"), screen.name, colors, singleLine = true, hint = screen.nameHint) {
                 dispatch(AndroidUiAction.ChannelNameChanged(it))

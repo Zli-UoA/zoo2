@@ -1047,7 +1047,8 @@
     "bio": "个人简介",
     "editProfile": "编辑个人资料",
     "originalProfile": "原始个人资料",
-    "post": "帖子"
+    "post": "帖子",
+    "loadError": "无法加载个人资料"
   },
   "slackImport": {
     "tab": "Slack 导入",

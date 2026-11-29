@@ -1047,7 +1047,8 @@
     "bio": "自我介紹",
     "editProfile": "編輯個人檔案",
     "originalProfile": "原本嘅個人檔案",
-    "post": "帖文"
+    "post": "帖文",
+    "loadError": "載入唔到個人檔案"
   },
   "slackImport": {
     "tab": "Slack 匯入",

@@ -40,6 +40,14 @@ class DocumentPreviewTest {
         assertTrue(PdfPages.MAX_CACHED_BYTES < PdfPages.MAX_CACHED_PAGES * PdfPages.MAX_PAGE_PIXELS * 4)
     }
 
+    @Test fun downloadsGetAFreeName() {
+        val taken = setOf("report.pdf", "report (1).pdf", "README")
+        assertEquals("notes.pdf", uniqueFileName("notes.pdf") { it in taken })
+        assertEquals("report (2).pdf", uniqueFileName("report.pdf") { it in taken })
+        assertEquals("README (1)", uniqueFileName("README") { it in taken })
+        assertEquals(".env (1)", uniqueFileName(".env") { it == ".env" })
+    }
+
     @Test fun accountSettingsOpenOnTheIssuerOrigin() {
         assertEquals("https://zoo.example/settings/profile", accountProfileUrl("https://zoo.example/api/auth"))
         assertEquals("http://localhost:8080/settings/profile", accountProfileUrl("http://localhost:8080/api/auth/"))

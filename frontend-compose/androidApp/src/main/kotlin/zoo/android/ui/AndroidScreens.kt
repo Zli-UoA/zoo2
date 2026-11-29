@@ -246,6 +246,8 @@ internal sealed interface AndroidScreen {
         val nameHint: String? = null,
         val description2: String? = null,
         val loading: Boolean = false,
+        /** 既存の値を読めなかった（編集欄の代わりに、取得エラーと再試行を出す）。 */
+        val loadFailed: Boolean = false,
         val notice: String? = null,
         /** レールで選ぶ親のタブ。公開プロフィールの編集は設定から開くので [TopPage.Settings]。 */
         val parent: TopPage = TopPage.Channels,
@@ -289,6 +291,7 @@ internal sealed interface AndroidUiAction {
     data class OpenChannelThread(val channelId: String, val threadId: String) : AndroidUiAction
     data object LoadMoreThreads : AndroidUiAction
     data object RetryThreads : AndroidUiAction
+    data object RetryPublicProfile : AndroidUiAction
     /** The period of the search, as days (`YYYY-MM-DD`): [after] included, [before] not. */
     data class SelectSearchPeriod(val after: String?, val before: String?) : AndroidUiAction
     data object ResetSearchFilters : AndroidUiAction

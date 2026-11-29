@@ -71,6 +71,8 @@ internal data class InputState(val text: String = "", val expanded: Boolean = fa
     val typing: String? = null,
     /** センシティブにした添付の ID。添付ごとに指定できない場面（暗号化チャンネルなど）では null。 */
     val sensitiveFiles: Set<String>? = null,
+    /** NSFW チャンネルなど、チャンネルの設定で全添付がセンシティブになり、添付ごとに解除できないとき true。 */
+    val sensitiveLocked: Boolean = false,
     val thumbnails: Map<String, androidx.compose.ui.graphics.ImageBitmap> = emptyMap(),
     val failedFiles: Set<String> = emptySet(),
     val characterLimit: Int = 40_000,
@@ -304,6 +306,7 @@ internal fun ConversationInput(
                                             UiIconButton(if (hidden) UiIcon.EyeOff else UiIcon.Eye,
                                                 "$name: ${androidLabel("attachments.sensitiveShort", "センシティブ")}",
                                                 if (hidden) colors.foreground else colors.inputHint, { onToggleFileSensitive(id) },
+                                                enabled = !state.sensitiveLocked,
                                                 modifier = Modifier.testTag("file-sensitive").semantics {
                                                     toggleableState = androidx.compose.ui.state.ToggleableState(hidden)
                                                     role = androidx.compose.ui.semantics.Role.Switch

@@ -136,12 +136,34 @@ internal class AndroidPlatform(
         accountInput.edit().apply { if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text) }.apply()
     }
 
-    /** チャンネル本体と、その配下の全スレッドの下書きを消す（暗号化に切り替わったチャンネル）。 */
+    /** チャンネル本体と、その配下の全スレッドの下書きと送信待ちの本文を消す（暗号化に切り替わったチャンネル・DM）。 */
     fun clearChannelDrafts(channelId: String) {
         val own = "draft:$channelId"
-        val keys = accountInput.all.keys.filter { it == own || it.startsWith("$own:") }
+        val keys = accountInput.all.filter { (key, value) ->
+            key == own || key.startsWith("$own:") ||
+                (key.startsWith(PendingSendPrefix) && pendingSend(value)?.text("key")?.substringBefore(':') == channelId)
+        }.keys
         if (keys.isNotEmpty()) accountInput.edit().apply { keys.forEach(::remove) }.apply()
     }
+
+    /**
+     * 送信待ちの本文（平文チャンネルだけ）。入力欄はすぐ空にするが、サーバーが受け付けるまでは送信 ID ごとに残し、
+     * 通信の失敗のあとにアプリを閉じても「下書きに戻す」で戻せるようにする。値は `key`・`text`・`created_at` の JSON。
+     */
+    fun writePendingSend(id: String, value: JsonObject) {
+        accountInput.edit().putString(PendingSendPrefix + id, value.toString()).apply()
+    }
+
+    fun removePendingSend(id: String) {
+        accountInput.edit().remove(PendingSendPrefix + id).apply()
+    }
+
+    fun readPendingSends(): Map<String, JsonObject> = accountInput.all.mapNotNull { (key, value) ->
+        if (!key.startsWith(PendingSendPrefix)) null else pendingSend(value)?.let { key.removePrefix(PendingSendPrefix) to it }
+    }.toMap()
+
+    private fun pendingSend(value: Any?): JsonObject? =
+        (value as? String)?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
 
     fun readRecentEmojis(): List<String> =
         accountInput.getString("recent-emojis", null)?.let { saved ->
@@ -462,12 +484,14 @@ internal class AndroidPlatform(
         // ブラウザーに渡す経路は open() の検証（HTTP・HTTPS）に任せる。開発用の HTTP のストレージもここで開ける。
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { open(absolute); return }
         require(Url(absolute).protocol == URLProtocol.HTTPS)
-        val fileName = downloadFileName(name)
+        val manager = activity.getSystemService(android.app.DownloadManager::class.java)
+        // DownloadManager は同じ名前のファイルを上書きしないので、既にある名前なら「report (1).pdf」のように変える。
+        val fileName = uniqueFileName(downloadFileName(name), downloadNameTaken(manager))
         val request = android.app.DownloadManager.Request(Uri.parse(absolute))
             .setTitle(fileName)
             .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
             .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, fileName)
-        activity.getSystemService(android.app.DownloadManager::class.java).enqueue(request)
+        manager.enqueue(request)
         toast("${translate("attachments.downloading", emptyMap())}: $fileName")
     }
 
@@ -495,6 +519,19 @@ internal class AndroidPlatform(
             }
         }
         withContext(Dispatchers.Main) { toast(translate("attachments.downloadSaved", mapOf("name" to fileName))) }
+    }
+
+    /** 「ダウンロード」にある名前と、このアプリが DownloadManager に頼んだ名前（取得中のものも含む）。 */
+    private fun downloadNameTaken(manager: android.app.DownloadManager): (String) -> Boolean {
+        val queued = buildSet {
+            manager.query(android.app.DownloadManager.Query())?.use { rows ->
+                val title = rows.getColumnIndex(android.app.DownloadManager.COLUMN_TITLE)
+                while (title >= 0 && rows.moveToNext()) rows.getString(title)?.let(::add)
+            }
+        }
+        @Suppress("DEPRECATION")
+        val directory = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+        return { candidate -> candidate in queued || java.io.File(directory, candidate).exists() }
     }
 
     private fun toast(text: String) = android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_SHORT).show()
@@ -587,6 +624,16 @@ internal class AndroidPlatform(
  * 共有のために書くファイルの名前（UUID とハイフンの 37 バイトを足して、ファイル名の上限 255 バイトに収める）。
  * 短い名前はそのまま使い、長い名前は文字の途中で切らずに縮め、拡張子は残す。
  */
+/** 使われていない名前にする。拡張子の前に「 (1)」「 (2)」…を足す（Android の「ダウンロード」と同じ付け方）。 */
+internal fun uniqueFileName(name: String, taken: (String) -> Boolean): String {
+    if (!taken(name)) return name
+    val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+    val stem = name.substring(0, dot)
+    val extension = name.substring(dot)
+    return (1..999).asSequence().map { "$stem ($it)$extension" }.firstOrNull { !taken(it) }
+        ?: "$stem (${System.currentTimeMillis()})$extension"
+}
+
 internal fun sharedFileName(name: String, maxBytes: Int = 255 - 37): String {
     fun bytes(value: String) = value.toByteArray(Charsets.UTF_8).size
     val clean = name.ifEmpty { "attachment" }
@@ -622,3 +669,5 @@ internal fun fileShareIntent(resolver: android.content.ContentResolver, uri: Uri
         clipData = android.content.ClipData.newUri(resolver, name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
+
+private const val PendingSendPrefix = "pending-send:"
