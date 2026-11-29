@@ -13,8 +13,10 @@ vi.mock("@tanstack/react-db", async (original) => ({
   useLiveQuery: () => ({
     data: fixture.members,
     isLoading: fixture.syncing,
-    isPersistedReady: true,
-    isError: false,
+    isReady: !fixture.syncing,
+    isLoadingError: false,
+    isCrashed: false,
+    isSyncError: false,
   }),
 }));
 vi.mock("./useCurrentUser", () => ({
@@ -31,7 +33,7 @@ beforeEach(() => {
 
 it("defers a non-membership decision until the current user's row can arrive", () => {
   const { result, rerender } = renderHook(() => useChannelAccess(channel));
-  expect(result.current.isLoading).toBe(false);
+  expect(result.current.isLoading).toBe(true);
   expect(result.current.isMembershipPending).toBe(true);
   expect(result.current.canRead).toBe(false);
   fixture.members = [...fixture.members, { user_id: "me", channel_id: "private" }];

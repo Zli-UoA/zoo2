@@ -115,16 +115,15 @@ describe("useLinkedMessageRows", () => {
   /** チャンネルの `messages` の同期が、再試行できない失敗（4xx など）で止まった状態にする。 */
   function failSource(bundle: ReturnType<typeof wrapper>["bundle"]) {
     const source = bundle.messages(channelId) as unknown as {
-      _lifecycle: { markError(error: Error): void };
+      _lifecycle: { fail(error: unknown): void };
     };
-    source._lifecycle.markError(new Error("403"));
+    source._lifecycle.fail(new Error("403"));
   }
 
   it("同期に失敗した問い合わせは、描画のたびに作り直さない", async () => {
     // ライブラリが、失敗した問い合わせごとに出すログ。
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const { wrapper: Wrapper, bundle } = wrapper();
-    failSource(bundle);
     let renders = 0;
     const { result, rerender } = renderHook(
       () => {
@@ -134,12 +133,15 @@ describe("useLinkedMessageRows", () => {
       { wrapper: Wrapper },
     );
     const first = result.current.collection;
+    await waitFor(() => expect(result.current.data?.length).toBe(1));
+    // RC では ready 後の同期失敗は行を残し、health / isSyncError に出る。
+    failSource(bundle);
     for (let i = 0; i < 5; i += 1) rerender();
     await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
     // 描き直しは、頼んだ回数（と、状態の通知）だけで、繰り返し続けない。
     expect(renders).toBeLessThan(12);
     expect(logged.mock.calls.length).toBeLessThanOrEqual(1);
-    expect(result.current.isError).toBe(true);
+    expect(result.current.isSyncError).toBe(true);
     expect(result.current.collection).toBe(first);
   });
 
@@ -162,12 +164,13 @@ describe("useLinkedMessageRows", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { wrapper: Wrapper, bundle } = wrapper();
     const source = bundle.messages(channelId);
-    failSource(bundle);
     const first = renderHook(() => useLinkedMessageRows(channelId, messageId), {
       wrapper: Wrapper,
     });
     const failed = first.result.current.collection!;
-    expect(failed.status).toBe("error");
+    await waitFor(() => expect(first.result.current.data?.length).toBe(1));
+    failSource(bundle);
+    await waitFor(() => expect(first.result.current.isSyncError).toBe(true));
     first.unmount();
     // 片付け（購読者がいなくなったあとの GC）。
     await failed.cleanup();
@@ -178,7 +181,7 @@ describe("useLinkedMessageRows", () => {
     });
     const recreated = again.result.current.collection!;
     expect(recreated).not.toBe(failed);
-    expect(again.result.current.isError).toBe(true);
+    await waitFor(() => expect(again.result.current.isSyncError).toBe(true));
     again.unmount();
     await recreated.cleanup();
     await source.cleanup();

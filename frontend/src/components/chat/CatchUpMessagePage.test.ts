@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   messages: [] as Array<{ id: string; user_id: string; created_at: string }>,
   feedLoading: false,
   feedError: false,
+  feedInitialSyncLoading: false,
   isOnline: true,
   reactions: [] as MessageReactionRow[],
   reactionsLoading: false,
@@ -41,8 +42,9 @@ vi.mock("../../hooks/useRealtime", () => ({
   useMessageFeed: () => ({
     data: mocks.messages,
     isLoading: mocks.feedLoading,
-    isError: mocks.feedError,
-    isInitialSyncLoading: false,
+    isLoadingError: mocks.feedError,
+    isCrashed: false,
+    isInitialSyncLoading: mocks.feedInitialSyncLoading,
     hasOlder: mocks.hasOlder,
     isLoadingOlder: false,
     loadOlder: mocks.loadOlder,
@@ -51,7 +53,8 @@ vi.mock("../../hooks/useRealtime", () => ({
   useMessageReactions: () => ({
     data: mocks.reactions,
     isLoading: mocks.reactionsLoading,
-    isError: mocks.reactionsError,
+    isLoadingError: mocks.reactionsError,
+    isCrashed: false,
   }),
 }));
 vi.mock("../../lib/electric/collections-context", () => ({
@@ -127,6 +130,7 @@ afterEach(() => {
   mocks.messages = [];
   mocks.feedLoading = false;
   mocks.feedError = false;
+  mocks.feedInitialSyncLoading = false;
   mocks.isOnline = true;
   mocks.reactions = [];
   mocks.reactionsLoading = false;
@@ -291,6 +295,31 @@ it("adds and toggles reactions via ReactionPicker without moving the read bounda
   });
   expect(mocks.deleteReaction).toHaveBeenCalledWith("r-own");
   expect(onBoundaryMessage).toHaveBeenCalledTimes(1);
+});
+
+it("保存済み行が見えているだけでは既読境界を固定しない", () => {
+  mocks.messages = [message("m1", "2026-01-01T10:00:00Z"), message("m2", "2026-01-01T10:05:00Z")];
+  mocks.feedInitialSyncLoading = true;
+  const onBoundaryMessage = vi.fn();
+  const view = render(
+    createElement(CatchUpMessagePage, {
+      channelId: "c1",
+      firstUnreadAt: null,
+      onBoundaryMessage,
+    }),
+  );
+  // 表示する行はあるが、Shape の初回同期が済んでいないので境界は確定しない。
+  expect(onBoundaryMessage).not.toHaveBeenCalled();
+
+  mocks.feedInitialSyncLoading = false;
+  view.rerender(
+    createElement(CatchUpMessagePage, {
+      channelId: "c1",
+      firstUnreadAt: null,
+      onBoundaryMessage,
+    }),
+  );
+  expect(onBoundaryMessage).toHaveBeenCalledWith("m2", expect.any(Number));
 });
 
 it("keeps the boundary at the newest message shown when the page opened", async () => {

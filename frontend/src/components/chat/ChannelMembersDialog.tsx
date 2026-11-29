@@ -364,7 +364,7 @@ function ChannelMembersContent({ channel }: { channel: ChannelRow }) {
             {!membersQuery.isLoading && members.length === 0 ? (
               <p className="px-2 py-3 text-xs text-muted-foreground">{t("members.empty")}</p>
             ) : null}
-            {membersQuery.isError ? (
+            {membersQuery.isLoadingError || membersQuery.isCrashed ? (
               <p className="px-2 py-3 text-xs text-destructive">{t("members.loadError")}</p>
             ) : null}
           </div>
@@ -414,7 +414,7 @@ function ChannelMembersContent({ channel }: { channel: ChannelRow }) {
                       <li role="presentation" className="px-2 py-1.5 text-xs text-muted-foreground">
                         {t("members.usersLoading")}
                       </li>
-                    ) : usersQuery.isError ? (
+                    ) : usersQuery.isLoadingError || usersQuery.isCrashed ? (
                       <li role="presentation" className="px-2 py-1.5 text-xs text-destructive">
                         {t("members.usersError")}
                       </li>

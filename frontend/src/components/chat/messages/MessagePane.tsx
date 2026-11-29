@@ -233,7 +233,7 @@ export function MessagePane({
   const commandSuggestions = useChannelCommands(channelId, currentUserId);
   const { isOnline } = useOfflineStatus();
   const typing = useTyping(channelId, null, !readOnly && isMember && !!currentUserId);
-  const { error, errorCause, setError, run, isPending: isWritePending } = useWriteRunner();
+  const { error, errorCause, setError, run, isPending: isWritePending } = useWriteRunner(channelId);
 
   const { threadRootId, openThread, closeThread } = useShell();
   const threadQuery = useThreadFeed(channelId, threadRootId);
@@ -490,7 +490,12 @@ export function MessagePane({
   // 論理削除なら、返信が残っていることを利用者に伝えてから閉じる。親は、メイン一覧の範囲とは関係なく、
   // ID で取る。取得が終わるまでは判断しない。
   useEffect(() => {
-    if (!threadRootId || threadRootQuery.isLoading || threadRootQuery.isError) {
+    if (
+      !threadRootId ||
+      threadRootQuery.isLoading ||
+      threadRootQuery.isLoadingError ||
+      threadRootQuery.isCrashed
+    ) {
       return;
     }
     if (threadRootRow && !threadRootRow.deleted_at) return;
@@ -505,7 +510,8 @@ export function MessagePane({
     threadRootId,
     threadRootRow,
     threadRootQuery.isLoading,
-    threadRootQuery.isError,
+    threadRootQuery.isLoadingError,
+    threadRootQuery.isCrashed,
     deletedRootForTarget,
     resolvedTargetId,
     targetQuery.isLoading,
@@ -1062,8 +1068,9 @@ export function MessagePane({
         <section className="relative flex h-full min-h-0">
           <div className="flex min-w-0 flex-1 flex-col">
             {channelReactions.isError ||
-            messagesQuery.isError ||
-            messagesQuery.persistedStatus === "error" ? (
+            messagesQuery.isLoadingError ||
+            messagesQuery.isCrashed ||
+            messagesQuery.isSyncError ? (
               <div
                 role="status"
                 className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b px-4 py-2"
@@ -1071,7 +1078,8 @@ export function MessagePane({
                 {channelReactions.isError ? (
                   <span className="text-xs text-destructive">{t("reactions.fetchError")}</span>
                 ) : null}
-                {messagesQuery.isError ? (
+                {/* 同期が失敗しても保存済みの行は隠さない。RC の health は query.isSyncError に出る。 */}
+                {messagesQuery.isLoadingError || messagesQuery.isSyncError ? (
                   <span
                     className={
                       feed.length > 0 ? "text-xs text-muted-foreground" : "text-xs text-destructive"
@@ -1080,7 +1088,7 @@ export function MessagePane({
                     {feed.length > 0 ? t("offline.cached") : t("messages.fetchError")}
                   </span>
                 ) : null}
-                {messagesQuery.persistedStatus === "error" ? (
+                {messagesQuery.isCrashed ? (
                   <span className="text-xs text-destructive">
                     {t("offline.persistenceErrorTitle")}
                   </span>
@@ -1095,7 +1103,7 @@ export function MessagePane({
               messages={feed}
               isWritePending={isWritePending}
               isLoading={messagesQuery.isLoading}
-              isError={messagesQuery.isError}
+              isError={messagesQuery.isLoadingError || messagesQuery.isCrashed}
               currentUserId={readOnly ? null : currentUserId}
               viewerId={isMember ? currentUserId : null}
               canModerate={canModerate}
@@ -1218,7 +1226,7 @@ export function MessagePane({
                 })()
               }
               isLoading={threadQuery.isLoading}
-              isError={threadQuery.isError}
+              isError={threadQuery.isLoadingError || threadQuery.isCrashed}
               currentUserId={readOnly || threadIsArchived || !threadRoot ? null : currentUserId}
               viewerId={currentUserId}
               mentionUserId={isMember ? currentUserId : null}
@@ -1258,9 +1266,12 @@ export function MessagePane({
               onRetry={() => window.location.reload()}
               onClose={closeThread}
             />
-          ) : threadRootId && (threadRootQuery.isLoading || threadRootQuery.isError) ? (
+          ) : threadRootId &&
+            (threadRootQuery.isLoading ||
+              threadRootQuery.isLoadingError ||
+              threadRootQuery.isCrashed) ? (
             <ThreadPaneStatus
-              isError={!!threadRootQuery.isError}
+              isError={!!(threadRootQuery.isLoadingError || threadRootQuery.isCrashed)}
               onRetry={() => window.location.reload()}
               onClose={closeThread}
             />
