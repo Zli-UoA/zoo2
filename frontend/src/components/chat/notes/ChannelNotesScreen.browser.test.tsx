@@ -119,6 +119,81 @@ function waitForMockedResponse(
   return { promise, dispose };
 }
 
+interface FetchCall {
+  method: string;
+  url: string;
+  signal: AbortSignal | null;
+  /** fetch の失敗、または応答本文の読み取り完了まで解決しない。 */
+  done: Promise<void>;
+}
+
+/**
+ * クライアント側の fetch を観測する。MSW のハンドラーが応答を返したかではなく、
+ * ページが応答本文を読み終えたか、中断されたかを待てるようにする。
+ * スパイは afterEach の vi.restoreAllMocks() で戻す。
+ */
+function spyFetch(): FetchCall[] {
+  const calls: FetchCall[] = [];
+  const original = globalThis.fetch;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : null);
+    let settle!: () => void;
+    const done = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    calls.push({
+      method: request.method.toUpperCase(),
+      url: request.url,
+      signal: signal ?? null,
+      done,
+    });
+    let response: Response;
+    try {
+      response = await original(input, init);
+    } catch (error) {
+      settle();
+      throw error;
+    }
+    if (!response.body) {
+      await Promise.resolve();
+      settle();
+      return response;
+    }
+    // 本文の読み取りまでを完了とみなす。中断された読み取りも reject で終わる。
+    return new Proxy(response, {
+      get(target, property) {
+        if (property === "text" || property === "json") {
+          return async () => {
+            try {
+              return property === "text" ? await target.text() : await target.json();
+            } finally {
+              settle();
+            }
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as Response;
+  });
+  return calls;
+}
+
+/** fetch のクライアント側完了を act 内で待ち、保留中の React 更新を流す。 */
+async function settleFetch(call: FetchCall) {
+  await act(async () => {
+    await call.done;
+  });
+  await flushUpdates();
+}
+
+/** 保存完了後は編集画面が閉じてから、保存した本文を確かめる。 */
+async function expectSavedBody(text: string) {
+  await waitFor(() => expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull());
+  expect(await screen.findByText(text)).toBeVisible();
+}
+
 function renderNotes(
   overrides: Partial<ComponentProps<typeof ChannelNotesScreen>> = {},
 ): ReturnType<typeof render> & { props: ComponentProps<typeof ChannelNotesScreen> } {
@@ -273,6 +348,33 @@ it("reloads from the first page when the page cursor becomes stale", async () =>
   expect(firstPageRequests).toBe(2);
 });
 
+it("does not announce a load-more reload when the first page retry fails", async () => {
+  let firstPageRequests = 0;
+  let secondPageRequests = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", ({ request }) => {
+      const url = new URL(request.url);
+      if (!url.searchParams.get("after")) {
+        firstPageRequests += 1;
+        if (firstPageRequests >= 2) return new HttpResponse(null, { status: 503 });
+        return envelope(Array.from({ length: 50 }, (_, index) => summary(index)));
+      }
+      secondPageRequests += 1;
+      return new HttpResponse(null, { status: 409 });
+    }),
+  );
+
+  renderNotes();
+  await screen.findByRole("button", { name: "Note 0" });
+  await userEvent.click(screen.getByRole("button", { name: "さらに読み込む" }));
+
+  const alert = await screen.findByRole("alert");
+  expect(within(alert).getByText("ノートを読み込めませんでした。")).toBeVisible();
+  expect(screen.queryByText("一覧が更新されたため、先頭から読み込み直しました。")).toBeNull();
+  expect(secondPageRequests).toBe(1);
+  expect(firstPageRequests).toBe(2);
+});
+
 it("saves a new note once with the raw title and keeps a FEFF title visible", async () => {
   const posts: Array<{ title: string; content: string }> = [];
   let release!: () => void;
@@ -296,17 +398,17 @@ it("saves a new note once with the raw title and keeps a FEFF title visible", as
   await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "\uFEFF");
   await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Created body");
   const save = screen.getByRole("button", { name: "保存" });
-  fireEvent.click(save);
-  fireEvent.click(save);
-
   try {
+    fireEvent.click(save);
+    fireEvent.click(save);
+
     await waitFor(() => expect(posts).toHaveLength(1));
     expect(posts[0]).toEqual({ title: "\uFEFF", content: "Created body" });
     expect((save as HTMLButtonElement).disabled).toBe(true);
   } finally {
     release();
   }
-  expect(await screen.findByText("Created body")).toBeVisible();
+  await expectSavedBody("Created body");
   const contentRegion = screen.getByRole("region", { name: "ノート本文" });
   expect(within(contentRegion).getByRole("heading").textContent).toBe("\uFEFF");
 });
@@ -366,7 +468,7 @@ it("keeps a draft after an unknown create result and only resends on request", a
 
   await userEvent.click(screen.getByRole("button", { name: "重複を承知で再送" }));
   await waitFor(() => expect(posts).toBe(2));
-  expect(await screen.findByText("Draft body")).toBeVisible();
+  await expectSavedBody("Draft body");
 });
 
 it("drops the deleted list and a delayed deleted body when membership is lost", async () => {
@@ -375,30 +477,37 @@ it("drops the deleted list and a delayed deleted body when membership is lost", 
   const pending = new Promise<void>((resolve) => {
     release = resolve;
   });
-  let deletedBodyRequests = 0;
+  const calls = spyFetch();
   mockServer.use(
     http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
     http.get("*/api/channels/:channelId/notes/deleted", () => envelope([deletedSummary("del-1")])),
     http.get("*/api/channels/:channelId/notes/deleted/:noteId", async () => {
-      deletedBodyRequests += 1;
       await pending;
       return envelope(deletedBody("del-1", "Deleted body"));
     }),
   );
 
   const view = renderNotes();
-  await userEvent.click(await screen.findByRole("button", { name: "削除済み" }));
-  await userEvent.click(await screen.findByRole("button", { name: /Deleted del-1/ }));
-  await waitFor(() => expect(deletedBodyRequests).toBe(1));
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: "削除済み" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Deleted del-1/ }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.url.endsWith("/notes/deleted/del-1"))).toHaveLength(1),
+    );
+    const deletedBodyCall = calls.find((call) => call.url.endsWith("/notes/deleted/del-1"))!;
 
-  updateProps(view, { isMember: false, canWrite: false });
-  expect(await screen.findByRole("button", { name: "Note 0" })).toBeVisible();
-  expect(screen.queryByRole("button", { name: /Deleted del-1/ })).toBeNull();
-  expect(screen.queryByRole("button", { name: "削除済み" })).toBeNull();
+    updateProps(view, { isMember: false, canWrite: false });
+    expect(await screen.findByRole("button", { name: "Note 0" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Deleted del-1/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "削除済み" })).toBeNull();
 
-  release();
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(screen.queryByText("Deleted body")).toBeNull();
+    await waitFor(() => expect(deletedBodyCall.signal?.aborted).toBe(true));
+    release();
+    await settleFetch(deletedBodyCall);
+    expect(screen.queryByText("Deleted body")).toBeNull();
+  } finally {
+    release();
+  }
 });
 
 it("removes deleted content in the same commit when membership is lost", async () => {
@@ -467,7 +576,7 @@ it("keeps a conflicted draft and overwrites only after explicit confirmation", a
   expect(patches).toHaveLength(1);
 
   await userEvent.click(screen.getByRole("button", { name: "この下書きで上書き保存" }));
-  expect(await screen.findByText("Draft body")).toBeVisible();
+  await expectSavedBody("Draft body");
   expect(patches).toHaveLength(2);
   expect(patches[1]).toEqual({ title: "Note 0", content: "Draft body", version: 2 });
 });
@@ -509,7 +618,7 @@ it("offers saving as a new note when an edit 404 is confirmed as deleted", async
   await userEvent.click(screen.getByRole("button", { name: "新規ノートとして保存" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]).toEqual({ title: "Note 0", content: "Draft body" });
-  expect(await screen.findByText("Draft body")).toBeVisible();
+  await expectSavedBody("Draft body");
 });
 
 it("resends a deleted edit as a new note after an unknown create", async () => {
@@ -566,9 +675,70 @@ it("resends a deleted edit as a new note after an unknown create", async () => {
   expect(posts).toBe(1);
   await userEvent.click(resend);
 
-  expect(await screen.findByText("Draft body")).toBeVisible();
+  await expectSavedBody("Draft body");
   expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull();
   expect(posts).toBe(2);
+});
+
+it("aborts the deleted check and keeps the draft when membership is lost mid-save", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const calls = spyFetch();
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
+    http.get("*/api/channels/:channelId/notes/:noteId", () =>
+      envelope(noteBody("note-0", "Base body", { title: "Note 0" })),
+    ),
+    http.patch(
+      "*/api/channels/:channelId/notes/:noteId",
+      () => new HttpResponse(null, { status: 404 }),
+    ),
+    http.get("*/api/channels/:channelId/notes/deleted/:noteId", async () => {
+      await pending;
+      return envelope(deletedBody("note-0", "Base body"));
+    }),
+  );
+
+  const view = renderNotes();
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
+    await userEvent.click(await screen.findByRole("button", { name: "編集" }));
+    const textarea = screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement;
+    await userEvent.clear(textarea);
+    await userEvent.type(textarea, "Draft body");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() =>
+      expect(calls.filter((call) => call.url.endsWith("/notes/deleted/note-0"))).toHaveLength(1),
+    );
+    const confirmCall = calls.find((call) => call.url.endsWith("/notes/deleted/note-0"))!;
+
+    updateProps(view, { isMember: false, canWrite: false });
+    await waitFor(() => expect(confirmCall.signal?.aborted).toBe(true));
+
+    release();
+    await settleFetch(confirmCall);
+
+    expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Draft body");
+    expect(screen.getByRole("button", { name: "キャンセル" })).not.toBeDisabled();
+    expect(
+      screen.getByText("書き込み権限がなくなりました。下書きはこの画面に残っています。"),
+    ).toBeVisible();
+    // 書き込み権限だけを戻しても、中断済みの削除確認結果は適用されていない。
+    updateProps(view, { isMember: false, canWrite: true });
+    await waitFor(() =>
+      expect(
+        screen.queryByText("書き込み権限がなくなりました。下書きはこの画面に残っています。"),
+      ).toBeNull(),
+    );
+    expect(
+      screen.queryByText("編集中のノートは削除されました。新規ノートとして保存できます。"),
+    ).toBeNull();
+  } finally {
+    release();
+  }
 });
 
 it("keeps the editor data locked while a save is in flight", async () => {
@@ -615,7 +785,7 @@ it("keeps the editor data locked while a save is in flight", async () => {
   } finally {
     release();
   }
-  expect(await screen.findByText("Draft body")).toBeVisible();
+  await expectSavedBody("Draft body");
 });
 
 it("keeps a saving editor locked when write access drops and returns before the request completes", async () => {
@@ -673,8 +843,7 @@ it("keeps a saving editor locked when write access drops and returns before the 
     expect(content).toHaveValue("Draft body");
 
     release();
-    await waitFor(() => expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull());
-    expect(screen.getByText("Draft body")).toBeVisible();
+    await expectSavedBody("Draft body");
   } finally {
     release();
   }
@@ -796,15 +965,13 @@ it("shows the UTC restore deadline, reads a deleted body, and opens the restored
 });
 
 it("refreshes both lists and avoids claiming a reason when restore returns 404", async () => {
-  const lists = { active: 0, deleted: 0 };
+  const calls = spyFetch();
+  let deletedRequests = 0;
   mockServer.use(
-    http.get("*/api/channels/:channelId/notes", () => {
-      lists.active += 1;
-      return envelope([summary(0)]);
-    }),
+    http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
     http.get("*/api/channels/:channelId/notes/deleted", () => {
-      lists.deleted += 1;
-      return envelope(lists.deleted === 1 ? [deletedSummary("del-1")] : []);
+      deletedRequests += 1;
+      return envelope(deletedRequests === 1 ? [deletedSummary("del-1")] : []);
     }),
     http.post(
       "*/api/channels/:channelId/notes/:noteId/restore",
@@ -821,9 +988,22 @@ it("refreshes both lists and avoids claiming a reason when restore returns 404",
       "復元できませんでした。期限切れか、既に復元・削除された可能性があります。",
     ),
   ).toBeVisible();
-  await waitFor(() => expect(lists.active).toBeGreaterThanOrEqual(2));
-  await waitFor(() => expect(lists.deleted).toBeGreaterThanOrEqual(2));
-  expect(screen.queryByRole("button", { name: /Deleted del-1/ })).toBeNull();
+  await waitFor(() => expect(screen.queryByRole("button", { name: /Deleted del-1/ })).toBeNull());
+  await waitFor(() =>
+    expect(
+      calls.filter(
+        (call) =>
+          call.method === "GET" && new URL(call.url).pathname.endsWith("/notes"),
+      ).length,
+    ).toBeGreaterThanOrEqual(2),
+  );
+  const activeRefresh = calls
+    .filter(
+      (call) =>
+        call.method === "GET" && new URL(call.url).pathname.endsWith("/notes"),
+    )
+    .at(-1)!;
+  await settleFetch(activeRefresh);
 });
 
 it.each(["success", "404"] as const)(
@@ -833,15 +1013,17 @@ it.each(["success", "404"] as const)(
     const pending = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const listRequests = { active: 0, deleted: 0 };
+    const calls = spyFetch();
+    let deletedListRequests = 0;
     mockServer.use(
-      http.get("*/api/channels/:channelId/notes", () => {
-        listRequests.active += 1;
-        return envelope([summary(0)]);
-      }),
+      http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
       http.get("*/api/channels/:channelId/notes/deleted", () => {
-        listRequests.deleted += 1;
-        return envelope([deletedSummary("del-1"), deletedSummary("del-2")]);
+        deletedListRequests += 1;
+        return envelope(
+          deletedListRequests >= 2
+            ? [deletedSummary("del-2")]
+            : [deletedSummary("del-1"), deletedSummary("del-2")],
+        );
       }),
       http.get("*/api/channels/:channelId/notes/deleted/:noteId", ({ params }) =>
         envelope(
@@ -872,11 +1054,22 @@ it.each(["success", "404"] as const)(
       expect(await screen.findByText("Second body")).toBeVisible();
 
       release();
-      // 復元応答後は両一覧の再取得が完了するまで待ち、その後に選択が
-      // 切り替わっていないことを見る。
-      await waitFor(() => expect(listRequests.active).toBeGreaterThanOrEqual(2));
-      await waitFor(() => expect(listRequests.deleted).toBeGreaterThanOrEqual(2));
+      // 復元応答後は有効一覧の再取得がクライアント側で終わるまで待ち、その後に
+      // 選択が切り替わっていないことを見る。
+      await waitFor(() =>
+        expect(
+          calls.filter((call) => call.method === "GET" && call.url.endsWith("/notes?limit=50")),
+        ).toHaveLength(2),
+      );
+      const activeRefresh = calls.filter(
+        (call) => call.method === "GET" && call.url.endsWith("/notes?limit=50"),
+      )[1]!;
+      await settleFetch(activeRefresh);
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: /Deleted del-1/ })).toBeNull(),
+      );
       expect(screen.getByText("Second body")).toBeVisible();
+      expect(screen.getByRole("button", { name: /Deleted del-2/ })).toBeVisible();
       expect(screen.queryByText("Restored body")).toBeNull();
     } finally {
       release();
@@ -904,6 +1097,8 @@ it("handles the restore capacity limit", async () => {
 });
 
 it("collects every page for reorder and saves the expected and new ids", async () => {
+  const expectedIds = Array.from({ length: 52 }, (_, index) => `note-${index}`);
+  const movedIds = ["note-1", "note-0", ...expectedIds.slice(2)];
   const firstPage = Array.from({ length: 50 }, (_, index) => summary(index));
   const secondPage = [summary(50), summary(51)];
   let pageOneRequests = 0;
@@ -944,9 +1139,8 @@ it("collects every page for reorder and saves the expected and new ids", async (
 
   expect(await screen.findByText("並び順を保存しました。")).toBeVisible();
   expect(reorderBodies).toHaveLength(1);
-  expect(reorderBodies[0]!.expected_note_ids).toHaveLength(52);
-  expect(reorderBodies[0]!.expected_note_ids.slice(0, 3)).toEqual(["note-0", "note-1", "note-2"]);
-  expect(reorderBodies[0]!.note_ids.slice(0, 3)).toEqual(["note-1", "note-0", "note-2"]);
+  expect(reorderBodies[0]!.expected_note_ids).toEqual(expectedIds);
+  expect(reorderBodies[0]!.note_ids).toEqual(movedIds);
 });
 
 it("reorders by dragging on desktop and saves the dropped order", async () => {
@@ -1081,41 +1275,46 @@ it("keeps a new reorder loading when a discarded save returns 409", async () => 
   await userEvent.click(reorderButton);
   await screen.findByText("1. Note 0");
   await userEvent.click(screen.getByRole("button", { name: "下へ移動: Note 0" }));
-  await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
-  await waitFor(() => expect(patches).toBe(1));
-
-  await userEvent.click(screen.getByRole("button", { name: "新規ノート" }));
-  expect(confirm).toHaveBeenCalled();
-  expect(screen.queryByText("1. Note 0")).toBeNull();
-
-  await userEvent.click(screen.getByRole("button", { name: "並べ替え" }));
-  await waitFor(() => expect(listRequests).toBe(3));
-
-  const patchResponded = waitForMockedResponse("PATCH", "/notes/order");
   try {
-    releaseSave();
-    await patchResponded.promise;
-  } finally {
-    patchResponded.dispose();
-  }
-  await flushUpdates();
-  // 破棄した保存の 409 は再取得を始めず、新しい並べ替えの取得を中断しない。
-  expect(listRequests).toBe(3);
-  expect(
-    screen.queryByText(
-      "他の参加者が並び順を変更しました。最新の順序を表示しました。もう一度並べ替えて保存してください。",
-    ),
-  ).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
+    await waitFor(() => expect(patches).toBe(1));
 
-  releaseReorderLoad();
-  expect(await screen.findByText("1. Note 0")).toBeVisible();
-  expect(screen.queryByText("並べ替えの準備でノートを読み込めませんでした。")).toBeNull();
-  expect(listRequests).toBe(3);
-  // 破棄した保存の後始末が、新しい並べ替えの保存ロックを残さない。
-  await userEvent.click(screen.getByRole("button", { name: "下へ移動: Note 0" }));
-  await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
-  expect(await screen.findByText("並び順を保存しました。")).toBeVisible();
-  expect(patches).toBe(2);
+    await userEvent.click(screen.getByRole("button", { name: "新規ノート" }));
+    expect(confirm).toHaveBeenCalled();
+    expect(screen.queryByText("1. Note 0")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "並べ替え" }));
+    await waitFor(() => expect(listRequests).toBe(3));
+
+    const patchResponded = waitForMockedResponse("PATCH", "/notes/order");
+    try {
+      releaseSave();
+      await patchResponded.promise;
+    } finally {
+      patchResponded.dispose();
+    }
+    await flushUpdates();
+    // 破棄した保存の 409 は再取得を始めず、新しい並べ替えの取得を中断しない。
+    expect(listRequests).toBe(3);
+    expect(
+      screen.queryByText(
+        "他の参加者が並び順を変更しました。最新の順序を表示しました。もう一度並べ替えて保存してください。",
+      ),
+    ).toBeNull();
+
+    releaseReorderLoad();
+    expect(await screen.findByText("1. Note 0")).toBeVisible();
+    expect(screen.queryByText("並べ替えの準備でノートを読み込めませんでした。")).toBeNull();
+    expect(listRequests).toBe(3);
+    // 破棄した保存の後始末が、新しい並べ替えの保存ロックを残さない。
+    await userEvent.click(screen.getByRole("button", { name: "下へ移動: Note 0" }));
+    await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
+    expect(await screen.findByText("並び順を保存しました。")).toBeVisible();
+    expect(patches).toBe(2);
+  } finally {
+    releaseSave();
+    releaseReorderLoad();
+  }
 });
 
 it("keeps reorder when the new-note discard is cancelled and closes it on confirmation", async () => {
@@ -1150,45 +1349,49 @@ it("clears an in-flight reorder load on session reset and keeps controls usable"
   const pending = new Promise<void>((resolve) => {
     release = resolve;
   });
+  const calls = spyFetch();
+  const listCalls = () =>
+    calls.filter((call) => call.method === "GET" && call.url.endsWith("/notes?limit=50"));
   let listRequests = 0;
-  let staleListSettled = false;
   mockServer.use(
     http.get("*/api/channels/:channelId/notes", async () => {
       listRequests += 1;
       // 2 回目は並べ替え準備の全ページ取得。セッションリセット後まで保留する。
-      if (listRequests === 2) {
-        await pending;
-        staleListSettled = true;
-      }
+      if (listRequests === 2) await pending;
       return envelope([summary(0), summary(1)]);
     }),
   );
 
   const view = renderNotes();
-  const reorderButton = await screen.findByRole("button", { name: "並べ替え" });
-  await waitFor(() => expect(reorderButton).not.toBeDisabled());
-  await userEvent.click(reorderButton);
-  await waitFor(() => expect(listRequests).toBe(2));
-  expect(screen.getByRole("button", { name: "新規ノート" })).toBeDisabled();
+  try {
+    const reorderButton = await screen.findByRole("button", { name: "並べ替え" });
+    await waitFor(() => expect(reorderButton).not.toBeDisabled());
+    await userEvent.click(reorderButton);
+    await waitFor(() => expect(listCalls()).toHaveLength(2));
+    const reorderLoad = listCalls()[1]!;
+    expect(screen.getByRole("button", { name: "新規ノート" })).toBeDisabled();
 
-  updateProps(view, { canRead: false });
-  expect(screen.getByRole("alert")).toHaveTextContent(
-    "このチャンネルのノートを閲覧する権限がなくなりました。",
-  );
+    updateProps(view, { canRead: false });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "このチャンネルのノートを閲覧する権限がなくなりました。",
+    );
 
-  updateProps(view, { canRead: true });
-  const newNote = await screen.findByRole("button", { name: "新規ノート" });
-  await waitFor(() => expect(newNote).not.toBeDisabled());
-  expect(screen.getByRole("button", { name: "並べ替え" })).not.toBeDisabled();
+    updateProps(view, { canRead: true });
+    const newNote = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(newNote).not.toBeDisabled());
+    expect(screen.getByRole("button", { name: "並べ替え" })).not.toBeDisabled();
 
-  release();
-  await waitFor(() => expect(staleListSettled).toBe(true));
-  await flushUpdates();
-  expect(screen.queryByText("1. Note 0")).toBeNull();
+    await waitFor(() => expect(reorderLoad.signal?.aborted).toBe(true));
+    release();
+    await settleFetch(reorderLoad);
+    expect(screen.queryByText("1. Note 0")).toBeNull();
 
-  // 古い要求のロックが残っていないので、もう一度並べ替えを開始できる。
-  await userEvent.click(screen.getByRole("button", { name: "並べ替え" }));
-  expect(await screen.findByText("1. Note 0")).toBeVisible();
+    // 古い要求のロックが残っていないので、もう一度並べ替えを開始できる。
+    await userEvent.click(screen.getByRole("button", { name: "並べ替え" }));
+    expect(await screen.findByText("1. Note 0")).toBeVisible();
+  } finally {
+    release();
+  }
 });
 
 it("releases the delete lock on session reset so the note can be deleted again", async () => {
@@ -1196,8 +1399,8 @@ it("releases the delete lock on session reset so the note can be deleted again",
   const pending = new Promise<void>((resolve) => {
     release = resolve;
   });
+  const calls = spyFetch();
   let deletes = 0;
-  let staleDeleteSettled = false;
   mockServer.use(
     http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
     http.get("*/api/channels/:channelId/notes/:noteId", () =>
@@ -1205,41 +1408,43 @@ it("releases the delete lock on session reset so the note can be deleted again",
     ),
     http.delete("*/api/channels/:channelId/notes/:noteId", async () => {
       deletes += 1;
-      if (deletes === 1) {
-        await pending;
-        staleDeleteSettled = true;
-      }
+      if (deletes === 1) await pending;
       return envelope({ deleted: true });
     }),
   );
 
   const view = renderNotes();
-  await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
-  expect(await screen.findByText("Base body")).toBeVisible();
-  await userEvent.click(screen.getByRole("button", { name: "削除" }));
-  let dialog = await screen.findByRole("alertdialog");
-  await userEvent.click(within(dialog).getByRole("button", { name: "削除" }));
-  await waitFor(() => expect(deletes).toBe(1));
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
+    expect(await screen.findByText("Base body")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "削除" }));
+    let dialog = await screen.findByRole("alertdialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "削除" }));
+    await waitFor(() => expect(deletes).toBe(1));
+    const staleDelete = calls.find((call) => call.method === "DELETE")!;
 
-  updateProps(view, { canRead: false });
-  expect(screen.getByRole("alert")).toHaveTextContent(
-    "このチャンネルのノートを閲覧する権限がなくなりました。",
-  );
+    updateProps(view, { canRead: false });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "このチャンネルのノートを閲覧する権限がなくなりました。",
+    );
 
-  updateProps(view, { canRead: true });
-  await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
-  expect(await screen.findByText("Base body")).toBeVisible();
-  await userEvent.click(screen.getByRole("button", { name: "削除" }));
-  dialog = await screen.findByRole("alertdialog");
-  await userEvent.click(within(dialog).getByRole("button", { name: "削除" }));
-  await waitFor(() => expect(deletes).toBe(2));
-  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    updateProps(view, { canRead: true });
+    await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
+    expect(await screen.findByText("Base body")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "削除" }));
+    dialog = await screen.findByRole("alertdialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: "削除" }));
+    await waitFor(() => expect(deletes).toBe(2));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 
-  release();
-  await waitFor(() => expect(staleDeleteSettled).toBe(true));
-  await flushUpdates();
-  expect(screen.queryByRole("alertdialog")).toBeNull();
-  expect(screen.getByRole("button", { name: "Note 0" })).toBeVisible();
+    // 中断されずに届いた古い DELETE は、応答本文の読み取り完了まで待ってから見る。
+    release();
+    await settleFetch(staleDelete);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Note 0" })).toBeVisible();
+  } finally {
+    release();
+  }
 });
 
 it("checks the list with a preserved draft after an unknown create on a narrow screen", async () => {
@@ -1248,6 +1453,9 @@ it("checks the list with a preserved draft after an unknown create on a narrow s
   const pending = new Promise<void>((resolve) => {
     release = resolve;
   });
+  const calls = spyFetch();
+  const listCalls = () =>
+    calls.filter((call) => call.method === "GET" && call.url.endsWith("/notes?limit=50"));
   let listRequests = 0;
   let posts = 0;
   mockServer.use(
@@ -1266,43 +1474,49 @@ it("checks the list with a preserved draft after an unknown create on a narrow s
   );
 
   renderNotes();
-  const newNote = await screen.findByRole("button", { name: "新規ノート" });
-  await waitFor(() => expect(newNote).not.toBeDisabled());
-  await userEvent.click(newNote);
-  await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
-  await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
-  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+  try {
+    const newNote = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(newNote).not.toBeDisabled());
+    await userEvent.click(newNote);
+    await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+    await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
 
-  const content = screen.getByRole("region", { name: "ノート本文" });
-  expect(
-    await within(content).findByText(
-      "作成結果を確認できませんでした。一覧でノートを確認しています…",
-    ),
-  ).toBeVisible();
-  await waitFor(() => expect(listRequests).toBe(2));
-  expect(screen.getByRole("button", { name: "重複を承知で再送" })).toBeDisabled();
+    const content = screen.getByRole("region", { name: "ノート本文" });
+    expect(
+      await within(content).findByText(
+        "作成結果を確認できませんでした。一覧でノートを確認しています…",
+      ),
+    ).toBeVisible();
+    await waitFor(() => expect(listCalls()).toHaveLength(2));
+    const listCheck = listCalls()[1]!;
+    expect(screen.getByRole("button", { name: "重複を承知で再送" })).toBeDisabled();
 
-  await userEvent.click(screen.getByRole("button", { name: "下書きを残したまま一覧を確認" }));
-  expect(screen.queryByRole("textbox", { name: "タイトル" })).toBeNull();
-  expect(
-    screen.getByText("下書きはこの画面に残っています。一覧で作成結果を確認できます。"),
-  ).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "下書きを残したまま一覧を確認" }));
+    expect(screen.queryByRole("textbox", { name: "タイトル" })).toBeNull();
+    expect(
+      screen.getByText("下書きはこの画面に残っています。一覧で作成結果を確認できます。"),
+    ).toBeVisible();
 
-  await userEvent.click(screen.getByRole("button", { name: "下書きに戻る" }));
-  expect(screen.getByRole("textbox", { name: "タイトル" })).toHaveValue("Runbook");
-  expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Draft body");
+    await userEvent.click(screen.getByRole("button", { name: "下書きに戻る" }));
+    expect(screen.getByRole("textbox", { name: "タイトル" })).toHaveValue("Runbook");
+    expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Draft body");
 
-  release();
-  expect(
-    await screen.findByText(
-      "作成結果を確認できませんでした。自動では再送しません。一覧を再取得しました。",
-    ),
-  ).toBeVisible();
-  const resend = screen.getByRole("button", { name: "重複を承知で再送" });
-  await waitFor(() => expect(resend).not.toBeDisabled());
-  await userEvent.click(resend);
-  expect(await screen.findByText("Draft body")).toBeVisible();
-  expect(posts).toBe(2);
+    release();
+    await settleFetch(listCheck);
+    expect(
+      await screen.findByText(
+        "作成結果を確認できませんでした。自動では再送しません。一覧を再取得しました。",
+      ),
+    ).toBeVisible();
+    const resend = screen.getByRole("button", { name: "重複を承知で再送" });
+    await waitFor(() => expect(resend).not.toBeDisabled());
+    await userEvent.click(resend);
+    await expectSavedBody("Draft body");
+    expect(posts).toBe(2);
+  } finally {
+    release();
+  }
 });
 
 it("cancels a draft while an unknown-create list check is pending", async () => {
@@ -1311,6 +1525,9 @@ it("cancels a draft while an unknown-create list check is pending", async () => 
   const pendingCheck = new Promise<void>((resolve) => {
     releaseCheck = resolve;
   });
+  const calls = spyFetch();
+  const listCalls = () =>
+    calls.filter((call) => call.method === "GET" && call.url.endsWith("/notes?limit=50"));
   let listRequests = 0;
   mockServer.use(
     http.get("*/api/channels/:channelId/notes", async () => {
@@ -1323,28 +1540,33 @@ it("cancels a draft while an unknown-create list check is pending", async () => 
   );
 
   renderNotes();
-  const newNote = await screen.findByRole("button", { name: "新規ノート" });
-  await waitFor(() => expect(newNote).not.toBeDisabled());
-  await userEvent.click(newNote);
-  await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
-  await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
-  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+  try {
+    const newNote = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(newNote).not.toBeDisabled());
+    await userEvent.click(newNote);
+    await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+    await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
 
-  const content = screen.getByRole("region", { name: "ノート本文" });
-  expect(
-    await within(content).findByText(
-      "作成結果を確認できませんでした。一覧でノートを確認しています…",
-    ),
-  ).toBeVisible();
-  await waitFor(() => expect(listRequests).toBe(2));
-  // 一覧の確認中でも保存のロックは解放され、確認ダイアログを経て閉じられる。
-  await userEvent.click(screen.getByRole("button", { name: "キャンセル" }));
-  expect(confirm).toHaveBeenCalledTimes(1);
-  expect(screen.queryByRole("textbox", { name: "タイトル" })).toBeNull();
+    const content = screen.getByRole("region", { name: "ノート本文" });
+    expect(
+      await within(content).findByText(
+        "作成結果を確認できませんでした。一覧でノートを確認しています…",
+      ),
+    ).toBeVisible();
+    await waitFor(() => expect(listCalls()).toHaveLength(2));
+    const listCheck = listCalls()[1]!;
+    // 一覧の確認中でも保存のロックは解放され、確認ダイアログを経て閉じられる。
+    await userEvent.click(screen.getByRole("button", { name: "キャンセル" }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("textbox", { name: "タイトル" })).toBeNull();
 
-  releaseCheck();
-  await flushUpdates();
-  expect(screen.queryByRole("textbox", { name: "タイトル" })).toBeNull();
+    releaseCheck();
+    await settleFetch(listCheck);
+    expect(screen.queryByRole("textbox", { name: "タイトル" })).toBeNull();
+  } finally {
+    releaseCheck();
+  }
 });
 
 it("keeps resend disabled when the post-create list refresh fails and unlocks it on retry", async () => {
@@ -1393,7 +1615,7 @@ it("keeps resend disabled when the post-create list refresh fails and unlocks it
   const resend = screen.getByRole("button", { name: "重複を承知で再送" });
   await waitFor(() => expect(resend).not.toBeDisabled());
   await userEvent.click(resend);
-  expect(await screen.findByText("Draft body")).toBeVisible();
+  await expectSavedBody("Draft body");
   expect(posts).toBe(2);
 });
 
@@ -1465,7 +1687,7 @@ it("falls back to an explicit retry when a superseding list refresh fails", asyn
     const resend = screen.getByRole("button", { name: "重複を承知で再送" });
     await waitFor(() => expect(resend).not.toBeDisabled());
     await userEvent.click(resend);
-    expect(await screen.findByText("Draft body")).toBeVisible();
+    await expectSavedBody("Draft body");
     expect(posts).toBe(2);
   } finally {
     releaseFirstCheck();
@@ -1530,7 +1752,7 @@ it("validates the draft before overwriting the latest version", async () => {
   await userEvent.click(screen.getByRole("button", { name: "この下書きで上書き保存" }));
   await waitFor(() => expect(patches).toHaveLength(2));
   expect(patches[1]).toEqual({ title: "Overwritten", content: "Draft body", version: 2 });
-  expect(await screen.findByText("Draft body")).toBeVisible();
+  await expectSavedBody("Draft body");
 });
 
 it("keeps saved content when a silent detail refresh started before the edit returns stale data", async () => {
@@ -1538,16 +1760,15 @@ it("keeps saved content when a silent detail refresh started before the edit ret
   const pending = new Promise<void>((resolve) => {
     release = resolve;
   });
+  const calls = spyFetch();
+  const detailCalls = () =>
+    calls.filter((call) => call.method === "GET" && call.url.endsWith("/notes/note-0"));
   let detailRequests = 0;
-  let staleDetailSettled = false;
   mockServer.use(
     http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
     http.get("*/api/channels/:channelId/notes/:noteId", async () => {
       detailRequests += 1;
-      if (detailRequests > 1) {
-        await pending;
-        staleDetailSettled = true;
-      }
+      if (detailRequests > 1) await pending;
       return envelope(noteBody("note-0", "Version 1 body", { title: "Note 0" }));
     }),
     http.patch("*/api/channels/:channelId/notes/:noteId", async ({ request }) => {
@@ -1571,19 +1792,19 @@ it("keeps saved content when a silent detail refresh started before the edit ret
     act(() => {
       document.dispatchEvent(new Event("visibilitychange"));
     });
-    await waitFor(() => expect(detailRequests).toBe(2));
+    await waitFor(() => expect(detailCalls()).toHaveLength(2));
+    const staleDetail = detailCalls()[1]!;
 
     await userEvent.click(screen.getByRole("button", { name: "編集" }));
     const content = screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement;
     await userEvent.clear(content);
     await userEvent.type(content, "Version 2 body");
     await userEvent.click(screen.getByRole("button", { name: "保存" }));
-    await waitFor(() => expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull());
-    expect(screen.getByText("Version 2 body")).toBeVisible();
+    await expectSavedBody("Version 2 body");
 
+    await waitFor(() => expect(staleDetail.signal?.aborted).toBe(true));
     release();
-    await waitFor(() => expect(staleDetailSettled).toBe(true));
-    await flushUpdates();
+    await settleFetch(staleDetail);
     expect(screen.getByText("Version 2 body")).toBeVisible();
     expect(screen.queryByText("Version 1 body")).toBeNull();
   } finally {
@@ -1601,13 +1822,12 @@ it("ignores a delayed deleted body after a successful restore", async () => {
   const pending = new Promise<void>((resolve) => {
     release = resolve;
   });
-  let staleBodySettled = false;
+  const calls = spyFetch();
   mockServer.use(
     http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
     http.get("*/api/channels/:channelId/notes/deleted", () => envelope([deletedSummary("del-1")])),
     http.get("*/api/channels/:channelId/notes/deleted/:noteId", async () => {
       await pending;
-      staleBodySettled = true;
       return envelope(deletedBody("del-1", "Deleted body"));
     }),
     http.post("*/api/channels/:channelId/notes/:noteId/restore", () =>
@@ -1616,16 +1836,24 @@ it("ignores a delayed deleted body after a successful restore", async () => {
   );
 
   renderNotes();
-  await userEvent.click(await screen.findByRole("button", { name: "削除済み" }));
-  await userEvent.click(await screen.findByRole("button", { name: /Deleted del-1/ }));
-  await userEvent.click(screen.getByRole("button", { name: "復元" }));
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: "削除済み" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Deleted del-1/ }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.url.endsWith("/notes/deleted/del-1"))).toHaveLength(1),
+    );
+    const deletedBodyCall = calls.find((call) => call.url.endsWith("/notes/deleted/del-1"))!;
+    await userEvent.click(screen.getByRole("button", { name: "復元" }));
 
-  expect(await screen.findByText("Restored body")).toBeVisible();
-  release();
-  await waitFor(() => expect(staleBodySettled).toBe(true));
-  await flushUpdates();
-  expect(screen.getByText("Restored body")).toBeVisible();
-  expect(screen.queryByText("Deleted body")).toBeNull();
+    expect(await screen.findByText("Restored body")).toBeVisible();
+    await waitFor(() => expect(deletedBodyCall.signal?.aborted).toBe(true));
+    release();
+    await settleFetch(deletedBodyCall);
+    expect(screen.getByText("Restored body")).toBeVisible();
+    expect(screen.queryByText("Deleted body")).toBeNull();
+  } finally {
+    release();
+  }
 });
 
 it("does not show a deleted body that arrives after a restore 404", async () => {
@@ -1633,13 +1861,12 @@ it("does not show a deleted body that arrives after a restore 404", async () => 
   const pendingBody = new Promise<void>((resolve) => {
     releaseBody = resolve;
   });
-  let staleBodySettled = false;
+  const calls = spyFetch();
   mockServer.use(
     http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
     http.get("*/api/channels/:channelId/notes/deleted", () => envelope([deletedSummary("del-1")])),
     http.get("*/api/channels/:channelId/notes/deleted/:noteId", async () => {
       await pendingBody;
-      staleBodySettled = true;
       return envelope(deletedBody("del-1", "Deleted body"));
     }),
     http.post(
@@ -1649,20 +1876,28 @@ it("does not show a deleted body that arrives after a restore 404", async () => 
   );
 
   renderNotes();
-  await userEvent.click(await screen.findByRole("button", { name: "削除済み" }));
-  await userEvent.click(await screen.findByRole("button", { name: /Deleted del-1/ }));
-  await userEvent.click(screen.getByRole("button", { name: "復元" }));
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: "削除済み" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Deleted del-1/ }));
+    await waitFor(() =>
+      expect(calls.filter((call) => call.url.endsWith("/notes/deleted/del-1"))).toHaveLength(1),
+    );
+    const deletedBodyCall = calls.find((call) => call.url.endsWith("/notes/deleted/del-1"))!;
+    await userEvent.click(screen.getByRole("button", { name: "復元" }));
 
-  expect(
-    await screen.findByText(
-      "復元できませんでした。期限切れか、既に復元・削除された可能性があります。",
-    ),
-  ).toBeVisible();
+    expect(
+      await screen.findByText(
+        "復元できませんでした。期限切れか、既に復元・削除された可能性があります。",
+      ),
+    ).toBeVisible();
 
-  releaseBody();
-  await waitFor(() => expect(staleBodySettled).toBe(true));
-  await flushUpdates();
-  expect(screen.queryByText("Deleted body")).toBeNull();
+    await waitFor(() => expect(deletedBodyCall.signal?.aborted).toBe(true));
+    releaseBody();
+    await settleFetch(deletedBodyCall);
+    expect(screen.queryByText("Deleted body")).toBeNull();
+  } finally {
+    releaseBody();
+  }
 });
 
 it("keeps a reorder 409 reload from reopening the screen after switching to deleted", async () => {
@@ -1671,16 +1906,15 @@ it("keeps a reorder 409 reload from reopening the screen after switching to dele
   const pending = new Promise<void>((resolve) => {
     release = resolve;
   });
+  const calls = spyFetch();
+  const listCalls = () =>
+    calls.filter((call) => call.method === "GET" && call.url.endsWith("/notes?limit=50"));
   let listRequests = 0;
-  let staleReloadSettled = false;
   mockServer.use(
     http.get("*/api/channels/:channelId/notes", async () => {
       listRequests += 1;
       // 3 回目は保存 409 後の最新順の再取得。画面を閉じた後まで保留する。
-      if (listRequests === 3) {
-        await pending;
-        staleReloadSettled = true;
-      }
+      if (listRequests === 3) await pending;
       return envelope([summary(0), summary(1), summary(2)]);
     }),
     http.get("*/api/channels/:channelId/notes/deleted", () => envelope([deletedSummary("del-1")])),
@@ -1691,27 +1925,32 @@ it("keeps a reorder 409 reload from reopening the screen after switching to dele
   );
 
   renderNotes();
-  const reorderButton = await screen.findByRole("button", { name: "並べ替え" });
-  await waitFor(() => expect(reorderButton).not.toBeDisabled());
-  await userEvent.click(reorderButton);
-  await screen.findByText("1. Note 0");
-  await userEvent.click(screen.getByRole("button", { name: "下へ移動: Note 0" }));
-  await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
-  await waitFor(() => expect(listRequests).toBe(3));
+  try {
+    const reorderButton = await screen.findByRole("button", { name: "並べ替え" });
+    await waitFor(() => expect(reorderButton).not.toBeDisabled());
+    await userEvent.click(reorderButton);
+    await screen.findByText("1. Note 0");
+    await userEvent.click(screen.getByRole("button", { name: "下へ移動: Note 0" }));
+    await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
+    await waitFor(() => expect(listCalls()).toHaveLength(3));
+    const staleReload = listCalls()[2]!;
 
-  await userEvent.click(screen.getByRole("button", { name: "削除済み" }));
-  expect(confirm).toHaveBeenCalled();
-  expect(await screen.findByRole("button", { name: /Deleted del-1/ })).toBeVisible();
-  expect(screen.queryByText("1. Note 0")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "削除済み" }));
+    expect(confirm).toHaveBeenCalled();
+    expect(await screen.findByRole("button", { name: /Deleted del-1/ })).toBeVisible();
+    expect(screen.queryByText("1. Note 0")).toBeNull();
 
-  release();
-  await waitFor(() => expect(staleReloadSettled).toBe(true));
-  await flushUpdates();
-  expect(screen.queryByText(/1\. Note/)).toBeNull();
-  expect(
-    screen.queryByText(
-      "他の参加者が並び順を変更しました。最新の順序を表示しました。もう一度並べ替えて保存してください。",
-    ),
-  ).toBeNull();
-  expect(screen.getByRole("button", { name: /Deleted del-1/ })).toBeVisible();
+    await waitFor(() => expect(staleReload.signal?.aborted).toBe(true));
+    release();
+    await settleFetch(staleReload);
+    expect(screen.queryByText(/1\. Note/)).toBeNull();
+    expect(
+      screen.queryByText(
+        "他の参加者が並び順を変更しました。最新の順序を表示しました。もう一度並べ替えて保存してください。",
+      ),
+    ).toBeNull();
+    expect(screen.getByRole("button", { name: /Deleted del-1/ })).toBeVisible();
+  } finally {
+    release();
+  }
 });

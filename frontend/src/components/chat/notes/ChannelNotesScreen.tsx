@@ -271,6 +271,7 @@ export function ChannelNotesScreen({
   const activeController = useRef<AbortController | null>(null);
   const deletedController = useRef<AbortController | null>(null);
   const detailController = useRef<AbortController | null>(null);
+  const deletedConfirmController = useRef<AbortController | null>(null);
   const reorderController = useRef<AbortController | null>(null);
   const reorderRequest = useRef(0);
   const dragIndex = useRef<number | null>(null);
@@ -285,10 +286,12 @@ export function ChannelNotesScreen({
     activeController.current?.abort();
     deletedController.current?.abort();
     detailController.current?.abort();
+    deletedConfirmController.current?.abort();
     reorderController.current?.abort();
     activeController.current = null;
     deletedController.current = null;
     detailController.current = null;
+    deletedConfirmController.current = null;
     reorderController.current = null;
   }, []);
 
@@ -319,6 +322,8 @@ export function ChannelNotesScreen({
     setRestoringId(null);
     detailRequest.current += 1;
     detailController.current?.abort();
+    deletedConfirmController.current?.abort();
+    deletedConfirmController.current = null;
   }, [closeReorder]);
 
   const resetSession = useCallback(
@@ -385,7 +390,11 @@ export function ChannelNotesScreen({
   const isCurrent = (epoch: number) => epoch === sessionEpoch.current;
 
   const loadActive = useCallback(
-    async (mode: "reset" | "more", attempt = 0): Promise<void> => {
+    async (
+      mode: "reset" | "more",
+      attempt = 0,
+      onReadyNotice?: NoteNoticeSuffix,
+    ): Promise<void> => {
       if (!canReadRef.current) return;
       const epoch = sessionEpoch.current;
       const request = ++activeRequest.current;
@@ -427,17 +436,20 @@ export function ChannelNotesScreen({
         }));
         // 作成結果不明の下書きを残したまま一覧を取り直したら、確認完了として再送を許す。
         // 確認中の遷移はここに集約し、作成側は一覧の取得を待たない。
-        if (
+        const confirmUnknownCreate =
           mode === "reset" &&
-          editorRef.current?.unknownCreate &&
-          editorRef.current.unknownCreate !== "ready"
-        ) {
+          Boolean(editorRef.current?.unknownCreate) &&
+          editorRef.current?.unknownCreate !== "ready";
+        if (confirmUnknownCreate) {
           setEditor((previous) =>
             previous?.unknownCreate && previous.unknownCreate !== "ready"
               ? { ...previous, unknownCreate: "ready" }
               : previous,
           );
           setNotice({ tone: "error", key: "createUnknown" });
+        } else if (onReadyNotice) {
+          // 先頭からの取り直しが成功してから、元の操作の案内を出す。
+          setNotice({ tone: "info", key: onReadyNotice });
         }
         return;
       } catch (error) {
@@ -446,8 +458,7 @@ export function ChannelNotesScreen({
         if (mode === "more" && apiStatus(error) === 409 && attempt < 2) {
           // 前ページ取得後に並び・構成が変わった。位置カーソルでは続きを特定できないため、
           // 先頭から取り直す（有限回）。古い操作は自動で適用し直さない。
-          setNotice({ tone: "info", key: "loadMoreConflict" });
-          return loadActive("reset", attempt + 1);
+          return loadActive("reset", attempt + 1, "loadMoreConflict");
         }
         if (mode === "reset") {
           setActive((previous) => ({
@@ -631,6 +642,13 @@ export function ChannelNotesScreen({
     setDeleted(emptyList());
     deletedRequest.current += 1;
     deletedController.current?.abort();
+    deletedConfirmController.current?.abort();
+    deletedConfirmController.current = null;
+    // 削除済み本文の確認結果が届かなくなるため、新規ノートとして保存できる印も外す。
+    // 下書き自体は閲覧権限が残る間そのまま保持する。
+    setEditor((previous) =>
+      previous?.deletedSource ? { ...previous, deletedSource: null } : previous,
+    );
     if (selectionRef.current?.kind === "deleted") {
       setSelection(null);
       setDetail(null);
@@ -911,15 +929,46 @@ export function ChannelNotesScreen({
 
   async function confirmDeletedDuringEdit(noteId: string) {
     const epoch = sessionEpoch.current;
-    try {
-      const deletedNote = await api.getDeleted(channelId, noteId);
-      if (!isCurrent(epoch)) return;
+    if (!isMemberRef.current) {
+      // 参加状態を失うと削除済み本文は読めない。確認済みにせず、下書きだけ残す。
       setEditor((previous) =>
         previous
           ? {
               ...previous,
               saving: false,
-              error: canWriteRef.current ? null : "writePermissionLost",
+              error: canWriteRef.current ? "notFoundUnconfirmed" : null,
+              writeLost: !canWriteRef.current,
+            }
+          : previous,
+      );
+      void loadActive("reset");
+      return;
+    }
+    const controller = new AbortController();
+    deletedConfirmController.current?.abort();
+    deletedConfirmController.current = controller;
+    try {
+      const deletedNote = await api.getDeleted(channelId, noteId, { signal: controller.signal });
+      if (!isCurrent(epoch)) return;
+      if (controller.signal.aborted || !isMemberRef.current) {
+        setEditor((previous) =>
+          previous
+            ? {
+                ...previous,
+                saving: false,
+                error: !isMemberRef.current && canWriteRef.current ? "notFoundUnconfirmed" : null,
+                writeLost: !canWriteRef.current,
+              }
+            : previous,
+        );
+        return;
+      }
+      setEditor((previous) =>
+        previous
+          ? {
+              ...previous,
+              saving: false,
+              error: null,
               deletedSource: deletedNote,
               writeLost: !canWriteRef.current,
             }
@@ -927,6 +976,20 @@ export function ChannelNotesScreen({
       );
     } catch (error) {
       if (!isCurrent(epoch)) return;
+      if (controller.signal.aborted || !isMemberRef.current) {
+        // 中断された確認の失敗は、削除済みと確定していない。下書きは残す。
+        setEditor((previous) =>
+          previous
+            ? {
+                ...previous,
+                saving: false,
+                error: !isMemberRef.current && canWriteRef.current ? "notFoundUnconfirmed" : null,
+                writeLost: !canWriteRef.current,
+              }
+            : previous,
+        );
+        return;
+      }
       const status = apiStatus(error);
       setEditor((previous) =>
         previous
@@ -943,6 +1006,10 @@ export function ChannelNotesScreen({
             }
           : previous,
       );
+    } finally {
+      if (deletedConfirmController.current === controller) {
+        deletedConfirmController.current = null;
+      }
     }
     void loadActive("reset");
   }
