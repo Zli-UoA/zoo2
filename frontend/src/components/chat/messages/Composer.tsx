@@ -239,13 +239,15 @@ export function Composer({
   // タッチ端末には Ctrl / Cmd が無いため、キーボードショートカットを案内しない。
   const isTouch = useMediaQuery("(hover: none)");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const { filterInput, finalizeText, resetBypassed } = useMunhwaoInputFilter(textareaRef, {
-    onRestore: (restored) => {
-      draftVersion.current++;
-      setValue(restored);
-      onTyping?.(restored.trim().length > 0);
-    },
-  });
+  const { filterInput, finalizeText, snapshotBypassed, restoreBypassed, resetBypassed } =
+    useMunhwaoInputFilter(textareaRef, {
+      maxLength: 40000,
+      onRestore: (restored) => {
+        draftVersion.current++;
+        setValue(restored);
+        onTyping?.(restored.trim().length > 0);
+      },
+    });
   const listRef = useRef<HTMLUListElement>(null);
   // Apply the suggestion caret during commit, before another input event can
   // arrive. A deferred animation frame can move it into newly typed text.
@@ -425,6 +427,7 @@ export function Composer({
       (content === `/${selectedCommand.name}` || content.startsWith(`/${selectedCommand.name} `))
         ? selectedCommand.app_id
         : undefined;
+    const restoreBypassedSources = snapshotBypassed();
     setAttachmentError(null);
     setSelectedCommand(null);
     setValue("");
@@ -445,7 +448,10 @@ export function Composer({
       sent = false;
     }
     if (!sent) {
-      if (draftVersion.current === version) setSelectedCommand(selectedCommand);
+      if (draftVersion.current === version) {
+        setSelectedCommand(selectedCommand);
+        restoreBypassed(restoreBypassedSources);
+      }
       // 失敗時は下書きを戻す。ただし待っている間に次の入力を始めていたら邪魔しない。
       setValue((current) => (current.length > 0 ? current : content));
       updateDrafts([...draftsRef.current, ...restoreDrafts]);

@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import {
   applyMunhwaoFilter,
   formatMunhwaoPairs,
+  revertMunhwaoConversion,
   type MunhwaoFilterOptions,
   type MunhwaoFilterResult,
 } from "../lib/i18n/munhwaoFilter";
@@ -48,6 +49,7 @@ export function useMunhwaoInputFilter(
   const pendingCaretRef = useRef<number | null>(null);
   const bypassedSourcesRef = useRef<Set<string>>(new Set());
   const draftTokenRef = useRef(0);
+  const activeUndoRef = useRef<UndoContext | null>(null);
   const onRestoreRef = useRef(hookOptions.onRestore);
   onRestoreRef.current = hookOptions.onRestore;
 
@@ -63,6 +65,13 @@ export function useMunhwaoInputFilter(
     element.setSelectionRange(position, position);
   });
 
+  const dismissActiveUndo = useCallback(() => {
+    if (activeUndoRef.current) {
+      activeUndoRef.current = null;
+      toast.dismiss(MUNHWAO_TOAST_ID);
+    }
+  }, []);
+
   const notify = useCallback(
     (result: MunhwaoFilterResult, undo?: UndoContext) => {
       if (result.replacements.length === 0) return;
@@ -70,28 +79,33 @@ export function useMunhwaoInputFilter(
       const otherReplacements = result.replacements.filter((item) => item.notice !== "oppa");
 
       const capturedToken = draftTokenRef.current;
+      const canUndo = Boolean(undo && onRestoreRef.current);
+      activeUndoRef.current = canUndo && undo ? undo : null;
+
       const action =
-        undo && onRestoreRef.current
+        canUndo && undo
           ? {
               label: t("munhwaoFilter.undo"),
               onClick: () => {
                 if (draftTokenRef.current !== capturedToken) return;
                 const restore = onRestoreRef.current;
                 if (!restore) return;
+                const currentValue = textareaRef?.current?.value ?? undo.convertedValue;
+                const reverted = revertMunhwaoConversion(
+                  currentValue,
+                  undo.previousValue,
+                  undo.convertedValue,
+                );
                 for (const source of undo.sources) {
                   bypassedSourcesRef.current.add(source);
                 }
-                const currentValue = textareaRef?.current?.value;
-                const nextValue =
-                  currentValue && currentValue.startsWith(undo.convertedValue)
-                    ? undo.previousValue + currentValue.slice(undo.convertedValue.length)
-                    : undo.previousValue;
-                if (textareaRef) {
-                  pendingCaretRef.current =
-                    currentValue === undo.convertedValue ? undo.previousCaret : nextValue.length;
-                }
-                restore(nextValue);
+                activeUndoRef.current = null;
                 toast.dismiss(MUNHWAO_TOAST_ID);
+                if (reverted === null) return;
+                if (textareaRef && currentValue === undo.convertedValue) {
+                  pendingCaretRef.current = undo.previousCaret;
+                }
+                restore(reverted);
               },
             }
           : undefined;
@@ -137,10 +151,19 @@ export function useMunhwaoInputFilter(
           convertedValue: result.value,
           sources: result.replacements.map((item) => item.source),
         });
+      } else if (
+        activeUndoRef.current &&
+        revertMunhwaoConversion(
+          text,
+          activeUndoRef.current.previousValue,
+          activeUndoRef.current.convertedValue,
+        ) === null
+      ) {
+        dismissActiveUndo();
       }
       return result;
     },
-    [enabled, maxLength, notify, textareaRef],
+    [dismissActiveUndo, enabled, maxLength, notify, textareaRef],
   );
 
   const finalizeText = useCallback(
@@ -159,10 +182,19 @@ export function useMunhwaoInputFilter(
     [enabled, maxLength, notify],
   );
 
+  const snapshotBypassed = useCallback((): string[] => [...bypassedSourcesRef.current], []);
+
+  const restoreBypassed = useCallback((sources: readonly string[]) => {
+    for (const source of sources) {
+      bypassedSourcesRef.current.add(source);
+    }
+  }, []);
+
   const resetBypassed = useCallback(() => {
     draftTokenRef.current++;
     bypassedSourcesRef.current.clear();
-  }, []);
+    dismissActiveUndo();
+  }, [dismissActiveUndo]);
 
-  return { enabled, filterInput, finalizeText, resetBypassed };
+  return { enabled, filterInput, finalizeText, snapshotBypassed, restoreBypassed, resetBypassed };
 }

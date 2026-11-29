@@ -310,7 +310,7 @@ const HANGUL_SYLLABLE_RE = /[가-힣]/;
 const BACKTICK_RE = /(?<!\\)`+/g;
 const LEADING_COMMAND_RE = /^\/[^\s]*/;
 const URL_START_RE = /https?:\/\//g;
-const URL_STOP_CHAR_RE = /[\s<>[\]{}"'（）「」『』《》、。！？]/;
+const URL_STOP_CHAR_RE = /[\s<>[\]{}"'「」『』《》、。！？]/;
 const URL_TRAILING_PUNCT_RE = /[.,!?;:]/;
 // Keep opener boundaries aligned with mentions.ts and composerSuggestions.ts (including full-width （).
 const MENTION_RE =
@@ -351,23 +351,35 @@ function isWordBoundary(text: string, index: number, finalize: boolean): boolean
   return !WORD_CHAR_RE.test(text[index]!);
 }
 
-/** Scan URLs while keeping balanced parentheses inside paths (e.g. Wikipedia links). */
+/** Scan URLs while keeping balanced half-width `()` and full-width `（）` parentheses in paths. */
 function collectUrlRanges(text: string, ranges: TextRange[]): void {
   for (const match of text.matchAll(URL_START_RE)) {
     const start = match.index;
     let end = start + match[0].length;
-    let parenDepth = 0;
+    let asciiParenDepth = 0;
+    let fullwidthParenDepth = 0;
     while (end < text.length) {
       const ch = text[end]!;
       if (URL_STOP_CHAR_RE.test(ch)) break;
       if (ch === "(") {
-        parenDepth++;
+        asciiParenDepth++;
         end++;
         continue;
       }
       if (ch === ")") {
-        if (parenDepth === 0) break;
-        parenDepth--;
+        if (asciiParenDepth === 0) break;
+        asciiParenDepth--;
+        end++;
+        continue;
+      }
+      if (ch === "（") {
+        fullwidthParenDepth++;
+        end++;
+        continue;
+      }
+      if (ch === "）") {
+        if (fullwidthParenDepth === 0) break;
+        fullwidthParenDepth--;
         end++;
         continue;
       }
@@ -624,4 +636,53 @@ export function formatMunhwaoPairs(
   }
   if (pairs.length <= maxPairs) return pairs.join(", ");
   return `${pairs.slice(0, maxPairs).join(", ")} (+${pairs.length - maxPairs})`;
+}
+
+/**
+ * Safely revert a previous conversion inside `currentValue` without discarding edits the user
+ * made before or after the converted segment. Returns `null` when the converted segment can no
+ * longer be located unambiguously so user edits are never overwritten.
+ */
+export function revertMunhwaoConversion(
+  currentValue: string,
+  previousValue: string,
+  convertedValue: string,
+): string | null {
+  if (currentValue === convertedValue) {
+    return previousValue;
+  }
+  if (currentValue.startsWith(convertedValue)) {
+    return previousValue + currentValue.slice(convertedValue.length);
+  }
+  if (currentValue.endsWith(convertedValue)) {
+    return currentValue.slice(0, currentValue.length - convertedValue.length) + previousValue;
+  }
+
+  let prefixLen = 0;
+  const minLen = Math.min(previousValue.length, convertedValue.length);
+  while (prefixLen < minLen && previousValue[prefixLen] === convertedValue[prefixLen]) {
+    prefixLen++;
+  }
+  let suffixLen = 0;
+  while (
+    suffixLen < minLen - prefixLen &&
+    previousValue[previousValue.length - 1 - suffixLen] ===
+      convertedValue[convertedValue.length - 1 - suffixLen]
+  ) {
+    suffixLen++;
+  }
+
+  const rawSegment = previousValue.slice(prefixLen, previousValue.length - suffixLen);
+  const convertedSegment = convertedValue.slice(prefixLen, convertedValue.length - suffixLen);
+  if (!convertedSegment) return null;
+
+  const firstIndex = currentValue.indexOf(convertedSegment);
+  if (firstIndex === -1 || currentValue.indexOf(convertedSegment, firstIndex + 1) !== -1) {
+    return null;
+  }
+  return (
+    currentValue.slice(0, firstIndex) +
+    rawSegment +
+    currentValue.slice(firstIndex + convertedSegment.length)
+  );
 }

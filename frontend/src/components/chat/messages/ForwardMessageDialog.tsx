@@ -129,6 +129,7 @@ export function ForwardMessageDialog({
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
   const { filterInput, finalizeText, resetBypassed } = useMunhwaoInputFilter(commentInputRef, {
+    maxLength: 40000,
     onRestore: setComment,
   });
   const listboxId = useId();

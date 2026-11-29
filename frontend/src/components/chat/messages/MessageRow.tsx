@@ -236,6 +236,7 @@ function MessageEditForm({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
   const { filterInput, finalizeText, resetBypassed } = useMunhwaoInputFilter(textareaRef, {
+    maxLength: 40000,
     onRestore: onEditingTextChange,
   });
 

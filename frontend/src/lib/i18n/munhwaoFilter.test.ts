@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { applyMunhwaoFilter, formatMunhwaoPairs, MUNHWAO_RULES } from "./munhwaoFilter";
+import {
+  applyMunhwaoFilter,
+  formatMunhwaoPairs,
+  MUNHWAO_RULES,
+  revertMunhwaoConversion,
+} from "./munhwaoFilter";
 import { isMunhwaoFilterEnabled, setMunhwaoFilterEnabled } from "./munhwaoFilterPreference";
 
 describe("applyMunhwaoFilter", () => {
@@ -102,6 +107,12 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("https://ko.wikipedia.org/wiki/문서(서버) ", 39).value).toBe(
       "https://ko.wikipedia.org/wiki/문서(서버) ",
     );
+    expect(applyMunhwaoFilter("https://ko.wikipedia.org/wiki/문서（서버） ", 39).value).toBe(
+      "https://ko.wikipedia.org/wiki/문서（서버） ",
+    );
+    expect(applyMunhwaoFilter("（https://example.com/파일） 서버 ", 31).value).toBe(
+      "（https://example.com/파일） 봉사기 ",
+    );
     expect(
       applyMunhwaoFilter("[아이스크림](https://ko.wikipedia.org/wiki/문서(서버))", 46, {
         finalize: true,
@@ -192,5 +203,17 @@ describe("munhwaoFilterPreference", () => {
     expect(isMunhwaoFilterEnabled()).toBe(false);
     setMunhwaoFilterEnabled(true);
     expect(isMunhwaoFilterEnabled()).toBe(true);
+  });
+});
+
+describe("revertMunhwaoConversion", () => {
+  it("preserves user edits made before or after the converted segment", () => {
+    expect(revertMunhwaoConversion("과일단물 ", "주스 ", "과일단물 ")).toBe("주스 ");
+    expect(revertMunhwaoConversion("과일단물 마시자", "주스 ", "과일단물 ")).toBe("주스 마시자");
+    expect(revertMunhwaoConversion("오늘 과일단물 ", "주스 ", "과일단물 ")).toBe("오늘 주스 ");
+    expect(revertMunhwaoConversion("오늘 과일단물 마시자", "주스 ", "과일단물 ")).toBe(
+      "오늘 주스 마시자",
+    );
+    expect(revertMunhwaoConversion("오늘 커피 마시자", "주스 ", "과일단물 ")).toBeNull();
   });
 });

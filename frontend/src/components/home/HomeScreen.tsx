@@ -210,6 +210,9 @@ function HomeScreenContent({
     maxLength: 40000,
     onRestore: setEditText,
   });
+  useEffect(() => {
+    resetEditBypassed();
+  }, [editingId, resetEditBypassed]);
   const handleEditTextChange = (
     element: HTMLTextAreaElement,
     isComposing: boolean,
