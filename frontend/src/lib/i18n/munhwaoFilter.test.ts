@@ -52,8 +52,54 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("파일다운로드했습니다.", 11).value).toBe("화일내리적재했습니다.");
     expect(applyMunhwaoFilter("답장한메시지", 6, { finalize: true }).value).toBe("회답한통보문");
     expect(applyMunhwaoFilter("연결한서버에 ", 7).value).toBe("련결한봉사기에 ");
-    expect(applyMunhwaoFilter("재연결됩니다.", 7).value).toBe("재련결됩니다.");
+    expect(applyMunhwaoFilter("이미지파일 ", 6).value).toBe("화상화일 ");
+    expect(applyMunhwaoFilter("메모리카드 ", 6).value).toBe("기억장치카드 ");
     expect(applyMunhwaoFilter("팝업창 ", 4).value).toBe("돌출창 ");
+    expect(applyMunhwaoFilter("통보문메시지통보문 ", 10).value).toBe("통보문통보문통보문 ");
+  });
+
+  it("waits when inserting a word mid-sentence while the caret is still inside the token", () => {
+    let draft = "확인해줘 부탁해";
+    for (const [inserted, expectedValue, expectedCaret] of [
+      ["채", "채확인해줘 부탁해", 1],
+      ["채널", "채널확인해줘 부탁해", 2],
+      ["채널을", "채널을확인해줘 부탁해", 3],
+      ["채널을 ", "통로를 확인해줘 부탁해", 4],
+    ] as const) {
+      const next = `${inserted}${draft}`;
+      const res = applyMunhwaoFilter(next, inserted.length);
+      expect(res.value).toBe(expectedValue);
+      expect(res.caret).toBe(expectedCaret);
+    }
+
+    draft = "보내줘 고마워";
+    for (const [inserted, expectedValue, expectedCaret] of [
+      ["메시지", "메시지보내줘 고마워", 3],
+      ["메시지를", "메시지를보내줘 고마워", 4],
+      ["메시지를 ", "통보문을 보내줘 고마워", 5],
+    ] as const) {
+      const next = `${inserted}${draft}`;
+      const res = applyMunhwaoFilter(next, inserted.length);
+      expect(res.value).toBe(expectedValue);
+      expect(res.caret).toBe(expectedCaret);
+    }
+  });
+
+  it("adjusts past-tense and contracted copula endings and avoids ungrammatical batchim mismatches", () => {
+    expect(applyMunhwaoFilter("메시지였다.", 6).value).toBe("통보문이었다.");
+    expect(applyMunhwaoFilter("메시지였어 ", 6).value).toBe("통보문이었어 ");
+    expect(applyMunhwaoFilter("메시지였어요.", 7).value).toBe("통보문이었어요.");
+    expect(applyMunhwaoFilter("메시지였습니다.", 8).value).toBe("통보문이었습니다.");
+    expect(applyMunhwaoFilter("이미지였다.", 6).value).toBe("화상이었다.");
+    expect(applyMunhwaoFilter("채널이었다.", 6).value).toBe("통로였다.");
+    expect(applyMunhwaoFilter("메시지면 ", 5).value).toBe("통보문이면 ");
+    expect(applyMunhwaoFilter("키보드면 ", 5).value).toBe("건반이면 ");
+    expect(applyMunhwaoFilter("메시지지만 ", 6).value).toBe("통보문이지만 ");
+    expect(applyMunhwaoFilter("메시지니까 ", 6).value).toBe("통보문이니까 ");
+    expect(applyMunhwaoFilter("메시지래 ", 5).value).toBe("통보문이래 ");
+    // Unlisted endings after a batchim-changing word must not leave an ungrammatical stem
+    expect(applyMunhwaoFilter("메시지길래 ", 6).value).toBe("메시지길래 ");
+    expect(applyMunhwaoFilter("메시지라던데 ", 7).value).toBe("메시지라던데 ");
   });
 
   it("adjusts stacked Korean particles (e.g. 메시지로만, 메시지로든, 메시지와든)", () => {
@@ -95,9 +141,10 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("마이크로든 ", 6).value).toBe("미크로폰으로든 ");
     expect(applyMunhwaoFilter("버스에서든 ", 6).value).toBe("뻐스에서든 ");
     // Do not misparse loanword compounds starting with 로/와/과 as stacked particles
-    expect(applyMunhwaoFilter("메시지로그 ", 6).value).toBe("통보문로그 ");
+    expect(applyMunhwaoFilter("서버로그 ", 5).value).toBe("봉사기로그 ");
     expect(applyMunhwaoFilter("메시지로봇 ", 6).value).toBe("통보문로보트 ");
-    expect(applyMunhwaoFilter("채널과목 ", 5).value).toBe("통로과목 ");
+    expect(applyMunhwaoFilter("메시지로그 ", 6).value).toBe("메시지로그 ");
+    expect(applyMunhwaoFilter("채널과목 ", 5).value).toBe("채널과목 ");
   });
 
   it("converts 버전/서버 compounds like 온라인버전 while keeping 인버전/컨버전/옵서버 intact", () => {
@@ -183,6 +230,16 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("컴파일러 ", 5).value).toBe("컴파일러 ");
     expect(applyMunhwaoFilter("옵서버 ", 4).value).toBe("옵서버 ");
     expect(applyMunhwaoFilter("컨버전 ", 4).value).toBe("컨버전 ");
+    expect(applyMunhwaoFilter("메모리얼 ", 5).value).toBe("메모리얼 ");
+    expect(applyMunhwaoFilter("팝업스토어 ", 6).value).toBe("팝업스토어 ");
+    expect(applyMunhwaoFilter("공연결과 ", 5).value).toBe("공연결과 ");
+    expect(applyMunhwaoFilter("출연결정 ", 5).value).toBe("출연결정 ");
+    expect(applyMunhwaoFilter("자연동굴 ", 5).value).toBe("자연동굴 ");
+    expect(applyMunhwaoFilter("유연동작 ", 5).value).toBe("유연동작 ");
+    expect(applyMunhwaoFilter("금연결심 ", 5).value).toBe("금연결심 ");
+    expect(applyMunhwaoFilter("지연동생 ", 5).value).toBe("지연동생 ");
+    expect(applyMunhwaoFilter("이미지쳤어 ", 6).value).toBe("이미지쳤어 ");
+    expect(applyMunhwaoFilter("양말 ", 3).value).toBe("양말 ");
     expect(applyMunhwaoFilter("전국민 ", 4).value).toBe("전국민 ");
     expect(applyMunhwaoFilter("마이크로소프트 ", 8).value).toBe("마이크로소프트 ");
     expect(applyMunhwaoFilter("리버스 ", 4).value).toBe("리버스 ");
@@ -212,6 +269,16 @@ describe("applyMunhwaoFilter", () => {
     );
     expect(applyMunhwaoFilter("https://example.com/파일/서버 ", 28).value).toBe(
       "https://example.com/파일/서버 ",
+    );
+    expect(applyMunhwaoFilter("HTTPS://example.com/파일 ", 23).value).toBe(
+      "HTTPS://example.com/파일 ",
+    );
+    expect(applyMunhwaoFilter("http://[::1]:8080/파일 ", 21).value).toBe("http://[::1]:8080/파일 ");
+    expect(applyMunhwaoFilter("https://[2001:db8::1]/서버/파일 ", 30).value).toBe(
+      "https://[2001:db8::1]/서버/파일 ",
+    );
+    expect(applyMunhwaoFilter("[https://example.com/파일] 서버 ", 30).value).toBe(
+      "[https://example.com/파일] 봉사기 ",
     );
     expect(applyMunhwaoFilter("https://ko.wikipedia.org/wiki/문서(서버) ", 39).value).toBe(
       "https://ko.wikipedia.org/wiki/문서(서버) ",

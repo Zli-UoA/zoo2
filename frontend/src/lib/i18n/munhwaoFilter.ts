@@ -13,6 +13,11 @@ export interface MunhwaoRule {
    * Keep false for short/homograph-prone words like `전구`, `마이크`, `버스`, `여자`.
    */
   readonly matchInsideCompound?: boolean;
+  /**
+   * When true alongside `matchInsideCompound`, still require a word boundary on the left
+   * (e.g. `이미지` allows `이미지파일` while avoiding glued prose like `그이미지쳤어`).
+   */
+  readonly requireLeftBoundary?: boolean;
   /** Preceding prefixes that exempt this rule anywhere inside a token (e.g. `친` -> `친오빠`, `내친오빠`). */
   readonly blockedLeftPrefixes?: readonly string[];
   /**
@@ -87,7 +92,7 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
   { source: "여성", target: "녀성" },
   { source: "아이스크림", target: "얼음보숭이", matchInsideCompound: true },
   { source: "도넛", target: "가락지빵", matchInsideCompound: true },
-  { source: "주스", target: "과일단물", matchInsideCompound: true },
+  { source: "주스", target: "과일단물", matchInsideCompound: true, blockedLeftPrefixes: ["우"] },
   { source: "햄버거", target: "고기겹빵", matchInsideCompound: true },
   { source: "케이크", target: "단설기", matchInsideCompound: true },
   { source: "초콜릿", target: "쵸콜레트", matchInsideCompound: true },
@@ -121,7 +126,6 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
   { source: "샴푸", target: "머리물비누", matchInsideCompound: true },
   { source: "칫솔", target: "이솔", matchInsideCompound: true },
   { source: "화장품", target: "화장료", matchInsideCompound: true },
-  { source: "양말", target: "량말" },
   { source: "버스", target: "뻐스" },
   { source: "택시", target: "택씨" },
   { source: "에스컬레이터", target: "계단승강기", matchInsideCompound: true },
@@ -176,10 +180,10 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
   { source: "이모티콘", target: "표정기호", matchInsideCompound: true },
   { source: "이모지", target: "그림글자", matchInsideCompound: true },
   { source: "멘션", target: "언급", allowVerbalSuffix: true },
-  { source: "메뉴", target: "차림표", matchInsideCompound: true },
+  { source: "메뉴", target: "차림표", matchInsideCompound: true, blockedRightPrefixes: ["얼"] },
   { source: "캐시", target: "림시기억" },
   { source: "팝업창", target: "돌출창", matchInsideCompound: true },
-  { source: "팝업", target: "돌출창", matchInsideCompound: true },
+  { source: "팝업", target: "돌출창" },
   {
     source: "버전",
     target: "판본",
@@ -187,10 +191,15 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
     blockedLeftWordPrefixes: ["컨", "인", "다이"],
   },
   { source: "서비스", target: "봉사", matchInsideCompound: true },
-  { source: "이미지", target: "화상", matchInsideCompound: true },
+  { source: "이미지", target: "화상", matchInsideCompound: true, requireLeftBoundary: true },
   { source: "음소거", target: "소리끄기", allowVerbalSuffix: true, matchInsideCompound: true },
   { source: "새로고침", target: "갱신", allowVerbalSuffix: true, matchInsideCompound: true },
-  { source: "메모리", target: "기억장치", matchInsideCompound: true },
+  {
+    source: "메모리",
+    target: "기억장치",
+    matchInsideCompound: true,
+    blockedRightPrefixes: ["얼"],
+  },
   { source: "도메인", target: "령역", matchInsideCompound: true },
   { source: "답글", target: "회답", matchInsideCompound: true },
   { source: "답장", target: "회답", allowVerbalSuffix: true, matchInsideCompound: true },
@@ -219,9 +228,9 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
   { source: "깃발", target: "기발", matchInsideCompound: true },
   { source: "오류", target: "오유" },
   { source: "폐기", target: "페기", allowVerbalSuffix: true },
-  { source: "연결", target: "련결", allowVerbalSuffix: true, matchInsideCompound: true },
-  { source: "연동", target: "련동", allowVerbalSuffix: true, matchInsideCompound: true },
-  { source: "연락", target: "련락", allowVerbalSuffix: true, matchInsideCompound: true },
+  { source: "연결", target: "련결", allowVerbalSuffix: true },
+  { source: "연동", target: "련동", allowVerbalSuffix: true },
+  { source: "연락", target: "련락", allowVerbalSuffix: true },
   { source: "연습", target: "련습", allowVerbalSuffix: true },
   { source: "여자", target: "녀자" },
   { source: "노동", target: "로동", allowVerbalSuffix: true },
@@ -267,6 +276,11 @@ const BATCHIM_PARTICLES: readonly BatchimParticlePair[] = [
   { consonant: "이구나", vowel: "구나" },
   { consonant: "이군요", vowel: "군요" },
   { consonant: "이지요", vowel: "지요" },
+  { consonant: "이지만", vowel: "지만", stackMode: "polite" },
+  { consonant: "이니까", vowel: "니까", stackMode: "polite" },
+  { consonant: "이어서", vowel: "여서", stackMode: "polite" },
+  { consonant: "이어도", vowel: "여도", stackMode: "polite" },
+  { consonant: "이야지", vowel: "야지", stackMode: "polite" },
   { consonant: "이라서", vowel: "라서", stackMode: "quote" },
   { consonant: "이라고", vowel: "라고", stackMode: "quote" },
   { consonant: "이라는", vowel: "라는" },
@@ -277,12 +291,15 @@ const BATCHIM_PARTICLES: readonly BatchimParticlePair[] = [
   { consonant: "이네요", vowel: "네요" },
   { consonant: "이나마", vowel: "나마", stackMode: "polite" },
   { consonant: "이랑", vowel: "랑", stackMode: "comitative" },
+  { consonant: "이면", vowel: "면", stackMode: "quote" },
   { consonant: "이나", vowel: "나", stackMode: "polite" },
   { consonant: "이든", vowel: "든", stackMode: "polite" },
   { consonant: "이란", vowel: "란", stackMode: "polite" },
+  { consonant: "이래", vowel: "래", stackMode: "polite" },
   { consonant: "이야", vowel: "야" },
   { consonant: "이요", vowel: "요" },
   { consonant: "이죠", vowel: "죠" },
+  { consonant: "이지", vowel: "지" },
   { consonant: "이네", vowel: "네" },
   { consonant: "이다", vowel: "다", preserveConsonantForm: true },
   { consonant: "아", vowel: "야" },
@@ -290,6 +307,60 @@ const BATCHIM_PARTICLES: readonly BatchimParticlePair[] = [
   { consonant: "이", vowel: "가", stackMode: "polite" },
   { consonant: "을", vowel: "를", stackMode: "polite" },
   { consonant: "과", vowel: "와", stackMode: "comitative" },
+];
+
+// Conjugated endings that follow the past-tense copula stem (`이었-` / `였-`), longest-first.
+const PAST_COPULA_ENDINGS: readonly string[] = [
+  "더라고요",
+  "습니다",
+  "습니까",
+  "으니까",
+  "는데요",
+  "지만요",
+  "던데요",
+  "잖아요",
+  "거든요",
+  "을지도",
+  "을텐데",
+  "는데",
+  "지만",
+  "으면",
+  "잖아",
+  "거든",
+  "구나",
+  "군요",
+  "더라",
+  "던데",
+  "던가",
+  "나요",
+  "는지",
+  "는가",
+  "으니",
+  "어서",
+  "어도",
+  "어요",
+  "네요",
+  "지요",
+  "다고",
+  "다는",
+  "다면",
+  "다니",
+  "대요",
+  "기에",
+  "을지",
+  "을걸",
+  "다",
+  "어",
+  "던",
+  "을",
+  "네",
+  "지",
+  "죠",
+  "고",
+  "기",
+  "음",
+  "대",
+  "단",
 ];
 
 // Slot 1 extensions directly following `으로`/`로` (e.g. `으로부터`, `으로까지`, `으로서`, `으로보다`).
@@ -453,9 +524,11 @@ const WORD_CHAR_RE = /[가-힣ㄱ-ㅎㅏ-ㅣA-Za-z0-9_]/;
 const HANGUL_SYLLABLE_RE = /[가-힣]/;
 const BACKTICK_RE = /(?<!\\)`+/g;
 const LEADING_COMMAND_RE = /^\/[^\s]*/;
-const URL_START_RE = /https?:\/\//g;
-const URL_STOP_CHAR_RE = /[\s<>[\]{}"'「」『』《》、。！？]/;
-const URL_TRAILING_PUNCT_RE = /[.,!?;:]/;
+// Keep URL scheme & bracket handling aligned with messageFormat.ts (case-insensitive + IPv6 []).
+const URL_START_RE = /\bhttps?:\/\//gi;
+const URL_HOST_START_RE = /[^\s<>"'`/.?#]/;
+const URL_STOP_CHAR_RE = /[\s<>"'`「」『』《》【】〔〕、。！？]/;
+const URL_TRAILING_PUNCT_RE = /[.,!?;:、。！？…]/;
 // Keep opener boundaries aligned with mentions.ts and composerSuggestions.ts (including full-width （).
 const MENTION_RE =
   /(?:^|[\s([{<（「『"'。、])(@[^\s@.,!?<>()[\]{}（）「」『』、。！？"'。、]+(?:@[^\s@.,!?<>()[\]{}（）「」『』、。！？"'。、]+)?)/gu;
@@ -478,6 +551,17 @@ const SOURCE_PATTERN = new RegExp(
   "g",
 );
 
+const COMPOUND_NEXT_TERMS = Array.from(
+  new Set(
+    MUNHWAO_RULES.filter((rule) => rule.matchInsideCompound).flatMap((rule) => [
+      rule.source,
+      rule.target,
+    ]),
+  ),
+).sort((a, b) => b.length - a.length);
+
+const COMPOUND_NEXT_TERM_RE = new RegExp(COMPOUND_NEXT_TERMS.map(escapeRegExp).join("|"), "y");
+
 function lastJongseong(word: string): number {
   const code = word.charCodeAt(word.length - 1);
   if (code < 0xac00 || code > 0xd7a3) return -1;
@@ -490,17 +574,38 @@ function usesConsonantForm(jong: number, rieulUsesVowel: boolean): boolean {
   return true;
 }
 
+function hasSameBatchimClass(source: string, target: string): boolean {
+  const sourceJong = lastJongseong(source);
+  const targetJong = lastJongseong(target);
+  if (sourceJong > 0 !== targetJong > 0) return false;
+  return (sourceJong === RIEUL_JONGSEONG) === (targetJong === RIEUL_JONGSEONG);
+}
+
+function startsWithCompoundTerm(text: string, index: number): boolean {
+  COMPOUND_NEXT_TERM_RE.lastIndex = index;
+  return COMPOUND_NEXT_TERM_RE.test(text);
+}
+
 function isWordBoundary(text: string, index: number, finalize: boolean): boolean {
   if (index >= text.length) return finalize;
   return !WORD_CHAR_RE.test(text[index]!);
 }
 
-/** Scan URLs while keeping balanced half-width `()` and full-width `（）` parentheses in paths. */
+/**
+ * Scan URLs while keeping case-insensitive schemes, IPv6 `[...]` literals, and balanced
+ * `()`, `[]`, `{}`, `（）` brackets aligned with `messageFormat.ts`.
+ */
 function collectUrlRanges(text: string, ranges: TextRange[]): void {
   for (const match of text.matchAll(URL_START_RE)) {
     const start = match.index;
-    let end = start + match[0].length;
+    const hostStart = start + match[0].length;
+    if (hostStart >= text.length || !URL_HOST_START_RE.test(text[hostStart]!)) {
+      continue;
+    }
+    let end = hostStart;
     let asciiParenDepth = 0;
+    let squareBracketDepth = 0;
+    let curlyBraceDepth = 0;
     let fullwidthParenDepth = 0;
     while (end < text.length) {
       const ch = text[end]!;
@@ -513,6 +618,28 @@ function collectUrlRanges(text: string, ranges: TextRange[]): void {
       if (ch === ")") {
         if (asciiParenDepth === 0) break;
         asciiParenDepth--;
+        end++;
+        continue;
+      }
+      if (ch === "[") {
+        squareBracketDepth++;
+        end++;
+        continue;
+      }
+      if (ch === "]") {
+        if (squareBracketDepth === 0) break;
+        squareBracketDepth--;
+        end++;
+        continue;
+      }
+      if (ch === "{") {
+        curlyBraceDepth++;
+        end++;
+        continue;
+      }
+      if (ch === "}") {
+        if (curlyBraceDepth === 0) break;
+        curlyBraceDepth--;
         end++;
         continue;
       }
@@ -529,10 +656,10 @@ function collectUrlRanges(text: string, ranges: TextRange[]): void {
       }
       end++;
     }
-    while (end > start + match[0].length && URL_TRAILING_PUNCT_RE.test(text[end - 1]!)) {
+    while (end > hostStart && URL_TRAILING_PUNCT_RE.test(text[end - 1]!)) {
       end--;
     }
-    if (end > start + match[0].length) {
+    if (end > hostStart) {
       ranges.push({ start, end });
     }
   }
@@ -627,16 +754,24 @@ function createTokenBoundaryCache(): TokenBoundaryCache {
   return { wordStart: -1, wordEnd: -1, hangulStart: -1, hangulEnd: -1 };
 }
 
-function enclosingWordEnd(text: string, afterIndex: number, cache: TokenBoundaryCache): number {
-  if (afterIndex < cache.wordStart || afterIndex > cache.wordEnd) {
-    let idx = afterIndex;
-    while (idx < text.length && WORD_CHAR_RE.test(text[idx]!)) {
-      idx++;
+function enclosingWordBounds(
+  text: string,
+  index: number,
+  cache: TokenBoundaryCache,
+): { readonly start: number; readonly end: number } {
+  if (index < cache.wordStart || index > cache.wordEnd) {
+    let start = index;
+    while (start > 0 && WORD_CHAR_RE.test(text[start - 1]!)) {
+      start--;
     }
-    cache.wordStart = afterIndex;
-    cache.wordEnd = idx;
+    let end = index;
+    while (end < text.length && WORD_CHAR_RE.test(text[end]!)) {
+      end++;
+    }
+    cache.wordStart = start;
+    cache.wordEnd = end;
   }
-  return cache.wordEnd;
+  return { start: cache.wordStart, end: cache.wordEnd };
 }
 
 function enclosingHangulEnd(text: string, afterIndex: number, cache: TokenBoundaryCache): number {
@@ -651,14 +786,30 @@ function enclosingHangulEnd(text: string, afterIndex: number, cache: TokenBounda
   return cache.hangulEnd;
 }
 
+function isCaretInsideEnclosingToken(
+  text: string,
+  index: number,
+  caret: number,
+  cache: TokenBoundaryCache,
+): boolean {
+  const { start, end } = enclosingWordBounds(text, index, cache);
+  return caret >= start && caret <= end;
+}
+
 function isEnclosingTokenCompleted(
   text: string,
   afterIndex: number,
+  caret: number,
   finalize: boolean,
   cache: TokenBoundaryCache,
 ): boolean {
   if (finalize) return true;
-  return enclosingWordEnd(text, afterIndex, cache) < text.length;
+  const { start, end } = enclosingWordBounds(text, afterIndex, cache);
+  if (end >= text.length) return false;
+  // Wait while the caret is still inside or touching the enclosing token so mid-sentence
+  // insertions (e.g. typing `채널을 ` before `확인해줘 부탁해`) never split before the particle.
+  if (caret >= start && caret <= end) return false;
+  return true;
 }
 
 function isBlockedByLeftPrefix(
@@ -818,6 +969,7 @@ function matchSuffix(
   text: string,
   afterIndex: number,
   rule: MunhwaoRule,
+  caret: number,
   finalize: boolean,
   cache: TokenBoundaryCache,
 ): SuffixMatch | null {
@@ -829,7 +981,21 @@ function matchSuffix(
   const sourceJong = lastJongseong(rule.source);
   const targetJong = lastJongseong(rule.target);
 
-  // 1. Batchim-sensitive Korean particles (including stacked auxiliary/case tails)
+  // 1a. Past-tense copula stem (`이었-` / `였-`, e.g. `메시지였다.` -> `통보문이었다.`)
+  const rawPastStem = sourceJong > 0 ? "이었" : "였";
+  if (text.startsWith(rawPastStem, afterIndex)) {
+    const endingStart = afterIndex + rawPastStem.length;
+    const ending = matchFirstPrefix(text, endingStart, PAST_COPULA_ENDINGS);
+    if (ending && isWordBoundary(text, endingStart + ending.length, finalize)) {
+      const nextPastStem = targetJong > 0 ? "이었" : "였";
+      return {
+        rawLength: rawPastStem.length + ending.length,
+        replacement: nextPastStem + ending,
+      };
+    }
+  }
+
+  // 1b. Batchim-sensitive Korean particles & copulas (including stacked auxiliary/case tails)
   for (const pair of BATCHIM_PARTICLES) {
     const rieulUsesVowel = pair.rieulUsesVowel ?? false;
     const sourceExpectsConsonant = usesConsonantForm(sourceJong, rieulUsesVowel);
@@ -878,20 +1044,26 @@ function matchSuffix(
     const starter = text[afterIndex]!;
     if (VERBAL_SUFFIX_STARTERS.has(starter)) {
       const end = enclosingHangulEnd(text, afterIndex + 1, cache);
-      if (isWordBoundary(text, end, finalize)) {
+      if (
+        isWordBoundary(text, end, finalize) &&
+        (finalize || !isCaretInsideEnclosingToken(text, afterIndex, caret, cache))
+      ) {
         return { rawLength: 0, replacement: "" };
       }
     }
   }
 
   // 4. Unambiguous terms inside concatenated/compound tokens (e.g. 통보문메시지, 첨부파일명)
-  // Wait until the enclosing token reaches a delimiter (or finalize) so trailing particles like
-  // `채널을` are never split prematurely into `통로을` before the user finishes typing.
+  // Wait until the enclosing token reaches a delimiter and the caret leaves it so particles are
+  // never split mid-word. When `source` and `target` differ in 받침 class (e.g. 메시지 -> 통보문),
+  // only allow right-side compound matching before another compound dictionary term so unlisted
+  // vowel-contracted Korean endings can never become ungrammatical.
   if (
     rule.matchInsideCompound &&
     afterIndex < text.length &&
     WORD_CHAR_RE.test(text[afterIndex]!) &&
-    isEnclosingTokenCompleted(text, afterIndex, finalize, cache)
+    isEnclosingTokenCompleted(text, afterIndex, caret, finalize, cache) &&
+    (hasSameBatchimClass(rule.source, rule.target) || startsWithCompoundTerm(text, afterIndex))
   ) {
     return { rawLength: 0, replacement: "" };
   }
@@ -938,7 +1110,11 @@ export function applyMunhwaoFilter(
     const rule = RULE_MAP.get(rawSource);
     if (!rule) continue;
     if (ignoredSources?.has(rule.source)) continue;
-    if (!rule.matchInsideCompound && start > 0 && WORD_CHAR_RE.test(text[start - 1]!)) {
+    if (
+      (!rule.matchInsideCompound || rule.requireLeftBoundary) &&
+      start > 0 &&
+      WORD_CHAR_RE.test(text[start - 1]!)
+    ) {
       SOURCE_PATTERN.lastIndex = start + 1;
       continue;
     }
@@ -951,7 +1127,7 @@ export function applyMunhwaoFilter(
       continue;
     }
 
-    const suffix = matchSuffix(text, sourceEnd, rule, finalize, tokenCache);
+    const suffix = matchSuffix(text, sourceEnd, rule, caret, finalize, tokenCache);
     if (!suffix) {
       SOURCE_PATTERN.lastIndex = start + 1;
       continue;
