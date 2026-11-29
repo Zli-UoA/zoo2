@@ -49,7 +49,7 @@ class ShapeReconnectTransportTest {
                 """{"metadata":{"xmin":"1","xmax":"1","xip_list":[],"snapshot_mark":1,"database_lsn":"1"},"data":[{"key":"message","value":{"id":"message"},"headers":{"operation":"insert"}}]}""",
             ).throttleBody(20, 250, TimeUnit.MILLISECONDS))
             val engine = SessionHttpEngine {}
-            val http = HttpClient(engine) { install(HttpTimeout) }
+            val http = HttpClient(engine) { install(HttpTimeout) { requestTimeoutMillis = 1_000 } }
             val stream = ShapeStream(
                 ShapeClient(server.url("/shape").toString(), http),
                 ShapeRequest("messages", log = LogMode.ChangesOnly),
