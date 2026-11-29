@@ -337,6 +337,7 @@
     "hideSensitiveVideo": "動画を隠す",
     "openOriginal": "元のファイル",
     "imagePreviewFailed": "画像を読み込めませんでした",
+    "altText": "画像の説明",
     "sensitiveShort": "センシティブ",
     "documentSummary": "本文・セルの簡易表示です。書式・レイアウトは原本と異なる場合があります。",
     "previewLimit": "プレビューのサイズ・件数・処理時間の上限を超えました。ファイルをダウンロードして確認してください。",
@@ -356,6 +357,16 @@
     }
   },
   "threads": {
+    "loadingDetails": {
+      "channel": "チャンネル情報を読み込んでいます",
+      "sync": "メッセージの同期開始を待っています",
+      "messages": "最初のメッセージ一覧を取得しています",
+      "readPosition": "最後に読んだ位置を確認しています",
+      "unread": "古い未読メッセージを取得しています",
+      "position": "会話の表示位置を復元しています",
+      "pageRetry": "最初のメッセージ一覧を取得できませんでした。再試行しています",
+      "syncError": "メッセージの同期でエラーが発生しました"
+    },
     "title": "スレッド",
     "close": "スレッドを閉じる",
     "open": "スレッドを開く",
@@ -1009,22 +1020,22 @@
       "follow_accepted": "さんへのフォローが承認されました",
       "like": "さんが投稿にリアクションしました",
       "reply": "さんが投稿に返信しました",
-      "repost": "さんが投稿をリポストしました"
+      "repost": "さんが投稿をリノートしました"
     },
     "actions": "投稿のアクション",
     "reply": "返信",
-    "repost": "リポスト",
-    "undoRepost": "リポストを取り消す",
+    "repost": "リノート",
+    "undoRepost": "リノートを取り消す",
     "react": "リアクション",
     "copyContent": "本文をコピー",
-    "privateRepost": "フォロワー限定の投稿はリポストできません",
+    "privateRepost": "フォロワー限定の投稿はリノートできません",
     "customEmojis": "カスタム絵文字",
     "searchEmoji": "絵文字を検索",
     "noEmojis": "利用できるカスタム絵文字はありません",
     "emojiSearchMore": "続きは名前で検索してください",
     "replyTo": "{{name}}さんに返信",
     "cancelReply": "返信先を解除",
-    "repostedBy": "{{name}}さんがリポスト",
+    "repostedBy": "{{name}}さんがリノート",
     "quickReactions": "よく使うリアクション"
   },
   "activitypubSettings": {
@@ -1839,8 +1850,8 @@
     "title": "アプリの更新"
   },
   "androidAttachmentCache": {
-    "title": "添付画像キャッシュ",
-    "description": "このアカウントの署名付き添付画像を端末に保存します。上限を下げると、最近使っていない画像から削除します。オフにすると保存済みの画像を削除します。公開画像は別のキャッシュを使います。"
+    "title": "画像キャッシュ",
+    "description": "このアカウントの画像を端末に保存します。上限を下げると、最近使っていない画像から削除します。オフにすると保存済みの画像を削除します。"
   },
   "androidNavigationCache": {
     "title": "画面遷移キャッシュ",
@@ -2046,7 +2057,8 @@
     "thread": {
       "reopen": "再開",
       "settingsTitle": "スレッド設定",
-      "participantsTitle": "スレッドの参加者"
+      "participantsTitle": "スレッドの参加者",
+      "archivedNotice": "このスレッドはアーカイブ済みです。"
     },
     "channel": {
       "unarchive": "アーカイブを解除",
@@ -2054,7 +2066,11 @@
       "notifyAllPosts": "すべての投稿",
       "notifyMentionsOnly": "メンション以外を通知しない",
       "openSettings": "チャンネル設定を開く",
-      "create": "作成"
+      "create": "作成",
+      "archivedNotice": "アーカイブ済み。履歴を閲覧できます。",
+      "notifyAllPostsDetail": "通常のチャンネル投稿も届きます",
+      "notifyMentionsDetail": "自分への返信やリアクションも届きます",
+      "notifyMentionsOnlyDetail": "自分への明示的なメンションだけ届きます"
     },
     "settings": {
       "profile": "プロフィール",
@@ -2062,7 +2078,14 @@
       "viewPublicPage": "公開ページを見る",
       "receiveDmCalls": "DMの着信を受ける",
       "themeSystem": "端末に従う",
-      "openOsNotifications": "Androidの通知設定を開く"
+      "openOsNotifications": "Androidの通知設定を開く",
+      "allowed": "許可",
+      "appNotifications": "アプリの通知",
+      "enabled": "有効",
+      "permissionNeeded": "許可が必要",
+      "stopped": "停止中",
+      "swipeRecognized": "返信ジェスチャーを認識しました",
+      "swipeTry": "ここを左にスワイプして試す"
     },
     "bubble": {
       "self": "自分",
@@ -2073,10 +2096,19 @@
       "start": "開始"
     },
     "entry": {
-      "deleteConfirmTitle": "削除しますか？"
+      "deleteConfirmTitle": "削除しますか？",
+      "deleteDenied": "この投稿を削除する権限がありません",
+      "deleteFailed": "削除できませんでした。再試行できます",
+      "deleteOffline": "接続してから再試行してください",
+      "operationDenied": "{{name}}の権限がありません",
+      "operationFailed": "{{name}}に失敗しました",
+      "operationOffline": "{{name}}を変更するには接続してください",
+      "operationSending": "{{name}}を反映中…"
     },
     "members": {
-      "removeTitle": "チャンネルから削除"
+      "removeTitle": "チャンネルから削除",
+      "alreadyJoined": "参加済み",
+      "cannotInvite": "招待権限なし"
     },
     "post": {
       "title": "投稿",
@@ -2085,15 +2117,18 @@
       "selectPhotos": "写真を選択",
       "photo": "写真",
       "federate": "ActivityPub で配信",
-      "repost": "再投稿",
-      "undoRepost": "再投稿を取り消す",
-      "repostedBy": "{{name}}さんが再投稿",
       "moreActions": "その他の投稿操作",
       "open": "投稿を開く",
-      "quoteBy": "引用 · {{author}}",
       "visibility": {
         "direct": "宛先限定"
-      }
+      },
+      "openArticle": "記事を開く",
+      "previewFailed": "投稿を読み込めませんでした",
+      "previewLoading": "投稿を読み込み中",
+      "previewUnavailable": "この投稿は表示できません",
+      "quoteComment": "コメントを追加",
+      "quoteRenote": "引用リノート",
+      "removeQuote": "引用元を外す"
     },
     "profile": {
       "title": "プロフィール",
@@ -2101,7 +2136,8 @@
       "posts": "投稿",
       "noPosts": "表示できる投稿はありません",
       "unfollow": "フォローを解除",
-      "cancelFollowRequest": "申請を取り消す"
+      "cancelFollowRequest": "申請を取り消す",
+      "followBusy": "処理中"
     },
     "signIn": {
       "description": "ブラウザーで認証を完了すると、Zooに戻ります。",
@@ -2115,7 +2151,6 @@
       "diagnosticsCopied": "診断ログをコピーしました",
       "tryAnyway": "それでも試す",
       "browserHint": "ブラウザーで認証を完了すると、Zooに戻ります。",
-      "openLogin": "ログイン画面を開く",
       "retryAutoLogin": "自動ログインを再試行"
     },
     "channels": {
@@ -2125,10 +2160,18 @@
     "channelEditor": {
       "name": "チャンネル名",
       "description": "説明",
-      "sensitive": "センシティブな内容を含む"
+      "sensitive": "センシティブな内容を含む",
+      "encryptionNeedsPrivate": "暗号化を利用するにはチャンネルを非公開にします。",
+      "publicRemovesEncryption": "公開に切り替えると暗号化は解除されます。",
+      "saveFailed": "保存できませんでした。接続を確認して、もう一度保存してください。"
     },
     "message": {
-      "actions": "メッセージの操作"
+      "actions": "メッセージの操作",
+      "beforeEdit": "編集前",
+      "restoreDraft": "下書きに戻す",
+      "sending": "送信中",
+      "sent": "送信済み",
+      "unconfirmed": "送信を確認できませんでした"
     },
     "emoji": {
       "customTab": "カスタム",
@@ -2136,10 +2179,11 @@
       "pickCombination": "組み合わせを選ぶ",
       "loading": "絵文字を読み込み中",
       "customLoadError": "カスタム絵文字の読み込みに失敗しました",
-      "empty": "選べる絵文字がありません"
+      "empty": "選べる絵文字がありません",
+      "kitchenLoadError": "組み合わせを取得できませんでした"
     },
     "composer": {
-      "liveHint": "入力内容を共有",
+      "liveHint": "入力中の内容を参加者に共有",
       "shrink": "入力欄を縮める",
       "grow": "入力欄を広げる",
       "attach": "添付",
@@ -2147,7 +2191,10 @@
       "clearLive": "入力を消去",
       "formattingTitle": "文字装飾",
       "codeSample": "コード",
-      "quoteSample": "引用"
+      "quoteSample": "引用",
+      "overLimit": "{{count}}文字超過",
+      "remaining": "残り{{count}}文字",
+      "sendDraftFirst": "編集中の下書きを先に送信してください"
     },
     "call": {
       "minimize": "通話画面をしまう",
@@ -2155,7 +2202,11 @@
       "end": "通話を終了"
     },
     "notifications": {
-      "actorsMore": "{{author}} ほか"
+      "accountChanged": "この通知を受け取ったときのログイン情報が変わりました。通知一覧を確認してください",
+      "followAccepted": "承認済み",
+      "followRejected": "拒否済み",
+      "followRetry": "再試行できます",
+      "olderLoadError": "過去の通知を取得できませんでした"
     },
     "media": {
       "playVideo": "動画を再生",
@@ -2214,7 +2265,18 @@
       "failedGeneric": "ログインできません。接続先とネットワークを確認してください。",
       "sessionExpired": "認証情報の有効期限が切れました。ログインし直してください。",
       "autoLoginFailed": "自動ログインできませんでした。ネットワークを確認して再試行してください。",
-      "zooApiFailed": "Zoo に接続できません (HTTP {{status}})"
+      "zooApiFailed": "Zoo に接続できません (HTTP {{status}})",
+      "stage": {
+        "browserCallback": "ブラウザーからの復帰",
+        "configuration": "接続先設定の確認",
+        "exchange": "認証結果の交換と検証",
+        "network": "ネットワークの確認",
+        "openBrowser": "ブラウザーの起動",
+        "restore": "保存済み認証の更新",
+        "savedSession": "保存済みセッションの読み込み",
+        "session": "アプリのセッション初期化",
+        "zooApi": "Zoo APIへの接続"
+      }
     },
     "encryption": {
       "preparing": "この端末の暗号化を準備しています",
@@ -2232,7 +2294,8 @@
         "noteLine": "{{name}}：{{reasons}}",
         "reasonSeparator": "、",
         "deviceLine": "{{name}}（{{id}}）"
-      }
+      },
+      "deviceName": "端末名"
     },
     "update": {
       "installing": "{{version}} をインストールしています",
@@ -2264,7 +2327,6 @@
       "version": "バージョン {{version}}",
       "description": "自動更新は Wi-Fi などの従量制でない接続で確認します。インストールが終わると Zoo が開き直ります。",
       "shizukuGranted": "Shizuku の使用を許可済み",
-      "shizukuNeeded": "Shizuku の起動と使用許可が必要です",
       "debugBuild": "自動更新は署名付きの配布版で利用できます。",
       "grantShizuku": "Shizuku の使用を許可",
       "startShizukuFirst": "Shizuku のサービスを起動してから許可してください",
@@ -2274,7 +2336,50 @@
       "checkNow": "今すぐ更新を確認",
       "downloadLatest": "最新の APK をダウンロード",
       "feedFailed": "更新情報を取得できませんでした",
-      "manualInstall": "Shizuku を使わない場合は、APK をダウンロードして開き、手動でインストールしてください。"
+      "manualInstall": "Shizuku を使わない場合は、APK をダウンロードして開き、手動でインストールしてください。",
+      "shizukuPermissionNeeded": "Shizuku の使用許可が必要です",
+      "shizukuStopped": "Shizuku のサービスが停止しています"
+    },
+    "attachments": {
+      "descriptionOf": "画像の説明 · {{name}}",
+      "editDescription": "{{name}}の説明を編集",
+      "file": "添付ファイル",
+      "markSensitive": "{{name}}をセンシティブに指定",
+      "unmarkSensitive": "{{name}}のセンシティブ指定を解除",
+      "removeNamed": "{{name}}を添付から外す",
+      "retryUpload": "{{name}}のアップロードを再試行"
+    },
+    "common": {
+      "done": "完了"
+    },
+    "home": {
+      "previousView": "前回の表示"
+    },
+    "leave": {
+      "channelDescription": "「{{name}}」が参加中の一覧から外れます。",
+      "channelTitle": "チャンネルから退出",
+      "confirm": "退出",
+      "threadDescription": "このスレッドの通知を終了します。チャンネルには引き続き参加します。",
+      "threadTitle": "スレッドから退出"
+    },
+    "navigationCache": {
+      "clear": "画面キャッシュを消去",
+      "clearDetail": "ホームと過去に開いた画面の保存内容",
+      "cleared": "画面キャッシュを消去しました",
+      "reloadHint": "件数を減らすと、古い画面に戻った際に再読み込みします。"
+    },
+    "search": {
+      "clear": "検索をクリア"
+    },
+    "share": {
+      "imageCount": "画像 {{count}} 件",
+      "imageNumber": "画像 {{number}}",
+      "noMatches": "共有先が見つかりません",
+      "openDraft": "下書きを開く",
+      "openFailed": "共有内容を開けませんでした",
+      "scopeDirect": "DM",
+      "search": "共有先を検索",
+      "title": "共有先"
     }
   }
 }

@@ -12,7 +12,6 @@ import io.ktor.client.*
 import io.ktor.client.request.*
 import io.ktor.client.statement.*
 import io.ktor.http.*
-import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -26,7 +25,20 @@ import zoo.*
 internal val navigationCacheLimits = listOf(0, 4, 8, 16)
 internal val attachmentCacheSizesMiB = listOf(0, 128, 256, 512, 1024, 2048)
 private const val DefaultAttachmentCacheMiB = 512
-private const val BytesPerMiB = 1024L * 1024
+internal const val BytesPerMiB = 1024L * 1024
+
+internal fun accountCacheDirectory(context: android.content.Context, base: String, user: String) =
+    context.cacheDir.resolve("accounts/${AttachmentImageDiskCache.digest("$base:$user")}")
+
+internal fun accountImageDirectory(context: android.content.Context, base: String, user: String) =
+    context.noBackupFilesDir.resolve("image-cache/${AttachmentImageDiskCache.digest("$base:$user")}/images")
+
+private fun imageCachePreference(account: String) = "attachment-cache-mib:$account"
+
+internal fun readImageCacheSize(context: android.content.Context, account: String): Int =
+    context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
+        .getInt(imageCachePreference(account), DefaultAttachmentCacheMiB)
+        .takeIf { it in attachmentCacheSizesMiB } ?: DefaultAttachmentCacheMiB
 
 internal class AndroidPlatform(
     private val activity: Activity,
@@ -43,6 +55,7 @@ internal class AndroidPlatform(
      * 端末の削除」）。`count` が負なら数えられなかった。ログアウトしてよければ真を返す。
      */
     private val confirmUnbackedKeys: suspend (count: Int) -> Boolean,
+    val saveFile: suspend (ByteArray, String, String) -> Unit,
 ) : Platform {
     /** E2EE の端末（#359）。ログインしたあとに設定する。 */
     override var messageEncryption: zoo.MessageEncryption? = null
@@ -83,19 +96,18 @@ internal class AndroidPlatform(
     private val history = NavigationHistory(env.path)
     val navigationRevision: Long get() = history.revision
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
-    private val cacheDirectory = java.io.File(activity.cacheDir, "accounts/${hash("$base:$userId")}")
+    private val cacheDirectory = accountCacheDirectory(activity, base, userId)
     private val cache = AccountCache(cacheDirectory)
-    private val encryptionHistory = AccountCache(java.io.File(activity.noBackupFilesDir, "e2ee-channel-history/${hash("$base:$userId")}"))
+    private val encryptionHistory = AccountCache(java.io.File(activity.noBackupFilesDir, "e2ee-channel-history/${cacheDirectory.name}"))
     private val mediaProxy = AndroidMediaProxy(activity, base)
-    private val attachmentCachePreference = "attachment-cache-mib:${cacheDirectory.name}"
-    var attachmentCacheSizeMiB by mutableIntStateOf(
-        prefs.getInt(attachmentCachePreference, DefaultAttachmentCacheMiB)
-            .takeIf { it in attachmentCacheSizesMiB } ?: DefaultAttachmentCacheMiB
-    )
+    private val attachmentCachePreference = imageCachePreference(cacheDirectory.name)
+    private val imageDirectory = accountImageDirectory(activity, base, userId)
+    var attachmentCacheSizeMiB by mutableIntStateOf(readImageCacheSize(activity, cacheDirectory.name))
         private set
     private val attachmentCacheSettingsLock = Mutex()
     private val images = AndroidImageCache(
-        cacheDirectory.resolve("images"), attachmentCacheBytes = attachmentCacheSizeMiB * BytesPerMiB,
+        imageDirectory, maxBytes = attachmentCacheSizeMiB * BytesPerMiB,
+        legacyDirectory = cacheDirectory.resolve("images"),
     )
 
     suspend fun enforceAttachmentCacheSize(): Boolean = attachmentCacheSettingsLock.withLock {
@@ -124,6 +136,13 @@ internal class AndroidPlatform(
         accountInput.edit().apply { if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text) }.apply()
     }
 
+    /** チャンネル本体と、その配下の全スレッドの下書きを消す（暗号化に切り替わったチャンネル）。 */
+    fun clearChannelDrafts(channelId: String) {
+        val own = "draft:$channelId"
+        val keys = accountInput.all.keys.filter { it == own || it.startsWith("$own:") }
+        if (keys.isNotEmpty()) accountInput.edit().apply { keys.forEach(::remove) }.apply()
+    }
+
     fun readRecentEmojis(): List<String> =
         accountInput.getString("recent-emojis", null)?.let { saved ->
             runCatching { json.parseToJsonElement(saved).jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrNull()
@@ -132,11 +151,6 @@ internal class AndroidPlatform(
     fun writeRecentEmojis(values: List<String>) {
         accountInput.edit().putString("recent-emojis", JsonArray(values.map(::JsonPrimitive)).toString()).apply()
     }
-
-    private fun hash(value: String) =
-        MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") {
-            "%02x".format(it)
-        }
 
     override fun imageFrames(bytes: ByteArray): kotlinx.coroutines.flow.Flow<androidx.compose.ui.graphics.ImageBitmap> =
         kotlinx.coroutines.flow.flow {
@@ -162,6 +176,10 @@ internal class AndroidPlatform(
     fun close() {
         onNavigation = null
         images.close()
+    }
+
+    suspend fun clearImageCache() = withContext(NonCancellable + Dispatchers.IO) {
+        AndroidImageCache.clearAccount(imageDirectory)
     }
 
     private suspend fun clear() = withContext(NonCancellable + Dispatchers.IO) {
@@ -270,7 +288,10 @@ internal class AndroidPlatform(
             name == "haptic:threshold" && env.operationHaptics ->
                 activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
             name == "toggleSwipeReply" -> updateInteraction("swipe-reply", !env.swipeReply)
-            name == "toggleOperationHaptics" -> updateInteraction("operation-haptics", !env.operationHaptics)
+            name == "toggleOperationHaptics" -> {
+                updateInteraction("operation-haptics", !env.operationHaptics)
+                if (env.operationHaptics) activity.window.decorView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+            }
             name.startsWith("open:") -> open(name.removePrefix("open:"))
             name.startsWith("theme:") -> {
                 val theme = name.removePrefix("theme:")
@@ -329,6 +350,11 @@ internal class AndroidPlatform(
 
     override suspend fun refreshImage(url: String): ByteArray =
         mediaProxy.image(url, http, images, env.online, bypassCache = true)
+
+    override suspend fun discardUndecodableImage(url: String, attachmentKey: String?, bytes: ByteArray) {
+        val source = if (attachmentKey != null) url else normalizedImageSource(base, url)?.toString() ?: return
+        images.discardUndecodableImage(source, attachmentKey, bytes)
+    }
 
     override suspend fun cachedAttachmentPreview(cacheKey: String): ByteArray? =
         images.cachedAttachmentPreview(cacheKey)
@@ -496,16 +522,12 @@ internal class AndroidPlatform(
         }
         withContext(Dispatchers.Main) {
             val uri = androidx.core.content.FileProvider.getUriForFile(activity, "${activity.packageName}.preview-files", target)
-            val share = Intent(Intent.ACTION_SEND).apply {
-                this.type = type.ifEmpty { "application/octet-stream" }
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
+            val share = fileShareIntent(activity.contentResolver, uri, name, type)
             activity.startActivity(Intent.createChooser(share, name))
         }
     }
 
-    private suspend fun registerFiles(selected: List<Uri>, mediaStoreId: String? = null): String {
+    internal suspend fun registerFiles(selected: List<Uri>, mediaStoreId: String? = null): String {
         val rows =
             withContext(Dispatchers.IO) {
                 selected.map { uri ->
@@ -590,3 +612,13 @@ internal fun sharedFileName(name: String, maxBytes: Int = 255 - 37): String {
 
 /** ログアウトの確認で、終わっていない失効があることを知らせる（鍵の件数の代わりに渡す値）。 */
 internal const val REVOCATION_PENDING_PROMPT = Int.MIN_VALUE
+
+
+internal fun fileShareIntent(resolver: android.content.ContentResolver, uri: Uri, name: String, mime: String): Intent =
+    Intent(Intent.ACTION_SEND).apply {
+        type = mime.ifEmpty { "application/octet-stream" }
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_TITLE, name)
+        clipData = android.content.ClipData.newUri(resolver, name, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }

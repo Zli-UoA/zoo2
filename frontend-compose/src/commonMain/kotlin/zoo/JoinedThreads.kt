@@ -38,15 +38,22 @@ class JoinedThreads(private val request: suspend (String) -> JsonElement) {
 
     fun byChannel(): Map<String, List<JoinedThread>> = threads.groupBy { it.channelId }
 
-    suspend fun refresh() = fetch(append = false)
+    suspend fun refresh() = lock.withLock { fetch(append = false) }
 
+    /** 押した時点の続きを 1 ページだけ取る。続けて押しても、取得中の分と同じページなら取り直さない。 */
     suspend fun loadMore() {
-        if (cursor == null) return
-        fetch(append = true)
+        val requested = cursor ?: return
+        lock.withLock { if (cursor == requested) fetch(append = true) }
     }
 
-    /** 失敗した取得をやり直す（直前の一覧は残したまま）。 */
-    suspend fun retry() = fetch(append = failedAppend ?: false)
+    /**
+     * 失敗した取得をやり直す（直前の一覧は残したまま）。続けて押しても 1 件にまとめる:
+     * 追加ページかどうかはロックの中で決め、先の再試行が成功していれば何もしない。
+     */
+    suspend fun retry() = lock.withLock {
+        val append = failedAppend ?: return@withLock
+        fetch(append)
+    }
 
     fun clear() {
         threads = emptyList()
@@ -57,8 +64,9 @@ class JoinedThreads(private val request: suspend (String) -> JsonElement) {
         failedAppend = null
     }
 
-    private suspend fun fetch(append: Boolean) = lock.withLock {
-        if (append && cursor == null) return@withLock
+    /** [lock] の中で呼ぶ。 */
+    private suspend fun fetch(append: Boolean) {
+        if (append && cursor == null) return
         val rebuild = !append && expanded
         val through = if (rebuild) cursor else null
         loading = true

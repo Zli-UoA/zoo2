@@ -9,17 +9,18 @@ import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 import zoo.crypto.ReauthException
 
-internal enum class LoginStage(val label: String) {
-    Network("ネットワークの確認"),
-    Configuration("接続先設定の確認"),
-    SavedSession("保存済みセッションの読み込み"),
-    Discovery("認証先の設定取得"),
-    OpenBrowser("ブラウザーの起動"),
-    BrowserCallback("ブラウザーからの復帰"),
-    Exchange("認証結果の交換と検証"),
-    Restore("保存済み認証の更新"),
-    ZooApi("Zoo APIへの接続"),
-    Session("アプリのセッション初期化"),
+/** ログインの段階。[label] は診断ログ用（日本語のまま）、画面には [key] で翻訳して出す。 */
+internal enum class LoginStage(val label: String, val key: String) {
+    Network("ネットワークの確認", "android.login.stage.network"),
+    Configuration("接続先設定の確認", "android.login.stage.configuration"),
+    SavedSession("保存済みセッションの読み込み", "android.login.stage.savedSession"),
+    Discovery("認証先の設定取得", "android.login.step.discovery"),
+    OpenBrowser("ブラウザーの起動", "android.login.stage.openBrowser"),
+    BrowserCallback("ブラウザーからの復帰", "android.login.stage.browserCallback"),
+    Exchange("認証結果の交換と検証", "android.login.stage.exchange"),
+    Restore("保存済み認証の更新", "android.login.stage.restore"),
+    ZooApi("Zoo APIへの接続", "android.login.stage.zooApi"),
+    Session("アプリのセッション初期化", "android.login.stage.session"),
 }
 
 internal enum class LoginNetworkIssue(val label: String) {

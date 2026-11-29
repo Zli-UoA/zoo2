@@ -247,6 +247,10 @@ class SyncedTable(
             .stateIn(tableScope, SharingStarted.Eagerly, initialRows)
     val loading = MutableStateFlow(true)
     val error = MutableStateFlow<Throwable?>(null)
+    private val initialSyncCompleted = MutableStateFlow(false)
+    val initialSyncReady: StateFlow<Boolean> = initialSyncCompleted.asStateFlow()
+    private val initialPageFailure = MutableStateFlow(false)
+    val initialPageFailed: StateFlow<Boolean> = initialPageFailure.asStateFlow()
     val persistenceError = MutableStateFlow(false)
     private val seenTxids = MutableStateFlow<Set<String>>(emptySet())
     /** 取得した subset snapshot の可視範囲。snapshot に含まれて捨てられた変更の txid を、確認済みとして扱う。 */
@@ -323,12 +327,11 @@ class SyncedTable(
         )
     }
 
-    private suspend fun fetchSubset(main: Boolean, subset: SubsetParams): SubsetSnapshot {
+    private suspend fun fetchSubset(subset: SubsetParams): SubsetSnapshot {
         val source = streamReady.await()
         val snapshot = subsetRequests.request { source.requestSnapshot(subset) }
         snapshotMetas.update { (it + snapshot.metadata).takeLast(32) }
         // 行は snapshot の配信の中で Shape に入っている。最初のメインのページが届いたら、画面へ反映する。
-        if (main && !accepting.value) accepting.value = true
         if (accepting.value) acceptNow()
         return snapshot
     }
@@ -355,7 +358,7 @@ class SyncedTable(
         pages.update { it + (scope to current.copy(loading = true)) }
         val epoch = refetchEpoch
         try {
-            val snapshot = fetchSubset(scope == PageScope.Main, pageSubset(scope, current.oldest))
+            val snapshot = fetchSubset(pageSubset(scope, current.oldest))
             // 取り直しが始まった: 範囲の状態は取り直しが作り直す。この結果では進めない。
             if (epoch != refetchEpoch) return false
             val values = snapshot.data.mapNotNull { it.jsonObject["value"] as? JsonObject }
@@ -368,13 +371,21 @@ class SyncedTable(
                     oldest = oldest,
                 ))
             }
-            if (scope == PageScope.Main) saveMainCache()
+            if (scope == PageScope.Main) {
+                initialPageFailure.value = false
+                accepting.value = true
+                acceptNow()
+                saveMainCache()
+            }
             return true
         } catch (e: CancellationException) {
             if (epoch == refetchEpoch) pages.update { it + (scope to current) }
             throw e
         } catch (_: Exception) {
-            if (epoch == refetchEpoch) pages.update { it + (scope to current) }
+            if (epoch == refetchEpoch) {
+                pages.update { it + (scope to current) }
+                if (scope == PageScope.Main && !current.loaded) initialPageFailure.value = true
+            }
             return false
         }
     }
@@ -390,7 +401,7 @@ class SyncedTable(
                     limit = 1,
                     orderBy = "created_at DESC, id DESC",
                 )
-            Result.success(fetchSubset(false, subset).data.isNotEmpty())
+            Result.success(fetchSubset(subset).data.isNotEmpty())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -405,6 +416,8 @@ class SyncedTable(
     }
 
     private fun startSync(readCache: Boolean): Job {
+        initialSyncCompleted.value = false
+        initialPageFailure.value = false
         streamReady = CompletableDeferred()
         val ready = streamReady
         accepting.value = false
@@ -495,6 +508,10 @@ class SyncedTable(
             stream = source
             val materialized = Shape(source)
             val pendingTxids = mutableSetOf<String>()
+            fun acceptTxids() {
+                seenTxids.value = (seenTxids.value.toList() + pendingTxids).takeLast(512).toSet()
+                pendingTxids.clear()
+            }
             val snapshots = Channel<CachedFeed>(Channel.CONFLATED)
             // Keep the cached rows and their verified page coverage in the same write.
             val cacheWriter = launch {
@@ -543,14 +560,14 @@ class SyncedTable(
                             batch.any { it.jsonObject["headers"]?.jsonObject?.containsKey("operation") == true }
                         if (batch.any { control(it) == "must-refetch" }) {
                             pendingTxids.clear()
+                            refetchEpoch++
+                            refetchPending = true
                             if (onDemand) {
                                 // 表示中の行は、取り直した範囲で置き換わるまで残す。
                                 accepting.value = false
-                                refetchPending = true
                                 refetching.value = true
                                 // 先に世代を進めてから、進行中の取り直しを止める。止めたジョブの結果は、範囲にも
                                 // `refetching` にも触れない。まだ取っていない範囲は、次の取り直しへ引き継ぐ。
-                                refetchEpoch++
                                 refetchJob?.cancel()
                                 refetchJob = null
                                 refetchTargets = (refetchTargets + requested.value).distinctBy { it.scope to it.aroundId }
@@ -572,49 +589,11 @@ class SyncedTable(
                             }
                         pendingTxids.addAll(txids)
                         if (onDemand) {
-                            if (upToDate && refetchPending) {
-                                refetchPending = false
-                                val targets = (refetchTargets + requested.value).distinctBy { it.scope to it.aroundId }
-                                refetchTargets = targets
-                                requested.value = emptyList()
-                                pages.value = emptyMap()
-                                val epoch = refetchEpoch
-                                refetchJob =
-                                    launch {
-                                        var attempt = 0
-                                        // 取り直しが済むまで、`loadOlder` は何もしない。失敗したら、成功するまで
-                                        // 間隔を空けて（最大 10 秒）やり直す。画面を離れる・ログアウト・次の
-                                        // must-refetch で取り消される。
-                                        suspend fun retry(block: suspend () -> Boolean) {
-                                            while (!block()) {
-                                                attempt++
-                                                delay(minOf(1_000L * attempt, 10_000L))
-                                            }
-                                        }
-                                        val scopes = (targets.mapNotNull { it.scope } + PageScope.Main).distinct()
-                                        scopes.forEach { scope -> retry { loadPage(scope) } }
-                                        // 対象行は、通信の失敗だけやり直す（行がなくなっていた場合は、そのまま終える）。
-                                        targets.mapNotNull { it.aroundId }.forEach { id ->
-                                            retry { fetchAround(id).isSuccess }
-                                        }
-                                        // 取り消しは協調的なので、世代も確かめる。次の取り直しが始まっていたら、解除しない。
-                                        if (epoch == refetchEpoch) {
-                                            refetchTargets = emptyList()
-                                            refetching.value = false
-                                        }
-                                    }
-                            }
                             if (accepting.value && (changed || upToDate)) acceptSnapshot(materialized.currentRows)
-                            if (upToDate || (accepting.value && changed)) {
-                                seenTxids.value =
-                                    (seenTxids.value.toList() + pendingTxids).takeLast(512).toSet()
-                                pendingTxids.clear()
-                            }
+                            if (upToDate || (accepting.value && changed)) acceptTxids()
                         } else if (materialized.isUpToDate) {
                             acceptSnapshot(materialized.currentRows)
-                            seenTxids.value =
-                                (seenTxids.value.toList() + pendingTxids).takeLast(512).toSet()
-                            pendingTxids.clear()
+                            acceptTxids()
                         }
                     },
                     {
@@ -631,8 +610,65 @@ class SyncedTable(
                     acceptSnapshot(change.rows)
                 }
             }
+            // Catch-up can complete with HTTP 204 or a replayed control message.
+            // Electric updates the stream status in both cases without delivering an up-to-date batch.
+            val refetchWatcher = launch {
+                source.status.collect {
+                    val status = source.status.value
+                    if (!refetchPending || !status.isUpToDate || status.paused) return@collect
+                    if (!onDemand) {
+                        val epoch = refetchEpoch
+                        val rows = try {
+                            materialized.awaitRows()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            return@collect // The stream and materializer subscribers report the failure.
+                        }
+                        if (epoch == refetchEpoch) {
+                            refetchPending = false
+                            if (!materialized.isUpToDate) {
+                                acceptSnapshot(rows)
+                                acceptTxids()
+                            }
+                        }
+                        return@collect
+                    }
+                    refetchPending = false
+                    val targets = (refetchTargets + requested.value).distinctBy { it.scope to it.aroundId }
+                    refetchTargets = targets
+                    requested.value = emptyList()
+                    pages.value = emptyMap()
+                    val epoch = refetchEpoch
+                    refetchJob =
+                        launch {
+                            var attempt = 0
+                            // 取り直しが済むまで、`loadOlder` は何もしない。失敗したら、成功するまで
+                            // 間隔を空けて（最大 10 秒）やり直す。画面を離れる・ログアウト・次の
+                            // must-refetch で取り消される。
+                            suspend fun retry(block: suspend () -> Boolean) {
+                                while (!block()) {
+                                    attempt++
+                                    delay(minOf(1_000L * attempt, 10_000L))
+                                }
+                            }
+                            val scopes = (targets.mapNotNull { it.scope } + PageScope.Main).distinct()
+                            scopes.forEach { scope -> retry { loadPage(scope) } }
+                            // 対象行は、通信の失敗だけやり直す（行がなくなっていた場合は、そのまま終える）。
+                            targets.mapNotNull { it.aroundId }.forEach { id ->
+                                retry { fetchAround(id).isSuccess }
+                            }
+                            // 取り消しは協調的なので、世代も確かめる。次の取り直しが始まっていたら、解除しない。
+                            if (epoch == refetchEpoch) {
+                                refetchTargets = emptyList()
+                                refetching.value = false
+                            }
+                        }
+                }
+            }
             try {
                 materialized.awaitRows()
+                initialSyncCompleted.value = true
                 if (onDemand) {
                     // changes_only の最初の up-to-date は空。行は subset snapshot が届くまで反映しない。
                     ready.complete(source)
@@ -640,7 +676,8 @@ class SyncedTable(
                     launch {
                         var attempt = 0
                         while (pages.value[PageScope.Main]?.loaded != true) {
-                            if (loadOlder(PageScope.Main)) break
+                            refetching.first { !it }
+                            if (pages.value[PageScope.Main]?.loaded == true || loadPage(PageScope.Main)) break
                             attempt++
                             delay(minOf(1_000L * attempt, 10_000L))
                         }
@@ -659,6 +696,7 @@ class SyncedTable(
                 acceptNow = {}
                 saveMainCache = {}
                 cacheWriter.cancel()
+                refetchWatcher.cancel()
                 unsubscribeTx()
                 materialized.close()
                 source.close()
@@ -674,6 +712,7 @@ class SyncedTable(
         body: JsonElement? = null,
         row: Row? = null,
         key: String? = row?.let(::rowKey),
+        onAccepted: (() -> Unit)? = null,
     ): JsonElement {
         // changes_only は購読を始めた時点より前の変更を送らない。最初のページが反映されるまで待つ。
         // 待った後で、キーの保留を検査してから登録する（間に中断点を置かない）。
@@ -682,6 +721,11 @@ class SyncedTable(
         if (key != null) optimistic.update { it + (key to row) }
         try {
             val result = api.request(path, method, body)
+            // Android renders a server-acknowledged row until replicatedRows confirms its ID.
+            if (onAccepted != null) {
+                onAccepted()
+                return result
+            }
             val txid = (result as? JsonObject)?.get("txid")?.jsonPrimitive?.contentOrNull
             if (txid == null && config.txidMode != "awaitMatch") return result
             if (txid != null && config.txidMode == "awaitTxId") {

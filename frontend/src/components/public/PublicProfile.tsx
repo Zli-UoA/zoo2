@@ -18,6 +18,7 @@ export interface PublicProfileData {
   posts: {
     id: string;
     content: string;
+    quote_uri?: string | null;
     created_at: string;
     media?: import("../home/HomePostContent").HomeMedia[];
     emojis?: import("../home/ActivityPubEmoji").CustomEmoji[];
@@ -76,7 +77,7 @@ export function PublicProfile({ userId, before }: { userId: string; before?: str
         <Link
           to="/"
           aria-label="Zoo"
-          className="inline-flex items-center gap-2.5 text-[2.5rem] font-extrabold leading-none tracking-[-.06em] text-foreground"
+          className="inline-flex items-center gap-2.5 text-4xl font-extrabold leading-none tracking-tighter text-foreground"
         >
           <img src="/icons/zoo.svg" alt="" width={40} height={40} className="size-10 rounded-xl" />
           <span>
@@ -145,7 +146,12 @@ export function PublicProfile({ userId, before }: { userId: string; before?: str
                       {new Date(post.created_at).toLocaleString(i18n.language)}
                     </time>
                   </a>
-                  <HomePostContent content={post.content} emojis={post.emojis} media={post.media} />
+                  <HomePostContent
+                    content={post.content}
+                    excludePreviewUrl={post.quote_uri ?? undefined}
+                    emojis={post.emojis}
+                    media={post.media}
+                  />
                 </article>
               ))}
               {!data.posts.length ? (

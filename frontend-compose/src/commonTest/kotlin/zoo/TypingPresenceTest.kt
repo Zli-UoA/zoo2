@@ -42,15 +42,18 @@ class TypingPresenceTest {
     }
 
     @Test fun slowResponsesDoNotQueueStartsOrBreakTheInterval() = runTest {
-        val writes = mutableListOf<Long>()
+        // 最初の POST だけ 4.5 秒遅らせ、後続は即時に返す。待っていた開始の通知を、
+        // 間隔を確かめずにまとめて送る実装なら、4.5 秒の時点に複数の送信が並ぶ。
+        val starts = mutableListOf<Long>()
+        var posts = 0
         var inFlight = 0
-        var maxWaiting = 0
-        val presence = TypingPresence({ _, method, _ ->
+        var maxInFlight = 0
+        val presence = TypingPresence({ _, method, body ->
             if (method == "POST") {
                 inFlight++
-                maxWaiting = maxOf(maxWaiting, inFlight)
-                writes += currentTime
-                delay(4_500)
+                maxInFlight = maxOf(maxInFlight, inFlight)
+                if (body!!.jsonObject["active"]!!.jsonPrimitive.boolean) starts += currentTime
+                if (posts++ == 0) delay(4_500)
                 inFlight--
                 buildJsonObject { put("ok", true) }
             } else JsonArray(emptyList())
@@ -59,13 +62,14 @@ class TypingPresenceTest {
         backgroundScope.launch { presence.run("channel", null, typed) }
         runCurrent()
         val start = currentTime
-        for (at in listOf(0L, 2_000L, 4_000L, 6_000L)) {
+        for (at in listOf(0L, 2_000L, 3_000L, 4_000L, 6_000L)) {
             advanceTimeBy(start + at - currentTime); typed.emit(true); runCurrent()
         }
-        advanceTimeBy(1_000); runCurrent()
-        assertTrue(writes.zipWithNext().all { (a, b) -> b - a >= TypingPresence.SEND_INTERVAL_MS }, "writes: $writes")
-        assertEquals(1, maxWaiting, "only one write runs at a time")
-        assertTrue(writes.size <= 3, "waiting starts are combined: $writes")
+        advanceTimeBy(10_000); runCurrent()
+        val relative = starts.map { it - start }
+        assertTrue(relative.zipWithNext().all { (a, b) -> b - a >= TypingPresence.SEND_INTERVAL_MS }, "starts: $relative")
+        assertEquals(listOf(0L, 4_500L), relative, "the starts waiting behind the slow write become one")
+        assertEquals(1, maxInFlight, "only one write runs at a time")
     }
 
     @Test fun clearingTheDraftStopsAtOnce() = runTest {

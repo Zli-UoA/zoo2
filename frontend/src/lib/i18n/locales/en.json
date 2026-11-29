@@ -337,6 +337,7 @@
     "hideSensitiveVideo": "Hide video",
     "openOriginal": "Original file",
     "imagePreviewFailed": "Could not load the image",
+    "altText": "Image description",
     "sensitiveShort": "Sensitive",
     "documentSummary": "Simplified text and cell preview. Formatting and layout may differ from the original.",
     "previewLimit": "This preview exceeds the size, file count or processing time limit. Download the file to view it.",
@@ -356,6 +357,16 @@
     }
   },
   "threads": {
+    "loadingDetails": {
+      "channel": "Loading channel information",
+      "sync": "Waiting for message sync to start",
+      "messages": "Waiting for the first page of messages",
+      "readPosition": "Checking where you last read",
+      "unread": "Loading older unread messages",
+      "position": "Restoring your position in the conversation",
+      "pageRetry": "Could not load the first page of messages. Retrying…",
+      "syncError": "Message sync encountered an error"
+    },
     "title": "Thread",
     "close": "Close thread",
     "open": "Open thread",
@@ -1839,8 +1850,8 @@
     "title": "App updates"
   },
   "androidAttachmentCache": {
-    "title": "Attachment image cache",
-    "description": "Stores this account’s signed attachment images on this device. Lowering the limit removes the least recently used images first. Turning it off clears saved images. Public images use a separate cache."
+    "title": "Image cache",
+    "description": "Stores images for this account on this device. Lowering the limit removes the least recently used images first. Turning it off clears saved images."
   },
   "androidNavigationCache": {
     "title": "Navigation cache",
@@ -2046,7 +2057,8 @@
     "thread": {
       "reopen": "Reopen",
       "settingsTitle": "Thread settings",
-      "participantsTitle": "Thread participants"
+      "participantsTitle": "Thread participants",
+      "archivedNotice": "This thread is archived."
     },
     "channel": {
       "unarchive": "Unarchive",
@@ -2054,7 +2066,11 @@
       "notifyAllPosts": "All posts",
       "notifyMentionsOnly": "Only notify for mentions",
       "openSettings": "Open channel settings",
-      "create": "Create"
+      "create": "Create",
+      "archivedNotice": "Archived. You can still read the history.",
+      "notifyAllPostsDetail": "You also get regular channel posts",
+      "notifyMentionsDetail": "You also get replies and reactions to you",
+      "notifyMentionsOnlyDetail": "You only get explicit mentions of you"
     },
     "settings": {
       "profile": "Profile",
@@ -2062,7 +2078,14 @@
       "viewPublicPage": "View public page",
       "receiveDmCalls": "Receive DM calls",
       "themeSystem": "Use device setting",
-      "openOsNotifications": "Open Android notification settings"
+      "openOsNotifications": "Open Android notification settings",
+      "allowed": "Allowed",
+      "appNotifications": "App notifications",
+      "enabled": "On",
+      "permissionNeeded": "Permission needed",
+      "stopped": "Off",
+      "swipeRecognized": "Reply gesture recognized",
+      "swipeTry": "Swipe left here to try it"
     },
     "bubble": {
       "self": "You",
@@ -2073,10 +2096,19 @@
       "start": "Start"
     },
     "entry": {
-      "deleteConfirmTitle": "Delete?"
+      "deleteConfirmTitle": "Delete?",
+      "deleteDenied": "You don't have permission to delete this post",
+      "deleteFailed": "Couldn't delete. You can try again",
+      "deleteOffline": "Connect, then try again",
+      "operationDenied": "You don't have permission for {{name}}",
+      "operationFailed": "{{name}} failed",
+      "operationOffline": "Connect to change {{name}}",
+      "operationSending": "Applying {{name}}…"
     },
     "members": {
-      "removeTitle": "Remove from channel"
+      "removeTitle": "Remove from channel",
+      "alreadyJoined": "Already a member",
+      "cannotInvite": "Can't invite"
     },
     "post": {
       "title": "Post",
@@ -2085,15 +2117,18 @@
       "selectPhotos": "Choose photos",
       "photo": "Photo",
       "federate": "Deliver via ActivityPub",
-      "repost": "Repost",
-      "undoRepost": "Undo repost",
-      "repostedBy": "Reposted by {{name}}",
       "moreActions": "More post actions",
       "open": "Open post",
-      "quoteBy": "Quote · {{author}}",
       "visibility": {
         "direct": "Mentioned people only"
-      }
+      },
+      "openArticle": "Open article",
+      "previewFailed": "Couldn't load the post",
+      "previewLoading": "Loading post",
+      "previewUnavailable": "This post can't be shown",
+      "quoteComment": "Add a comment",
+      "quoteRenote": "Quote",
+      "removeQuote": "Remove quote"
     },
     "profile": {
       "title": "Profile",
@@ -2101,7 +2136,8 @@
       "posts": "Posts",
       "noPosts": "No posts to show",
       "unfollow": "Unfollow",
-      "cancelFollowRequest": "Cancel request"
+      "cancelFollowRequest": "Cancel request",
+      "followBusy": "Working…"
     },
     "signIn": {
       "description": "Finish signing in in your browser to return to Zoo.",
@@ -2115,7 +2151,6 @@
       "diagnosticsCopied": "Copied the diagnostic log",
       "tryAnyway": "Try anyway",
       "browserHint": "Finish authenticating in the browser to return to Zoo.",
-      "openLogin": "Open login screen",
       "retryAutoLogin": "Retry automatic login"
     },
     "channels": {
@@ -2125,10 +2160,18 @@
     "channelEditor": {
       "name": "Channel name",
       "description": "Description",
-      "sensitive": "Contains sensitive content"
+      "sensitive": "Contains sensitive content",
+      "encryptionNeedsPrivate": "To use encryption, make the channel private.",
+      "publicRemovesEncryption": "Making it public turns off encryption.",
+      "saveFailed": "Couldn't save. Check your connection and save again."
     },
     "message": {
-      "actions": "Message actions"
+      "actions": "Message actions",
+      "beforeEdit": "Before editing",
+      "restoreDraft": "Back to draft",
+      "sending": "Sending",
+      "sent": "Sent",
+      "unconfirmed": "Couldn't confirm it was sent"
     },
     "emoji": {
       "customTab": "Custom",
@@ -2136,10 +2179,11 @@
       "pickCombination": "Pick a combination",
       "loading": "Loading emojis",
       "customLoadError": "Couldn't load custom emoji",
-      "empty": "No emojis to choose from"
+      "empty": "No emojis to choose from",
+      "kitchenLoadError": "Couldn't load the combinations"
     },
     "composer": {
-      "liveHint": "Share what you type",
+      "liveHint": "Share what you type with participants",
       "shrink": "Shrink the editor",
       "grow": "Enlarge the editor",
       "attach": "Attach",
@@ -2147,7 +2191,10 @@
       "clearLive": "Clear input",
       "formattingTitle": "Text formatting",
       "codeSample": "code",
-      "quoteSample": "quote"
+      "quoteSample": "quote",
+      "overLimit": "{{count}} characters over",
+      "remaining": "{{count}} characters left",
+      "sendDraftFirst": "Send the draft you're editing first"
     },
     "call": {
       "minimize": "Hide call screen",
@@ -2155,7 +2202,11 @@
       "end": "End call"
     },
     "notifications": {
-      "actorsMore": "{{author}} and others"
+      "accountChanged": "The account that received this notification has changed. Check your notifications",
+      "followAccepted": "Approved",
+      "followRejected": "Declined",
+      "followRetry": "You can try again",
+      "olderLoadError": "Couldn't load older notifications"
     },
     "media": {
       "playVideo": "Play video",
@@ -2214,7 +2265,18 @@
       "failedGeneric": "Can't log in. Check the server settings and your network.",
       "sessionExpired": "Your credentials have expired. Please log in again.",
       "autoLoginFailed": "Couldn't log in automatically. Check your network and try again.",
-      "zooApiFailed": "Can't connect to Zoo (HTTP {{status}})"
+      "zooApiFailed": "Can't connect to Zoo (HTTP {{status}})",
+      "stage": {
+        "browserCallback": "Returning from the browser",
+        "configuration": "Checking connection settings",
+        "exchange": "Exchanging and verifying the sign-in result",
+        "network": "Checking the network",
+        "openBrowser": "Opening the browser",
+        "restore": "Refreshing the saved sign-in",
+        "savedSession": "Loading the saved session",
+        "session": "Starting the app session",
+        "zooApi": "Connecting to the Zoo API"
+      }
     },
     "encryption": {
       "preparing": "Preparing encryption on this device",
@@ -2232,7 +2294,8 @@
         "noteLine": "{{name}}: {{reasons}}",
         "reasonSeparator": ", ",
         "deviceLine": "{{name}} ({{id}})"
-      }
+      },
+      "deviceName": "Device name"
     },
     "update": {
       "installing": "Installing {{version}}",
@@ -2264,7 +2327,6 @@
       "version": "Version {{version}}",
       "description": "Automatic updates are checked on unmetered connections such as Wi-Fi. Zoo reopens when the installation finishes.",
       "shizukuGranted": "Shizuku access granted",
-      "shizukuNeeded": "Shizuku must be running and allowed",
       "debugBuild": "Automatic updates are available in signed release builds.",
       "grantShizuku": "Allow Shizuku",
       "startShizukuFirst": "Start the Shizuku service, then allow it",
@@ -2274,7 +2336,50 @@
       "checkNow": "Check for updates now",
       "downloadLatest": "Download the latest APK",
       "feedFailed": "Couldn't get update information",
-      "manualInstall": "Without Shizuku, download the APK, open it and install it manually."
+      "manualInstall": "Without Shizuku, download the APK, open it and install it manually.",
+      "shizukuPermissionNeeded": "Shizuku needs permission",
+      "shizukuStopped": "The Shizuku service isn't running"
+    },
+    "attachments": {
+      "descriptionOf": "Image description · {{name}}",
+      "editDescription": "Edit the description of {{name}}",
+      "file": "Attachment",
+      "markSensitive": "Mark {{name}} as sensitive",
+      "unmarkSensitive": "Unmark {{name}} as sensitive",
+      "removeNamed": "Remove {{name}} from attachments",
+      "retryUpload": "Retry uploading {{name}}"
+    },
+    "common": {
+      "done": "Done"
+    },
+    "home": {
+      "previousView": "Last time"
+    },
+    "leave": {
+      "channelDescription": "“{{name}}” will be removed from your joined channels.",
+      "channelTitle": "Leave channel",
+      "confirm": "Leave",
+      "threadDescription": "You'll stop getting notifications for this thread. You'll stay in the channel.",
+      "threadTitle": "Leave thread"
+    },
+    "navigationCache": {
+      "clear": "Clear navigation cache",
+      "clearDetail": "Saved Home and previously opened screens",
+      "cleared": "Navigation cache cleared",
+      "reloadHint": "With fewer entries, older screens reload when you go back to them."
+    },
+    "search": {
+      "clear": "Clear search"
+    },
+    "share": {
+      "imageCount": "{{count}} images",
+      "imageNumber": "Image {{number}}",
+      "noMatches": "No matching destinations",
+      "openDraft": "Open draft",
+      "openFailed": "Couldn't open the shared content",
+      "scopeDirect": "DMs",
+      "search": "Search destinations",
+      "title": "Share to"
     }
   }
 }

@@ -75,11 +75,23 @@ private fun DocumentPages(
             contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(count) { index ->
                 val shape by produceState(A4_RATIO, index) { value = ratio(index) ?: A4_RATIO }
-                val image by produceState<ImageBitmap?>(null, index, width) { value = page(index, width) }
+                var attempt by remember(index) { mutableIntStateOf(0) }
+                val image by produceState<PageImage>(PageImage.Loading, index, width, attempt) {
+                    value = PageImage.Loading
+                    value = page(index, width)?.let(PageImage::Ready) ?: PageImage.Failed
+                }
                 val label = "$name ${index + 1} / $count"
                 Box(Modifier.fillMaxWidth().aspectRatio(1f / shape).background(Color.White)
-                    .semantics { contentDescription = label }) {
-                    image?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
+                    .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+                    when (val current = image) {
+                        is PageImage.Ready -> Image(current.bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        PageImage.Loading -> CircularProgressIndicator(color = colors.accent, modifier = Modifier.size(24.dp))
+                        PageImage.Failed -> Column(Modifier.testTag("document-page-failed"),
+                            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(androidLabel("attachments.loadError", "プレビューを表示できません"), color = Color.DarkGray, fontSize = 13.sp)
+                            TextAction(androidLabel("attachments.retry", "再試行"), colors, icon = UiIcon.Refresh, click = { attempt++ })
+                        }
+                    }
                 }
             }
         }
@@ -93,14 +105,9 @@ private fun DocumentPages(
 
 private const val A4_RATIO = 1.414f
 
-/** 復号した添付（PDF 以外）の扱いを選ぶ。「ダウンロード」に保存するか、共有で別のアプリに渡す。 */
-@Composable
-internal fun DecryptedFileDialog(name: String, t: (String) -> String, save: () -> Unit, share: () -> Unit, dismiss: () -> Unit) {
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = dismiss,
-        modifier = Modifier.testTag("decrypted-file-dialog"),
-        title = { Text(name, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
-        confirmButton = { DialogAction(t("attachments.downloadShort"), UiIcon.Download, click = save) },
-        dismissButton = { DialogAction(t("attachments.share"), UiIcon.External, click = share) },
-    )
+/** 1 ページの描画の状態。描けなかったページは白紙と区別して、そのページだけ再試行できるようにする。 */
+private sealed interface PageImage {
+    data object Loading : PageImage
+    data object Failed : PageImage
+    data class Ready(val bitmap: ImageBitmap) : PageImage
 }

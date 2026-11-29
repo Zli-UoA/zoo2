@@ -1,6 +1,9 @@
 package zoo
 
 import kotlin.test.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 
@@ -65,6 +68,43 @@ class JoinedThreadsTest {
         assertFalse(threads.error)
         assertEquals(listOf("t1", "t2"), threads.threads.map { it.id })
         assertEquals(listOf("/api/threads", "/api/threads?before=a", "/api/threads?before=a"), requests)
+    }
+
+    @Test fun repeatedRetriesAndLoadMoresFetchOnePageOnce() = runTest {
+        val requests = mutableListOf<String>()
+        var fail = true
+        val slow = CompletableDeferred<Unit>()
+        val threads = JoinedThreads { path ->
+            requests += path
+            when (path) {
+                "/api/threads" -> page(thread("t1"), next = "a")
+                "/api/threads?before=a" -> {
+                    if (fail) throw IllegalStateException("offline")
+                    slow.await()
+                    page(thread("t2"), next = "b")
+                }
+                "/api/threads?before=b" -> page(thread("t3"))
+                else -> error(path)
+            }
+        }
+        threads.refresh()
+        threads.loadMore()
+        assertTrue(threads.error)
+        fail = false
+        // 応答の遅い回線で「再試行」を 2 回押す。2 回目は、1 回目が取った次のページまで進まない。
+        val first = launch { threads.retry() }
+        val second = launch { threads.retry() }
+        runCurrent()
+        assertTrue(threads.loading)
+        slow.complete(Unit)
+        first.join(); second.join()
+        assertEquals(listOf("t1", "t2"), threads.threads.map { it.id })
+        // 「さらに表示」も、同じ続きを 2 回は取らない。
+        val more = List(2) { launch { threads.loadMore() } }
+        more.forEach { it.join() }
+        assertEquals(listOf("/api/threads", "/api/threads?before=a", "/api/threads?before=a"), requests.take(3))
+        assertEquals(1, requests.count { it == "/api/threads?before=b" })
+        assertEquals(listOf("t1", "t2", "t3"), threads.threads.map { it.id })
     }
 
     @Test fun aFailedRefreshKeepsTheList() = runTest {

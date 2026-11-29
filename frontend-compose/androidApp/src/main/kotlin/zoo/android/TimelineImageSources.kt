@@ -146,7 +146,7 @@ internal fun timelinePostMedia(
     val url = original ?: preview ?: return null
     val thumbnail = if (local && kind == TimelineMediaKind.Image) "$url?thumbnail=true" else null
     val name = row.text("name").ifBlank { fallbackName(kind) }
-    return TimelineMedia(url, name, kind, row.flag("is_sensitive"), url = url, previewUrl = preview, thumbnailUrl = thumbnail, imageAspectRatio = row.imageAspectRatio(kind), blurhash = row.text("blurhash").ifBlank { null })
+    return TimelineMedia(url, name, kind, row.flag("is_sensitive"), description = row.text("description").ifBlank { null }, url = url, previewUrl = preview, thumbnailUrl = thumbnail, imageAspectRatio = row.imageAspectRatio(kind), blurhash = row.text("blurhash").ifBlank { null })
 }
 
 internal fun selectTimelineMedia(post: List<TimelineMedia>, attachments: List<TimelineMedia>, preferAttachments: Boolean) =

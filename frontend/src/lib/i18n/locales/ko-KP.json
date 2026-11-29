@@ -336,6 +336,7 @@
     "hideSensitiveVideo": "동영상 숨기기",
     "openOriginal": "원본 파일",
     "imagePreviewFailed": "화상을 불러올 수 없습니다",
+    "altText": "화상 설명",
     "sensitiveShort": "민감한 화상",
     "documentSummary": "본문과 셀의 간단한 미리보기입니다. 서식과 배치는 원본과 다를 수 있습니다.",
     "previewLimit": "미리보기의 크기, 파일 수 또는 처리 시간 제한을 초과했습니다. 파일을 내려받아 확인하십시오.",
@@ -356,6 +357,16 @@
     "downloadDestinationUnsupportedAskEveryTimeOff": "이 저장 위치에는 저장할 수 없습니다. 설정의 \"내려받기\"에서 저장 위치를 변경하거나, \"내려받을 때마다 확인\"을 켜십시오."
   },
   "threads": {
+    "loadingDetails": {
+      "channel": "통로 정보를 불러오는 중",
+      "sync": "메쎄지 동기화가 시작되기를 기다리는 중",
+      "messages": "메쎄지의 첫 페지를 불러오는 중",
+      "readPosition": "마지막으로 읽은 위치를 확인하는 중",
+      "unread": "이전의 읽지 않은 메쎄지를 불러오는 중",
+      "position": "대화 위치를 복원하는 중",
+      "pageRetry": "메쎄지의 첫 페지를 불러오지 못했습니다. 다시 시도하는 중…",
+      "syncError": "메쎄지 동기화 중 오류가 발생했습니다"
+    },
     "title": "타래",
     "close": "타래 닫기",
     "open": "타래 열기",
@@ -1839,8 +1850,8 @@
     "title": "앱 갱신"
   },
   "androidAttachmentCache": {
-    "title": "첨부 화상 캐시",
-    "description": "이 계정의 서명된 첨부 화상을 기기에 보관합니다. 한도를 낮추면 가장 오래 사용하지 않은 화상부터 삭제합니다. 끄면 보관된 화상을 삭제합니다. 공개 화상은 별도의 캐시를 사용합니다."
+    "title": "화상 캐시",
+    "description": "이 계정의 화상을 기기에 보관합니다. 한도를 낮추면 가장 오래 사용하지 않은 화상부터 삭제합니다. 끄면 보관된 화상을 삭제합니다."
   },
   "androidNavigationCache": {
     "title": "화면 전환 캐시",
@@ -2046,7 +2057,8 @@
     "thread": {
       "reopen": "다시 열기",
       "settingsTitle": "타래 설정",
-      "participantsTitle": "타래 참가자"
+      "participantsTitle": "타래 참가자",
+      "archivedNotice": "이 타래는 보관되였습니다."
     },
     "channel": {
       "unarchive": "보관 풀기",
@@ -2054,7 +2066,11 @@
       "notifyAllPosts": "모든 글",
       "notifyMentionsOnly": "언급만 알림",
       "openSettings": "통로 설정 열기",
-      "create": "만들기"
+      "create": "만들기",
+      "archivedNotice": "보관되였습니다. 이력을 열람할수 있습니다.",
+      "notifyAllPostsDetail": "일반 통로 글도 알림합니다",
+      "notifyMentionsDetail": "나에 대한 답장과 반응도 알림합니다",
+      "notifyMentionsOnlyDetail": "나를 명시적으로 언급한 경우만 알림합니다"
     },
     "settings": {
       "profile": "프로필",
@@ -2062,7 +2078,14 @@
       "viewPublicPage": "공개 페지 보기",
       "receiveDmCalls": "DM 통화 받기",
       "themeSystem": "단말기 설정에 따름",
-      "openOsNotifications": "Android 알림 설정 열기"
+      "openOsNotifications": "Android 알림 설정 열기",
+      "allowed": "허가",
+      "appNotifications": "응용프로그람 알림",
+      "enabled": "켜짐",
+      "permissionNeeded": "허가 필요",
+      "stopped": "꺼짐",
+      "swipeRecognized": "답장 손동작을 인식했습니다",
+      "swipeTry": "여기를 왼쪽으로 밀어 시험"
     },
     "bubble": {
       "self": "나",
@@ -2073,10 +2096,19 @@
       "start": "시작"
     },
     "entry": {
-      "deleteConfirmTitle": "삭제하겠습니까?"
+      "deleteConfirmTitle": "삭제하겠습니까?",
+      "deleteDenied": "이 글을 삭제할 권한이 없습니다",
+      "deleteFailed": "삭제하지 못했습니다. 다시 시도할수 있습니다",
+      "deleteOffline": "접속한 다음 다시 시도하십시오",
+      "operationDenied": "{{name}} 권한이 없습니다",
+      "operationFailed": "{{name}}에 실패했습니다",
+      "operationOffline": "{{name}}을(를) 변경하려면 접속하십시오",
+      "operationSending": "{{name}} 반영중…"
     },
     "members": {
-      "removeTitle": "통로에서 삭제"
+      "removeTitle": "통로에서 삭제",
+      "alreadyJoined": "참가함",
+      "cannotInvite": "초대 권한 없음"
     },
     "post": {
       "title": "글",
@@ -2085,15 +2117,18 @@
       "selectPhotos": "사진 선택",
       "photo": "사진",
       "federate": "ActivityPub로 배포",
-      "repost": "다시 올리기",
-      "undoRepost": "다시 올리기 취소",
-      "repostedBy": "{{name}} 님이 다시 올림",
       "moreActions": "다른 글 조작",
       "open": "글 열기",
-      "quoteBy": "인용 · {{author}}",
       "visibility": {
         "direct": "받는 사람 한정"
-      }
+      },
+      "openArticle": "기사 열기",
+      "previewFailed": "글을 읽어들이지 못했습니다",
+      "previewLoading": "글을 읽어들이는중",
+      "previewUnavailable": "이 글은 표시할수 없습니다",
+      "quoteComment": "의견 추가",
+      "quoteRenote": "인용 리포스트",
+      "removeQuote": "인용 제거"
     },
     "profile": {
       "title": "프로필",
@@ -2101,7 +2136,8 @@
       "posts": "글",
       "noPosts": "표시할 글이 없습니다",
       "unfollow": "팔로우 해제",
-      "cancelFollowRequest": "신청 취소"
+      "cancelFollowRequest": "신청 취소",
+      "followBusy": "처리중"
     },
     "signIn": {
       "description": "열람기에서 인증을 마치면 Zoo로 돌아옵니다.",
@@ -2115,7 +2151,6 @@
       "diagnosticsCopied": "진단기록을 복사했습니다",
       "tryAnyway": "그래도 시도",
       "browserHint": "열람기에서 인증을 완료하면 Zoo로 돌아옵니다.",
-      "openLogin": "로그인화면 열기",
       "retryAutoLogin": "자동로그인 다시 시도"
     },
     "channels": {
@@ -2125,10 +2160,18 @@
     "channelEditor": {
       "name": "통로 이름",
       "description": "설명",
-      "sensitive": "민감한 내용 포함"
+      "sensitive": "민감한 내용 포함",
+      "encryptionNeedsPrivate": "암호화를 리용하려면 통로를 비공개로 합니다.",
+      "publicRemovesEncryption": "공개로 바꾸면 암호화가 해제됩니다.",
+      "saveFailed": "보관하지 못했습니다. 접속을 확인하고 다시 보관하십시오."
     },
     "message": {
-      "actions": "통보문 조작"
+      "actions": "통보문 조작",
+      "beforeEdit": "편집전",
+      "restoreDraft": "초안으로 되돌리기",
+      "sending": "보내는중",
+      "sent": "보냄",
+      "unconfirmed": "보냈는지 확인하지 못했습니다"
     },
     "emoji": {
       "customTab": "사용자정의",
@@ -2136,10 +2179,11 @@
       "pickCombination": "조합 선택",
       "loading": "그림글자를 불러오는 중",
       "customLoadError": "사용자정의 그림글자를 불러오지 못했습니다",
-      "empty": "선택할수 있는 그림글자가 없습니다"
+      "empty": "선택할수 있는 그림글자가 없습니다",
+      "kitchenLoadError": "조합을 가져오지 못했습니다"
     },
     "composer": {
-      "liveHint": "입력 내용 공유",
+      "liveHint": "입력중인 내용을 참가자에게 공유",
       "shrink": "입력칸 줄이기",
       "grow": "입력칸 넓히기",
       "attach": "첨부",
@@ -2147,7 +2191,10 @@
       "clearLive": "입력 지우기",
       "formattingTitle": "글자 꾸미기",
       "codeSample": "코드",
-      "quoteSample": "인용"
+      "quoteSample": "인용",
+      "overLimit": "{{count}}자 초과",
+      "remaining": "{{count}}자 남음",
+      "sendDraftFirst": "편집중인 초안을 먼저 보내십시오"
     },
     "call": {
       "minimize": "통화 화면 숨기기",
@@ -2155,7 +2202,11 @@
       "end": "통화 끝내기"
     },
     "notifications": {
-      "actorsMore": "{{author}} 님 외"
+      "accountChanged": "이 알림을 받았을 때의 가입 정보가 바뀌였습니다. 알림 목록을 확인하십시오",
+      "followAccepted": "승인함",
+      "followRejected": "거부함",
+      "followRetry": "다시 시도할수 있습니다",
+      "olderLoadError": "이전 알림을 가져오지 못했습니다"
     },
     "media": {
       "playVideo": "동영상 재생",
@@ -2214,7 +2265,18 @@
       "failedGeneric": "로그인할수 없습니다. 접속처와 망을 확인하십시오.",
       "sessionExpired": "인증정보의 유효기간이 지났습니다. 다시 로그인하십시오.",
       "autoLoginFailed": "자동로그인할수 없었습니다. 망을 확인하고 다시 시도하십시오.",
-      "zooApiFailed": "Zoo에 접속할수 없습니다 (HTTP {{status}})"
+      "zooApiFailed": "Zoo에 접속할수 없습니다 (HTTP {{status}})",
+      "stage": {
+        "browserCallback": "열람기에서 돌아오기",
+        "configuration": "접속 설정 확인",
+        "exchange": "인증 결과 교환과 검증",
+        "network": "망 확인",
+        "openBrowser": "열람기 기동",
+        "restore": "보관된 인증 갱신",
+        "savedSession": "보관된 세션 읽기",
+        "session": "응용프로그람 세션 초기화",
+        "zooApi": "Zoo API에 접속"
+      }
     },
     "encryption": {
       "preparing": "이 장치의 암호화를 준비하고 있습니다",
@@ -2232,7 +2294,8 @@
         "noteLine": "{{name}}: {{reasons}}",
         "reasonSeparator": ", ",
         "deviceLine": "{{name}} ({{id}})"
-      }
+      },
+      "deviceName": "단말기 이름"
     },
     "update": {
       "installing": "{{version}}을(를) 설치하고 있습니다",
@@ -2264,7 +2327,6 @@
       "version": "판본 {{version}}",
       "description": "자동갱신은 Wi-Fi와 같은 종량제가 아닌 접속에서 확인합니다. 설치가 끝나면 Zoo가 다시 열립니다.",
       "shizukuGranted": "Shizuku의 사용을 허가함",
-      "shizukuNeeded": "Shizuku의 기동과 사용허가가 필요합니다",
       "debugBuild": "자동갱신은 서명된 배포판에서 리용할 수 있습니다.",
       "grantShizuku": "Shizuku의 사용을 허가",
       "startShizukuFirst": "Shizuku 봉사를 기동한 다음 허가하십시오",
@@ -2274,7 +2336,50 @@
       "checkNow": "지금 갱신 확인",
       "downloadLatest": "최신 APK 내려받기",
       "feedFailed": "갱신정보를 받지 못했습니다",
-      "manualInstall": "Shizuku를 쓰지 않는 경우에는 APK를 내려받아 열고 수동으로 설치하십시오."
+      "manualInstall": "Shizuku를 쓰지 않는 경우에는 APK를 내려받아 열고 수동으로 설치하십시오.",
+      "shizukuPermissionNeeded": "Shizuku의 사용 허가가 필요합니다",
+      "shizukuStopped": "Shizuku 봉사가 멈춰있습니다"
+    },
+    "attachments": {
+      "descriptionOf": "화상 설명 · {{name}}",
+      "editDescription": "{{name}}의 설명 편집",
+      "file": "첨부 파일",
+      "markSensitive": "{{name}}을(를) 민감한 내용으로 지정",
+      "unmarkSensitive": "{{name}}의 민감한 내용 지정 해제",
+      "removeNamed": "{{name}}을(를) 첨부에서 제거",
+      "retryUpload": "{{name}} 올리기 다시 시도"
+    },
+    "common": {
+      "done": "완료"
+    },
+    "home": {
+      "previousView": "지난번 표시"
+    },
+    "leave": {
+      "channelDescription": "《{{name}}》이(가) 참가중인 목록에서 빠집니다.",
+      "channelTitle": "통로에서 나가기",
+      "confirm": "나가기",
+      "threadDescription": "이 타래의 알림을 끝냅니다. 통로에는 계속 참가합니다.",
+      "threadTitle": "타래에서 나가기"
+    },
+    "navigationCache": {
+      "clear": "화면 전환 캐시 지우기",
+      "clearDetail": "홈과 이전에 연 화면의 보관 내용",
+      "cleared": "화면 전환 캐시를 지웠습니다",
+      "reloadHint": "개수를 줄이면 오래된 화면으로 돌아갈 때 다시 읽어들입니다."
+    },
+    "search": {
+      "clear": "검색 지우기"
+    },
+    "share": {
+      "imageCount": "화상 {{count}}개",
+      "imageNumber": "화상 {{number}}",
+      "noMatches": "공유할 곳을 찾을수 없습니다",
+      "openDraft": "초안 열기",
+      "openFailed": "공유 내용을 열지 못했습니다",
+      "scopeDirect": "직접통보문",
+      "search": "공유할 곳 검색",
+      "title": "공유할 곳"
     }
   }
 }
