@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { LOCALES, localeInitScript, matchLocale, readBrowserLocale, resolveLocale } from "./locale";
 import { createI18n, resources } from "./index";
-import { englishCopyKeys, translationVariables } from "./translation-policy";
+import { englishCopyKeys, koKpPolicyViolations, translationVariables } from "./translation-policy";
 
 function flatten(value: object, prefix = ""): Record<string, string> {
   return Object.fromEntries(
@@ -80,6 +80,30 @@ describe("translations", () => {
       expect(copiedKeys).toEqual([]);
     },
   );
+
+  it("enforces North Korean Munhwaŏ orthography, IT terminology, and particles in ko-KP", () => {
+    expect(koKpPolicyViolations(flatten(resources["ko-KP"].translation))).toEqual([]);
+    expect(
+      koKpPolicyViolations({
+        leakTerm: "서버에서 파일을 삭제하세요",
+        badParticle: "암호화된 통로과 통보문는 마이크을 씁니다",
+        spacedSu: "폐기가 되었을 수 있습니다",
+        okCount: "미리보기의 크기, 화일 수 제한",
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('leakTerm: "서버"'),
+        expect.stringContaining('leakTerm: "파일"'),
+        expect.stringContaining('leakTerm: "하세요"'),
+        expect.stringContaining('badParticle: wrong particle "통로과"'),
+        expect.stringContaining('badParticle: wrong particle "통보문는"'),
+        expect.stringContaining('badParticle: "마이크"'),
+        expect.stringContaining('spacedSu: "폐"'),
+        expect.stringContaining('spacedSu: "되었을 수"'),
+      ]),
+    );
+    expect(koKpPolicyViolations({ okCount: "미리보기의 크기, 화일 수 제한" })).toEqual([]);
+  });
 
   it("handles English plurals and interpolation", () => {
     const t = createI18n("en").t;
