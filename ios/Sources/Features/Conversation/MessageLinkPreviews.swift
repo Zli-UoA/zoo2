@@ -51,6 +51,9 @@ extension WorkspaceStore {
     func shortLinkLabel(_ url: URL) -> String? {
         guard let target = MessageLink.target(url, serverURL: client.serverURL), !target.invalid,
               let channel = channels.first(where: { $0.id == target.channelID && $0.deleted_at == nil }) else { return nil }
+        if let id = target.messageID ?? target.threadID,
+           loadedLinkedMessage(channelID: channel.id, messageID: id) == nil,
+           case .missing = linkedMessages.state(channelID: channel.id, messageID: id)?.status { return nil }
         let label = MessageLinks.channelLabel(channel)
         // 取得結果で本文の折り返しを変えないよう、投稿者はカードだけに表示する。
         if target.messageID != nil { return "💬 \(label) のメッセージ" }
@@ -207,6 +210,7 @@ struct MessageLinkPreviews: View {
                         }.frame(width: 84, height: geometry.size.height).clipped()
                     }.accessibilityHidden(true).allowsHitTesting(false)
                 }
+                .contentShape(Rectangle())
         }.buttonStyle(.plain)
             .modifier(LinkCardStyle(url: url, measurements: workspace.linkPreviewMeasurements, loading: data == nil))
             .accessibilityIdentifier("link-preview-" + url.absoluteString)

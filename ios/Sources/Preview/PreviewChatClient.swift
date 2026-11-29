@@ -8,6 +8,7 @@ final class PreviewTestControl {
     var incomingReleased = false
     var incomingDelivered = false
     var waitingForHistory = false
+    var openedURL: String?
     static var typingVisible = true
     private static var historyWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
 

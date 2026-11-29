@@ -50,6 +50,10 @@ struct MessageLinkPreviewTests {
         #expect(loaded.height > short.height)
         state.status = .loading
         #expect(abs(loaded.height - contentSize(source, workspace: workspace, width: width, type: type).height) < 1)
+        state.status = .missing
+        #expect(workspace.shortLinkLabel(url) == nil)
+        state.status = .found(linked)
+        #expect(workspace.shortLinkLabel(url) == label)
         work.cancel(); await work.value
         #expect(abs(loaded.height - contentSize(source, workspace: workspace, width: width, type: type).height) < 1)
     }

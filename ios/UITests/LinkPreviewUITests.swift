@@ -1,6 +1,20 @@
 import XCTest
 
 final class LinkPreviewUITests: XCTestCase {
+    @MainActor func testThumbnailOpensExternalLink() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-workspace", "--uitesting-link-previews", "--uitesting-preview-link-taps"]
+        app.launch()
+        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        XCTAssertTrue(app.staticTexts["リンクプレビューの資料"].waitForExistence(timeout: 10))
+        let preview = app.buttons["link-preview-https://example.test/doc"]
+        preview.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
+        let opened = app.staticTexts["preview-opened-url"]
+        XCTAssertTrue(opened.waitForExistence(timeout: 5))
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "https://example.test/doc"), object: opened)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
+    }
+
     @MainActor func testDelayedPreviewKeepsPositionAfterReopening() {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting-workspace", "--uitesting-link-previews", "--uitesting-delayed-link-previews", "--uitesting-paged-history"]
