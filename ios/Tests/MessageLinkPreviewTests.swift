@@ -330,4 +330,293 @@ struct MessageLinkPreviewTests {
         workspace.channelPath = [.channel("55555555-5555-4555-8555-555555555555")]
         #expect(workspace.loadedLinkedMessage(channelID: channel.id, messageID: PreviewChatClient.messageID) == nil)
     }
+
+    @Test("外部メタデータは一時障害だけ3回まで再試行する", arguments: [200, 400, 404, 408, 422, 429, 502, 503, 504])
+    func metadataRetryLimit(status: Int) async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let requests = Mutex(0)
+        harness.stub { request in
+            if request.url!.path.hasSuffix("-endpoint") {
+                return (200, ["Content-Type": "text/plain"], Data("https://api.test.invalid/summaly".utf8))
+            }
+            requests.withLock { $0 += 1 }
+            return (status, [:], Data("not json".utf8))
+        }
+        let store = LinkPreviewStore(server: harness.client.serverURL, transport: harness.api.transport, retryDelay: .milliseconds(1))
+        defer { store.close() }
+        let url = URL(string: "https://example.test/failure")!
+        let work = Task { await store.watch(url) }
+        defer { work.cancel() }
+        try await wait { store.state(for: url).lastAttemptAt != nil }
+        #expect(requests.withLock { $0 } == ([408, 422, 429, 502, 503, 504].contains(status) ? 4 : 1))
+        #expect(store.state(for: url).data == nil)
+    }
+
+    @Test("5分以内の失敗は再取得せず、5分後の成功カードは表示を保って更新する", arguments: [false, true])
+    func previewCacheLifetime(failed: Bool) async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let requests = Mutex(0)
+        let release = AsyncStream<Void>.makeStream()
+        var now = Date(timeIntervalSince1970: 1000)
+        var clockReads = 0
+        harness.stub { request in
+            if request.url!.path.hasSuffix("-endpoint") { return (200, ["Content-Type": "text/plain"], Data("https://api.test.invalid/summaly".utf8)) }
+            let count = requests.withLock { value in value += 1; return value }
+            if failed && count == 1 { return (400, [:], Data()) }
+            if count == 2 { for await _ in release.stream { break } }
+            return (200, [:], Data("{\"title\":\"資料\(count)\"}".utf8))
+        }
+        let store = LinkPreviewStore(server: harness.client.serverURL, transport: harness.api.transport,
+                                     now: { clockReads += 1; return now })
+        defer { store.close(); release.continuation.finish() }
+        let url = URL(string: "https://example.test/cache")!
+        let first = Task { await store.watch(url) }
+        try await wait { store.state(for: url).lastAttemptAt != nil }
+        first.cancel(); await first.value
+        now.addTimeInterval(299)
+        let before = clockReads
+        let cached = Task { await store.watch(url) }
+        try await wait { clockReads > before }
+        #expect(requests.withLock { $0 } == 1)
+        cached.cancel(); await cached.value
+        now.addTimeInterval(2)
+        let refresh = Task { await store.watch(url) }
+        defer { refresh.cancel() }
+        try await wait { requests.withLock { $0 } == 2 }
+        #expect(store.state(for: url).data?.title == (failed ? nil : "資料1"))
+        release.continuation.yield(())
+        try await wait { store.state(for: url).data?.title == "資料2" }
+    }
+
+    @Test("プロクシのフォーム形式のクエリでも元URLのプラスを保つ")
+    func proxyPlusSigns() throws {
+        let source = URL(string: "https://example.test/C++?query=a+b")!
+        let url = try #require(LinkPreviewStore.proxyURL(endpoint: URL(string: "https://proxy.test/image"), source: source))
+        let encoded = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery)
+        let value = try #require(encoded.split(separator: "=", maxSplits: 1).last)
+        #expect(String(value).replacingOccurrences(of: "+", with: " ").removingPercentEncoding == source.absoluteString)
+    }
+
+    @Test("カード表示中や画像設定の長時間障害でも、期限切れの結果を共有更新する", arguments: [false, true])
+    func revalidateWhileSubscribed(mediaFails: Bool) async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let requests = Mutex(0)
+        let release = AsyncStream<Void>.makeStream()
+        var now = Date(timeIntervalSince1970: 1000)
+        harness.stub { request in
+            if mediaFails && request.url!.path == "/media-proxy-endpoint" { return (503, [:], Data()) }
+            if request.url!.path.hasSuffix("-endpoint") { return (200, ["Content-Type": "text/plain"], Data("https://api.test.invalid/summaly".utf8)) }
+            let count = requests.withLock { value in value += 1; return value }
+            if count == 2 { for await _ in release.stream { break } }
+            return (200, [:], Data("{\"title\":\"資料\(count)\"}".utf8))
+        }
+        let store = LinkPreviewStore(server: harness.client.serverURL, transport: harness.api.transport, retryDelay: .milliseconds(1), now: { now })
+        defer { store.close(); release.continuation.finish() }
+        let url = URL(string: "https://example.test/shared-cache")!
+        let first = Task { await store.watch(url) }
+        defer { first.cancel() }
+        try await wait { store.state(for: url).data?.title == "資料1" }
+        now.addTimeInterval(301)
+        let second = Task { await store.watch(url) }
+        defer { second.cancel() }
+        try await wait { requests.withLock { $0 } == 2 }
+        let third = Task { await store.watch(url) }
+        defer { third.cancel() }
+        #expect(store.state(for: url).data?.title == "資料1")
+        release.continuation.yield(())
+        try await wait { store.state(for: url).data?.title == "資料2" }
+        #expect(requests.withLock { $0 } == 2)
+    }
+
+    @Test("32桁のIDを元の表記で保ち、不正な投稿指定をチャンネルリンクにしない")
+    func compactIDs() throws {
+        let channel = "11111111-1111-4111-8111-111111111111"
+        let message = "22222222222242228222222222222222"
+        let thread = "33333333333343338333333333333333"
+        let url = try #require(MessageLink.url(serverURL: "https://zoo.test", channelID: channel, messageID: message, threadID: thread))
+        #expect(MessageLink.target(url, serverURL: "https://zoo.test") == MessageLink.Target(channelID: channel, messageID: message, threadID: thread))
+        let malformed = URL(string: "https://zoo.test/channels/\(channel)?message=invalid")!
+        #expect(MessageLink.target(malformed, serverURL: "https://zoo.test")?.invalid == true)
+        #expect(MessageLinks.validID(String(repeating: "g", count: 32)) == false)
+    }
+
+    @Test("カードを優先して取得を3件に制限し、表示名付きの残りのリンクを取得しない")
+    func boundedLinkSelection() {
+        let channel = "11111111-1111-4111-8111-111111111111"
+        let urls = (1...10).map { "https://zoo.test/channels/\(channel)?message=" + String(format: "22222222-2222-4222-8222-%012d", $0) }
+        let named = MfmDocument(urls.enumerated().map { "[資料\($0.offset)](\($0.element))" }.joined(separator: " "))
+        #expect(MessageLinks.fetchedTargets(in: named, serverURL: "https://zoo.test").map(\.messageID) == urls.prefix(3).map { MessageLink.target(URL(string: $0)!, serverURL: "https://zoo.test")!.messageID })
+        let external = "https://a.test https://b.test https://c.test "
+        #expect(MessageLinks.fetchedTargets(in: MfmDocument(external + named.source), serverURL: "https://zoo.test").isEmpty)
+        #expect(MessageLinks.fetchedTargets(in: MfmDocument(external + urls.joined(separator: " ")), serverURL: "https://zoo.test").count == 3)
+    }
+
+    @Test("暗号化フラグが格下げされたedmの旧投稿を外部取得と抜粋から保護する")
+    func downgradedDM() {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let channel = Channel(id: "c", channel_name: "edm:alice:bob", is_private: true, is_dm: true, encrypted: false)
+        let message = Message(id: "m", user_id: "u", channel_id: "c", content: "秘密のURL https://example.test", created_at: "2026-11-30T00:00:00Z")
+        #expect(workspace.linkChannelEncrypted(channel))
+        #expect(MessageLinks.excerpt(message, encrypted: workspace.linkChannelEncrypted(channel)) == "このメッセージは暗号化されています")
+    }
+
+    private func linkedSnapshot(channel: String, id: String, content: String = "本文") -> Data {
+        Data("""
+        {"data":[{"key":"m","headers":{"operation":"insert"},"value":{"id":"\(id)","channel_id":"\(channel)","user_id":"u","content":"\(content)","created_at":"2026-11-30T00:00:00Z"}}],"metadata":{"xmin":"100","xmax":"150","xip_list":[],"database_lsn":"100"}}
+        """.utf8)
+    }
+
+    @Test("リンクの403と404で保存キャッシュと画面の権限を失効させる", arguments: [403, 404])
+    func linkedAccessRevocation(status: Int) async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let channel = "11111111-1111-4111-8111-111111111111"
+        let cache = try await SyncCache.open(inMemory: true)
+        let lease = try await cache.activate(connection: SyncCache.connectionKey(harness.api.settings), user: Person(id: "u", user_name: "you", display_name: "あなた"))
+        let sync = SyncSession(cache: cache, lease: lease)
+        let key = "messages-v1:" + channel
+        try await cache.store(Data("以前の会話".utf8), resource: key, channelID: channel, lease: lease)
+        var revoked = false
+        sync.onChannelRevoked = { id, _ in revoked = id == channel }
+        harness.stub { _ in (status, [:], Data()) }
+        let demand = LinkedMessageDemand()
+        demand.add("22222222-2222-4222-8222-222222222222")
+        defer { demand.finish() }
+        await #expect(throws: (any Error).self) {
+            try await NativeChatClient(api: harness.api, sync: sync).observeLinkedMessages(channelID: channel, demand: demand) { _, _ in }
+        }
+        #expect(revoked && sync.isRevoked(channel))
+        #expect(try await cache.load(key, lease: lease) == nil)
+    }
+
+    @Test("古い世代の404で再参加後の会話を失効させない")
+    func staleLinkedRevocation() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let channel = "11111111-1111-4111-8111-111111111111"
+        let cache = try await SyncCache.open(inMemory: true)
+        let lease = try await cache.activate(connection: SyncCache.connectionKey(harness.api.settings), user: Person(id: "u", user_name: "you", display_name: "あなた"))
+        let sync = SyncSession(cache: cache, lease: lease)
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish(); release.continuation.finish() }
+        harness.stub { _ in
+            started.continuation.yield(())
+            for await _ in release.stream { break }
+            return (404, [:], Data())
+        }
+        let demand = LinkedMessageDemand()
+        let work = Task { try await NativeChatClient(api: harness.api, sync: sync).observeLinkedMessages(channelID: channel, demand: demand) { _, _ in } }
+        defer { work.cancel(); demand.finish() }
+        for await _ in started.stream { break }
+        try await sync.revokeChannel(channel)
+        try await sync.authorizeChannel(channel, version: sync.channelVersion(channel))
+        try await cache.store(Data("新しい会話".utf8), resource: "fresh", channelID: channel, lease: lease)
+        release.continuation.yield(())
+        _ = await work.result
+        #expect(!sync.isRevoked(channel))
+        #expect(try await cache.load("fresh", lease: lease) == Data("新しい会話".utf8))
+    }
+
+    @Test("SSEだけが502を返す環境でも同じ同期位置からJSONへ切り替える")
+    func linkedSSEFallback() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let channel = "11111111-1111-4111-8111-111111111111"
+        let id = "22222222-2222-4222-8222-222222222222"
+        let snapshot = linkedSnapshot(channel: channel, id: id)
+        let counts = Mutex<[String: Int]>([:])
+        harness.stub { request in
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems ?? []
+            func value(_ key: String) -> String? { query.first { $0.name == key }?.value }
+            let headers = ["electric-handle": "h", "electric-offset": "0_1", "Content-Type": "application/json"]
+            if value("subset__where") != nil {
+                counts.withLock { $0["subset", default: 0] += 1 }
+                return (200, headers, snapshot)
+            }
+            if value("offset") == "now" {
+                counts.withLock { $0["initial", default: 0] += 1 }
+                return (200, headers, Data(#"[{"headers":{"control":"up-to-date"}}]"#.utf8))
+            }
+            if value("live_sse") == "true" { counts.withLock { $0["sse", default: 0] += 1 }; return (502, [:], Data()) }
+            let count = counts.withLock { counts in counts["poll", default: 0] += 1; return counts["poll"]! }
+            if count == 1 { return (200, headers, Data(#"[{"key":"m","headers":{"operation":"update"},"value":{"content":"更新済み"}},{"headers":{"control":"up-to-date"}}]"#.utf8)) }
+            try await Task.sleep(for: .seconds(60))
+            throw CancellationError()
+        }
+        let store = LinkedMessages(client: harness.client)
+        defer { store.close() }
+        let work = Task { await store.watch(channelID: channel, messageID: id) }
+        defer { work.cancel() }
+        try await wait { if case .found(let message) = store.state(channelID: channel, messageID: id)?.status { return message.content == "更新済み" }; return false }
+        #expect(counts.withLock { $0["initial"] } == 1)
+        #expect(counts.withLock { $0["subset"] } == 1)
+        #expect(counts.withLock { $0["sse"] } == 3)
+    }
+
+    @Test("取得対象外の暗号文を受信してもチャンネルの暗号化履歴を保持する")
+    func unrequestedCiphertext() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let channel = "11111111-1111-4111-8111-111111111111"
+        let id = "22222222-2222-4222-8222-222222222222"
+        let snapshot = linkedSnapshot(channel: channel, id: id)
+        let release = AsyncStream<Void>.makeStream()
+        let liveCount = Mutex(0)
+        defer { release.continuation.finish() }
+        harness.stub { request in
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems ?? []
+            func value(_ key: String) -> String? { query.first { $0.name == key }?.value }
+            let headers = ["electric-handle": "h", "electric-offset": "0_1", "Content-Type": "application/json"]
+            if value("subset__where") != nil { return (200, headers, snapshot) }
+            if value("offset") == "now" { return (200, headers, Data(#"[{"headers":{"control":"up-to-date"}}]"#.utf8)) }
+            let count = liveCount.withLock { value in value += 1; return value }
+            if count == 1 {
+                for await _ in release.stream { break }
+                return (200, headers, Data(#"[{"key":"other","headers":{"operation":"insert"},"value":{"id":"other","ciphertext":"{}"}},{"headers":{"control":"up-to-date"}}]"#.utf8))
+            }
+            try await Task.sleep(for: .seconds(60))
+            throw CancellationError()
+        }
+        let store = LinkedMessages(client: harness.client)
+        defer { store.close() }
+        let work = Task { await store.watch(channelID: channel, messageID: id) }
+        defer { work.cancel() }
+        try await wait { if case .found = store.state(channelID: channel, messageID: id)?.status { return true }; return false }
+        release.continuation.yield(())
+        try await wait { store.encryptedChannelIDs.contains(channel) }
+        if case .found(let message) = store.state(channelID: channel, messageID: id)?.status {
+            #expect(MessageLinks.excerpt(message, encrypted: store.encryptedChannelIDs.contains(channel)) == "このメッセージは暗号化されています")
+        } else { Issue.record("取得済みの行が失われました") }
+    }
+
+    @Test("同時チャンネル上限を守り、購読終了で待機中のリンクを開始する")
+    func channelConnectionLimit() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let channels = (1...3).map { String(format: "11111111-1111-4111-8111-%012d", $0) }
+        let counts = Mutex<[String: Int]>([:])
+        harness.stub { request in
+            let channel = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.queryItems!.first { $0.name == "channel_id" }!.value!
+            counts.withLock { $0[channel, default: 0] += 1 }
+            try await Task.sleep(for: .seconds(60))
+            throw CancellationError()
+        }
+        let store = LinkedMessages(client: harness.client, maxChannels: 2)
+        defer { store.close() }
+        let tasks = channels.map { channel in Task { await store.watch(channelID: channel, messageID: "22222222-2222-4222-8222-222222222222") } }
+        defer { tasks.forEach { $0.cancel() } }
+        try await wait { counts.withLock { $0.values.reduce(0, +) } == 2 }
+        #expect(counts.withLock { $0.count } == 2)
+        let waiting = try #require(channels.first { channel in counts.withLock { $0[channel] == nil } })
+        let first = try #require(channels.firstIndex { channel in counts.withLock { $0[channel] != nil } })
+        tasks[first].cancel(); await tasks[first].value
+        try await wait { counts.withLock { $0[waiting] } == 1 }
+    }
+
 }

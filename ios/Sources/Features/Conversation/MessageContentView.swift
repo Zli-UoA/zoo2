@@ -117,6 +117,7 @@ struct MessageContentView: View {
         }
         .environment(\.openURL, OpenURLAction { url in
             if let target = MessageLink.target(url, serverURL: workspace.client.serverURL) {
+                guard !target.invalid else { return .discarded }
                 Task { _ = await workspace.openMessage(channelID: target.channelID, messageID: target.messageID, threadID: target.threadID) }
                 return .handled
             }
@@ -188,12 +189,12 @@ enum MessageContentText {
 }
 
 enum MessageLink {
-    struct Target: Equatable { let channelID: String; let messageID: String?; let threadID: String? }
+    struct Target: Hashable { let channelID: String; let messageID: String?; let threadID: String?; var invalid = false }
     static func url(serverURL: String, channelID: String, messageID: String? = nil, threadID: String? = nil) -> URL? {
         guard var parts = URLComponents(string: serverURL), ["http", "https"].contains(parts.scheme?.lowercased() ?? ""),
               parts.host?.isEmpty == false, parts.user == nil, parts.password == nil,
-              UUID(uuidString: channelID) != nil,
-              [messageID, threadID].compactMap({ $0 }).allSatisfy({ UUID(uuidString: $0) != nil }) else { return nil }
+              MessageLinks.validID(channelID),
+              [messageID, threadID].compactMap({ $0 }).allSatisfy({ MessageLinks.validID($0) }) else { return nil }
         parts.path = "/channels/" + channelID
         let query = [threadID.map { URLQueryItem(name: "thread", value: $0) }, messageID.map { URLQueryItem(name: "message", value: $0) }].compactMap { $0 }
         parts.queryItems = query.isEmpty ? nil : query
@@ -206,11 +207,12 @@ enum MessageLink {
               url.host?.lowercased() == server.host?.lowercased(),
               (url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)) == (server.port ?? (server.scheme?.lowercased() == "https" ? 443 : 80)) else { return nil }
         let path = url.pathComponents
-        guard path.count == 3, path[1] == "channels", UUID(uuidString: path[2]) != nil else { return nil }
+        guard path.count == 3, path[1] == "channels", MessageLinks.validID(path[2]) else { return nil }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func id(_ key: String) -> String? {
-            query.first(where: { $0.name == key })?.value.flatMap { UUID(uuidString: $0) == nil ? nil : $0 }
+            query.first(where: { $0.name == key })?.value.flatMap { MessageLinks.validID($0) ? $0 : nil }
         }
-        return Target(channelID: path[2], messageID: id("message"), threadID: id("thread"))
+        let invalid = ["message", "thread"].contains { key in query.contains { $0.name == key } && id(key) == nil }
+        return Target(channelID: path[2], messageID: id("message"), threadID: id("thread"), invalid: invalid)
     }
 }

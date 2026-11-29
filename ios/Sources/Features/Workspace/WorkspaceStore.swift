@@ -205,7 +205,7 @@ final class WorkspaceStore {
     }
 
     func linkChannelEncrypted(_ channel: Channel) -> Bool {
-        channel.encrypted == true || encryptionStorageUnavailable || downgradedChannelIDs.contains(channel.id) ||
+        channel.encrypted == true || channel.channel_name.hasPrefix("edm:") || encryptionStorageUnavailable || downgradedChannelIDs.contains(channel.id) ||
         linkedMessages.encryptedChannelIDs.contains(channel.id) ||
         conversations[channel.id]?.messages.contains { $0.ciphertext != nil || $0.epoch != nil } == true
     }

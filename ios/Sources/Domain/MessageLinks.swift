@@ -1,6 +1,12 @@
 import Foundation
 
 enum MessageLinks {
+    static func validID(_ value: String) -> Bool {
+        UUID(uuidString: value) != nil || (value.utf8.count == 32 && value.utf8.allSatisfy {
+            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+        })
+    }
+
     static func safeURL(_ raw: String) -> URL? {
         guard raw.utf16.count <= 4096, let url = URL(string: raw),
               ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
@@ -8,7 +14,7 @@ enum MessageLinks {
         return url
     }
 
-    static func urls(in document: MfmDocument, previewsOnly: Bool = true) -> [URL] {
+    static func urls(in document: MfmDocument, previewsOnly: Bool = true, bareOnly: Bool = false) -> [URL] {
         var found: [URL] = []
         var seen = Set<URL>()
         func add(_ raw: String) {
@@ -18,6 +24,7 @@ enum MessageLinks {
             for node in nodes {
                 switch node.kind {
                 case .link:
+                    if bareOnly && !node.children.isEmpty && node.children.map(\.plainText).joined() != node.argument { continue }
                     if !previewsOnly || !node.source.hasPrefix("?[") { add(node.argument) }
                 case .text:
                     for part in MessageContent.parse(node.value, emojiURL: { _ in nil }) {
@@ -30,6 +37,17 @@ enum MessageLinks {
         }
         visit(document.nodes)
         return previewsOnly ? Array(found.prefix(3)) : found
+    }
+
+    static func fetchedTargets(in document: MfmDocument, serverURL: String) -> [MessageLink.Target] {
+        let candidates = urls(in: document) + urls(in: document, previewsOnly: false, bareOnly: true)
+        var seen: Set<String> = []
+        return candidates.compactMap { url in
+            guard let target = MessageLink.target(url, serverURL: serverURL), !target.invalid,
+                  let id = target.messageID ?? target.threadID,
+                  seen.insert(target.channelID + "|" + id).inserted else { return nil }
+            return target
+        }.prefix(3).map { $0 }
     }
 
     static func channelLabel(_ channel: Channel) -> String {

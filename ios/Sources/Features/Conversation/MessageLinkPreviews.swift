@@ -9,6 +9,7 @@ enum ChannelLinkInfo {
 extension WorkspaceStore {
     func linkInfo(_ url: URL) -> ChannelLinkInfo? {
         guard let target = MessageLink.target(url, serverURL: client.serverURL) else { return nil }
+        if target.invalid { return .unavailable(true) }
         guard let channel = channels.first(where: { $0.id == target.channelID && $0.deleted_at == nil }) else {
             return hasLoaded ? .unavailable(target.messageID != nil || target.threadID != nil) : .loading
         }
@@ -38,15 +39,15 @@ extension WorkspaceStore {
     }
 
     func watchMessageLinks(_ document: MfmDocument, external: Bool) async {
-        let previews = Set(MessageLinks.urls(in: document))
         await withTaskGroup(of: Void.self) { group in
-            for url in MessageLinks.urls(in: document, previewsOnly: false) {
-                if let target = MessageLink.target(url, serverURL: client.serverURL) {
-                    guard channels.contains(where: { $0.id == target.channelID && $0.deleted_at == nil }),
-                          let id = target.messageID ?? target.threadID,
-                          loadedLinkedMessage(channelID: target.channelID, messageID: id) == nil else { continue }
-                    group.addTask { await self.linkedMessages.watch(channelID: target.channelID, messageID: id) }
-                } else if external && previews.contains(url) {
+            for target in MessageLinks.fetchedTargets(in: document, serverURL: client.serverURL) {
+                guard channels.contains(where: { $0.id == target.channelID && $0.deleted_at == nil }),
+                      let id = target.messageID ?? target.threadID,
+                      loadedLinkedMessage(channelID: target.channelID, messageID: id) == nil else { continue }
+                group.addTask { await self.linkedMessages.watch(channelID: target.channelID, messageID: id) }
+            }
+            if external {
+                for url in MessageLinks.urls(in: document) where MessageLink.target(url, serverURL: client.serverURL) == nil {
                     group.addTask { await self.linkPreviews.watch(url) }
                 }
             }
@@ -111,7 +112,7 @@ struct MessageLinkPreviews: View {
             Button { openURL(url) } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(MessageLinks.channelLabel(channel)).font(.subheadline.bold()).foregroundStyle(AppDesign.externalLink)
-                    if channel.encrypted == true { Label("暗号化チャンネル", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary) }
+                    if workspace.linkChannelEncrypted(channel) { Label("暗号化チャンネル", systemImage: "lock.shield").font(.caption).foregroundStyle(.secondary) }
                     else if channel.is_private && !channel.is_dm { Label("非公開チャンネル", systemImage: "lock").font(.caption).foregroundStyle(.secondary) }
                     if let description = channel.description, !description.isEmpty { Text(description).font(.subheadline).foregroundStyle(.secondary).lineLimit(2) }
                 }

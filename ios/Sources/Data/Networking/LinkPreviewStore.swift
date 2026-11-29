@@ -13,6 +13,7 @@ struct LinkPreviewData: Decodable, Sendable {
 final class LinkPreviewState {
     var data: LinkPreviewData?
     var mediaEndpoint: URL?
+    @ObservationIgnored var lastAttemptAt: Date?
 }
 
 @MainActor
@@ -21,15 +22,22 @@ final class LinkPreviewStore {
     private let transport: HTTPTransport
     private var states: [URL: LinkPreviewState] = [:]
     private var requests: [URL: Task<Void, Never>] = [:]
+    private var requestVersions: [URL: UUID] = [:]
     private var readers: [URL: Int] = [:]
     private var endpoints: Task<((URL?, Bool), (URL?, Bool)), Never>?
     private var summalySource: (URL?, Bool) = (nil, false)
     private var mediaSource: (URL?, Bool) = (nil, false)
     private let retryDelay: Duration
+    private let now: @MainActor () -> Date
     private var active = true
+    private var configurationTask: Task<Void, Never>?
+    private var configurationVersion: UUID?
+    private var sourceWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
 
-    init(server: String, transport: HTTPTransport? = nil, retryDelay: Duration = .seconds(2)) {
+    init(server: String, transport: HTTPTransport? = nil, retryDelay: Duration = .seconds(2),
+         now: @escaping @MainActor () -> Date = { .now }) {
         self.retryDelay = retryDelay
+        self.now = now
         self.server = server
         if let transport { self.transport = transport }
         else {
@@ -62,38 +70,102 @@ final class LinkPreviewStore {
             readers[url, default: 1] -= 1
             if readers[url] == 0 {
                 readers[url] = nil
+                requestVersions[url] = nil
                 requests.removeValue(forKey: url)?.cancel()
             }
-            if readers.isEmpty { endpoints?.cancel(); endpoints = nil }
+            if readers.isEmpty {
+                configurationVersion = nil
+                configurationTask?.cancel(); configurationTask = nil
+                endpoints?.cancel(); endpoints = nil
+                for waiter in sourceWaiters.values { waiter.finish() }
+                sourceWaiters = [:]
+            }
         }
         let state = state(for: url)
-        if requests[url] == nil {
+        state.mediaEndpoint = mediaSource.0
+        startConfiguration()
+        let stale = state.lastAttemptAt.map { now().timeIntervalSince($0) >= 300 } ?? true
+        if requests[url] == nil && stale {
+            let version = UUID()
+            requestVersions[url] = version
             requests[url] = Task { [weak self] in
                 guard let self else { return }
-                var backoff = retryDelay
-                while active && !Task.isCancelled {
-                    let (summaly, media) = await sources()
-                    guard active, !Task.isCancelled else { return }
-                    state.mediaEndpoint = media
-                    if state.data == nil, let summaly, let target = Self.proxyURL(endpoint: summaly, source: url) {
-                        do {
-                            var request = URLRequest(url: target)
-                            request.setValue("application/json", forHTTPHeaderField: "Accept")
-                            let (data, response) = try await transport.send(request, timeout: .seconds(10))
-                            try HTTPTransport.check(data, response)
-                            let preview = try JSONDecoder().decode(LinkPreviewData.self, from: data)
-                            guard active, !Task.isCancelled else { return }
-                            state.data = preview
-                        } catch { /* 一時的な失敗ではURLのカードを残し、表示中だけ再試行する。 */ }
-                    }
-                    if summalySource.1 && mediaSource.1 && (state.data != nil || summaly == nil) { return }
-                    do { try await Task.sleep(for: backoff) } catch { return }
-                    backoff = min(backoff * 2, .seconds(30))
+                defer {
+                    if requestVersions[url] == version { requests[url] = nil; requestVersions[url] = nil }
+                }
+                let summaly = await waitForSummaly()
+                guard active, !Task.isCancelled else { return }
+                if let summaly, let target = Self.proxyURL(endpoint: summaly, source: url) {
+                    await loadMetadata(target, state: state)
                 }
             }
         }
         let idle = AsyncStream<Void> { _ in }
         for await _ in idle { }
+    }
+
+    private func startConfiguration() {
+        guard configurationTask == nil, !(summalySource.1 && mediaSource.1) else { return }
+        let version = UUID()
+        configurationVersion = version
+        configurationTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if configurationVersion == version { configurationTask = nil; configurationVersion = nil }
+            }
+            var backoff = retryDelay
+            while active && !Task.isCancelled {
+                _ = await sources()
+                guard active, !Task.isCancelled else { return }
+                for (url, state) in states where readers[url] != nil { state.mediaEndpoint = mediaSource.0 }
+                for waiter in sourceWaiters.values { waiter.yield(()) }
+                if summalySource.1 && mediaSource.1 { return }
+                do { try await Task.sleep(for: backoff) } catch { return }
+                backoff = min(backoff * 2, .seconds(30))
+            }
+        }
+    }
+
+    private func waitForSummaly() async -> URL? {
+        if summalySource.1 { return summalySource.0 }
+        guard !Task.isCancelled else { return nil }
+        let id = UUID()
+        let events = AsyncStream<Void>.makeStream()
+        sourceWaiters[id] = events.continuation
+        defer { sourceWaiters[id] = nil; events.continuation.finish() }
+        for await _ in events.stream {
+            if summalySource.1 { return summalySource.0 }
+        }
+        return nil
+    }
+
+    private func loadMetadata(_ target: URL, state: LinkPreviewState) async {
+        for attempt in 0...3 {
+            do {
+                var request = URLRequest(url: target)
+                request.setValue("application/json", forHTTPHeaderField: "Accept")
+                let (data, response) = try await transport.send(request, timeout: .seconds(10))
+                try HTTPTransport.check(data, response)
+                let preview = try JSONDecoder().decode(LinkPreviewData.self, from: data)
+                guard active, !Task.isCancelled else { return }
+                state.data = preview
+                state.lastAttemptAt = now()
+                return
+            } catch {
+                guard active, !Task.isCancelled else { return }
+                guard attempt < 3, Self.isTransient(error) else {
+                    state.lastAttemptAt = now()
+                    return
+                }
+                do { try await Task.sleep(for: retryDelay * (1 << attempt)) } catch { return }
+            }
+        }
+    }
+
+    private static func isTransient(_ error: Error) -> Bool {
+        if case ZooError.rejected(let status, _) = error { return [408, 422, 429, 502, 503, 504].contains(status) }
+        if let error = error as? URLError { return error.code != .cancelled && error.code != .badURL && error.code != .unsupportedURL }
+        return false
     }
 
     private func sources() async -> (URL?, URL?) {
@@ -143,13 +215,18 @@ final class LinkPreviewStore {
         var query = (parts.queryItems ?? []).filter { !["url", "preview", "static"].contains($0.name) }
         query.append(URLQueryItem(name: "url", value: source.absoluteString))
         parts.queryItems = query
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         return parts.url
     }
 
     func close() {
         active = false
         requests.values.forEach { $0.cancel() }
+        configurationVersion = nil
+        configurationTask?.cancel(); configurationTask = nil
         endpoints?.cancel()
-        requests = [:]; states = [:]; summalySource = (nil, false); mediaSource = (nil, false)
+        for waiter in sourceWaiters.values { waiter.finish() }
+        sourceWaiters = [:]
+        requests = [:]; requestVersions = [:]; states = [:]; summalySource = (nil, false); mediaSource = (nil, false)
     }
 }

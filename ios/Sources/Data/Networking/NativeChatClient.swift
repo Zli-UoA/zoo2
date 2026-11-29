@@ -493,7 +493,7 @@ struct NativeChatClient: ChatClient {
     }
 
     private func segment(_ id: String) throws -> String {
-        guard UUID(uuidString: id) != nil else { throw ZooError.invalidResponse }
+        guard MessageLinks.validID(id) else { throw ZooError.invalidResponse }
         return id
     }
 }
