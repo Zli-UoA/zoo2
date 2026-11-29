@@ -43,12 +43,13 @@ internal fun DocumentViewer(
     retry: () -> Unit,
     dismiss: () -> Unit,
     share: () -> Unit = {},
+    canShare: Boolean = true,
 ) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         AndroidShell(null, dark, {}, allowRail = false) { colors ->
             PageHeader(name, colors, onBack = dismiss) {
                 UiIconButton(UiIcon.Share, androidLabel("attachments.share", "共有"), colors.foreground, share,
-                    modifier = Modifier.testTag("document-share"))
+                    enabled = canShare, modifier = Modifier.testTag("document-share"))
                 UiIconButton(UiIcon.Download, androidLabel("attachments.downloadShort", "ダウンロード"), colors.foreground, save,
                     modifier = Modifier.testTag("document-save"))
             }

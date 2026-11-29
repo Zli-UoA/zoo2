@@ -694,8 +694,9 @@ internal fun ConnectedScreens(
         else -> AndroidScreen.Channels(channelSections, state.joinedThreads.hasMore,
             threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading)
     }
-    LaunchedEffect(state, channels) {
-        state.purgeEncryptedDrafts(channels)
+    LaunchedEffect(state, channels) { state.purgeEncryptedDrafts(channels) }
+    // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる（通信が戻ったときも確かめ直す）。
+    LaunchedEffect(state, channels.isNotEmpty(), env.online) {
         if (channels.isNotEmpty()) state.restorePendingSends()
     }
     // 幅の広い画面では、会話・スレッドの横にもチャンネル一覧を出す（AndroidScreens の ListDetail が幅で決める）。

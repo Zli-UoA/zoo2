@@ -346,7 +346,7 @@ internal class ConnectedScreenState(
     private val memoryOnlyDraftChannels = mutableSetOf<String>()
 
     private fun memoryOnlyDraft(key: String): Boolean =
-        key.substringBefore(':').let { it in memoryOnlyDraftChannels || app.isEncryptedChannel(it) }
+        key.substringBefore(':').let { it in memoryOnlyDraftChannels || pendingDm(it) != null || app.isEncryptedChannel(it) }
 
     fun collapseInput(channelId: String?, threadId: String?): Boolean {
         val key = channelId?.let { it + (threadId?.let { ":$it" } ?: "") } ?: return false
@@ -1414,6 +1414,8 @@ internal class ConnectedScreenState(
                         clearSyncedDms(app.repo.channels.rows.value, app.repo.members.rows.value)
                         val selection = DmSelection(dmTargets, encryptedDm)
                         val channel = pendingDms[selection] ?: app.createDm(selection.members, selection.encrypted).also {
+                            // 一覧に届く前に開いた DM でも、下書きを端末に保存しない（開く前に登録する）。
+                            it.text("id").takeIf(String::isNotBlank)?.let(memoryOnlyDraftChannels::add)
                             pendingDms[selection] = it
                         }
                         overlay = null
@@ -1642,37 +1644,82 @@ internal class ConnectedScreenState(
         val ids = confirmed.mapTo(mutableSetOf()) { it.text("id") }
         outgoing.filter { it.entry.id in ids }.forEach {
             outgoing.remove(it)
+            unconfirmedSends.remove(it.entry.id)
             platform.removePendingSend(it.entry.id)
             it.onConfirmed?.invoke()
         }
     }
 
     /**
-     * 前回のアプリで送信を受け付けられないまま残った本文を、失敗した送信として戻す。同じ ID のメッセージが同期で届けば
-     * [reconcileOutgoing] が消す（応答を受け取る前にアプリが終わり、実際には送れていた場合）。
+     * 前回のアプリで応答を受け取れないまま残った本文。サーバーが受け付けていたかを元の ID で確かめるまでは「送信中」と表示し、
+     * 再送（「下書きに戻す」）はさせない。受け付けていれば消し、届いていなければ失敗した送信として戻す。
      */
     private var pendingSendsRestored = false
+    private val unconfirmedSends = mutableMapOf<String, Pair<String, String>>()
+    private var confirmingSends = false
 
-    /** チャンネル一覧が届いてから 1 回だけ呼ぶ（DM・暗号化チャンネルの本文は戻さずに消す）。 */
+    /** チャンネル一覧が届いたあと・通信が戻ったときに呼ぶ（DM・暗号化チャンネルの本文は戻さずに消す）。 */
     fun restorePendingSends() {
-        if (pendingSendsRestored) return
-        pendingSendsRestored = true
-        val authorId = app.config.userId
-        platform.readPendingSends().forEach { (id, saved) ->
-            val key = saved.text("key")
-            val text = saved.text("text")
-            if (key.isBlank() || text.isBlank() || memoryOnlyDraft(key)) { platform.removePendingSend(id); return@forEach }
-            val row = obj("id" to id, "user_id" to authorId, "content" to text, "created_at" to saved.text("created_at"))
-            val entry = entry(row, mapOf(authorId to obj("display_name" to app.t("members.you"))), emptyList(), allowPreview = false)
-            outgoing.add(Outgoing(key, entry.copy(delivery = EntryDelivery.Failed, editable = false, canReact = false, canRepost = false,
-                recoverDraft = {
-                    if (draft(key).text.isNotEmpty()) app.toast = app.t("android.composer.sendDraftFirst")
-                    else {
-                        putDraft(key, InputState(text))
-                        outgoing.removeAll { it.entry.id == id }
-                        platform.removePendingSend(id)
-                    }
-                })))
+        if (!pendingSendsRestored) {
+            pendingSendsRestored = true
+            val authorId = app.config.userId
+            platform.readPendingSends().forEach { (id, saved) ->
+                val key = saved.text("key")
+                val text = saved.text("text")
+                if (key.isBlank() || text.isBlank() || memoryOnlyDraft(key)) { platform.removePendingSend(id); return@forEach }
+                val row = obj("id" to id, "user_id" to authorId, "content" to text, "created_at" to saved.text("created_at"))
+                val entry = entry(row, mapOf(authorId to obj("display_name" to app.t("members.you"))), emptyList(), allowPreview = false)
+                unconfirmedSends[id] = key to text
+                outgoing.add(Outgoing(key, entry.copy(delivery = EntryDelivery.Sending, editable = false, canReact = false, canRepost = false)))
+            }
+        }
+        confirmPendingSends()
+    }
+
+    /** 元の ID でサーバーに届いたかを確かめる（`POST /api/messages/forwards/resolve`。100 件ずつ）。 */
+    private fun confirmPendingSends() {
+        if (confirmingSends || unconfirmedSends.isEmpty() || !platform.env.online) return
+        confirmingSends = true
+        app.scope.launch {
+            try {
+                unconfirmedSends.keys.toList().chunked(100).forEach { ids ->
+                    val items = app.api.request("/api/messages/forwards/resolve", "POST",
+                        obj("ids" to JsonArray(ids.map(::JsonPrimitive)))).jsonObject["items"]?.jsonObject ?: return@forEach
+                    ids.forEach { id -> settleRestoredSend(id, items[id]?.jsonObject?.text("status")) }
+                }
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                // 確かめられなかった分は「送信中」のまま残し、次に通信が戻ったときに確かめ直す。
+            } finally { confirmingSends = false }
+        }
+    }
+
+    private fun settleRestoredSend(id: String, status: String?) {
+        val (key, text) = unconfirmedSends[id] ?: return
+        when (status) {
+            // 受け付け済み（その後に削除されたものも含む）。もう一度送らない。
+            "ok", "deleted" -> {
+                unconfirmedSends.remove(id)
+                outgoing.removeAll { it.entry.id == id }
+                platform.removePendingSend(id)
+            }
+            "unavailable" -> {
+                unconfirmedSends.remove(id)
+                val index = outgoing.indexOfFirst { it.entry.id == id }
+                if (index < 0) { platform.removePendingSend(id); return }
+                outgoing[index] = outgoing[index].copy(entry = outgoing[index].entry.copy(delivery = EntryDelivery.Failed,
+                    recoverDraft = {
+                        // 入力欄に本文か添付があるときは戻さない（別の投稿用の添付が、戻した本文に付かないように）。
+                        if (draft(key).text.isNotEmpty() || !channelFiles[key]?.items.isNullOrEmpty()) {
+                            app.toast = app.t("android.composer.sendDraftFirst")
+                        } else {
+                            putDraft(key, InputState(text))
+                            outgoing.removeAll { it.entry.id == id }
+                            platform.removePendingSend(id)
+                        }
+                    }))
+            }
+            else -> Unit
         }
     }
 

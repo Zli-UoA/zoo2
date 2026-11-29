@@ -121,6 +121,15 @@ class IosParityLayoutSamplesTest {
     }
 
     @Test
+    fun shareWaitsForTheDownload() {
+        ui.setContent {
+            DocumentViewer("release-notes.pdf", false, DocumentViewerState.Loading, ratio = { null }, page = { _, _ -> null },
+                save = {}, retry = {}, dismiss = {}, share = {}, canShare = false)
+        }
+        ui.onNodeWithTag("document-share").assertIsNotEnabled()
+    }
+
+    @Test
     fun publicProfileLoadFailureOffersRetry() {
         val actions = mutableListOf<AndroidUiAction>()
         ui.setContent {

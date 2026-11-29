@@ -150,9 +150,9 @@ internal fun DocumentPreview(
                     catch (failure: Throwable) { temporary.delete(); throw failure }
                 }
             }
+            // 開けない PDF（パスワード付きなど）でも共有できるよう、取得したファイルは閉じるまで残す（onDispose で消す）。
             file = downloaded
-            pages = try { withContext(Dispatchers.IO) { PdfPages(downloaded) } }
-            catch (failure: Throwable) { downloaded.delete(); file = null; throw failure }
+            pages = withContext(Dispatchers.IO) { PdfPages(downloaded) }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -169,14 +169,16 @@ internal fun DocumentPreview(
             }
         }
     }
+    // 平文の PDF は取得が終わるまで共有できない（取得したファイルから写す）。復号した PDF は手元の内容から共有する。
+    val downloaded = file
+    val canShare = downloaded != null || source is DocumentSource.Decrypted
     val share: () -> Unit = {
         session.run {
             try {
-                val bytes = when (source) {
-                    is DocumentSource.Decrypted -> source.bytes
-                    is DocumentSource.Signed -> file?.let { withContext(Dispatchers.IO) { it.readBytes() } } ?: return@run
+                when {
+                    downloaded != null -> platform.shareFile(downloaded, source.name, "application/pdf")
+                    source is DocumentSource.Decrypted -> platform.shareFile(source.bytes, source.name, "application/pdf")
                 }
-                platform.shareFile(bytes, source.name, "application/pdf")
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
         }
@@ -192,7 +194,7 @@ internal fun DocumentPreview(
         ratio = { index -> document?.let { runCatching { it.ratio(index) }.getOrNull() } },
         // 描けなかったページは null を返し、ビューアーがそのページに「再試行」を出す。
         page = { index, width -> document?.let { runCatching { it.render(index, width).asImageBitmap() }.getOrNull() } },
-        save = save, retry = { attempt++ }, dismiss = dismiss, share = share,
+        save = save, retry = { attempt++ }, dismiss = dismiss, share = share, canShare = canShare,
     )
 }
 
