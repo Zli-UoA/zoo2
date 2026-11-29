@@ -961,6 +961,9 @@ export function ChannelNotesScreen({
               }
             : previous,
         );
+        if (!isMemberRef.current && canReadRef.current) {
+          void loadActive("reset");
+        }
         return;
       }
       setEditor((previous) =>
@@ -988,6 +991,9 @@ export function ChannelNotesScreen({
               }
             : previous,
         );
+        if (!isMemberRef.current && canReadRef.current) {
+          void loadActive("reset");
+        }
         return;
       }
       const status = apiStatus(error);
@@ -1027,7 +1033,7 @@ export function ChannelNotesScreen({
     const epoch = sessionEpoch.current;
     saveInFlight.current = true;
     try {
-      if (current.mode === "new" || (current.deletedSource && current.unknownCreate === "ready")) {
+      if (current.mode === "new" || current.unknownCreate === "ready") {
         await submitCreate(current);
       } else if (current.baseVersion !== null) {
         await submitUpdate(current, current.baseVersion);
@@ -1655,7 +1661,7 @@ function ActiveList({
   const { t } = useTranslation();
   if (state.status === "loading" && state.items.length === 0) {
     return (
-      <div className="flex flex-col gap-2 p-3" aria-label={t("notes.loading")}>
+      <div role="status" className="flex flex-col gap-2 p-3" aria-label={t("notes.loading")}>
         {[0, 1, 2, 3].map((row) => (
           <Skeleton key={row} className="h-10 w-full rounded-md" />
         ))}
@@ -1729,7 +1735,7 @@ function DeletedList({
   const { t } = useTranslation();
   if (state.status === "loading" && state.items.length === 0) {
     return (
-      <div className="flex flex-col gap-2 p-3" aria-label={t("notes.loading")}>
+      <div role="status" className="flex flex-col gap-2 p-3" aria-label={t("notes.loading")}>
         {[0, 1, 2].map((row) => (
           <Skeleton key={row} className="h-12 w-full rounded-md" />
         ))}
@@ -1817,7 +1823,7 @@ function NoteDetailView({
   const { t } = useTranslation();
   if (detail.status === "loading") {
     return (
-      <div className="flex flex-col gap-3" aria-label={t("notes.loading")}>
+      <div role="status" className="flex flex-col gap-3" aria-label={t("notes.loading")}>
         <Skeleton className="h-7 w-1/2" />
         <Skeleton className="h-4 w-full" />
         <Skeleton className="h-4 w-4/5" />

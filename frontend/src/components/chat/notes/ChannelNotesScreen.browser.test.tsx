@@ -95,41 +95,17 @@ async function flushUpdates() {
   });
 }
 
-/** 指定したリクエストのモック応答がページへ届くまで待つ。 */
-function waitForMockedResponse(
-  method: string,
-  pathSuffix: string,
-): { promise: Promise<void>; dispose: () => void } {
-  let onResponse: (({ request }: { request: Request }) => void) | null = null;
-  const dispose = () => {
-    if (!onResponse) return;
-    mockServer.events.removeListener("response:mocked", onResponse);
-    onResponse = null;
-  };
-  const promise = new Promise<void>((resolve) => {
-    onResponse = ({ request }: { request: Request }) => {
-      if (request.method !== method || !new URL(request.url).pathname.endsWith(pathSuffix)) {
-        return;
-      }
-      dispose();
-      resolve();
-    };
-    mockServer.events.on("response:mocked", onResponse);
-  });
-  return { promise, dispose };
-}
-
 interface FetchCall {
   method: string;
   url: string;
   signal: AbortSignal | null;
-  /** fetch の失敗、または応答本文の読み取り完了まで解決しない。 */
+  /** fetch の失敗、またはクライアント側の応答読み取り完了まで解決しない。 */
   done: Promise<void>;
 }
 
 /**
  * クライアント側の fetch を観測する。MSW のハンドラーが応答を返したかではなく、
- * ページが応答本文を読み終えたか、中断されたかを待てるようにする。
+ * ページが応答を読み終えたか（空本文を含む）、中断されたかを待てるようにする。
  * スパイは afterEach の vi.restoreAllMocks() で戻す。
  */
 function spyFetch(): FetchCall[] {
@@ -155,12 +131,8 @@ function spyFetch(): FetchCall[] {
       settle();
       throw error;
     }
-    if (!response.body) {
-      await Promise.resolve();
-      settle();
-      return response;
-    }
-    // 本文の読み取りまでを完了とみなす。中断された読み取りも reject で終わる。
+    // API クライアントは空本文の応答も含めて必ず text() を呼ぶ。
+    // その完了（または中断による reject）まで done を解決しない。
     return new Proxy(response, {
       get(target, property) {
         if (property === "text" || property === "json") {
@@ -180,10 +152,12 @@ function spyFetch(): FetchCall[] {
   return calls;
 }
 
-/** fetch のクライアント側完了を act 内で待ち、保留中の React 更新を流す。 */
+/** fetch のクライアント側完了と呼び出し元の後続処理を待ち、React 更新を流す。 */
 async function settleFetch(call: FetchCall) {
   await act(async () => {
     await call.done;
+    await Promise.resolve();
+    await Promise.resolve();
   });
   await flushUpdates();
 }
@@ -680,14 +654,79 @@ it("resends a deleted edit as a new note after an unknown create", async () => {
   expect(posts).toBe(2);
 });
 
-it("aborts the deleted check and keeps the draft when membership is lost mid-save", async () => {
+it("keeps resending a deleted edit as a create POST even after leaving and rejoining", async () => {
+  let listRequests = 0;
+  let posts = 0;
+  let patches = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => {
+      listRequests += 1;
+      return listRequests >= 3 ? envelope([]) : envelope([summary(0)]);
+    }),
+    http.get("*/api/channels/:channelId/notes/:noteId", () =>
+      envelope(noteBody("note-0", "Base body", { title: "Note 0" })),
+    ),
+    http.patch("*/api/channels/:channelId/notes/:noteId", () => {
+      patches += 1;
+      return new HttpResponse(null, { status: 404 });
+    }),
+    http.get("*/api/channels/:channelId/notes/deleted/:noteId", () =>
+      envelope(deletedBody("note-0", "Base body")),
+    ),
+    http.post("*/api/channels/:channelId/notes", async ({ request }) => {
+      posts += 1;
+      const body = (await request.json()) as { title: string; content: string };
+      if (posts === 1) return new HttpResponse(null, { status: 503 });
+      return envelope(noteBody("created", body.content, { title: body.title }));
+    }),
+  );
+
+  const view = renderNotes();
+  await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
+  expect(await screen.findByText("Base body")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "編集" }));
+  const textarea = screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement;
+  await userEvent.clear(textarea);
+  await userEvent.type(textarea, "Draft body");
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  expect(
+    await screen.findByText("編集中のノートは削除されました。新規ノートとして保存できます。"),
+  ).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "新規ノートとして保存" }));
+  expect(
+    await screen.findByText(
+      "作成結果を確認できませんでした。自動では再送しません。一覧を再取得しました。",
+    ),
+  ).toBeVisible();
+
+  // 一度離脱して deletedSource が消えたあと再参加しても、再送は作成 POST のまま送られる。
+  updateProps(view, { isMember: false, canWrite: false });
+  expect(
+    await screen.findByText("書き込み権限がなくなりました。下書きはこの画面に残っています。"),
+  ).toBeVisible();
+  updateProps(view, { isMember: true, canWrite: true });
+  const resend = await screen.findByRole("button", { name: "重複を承知で再送" });
+  await waitFor(() => expect(resend).not.toBeDisabled());
+  await userEvent.click(resend);
+
+  await expectSavedBody("Draft body");
+  expect(posts).toBe(2);
+  expect(patches).toBe(1);
+});
+
+it("aborts the deleted check, refreshes the active list, and keeps the draft when membership is lost mid-save", async () => {
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {
     release = resolve;
   });
   const calls = spyFetch();
+  let activeLists = 0;
   mockServer.use(
-    http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
+    http.get("*/api/channels/:channelId/notes", () => {
+      activeLists += 1;
+      return envelope(activeLists === 1 ? [summary(0)] : []);
+    }),
     http.get("*/api/channels/:channelId/notes/:noteId", () =>
       envelope(noteBody("note-0", "Base body", { title: "Note 0" })),
     ),
@@ -721,6 +760,8 @@ it("aborts the deleted check and keeps the draft when membership is lost mid-sav
     release();
     await settleFetch(confirmCall);
 
+    // 削除済み確認は中断されても、現在の閲覧セッションの有効一覧は取り直される。
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Note 0" })).toBeNull());
     expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Draft body");
     expect(screen.getByRole("button", { name: "キャンセル" })).not.toBeDisabled();
     expect(
@@ -1238,6 +1279,7 @@ it("reloads the latest order after a reorder 409 without reapplying the old move
 
 it("keeps a new reorder loading when a discarded save returns 409", async () => {
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  const calls = spyFetch();
   const items = [summary(0), summary(1), summary(2)];
   let releaseSave!: () => void;
   const pendingSave = new Promise<void>((resolve) => {
@@ -1278,6 +1320,9 @@ it("keeps a new reorder loading when a discarded save returns 409", async () => 
   try {
     await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
     await waitFor(() => expect(patches).toBe(1));
+    const stalePatch = calls.find(
+      (call) => call.method === "PATCH" && call.url.endsWith("/notes/order"),
+    )!;
 
     await userEvent.click(screen.getByRole("button", { name: "新規ノート" }));
     expect(confirm).toHaveBeenCalled();
@@ -1285,16 +1330,14 @@ it("keeps a new reorder loading when a discarded save returns 409", async () => 
 
     await userEvent.click(screen.getByRole("button", { name: "並べ替え" }));
     await waitFor(() => expect(listRequests).toBe(3));
+    const newReorderGet = calls
+      .filter((call) => call.method === "GET" && new URL(call.url).pathname.endsWith("/notes"))
+      .at(-1)!;
 
-    const patchResponded = waitForMockedResponse("PATCH", "/notes/order");
-    try {
-      releaseSave();
-      await patchResponded.promise;
-    } finally {
-      patchResponded.dispose();
-    }
-    await flushUpdates();
+    releaseSave();
+    await settleFetch(stalePatch);
     // 破棄した保存の 409 は再取得を始めず、新しい並べ替えの取得を中断しない。
+    expect(newReorderGet.signal?.aborted).toBe(false);
     expect(listRequests).toBe(3);
     expect(
       screen.queryByText(
@@ -1402,9 +1445,13 @@ it("releases the delete lock on session reset so the note can be deleted again",
   const calls = spyFetch();
   let deletes = 0;
   mockServer.use(
-    http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
-    http.get("*/api/channels/:channelId/notes/:noteId", () =>
-      envelope(noteBody("note-0", "Base body", { title: "Note 0" })),
+    http.get("*/api/channels/:channelId/notes", () => envelope([summary(0), summary(1)])),
+    http.get("*/api/channels/:channelId/notes/:noteId", ({ params }) =>
+      envelope(
+        params.noteId === "note-1"
+          ? noteBody("note-1", "Second body", { title: "Note 1" })
+          : noteBody("note-0", "Base body", { title: "Note 0" }),
+      ),
     ),
     http.delete("*/api/channels/:channelId/notes/:noteId", async () => {
       deletes += 1;
@@ -1437,11 +1484,14 @@ it("releases the delete lock on session reset so the note can be deleted again",
     await waitFor(() => expect(deletes).toBe(2));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
 
-    // 中断されずに届いた古い DELETE は、応答本文の読み取り完了まで待ってから見る。
+    // 古い DELETE を解放する前に別のノートを開き、遅延応答が新しい選択を消さないことを確かめる。
+    await userEvent.click(screen.getByRole("button", { name: "Note 1" }));
+    expect(await screen.findByText("Second body")).toBeVisible();
+
     release();
     await settleFetch(staleDelete);
     expect(screen.queryByRole("alertdialog")).toBeNull();
-    expect(screen.getByRole("button", { name: "Note 0" })).toBeVisible();
+    expect(screen.getByText("Second body")).toBeVisible();
   } finally {
     release();
   }
