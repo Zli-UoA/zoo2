@@ -125,6 +125,17 @@ final class PreviewChatClient: ChatClient {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-mfm-plain-link") {
             allMessages[0].content = serverURL + "/channels/55555555-5555-4555-8555-555555555555"
         }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-link-previews") {
+            let channel = "55555555-5555-4555-8555-555555555555"
+            let linked = "66666666-6666-4666-8666-666666666666"
+            allMessages[0].content = "https://example.test/doc\n\(serverURL)/channels/\(channel)\n\(serverURL)/channels/\(channel)?message=\(linked)"
+            allMessages.append(Message(id: linked, user_id: colleague.id, channel_id: channel,
+                                       content: "明日の作業の手順をまとめました。", created_at: "2026-11-29T00:00:00Z"))
+            if ProcessInfo.processInfo.arguments.contains("--uitesting-manual-previews") {
+                // 復号後の表示用メッセージと同じく、暗号文の印と表示用本文を併せて持たせる。
+                allMessages[0].ciphertext = CiphertextText("{}")
+            }
+        }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-message-target") {
             let reply = ProcessInfo.processInfo.arguments.contains("--uitesting-message-target-thread")
             let replyID = "77777777-7777-4777-8777-777777777777"
@@ -499,6 +510,10 @@ final class PreviewChatClient: ChatClient {
     }
 
     private var historyLimits: [String: Int] = [:]
+
+    func observeLinkedMessages(channelID: String, demand: LinkedMessageDemand, receive: @escaping @MainActor (String, Message?) -> Void) async throws {
+        for await id in demand.stream { receive(id, allMessages.first { $0.id == id && $0.channel_id == channelID && $0.deleted_at == nil }) }
+    }
 
     func observeMessageFeed(channelID: String, request: MessageFeedRequest, receive: @MainActor (MessageFeedSnapshot) -> Void) async throws {
         guard ProcessInfo.processInfo.arguments.contains("--uitesting-paged-history") else {

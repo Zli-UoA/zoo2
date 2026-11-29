@@ -63,7 +63,7 @@ final class MfmUITests: XCTestCase {
         app.launchArguments = ["--uitesting-workspace", "--uitesting-mfm-plain-link"]
         app.launch()
         app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
-        let link = app.staticTexts["https://ui.test.invalid/channels/55555555-5555-4555-8555-555555555555"]
+        let link = app.staticTexts.matching(NSPredicate(format: "label == %@", "#開発")).firstMatch
         XCTAssertTrue(link.waitForExistence(timeout: 10))
         link.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.2)).tap()
         XCTAssertTrue(app.buttons["channel-details"].label.contains("開発"))
