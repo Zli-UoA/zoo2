@@ -460,7 +460,10 @@
   },
   "munhwaoFilter": {
     "converted": "Converted to Munhwaŏ: {{pairs}}",
-    "oppaNotice": "\"오빠\" may only be used for an older brother. Replaced with \"동지\"."
+    "oppaNotice": "\"오빠\" may only be used for an older brother. Replaced with \"동지\".",
+    "undo": "Undo",
+    "settingLabel": "Munhwaŏ auto-convert filter",
+    "settingDescription": "Automatically converts South Korean terms and spelling to Munhwaŏ while typing"
   },
   "composer": {
     "editorTitle": "Edit message",

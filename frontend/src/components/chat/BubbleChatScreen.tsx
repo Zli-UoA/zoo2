@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 
-import { useBubbleChat } from "../../hooks/useBubbleChat";
+import { MAX_BUBBLE_CHAT_LENGTH, useBubbleChat } from "../../hooks/useBubbleChat";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useMunhwaoInputFilter } from "../../hooks/useMunhwaoInputFilter";
 import { useAllUsers } from "../../hooks/useRealtime";
@@ -60,7 +60,6 @@ export function BubbleChatScreen() {
   const usersQuery = useAllUsers();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
-  const { filterInput } = useMunhwaoInputFilter(textareaRef);
   const isDesktop = useMediaQuery("(min-width: 768px)");
   const isTouch = useMediaQuery("(hover: none)");
   const [isParticipantsOpen, setIsParticipantsOpen] = useState(false);
@@ -187,12 +186,30 @@ export function BubbleChatScreen() {
     return list;
   }, [currentUserId, me, otherEntries, hasOwnBubble, fadingBubble, t]);
 
+  const handleContentChange = useCallback(
+    (value: string) => {
+      if (fadeTimerRef.current) {
+        clearTimeout(fadeTimerRef.current);
+        fadeTimerRef.current = null;
+        setFadingBubble(null);
+      }
+      setContent(value);
+    },
+    [setContent],
+  );
+
+  const { filterInput, resetBypassed } = useMunhwaoInputFilter(textareaRef, {
+    maxLength: MAX_BUBBLE_CHAT_LENGTH,
+    onRestore: handleContentChange,
+  });
+
   const triggerBubbleFade = useCallback(() => {
     if (fadeTimerRef.current) {
       clearTimeout(fadeTimerRef.current);
       fadeTimerRef.current = null;
     }
     const current = content.trim();
+    resetBypassed();
     if (current.length > 0) {
       setContent("");
       setFadingBubble({ content: current, id: Date.now() });
@@ -205,19 +222,7 @@ export function BubbleChatScreen() {
       clearContent();
       setFadingBubble(null);
     }
-  }, [content, setContent, clearContent]);
-
-  const handleContentChange = useCallback(
-    (value: string) => {
-      if (fadeTimerRef.current) {
-        clearTimeout(fadeTimerRef.current);
-        fadeTimerRef.current = null;
-        setFadingBubble(null);
-      }
-      setContent(value);
-    },
-    [setContent],
-  );
+  }, [content, setContent, clearContent, resetBypassed]);
 
   const handleTextareaChange = useCallback(
     (element: HTMLTextAreaElement, isComposing: boolean, finalize = false) => {

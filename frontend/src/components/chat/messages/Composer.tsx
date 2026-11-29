@@ -239,7 +239,13 @@ export function Composer({
   // タッチ端末には Ctrl / Cmd が無いため、キーボードショートカットを案内しない。
   const isTouch = useMediaQuery("(hover: none)");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const { filterInput, finalizeText } = useMunhwaoInputFilter(textareaRef);
+  const { filterInput, finalizeText, resetBypassed } = useMunhwaoInputFilter(textareaRef, {
+    onRestore: (restored) => {
+      draftVersion.current++;
+      setValue(restored);
+      onTyping?.(restored.trim().length > 0);
+    },
+  });
   const listRef = useRef<HTMLUListElement>(null);
   // Apply the suggestion caret during commit, before another input event can
   // arrive. A deferred animation frame can move it into newly typed text.
@@ -422,6 +428,7 @@ export function Composer({
     setAttachmentError(null);
     setSelectedCommand(null);
     setValue("");
+    resetBypassed();
     onTyping?.(false);
     updateDrafts([]);
     let sent = false;

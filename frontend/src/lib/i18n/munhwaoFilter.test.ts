@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import { applyMunhwaoFilter, formatMunhwaoPairs, MUNHWAO_RULES } from "./munhwaoFilter";
+import { isMunhwaoFilterEnabled, setMunhwaoFilterEnabled } from "./munhwaoFilterPreference";
 
 describe("applyMunhwaoFilter", () => {
   it("converts iconic 오빠 with the dedicated oppa notice once a boundary is entered", () => {
@@ -59,6 +60,8 @@ describe("applyMunhwaoFilter", () => {
 
   it("converts verbal/adjectival conjugations for Sino-Korean verbal nouns", () => {
     expect(applyMunhwaoFilter("서버에 연결했습니다.", 11).value).toBe("봉사기에 련결했습니다.");
+    expect(applyMunhwaoFilter("서버에 연결됩니다.", 10).value).toBe("봉사기에 련결됩니다.");
+    expect(applyMunhwaoFilter("연결됩니까?", 6).value).toBe("련결됩니까?");
     expect(applyMunhwaoFilter("파일을 다운로드하고 업로드했다.", 18).value).toBe(
       "화일을 내리적재하고 올리적재했다.",
     );
@@ -73,11 +76,14 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("컴퓨터입니다.", 7).value).toBe("콤퓨터입니다.");
   });
 
-  it("avoids false positives on partial words and unrelated compounds", () => {
+  it("avoids false positives on partial words, homographs, and unrelated compounds", () => {
     expect(applyMunhwaoFilter("전국민 ", 4).value).toBe("전국민 ");
     expect(applyMunhwaoFilter("마이크로소프트 ", 8).value).toBe("마이크로소프트 ");
     expect(applyMunhwaoFilter("자기 자신 ", 6).value).toBe("자기 자신 ");
     expect(applyMunhwaoFilter("사과를 판다.", 7).value).toBe("사과를 판다.");
+    expect(applyMunhwaoFilter("요리 와 ", 5).value).toBe("요리 와 ");
+    expect(applyMunhwaoFilter("이용 선수 ", 6).value).toBe("이용 선수 ");
+    expect(applyMunhwaoFilter("역사 안에서 ", 7).value).toBe("역사 안에서 ");
   });
 
   it("prefers longer dictionary terms over shorter prefixes", () => {
@@ -93,11 +99,43 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("https://example.com/파일/서버 ", 28).value).toBe(
       "https://example.com/파일/서버 ",
     );
-    expect(applyMunhwaoFilter("@오빠 #채널 ", 8).value).toBe("@오빠 #채널 ");
-    expect(applyMunhwaoFilter("/채널 서버 ", 7).value).toBe("/채널 봉사기 ");
-    expect(applyMunhwaoFilter("$[tada 오빠 ]", 12, { finalize: true }).value).toBe(
-      "$[tada 동지 ]",
+    expect(applyMunhwaoFilter("https://ko.wikipedia.org/wiki/문서(서버) ", 39).value).toBe(
+      "https://ko.wikipedia.org/wiki/문서(서버) ",
     );
+    expect(
+      applyMunhwaoFilter("[아이스크림](https://ko.wikipedia.org/wiki/문서(서버))", 46, {
+        finalize: true,
+      }).value,
+    ).toBe("[얼음보숭이](https://ko.wikipedia.org/wiki/문서(서버))");
+    expect(applyMunhwaoFilter("@오빠 #채널 （#서버） （@오빠） ", 22).value).toBe(
+      "@오빠 #채널 （#서버） （@오빠） ",
+    );
+    expect(applyMunhwaoFilter("/채널 서버 ", 7).value).toBe("/채널 봉사기 ");
+    expect(applyMunhwaoFilter("$[tada 오빠 ]", 12, { finalize: true }).value).toBe("$[tada 동지 ]");
+  });
+
+  it("skips expanding replacements that would exceed maxLength", () => {
+    const input = `주스 ${"가".repeat(997)}`;
+    expect(Array.from(input).length).toBe(1000);
+    const res = applyMunhwaoFilter(input, input.length, { finalize: true, maxLength: 1000 });
+    expect(res.value).toBe(input);
+    expect(res.replacements).toHaveLength(0);
+
+    // Same-length replacements still apply at maxLength
+    const sameLen = `파일 ${"가".repeat(997)}`;
+    const resSame = applyMunhwaoFilter(sameLen, sameLen.length, {
+      finalize: true,
+      maxLength: 1000,
+    });
+    expect(resSame.value).toBe(`화일 ${"가".repeat(997)}`);
+    expect(resSame.replacements).toHaveLength(1);
+  });
+
+  it("skips sources explicitly listed in ignoredSources (for undo)", () => {
+    const ignored = new Set(["오빠"]);
+    const res = applyMunhwaoFilter("우리 오빠가 아이스크림 ", 13, { ignoredSources: ignored });
+    expect(res.value).toBe("우리 오빠가 얼음보숭이 ");
+    expect(res.replacements.map((r) => r.source)).toEqual(["아이스크림"]);
   });
 
   it("keeps caret aligned when replacement changes string length", () => {
@@ -144,5 +182,15 @@ describe("formatMunhwaoPairs", () => {
     expect(formatMunhwaoPairs(res.replacements, 5)).toBe(
       "서버 → 봉사기, 파일 → 화일, 채널 → 통로, 메시지 → 통보문, 컴퓨터 → 콤퓨터",
     );
+  });
+});
+
+describe("munhwaoFilterPreference", () => {
+  it("defaults to enabled and toggles via setMunhwaoFilterEnabled", () => {
+    expect(isMunhwaoFilterEnabled()).toBe(true);
+    setMunhwaoFilterEnabled(false);
+    expect(isMunhwaoFilterEnabled()).toBe(false);
+    setMunhwaoFilterEnabled(true);
+    expect(isMunhwaoFilterEnabled()).toBe(true);
   });
 });

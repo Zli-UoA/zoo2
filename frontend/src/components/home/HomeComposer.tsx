@@ -250,12 +250,11 @@ export function HomeComposer({
   const inFlight = useRef(false);
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const { filterInput, finalizeText } = useMunhwaoInputFilter(inputRef);
-  const updateContent = (
-    element: HTMLTextAreaElement,
-    isComposing: boolean,
-    finalize = false,
-  ) => {
+  const { filterInput, finalizeText, resetBypassed } = useMunhwaoInputFilter(inputRef, {
+    maxLength: 1000,
+    onRestore: setContent,
+  });
+  const updateContent = (element: HTMLTextAreaElement, isComposing: boolean, finalize = false) => {
     if (isComposing) {
       setContent(element.value);
       return;
@@ -322,6 +321,7 @@ export function HomeComposer({
       setChannelId(settings.channel_id ?? "");
       setReplyTo(null);
       setContent("");
+      resetBypassed();
       images.forEach((image) => URL.revokeObjectURL(image.preview));
       setImages([]);
       imagesRef.current = [];

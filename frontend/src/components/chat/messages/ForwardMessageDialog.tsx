@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 
 import { canPostInChannel } from "../../../hooks/channelPermissions";
+import { useMunhwaoInputFilter } from "../../../hooks/useMunhwaoInputFilter";
 import type { ResolvedForwardMessage } from "../../../lib/api/types";
 import type { ChannelRow, ChannelUserRow, UserRow } from "../../../lib/electric/types";
 import type { Locale } from "../../../lib/i18n/locale";
@@ -126,6 +127,10 @@ export function ForwardMessageDialog({
   const [announcement, setAnnouncement] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
   const commentInputRef = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
+  const { filterInput, finalizeText, resetBypassed } = useMunhwaoInputFilter(commentInputRef, {
+    onRestore: setComment,
+  });
   const listboxId = useId();
   const [platform] = useState(() => detectComposerPlatform());
 
@@ -134,10 +139,11 @@ export function ForwardMessageDialog({
       setSelectedId(defaultSelectedId);
       setSearch("");
       setComment(defaultComment);
+      resetBypassed();
       setActiveIndex(0);
       setAnnouncement("");
     }
-  }, [open, source?.id, defaultSelectedId, defaultComment]);
+  }, [open, source?.id, defaultSelectedId, defaultComment, resetBypassed]);
 
   const selectedDestination = useMemo(
     () => destinations.find((d) => d.id === selectedId) ?? null,
@@ -182,9 +188,24 @@ export function ForwardMessageDialog({
     requestAnimationFrame(() => commentInputRef.current?.focus());
   }
 
+  function handleCommentChange(
+    element: HTMLTextAreaElement,
+    isComposing: boolean,
+    finalize = false,
+  ) {
+    if (isComposing) {
+      setComment(element.value);
+      return;
+    }
+    const filtered = filterInput(element.value, element.selectionStart, { finalize });
+    setComment(filtered.value);
+  }
+
   function handleSubmit() {
     if (!selectedDestination || isSubmitting) return;
-    onSubmit(selectedDestination.id, comment.trim());
+    const finalizedComment = finalizeText(comment).trim();
+    resetBypassed();
+    onSubmit(selectedDestination.id, finalizedComment);
   }
 
   return (
@@ -331,7 +352,22 @@ export function ForwardMessageDialog({
           <Textarea
             ref={commentInputRef}
             value={comment}
-            onChange={(event) => setComment(event.target.value)}
+            onCompositionStart={() => {
+              composingRef.current = true;
+            }}
+            onCompositionEnd={(event) => {
+              composingRef.current = false;
+              handleCommentChange(event.currentTarget, false);
+            }}
+            onChange={(event) => {
+              const native = event.nativeEvent as Partial<InputEvent>;
+              const isComposing = composingRef.current || Boolean(native.isComposing);
+              handleCommentChange(
+                event.currentTarget,
+                isComposing,
+                native.inputType === "insertFromPaste",
+              );
+            }}
             rows={3}
             placeholder={t("messages.forwardCommentPlaceholder")}
             aria-label={t("messages.forwardCommentLabel")}

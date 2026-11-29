@@ -460,7 +460,10 @@
   },
   "munhwaoFilter": {
     "converted": "已經轉做文化語：{{pairs}}",
-    "oppaNotice": "「오빠」只可以叫親阿哥，已經改做「동지」。"
+    "oppaNotice": "「오빠」只可以叫親阿哥，已經改做「동지」。",
+    "undo": "還原",
+    "settingLabel": "文化語自動轉換過濾器",
+    "settingDescription": "輸入嗰陣自動將南韓用語同拼寫轉做文化語"
   },
   "composer": {
     "editorTitle": "編輯訊息",

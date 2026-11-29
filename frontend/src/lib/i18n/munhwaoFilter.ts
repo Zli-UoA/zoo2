@@ -25,6 +25,13 @@ export interface MunhwaoFilterOptions {
    * When true (paste / submit / blur), also convert words at the very end of the string.
    */
   readonly finalize?: boolean;
+  /**
+   * Optional maximum Unicode code-point length for the output text. Any replacement that
+   * would expand the text past `maxLength` is skipped so user input is never truncated.
+   */
+  readonly maxLength?: number;
+  /** Rule sources explicitly undone by the user in the current draft and skipped on re-runs. */
+  readonly ignoredSources?: ReadonlySet<string>;
 }
 
 export interface MunhwaoFilterResult {
@@ -123,14 +130,11 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
   { source: "연락", target: "련락", allowVerbalSuffix: true },
   { source: "연습", target: "련습", allowVerbalSuffix: true },
   { source: "여자", target: "녀자" },
-  { source: "역사", target: "력사" },
   { source: "노동", target: "로동", allowVerbalSuffix: true },
   { source: "노인", target: "로인" },
-  { source: "이용", target: "리용", allowVerbalSuffix: true },
   { source: "이유", target: "리유" },
   { source: "이해", target: "리해", allowVerbalSuffix: true },
   { source: "여행", target: "려행", allowVerbalSuffix: true },
-  { source: "요리", target: "료리", allowVerbalSuffix: true },
   { source: "유행", target: "류행", allowVerbalSuffix: true },
 ];
 
@@ -294,6 +298,7 @@ const VERBAL_SUFFIX_STARTERS = new Set([
   "되",
   "돼",
   "됐",
+  "됩",
   "된",
   "될",
   "됨",
@@ -304,10 +309,13 @@ const WORD_CHAR_RE = /[가-힣ㄱ-ㅎㅏ-ㅣA-Za-z0-9_]/;
 const HANGUL_SYLLABLE_RE = /[가-힣]/;
 const BACKTICK_RE = /(?<!\\)`+/g;
 const LEADING_COMMAND_RE = /^\/[^\s]*/;
-const URL_RE = /https?:\/\/[^\s<>()[\]{}"'「」『』《》]+/g;
+const URL_START_RE = /https?:\/\//g;
+const URL_STOP_CHAR_RE = /[\s<>[\]{}"'（）「」『』《》、。！？]/;
+const URL_TRAILING_PUNCT_RE = /[.,!?;:]/;
+// Keep opener boundaries aligned with mentions.ts and composerSuggestions.ts (including full-width （).
 const MENTION_RE =
-  /(?:^|[\s([{"'「『《])(@[^\s@.,!?;:)\]}"'」』》]+(?:@[^\s@.,!?;:)\]}"'」』》]+)?)/g;
-const CHANNEL_RE = /(?:^|[\s([{"'「『《])(#[^\s#.,!?;:)\]}"'」』》]+)/g;
+  /(?:^|[\s([{<（「『"'。、])(@[^\s@.,!?<>()[\]{}（）「」『』、。！？"'。、]+(?:@[^\s@.,!?<>()[\]{}（）「」『』、。！？"'。、]+)?)/gu;
+const CHANNEL_RE = /(?:^|[\s([{（「『])(#[^\s#.,!?<>()[\]{}（）「」『』、。！？]+)/gu;
 const MFM_HEAD_RE = /\$\[[^\s\]]+/g;
 const RIEUL_JONGSEONG = 8;
 
@@ -343,6 +351,37 @@ function isWordBoundary(text: string, index: number, finalize: boolean): boolean
   return !WORD_CHAR_RE.test(text[index]!);
 }
 
+/** Scan URLs while keeping balanced parentheses inside paths (e.g. Wikipedia links). */
+function collectUrlRanges(text: string, ranges: TextRange[]): void {
+  for (const match of text.matchAll(URL_START_RE)) {
+    const start = match.index;
+    let end = start + match[0].length;
+    let parenDepth = 0;
+    while (end < text.length) {
+      const ch = text[end]!;
+      if (URL_STOP_CHAR_RE.test(ch)) break;
+      if (ch === "(") {
+        parenDepth++;
+        end++;
+        continue;
+      }
+      if (ch === ")") {
+        if (parenDepth === 0) break;
+        parenDepth--;
+        end++;
+        continue;
+      }
+      end++;
+    }
+    while (end > start + match[0].length && URL_TRAILING_PUNCT_RE.test(text[end - 1]!)) {
+      end--;
+    }
+    if (end > start + match[0].length) {
+      ranges.push({ start, end });
+    }
+  }
+}
+
 /** Collect spans (code, URLs, mentions, channels, commands, MFM heads) to leave untouched. */
 function collectProtectedRanges(text: string): TextRange[] {
   const ranges: TextRange[] = [];
@@ -372,10 +411,8 @@ function collectProtectedRanges(text: string): TextRange[] {
     ranges.push({ start: 0, end: commandMatch[0].length });
   }
 
-  // 3. URLs
-  for (const match of text.matchAll(URL_RE)) {
-    ranges.push({ start: match.index, end: match.index + match[0].length });
-  }
+  // 3. URLs (preserving balanced parentheses such as /wiki/문서(서버))
+  collectUrlRanges(text, ranges);
 
   // 4. Mentions (`@user` / `@user@host`) and channel references (`#channel`)
   for (const match of text.matchAll(MENTION_RE)) {
@@ -499,12 +536,15 @@ export function applyMunhwaoFilter(
   }
 
   const finalize = options.finalize ?? false;
+  const maxLength = options.maxLength;
+  const ignoredSources = options.ignoredSources;
   const protectedRanges = collectProtectedRanges(text);
   const replacements: MunhwaoReplacement[] = [];
 
   let result = "";
   let cursor = 0;
   let nextCaret = caret;
+  let currentCodePoints = maxLength !== undefined ? Array.from(text).length : 0;
 
   SOURCE_PATTERN.lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -519,6 +559,7 @@ export function applyMunhwaoFilter(
 
     const rule = RULE_MAP.get(rawSource);
     if (!rule) continue;
+    if (ignoredSources?.has(rule.source)) continue;
 
     const suffix = matchSuffix(text, sourceEnd, rule, finalize);
     if (!suffix) continue;
@@ -527,6 +568,15 @@ export function applyMunhwaoFilter(
     if (isProtected(protectedRanges, start, totalEnd)) continue;
 
     const replacementText = rule.target + suffix.replacement;
+    if (maxLength !== undefined) {
+      const codePointDelta =
+        Array.from(replacementText).length - Array.from(text.slice(start, totalEnd)).length;
+      if (codePointDelta > 0 && currentCodePoints + codePointDelta > maxLength) {
+        continue;
+      }
+      currentCodePoints += codePointDelta;
+    }
+
     result += text.slice(cursor, start);
     const outIndex = result.length;
     result += replacementText;

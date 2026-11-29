@@ -1,27 +1,58 @@
-import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
-import { useLocale } from "../components/i18n/LocaleProvider";
 import {
   applyMunhwaoFilter,
   formatMunhwaoPairs,
   type MunhwaoFilterOptions,
   type MunhwaoFilterResult,
 } from "../lib/i18n/munhwaoFilter";
+import {
+  isMunhwaoFilterEnabled,
+  subscribeMunhwaoFilterPreference,
+} from "../lib/i18n/munhwaoFilterPreference";
 
 const MUNHWAO_TOAST_ID = "munhwao-filter";
 
+export interface UseMunhwaoInputFilterOptions {
+  /** Optional Unicode code-point cap; replacements that would exceed it are skipped. */
+  readonly maxLength?: number;
+  /** Called when the user clicks Undo on the conversion toast to restore pre-conversion text. */
+  readonly onRestore?: (restoredValue: string) => void;
+}
+
+interface UndoContext {
+  readonly previousValue: string;
+  readonly previousCaret: number;
+  readonly convertedValue: string;
+  readonly sources: readonly string[];
+}
+
 /**
  * Applies the North Korean Munhwaŏ input filter to text edits when the active UI locale
- * is `ko-KP`, preserving textarea caret position and showing subtle Sonner toast feedback.
- * Acts as a no-op for all other locales.
+ * is `ko-KP` and the user preference is enabled, preserving textarea caret position and
+ * surfacing Sonner toast feedback with an Undo action.
+ * Acts as a no-op for all other locales or when disabled in Settings.
  */
-export function useMunhwaoInputFilter(textareaRef?: RefObject<HTMLTextAreaElement | null>) {
-  const { locale } = useLocale();
-  const { t } = useTranslation();
+export function useMunhwaoInputFilter(
+  textareaRef?: RefObject<HTMLTextAreaElement | null>,
+  hookOptions: UseMunhwaoInputFilterOptions = {},
+) {
+  const { t, i18n } = useTranslation();
+  const preferenceEnabled = useSyncExternalStore(
+    subscribeMunhwaoFilterPreference,
+    isMunhwaoFilterEnabled,
+    () => true,
+  );
   const pendingCaretRef = useRef<number | null>(null);
-  const enabled = locale === "ko-KP";
+  const bypassedSourcesRef = useRef<Set<string>>(new Set());
+  const draftTokenRef = useRef(0);
+  const onRestoreRef = useRef(hookOptions.onRestore);
+  onRestoreRef.current = hookOptions.onRestore;
+
+  const enabled = i18n.language === "ko-KP" && preferenceEnabled;
+  const maxLength = hookOptions.maxLength;
 
   useLayoutEffect(() => {
     const position = pendingCaretRef.current;
@@ -33,10 +64,37 @@ export function useMunhwaoInputFilter(textareaRef?: RefObject<HTMLTextAreaElemen
   });
 
   const notify = useCallback(
-    (result: MunhwaoFilterResult) => {
+    (result: MunhwaoFilterResult, undo?: UndoContext) => {
       if (result.replacements.length === 0) return;
       const hasOppa = result.replacements.some((item) => item.notice === "oppa");
       const otherReplacements = result.replacements.filter((item) => item.notice !== "oppa");
+
+      const capturedToken = draftTokenRef.current;
+      const action =
+        undo && onRestoreRef.current
+          ? {
+              label: t("munhwaoFilter.undo"),
+              onClick: () => {
+                if (draftTokenRef.current !== capturedToken) return;
+                const restore = onRestoreRef.current;
+                if (!restore) return;
+                for (const source of undo.sources) {
+                  bypassedSourcesRef.current.add(source);
+                }
+                const currentValue = textareaRef?.current?.value;
+                const nextValue =
+                  currentValue && currentValue.startsWith(undo.convertedValue)
+                    ? undo.previousValue + currentValue.slice(undo.convertedValue.length)
+                    : undo.previousValue;
+                if (textareaRef) {
+                  pendingCaretRef.current =
+                    currentValue === undo.convertedValue ? undo.previousCaret : nextValue.length;
+                }
+                restore(nextValue);
+                toast.dismiss(MUNHWAO_TOAST_ID);
+              },
+            }
+          : undefined;
 
       if (hasOppa) {
         const description =
@@ -46,16 +104,17 @@ export function useMunhwaoInputFilter(textareaRef?: RefObject<HTMLTextAreaElemen
         toast.info(t("munhwaoFilter.oppaNotice"), {
           id: MUNHWAO_TOAST_ID,
           ...(description ? { description } : {}),
+          ...(action ? { action } : {}),
         });
         return;
       }
 
-      toast.info(
-        t("munhwaoFilter.converted", { pairs: formatMunhwaoPairs(result.replacements) }),
-        { id: MUNHWAO_TOAST_ID },
-      );
+      toast.info(t("munhwaoFilter.converted", { pairs: formatMunhwaoPairs(result.replacements) }), {
+        id: MUNHWAO_TOAST_ID,
+        ...(action ? { action } : {}),
+      });
     },
-    [t],
+    [t, textareaRef],
   );
 
   const filterInput = useCallback(
@@ -63,29 +122,47 @@ export function useMunhwaoInputFilter(textareaRef?: RefObject<HTMLTextAreaElemen
       if (!enabled) {
         return { value: text, caret, replacements: [] };
       }
-      const result = applyMunhwaoFilter(text, caret, options);
+      const result = applyMunhwaoFilter(text, caret, {
+        ...options,
+        maxLength: options?.maxLength ?? maxLength,
+        ignoredSources: options?.ignoredSources ?? bypassedSourcesRef.current,
+      });
       if (result.replacements.length > 0) {
         if (textareaRef) {
           pendingCaretRef.current = result.caret;
         }
-        notify(result);
+        notify(result, {
+          previousValue: text,
+          previousCaret: caret,
+          convertedValue: result.value,
+          sources: result.replacements.map((item) => item.source),
+        });
       }
       return result;
     },
-    [enabled, notify, textareaRef],
+    [enabled, maxLength, notify, textareaRef],
   );
 
   const finalizeText = useCallback(
     (text: string): string => {
       if (!enabled) return text;
-      const result = applyMunhwaoFilter(text, text.length, { finalize: true });
+      const result = applyMunhwaoFilter(text, text.length, {
+        finalize: true,
+        maxLength,
+        ignoredSources: bypassedSourcesRef.current,
+      });
       if (result.replacements.length > 0) {
         notify(result);
       }
       return result.value;
     },
-    [enabled, notify],
+    [enabled, maxLength, notify],
   );
 
-  return { enabled, filterInput, finalizeText };
+  const resetBypassed = useCallback(() => {
+    draftTokenRef.current++;
+    bypassedSourcesRef.current.clear();
+  }, []);
+
+  return { enabled, filterInput, finalizeText, resetBypassed };
 }

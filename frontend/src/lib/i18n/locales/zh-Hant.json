@@ -460,7 +460,10 @@
   },
   "munhwaoFilter": {
     "converted": "已轉換為文化語：{{pairs}}",
-    "oppaNotice": "「오빠」僅限用於親哥哥，已替換為「동지」。"
+    "oppaNotice": "「오빠」僅限用於親哥哥，已替換為「동지」。",
+    "undo": "復原",
+    "settingLabel": "文化語自動轉換篩選器",
+    "settingDescription": "輸入時自動將南韓用語與拼寫轉換為文化語"
   },
   "composer": {
     "editorTitle": "編輯訊息",
