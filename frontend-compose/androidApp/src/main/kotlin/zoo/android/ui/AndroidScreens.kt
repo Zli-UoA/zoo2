@@ -481,7 +481,9 @@ private fun RenderAndroidScreen(
                         Text(androidLabel("threads.unreadTooOld", "これより古い未読は読み込まれていません"),
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colors.secondary)
                         screen.jumpToUnread?.let { jump ->
-                            TextAction(androidLabel("threads.jumpToUnread", "未読へ移動"), colors, click = jump)
+                            Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                                TextAction(androidLabel("threads.jumpToUnread", "未読へ移動"), colors, click = jump)
+                            }
                         }
                     }
                     TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
