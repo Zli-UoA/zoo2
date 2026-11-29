@@ -6,6 +6,8 @@ import electric4k.RuntimeVisibilityAdapter
 import electric4k.ShapeStreamOptions
 import io.ktor.client.*
 import io.ktor.client.engine.mock.*
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutCapability
 import io.ktor.http.*
 import kotlin.test.*
 import kotlinx.coroutines.*
@@ -1017,20 +1019,25 @@ class RepositoryTest {
     }
 
     @Test
-    fun stalledFirstPageIsCancelledAndRetriedWithoutAnotherForegroundEvent() = runTest {
+    fun firstPageUsesAnIdleTimeoutAndRetriesWithoutAnotherForegroundEvent() = runTest {
         var attempts = 0
-        var firstRequestCancelled = false
         val http = HttpClient(MockEngine) {
+            install(HttpTimeout)
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
                 addHandler { request ->
                     val parameters = request.url.parameters
                     when {
                         parameters["subset__where"] != null -> {
+                            val timeout = assertNotNull(request.getCapabilityOrNull(HttpTimeoutCapability))
+                            assertEquals(30_000L, timeout?.socketTimeoutMillis)
+                            assertNull(timeout.requestTimeoutMillis)
                             if (++attempts == 1) {
-                                try { awaitCancellation() } finally { firstRequestCancelled = true }
+                                delay(30_000)
+                                respond("{}", HttpStatusCode.BadRequest)
+                            } else {
+                                respond(snapshot(listOf(message(1))), headers = protocolHeaders())
                             }
-                            respond(snapshot(listOf(message(1))), headers = protocolHeaders())
                         }
                         parameters["live"] == "true" -> awaitCancellation()
                         else -> respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
@@ -1045,7 +1052,6 @@ class RepositoryTest {
             assertEquals(1, attempts)
             advanceTimeBy(30_000)
             runCurrent()
-            assertTrue(firstRequestCancelled)
             assertTrue(table.initialPageFailed.value)
             assertEquals(1, attempts)
             advanceTimeBy(1_000)

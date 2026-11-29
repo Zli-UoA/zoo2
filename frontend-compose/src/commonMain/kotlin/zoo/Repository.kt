@@ -129,7 +129,7 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
 
 /** 1 回の subset snapshot で取る行数と、オフライン用の控えの行数。Web の `MESSAGE_PAGE_SIZE` と揃える。 */
 const val MESSAGE_PAGE_SIZE = 50
-private const val INITIAL_MESSAGE_PAGE_TIMEOUT_MILLIS = 30_000L
+private const val INITIAL_MESSAGE_PAGE_IDLE_TIMEOUT_MILLIS = 30_000L
 
 /** on-demand の messages で、1 ページずつ読む範囲。 */
 sealed interface PageScope {
@@ -332,9 +332,9 @@ class SyncedTable(
         )
     }
 
-    private suspend fun fetchSubset(subset: SubsetParams): SubsetSnapshot {
+    private suspend fun fetchSubset(subset: SubsetParams, idleTimeoutMillis: Long? = null): SubsetSnapshot {
         val source = streamReady.await()
-        val snapshot = subsetRequests.request { source.requestSnapshot(subset) }
+        val snapshot = subsetRequests.request { source.requestSnapshot(subset, idleTimeoutMillis) }
         snapshotMetas.update { (it + snapshot.metadata).takeLast(32) }
         // 行は snapshot の配信の中で Shape に入っている。最初のメインのページが届いたら、画面へ反映する。
         if (accepting.value) acceptNow()
@@ -363,14 +363,8 @@ class SyncedTable(
         pages.update { it + (scope to current.copy(loading = true)) }
         val epoch = refetchEpoch
         try {
-            val subset = pageSubset(scope, current.oldest)
-            val snapshot = if (scope == PageScope.Main && !current.loaded) {
-                // A silent connection must release the first-page attempt so the existing retry loop can run.
-                withTimeoutOrNull(INITIAL_MESSAGE_PAGE_TIMEOUT_MILLIS) { fetchSubset(subset) }
-                    ?: error("Initial message page timed out")
-            } else {
-                fetchSubset(subset)
-            }
+            val idleTimeout = INITIAL_MESSAGE_PAGE_IDLE_TIMEOUT_MILLIS.takeIf { scope == PageScope.Main && !current.loaded }
+            val snapshot = fetchSubset(pageSubset(scope, current.oldest), idleTimeout)
             // 取り直しが始まった: 範囲の状態は取り直しが作り直す。この結果では進めない。
             if (epoch != refetchEpoch) return false
             val values = snapshot.data.mapNotNull { it.jsonObject["value"] as? JsonObject }
