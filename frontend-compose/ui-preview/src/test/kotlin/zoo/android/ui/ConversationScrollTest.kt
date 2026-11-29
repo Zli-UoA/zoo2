@@ -364,14 +364,38 @@ class ConversationScrollTest {
 
     @Test
     fun unreadShortcutJumpsToABoundaryLoadedAfterTheInitialPosition() {
+        val reported = mutableListOf<String>()
         var screen by mutableStateOf(channel)
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
         ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
         ui.runOnIdle {
-            screen = screen.copy(entries = entries.map { if (it.id == "e6") it.copy(unreadDivider = "新着") else it })
+            screen = screen.copy(
+                entries = entries.map { if (it.id == "e6") it.copy(unreadDivider = "新着") else it },
+                onReadThrough = { id -> if (id != null) reported.add(id) },
+            )
         }
+        ui.onNodeWithText("未読へ移動").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(reported.isEmpty()) }
         ui.onNodeWithText("未読へ移動").performClick()
         ui.onNodeWithTag("timeline-entry-e6").assertIsDisplayed()
+        ui.onNodeWithText("新着").assertIsDisplayed()
+        ui.onNodeWithText("末尾へ移動").performClick()
+        ui.runOnIdle { assertEquals("e40", reported.lastOrNull()) }
+    }
+
+    @Test
+    fun unreadShortcutRemainsWhenOnlyTheBodyIsVisible() {
+        val longEntries = entries.map {
+            if (it.id == "e6") it.copy(body = "長い本文\n".repeat(60), unreadDivider = "新着") else it
+        }
+        ui.setContent {
+            AndroidScreens(channel.copy(entries = longEntries), false, true, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithText("新着").assertIsDisplayed()
+        ui.onNodeWithTag("conversation-timeline").performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 280f) }
+        ui.onNodeWithTag("timeline-entry-e6").assertIsDisplayed()
+        ui.onNodeWithText("未読へ移動").assertIsDisplayed().performClick()
+        ui.onNodeWithText("新着").assertIsDisplayed()
     }
 
     @Test

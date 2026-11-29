@@ -76,7 +76,9 @@ import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -856,6 +858,20 @@ internal fun ColumnScope.TimelineWithInput(
     val focusedIndex = entries.indexOfFirst { it.id == focusMessage }
     val restoredIndex = if (restorePending && !followEnd) entries.indexOfFirst { it.entryKey == restoredAnchor } else -1
     val unreadIndex = entries.indexOfFirst { it.unreadDivider != null }
+    val unreadKey = entries.getOrNull(unreadIndex)?.entryKey
+    var viewport by remember { mutableStateOf<Pair<Float, Float>?>(null) }
+    var unreadBounds by remember(unreadKey) { mutableStateOf<Pair<Float, Float>?>(null) }
+    val visibleUnreadRow = scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
+    val headerHeightPx = with(density) { headerOverlayHeight.toPx() }
+    val unreadDividerVisible = visibleUnreadRow && viewport?.let { (top, bottom) ->
+        unreadBounds?.let { (dividerTop, dividerBottom) ->
+            dividerTop >= top + headerHeightPx && dividerBottom <= bottom
+        }
+    } == true
+    var unreadDividerSeen by rememberSaveable(unreadKey) { mutableStateOf(false) }
+    LaunchedEffect(unreadKey, unreadDividerVisible, overlayInput, unreadPositionPending) {
+        if (unreadDividerVisible && !overlayInput && !unreadPositionPending) unreadDividerSeen = true
+    }
     val seekUnread = onUnreadPositioned != null
     val focusPending = focusRequest != null && openedTarget != focusRequest
     val shouldPositionUnread = focusMessage == null && !unreadPositionPending && unreadIndex >= 0 &&
@@ -949,7 +965,9 @@ internal fun ColumnScope.TimelineWithInput(
     }
     val latestEntry by rememberUpdatedState(entries.lastOrNull())
     val reportReadThrough by rememberUpdatedState(onReadThrough)
-    val canReportRead = onReadThrough != null && historyReady && !unreadPositionPending && !seekUnread && !overlayInput
+    val reachedUnreadDivider = unreadKey == null || unreadDividerSeen
+    val canReportRead = onReadThrough != null && historyReady && !unreadPositionPending && !seekUnread &&
+        !overlayInput && reachedUnreadDivider
     LaunchedEffect(scroll, canReportRead, focusRequest) {
         if (!canReportRead) return@LaunchedEffect
         val report = reportReadThrough ?: return@LaunchedEffect
@@ -1016,13 +1034,19 @@ internal fun ColumnScope.TimelineWithInput(
                     }
                 }
             } else if (maxHeight > 0.dp && entries.isNotEmpty() && (!input.expanded || resizing)) {
-                Timeline(entries, colors, Modifier.fillMaxSize().testTag("conversation-timeline"), dispatch, posts = posts,
+                Timeline(entries, colors, Modifier.fillMaxSize().testTag("conversation-timeline").onGloballyPositioned {
+                    val top = it.positionInRoot().y
+                    viewport = top to (top + it.size.height)
+                }, dispatch, posts = posts,
                     swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
                     headerOverlayHeight = headerOverlayHeight, endAnchor = allowThreads,
                     focusMessage = focusMessage.takeIf { jumpRequest == focusRequest },
-                    focusIntensity = { jumpIntensity })
-                val canJumpToLoadedUnread = !unreadPositionPending && unreadIndex >= 0 &&
-                    scroll.layoutInfo.visibleItemsInfo.none { it.index == unreadIndex }
+                    focusIntensity = { jumpIntensity },
+                    unreadDividerModifier = Modifier.onGloballyPositioned {
+                        val top = it.positionInRoot().y
+                        unreadBounds = top to (top + it.size.height)
+                    })
+                val canJumpToLoadedUnread = !unreadPositionPending && unreadIndex >= 0 && !unreadDividerVisible
                 val showUnreadAction = jumpToUnread != null || canJumpToLoadedUnread || unreadJumpOffline
                 if (allowThreads && !overlayInput && (showUnreadAction || scroll.canScrollForward)) {
                     Row(
@@ -1155,6 +1179,7 @@ private fun Timeline(
     focusMessage: String? = null,
     focusIntensity: () -> Float = { 0f },
     endAnchor: Boolean = false,
+    unreadDividerModifier: Modifier = Modifier,
 ) {
     if (entries.isEmpty() && header == null) return
     var menuId by remember { mutableStateOf<String?>(null) }
@@ -1177,7 +1202,7 @@ private fun Timeline(
                     val sentLabel = "送信済み"
                     val showAddReaction = confirmed && !posts && !allowThreads && entry.canReact
                     entry.dateDivider?.let { ConversationDivider(it, colors) }
-                    entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true) }
+                    entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
                         Modifier.fillMaxWidth().testTag("timeline-entry-${entry.id}")
                             .then(if (sending || awaitingSync) Modifier.semantics {
@@ -1479,7 +1504,12 @@ private fun conversationGestures(
 }
 
 @Composable
-private fun ConversationDivider(label: String, colors: AndroidColors, unread: Boolean = false) {
+private fun ConversationDivider(
+    label: String,
+    colors: AndroidColors,
+    unread: Boolean = false,
+    labelModifier: Modifier = Modifier,
+) {
     val line = if (unread) colors.unread else colors.inputBoundary
     Row(
         Modifier.fillMaxWidth().padding(vertical = 8.dp),
@@ -1487,7 +1517,7 @@ private fun ConversationDivider(label: String, colors: AndroidColors, unread: Bo
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         HorizontalDivider(Modifier.weight(1f), color = line)
-        Text(label, color = if (unread) colors.unread else colors.secondary,
+        Text(label, labelModifier, color = if (unread) colors.unread else colors.secondary,
             fontSize = 12.sp, fontWeight = AndroidWeights.emphasis)
         HorizontalDivider(if (unread) Modifier.width(24.dp) else Modifier.weight(1f), color = line)
     }
