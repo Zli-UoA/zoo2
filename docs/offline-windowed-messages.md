@@ -58,6 +58,14 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
   scoped recovery が起きた、保存行数が要求の settle 時より減った。もう一度オンラインで load すれば、また covered になる。
   マルチタブ coordinator を使うと on-demand の load は SQLite から settle しないが、本リポジトリは single-process
   coordinator（既定）なので問題ない。
+- **_interim_（RC 移行用）**: `isLoading` は network-first の 2 秒で落ち、保存済み行だけでも ready になる。
+  そのため、キャッシュに無い投稿先を消す判定とキャッチアップの既読境界の確定には `isInitialSyncLoading` を使う。
+  RC に明示的な「初回ネットワーク同期完了」の旗が無いため、`useInitialNetworkSync` が Electric ストリームの
+  change / up-to-date を 1 度だけ待って記録する（保存済み行や楽観更新は数えない）。旗が追加されたら削除する。
+- **_interim_（移行専用・当面のあとに削除）**: 更新前に旧版が IndexedDB に控えた最新ページは RC の coverage を
+  持たないため、`legacyFeedCacheInterim.ts` からオフラインかつ新しい形式にデータが無いときだけ読み取り専用で
+  表示する。新規の保存はしない。オンラインで新しい形式の同期が完了したら控えを消す。ログアウト時は
+  `removeOfflineDatabase` が旧控えと OPFS の両方の削除を試み、どちらかが失敗したら削除待ちの印を残す。
 - ログアウト時は、そのユーザーの OPFS DB（`-journal` / `-wal` を含む）を削除する（`removeOfflineDatabase`）。
   削除に失敗してもログアウトは続行し、次回起動で再試行する。
 - OPFS 非対応・初期化失敗・quota 超過時はメモリのみにフォールバックし、アプリは動く。その場合は保存行からの復元はできない。

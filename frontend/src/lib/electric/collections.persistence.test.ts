@@ -115,7 +115,8 @@ it.each([true, false])(
             expect(query.isReady).toBe(cached);
             expect(query.isLoading).toBe(!cached);
           }
-          expect(result.current.channels.isInitialSyncLoading).toBe(!cached);
+          // 保存済み行から ready になっても、ネットワーク応答が無いので同期待ちは維持する。
+          expect(result.current.channels.isInitialSyncLoading).toBe(true);
           expect(result.current.pins.loading).toBe(!cached);
           expect(result.current.pins.isPinned(channel.id)).toBe(cached);
         },

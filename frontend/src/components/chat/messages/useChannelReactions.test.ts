@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   reactionsData: [] as MessageReactionRow[],
   reactionsLoading: false,
   reactionsError: false,
+  reactionsSyncError: false,
   collectionReactions: [] as MessageReactionRow[],
   messagesMap: new Map<string, Partial<MessageRow>>(),
   insert: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock("../../../hooks/useRealtime", () => ({
     isLoading: mocks.reactionsLoading,
     isLoadingError: mocks.reactionsError,
     isCrashed: false,
+    isSyncError: mocks.reactionsSyncError,
   }),
 }));
 vi.mock("../../../lib/electric/collections-context", () => ({
@@ -114,6 +116,7 @@ afterEach(() => {
   mocks.reactionsData = [];
   mocks.reactionsLoading = false;
   mocks.reactionsError = false;
+  mocks.reactionsSyncError = false;
   mocks.collectionReactions = [];
   mocks.messagesMap = new Map();
   mocks.kitchenEnabled = [];
@@ -123,6 +126,27 @@ afterEach(() => {
 });
 
 describe("useChannelReactions", () => {
+  it("Shape が停止したら取得済みの行は表示したまま、追加・解除とエラー表示を切り替える", async () => {
+    mocks.messagesMap.set("m1", message("m1"));
+    mocks.insert.mockReturnValue({ when: () => Promise.resolve() });
+    const hook = setup();
+    expect(hook.current.canReact).toBe(true);
+    expect(hook.current.isError).toBe(false);
+
+    mocks.reactionsData = [reaction("r1", "m1", "other", "👍")];
+    mocks.reactionsSyncError = true;
+    hook.rerender();
+    expect(hook.current.isError).toBe(true);
+    expect(hook.current.canReact).toBe(false);
+    // 取得済みのリアクションは消えない。
+    expect(hook.current.reactionGroups.get("m1")?.length).toBe(1);
+
+    await act(async () => {
+      await hook.current.handleReaction("m1", "🎉");
+    });
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+
   it("adds a reaction and toggles off an existing reaction (normalizing kitchen keys)", async () => {
     mocks.messagesMap.set("m1", message("m1"));
     mocks.insert.mockReturnValue({ when: () => Promise.resolve() });

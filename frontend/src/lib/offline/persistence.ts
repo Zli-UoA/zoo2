@@ -10,6 +10,7 @@ import {
   offlineDatabaseName,
   readPendingOfflineDeletion,
 } from "./identity";
+import { legacyFeedCacheDatabaseName } from "./legacyFeedCacheInterim";
 
 export class OfflinePersistenceUnavailableError extends Error {
   constructor(message: string) {
@@ -99,23 +100,25 @@ export async function retryPendingOfflineDeletion(): Promise<void> {
 }
 
 /**
- * 旧版がチャンネル最新ページの控えに使っていた IndexedDB を消す。
+ * 旧版がチャンネル最新ページの控えに使っていた IndexedDB を消す（移行用・_interim_）。
  * RC への移行で本文はすべて OPFS DB に載るため、名前空間自体はもう使わないが、
  * 更新前の端末に残った控えをログアウト時に消しておく。
+ *
+ * 失敗したら呼び出し側へ返す。ここを成功扱いにすると、OPFS 側の削除だけが成功して
+ * 削除待ちの印が外れ、旧版の本文が端末に残ったまま再試行されなくなる。
  */
 async function deleteLegacyFeedCache(namespace: string): Promise<void> {
   if (typeof indexedDB === "undefined") return;
-  await new Promise<void>((resolve) => {
-    const request = indexedDB.deleteDatabase(`${offlineDatabaseName(namespace)}.feed`);
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(legacyFeedCacheDatabaseName(namespace));
     request.onsuccess = () => resolve();
-    request.onerror = () => resolve();
-    request.onblocked = () => resolve();
+    request.onerror = () =>
+      reject(request.error ?? new Error("failed to delete legacy feed cache"));
+    request.onblocked = () => reject(new Error("legacy feed cache deletion is blocked"));
   });
 }
 
-/** ログアウト時に、そのユーザーの DB と関連ファイルを削除する。 */
-export async function removeOfflineDatabase(namespace: string): Promise<void> {
-  await deleteLegacyFeedCache(namespace);
+async function removeOpfsDatabase(namespace: string): Promise<void> {
   const databaseName = offlineDatabaseName(namespace);
   const opening = handles.get(databaseName);
   handles.delete(databaseName);
@@ -139,4 +142,20 @@ export async function removeOfflineDatabase(namespace: string): Promise<void> {
       }
     }
   }
+}
+
+/**
+ * ログアウト時に、そのユーザーの DB と関連ファイルを削除する。
+ * 旧 IndexedDB と OPFS のどちらかが失敗しても、もう一方の削除は試みたうえで失敗を返す。
+ * 呼び出し側（OfflineProvider）は削除待ちの印を残し、次回起動時に再試行する。
+ */
+export async function removeOfflineDatabase(namespace: string): Promise<void> {
+  const [legacy, opfs] = await Promise.allSettled([
+    deleteLegacyFeedCache(namespace),
+    removeOpfsDatabase(namespace),
+  ]);
+  const failure = [legacy, opfs].find(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
+  if (failure) throw failure.reason;
 }

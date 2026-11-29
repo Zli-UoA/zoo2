@@ -68,12 +68,11 @@ export function useChannelReactions({
     reactionRows.some((row) => row.emoji.startsWith("kitchen:")),
   );
 
-  const canReact =
-    !readOnly &&
-    !!currentUserId &&
-    !reactionsQuery.isLoading &&
-    !reactionsQuery.isLoadingError &&
-    !reactionsQuery.isCrashed;
+  // 初回取得後の Shape 停止 (isSyncError) でも、古いローカル行を基に追加・解除すると
+  // 同期確認が届かずタイムアウトし得る。取得済みの行は表示したまま、操作だけ止める。
+  const isError =
+    reactionsQuery.isLoadingError || reactionsQuery.isCrashed || reactionsQuery.isSyncError;
+  const canReact = !readOnly && !!currentUserId && !reactionsQuery.isLoading && !isError;
 
   const isBlocked = useCallback(
     (messageId: string) => {
@@ -183,7 +182,8 @@ export function useChannelReactions({
     kitchenCatalog,
     canReact,
     isLoading: reactionsQuery.isLoading,
-    isError: reactionsQuery.isLoadingError || reactionsQuery.isCrashed,
+    // 停止後も取得済みの行は `reactionGroups` から表示し続ける。ここでは通知だけ出す。
+    isError,
     reactionMessageId,
     openReactionPicker,
     closeReactionPicker,

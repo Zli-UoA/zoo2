@@ -7,9 +7,12 @@ import { useCollections } from "../lib/electric/collections-context";
 import { messageFeedQuery } from "../lib/electric/messageFeed";
 import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
 import type { ChannelRow, ChannelUserRow } from "../lib/electric/types";
+import { useOfflineStatus } from "../lib/offline/offline-context";
+import { clearLegacyFeedCache, loadLegacyFeedCache } from "../lib/offline/legacyFeedCacheInterim";
 import type { FeedMessage as FeedRow } from "../components/chat/messages/messageFormat";
 import { canAddChannelMember, canManageChannel } from "./channelPermissions";
 import { useCurrentUser } from "./useCurrentUser";
+import { useInitialNetworkSync } from "./useInitialNetworkSync";
 
 /** 投稿者名の解決に使うユーザーのうち、本人と共同チャンネルにいるものを購読する。 */
 export function useUsers() {
@@ -35,9 +38,14 @@ export function useActiveChannels() {
       .where(({ channels }) => isNull(channels.deleted_at))
       .orderBy(({ channels }) => channels.channel_name, "asc"),
   );
-  // キャッシュにない対象の不存在判定は初回同期まで保留する。
-  // RC の isLoading は initialRender の締め切りを織り込むため、保存済み行での上書きは不要。
-  return { ...query, isInitialSyncLoading: query.isLoading };
+  // 保存済み行はそのまま表示するが、キャッシュに無い対象の不存在判定は初回ネットワーク
+  // 同期まで保留する。isLoading は RC の initialRender の締め切りで落ちるため代用できない。
+  const networkSynced = useInitialNetworkSync(channels);
+  return {
+    ...query,
+    isInitialSyncLoading:
+      query.isLoading || (!networkSynced && !query.isLoadingError && !query.isCrashed),
+  };
 }
 
 export interface MessageFeedOptions {
@@ -58,22 +66,57 @@ export interface MessageFeedOptions {
  * 保存行から load が settle し、オフライン再読み込みでもその行が表示される。未確定の要求は loading のまま。
  */
 export function useMessageFeed(channelId: string, options: MessageFeedOptions = {}) {
-  const { messages, users } = useCollections();
+  const { messages, users, namespace } = useCollections();
+  const { isOnline } = useOfflineStatus();
   const parentId = options.parentId ?? null;
+  const messageCollection = messages(channelId);
   const query = useLiveInfiniteQuery(
-    (q) => messageFeedQuery(q, { messages: messages(channelId), users }, { parentId }),
+    (q) => messageFeedQuery(q, { messages: messageCollection, users }, { parentId }),
     { pageSize: options.pageSize ?? MESSAGE_PAGE_SIZE },
   );
+  const networkSynced = useInitialNetworkSync(messageCollection);
   // クエリは新しい順。画面は古い順に並べる。
   const oldestFirst = useMemo(() => [...(query.data ?? [])].reverse(), [query.data]);
-  const data = useOptimisticDisplay(channelId, oldestFirst as FeedRow[]);
+
+  // _interim_ 移行: 旧版が IndexedDB に控えた最新ページを、新しい形式にデータが無く
+  // オフラインのときだけ読み取り専用で表示する。新規の保存はしない（当面のあとで削除）。
+  const cacheable = parentId === null;
+  const [legacy, setLegacy] = useState<{ channelId: string; rows: FeedRow[] } | null>(null);
+  const wantLegacy = cacheable && !isOnline && oldestFirst.length === 0;
+  useEffect(() => {
+    if (!wantLegacy) {
+      setLegacy(null);
+      return;
+    }
+    let cancelled = false;
+    void loadLegacyFeedCache<FeedRow>(namespace, channelId).then((entry) => {
+      if (!cancelled) setLegacy(entry ? { channelId, rows: entry.rows } : null);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [wantLegacy, namespace, channelId]);
+  const legacyRows =
+    wantLegacy && legacy?.channelId === channelId && legacy.rows.length > 0 ? legacy.rows : null;
+
+  // オンラインで新しい形式の同期が完了したら、旧控えをもう使わない。
+  useEffect(() => {
+    if (!cacheable || !isOnline || !networkSynced) return;
+    void clearLegacyFeedCache(namespace, channelId);
+  }, [cacheable, isOnline, networkSynced, namespace, channelId]);
+
+  const data = useOptimisticDisplay(channelId, legacyRows ?? (oldestFirst as FeedRow[]));
   return {
     ...query,
     data,
-    // 保存済みでない要求の「存在しない」判定は、同期が終わるまで保留する。
-    isInitialSyncLoading: query.isLoading,
+    // 保存済み行は先に表示するが、投稿先の消去・既読境界の確定は初回ネットワーク同期まで待つ。
+    isInitialSyncLoading:
+      query.isLoading || (!networkSynced && !query.isLoadingError && !query.isCrashed),
+    // 旧控えを表示しているオフライン中は、本文があるものとして扱う。
+    isLoading: query.isLoading && !(legacyRows && !isOnline),
     loadOlder: query.fetchNextPage,
-    hasOlder: query.hasNextPage,
+    // 旧控えには、それより古いページが無い。
+    hasOlder: legacyRows ? false : query.hasNextPage,
     isLoadingOlder: query.isFetchingNextPage,
   };
 }
@@ -173,6 +216,7 @@ export function useMyChannelMemberships(): MyChannelMemberships {
   const { channelUsers } = useCollections();
   const { currentUserId } = useCurrentUser();
   const membershipsQuery = useLiveQuery((q) => q.from({ channelUsers }));
+  const networkSynced = useInitialNetworkSync(channelUsers);
   const allMemberships = useMemo(() => membershipsQuery.data ?? [], [membershipsQuery.data]);
   const memberships = useMemo(
     () => allMemberships.filter((row) => row.user_id === currentUserId),
@@ -187,7 +231,10 @@ export function useMyChannelMemberships(): MyChannelMemberships {
     allMemberships,
     joinedChannelIds,
     hasCurrentUser: currentUserId !== null,
-    isInitialSyncLoading: membershipsQuery.isLoading,
+    // 保存済みの参加行だけでは「未参加」と断定しない。初回ネットワーク同期を待つ。
+    isInitialSyncLoading:
+      membershipsQuery.isLoading ||
+      (!networkSynced && !membershipsQuery.isLoadingError && !membershipsQuery.isCrashed),
     isLoading: membershipsQuery.isLoading,
   };
 }

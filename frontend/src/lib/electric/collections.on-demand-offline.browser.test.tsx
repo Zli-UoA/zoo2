@@ -149,6 +149,8 @@ it("保存済みの最新ページはオフライン再読み込みでも settle
     timeout: 10_000,
   });
   expect(first.result.current.isLoading).toBe(false);
+  // ネットワーク由来の更新が届いたので、キャッシュに無い行の不存在判定を出してよい。
+  expect(first.result.current.isInitialSyncLoading).toBe(false);
   first.unmount();
   await cleanup(bundle);
   // 永続化の書き込みが SQLite に反映されるのを待つ。
@@ -165,6 +167,8 @@ it("保存済みの最新ページはオフライン再読み込みでも settle
   });
   expect(offline.result.current.isLoading).toBe(false);
   expect(offline.result.current.data?.at(-1)?.id).toBe(`msg-${pad(total)}`);
+  // 保存済み行は出るが、初回ネットワーク同期が無いので既読境界はまだ確定しない。
+  expect(offline.result.current.isInitialSyncLoading).toBe(true);
   offline.unmount();
 
   // 保存済みの要求と limit が違うものは、オフラインでは coverage が無く loading のまま。
