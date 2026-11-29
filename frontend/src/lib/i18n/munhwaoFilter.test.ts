@@ -56,14 +56,62 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("팝업창 ", 4).value).toBe("돌출창 ");
   });
 
-  it("adjusts stacked Korean particles (e.g. 메시지로만 -> 통보문으로만)", () => {
+  it("adjusts stacked Korean particles (e.g. 메시지로만, 메시지로든, 메시지와든)", () => {
     expect(applyMunhwaoFilter("메시지로만", 5, { finalize: true }).value).toBe("통보문으로만");
-    expect(applyMunhwaoFilter("주스로만 ", 5).value).toBe("과일단물로만 ");
-    expect(applyMunhwaoFilter("아이스크림으로만 ", 9).value).toBe("얼음보숭이로만 ");
-    expect(applyMunhwaoFilter("메시지와만 ", 6).value).toBe("통보문과만 ");
-    expect(applyMunhwaoFilter("채널과만 ", 5).value).toBe("통로와만 ");
+    expect(applyMunhwaoFilter("전화로든 메시지로든 연락해", 14, { finalize: true }).value).toBe(
+      "전화로든 통보문으로든 련락해",
+    );
+    expect(applyMunhwaoFilter("메시지로든지 ", 7).value).toBe("통보문으로든지 ");
+    expect(applyMunhwaoFilter("메시지로든가 ", 7).value).toBe("통보문으로든가 ");
+    expect(applyMunhwaoFilter("메시지로나마 ", 7).value).toBe("통보문으로나마 ");
+    expect(applyMunhwaoFilter("메시지로라도 ", 7).value).toBe("통보문으로라도 ");
+    expect(applyMunhwaoFilter("메시지로야 ", 6).value).toBe("통보문으로야 ");
+    expect(applyMunhwaoFilter("메시지로요 ", 6).value).toBe("통보문으로요 ");
+    expect(applyMunhwaoFilter("메시지로가 ", 6).value).toBe("통보문으로가 ");
+    expect(applyMunhwaoFilter("메시지로보다 ", 7).value).toBe("통보문으로보다 ");
+    expect(applyMunhwaoFilter("메시지로보다는 ", 8).value).toBe("통보문으로보다는 ");
+    expect(applyMunhwaoFilter("메시지로서가 ", 7).value).toBe("통보문으로서가 ");
+    expect(applyMunhwaoFilter("메시지로만은 ", 7).value).toBe("통보문으로만은 ");
+    expect(applyMunhwaoFilter("메시지로만이라도 ", 9).value).toBe("통보문으로만이라도 ");
+    expect(applyMunhwaoFilter("메시지로부터만 ", 8).value).toBe("통보문으로부터만 ");
+    expect(applyMunhwaoFilter("메시지로서의 ", 7).value).toBe("통보문으로서의 ");
+    expect(applyMunhwaoFilter("메시지로밖에 ", 7).value).toBe("통보문으로밖에 ");
     expect(applyMunhwaoFilter("메시지로까지도 ", 8).value).toBe("통보문으로까지도 ");
+    expect(applyMunhwaoFilter("메시지로는요 ", 7).value).toBe("통보문으로는요 ");
+    expect(applyMunhwaoFilter("통보문메시지로든 ", 9).value).toBe("통보문통보문으로든 ");
+    expect(applyMunhwaoFilter("주스로만 ", 5).value).toBe("과일단물로만 ");
+    expect(applyMunhwaoFilter("주스로든 ", 5).value).toBe("과일단물로든 ");
+    expect(applyMunhwaoFilter("아이스크림으로만 ", 9).value).toBe("얼음보숭이로만 ");
+    expect(applyMunhwaoFilter("아이스크림으로든 ", 9).value).toBe("얼음보숭이로든 ");
+    expect(applyMunhwaoFilter("메시지와만 ", 6).value).toBe("통보문과만 ");
+    expect(applyMunhwaoFilter("메시지와든 ", 6).value).toBe("통보문과든 ");
+    expect(applyMunhwaoFilter("채널과만 ", 5).value).toBe("통로와만 ");
+    expect(applyMunhwaoFilter("채널과든 ", 5).value).toBe("통로와든 ");
+    expect(applyMunhwaoFilter("채널이랑은 ", 6).value).toBe("통로랑은 ");
+    expect(applyMunhwaoFilter("메시지랑든 ", 6).value).toBe("통보문이랑든 ");
     expect(applyMunhwaoFilter("메시지라도 ", 6).value).toBe("통보문이라도 ");
+    expect(applyMunhwaoFilter("메시지든가 ", 6).value).toBe("통보문이든가 ");
+    expect(applyMunhwaoFilter("메시지가요 ", 6).value).toBe("통보문이요 ");
+    expect(applyMunhwaoFilter("마이크로든 ", 6).value).toBe("미크로폰으로든 ");
+    expect(applyMunhwaoFilter("버스에서든 ", 6).value).toBe("뻐스에서든 ");
+    // Do not misparse loanword compounds starting with 로/와/과 as stacked particles
+    expect(applyMunhwaoFilter("메시지로그 ", 6).value).toBe("통보문로그 ");
+    expect(applyMunhwaoFilter("메시지로봇 ", 6).value).toBe("통보문로보트 ");
+    expect(applyMunhwaoFilter("채널과목 ", 5).value).toBe("통로과목 ");
+  });
+
+  it("converts 버전/서버 compounds like 온라인버전 while keeping 인버전/컨버전/옵서버 intact", () => {
+    expect(applyMunhwaoFilter("온라인버전", 5, { finalize: true }).value).toBe("온라인판본");
+    expect(applyMunhwaoFilter("오프라인버전 ", 7).value).toBe("비직결판본 ");
+    expect(applyMunhwaoFilter("로그인버전 ", 6).value).toBe("로그인판본 ");
+    expect(applyMunhwaoFilter("도메인버전 ", 6).value).toBe("령역판본 ");
+    expect(applyMunhwaoFilter("에어컨버전 ", 6).value).toBe("자동랭풍장치판본 ");
+    expect(applyMunhwaoFilter("비컨서버 ", 5).value).toBe("비컨봉사기 ");
+    expect(applyMunhwaoFilter("인버전 ", 4).value).toBe("인버전 ");
+    expect(applyMunhwaoFilter("컨버전 ", 4).value).toBe("컨버전 ");
+    expect(applyMunhwaoFilter("다이버전스 ", 6).value).toBe("다이버전스 ");
+    expect(applyMunhwaoFilter("옵서버 ", 4).value).toBe("옵서버 ");
+    expect(applyMunhwaoFilter("컨서버티브 ", 6).value).toBe("컨서버티브 ");
   });
 
   it("converts 여자친구 / 남자친구 / 여학생 and enriched Munhwaŏ vocabulary", () => {
@@ -337,5 +385,24 @@ describe("tracked Munhwaŏ undo", () => {
     expect(adjRes.value).toBe("통로를 ");
     const adjState = createMunhwaoUndoState("채널을 ", adjRes.value, adjRes.replacements)!;
     expect(applyMunhwaoUndoState(adjState, "통로를 ")).toBe("채널을 ");
+
+    const stackedAdjRes = applyMunhwaoFilter("메시지로든 ", 6);
+    expect(stackedAdjRes.value).toBe("통보문으로든 ");
+    const stackedAdjState = createMunhwaoUndoState(
+      "메시지로든 ",
+      stackedAdjRes.value,
+      stackedAdjRes.replacements,
+    )!;
+    expect(applyMunhwaoUndoState(stackedAdjState, "통보문으로든 ")).toBe("메시지로든 ");
+
+    const stackedSameRes = applyMunhwaoFilter("주스로든 ", 5);
+    expect(stackedSameRes.value).toBe("과일단물로든 ");
+    const stackedSameState = createMunhwaoUndoState(
+      "주스로든 ",
+      stackedSameRes.value,
+      stackedSameRes.replacements,
+    )!;
+    const editedStacked = trackMunhwaoUndoState(stackedSameState, "과일단물로만 ")!;
+    expect(applyMunhwaoUndoState(editedStacked, "과일단물로만 ")).toBe("주스로만 ");
   });
 });

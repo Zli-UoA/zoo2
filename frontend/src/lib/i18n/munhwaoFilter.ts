@@ -13,8 +13,14 @@ export interface MunhwaoRule {
    * Keep false for short/homograph-prone words like `전구`, `마이크`, `버스`, `여자`.
    */
   readonly matchInsideCompound?: boolean;
-  /** Preceding prefixes that exempt this rule from matching (e.g. `친` before `오빠` -> `친오빠`). */
+  /** Preceding prefixes that exempt this rule anywhere inside a token (e.g. `친` -> `친오빠`, `내친오빠`). */
   readonly blockedLeftPrefixes?: readonly string[];
+  /**
+   * Preceding prefixes that exempt this rule only when the prefix starts a token
+   * (e.g. `인`/`컨`/`다이` before `버전` protects `인버전`/`컨버전`/`다이버전스` while still
+   * converting `온라인버전`/`에어컨버전`).
+   */
+  readonly blockedLeftWordPrefixes?: readonly string[];
   /** Following prefixes that exempt this rule from matching (e.g. `럿` after `파일` -> `파일럿`). */
   readonly blockedRightPrefixes?: readonly string[];
 }
@@ -145,7 +151,8 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
     source: "서버",
     target: "봉사기",
     matchInsideCompound: true,
-    blockedLeftPrefixes: ["옵", "컨"],
+    blockedLeftPrefixes: ["옵"],
+    blockedLeftWordPrefixes: ["컨"],
   },
   {
     source: "파일",
@@ -177,7 +184,7 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
     source: "버전",
     target: "판본",
     matchInsideCompound: true,
-    blockedLeftPrefixes: ["컨", "인", "다이"],
+    blockedLeftWordPrefixes: ["컨", "인", "다이"],
   },
   { source: "서비스", target: "봉사", matchInsideCompound: true },
   { source: "이미지", target: "화상", matchInsideCompound: true },
@@ -230,6 +237,8 @@ interface TextRange {
   readonly end: number;
 }
 
+type ParticleStackMode = "ro" | "comitative" | "extent" | "quote" | "polite";
+
 interface BatchimParticlePair {
   /** Form used after a syllable WITH a final consonant (받침). */
   readonly consonant: string;
@@ -239,163 +248,187 @@ interface BatchimParticlePair {
   readonly rieulUsesVowel?: boolean;
   /** When true, keep `consonant` form even after an open syllable (e.g. `이다` in Munhwaŏ). */
   readonly preserveConsonantForm?: boolean;
+  /** Controls which trailing Korean particles can stack after this head particle. */
+  readonly stackMode?: ParticleStackMode;
 }
 
 const BATCHIM_PARTICLES: readonly BatchimParticlePair[] = [
-  { consonant: "으로부터는", vowel: "로부터는", rieulUsesVowel: true },
-  { consonant: "으로부터도", vowel: "로부터도", rieulUsesVowel: true },
-  { consonant: "으로부터만", vowel: "로부터만", rieulUsesVowel: true },
-  { consonant: "으로까지는", vowel: "로까지는", rieulUsesVowel: true },
-  { consonant: "으로까지도", vowel: "로까지도", rieulUsesVowel: true },
-  { consonant: "으로서는", vowel: "로서는", rieulUsesVowel: true },
-  { consonant: "으로서도", vowel: "로서도", rieulUsesVowel: true },
-  { consonant: "으로써는", vowel: "로써는", rieulUsesVowel: true },
-  { consonant: "으로써도", vowel: "로써도", rieulUsesVowel: true },
-  { consonant: "으로만은", vowel: "로만은", rieulUsesVowel: true },
-  { consonant: "으로만도", vowel: "로만도", rieulUsesVowel: true },
-  { consonant: "으로부터", vowel: "로부터", rieulUsesVowel: true },
-  { consonant: "으로라도", vowel: "로라도", rieulUsesVowel: true },
-  { consonant: "으로밖에", vowel: "로밖에", rieulUsesVowel: true },
-  { consonant: "으로까지", vowel: "로까지", rieulUsesVowel: true },
-  { consonant: "으로는", vowel: "로는", rieulUsesVowel: true },
-  { consonant: "으로도", vowel: "로도", rieulUsesVowel: true },
-  { consonant: "으로만", vowel: "로만", rieulUsesVowel: true },
-  { consonant: "으로나", vowel: "로나", rieulUsesVowel: true },
-  { consonant: "으로서", vowel: "로서", rieulUsesVowel: true },
-  { consonant: "으로써", vowel: "로써", rieulUsesVowel: true },
-  { consonant: "으로", vowel: "로", rieulUsesVowel: true },
-  { consonant: "이든지", vowel: "든지" },
-  { consonant: "이라서", vowel: "라서" },
-  { consonant: "이라고", vowel: "라고" },
+  { consonant: "으로", vowel: "로", rieulUsesVowel: true, stackMode: "ro" },
+  { consonant: "이든지", vowel: "든지", stackMode: "polite" },
+  { consonant: "이든가", vowel: "든가", stackMode: "polite" },
+  { consonant: "이라든지", vowel: "라든지", stackMode: "polite" },
+  { consonant: "이라든가", vowel: "라든가", stackMode: "polite" },
+  { consonant: "이야말로", vowel: "야말로" },
+  { consonant: "이더라고요", vowel: "더라고요" },
+  { consonant: "이잖아", vowel: "잖아", stackMode: "polite" },
+  { consonant: "이더라", vowel: "더라", stackMode: "polite" },
+  { consonant: "이던데", vowel: "던데", stackMode: "polite" },
+  { consonant: "이거든", vowel: "거든", stackMode: "polite" },
+  { consonant: "이구나", vowel: "구나" },
+  { consonant: "이군요", vowel: "군요" },
+  { consonant: "이지요", vowel: "지요" },
+  { consonant: "이라서", vowel: "라서", stackMode: "quote" },
+  { consonant: "이라고", vowel: "라고", stackMode: "quote" },
   { consonant: "이라는", vowel: "라는" },
-  { consonant: "이라면", vowel: "라면" },
-  { consonant: "이라도", vowel: "라도" },
+  { consonant: "이라면", vowel: "라면", stackMode: "quote" },
+  { consonant: "이라도", vowel: "라도", stackMode: "polite" },
+  { consonant: "이라야", vowel: "라야", stackMode: "quote" },
   { consonant: "이에요", vowel: "예요" },
   { consonant: "이네요", vowel: "네요" },
-  { consonant: "이나마", vowel: "나마" },
-  { consonant: "이랑은", vowel: "랑은" },
-  { consonant: "이랑도", vowel: "랑도" },
-  { consonant: "이랑만", vowel: "랑만" },
-  { consonant: "이랑", vowel: "랑" },
-  { consonant: "이나", vowel: "나" },
-  { consonant: "이든", vowel: "든" },
-  { consonant: "이란", vowel: "란" },
+  { consonant: "이나마", vowel: "나마", stackMode: "polite" },
+  { consonant: "이랑", vowel: "랑", stackMode: "comitative" },
+  { consonant: "이나", vowel: "나", stackMode: "polite" },
+  { consonant: "이든", vowel: "든", stackMode: "polite" },
+  { consonant: "이란", vowel: "란", stackMode: "polite" },
   { consonant: "이야", vowel: "야" },
   { consonant: "이요", vowel: "요" },
   { consonant: "이죠", vowel: "죠" },
   { consonant: "이네", vowel: "네" },
   { consonant: "이다", vowel: "다", preserveConsonantForm: true },
-  { consonant: "과의", vowel: "와의" },
-  { consonant: "과도", vowel: "와도" },
-  { consonant: "과는", vowel: "와는" },
-  { consonant: "과만", vowel: "와만" },
   { consonant: "아", vowel: "야" },
-  { consonant: "은", vowel: "는" },
-  { consonant: "이", vowel: "가" },
-  { consonant: "을", vowel: "를" },
-  { consonant: "과", vowel: "와" },
+  { consonant: "은", vowel: "는", stackMode: "polite" },
+  { consonant: "이", vowel: "가", stackMode: "polite" },
+  { consonant: "을", vowel: "를", stackMode: "polite" },
+  { consonant: "과", vowel: "와", stackMode: "comitative" },
 ];
 
-const INVARIANT_PARTICLES: readonly string[] = [
-  "들에게서",
-  "들한테서",
-  "들로부터",
-  "들에게",
-  "들한테",
-  "들에서",
-  "들로서",
-  "들로써",
-  "들로는",
-  "들로도",
-  "들까지",
-  "들부터",
-  "들처럼",
-  "들같이",
-  "들보다",
-  "들밖에",
-  "들마다",
-  "들조차",
-  "들마저",
-  "에게서는",
-  "에게서도",
-  "한테서는",
-  "한테서도",
-  "에서부터",
-  "에서까지",
-  "에게서",
-  "에게로",
-  "에게는",
-  "에게도",
-  "한테서",
-  "한테는",
-  "한테도",
-  "께서는",
-  "께서도",
-  "에서는",
-  "에서도",
-  "까지는",
-  "까지도",
-  "부터는",
-  "부터도",
-  "마저도",
-  "조차도",
-  "밖에는",
-  "보다는",
-  "보다도",
-  "만으로",
+// Slot 1 extensions directly following `으로`/`로` (e.g. `으로부터`, `으로까지`, `으로서`, `으로보다`).
+const RO_EXTENSIONS: readonly string[] = ["부터", "까지", "보다", "처럼", "같이", "서", "써"];
+
+// Slot 2 restrictive / additive extent particles (e.g. `으로만`, `으로밖에`, `으로조차`, `으로뿐만`).
+const STACKED_EXTENT_PARTICLES: readonly string[] = [
+  "뿐만",
   "뿐이다",
-  "입니다",
-  "입니까",
-  "인가요",
-  "들은",
-  "들이",
-  "들을",
-  "들과",
-  "들로",
-  "들에",
-  "들의",
-  "들도",
-  "들만",
-  "에게",
-  "한테",
-  "께서",
-  "에서",
-  "에는",
-  "에도",
-  "만은",
-  "만이",
-  "만을",
-  "만도",
-  "까지",
-  "부터",
-  "마저",
-  "조차",
+  "뿐인가",
+  "뿐인지",
+  "뿐인데",
   "밖에",
-  "처럼",
-  "같이",
-  "보다",
-  "마다",
-  "인가",
-  "인지",
-  "인데",
-  "님께",
-  "님은",
-  "님이",
-  "님을",
-  "님과",
-  "님도",
-  "님의",
-  "께는",
-  "께도",
-  "들",
-  "에",
-  "의",
-  "도",
+  "조차",
+  "마저",
   "만",
-  "께",
   "뿐",
-  "님",
-  "인",
+];
+
+// Slot 3 particles compatible with any preceding syllable (e.g. `으로든`, `으로든지`, `으로도`, `으로의`).
+const STACKED_FINAL_INVARIANT: readonly string[] = ["든지", "든가", "든", "도", "의"];
+
+// Slot 3 particles requiring a preceding final consonant (받침), e.g. `으로만은`, `으로만이라도`, `이랑은`.
+const STACKED_FINAL_CONSONANT: readonly string[] = [
+  "이야말로",
+  "이라든지",
+  "이라든가",
+  "이라고",
+  "이라는",
+  "이라면",
+  "이라서",
+  "이라도",
+  "이라야",
+  "이나마",
+  "이든지",
+  "이든가",
+  "이든",
+  "이나",
+  "이란",
+  "이야",
+  "은",
+];
+
+// Slot 3 particles requiring a preceding open syllable (no 받침), e.g. `으로는`, `으로라도`, `으로나마`.
+const STACKED_FINAL_VOWEL: readonly string[] = [
+  "야말로",
+  "라든지",
+  "라든가",
+  "라고",
+  "라는",
+  "라면",
+  "라서",
+  "라도",
+  "라야",
+  "나마",
+  "나",
+  "란",
+  "야",
+  "는",
+];
+
+interface InvariantParticleSpec {
+  readonly head: string;
+  readonly stackMode?: ParticleStackMode;
+}
+
+const INVARIANT_PARTICLES: readonly InvariantParticleSpec[] = [
+  { head: "들에게서", stackMode: "comitative" },
+  { head: "들한테서", stackMode: "comitative" },
+  { head: "들로부터", stackMode: "comitative" },
+  { head: "들에게", stackMode: "comitative" },
+  { head: "들한테", stackMode: "comitative" },
+  { head: "들에서", stackMode: "comitative" },
+  { head: "들로서", stackMode: "comitative" },
+  { head: "들로써", stackMode: "comitative" },
+  { head: "들까지", stackMode: "comitative" },
+  { head: "들부터", stackMode: "comitative" },
+  { head: "들처럼", stackMode: "comitative" },
+  { head: "들같이", stackMode: "comitative" },
+  { head: "들보다", stackMode: "comitative" },
+  { head: "들밖에", stackMode: "extent" },
+  { head: "들마다", stackMode: "comitative" },
+  { head: "들조차", stackMode: "extent" },
+  { head: "들마저", stackMode: "extent" },
+  { head: "에게서", stackMode: "comitative" },
+  { head: "한테서", stackMode: "comitative" },
+  { head: "에서부터", stackMode: "comitative" },
+  { head: "에서까지", stackMode: "comitative" },
+  { head: "에게로", stackMode: "ro" },
+  { head: "만으로", stackMode: "ro" },
+  { head: "뿐만", stackMode: "extent" },
+  { head: "뿐이다" },
+  { head: "뿐인가", stackMode: "polite" },
+  { head: "뿐인지", stackMode: "polite" },
+  { head: "뿐인데", stackMode: "polite" },
+  { head: "입니다" },
+  { head: "입니까" },
+  { head: "인가요" },
+  { head: "들은", stackMode: "polite" },
+  { head: "들이", stackMode: "polite" },
+  { head: "들을", stackMode: "polite" },
+  { head: "들과", stackMode: "comitative" },
+  { head: "들로", stackMode: "ro" },
+  { head: "들에", stackMode: "comitative" },
+  { head: "들의" },
+  { head: "들도", stackMode: "polite" },
+  { head: "들만", stackMode: "extent" },
+  { head: "에게", stackMode: "comitative" },
+  { head: "한테", stackMode: "comitative" },
+  { head: "께서", stackMode: "comitative" },
+  { head: "에서", stackMode: "comitative" },
+  { head: "까지", stackMode: "comitative" },
+  { head: "부터", stackMode: "comitative" },
+  { head: "마저", stackMode: "extent" },
+  { head: "조차", stackMode: "extent" },
+  { head: "밖에", stackMode: "extent" },
+  { head: "처럼", stackMode: "comitative" },
+  { head: "같이", stackMode: "comitative" },
+  { head: "보다", stackMode: "comitative" },
+  { head: "마다", stackMode: "comitative" },
+  { head: "인가", stackMode: "polite" },
+  { head: "인지", stackMode: "polite" },
+  { head: "인데", stackMode: "polite" },
+  { head: "님께", stackMode: "comitative" },
+  { head: "님은", stackMode: "polite" },
+  { head: "님이", stackMode: "polite" },
+  { head: "님을", stackMode: "polite" },
+  { head: "님과", stackMode: "comitative" },
+  { head: "님도", stackMode: "polite" },
+  { head: "님의" },
+  { head: "들" },
+  { head: "에", stackMode: "comitative" },
+  { head: "의" },
+  { head: "도", stackMode: "polite" },
+  { head: "만", stackMode: "extent" },
+  { head: "께", stackMode: "comitative" },
+  { head: "뿐", stackMode: "extent" },
+  { head: "님" },
+  { head: "인" },
 ];
 
 const VERBAL_SUFFIX_STARTERS = new Set([
@@ -639,6 +672,19 @@ function isBlockedByLeftPrefix(
   );
 }
 
+function isBlockedByLeftWordPrefix(
+  text: string,
+  start: number,
+  blockedLeftWordPrefixes?: readonly string[],
+): boolean {
+  if (!blockedLeftWordPrefixes || start === 0) return false;
+  return blockedLeftWordPrefixes.some((prefix) => {
+    const prefixStart = start - prefix.length;
+    if (prefixStart < 0 || text.slice(prefixStart, start) !== prefix) return false;
+    return prefixStart === 0 || !WORD_CHAR_RE.test(text[prefixStart - 1]!);
+  });
+}
+
 function isBlockedByRightPrefix(
   text: string,
   afterIndex: number,
@@ -646,6 +692,126 @@ function isBlockedByRightPrefix(
 ): boolean {
   if (!blockedRightPrefixes || afterIndex >= text.length) return false;
   return blockedRightPrefixes.some((prefix) => text.startsWith(prefix, afterIndex));
+}
+
+function matchFirstPrefix(
+  text: string,
+  index: number,
+  candidates: readonly string[],
+): string | null {
+  for (const candidate of candidates) {
+    if (text.startsWith(candidate, index)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Match stacked trailing Korean particles after a head particle up to a word boundary
+ * (e.g. `로` + `든`, `로` + `까지도`, `로` + `만은`, `와` + `든`, `에서` + `든`).
+ */
+function matchStackedTail(
+  text: string,
+  start: number,
+  headText: string,
+  mode: ParticleStackMode | undefined,
+  finalize: boolean,
+): string | null {
+  if (isWordBoundary(text, start, finalize)) {
+    return "";
+  }
+  if (!mode) return null;
+
+  if (mode === "polite") {
+    if (text.startsWith("요", start) && isWordBoundary(text, start + 1, finalize)) {
+      return "요";
+    }
+    return null;
+  }
+
+  let pos = start;
+  let lastSegment = headText;
+
+  if (mode === "quote") {
+    if (text.startsWith("만", pos)) {
+      pos += 1;
+      lastSegment = "만";
+    }
+    const prevHasBatchim = lastJongseong(lastSegment) > 0;
+    const finalPart = matchFirstPrefix(
+      text,
+      pos,
+      prevHasBatchim ? ["은", "도", "야"] : ["는", "도", "야"],
+    );
+    if (finalPart) {
+      pos += finalPart.length;
+    }
+    if (text.startsWith("요", pos)) {
+      pos += 1;
+    }
+    return isWordBoundary(text, pos, finalize) ? text.slice(start, pos) : null;
+  }
+
+  let allowNomAcc =
+    mode === "ro" ||
+    headText === "만" ||
+    headText === "들만" ||
+    headText === "뿐만" ||
+    headText === "뿐" ||
+    headText.endsWith("까지") ||
+    headText.endsWith("부터");
+
+  if (mode === "ro") {
+    const ext = matchFirstPrefix(text, pos, RO_EXTENSIONS);
+    if (ext) {
+      pos += ext.length;
+      lastSegment = ext;
+      if (isWordBoundary(text, pos, finalize)) {
+        return text.slice(start, pos);
+      }
+    }
+  }
+
+  if (mode !== "extent") {
+    const extent = matchFirstPrefix(text, pos, STACKED_EXTENT_PARTICLES);
+    if (extent) {
+      pos += extent.length;
+      lastSegment = extent;
+      if (
+        extent === "뿐이다" ||
+        extent === "뿐인가" ||
+        extent === "뿐인지" ||
+        extent === "뿐인데"
+      ) {
+        if (extent !== "뿐이다" && text.startsWith("요", pos)) {
+          pos += 1;
+        }
+        return isWordBoundary(text, pos, finalize) ? text.slice(start, pos) : null;
+      }
+      if (extent === "만" || extent === "뿐" || extent === "뿐만") {
+        allowNomAcc = true;
+      }
+      if (isWordBoundary(text, pos, finalize)) {
+        return text.slice(start, pos);
+      }
+    }
+  }
+
+  const prevHasBatchim = lastJongseong(lastSegment) > 0;
+  const finalPart =
+    matchFirstPrefix(text, pos, prevHasBatchim ? STACKED_FINAL_CONSONANT : STACKED_FINAL_VOWEL) ??
+    matchFirstPrefix(text, pos, STACKED_FINAL_INVARIANT) ??
+    (allowNomAcc
+      ? matchFirstPrefix(text, pos, prevHasBatchim ? ["이", "을"] : ["가", "를"])
+      : null);
+  if (finalPart) {
+    pos += finalPart.length;
+  }
+
+  if (text.startsWith("요", pos)) {
+    pos += 1;
+  }
+
+  return isWordBoundary(text, pos, finalize) ? text.slice(start, pos) : null;
 }
 
 function matchSuffix(
@@ -663,33 +829,45 @@ function matchSuffix(
   const sourceJong = lastJongseong(rule.source);
   const targetJong = lastJongseong(rule.target);
 
-  // 1. Batchim-sensitive Korean particles (only accepted if compatible with source 받침)
+  // 1. Batchim-sensitive Korean particles (including stacked auxiliary/case tails)
   for (const pair of BATCHIM_PARTICLES) {
     const rieulUsesVowel = pair.rieulUsesVowel ?? false;
     const sourceExpectsConsonant = usesConsonantForm(sourceJong, rieulUsesVowel);
     const expectedRaw = sourceExpectsConsonant ? pair.consonant : pair.vowel;
-    if (
-      text.startsWith(expectedRaw, afterIndex) &&
-      isWordBoundary(text, afterIndex + expectedRaw.length, finalize)
-    ) {
+    if (!text.startsWith(expectedRaw, afterIndex)) continue;
+
+    const tail = matchStackedTail(
+      text,
+      afterIndex + expectedRaw.length,
+      expectedRaw,
+      pair.stackMode,
+      finalize,
+    );
+    if (tail !== null) {
       const targetUsesConsonant = usesConsonantForm(targetJong, rieulUsesVowel);
-      const nextParticle =
+      const nextHead =
         pair.preserveConsonantForm && sourceExpectsConsonant
           ? pair.consonant
           : targetUsesConsonant
             ? pair.consonant
             : pair.vowel;
-      return { rawLength: expectedRaw.length, replacement: nextParticle };
+      return { rawLength: expectedRaw.length + tail.length, replacement: nextHead + tail };
     }
   }
 
-  // 2. Invariant Korean particles / plural markers
-  for (const particle of INVARIANT_PARTICLES) {
-    if (
-      text.startsWith(particle, afterIndex) &&
-      isWordBoundary(text, afterIndex + particle.length, finalize)
-    ) {
-      return { rawLength: particle.length, replacement: particle };
+  // 2. Invariant Korean particles / plural markers (including stacked auxiliary tails)
+  for (const spec of INVARIANT_PARTICLES) {
+    if (!text.startsWith(spec.head, afterIndex)) continue;
+    const tail = matchStackedTail(
+      text,
+      afterIndex + spec.head.length,
+      spec.head,
+      spec.stackMode,
+      finalize,
+    );
+    if (tail !== null) {
+      const full = spec.head + tail;
+      return { rawLength: full.length, replacement: full };
     }
   }
 
@@ -766,6 +944,7 @@ export function applyMunhwaoFilter(
     }
     if (
       isBlockedByLeftPrefix(text, start, rule.blockedLeftPrefixes) ||
+      isBlockedByLeftWordPrefix(text, start, rule.blockedLeftWordPrefixes) ||
       isBlockedByRightPrefix(text, sourceEnd, rule.blockedRightPrefixes)
     ) {
       SOURCE_PATTERN.lastIndex = start + 1;
