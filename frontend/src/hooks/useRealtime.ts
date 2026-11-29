@@ -1,18 +1,14 @@
 import { useOptimisticDisplay } from "./useOptimisticDisplay";
 import { eq, isNull, useLiveInfiniteQuery, useLiveQuery } from "@tanstack/react-db";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { createConfiguredApiClient } from "../lib/api/client";
 import { useCollections } from "../lib/electric/collections-context";
 import { messageFeedQuery } from "../lib/electric/messageFeed";
 import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
 import type { ChannelRow, ChannelUserRow } from "../lib/electric/types";
+import { clearFeedCache, loadFeedCache, saveFeedCache } from "../lib/offline/feedCache";
 import { useOfflineStatus } from "../lib/offline/offline-context";
-import {
-  clearLegacyFeedCache,
-  loadLegacyFeedCache,
-  saveFeedCache,
-} from "../lib/offline/legacyFeedCacheInterim";
 import type { FeedMessage as FeedRow } from "../components/chat/messages/messageFormat";
 import { canAddChannelMember, canManageChannel } from "./channelPermissions";
 import { useCurrentUser } from "./useCurrentUser";
@@ -66,8 +62,30 @@ export interface MessageFeedOptions {
   pageSize?: number;
 }
 
-/** _interim_: Shape サーバーに届かないときに旧控えへ切り替えるまでの待ち時間。 */
-const LEGACY_FALLBACK_MS = 1_500;
+const ONLINE_CACHE_FALLBACK_MS = 1_500;
+
+/**
+ * 楽観更新中の行は控えに書かない。
+ *
+ * `messageFeedQuery` は `.select()` の射影なので、元の行の `$hasPendingWrites` は結果に
+ * 引き継がれない。元の messages コレクションの確定済み行 (base) だけを控えに残す。
+ * トランザクション未確定の行は base に無いか、`$hasPendingWrites` が真なので除外される。
+ */
+type MessageCollectionForCache = {
+  get(key: string | number): unknown;
+  base: { get(key: string | number): unknown };
+};
+
+function confirmedRows<Row extends { id: string }>(
+  rows: readonly Row[],
+  collection: MessageCollectionForCache | null | undefined,
+): Row[] {
+  if (!collection) return [];
+  return rows.filter((row) => {
+    const source = collection.get(row.id) as { $hasPendingWrites?: boolean } | undefined;
+    return collection.base.get(row.id) != null && source?.$hasPendingWrites !== true;
+  });
+}
 
 /**
  * 指定チャンネルのルートメッセージ（`parent_id IS NULL`）を投稿者名（users）と
@@ -76,13 +94,13 @@ const LEGACY_FALLBACK_MS = 1_500;
  * 端末に同期するのは、画面に出す範囲 (新しい方から `MESSAGE_PAGE_SIZE` 件ずつ) だけ。`loadOlder()` で、
  * 1 ページ分、古い方へ範囲を広げる (Electric の subset snapshot で、そのページだけを取る)。`data` は古い順。
  *
- * messages は on-demand だが RC の `initialRender` に対応した。オンラインで確定した要求は SQLite の
- * 保存行から load が settle し、オフライン再読み込みでもその行が表示される。未確定の要求は loading のまま。
+ * RC の coverage は live の変更で窓が変わると失われるため、on-demand のオフライン復元を
+ * ライブラリ単独に寄せるのは諦め、BASE の `feedCache`（最新ページの IndexedDB 控え）を
+ * interim として維持する。#2456 の settle-local が来たら置き換える。
  */
-
 export function useMessageFeed(channelId: string, options: MessageFeedOptions = {}) {
   const { messages, users, namespace } = useCollections();
-  const { isOnline, persistenceStatus } = useOfflineStatus();
+  const { isOnline } = useOfflineStatus();
   const parentId = options.parentId ?? null;
   const pageSize = options.pageSize ?? MESSAGE_PAGE_SIZE;
   const messageCollection = messages(channelId);
@@ -96,106 +114,121 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
     () => messageFeedDemand(namespace, channelId, parentId, pageSize),
     [namespace, channelId, parentId, pageSize],
   );
-  const listDemand = useMemo(
-    () => messageFeedDemand(namespace, channelId, null, MESSAGE_PAGE_SIZE),
-    [namespace, channelId],
-  );
   const demandSynced = useInitialNetworkSync(messageCollection, demand);
-  const cacheable = parentId === null;
-  // 旧控えの表示・削除は通常一覧の最新ページが復元できるかどうかで決める。
-  const listSynced = useInitialNetworkSync(messageCollection, cacheable ? listDemand : null);
   // クエリは新しい順。画面は古い順に並べる。
   const oldestFirst = useMemo(() => [...(query.data ?? [])].reverse(), [query.data]);
+  const live = oldestFirst as FeedRow[];
 
-  // _interim_ 移行: 旧版が IndexedDB に控えた最新ページを、新しい形式の coverage が無い間に
-  // 読み取り専用で表示する。新規の保存は下の save effect（この interim 経路だけ）が行う。
-  // オフラインだけでなく、Wi-Fi に接続していても Shape サーバーに届かない場合と応答が遅い場合にも表示する。
-  // 控えは通常一覧 (parentId=null, pageSize=MESSAGE_PAGE_SIZE) だけ。返信や別 pageSize の要求には使わない。
+  // RC の isLoading は network-first の期限切れで落ち、保存済み行だけでも ready になる。
+  // 正常な空の応答だけを「控えを消してよい」確定結果とし、初回取得待ちや失敗の 0 件では
+  // 既存の控えを残す (BASE の loadedEmpty 判定)。
+  const hasError = query.isLoadingError || query.isCrashed || query.isSyncError;
+  const loadedEmpty =
+    isOnline && demandSynced && !hasError && !query.isLoading && live.length === 0;
+  // 控えは画面に出ている行をそのまま残すものなので、同期状態や別の Shape のエラーで
+  // 保存を止めない (BASE と同じ)。楽観更新中・未確定の行は confirmedRows が除く。
+  const liveReady = !query.isLoading && live.length > 0;
+
+  const cacheable = parentId === null;
+  // 控えの保存・削除は通常一覧 (parentId=null, MESSAGE_PAGE_SIZE) の最新ページだけを対象にする。
+  // キャッチアップ (別 pageSize) の結果で上書き・削除しない。表示は BASE と同じく
+  // parentId=null なら控えを使い、この要求の demandSynced で終了する。
   const isListDemand = cacheable && pageSize === MESSAGE_PAGE_SIZE;
-  const [loadingTimedOut, setLoadingTimedOut] = useState(false);
-  useEffect(() => {
-    if (listSynced || oldestFirst.length > 0) {
-      setLoadingTimedOut(false);
-      return;
-    }
-    if (!query.isLoading) {
-      // network-first の締め切りで isLoading が落ちた、または取得失敗。まだ coverage は無い。
-      setLoadingTimedOut(true);
-      return;
-    }
-    const timer = setTimeout(() => setLoadingTimedOut(true), LEGACY_FALLBACK_MS);
-    return () => clearTimeout(timer);
-  }, [listSynced, oldestFirst.length, query.isLoading]);
-
-  const [legacy, setLegacy] = useState<{ channelId: string; rows: FeedRow[] } | null>(null);
-  // 通常一覧のオフラインは、listSynced が真でも coverage のキー集合が live の変更で
-  // 失われていることがある。ライブ行が無いなら控えを出す（P1）。それ以外の要求では
-  // 旧控えの表示を coverage が無い場合だけに留める。
-  const wantLegacy =
+  const [cached, setCached] = useState<{ channelId: string; rows: FeedRow[] | null } | null>(null);
+  const [fallbackChannelId, setFallbackChannelId] = useState<string | null>(null);
+  const showingCache = cached?.channelId === channelId && cached.rows !== null;
+  // オフライン・取得失敗では即座に、オンラインの応答待ちでは少し待ってから控えを表示する。
+  // navigator.onLine はサーバーに届かない状態でも真なので、時間経過も条件に含める。
+  const immediateCache = cacheable && !loadedEmpty && live.length === 0 && (!isOnline || hasError);
+  const waitingOnline =
     cacheable &&
-    oldestFirst.length === 0 &&
-    ((isListDemand && !isOnline) ||
-      (!listSynced &&
-        (!isOnline ||
-          query.isLoadingError ||
-          query.isCrashed ||
-          query.isSyncError ||
-          loadingTimedOut)));
+    !loadedEmpty &&
+    isOnline &&
+    live.length === 0 &&
+    !hasError &&
+    !showingCache &&
+    fallbackChannelId !== channelId;
   useEffect(() => {
-    if (!wantLegacy) {
-      setLegacy(null);
+    if (!cacheable || live.length > 0 || loadedEmpty) {
+      setFallbackChannelId(null);
+      setCached((prev) => (prev?.channelId === channelId ? null : prev));
       return;
     }
+    if (immediateCache) {
+      setFallbackChannelId(channelId);
+      return;
+    }
+    if (!waitingOnline) {
+      if (fallbackChannelId !== channelId) setFallbackChannelId(null);
+      return;
+    }
+    const timer = setTimeout(() => setFallbackChannelId(channelId), ONLINE_CACHE_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [
+    cacheable,
+    live.length,
+    loadedEmpty,
+    immediateCache,
+    waitingOnline,
+    fallbackChannelId,
+    channelId,
+  ]);
+  // 控えの表示終了は現在の要求の demandSynced で決める。キャッチアップで正常な 0 件が
+  // 届いたら控えを出さず空を反映する。50 件の listSynced は参照しない。
+  const wantCache =
+    cacheable &&
+    live.length === 0 &&
+    !loadedEmpty &&
+    (immediateCache ||
+      ((!demandSynced || query.isLoading) && (fallbackChannelId === channelId || showingCache)));
+  useEffect(() => {
+    if (!wantCache) return;
     let cancelled = false;
-    void loadLegacyFeedCache<FeedRow>(namespace, channelId).then((entry) => {
-      if (cancelled) return;
-      // 新規保存した控えは通常一覧の最新ページ。返信・別 pageSize の要求には使わない。
-      // 旧版から残った控え（source なし）は、coverage が無い任意の要求のフォールバック。
-      if (entry && entry.rows.length > 0 && (isListDemand || entry.source !== "interim")) {
-        setLegacy({ channelId, rows: entry.rows });
-      } else {
-        setLegacy(null);
-      }
+    void loadFeedCache<FeedRow>(namespace, channelId).then((entry) => {
+      if (!cancelled) setCached({ channelId, rows: entry?.rows ?? null });
     });
     return () => {
       cancelled = true;
     };
-  }, [wantLegacy, isListDemand, namespace, channelId]);
-  const legacyRows =
-    wantLegacy && legacy?.channelId === channelId && legacy.rows.length > 0 ? legacy.rows : null;
+  }, [wantCache, namespace, channelId]);
+  const cachedRows = wantCache && cached?.channelId === channelId ? cached.rows : null;
 
-  // _interim_: 表示中の最新ページを変更のたびに控え直す。coverage は load が settle した
-  // 時点のキー集合なので、live の新着・削除で窓が変わるとオフラインで一致しなくなる。
-  // 通常一覧 (parentId=null, MESSAGE_PAGE_SIZE) だけを保存し、返信やキャッチアップの
-  // 要求で上書きしない。RC が demand 単位で coverage を維持するか、#2456 の
-  // settle-local が来たら、この effect と legacyFeedCacheInterim をまとめて削除する。
+  // オンラインで確定した最新ページを間引いて控える。保存と削除は同じキーなので、
+  // 保存に成功したときだけ控えが置き換わり、失敗したときは旧控えが残る。
+  // persistenceStatus は SQLite を開けただけなので削除条件には使わない。
+  const latest = useRef(live);
+  latest.current = live;
   useEffect(() => {
-    if (!isListDemand || oldestFirst.length === 0) return;
-    void saveFeedCache(namespace, channelId, oldestFirst as FeedRow[], MESSAGE_PAGE_SIZE);
-  }, [isListDemand, namespace, channelId, oldestFirst]);
+    if (!isListDemand || !isOnline || !liveReady) return;
+    const timer = setTimeout(() => {
+      const confirmed = confirmedRows(latest.current, messageCollection);
+      if (confirmed.length > 0) {
+        void saveFeedCache(namespace, channelId, confirmed, MESSAGE_PAGE_SIZE);
+      }
+    }, 1_000);
+    return () => clearTimeout(timer);
+  }, [isListDemand, isOnline, liveReady, namespace, channelId, query.data, messageCollection]);
 
-  // 旧控えの削除は、通常一覧と同じ条件 (parentId=null, pageSize=MESSAGE_PAGE_SIZE) の
-  // 最新ページが永続化され、オンラインで復元できるようになったときだけ。キャッチアップ
-  // 150 件の成功や、OPFS 初期化失敗でメモリのみのときは控えを残す。
-  const canClearLegacy = isListDemand && listSynced && isOnline && persistenceStatus === "ready";
+  // 通常一覧で削除が同期されて 0 件になったら、空の結果を控えに反映する。
   useEffect(() => {
-    if (!canClearLegacy) return;
-    void clearLegacyFeedCache(namespace, channelId);
-  }, [canClearLegacy, namespace, channelId]);
+    if (!isListDemand || !loadedEmpty) return;
+    const timer = setTimeout(() => void clearFeedCache(namespace, channelId), 1_000);
+    return () => clearTimeout(timer);
+  }, [isListDemand, loadedEmpty, namespace, channelId]);
 
-  const data = useOptimisticDisplay(channelId, legacyRows ?? (oldestFirst as FeedRow[]));
+  const data = useOptimisticDisplay(channelId, cachedRows ?? oldestFirst);
+  const fromCache = cachedRows !== null;
   return {
     ...query,
     data,
     // 保存済み行は先に表示するが、投稿先の消去・既読境界の確定は、この要求の初回ネットワーク
-    // 同期が正常に完了するまで待つ（取得失敗は別途 isError で表示する）。
+    // 同期が正常に完了するまで待つ（取得失敗は別途フラグで表示する）。
     isInitialSyncLoading: query.isLoading || !demandSynced,
-    // 旧控えを表示している間は、本文があるものとして扱う。
-    isLoading: query.isLoading && !legacyRows,
+    // 控えを表示している間は本文があるものとして扱う。
+    isLoading: query.isLoading && !fromCache,
     loadOlder: query.fetchNextPage,
-    // オフラインで保存済みの最新ページを表示している間は、coverage の無い古いページを
-    // 要求しない。MessageList は hasOlder を見て loadOlder を呼ぶため、false に止める。
-    hasOlder: !isOnline || legacyRows ? false : query.hasNextPage,
+    // 控えには古いページが無い。オフラインでは coverage の無い古いページを要求しない。
+    hasOlder: fromCache || !isOnline ? false : query.hasNextPage,
     isLoadingOlder: query.isFetchingNextPage,
   };
 }

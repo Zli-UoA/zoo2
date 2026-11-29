@@ -10,7 +10,7 @@ import {
   offlineDatabaseName,
   readPendingOfflineDeletion,
 } from "./identity";
-import { legacyFeedCacheDatabaseName } from "./legacyFeedCacheInterim";
+import { feedCacheDatabaseName } from "./feedCache";
 
 export class OfflinePersistenceUnavailableError extends Error {
   constructor(message: string) {
@@ -100,21 +100,19 @@ export async function retryPendingOfflineDeletion(): Promise<void> {
 }
 
 /**
- * 旧版がチャンネル最新ページの控えに使っていた IndexedDB を消す（移行用・_interim_）。
- * RC への移行で本文はすべて OPFS DB に載るため、名前空間自体はもう使わないが、
- * 更新前の端末に残った控えをログアウト時に消しておく。
+ * チャンネル最新ページの控え (IndexedDB) を消す。
  *
- * 失敗したら呼び出し側へ返す。ここを成功扱いにすると、OPFS 側の削除だけが成功して
- * 削除待ちの印が外れ、旧版の本文が端末に残ったまま再試行されなくなる。
+ * `feedCache.deleteFeedCache` はブロック時に成功扱いにして待たないが、ログアウト時は
+ * 削除できたかどうかを呼び出し側へ返す必要がある。ここを成功扱いにすると OPFS 側の
+ * 削除だけが成功して削除待ちの印が外れ、本文が端末に残ったまま再試行されなくなる。
  */
-async function deleteLegacyFeedCache(namespace: string): Promise<void> {
+async function deleteFeedCacheDatabase(namespace: string): Promise<void> {
   if (typeof indexedDB === "undefined") return;
   await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(legacyFeedCacheDatabaseName(namespace));
+    const request = indexedDB.deleteDatabase(feedCacheDatabaseName(namespace));
     request.onsuccess = () => resolve();
-    request.onerror = () =>
-      reject(request.error ?? new Error("failed to delete legacy feed cache"));
-    request.onblocked = () => reject(new Error("legacy feed cache deletion is blocked"));
+    request.onerror = () => reject(request.error ?? new Error("failed to delete feed cache"));
+    request.onblocked = () => reject(new Error("feed cache deletion is blocked"));
   });
 }
 
@@ -146,15 +144,15 @@ async function removeOpfsDatabase(namespace: string): Promise<void> {
 
 /**
  * ログアウト時に、そのユーザーの DB と関連ファイルを削除する。
- * 旧 IndexedDB と OPFS のどちらかが失敗しても、もう一方の削除は試みたうえで失敗を返す。
+ * 控え (IndexedDB) と OPFS のどちらかが失敗しても、もう一方の削除は試みたうえで失敗を返す。
  * 呼び出し側（OfflineProvider）は削除待ちの印を残し、次回起動時に再試行する。
  */
 export async function removeOfflineDatabase(namespace: string): Promise<void> {
-  const [legacy, opfs] = await Promise.allSettled([
-    deleteLegacyFeedCache(namespace),
+  const [cache, opfs] = await Promise.allSettled([
+    deleteFeedCacheDatabase(namespace),
     removeOpfsDatabase(namespace),
   ]);
-  const failure = [legacy, opfs].find(
+  const failure = [cache, opfs].find(
     (result): result is PromiseRejectedResult => result.status === "rejected",
   );
   if (failure) throw failure.reason;

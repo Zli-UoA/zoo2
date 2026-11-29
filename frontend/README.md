@@ -73,13 +73,13 @@ AuthZ側の許可を先に追加し、続いてWebの設定・ビルド・配備
 
 ### オフライン永続化
 
-画面データは Electric コレクションをユーザー単位の OPFS SQLite DB に永続化します。オフライン再読み込みでは、シェルは Service Worker がキャッシュした `/index.html` または `/` を使い、どちらも見つからない場合だけ `/offline.html` にフォールバックします。本文のメッセージも同じ OPFS DB の保存行から復元します。`messages` は on-demand ですが、RC の `initialRender` が要求（filter / order / limit）ごとの coverage を持つため、オンラインで確定した最新ページだけがオフラインで settle します。未読の要求は loading のままです（[設計文書](../docs/offline-windowed-messages.md)）。
+画面データは Electric コレクションをユーザー単位の OPFS SQLite DB に永続化します。オフライン再読み込みでは、シェルは Service Worker がキャッシュした `/index.html` または `/` を使い、どちらも見つからない場合だけ `/offline.html` にフォールバックします。本文のメッセージは `useMessageFeed()` がチャンネル直下の最新ページを IndexedDB の控えから復元します。RC の coverage は live の変更で失われるため、ライブラリ単独のオフライン復元は諦め、BASE の `feedCache` を interim として維持しています（#2456 の settle-local で置き換えます）。未送信の投稿は控えに保存しません（[設計文書](../docs/offline-windowed-messages.md)）。
 
 - `src/components/offline/OfflineProvider.tsx` が起動時に名前空間を決めて DB を開き、その DB を使うコレクションを `CollectionsProvider` 経由で子へ渡します。dev / preview は固定ユーザー、OIDC は解決済みの現在ユーザー、解決前やオフラインは最後に使ったユーザーの名前空間を使います（`src/lib/offline/identity.ts`）。オンラインで本人を確認できない場合は前ユーザーのキャッシュを開きません。
 - DB は `@tanstack/browser-db-sqlite-persistence` の wa-sqlite + OPFS で、ユーザーごとに物理的に分けます（ファイル名は `zoo-offline-` 接頭辞と名前空間のハッシュ。wa-sqlite の OPFS VFS は長いファイル名で開けないため id をそのまま使いません）。スキーマ不一致時は `sync-present-reset` で同期します。OPFS / Web Worker が使えない環境ではメモリのみにフォールバックし、アプリは起動します。
 - Service Worker（`public/sw.js`）がアプリシェルと遅延チャンク・フォント・OPFS worker をキャッシュします。オフライン再読み込みでは `/index.html` → `/` の順にキャッシュ済みのシェルを探し、両方なければ `public/offline.html` へフォールバックします（`public/sw.js` の `handleNavigation()` と `refreshNavigation()`）。新しい配備のシェル更新は起動時に一度だけ確認し、入力中のフォームを消さないようにしています。
-- ログアウト時はそのユーザーの DB（`-journal` / `-wal` を含む）を削除します。削除に失敗しても次回起動で再試行し、別ユーザーのキャッシュを開かないようにします。
-- `pnpm test:e2e:offline` がオフライン再読み込み後のシェルとメッセージ復元、ユーザーごとの DB 分離を確認します。`src/lib/electric/collections.on-demand-offline.browser.test.tsx` が coverage による on-demand の復元と未読要求の loading を確認します。永続化の制御層は Storybook の監査対象外で、`src/components/offline/OfflineProvider.browser.test.tsx` で確認します。
+- ログアウト時はそのユーザーの DB（`-journal` / `-wal` を含む）と IndexedDB の控えを削除します。削除に失敗しても次回起動で再試行し、別ユーザーのキャッシュを開かないようにします。
+- `pnpm test:e2e:offline` がオフライン再読み込み後のシェルとメッセージ復元、ユーザーごとの DB 分離を確認します。`src/lib/electric/collections.on-demand-offline.browser.test.tsx` が最新ページの控えからの復元と、Electric で確定した行だけが控えに残ることを確認します。永続化の制御層は Storybook の監査対象外で、`src/components/offline/OfflineProvider.browser.test.tsx` で確認します。
 
 ### 言語設定（i18n）
 

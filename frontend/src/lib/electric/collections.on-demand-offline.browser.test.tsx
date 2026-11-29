@@ -5,12 +5,15 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { useMessageFeed } from "../../hooks/useRealtime";
 import { resolveConfig } from "../config";
 import { openOfflinePersistence, removeOfflineDatabase } from "../offline/persistence";
-import { loadLegacyFeedCache } from "../offline/legacyFeedCacheInterim";
+import { loadFeedCache } from "../offline/feedCache";
 import { OfflineContext } from "../offline/offline-context";
 import { forgetCollections, getCollections, type CollectionsBundle } from "./collections";
 import { CollectionsProvider } from "./collections-context";
 import { MESSAGE_PAGE_SIZE } from "./messageOrder";
 import type { MessageRow } from "./types";
+
+// Electric の retry と OPFS の並列実行で遅れることがあるため、このファイルだけ長めに待つ。
+vi.setConfig({ testTimeout: 60_000 });
 
 const channelId = "offline-coverage-channel";
 const total = MESSAGE_PAGE_SIZE + 4;
@@ -35,9 +38,22 @@ const rows = Array.from({ length: total }, (_, index) => {
 
 const state = { online: true };
 
-/** subset snapshot は、要求された最新ページだけを返す。オフラインでは応答しない。 */
-function shapeFetch(online: typeof state, maxLimit = Number.POSITIVE_INFINITY) {
-  return vi.fn<typeof fetch>((input, init) => {
+interface SnapshotHandle {
+  /** 次の subset snapshot で Electric が配信する追加行（同期で確定した行）。 */
+  rows: Array<Record<string, unknown>>;
+}
+
+/**
+ * subset snapshot は、要求された最新ページだけを返す。オフラインでは応答しない。
+ * `snapshot.rows` を渡すと、Electric のストリームから届いた行として snapshot に載せる
+ * （楽観更新ではなく同期で確定した行を届けるテスト用）。
+ */
+function shapeFetch(
+  online: typeof state,
+  maxLimit = Number.POSITIVE_INFINITY,
+  snapshot?: SnapshotHandle,
+) {
+  return vi.fn<typeof fetch>(async (input, init) => {
     const url = new URL(typeof input === "string" ? input : (input as Request).url);
     const hang = () =>
       new Promise<Response>((_resolve, reject) => {
@@ -80,21 +96,27 @@ function shapeFetch(online: typeof state, maxLimit = Number.POSITIVE_INFINITY) {
     >;
     const where = url.searchParams.get("subset__where") ?? "true = true";
     const bound = /"created_at"\s*(=|<=|<)\s*\$(\d+)/.exec(where);
-    let out = rows.filter((row) => row.deleted_at === null);
+    let out: Array<Record<string, unknown>> = [...rows, ...(snapshot?.rows ?? [])].filter(
+      (row) => row.deleted_at === null,
+    );
     if (bound) {
       const value = params[bound[2]!]!;
-      out = out.filter((row) =>
-        bound[1] === "<" ? row.created_at < value : row.created_at <= value,
-      );
+      out = out.filter((row) => {
+        const created = String(row.created_at);
+        return bound[1] === "<" ? created < value : created <= value;
+      });
     }
-    out = [...out].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+    out = [...out].sort((a, b) => (String(a.created_at) < String(b.created_at) ? 1 : -1));
     const limit = Number(url.searchParams.get("subset__limit") ?? out.length);
     // 別の要求 (例: キャッチアップの 150 件) の応答を止めて、要求ごとの同期を検証する。
     if (limit > maxLimit) return hang();
     const data = out.slice(0, limit).map((row) => ({
       key: row.id,
       value: Object.fromEntries(
-        Object.entries(row).map(([key, value]) => [key, value === null ? null : String(value)]),
+        Object.entries(row).map(([key, value]) => [
+          key,
+          value === null ? null : String(value as string | number | boolean),
+        ]),
       ),
       headers: { operation: "insert", relation: ["public", "messages"] },
     }));
@@ -172,10 +194,16 @@ it("保存済みの最新ページはオフライン再読み込みでも settle
   expect(first.result.current.isLoading).toBe(false);
   // ネットワーク由来の更新が届いたので、キャッシュに無い行の不存在判定を出してよい。
   expect(first.result.current.isInitialSyncLoading).toBe(false);
+  // 最新ページの控えが IndexedDB に保存されるのを待つ。
+  await waitFor(
+    async () => {
+      const entry = await loadFeedCache<{ id: string }>(namespace, channelId);
+      expect(entry?.rows ?? []).toHaveLength(MESSAGE_PAGE_SIZE);
+    },
+    { timeout: 15_000, interval: 250 },
+  );
   first.unmount();
   await cleanup(bundle);
-  // 永続化の書き込みが SQLite に反映されるのを待つ。
-  await new Promise((resolve) => setTimeout(resolve, 500));
 
   // リロードを模して、同じ DB からコレクションを作り直し、通信を止める。
   forgetCollections(namespace);
@@ -194,14 +222,16 @@ it("保存済みの最新ページはオフライン再読み込みでも settle
   expect(offline.result.current.hasOlder).toBe(false);
   offline.unmount();
 
-  // 保存済みの要求と limit が違うものは、オフラインでは coverage が無く loading のまま。
-  const uncovered = renderHook(() => useMessageFeed(channelId, { pageSize: 7 }), {
+  // _interim_: 控えは通常一覧の最新ページなので、limit が違う要求でも同じ本文を表示する。
+  // 控えには古いページが無く、hasOlder は false で loadOlder を止める。
+  const cached = renderHook(() => useMessageFeed(channelId, { pageSize: 7 }), {
     wrapper: wrapper(reloaded),
   });
-  await new Promise((resolve) => setTimeout(resolve, 2_500));
-  expect(uncovered.result.current.data?.length ?? 0).toBe(0);
-  expect(uncovered.result.current.isLoading).toBe(true);
-  uncovered.unmount();
+  await waitFor(() => expect(cached.result.current.data?.length).toBe(MESSAGE_PAGE_SIZE), {
+    timeout: 10_000,
+  });
+  expect(cached.result.current.hasOlder).toBe(false);
+  cached.unmount();
   await cleanup(reloaded);
 });
 
@@ -236,7 +266,7 @@ it("通常一覧 50 件の同期はキャッチアップ 150 件の要求を同�
   }
 });
 
-it("load の後に live で新着が届いても、オフライン再読み込みで最新ページが出る", async () => {
+it("楽観更新中で未確定の投稿は控えに保存しない", async () => {
   const handle = await openOfflinePersistence(namespace);
   state.online = true;
   vi.stubGlobal("fetch", shapeFetch(state));
@@ -248,44 +278,76 @@ it("load の後に live で新着が届いても、オフライン再読み込�
   });
   const bundle = getCollections(config, { persistence: handle.persistence, namespace });
 
-  const first = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(bundle) });
-  await waitFor(() => expect(first.result.current.data?.length).toBe(MESSAGE_PAGE_SIZE), {
+  const feed = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(bundle) });
+  await waitFor(() => expect(feed.result.current.data?.length).toBe(MESSAGE_PAGE_SIZE), {
     timeout: 10_000,
   });
+  await waitFor(
+    async () => {
+      const entry = await loadFeedCache<{ id: string }>(namespace, channelId);
+      expect(entry?.rows ?? []).toHaveLength(MESSAGE_PAGE_SIZE);
+    },
+    { timeout: 15_000, interval: 250 },
+  );
 
-  // 閲覧中に新着が 1 件届くと、窓のキー集合が変わって coverage が失われる。
-  const liveRow = {
+  // POST /api/messages の応答を待ち、Electric にも届いていない行は base に無い。
+  const pendingRow = {
     ...rows[0]!,
-    id: "msg-live",
-    content: "live message",
+    id: "msg-pending",
+    content: "unconfirmed message",
     created_at: "2026-01-02 00:00:00.000",
   };
-  // モックの行は Electric の wire 形式（値が文字列）なので、コレクション型へ合わせる。
-  bundle.messages(channelId).insert(liveRow as unknown as MessageRow);
-  await waitFor(() => expect(first.result.current.data?.at(-1)?.id).toBe(liveRow.id), {
+  void bundle.messages(channelId).insert(pendingRow as unknown as MessageRow);
+  await waitFor(() => expect(feed.result.current.data?.at(-1)?.id).toBe(pendingRow.id), {
     timeout: 10_000,
   });
-  // 変更のたびに interim の控えへ最新ページが書き直される。
-  await waitFor(async () => {
-    const entry = await loadLegacyFeedCache<{ id: string }>(namespace, channelId);
-    expect(entry?.source).toBe("interim");
-    expect(entry?.rows.at(-1)?.id).toBe(liveRow.id);
-  });
-  first.unmount();
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  const entry = await loadFeedCache<{ id: string }>(namespace, channelId);
+  // 新しい行で窓が 1 件ずれても、未送信の行は控えに混ざらない。
+  expect(entry?.rows.length ?? 0).toBeLessThanOrEqual(MESSAGE_PAGE_SIZE);
+  expect(entry?.rows.some((row) => row.id === pendingRow.id)).toBe(false);
+  feed.unmount();
   await cleanup(bundle);
-  // interim の控えが IndexedDB に書かれるのを待つ。
-  await new Promise((resolve) => setTimeout(resolve, 500));
+});
 
-  // 同じ DB からコレクションを作り直して通信を止める。coverage は失われている。
+it("Electric の snapshot で届いた確定行は控えに残り、オフラインで復元できる", async () => {
+  const handle = await openOfflinePersistence(namespace);
+  state.online = true;
+  const confirmedRow = {
+    ...rows[0]!,
+    id: "msg-confirmed",
+    content: "confirmed message",
+    created_at: "2026-01-03 00:00:00.000",
+  };
+  const snapshot: SnapshotHandle = { rows: [confirmedRow] };
+  vi.stubGlobal("fetch", shapeFetch(state, Number.POSITIVE_INFINITY, snapshot));
+  const config = resolveConfig({
+    DEV: true,
+    VITE_SHAPE_MODE: "proxy",
+    VITE_DEV_USER_ID: "u1",
+  });
+  const bundle = getCollections(config, { persistence: handle.persistence, namespace });
+
+  const feed = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(bundle) });
+  await waitFor(
+    async () => {
+      const entry = await loadFeedCache<{ id: string }>(namespace, channelId);
+      expect(entry?.rows.at(-1)?.id).toBe(confirmedRow.id);
+    },
+    { timeout: 15_000, interval: 250 },
+  );
+  feed.unmount();
+  await cleanup(bundle);
+
+  // 同じ DB からコレクションを作り直して通信を止める。
   forgetCollections(namespace);
   const reloaded = getCollections(config, { persistence: handle.persistence, namespace });
   state.online = false;
 
   const offline = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(reloaded) });
-  await waitFor(() => expect(offline.result.current.data?.length).toBe(MESSAGE_PAGE_SIZE), {
+  await waitFor(() => expect(offline.result.current.data?.at(-1)?.id).toBe(confirmedRow.id), {
     timeout: 10_000,
   });
-  expect(offline.result.current.data?.at(-1)?.id).toBe(liveRow.id);
   expect(offline.result.current.isLoading).toBe(false);
   offline.unmount();
   await cleanup(reloaded);

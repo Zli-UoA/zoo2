@@ -5,7 +5,7 @@
 - チャンネルを開いたとき、新しい方から 50 件だけを初期表示し、上スクロールで古い方へ 1 ページずつ広げる。
 - **メッセージ本体は、いま見ている範囲だけ**を端末に同期する（全件を同期しない）。Slack から取り込んだ数万件の履歴があるチャンネルでも、メッセージの初回の同期は 1 ページ（約 30 KB）で済む。
   ただし `message_reactions` はチャンネル全件を eager に同期し（`useChannelReactions`）、添付も `display_data` を持たない行があれば購読する。メッセージ本体と同じ範囲にはなっていない。
-- 一度同期したチャンネル・メッセージを端末（OPFS）に保存し、オフラインでも表示する。メッセージは on-demand の永続化と要求ごとの coverage で復元する（下の「永続化」を参照）。
+- 一度同期したチャンネル・メッセージを端末（OPFS）に保存し、オフラインでも表示する。メッセージは、各チャンネルの最新ページの控え（IndexedDB）で表示する（下の「永続化」を参照）。
 - Service Worker で静的 app shell を配信し、オフラインでリロードしてもアプリを起動する。
 
 書き込みのオフライン対応（outbox）は、バックエンドの冪等性が不足しているため今回は実装しない（後述）。
@@ -49,39 +49,27 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
 - すべての永続化コレクションに `initialRender: { strategy: "network-first", networkTimeoutMs: 2000 }` を付ける。
   RC では eager と on-demand の両方が `initialRender` をサポートし、status が復元済み行からの描画を表すため、
   アプリ側で専用の persisted フラグや控えを持たない（`isPersistedReady` / `persistedStatus` は廃止）。
-- **on-demand のオフラインは、要求（filter / order / limit）ごとの coverage で決まる。** オンラインでその要求の load が
-  settle して行が SQLite に保存されると、その要求は covered になる。オフラインでは covered な要求の load が保存行から
-  settle し、`isReady` になってメッセージが出る。ネットワークは裏で続き、届いた行が保存行を置き換える。
-  covered でない要求（未読の古いページ、まだ読んでいないスレッドの返信、初めて開いた要求など）はオフラインでは
-  loading のままで、空の結果を「存在しない」と扱わない（`isInitialSyncLoading` 相当のガード）。
-- coverage は次の場合に失われる：行が窓から出入り・削除された、snapshot や Electric の must-refetch で truncate された、
-  scoped recovery が起きた、保存行数が要求の settle 時より減った。もう一度オンラインで load すれば、また covered になる。
-  マルチタブ coordinator を使うと on-demand の load は SQLite から settle しないが、本リポジトリは single-process
-  coordinator（既定）なので問題ない。
-- **_interim_（RC 移行用）**: `isLoading` は network-first の 2 秒で落ち、保存済み行だけでも ready になる。
+- on-demand の `messages` は要求（filter / order / limit）ごとの coverage を持つが、coverage は load が
+  settle した時点の行のキー集合なので、live で新着・削除が届いて窓が変わると失われる。**ライブラリ単独で
+  オフラインを賄うのは諦め、BASE と同じ `feedCache.ts` の最新ページ控えを interim として維持する。**
+  #2456（settle-local）が来たら置き換える。
+- **_interim_（RC 移行用・#2456 到着まで）**: `useMessageFeed` が、通常一覧（`parentId=null`,
+  `MESSAGE_PAGE_SIZE`）の確定済み最新ページを IndexedDB へ控え直す。保存対象は元の messages
+  コレクションの `base` にあり、`$hasPendingWrites` が偽の行だけ（未送信の投稿は除外）。
+  オフライン・取得失敗・応答遅延のときに控えを表示し、この要求のネットワーク応答が届いたら
+  ライブの行（正常な 0 件を含む）へ切り替える。控えと保存は同じキーなので、保存に成功したときだけ
+  置き換わり、失敗したときは旧控えが残る。削除が同期されて 0 件になったときだけ空を反映して消す。
+  初回取得待ちの 0 件では既存の控えを保持する（BASE の `loadedEmpty` 判定）。
+- **_interim_（初回同期ガード）**: `isLoading` は network-first の 2 秒で落ち、保存済み行だけでも ready になる。
   そのため、キャッシュに無い投稿先を消す判定とキャッチアップの既読境界の確定には `isInitialSyncLoading` を使う。
-  RC に明示的な「初回ネットワーク同期完了」の旗が無いため、`useInitialNetworkSync` が要求
-  （コレクション＋`parentId`＋`pageSize`）ごとにネットワーク応答を 1 度だけ待って記録する。保存済み行や
-  楽観更新は数えない。on-demand の `messages` では `subset-end` の where / params / limit を見て要求を
-  照合するため、通常一覧 50 件の同期でキャッチアップ 150 件まで同期済みにはしない。取得失敗
-  （`isLoadingError` / `isCrashed`）はエラー表示に回し、同期待ちの解除には使わない。
-  **RC に demand 単位の同期完了フラグが追加されたら `useInitialNetworkSync` を削除する。**
-- **_interim_（移行専用・当面のあとに削除）**: coverage は load が settle した時点の行のキー集合なので、
-  live で新着・削除が届いて窓が変わるとオフラインで一致しなくなる。閲覧中に新着が届くのは通常なので、
-  `legacyFeedCacheInterim.ts` の `saveFeedCache` で、表示中の最新ページ（通常一覧＝`parentId=null`,
-  `MESSAGE_PAGE_SIZE`）を変更のたびに IndexedDB へ控え直す。新規保存はこの interim 経路だけが行う。
-  ライブラリの coverage が有効なときはライブラリ行を優先し、coverage が無いとき（オフライン、
-  `isLoadingError` / `isCrashed` / `isSyncError`、応答が 1.5 秒を超えたとき）に限って控えを表示する
-  （タイマーは cleanup する）。更新前に旧版が保存した同じ DB の控えも読み取り専用で表示する。
-  控えの削除は、通常一覧と同じ条件（`parentId=null`, `pageSize=MESSAGE_PAGE_SIZE`）の最新ページが
-  永続化され、オンラインで復元できるようになったときだけ行う。キャッチアップ 150 件の成功や、
-  OPFS 初期化失敗でメモリのみのときは残す。
-  **削除条件**: RC が demand（filter / order / limit）単位で coverage を維持し、live の変更後も
-  オフラインから最新ページを復元できるようになったら、または #2456 の settle-local が来たら、
-  この保存 effect と `legacyFeedCacheInterim.ts` をまとめて削除する。恒久ハックとして残さない。
-  ログアウト時は `removeOfflineDatabase` が控えと OPFS の両方の削除を試みる。予約済みの保存が消した DB を
-  作り直さないよう、削除の前に `blockFeedCache` で拒否し、名前空間が有効になったら `enableFeedCache` で再開する。
-  どちらかの削除が失敗したら削除待ちの印を残す。
+  `useInitialNetworkSync` が要求（コレクション＋`parentId`＋`pageSize`）ごとにネットワーク応答を 1 度だけ
+  待って記録する。保存済み行や楽観更新は数えない。on-demand では `subset-end` の where / params / limit
+  を見て照合するため、通常一覧 50 件の同期でキャッチアップ 150 件まで同期済みにはしない。控えの表示終了と
+  既読境界の確定には現在の要求の `demandSynced` を使い、取得失敗はエラー表示に回して同期待ちの解除には
+  使わない。**RC に demand 単位の同期完了フラグが追加されたら `useInitialNetworkSync` を削除する。**
+- ログアウト時は `removeOfflineDatabase` が控え（IndexedDB）と OPFS の両方の削除を試みる。予約済みの保存が
+  消した DB を作り直さないよう、削除の前に `blockFeedCache` で拒否し、名前空間が有効になったら
+  `enableFeedCache` で再開する。どちらかの削除が失敗したら削除待ちの印を残す。
 - ログアウト時は、そのユーザーの OPFS DB（`-journal` / `-wal` を含む）を削除する（`removeOfflineDatabase`）。
   削除に失敗してもログアウトは続行し、次回起動で再試行する。
 - OPFS 非対応・初期化失敗・quota 超過時はメモリのみにフォールバックし、アプリは動く。その場合は保存行からの復元はできない。
@@ -184,10 +172,10 @@ INSERT の一意制約違反になり、既存メッセージを成功として�
 
 ## 確認
 
-`src/lib/electric/collections.on-demand-offline.browser.test.tsx` が、オンラインで最新ページを読んで coverage を確定させた後に
-通信を止めてコレクションを作り直すと保存済みメッセージが出ること、limit が違う未読の要求は loading のままであること、
-オフラインでは `hasOlder` が false で古いページを要求しないことを確認する。さらに、load の後に live で新着が
-届いて coverage のキー集合が変わっても、オフライン再読み込みで最新ページが出ることを確認する。
+`src/lib/electric/collections.on-demand-offline.browser.test.tsx` が、オンラインで読んだ最新ページがオフライン再読み込みで
+控えから復元されること、控えには楽観更新中の行や Electric の snapshot で確定した行だけが残ること、
+オフラインでは `hasOlder` が false で古いページを要求しないことを確認する。通常一覧 50 件の同期でキャッチアップ
+150 件まで同期済みにならないことも、同じファイルのブラウザテストで確認する。
 
 実際のオフラインのリロードは、ビルド済み app shell を Service Worker が配信する必要があるため、
 専用の Playwright 設定で preview を起動して確認する。

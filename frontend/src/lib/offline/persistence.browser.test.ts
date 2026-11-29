@@ -4,7 +4,7 @@ import { offlineDatabaseName } from "./identity";
 import { removeOfflineDatabase } from "./persistence";
 
 /**
- * 旧 IndexedDB の削除失敗が OPFS の削除を止めず、呼び出し側へ失敗が返ることを確認する。
+ * 控えの IndexedDB 削除失敗が OPFS の削除を止めず、呼び出し側へ失敗が返ることを確認する。
  * OfflineProvider はこの失敗で削除待ちの印を残す（次回起動で再試行する）。
  */
 function stubDeleteDatabase(outcome: "error" | "blocked" | "success") {
@@ -38,7 +38,7 @@ afterEach(() => {
 });
 
 it.each(["error", "blocked"] as const)(
-  "旧 IndexedDB の削除が %s でも OPFS の削除を試み、失敗を返す",
+  "控えの IndexedDB 削除が %s でも OPFS の削除を試み、失敗を返す",
   async (outcome) => {
     stubDeleteDatabase(outcome);
     const removed: string[] = [];
@@ -49,7 +49,7 @@ it.each(["error", "blocked"] as const)(
   },
 );
 
-it("旧控えの削除に成功しても OPFS の削除が失敗したら失敗を返す", async () => {
+it("控えの削除に成功しても OPFS の削除が失敗したら失敗を返す", async () => {
   stubDeleteDatabase("success");
   const opfs = vi.spyOn(navigator.storage, "getDirectory").mockResolvedValue({
     removeEntry: async () => {

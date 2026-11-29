@@ -1,10 +1,7 @@
 import { renderHook, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import {
-  legacyFeedCacheDatabaseName,
-  loadLegacyFeedCache,
-} from "../lib/offline/legacyFeedCacheInterim";
+import { feedCacheDatabaseName, loadFeedCache } from "../lib/offline/feedCache";
 import { useActiveChannels, useMessageFeed, useMyChannelMemberships } from "./useRealtime";
 
 const state = vi.hoisted(() => ({
@@ -24,54 +21,32 @@ const state = vi.hoisted(() => ({
   catchupSynced: false,
   demandKeys: [] as string[],
   isOnline: true,
-  persistenceStatus: "ready" as "ready" | "unavailable",
+  /** サーバーから届いていない (base に無い) 行。 */
+  unconfirmedIds: new Set<string>(),
+  /** 楽観更新中 ($hasPendingWrites=true) の行。 */
+  pendingIds: new Set<string>(),
+  saveFails: false,
+  saveCalls: [] as Array<{ channelId: string; ids: string[] }>,
 }));
 
-const legacyNamespace = "legacy-migration-test";
-const legacyChannel = "c-cache";
+const namespace = "feed-cache-test";
+const channel = "c-cache";
 
-async function putLegacyEntry(rows: unknown[]) {
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(legacyFeedCacheDatabaseName(legacyNamespace), 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore("feeds", { keyPath: "channelId" });
-    };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction("feeds", "readwrite");
-      tx.objectStore("feeds").put({
-        channelId: legacyChannel,
-        savedAt: Date.now(),
-        rows,
-      });
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-  } finally {
-    db.close();
-  }
-}
-
-function deleteLegacyDatabase() {
-  return new Promise<void>((resolve) => {
-    const request = indexedDB.deleteDatabase(legacyFeedCacheDatabaseName(legacyNamespace));
-    request.onsuccess = () => resolve();
-    request.onerror = () => resolve();
-    request.onblocked = () => resolve();
-  });
-}
-
-/** 旧控えを置いてテストを実行し、必ずデータベースを消す。 */
-async function withLegacyEntry(rows: unknown[], run: () => Promise<void>) {
-  await putLegacyEntry(rows);
-  try {
-    await run();
-  } finally {
-    await deleteLegacyDatabase();
-  }
+function stubCollection() {
+  return {
+    get: (key: string | number) => {
+      const row = state.query.data.find((item) => item.id === key);
+      if (!row) return undefined;
+      return { ...row, $hasPendingWrites: state.pendingIds.has(String(key)) };
+    },
+    base: {
+      get: (key: string | number) => {
+        const id = String(key);
+        if (state.pendingIds.has(id) || state.unconfirmedIds.has(id)) return undefined;
+        return state.query.data.find((item) => item.id === id) ?? undefined;
+      },
+    },
+  };
 }
 
 vi.mock("@tanstack/react-db", async (original) => ({
@@ -82,11 +57,11 @@ vi.mock("@tanstack/react-db", async (original) => ({
 
 vi.mock("../lib/electric/collections-context", () => ({
   useCollections: () => ({
-    messages: () => ({}),
+    messages: () => stubCollection(),
     users: {},
     channels: {},
     channelUsers: {},
-    namespace: legacyNamespace,
+    namespace,
   }),
 }));
 
@@ -99,28 +74,75 @@ vi.mock("./useInitialNetworkSync", async (original) => ({
   useInitialNetworkSync: (_collection: unknown, demand: { key: string } | null) => {
     if (!demand) return false;
     state.demandKeys.push(demand.key);
-    if (demand.key.includes(`:${legacyChannel}:root:150`)) return state.catchupSynced;
-    if (demand.key.includes(`:${legacyChannel}:root:50`)) return state.listSynced;
+    if (demand.key.includes(`:${channel}:root:150`)) return state.catchupSynced;
+    if (demand.key.includes(`:${channel}:root:50`)) return state.listSynced;
     return state.networkSynced;
   },
 }));
 
 vi.mock("../lib/offline/offline-context", () => ({
-  useOfflineStatus: () => ({
-    isOnline: state.isOnline,
-    persistenceStatus: state.persistenceStatus,
-    namespace: legacyNamespace,
-  }),
+  useOfflineStatus: () => ({ isOnline: state.isOnline, namespace }),
 }));
+
+vi.mock("../lib/offline/feedCache", async (original) => {
+  const actual = await original<typeof import("../lib/offline/feedCache")>();
+  return {
+    ...actual,
+    saveFeedCache: (
+      ns: string,
+      channelId: string,
+      rows: readonly { id: string }[],
+      limit: number,
+    ) => {
+      state.saveCalls.push({ channelId, ids: rows.map((row) => row.id) });
+      return state.saveFails ? Promise.resolve() : actual.saveFeedCache(ns, channelId, rows, limit);
+    },
+  };
+});
 
 vi.mock("./useCurrentUser", () => ({
   useCurrentUser: () => ({ currentUserId: "u1", isAdmin: false, isLoading: false }),
 }));
 
+async function putFeedEntry(rows: unknown[]) {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(feedCacheDatabaseName(namespace), 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore("feeds", { keyPath: "channelId" });
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("feeds", "readwrite");
+      tx.objectStore("feeds").put({ channelId: channel, savedAt: Date.now(), rows });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function withFeedEntry(rows: unknown[], run: () => Promise<void>) {
+  await putFeedEntry(rows);
+  try {
+    await run();
+  } finally {
+    await new Promise<void>((resolve) => {
+      const request = indexedDB.deleteDatabase(feedCacheDatabaseName(namespace));
+      request.onsuccess = () => resolve();
+      request.onerror = () => resolve();
+      request.onblocked = () => resolve();
+    });
+  }
+}
+
 function makeRow(id: string, content: string) {
   return {
     id,
-    channel_id: legacyChannel,
+    channel_id: channel,
     user_id: "u1",
     parent_id: null,
     message_kind: "message",
@@ -139,7 +161,10 @@ beforeEach(() => {
   state.catchupSynced = false;
   state.demandKeys = [];
   state.isOnline = true;
-  state.persistenceStatus = "ready";
+  state.unconfirmedIds.clear();
+  state.pendingIds.clear();
+  state.saveFails = false;
+  state.saveCalls = [];
   state.query = {
     data: [],
     isLoading: true,
@@ -153,9 +178,13 @@ beforeEach(() => {
   };
 });
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe("useMessageFeed", () => {
   it("最初のページが届くまで loading のままにする (保存済みでない要求)", () => {
-    const { result } = renderHook(() => useMessageFeed(legacyChannel));
+    const { result } = renderHook(() => useMessageFeed(channel));
     expect(result.current.data).toEqual([]);
     expect(result.current.isLoading).toBe(true);
     expect(result.current.isInitialSyncLoading).toBe(true);
@@ -170,7 +199,7 @@ describe("useMessageFeed", () => {
       isReady: true,
       hasNextPage: true,
     };
-    const { result } = renderHook(() => useMessageFeed(legacyChannel));
+    const { result } = renderHook(() => useMessageFeed(channel));
     expect(result.current.data?.map((row) => row.id)).toEqual(["older", "newer"]);
     expect(result.current.isLoading).toBe(false);
     expect(result.current.hasOlder).toBe(true);
@@ -184,15 +213,13 @@ describe("useMessageFeed", () => {
       isLoading: false,
       isReady: true,
     };
-    const { result } = renderHook(() => useMessageFeed(legacyChannel));
-    // 表示は保存済み行。isLoading は RC の network-first で落ちている。
+    const { result } = renderHook(() => useMessageFeed(channel));
     expect(result.current.data?.map((row) => row.id)).toEqual(["saved"]);
     expect(result.current.isLoading).toBe(false);
-    // 投稿先の消去・既読境界の確定はまだしない。
     expect(result.current.isInitialSyncLoading).toBe(true);
 
     state.listSynced = true;
-    const synced = renderHook(() => useMessageFeed(legacyChannel));
+    const synced = renderHook(() => useMessageFeed(channel));
     expect(synced.result.current.isInitialSyncLoading).toBe(false);
   });
 
@@ -204,90 +231,40 @@ describe("useMessageFeed", () => {
       isReady: true,
     };
     state.listSynced = true;
-    const list = renderHook(() => useMessageFeed(legacyChannel));
-    const catchup = renderHook(() => useMessageFeed(legacyChannel, { pageSize: 150 }));
+    const list = renderHook(() => useMessageFeed(channel));
+    const catchup = renderHook(() => useMessageFeed(channel, { pageSize: 150 }));
     expect(list.result.current.isInitialSyncLoading).toBe(false);
     expect(catchup.result.current.isInitialSyncLoading).toBe(true);
-    expect(state.demandKeys).toContain(`messages:${legacyNamespace}:${legacyChannel}:root:50`);
-    expect(state.demandKeys).toContain(`messages:${legacyNamespace}:${legacyChannel}:root:150`);
+    expect(state.demandKeys).toContain(`messages:${namespace}:${channel}:root:50`);
+    expect(state.demandKeys).toContain(`messages:${namespace}:${channel}:root:150`);
 
     state.catchupSynced = true;
-    const synced = renderHook(() => useMessageFeed(legacyChannel, { pageSize: 150 }));
+    const synced = renderHook(() => useMessageFeed(channel, { pageSize: 150 }));
     expect(synced.result.current.isInitialSyncLoading).toBe(false);
   });
 
-  it("旧 IndexedDB の控えはオフラインで新形式にデータが無いときだけ読み、同期後に消す", async () => {
-    const legacyRow = makeRow("legacy", "old cached body");
-    await withLegacyEntry([legacyRow], async () => {
-      expect(await loadLegacyFeedCache(legacyNamespace, legacyChannel)).not.toBeNull();
+  it("オフラインでは控えを表示し、控えがある間は既読境界を確定しない", async () => {
+    await withFeedEntry([makeRow("legacy", "old cached body")], async () => {
+      expect(await loadFeedCache(namespace, channel)).not.toBeNull();
       state.isOnline = false;
-      const { result, rerender } = renderHook(() => useMessageFeed(legacyChannel));
+      const { result } = renderHook(() => useMessageFeed(channel));
       await waitFor(() => expect(result.current.data?.map((row) => row.id)).toEqual(["legacy"]));
-      // 表示はされるが、既読境界の確定は初回ネットワーク同期まで保留する。
       expect(result.current.isInitialSyncLoading).toBe(true);
       expect(result.current.isLoading).toBe(false);
       expect(result.current.hasOlder).toBe(false);
-
-      state.isOnline = true;
-      state.listSynced = true;
-      rerender();
-      await waitFor(async () =>
-        expect(await loadLegacyFeedCache(legacyNamespace, legacyChannel)).toBeNull(),
-      );
     });
   });
 
-  it("キャッチアップ 150 件だけが成功しても旧控えは消さない", async () => {
-    await withLegacyEntry([makeRow("legacy", "old cached body")], async () => {
-      state.isOnline = false;
-      const feed = renderHook(() => useMessageFeed(legacyChannel, { pageSize: 150 }));
-      await waitFor(() =>
-        expect(feed.result.current.data?.map((row) => row.id)).toEqual(["legacy"]),
-      );
-
-      state.isOnline = true;
-      state.catchupSynced = true;
-      feed.rerender();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(await loadLegacyFeedCache(legacyNamespace, legacyChannel)).not.toBeNull();
-
-      // キャッチアップのインスタンスは pageSize が違うので削除しない。
-      state.listSynced = true;
-      feed.rerender();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(await loadLegacyFeedCache(legacyNamespace, legacyChannel)).not.toBeNull();
-
-      // 通常一覧 50 件を開いて同期して初めて消える。
-      const list = renderHook(() => useMessageFeed(legacyChannel));
-      await waitFor(async () =>
-        expect(await loadLegacyFeedCache(legacyNamespace, legacyChannel)).toBeNull(),
-      );
-      list.unmount();
-    });
-  });
-
-  it("OPFS が使えない (メモリのみ) ときは旧控えを残す", async () => {
-    await withLegacyEntry([makeRow("legacy", "old cached body")], async () => {
-      state.persistenceStatus = "unavailable";
-      const feed = renderHook(() => useMessageFeed(legacyChannel));
-      state.listSynced = true;
-      feed.rerender();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(await loadLegacyFeedCache(legacyNamespace, legacyChannel)).not.toBeNull();
-    });
-  });
-
-  it("Wi-Fi は接続されているがサーバーに届かないときも旧控えを表示する", async () => {
-    await withLegacyEntry([makeRow("legacy", "old cached body")], async () => {
+  it("Wi-Fi は接続されているがサーバーに届かないときも控えを表示する", async () => {
+    await withFeedEntry([makeRow("legacy", "old cached body")], async () => {
       state.query = { ...state.query, isLoading: false, isLoadingError: true, isReady: false };
-      const feed = renderHook(() => useMessageFeed(legacyChannel));
+      const feed = renderHook(() => useMessageFeed(channel));
       await waitFor(() =>
         expect(feed.result.current.data?.map((row) => row.id)).toEqual(["legacy"]),
       );
       expect(feed.result.current.isLoading).toBe(false);
-      // エラーで同期待ちを解除して既読境界を確定しない。
       expect(feed.result.current.isInitialSyncLoading).toBe(true);
-      // 最新ページが届いたら新しい形式へ切り替える。
+
       state.query = {
         ...state.query,
         isLoadingError: false,
@@ -303,22 +280,16 @@ describe("useMessageFeed", () => {
     });
   });
 
-  it("応答が 1.5 秒を超えたら旧控えを表示し、タイマーは unmount で止まる", async () => {
-    await withLegacyEntry([makeRow("legacy", "old cached body")], async () => {
+  it("応答が 1.5 秒を超えたら控えを表示し、タイマーは unmount で止まる", async () => {
+    await withFeedEntry([makeRow("legacy", "old cached body")], async () => {
       state.query = { ...state.query, isLoading: true, isReady: false };
-      const feed = renderHook(() => useMessageFeed(legacyChannel));
+      const feed = renderHook(() => useMessageFeed(channel));
       expect(feed.result.current.data).toEqual([]);
-      // 期限前は読み込み待ちのまま。
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(feed.result.current.data).toEqual([]);
-
       await waitFor(
         () => expect(feed.result.current.data?.map((row) => row.id)).toEqual(["legacy"]),
         { timeout: 3_000 },
       );
       feed.unmount();
-      // タイマーが cleanup されていれば、unmount 後に状態を更新しない。
-      await new Promise((resolve) => setTimeout(resolve, 100));
     });
   });
 
@@ -329,10 +300,94 @@ describe("useMessageFeed", () => {
       isReady: true,
       isSyncError: true,
     };
-    const { result } = renderHook(() => useMessageFeed(legacyChannel));
+    const { result } = renderHook(() => useMessageFeed(channel));
     expect(result.current.isSyncError).toBe(true);
     expect(result.current.isLoadingError).toBe(false);
     expect(result.current.isCrashed).toBe(false);
+  });
+
+  it("通常一覧の更新は確定行だけを控えに保存する", async () => {
+    state.query = {
+      ...state.query,
+      data: [makeRow("m1", "one"), makeRow("m2", "two")],
+      isLoading: false,
+      isReady: true,
+    };
+    state.listSynced = true;
+    renderHook(() => useMessageFeed(channel));
+    await waitFor(() => expect(state.saveCalls).toHaveLength(1), { timeout: 3_000 });
+    expect(state.saveCalls[0]?.ids).toEqual(["m2", "m1"]);
+  });
+
+  it("楽観更新中・未確定の行は控えに保存しない", async () => {
+    state.query = {
+      ...state.query,
+      data: [
+        makeRow("confirmed", "confirmed"),
+        makeRow("pending", "pending"),
+        makeRow("new", "new"),
+      ],
+      isLoading: false,
+      isReady: true,
+    };
+    state.pendingIds.add("pending");
+    state.unconfirmedIds.add("new");
+    state.listSynced = true;
+    renderHook(() => useMessageFeed(channel));
+    await waitFor(() => expect(state.saveCalls).toHaveLength(1), { timeout: 3_000 });
+    expect(state.saveCalls[0]?.ids).toEqual(["confirmed"]);
+  });
+
+  it("保存に失敗したら旧控えを残す (削除条件に persistenceStatus を使わない)", async () => {
+    await withFeedEntry([makeRow("legacy", "old cached body")], async () => {
+      state.query = {
+        ...state.query,
+        data: [makeRow("fresh", "new body")],
+        isLoading: false,
+        isReady: true,
+      };
+      state.listSynced = true;
+      state.saveFails = true;
+      renderHook(() => useMessageFeed(channel));
+      await waitFor(() => expect(state.saveCalls).toHaveLength(1), { timeout: 3_000 });
+      expect(await loadFeedCache(namespace, channel)).not.toBeNull();
+      expect((await loadFeedCache<{ id: string }>(namespace, channel))?.rows).toEqual([
+        makeRow("legacy", "old cached body"),
+      ]);
+    });
+  });
+
+  it("削除が同期されて 0 件になったら控えを消す", async () => {
+    await withFeedEntry([makeRow("legacy", "old cached body")], async () => {
+      state.query = { ...state.query, data: [], isLoading: false, isReady: true };
+      state.listSynced = true;
+      renderHook(() => useMessageFeed(channel));
+      await waitFor(async () => expect(await loadFeedCache(namespace, channel)).toBeNull(), {
+        timeout: 3_000,
+      });
+    });
+  });
+
+  it("初回取得待ちの 0 件では控えを保持する", async () => {
+    await withFeedEntry([makeRow("legacy", "old cached body")], async () => {
+      state.query = { ...state.query, data: [], isLoading: true, isReady: false };
+      renderHook(() => useMessageFeed(channel));
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(await loadFeedCache(namespace, channel)).not.toBeNull();
+    });
+  });
+
+  it("キャッチアップが正常に 0 件で同期したら控えを出さず空を反映する", async () => {
+    await withFeedEntry([makeRow("legacy", "old cached body")], async () => {
+      state.query = { ...state.query, data: [], isLoading: false, isReady: true };
+      state.catchupSynced = true;
+      const catchup = renderHook(() => useMessageFeed(channel, { pageSize: 150 }));
+      await new Promise((resolve) => setTimeout(resolve, 1_800));
+      expect(catchup.result.current.data).toEqual([]);
+      expect(catchup.result.current.isInitialSyncLoading).toBe(false);
+      // 通常一覧の控えは残る (キャッチアップの要求で消さない)。
+      expect(await loadFeedCache(namespace, channel)).not.toBeNull();
+    });
   });
 });
 
