@@ -157,6 +157,8 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("도메인버전 ", 6).value).toBe("령역판본 ");
     expect(applyMunhwaoFilter("에어컨버전 ", 6).value).toBe("자동랭풍장치판본 ");
     expect(applyMunhwaoFilter("에어컨서버 ", 6).value).toBe("자동랭풍장치봉사기 ");
+    expect(applyMunhwaoFilter("비컨서버", 4, { finalize: true }).value).toBe("비컨봉사기");
+    expect(applyMunhwaoFilter("서버티켓 ", 5).value).toBe("봉사기티켓 ");
     expect(applyMunhwaoFilter("인버전 ", 4).value).toBe("인버전 ");
     expect(applyMunhwaoFilter("컨버전 ", 4).value).toBe("컨버전 ");
     expect(applyMunhwaoFilter("데이터컨버전 ", 7).value).toBe("데이터컨버전 ");

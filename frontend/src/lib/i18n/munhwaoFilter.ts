@@ -28,6 +28,12 @@ export interface MunhwaoRule {
   readonly blockedLeftWordPrefixes?: readonly string[];
   /** Following prefixes that exempt this rule from matching (e.g. `럿` after `파일` -> `파일럿`). */
   readonly blockedRightPrefixes?: readonly string[];
+  /**
+   * Pairs of `[left, right]` strings that exempt this rule only when both immediately surround it
+   * (e.g. `["컨", "티"]` around `서버` protects `컨서버티브`/`네오컨서버티브` while still
+   * converting `비컨서버` and `서버티켓`).
+   */
+  readonly blockedCircumfixes?: readonly (readonly [string, string])[];
 }
 
 export interface MunhwaoReplacement {
@@ -155,7 +161,8 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
     source: "서버",
     target: "봉사기",
     matchInsideCompound: true,
-    blockedLeftPrefixes: ["옵", "컨"],
+    blockedLeftPrefixes: ["옵"],
+    blockedCircumfixes: [["컨", "티"]],
   },
   {
     source: "파일",
@@ -847,6 +854,25 @@ function isBlockedByRightPrefix(
   return blockedRightPrefixes.some((prefix) => text.startsWith(prefix, afterIndex));
 }
 
+function isBlockedByCircumfix(
+  text: string,
+  start: number,
+  afterIndex: number,
+  cursor: number,
+  blockedCircumfixes?: readonly (readonly [string, string])[],
+): boolean {
+  if (!blockedCircumfixes || start === 0 || afterIndex >= text.length) return false;
+  return blockedCircumfixes.some(([left, right]) => {
+    const leftStart = start - left.length;
+    return (
+      leftStart >= cursor &&
+      leftStart >= 0 &&
+      text.slice(leftStart, start) === left &&
+      text.startsWith(right, afterIndex)
+    );
+  });
+}
+
 function matchFirstPrefix(
   text: string,
   index: number,
@@ -1126,7 +1152,8 @@ export function applyMunhwaoFilter(
     if (
       isBlockedByLeftPrefix(text, start, cursor, rule.blockedLeftPrefixes) ||
       isBlockedByLeftWordPrefix(text, start, rule.blockedLeftWordPrefixes) ||
-      isBlockedByRightPrefix(text, sourceEnd, rule.blockedRightPrefixes)
+      isBlockedByRightPrefix(text, sourceEnd, rule.blockedRightPrefixes) ||
+      isBlockedByCircumfix(text, start, sourceEnd, cursor, rule.blockedCircumfixes)
     ) {
       SOURCE_PATTERN.lastIndex = start + 1;
       continue;
