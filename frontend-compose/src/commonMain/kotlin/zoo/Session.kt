@@ -245,9 +245,9 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
     suspend fun markChannelRead(channelId: String, messageId: String, timestamp: Long) {
         channelReadMutex.withLock {
             val saved = channelReadPositions[channelId] ?: return@withLock
-            if (!hasVerifiedReadPositions || timestamp <= saved.timestamp || !env.online || !env.visible || !env.focused ||
-                this.channelId != channelId || thread != null
-            ) return@withLock
+            if (!hasVerifiedReadPositions || timestamp <= saved.timestamp) return@withLock
+            if (!env.online || !env.visible || !env.focused) return@withLock
+            if (this.channelId != channelId || thread != null) return@withLock
             val result = api.request(
                 "/api/channels/${channelId.encodeURLPathPart()}/read-state",
                 "POST",

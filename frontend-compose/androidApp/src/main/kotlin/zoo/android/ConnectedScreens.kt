@@ -295,13 +295,18 @@ internal fun ConnectedScreens(
     val memberChannelIds = remember(memberships, session) {
         memberships.filter { it.text("user_id") == session.config.userId }.map { it.text("channel_id") }.toSet()
     }
-    LaunchedEffect(channelId, env.online, env.visible, mainPageReady, session.channelReadPositionsChecked, memberChannelIds) {
+    val activeHistorySettled = channelId == null || mainPageReady
+    val prefetchReady = env.online && env.visible && activeHistorySettled && session.channelReadPositionsChecked
+    LaunchedEffect(session, channelId, prefetchReady, memberChannelIds) {
         channelId?.let(session::noteConversationVisit)
-        if (env.online && env.visible && (channelId == null || mainPageReady) && session.channelReadPositionsChecked) {
+        if (prefetchReady) {
             delay(1_000)
             session.prefetchConversations(memberChannelIds)
         }
     }
+    val historyFetchFailed = messageSyncFailed || initialMessagePageFailed
+    val shouldRetryHistory = historyFetchFailed || (!mainPageReady && slowInitialHistory)
+    val shouldSettleUnread = !unreadPositioned && !unreadPositionPending && visitReadVerified
     val waitingForTarget = focusMessage != null && rows.none { it.text("id") == focusMessage }
     val loadingDetail = when {
         !env.online || ((historyAvailable || mainPageReady) && !waitingForTarget) -> null
@@ -668,16 +673,16 @@ internal fun ConnectedScreens(
             historyReady = !env.online || mainPageReady || historyAvailable,
             loadingDetail = loadingDetail,
             unreadPositionPending = unreadPositionPending,
-            showPendingHistory = historyAvailable || messageSyncFailed || initialMessagePageFailed || slowInitialHistory,
+            showPendingHistory = historyAvailable || historyFetchFailed || slowInitialHistory,
             unreadHistoryIncomplete = unreadHistoryIncomplete,
             jumpToUnread = if (canLoadUnreadHistory && !seekOlderUnread) {
                 { unreadPages = 0; unreadHistoryFailed = false; seekOlderUnread = true }
             } else null,
-            onUnreadPositioned = onUnreadPositioned.takeIf { env.online && !unreadPositionPending && visitReadVerified && currentReadPosition != null && !unreadPositioned },
+            onUnreadPositioned = onUnreadPositioned.takeIf { env.online && shouldSettleUnread && currentReadPosition != null },
             onReadThrough = onReadThrough.takeIf { unreadPositioned },
             retrySync = if (dmSyncDelayed && env.online) {
                 { session.repo.channels.refresh(); session.repo.members.refresh(); dmSyncRetry++ }
-            } else if (env.online && (messageSyncFailed || initialMessagePageFailed || (!mainPageReady && slowInitialHistory))) {
+            } else if (env.online && shouldRetryHistory) {
                 { historyRetry++; messageTable?.refresh(reconnect = true); Unit }
             } else null)
         channelId != null && channelsLoading -> AndroidScreen.OpeningConversation(

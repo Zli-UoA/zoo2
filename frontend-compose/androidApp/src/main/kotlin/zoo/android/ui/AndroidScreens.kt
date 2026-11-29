@@ -1213,7 +1213,9 @@ private fun Timeline(
                                         }
                                     }
                                 }
-                                if (entry.marks.isNotEmpty()) EntryMarks(entry.marks, colors)
+                                if (entry.marks.isNotEmpty()) {
+                                    EntryMarks(entry.marks, colors)
+                                }
                                 entry.notice?.let {
                                     Text(it, Modifier.testTag("entry-notice-${entry.id}"), color = colors.secondary,
                                         fontSize = entryTextSize, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)

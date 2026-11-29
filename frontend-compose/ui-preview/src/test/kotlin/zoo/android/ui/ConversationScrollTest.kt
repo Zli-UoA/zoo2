@@ -154,7 +154,8 @@ class ConversationScrollTest {
         ))
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
         ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
-        ui.onNodeWithTag("conversation-timeline").performTouchInput { swipeDown() }
+        val list = ui.onNodeWithTag("conversation-timeline")
+        repeat(2) { list.performTouchInput { swipeDown(startY = height * .25f) } }
         ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
         ui.runOnIdle { screen = screen.copy(unreadPositionPending = false) }
         ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
