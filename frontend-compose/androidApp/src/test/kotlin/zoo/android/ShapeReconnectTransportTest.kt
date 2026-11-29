@@ -1,7 +1,11 @@
 package zoo.android
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
@@ -36,6 +40,7 @@ class ShapeReconnectTransportTest {
         val snapshots = AtomicInteger()
         val oldLive = CompletableDeferred<Unit>()
         val newLive = CompletableDeferred<Unit>()
+        val requests = CopyOnWriteArrayList<String>()
         fun response(handle: String) = MockResponse()
             .setHeader("content-type", "application/json")
             .setHeader("electric-handle", handle)
@@ -47,6 +52,7 @@ class ShapeReconnectTransportTest {
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val url = checkNotNull(request.requestUrl)
+                    requests += url.encodedQuery.orEmpty()
                     if (url.encodedPath != "/api/shapes/messages") return MockResponse().setResponseCode(404)
                     val handle = url.queryParameter("handle")
                     if (url.queryParameter("subset__where") != null) {
@@ -87,6 +93,21 @@ class ShapeReconnectTransportTest {
                 "messages", Config(server.url("/").toString().trimEnd('/'), "/api/shapes", "alice", false),
                 platform, http, this, mapOf("channel_id" to "test-channel"), persist = false, onDemand = true,
             )
+            val activity = object : LifecycleOwner {
+                override val lifecycle = LifecycleRegistry.createUnsafe(this)
+            }
+
+            val observer = NetworkLifecycleObserver()
+            activity.lifecycle.addObserver(observer)
+            activity.lifecycle.currentState = Lifecycle.State.RESUMED
+            var visible = true
+            val unbind = observer.bind(observer.reconnectRevision) { nowVisible, returning, _ ->
+                visible = nowVisible
+                if (returning) {
+                    engine.reconnect()
+                    table.refresh(reconnect = true)
+                }
+            }
             var phase = "first page"
             try {
                 withTimeout(10_000) {
@@ -94,9 +115,10 @@ class ShapeReconnectTransportTest {
                     phase = "original live request"
                     oldLive.await()
 
+                    activity.lifecycle.currentState = Lifecycle.State.STARTED
+                    assertTrue(visible)
                     invalidate.set(true)
-                    engine.reconnect()
-                    table.refresh(reconnect = true)
+                    activity.lifecycle.currentState = Lifecycle.State.RESUMED
 
                     phase = "replacement page"
                     val recovered = table.rows.first { rows -> rows.any { it.text("id") == "new-row" } }
@@ -107,8 +129,9 @@ class ShapeReconnectTransportTest {
                     assertTrue(table.error.value == null)
                 }
             } catch (timeout: TimeoutCancellationException) {
-                fail("Timed out waiting for $phase (snapshots=${snapshots.get()}, error=${table.error.value})", timeout)
+                fail("Timed out waiting for $phase (snapshots=${snapshots.get()}, error=${table.error.value}, requests=$requests)", timeout)
             } finally {
+                unbind()
                 table.close()
                 http.close()
                 engine.close()

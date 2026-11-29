@@ -354,6 +354,16 @@
     }
   },
   "threads": {
+    "loadingDetails": {
+      "channel": "チャンネル情報を読み込んでいます",
+      "sync": "メッセージの同期開始を待っています",
+      "messages": "最初のメッセージ一覧を取得しています",
+      "readPosition": "最後に読んだ位置を確認しています",
+      "unread": "古い未読メッセージを取得しています",
+      "position": "会話の表示位置を復元しています",
+      "pageRetry": "最初のメッセージ一覧を取得できませんでした。再試行しています",
+      "syncError": "メッセージの同期でエラーが発生しました"
+    },
     "title": "スレッド",
     "close": "スレッドを閉じる",
     "open": "スレッドを開く",
@@ -447,6 +457,13 @@
   "dates": {
     "today": "今日",
     "yesterday": "昨日"
+  },
+  "munhwaoFilter": {
+    "converted": "文化語に変換しました: {{pairs}}",
+    "oppaNotice": "「오빠」は実の兄にのみ使えます。「동지」に変換しました。",
+    "undo": "元に戻す",
+    "settingLabel": "文化語自動変換フィルター",
+    "settingDescription": "入力した韓国語表記や用語を文化語へ自動的に変換します"
   },
   "composer": {
     "editorTitle": "メッセージの編集",

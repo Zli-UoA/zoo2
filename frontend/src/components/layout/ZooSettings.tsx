@@ -1,6 +1,6 @@
 import { SipPanel } from "../sip/SipPanel";
 import { ExternalLink } from "../ui/external-link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { createConfiguredApiClient } from "../../lib/api/client";
 import { useCollections } from "../../lib/electric/collections-context";
 import { Textarea } from "../ui/textarea";
@@ -16,12 +16,18 @@ import {
   SearchIcon,
   Volume2Icon,
 } from "lucide-react";
+import { Switch } from "@base-ui/react/switch";
 import { Tabs } from "@base-ui/react/tabs";
 import { useLiveQuery } from "@tanstack/react-db";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { SearchEngineSelect } from "../preferences/SearchEngineSelect";
 import { LanguageToggle } from "../i18n/LanguageToggle";
+import {
+  isMunhwaoFilterEnabled,
+  setMunhwaoFilterEnabled,
+  subscribeMunhwaoFilterPreference,
+} from "../../lib/i18n/munhwaoFilterPreference";
 import { ModeToggle } from "../theme/ModeToggle";
 import { PwaControls } from "../pwa/PwaControls";
 import { isDesktopSession } from "../../lib/desktop";
@@ -50,7 +56,12 @@ import { LogoutButton } from "../auth/LogoutSetting";
 const ADMIN_TABS: readonly SettingsTab[] = ["slack-import"];
 
 export function ZooSettings() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const munhwaoFilterEnabled = useSyncExternalStore(
+    subscribeMunhwaoFilterPreference,
+    isMunhwaoFilterEnabled,
+    () => true,
+  );
   const shell = useShell();
   const navigate = useNavigate();
   const rawSearch = useRouterState({
@@ -147,6 +158,22 @@ export function ZooSettings() {
               <SettingRow icon={<LanguagesIcon />} label={t("language.title")}>
                 <LanguageToggle presentation="select" />
               </SettingRow>
+              {i18n.language === "ko-KP" ? (
+                <SettingRow
+                  icon={<LanguagesIcon />}
+                  label={t("munhwaoFilter.settingLabel")}
+                  description={t("munhwaoFilter.settingDescription")}
+                >
+                  <Switch.Root
+                    checked={munhwaoFilterEnabled}
+                    aria-label={t("munhwaoFilter.settingLabel")}
+                    onCheckedChange={setMunhwaoFilterEnabled}
+                    className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full bg-input outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 data-[checked]:bg-primary"
+                  >
+                    <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-background shadow transition-transform data-[checked]:translate-x-[22px]" />
+                  </Switch.Root>
+                </SettingRow>
+              ) : null}
               <SettingRow icon={<SearchIcon />} label={t("search.engine")}>
                 <SearchEngineSelect />
               </SettingRow>

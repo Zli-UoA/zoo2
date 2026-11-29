@@ -14,6 +14,9 @@ settings:
     DEVELOPMENT_TEAM: F82XB5KFX2
     ENABLE_USER_SCRIPT_SANDBOXING: YES
 packages:
+  SwiftMath:
+    url: https://github.com/mgriebling/SwiftMath.git
+    exactVersion: 1.7.3
   ZooCrypto:
     path: ZooCrypto
   WebRTC:
@@ -25,6 +28,7 @@ targets:
     platform: iOS
     sources: [Sources, Shared, WatchShared, CallActivityShared]
     dependencies:
+      - package: SwiftMath
       - package: WebRTC
       - package: ZooCrypto
       - target: ZooNotificationService
@@ -48,7 +52,8 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Zoo
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.social-networking
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
-        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: YES
+        # App Store Connectで書類不要と確認した申告内容を保つ（docs/e2ee.md）。
+        INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
       configs:
         Release:
           APNS_ENVIRONMENT: production

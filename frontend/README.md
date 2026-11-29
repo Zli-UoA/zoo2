@@ -73,13 +73,13 @@ AuthZ側の許可を先に追加し、続いてWebの設定・ビルド・配備
 
 ### オフライン永続化
 
-画面データは Electric コレクションをユーザー単位の OPFS SQLite DB に永続化します。オフライン再読み込みでは、シェルは Service Worker がキャッシュした `/index.html` または `/` を使い、どちらも見つからない場合だけ `/offline.html` にフォールバックします。本文のメッセージは `useMessageFeed()` が、on-demand コレクションでは保存済み行を直接使えないため、チャンネル直下の最新ページを IndexedDB の控えから復元します。シェルと本文で復元元が異なります。
+画面データは Electric コレクションをユーザー単位の OPFS SQLite DB に永続化します。オフライン再読み込みでは、シェルは Service Worker がキャッシュした `/index.html` または `/` を使い、どちらも見つからない場合だけ `/offline.html` にフォールバックします。本文のメッセージは `useMessageFeed()` がチャンネル直下の最新ページを IndexedDB の控えから復元します。RC の coverage は live の変更で失われるため、ライブラリ単独のオフライン復元は諦め、BASE の `feedCache` を interim として維持しています（#2456 の settle-local で置き換えます）。未送信の投稿は控えに保存しません（[設計文書](../docs/offline-windowed-messages.md)）。
 
 - `src/components/offline/OfflineProvider.tsx` が起動時に名前空間を決めて DB を開き、その DB を使うコレクションを `CollectionsProvider` 経由で子へ渡します。dev / preview は固定ユーザー、OIDC は解決済みの現在ユーザー、解決前やオフラインは最後に使ったユーザーの名前空間を使います（`src/lib/offline/identity.ts`）。オンラインで本人を確認できない場合は前ユーザーのキャッシュを開きません。
 - DB は `@tanstack/browser-db-sqlite-persistence` の wa-sqlite + OPFS で、ユーザーごとに物理的に分けます（ファイル名は `zoo-offline-` 接頭辞と名前空間のハッシュ。wa-sqlite の OPFS VFS は長いファイル名で開けないため id をそのまま使いません）。スキーマ不一致時は `sync-present-reset` で同期します。OPFS / Web Worker が使えない環境ではメモリのみにフォールバックし、アプリは起動します。
 - Service Worker（`public/sw.js`）がアプリシェルと遅延チャンク・フォント・OPFS worker をキャッシュします。オフライン再読み込みでは `/index.html` → `/` の順にキャッシュ済みのシェルを探し、両方なければ `public/offline.html` へフォールバックします（`public/sw.js` の `handleNavigation()` と `refreshNavigation()`）。新しい配備のシェル更新は起動時に一度だけ確認し、入力中のフォームを消さないようにしています。
 - ログアウト時はそのユーザーの DB（`-journal` / `-wal` を含む）と IndexedDB の控えを削除します。削除に失敗しても次回起動で再試行し、別ユーザーのキャッシュを開かないようにします。
-- `pnpm test:e2e:offline` がオフライン再読み込み後のシェルとメッセージ復元、ユーザーごとの DB 分離を確認します。永続化の制御層は Storybook の監査対象外で、`src/components/offline/OfflineProvider.browser.test.tsx` で確認します。
+- `pnpm test:e2e:offline` がオフライン再読み込み後のシェルとメッセージ復元、ユーザーごとの DB 分離を確認します。`src/lib/electric/collections.on-demand-offline.browser.test.tsx` が最新ページの控えからの復元と、Electric で確定した行だけが控えに残ることを確認します。永続化の制御層は Storybook の監査対象外で、`src/components/offline/OfflineProvider.browser.test.tsx` で確認します。
 
 ### 言語設定（i18n）
 
@@ -111,7 +111,7 @@ pnpm test:e2e:i18n    # 本番ビルド + Playwright。バックエンド不要
 
 ## 必要環境
 
-- Nix devShell（Node.js 22 と pnpm を供給）。リポジトリルートで `nix develop`。
+- Nix devShell（Node.js 24 と pnpm を供給）。リポジトリルートで `nix develop`。
 - バックエンド / Electric を動かす場合はルートで `make db-up && make migrate`。
 
 ## セットアップ
@@ -188,6 +188,24 @@ pnpm sync:emojibase
 
 - ユニットテスト（vitest / `src/**/*.test.ts`）… 数値・真偽値の文字列変換（`schema.test.ts`）、timestamp 正規化（`timestamps.test.ts`）、設定解決（`config.test.ts`）、REST アダプタ `{ data, txid }` の注入と剥がし・エラー化（`api/client.test.ts`）、`txid` ハンドシェイク（`txid.test.ts` / `writes.test.ts`）、Shape の URL / ヘッダ / live query（`electric/*.test.ts`）。
 - CI … `.github/workflows/ci-frontend.yaml`。`frontend/**` の変更（`main` への push / PR）で `pnpm check`・`pnpm build`・`pnpm test` を実行します（バックエンドの CI とは別ワークフロー）。
+
+### デザインシステムの lint（`@shadcn/lint`）
+
+`pnpm check`（または `pnpm lint`）は、Oxlint 経由で `@shadcn/lint` の 6 ルールも実行します。設定は `vite.config.ts` の `lint` ブロックにあります。
+
+| ルール                       | 目的                                                   |
+| ---------------------------- | ------------------------------------------------------ |
+| `shadcn/no-restyle`          | `className` で UI コンポーネントの色・形を上書きしない |
+| `shadcn/no-raw-colors`       | テーマに宣言した色トークンを使う                       |
+| `shadcn/no-arbitrary-values` | 任意値よりテーマのスケールを使う                       |
+
+ほかに `no-inline-styles` / `no-unknown-classes` / `require-static-classes` も有効です。エラーには「何を使うべきか」が表示されます。
+
+- 色は `src/styles.css` の `@theme` に宣言したトークン（`brand` / `mention` / `success` / `warning` / `destructive` など）を使う。状態色は既存の意味を保つこと。
+- `Button` の色・形は `variant`（例: `success-solid` / `destructive`）と `shape="circle"`、`size` で表現する。呼び出し側で `className` を足さない。
+- 呼び出し側が責任を持つ項目（例: `Input` のタイポグラフィ、`DialogContent` の余白）は `no-restyle` の `contracts` で許可しています。新しい contract や `allow` を増やすときは、デザイン上の根拠を PR 本文に書く。
+- `src/components/ui/**` はコンポーネント自身が内部スタイルを所有するため、`no-restyle` / `no-arbitrary-values` / `require-static-classes` は対象外です（`no-raw-colors` などは有効）。
+- テスト・Story のハーネス（`*.stories.tsx` / `*.browser.test.tsx` / `src/test/vrt/**` / `e2e/**`）も一部ルールを対象外にしています。
 - スモーク（Playwright / `e2e/smoke.spec.ts`）… 起動 → チャンネル作成 → メッセージ送信 → Electric 反映までを実ブラウザで確認します。`pnpm test` には含めず `pnpm test:e2e` で明示実行します。前提として DB + Electric + バックエンドが必要です。
 
 ```bash

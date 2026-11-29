@@ -13,6 +13,7 @@ vi.mock("../../hooks/useBubbleChat", async () => {
   const { useState } = await import("react");
   const entries: never[] = [];
   return {
+    MAX_BUBBLE_CHAT_LENGTH: 1000,
     useBubbleChat: () => {
       const [content, setContent] = useState("");
       return {

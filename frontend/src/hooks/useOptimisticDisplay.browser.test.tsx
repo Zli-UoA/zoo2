@@ -78,8 +78,8 @@ it("renders pending reactions and replies immediately and rolls both back withou
   });
   const deleted = reactions.delete("own");
   const writes = [
-    reply.isPersisted.promise.catch(() => undefined),
-    deleted.isPersisted.promise.catch(() => undefined),
+    reply.when("settled").catch(() => undefined),
+    deleted.when("settled").catch(() => undefined),
   ];
   await waitFor(() =>
     expect(screen.getByTestId("display")).toHaveTextContent("11 replies, 1 reactions, peer"),

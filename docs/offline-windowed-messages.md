@@ -46,21 +46,33 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
 - 永続化するコレクション: `channels` / `users` / `channel_user` / `notifications` / `messages`（チャンネル単位）。
   リアクションは今回永続化しない（オフラインでは非表示）。
 - `schemaVersion` は `OFFLINE_SCHEMA_VERSION`（`lib/offline/schema.ts`）。スキーマ不一致は `sync-present-reset` で古いキャッシュを破棄し、Electric から取り直す。
-- `channels` / `users` / `channel_user` / `notifications` は eager の同期で、`initialRender: { strategy: "network-first", networkTimeoutMs: 2000 }` により、
-  ネットワークより先に復元済みの行を描画できる。**`messages` は on-demand の同期で、`initialRender` は使えない**
-  （永続化の設定がエラーにする）。on-demand では、永続化した行は「未認定」として隔離され、新しい subset snapshot でしか
-  使われない（`@tanstack/electric-db-collection` の仕様）。そのため、**オフラインで再読み込みしても、永続化した `messages` は表示に使えない**。
-- 代わりに、**チャンネルの最新ページ（最大 50 件）の控え**を、ユーザーの名前空間ごとの IndexedDB（`<OPFS の DB 名>.feed`、
-  `lib/offline/feedCache.ts`）に持つ。オンラインでメインの一覧を読み込めたら、1 秒間引いて控える。オフライン（`!isOnline`）と
-  取得失敗（`query.isError`）のときは即座に控えを表示し、オンラインの読み込み中（`navigator.onLine` はサーバーに届かない
-  状態でも真になる）は通常のチャンネル切替で古い控えが一瞬見えるのを防ぐため 1.5 秒待ってから控えへフォールバックする
-  （`useMessageFeed`）。オフラインや失敗で一度控えを表示したあとは、オンライン復帰や再試行の読み込み中でもライブの行
-  （または全件削除など空の確定結果）が届くまで控えを維持する。控えには古いページがないので `hasOlder` は偽で、
-  ライブの行が届くと切り替わる。スレッドの返信は、控えの対象外（オフラインでは出ない）。
-  ログアウト時は、OPFS の DB と一緒に消す（`removeOfflineDatabase`）。
-- OPFS 非対応・初期化失敗・quota 超過時はメモリのみにフォールバックし、アプリは動かす。
-- ログアウト時は該当ユーザーの DB（`-journal` / `-wal` を含む）を削除する。削除に失敗しても
-  ログアウトは続行する（DB はユーザー単位で分離済み）。
+- すべての永続化コレクションに `initialRender: { strategy: "network-first", networkTimeoutMs: 2000 }` を付ける。
+  RC では eager と on-demand の両方が `initialRender` をサポートし、status が復元済み行からの描画を表すため、
+  アプリ側で専用の persisted フラグや控えを持たない（`isPersistedReady` / `persistedStatus` は廃止）。
+- on-demand の `messages` は要求（filter / order / limit）ごとの coverage を持つが、coverage は load が
+  settle した時点の行のキー集合なので、live で新着・削除が届いて窓が変わると失われる。**ライブラリ単独で
+  オフラインを賄うのは諦め、BASE と同じ `feedCache.ts` の最新ページ控えを interim として維持する。**
+  #2456（settle-local）が来たら置き換える。
+- **_interim_（RC 移行用・#2456 到着まで）**: `useMessageFeed` が、通常一覧（`parentId=null`,
+  `MESSAGE_PAGE_SIZE`）の確定済み最新ページを IndexedDB へ控え直す。保存対象は元の messages
+  コレクションの `base` にあり、`$hasPendingWrites` が偽の行だけ（未送信の投稿は除外）。
+  オフライン・取得失敗・応答遅延のときに控えを表示し、この要求のネットワーク応答が届いたら
+  ライブの行（正常な 0 件を含む）へ切り替える。控えと保存は同じキーなので、保存に成功したときだけ
+  置き換わり、失敗したときは旧控えが残る。削除が同期されて 0 件になったときだけ空を反映して消す。
+  初回取得待ちの 0 件では既存の控えを保持する（BASE の `loadedEmpty` 判定）。
+- **_interim_（初回同期ガード）**: `isLoading` は network-first の 2 秒で落ち、保存済み行だけでも ready になる。
+  そのため、キャッシュに無い投稿先を消す判定とキャッチアップの既読境界の確定には `isInitialSyncLoading` を使う。
+  `useInitialNetworkSync` が要求（コレクション＋`parentId`＋`pageSize`）ごとにネットワーク応答を 1 度だけ
+  待って記録する。保存済み行や楽観更新は数えない。on-demand では `subset-end` の where / params / limit
+  を見て照合するため、通常一覧 50 件の同期でキャッチアップ 150 件まで同期済みにはしない。控えの表示終了と
+  既読境界の確定には現在の要求の `demandSynced` を使い、取得失敗はエラー表示に回して同期待ちの解除には
+  使わない。**RC に demand 単位の同期完了フラグが追加されたら `useInitialNetworkSync` を削除する。**
+- ログアウト時は `removeOfflineDatabase` が控え（IndexedDB）と OPFS の両方の削除を試みる。予約済みの保存が
+  消した DB を作り直さないよう、削除の前に `blockFeedCache` で拒否し、名前空間が有効になったら
+  `enableFeedCache` で再開する。どちらかの削除が失敗したら削除待ちの印を残す。
+- ログアウト時は、そのユーザーの OPFS DB（`-journal` / `-wal` を含む）を削除する（`removeOfflineDatabase`）。
+  削除に失敗してもログアウトは続行し、次回起動で再試行する。
+- OPFS 非対応・初期化失敗・quota 超過時はメモリのみにフォールバックし、アプリは動く。その場合は保存行からの復元はできない。
 
 ## Android（Compose）
 
@@ -121,8 +133,11 @@ Android も、メッセージを on-demand の subset snapshot で取る。以�
 ## オフライン UX
 
 - `OfflineBanner` が画面全体にオフライン状態を出す。オンラインに戻ると消える。
-- メッセージ取得が失敗しても、保存済みの行があれば表示を続け、「保存済みの内容を表示しています」と出す。
+- メッセージ取得が失敗しても、保存済みの行があれば表示を続け、`offline.cached`（「保存済みの内容を表示しています」）を出す。
+  RC では ready 後の同期問題は行を隠さず `isSyncError` / `health` に出るため、初回読み込みの失敗 (`isLoadingError`) と
+  ローカル保存の失敗 (`isCrashed`) を分けて表示する。`isError` は使わない。
 - まだ既読位置が取れていない・取得に失敗した場合も、保存済みメッセージは隠さない（未読区切りだけ省略）。
+  キャッシュに無いからといって存在しないとは言わず、covered でない要求は loading のままにする。
 - OIDC でトークンが無い状態のオフライン起動では、IdP にリダイレクトせずアプリを起動して
   保存済みデータを表示する。接続が戻ったら通常のログインへ戻す。
 - composer はオフライン時に無効化し、プレースホルダーで送信不可を伝える。
@@ -157,7 +172,12 @@ INSERT の一意制約違反になり、既存メッセージを成功として�
 
 ## 確認
 
-オフラインのリロードは、ビルド済み app shell を Service Worker が配信する必要があるため、
+`src/lib/electric/collections.on-demand-offline.browser.test.tsx` が、オンラインで読んだ最新ページがオフライン再読み込みで
+控えから復元されること、控えには楽観更新中の行は含めず、Electric の snapshot で確定した行を保存すること、
+オフラインでは `hasOlder` が false で古いページを要求しないことを確認する。通常一覧 50 件の同期でキャッチアップ
+150 件まで同期済みにならないことも、同じファイルのブラウザテストで確認する。
+
+実際のオフラインのリロードは、ビルド済み app shell を Service Worker が配信する必要があるため、
 専用の Playwright 設定で preview を起動して確認する。
 
 ```sh

@@ -44,13 +44,17 @@ function rowsCollection<Row extends object>(
   getKey: (row: Row) => string,
   rows: Row[],
 ) {
-  return createCollection(
+  const collection = createCollection(
     localOnlyCollectionOptions<Row>({
       id: collectionId(label),
       getKey,
       initialData: rows,
     }),
   );
+  // Storybook には Electric の stream が無い。初回同期の待機を即解決して、
+  // 公開プレビューとストーリーテストの両方で「既読にする」等操作を有効にする。
+  Object.assign(collection.utils, { awaitMatch: async () => true });
+  return collection;
 }
 
 function groupBy<Row>(rows: Row[], key: (row: Row) => string): Map<string, Row[]> {

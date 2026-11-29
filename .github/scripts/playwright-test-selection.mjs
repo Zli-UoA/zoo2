@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readChanges, testBaseSha, usesSelectiveTests, workflowChanges } from './test-selection-diff.mjs';
 import { readChangedCases } from './browser-test-selection.mjs';
+import { closeSourceParser } from './source-test-selection.mjs';
 
 const frontend = fileURLToPath(new URL('../../frontend/', import.meta.url));
 export const playwrightSuites = {
@@ -39,7 +40,7 @@ export function playwrightArguments(suite, cases) {
   return args;
 }
 
-export function runPlaywright({ suite, eventName, event, git = execFileSync, run = spawnSync, compiler, log = console.log }) {
+export function runPlaywright({ suite, eventName, event, git = execFileSync, run = spawnSync, log = console.log }) {
   let cases;
   const path = `frontend/e2e/${suite}.spec.ts`;
   if (usesSelectiveTests(eventName)) {
@@ -56,12 +57,13 @@ export function runPlaywright({ suite, eventName, event, git = execFileSync, run
         return !owners || owners.includes(suite);
       });
       if (changes.length === 1 && changes[0].status === 'M' && changes[0].path === path) {
-        cases = readChangedCases(base, path, { git, compiler, requireTitle: false });
+        cases = readChangedCases(base, path, { git, requireTitle: false });
       }
     } catch {
       log('Playwright Test Selection: diff or case analysis unavailable; running full suite');
     }
   }
+  closeSourceParser();
   log(`Playwright Test Selection (${suite}): ${cases?.length ? `cases at lines ${cases.map(c => c.start).join(', ')}` : 'full suite'}`);
   const result = run('pnpm', playwrightArguments(suite, cases), { cwd: frontend, stdio: 'inherit' });
   return result.status ?? 1;

@@ -6,6 +6,21 @@ iPhoneと幅の狭いiPadでは「チャンネル」「DM」「通知」「検�
 iPadの通常幅では切り替えボタン・会話一覧・本文を並べ、縦・横・上下逆向きの表示に対応します。
 REST API と Electric の差分同期で `https://zli.chat` に直接接続します。
 
+投稿とスレッド返信はMFMに対応しています。見出し、太字・斜体・取り消し線、コード、引用、
+リンク、絵文字、数式、入れ子の関数とアニメーションを表示し、入力欄の`$`で関数を補完できます。
+Swiftで構文を解析し、SwiftUIのTextとTextRendererで描画します。数式はSwiftMathと同梱フォントで描画します。
+絵文字画像は既存の共有キャッシュを使い、本文の描画から外部通信は行いません。
+通常のテキストもMFM本文もネイティブ表示で、WebViewやJavaScriptは使いません。
+ダークモード・文字サイズ・「視覚効果を減らす」に追従し、ぼかしはタップで解除できます。
+編集時は元のMFMを保ち、検索・通知の抜粋は従来のテキスト表示です。
+解析結果・描画用テキスト・数式とルビの描画結果を`MessageRenderCache`の上下10件の保持範囲で再利用します。
+本文の編集時は解析から更新し、幅・文字サイズ・テーマ・画像などの変更時は描画用データを更新します。
+保持範囲から外れた表示状態は解放し、チャンネルの投稿データの保存・復元は従来の同期キャッシュを使います。
+対応範囲は[共通のMFM仕様](../docs/mfm.md)を参照してください。
+チャンネル詳細、投稿の長押しメニュー、スレッドの操作メニューから、それぞれのリンクをコピーできます。
+返信のリンクは親スレッドと返信IDを含み、通常のURLとMFMのリンクのどちらからもアプリ内で移動します。
+入力補完は物理キーボードの上下・Enter・Tab・Escでも操作でき、IME変換中はシステムの変換操作を優先します。
+
 この説明は2026-11-21時点のmain（[`285e7c3`](https://github.com/Zli-UoA/zoo2-ios/commit/285e7c34111981e153cd2262bd0eb732e6e6f198)）の実装に基づきます。
 機能の構成は[構成と通信仕様](docs/architecture.md)、認証・通知の設定は[配備資料](docs/native-auth-push.md)にまとめています。
 スクリーンショットと検証結果には、それぞれ記録した時点の日付を記載しています。
@@ -260,14 +275,81 @@ Keychainへ保存し、退出成功後に削除します。通信に失敗した
 音声通話には [stasel/WebRTC](https://github.com/stasel/WebRTC/tree/157.0.0) の配布バイナリを使用し、バージョンを固定しています。
 [ライセンス原文](Sources/Resources/WebRTC-LICENSE.txt) をアプリにも同梱します。
 
+数式には[SwiftMath 1.7.3](https://github.com/mgriebling/SwiftMath/tree/1.7.3)を使用します。
+[ライセンス原文](Sources/Resources/SwiftMath-LICENSE.txt)と、パッケージのフォント・ライセンスを同梱します。
+
 絵文字短縮名のデータにはEmojibaseを使用し、Web版と同じ[ライセンス原文](Sources/Resources/Emojibase-LICENSE.txt)をアプリに同梱します。
+
+## TestFlightへの自動配布
+
+配布元は `Zli-UoA/zoo2` の `release-ios` です。`main` を `release-ios` へfast-forwardで取り込むと、
+Xcode Cloudで `ios/Zoo.xcodeproj` の `Zoo` スキームをReleaseアーカイブし、内部グループ「zli」へ配布します。
+配布準備の前にmainの履歴を取得し、配布対象のコミットがmainに含まれない場合は停止します。
+`main` の更新だけでは配布しません。PR・タグ・定期実行の開始条件は追加しません。
+
+`release-ios` にブランチ保護は追加しません。リポジトリへの書き込み権限を持つユーザーが更新できます。
+2026-11-29にリポジトリ管理者 `ressharu` が「保護しなくていい」と判断した記録に基づく運用です。
+対象は、このブランチからTestFlightの内部グループ「zli」へ配布する経路です。
+更新できる範囲は、リポジトリへの書き込み権限（write・maintain・adminなど）を持つユーザー・チームと、
+その権限で動くトークンやGitHub Appsです。未レビューのコミットのpush、配布元検査スクリプトの書き換え、
+強制push・削除をブランチ保護で防がない運用を、この内部配布の範囲で受け入れます。
+main側のPRレビューと必須チェックを通ったコミットを、通常のpushでfast-forwardします。
+履歴が分岐していたら、強制更新せず原因を確認します。
+
+リポジトリのルートから、次の手順でmainを反映します。
+
+```sh
+git fetch origin main release-ios
+git merge-base --is-ancestor origin/release-ios origin/main
+git push origin origin/main:refs/heads/release-ios
+```
+
+Xcode Cloudの設定はApple側で管理します。接続・保存しただけでは、このリポジトリの未反映の変更は使われません。
+`ios/ci_scripts/ci_post_clone.sh` を `main` に取り込み、その `main` を `release-ios` へマージしてから配布します。
+
+| 設定 | 値 |
+| --- | --- |
+| ワークフロー | release-iosから内部テスト配信 |
+| リポジトリ | `https://github.com/Zli-UoA/zoo2.git` |
+| プロジェクト | `ios/Zoo.xcodeproj` |
+| 自動開始 | Branch Changesの `release-ios` のみ。ファイルパスによる絞り込みなし |
+| 手動開始の対象 | `release-ios` のみ |
+| アーカイブ | iOS、`Zoo`、Release、TestFlight内部テスト用 |
+| 完了後の処理 | TestFlightの内部グループ「zli」へ配布 |
+| ビルド番号 | Xcode Cloudが採番。既存の同じアプリバージョンの番号より大きい値を使用 |
+
+2026-11-29に上記のワークフローを保存し、自動開始・手動開始とも `release-ios` のみで、
+配布先が内部グループ「zli」であることを確認しました。TestFlightには1.0（30）があるため、Cloudの次のビルド番号を31へ変更しました。
+スクリプトはローカルで実行し、Rust 1.99.0による両iOSターゲットのXCFramework生成と、
+Xcode 27.2でのアプリ・通知拡張・通話表示拡張・WatchアプリのReleaseアーカイブ（署名なし）が成功しています。
+Cloud上の署名・アップロード・配布は、スクリプトの反映後に確認します。
+ローカルMacにはNixがないため、`nix develop .#ios` の起動とツールの実行はGitHub ActionsのmacOSランナーで検証し、成功しました。
+GitHub Actionsの[iOSビルド環境の検証](../.github/workflows/ci-ios.yaml)では、macOSの一時ランナーで
+同じ開発シェルを起動し、ツールの実行・固定Rust版・両iOSターゲットの存在を確認します。
+さらにCloudと共通の `ios/Scripts/prepare-cloud-build.sh` を実行し、Homebrewのrustupによる準備から
+実機・シミュレーター向けXCFramework生成まで確認します。配布元の判定は、通常・浅いcloneと不正な配布元のテストで確認します。
+このCIは暗号コアとFFIクレートの変更でも実行します。
+
+clone後のスクリプトは、配布元を検査した後、共通の準備スクリプトで `rust-toolchain.toml` の固定版RustとiOS向けターゲットをrustupで用意し、
+既存の `ios/Scripts/build-crypto-xcframework.sh` で `ZooCrypto` を生成します。
+Xcode Cloudは管理者権限を使えないため、Nixのインストールは行いません。
+ローカルの `nix develop .#ios` でも同じRustとターゲット、およびrustupを利用できます。
+追跡済みのXcodeプロジェクトと `Package.resolved` を使い、Cloud側では再生成しません。
+署名とアップロードはXcode Cloudが行うため、GitHub Actionsへの署名鍵・APIキー登録は不要です。
+
+配布先の確認はApp Store ConnectのTestFlightで行います。アーカイブ成功だけでは配布完了としません。
+輸出コンプライアンスの確認待ちなどで止まった場合は、Apple側の表示を確認して必要な手続きを行います。
+暗号化の申告を省くために `ITSAppUsesNonExemptEncryption` を変更しません。
+
+仕様はAppleの[カスタムビルドスクリプト](https://developer.apple.com/documentation/xcode/writing-custom-build-scripts)、
+[依存の準備](https://developer.apple.com/documentation/xcode/making-dependencies-available-to-xcode-cloud)、
+[TestFlightへの配布](https://developer.apple.com/documentation/xcode/distributing-your-xcode-cloud-builds-through-testflight)を参照してください。
 
 ## 移行元でのTestFlight配布記録
 
 以下のXcode Cloudの記録は移行元の `Zli-UoA/zoo2-ios` に対するものです。
-コードの取り込みだけでは接続先は変わりません。zoo2から配布するには、App Store Connectで
-接続リポジトリと `ios/Zoo.xcodeproj`、配布対象のブランチを設定し、配布を確認する必要があります。
-移行先にはXcode Cloudの製品接続用manifestを含めていません。
+コードの取り込みだけでは接続先は変わらず、移行時点ではzoo2への接続は未設定でした。
+2026-11-29に追加したzoo2用の設定は、前節を参照してください。同日にXcodeが生成した製品接続用manifestも追加しています。
 移行元のXcode Cloud設定の変更や配布は行っていません。
 
 2026-11-21に移行元のXcode Cloudの配布起点を`release`へ変更しました。
@@ -294,7 +376,7 @@ git merge-base --is-ancestor 67bda878fb012bdc829fa8de6d1aef4816c62773 HEAD
 移行元のIssue・PR、未マージのブランチ、GitHub Secrets・Variables、Xcode Cloudの接続設定は
 この取り込みの対象に含めていません。移行元リポジトリはそのまま残しています。
 IssueテンプレートとPRのチェックはzoo2の共通設定を使います。
-iOS専用のGitHub Actions、`Scripts/IssueWebhook`、`Scripts/TestFlight`、Xcode Cloudの製品接続用manifestは移行先から削除しました。
+iOS専用のGitHub Actions、`Scripts/IssueWebhook`、`Scripts/TestFlight`、Xcode Cloudの製品接続用manifestは、移行時に移行先から削除しました。
 削除前のコードは元のコミット履歴に残っています。移行元のActions・常駐自動化は変更していません。
 
 ## 検証
