@@ -1306,9 +1306,9 @@ private fun Timeline(
                             Text(sentLabel, color = colors.secondary, fontSize = metadataTextSize,
                                 modifier = Modifier.semantics { hideFromAccessibility() })
                         } else if (sending && entry.retryDelivery != null) {
-                            Text("届いたかを確認できませんでした", color = colors.secondary, fontSize = metadataTextSize,
+                            Text(androidLabel("android.message.deliveryUnknown", "届いたかを確認できませんでした"), color = colors.secondary, fontSize = metadataTextSize,
                                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                            TextAction("確認し直す", colors, icon = UiIcon.Refresh, click = entry.retryDelivery)
+                            TextAction(androidLabel("android.message.recheckDelivery", "確認し直す"), colors, icon = UiIcon.Refresh, click = entry.retryDelivery)
                         } else if (entry.delivery == EntryDelivery.Failed) {
                             Text("送信を確認できませんでした", color = colors.secondary, fontSize = metadataTextSize,
                                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })

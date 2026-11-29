@@ -677,8 +677,10 @@ internal fun ConnectedScreens(
     val joinedChannelIds = remember(memberships, session.config.userId) {
         memberships.filter { it.text("user_id") == session.config.userId }.mapTo(mutableSetOf()) { it.text("channel_id") }
     }
-    LaunchedEffect(state, channels.isNotEmpty(), env.online, joinedChannelIds, channelId) {
-        if (channels.isNotEmpty()) state.restorePendingSends(joinedChannelIds)
+    // 参加情報は、端末に保存した前回の分ではなく、今回の接続で同期し終えたものだけで「届いていない」を決める。
+    val membershipSynced by session.repo.members.initialSyncReady.collectAsState()
+    LaunchedEffect(state, channels.isNotEmpty(), env.online, joinedChannelIds, membershipSynced, channelId) {
+        if (channels.isNotEmpty()) state.restorePendingSends(joinedChannelIds, membershipSynced)
     }
     // 参加中のスレッド。チャンネル一覧を表示している間だけ、開いたときと 60 秒ごとに取り直す（iOS と同じ）。
     val showingChannels = screen is AndroidScreen.Channels && env.online && env.visible

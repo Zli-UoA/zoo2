@@ -158,6 +158,16 @@ internal class AndroidPlatform(
         accountInput.edit().remove(PendingSendPrefix + id).apply()
     }
 
+    /** 送信の開始。入力欄の下書きを消すのと送信待ちの本文を残すのを 1 回で書く（途中で終了しても、どちらかが残る）。 */
+    fun moveDraftToPendingSend(draftKey: String, id: String, value: JsonObject) {
+        accountInput.edit().remove("draft:$draftKey").putString(PendingSendPrefix + id, value.toString()).apply()
+    }
+
+    /** 「下書きに戻す」。送信待ちの本文を消すのと下書きに書くのを 1 回で書く（同じ本文が両方に残らない）。 */
+    fun movePendingSendToDraft(id: String, draftKey: String, text: String) {
+        accountInput.edit().remove(PendingSendPrefix + id).putString("draft:$draftKey", text).apply()
+    }
+
     fun readPendingSends(): Map<String, JsonObject> = accountInput.all.mapNotNull { (key, value) ->
         if (!key.startsWith(PendingSendPrefix)) null else pendingSend(value)?.let { key.removePrefix(PendingSendPrefix) to it }
     }.toMap()
