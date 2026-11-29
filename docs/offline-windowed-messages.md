@@ -5,7 +5,7 @@
 - チャンネルを開いたとき、新しい方から 50 件だけを初期表示し、上スクロールで古い方へ 1 ページずつ広げる。
 - **メッセージ本体は、いま見ている範囲だけ**を端末に同期する（全件を同期しない）。Slack から取り込んだ数万件の履歴があるチャンネルでも、メッセージの初回の同期は 1 ページ（約 30 KB）で済む。
   ただし `message_reactions` はチャンネル全件を eager に同期し（`useChannelReactions`）、添付も `display_data` を持たない行があれば購読する。メッセージ本体と同じ範囲にはなっていない。
-- 一度同期したチャンネル・メッセージを端末（OPFS）に保存し、オフラインでも表示する。メッセージは、各チャンネルの最新ページの控え（IndexedDB）で表示する（下の「永続化」を参照）。
+- 一度同期したチャンネル・メッセージを端末（OPFS）に保存し、オフラインでも表示する。メッセージは on-demand の永続化と要求ごとの coverage で復元する（下の「永続化」を参照）。
 - Service Worker で静的 app shell を配信し、オフラインでリロードしてもアプリを起動する。
 
 書き込みのオフライン対応（outbox）は、バックエンドの冪等性が不足しているため今回は実装しない（後述）。
@@ -46,21 +46,21 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
 - 永続化するコレクション: `channels` / `users` / `channel_user` / `notifications` / `messages`（チャンネル単位）。
   リアクションは今回永続化しない（オフラインでは非表示）。
 - `schemaVersion` は `OFFLINE_SCHEMA_VERSION`（`lib/offline/schema.ts`）。スキーマ不一致は `sync-present-reset` で古いキャッシュを破棄し、Electric から取り直す。
-- `channels` / `users` / `channel_user` / `notifications` は eager の同期で、`initialRender: { strategy: "network-first", networkTimeoutMs: 2000 }` により、
-  ネットワークより先に復元済みの行を描画できる。**`messages` は on-demand の同期で、`initialRender` は使えない**
-  （永続化の設定がエラーにする）。on-demand では、永続化した行は「未認定」として隔離され、新しい subset snapshot でしか
-  使われない（`@tanstack/electric-db-collection` の仕様）。そのため、**オフラインで再読み込みしても、永続化した `messages` は表示に使えない**。
-- 代わりに、**チャンネルの最新ページ（最大 50 件）の控え**を、ユーザーの名前空間ごとの IndexedDB（`<OPFS の DB 名>.feed`、
-  `lib/offline/feedCache.ts`）に持つ。オンラインでメインの一覧を読み込めたら、1 秒間引いて控える。オフライン（`!isOnline`）と
-  取得失敗（`query.isError`）のときは即座に控えを表示し、オンラインの読み込み中（`navigator.onLine` はサーバーに届かない
-  状態でも真になる）は通常のチャンネル切替で古い控えが一瞬見えるのを防ぐため 1.5 秒待ってから控えへフォールバックする
-  （`useMessageFeed`）。オフラインや失敗で一度控えを表示したあとは、オンライン復帰や再試行の読み込み中でもライブの行
-  （または全件削除など空の確定結果）が届くまで控えを維持する。控えには古いページがないので `hasOlder` は偽で、
-  ライブの行が届くと切り替わる。スレッドの返信は、控えの対象外（オフラインでは出ない）。
-  ログアウト時は、OPFS の DB と一緒に消す（`removeOfflineDatabase`）。
-- OPFS 非対応・初期化失敗・quota 超過時はメモリのみにフォールバックし、アプリは動かす。
-- ログアウト時は該当ユーザーの DB（`-journal` / `-wal` を含む）を削除する。削除に失敗しても
-  ログアウトは続行する（DB はユーザー単位で分離済み）。
+- すべての永続化コレクションに `initialRender: { strategy: "network-first", networkTimeoutMs: 2000 }` を付ける。
+  RC では eager と on-demand の両方が `initialRender` をサポートし、status が復元済み行からの描画を表すため、
+  アプリ側で専用の persisted フラグや控えを持たない（`isPersistedReady` / `persistedStatus` は廃止）。
+- **on-demand のオフラインは、要求（filter / order / limit）ごとの coverage で決まる。** オンラインでその要求の load が
+  settle して行が SQLite に保存されると、その要求は covered になる。オフラインでは covered な要求の load が保存行から
+  settle し、`isReady` になってメッセージが出る。ネットワークは裏で続き、届いた行が保存行を置き換える。
+  covered でない要求（未読の古いページ、まだ読んでいないスレッドの返信、初めて開いた要求など）はオフラインでは
+  loading のままで、空の結果を「存在しない」と扱わない（`isInitialSyncLoading` 相当のガード）。
+- coverage は次の場合に失われる：行が窓から出入り・削除された、snapshot や Electric の must-refetch で truncate された、
+  scoped recovery が起きた、保存行数が要求の settle 時より減った。もう一度オンラインで load すれば、また covered になる。
+  マルチタブ coordinator を使うと on-demand の load は SQLite から settle しないが、本リポジトリは single-process
+  coordinator（既定）なので問題ない。
+- ログアウト時は、そのユーザーの OPFS DB（`-journal` / `-wal` を含む）を削除する（`removeOfflineDatabase`）。
+  削除に失敗してもログアウトは続行し、次回起動で再試行する。
+- OPFS 非対応・初期化失敗・quota 超過時はメモリのみにフォールバックし、アプリは動く。その場合は保存行からの復元はできない。
 
 ## Android（Compose）
 
@@ -121,8 +121,11 @@ Android も、メッセージを on-demand の subset snapshot で取る。以�
 ## オフライン UX
 
 - `OfflineBanner` が画面全体にオフライン状態を出す。オンラインに戻ると消える。
-- メッセージ取得が失敗しても、保存済みの行があれば表示を続け、「保存済みの内容を表示しています」と出す。
+- メッセージ取得が失敗しても、保存済みの行があれば表示を続け、`offline.cached`（「保存済みの内容を表示しています」）を出す。
+  RC では ready 後の同期問題は行を隠さず `isSyncError` / `health` に出るため、初回読み込みの失敗 (`isLoadingError`) と
+  ローカル保存の失敗 (`isCrashed`) を分けて表示する。`isError` は使わない。
 - まだ既読位置が取れていない・取得に失敗した場合も、保存済みメッセージは隠さない（未読区切りだけ省略）。
+  キャッシュに無いからといって存在しないとは言わず、covered でない要求は loading のままにする。
 - OIDC でトークンが無い状態のオフライン起動では、IdP にリダイレクトせずアプリを起動して
   保存済みデータを表示する。接続が戻ったら通常のログインへ戻す。
 - composer はオフライン時に無効化し、プレースホルダーで送信不可を伝える。
@@ -157,7 +160,10 @@ INSERT の一意制約違反になり、既存メッセージを成功として�
 
 ## 確認
 
-オフラインのリロードは、ビルド済み app shell を Service Worker が配信する必要があるため、
+`src/lib/electric/collections.on-demand-offline.browser.test.tsx` が、オンラインで最新ページを読んで coverage を確定させた後に
+通信を止めてコレクションを作り直すと保存済みメッセージが出ることと、limit が違う未読の要求は loading のままであることを確認する。
+
+実際のオフラインのリロードは、ビルド済み app shell を Service Worker が配信する必要があるため、
 専用の Playwright 設定で preview を起動して確認する。
 
 ```sh

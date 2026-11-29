@@ -33,7 +33,8 @@ vi.mock("../../../hooks/useRealtime", () => ({
   useMessageReactions: () => ({
     data: mocks.reactionsData,
     isLoading: mocks.reactionsLoading,
-    isError: mocks.reactionsError,
+    isLoadingError: mocks.reactionsError,
+    isCrashed: false,
   }),
 }));
 vi.mock("../../../lib/electric/collections-context", () => ({

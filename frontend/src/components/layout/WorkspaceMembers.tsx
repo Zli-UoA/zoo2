@@ -101,7 +101,7 @@ export function WorkspaceMembers() {
         aria-label={t("members.search")}
       />
       {loading || usersQuery.isLoading ? <p role="status">{t("common.loading")}</p> : null}
-      {(error && !target) || usersQuery.isError ? (
+      {(error && !target) || usersQuery.isLoadingError || usersQuery.isCrashed ? (
         <div role="alert" className="flex items-center gap-3 text-sm text-destructive">
           {error || t("members.loadError")}
           <Button variant="outline" onClick={() => setRevision((value) => value + 1)}>

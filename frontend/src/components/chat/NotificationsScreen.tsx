@@ -17,7 +17,8 @@ import { NotificationCard, type NotificationPreviewState } from "./notifications
 export function NotificationsScreen() {
   const { t } = useTranslation();
   const { channel, activitypub: apub, entries, markRead, unreadCount } = useUnifiedNotifications();
-  const { isLoading, isError } = channel;
+  const isError = channel.isLoadingError || channel.isCrashed || channel.isSyncError;
+  const isLoading = channel.isLoading;
   const usersQuery = useUsers();
   const channelsQuery = useActiveChannels();
   const users = useMemo(

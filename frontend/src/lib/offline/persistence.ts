@@ -5,7 +5,6 @@ import {
   type PersistedCollectionPersistence,
 } from "@tanstack/browser-db-sqlite-persistence";
 
-import { deleteFeedCache } from "./feedCache";
 import {
   clearPendingOfflineDeletion,
   offlineDatabaseName,
@@ -99,10 +98,24 @@ export async function retryPendingOfflineDeletion(): Promise<void> {
   }
 }
 
+/**
+ * 旧版がチャンネル最新ページの控えに使っていた IndexedDB を消す。
+ * RC への移行で本文はすべて OPFS DB に載るため、名前空間自体はもう使わないが、
+ * 更新前の端末に残った控えをログアウト時に消しておく。
+ */
+async function deleteLegacyFeedCache(namespace: string): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  await new Promise<void>((resolve) => {
+    const request = indexedDB.deleteDatabase(`${offlineDatabaseName(namespace)}.feed`);
+    request.onsuccess = () => resolve();
+    request.onerror = () => resolve();
+    request.onblocked = () => resolve();
+  });
+}
+
 /** ログアウト時に、そのユーザーの DB と関連ファイルを削除する。 */
 export async function removeOfflineDatabase(namespace: string): Promise<void> {
-  // 最新ページの控え (IndexedDB) も、同じ名前空間で消す。
-  await deleteFeedCache(namespace);
+  await deleteLegacyFeedCache(namespace);
   const databaseName = offlineDatabaseName(namespace);
   const opening = handles.get(databaseName);
   handles.delete(databaseName);

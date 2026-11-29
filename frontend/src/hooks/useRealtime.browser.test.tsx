@@ -1,18 +1,16 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { renderHook } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { clearFeedCache, saveFeedCache } from "../lib/offline/feedCache";
 import { useMessageFeed } from "./useRealtime";
 
 const state = vi.hoisted(() => ({
-  isOnline: true,
-  namespace: "realtime-cache-test",
   query: {
     data: [] as Array<Record<string, unknown>>,
     isLoading: true,
-    isError: false,
     isReady: false,
-    isPersistedReady: false,
+    isLoadingError: false,
+    isCrashed: false,
+    isSyncError: false,
     hasNextPage: false,
     isFetchingNextPage: false,
     fetchNextPage: vi.fn(),
@@ -28,13 +26,6 @@ vi.mock("../lib/electric/collections-context", () => ({
   useCollections: () => ({
     messages: () => ({}),
     users: {},
-  }),
-}));
-
-vi.mock("../lib/offline/offline-context", () => ({
-  useOfflineStatus: () => ({
-    isOnline: state.isOnline,
-    namespace: state.namespace,
   }),
 }));
 
@@ -58,127 +49,54 @@ function makeRow(id: string, content: string) {
   };
 }
 
-describe("useMessageFeed feedCache fallback", () => {
-  beforeEach(async () => {
-    state.isOnline = true;
+describe("useMessageFeed", () => {
+  beforeEach(() => {
     state.query = {
       data: [],
       isLoading: true,
-      isError: false,
       isReady: false,
-      isPersistedReady: false,
+      isLoadingError: false,
+      isCrashed: false,
+      isSyncError: false,
       hasNextPage: false,
       isFetchingNextPage: false,
       fetchNextPage: vi.fn(),
     };
-    await clearFeedCache(state.namespace, "c-cache");
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("does not flash stale cached rows while online loading resolves normally", async () => {
-    await saveFeedCache(state.namespace, "c-cache", [makeRow("stale-1", "Old cached row")], 50);
-
-    const { result, rerender } = renderHook(() => useMessageFeed("c-cache"));
-
-    // Wait past IndexedDB read latency (well under the 1500ms stalled-network fallback):
-    await new Promise((resolve) => setTimeout(resolve, 120));
+  it("最初のページが届くまで loading のままにする (保存済みでない要求)", () => {
+    const { result } = renderHook(() => useMessageFeed("c-cache"));
     expect(result.current.data).toEqual([]);
-
-    // Live rows arrive from Electric (returned newest-first before reversing):
-    state.query = {
-      ...state.query,
-      data: [makeRow("live-1", "Fresh live message")],
-      isLoading: false,
-      isReady: true,
-    };
-    rerender();
-
-    expect(result.current.data?.map((row) => row.id)).toEqual(["live-1"]);
+    expect(result.current.isLoading).toBe(true);
+    expect(result.current.isInitialSyncLoading).toBe(true);
+    expect(result.current.hasOlder).toBe(false);
   });
 
-  it("shows cached rows immediately when offline and after the online fallback delay", async () => {
-    await saveFeedCache(state.namespace, "c-cache", [makeRow("stale-1", "Cached offline row")], 50);
-
-    // Offline opens cached rows right away.
-    state.isOnline = false;
-    const offlineHook = renderHook(() => useMessageFeed("c-cache"));
-    await waitFor(() => {
-      expect(offlineHook.result.current.data?.map((row) => row.id)).toEqual(["stale-1"]);
-    });
-    offlineHook.unmount();
-
-    // Online stalled loading eventually falls back after the grace period (1500ms).
-    state.isOnline = true;
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const stalledHook = renderHook(() => useMessageFeed("c-cache"));
-    expect(stalledHook.result.current.data).toEqual([]);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_600);
-    });
-    vi.useRealTimers();
-
-    await waitFor(() => {
-      expect(stalledHook.result.current.data?.map((row) => row.id)).toEqual(["stale-1"]);
-    });
-    stalledHook.unmount();
-  });
-
-  it("preserves already-displayed cache when recovering online or retrying until live rows arrive", async () => {
-    await saveFeedCache(state.namespace, "c-cache", [makeRow("cached-1", "Offline backup")], 50);
-
-    state.isOnline = false;
-    const { result, rerender, unmount } = renderHook(() => useMessageFeed("c-cache"));
-    await waitFor(() => {
-      expect(result.current.data?.map((row) => row.id)).toEqual(["cached-1"]);
-    });
-
-    // Going back online while live rows are still loading must keep the visible backup
-    // rather than dropping back to an empty loading skeleton for 1500ms.
-    state.isOnline = true;
+  it("ライブの行を古い順に出し、loadOlder を渡す", () => {
     state.query = {
       ...state.query,
-      data: [],
-      isLoading: true,
-      isReady: false,
-      isError: false,
-    };
-    rerender();
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    expect(result.current.data?.map((row) => row.id)).toEqual(["cached-1"]);
-
-    // Transitioning through error -> retry keeps the visible backup too.
-    state.query = {
-      ...state.query,
-      data: [],
-      isLoading: false,
-      isError: true,
-    };
-    rerender();
-    expect(result.current.data?.map((row) => row.id)).toEqual(["cached-1"]);
-
-    state.query = {
-      ...state.query,
-      data: [],
-      isLoading: true,
-      isError: false,
-    };
-    rerender();
-    expect(result.current.data?.map((row) => row.id)).toEqual(["cached-1"]);
-
-    // Once live rows arrive, switches cleanly to live rows.
-    state.query = {
-      ...state.query,
-      data: [makeRow("live-recovered", "Recovered live row")],
+      data: [makeRow("newer", "fresh"), makeRow("older", "old")],
       isLoading: false,
       isReady: true,
-      isError: false,
+      hasNextPage: true,
     };
-    rerender();
-    expect(result.current.data?.map((row) => row.id)).toEqual(["live-recovered"]);
-    unmount();
+    const { result } = renderHook(() => useMessageFeed("c-cache"));
+    expect(result.current.data?.map((row) => row.id)).toEqual(["older", "newer"]);
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.hasOlder).toBe(true);
+    expect(result.current.loadOlder).toBe(state.query.fetchNextPage);
+  });
+
+  it("RC の状態フラグをそのまま公開する (isError に依存しない)", () => {
+    state.query = {
+      ...state.query,
+      isLoading: false,
+      isReady: true,
+      isSyncError: true,
+    };
+    const { result } = renderHook(() => useMessageFeed("c-cache"));
+    expect(result.current.isSyncError).toBe(true);
+    expect(result.current.isLoadingError).toBe(false);
+    expect(result.current.isCrashed).toBe(false);
   });
 });

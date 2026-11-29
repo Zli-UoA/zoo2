@@ -41,7 +41,8 @@ vi.mock("../../hooks/useRealtime", () => ({
   useMessageFeed: () => ({
     data: mocks.messages,
     isLoading: mocks.feedLoading,
-    isError: mocks.feedError,
+    isLoadingError: mocks.feedError,
+    isCrashed: false,
     isInitialSyncLoading: false,
     hasOlder: mocks.hasOlder,
     isLoadingOlder: false,
@@ -51,7 +52,8 @@ vi.mock("../../hooks/useRealtime", () => ({
   useMessageReactions: () => ({
     data: mocks.reactions,
     isLoading: mocks.reactionsLoading,
-    isError: mocks.reactionsError,
+    isLoadingError: mocks.reactionsError,
+    isCrashed: false,
   }),
 }));
 vi.mock("../../lib/electric/collections-context", () => ({

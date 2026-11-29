@@ -97,10 +97,14 @@ export function ChannelScreen({
         <div className="flex max-w-sm flex-col items-center gap-3 text-center">
           <p
             className={
-              channelsQuery.isError ? "text-sm text-destructive" : "text-sm text-muted-foreground"
+              channelsQuery.isLoadingError || channelsQuery.isCrashed
+                ? "text-sm text-destructive"
+                : "text-sm text-muted-foreground"
             }
           >
-            {channelsQuery.isError ? t("channels.loadError") : t("channels.notFound")}
+            {channelsQuery.isLoadingError || channelsQuery.isCrashed
+              ? t("channels.loadError")
+              : t("channels.notFound")}
           </p>
           <Button variant="outline" size="sm" onClick={shell.showSidebar}>
             <ArrowLeftIcon />

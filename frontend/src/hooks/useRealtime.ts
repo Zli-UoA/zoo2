@@ -1,14 +1,12 @@
 import { useOptimisticDisplay } from "./useOptimisticDisplay";
 import { eq, isNull, useLiveInfiniteQuery, useLiveQuery } from "@tanstack/react-db";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { createConfiguredApiClient } from "../lib/api/client";
 import { useCollections } from "../lib/electric/collections-context";
 import { messageFeedQuery } from "../lib/electric/messageFeed";
 import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
 import type { ChannelRow, ChannelUserRow } from "../lib/electric/types";
-import { clearFeedCache, loadFeedCache, saveFeedCache } from "../lib/offline/feedCache";
-import { useOfflineStatus } from "../lib/offline/offline-context";
 import type { FeedMessage as FeedRow } from "../components/chat/messages/messageFormat";
 import { canAddChannelMember, canManageChannel } from "./channelPermissions";
 import { useCurrentUser } from "./useCurrentUser";
@@ -16,24 +14,16 @@ import { useCurrentUser } from "./useCurrentUser";
 /** 投稿者名の解決に使うユーザーのうち、本人と共同チャンネルにいるものを購読する。 */
 export function useUsers() {
   const { users } = useCollections();
-  const query = useLiveQuery((q) => q.from({ users }));
-  return {
-    ...query,
-    isLoading: query.isLoading && !(query.isPersistedReady && query.data?.length),
-  };
+  return useLiveQuery((q) => q.from({ users }));
 }
 
 /** 全ユーザーが必要な画面専用。起動時の全件購読を避けるため、ここだけが allUsers Shape を使う。 */
 export function useAllUsers(enabled = true) {
   const { allUsers } = useCollections();
-  const query = useLiveQuery({
+  return useLiveQuery({
     query: (q) => (enabled ? q.from({ users: allUsers }) : undefined),
     queryKey: ["allUsers", enabled, allUsers.id],
   });
-  return {
-    ...query,
-    isLoading: query.isLoading && !(query.isPersistedReady && query.data?.length),
-  };
 }
 
 /** 論理削除されていないチャンネル一覧をチャンネル名の昇順で購読する。 */
@@ -45,13 +35,9 @@ export function useActiveChannels() {
       .where(({ channels }) => isNull(channels.deleted_at))
       .orderBy(({ channels }) => channels.channel_name, "asc"),
   );
-  // 保存済みの一覧を復元できたら、初回のネットワーク同期は裏で続ける。
-  return {
-    ...query,
-    // キャッシュにない対象の不存在判定は初回同期まで保留する。
-    isInitialSyncLoading: query.isLoading,
-    isLoading: query.isLoading && !(query.isPersistedReady && query.data?.length),
-  };
+  // キャッシュにない対象の不存在判定は初回同期まで保留する。
+  // RC の isLoading は initialRender の締め切りを織り込むため、保存済み行での上書きは不要。
+  return { ...query, isInitialSyncLoading: query.isLoading };
 }
 
 export interface MessageFeedOptions {
@@ -67,12 +53,12 @@ export interface MessageFeedOptions {
  *
  * 端末に同期するのは、画面に出す範囲 (新しい方から `MESSAGE_PAGE_SIZE` 件ずつ) だけ。`loadOlder()` で、
  * 1 ページ分、古い方へ範囲を広げる (Electric の subset snapshot で、そのページだけを取る)。`data` は古い順。
+ *
+ * messages は on-demand だが RC の `initialRender` に対応した。オンラインで確定した要求は SQLite の
+ * 保存行から load が settle し、オフライン再読み込みでもその行が表示される。未確定の要求は loading のまま。
  */
-const ONLINE_CACHE_FALLBACK_MS = 1_500;
-
 export function useMessageFeed(channelId: string, options: MessageFeedOptions = {}) {
   const { messages, users } = useCollections();
-  const { isOnline, namespace } = useOfflineStatus();
   const parentId = options.parentId ?? null;
   const query = useLiveInfiniteQuery(
     (q) => messageFeedQuery(q, { messages: messages(channelId), users }, { parentId }),
@@ -80,111 +66,14 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
   );
   // クエリは新しい順。画面は古い順に並べる。
   const oldestFirst = useMemo(() => [...(query.data ?? [])].reverse(), [query.data]);
-
-  // オフラインで再読み込みすると、on-demand のコレクションは保存済みの行を使えない。
-  // 最新ページの控え (IndexedDB) を、オフライン・失敗時、またはオンライン接続が長引いたときだけ代わりに表示する。
-  // オンラインの通常切替で即座に控えを出すと、古い履歴から最新への跳ね返りが見えるため少し待つ。
-  // すでに控えを表示している間のオンライン復帰・再試行では、ライブの行（または空の確定）が届くまで維持する。
-  const cacheable = parentId === null;
-  const live = oldestFirst as FeedRow[];
-  const liveReady = !query.isLoading && live.length > 0;
-  // 正常に取得できた結果が空 (全件が削除された) なら、控えも消す。読み込み中の空やエラーとは区別する。
-  const loadedEmpty =
-    isOnline && !query.isError && query.isReady && !query.isLoading && live.length === 0;
-  const [cached, setCached] = useState<{ channelId: string; rows: FeedRow[] | null } | null>(null);
-  const [fallbackChannelId, setFallbackChannelId] = useState<string | null>(null);
-  const showingCache = cached?.channelId === channelId && cached.rows !== null;
-  const immediateCache =
-    cacheable && !loadedEmpty && live.length === 0 && (!isOnline || query.isError);
-  const waitingOnline =
-    cacheable &&
-    !loadedEmpty &&
-    isOnline &&
-    live.length === 0 &&
-    query.isLoading &&
-    !query.isError &&
-    !showingCache &&
-    fallbackChannelId !== channelId;
-  useEffect(() => {
-    if (!cacheable || live.length > 0 || loadedEmpty) {
-      setFallbackChannelId(null);
-      setCached((prev) => (prev?.channelId === channelId ? null : prev));
-      return;
-    }
-    if (immediateCache) {
-      setFallbackChannelId(channelId);
-      return;
-    }
-    if (!waitingOnline) {
-      if (fallbackChannelId !== channelId) {
-        setFallbackChannelId(null);
-      }
-      return;
-    }
-    const timer = setTimeout(() => setFallbackChannelId(channelId), ONLINE_CACHE_FALLBACK_MS);
-    return () => clearTimeout(timer);
-  }, [
-    cacheable,
-    live.length,
-    loadedEmpty,
-    immediateCache,
-    waitingOnline,
-    fallbackChannelId,
-    channelId,
-  ]);
-  // `navigator.onLine` は、サーバーに届かない状態でも真になる。そのため、オフライン・失敗時だけでなく、
-  // オンラインでも応答が返らないまま待機が続いたときは控えを表示する。
-  // オフライン・失敗で一度控えを表示したら、オンライン復帰中・再試行中も結果が届くまで維持する。
-  const wantCache =
-    cacheable &&
-    live.length === 0 &&
-    !loadedEmpty &&
-    (immediateCache ||
-      ((query.isLoading || !query.isReady) && (fallbackChannelId === channelId || showingCache)));
-  useEffect(() => {
-    if (!wantCache) return;
-    let cancelled = false;
-    void loadFeedCache<FeedRow>(namespace, channelId).then((entry) => {
-      if (!cancelled) setCached({ channelId, rows: entry?.rows ?? null });
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [wantCache, namespace, channelId]);
-  const cachedRows = wantCache && cached?.channelId === channelId ? cached.rows : null;
-
-  // オンラインで読み込めたら、最新ページを控える (書き込みが続くときのために、間引く)。
-  const latest = useRef(live);
-  latest.current = live;
-  useEffect(() => {
-    if (!cacheable || !isOnline || !liveReady) return;
-    const timer = setTimeout(
-      () => void saveFeedCache(namespace, channelId, latest.current, MESSAGE_PAGE_SIZE),
-      1_000,
-    );
-    return () => clearTimeout(timer);
-  }, [cacheable, isOnline, liveReady, namespace, channelId, query.data]);
-
-  useEffect(() => {
-    if (!cacheable || !loadedEmpty) return;
-    const timer = setTimeout(() => void clearFeedCache(namespace, channelId), 1_000);
-    return () => clearTimeout(timer);
-  }, [cacheable, loadedEmpty, namespace, channelId]);
-
-  const data = useOptimisticDisplay(channelId, cachedRows ?? oldestFirst);
-  const fromCache = cachedRows !== null;
+  const data = useOptimisticDisplay(channelId, oldestFirst as FeedRow[]);
   return {
     ...query,
     data,
-    isInitialSyncLoading: query.isLoading && !(fromCache && !isOnline),
-    // オンラインで控えを出している間は、読み込み中のまま (最初のページが届くまで、書き込みを待たせる)。
-    isLoading:
-      query.isLoading &&
-      !(query.isPersistedReady && query.data?.length) &&
-      !(fromCache && !isOnline),
+    // 保存済みでない要求の「存在しない」判定は、同期が終わるまで保留する。
+    isInitialSyncLoading: query.isLoading,
     loadOlder: query.fetchNextPage,
-    // 控えには、古いページがない。
-    hasOlder: fromCache ? false : query.hasNextPage,
+    hasOlder: query.hasNextPage,
     isLoadingOlder: query.isFetchingNextPage,
   };
 }
@@ -197,11 +86,7 @@ export function useChannelMembers(channelId: string | null) {
       ? q.from({ channelUsers }).where(({ channelUsers }) => eq(channelUsers.channel_id, channelId))
       : undefined,
   );
-  return {
-    ...query,
-    isInitialSyncLoading: query.isLoading,
-    isLoading: query.isLoading && !(query.isPersistedReady && query.data?.length),
-  };
+  return { ...query, isInitialSyncLoading: query.isLoading };
 }
 
 /** チャンネル内のメッセージへのリアクションを購読する。 */
@@ -303,8 +188,7 @@ export function useMyChannelMemberships(): MyChannelMemberships {
     joinedChannelIds,
     hasCurrentUser: currentUserId !== null,
     isInitialSyncLoading: membershipsQuery.isLoading,
-    isLoading:
-      membershipsQuery.isLoading && !(membershipsQuery.isPersistedReady && memberships.length),
+    isLoading: membershipsQuery.isLoading,
   };
 }
 
@@ -376,6 +260,6 @@ export function useChannelAccess(channel: ChannelRow | null): ChannelAccess {
       !!channel?.is_private &&
       (currentUserLoading || (!isMember && membersQuery.isInitialSyncLoading)),
     isSyncing: currentUserLoading || membersQuery.isInitialSyncLoading,
-    isError: membersQuery.isError,
+    isError: membersQuery.isLoadingError || membersQuery.isCrashed || membersQuery.isSyncError,
   };
 }

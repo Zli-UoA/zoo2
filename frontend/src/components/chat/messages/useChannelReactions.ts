@@ -69,7 +69,11 @@ export function useChannelReactions({
   );
 
   const canReact =
-    !readOnly && !!currentUserId && !reactionsQuery.isLoading && !reactionsQuery.isError;
+    !readOnly &&
+    !!currentUserId &&
+    !reactionsQuery.isLoading &&
+    !reactionsQuery.isLoadingError &&
+    !reactionsQuery.isCrashed;
 
   const isBlocked = useCallback(
     (messageId: string) => {
@@ -179,7 +183,7 @@ export function useChannelReactions({
     kitchenCatalog,
     canReact,
     isLoading: reactionsQuery.isLoading,
-    isError: reactionsQuery.isError,
+    isError: reactionsQuery.isLoadingError || reactionsQuery.isCrashed,
     reactionMessageId,
     openReactionPicker,
     closeReactionPicker,

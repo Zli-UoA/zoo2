@@ -100,9 +100,9 @@ it.each([true, false])(
       },
     );
     try {
-      // メッセージは on-demand (画面の範囲だけを subset snapshot で取る) で、`initialRender` は使えない。
-      // 永続化された行の再描画は、on-demand では、管理されたキャッシュ (managed target) 経由になり、このテストの
-      // 偽のアダプターでは再現できない。ブラウザーのテストで確認する (docs/offline-windowed-messages.md)。
+      // メッセージは on-demand (画面の範囲だけを subset snapshot で取る)。RC では on-demand も
+      // `initialRender` に対応するが、要求ごとの coverage はスキーマをまたぐため、この偽アダプターでは
+      // 再現できない。coverage の挙動はブラウザーのテストで確認する (docs/offline-windowed-messages.md)。
       expect(messages.config.syncMode).toBe("on-demand");
       await waitFor(
         () => {
@@ -111,14 +111,15 @@ it.each([true, false])(
             result.current.users,
             result.current.members,
           ]) {
-            expect(query.isPersistedReady).toBe(true);
+            // RC では保存済み行から ready になるのは network-first の締め切り (2 秒) のあと。
+            expect(query.isReady).toBe(cached);
             expect(query.isLoading).toBe(!cached);
           }
-          expect(result.current.channels.isInitialSyncLoading).toBe(true);
+          expect(result.current.channels.isInitialSyncLoading).toBe(!cached);
           expect(result.current.pins.loading).toBe(!cached);
           expect(result.current.pins.isPinned(channel.id)).toBe(cached);
         },
-        { timeout: 1_000 },
+        { timeout: 5_000 },
       );
     } finally {
       unmount();

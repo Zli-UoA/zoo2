@@ -1,0 +1,179 @@
+import { renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { afterEach, expect, it, vi } from "vite-plus/test";
+
+import { useMessageFeed } from "../../hooks/useRealtime";
+import { resolveConfig } from "../config";
+import { openOfflinePersistence, removeOfflineDatabase } from "../offline/persistence";
+import { forgetCollections, getCollections, type CollectionsBundle } from "./collections";
+import { CollectionsProvider } from "./collections-context";
+import { MESSAGE_PAGE_SIZE } from "./messageOrder";
+
+const channelId = "offline-coverage-channel";
+const total = MESSAGE_PAGE_SIZE + 4;
+const pad = (n: number) => String(n).padStart(4, "0");
+const rows = Array.from({ length: total }, (_, index) => {
+  const n = index + 1;
+  return {
+    id: `msg-${pad(n)}`,
+    user_id: "u1",
+    channel_id: channelId,
+    content: `message ${n}`,
+    parent_id: null as string | null,
+    created_at: `2026-01-01 00:${String(Math.floor(n / 60)).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}.000`,
+    updated_at: null,
+    deleted_at: null,
+    display_data: '{"emojis":{},"attachments":[],"reactions":[],"reply_count":0}',
+    message_kind: "message",
+    broadcast: "false",
+    apub: "false",
+  };
+});
+
+const state = { online: true };
+
+/** subset snapshot は、要求された最新ページだけを返す。オフラインでは応答しない。 */
+function shapeFetch(online: typeof state) {
+  return vi.fn<typeof fetch>((input, init) => {
+    const url = new URL(typeof input === "string" ? input : (input as Request).url);
+    const hang = () =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      });
+    const live = url.searchParams.get("live") === "true" || url.searchParams.has("live_sse");
+    if (live) return hang();
+    if (!online.online) return hang();
+    if (!url.pathname.endsWith("/messages")) {
+      const users = url.pathname.endsWith("/users")
+        ? Object.fromEntries(
+            Object.entries({ id: "u1", user_name: "alice", display_name: "Alice" }).map(
+              ([key, value]) => [key, String(value)],
+            ),
+          )
+        : null;
+      return Promise.resolve(
+        new Response(
+          JSON.stringify([
+            { headers: { control: "up-to-date" } },
+            ...(users ? [{ key: "u1", value: users, headers: { operation: "insert" } }] : []),
+          ]),
+          {
+            headers: {
+              "content-type": "application/json",
+              "electric-handle": `h-${url.pathname}`,
+              "electric-offset": "0_0",
+              "electric-schema": JSON.stringify({ id: { type: "text" } }),
+            },
+          },
+        ),
+      );
+    }
+    if (!url.searchParams.has("subset__where") && !url.searchParams.has("subset__limit")) {
+      return hang();
+    }
+    const params = JSON.parse(url.searchParams.get("subset__params") ?? "{}") as Record<
+      string,
+      string
+    >;
+    const where = url.searchParams.get("subset__where") ?? "true = true";
+    const bound = /"created_at"\s*(=|<=|<)\s*\$(\d+)/.exec(where);
+    let out = rows.filter((row) => row.deleted_at === null);
+    if (bound) {
+      const value = params[bound[2]!]!;
+      out = out.filter((row) =>
+        bound[1] === "<" ? row.created_at < value : row.created_at <= value,
+      );
+    }
+    out = [...out].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+    const limit = Number(url.searchParams.get("subset__limit") ?? out.length);
+    const data = out.slice(0, limit).map((row) => ({
+      key: row.id,
+      value: Object.fromEntries(
+        Object.entries(row).map(([key, value]) => [key, value === null ? null : String(value)]),
+      ),
+      headers: { operation: "insert", relation: ["public", "messages"] },
+    }));
+    return Promise.resolve(
+      new Response(
+        JSON.stringify({
+          metadata: { xmin: "1", xmax: "1", xip_list: [], snapshot_mark: 1, database_lsn: "1" },
+          data,
+        }),
+        {
+          headers: {
+            "content-type": "application/json",
+            "electric-handle": "h-messages",
+            "electric-offset": "0_0",
+            "electric-schema": JSON.stringify({ id: { type: "text" } }),
+          },
+        },
+      ),
+    );
+  });
+}
+
+function wrapper(bundle: CollectionsBundle) {
+  return ({ children }: { children: ReactNode }) =>
+    createElement(CollectionsProvider, { value: bundle, children });
+}
+
+async function cleanup(bundle: CollectionsBundle) {
+  await Promise.all([
+    bundle.messages(channelId).cleanup({ dependents: true }),
+    bundle.users.cleanup({ dependents: true }),
+  ]);
+}
+
+const namespace = `on-demand-offline-${crypto.randomUUID()}`;
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  forgetCollections(namespace);
+  await removeOfflineDatabase(namespace);
+});
+
+it("保存済みの最新ページはオフライン再読み込みでも settle し、未読の要求は loading のまま", async () => {
+  const handle = await openOfflinePersistence(namespace);
+  state.online = true;
+  vi.stubGlobal("fetch", shapeFetch(state));
+  const config = resolveConfig({
+    DEV: true,
+    VITE_SHAPE_MODE: "proxy",
+    VITE_DEV_USER_ID: "u1",
+  });
+  const bundle = getCollections(config, { persistence: handle.persistence, namespace });
+
+  // オンラインで最新ページを読むと、その要求 (filter/order/limit) が covered になる。
+  const first = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(bundle) });
+  await waitFor(() => expect(first.result.current.data?.length).toBe(MESSAGE_PAGE_SIZE), {
+    timeout: 10_000,
+  });
+  expect(first.result.current.isLoading).toBe(false);
+  first.unmount();
+  await cleanup(bundle);
+  // 永続化の書き込みが SQLite に反映されるのを待つ。
+  await new Promise((resolve) => setTimeout(resolve, 500));
+
+  // リロードを模して、同じ DB からコレクションを作り直し、通信を止める。
+  forgetCollections(namespace);
+  const reloaded = getCollections(config, { persistence: handle.persistence, namespace });
+  state.online = false;
+
+  const offline = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(reloaded) });
+  await waitFor(() => expect(offline.result.current.data?.length).toBe(MESSAGE_PAGE_SIZE), {
+    timeout: 10_000,
+  });
+  expect(offline.result.current.isLoading).toBe(false);
+  expect(offline.result.current.data?.at(-1)?.id).toBe(`msg-${pad(total)}`);
+  offline.unmount();
+
+  // 保存済みの要求と limit が違うものは、オフラインでは coverage が無く loading のまま。
+  const uncovered = renderHook(() => useMessageFeed(channelId, { pageSize: 7 }), {
+    wrapper: wrapper(reloaded),
+  });
+  await new Promise((resolve) => setTimeout(resolve, 2_500));
+  expect(uncovered.result.current.data?.length ?? 0).toBe(0);
+  expect(uncovered.result.current.isLoading).toBe(true);
+  uncovered.unmount();
+  await cleanup(reloaded);
+});

@@ -34,6 +34,7 @@ const fixture = vi.hoisted(() => ({
   }>,
   pinError: null as string | null,
   pinsLoading: false,
+  membershipsLoading: false,
   activeCalls: new Map<string, number>(),
   pinChannel: vi.fn(),
   unpinChannel: vi.fn(),
@@ -44,9 +45,11 @@ const fixture = vi.hoisted(() => ({
 vi.mock("@tanstack/react-db", () => ({
   useLiveQuery: () => ({
     data: fixture.memberships,
-    isLoading: true,
-    isPersistedReady: true,
-    isError: false,
+    isLoading: fixture.membershipsLoading,
+    isReady: true,
+    isLoadingError: false,
+    isCrashed: false,
+    isSyncError: false,
   }),
 }));
 vi.mock("@tanstack/react-router", () => ({
@@ -222,6 +225,7 @@ it("通常の一覧が読み込み中なら保存済みのピンも先に表示�
 });
 
 it("waits for the current user's membership even when other users are cached", () => {
+  fixture.membershipsLoading = true;
   const channel = {
     id: "general",
     channel_name: "general",
@@ -237,6 +241,7 @@ it("waits for the current user's membership even when other users are cached", (
   expect(container.querySelector('[data-slot="skeleton"]')).not.toBeNull();
   expect(screen.queryByText("参加中のチャンネルはありません")).toBeNull();
   fixture.memberships = [...fixture.memberships, { user_id: "me", channel_id: "general" }];
+  fixture.membershipsLoading = false;
   rerender(view());
   expect(screen.getByRole("link", { name: "general" })).toBeTruthy();
   expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
