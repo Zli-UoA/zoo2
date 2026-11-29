@@ -141,10 +141,10 @@ async function withFeedEntry(rows: unknown[], run: () => Promise<void>) {
   }
 }
 
-function makeRow(id: string, content: string) {
+function makeRow(id: string, content: string, rowChannel = channel) {
   return {
     id,
-    channel_id: channel,
+    channel_id: rowChannel,
     user_id: "u1",
     parent_id: null,
     message_kind: "message",
@@ -403,7 +403,7 @@ describe("useMessageFeed", () => {
       });
       const harness = renderHook(() => ({
         feed: useMessageFeed(channel),
-        write: useWriteRunner(),
+        write: useWriteRunner(channel),
       }));
       await act(async () => {
         void harness.result.current.write.run(
@@ -439,7 +439,7 @@ describe("useMessageFeed", () => {
       });
       const harness = renderHook(() => ({
         feed: useMessageFeed(channel),
-        write: useWriteRunner(),
+        write: useWriteRunner(channel),
       }));
       await act(async () => {
         void harness.result.current.write.run(
@@ -461,6 +461,73 @@ describe("useMessageFeed", () => {
           ).toEqual(["a"]),
         { timeout: 3_000 },
       );
+    });
+  });
+
+  it("A の書き込み待ち中でも B の最新ページが控えに保存される", async () => {
+    await withFeedEntry([], async () => {
+      const other = "c-other";
+      state.query = {
+        ...state.query,
+        data: [makeRow("b-fresh", "B の最新本文", other)],
+        isLoading: false,
+        isReady: true,
+      };
+      state.listSynced = true;
+      let settle!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      const harness = renderHook(() => ({
+        aFeed: useMessageFeed(channel),
+        bFeed: useMessageFeed(other),
+        aWrite: useWriteRunner(channel),
+      }));
+      await act(async () => {
+        void harness.result.current.aWrite.run(
+          () => ({ when: () => pending }) as unknown as Transaction,
+        );
+      });
+      expect(harness.result.current.aWrite.isPending).toBe(true);
+      // A の未確定書き込みは A のスコープだけに留まり、B の保存は止めない。
+      await waitFor(
+        () => expect(state.saveCalls.some((call) => call.channelId === other)).toBe(true),
+        { timeout: 3_000 },
+      );
+      expect(state.saveCalls.find((call) => call.channelId === other)?.ids).toEqual(["b-fresh"]);
+      await act(async () => {
+        settle();
+      });
+    });
+  });
+
+  it("A と同じチャンネルの削除待ちでは控えが保持される", async () => {
+    await withFeedEntry([makeRow("only", "body")], async () => {
+      state.query = { ...state.query, data: [], isLoading: false, isReady: true };
+      state.listSynced = true;
+      let settle!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      const harness = renderHook(() => ({
+        feed: useMessageFeed(channel),
+        write: useWriteRunner(channel),
+      }));
+      await act(async () => {
+        void harness.result.current.write.run(
+          () => ({ when: () => pending }) as unknown as Transaction,
+        );
+      });
+      expect(harness.result.current.write.isPending).toBe(true);
+      // 同じチャンネルの削除が確定するまでは、直前の控えを消さない。
+      await new Promise((resolve) => setTimeout(resolve, 1_400));
+      expect(await loadFeedCache(namespace, channel)).not.toBeNull();
+      await act(async () => {
+        settle();
+      });
+      await waitFor(async () => expect(await loadFeedCache(namespace, channel)).toBeNull(), {
+        timeout: 3_000,
+      });
     });
   });
 

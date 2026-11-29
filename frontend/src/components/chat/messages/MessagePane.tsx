@@ -233,7 +233,7 @@ export function MessagePane({
   const commandSuggestions = useChannelCommands(channelId, currentUserId);
   const { isOnline } = useOfflineStatus();
   const typing = useTyping(channelId, null, !readOnly && isMember && !!currentUserId);
-  const { error, errorCause, setError, run, isPending: isWritePending } = useWriteRunner();
+  const { error, errorCause, setError, run, isPending: isWritePending } = useWriteRunner(channelId);
 
   const { threadRootId, openThread, closeThread } = useShell();
   const threadQuery = useThreadFeed(channelId, threadRootId);

@@ -104,7 +104,7 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
   const { isOnline } = useOfflineStatus();
   // 楽観削除の行は live query から消えて 0 件に見える。書き込みが確定するまで
   // 控えの保存・消去と「正常な空応答」の記録を止め、直前の控えを保持する。
-  const isWritePending = useAnyWritePending();
+  const isWritePending = useAnyWritePending(channelId);
   const parentId = options.parentId ?? null;
   const pageSize = options.pageSize ?? MESSAGE_PAGE_SIZE;
   const messageCollection = messages(channelId);
