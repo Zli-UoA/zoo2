@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
@@ -381,6 +382,38 @@ class ConversationScrollTest {
         ui.onNodeWithText("新着").assertIsDisplayed()
         ui.onNodeWithText("末尾へ移動").performClick()
         ui.runOnIdle { assertEquals("e40", reported.lastOrNull()) }
+    }
+
+    @Test
+    fun reopeningFromANotificationDoesNotReuseThePreviousSeenUnreadBoundary() {
+        val reported = mutableListOf<String>()
+        var screen by mutableStateOf<AndroidScreen.Conversation?>(channel.copy(
+            entries = entries.map { if (it.id == "e6") it.copy(unreadDivider = "以前の未読") else it },
+        ))
+        ui.setContent {
+            val holder = rememberSaveableStateHolder()
+            screen?.let { current ->
+                holder.SaveableStateProvider("conversation") {
+                    AndroidScreens(current, false, true, dispatch = {}) { _, _ -> }
+                }
+            }
+        }
+
+        ui.onNodeWithText("以前の未読").assertIsDisplayed()
+        ui.runOnIdle { screen = null }
+        ui.waitForIdle()
+        ui.runOnIdle {
+            screen = channel.copy(
+                entries = entries.map { if (it.id == "e10") it.copy(unreadDivider = "新しい未読") else it },
+                focusMessage = "e40",
+                focusRequest = "notification-e40",
+                onReadThrough = { id -> if (id != null) reported.add(id) },
+            )
+        }
+
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.onNodeWithText("未読へ移動").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(reported.isEmpty()) }
     }
 
     @Test

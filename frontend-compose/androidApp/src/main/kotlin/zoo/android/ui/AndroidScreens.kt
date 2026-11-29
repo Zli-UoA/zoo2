@@ -868,9 +868,9 @@ internal fun ColumnScope.TimelineWithInput(
             dividerTop >= top + headerHeightPx && dividerBottom <= bottom
         }
     } == true
-    var unreadDividerSeen by rememberSaveable(unreadKey) { mutableStateOf(false) }
+    var seenUnreadKey by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(unreadKey, unreadDividerVisible, overlayInput, unreadPositionPending) {
-        if (unreadDividerVisible && !overlayInput && !unreadPositionPending) unreadDividerSeen = true
+        if (unreadDividerVisible && !overlayInput && !unreadPositionPending) seenUnreadKey = unreadKey
     }
     val seekUnread = onUnreadPositioned != null
     val focusPending = focusRequest != null && openedTarget != focusRequest
@@ -965,7 +965,7 @@ internal fun ColumnScope.TimelineWithInput(
     }
     val latestEntry by rememberUpdatedState(entries.lastOrNull())
     val reportReadThrough by rememberUpdatedState(onReadThrough)
-    val reachedUnreadDivider = unreadKey == null || unreadDividerSeen
+    val reachedUnreadDivider = unreadKey == null || seenUnreadKey == unreadKey
     val canReportRead = onReadThrough != null && historyReady && !unreadPositionPending && !seekUnread &&
         !overlayInput && reachedUnreadDivider
     LaunchedEffect(scroll, canReportRead, focusRequest) {
