@@ -899,10 +899,13 @@ class Repository(
 
     fun messages(channelId: String) = table("messages", channelId)
 
+    internal fun canPrefetchChannel(channelId: String): Boolean =
+        synchronize && navigationCacheLimit > 0 && ("messages" to channelId) !in dynamic &&
+            channelId !in recentMessages
+
     suspend fun prefetchChannel(channelId: String, activeChannel: () -> String?) {
         val key = "messages" to channelId
-        if (!synchronize || navigationCacheLimit == 0 || dynamic.containsKey(key) ||
-            recentMessages.containsKey(channelId) || activeChannel() == channelId) return
+        if (!canPrefetchChannel(channelId) || activeChannel() == channelId) return
         val table = messages(channelId)
         try {
             withTimeoutOrNull(12_000) { table.awaitCachedHistory() }

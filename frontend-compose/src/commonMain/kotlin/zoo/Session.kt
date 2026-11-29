@@ -213,9 +213,11 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
     suspend fun prefetchConversations(memberIds: Set<String>) {
         val candidates = recentConversationIds.toList().asReversed() +
             channelReadPositions.filterValues { it.hasUnread }.keys
-        candidates.asSequence().distinct().filter { it != channelId && it in memberIds }.take(3).forEach {
-            repo.prefetchChannel(it) { channelId }
-        }
+        candidates.asSequence().distinct()
+            .filter { it != channelId && it in memberIds && repo.canPrefetchChannel(it) }
+            .take(3).forEach {
+                repo.prefetchChannel(it) { channelId }
+            }
     }
 
     private suspend fun persistChannelReadPositions() {
@@ -237,7 +239,8 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
     var channelReadPositions by mutableStateOf<Map<String, ChannelReadPosition>>(emptyMap())
         private set
     private val channelReadMutex = Mutex()
-    private var hasVerifiedReadPositions = false
+    var hasVerifiedReadPositions by mutableStateOf(false)
+        private set
 
     suspend fun markChannelRead(channelId: String, messageId: String, timestamp: Long) {
         channelReadMutex.withLock {

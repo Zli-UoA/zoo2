@@ -184,6 +184,7 @@ internal sealed interface AndroidScreen {
         val loadingDetail: String? = null,
         val retrySync: (() -> Unit)? = null,
         val unreadPositionPending: Boolean = false,
+        val showPendingHistory: Boolean = false,
         val unreadHistoryIncomplete: Boolean = false,
         val jumpToUnread: (() -> Unit)? = null,
         val onUnreadPositioned: (() -> Unit)? = null,
@@ -475,7 +476,8 @@ private fun RenderAndroidScreen(
                     }
                 }) { headerHeight, headerVisible ->
                     val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
-                    if (screen.unreadHistoryIncomplete) Spacer(Modifier.height(visibleHeaderHeight))
+                    val hasStatusAboveHistory = screen.unreadHistoryIncomplete || screen.retrySync != null
+                    if (hasStatusAboveHistory) Spacer(Modifier.height(visibleHeaderHeight))
                     screen.retrySync?.let { retry ->
                         FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors, retry)
                     }
@@ -486,13 +488,14 @@ private fun RenderAndroidScreen(
                     }
                     TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
                         unreadPositionPending = screen.unreadPositionPending,
+                        showPendingHistory = screen.showPendingHistory,
                         loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
                         jumpToUnread = screen.jumpToUnread,
                         onUnreadPositioned = screen.onUnreadPositioned,
                         onReadThrough = screen.onReadThrough.takeIf { foreground && !screen.unreadHistoryIncomplete },
                         headerMeasured = headerHeight > 0.dp,
-                        topContentPadding = if (screen.unreadHistoryIncomplete) 0.dp else headerHeight,
-                        headerOverlayHeight = if (screen.unreadHistoryIncomplete) 0.dp else visibleHeaderHeight,
+                        topContentPadding = if (hasStatusAboveHistory) 0.dp else headerHeight,
+                        headerOverlayHeight = if (hasStatusAboveHistory) 0.dp else visibleHeaderHeight,
                         loadEarlier = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null)
                 }
             }
@@ -754,6 +757,7 @@ internal fun ColumnScope.TimelineWithInput(
     topContentPadding: Dp = 0.dp,
     headerOverlayHeight: Dp = 0.dp,
     unreadPositionPending: Boolean = false,
+    showPendingHistory: Boolean = false,
     loadingDetail: String? = null,
     jumpToUnread: (() -> Unit)? = null,
     onUnreadPositioned: (() -> Unit)? = null,
@@ -839,7 +843,7 @@ internal fun ColumnScope.TimelineWithInput(
     val waitingForPosition = when {
         !headerMeasured -> true
         focusRequest != null -> focusPending && focusedIndex < 0
-        else -> (unreadPositionPending && !firstLayoutRequested) ||
+        else -> (unreadPositionPending && !showPendingHistory && !firstLayoutRequested) ||
             (restorePending && restoredIndex < 0 && !historyReady && !shouldPositionUnread)
     }
 

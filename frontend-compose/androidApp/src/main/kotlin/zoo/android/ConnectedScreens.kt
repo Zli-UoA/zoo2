@@ -227,8 +227,13 @@ internal fun ConnectedScreens(
     val conversationEntries = rows.filter { it.text("parent_id").isEmpty() }.map { it.text("id") }.toSet()
     val currentReadPosition = session.channelReadPositions[channelId]
     var visitReadPosition by remember(session, channelId) { mutableStateOf<ChannelReadPosition?>(null) }
-    LaunchedEffect(channelId, currentReadPosition) {
-        if (visitReadPosition == null) visitReadPosition = currentReadPosition
+    val readPositionsVerified = session.hasVerifiedReadPositions
+    var visitReadVerified by remember(session, channelId) { mutableStateOf(false) }
+    LaunchedEffect(channelId, currentReadPosition, readPositionsVerified) {
+        if (!visitReadVerified && readPositionsVerified) {
+            visitReadPosition = currentReadPosition
+            visitReadVerified = true
+        }
     }
     val visitRead = visitReadPosition ?: currentReadPosition
     val readBoundary = visitRead?.timestamp
@@ -275,15 +280,14 @@ internal fun ConnectedScreens(
     val unreadHistoryIncomplete = unreadHistoryOutsideWindow
     val mainPageReady = mainPage?.loaded == true
     val historyAvailable = visiblePage?.loaded == true || ordered.isNotEmpty()
-    val awaitingInitialRead = env.online && (member || membershipsLoading) &&
-        currentReadPosition == null && !session.channelReadPositionsChecked
-    val unreadPositionPending = !historyAvailable && !mainPageReady
+    val awaitingInitialRead = env.online && (member || membershipsLoading) && !visitReadVerified
+    val unreadPositionPending = env.online && !unreadPositioned && (!mainPageReady || awaitingInitialRead)
     val canLoadUnreadHistory = channel != null && currentThread == null && env.online && env.visible &&
         focusMessage == null && unreadHistoryOutsideWindow
     var historyRetry by remember(messageTable) { mutableIntStateOf(0) }
     var slowInitialHistory by remember(messageTable, generation, env.online, env.visible, historyRetry) { mutableStateOf(false) }
-    LaunchedEffect(unreadPositionPending, env.online, env.visible, generation, historyRetry) {
-        if (unreadPositionPending && env.online && env.visible) {
+    LaunchedEffect(messageTable, mainPageReady, env.online, env.visible, generation, historyRetry) {
+        if (messageTable != null && !mainPageReady && env.online && env.visible) {
             delay(15_000)
             slowInitialHistory = true
         }
@@ -310,7 +314,7 @@ internal fun ConnectedScreens(
         else -> session.t("threads.loadingDetails.position")
     }
     val unreadId = firstUnreadInWindow.takeUnless {
-        unreadHistoryOutsideWindow(visiblePage, visitHistoryPosition) || awaitingInitialRead
+        unreadHistoryOutsideWindow(visiblePage, visitHistoryPosition)
     }
     val localDay by rememberConversationDay(context)
     val conversationWindow = remember(messages, conversationEntries, rowsById, encrypted, session) {
@@ -663,16 +667,17 @@ internal fun ConnectedScreens(
             loadOlder = pageStates[PageScope.Main]?.let { it.hasOlder && !it.loading } == true,
             historyReady = !env.online || mainPageReady || historyAvailable,
             loadingDetail = loadingDetail,
-            unreadPositionPending = env.online && unreadPositionPending && !messageSyncFailed && !initialMessagePageFailed,
+            unreadPositionPending = unreadPositionPending,
+            showPendingHistory = historyAvailable || messageSyncFailed || initialMessagePageFailed || slowInitialHistory,
             unreadHistoryIncomplete = unreadHistoryIncomplete,
             jumpToUnread = if (canLoadUnreadHistory && !seekOlderUnread) {
                 { unreadPages = 0; unreadHistoryFailed = false; seekOlderUnread = true }
             } else null,
-            onUnreadPositioned = onUnreadPositioned.takeIf { env.online && currentReadPosition != null && !unreadPositioned },
+            onUnreadPositioned = onUnreadPositioned.takeIf { env.online && visitReadVerified && currentReadPosition != null && !unreadPositioned },
             onReadThrough = onReadThrough.takeIf { unreadPositioned },
             retrySync = if (dmSyncDelayed && env.online) {
                 { session.repo.channels.refresh(); session.repo.members.refresh(); dmSyncRetry++ }
-            } else if (env.online && (messageSyncFailed || initialMessagePageFailed || (unreadPositionPending && slowInitialHistory))) {
+            } else if (env.online && (messageSyncFailed || initialMessagePageFailed || (!mainPageReady && slowInitialHistory))) {
                 { historyRetry++; messageTable?.refresh(reconnect = true); Unit }
             } else null)
         channelId != null && channelsLoading -> AndroidScreen.OpeningConversation(
@@ -711,7 +716,7 @@ internal fun ConnectedScreens(
         seekOlderUnread = false
     }
     val readEnabled = screen is AndroidScreen.Conversation && member && env.online &&
-        env.visible && env.focused && currentReadPosition != null && unreadPositioned &&
+        env.visible && env.focused && readPositionsVerified && currentReadPosition != null && unreadPositioned &&
         !unreadPositionPending && !unreadHistoryOutsideWindow && mainPageReady
     LaunchedEffect(session, channelId, messageTable, readEnabled) {
         if (!readEnabled || channelId == null || messageTable == null) return@LaunchedEffect
