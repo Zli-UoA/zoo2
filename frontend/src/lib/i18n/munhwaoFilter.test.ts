@@ -53,6 +53,9 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("답장한메시지", 6, { finalize: true }).value).toBe("회답한통보문");
     expect(applyMunhwaoFilter("연결한서버에 ", 7).value).toBe("련결한봉사기에 ");
     expect(applyMunhwaoFilter("이미지파일 ", 6).value).toBe("화상화일 ");
+    expect(applyMunhwaoFilter("이미지이미지", 6, { finalize: true }).value).toBe("화상화상");
+    expect(applyMunhwaoFilter("이미지이미지이미지 ", 10).value).toBe("화상화상화상 ");
+    expect(applyMunhwaoFilter("자기야자기야 ", 7).value).toBe("동지동지 ");
     expect(applyMunhwaoFilter("메모리카드 ", 6).value).toBe("기억장치카드 ");
     expect(applyMunhwaoFilter("팝업창 ", 4).value).toBe("돌출창 ");
     expect(applyMunhwaoFilter("통보문메시지통보문 ", 10).value).toBe("통보문통보문통보문 ");
@@ -153,12 +156,15 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("로그인버전 ", 6).value).toBe("로그인판본 ");
     expect(applyMunhwaoFilter("도메인버전 ", 6).value).toBe("령역판본 ");
     expect(applyMunhwaoFilter("에어컨버전 ", 6).value).toBe("자동랭풍장치판본 ");
-    expect(applyMunhwaoFilter("비컨서버 ", 5).value).toBe("비컨봉사기 ");
+    expect(applyMunhwaoFilter("에어컨서버 ", 6).value).toBe("자동랭풍장치봉사기 ");
     expect(applyMunhwaoFilter("인버전 ", 4).value).toBe("인버전 ");
     expect(applyMunhwaoFilter("컨버전 ", 4).value).toBe("컨버전 ");
+    expect(applyMunhwaoFilter("데이터컨버전 ", 7).value).toBe("데이터컨버전 ");
     expect(applyMunhwaoFilter("다이버전스 ", 6).value).toBe("다이버전스 ");
+    expect(applyMunhwaoFilter("상승다이버전스 ", 8).value).toBe("상승다이버전스 ");
     expect(applyMunhwaoFilter("옵서버 ", 4).value).toBe("옵서버 ");
     expect(applyMunhwaoFilter("컨서버티브 ", 6).value).toBe("컨서버티브 ");
+    expect(applyMunhwaoFilter("네오컨서버티브 ", 8).value).toBe("네오컨서버티브 ");
   });
 
   it("converts 여자친구 / 남자친구 / 여학생 and enriched Munhwaŏ vocabulary", () => {
@@ -239,6 +245,7 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("금연결심 ", 5).value).toBe("금연결심 ");
     expect(applyMunhwaoFilter("지연동생 ", 5).value).toBe("지연동생 ");
     expect(applyMunhwaoFilter("이미지쳤어 ", 6).value).toBe("이미지쳤어 ");
+    expect(applyMunhwaoFilter("이건 도자기야.", 8).value).toBe("이건 도자기야.");
     expect(applyMunhwaoFilter("양말 ", 3).value).toBe("양말 ");
     expect(applyMunhwaoFilter("전국민 ", 4).value).toBe("전국민 ");
     expect(applyMunhwaoFilter("마이크로소프트 ", 8).value).toBe("마이크로소프트 ");

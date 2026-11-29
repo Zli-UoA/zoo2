@@ -80,7 +80,7 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
     matchInsideCompound: true,
     blockedLeftPrefixes: ["친", "큰", "작은", "사촌"],
   },
-  { source: "자기야", target: "동지", matchInsideCompound: true },
+  { source: "자기야", target: "동지", matchInsideCompound: true, requireLeftBoundary: true },
   { source: "여자친구", target: "녀자동무", matchInsideCompound: true },
   { source: "남자친구", target: "남자동무", matchInsideCompound: true },
   { source: "남친", target: "남자동무", matchInsideCompound: true },
@@ -155,8 +155,7 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
     source: "서버",
     target: "봉사기",
     matchInsideCompound: true,
-    blockedLeftPrefixes: ["옵"],
-    blockedLeftWordPrefixes: ["컨"],
+    blockedLeftPrefixes: ["옵", "컨"],
   },
   {
     source: "파일",
@@ -188,7 +187,8 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
     source: "버전",
     target: "판본",
     matchInsideCompound: true,
-    blockedLeftWordPrefixes: ["컨", "인", "다이"],
+    blockedLeftPrefixes: ["컨", "다이"],
+    blockedLeftWordPrefixes: ["인"],
   },
   { source: "서비스", target: "봉사", matchInsideCompound: true },
   { source: "이미지", target: "화상", matchInsideCompound: true, requireLeftBoundary: true },
@@ -815,12 +815,14 @@ function isEnclosingTokenCompleted(
 function isBlockedByLeftPrefix(
   text: string,
   start: number,
+  cursor: number,
   blockedLeftPrefixes?: readonly string[],
 ): boolean {
   if (!blockedLeftPrefixes || start === 0) return false;
-  return blockedLeftPrefixes.some(
-    (prefix) => start >= prefix.length && text.slice(start - prefix.length, start) === prefix,
-  );
+  return blockedLeftPrefixes.some((prefix) => {
+    const prefixStart = start - prefix.length;
+    return prefixStart >= cursor && prefixStart >= 0 && text.slice(prefixStart, start) === prefix;
+  });
 }
 
 function isBlockedByLeftWordPrefix(
@@ -1094,6 +1096,8 @@ export function applyMunhwaoFilter(
 
   let result = "";
   let cursor = 0;
+  let lastReplacedEnd = -1;
+  let lastReplacedSource: string | null = null;
   let nextCaret = caret;
   let currentCodePoints = maxLength !== undefined ? Array.from(text).length : 0;
 
@@ -1110,8 +1114,9 @@ export function applyMunhwaoFilter(
     const rule = RULE_MAP.get(rawSource);
     if (!rule) continue;
     if (ignoredSources?.has(rule.source)) continue;
+    const continuesSameRule = start === lastReplacedEnd && lastReplacedSource === rule.source;
     if (
-      (!rule.matchInsideCompound || rule.requireLeftBoundary) &&
+      (!rule.matchInsideCompound || (rule.requireLeftBoundary && !continuesSameRule)) &&
       start > 0 &&
       WORD_CHAR_RE.test(text[start - 1]!)
     ) {
@@ -1119,7 +1124,7 @@ export function applyMunhwaoFilter(
       continue;
     }
     if (
-      isBlockedByLeftPrefix(text, start, rule.blockedLeftPrefixes) ||
+      isBlockedByLeftPrefix(text, start, cursor, rule.blockedLeftPrefixes) ||
       isBlockedByLeftWordPrefix(text, start, rule.blockedLeftWordPrefixes) ||
       isBlockedByRightPrefix(text, sourceEnd, rule.blockedRightPrefixes)
     ) {
@@ -1171,6 +1176,8 @@ export function applyMunhwaoFilter(
     });
 
     cursor = totalEnd;
+    lastReplacedEnd = totalEnd;
+    lastReplacedSource = rule.source;
     SOURCE_PATTERN.lastIndex = totalEnd;
   }
 
