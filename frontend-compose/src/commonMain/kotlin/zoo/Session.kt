@@ -226,14 +226,37 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         private set
     private val emojiHistoryLock = Mutex()
 
-    fun updateEmojiHistory(emoji: String? = null) {
+    private var pendingEmojis: List<String>? = null
+    private val emojiQueueKey get() = "recent-emoji-queue:" + JsonArray(listOf(config.apiBaseUrl, config.userId).map(::JsonPrimitive))
+
+    fun updateEmojiHistory(emoji: String? = null, pendingOnly: Boolean = false) {
         scope.launch {
             emojiHistoryLock.withLock {
+                val path = "/api/users/me/recent-emojis"
                 try {
-                    val path = "/api/users/me/recent-emojis"
-                    val values = if (emoji == null) api.request(path)
-                        else api.request(path, "POST", obj("emoji" to emoji)).jsonObject.getValue("data")
-                    recentEmojis = values.jsonArray.map { it.jsonPrimitive.content }
+                    var queue = pendingEmojis ?: platform.readCache(emojiQueueKey)?.let {
+                        json.parseToJsonElement(it).jsonArray.map { item -> item.jsonPrimitive.content }
+                    }.orEmpty()
+                    if (pendingOnly && queue.isEmpty()) return@withLock
+                    suspend fun persist(next: List<String>) {
+                        pendingEmojis = next
+                        platform.writeCache(emojiQueueKey, JsonArray(next.map(::JsonPrimitive)).toString())
+                    }
+                    if (emoji != null) {
+                        queue = (queue.filterNot { it == emoji } + emoji).takeLast(16)
+                        persist(queue)
+                    }
+                    recentEmojis = (queue.asReversed() + recentEmojis).distinct().take(16)
+                    var saved: JsonElement? = null
+                    for ((index, item) in queue.withIndex()) {
+                        try {
+                            saved = api.request(path, "POST", obj("emoji" to item)).jsonObject.getValue("data")
+                        } catch (e: ApiException) {
+                            if (e.status != 400) throw e
+                        }
+                        persist(queue.drop(index + 1))
+                    }
+                    recentEmojis = (saved ?: api.request(path)).jsonArray.map { it.jsonPrimitive.content }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -461,6 +484,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
                 else "sidebar"
         }
         if (next.online && (reconnect || !old.online || (!old.visible && next.visible))) {
+            updateEmojiHistory(pendingOnly = true)
             networkRevision++
             repo.refresh(reconnect = true)
         }

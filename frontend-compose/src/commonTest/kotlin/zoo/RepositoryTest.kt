@@ -50,6 +50,48 @@ private class FakePlatform : Platform {
 @OptIn(ExperimentalCoroutinesApi::class)
 class RepositoryTest {
     @Test
+    fun offlineEmojiSelectionsAreRetriedInOrderForTheirAccount() = runTest {
+        val platform = FakePlatform()
+        var offline = true
+        val writes = mutableListOf<String>()
+        fun session(userId: String): Session {
+            val http = HttpClient(MockEngine) {
+                engine {
+                    dispatcher = StandardTestDispatcher(testScheduler)
+                    addHandler { request ->
+                        if (request.url.encodedPath != "/api/users/me/recent-emojis") awaitCancellation()
+                        if (offline) respond("{}", HttpStatusCode.ServiceUnavailable)
+                        else if (request.method == HttpMethod.Post) {
+                            val item = json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject.getValue("emoji").jsonPrimitive.content
+                            writes += item
+                            respond(obj("data" to JsonArray(writes.asReversed().map(::JsonPrimitive))).toString())
+                        } else respond("[]")
+                    }
+                }
+            }
+            return Session(Repository(Config("https://zoo.test", "/shapes", userId, false), platform, http, backgroundScope), backgroundScope, Environment())
+        }
+        val first = session("alice")
+        first.updateEmojiHistory("👍")
+        first.updateEmojiHistory("🎉")
+        runCurrent()
+        assertEquals(listOf("🎉", "👍"), first.recentEmojis)
+        first.close()
+        offline = false
+        val other = session("bob")
+        other.updateEmojiHistory(pendingOnly = true)
+        runCurrent()
+        assertTrue(writes.isEmpty())
+        other.close()
+        val restored = session("alice")
+        restored.updateEmojiHistory(pendingOnly = true)
+        runCurrent()
+        assertEquals(listOf("👍", "🎉"), writes)
+        assertEquals(listOf("🎉", "👍"), restored.recentEmojis)
+        restored.close()
+    }
+
+    @Test
     fun freshNotificationContextRestoresLinkDespiteAnEmptyCachedPreview() = runTest {
         val pendingWrite = CompletableDeferred<Unit>()
         var contextResponse = """{"message":{"id":"message"},"reactions":[]}"""

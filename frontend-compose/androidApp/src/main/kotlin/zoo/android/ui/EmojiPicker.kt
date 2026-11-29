@@ -31,6 +31,7 @@ internal data class EmojiChoice(
 
 internal class KitchenChoices(
     val components: List<EmojiChoice>,
+    val pair: (String, String) -> EmojiChoice? = { _, _ -> null },
     val combinations: (EmojiChoice) -> List<EmojiChoice>,
 )
 
@@ -75,7 +76,7 @@ internal fun EmojiPicker(
     unicode: List<EmojiChoice>,
     custom: List<EmojiChoice>,
     recent: List<String> = emptyList(),
-    recentKitchen: List<EmojiChoice> = emptyList(),
+    recentKitchen: Map<String, EmojiChoice> = emptyMap(),
     recentCategory: String = "最近使った絵文字",
     customLoading: Boolean = false,
     customError: Boolean = false,
@@ -99,8 +100,8 @@ internal fun EmojiPicker(
         }
     }
     val recentChoices = remember(recent, unicode, custom, recentKitchen) {
-        val catalog = (unicode + custom + recentKitchen).associateBy { it.value }
-        recent.mapNotNull(catalog::get)
+        val catalog = (unicode + custom).associateBy { it.value } + recentKitchen
+        recent.mapNotNull(catalog::get).distinctBy { it.value }
     }
     val choices = remember(tab, unicode, custom, recentChoices, kitchen, first, query) {
         when (tab) {
