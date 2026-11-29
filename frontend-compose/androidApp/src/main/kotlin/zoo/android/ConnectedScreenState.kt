@@ -1797,6 +1797,7 @@ internal class ConnectedScreenState(
 internal fun attachmentViewerType(name: String, declared: String): String {
     val extension = name.trimEnd { it == '.' || it.isWhitespace() }.substringAfterLast('.', "").lowercase()
     val inferred = if (extension == "log") "text/plain" else attachmentType(name, "")
-    val normalized = declared.substringBefore(';').trim().lowercase()
-    return normalized.takeIf { it == inferred } ?: inferred ?: "application/octet-stream"
+    val unknown = "application/octet-stream"
+    return if (inferred == unknown) attachmentType(name, declared) ?: unknown
+        else inferred ?: unknown
 }

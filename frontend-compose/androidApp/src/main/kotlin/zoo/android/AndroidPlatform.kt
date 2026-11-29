@@ -176,7 +176,7 @@ internal class AndroidPlatform(
         previewLock.withLock {
             previewsClosed = true
             previewDirectory.deleteRecursively()
-            previewRoot.listFiles().orEmpty().filter { it.isFile }.forEach { it.delete() }
+            deleteLegacyPreviewFiles(previewRoot)
         }
         files.clear()
     }
@@ -451,6 +451,7 @@ internal class AndroidPlatform(
         val target = withContext(Dispatchers.IO) {
             previewLock.withLock {
                 check(!previewsClosed)
+                deleteLegacyPreviewFiles(previewRoot)
                 val directory = previewDirectory.apply { mkdirs() }
                 // Share only user-selected files, retaining at most 64 MiB in the private cache.
                 val existing = directory.listFiles().orEmpty().sortedBy { it.lastModified() }.toMutableList()
@@ -579,3 +580,7 @@ internal fun fileShareIntent(resolver: android.content.ContentResolver, uri: Uri
         clipData = android.content.ClipData.newUri(resolver, name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
+
+internal fun deleteLegacyPreviewFiles(root: java.io.File) {
+    root.listFiles()?.forEach { if (it.isFile) it.delete() }
+}
