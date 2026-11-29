@@ -171,8 +171,16 @@ private fun IntegrationCard(card: EntryCard, colors: AndroidColors) {
 @Composable
 private fun IntegrationField(field: EntryCardField, colors: AndroidColors, modifier: Modifier) {
     Column(modifier) {
-        if (field.title.isNotBlank()) Text(field.title, color = colors.foreground,
-            fontSize = 14.sp, fontWeight = AndroidWeights.emphasis)
+        val titleUrl = field.url.takeIf { field.value.isBlank() }
+        if (field.title.isNotBlank()) {
+            Text(
+                entryLabel(field.title, titleUrl, colors.link),
+                color = if (titleUrl == null) colors.foreground else colors.link,
+                fontSize = 14.sp,
+                fontWeight = AndroidWeights.emphasis,
+            )
+        }
+        if (field.value.isBlank()) return@Column
         val value = when {
             field.url != null -> entryLabel(field.value, field.url, colors.link)
             field.code -> entryCode(field.value)
