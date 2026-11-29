@@ -48,6 +48,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -219,7 +220,8 @@ internal sealed interface AndroidScreen {
         val loadFailed: Boolean = false, val online: Boolean = true, val loading: Boolean = false,
     ) : AndroidScreen
     data class ChannelSettings(val channel: String, val groups: List<SettingsGroup>, val id: String = channel) : AndroidScreen
-    data class SettingsDetail(val title: String, val groups: List<SettingsGroup>) : AndroidScreen
+    /** [parent] はレールで選択中にするタブ（スレッド設定はチャンネルから開く）。 */
+    data class SettingsDetail(val title: String, val groups: List<SettingsGroup>, val parent: TopPage = TopPage.Settings) : AndroidScreen
     data class EditChannel(
         val title: String,
         val name: String,
@@ -238,6 +240,8 @@ internal sealed interface AndroidScreen {
         val loading: Boolean = false,
         /** 既存の値を読めなかった（編集欄の代わりに、取得エラーと再試行を出す）。 */
         val loadFailed: Boolean = false,
+        /** 既存の値をまだ読めておらず、オフラインのため取得を始めていない。 */
+        val offline: Boolean = false,
         val notice: String? = null,
         /** レールで選ぶ親のタブ。公開プロフィールの編集は設定から開くので [TopPage.Settings]。 */
         val parent: TopPage = TopPage.Channels,
@@ -246,6 +250,8 @@ internal sealed interface AndroidScreen {
         val title: String, val query: String, val results: List<SelectionItem>,
         val submit: String? = null, val canSubmit: Boolean = false, val encryption: Boolean? = null,
         val scopeId: String? = null,
+        /** レールで選択中にするタブ。ホームの「ユーザーを検索」や Bubble の参加者のように、開いた元のタブを渡す。 */
+        val parent: TopPage = TopPage.Channels,
     ) : AndroidScreen
     data class EditEntry(val input: InputState, val original: String? = null) : AndroidScreen
     data class Search(val state: SearchScreenState) : AndroidScreen
@@ -391,7 +397,12 @@ internal fun AndroidScreens(
             recentRoutes = ArrayList(retained)
         }
     }
-    CompositionLocalProvider(LocalHapticFeedback provides if (interaction.haptics) systemHaptics else SilentHaptics) {
+    // 分割表示の左の一覧は、右に開く会話が変わってもスクロール位置を保つ（会話ごとの保存状態の外に置く）。
+    val channelListState = rememberLazyListState()
+    CompositionLocalProvider(
+        LocalHapticFeedback provides if (interaction.haptics) systemHaptics else SilentHaptics,
+        LocalChannelListState provides channelListState,
+    ) {
         val render: @Composable (AndroidScreen) -> Unit = { visibleScreen ->
             pageState.SaveableStateProvider(visibleScreen.routeKey()) {
                 RenderAndroidScreen(visibleScreen, dark, foreground && visibleScreen == screen,
@@ -475,10 +486,11 @@ private fun RenderAndroidScreen(
     val toggle = { id: String, value: Boolean -> dispatch(AndroidUiAction.Toggle(id, value)) }
     val section = top ?: when (screen) {
         is AndroidScreen.Conversation, is AndroidScreen.Thread, is AndroidScreen.OpeningConversation,
-        is AndroidScreen.ChannelSettings, is AndroidScreen.Directory -> TopPage.Channels
+        is AndroidScreen.ChannelSettings -> TopPage.Channels
+        is AndroidScreen.Directory -> screen.parent
         is AndroidScreen.EditChannel -> screen.parent
         is AndroidScreen.Post, is AndroidScreen.Profile, is AndroidScreen.NewPost, is AndroidScreen.PostLoading -> TopPage.Home
-        is AndroidScreen.SettingsDetail -> TopPage.Settings
+        is AndroidScreen.SettingsDetail -> screen.parent
         else -> null
     }
     // 会話・スレッドを開いているとき（と、チャンネル一覧そのもの）だけ、一覧を横に並べる。
@@ -763,10 +775,12 @@ private fun ChannelMenuButton(colors: AndroidColors, dispatch: (AndroidUiAction)
     }
 }
 
+private val LocalChannelListState = staticCompositionLocalOf<LazyListState?> { null }
+
 @Composable
 private fun ChannelPage(screen: AndroidScreen.Channels, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
     PageHeader(androidLabel("channels.title", "チャンネル"), colors) { ChannelMenuButton(colors, dispatch) }
-    val scroll = rememberLazyListState()
+    val scroll = LocalChannelListState.current ?: rememberLazyListState()
     val visibleScroll = if (screen.sections.any { it.channels.isNotEmpty() }) scroll else rememberLazyListState()
     LazyColumn(state = visibleScroll, contentPadding = PaddingValues(vertical = 8.dp)) {
         screen.sections.forEach { section ->

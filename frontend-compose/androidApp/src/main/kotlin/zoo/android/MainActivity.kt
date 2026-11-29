@@ -185,6 +185,8 @@ class MainActivity : ComponentActivity() {
         lifecycle.addObserver(networkLifecycle)
         enableEdgeToEdge()
         receiveLaunchIntent(intent)
+        // 前回のプロセスが PDF の表示中に終わったときの一時ファイル（復号した内容を含みうる）を消す。
+        DocumentPreviewFiles.directory(cacheDir)
         setContent { AndroidApp() }
         // A first draw is queued before any update bookkeeping opens disk-backed stores.
         window.decorView.postOnAnimation {

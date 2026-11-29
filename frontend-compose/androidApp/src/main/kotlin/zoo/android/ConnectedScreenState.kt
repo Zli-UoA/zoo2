@@ -281,12 +281,17 @@ internal class ConnectedScreenState(
         private set
     var publicProfileSaved by mutableStateOf(false)
         private set
+    /** 「再試行」で増やす。取得は画面側の効果がこの値を見て行う（画面を離れると取り消される）。 */
+    var publicProfileAttempt by mutableIntStateOf(0)
+        private set
 
     /** 公開プロフィールの編集を開いたときに読む。編集中の欄は、読み込んだ値で始める。 */
     suspend fun loadPublicProfile() {
         publicProfileFailed = false
         try {
             val profile = app.api.request("/api/activitypub/profile").jsonObject
+            // 編集欄はチャンネルの作成・編集と共用なので、プロフィールの編集を開いている間だけ書き込む。
+            if (overlay != "public-profile") return
             publicProfile = profile
             channelName = profile.text("display_name")
             channelDescription = profile.text("summary")
@@ -1319,7 +1324,10 @@ internal class ConnectedScreenState(
             }
             AndroidUiAction.LoadMoreThreads -> app.scope.launch { joinedThreads.loadMore() }
             AndroidUiAction.RetryThreads -> app.scope.launch { joinedThreads.retry() }
-            AndroidUiAction.RetryPublicProfile -> if (publicProfile == null && publicProfileFailed) request { loadPublicProfile() }
+            AndroidUiAction.RetryPublicProfile -> if (publicProfile == null && publicProfileFailed) {
+                publicProfileFailed = false
+                publicProfileAttempt++
+            }
             is AndroidUiAction.ToggleFileSensitive -> if (draftKey !in encryptedFileKeys) {
                 channelFiles[draftKey]?.items?.firstOrNull { it.file.text("id") == action.id }?.let { it.sensitive = !it.sensitive }
             }
@@ -1518,6 +1526,8 @@ internal class ConnectedScreenState(
                         val sentSummary = channelDescription
                         val saved = app.api.request("/api/activitypub/profile", "PUT",
                             obj("display_name" to sentName, "summary" to sentSummary)).jsonObject
+                        // 応答を待つ間に別の編集画面へ移ったら、共用の編集欄には書き込まない。
+                        if (overlay != "public-profile") return@request
                         publicProfile = saved
                         // 応答を待つ間に書き足した欄は、そのまま残す（保存済みとは出さない）。
                         val unchanged = channelName == sentName && channelDescription == sentSummary

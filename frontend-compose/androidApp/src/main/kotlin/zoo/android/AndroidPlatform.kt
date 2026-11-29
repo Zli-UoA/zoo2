@@ -482,8 +482,10 @@ internal class AndroidPlatform(
     private fun downloadAttachment(url: String, name: String) {
         val absolute = if (url.startsWith('/')) endpoint(base, url) else url
         // ブラウザーに渡す経路は open() の検証（HTTP・HTTPS）に任せる。開発用の HTTP のストレージもここで開ける。
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { open(absolute); return }
-        require(Url(absolute).protocol == URLProtocol.HTTPS)
+        // DownloadManager には HTTPS だけを渡す。開発用の HTTP のストレージは、Android 10 以降でもブラウザーで保存する。
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q || Url(absolute).protocol != URLProtocol.HTTPS) {
+            open(absolute); return
+        }
         val manager = activity.getSystemService(android.app.DownloadManager::class.java)
         // DownloadManager は同じ名前のファイルを上書きしないので、既にある名前なら「report (1).pdf」のように変える。
         val fileName = uniqueFileName(downloadFileName(name), downloadNameTaken(manager))
