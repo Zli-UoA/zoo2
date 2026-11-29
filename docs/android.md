@@ -26,7 +26,8 @@ adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 
 Android ターゲットは `zoo.android=true` で明示的に有効にします。
 フォントはチェックサムを固定して取得・生成し、翻訳辞書は
-`frontend/src/lib/i18n/locales` からビルド時に APK の assets へ取り込みます。
+`frontend/src/lib/i18n/locales` から、翻訳辞書のライセンス表記は
+`frontend/public/licenses`（`ko-kp-dictionary.txt`・`cc-by-sa-2.0-kr.txt`）からビルド時に APK の assets へ取り込みます。
 CI Android はビルド・テスト・lint を実行し、debug APK を artifact に保存します。
 
 ## SIP・DM通話とAndroid Telecom

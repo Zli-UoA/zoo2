@@ -159,7 +159,17 @@ val electricLicense by
         into(layout.buildDirectory.dir("generated/assets/licenses/electric4k"))
     }
 
-tasks.named("preBuild") { dependsOn(electricLicense) }
+val i18nLicenses by
+    tasks.registering(Sync::class) {
+        from("../../frontend/public/licenses") {
+            include("ko-kp-dictionary.txt", "cc-by-sa-2.0-kr.txt")
+        }
+        into(layout.buildDirectory.dir("generated/i18n-licenses/licenses"))
+    }
+
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/i18n-licenses"))
+
+tasks.named("preBuild") { dependsOn(electricLicense, i18nLicenses) }
 
 // Bundle the shared WebRTC engine; SIP and credentials stay on the backend.
 // frontend/build contains media-viewer build tools and is an input of buildMediaPreview.
