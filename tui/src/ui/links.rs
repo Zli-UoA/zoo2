@@ -8,7 +8,7 @@ use ratatui::{
     text::{Line, Span},
 };
 use zoo2_client_core::{
-    links::{self, LinkState, LinkTarget, MessagePreview, PreviewBody},
+    links::{self, LinkState, LinkTarget, PreviewBody},
     store::Store,
     text::sanitize_display,
 };
@@ -117,17 +117,10 @@ pub fn channel_name(channel: &Channel) -> String {
     }
 }
 
-/// 埋め込みに添える日時。「11月23日 16:30」の形で、今年でなければ年も付ける。
-fn timestamp(preview: &MessagePreview) -> String {
-    let Some(time) = local(preview.created_at) else {
-        return String::new();
-    };
-    let format = if time.year() == jiff::Zoned::now().year() {
-        "%-m月%-d日 %H:%M"
-    } else {
-        "%Y年%-m月%-d日 %H:%M"
-    };
-    time.strftime(format).to_string()
+fn timestamp(created_at: jiff::civil::DateTime, today: jiff::civil::Date) -> String {
+    local(created_at)
+        .map(|at| zoo2_client_core::timestamps::message_timestamp(at.datetime(), today))
+        .unwrap_or_default()
 }
 
 pub fn view(state: &LinkState<'_>, store: &Store) -> LinkView {
@@ -197,7 +190,10 @@ pub fn view(state: &LinkState<'_>, store: &Store) -> LinkView {
                     Line::from(vec![
                         Span::styled(author, bold),
                         Span::raw("  "),
-                        Span::styled(timestamp(preview), DIM),
+                        Span::styled(
+                            timestamp(preview.created_at, jiff::Zoned::now().date()),
+                            DIM,
+                        ),
                     ]),
                     note(place),
                 ],
@@ -211,6 +207,22 @@ pub fn view(state: &LinkState<'_>, store: &Store) -> LinkView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_timestamp_uses_the_local_post_date() {
+        use jiff::{civil::date, tz::TimeZone};
+
+        let day = date(2026, 10, 19);
+        let created_at = day
+            .at(19, 18, 0, 0)
+            .to_zoned(TimeZone::system())
+            .unwrap()
+            .with_time_zone(TimeZone::UTC)
+            .datetime();
+        assert_eq!(timestamp(created_at, day), "19:18");
+        assert_eq!(timestamp(created_at, date(2026, 10, 20)), "10/19 19:18");
+        assert_eq!(timestamp(created_at, date(2027, 1, 1)), "2026/10/19 19:18");
+    }
 
     #[test]
     fn parsed_bodies_are_kept_while_draws_use_them() {
