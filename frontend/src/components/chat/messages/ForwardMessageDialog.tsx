@@ -143,6 +143,8 @@ export function ForwardMessageDialog({
       resetBypassed();
       setActiveIndex(0);
       setAnnouncement("");
+    } else {
+      resetBypassed();
     }
   }, [open, source?.id, defaultSelectedId, defaultComment, resetBypassed]);
 
@@ -204,9 +206,11 @@ export function ForwardMessageDialog({
 
   function handleSubmit() {
     if (!selectedDestination || isSubmitting) return;
-    const finalizedComment = finalizeText(comment).trim();
-    resetBypassed();
-    onSubmit(selectedDestination.id, finalizedComment);
+    const finalizedRaw = finalizeText(comment);
+    if (finalizedRaw !== comment) {
+      setComment(finalizedRaw);
+    }
+    onSubmit(selectedDestination.id, finalizedRaw.trim());
   }
 
   return (
