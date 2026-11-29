@@ -546,16 +546,29 @@ internal class AndroidPlatform(
      */
     suspend fun shareFile(bytes: ByteArray, name: String, type: String) {
         require(bytes.size <= 64 * 1024 * 1024)
+        shareInto(bytes.size.toLong(), name, type) { it.writeBytes(bytes) }
+    }
+
+    /** 端末にあるファイルを共有する。中身をヒープに読まず、共有用の場所へストリームで写す（大きな PDF でもメモリを使わない）。 */
+    suspend fun shareFile(source: java.io.File, name: String, type: String) {
+        val size = withContext(Dispatchers.IO) { source.length() }
+        require(size <= 64 * 1024 * 1024)
+        shareInto(size, name, type) { target -> source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } } }
+    }
+
+    private suspend fun shareInto(size: Long, name: String, type: String, write: (java.io.File) -> Unit) {
         val target = withContext(Dispatchers.IO) {
             val directory = java.io.File(activity.cacheDir, "preview-files").apply { mkdirs() }
             // Share only user-selected files, retaining at most 64 MiB in the private cache.
             val existing = directory.listFiles().orEmpty().sortedBy { it.lastModified() }.toMutableList()
             var total = existing.sumOf { it.length() }
-            while (existing.isNotEmpty() && (total + bytes.size > 64 * 1024 * 1024 || existing.first().lastModified() < System.currentTimeMillis() - 86_400_000)) {
+            while (existing.isNotEmpty() && (total + size > 64 * 1024 * 1024 || existing.first().lastModified() < System.currentTimeMillis() - 86_400_000)) {
                 val old = existing.removeAt(0); total -= old.length(); old.delete()
             }
             val safeName = sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))
-            java.io.File(directory, "${UUID.randomUUID()}-$safeName").apply { writeBytes(bytes) }
+            java.io.File(directory, "${UUID.randomUUID()}-$safeName").also { file ->
+                try { write(file) } catch (failure: Throwable) { file.delete(); throw failure }
+            }
         }
         withContext(Dispatchers.Main) {
             val uri = androidx.core.content.FileProvider.getUriForFile(activity, "${activity.packageName}.preview-files", target)
