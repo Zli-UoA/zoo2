@@ -162,7 +162,10 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
     target: "봉사기",
     matchInsideCompound: true,
     blockedLeftPrefixes: ["옵"],
-    blockedCircumfixes: [["컨", "티"]],
+    blockedCircumfixes: [
+      ["컨", "티"],
+      ["컨", "토"],
+    ],
   },
   {
     source: "파일",

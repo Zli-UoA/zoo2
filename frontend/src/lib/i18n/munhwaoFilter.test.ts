@@ -167,6 +167,7 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("옵서버 ", 4).value).toBe("옵서버 ");
     expect(applyMunhwaoFilter("컨서버티브 ", 6).value).toBe("컨서버티브 ");
     expect(applyMunhwaoFilter("네오컨서버티브 ", 8).value).toBe("네오컨서버티브 ");
+    expect(applyMunhwaoFilter("컨서버토리", 5, { finalize: true }).value).toBe("컨서버토리");
   });
 
   it("converts 여자친구 / 남자친구 / 여학생 and enriched Munhwaŏ vocabulary", () => {
