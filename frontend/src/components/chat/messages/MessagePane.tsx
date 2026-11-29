@@ -772,101 +772,104 @@ export function MessagePane({
     setEditingText("");
   }, []);
 
-  const handleSaveEdit = useCallback(async () => {
-    const id = editingId;
-    const content = editingText.trim();
-    if (!id || isArchivedMessage(id) || isUnderDeletedRoot(id) || sendBlocked) {
-      return;
-    }
-    const row =
-      messagesCollection.get(id) ??
-      feed.find((item) => item.id === id) ??
-      (threadRoot?.id === id ? threadRoot : undefined) ??
-      threadReplies.find((item) => item.id === id);
-    const rowAttachments = row?.display_data?.attachments ?? attachmentsByMessage.get(id) ?? [];
-    const allowEmpty =
-      !cryptoDeps && (rowAttachments.length > 0 || (row?.forwarded_message_ids?.length ?? 0) > 0);
-    if (!content && !allowEmpty) {
-      return;
-    }
-    if (cryptoDeps) {
-      const targetRow = messagesCollection.get(id);
-      const decrypted = decryptions.get(id);
-      if (!targetRow || decrypted?.status !== "decrypted" || savingEdit.current) return;
-      // 送れるまで編集中の本文を残す（失敗したら、そのまま直して保存し直せる）。
-      savingEdit.current = true;
-      try {
-        await editEncryptedMessage(cryptoDeps, {
-          channelId,
-          shapeEpoch: membershipEpoch,
-          messageId: id,
-          parentId: targetRow.parent_id,
-          revision: editingRevision + 1,
-          body: content,
-          kind: decrypted.kind,
-          mentions: encryptedMentions(content, usersQuery.data ?? []),
-          // 編集では添付を変えられないので、元の版の添付をそのまま入れる（#364）。
-          attachments: decrypted.attachments,
-        });
-        // 保存中に別のメッセージの編集を始めた、または本文を書き足したら、編集欄を閉じない。
-        if (editingIdRef.current === id && editingTextRef.current.trim() === content) {
-          setEditingId(null);
-          setEditingText("");
-        } else if (editingIdRef.current === id) {
-          // 書き足した本文を保存し直すときは、今送った版の次の版で送る。
-          setEditingRevision(editingRevision + 1);
-        }
-      } catch (cause) {
-        // 応答をなくして保存し直したときは、今の版が自分の送った本文なら済んだものとして扱う。
-        const shown = decryptionsRef.current.get(id);
-        if (editAlreadyApplied(cause, shown, content)) {
+  const handleSaveEdit = useCallback(
+    async (overrideText?: string) => {
+      const id = editingId;
+      const content = (overrideText ?? editingText).trim();
+      if (!id || isArchivedMessage(id) || isUnderDeletedRoot(id) || sendBlocked) {
+        return;
+      }
+      const row =
+        messagesCollection.get(id) ??
+        feed.find((item) => item.id === id) ??
+        (threadRoot?.id === id ? threadRoot : undefined) ??
+        threadReplies.find((item) => item.id === id);
+      const rowAttachments = row?.display_data?.attachments ?? attachmentsByMessage.get(id) ?? [];
+      const allowEmpty =
+        !cryptoDeps && (rowAttachments.length > 0 || (row?.forwarded_message_ids?.length ?? 0) > 0);
+      if (!content && !allowEmpty) {
+        return;
+      }
+      if (cryptoDeps) {
+        const targetRow = messagesCollection.get(id);
+        const decrypted = decryptions.get(id);
+        if (!targetRow || decrypted?.status !== "decrypted" || savingEdit.current) return;
+        // 送れるまで編集中の本文を残す（失敗したら、そのまま直して保存し直せる）。
+        savingEdit.current = true;
+        try {
+          await editEncryptedMessage(cryptoDeps, {
+            channelId,
+            shapeEpoch: membershipEpoch,
+            messageId: id,
+            parentId: targetRow.parent_id,
+            revision: editingRevision + 1,
+            body: content,
+            kind: decrypted.kind,
+            mentions: encryptedMentions(content, usersQuery.data ?? []),
+            // 編集では添付を変えられないので、元の版の添付をそのまま入れる（#364）。
+            attachments: decrypted.attachments,
+          });
+          // 保存中に別のメッセージの編集を始めた、または本文を書き足したら、編集欄を閉じない。
           if (editingIdRef.current === id && editingTextRef.current.trim() === content) {
             setEditingId(null);
             setEditingText("");
-          } else if (editingIdRef.current === id && shown?.status === "decrypted") {
-            setEditingRevision(shown.rowRevision ?? editingRevision + 1);
+          } else if (editingIdRef.current === id) {
+            // 書き足した本文を保存し直すときは、今送った版の次の版で送る。
+            setEditingRevision(editingRevision + 1);
           }
-        } else {
-          reportEncryptedFailure(cause);
+        } catch (cause) {
+          // 応答をなくして保存し直したときは、今の版が自分の送った本文なら済んだものとして扱う。
+          const shown = decryptionsRef.current.get(id);
+          if (editAlreadyApplied(cause, shown, content)) {
+            if (editingIdRef.current === id && editingTextRef.current.trim() === content) {
+              setEditingId(null);
+              setEditingText("");
+            } else if (editingIdRef.current === id && shown?.status === "decrypted") {
+              setEditingRevision(shown.rowRevision ?? editingRevision + 1);
+            }
+          } else {
+            reportEncryptedFailure(cause);
+          }
+        } finally {
+          savingEdit.current = false;
         }
-      } finally {
-        savingEdit.current = false;
+        return;
       }
-      return;
-    }
-    setEditingId(null);
-    setEditingText("");
-    await run(() =>
-      messagesCollection.update(id, (message) => {
-        message.content = content;
-      }),
-    );
-    forgetForwardIds(
-      { apiBaseUrl: config?.apiBaseUrl ?? DEFAULT_CONFIG.apiBaseUrl, currentUserId },
-      [id],
-    );
-  }, [
-    editingId,
-    editingText,
-    editingRevision,
-    run,
-    messagesCollection,
-    feed,
-    threadRoot,
-    threadReplies,
-    attachmentsByMessage,
-    isArchivedMessage,
-    isUnderDeletedRoot,
-    sendBlocked,
-    cryptoDeps,
-    decryptions,
-    channelId,
-    membershipEpoch,
-    usersQuery.data,
-    reportEncryptedFailure,
-    config?.apiBaseUrl,
-    currentUserId,
-  ]);
+      setEditingId(null);
+      setEditingText("");
+      await run(() =>
+        messagesCollection.update(id, (message) => {
+          message.content = content;
+        }),
+      );
+      forgetForwardIds(
+        { apiBaseUrl: config?.apiBaseUrl ?? DEFAULT_CONFIG.apiBaseUrl, currentUserId },
+        [id],
+      );
+    },
+    [
+      editingId,
+      editingText,
+      editingRevision,
+      run,
+      messagesCollection,
+      feed,
+      threadRoot,
+      threadReplies,
+      attachmentsByMessage,
+      isArchivedMessage,
+      isUnderDeletedRoot,
+      sendBlocked,
+      cryptoDeps,
+      decryptions,
+      channelId,
+      membershipEpoch,
+      usersQuery.data,
+      reportEncryptedFailure,
+      config?.apiBaseUrl,
+      currentUserId,
+    ],
+  );
 
   const handleConfirmDelete = useCallback(async () => {
     const id = pendingDeleteId;

@@ -22,6 +22,7 @@ import {
 import { ActivityPubProfile } from "./ActivityPubProfile";
 import { HomeReactionPicker, type ReactionChoice } from "./HomeReactionPicker";
 import { useHomeLive } from "../../hooks/useHomeLive";
+import { useMunhwaoInputFilter } from "../../hooks/useMunhwaoInputFilter";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   homePostSettingsKey,
@@ -199,6 +200,31 @@ function HomeScreenContent({
     startEdit,
     cancelEdit,
   } = usePostEditState();
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const editComposingRef = useRef(false);
+  const {
+    filterInput: filterEditInput,
+    finalizeText: finalizeEditText,
+    resetBypassed: resetEditBypassed,
+  } = useMunhwaoInputFilter(editTextareaRef, {
+    maxLength: 40000,
+    onRestore: setEditText,
+  });
+  useEffect(() => {
+    resetEditBypassed();
+  }, [editingId, resetEditBypassed]);
+  const handleEditTextChange = (
+    element: HTMLTextAreaElement,
+    isComposing: boolean,
+    finalize = false,
+  ) => {
+    if (isComposing) {
+      setEditText(element.value);
+      return;
+    }
+    const filtered = filterEditInput(element.value, element.selectionStart, { finalize });
+    setEditText(filtered.value);
+  };
   const loadControls = useCallback(async () => {
     const results = await Promise.allSettled([
       client.get<typeof federation>("/api/activitypub/status"),
@@ -892,15 +918,17 @@ function HomeScreenContent({
                             onSubmit={(e) => {
                               e.preventDefault();
                               if (editPending) return;
+                              const finalizedEdit = finalizeEditText(editText);
                               setEditPending(true);
                               setEditError(false);
                               void client
                                 .request(`/api/home/${encodeURIComponent(post.id)}`, {
                                   method: "PATCH",
-                                  body: { content: editText },
+                                  body: { content: finalizedEdit },
                                 })
                                 .then(async () => {
                                   window.dispatchEvent(new Event(THREADS_CHANGED));
+                                  resetEditBypassed();
                                   cancelEdit();
                                   await refresh();
                                 })
@@ -909,10 +937,27 @@ function HomeScreenContent({
                             }}
                           >
                             <Textarea
+                              ref={editTextareaRef}
                               aria-label={t("home.edit")}
                               value={editText}
                               disabled={editPending}
-                              onChange={(e) => setEditText(e.target.value)}
+                              onCompositionStart={() => {
+                                editComposingRef.current = true;
+                              }}
+                              onCompositionEnd={(e) => {
+                                editComposingRef.current = false;
+                                handleEditTextChange(e.currentTarget, false);
+                              }}
+                              onChange={(e) => {
+                                const native = e.nativeEvent as Partial<InputEvent>;
+                                const isComposing =
+                                  editComposingRef.current || Boolean(native.isComposing);
+                                handleEditTextChange(
+                                  e.currentTarget,
+                                  isComposing,
+                                  native.inputType === "insertFromPaste",
+                                );
+                              }}
                             />
                             <Button
                               type="submit"
@@ -924,7 +969,14 @@ function HomeScreenContent({
                             >
                               {t("home.save")}
                             </Button>
-                            <Button variant="ghost" disabled={editPending} onClick={cancelEdit}>
+                            <Button
+                              variant="ghost"
+                              disabled={editPending}
+                              onClick={() => {
+                                resetEditBypassed();
+                                cancelEdit();
+                              }}
+                            >
                               {t("common.cancel")}
                             </Button>
                             {editError ? (

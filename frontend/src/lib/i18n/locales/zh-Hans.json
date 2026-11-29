@@ -458,6 +458,13 @@
     "today": "今天",
     "yesterday": "昨天"
   },
+  "munhwaoFilter": {
+    "converted": "已转换为文化语：{{pairs}}",
+    "oppaNotice": "“오빠”仅限用于亲哥哥，已替换为“동지”。",
+    "undo": "撤销",
+    "settingLabel": "文化语自动转换过滤器",
+    "settingDescription": "输入时自动将韩国用语和拼写转换为文化语"
+  },
   "composer": {
     "editorTitle": "编辑消息",
     "expand": "全屏展开编辑器",

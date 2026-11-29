@@ -1,0 +1,273 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  applyMunhwaoFilter,
+  applyMunhwaoUndoState,
+  createMunhwaoUndoState,
+  formatMunhwaoPairs,
+  MUNHWAO_RULES,
+  trackMunhwaoUndoState,
+} from "./munhwaoFilter";
+import { isMunhwaoFilterEnabled, setMunhwaoFilterEnabled } from "./munhwaoFilterPreference";
+
+describe("applyMunhwaoFilter", () => {
+  it("converts iconic 오빠 with the dedicated oppa notice once a boundary is entered", () => {
+    const live = applyMunhwaoFilter("오빠", 2);
+    expect(live.value).toBe("오빠");
+    expect(live.replacements).toHaveLength(0);
+
+    const completed = applyMunhwaoFilter("오빠 ", 3);
+    expect(completed.value).toBe("동지 ");
+    expect(completed.caret).toBe(3);
+    expect(completed.replacements).toEqual([
+      { source: "오빠", target: "동지", notice: "oppa", index: 0, rawStart: 0, rawEnd: 2, end: 2 },
+    ]);
+  });
+
+  it("does not convert 친오빠 because a Hangul syllable precedes 오빠", () => {
+    const result = applyMunhwaoFilter("친오빠 ", 4);
+    expect(result.value).toBe("친오빠 ");
+    expect(result.replacements).toHaveLength(0);
+  });
+
+  it("converts trailing words when finalize is true (paste / submit)", () => {
+    const result = applyMunhwaoFilter("오빠 아이스크림 사줘", 11, { finalize: true });
+    expect(result.value).toBe("동지 얼음보숭이 사줘");
+    expect(result.replacements.map((r) => [r.source, r.target])).toEqual([
+      ["오빠", "동지"],
+      ["아이스크림", "얼음보숭이"],
+    ]);
+
+    const trailing = applyMunhwaoFilter("컴퓨터", 3, { finalize: true });
+    expect(trailing.value).toBe("콤퓨터");
+    expect(trailing.caret).toBe(3);
+  });
+
+  it("automatically adjusts 받침-sensitive Korean particles when final consonant changes", () => {
+    expect(applyMunhwaoFilter("채널을 ", 4).value).toBe("통로를 ");
+    expect(applyMunhwaoFilter("채널과 ", 4).value).toBe("통로와 ");
+    expect(applyMunhwaoFilter("채널로 ", 4).value).toBe("통로로 ");
+    expect(applyMunhwaoFilter("메시지를 ", 5).value).toBe("통보문을 ");
+    expect(applyMunhwaoFilter("메시지로 ", 5).value).toBe("통보문으로 ");
+    expect(applyMunhwaoFilter("메시지다.", 5).value).toBe("통보문이다.");
+    expect(applyMunhwaoFilter("아이스크림이 ", 7).value).toBe("얼음보숭이가 ");
+    expect(applyMunhwaoFilter("아이스크림으로 ", 8).value).toBe("얼음보숭이로 ");
+    expect(applyMunhwaoFilter("아이스크림이에요!", 9).value).toBe("얼음보숭이예요!");
+    expect(applyMunhwaoFilter("주스를 ", 4).value).toBe("과일단물을 ");
+    // ㄹ 받침 takes 로 rather than 으로
+    expect(applyMunhwaoFilter("주스로 ", 4).value).toBe("과일단물로 ");
+    expect(applyMunhwaoFilter("네트워크가 ", 6).value).toBe("통신망이 ");
+    expect(applyMunhwaoFilter("네트워크로 ", 6).value).toBe("통신망으로 ");
+    expect(applyMunhwaoFilter("마이크를 ", 5).value).toBe("미크로폰을 ");
+    expect(applyMunhwaoFilter("남친아!", 4).value).toBe("남자동무야!");
+    expect(applyMunhwaoFilter("오빠야!", 4).value).toBe("동지야!");
+    expect(applyMunhwaoFilter("파일을 ", 4).value).toBe("화일을 ");
+    expect(applyMunhwaoFilter("파일로 ", 4).value).toBe("화일로 ");
+  });
+
+  it("converts verbal/adjectival conjugations for Sino-Korean verbal nouns", () => {
+    expect(applyMunhwaoFilter("서버에 연결했습니다.", 11).value).toBe("봉사기에 련결했습니다.");
+    expect(applyMunhwaoFilter("서버에 연결됩니다.", 10).value).toBe("봉사기에 련결됩니다.");
+    expect(applyMunhwaoFilter("연결됩니까?", 6).value).toBe("련결됩니까?");
+    expect(applyMunhwaoFilter("파일을 다운로드하고 업로드했다.", 18).value).toBe(
+      "화일을 내리적재하고 올리적재했다.",
+    );
+    expect(applyMunhwaoFilter("연락할게요!", 6).value).toBe("련락할게요!");
+    expect(applyMunhwaoFilter("폐기됨 ", 4).value).toBe("페기됨 ");
+  });
+
+  it("preserves invariant particles and plural suffixes", () => {
+    expect(applyMunhwaoFilter("오빠에게 ", 5).value).toBe("동지에게 ");
+    expect(applyMunhwaoFilter("서버에서 ", 5).value).toBe("봉사기에서 ");
+    expect(applyMunhwaoFilter("파일들이 ", 5).value).toBe("화일들이 ");
+    expect(applyMunhwaoFilter("컴퓨터입니다.", 7).value).toBe("콤퓨터입니다.");
+  });
+
+  it("avoids false positives on partial words, homographs, and unrelated compounds", () => {
+    expect(applyMunhwaoFilter("전국민 ", 4).value).toBe("전국민 ");
+    expect(applyMunhwaoFilter("마이크로소프트 ", 8).value).toBe("마이크로소프트 ");
+    expect(applyMunhwaoFilter("자기 자신 ", 6).value).toBe("자기 자신 ");
+    expect(applyMunhwaoFilter("사과를 판다.", 7).value).toBe("사과를 판다.");
+    expect(applyMunhwaoFilter("요리 와 ", 5).value).toBe("요리 와 ");
+    expect(applyMunhwaoFilter("이용 선수 ", 6).value).toBe("이용 선수 ");
+    expect(applyMunhwaoFilter("역사 안에서 ", 7).value).toBe("역사 안에서 ");
+  });
+
+  it("prefers longer dictionary terms over shorter prefixes", () => {
+    expect(applyMunhwaoFilter("마이크로폰을 ", 7).value).toBe("미크로폰을 ");
+    expect(applyMunhwaoFilter("홈페이지가 ", 6).value).toBe("홈페지가 ");
+  });
+
+  it("skips code spans, URLs, mentions, channels, slash commands, and MFM heads", () => {
+    expect(applyMunhwaoFilter("`파일`과 `서버` ", 10).value).toBe("`파일`과 `서버` ");
+    expect(applyMunhwaoFilter("```\n서버 파일 오빠\n```", 17, { finalize: true }).value).toBe(
+      "```\n서버 파일 오빠\n```",
+    );
+    expect(applyMunhwaoFilter("https://example.com/파일/서버 ", 28).value).toBe(
+      "https://example.com/파일/서버 ",
+    );
+    expect(applyMunhwaoFilter("https://ko.wikipedia.org/wiki/문서(서버) ", 39).value).toBe(
+      "https://ko.wikipedia.org/wiki/문서(서버) ",
+    );
+    expect(applyMunhwaoFilter("https://ko.wikipedia.org/wiki/문서（서버） ", 39).value).toBe(
+      "https://ko.wikipedia.org/wiki/문서（서버） ",
+    );
+    expect(applyMunhwaoFilter("（https://example.com/파일） 서버 ", 31).value).toBe(
+      "（https://example.com/파일） 봉사기 ",
+    );
+    expect(
+      applyMunhwaoFilter("[아이스크림](https://ko.wikipedia.org/wiki/문서(서버))", 46, {
+        finalize: true,
+      }).value,
+    ).toBe("[얼음보숭이](https://ko.wikipedia.org/wiki/문서(서버))");
+    expect(applyMunhwaoFilter("@오빠 #채널 （#서버） （@오빠） ", 22).value).toBe(
+      "@오빠 #채널 （#서버） （@오빠） ",
+    );
+    expect(applyMunhwaoFilter("/채널 서버 ", 7).value).toBe("/채널 봉사기 ");
+    expect(applyMunhwaoFilter("$[tada 오빠 ]", 12, { finalize: true }).value).toBe("$[tada 동지 ]");
+  });
+
+  it("skips expanding replacements that would exceed maxLength", () => {
+    const input = `주스 ${"가".repeat(997)}`;
+    expect(Array.from(input).length).toBe(1000);
+    const res = applyMunhwaoFilter(input, input.length, { finalize: true, maxLength: 1000 });
+    expect(res.value).toBe(input);
+    expect(res.replacements).toHaveLength(0);
+
+    // Same-length replacements still apply at maxLength
+    const sameLen = `파일 ${"가".repeat(997)}`;
+    const resSame = applyMunhwaoFilter(sameLen, sameLen.length, {
+      finalize: true,
+      maxLength: 1000,
+    });
+    expect(resSame.value).toBe(`화일 ${"가".repeat(997)}`);
+    expect(resSame.replacements).toHaveLength(1);
+  });
+
+  it("skips sources explicitly listed in ignoredSources (for undo)", () => {
+    const ignored = new Set(["오빠"]);
+    const res = applyMunhwaoFilter("우리 오빠가 아이스크림 ", 13, { ignoredSources: ignored });
+    expect(res.value).toBe("우리 오빠가 얼음보숭이 ");
+    expect(res.replacements.map((r) => r.source)).toEqual(["아이스크림"]);
+  });
+
+  it("keeps caret aligned when replacement changes string length", () => {
+    // "주스 " (len 3) -> "과일단물 " (len 5), delta +2
+    const afterWord = applyMunhwaoFilter("주스 마시자", 3);
+    expect(afterWord.value).toBe("과일단물 마시자");
+    expect(afterWord.caret).toBe(5);
+
+    // Caret before replaced word stays untouched
+    const beforeWord = applyMunhwaoFilter("안녕 주스 ", 2);
+    expect(beforeWord.value).toBe("안녕 과일단물 ");
+    expect(beforeWord.caret).toBe(2);
+
+    // Caret after particle whose length also changes ("메시지로 " -> "통보문으로 ", delta +1)
+    const particleDelta = applyMunhwaoFilter("메시지로 ", 5);
+    expect(particleDelta.value).toBe("통보문으로 ");
+    expect(particleDelta.caret).toBe(6);
+  });
+
+  it("has unique sources, no self-replacements, and is idempotent across all rules", () => {
+    const sources = new Set<string>();
+    for (const rule of MUNHWAO_RULES) {
+      expect(sources.has(rule.source)).toBe(false);
+      sources.add(rule.source);
+      expect(rule.source).not.toBe(rule.target);
+
+      const first = applyMunhwaoFilter(rule.source, rule.source.length, { finalize: true });
+      expect(first.value).toBe(rule.target);
+      expect(first.replacements).toHaveLength(1);
+
+      const second = applyMunhwaoFilter(first.value, first.value.length, { finalize: true });
+      expect(second.value).toBe(first.value);
+      expect(second.replacements).toHaveLength(0);
+    }
+  });
+});
+
+describe("formatMunhwaoPairs", () => {
+  it("deduplicates repeated replacements and truncates after maxPairs", () => {
+    const res = applyMunhwaoFilter("서버 서버 파일 채널 메시지 컴퓨터", 21, { finalize: true });
+    expect(formatMunhwaoPairs(res.replacements)).toBe(
+      "서버 → 봉사기, 파일 → 화일, 채널 → 통로 (+2)",
+    );
+    expect(formatMunhwaoPairs(res.replacements, 5)).toBe(
+      "서버 → 봉사기, 파일 → 화일, 채널 → 통로, 메시지 → 통보문, 컴퓨터 → 콤퓨터",
+    );
+  });
+});
+
+describe("munhwaoFilterPreference", () => {
+  it("defaults to enabled and toggles via setMunhwaoFilterEnabled", () => {
+    expect(isMunhwaoFilterEnabled()).toBe(true);
+    setMunhwaoFilterEnabled(false);
+    expect(isMunhwaoFilterEnabled()).toBe(false);
+    setMunhwaoFilterEnabled(true);
+    expect(isMunhwaoFilterEnabled()).toBe(true);
+  });
+});
+
+describe("tracked Munhwaŏ undo", () => {
+  it("preserves user edits made before or after the converted segment", () => {
+    const initial = createMunhwaoUndoState("주스 ", "과일단물 ")!;
+    expect(applyMunhwaoUndoState(initial, "과일단물 ")).toBe("주스 ");
+    expect(applyMunhwaoUndoState(initial, "과일단물 마시자")).toBe("주스 마시자");
+
+    const prepended = trackMunhwaoUndoState(initial, "오늘 과일단물 ")!;
+    expect(applyMunhwaoUndoState(prepended, "오늘 과일단물 ")).toBe("오늘 주스 ");
+
+    const bothSides = trackMunhwaoUndoState(prepended, "오늘 과일단물 마시자")!;
+    expect(applyMunhwaoUndoState(bothSides, "오늘 과일단물 마시자")).toBe("오늘 주스 마시자");
+  });
+
+  it("invalidates undo when the converted span is deleted even if an identical word exists", () => {
+    const tailRes = applyMunhwaoFilter("동지 오빠 ", 6);
+    const tailState = createMunhwaoUndoState("동지 오빠 ", tailRes.value, tailRes.replacements)!;
+    expect(tailState.start).toBe(3);
+    expect(tailState.end).toBe(5);
+
+    // Deleting the converted second "동지" must NOT revert the pre-existing first "동지"
+    expect(trackMunhwaoUndoState(tailState, "동지  ")).toBeNull();
+    expect(applyMunhwaoUndoState(tailState, "동지  ")).toBeNull();
+
+    // Deleting the converted first "동지 " from "오빠 동지" -> "동지 동지" must NOT revert the second
+    const headRes = applyMunhwaoFilter("오빠 동지", 5, { finalize: true });
+    const headState = createMunhwaoUndoState("오빠 동지", headRes.value, headRes.replacements)!;
+    expect(headState.start).toBe(0);
+    expect(headState.end).toBe(2);
+    expect(trackMunhwaoUndoState(headState, "동지")).toBeNull();
+    expect(applyMunhwaoUndoState(headState, "동지")).toBeNull();
+
+    // Prepending text before the first "동지" shifts the span and still reverts only the second
+    const shifted = trackMunhwaoUndoState(tailState, "안녕 동지 동지 ")!;
+    expect(applyMunhwaoUndoState(shifted, "안녕 동지 동지 ")).toBe("안녕 동지 오빠 ");
+  });
+
+  it("supports undo for character-deleting conversions such as 페이지 → 페지 and 오류 → 오유", () => {
+    const pageRes = applyMunhwaoFilter("페이지", 3, { finalize: true });
+    expect(pageRes.value).toBe("페지");
+    const pageState = createMunhwaoUndoState("페이지", pageRes.value, pageRes.replacements)!;
+    expect(pageState).not.toBeNull();
+    expect(applyMunhwaoUndoState(pageState, "페지")).toBe("페이지");
+    expect(applyMunhwaoUndoState(pageState, "페지 열기")).toBe("페이지 열기");
+
+    const errRes = applyMunhwaoFilter("오류 ", 3);
+    expect(errRes.value).toBe("오유 ");
+    const errState = createMunhwaoUndoState("오류 ", errRes.value, errRes.replacements)!;
+    expect(applyMunhwaoUndoState(errState, "오유 ")).toBe("오류 ");
+  });
+
+  it("excludes unchanged particles from the undo span while keeping adjusted particles", () => {
+    const invRes = applyMunhwaoFilter("서버에서", 4, { finalize: true });
+    expect(invRes.value).toBe("봉사기에서");
+    const invState = createMunhwaoUndoState("서버에서", invRes.value, invRes.replacements)!;
+    const editedParticle = trackMunhwaoUndoState(invState, "봉사기에")!;
+    expect(applyMunhwaoUndoState(editedParticle, "봉사기에")).toBe("서버에");
+
+    const adjRes = applyMunhwaoFilter("채널을 ", 4);
+    expect(adjRes.value).toBe("통로를 ");
+    const adjState = createMunhwaoUndoState("채널을 ", adjRes.value, adjRes.replacements)!;
+    expect(applyMunhwaoUndoState(adjState, "통로를 ")).toBe("채널을 ");
+  });
+});

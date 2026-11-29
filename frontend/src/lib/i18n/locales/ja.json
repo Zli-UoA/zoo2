@@ -458,6 +458,13 @@
     "today": "今日",
     "yesterday": "昨日"
   },
+  "munhwaoFilter": {
+    "converted": "文化語に変換しました: {{pairs}}",
+    "oppaNotice": "「오빠」は実の兄にのみ使えます。「동지」に変換しました。",
+    "undo": "元に戻す",
+    "settingLabel": "文化語自動変換フィルター",
+    "settingDescription": "入力した韓国語表記や用語を文化語へ自動的に変換します"
+  },
   "composer": {
     "editorTitle": "メッセージの編集",
     "expand": "入力欄を全画面に広げる",
