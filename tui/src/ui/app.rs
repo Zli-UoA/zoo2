@@ -2611,9 +2611,20 @@ impl App {
                     if let Some(id) = message_id {
                         self.toggle_reaction(id, emoji);
                     } else {
-                        self.composer.insert_str(&emoji);
+                        if let Some(pair) = emoji.strip_prefix("kitchen:") {
+                            self.composer.insert_str(format!(":kitchen_{pair}:"));
+                        } else {
+                            self.composer.insert_str(&emoji);
+                        }
                         self.touch_typing();
                         let api = self.api.clone();
+                        if !self.current.as_ref().is_some_and(|id| {
+                            self.store.channel(id).is_some()
+                                && !self.channel_encryption(id).treat_as_encrypted()
+                        }) || (self.known_encrypted_unreadable && !self.known_encrypted_loaded)
+                        {
+                            return;
+                        }
                         self.spawn_api("絵文字履歴の保存", async move {
                             api.record_recent_emoji(&emoji).await
                         });
@@ -3821,6 +3832,10 @@ fn send_failure_notice(target: &Target, err: &anyhow::Error) -> String {
 
 /// `thumbsup` や `:thumbsup:` のショートコード、または絵文字そのものを絵文字にする。
 fn resolve_emoji(input: &str) -> Option<String> {
+    if let Some(pair) = input.strip_prefix("kitchen:") {
+        zoo2_client_core::mfm::unicode_shortcode(&format!("kitchen_{pair}"))?;
+        return Some(input.to_owned());
+    }
     zoo2_client_core::mfm::resolve_emoji(input)
 }
 
@@ -4035,6 +4050,15 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("{channel_id} への PATCH が {count} 件届かなかった");
+    }
+
+    #[test]
+    fn accepts_valid_kitchen_history_identifiers() {
+        assert_eq!(
+            resolve_emoji("kitchen:1f431_1f600").as_deref(),
+            Some("kitchen:1f431_1f600")
+        );
+        assert!(resolve_emoji("kitchen:hello_world").is_none());
     }
 
     #[tokio::test]

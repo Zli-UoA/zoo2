@@ -298,6 +298,8 @@ async fn get_recent_emojis(
 #[serde(deny_unknown_fields)]
 struct RecentEmoji {
     emoji: String,
+    #[serde(default)]
+    older: bool,
 }
 
 async fn record_recent_emoji(
@@ -305,16 +307,40 @@ async fn record_recent_emoji(
     user: AuthUser,
     Json(input): Json<RecentEmoji>,
 ) -> Result<Json<ApiResponse<serde_json::Value>>, AppError> {
-    if input.emoji.trim().is_empty()
+    if input.emoji.is_empty()
+        || input.emoji.trim() != input.emoji
         || input.emoji.len() > 256
         || input.emoji.chars().any(char::is_control)
     {
         return Err(AppError::BadRequest("Invalid emoji".into()));
     }
-    let emoji = if input.emoji.starts_with("kitchen:") {
-        crate::validation::normalize_and_validate_emoji(&input.emoji)?
-    } else {
+    let emoji = if let Some(remote) = input.emoji.strip_prefix("apub:") {
+        let valid = remote.split_once(':').is_some_and(|(id, name)| {
+            id.len() == 64
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                && name
+                    .strip_prefix(':')
+                    .and_then(|v| v.strip_suffix(':'))
+                    .is_some_and(|v| {
+                        !v.is_empty()
+                            && v.bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || b"_+-".contains(&c))
+                    })
+        });
+        if !valid {
+            return Err(AppError::BadRequest("Invalid remote emoji".into()));
+        }
         input.emoji
+    } else {
+        let normalized = crate::validation::normalize_and_validate_emoji(&input.emoji)?;
+        // A workspace emoji can have the same name as a Unicode shortcode.
+        if input.emoji.starts_with(':') {
+            input.emoji
+        } else {
+            normalized
+        }
     };
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
@@ -322,9 +348,16 @@ async fn record_recent_emoji(
         &mut tx,
         "INSERT INTO user_recent_emojis (user_id, emojis) VALUES ($1, ARRAY[$2::text])
          ON CONFLICT (user_id) DO UPDATE SET emojis =
-             (EXCLUDED.emojis || array_remove(user_recent_emojis.emojis, $2::text))[1:16]
+             CASE WHEN $3::text = 'older' THEN
+                 CASE WHEN $2::text = ANY(user_recent_emojis.emojis) THEN user_recent_emojis.emojis
+                      ELSE (user_recent_emojis.emojis || EXCLUDED.emojis)[1:16] END
+             ELSE (EXCLUDED.emojis || array_remove(user_recent_emojis.emojis, $2::text))[1:16] END
          RETURNING to_json(emojis)::text",
-        &[&user.id, &emoji],
+        &[
+            &user.id,
+            &emoji,
+            if input.older { "older" } else { "recent" },
+        ],
     )
     .await?;
     let txid = get_current_txid(&mut tx).await?;

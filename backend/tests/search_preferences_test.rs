@@ -159,6 +159,32 @@ async fn emoji_history_is_shared_by_account_and_merges_concurrent_selections() -
         request(&app, "GET", path, &bob, json!(null)).await?.1,
         json!([])
     );
+    for invalid in ["hello", "apub:bad::cat:", "kitchen:hello"] {
+        assert_eq!(
+            request(&app, "POST", path, &alice, json!({"emoji":invalid}))
+                .await?
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    for item in ["🔥", "🎉", "🔥"] {
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                path,
+                &alice,
+                json!({"emoji":item,"older":true})
+            )
+            .await?
+            .0,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(
+        request(&app, "GET", path, &alice, json!(null)).await?.1,
+        json!(["👍", "🎉", "🔥"])
+    );
     for n in 0..18 {
         request(
             &app,

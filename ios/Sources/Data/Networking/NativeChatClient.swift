@@ -318,8 +318,8 @@ struct NativeChatClient: ChatClient, RecentEmojiRemote {
         try await api.get("api/users/me/recent-emojis")
     }
 
-    func recordRecentEmoji(_ emoji: String) async throws -> [String] {
-        try await api.write("api/users/me/recent-emojis", body: ["emoji": .string(emoji)])
+    func recordRecentEmoji(_ emoji: String, older: Bool) async throws -> [String] {
+        try await api.write("api/users/me/recent-emojis", body: ["emoji": .string(emoji), "older": .bool(older)])
     }
 
     func emojis() async throws -> [WorkspaceEmoji] {

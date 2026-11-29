@@ -28,12 +28,14 @@ const tabClassName =
   "flex-1 rounded-md px-3 py-1.5 text-sm font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 data-[active]:bg-background data-[active]:text-foreground data-[active]:shadow-sm";
 
 export function ReactionPicker({
+  recordHistory = true,
   open,
   onOpenChange,
   onSelect,
   purpose = "reaction",
 }: {
   purpose?: "reaction" | "message";
+  recordHistory?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSelect: (emoji: string) => void;
@@ -50,7 +52,7 @@ export function ReactionPicker({
     onOpenChange(nextOpen);
   };
   const select = (emoji: string) => {
-    addRecentEmoji(emoji);
+    if (recordHistory) addRecentEmoji(emoji);
     onSelect(purpose === "message" ? kitchenShortcode(emoji) : emoji);
     changeOpen(false);
   };

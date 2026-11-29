@@ -35,7 +35,13 @@ vi.mock("../../../hooks/useKitchenCatalog", () => ({
   }),
 }));
 
-function Editor({ composing = false }: { composing?: boolean }) {
+function Editor({
+  composing = false,
+  recordHistory = true,
+}: {
+  composing?: boolean;
+  recordHistory?: boolean;
+}) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [value, setValue] = useState("before replace after");
   return (
@@ -47,6 +53,7 @@ function Editor({ composing = false }: { composing?: boolean }) {
         onChange={(e) => setValue(e.target.value)}
       />
       <ComposerEmojiButton
+        recordHistory={recordHistory}
         textareaRef={textareaRef}
         value={value}
         onChange={setValue}
@@ -80,6 +87,20 @@ describe("Kitchen in message bodies", () => {
     expect(rendered.getAttribute("src")).toContain("u1f600_u1f431.png");
     expect(input.selectionStart).toBe("before :kitchen_1f431_1f600:".length);
     await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it("inserts into encrypted drafts without recording the selection", async () => {
+    render(
+      <EmojiHistoryFixture>
+        <Editor recordHistory={false} />
+      </EmojiHistoryFixture>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "絵文字" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Emoji Kitchen" }));
+    fireEvent.load(screen.getByRole("dialog").querySelector("img")!);
+    await userEvent.click(screen.getByRole("button", { name: "この組み合わせを追加" }));
+    expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toContain(":kitchen_");
+    expect(localStorage.getItem(RECENT_EMOJIS_STORAGE_KEY)).toBeNull();
   });
 
   it("offers Kitchen on remote ActivityPub posts and keeps the reaction wire value", async () => {
