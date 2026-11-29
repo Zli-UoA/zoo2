@@ -76,12 +76,27 @@ class EnglishLocaleSamplesTest {
         capture("en-profile")
     }
 
-    private fun capture(name: String) {
+    @Test fun shareDestinationsAreEnglish() {
+        val channels = (1..6).map { ChannelItem("c$it", "channel-$it") } + ChannelItem("dm", "mizuki", isUserName = true, direct = true)
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
+                ShareDestinationSheet("Release notes draft", 2, listOf(ChannelSection("Joined", channels)), AndroidColors(false),
+                    busy = false, error = null, cancel = {}) {}
+            }
+        }
+        ui.onNodeWithText("Share to").assertExists()
+        ui.onNodeWithText("2 images").assertExists()
+        ui.onAllNodesWithText("共有", substring = true).assertCountEquals(0)
+        capture("en-share-destinations", dialog = true)
+    }
+
+    private fun capture(name: String, dialog: Boolean = false) {
         ui.runOnIdle {
             val view = ui.activity.findViewById<View>(android.R.id.content)
             val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
             try {
                 view.draw(Canvas(bitmap))
+                if (dialog) org.robolectric.shadows.ShadowDialog.getLatestDialog()?.window?.decorView?.draw(Canvas(bitmap))
                 val out = File("build/reports/android-ui").apply { mkdirs() }
                 out.resolve("$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             } finally { bitmap.recycle() }
