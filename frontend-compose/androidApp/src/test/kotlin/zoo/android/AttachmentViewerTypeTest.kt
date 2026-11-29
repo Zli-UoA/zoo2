@@ -12,6 +12,7 @@ class AttachmentViewerTypeTest {
         assertEquals("application/pdf", attachmentViewerType("議事録.pdf", "text/html"))
         assertEquals("text/plain", attachmentViewerType("server.log", "text/plain; charset=UTF-8"))
         assertEquals("text/plain", attachmentViewerType("README", "text/plain; charset=UTF-8"))
+        assertEquals("text/csv", attachmentViewerType("売上一覧", "text/csv; charset=UTF-8"))
         assertEquals("application/octet-stream", attachmentViewerType("unknown", "application/x-executable"))
         assertEquals("application/octet-stream", attachmentViewerType("請求書", "text/html"))
         assertEquals("application/octet-stream", attachmentViewerType("report.htm", "application/xhtml+xml"))

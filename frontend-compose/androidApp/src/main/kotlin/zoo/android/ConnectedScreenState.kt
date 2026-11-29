@@ -539,8 +539,12 @@ internal class ConnectedScreenState(
         app.scope.launch {
             try {
                 val bytes = app.api.getBytes(app.attachmentLinks.get(action.value))
-                val type = attachmentViewerType(name, action.item.attachmentTypes[action.value].orEmpty())
-                if (preview) platform.previewFile(bytes, name, type) else platform.saveFile(bytes, name, type)
+                val declared = action.item.attachmentTypes[action.value].orEmpty()
+                if (preview) {
+                    platform.previewFile(bytes, name, attachmentViewerType(name, declared))
+                } else {
+                    platform.saveFile(bytes, name, attachmentType(name, declared) ?: "application/octet-stream")
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -1804,7 +1808,7 @@ internal fun attachmentViewerType(name: String, declared: String): String {
 }
 
 private val extensionlessViewerTypes = setOf(
-    "text/plain", "application/pdf",
+    "text/plain", "text/csv", "application/pdf",
     "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/avif",
     "audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/flac",
     "video/mp4", "video/webm", "video/quicktime",
