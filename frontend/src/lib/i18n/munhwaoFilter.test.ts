@@ -257,4 +257,17 @@ describe("tracked Munhwaŏ undo", () => {
     const errState = createMunhwaoUndoState("오류 ", errRes.value, errRes.replacements)!;
     expect(applyMunhwaoUndoState(errState, "오유 ")).toBe("오류 ");
   });
+
+  it("excludes unchanged particles from the undo span while keeping adjusted particles", () => {
+    const invRes = applyMunhwaoFilter("서버에서", 4, { finalize: true });
+    expect(invRes.value).toBe("봉사기에서");
+    const invState = createMunhwaoUndoState("서버에서", invRes.value, invRes.replacements)!;
+    const editedParticle = trackMunhwaoUndoState(invState, "봉사기에")!;
+    expect(applyMunhwaoUndoState(editedParticle, "봉사기에")).toBe("서버에");
+
+    const adjRes = applyMunhwaoFilter("채널을 ", 4);
+    expect(adjRes.value).toBe("통로를 ");
+    const adjState = createMunhwaoUndoState("채널을 ", adjRes.value, adjRes.replacements)!;
+    expect(applyMunhwaoUndoState(adjState, "통로를 ")).toBe("채널을 ");
+  });
 });

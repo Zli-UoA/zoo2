@@ -606,14 +606,16 @@ export function applyMunhwaoFilter(
       nextCaret = outIndex + replacementText.length;
     }
 
+    const rawSuffix = text.slice(sourceEnd, totalEnd);
+    const suffixChanged = rawSuffix !== suffix.replacement;
     replacements.push({
       source: rule.source,
       target: rule.target,
       notice: rule.notice ?? "default",
       index: outIndex,
       rawStart: start,
-      rawEnd: totalEnd,
-      end: outIndex + replacementText.length,
+      rawEnd: suffixChanged ? totalEnd : sourceEnd,
+      end: outIndex + (suffixChanged ? replacementText.length : rule.target.length),
     });
 
     cursor = totalEnd;
