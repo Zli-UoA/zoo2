@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -104,6 +105,7 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 internal enum class EntryOperation { Edit, Delete, React, Repost, QuoteRenote, Attachment, Link, Media, Quote }
 
@@ -480,15 +482,12 @@ private fun RenderAndroidScreen(
                     if (screen.unreadHistoryIncomplete) {
                         Text(androidLabel("threads.unreadTooOld", "これより古い未読は読み込まれていません"),
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colors.secondary)
-                        screen.jumpToUnread?.let { jump ->
-                            Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                                TextAction(androidLabel("threads.jumpToUnread", "未読へ移動"), colors, click = jump)
-                            }
-                        }
+
                     }
                     TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
                         unreadPositionPending = screen.unreadPositionPending,
                         loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
+                        jumpToUnread = screen.jumpToUnread,
                         onUnreadPositioned = screen.onUnreadPositioned,
                         onReadThrough = screen.onReadThrough.takeIf { foreground && !screen.unreadHistoryIncomplete },
                         headerMeasured = headerHeight > 0.dp,
@@ -756,12 +755,14 @@ internal fun ColumnScope.TimelineWithInput(
     headerOverlayHeight: Dp = 0.dp,
     unreadPositionPending: Boolean = false,
     loadingDetail: String? = null,
+    jumpToUnread: (() -> Unit)? = null,
     onUnreadPositioned: (() -> Unit)? = null,
     onReadThrough: ((String?) -> Unit)? = null,
     reducedMotion: Boolean = false,
     imeInsets: WindowInsets = WindowInsets.ime.exclude(WindowInsets.systemBars),
 ) {
     val scroll = rememberLazyListState()
+    val scrollScope = rememberCoroutineScope()
     val endIndex = if (allowThreads) entries.size else entries.lastIndex
     val density = LocalDensity.current
     val expanded by rememberUpdatedState(input.expanded)
@@ -993,6 +994,30 @@ internal fun ColumnScope.TimelineWithInput(
                     headerOverlayHeight = headerOverlayHeight, endAnchor = allowThreads,
                     focusMessage = focusMessage.takeIf { jumpRequest == focusRequest },
                     focusIntensity = { jumpIntensity })
+                if (allowThreads && !overlayInput && (jumpToUnread != null || scroll.canScrollForward)) {
+                    val label = if (jumpToUnread != null) androidLabel("threads.jumpToUnread", "未読へ移動")
+                        else androidLabel("threads.jumpToEnd", "末尾へ移動")
+                    Box(
+                        Modifier.align(Alignment.TopCenter).padding(top = headerOverlayHeight)
+                            .heightIn(min = AndroidControlSize.target)
+                            .clickable(role = Role.Button) {
+                                if (jumpToUnread != null) jumpToUnread()
+                                else scrollScope.launch {
+                                    if (reducedMotion) scroll.scrollToItem(endIndex)
+                                    else scroll.animateScrollToItem(endIndex)
+                                    followEnd = true
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            label,
+                            Modifier.background(colors.inputSurface, CircleShape)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            color = colors.foreground, fontSize = 12.sp, fontWeight = AndroidWeights.emphasis,
+                        )
+                    }
+                }
             }
         }
         Box(Modifier.onSizeChanged { if (!overlayInput) compactInputHeight = it.height }
