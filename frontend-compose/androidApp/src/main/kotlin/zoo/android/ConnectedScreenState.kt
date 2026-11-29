@@ -1666,7 +1666,7 @@ internal class ConnectedScreenState(
             val entry = entry(row, mapOf(authorId to obj("display_name" to app.t("members.you"))), emptyList(), allowPreview = false)
             outgoing.add(Outgoing(key, entry.copy(delivery = EntryDelivery.Failed, editable = false, canReact = false, canRepost = false,
                 recoverDraft = {
-                    if (draft(key).text.isNotEmpty()) app.toast = "編集中の下書きを先に送信してください"
+                    if (draft(key).text.isNotEmpty()) app.toast = app.t("android.composer.sendDraftFirst")
                     else {
                         putDraft(key, InputState(text))
                         outgoing.removeAll { it.entry.id == id }
