@@ -309,11 +309,12 @@ async fn record_recent_emoji(
 ) -> Result<Json<ApiResponse<serde_json::Value>>, AppError> {
     if input.emoji.is_empty()
         || input.emoji.trim() != input.emoji
-        || input.emoji.len() > 256
         || input.emoji.chars().any(char::is_control)
     {
         return Err(AppError::BadRequest("Invalid emoji".into()));
     }
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
     let emoji = if let Some(remote) = input.emoji.strip_prefix("apub:") {
         let valid = remote.split_once(':').is_some_and(|(id, name)| {
             id.len() == 64
@@ -329,21 +330,28 @@ async fn record_recent_emoji(
                                 .all(|c| c.is_ascii_alphanumeric() || b"_+-".contains(&c))
                     })
         });
-        if !valid {
+        if input.emoji.len() > 256 || !valid {
             return Err(AppError::BadRequest("Invalid remote emoji".into()));
         }
         input.emoji
-    } else {
-        let normalized = crate::validation::normalize_and_validate_emoji(&input.emoji)?;
-        // A workspace emoji can have the same name as a Unicode shortcode.
-        if input.emoji.starts_with(':') {
-            input.emoji
-        } else {
-            normalized
+    } else if let Some(name) = input
+        .emoji
+        .strip_prefix(':')
+        .and_then(|s| s.strip_suffix(':'))
+        && name.chars().take(101).count() <= 100
+        && crate::validation::account_shortcode_username(&input.emoji).is_none()
+    {
+        // Workspace names take precedence over Unicode shortcodes of the same name.
+        match crate::apps::resources::resolve_workspace_emoji(&mut tx, name).await? {
+            Some(emoji) => format!(":{}:", emoji["name"].as_str().unwrap()),
+            None => {
+                crate::validation::normalize_and_validate_emoji(&input.emoji)?;
+                input.emoji
+            }
         }
+    } else {
+        crate::validation::normalize_and_validate_emoji(&input.emoji)?
     };
-    let mut db = state.db.clone();
-    let mut tx = db.transaction().await?;
     let values = crate::apps::one(
         &mut tx,
         "INSERT INTO user_recent_emojis (user_id, emojis) VALUES ($1, ARRAY[$2::text])

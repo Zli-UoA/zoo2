@@ -130,8 +130,8 @@ async fn emoji_history_is_shared_by_account_and_merges_concurrent_selections() -
 {
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let db = init_db(&config.database_url).await?;
-    let app = create_router(AppState::new(db, config));
+    let mut db = init_db(&config.database_url).await?;
+    let app = create_router(AppState::new(db.clone(), config));
     let alice = uuid::Uuid::new_v4().to_string();
     let bob = uuid::Uuid::new_v4().to_string();
     for id in [&alice, &bob] {
@@ -159,7 +159,25 @@ async fn emoji_history_is_shared_by_account_and_merges_concurrent_selections() -
         request(&app, "GET", path, &bob, json!(null)).await?.1,
         json!([])
     );
-    for invalid in ["hello", "apub:bad::cat:", "kitchen:hello"] {
+    let name = format!("cat_{}", uuid::Uuid::new_v4().simple());
+    // Registered aliases allow 100 characters, including multibyte names.
+    let alias = format!("{}{}", "猫".repeat(88), &name[4..16]);
+    toasty::sql::statement(
+        "INSERT INTO workspace_emojis(name,url,created_by,aliases) VALUES($1,'/cat.png',$2,jsonb_build_array($3::text))",
+    )
+    .bind(name.as_str())
+    .bind(bob.as_str())
+    .bind(alias.as_str())
+    .exec(&mut db)
+    .await?;
+    let canonical = format!(":{name}:");
+    for selection in [format!(":{alias}:"), canonical.clone()] {
+        let (status, result) =
+            request(&app, "POST", path, &bob, json!({"emoji":selection})).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["data"], json!([canonical]));
+    }
+    for invalid in ["hello", ":未登録の別名:", "apub:bad::cat:", "kitchen:hello"] {
         assert_eq!(
             request(&app, "POST", path, &alice, json!({"emoji":invalid}))
                 .await?
