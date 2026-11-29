@@ -458,6 +458,10 @@
     "today": "오늘",
     "yesterday": "어제"
   },
+  "munhwaoFilter": {
+    "converted": "문화어로 바로잡았습니다: {{pairs}}",
+    "oppaNotice": "《오빠》는 친형제에게만 쓸수 있습니다. 《동지》로 바꾸었습니다."
+  },
   "composer": {
     "editorTitle": "통보문 편집",
     "expand": "입력칸을 전체 화면으로 펼치기",

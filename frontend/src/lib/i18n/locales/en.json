@@ -458,6 +458,10 @@
     "today": "Today",
     "yesterday": "Yesterday"
   },
+  "munhwaoFilter": {
+    "converted": "Converted to Munhwaŏ: {{pairs}}",
+    "oppaNotice": "\"오빠\" may only be used for an older brother. Replaced with \"동지\"."
+  },
   "composer": {
     "editorTitle": "Edit message",
     "expand": "Expand editor",

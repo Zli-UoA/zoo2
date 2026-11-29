@@ -18,6 +18,7 @@ import {
   resolveAttachmentContentType,
 } from "../../../lib/attachments";
 import type { UploadedAttachment } from "../../../lib/api/attachments";
+import { useMunhwaoInputFilter } from "../../../hooks/useMunhwaoInputFilter";
 import { useLocale } from "../../i18n/LocaleProvider";
 import { useMediaQuery } from "../../layout/useMediaQuery";
 import { Button } from "../../ui/button";
@@ -238,6 +239,7 @@ export function Composer({
   // タッチ端末には Ctrl / Cmd が無いため、キーボードショートカットを案内しない。
   const isTouch = useMediaQuery("(hover: none)");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const { filterInput, finalizeText } = useMunhwaoInputFilter(textareaRef);
   const listRef = useRef<HTMLUListElement>(null);
   // Apply the suggestion caret during commit, before another input event can
   // arrive. A deferred animation frame can move it into newly typed text.
@@ -252,19 +254,28 @@ export function Composer({
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [selectedOption, options.length]);
 
-  function updateDraft(element: HTMLTextAreaElement, isComposing = composingRef.current) {
-    setCaret(isComposing ? element.selectionEnd : element.selectionStart);
+  function updateDraft(
+    element: HTMLTextAreaElement,
+    isComposing = composingRef.current,
+    finalize = false,
+  ) {
+    const rawCaret = isComposing ? element.selectionEnd : element.selectionStart;
+    const filtered = isComposing
+      ? { value: element.value, caret: rawCaret }
+      : filterInput(element.value, rawCaret, { finalize });
+    const nextValue = filtered.value;
+    setCaret(filtered.caret);
     setActiveOption(0);
     setDismissed(false);
     draftVersion.current++;
     if (
       selectedCommand &&
-      element.value !== `/${selectedCommand.name}` &&
-      !element.value.startsWith(`/${selectedCommand.name} `)
+      nextValue !== `/${selectedCommand.name}` &&
+      !nextValue.startsWith(`/${selectedCommand.name} `)
     )
       setSelectedCommand(null);
-    setValue(element.value);
-    onTyping?.(element.value.trim().length > 0);
+    setValue(nextValue);
+    onTyping?.(nextValue.trim().length > 0);
   }
 
   function updateDrafts(next: ComposerAttachmentDraft[]) {
@@ -389,7 +400,6 @@ export function Composer({
   }
 
   async function submit() {
-    const content = value.trim();
     const ready = draftsRef.current.filter(
       (draft) => draft.status === "ready" && draft.attachment_id,
     );
@@ -397,6 +407,7 @@ export function Composer({
     if (composingRef.current || !canSubmitComposer(value, disabled, ready.length, uploading)) {
       return;
     }
+    const content = finalizeText(value).trim();
     const version = draftVersion.current;
     const restoreDrafts = draftsRef.current;
     const sensitiveAttachmentIds = ready
@@ -660,7 +671,11 @@ export function Composer({
                 : -1,
             )
           }
-          onChange={(event) => updateDraft(event.currentTarget)}
+          onChange={(event) => {
+            const native = event.nativeEvent as Partial<InputEvent>;
+            const isComposing = composingRef.current || Boolean(native.isComposing);
+            updateDraft(event.currentTarget, isComposing, native.inputType === "insertFromPaste");
+          }}
           onBlur={() => {
             setDismissed(true);
             onTyping?.(false);

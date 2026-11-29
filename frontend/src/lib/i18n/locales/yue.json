@@ -458,6 +458,10 @@
     "today": "今日",
     "yesterday": "尋日"
   },
+  "munhwaoFilter": {
+    "converted": "已經轉做文化語：{{pairs}}",
+    "oppaNotice": "「오빠」只可以叫親阿哥，已經改做「동지」。"
+  },
   "composer": {
     "editorTitle": "編輯訊息",
     "expand": "全屏展開編輯器",

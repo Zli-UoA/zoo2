@@ -5,6 +5,7 @@ import { cn } from "cn";
 
 import { useBubbleChat } from "../../hooks/useBubbleChat";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
+import { useMunhwaoInputFilter } from "../../hooks/useMunhwaoInputFilter";
 import { useAllUsers } from "../../hooks/useRealtime";
 import { useMediaQuery } from "../layout/useMediaQuery";
 import { AppAvatar } from "./AppIdentity";
@@ -59,6 +60,7 @@ export function BubbleChatScreen() {
   const usersQuery = useAllUsers();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
+  const { filterInput } = useMunhwaoInputFilter(textareaRef);
   const isDesktop = useMediaQuery("(min-width: 768px)");
   const isTouch = useMediaQuery("(hover: none)");
   const [isParticipantsOpen, setIsParticipantsOpen] = useState(false);
@@ -215,6 +217,18 @@ export function BubbleChatScreen() {
       setContent(value);
     },
     [setContent],
+  );
+
+  const handleTextareaChange = useCallback(
+    (element: HTMLTextAreaElement, isComposing: boolean, finalize = false) => {
+      if (isComposing) {
+        handleContentChange(element.value);
+        return;
+      }
+      const filtered = filterInput(element.value, element.selectionStart, { finalize });
+      handleContentChange(filtered.value);
+    },
+    [filterInput, handleContentChange],
   );
 
   const participantsListContent = (
@@ -376,10 +390,19 @@ export function BubbleChatScreen() {
                   onCompositionStart={() => {
                     composingRef.current = true;
                   }}
-                  onCompositionEnd={() => {
+                  onCompositionEnd={(event) => {
                     composingRef.current = false;
+                    handleTextareaChange(event.currentTarget, false);
                   }}
-                  onChange={(event) => handleContentChange(event.currentTarget.value)}
+                  onChange={(event) => {
+                    const native = event.nativeEvent as Partial<InputEvent>;
+                    const isComposing = composingRef.current || Boolean(native.isComposing);
+                    handleTextareaChange(
+                      event.currentTarget,
+                      isComposing,
+                      native.inputType === "insertFromPaste",
+                    );
+                  }}
                   onKeyDown={(event) => {
                     if (
                       composingRef.current ||

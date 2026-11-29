@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import { canPostInChannel } from "../../hooks/channelPermissions";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
+import { useMunhwaoInputFilter } from "../../hooks/useMunhwaoInputFilter";
 import { useActiveChannels, useMyChannelMemberships } from "../../hooks/useRealtime";
 import { useVisualViewport } from "../layout/useVisualViewport";
 import { useMediaQuery } from "../layout/useMediaQuery";
@@ -249,6 +250,19 @@ export function HomeComposer({
   const inFlight = useRef(false);
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const { filterInput, finalizeText } = useMunhwaoInputFilter(inputRef);
+  const updateContent = (
+    element: HTMLTextAreaElement,
+    isComposing: boolean,
+    finalize = false,
+  ) => {
+    if (isComposing) {
+      setContent(element.value);
+      return;
+    }
+    const filtered = filterInput(element.value, element.selectionStart, { finalize });
+    setContent(filtered.value);
+  };
   const federated = federationEnabled && replyTo?.apub !== false && federatePreference;
   const length = Array.from(content).length;
   const AudienceIcon =
@@ -271,6 +285,11 @@ export function HomeComposer({
       length > 1000
     )
       return;
+    const finalizedContent = finalizeText(content);
+    if (finalizedContent !== content && Array.from(finalizedContent).length > 1000) {
+      setContent(finalizedContent);
+      return;
+    }
     inFlight.current = true;
     setSending(true);
     setFailed(false);
@@ -281,7 +300,7 @@ export function HomeComposer({
         channel_id: selectedChannelId || null,
       };
       await onPost({
-        content,
+        content: finalizedContent,
         ...(images.length
           ? {
               image_ids: images.map((image) => image.id!),
@@ -559,11 +578,20 @@ export function HomeComposer({
                 onCompositionStart={() => {
                   composingRef.current = true;
                 }}
-                onCompositionEnd={() => {
+                onCompositionEnd={(e) => {
                   composingRef.current = false;
+                  updateContent(e.currentTarget, false);
                 }}
                 value={content}
-                onChange={(e) => setContent(e.target.value)}
+                onChange={(e) => {
+                  const native = e.nativeEvent as Partial<InputEvent>;
+                  const isComposing = composingRef.current || Boolean(native.isComposing);
+                  updateContent(
+                    e.currentTarget,
+                    isComposing,
+                    native.inputType === "insertFromPaste",
+                  );
+                }}
                 onPaste={(event) => {
                   const files = attachmentFilesFromClipboard(event.clipboardData).filter((file) =>
                     resolveAttachmentContentType(file)?.startsWith("image/"),
