@@ -13,6 +13,9 @@ class AttachmentViewerTypeTest {
         assertEquals("text/plain", attachmentViewerType("server.log", "text/plain; charset=UTF-8"))
         assertEquals("text/plain", attachmentViewerType("README", "text/plain; charset=UTF-8"))
         assertEquals("application/octet-stream", attachmentViewerType("unknown", "application/x-executable"))
+        assertEquals("application/octet-stream", attachmentViewerType("請求書", "text/html"))
+        assertEquals("application/octet-stream", attachmentViewerType("report.htm", "application/xhtml+xml"))
+        assertEquals("application/octet-stream", attachmentViewerType("図", "image/svg+xml"))
         assertEquals("application/octet-stream", attachmentViewerType("blocked.exe", "text/plain"))
     }
 
