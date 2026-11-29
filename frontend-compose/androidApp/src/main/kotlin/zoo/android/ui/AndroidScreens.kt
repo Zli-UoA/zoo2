@@ -476,15 +476,10 @@ private fun RenderAndroidScreen(
                     }
                 }) { headerHeight, headerVisible ->
                     val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
-                    val hasStatusAboveHistory = screen.unreadHistoryIncomplete || screen.retrySync != null
+                    val hasStatusAboveHistory = screen.retrySync != null
                     if (hasStatusAboveHistory) Spacer(Modifier.height(visibleHeaderHeight))
                     screen.retrySync?.let { retry ->
                         FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors, retry)
-                    }
-                    if (screen.unreadHistoryIncomplete) {
-                        Text(androidLabel("threads.unreadTooOld", "これより古い未読は読み込まれていません"),
-                            Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colors.secondary)
-
                     }
                     TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
                         unreadPositionPending = screen.unreadPositionPending,
@@ -945,6 +940,7 @@ internal fun ColumnScope.TimelineWithInput(
         }
     }
     val canFollowEnd by rememberUpdatedState(!unreadPositionPending && !seekUnread)
+    val waitingWithCachedHistory by rememberUpdatedState(unreadPositionPending && showPendingHistory)
     FollowHistoryDuringIme(scroll, entries, imeInsets, input.expanded, followEnd && canFollowEnd, focusRequest,
         focusRequest != null && openedTarget != focusRequest)
 
@@ -958,6 +954,7 @@ internal fun ColumnScope.TimelineWithInput(
                 if (scrolling) {
                     wasScrolling = true
                     restorePending = false
+                    if (waitingWithCachedHistory) positioned = true
                 } else {
                     if (wasScrolling) {
                         followEnd = !scroll.canScrollForward
@@ -1016,9 +1013,9 @@ internal fun ColumnScope.TimelineWithInput(
                     ) {
                         Text(
                             label,
-                            Modifier.background(colors.inputSurface, CircleShape)
+                            Modifier.background(colors.accent, CircleShape)
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
-                            color = colors.foreground, fontSize = 12.sp, fontWeight = AndroidWeights.emphasis,
+                            color = Color.Black, fontSize = 12.sp, fontWeight = AndroidWeights.emphasis,
                         )
                     }
                 }

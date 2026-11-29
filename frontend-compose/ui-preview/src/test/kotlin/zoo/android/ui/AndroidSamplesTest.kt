@@ -1399,6 +1399,19 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun channelFloatingJumpToEnd() {
+        val entries = (1..25).map { TimelineItem("m$it", "はる", "会話のメッセージ $it", "14:20") }
+        val screen = AndroidScreen.Conversation("dev", "開発", "", entries, InputState())
+        ui.setContent { AndroidScreens(screen, false, true, {}) { _, _ -> } }
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(4)
+        ui.onNodeWithText("末尾へ移動").assertIsDisplayed()
+        capture("channel-jump-to-end")
+        ui.onNodeWithText("末尾へ移動").performClick()
+        ui.onNodeWithText("会話のメッセージ 25").assertIsDisplayed()
+        ui.onNodeWithText("末尾へ移動").assertDoesNotExist()
+    }
+
+    @Test
     fun channelLoadingDetailAppearsAfterFiveSecondsAndFollowsTheCurrentWait() {
         val starting = "メッセージの同期開始を待っています"
         val retrieving = "最初のメッセージ一覧を取得しています"

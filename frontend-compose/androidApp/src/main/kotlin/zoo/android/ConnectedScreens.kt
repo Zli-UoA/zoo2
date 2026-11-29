@@ -285,7 +285,7 @@ internal fun ConnectedScreens(
     val canLoadUnreadHistory = channel != null && currentThread == null && env.online && env.visible &&
         focusMessage == null && unreadHistoryOutsideWindow
     var historyRetry by remember(messageTable) { mutableIntStateOf(0) }
-    var slowInitialHistory by remember(messageTable, generation, env.online, env.visible, historyRetry) { mutableStateOf(false) }
+    var slowInitialHistory by remember(messageTable, generation, env.online, env.visible, historyRetry, mainPageReady) { mutableStateOf(false) }
     LaunchedEffect(messageTable, mainPageReady, env.online, env.visible, generation, historyRetry) {
         if (messageTable != null && !mainPageReady && env.online && env.visible) {
             delay(15_000)
@@ -673,7 +673,7 @@ internal fun ConnectedScreens(
             jumpToUnread = if (canLoadUnreadHistory && !seekOlderUnread) {
                 { unreadPages = 0; unreadHistoryFailed = false; seekOlderUnread = true }
             } else null,
-            onUnreadPositioned = onUnreadPositioned.takeIf { env.online && visitReadVerified && currentReadPosition != null && !unreadPositioned },
+            onUnreadPositioned = onUnreadPositioned.takeIf { env.online && !unreadPositionPending && visitReadVerified && currentReadPosition != null && !unreadPositioned },
             onReadThrough = onReadThrough.takeIf { unreadPositioned },
             retrySync = if (dmSyncDelayed && env.online) {
                 { session.repo.channels.refresh(); session.repo.members.refresh(); dmSyncRetry++ }

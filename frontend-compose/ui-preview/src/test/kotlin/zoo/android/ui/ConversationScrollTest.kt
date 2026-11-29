@@ -122,6 +122,45 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun cachedHistoryIsVisibleWhileTheUnreadPositionIsStillPending() {
+        var positioned = false
+        val reported = mutableListOf<String>()
+        var screen by mutableStateOf(channel.copy(
+            entries = entries.take(20),
+            unreadPositionPending = true,
+            showPendingHistory = true,
+            onUnreadPositioned = { positioned = true },
+            onReadThrough = { id -> if (id != null) reported.add(id) },
+        ))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e20").assertIsDisplayed()
+        ui.runOnIdle {
+            assertTrue(!positioned && reported.isEmpty())
+            screen = screen.copy(
+                entries = entries.map { if (it.id == "e21") it.copy(unreadDivider = "新着") else it },
+                unreadPositionPending = false,
+            )
+        }
+        ui.onNodeWithTag("timeline-entry-e21").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(positioned && reported.isEmpty()) }
+    }
+
+    @Test
+    fun readingCachedHistoryKeepsTheScrollPositionAfterInitialSync() {
+        var screen by mutableStateOf(channel.copy(
+            unreadPositionPending = true,
+            showPendingHistory = true,
+            onUnreadPositioned = {},
+        ))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.onNodeWithTag("conversation-timeline").performTouchInput { swipeDown() }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
+        ui.runOnIdle { screen = screen.copy(unreadPositionPending = false) }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
+    }
+
+    @Test
     fun aCachedNotificationTargetWaitsForTheHeaderMeasurement() {
         var headerMeasured by mutableStateOf(false)
         ui.setContent {
@@ -287,7 +326,7 @@ class ConversationScrollTest {
     }
 
     @Test
-    fun incompleteUnreadHistoryIsShownBelowTheConversationHeader() {
+    fun olderUnreadHistoryOffersAFloatingShortcutWithoutBlockingTheTimeline() {
         var jumpRequests = 0
         ui.setContent {
             AndroidScreens(
@@ -296,12 +335,13 @@ class ConversationScrollTest {
             ) { _, _ -> }
         }
         val title = ui.onNodeWithText("開発")
-        val notice = ui.onNodeWithText("これより古い未読は読み込まれていません")
-        notice.assertIsDisplayed()
-        assertTrue(notice.fetchSemanticsNode().boundsInRoot.top > title.fetchSemanticsNode().boundsInRoot.bottom)
+        ui.onNodeWithText("これより古い未読は読み込まれていません").assertDoesNotExist()
+        val shortcut = ui.onNodeWithText("未読へ移動")
+        shortcut.assertIsDisplayed()
+        assertTrue(shortcut.fetchSemanticsNode().boundsInRoot.top > title.fetchSemanticsNode().boundsInRoot.bottom)
         ui.onNodeWithTag("conversation-timeline").assertIsDisplayed()
         ui.runOnIdle { assertEquals(0, jumpRequests) }
-        ui.onNodeWithText("未読へ移動").performClick()
+        shortcut.performClick()
         ui.runOnIdle { assertEquals(1, jumpRequests) }
     }
 
