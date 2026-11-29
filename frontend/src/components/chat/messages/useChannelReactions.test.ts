@@ -126,7 +126,7 @@ afterEach(() => {
 });
 
 describe("useChannelReactions", () => {
-  it("Shape が停止したら取得済みの行は表示したまま、追加・解除とエラー表示を切り替える", async () => {
+  it("Shape が停止しても取得済みの行と一覧を隠さず、追加・解除だけを止める", async () => {
     mocks.messagesMap.set("m1", message("m1"));
     mocks.insert.mockReturnValue({ when: () => Promise.resolve() });
     const hook = setup();
@@ -136,7 +136,8 @@ describe("useChannelReactions", () => {
     mocks.reactionsData = [reaction("r1", "m1", "other", "👍")];
     mocks.reactionsSyncError = true;
     hook.rerender();
-    expect(hook.current.isError).toBe(true);
+    // 通信断は取得失敗ではないので、赤字のエラー表示は出さない。
+    expect(hook.current.isError).toBe(false);
     expect(hook.current.canReact).toBe(false);
     // 取得済みのリアクションは消えない。
     expect(hook.current.reactionGroups.get("m1")?.length).toBe(1);
@@ -145,6 +146,14 @@ describe("useChannelReactions", () => {
       await hook.current.handleReaction("m1", "🎉");
     });
     expect(mocks.insert).not.toHaveBeenCalled();
+  });
+
+  it("取得失敗ではエラー表示を出し、リアクション操作を止める", async () => {
+    mocks.messagesMap.set("m1", message("m1"));
+    mocks.reactionsError = true;
+    const hook = setup();
+    expect(hook.current.isError).toBe(true);
+    expect(hook.current.canReact).toBe(false);
   });
 
   it("adds a reaction and toggles off an existing reaction (normalizing kitchen keys)", async () => {

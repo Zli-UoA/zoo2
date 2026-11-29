@@ -81,11 +81,9 @@ export function ChannelSidebar({
   const channelsLoading = loading || membershipsQuery.isLoading || currentUserLoading;
   // 参加状態とピン留めがそろってから一覧を出し、ピン留めの後挿入で行が動くのを防ぐ。
   const sidebarLoading = channelsLoading || pins.loading;
-  const sidebarError =
-    error ||
-    membershipsQuery.isLoadingError ||
-    membershipsQuery.isCrashed ||
-    membershipsQuery.isSyncError;
+  // 通信断 (isSyncError) は同期の補助表示に留め、保存済みの一覧は隠さない。
+  // 一覧をエラーに置き換えるのは取得失敗 (isLoadingError / isCrashed) だけ。
+  const sidebarError = error || membershipsQuery.isLoadingError || membershipsQuery.isCrashed;
   const regularChannels = useMemo(() => channels.filter((channel) => !channel.is_dm), [channels]);
   const sidebarChannels = useMemo(
     () => filterJoinedChannels(regularChannels, joinedChannelIds),

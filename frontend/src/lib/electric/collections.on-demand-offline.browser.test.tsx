@@ -5,9 +5,12 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { useMessageFeed } from "../../hooks/useRealtime";
 import { resolveConfig } from "../config";
 import { openOfflinePersistence, removeOfflineDatabase } from "../offline/persistence";
+import { loadLegacyFeedCache } from "../offline/legacyFeedCacheInterim";
+import { OfflineContext } from "../offline/offline-context";
 import { forgetCollections, getCollections, type CollectionsBundle } from "./collections";
 import { CollectionsProvider } from "./collections-context";
 import { MESSAGE_PAGE_SIZE } from "./messageOrder";
+import type { MessageRow } from "./types";
 
 const channelId = "offline-coverage-channel";
 const total = MESSAGE_PAGE_SIZE + 4;
@@ -116,7 +119,20 @@ function shapeFetch(online: typeof state, maxLimit = Number.POSITIVE_INFINITY) {
 
 function wrapper(bundle: CollectionsBundle) {
   return ({ children }: { children: ReactNode }) =>
-    createElement(CollectionsProvider, { value: bundle, children });
+    createElement(
+      OfflineContext.Provider,
+      {
+        value: {
+          isOnline: state.online,
+          persistenceStatus: "ready",
+          persistenceError: null,
+          namespace,
+          retryPersistence: () => {},
+          clearUserData: async () => {},
+        },
+      },
+      createElement(CollectionsProvider, { value: bundle, children }),
+    );
 }
 
 async function cleanup(bundle: CollectionsBundle) {
@@ -174,6 +190,8 @@ it("保存済みの最新ページはオフライン再読み込みでも settle
   expect(offline.result.current.data?.at(-1)?.id).toBe(`msg-${pad(total)}`);
   // 保存済み行は出るが、初回ネットワーク同期が無いので既読境界はまだ確定しない。
   expect(offline.result.current.isInitialSyncLoading).toBe(true);
+  // オフラインでは coverage の無い古いページを要求しない（hasOlder=false で loadOlder を止める）。
+  expect(offline.result.current.hasOlder).toBe(false);
   offline.unmount();
 
   // 保存済みの要求と limit が違うものは、オフラインでは coverage が無く loading のまま。
@@ -216,4 +234,59 @@ it("通常一覧 50 件の同期はキャッチアップ 150 件の要求を同�
     list.unmount();
     await cleanup(bundle);
   }
+});
+
+it("load の後に live で新着が届いても、オフライン再読み込みで最新ページが出る", async () => {
+  const handle = await openOfflinePersistence(namespace);
+  state.online = true;
+  vi.stubGlobal("fetch", shapeFetch(state));
+  const config = resolveConfig({
+    DEV: true,
+    VITE_SHAPE_MODE: "proxy",
+    VITE_DEV_USER_ID: "u1",
+    VITE_TXID_MODE: "skip",
+  });
+  const bundle = getCollections(config, { persistence: handle.persistence, namespace });
+
+  const first = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(bundle) });
+  await waitFor(() => expect(first.result.current.data?.length).toBe(MESSAGE_PAGE_SIZE), {
+    timeout: 10_000,
+  });
+
+  // 閲覧中に新着が 1 件届くと、窓のキー集合が変わって coverage が失われる。
+  const liveRow = {
+    ...rows[0]!,
+    id: "msg-live",
+    content: "live message",
+    created_at: "2026-01-02 00:00:00.000",
+  };
+  // モックの行は Electric の wire 形式（値が文字列）なので、コレクション型へ合わせる。
+  bundle.messages(channelId).insert(liveRow as unknown as MessageRow);
+  await waitFor(() => expect(first.result.current.data?.at(-1)?.id).toBe(liveRow.id), {
+    timeout: 10_000,
+  });
+  // 変更のたびに interim の控えへ最新ページが書き直される。
+  await waitFor(async () => {
+    const entry = await loadLegacyFeedCache<{ id: string }>(namespace, channelId);
+    expect(entry?.source).toBe("interim");
+    expect(entry?.rows.at(-1)?.id).toBe(liveRow.id);
+  });
+  first.unmount();
+  await cleanup(bundle);
+  // interim の控えが IndexedDB に書かれるのを待つ。
+  await new Promise((resolve) => setTimeout(resolve, 500));
+
+  // 同じ DB からコレクションを作り直して通信を止める。coverage は失われている。
+  forgetCollections(namespace);
+  const reloaded = getCollections(config, { persistence: handle.persistence, namespace });
+  state.online = false;
+
+  const offline = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(reloaded) });
+  await waitFor(() => expect(offline.result.current.data?.length).toBe(MESSAGE_PAGE_SIZE), {
+    timeout: 10_000,
+  });
+  expect(offline.result.current.data?.at(-1)?.id).toBe(liveRow.id);
+  expect(offline.result.current.isLoading).toBe(false);
+  offline.unmount();
+  await cleanup(reloaded);
 });

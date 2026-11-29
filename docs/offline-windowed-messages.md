@@ -66,15 +66,22 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
   照合するため、通常一覧 50 件の同期でキャッチアップ 150 件まで同期済みにはしない。取得失敗
   （`isLoadingError` / `isCrashed`）はエラー表示に回し、同期待ちの解除には使わない。
   **RC に demand 単位の同期完了フラグが追加されたら `useInitialNetworkSync` を削除する。**
-- **_interim_（移行専用・当面のあとに削除）**: 更新前に旧版が IndexedDB に控えた最新ページは RC の coverage を
-  持たないため、`legacyFeedCacheInterim.ts` から coverage が無いときだけ読み取り専用で表示する。新規の保存は
-  しない。オフラインだけでなく、Wi-Fi に接続していても Shape サーバーに届かない（`isLoadingError` /
-  `isCrashed` / `isSyncError`）ときと、`isLoading` が 1.5 秒を超えたときも表示し、最新ページの結果が
-  届いた時点で新しい形式へ切り替える（タイマーは cleanup する）。控えの削除は、通常一覧と同じ条件
-  （`parentId=null`, `pageSize=MESSAGE_PAGE_SIZE`）の最新ページが永続化され、オンラインで復元できる
-  ときだけ行う。キャッチアップ 150 件の成功や、OPFS 初期化失敗でメモリのみのときは残す。ログアウト時は
-  `removeOfflineDatabase` が旧控えと OPFS の両方の削除を試み、どちらかが失敗したら削除待ちの印を残す。
-  **旧形式の控えが残った端末が消えたら `legacyFeedCacheInterim` と呼び出しを削除する。**
+- **_interim_（移行専用・当面のあとに削除）**: coverage は load が settle した時点の行のキー集合なので、
+  live で新着・削除が届いて窓が変わるとオフラインで一致しなくなる。閲覧中に新着が届くのは通常なので、
+  `legacyFeedCacheInterim.ts` の `saveFeedCache` で、表示中の最新ページ（通常一覧＝`parentId=null`,
+  `MESSAGE_PAGE_SIZE`）を変更のたびに IndexedDB へ控え直す。新規保存はこの interim 経路だけが行う。
+  ライブラリの coverage が有効なときはライブラリ行を優先し、coverage が無いとき（オフライン、
+  `isLoadingError` / `isCrashed` / `isSyncError`、応答が 1.5 秒を超えたとき）に限って控えを表示する
+  （タイマーは cleanup する）。更新前に旧版が保存した同じ DB の控えも読み取り専用で表示する。
+  控えの削除は、通常一覧と同じ条件（`parentId=null`, `pageSize=MESSAGE_PAGE_SIZE`）の最新ページが
+  永続化され、オンラインで復元できるようになったときだけ行う。キャッチアップ 150 件の成功や、
+  OPFS 初期化失敗でメモリのみのときは残す。
+  **削除条件**: RC が demand（filter / order / limit）単位で coverage を維持し、live の変更後も
+  オフラインから最新ページを復元できるようになったら、または #2456 の settle-local が来たら、
+  この保存 effect と `legacyFeedCacheInterim.ts` をまとめて削除する。恒久ハックとして残さない。
+  ログアウト時は `removeOfflineDatabase` が控えと OPFS の両方の削除を試みる。予約済みの保存が消した DB を
+  作り直さないよう、削除の前に `blockFeedCache` で拒否し、名前空間が有効になったら `enableFeedCache` で再開する。
+  どちらかの削除が失敗したら削除待ちの印を残す。
 - ログアウト時は、そのユーザーの OPFS DB（`-journal` / `-wal` を含む）を削除する（`removeOfflineDatabase`）。
   削除に失敗してもログアウトは続行し、次回起動で再試行する。
 - OPFS 非対応・初期化失敗・quota 超過時はメモリのみにフォールバックし、アプリは動く。その場合は保存行からの復元はできない。
@@ -178,7 +185,9 @@ INSERT の一意制約違反になり、既存メッセージを成功として�
 ## 確認
 
 `src/lib/electric/collections.on-demand-offline.browser.test.tsx` が、オンラインで最新ページを読んで coverage を確定させた後に
-通信を止めてコレクションを作り直すと保存済みメッセージが出ることと、limit が違う未読の要求は loading のままであることを確認する。
+通信を止めてコレクションを作り直すと保存済みメッセージが出ること、limit が違う未読の要求は loading のままであること、
+オフラインでは `hasOlder` が false で古いページを要求しないことを確認する。さらに、load の後に live で新着が
+届いて coverage のキー集合が変わっても、オフライン再読み込みで最新ページが出ることを確認する。
 
 実際のオフラインのリロードは、ビルド済み app shell を Service Worker が配信する必要があるため、
 専用の Playwright 設定で preview を起動して確認する。

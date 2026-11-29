@@ -35,6 +35,7 @@ const fixture = vi.hoisted(() => ({
   pinError: null as string | null,
   pinsLoading: false,
   membershipsLoading: false,
+  syncError: false,
   activeCalls: new Map<string, number>(),
   pinChannel: vi.fn(),
   unpinChannel: vi.fn(),
@@ -49,7 +50,7 @@ vi.mock("@tanstack/react-db", () => ({
     isReady: true,
     isLoadingError: false,
     isCrashed: false,
-    isSyncError: false,
+    isSyncError: fixture.syncError,
   }),
 }));
 vi.mock("@tanstack/react-router", () => ({
@@ -161,6 +162,7 @@ function mockedPinnedChannels() {
 
 beforeEach(() => {
   fixture.memberships = [{ user_id: "other", channel_id: "general" }];
+  fixture.syncError = false;
   fixture.threads = [];
   fixture.selectedId = null;
   fixture.navigate.mockClear();
@@ -245,6 +247,29 @@ it("waits for the current user's membership even when other users are cached", (
   rerender(view());
   expect(screen.getByRole("link", { name: "general" })).toBeTruthy();
   expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
+});
+
+it("通信が切れても保存済みのチャンネル一覧をエラー表示に置き換えない", () => {
+  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
+  fixture.syncError = true;
+  render(
+    <LocaleProvider>
+      <ChannelSidebar channels={[generalChannel]} loading={false} error={false} />
+    </LocaleProvider>,
+  );
+  expect(screen.getByRole("link", { name: "general" })).toBeTruthy();
+  expect(screen.queryByText("チャンネル取得に失敗しました。")).toBeNull();
+});
+
+it("取得失敗では一覧をエラー表示に置き換える", () => {
+  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
+  render(
+    <LocaleProvider>
+      <ChannelSidebar channels={[generalChannel]} loading={false} error={true} />
+    </LocaleProvider>,
+  );
+  expect(screen.queryByRole("link", { name: "general" })).toBeNull();
+  expect(screen.getByText("チャンネル取得に失敗しました。")).toBeTruthy();
 });
 
 it("never shows an archived thread in the tree, even while selected, and has no history or search controls", async () => {
