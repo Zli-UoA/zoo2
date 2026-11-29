@@ -60,12 +60,21 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
   coordinator（既定）なので問題ない。
 - **_interim_（RC 移行用）**: `isLoading` は network-first の 2 秒で落ち、保存済み行だけでも ready になる。
   そのため、キャッシュに無い投稿先を消す判定とキャッチアップの既読境界の確定には `isInitialSyncLoading` を使う。
-  RC に明示的な「初回ネットワーク同期完了」の旗が無いため、`useInitialNetworkSync` が Electric ストリームの
-  change / up-to-date を 1 度だけ待って記録する（保存済み行や楽観更新は数えない）。旗が追加されたら削除する。
+  RC に明示的な「初回ネットワーク同期完了」の旗が無いため、`useInitialNetworkSync` が要求
+  （コレクション＋`parentId`＋`pageSize`）ごとにネットワーク応答を 1 度だけ待って記録する。保存済み行や
+  楽観更新は数えない。on-demand の `messages` では `subset-end` の where / params / limit を見て要求を
+  照合するため、通常一覧 50 件の同期でキャッチアップ 150 件まで同期済みにはしない。取得失敗
+  （`isLoadingError` / `isCrashed`）はエラー表示に回し、同期待ちの解除には使わない。
+  **RC に demand 単位の同期完了フラグが追加されたら `useInitialNetworkSync` を削除する。**
 - **_interim_（移行専用・当面のあとに削除）**: 更新前に旧版が IndexedDB に控えた最新ページは RC の coverage を
-  持たないため、`legacyFeedCacheInterim.ts` からオフラインかつ新しい形式にデータが無いときだけ読み取り専用で
-  表示する。新規の保存はしない。オンラインで新しい形式の同期が完了したら控えを消す。ログアウト時は
+  持たないため、`legacyFeedCacheInterim.ts` から coverage が無いときだけ読み取り専用で表示する。新規の保存は
+  しない。オフラインだけでなく、Wi-Fi に接続していても Shape サーバーに届かない（`isLoadingError` /
+  `isCrashed` / `isSyncError`）ときと、`isLoading` が 1.5 秒を超えたときも表示し、最新ページの結果が
+  届いた時点で新しい形式へ切り替える（タイマーは cleanup する）。控えの削除は、通常一覧と同じ条件
+  （`parentId=null`, `pageSize=MESSAGE_PAGE_SIZE`）の最新ページが永続化され、オンラインで復元できる
+  ときだけ行う。キャッチアップ 150 件の成功や、OPFS 初期化失敗でメモリのみのときは残す。ログアウト時は
   `removeOfflineDatabase` が旧控えと OPFS の両方の削除を試み、どちらかが失敗したら削除待ちの印を残す。
+  **旧形式の控えが残った端末が消えたら `legacyFeedCacheInterim` と呼び出しを削除する。**
 - ログアウト時は、そのユーザーの OPFS DB（`-journal` / `-wal` を含む）を削除する（`removeOfflineDatabase`）。
   削除に失敗してもログアウトは続行し、次回起動で再試行する。
 - OPFS 非対応・初期化失敗・quota 超過時はメモリのみにフォールバックし、アプリは動く。その場合は保存行からの復元はできない。

@@ -8,8 +8,10 @@ import { offlineDatabaseName } from "./identity";
  * オフラインで開くと新しいクエリからは復元できない。ここでは旧版の控えを
  * **読み取り専用**で取り出すことだけをする。新規の保存は一切行わない。
  *
- * `useMessageFeed` が「新しい形式にデータが無く、オフラインのとき」だけ表示し、
- * オンラインで新しい形式の同期が完了したら `clearLegacyFeedCache` で消す。
+ * `useMessageFeed` が「新しい形式の coverage が無く、オフライン・取得失敗・応答遅延の
+ * とき」だけ表示し、通常一覧 (`parentId=null`, `pageSize=MESSAGE_PAGE_SIZE`) の最新ページが
+ * OPFS に永続化されてオンラインで復元できるようになったら `clearLegacyFeedCache` で消す。
+ * キャッチアップ（別 pageSize）の同期やメモリのみの動作では消さない。
  * 利用者の移行が済んだら、このファイルと呼び出しをまとめて削除してよい。
  */
 const STORE = "feeds";
@@ -65,7 +67,7 @@ export async function loadLegacyFeedCache<Row>(
   }
 }
 
-/** 新しい形式の同期が完了したチャンネルの、旧版の控えだけを消す。 */
+/** 通常一覧の最新ページが復元可能になったチャンネルの、旧版の控えだけを消す。 */
 export async function clearLegacyFeedCache(namespace: string, channelId: string): Promise<void> {
   if (typeof indexedDB === "undefined") return;
   try {

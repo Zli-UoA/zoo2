@@ -33,7 +33,7 @@ const rows = Array.from({ length: total }, (_, index) => {
 const state = { online: true };
 
 /** subset snapshot は、要求された最新ページだけを返す。オフラインでは応答しない。 */
-function shapeFetch(online: typeof state) {
+function shapeFetch(online: typeof state, maxLimit = Number.POSITIVE_INFINITY) {
   return vi.fn<typeof fetch>((input, init) => {
     const url = new URL(typeof input === "string" ? input : (input as Request).url);
     const hang = () =>
@@ -86,6 +86,8 @@ function shapeFetch(online: typeof state) {
     }
     out = [...out].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
     const limit = Number(url.searchParams.get("subset__limit") ?? out.length);
+    // 別の要求 (例: キャッチアップの 150 件) の応答を止めて、要求ごとの同期を検証する。
+    if (limit > maxLimit) return hang();
     const data = out.slice(0, limit).map((row) => ({
       key: row.id,
       value: Object.fromEntries(
@@ -125,11 +127,14 @@ async function cleanup(bundle: CollectionsBundle) {
 }
 
 const namespace = `on-demand-offline-${crypto.randomUUID()}`;
+const demandNamespace = `on-demand-demand-${crypto.randomUUID()}`;
 
 afterEach(async () => {
   vi.unstubAllGlobals();
   forgetCollections(namespace);
+  forgetCollections(demandNamespace);
   await removeOfflineDatabase(namespace);
+  await removeOfflineDatabase(demandNamespace);
 });
 
 it("保存済みの最新ページはオフライン再読み込みでも settle し、未読の要求は loading のまま", async () => {
@@ -180,4 +185,35 @@ it("保存済みの最新ページはオフライン再読み込みでも settle
   expect(uncovered.result.current.isLoading).toBe(true);
   uncovered.unmount();
   await cleanup(reloaded);
+});
+
+it("通常一覧 50 件の同期はキャッチアップ 150 件の要求を同期済みにしない", async () => {
+  state.online = true;
+  // 150 件の要求だけ応答せず、50 件の要求だけを同期させる。
+  vi.stubGlobal("fetch", shapeFetch(state, MESSAGE_PAGE_SIZE + 1));
+  const config = resolveConfig({
+    DEV: true,
+    VITE_SHAPE_MODE: "proxy",
+    VITE_DEV_USER_ID: "u1",
+  });
+  const bundle = getCollections(config, { persistence: null, namespace: demandNamespace });
+  const list = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(bundle) });
+  try {
+    await waitFor(() => expect(list.result.current.data?.length).toBe(MESSAGE_PAGE_SIZE), {
+      timeout: 10_000,
+    });
+    expect(list.result.current.isInitialSyncLoading).toBe(false);
+
+    const catchup = renderHook(() => useMessageFeed(channelId, { pageSize: 150 }), {
+      wrapper: wrapper(bundle),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(catchup.result.current.data?.length ?? 0).toBe(0);
+    // コレクション単位ではなく要求単位なので、50 件が同期しても 150 件は未同期。
+    expect(catchup.result.current.isInitialSyncLoading).toBe(true);
+    catchup.unmount();
+  } finally {
+    list.unmount();
+    await cleanup(bundle);
+  }
 });
