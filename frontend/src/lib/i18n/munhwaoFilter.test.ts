@@ -24,10 +24,44 @@ describe("applyMunhwaoFilter", () => {
     ]);
   });
 
-  it("does not convert 친오빠 because a Hangul syllable precedes 오빠", () => {
-    const result = applyMunhwaoFilter("친오빠 ", 4);
-    expect(result.value).toBe("친오빠 ");
-    expect(result.replacements).toHaveLength(0);
+  it("does not convert 친오빠 or 내친오빠, while catching 오빠오빠 and 우리오빠", () => {
+    expect(applyMunhwaoFilter("친오빠 ", 4).value).toBe("친오빠 ");
+    expect(applyMunhwaoFilter("내친오빠 ", 5).value).toBe("내친오빠 ");
+    expect(applyMunhwaoFilter("오빠오빠 ", 5).value).toBe("동지동지 ");
+    expect(applyMunhwaoFilter("우리오빠 ", 5).value).toBe("우리동지 ");
+  });
+
+  it("catches concatenated and compound bypasses without splitting unfinished particles", () => {
+    // Still typing without trailing boundary -> wait so particles are not split prematurely
+    expect(applyMunhwaoFilter("채널을", 3).value).toBe("채널을");
+    expect(applyMunhwaoFilter("통보문메시지메시지메시지", 12).value).toBe(
+      "통보문메시지메시지메시지",
+    );
+
+    // Once completed by space/punctuation or finalize -> convert all occurrences
+    expect(applyMunhwaoFilter("통보문메시지 ", 7).value).toBe("통보문통보문 ");
+    expect(applyMunhwaoFilter("통보문메시지메시지메시지", 12, { finalize: true }).value).toBe(
+      "통보문통보문통보문통보문",
+    );
+    expect(applyMunhwaoFilter("메시지메시지를 ", 8).value).toBe("통보문통보문을 ");
+    expect(applyMunhwaoFilter("첨부파일을 ", 6).value).toBe("첨부화일을 ");
+    expect(applyMunhwaoFilter("첨부파일명 ", 6).value).toBe("첨부화일명 ");
+    expect(applyMunhwaoFilter("딸기아이스크림이 ", 9).value).toBe("딸기얼음보숭이가 ");
+    expect(applyMunhwaoFilter("채널이모지 ", 6).value).toBe("통로그림글자 ");
+    expect(applyMunhwaoFilter("서버가게 ", 5).value).toBe("봉사기가게 ");
+    expect(applyMunhwaoFilter("파일다운로드했습니다.", 11).value).toBe("화일내리적재했습니다.");
+    expect(applyMunhwaoFilter("재연결됩니다.", 7).value).toBe("재련결됩니다.");
+    expect(applyMunhwaoFilter("팝업창 ", 4).value).toBe("돌출창 ");
+  });
+
+  it("converts 여자친구 / 남자친구 / 여학생 and enriched Munhwaŏ vocabulary", () => {
+    expect(applyMunhwaoFilter("여자친구", 4, { finalize: true }).value).toBe("녀자동무");
+    expect(applyMunhwaoFilter("여자친구가 ", 6).value).toBe("녀자동무가 ");
+    expect(applyMunhwaoFilter("남자친구와 ", 6).value).toBe("남자동무와 ");
+    expect(applyMunhwaoFilter("여학생이 ", 5).value).toBe("녀학생이 ");
+    expect(applyMunhwaoFilter("초콜릿과 토마토 ", 9).value).toBe("쵸콜레트와 도마도 ");
+    expect(applyMunhwaoFilter("데이터베이스 바이러스 ", 12).value).toBe("자료묶음체계 비루스 ");
+    expect(applyMunhwaoFilter("골키퍼가 코너킥을 ", 10).value).toBe("문지기가 모서리공을 ");
   });
 
   it("converts trailing words when finalize is true (paste / submit)", () => {
@@ -86,6 +120,14 @@ describe("applyMunhwaoFilter", () => {
   it("avoids false positives on partial words, homographs, and unrelated compounds", () => {
     expect(applyMunhwaoFilter("전국민 ", 4).value).toBe("전국민 ");
     expect(applyMunhwaoFilter("마이크로소프트 ", 8).value).toBe("마이크로소프트 ");
+    expect(applyMunhwaoFilter("리버스 ", 4).value).toBe("리버스 ");
+    expect(applyMunhwaoFilter("모노크롬 ", 5).value).toBe("모노크롬 ");
+    expect(applyMunhwaoFilter("참여자 ", 4).value).toBe("참여자 ");
+    expect(applyMunhwaoFilter("디멘션 ", 4).value).toBe("디멘션 ");
+    expect(applyMunhwaoFilter("캐시미어 ", 5).value).toBe("캐시미어 ");
+    expect(applyMunhwaoFilter("해양파 ", 4).value).toBe("해양파 ");
+    expect(applyMunhwaoFilter("동양말 ", 4).value).toBe("동양말 ");
+    expect(applyMunhwaoFilter("파마산 ", 4).value).toBe("파마산 ");
     expect(applyMunhwaoFilter("자기 자신 ", 6).value).toBe("자기 자신 ");
     expect(applyMunhwaoFilter("사과를 판다.", 7).value).toBe("사과를 판다.");
     expect(applyMunhwaoFilter("요리 와 ", 5).value).toBe("요리 와 ");
@@ -145,9 +187,11 @@ describe("applyMunhwaoFilter", () => {
   });
 
   it("skips sources explicitly listed in ignoredSources (for undo)", () => {
-    const ignored = new Set(["오빠"]);
-    const res = applyMunhwaoFilter("우리 오빠가 아이스크림 ", 13, { ignoredSources: ignored });
-    expect(res.value).toBe("우리 오빠가 얼음보숭이 ");
+    const ignored = new Set(["오빠", "홈페이지"]);
+    const res = applyMunhwaoFilter("우리 오빠가 홈페이지 아이스크림 ", 18, {
+      ignoredSources: ignored,
+    });
+    expect(res.value).toBe("우리 오빠가 홈페이지 얼음보숭이 ");
     expect(res.replacements.map((r) => r.source)).toEqual(["아이스크림"]);
   });
 

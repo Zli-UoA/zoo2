@@ -7,6 +7,14 @@ export interface MunhwaoRule {
   readonly notice?: MunhwaoNoticeKind;
   /** Allow Sino-Korean verbal/adjectival stems (하다 / 되다 / 중) immediately after the term. */
   readonly allowVerbalSuffix?: boolean;
+  /**
+   * Allow matching inside concatenated or compound words (e.g. `통보문메시지`, `첨부파일`,
+   * `딸기아이스크림`, `오빠오빠`) once the enclosing token has reached a boundary.
+   * Keep false for short/homograph-prone words like `전구`, `마이크`, `버스`, `여자`.
+   */
+  readonly matchInsideCompound?: boolean;
+  /** Preceding prefixes that exempt this rule from matching (e.g. `친` before `오빠` -> `친오빠`). */
+  readonly blockedLeftPrefixes?: readonly string[];
 }
 
 export interface MunhwaoReplacement {
@@ -52,87 +60,143 @@ export interface MunhwaoFilterResult {
  */
 export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
   // Iconic North Korean smartphone & daily Munhwaŏ vocabulary
-  { source: "오빠", target: "동지", notice: "oppa" },
-  { source: "자기야", target: "동지" },
-  { source: "남친", target: "남자동무" },
-  { source: "여친", target: "녀자동무" },
-  { source: "아이스크림", target: "얼음보숭이" },
-  { source: "도넛", target: "가락지빵" },
-  { source: "주스", target: "과일단물" },
-  { source: "햄버거", target: "고기겹빵" },
-  { source: "케이크", target: "단설기" },
-  { source: "도시락", target: "곽밥" },
-  { source: "옥수수", target: "강냉이" },
-  { source: "핸드폰", target: "손전화기" },
-  { source: "휴대폰", target: "손전화기" },
-  { source: "스마트폰", target: "지능전화" },
-  { source: "화장실", target: "위생실" },
-  { source: "동아리", target: "소조" },
-  { source: "펭귄", target: "펭긴새" },
+  {
+    source: "오빠",
+    target: "동지",
+    notice: "oppa",
+    matchInsideCompound: true,
+    blockedLeftPrefixes: ["친", "큰", "작은", "사촌"],
+  },
+  { source: "자기야", target: "동지", matchInsideCompound: true },
+  { source: "여자친구", target: "녀자동무", matchInsideCompound: true },
+  { source: "남자친구", target: "남자동무", matchInsideCompound: true },
+  { source: "남친", target: "남자동무", matchInsideCompound: true },
+  { source: "여친", target: "녀자동무", matchInsideCompound: true },
+  { source: "여학생", target: "녀학생", matchInsideCompound: true },
+  { source: "여동생", target: "녀동생", matchInsideCompound: true },
+  { source: "여직원", target: "녀직원", matchInsideCompound: true },
+  { source: "여자아이", target: "녀자아이", matchInsideCompound: true },
+  { source: "여성", target: "녀성" },
+  { source: "아이스크림", target: "얼음보숭이", matchInsideCompound: true },
+  { source: "도넛", target: "가락지빵", matchInsideCompound: true },
+  { source: "주스", target: "과일단물", matchInsideCompound: true },
+  { source: "햄버거", target: "고기겹빵", matchInsideCompound: true },
+  { source: "케이크", target: "단설기", matchInsideCompound: true },
+  { source: "초콜릿", target: "쵸콜레트", matchInsideCompound: true },
+  { source: "요구르트", target: "젖산유", matchInsideCompound: true },
+  { source: "스파게티", target: "스빠게띠", matchInsideCompound: true },
+  { source: "소시지", target: "고기순대", matchInsideCompound: true },
+  { source: "토마토", target: "도마도", matchInsideCompound: true },
+  { source: "어묵", target: "고기떡", matchInsideCompound: true },
+  { source: "양파", target: "둥글파" },
+  { source: "도시락", target: "곽밥", matchInsideCompound: true },
+  { source: "옥수수", target: "강냉이", matchInsideCompound: true },
+  { source: "핸드폰", target: "손전화기", matchInsideCompound: true },
+  { source: "휴대폰", target: "손전화기", matchInsideCompound: true },
+  { source: "스마트폰", target: "지능전화", matchInsideCompound: true },
+  { source: "화장실", target: "위생실", matchInsideCompound: true },
+  { source: "동아리", target: "소조", matchInsideCompound: true },
+  { source: "펭귄", target: "펭긴새", matchInsideCompound: true },
   { source: "압정", target: "납작못" },
   { source: "전구", target: "전기알" },
-  { source: "스패너", target: "나사틀개" },
-  { source: "헤드폰", target: "머리수화기" },
-  { source: "로봇", target: "로보트" },
-  { source: "로켓", target: "로케트" },
-  { source: "나침반", target: "라침반" },
+  { source: "스패너", target: "나사틀개", matchInsideCompound: true },
+  { source: "헤드폰", target: "머리수화기", matchInsideCompound: true },
+  { source: "로봇", target: "로보트", matchInsideCompound: true },
+  { source: "로켓", target: "로케트", matchInsideCompound: true },
+  { source: "나침반", target: "라침반", matchInsideCompound: true },
   { source: "노크", target: "손기척", allowVerbalSuffix: true },
-  { source: "원피스", target: "달린옷" },
-  { source: "선글라스", target: "검은빛보안경" },
-  { source: "핸드백", target: "손가방" },
+  { source: "원피스", target: "달린옷", matchInsideCompound: true },
+  { source: "선글라스", target: "검은빛보안경", matchInsideCompound: true },
+  { source: "핸드백", target: "손가방", matchInsideCompound: true },
+  { source: "넥타이", target: "서양댕기", matchInsideCompound: true },
   { source: "파마", target: "볶음머리" },
-  { source: "샴푸", target: "머리물비누" },
+  { source: "샴푸", target: "머리물비누", matchInsideCompound: true },
+  { source: "칫솔", target: "이솔", matchInsideCompound: true },
+  { source: "화장품", target: "화장료", matchInsideCompound: true },
+  { source: "양말", target: "량말" },
   { source: "버스", target: "뻐스" },
-  { source: "택시", target: "택씨" },
-  { source: "에스컬레이터", target: "계단승강기" },
+  { source: "택시", target: "택씨", matchInsideCompound: true },
+  { source: "에스컬레이터", target: "계단승강기", matchInsideCompound: true },
   { source: "신호등", target: "신호등불" },
-  { source: "횡단보도", target: "건늠길" },
-  { source: "전자레인지", target: "전자가마" },
-  { source: "에어컨", target: "자동랭풍장치" },
-  { source: "헬리콥터", target: "직승기" },
-  { source: "볼펜", target: "원주필" },
+  { source: "횡단보도", target: "건늠길", matchInsideCompound: true },
+  { source: "주차장", target: "차마당", matchInsideCompound: true },
+  { source: "전자레인지", target: "전자가마", matchInsideCompound: true },
+  { source: "에어컨", target: "자동랭풍장치", matchInsideCompound: true },
+  { source: "라디오", target: "라지오", matchInsideCompound: true },
+  { source: "헬리콥터", target: "직승기", matchInsideCompound: true },
+  { source: "볼펜", target: "원주필", matchInsideCompound: true },
+  { source: "영수증", target: "령수증", matchInsideCompound: true },
+  { source: "농구", target: "롱구", matchInsideCompound: true },
+  { source: "스케이트", target: "스케트", matchInsideCompound: true },
+  { source: "코너킥", target: "모서리공", matchInsideCompound: true },
+  { source: "골키퍼", target: "문지기", matchInsideCompound: true },
+  { source: "오프사이드", target: "공격어김", matchInsideCompound: true },
+  { source: "홈런", target: "본진치기", matchInsideCompound: true },
 
   // IT & chat terminology aligned with Ministry of Unification IT dictionary and ko-KP.json
-  { source: "컴퓨터", target: "콤퓨터" },
-  { source: "프로그램", target: "프로그람" },
-  { source: "서버", target: "봉사기" },
-  { source: "파일", target: "화일" },
-  { source: "브라우저", target: "열람기" },
-  { source: "채널", target: "통로" },
-  { source: "메시지", target: "통보문" },
-  { source: "스레드", target: "타래" },
-  { source: "폴더", target: "등록부" },
-  { source: "다운로드", target: "내리적재", allowVerbalSuffix: true },
-  { source: "업로드", target: "올리적재", allowVerbalSuffix: true },
-  { source: "비밀번호", target: "통과암호" },
-  { source: "패스워드", target: "통과암호" },
-  { source: "키보드", target: "건반" },
-  { source: "단축키", target: "지름건" },
-  { source: "아이콘", target: "그림기호" },
-  { source: "이모티콘", target: "표정기호" },
-  { source: "웹사이트", target: "웨브싸이트" },
-  { source: "홈페이지", target: "홈페지" },
-  { source: "페이지", target: "페지" },
-  { source: "인터넷", target: "인터네트" },
-  { source: "이메일", target: "전자우편" },
-  { source: "오프라인", target: "비직결" },
-  { source: "백업", target: "여벌" },
-  { source: "마이크로폰", target: "미크로폰" },
+  { source: "컴퓨터", target: "콤퓨터", matchInsideCompound: true },
+  { source: "프로그램", target: "프로그람", matchInsideCompound: true },
+  { source: "소프트웨어", target: "쏘프트웨어", matchInsideCompound: true },
+  { source: "데이터베이스", target: "자료묶음체계", matchInsideCompound: true },
+  { source: "바이러스", target: "비루스", matchInsideCompound: true },
+  { source: "서버", target: "봉사기", matchInsideCompound: true },
+  { source: "파일", target: "화일", matchInsideCompound: true },
+  { source: "브라우저", target: "열람기", matchInsideCompound: true },
+  { source: "채널", target: "통로", matchInsideCompound: true },
+  { source: "메시지", target: "통보문", matchInsideCompound: true },
+  { source: "스레드", target: "타래", matchInsideCompound: true },
+  { source: "폴더", target: "등록부", matchInsideCompound: true },
+  { source: "다운로드", target: "내리적재", allowVerbalSuffix: true, matchInsideCompound: true },
+  { source: "업로드", target: "올리적재", allowVerbalSuffix: true, matchInsideCompound: true },
+  { source: "비밀번호", target: "통과암호", matchInsideCompound: true },
+  { source: "패스워드", target: "통과암호", matchInsideCompound: true },
+  { source: "키보드", target: "건반", matchInsideCompound: true },
+  { source: "단축키", target: "지름건", matchInsideCompound: true },
+  { source: "아이콘", target: "그림기호", matchInsideCompound: true },
+  { source: "이모티콘", target: "표정기호", matchInsideCompound: true },
+  { source: "이모지", target: "그림글자", matchInsideCompound: true },
+  { source: "멘션", target: "언급", allowVerbalSuffix: true },
+  { source: "메뉴", target: "차림표", matchInsideCompound: true },
+  { source: "캐시", target: "림시기억" },
+  { source: "팝업창", target: "돌출창", matchInsideCompound: true },
+  { source: "팝업", target: "돌출창", matchInsideCompound: true },
+  { source: "버전", target: "판본", matchInsideCompound: true },
+  { source: "서비스", target: "봉사", matchInsideCompound: true },
+  { source: "이미지", target: "화상", matchInsideCompound: true },
+  { source: "음소거", target: "소리끄기", allowVerbalSuffix: true, matchInsideCompound: true },
+  { source: "새로고침", target: "갱신", allowVerbalSuffix: true, matchInsideCompound: true },
+  { source: "메모리", target: "기억장치", matchInsideCompound: true },
+  { source: "도메인", target: "령역", matchInsideCompound: true },
+  { source: "답글", target: "회답", matchInsideCompound: true },
+  { source: "답장", target: "회답", allowVerbalSuffix: true, matchInsideCompound: true },
+  { source: "스팸메일", target: "쓰레기우편", matchInsideCompound: true },
+  { source: "스크롤바", target: "흘림띠", matchInsideCompound: true },
+  { source: "하이퍼링크", target: "하이퍼련결", matchInsideCompound: true },
+  { source: "웹사이트", target: "웨브싸이트", matchInsideCompound: true },
+  { source: "홈페이지", target: "홈페지", matchInsideCompound: true },
+  { source: "페이지", target: "페지", matchInsideCompound: true },
+  { source: "인터넷", target: "인터네트", matchInsideCompound: true },
+  { source: "이메일", target: "전자우편", matchInsideCompound: true },
+  { source: "오프라인", target: "비직결", matchInsideCompound: true },
+  { source: "백업", target: "여벌", matchInsideCompound: true },
+  { source: "마이크로폰", target: "미크로폰", matchInsideCompound: true },
   { source: "마이크", target: "미크로폰" },
-  { source: "스피커", target: "확성기" },
-  { source: "카메라", target: "촬영기" },
-  { source: "네트워크", target: "통신망" },
-  { source: "클라이언트", target: "의뢰기" },
-  { source: "데스크톱", target: "탁상용" },
-  { source: "버튼", target: "단추" },
+  { source: "스피커", target: "확성기", matchInsideCompound: true },
+  { source: "카메라", target: "촬영기", matchInsideCompound: true },
+  { source: "네트워크", target: "통신망", matchInsideCompound: true },
+  { source: "클라이언트", target: "의뢰기", matchInsideCompound: true },
+  { source: "데스크톱", target: "탁상용", matchInsideCompound: true },
+  { source: "버튼", target: "단추", matchInsideCompound: true },
 
   // Core North Korean orthography & initial-consonant preservation (두음법칙 미적용)
-  { source: "날짜", target: "날자" },
+  { source: "날짜", target: "날자", matchInsideCompound: true },
+  { source: "숫자", target: "수자", matchInsideCompound: true },
+  { source: "깃발", target: "기발", matchInsideCompound: true },
   { source: "오류", target: "오유" },
   { source: "폐기", target: "페기", allowVerbalSuffix: true },
-  { source: "연결", target: "련결", allowVerbalSuffix: true },
-  { source: "연동", target: "련동", allowVerbalSuffix: true },
-  { source: "연락", target: "련락", allowVerbalSuffix: true },
+  { source: "연결", target: "련결", allowVerbalSuffix: true, matchInsideCompound: true },
+  { source: "연동", target: "련동", allowVerbalSuffix: true, matchInsideCompound: true },
+  { source: "연락", target: "련락", allowVerbalSuffix: true, matchInsideCompound: true },
   { source: "연습", target: "련습", allowVerbalSuffix: true },
   { source: "여자", target: "녀자" },
   { source: "노동", target: "로동", allowVerbalSuffix: true },
@@ -477,6 +541,26 @@ interface SuffixMatch {
   readonly replacement: string;
 }
 
+function isEnclosingTokenCompleted(text: string, afterIndex: number, finalize: boolean): boolean {
+  if (finalize) return true;
+  let idx = afterIndex;
+  while (idx < text.length && WORD_CHAR_RE.test(text[idx]!)) {
+    idx++;
+  }
+  return idx < text.length;
+}
+
+function isBlockedByLeftPrefix(
+  text: string,
+  start: number,
+  blockedLeftPrefixes?: readonly string[],
+): boolean {
+  if (!blockedLeftPrefixes || start === 0) return false;
+  return blockedLeftPrefixes.some(
+    (prefix) => start >= prefix.length && text.slice(start - prefix.length, start) === prefix,
+  );
+}
+
 function matchSuffix(
   text: string,
   afterIndex: number,
@@ -535,6 +619,18 @@ function matchSuffix(
     }
   }
 
+  // 4. Unambiguous terms inside concatenated/compound tokens (e.g. 통보문메시지, 첨부파일명)
+  // Wait until the enclosing token reaches a delimiter (or finalize) so trailing particles like
+  // `채널을` are never split prematurely into `통로을` before the user finishes typing.
+  if (
+    rule.matchInsideCompound &&
+    afterIndex < text.length &&
+    WORD_CHAR_RE.test(text[afterIndex]!) &&
+    isEnclosingTokenCompleted(text, afterIndex, finalize)
+  ) {
+    return { rawLength: 0, replacement: "" };
+  }
+
   return null;
 }
 
@@ -571,15 +667,25 @@ export function applyMunhwaoFilter(
     const sourceEnd = start + rawSource.length;
 
     if (start < cursor) continue;
-    if (start > 0 && WORD_CHAR_RE.test(text[start - 1]!)) continue;
     if (isProtected(protectedRanges, start, sourceEnd)) continue;
 
     const rule = RULE_MAP.get(rawSource);
     if (!rule) continue;
     if (ignoredSources?.has(rule.source)) continue;
+    if (!rule.matchInsideCompound && start > 0 && WORD_CHAR_RE.test(text[start - 1]!)) {
+      SOURCE_PATTERN.lastIndex = start + 1;
+      continue;
+    }
+    if (isBlockedByLeftPrefix(text, start, rule.blockedLeftPrefixes)) {
+      SOURCE_PATTERN.lastIndex = start + 1;
+      continue;
+    }
 
     const suffix = matchSuffix(text, sourceEnd, rule, finalize);
-    if (!suffix) continue;
+    if (!suffix) {
+      SOURCE_PATTERN.lastIndex = start + 1;
+      continue;
+    }
 
     const totalEnd = sourceEnd + suffix.rawLength;
     if (isProtected(protectedRanges, start, totalEnd)) continue;
