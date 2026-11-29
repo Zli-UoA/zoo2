@@ -30,6 +30,7 @@ function subscribePending(scope: Scope, listener: () => void): () => void {
   target.add(listener);
   return () => {
     target.delete(listener);
+    if (target.size === 0) pendingListeners.delete(scope);
   };
 }
 
@@ -96,7 +97,9 @@ export function useWriteRunner(scope?: string): WriteRunner {
         setError(describeError(cause));
         setErrorCause(cause);
       } finally {
-        pendingCounts.set(scope, getPendingSnapshot(scope) - 1);
+        const next = getPendingSnapshot(scope) - 1;
+        if (next > 0) pendingCounts.set(scope, next);
+        else pendingCounts.delete(scope);
         emitPending(scope);
         setPendingCount((count) => count - 1);
       }
