@@ -354,6 +354,16 @@
     }
   },
   "threads": {
+    "loadingDetails": {
+      "channel": "Loading channel information",
+      "sync": "Waiting for message sync to start",
+      "messages": "Waiting for the first page of messages",
+      "readPosition": "Checking where you last read",
+      "unread": "Loading older unread messages",
+      "position": "Restoring your position in the conversation",
+      "pageRetry": "Could not load the first page of messages. Retrying…",
+      "syncError": "Message sync encountered an error"
+    },
     "title": "Thread",
     "close": "Close thread",
     "open": "Open thread",
@@ -447,6 +457,13 @@
   "dates": {
     "today": "Today",
     "yesterday": "Yesterday"
+  },
+  "munhwaoFilter": {
+    "converted": "Converted to Munhwaŏ: {{pairs}}",
+    "oppaNotice": "\"오빠\" may only be used for an older brother. Replaced with \"동지\".",
+    "undo": "Undo",
+    "settingLabel": "Munhwaŏ auto-convert filter",
+    "settingDescription": "Automatically converts South Korean terms and spelling to Munhwaŏ while typing"
   },
   "composer": {
     "editorTitle": "Edit message",

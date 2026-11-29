@@ -370,3 +370,21 @@ test('a new plural variant of an existing message runs localization tests', () =
 test('the Android reauthentication callback validates its production container', () => {
   assert.equal(selectSuites('pull_request', [change('frontend/public/android/reauth-callback.html')]).frontend.container, true);
 });
+
+test('lightweight translations enforce Munhwaŏ policy on ko-KP additions', () => {
+  const base = {
+    'ja.json': '{"server":{"label":"サーバー"}}',
+    'en.json': '{"server":{"label":"Server"}}',
+  };
+  assert.throws(
+    () => validateTranslationDictionaries({ ...base, 'ko-KP.json': '{"server":{"label":"서버"}}' }),
+    /Munhwaŏ policy violations/,
+  );
+  assert.throws(
+    () => validateTranslationDictionaries({ ...base, 'ko-KP.json': '{"server":{"label":"화면을 열 수 없습니다"}}' }),
+    /Munhwaŏ policy violations/,
+  );
+  assert.doesNotThrow(() =>
+    validateTranslationDictionaries({ ...base, 'ko-KP.json': '{"server":{"label":"봉사기 (첨부화일 수 제한)"}}' }),
+  );
+});

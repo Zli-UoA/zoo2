@@ -18,10 +18,10 @@ export function useChannelLeaveDates(
     () => (currentUserId ? channelLeaves(currentUserId) : null),
     [channelLeaves, currentUserId],
   );
-  const query = useLiveQuery(
-    (q) => (collection ? q.from({ leave: collection }) : undefined),
-    [collection],
-  );
+  const query = useLiveQuery({
+    query: (q) => (collection ? q.from({ leave: collection }) : undefined),
+    queryKey: [collection?.id ?? null],
+  });
   return useMemo(
     () => buildLeaveDateMap(query.data ?? [], joinedChannelIds),
     [query.data, joinedChannelIds],

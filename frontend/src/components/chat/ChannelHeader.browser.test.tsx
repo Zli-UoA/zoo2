@@ -75,8 +75,10 @@ vi.mock("@tanstack/react-db", async (importOriginal) => {
         : {
             data: [],
             isLoading: false,
-            isPersistedReady: true,
-            isError: false,
+            isReady: true,
+            isLoadingError: false,
+            isCrashed: false,
+            isSyncError: false,
           }) as typeof actual.useLiveQuery,
   };
 });
@@ -124,7 +126,9 @@ vi.mock("../../hooks/useChannelAdmin", () => ({
       isArchived: adminState.isArchived,
       isLoading: false,
       isMembershipPending: false,
-      isError: false,
+      isLoadingError: false,
+      isCrashed: false,
+      isSyncError: false,
     },
     pending: null,
     setArchived: async () => true,
@@ -155,7 +159,9 @@ vi.mock("../../hooks/useRealtime", () => ({
       },
     ],
     isLoading: false,
-    isError: false,
+    isLoadingError: false,
+    isCrashed: false,
+    isSyncError: false,
   }),
 }));
 
@@ -174,7 +180,8 @@ vi.mock("../layout/shell-context", () => ({
   }),
 }));
 
-let settingsCollection: { cleanup: () => Promise<void> } | null = null;
+let settingsCollection: { cleanup: (options?: { dependents?: boolean }) => Promise<void> } | null =
+  null;
 let settingsSequence = 0;
 
 beforeEach(() => {
@@ -185,7 +192,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   if (settingsCollection) {
-    await settingsCollection.cleanup();
+    await settingsCollection.cleanup({ dependents: true });
     settingsCollection = null;
   }
   notificationSettingsCollection.factory = () => ({});

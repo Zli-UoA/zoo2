@@ -5,6 +5,7 @@ import { escapePattern, readChangedCases } from './browser-test-selection.mjs';
 import { classifyTranslationChanges, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, workflowChanges } from './test-selection-diff.mjs';
 import { isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
 import { selectSourceCases } from './vitest-test-selection.mjs';
+import { closeSourceParser } from './source-test-selection.mjs';
 export { readChanges } from './test-selection-diff.mjs';
 
 const frontend = fileURLToPath(new URL('../../frontend/', import.meta.url));
@@ -62,7 +63,7 @@ export function testArguments(project, selection) {
   return args;
 }
 
-export function selectCaseTitles(project, selection, changes, base, { git = execFileSync, compiler } = {}) {
+export function selectCaseTitles(project, selection, changes, base, { git = execFileSync } = {}) {
   if (selection.mode !== 'related' || project === 'storybook') return selection;
   const belongs = path => {
     if (project === 'vrt') return /\.vrt\.test\.tsx$/.test(path);
@@ -73,7 +74,7 @@ export function selectCaseTitles(project, selection, changes, base, { git = exec
   try {
     const titles = [];
     for (const { path } of changes) {
-      const cases = readChangedCases(base, path, { git, compiler });
+      const cases = readChangedCases(base, path, { git });
       if (!cases) return selection;
       titles.push(...cases.map(c => c.title));
     }
@@ -83,7 +84,7 @@ export function selectCaseTitles(project, selection, changes, base, { git = exec
   }
 }
 
-export function runTests({ project, eventName, event, git = execFileSync, run = spawnSync, compiler, log = console.log }) {
+export function runTests({ project, eventName, event, git = execFileSync, run = spawnSync, log = console.log }) {
   let changes;
   const base = testBaseSha(eventName, event);
   if (usesSelectiveTests(eventName)) {
@@ -97,7 +98,8 @@ export function runTests({ project, eventName, event, git = execFileSync, run = 
     changes = classifyTranslationChanges(base, changes, { git })
       .filter(change => isPrVitestInput(change, project));
   }
-  const selection = selectSourceCases(project, selectCaseTitles(project, selectTests(eventName, event, changes, project), changes, base, { git, compiler }), changes, base, { git, compiler, log });
+  const selection = selectSourceCases(project, selectCaseTitles(project, selectTests(eventName, event, changes, project), changes, base, { git }), changes, base, { git, log });
+  closeSourceParser();
   log(`Test Selection (${project}): ${selection.mode}; ${selection.reason}${selection.titles ? `; ${selection.titles.length} case titles` : ''}${selection.patterns ? `; ${selection.patterns.length} cases affected by source dependencies` : ''}`);
   // A real test failure is propagated; it is never retried as a full run.
   const options = { cwd: frontend, stdio: 'inherit' };

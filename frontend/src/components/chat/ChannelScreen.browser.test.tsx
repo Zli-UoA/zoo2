@@ -35,6 +35,8 @@ const state = vi.hoisted(() => ({
     data: [] as Record<string, unknown>[],
     isLoading: false,
     isInitialSyncLoading: true,
+    isLoadingError: false,
+    isCrashed: false,
     isError: false,
   },
   access: {} as Record<string, unknown>,
@@ -86,6 +88,8 @@ vi.mock("./notes/ChannelNotesScreen", () => ({
 beforeEach(() => {
   state.query.data = [channel()];
   state.query.isInitialSyncLoading = true;
+  state.query.isLoadingError = false;
+  state.query.isCrashed = false;
   state.access = access();
 });
 
@@ -225,4 +229,13 @@ it("keeps the notes tab when the unsaved draft confirmation is cancelled", async
   confirm.mockReturnValue(true);
   await userEvent.keyboard("{Enter}");
   expect(messages.getAttribute("aria-selected")).toBe("true");
+});
+
+it("shows the load error even while initial sync is still pending", () => {
+  state.query.data = [];
+  state.query.isInitialSyncLoading = true;
+  state.query.isLoadingError = true;
+  const { container } = render(<ChannelScreen channelId="missing" />);
+  expect(screen.getByText("channels.loadError")).toBeTruthy();
+  expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
 });

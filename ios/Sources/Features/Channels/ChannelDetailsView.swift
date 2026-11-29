@@ -28,6 +28,10 @@ struct ChannelDetailsView: View {
                     LabeledContent("種類", value: channel.is_dm ? "ダイレクトメッセージ" : channel.is_private ? "非公開チャンネル" : "公開チャンネル")
                     if channel.archive_at != nil { Label("アーカイブ済み", systemImage: "archivebox") }
                     if channel.encrypted == true { Label("暗号化された会話", systemImage: "lock.shield") }
+                    if let url = MessageLink.url(serverURL: workspace.client.serverURL, channelID: channel.id), channel.deleted_at == nil {
+                        Button("チャンネルリンクをコピー", systemImage: "link") { UIPasteboard.general.string = url.absoluteString }
+                            .accessibilityIdentifier("copy-channel-link")
+                    }
                     Toggle("ピン留め", isOn: Binding(get: { requestedPin ?? pinned }, set: { value in
                         requestedPin = value
                         Task {
@@ -56,7 +60,7 @@ struct ChannelDetailsView: View {
                             .accessibilityValue(notifications.level(for: channel.id)?.title ?? level.title)
                             .disabled(notifications.loading.contains(channel.id) || notifications.saving.contains(channel.id))
                         } else if notifications.errors[channel.id] == nil {
-                            ProgressView("通知設定を読み込み中…")
+                            ProgressView("通知設定を読み込み中…").frame(maxWidth: .infinity)
                         }
                         if notifications.saving.contains(channel.id) { ProgressView("保存中…") }
                         if let error = notifications.errors[channel.id] {
@@ -93,7 +97,7 @@ struct ChannelDetailsView: View {
                     } else if let members = workspace.channelMembers[channel.id] {
                         Text("\(members.count)人").foregroundStyle(.secondary)
                         ForEach(members) { PersonRow(person: $0) }
-                    } else { ProgressView("メンバーを読み込み中…") }
+                    } else { ProgressView("メンバーを読み込み中…").frame(maxWidth: .infinity) }
                 }
             }
             .navigationTitle("チャンネル詳細").navigationBarTitleDisplayMode(.inline)

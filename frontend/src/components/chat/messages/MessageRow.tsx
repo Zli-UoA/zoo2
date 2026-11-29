@@ -25,6 +25,7 @@ import { EditedIndicator, MessageBody } from "./MessageBody";
 import { ForwardedMessageCard } from "./ForwardedMessageCard";
 export { MessageBody } from "./MessageBody";
 
+import { useMunhwaoInputFilter } from "../../../hooks/useMunhwaoInputFilter";
 import { useLocale } from "../../i18n/LocaleProvider";
 import type { KitchenCatalog } from "../../../lib/emoji/kitchen";
 import { kitchenLabel, kitchenParts, reactionKey } from "../../../lib/emoji/kitchen";
@@ -35,7 +36,7 @@ import type { ReactionGroup } from "../../../lib/emoji/reactions";
 import { AppAvatar, AuthorIdentity } from "../AppIdentity";
 import { MessageAppContent, hasCardBlocks } from "../AppBlocks";
 import { hidesContent, parseComponents } from "../components/parse";
-import { Button, buttonVariants } from "../../ui/button";
+import { Button } from "../../ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -57,7 +58,7 @@ import type { MessageItem } from "./messageGrouping";
 import { EncryptedMessageAttachments } from "./EncryptedMessageAttachments";
 import { MessageAttachments } from "./MessageAttachments";
 import { ReactionEmoji } from "./ReactionEmoji";
-import { detectComposerPlatform, shouldSendFromKey } from "./Composer";
+import { detectComposerPlatform, shouldSendFromKey, type ComposerPlatform } from "./Composer";
 import {
   useEncryptedChannel,
   useMentionUserNames,
@@ -94,7 +95,7 @@ export interface MessageRowProps {
   onEditingTextChange: (value: string) => void;
   onStartEdit: () => void;
   onCancelEdit: () => void;
-  onSaveEdit: () => void;
+  onSaveEdit: (overrideText?: string) => void;
   onRequestDelete: () => void;
   reactions: ReactionGroup[];
   kitchenCatalog: KitchenCatalog | null;
@@ -148,7 +149,7 @@ export function UnencryptedMessageBadge() {
   const { t } = useTranslation();
   return (
     <span
-      className="inline-flex w-fit items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300"
+      className="inline-flex w-fit items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-micro font-medium text-warning-strong"
       title={t("e2ee.legacy.unencryptedBadgeHelp")}
     >
       <LockKeyholeOpenIcon className="size-3" aria-hidden="true" />
@@ -162,7 +163,7 @@ export function SenderTrustBadge({ trust }: { trust: SenderTrust }) {
   const { t } = useTranslation();
   if (trust === "verified") return null;
   return (
-    <span className="inline-flex w-fit items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+    <span className="inline-flex w-fit items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-micro font-medium text-warning-strong">
       <ShieldAlertIcon className="size-3" aria-hidden="true" />
       {t(trust === "unverified" ? "e2ee.sender.unverified" : "e2ee.sender.unauthenticated")}
     </span>
@@ -173,7 +174,7 @@ export function SenderTrustBadge({ trust }: { trust: SenderTrust }) {
 export function RevisionWarningBadge({ warning }: { warning: "stale" | "conflict" }) {
   const { t } = useTranslation();
   return (
-    <span className="inline-flex w-fit items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+    <span className="inline-flex w-fit items-center gap-1 rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-micro font-medium text-warning-strong">
       <ShieldAlertIcon className="size-3" aria-hidden="true" />
       {t(warning === "stale" ? "e2ee.revision.stale" : "e2ee.revision.conflict")}
     </span>
@@ -190,7 +191,7 @@ function DateSeparator({ value }: { value: string }) {
       aria-label={formatDateSeparator(value, t, locale)}
     >
       <span className="h-px flex-1 bg-border" />
-      <span className="rounded-full border bg-background/80 px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+      <span className="rounded-full border bg-background/80 px-2.5 py-0.5 text-micro font-medium text-muted-foreground">
         {formatDateSeparator(value, t, locale)}
       </span>
       <span className="h-px flex-1 bg-border" />
@@ -213,6 +214,125 @@ function ReplyLink({ count, onOpen }: { count: number; onOpen: () => void }) {
       <MessageSquareTextIcon className="size-3.5" aria-hidden="true" />
       <span className="tabular-nums">{t("threads.replyCount", { count })}</span>
     </button>
+  );
+}
+
+function MessageEditForm({
+  editingText,
+  canSubmitEmptyEdit,
+  platform,
+  onEditingTextChange,
+  onCancelEdit,
+  onSaveEdit,
+}: {
+  editingText: string;
+  canSubmitEmptyEdit: boolean;
+  platform: ComposerPlatform;
+  onEditingTextChange: (value: string) => void;
+  onCancelEdit: () => void;
+  onSaveEdit: (overrideText?: string) => void;
+}) {
+  const { t } = useTranslation();
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
+  const { filterInput, finalizeText, resetBypassed } = useMunhwaoInputFilter(textareaRef, {
+    maxLength: 40000,
+    onRestore: onEditingTextChange,
+  });
+
+  function updateEditText(element: HTMLTextAreaElement, isComposing: boolean, finalize = false) {
+    if (isComposing) {
+      onEditingTextChange(element.value);
+      return;
+    }
+    const filtered = filterInput(element.value, element.selectionStart, { finalize });
+    onEditingTextChange(filtered.value);
+  }
+
+  function submitEdit() {
+    const finalized = finalizeText(editingText);
+    if (finalized !== editingText) {
+      onEditingTextChange(finalized);
+    }
+    resetBypassed();
+    onSaveEdit(finalized);
+  }
+
+  return (
+    <form
+      autoComplete="off"
+      className="mt-1 flex flex-col gap-2 rounded-lg border bg-background p-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submitEdit();
+      }}
+    >
+      <Textarea
+        ref={textareaRef}
+        value={editingText}
+        autoFocus
+        rows={1}
+        aria-label={t("messages.editLabel")}
+        className="max-h-48 min-h-9 resize-none overflow-y-auto text-base md:text-sm"
+        onCompositionStart={() => {
+          composingRef.current = true;
+        }}
+        onCompositionEnd={(event) => {
+          composingRef.current = false;
+          updateEditText(event.currentTarget, false);
+        }}
+        onChange={(event) => {
+          const native = event.nativeEvent as Partial<InputEvent>;
+          const isComposing = composingRef.current || Boolean(native.isComposing);
+          updateEditText(event.currentTarget, isComposing, native.inputType === "insertFromPaste");
+        }}
+        onKeyDown={(event) => {
+          if (
+            composingRef.current ||
+            event.nativeEvent.isComposing ||
+            event.nativeEvent.keyCode === 229
+          )
+            return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            resetBypassed();
+            onCancelEdit();
+            return;
+          }
+          if (
+            shouldSendFromKey(
+              {
+                key: event.key,
+                metaKey: event.metaKey,
+                ctrlKey: event.ctrlKey,
+                shiftKey: event.shiftKey,
+                isComposing: event.nativeEvent.isComposing,
+              },
+              platform,
+            )
+          ) {
+            event.preventDefault();
+            if (editingText.trim() || canSubmitEmptyEdit) submitEdit();
+          }
+        }}
+      />
+      <div className="flex justify-end gap-2">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            resetBypassed();
+            onCancelEdit();
+          }}
+        >
+          {t("common.cancelShort")}
+        </Button>
+        <Button type="submit" size="sm" disabled={!editingText.trim() && !canSubmitEmptyEdit}>
+          {t("common.save")}
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -426,7 +546,7 @@ export function MessageRow({
         ) : (
           <div className="flex h-lh w-8 shrink-0 items-center justify-end text-sm leading-relaxed">
             <time
-              className="text-[10px] leading-none text-muted-foreground tabular-nums opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100"
+              className="text-2xs leading-none text-muted-foreground tabular-nums opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100"
               dateTime={normalizeUtcTimestamp(message.created_at)}
               title={fullTimestamp(message.created_at, locale)}
             >
@@ -440,7 +560,7 @@ export function MessageRow({
             <div className="flex flex-wrap items-center gap-2">
               {item.isGroupStart ? <AuthorIdentity message={message} /> : null}
               <time
-                className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
+                className="shrink-0 text-micro text-muted-foreground tabular-nums"
                 dateTime={normalizeUtcTimestamp(message.created_at)}
                 title={fullTimestamp(message.created_at, locale)}
               >
@@ -453,58 +573,14 @@ export function MessageRow({
           ) : null}
 
           {isEditing ? (
-            <form
-              autoComplete="off"
-              className="mt-1 flex flex-col gap-2 rounded-lg border bg-background p-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                onSaveEdit();
-              }}
-            >
-              <Textarea
-                value={editingText}
-                autoFocus
-                rows={1}
-                aria-label={t("messages.editLabel")}
-                className="max-h-48 min-h-9 resize-none overflow-y-auto text-base md:text-sm"
-                onChange={(event) => onEditingTextChange(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    onCancelEdit();
-                    return;
-                  }
-                  if (
-                    shouldSendFromKey(
-                      {
-                        key: event.key,
-                        metaKey: event.metaKey,
-                        ctrlKey: event.ctrlKey,
-                        shiftKey: event.shiftKey,
-                        isComposing: event.nativeEvent.isComposing,
-                      },
-                      platform,
-                    )
-                  ) {
-                    event.preventDefault();
-                    if (editingText.trim() || canSubmitEmptyEdit) onSaveEdit();
-                  }
-                }}
-              />
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="ghost" size="sm" onClick={onCancelEdit}>
-                  {t("common.cancelShort")}
-                </Button>
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={!editingText.trim() && !canSubmitEmptyEdit}
-                >
-                  {t("common.save")}
-                </Button>
-              </div>
-            </form>
+            <MessageEditForm
+              editingText={editingText}
+              canSubmitEmptyEdit={canSubmitEmptyEdit}
+              platform={platform}
+              onEditingTextChange={onEditingTextChange}
+              onCancelEdit={onCancelEdit}
+              onSaveEdit={onSaveEdit}
+            />
           ) : (
             <>
               {resolvedDecryption?.status === "undecryptable" ? (
@@ -704,14 +780,11 @@ export function MessageRow({
               ) : null}
               {canDelete ? (
                 <Button
-                  variant="ghost"
+                  variant="destructive"
                   size="icon-xs"
                   aria-label={t("messages.delete")}
                   title={t("messages.delete")}
-                  className={cn(
-                    "text-destructive hover:bg-destructive/10 hover:text-destructive",
-                    touchHitArea,
-                  )}
+                  className={touchHitArea}
                   onClick={onRequestDelete}
                 >
                   <TrashIcon />
@@ -721,15 +794,9 @@ export function MessageRow({
             {/* PC はホバー、タッチは長押し、キーボードはフォーカスで操作する。 */}
             <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
               <DropdownMenuTrigger
+                render={<Button variant="ghost" size="icon-xs" className={touchHitArea} />}
                 aria-label={t("messages.more")}
                 title={t("messages.more")}
-                className={cn(
-                  buttonVariants({
-                    variant: "ghost",
-                    size: "icon-xs",
-                  }),
-                  touchHitArea,
-                )}
               >
                 <MoreHorizontalIcon />
               </DropdownMenuTrigger>

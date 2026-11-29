@@ -151,28 +151,39 @@ export function ChannelScreen({
   }, [access.members, channel, currentUserId, locale, t, usersQuery.data]);
 
   if (!channel) {
-    if (channelsQuery.isInitialSyncLoading) {
+    // 初回取得の失敗は、同期待ちが残っていても先に表示する。
+    // isInitialSyncLoading は「キャッシュに無い行を存在しないと断定しない」ためのガードで、
+    // 取得失敗のエラー表示を抑えるものではない。
+    if (
+      !channelsQuery.isInitialSyncLoading ||
+      channelsQuery.isLoadingError ||
+      channelsQuery.isCrashed
+    ) {
       return (
-        <div className="flex h-full min-h-0 flex-col">
-          <ChannelLoading />
+        <div className="flex h-full items-center justify-center p-6">
+          <div className="flex max-w-sm flex-col items-center gap-3 text-center">
+            <p
+              className={
+                channelsQuery.isLoadingError || channelsQuery.isCrashed
+                  ? "text-sm text-destructive"
+                  : "text-sm text-muted-foreground"
+              }
+            >
+              {channelsQuery.isLoadingError || channelsQuery.isCrashed
+                ? t("channels.loadError")
+                : t("channels.notFound")}
+            </p>
+            <Button variant="outline" size="sm" onClick={shell.showSidebar}>
+              <ArrowLeftIcon />
+              {t("channels.back")}
+            </Button>
+          </div>
         </div>
       );
     }
     return (
-      <div className="flex h-full items-center justify-center p-6">
-        <div className="flex max-w-sm flex-col items-center gap-3 text-center">
-          <p
-            className={
-              channelsQuery.isError ? "text-sm text-destructive" : "text-sm text-muted-foreground"
-            }
-          >
-            {channelsQuery.isError ? t("channels.loadError") : t("channels.notFound")}
-          </p>
-          <Button variant="outline" size="sm" onClick={shell.showSidebar}>
-            <ArrowLeftIcon />
-            {t("channels.back")}
-          </Button>
-        </div>
+      <div className="flex h-full min-h-0 flex-col">
+        <ChannelLoading />
       </div>
     );
   }

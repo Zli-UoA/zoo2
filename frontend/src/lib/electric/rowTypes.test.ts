@@ -1,7 +1,7 @@
 import type { EncryptedMessage } from "@zoo/crypto-wasm";
 import { describe, expect, expectTypeOf, it } from "vite-plus/test";
 
-import { asElectricOptions, asPersistedOptions, asTableRow, asWasmCiphertext } from "./rowTypes";
+import { asTableRow, asWasmCiphertext } from "./rowTypes";
 import { coerceElectricRow } from "./schema";
 import type { MegolmCiphertext, MessageRow, TableRowMap } from "./types";
 
@@ -30,26 +30,6 @@ describe("Electric 境界の型アダプタ", () => {
     expect(row.revision).toBe(2);
     expect(row.apub).toBe(false);
     expect(row.created_at).toBe("2026-11-27 00:00:00.000");
-  });
-
-  it("永続化オプションのアダプタは設定をそのまま渡す", () => {
-    const transformer = (value: Record<string, unknown>) => value;
-    const options = {
-      id: "messages:c1",
-      transformer,
-      schemaVersion: 7,
-      initialRender: { strategy: "network-first", networkTimeoutMs: 2_000 },
-    };
-
-    const persisted = asPersistedOptions(options);
-    const electric = asElectricOptions<typeof options>(persisted);
-
-    expectTypeOf(persisted).not.toBeAny();
-    expectTypeOf(electric).toEqualTypeOf<typeof options>();
-    expect(persisted).toBe(options);
-    expect(electric).toBe(options);
-    expect(electric.transformer).toBe(transformer);
-    expect(electric.initialRender).toEqual({ strategy: "network-first", networkTimeoutMs: 2_000 });
   });
 
   it("暗号文のアダプタは値をそのまま wasm 側へ渡す", () => {

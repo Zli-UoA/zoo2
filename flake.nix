@@ -18,6 +18,7 @@
           sha256 = "sha256-zm3dyIY2T414ZRR3EhLOvptzG6gta4WZUcawzMUWtqI=";
         };
         pkgs = nixpkgs.legacyPackages.${system};
+        devTools = import ./dev-tools.nix { inherit pkgs; };
         rustPlatform = pkgs.makeRustPlatform {
           cargo = toolchain;
           rustc = toolchain;
@@ -250,8 +251,8 @@
           nativeBuildInputs = with pkgs; [
             androidToolchain
             # APKに同梱するWebRTC/SIPエンジン。CI Androidと同じNode.jsを使う。
-            nodejs_24
-            pnpm
+            devTools.nodejs
+            devTools.pnpm
             # nixpkgs の版（4.1.2）は CI Android の `cargo install cargo-ndk@4.1.2` と同じ。nixpkgs を上げたら合わせる。
             cargo-ndk
             gnumake
@@ -268,8 +269,8 @@
             toolchain
             gcc
             gnumake
-            nodejs_22
-            pnpm
+            devTools.nodejs
+            devTools.pnpm
             openssl.dev
             pkg-config
             rust-analyzer
@@ -314,7 +315,11 @@
             nativeBuildInputs = [
               iosToolchain
               pkgs.gnumake
+              pkgs.git
+              pkgs.nodejs_24
               pkgs.xcodegen
+              # Homebrewを使う配布準備もローカルで検証できるようにする。
+              pkgs.rustup
             ];
           };
         };
