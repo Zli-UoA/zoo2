@@ -50,8 +50,20 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("채널이모지 ", 6).value).toBe("통로그림글자 ");
     expect(applyMunhwaoFilter("서버가게 ", 5).value).toBe("봉사기가게 ");
     expect(applyMunhwaoFilter("파일다운로드했습니다.", 11).value).toBe("화일내리적재했습니다.");
+    expect(applyMunhwaoFilter("답장한메시지", 6, { finalize: true }).value).toBe("회답한통보문");
+    expect(applyMunhwaoFilter("연결한서버에 ", 7).value).toBe("련결한봉사기에 ");
     expect(applyMunhwaoFilter("재연결됩니다.", 7).value).toBe("재련결됩니다.");
     expect(applyMunhwaoFilter("팝업창 ", 4).value).toBe("돌출창 ");
+  });
+
+  it("adjusts stacked Korean particles (e.g. 메시지로만 -> 통보문으로만)", () => {
+    expect(applyMunhwaoFilter("메시지로만", 5, { finalize: true }).value).toBe("통보문으로만");
+    expect(applyMunhwaoFilter("주스로만 ", 5).value).toBe("과일단물로만 ");
+    expect(applyMunhwaoFilter("아이스크림으로만 ", 9).value).toBe("얼음보숭이로만 ");
+    expect(applyMunhwaoFilter("메시지와만 ", 6).value).toBe("통보문과만 ");
+    expect(applyMunhwaoFilter("채널과만 ", 5).value).toBe("통로와만 ");
+    expect(applyMunhwaoFilter("메시지로까지도 ", 8).value).toBe("통보문으로까지도 ");
+    expect(applyMunhwaoFilter("메시지라도 ", 6).value).toBe("통보문이라도 ");
   });
 
   it("converts 여자친구 / 남자친구 / 여학생 and enriched Munhwaŏ vocabulary", () => {
@@ -118,6 +130,11 @@ describe("applyMunhwaoFilter", () => {
   });
 
   it("avoids false positives on partial words, homographs, and unrelated compounds", () => {
+    expect(applyMunhwaoFilter("평택시 ", 4).value).toBe("평택시 ");
+    expect(applyMunhwaoFilter("파일럿 ", 4).value).toBe("파일럿 ");
+    expect(applyMunhwaoFilter("컴파일러 ", 5).value).toBe("컴파일러 ");
+    expect(applyMunhwaoFilter("옵서버 ", 4).value).toBe("옵서버 ");
+    expect(applyMunhwaoFilter("컨버전 ", 4).value).toBe("컨버전 ");
     expect(applyMunhwaoFilter("전국민 ", 4).value).toBe("전국민 ");
     expect(applyMunhwaoFilter("마이크로소프트 ", 8).value).toBe("마이크로소프트 ");
     expect(applyMunhwaoFilter("리버스 ", 4).value).toBe("리버스 ");
@@ -210,6 +227,13 @@ describe("applyMunhwaoFilter", () => {
     const particleDelta = applyMunhwaoFilter("메시지로 ", 5);
     expect(particleDelta.value).toBe("통보문으로 ");
     expect(particleDelta.caret).toBe(6);
+  });
+
+  it("handles 40,000-character repeated tokens in linear time", () => {
+    const repeated = `${"오빠".repeat(20000)} `;
+    const res = applyMunhwaoFilter(repeated, repeated.length);
+    expect(res.value).toBe(`${"동지".repeat(20000)} `);
+    expect(res.replacements).toHaveLength(20000);
   });
 
   it("has unique sources, no self-replacements, and is idempotent across all rules", () => {
