@@ -691,6 +691,16 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
     }
 
     /** 暗号化チャンネルか。Channels の Shape の行の `encrypted` で決める。 */
+    /**
+     * チャンネル一覧から暗号化チャンネルの ID を 1 回の走査で求める（行の `encrypted` と、これまでに確認した ID）。
+     * 一覧の全行に [isEncryptedChannel] を呼ぶと、行ごとに一覧を走査することになる。
+     */
+    fun encryptedChannelIds(channels: List<Row>): Set<String> = channels.mapNotNullTo(mutableSetOf()) { row ->
+        val id = row.text("id")
+        if (row.flag("encrypted")) encryptedChannels.observe(id)
+        id.takeIf { it.isNotBlank() && encryptedChannels.contains(it) }
+    }
+
     fun isEncryptedChannel(channel: String): Boolean {
         if (isEncryptedChannel(repo.channels.rows.value, channel)) encryptedChannels.observe(channel)
         return encryptedChannels.contains(channel)

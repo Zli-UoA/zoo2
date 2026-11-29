@@ -275,15 +275,16 @@ internal class ConnectedScreenState(
      * 会話とスレッドの下書き。本文だけを端末（アカウント単位の保存先）にも残し、アプリを閉じても戻せるようにする
      * （iOS と同じ）。まだ触っていない会話は、保存した本文から始める。送信すると消す。
      * 暗号化チャンネル・DM の下書きは平文で端末に残さず、メモリにだけ持つ（docs/e2ee.md の「平文を残さない」）。
+     * DM は平文でも作れる（`createDm` の `encrypted` が false）ので、暗号化の有無によらずメモリだけにする。
      */
     private fun draft(key: String): InputState =
-        drafts[key] ?: InputState(text = if (encryptedDraft(key)) "" else platform.readDraft(key))
+        drafts[key] ?: InputState(text = if (memoryOnlyDraft(key)) "" else platform.readDraft(key))
 
     private fun putDraft(key: String, value: InputState) {
         val previous = draft(key).text
         drafts[key] = value
         val channel = key.substringBefore(':')
-        if (encryptedDraft(key)) { if (purgedDraftChannels.add(channel)) platform.clearChannelDrafts(channel) }
+        if (memoryOnlyDraft(key)) { if (purgedDraftChannels.add(channel)) platform.clearChannelDrafts(channel) }
         else if (value.text != previous) platform.writeDraft(key, value.text)
     }
 
@@ -295,15 +296,21 @@ internal class ConnectedScreenState(
      * 開いていないスレッドの下書きも残さない。チャンネル一覧が変わるたびに呼ぶ。
      */
     fun purgeEncryptedDrafts(channels: List<Row>) {
+        // 暗号化の判定は一覧を 1 回だけ走査して求める（行ごとに isEncryptedChannel を呼ぶと一覧の長さの 2 乗になる）。
+        val encrypted = app.encryptedChannelIds(channels)
         channels.forEach { row ->
             val id = row.text("id")
-            if (id.isNotBlank() && id !in purgedDraftChannels && app.isEncryptedChannel(id) && purgedDraftChannels.add(id)) {
-                platform.clearChannelDrafts(id)
-            }
+            if (id.isBlank()) return@forEach
+            if (id in encrypted || row.flag("is_dm")) memoryOnlyDraftChannels.add(id)
+            if (id in memoryOnlyDraftChannels && purgedDraftChannels.add(id)) platform.clearChannelDrafts(id)
         }
     }
 
-    private fun encryptedDraft(key: String): Boolean = app.isEncryptedChannel(key.substringBefore(':'))
+    /** 下書きを端末に保存しないチャンネル（暗号化を確認したチャンネルと DM）。暗号化は解除されないので、一度入れたら外さない。 */
+    private val memoryOnlyDraftChannels = mutableSetOf<String>()
+
+    private fun memoryOnlyDraft(key: String): Boolean =
+        key.substringBefore(':').let { it in memoryOnlyDraftChannels || app.isEncryptedChannel(it) }
 
     fun collapseInput(channelId: String?, threadId: String?): Boolean {
         val key = channelId?.let { it + (threadId?.let { ":$it" } ?: "") } ?: return false
@@ -805,7 +812,7 @@ internal class ConnectedScreenState(
         }
     }
 
-    fun input(key: String, canPost: Boolean, people: List<Row> = emptyList()): InputState {
+    fun input(key: String, canPost: Boolean, people: List<Row> = emptyList(), sensitiveChannel: Boolean = false): InputState {
         val draft = draft(key)
         val files = channelFiles[key]
         val mention = mentionRange(draft)
@@ -817,8 +824,13 @@ internal class ConnectedScreenState(
             failedFiles = files?.items?.filter { it.failed }?.map { it.file.text("id") }?.toSet().orEmpty(),
             files = files?.items?.map { it.file.text("id") to it.name }.orEmpty(),
             // 暗号化チャンネルの添付は、本文に入れて暗号化するので、添付ごとのセンシティブ指定を送れない。
-            sensitiveFiles = if (key in encryptedFileKeys) null
-                else files?.items?.filter { it.sensitive }?.map { it.file.text("id") }.orEmpty().toSet(),
+            sensitiveFiles = when {
+                key in encryptedFileKeys -> null
+                // NSFW チャンネルでは、サーバーがすべての添付をセンシティブにする。解除できないので、オンのまま固定する。
+                sensitiveChannel -> files?.items?.map { it.file.text("id") }.orEmpty().toSet()
+                else -> files?.items?.filter { it.sensitive }?.map { it.file.text("id") }.orEmpty().toSet()
+            },
+            sensitiveLocked = sensitiveChannel && key !in encryptedFileKeys,
         )
     }
 
@@ -1527,7 +1539,37 @@ internal class ConnectedScreenState(
         val ids = confirmed.mapTo(mutableSetOf()) { it.text("id") }
         outgoing.filter { it.entry.id in ids }.forEach {
             outgoing.remove(it)
+            platform.removePendingSend(it.entry.id)
             it.onConfirmed?.invoke()
+        }
+    }
+
+    /**
+     * 前回のアプリで送信を受け付けられないまま残った本文を、失敗した送信として戻す。同じ ID のメッセージが同期で届けば
+     * [reconcileOutgoing] が消す（応答を受け取る前にアプリが終わり、実際には送れていた場合）。
+     */
+    private var pendingSendsRestored = false
+
+    /** チャンネル一覧が届いてから 1 回だけ呼ぶ（DM・暗号化チャンネルの本文は戻さずに消す）。 */
+    fun restorePendingSends() {
+        if (pendingSendsRestored) return
+        pendingSendsRestored = true
+        val authorId = app.config.userId
+        platform.readPendingSends().forEach { (id, saved) ->
+            val key = saved.text("key")
+            val text = saved.text("text")
+            if (key.isBlank() || text.isBlank() || memoryOnlyDraft(key)) { platform.removePendingSend(id); return@forEach }
+            val row = obj("id" to id, "user_id" to authorId, "content" to text, "created_at" to saved.text("created_at"))
+            val entry = entry(row, mapOf(authorId to obj("display_name" to app.t("members.you"))), emptyList(), allowPreview = false)
+            outgoing.add(Outgoing(key, entry.copy(delivery = EntryDelivery.Failed, editable = false, canReact = false, canRepost = false,
+                recoverDraft = {
+                    if (draft(key).text.isNotEmpty()) app.toast = "編集中の下書きを先に送信してください"
+                    else {
+                        putDraft(key, InputState(text))
+                        outgoing.removeAll { it.entry.id == id }
+                        platform.removePendingSend(id)
+                    }
+                })))
         }
     }
 
@@ -1576,6 +1618,9 @@ internal class ConnectedScreenState(
             },
         )
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()
+        // 平文チャンネルの本文は、サーバーが受け付けるまで送信 ID ごとに端末へ残す（失敗のあとにアプリを閉じても戻せる）。
+        val persisted = !homePost && text.isNotBlank() && !memoryOnlyDraft(key)
+        if (persisted) platform.writePendingSend(id, obj("key" to key, "text" to text, "created_at" to row.text("created_at")))
         val pending = Outgoing(destination, entry)
         outgoing.add(pending)
         files?.items?.clear()
@@ -1605,6 +1650,7 @@ internal class ConnectedScreenState(
                             .map { (_, upload) -> upload.text("id") },
                         encryptedAttachments = uploaded.mapNotNull { it["encrypted"] as? JsonObject }, messageId = id, onAccepted = { serverAccepted = true }))
                 }
+                if (persisted) platform.removePendingSend(id)
                 files?.release(sent)
                 val index = outgoing.indexOf(pending)
                 if (serverAccepted && index >= 0) outgoing[index] = pending.copy(entry = entry.copy(delivery = EntryDelivery.AwaitingSync))
@@ -1627,6 +1673,7 @@ internal class ConnectedScreenState(
                             } else putDraft(key, InputState(text))
                             files?.items?.addAll(sent)
                             outgoing.removeAll { it.entry.id == id }
+                            if (persisted) platform.removePendingSend(id)
                         }
                     }))
             } finally {

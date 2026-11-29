@@ -112,8 +112,14 @@ class TypingPresenceTest {
         assertEquals(3, server.reads, "nobody typing doubles the interval")
         advanceTimeBy(1); runCurrent()
         assertEquals(4, server.reads)
-        advanceTimeBy(20_000); runCurrent()
-        assertTrue(server.reads <= 4 + 20_000 / 5_000 + 1, "the interval stops growing at 5s")
+        // 以降は 5 秒ごとにちょうど 1 回（間隔は 5 秒で頭打ちになり、それより短くも長くもならない）。
+        repeat(4) { step ->
+            advanceTimeBy(4_999); runCurrent()
+            assertEquals(4 + step, server.reads, "no read before the 5s boundary")
+            advanceTimeBy(1); runCurrent()
+            assertEquals(5 + step, server.reads, "one read at each 5s boundary")
+        }
+        assertEquals(8, server.reads)
     }
 
     @Test fun startingToTypeWakesTheIdlePoll() = runTest {
