@@ -1,0 +1,35 @@
+package zoo.android
+
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+/** 前回のアプリで応答を受け取れなかった送信が、サーバーに届いていたか。 */
+internal enum class RestoredSendOutcome {
+    /** 受け付け済み（その後に削除されたものも含む）。もう一度送らない。 */
+    Delivered,
+    /** 届いていない。失敗した送信として「下書きに戻す」を出す。 */
+    NotDelivered,
+    /** まだ決められない。「送信中」のまま残し、あとで元の ID で確かめ直す。 */
+    Undetermined,
+}
+
+/**
+ * `POST /api/messages/forwards/resolve` の応答（`{"data":{"items":{id:{"status":...}}}}`）から、ID ごとの `status` を取り出す。
+ * 形が違うときは null（確かめられなかったものとして扱う）。
+ */
+internal fun resolvedSendStatuses(response: JsonElement): Map<String, String?>? {
+    val items = ((response as? JsonObject)?.get("data") as? JsonObject)?.get("items") as? JsonObject ?: return null
+    return items.mapValues { (_, item) -> ((item as? JsonObject)?.get("status") as? JsonPrimitive)?.contentOrNull }
+}
+
+/**
+ * `unavailable` は「無い」だけでなく「見えない」（非公開チャンネルから外れている間など）も含む。
+ * 今そのチャンネルに参加しているときだけ、届いていないと決める。参加していなければ、参加し直したときに確かめ直す。
+ */
+internal fun restoredSendOutcome(status: String?, member: Boolean): RestoredSendOutcome = when (status) {
+    "ok", "deleted" -> RestoredSendOutcome.Delivered
+    "unavailable" -> if (member) RestoredSendOutcome.NotDelivered else RestoredSendOutcome.Undetermined
+    else -> RestoredSendOutcome.Undetermined
+}

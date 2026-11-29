@@ -156,6 +156,39 @@ class IosParityLayoutSamplesTest {
     }
 
     @Test
+    @Config(qualifiers = "ja-rJP-w840dp-h900dp-xhdpi")
+    fun sharedPagesSelectTheTabTheyWereOpenedFrom() {
+        var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Directory("ユーザーを検索", "", emptyList(), parent = TopPage.Home))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}, language = "ja") { _, _ -> } }
+        val rail = hasAnyAncestor(hasTestTag("navigation-rail"))
+        ui.onNode(rail and hasText("ホーム") and isSelected()).assertExists()
+        capture("people-search-rail-home-light")
+        screen = AndroidScreen.Directory("参加者", "", emptyList(), parent = TopPage.Bubble)
+        ui.onNode(rail and hasText("Bubble", substring = true) and isSelected()).assertExists()
+        screen = AndroidScreen.SettingsDetail("スレッド設定", emptyList(), parent = TopPage.Channels)
+        ui.onNode(rail and hasText("チャンネル") and isSelected()).assertExists()
+        ui.onNode(rail and hasText("設定") and isSelected()).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w840dp-h900dp-xhdpi")
+    fun restorationHasNoRail() {
+        ui.setContent { RestorationPage(false, "セッションを復元しています", null) }
+        ui.onNodeWithTag("navigation-rail").assertDoesNotExist()
+    }
+
+    @Test
+    fun publicProfileEditorShowsOfflineInsteadOfLoading() {
+        ui.setContent {
+            AndroidScreens(AndroidScreen.EditChannel("プロフィールを編集", "", "", "保存", false, offline = true,
+                nameLabel = "APub表示名", parent = TopPage.Settings), false, true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithTag("editor-offline").assertExists()
+        capture("public-profile-offline-light")
+        ui.onNodeWithContentDescription("APub表示名").assertDoesNotExist()
+    }
+
+    @Test
     fun publicProfileEditorUsesTheProfileLabels() {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)

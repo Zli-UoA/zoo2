@@ -200,6 +200,22 @@ class IosParitySamplesTest {
         capture("emoji-picker-recent-custom-light", withSheet = true)
     }
 
+    @Test
+    fun aRestoredSendThatCouldNotBeCheckedOffersOnlyARecheck() {
+        var rechecks = 0
+        val pending = TimelineItem("p1", "あなた", "昨日の議事録です", "11:10", delivery = EntryDelivery.Sending,
+            retryDelivery = { rechecks++ })
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", messages + pending, InputState()), false, true,
+                dispatch = {}, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithText("届いたかを確認できませんでした").assertExists()
+        ui.onNodeWithText("下書きに戻す").assertDoesNotExist()
+        capture("conversation-restored-send-recheck-light")
+        ui.onNodeWithText("確認し直す").performClick()
+        ui.runOnIdle { assertEquals(1, rechecks) }
+    }
+
     private fun capture(name: String, withSheet: Boolean = false) {
         ui.runOnIdle {
             val view = ui.activity.findViewById<View>(android.R.id.content)

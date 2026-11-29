@@ -4,6 +4,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -44,6 +45,8 @@ internal fun DocumentViewer(
     dismiss: () -> Unit,
     share: () -> Unit = {},
     canShare: Boolean = true,
+    /** 閲覧位置。呼び出し側が持てば、ビューアーを一度外しても同じページから続けられる。 */
+    list: LazyListState = rememberLazyListState(),
 ) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         AndroidShell(null, dark, {}, allowRail = false) { colors ->
@@ -61,7 +64,7 @@ internal fun DocumentViewer(
                         TextAction(androidLabel("attachments.retry", "再試行"), colors, icon = UiIcon.Refresh, click = retry)
                     }
                     DocumentViewerState.Loading -> CircularProgressIndicator(color = colors.accent)
-                    is DocumentViewerState.Ready -> DocumentPages(name, state.pages, ratio, page, colors)
+                    is DocumentViewerState.Ready -> DocumentPages(name, state.pages, ratio, page, colors, list)
                 }
             }
         }
@@ -71,8 +74,8 @@ internal fun DocumentViewer(
 @Composable
 private fun DocumentPages(
     name: String, count: Int, ratio: suspend (Int) -> Float?, page: suspend (Int, Int) -> ImageBitmap?, colors: AndroidColors,
+    list: LazyListState,
 ) {
-    val list = rememberLazyListState()
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val width = constraints.maxWidth
         LazyColumn(Modifier.fillMaxSize().testTag("document-pages"), state = list,

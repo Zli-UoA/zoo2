@@ -186,6 +186,8 @@ class MainActivity : ComponentActivity() {
         lifecycle.addObserver(networkLifecycle)
         enableEdgeToEdge()
         receiveLaunchIntent(intent)
+        // 前回のプロセスが PDF の表示中に終わったときの一時ファイル（復号した内容を含みうる）を消す。
+        DocumentPreviewFiles.directory(cacheDir)
         val translator = AppTranslator(this)
         // ログイン前の画面や設定画面でも、表示言語の辞書で翻訳する。ログイン後は Session の翻訳に置き換える。
         setContent {

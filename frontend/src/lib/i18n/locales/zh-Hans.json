@@ -2172,7 +2172,9 @@
       "restoreDraft": "恢复为草稿",
       "sending": "正在发送",
       "sent": "已发送",
-      "unconfirmed": "无法确认是否已发送"
+      "unconfirmed": "无法确认是否已发送",
+      "deliveryUnknown": "无法确认是否已送达",
+      "recheckDelivery": "重新确认"
     },
     "emoji": {
       "customTab": "自定义",

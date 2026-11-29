@@ -124,27 +124,48 @@ internal class PdfPages(file: File) : AutoCloseable {
     }
 }
 
+/**
+ * プレビュー用の一時ファイルの置き場所。表示中にプロセスが終わると onDispose で消せないので、
+ * プロセスで最初に使うとき（起動時にも呼ぶ）に前回の残りを消す。
+ */
+internal object DocumentPreviewFiles {
+    private val purged = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun directory(cacheDir: File): File {
+        val directory = File(cacheDir, "document-preview")
+        if (purged.compareAndSet(false, true)) directory.listFiles()?.forEach { it.delete() }
+        directory.mkdirs()
+        return directory
+    }
+}
+
+/**
+ * [active] が false の間（アプリが裏にある、全画面の通話を出している）は描画をやめるが、取得したファイルと
+ * 閲覧位置は利用者が閉じるまで保つ（復帰時に取り直さない）。
+ */
 @Composable
 internal fun DocumentPreview(
-    session: Session, platform: AndroidPlatform, source: DocumentSource, dark: Boolean, dismiss: () -> Unit,
+    session: Session, platform: AndroidPlatform, source: DocumentSource, dark: Boolean, active: Boolean = true,
+    dismiss: () -> Unit,
 ) {
     val context = LocalContext.current
     var file by remember(source) { mutableStateOf<File?>(null) }
     var pages by remember(source) { mutableStateOf<PdfPages?>(null) }
     var failed by remember(source) { mutableStateOf(false) }
     var attempt by remember(source) { mutableIntStateOf(0) }
+    val list = remember(source) { androidx.compose.foundation.lazy.LazyListState() }
     DisposableEffect(source) { onDispose { pages?.close(); file?.delete() } }
     LaunchedEffect(source, attempt) {
         failed = false
         pages?.close(); pages = null
-        file?.delete(); file = null
         try {
-            val downloaded = when (source) {
-                is DocumentSource.Signed -> downloadPreviewFile(session.attachmentLinks.get(source.attachmentId), context.cacheDir,
-                    ".pdf", MaxDocumentBytes, ::isPdfHeader)
+            // 取得済みのファイルがあれば（描画だけ失敗した）、同じファイルで開き直す。取得に失敗したときだけ取り直す。
+            val downloaded = file ?: when (source) {
+                is DocumentSource.Signed -> downloadPreviewFile(session.attachmentLinks.get(source.attachmentId),
+                    DocumentPreviewFiles.directory(context.cacheDir), ".pdf", MaxDocumentBytes, ::isPdfHeader)
                 is DocumentSource.Decrypted -> {
                     require(isPdfHeader(source.bytes.copyOf(minOf(source.bytes.size, 8))))
-                    val temporary = File.createTempFile("zoo-preview-", ".pdf", context.cacheDir)
+                    val temporary = File.createTempFile("zoo-preview-", ".pdf", DocumentPreviewFiles.directory(context.cacheDir))
                     // 画面に引き渡すまでは、ここで消す責任を持つ（書き込み中に閉じた・失敗したときも残さない）。
                     try { withContext(Dispatchers.IO) { temporary.writeBytes(source.bytes) }; temporary }
                     catch (failure: Throwable) { temporary.delete(); throw failure }
@@ -184,6 +205,7 @@ internal fun DocumentPreview(
         }
     }
     val document = pages
+    if (!active) return
     DocumentViewer(
         source.name, dark,
         state = when {
@@ -194,7 +216,7 @@ internal fun DocumentPreview(
         ratio = { index -> document?.let { runCatching { it.ratio(index) }.getOrNull() } },
         // 描けなかったページは null を返し、ビューアーがそのページに「再試行」を出す。
         page = { index, width -> document?.let { runCatching { it.render(index, width).asImageBitmap() }.getOrNull() } },
-        save = save, retry = { attempt++ }, dismiss = dismiss, share = share, canShare = canShare,
+        save = save, retry = { attempt++ }, dismiss = dismiss, share = share, canShare = canShare, list = list,
     )
 }
 

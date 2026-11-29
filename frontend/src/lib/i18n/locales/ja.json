@@ -2172,7 +2172,9 @@
       "restoreDraft": "下書きに戻す",
       "sending": "送信中",
       "sent": "送信済み",
-      "unconfirmed": "送信を確認できませんでした"
+      "unconfirmed": "送信を確認できませんでした",
+      "deliveryUnknown": "届いたかを確認できませんでした",
+      "recheckDelivery": "確認し直す"
     },
     "emoji": {
       "customTab": "カスタム",

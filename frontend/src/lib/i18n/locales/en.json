@@ -2172,7 +2172,9 @@
       "restoreDraft": "Back to draft",
       "sending": "Sending",
       "sent": "Sent",
-      "unconfirmed": "Couldn't confirm it was sent"
+      "unconfirmed": "Couldn't confirm it was sent",
+      "deliveryUnknown": "Couldn't confirm delivery",
+      "recheckDelivery": "Check again"
     },
     "emoji": {
       "customTab": "Custom",

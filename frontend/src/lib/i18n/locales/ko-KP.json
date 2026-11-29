@@ -2172,7 +2172,9 @@
       "restoreDraft": "초안으로 되돌리기",
       "sending": "보내는중",
       "sent": "보냄",
-      "unconfirmed": "보냈는지 확인하지 못했습니다"
+      "unconfirmed": "보냈는지 확인하지 못했습니다",
+      "deliveryUnknown": "전달되였는지 확인하지 못했습니다",
+      "recheckDelivery": "다시 확인"
     },
     "emoji": {
       "customTab": "사용자정의",

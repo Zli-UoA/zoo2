@@ -436,8 +436,11 @@ internal fun ConnectedScreens(
             catch (_: Exception) { session.toast = session.t("common.errors.network") }
         }
     }
-    LaunchedEffect(state.overlay, env.online) {
+    // 再試行も同じ効果の中で読む。編集画面を離れたら取得を取り消し、結果を編集欄に書かない。
+    LaunchedEffect(state.overlay, env.online, state.publicProfileAttempt) {
         if (state.overlay == "public-profile" && env.online && state.publicProfile == null) state.loadPublicProfile()
+    }
+    LaunchedEffect(state.overlay, env.online) {
         if (state.overlay == "search-engine" && env.online) session.searchPreferences.ensureLoaded()
     }
     LaunchedEffect(route, env.online, env.visible) {
@@ -550,7 +553,7 @@ internal fun ConnectedScreens(
     }
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
-        state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query,
+        state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
             state.people.map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) })
         state.overlay == "profile" -> AndroidScreen.Profile(
             author(profile), profile.text("summary"),
@@ -563,7 +566,7 @@ internal fun ConnectedScreens(
             accountLoadFailed = state.profileAccountLoadFailed, followBusy = state.followBusy,
         )
         state.overlay == "bubble-participants" -> AndroidScreen.Directory(session.t("bubbleChat.participants"), state.query,
-            bubbleParticipants.filter { it.title.contains(state.query, true) })
+            bubbleParticipants.filter { it.title.contains(state.query, true) }, parent = TopPage.Bubble)
         state.overlay == "browse" -> AndroidScreen.Directory(session.t("channels.browseTitle"), state.query,
             visibleChannels(channels).filterNot { it.flag("is_dm") }
                 .filter { it.text("channel_name").contains(state.query, ignoreCase = true) }
@@ -573,7 +576,7 @@ internal fun ConnectedScreens(
                 .map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true, selected = it.text("id") in state.dmTargets) },
             session.t("android.dm.start"), env.online && !state.saving && state.dmTargets.isNotEmpty(), state.encryptedDm)
         state.overlay == "thread-settings" && currentThread != null ->
-            AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"), state.threadSettings(currentThread, canPost, member))
+            AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"), state.threadSettings(currentThread, canPost, member), parent = TopPage.Channels)
         state.overlay == "thread-members" -> AndroidScreen.Directory(session.t("android.thread.participantsTitle"), state.query,
             state.threadDetails.array("participants").rows().filter { author(it).contains(state.query, true) }
                 .map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) }, scopeId = currentThread)
@@ -601,8 +604,10 @@ internal fun ConnectedScreens(
             descriptionLabel = session.t("activitypubSettings.bio"),
             nameHint = state.publicProfile?.text("default_display_name")?.ifBlank { null },
             description2 = session.t("activitypubSettings.description") + "\n" + session.t("activitypubSettings.nameHint"),
-            loading = state.publicProfile == null && !state.publicProfileFailed,
-            loadFailed = state.publicProfile == null && state.publicProfileFailed,
+            // オフラインでは取得を始めないので、読み込み中ではなくオフラインと出す（復帰すると取得を始める）。
+            offline = state.publicProfile == null && !env.online,
+            loading = state.publicProfile == null && !state.publicProfileFailed && env.online,
+            loadFailed = state.publicProfile == null && state.publicProfileFailed && env.online,
             notice = when {
                 state.publicProfileSaved -> session.t("activitypubSettings.saved")
                 state.publicProfileFailed && state.publicProfile != null -> session.t("common.writeError")
@@ -695,9 +700,13 @@ internal fun ConnectedScreens(
             threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading)
     }
     LaunchedEffect(state, channels) { state.purgeEncryptedDrafts(channels) }
-    // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる（通信が戻ったときも確かめ直す）。
-    LaunchedEffect(state, channels.isNotEmpty(), env.online) {
-        if (channels.isNotEmpty()) state.restorePendingSends()
+    // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる
+    // （通信が戻ったとき・参加しているチャンネルが変わったとき・会話を開いたときも確かめ直す）。
+    val joinedChannelIds = remember(memberships, session.config.userId) {
+        memberships.filter { it.text("user_id") == session.config.userId }.mapTo(mutableSetOf()) { it.text("channel_id") }
+    }
+    LaunchedEffect(state, channels.isNotEmpty(), env.online, joinedChannelIds, channelId) {
+        if (channels.isNotEmpty()) state.restorePendingSends(joinedChannelIds)
     }
     // 幅の広い画面では、会話・スレッドの横にもチャンネル一覧を出す（AndroidScreens の ListDetail が幅で決める）。
     val wideWindow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= ListDetailWindowWidth
@@ -953,10 +962,13 @@ internal fun ConnectedScreens(
             }
         }
     }
-    state.documentPreview?.takeIf { env.visible && !showFullCall }?.let { source ->
+    // 裏に回っている間・全画面の通話中も外さない（取得したファイルと閲覧位置を保ち、描画だけ止める）。
+    state.documentPreview?.let { source ->
         key(source) {
             CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
-                DocumentPreview(session, platform, source, env.dark) { state.documentPreview = null }
+                DocumentPreview(session, platform, source, env.dark, active = env.visible && !showFullCall) {
+                    state.documentPreview = null
+                }
             }
         }
     }

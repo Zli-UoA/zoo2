@@ -226,7 +226,7 @@ internal fun RestorationPage(dark: Boolean, stage: String, cancel: (() -> Unit)?
         kotlinx.coroutines.delay(400)
         showProgress = true
     }
-    AndroidShell(null, dark, {}, tintedHeader = false) { colors ->
+    AndroidShell(null, dark, {}, allowRail = false, tintedHeader = false) { colors ->
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -275,7 +275,9 @@ internal fun ChannelEditorPage(
     PageHeader(screen.title, colors, onBack = { dispatch(AndroidUiAction.Back) })
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         screen.description2?.let { Text(it, color = colors.secondary, fontSize = 14.sp) }
-        if (screen.loading) {
+        if (screen.offline) {
+            Text(androidLabel("offline.bannerTitle", "オフラインです"), Modifier.testTag("editor-offline"), color = colors.secondary, fontSize = 14.sp)
+        } else if (screen.loading) {
             androidx.compose.material3.CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally), color = colors.accent)
         } else if (screen.loadFailed) {
             Row(Modifier.fillMaxWidth().testTag("editor-load-failed"), verticalAlignment = Alignment.CenterVertically,
