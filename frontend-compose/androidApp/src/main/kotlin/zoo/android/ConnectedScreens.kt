@@ -663,7 +663,8 @@ internal fun ConnectedScreens(
             thread.first(),
             state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
             state.input("$channelId:$currentThread", canReplyInThread,
-                users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } }).copy(notices = recipientLines, typing = typingLine), threadFocus,
+                users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
+                sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             loadOlder = pageStates[PageScope.Replies(currentThread.orEmpty())]?.let { it.hasOlder && !it.loading } == true,
             historyReady = !env.online || pageStates[PageScope.Replies(currentThread.orEmpty())]?.loaded == true,
@@ -673,7 +674,8 @@ internal fun ConnectedScreens(
             "thread:$currentThread", session.t("threads.title"), env.online, threadLoadFailed) { threadRetry++ }
         channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), channel.text("channel_name"), channel.text("description"),
             conversationMessages, state.input(channelId.orEmpty(), canPost,
-                users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } }).copy(notices = recipientLines, typing = typingLine),
+                users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
+                sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine),
             canCall = channel.flag("is_dm") && member && !encrypted, focusMessage = focusMessage, focusRequest = focusRequest,
             loadOlder = pageStates[PageScope.Main]?.let { it.hasOlder && !it.loading } == true,
             historyReady = !env.online || mainPageReady,
@@ -691,7 +693,10 @@ internal fun ConnectedScreens(
         else -> AndroidScreen.Channels(channelSections, state.joinedThreads.hasMore,
             threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading)
     }
-    LaunchedEffect(state, channels) { state.purgeEncryptedDrafts(channels) }
+    LaunchedEffect(state, channels) {
+        state.purgeEncryptedDrafts(channels)
+        if (channels.isNotEmpty()) state.restorePendingSends()
+    }
     // 幅の広い画面では、会話・スレッドの横にもチャンネル一覧を出す（AndroidScreens の ListDetail が幅で決める）。
     val wideWindow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= ListDetailWindowWidth
     val listBeside = wideWindow && (screen is AndroidScreen.Conversation || screen is AndroidScreen.Thread ||

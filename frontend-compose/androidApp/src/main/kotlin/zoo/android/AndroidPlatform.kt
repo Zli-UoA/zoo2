@@ -136,12 +136,34 @@ internal class AndroidPlatform(
         accountInput.edit().apply { if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text) }.apply()
     }
 
-    /** チャンネル本体と、その配下の全スレッドの下書きを消す（暗号化に切り替わったチャンネル）。 */
+    /** チャンネル本体と、その配下の全スレッドの下書きと送信待ちの本文を消す（暗号化に切り替わったチャンネル・DM）。 */
     fun clearChannelDrafts(channelId: String) {
         val own = "draft:$channelId"
-        val keys = accountInput.all.keys.filter { it == own || it.startsWith("$own:") }
+        val keys = accountInput.all.filter { (key, value) ->
+            key == own || key.startsWith("$own:") ||
+                (key.startsWith(PendingSendPrefix) && pendingSend(value)?.text("key")?.substringBefore(':') == channelId)
+        }.keys
         if (keys.isNotEmpty()) accountInput.edit().apply { keys.forEach(::remove) }.apply()
     }
+
+    /**
+     * 送信待ちの本文（平文チャンネルだけ）。入力欄はすぐ空にするが、サーバーが受け付けるまでは送信 ID ごとに残し、
+     * 通信の失敗のあとにアプリを閉じても「下書きに戻す」で戻せるようにする。値は `key`・`text`・`created_at` の JSON。
+     */
+    fun writePendingSend(id: String, value: JsonObject) {
+        accountInput.edit().putString(PendingSendPrefix + id, value.toString()).apply()
+    }
+
+    fun removePendingSend(id: String) {
+        accountInput.edit().remove(PendingSendPrefix + id).apply()
+    }
+
+    fun readPendingSends(): Map<String, JsonObject> = accountInput.all.mapNotNull { (key, value) ->
+        if (!key.startsWith(PendingSendPrefix)) null else pendingSend(value)?.let { key.removePrefix(PendingSendPrefix) to it }
+    }.toMap()
+
+    private fun pendingSend(value: Any?): JsonObject? =
+        (value as? String)?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
 
     fun readRecentEmojis(): List<String> =
         accountInput.getString("recent-emojis", null)?.let { saved ->
@@ -647,3 +669,5 @@ internal fun fileShareIntent(resolver: android.content.ContentResolver, uri: Uri
         clipData = android.content.ClipData.newUri(resolver, name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
+
+private const val PendingSendPrefix = "pending-send:"
