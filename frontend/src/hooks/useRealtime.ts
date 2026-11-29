@@ -17,6 +17,7 @@ import {
   messageFeedDemand,
   useInitialNetworkSync,
 } from "./useInitialNetworkSync";
+import { useAnyWritePending } from "./useWriteRunner";
 
 /** 投稿者名の解決に使うユーザーのうち、本人と共同チャンネルにいるものを購読する。 */
 export function useUsers() {
@@ -101,6 +102,9 @@ function confirmedRows<Row extends { id: string }>(
 export function useMessageFeed(channelId: string, options: MessageFeedOptions = {}) {
   const { messages, users, namespace } = useCollections();
   const { isOnline } = useOfflineStatus();
+  // 楽観削除の行は live query から消えて 0 件に見える。書き込みが確定するまで
+  // 控えの保存・消去と「正常な空応答」の記録を止め、直前の控えを保持する。
+  const isWritePending = useAnyWritePending();
   const parentId = options.parentId ?? null;
   const pageSize = options.pageSize ?? MESSAGE_PAGE_SIZE;
   const messageCollection = messages(channelId);
@@ -125,6 +129,18 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
   const hasError = query.isLoadingError || query.isCrashed || query.isSyncError;
   const loadedEmpty =
     isOnline && demandSynced && !hasError && !query.isLoading && live.length === 0;
+  // 正常な空応答を受けた事実を要求キー単位で残す。通信が切れて loadedEmpty が
+  // 偽に戻っても、この要求の控えを再表示しない。楽観削除の一時的な 0 件は
+  // 書き込み未確定の間は記録しない (確定してから空として扱う)。
+  const [confirmedEmptyKeys, setConfirmedEmptyKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const demandKey = demand.key;
+  useEffect(() => {
+    if (!loadedEmpty || isWritePending || !demandKey) return;
+    setConfirmedEmptyKeys((prev) => (prev.has(demandKey) ? prev : new Set(prev).add(demandKey)));
+  }, [loadedEmpty, isWritePending, demandKey]);
+  const emptyConfirmed = confirmedEmptyKeys.has(demandKey);
   // 控えは画面に出ている行をそのまま残すものなので、同期状態や別の Shape のエラーで
   // 保存を止めない (BASE と同じ)。楽観更新中・未確定の行は confirmedRows が除く。
   const liveReady = !query.isLoading && live.length > 0;
@@ -139,17 +155,19 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
   const showingCache = cached?.channelId === channelId && cached.rows !== null;
   // オフライン・取得失敗では即座に、オンラインの応答待ちでは少し待ってから控えを表示する。
   // navigator.onLine はサーバーに届かない状態でも真なので、時間経過も条件に含める。
-  const immediateCache = cacheable && !loadedEmpty && live.length === 0 && (!isOnline || hasError);
+  const immediateCache =
+    cacheable && !loadedEmpty && !emptyConfirmed && live.length === 0 && (!isOnline || hasError);
   const waitingOnline =
     cacheable &&
     !loadedEmpty &&
+    !emptyConfirmed &&
     isOnline &&
     live.length === 0 &&
     !hasError &&
     !showingCache &&
     fallbackChannelId !== channelId;
   useEffect(() => {
-    if (!cacheable || live.length > 0 || loadedEmpty) {
+    if (!cacheable || live.length > 0 || loadedEmpty || emptyConfirmed) {
       setFallbackChannelId(null);
       setCached((prev) => (prev?.channelId === channelId ? null : prev));
       return;
@@ -168,17 +186,20 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
     cacheable,
     live.length,
     loadedEmpty,
+    emptyConfirmed,
     immediateCache,
     waitingOnline,
     fallbackChannelId,
     channelId,
   ]);
   // 控えの表示終了は現在の要求の demandSynced で決める。キャッチアップで正常な 0 件が
-  // 届いたら控えを出さず空を反映する。50 件の listSynced は参照しない。
+  // 届いたら emptyConfirmed が立ち、通信が切れても控えを出さず空を反映する。
+  // 50 件の listSynced は参照しない。
   const wantCache =
     cacheable &&
     live.length === 0 &&
     !loadedEmpty &&
+    !emptyConfirmed &&
     (immediateCache ||
       ((!demandSynced || query.isLoading) && (fallbackChannelId === channelId || showingCache)));
   useEffect(() => {
@@ -199,7 +220,7 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
   const latest = useRef(live);
   latest.current = live;
   useEffect(() => {
-    if (!isListDemand || !isOnline || !liveReady) return;
+    if (!isListDemand || !isOnline || !liveReady || isWritePending) return;
     const timer = setTimeout(() => {
       const confirmed = confirmedRows(latest.current, messageCollection);
       if (confirmed.length > 0) {
@@ -207,14 +228,24 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
       }
     }, 1_000);
     return () => clearTimeout(timer);
-  }, [isListDemand, isOnline, liveReady, namespace, channelId, query.data, messageCollection]);
+  }, [
+    isListDemand,
+    isOnline,
+    liveReady,
+    isWritePending,
+    namespace,
+    channelId,
+    query.data,
+    messageCollection,
+  ]);
 
   // 通常一覧で削除が同期されて 0 件になったら、空の結果を控えに反映する。
+  // 楽観削除の応答待ちの間は確定していないので、直前の控えを消さない。
   useEffect(() => {
-    if (!isListDemand || !loadedEmpty) return;
+    if (!isListDemand || !loadedEmpty || isWritePending) return;
     const timer = setTimeout(() => void clearFeedCache(namespace, channelId), 1_000);
     return () => clearTimeout(timer);
-  }, [isListDemand, loadedEmpty, namespace, channelId]);
+  }, [isListDemand, loadedEmpty, isWritePending, namespace, channelId]);
 
   const data = useOptimisticDisplay(channelId, cachedRows ?? oldestFirst);
   const fromCache = cachedRows !== null;
@@ -223,7 +254,8 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
     data,
     // 保存済み行は先に表示するが、投稿先の消去・既読境界の確定は、この要求の初回ネットワーク
     // 同期が正常に完了するまで待つ（取得失敗は別途フラグで表示する）。
-    isInitialSyncLoading: query.isLoading || !demandSynced,
+    // 控えを表示している間も、削除済みの行を既読境界に使わないよう確定を保留する。
+    isInitialSyncLoading: query.isLoading || !demandSynced || fromCache,
     // 控えを表示している間は本文があるものとして扱う。
     isLoading: query.isLoading && !fromCache,
     loadOlder: query.fetchNextPage,

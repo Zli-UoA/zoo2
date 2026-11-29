@@ -1,8 +1,10 @@
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import type { Transaction } from "@tanstack/react-db";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { feedCacheDatabaseName, loadFeedCache } from "../lib/offline/feedCache";
 import { useActiveChannels, useMessageFeed, useMyChannelMemberships } from "./useRealtime";
+import { useWriteRunner } from "./useWriteRunner";
 
 const state = vi.hoisted(() => ({
   query: {
@@ -386,6 +388,113 @@ describe("useMessageFeed", () => {
       expect(catchup.result.current.data).toEqual([]);
       expect(catchup.result.current.isInitialSyncLoading).toBe(false);
       // 通常一覧の控えは残る (キャッチアップの要求で消さない)。
+      expect(await loadFeedCache(namespace, channel)).not.toBeNull();
+    });
+  });
+
+  it("削除の応答待ちの間は控えを残し、確定後に消す", async () => {
+    await withFeedEntry([makeRow("only", "body")], async () => {
+      // 楽観 update で deleted_at が入ると live query から行が消えて 0 件に見える。
+      state.query = { ...state.query, data: [], isLoading: false, isReady: true };
+      state.listSynced = true;
+      let settle!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      const harness = renderHook(() => ({
+        feed: useMessageFeed(channel),
+        write: useWriteRunner(),
+      }));
+      await act(async () => {
+        void harness.result.current.write.run(
+          () => ({ when: () => pending }) as unknown as Transaction,
+        );
+      });
+      expect(harness.result.current.write.isPending).toBe(true);
+      // 1 秒の保存/消去タイマーが回っても、未確定の削除では控えを消さない。
+      await new Promise((resolve) => setTimeout(resolve, 1_400));
+      expect(await loadFeedCache(namespace, channel)).not.toBeNull();
+      await act(async () => {
+        settle();
+      });
+      await waitFor(async () => expect(await loadFeedCache(namespace, channel)).toBeNull(), {
+        timeout: 3_000,
+      });
+      expect(harness.result.current.write.isPending).toBe(false);
+    });
+  });
+
+  it("複数件のうち 1 件が削除待ちの間は控えを上書きせず、確定後に更新する", async () => {
+    await withFeedEntry([makeRow("a", "A"), makeRow("b", "B")], async () => {
+      state.query = {
+        ...state.query,
+        data: [makeRow("a", "A")],
+        isLoading: false,
+        isReady: true,
+      };
+      state.listSynced = true;
+      let settle!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      const harness = renderHook(() => ({
+        feed: useMessageFeed(channel),
+        write: useWriteRunner(),
+      }));
+      await act(async () => {
+        void harness.result.current.write.run(
+          () => ({ when: () => pending }) as unknown as Transaction,
+        );
+      });
+      await new Promise((resolve) => setTimeout(resolve, 1_400));
+      // 楽観後の 1 行だけを保存すると消える行を復元できないので、旧控えを保持する。
+      expect(
+        (await loadFeedCache<{ id: string }>(namespace, channel))?.rows.map((row) => row.id),
+      ).toEqual(["a", "b"]);
+      await act(async () => {
+        settle();
+      });
+      await waitFor(
+        async () =>
+          expect(
+            (await loadFeedCache<{ id: string }>(namespace, channel))?.rows.map((row) => row.id),
+          ).toEqual(["a"]),
+        { timeout: 3_000 },
+      );
+    });
+  });
+
+  it("控えを表示している間は既読境界を確定しない", async () => {
+    await withFeedEntry([makeRow("legacy", "old cached body")], async () => {
+      state.query = { ...state.query, data: [], isLoading: false, isReady: true };
+      // この要求のネットワーク同期は既に完了しているが、オフラインで控えを見せている。
+      state.listSynced = true;
+      state.isOnline = false;
+      const feed = renderHook(() => useMessageFeed(channel));
+      await waitFor(() =>
+        expect(feed.result.current.data?.map((row) => row.id)).toEqual(["legacy"]),
+      );
+      expect(feed.result.current.isInitialSyncLoading).toBe(true);
+    });
+  });
+
+  it("キャッチアップの空応答後に通信が切れても控えを再表示しない", async () => {
+    await withFeedEntry([makeRow("legacy", "old cached body")], async () => {
+      state.query = { ...state.query, data: [], isLoading: false, isReady: true };
+      state.catchupSynced = true;
+      const catchup = renderHook(() => useMessageFeed(channel, { pageSize: 150 }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(catchup.result.current.data).toEqual([]);
+      expect(catchup.result.current.isInitialSyncLoading).toBe(false);
+      await act(async () => {
+        state.isOnline = false;
+        catchup.rerender();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      // 正常な空応答を記録済みなので、通信断でも古い控えは復活しない。
+      expect(catchup.result.current.data).toEqual([]);
       expect(await loadFeedCache(namespace, channel)).not.toBeNull();
     });
   });
