@@ -448,7 +448,9 @@ export function ChannelNotesScreen({
               items.push(note);
             }
             if (data.length < NOTES_PAGE_SIZE || items.length >= MAX_ACTIVE_NOTES) break;
-            after = activeNotesCursor(data[data.length - 1]!);
+            const nextAfter = activeNotesCursor(data[data.length - 1]!);
+            if (nextAfter === after) break;
+            after = nextAfter;
           }
           // すべてのページを確認できてから、再送を許可する。
           setActive({
@@ -462,8 +464,8 @@ export function ChannelNotesScreen({
           const previous = editorRef.current;
           if (previous?.unknownCreate && previous.unknownCreate !== "ready") {
             setEditorSync({ ...previous, unknownCreate: "ready" });
+            setNotice({ tone: "error", key: "createUnknown" });
           }
-          setNotice({ tone: "error", key: "createUnknown" });
           return;
         }
         const data = await api.list(channelId, { after, signal: controller.signal });
@@ -2006,7 +2008,7 @@ function NoteEditor({
       {editor.unknownCreate ? (
         <div
           role="alert"
-          className="flex flex-col gap-2 rounded border border-amber-500/50 bg-amber-500/10 p-3 text-sm"
+          className="flex flex-col gap-2 rounded border border-warning/50 bg-warning/10 p-3 text-sm"
         >
           <p>
             {editor.unknownCreate === "checking"

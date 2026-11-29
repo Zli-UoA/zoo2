@@ -2132,7 +2132,7 @@
     "copyFailed": "초안을 복사하지 못했습니다.",
     "reorder": "순서 변경",
     "reorderTitle": "노트 순서 변경",
-    "reorderHelp": "끌어놓거나 위아래 단추로 순서를 바꾼 뒤 저장하십시오.",
+    "reorderHelp": "끌어다놓거나 위아래 단추로 순서를 바꾼 뒤 저장하십시오.",
     "reorderUp": "위로 이동: {{title}}",
     "reorderDown": "아래로 이동: {{title}}",
     "reorderSave": "순서 저장",

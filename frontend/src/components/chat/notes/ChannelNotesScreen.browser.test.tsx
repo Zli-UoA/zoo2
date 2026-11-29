@@ -1691,6 +1691,11 @@ it("cancels a draft while an unknown-create list check is pending", async () => 
     releaseCheck();
     await settleFetch(listCheck);
     expect(screen.queryByRole("textbox", { name: "タイトル" })).toBeNull();
+    expect(
+      screen.queryByText(
+        "作成結果を確認できませんでした。自動では再送しません。一覧を再取得しました。",
+      ),
+    ).toBeNull();
   } finally {
     releaseCheck();
   }
