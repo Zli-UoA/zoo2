@@ -3,9 +3,16 @@ package zoo.android
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import electric4k.LogMode
+import electric4k.ShapeClient
+import electric4k.ShapeRequest
+import electric4k.ShapeStream
+import electric4k.ShapeStreamOptions
+import electric4k.SubsetParams
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
@@ -30,6 +37,40 @@ import zoo.SyncedTable
 import zoo.text
 
 class ShapeReconnectTransportTest {
+    @Test
+    fun aSnapshotThatKeepsReceivingDataCanOutlastItsSocketTimeout() = runBlocking {
+        MockWebServer().use { server ->
+            fun response() = MockResponse()
+                .setHeader("electric-handle", "shape")
+                .setHeader("electric-offset", "1_0")
+                .setHeader("electric-schema", """{"id":{"type":"text"}}""")
+            server.enqueue(response().setBody("""[{"headers":{"control":"up-to-date"}}]"""))
+            server.enqueue(response().setBody(
+                """{"metadata":{"xmin":"1","xmax":"1","xip_list":[],"snapshot_mark":1,"database_lsn":"1"},"data":[{"key":"message","value":{"id":"message"},"headers":{"operation":"insert"}}]}""",
+            ).throttleBody(20, 250, TimeUnit.MILLISECONDS))
+            val engine = SessionHttpEngine {}
+            val http = HttpClient(engine) { install(HttpTimeout) { requestTimeoutMillis = 1_000 } }
+            val stream = ShapeStream(
+                ShapeClient(server.url("/shape").toString(), http),
+                ShapeRequest("messages", log = LogMode.ChangesOnly),
+                this,
+                ShapeStreamOptions(subscribe = false, detectSystemWake = false),
+            )
+            try {
+                val snapshot = withTimeout(10_000) {
+                    stream.messages().first()
+                    stream.requestSnapshot(SubsetParams(limit = 1), idleTimeoutMillis = 1_000)
+                }
+                assertEquals(1, snapshot.data.size)
+                assertEquals(2, server.requestCount)
+            } finally {
+                stream.close()
+                http.close()
+                engine.close()
+            }
+        }
+    }
+
     @Test
     fun reconnectRestoresTheFirstPageAfterTheServerInvalidatesTheOldConnection() = runBlocking {
         val certificate = HeldCertificate.Builder()

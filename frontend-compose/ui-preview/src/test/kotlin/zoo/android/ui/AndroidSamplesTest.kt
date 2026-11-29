@@ -1379,6 +1379,39 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun channelCachedHistoryWithOlderUnread() {
+        var dark by mutableStateOf(false)
+        val entries = listOf(
+            TimelineItem("m1", "はる", "今日のテスト結果を共有します。", "14:20"),
+            TimelineItem("m2", "あおい", "確認しました。夕方のミーティングで話しましょう。", "14:22"),
+            TimelineItem("m3", "はる", "了解です。議事録に追記しておきます。", "14:24"),
+        )
+        val screen = AndroidScreen.Conversation(
+            "dev", "開発", "", entries, InputState(),
+            historyReady = true, unreadHistoryIncomplete = true, jumpToUnread = {},
+        )
+        ui.setContent { AndroidScreens(screen, dark, true, {}) { _, _ -> } }
+        ui.onNodeWithText("未読へ移動").assertIsDisplayed()
+        ui.onNodeWithTag("conversation-timeline").assertIsDisplayed()
+        capture("channel-cached-history-light")
+        ui.runOnIdle { dark = true }
+        capture("channel-cached-history-dark")
+    }
+
+    @Test
+    fun channelFloatingJumpToEnd() {
+        val entries = (1..25).map { TimelineItem("m$it", "はる", "会話のメッセージ $it", "14:20") }
+        val screen = AndroidScreen.Conversation("dev", "開発", "", entries, InputState())
+        ui.setContent { AndroidScreens(screen, false, true, {}) { _, _ -> } }
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(4)
+        ui.onNodeWithText("末尾へ移動").assertIsDisplayed()
+        capture("channel-jump-to-end")
+        ui.onNodeWithText("末尾へ移動").performClick()
+        ui.onNodeWithText("会話のメッセージ 25").assertIsDisplayed()
+        ui.onNodeWithText("末尾へ移動").assertDoesNotExist()
+    }
+
+    @Test
     fun channelLoadingDetailAppearsAfterFiveSecondsAndFollowsTheCurrentWait() {
         val starting = "メッセージの同期開始を待っています"
         val retrieving = "最初のメッセージ一覧を取得しています"

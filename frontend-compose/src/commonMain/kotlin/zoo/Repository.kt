@@ -129,6 +129,7 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
 
 /** 1 回の subset snapshot で取る行数と、オフライン用の控えの行数。Web の `MESSAGE_PAGE_SIZE` と揃える。 */
 const val MESSAGE_PAGE_SIZE = 50
+private const val INITIAL_MESSAGE_PAGE_IDLE_TIMEOUT_MILLIS = 30_000L
 
 /** on-demand の messages で、1 ページずつ読む範囲。 */
 sealed interface PageScope {
@@ -227,8 +228,12 @@ class SyncedTable(
         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val serverRows = MutableStateFlow(initialRows)
     val replicatedRows: StateFlow<List<Row>> = serverRows.asStateFlow()
-    internal var navigationFeed: CachedFeed? = null
-        private set
+    private val navigationCache = MutableStateFlow<CachedFeed?>(null)
+    internal val navigationFeed get() = navigationCache.value
+
+    internal suspend fun awaitCachedHistory() {
+        navigationCache.first { it != null }
+    }
     private val cachedPage = MutableStateFlow(initialCachedPage)
     val cachedMainPage: StateFlow<PageState?> = cachedPage.asStateFlow()
     private val successfulSnapshot = MutableStateFlow<List<Row>?>(null)
@@ -327,9 +332,9 @@ class SyncedTable(
         )
     }
 
-    private suspend fun fetchSubset(subset: SubsetParams): SubsetSnapshot {
+    private suspend fun fetchSubset(subset: SubsetParams, idleTimeoutMillis: Long? = null): SubsetSnapshot {
         val source = streamReady.await()
-        val snapshot = subsetRequests.request { source.requestSnapshot(subset) }
+        val snapshot = subsetRequests.request { source.requestSnapshot(subset, idleTimeoutMillis) }
         snapshotMetas.update { (it + snapshot.metadata).takeLast(32) }
         // 行は snapshot の配信の中で Shape に入っている。最初のメインのページが届いたら、画面へ反映する。
         if (accepting.value) acceptNow()
@@ -358,7 +363,8 @@ class SyncedTable(
         pages.update { it + (scope to current.copy(loading = true)) }
         val epoch = refetchEpoch
         try {
-            val snapshot = fetchSubset(pageSubset(scope, current.oldest))
+            val idleTimeout = INITIAL_MESSAGE_PAGE_IDLE_TIMEOUT_MILLIS.takeIf { scope == PageScope.Main && !current.loaded }
+            val snapshot = fetchSubset(pageSubset(scope, current.oldest), idleTimeout)
             // 取り直しが始まった: 範囲の状態は取り直しが作り直す。この結果では進めない。
             if (epoch != refetchEpoch) return false
             val values = snapshot.data.mapNotNull { it.jsonObject["value"] as? JsonObject }
@@ -519,9 +525,9 @@ class SyncedTable(
                     try {
                         if (persist) {
                             val encoded = if (onDemand) snapshot.encode() else JsonArray(snapshot.rows).toString()
-                            if (onDemand) navigationFeed =
-                                snapshot.takeIf { encoded.length <= 2 * 1024 * 1024 }
                             platform.writeCache(cacheKey, encoded)
+                            if (onDemand) navigationCache.value =
+                                snapshot.takeIf { encoded.length <= 2 * 1024 * 1024 }
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -541,7 +547,7 @@ class SyncedTable(
                 error.value = null
                 loading.value = false
                 if (onDemand) {
-                    navigationFeed = null
+                    navigationCache.value = null
                     saveMainCache()
                 } else {
                     successfulSnapshot.value = rows.toList()
@@ -893,8 +899,26 @@ class Repository(
 
     fun messages(channelId: String) = table("messages", channelId)
 
-    fun refresh(reconnect: Boolean = false) {
-        (listOf(channels, users, members, notificationSettings, notifications) + dynamic.values).forEach { it.refresh(reconnect) }
+    internal fun canPrefetchChannel(channelId: String): Boolean =
+        synchronize && navigationCacheLimit > 0 && ("messages" to channelId) !in dynamic &&
+            channelId !in recentMessages
+
+    suspend fun prefetchChannel(channelId: String, activeChannel: () -> String?) {
+        val key = "messages" to channelId
+        if (!canPrefetchChannel(channelId) || activeChannel() == channelId) return
+        val table = messages(channelId)
+        try {
+            withTimeoutOrNull(12_000) { table.awaitCachedHistory() }
+        } finally {
+            if (activeChannel() != channelId && dynamic[key] === table) releaseChannel(channelId)
+        }
+    }
+
+    fun refresh(reconnect: Boolean = false, activeChannelId: String? = null) {
+        val active = activeChannelId?.let { dynamic["messages" to it] }
+        active?.refresh(reconnect)
+        (listOf(channels, users, members, notificationSettings, notifications) + dynamic.values)
+            .filterNot { it === active }.forEach { it.refresh(reconnect) }
         if (reconnect && linked.isInitialized()) linked.value.refresh()
     }
 
