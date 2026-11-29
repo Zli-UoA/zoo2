@@ -671,8 +671,9 @@ internal fun ConnectedScreens(
         else -> AndroidScreen.Channels(state.channelSections(channels, usersById, memberships), state.joinedThreads.hasMore,
             threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading)
     }
-    LaunchedEffect(state, channels) {
-        state.purgeEncryptedDrafts(channels)
+    LaunchedEffect(state, channels) { state.purgeEncryptedDrafts(channels) }
+    // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる（通信が戻ったときも確かめ直す）。
+    LaunchedEffect(state, channels.isNotEmpty(), env.online) {
         if (channels.isNotEmpty()) state.restorePendingSends()
     }
     // 参加中のスレッド。チャンネル一覧を表示している間だけ、開いたときと 60 秒ごとに取り直す（iOS と同じ）。
