@@ -86,23 +86,38 @@ describe("translations", () => {
     expect(
       koKpPolicyViolations({
         leakTerm: "서버에서 파일을 삭제하세요",
-        badParticle: "암호화된 통로과 통보문는 마이크을 씁니다",
+        compoundLeak: "알림연동 로봇",
+        badParticle: "암호화된 통로과 통보문는 통로이 통보문가 마이크을 씁니다",
         spacedSu: "폐기가 되었을 수 있습니다",
-        okCount: "미리보기의 크기, 화일 수 제한",
+        openAbilitySu: "화면을 열 수 없습니다",
+        okCount: "미리보기의 크기, 첨부화일 수 제한",
+        okColumnCount: "열 수 설정",
+        okReverse: "알파벳 역순 (Z → A)",
       }),
     ).toEqual(
       expect.arrayContaining([
         expect.stringContaining('leakTerm: "서버"'),
         expect.stringContaining('leakTerm: "파일"'),
         expect.stringContaining('leakTerm: "하세요"'),
+        expect.stringContaining('compoundLeak: "연동"'),
+        expect.stringContaining('compoundLeak: "로봇"'),
         expect.stringContaining('badParticle: wrong particle "통로과"'),
         expect.stringContaining('badParticle: wrong particle "통보문는"'),
+        expect.stringContaining('badParticle: wrong particle "통로이"'),
+        expect.stringContaining('badParticle: wrong particle "통보문가"'),
         expect.stringContaining('badParticle: "마이크"'),
         expect.stringContaining('spacedSu: "폐"'),
         expect.stringContaining('spacedSu: "되었을 수"'),
+        expect.stringContaining('openAbilitySu: "열 수"'),
       ]),
     );
-    expect(koKpPolicyViolations({ okCount: "미리보기의 크기, 화일 수 제한" })).toEqual([]);
+    expect(
+      koKpPolicyViolations({
+        okCount: "미리보기의 크기, 화일 수 및 첨부화일 수 제한",
+        okColumnCount: "열 수 설정과 줄 수 표시",
+        okReverse: "알파벳 역순 (Z → A)",
+      }),
+    ).toEqual([]);
   });
 
   it("handles English plurals and interpolation", () => {

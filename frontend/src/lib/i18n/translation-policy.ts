@@ -57,9 +57,13 @@ const KO_KP_FORBIDDEN_RULES: readonly KoKpRule[] = [
   },
   { pattern: /[「」“”‘’"']/, suggestion: "use 《 》 quotes" },
   {
-    pattern:
-      /(?:^|[^가-힣])(?:연결|연동|연락|연합|연속|이용|이력|이해|유출|역순|양호|나침반|날짜|숫자|오류|깃발)/,
-    suggestion: "apply North Korean initial ㄹ/ㄴ or spelling (련결/련동/련락/련합/리용/리력/리해/류출/력순/량호/라침반/날자/수자/오유/기발)",
+    pattern: /(?:연결|연동|연락|연합|연속|이력|유출|나침반|날짜|숫자|오류|깃발)/,
+    suggestion:
+      "apply North Korean initial ㄹ/ㄴ or spelling (련결/련동/련락/련합/련속/리력/류출/라침반/날자/수자/오유/기발)",
+  },
+  {
+    pattern: /(?:^|[^가-힣])(?:이용|이해|양호)/,
+    suggestion: "apply North Korean initial ㄹ (리용/리해/량호)",
   },
   // IT / UI terminology (통일부 남북한 IT용어비교)
   { pattern: /채널/, suggestion: "use 통로" },
@@ -93,7 +97,7 @@ const KO_KP_FORBIDDEN_RULES: readonly KoKpRule[] = [
   { pattern: /이미지/, suggestion: "use 화상" },
   { pattern: /음소거/, suggestion: "use 소리끄기" },
   { pattern: /동아리/, suggestion: "use 소조" },
-  { pattern: /(?<!로)보트/, suggestion: "use 로보트" },
+  { pattern: /로봇/, suggestion: "use 로보트" },
   { pattern: /멘션/, suggestion: "use 언급" },
   { pattern: /새로\s*고침/, suggestion: "use 갱신/다시 읽기" },
   { pattern: /버전/, suggestion: "use 판본/판" },
@@ -153,23 +157,33 @@ const KO_KP_PARTICLE_RULES = KO_KP_PARTICLE_NOUNS.map((noun) => {
   const jong = hangulJongseong(noun[noun.length - 1]!);
   const pattern =
     jong === 0
-      ? new RegExp(`(?:^|[^가-힣])${noun}(은|을|과|으로)(?=$|[^가-힣])`)
-      : new RegExp(`(?:^|[^가-힣])${noun}(${jong === 8 ? "는|를|와|으로" : "는|를|와|로"})(?=$|[^가-힣])`);
+      ? new RegExp(`(?:^|[^가-힣])${noun}(은|을|과|으로|이)(?=$|[^가-힣])`, "g")
+      : new RegExp(
+          `(?:^|[^가-힣])${noun}(${jong === 8 ? "는|를|와|으로|가" : "는|를|와|로|가"})(?=$|[^가-힣])`,
+          "g",
+        );
   const kind = jong === 0 ? "vowel-ending" : "consonant-ending";
   return { noun, pattern, kind };
 });
 
-/** Nouns ending in ㄹ where a following " 수" means "count of N" rather than the bound noun 수. */
-const COUNT_NOUN_BEFORE_SU = new Set(["화일", "파일", "글", "줄", "열", "셀", "칸", "달", "날"]);
+/** Pure count nouns (or compound suffixes like 첨부화일) where a following " 수" means "number of N". */
+const PURE_COUNT_NOUN_SUFFIXES = ["화일", "파일", "글", "셀", "칸", "달", "날"] as const;
+
+/** Words ending in ㄹ that can be either a count noun ("열 수 설정") or a verb ("열 수 없습니다"). */
+const AMBIGUOUS_COUNT_NOUNS = new Set(["열", "줄"]);
+
+/** Predicates after " 수" that mark the bound noun 수 ("can / cannot"). */
+const ABILITY_AFTER_SU_RE = /^(?:도|가|는|만|밖에)?\s*(?:있|없)/;
 
 function spacedBoundSuViolations(key: string, value: string): string[] {
   const violations: string[] = [];
   for (const match of value.matchAll(/([가-힣]+) 수(?=\s|[.,!?]|$)/g)) {
     const word = match[1]!;
-    if (COUNT_NOUN_BEFORE_SU.has(word)) continue;
-    if (hangulJongseong(word[word.length - 1]!) === 8) {
-      violations.push(`${key}: "${word} 수" — attach 의존명사 수 (e.g. ${word}수)`);
-    }
+    if (hangulJongseong(word[word.length - 1]!) !== 8) continue;
+    if (PURE_COUNT_NOUN_SUFFIXES.some((suffix) => word.endsWith(suffix))) continue;
+    const afterSu = value.slice(match.index + match[0].length).trimStart();
+    if (AMBIGUOUS_COUNT_NOUNS.has(word) && !ABILITY_AFTER_SU_RE.test(afterSu)) continue;
+    violations.push(`${key}: "${word} 수" — attach 의존명사 수 (e.g. ${word}수)`);
   }
   return violations;
 }
@@ -177,8 +191,9 @@ function spacedBoundSuViolations(key: string, value: string): string[] {
 function particleViolations(key: string, value: string): string[] {
   const violations: string[] = [];
   for (const { noun, pattern, kind } of KO_KP_PARTICLE_RULES) {
-    const m = pattern.exec(value);
-    if (m) violations.push(`${key}: wrong particle "${noun}${m[1]}" (${kind} noun)`);
+    for (const m of value.matchAll(pattern)) {
+      violations.push(`${key}: wrong particle "${noun}${m[1]}" (${kind} noun)`);
+    }
   }
   return violations;
 }

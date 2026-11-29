@@ -42,7 +42,7 @@
       "left-desc": "탈퇴 날자 (최신순)",
       "left-asc": "탈퇴 날자 (오래된순)",
       "name-asc": "알파벳순 (A → Z)",
-      "name-desc": "알파벳 력순 (Z → A)",
+      "name-desc": "알파벳 역순 (Z → A)",
       "created-desc": "만든 날자 (최신순)",
       "created-asc": "만든 날자 (오래된순)",
       "members-desc": "성원수 (많은순)",
