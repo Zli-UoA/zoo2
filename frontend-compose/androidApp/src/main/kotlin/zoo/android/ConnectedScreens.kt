@@ -484,12 +484,15 @@ internal fun ConnectedScreens(
         val path = globalSearchPath(search.query, search.type, search.filters)
         if (searching && env.path != path) platform.replace(path)
     }
+    // チャンネル一覧のスクロール位置はアカウント単位で持つ（SIP 設定などで AndroidScreens が外れても保つ）。
+    val channelListState = remember(session) { androidx.compose.foundation.lazy.LazyListState() }
     val sipRoute = route == "/settings" && env.path.substringAfter('?', "").split('&').contains("tab=sip")
     fun back() {
         when {
+            // 全画面の通話中は、背後のプレビューより先に通話を下げる（PDF の閲覧位置を保つ）。
+            showFullCall -> background()
             state.mediaPreview != null -> state.mediaPreview = null
             state.documentPreview != null -> state.documentPreview = null
-            showFullCall -> background()
             sipRoute && state.overlay == null -> {
                 platform.navigate("/settings")
             }
@@ -638,7 +641,8 @@ internal fun ConnectedScreens(
         )
         state.overlay == "edit-entry" -> AndroidScreen.EditEntry(
             InputState(state.editDraft, expanded = true, canSend = env.online && !state.saving && state.editDraft.isNotBlank(),
-                selection = state.editSelection, characterLimit = 40_000), original = state.editing?.item?.body)
+                selection = state.editSelection, characterLimit = 40_000), original = state.editing?.item?.body,
+            parent = if (state.editingPost) TopPage.Home else TopPage.Channels)
         state.overlay == "post" && state.postDetail.isNotEmpty() -> {
             val entries = state.postDetail.map { state.entry(it, usersById, previewService = previewService) }
             val root = entries.firstOrNull { it.id == state.openedPostId } ?: entries.first()
@@ -705,8 +709,10 @@ internal fun ConnectedScreens(
     val joinedChannelIds = remember(memberships, session.config.userId) {
         memberships.filter { it.text("user_id") == session.config.userId }.mapTo(mutableSetOf()) { it.text("channel_id") }
     }
-    LaunchedEffect(state, channels.isNotEmpty(), env.online, joinedChannelIds, channelId) {
-        if (channels.isNotEmpty()) state.restorePendingSends(joinedChannelIds)
+    // 参加情報は、端末に保存した前回の分ではなく、今回の接続で同期し終えたものだけで「届いていない」を決める。
+    val membershipSynced by session.repo.members.initialSyncReady.collectAsState()
+    LaunchedEffect(state, channels.isNotEmpty(), env.online, joinedChannelIds, membershipSynced, channelId) {
+        if (channels.isNotEmpty()) state.restorePendingSends(joinedChannelIds, membershipSynced)
     }
     // 幅の広い画面では、会話・スレッドの横にもチャンネル一覧を出す（AndroidScreens の ListDetail が幅で決める）。
     val wideWindow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= ListDetailWindowWidth
@@ -869,7 +875,7 @@ internal fun ConnectedScreens(
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,
                 ) {
-                    AndroidScreens(screen, env.dark, env.visible && env.focused,
+                    AndroidScreens(screen, env.dark, env.visible && env.focused, channelListState = channelListState,
                         dispatch = { action ->
                             when {
                                 action == AndroidUiAction.Back -> back()

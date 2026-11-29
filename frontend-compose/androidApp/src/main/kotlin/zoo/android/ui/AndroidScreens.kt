@@ -265,7 +265,8 @@ internal sealed interface AndroidScreen {
         /** レールで選択中にするタブ。ホームの「ユーザーを検索」や Bubble の参加者のように、開いた元のタブを渡す。 */
         val parent: TopPage = TopPage.Channels,
     ) : AndroidScreen
-    data class EditEntry(val input: InputState, val original: String? = null) : AndroidScreen
+    /** [parent] はレールで選択中にするタブ（投稿の編集はホーム、メッセージの編集はチャンネル）。 */
+    data class EditEntry(val input: InputState, val original: String? = null, val parent: TopPage = TopPage.Channels) : AndroidScreen
     data class Search(val state: SearchScreenState) : AndroidScreen
     data class Profile(
         val name: String, val bio: String, val posts: List<TimelineItem>, val follow: FollowState? = null,
@@ -381,6 +382,8 @@ internal fun AndroidScreens(
     pageState: SaveableStateHolder = rememberSaveableStateHolder(),
     /** 幅の広い画面で、会話の横に並べるチャンネル一覧。 */
     sidebar: AndroidScreen.Channels? = null,
+    /** チャンネル一覧のスクロール位置。会話ごとの保存状態の外（呼び出し側）で持つ。 */
+    channelListState: LazyListState = rememberLazyListState(),
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -409,8 +412,6 @@ internal fun AndroidScreens(
             recentRoutes = ArrayList(retained)
         }
     }
-    // 分割表示の左の一覧は、右に開く会話が変わってもスクロール位置を保つ（会話ごとの保存状態の外に置く）。
-    val channelListState = rememberLazyListState()
     CompositionLocalProvider(
         LocalHapticFeedback provides if (interaction.haptics) systemHaptics else SilentHaptics,
         LocalChannelListState provides channelListState,
@@ -503,6 +504,7 @@ private fun RenderAndroidScreen(
         is AndroidScreen.EditChannel -> screen.parent
         is AndroidScreen.Post, is AndroidScreen.Profile, is AndroidScreen.NewPost, is AndroidScreen.PostLoading -> TopPage.Home
         is AndroidScreen.SettingsDetail -> screen.parent
+        is AndroidScreen.EditEntry -> screen.parent
         else -> null
     }
     // 会話・スレッドを開いているとき（と、チャンネル一覧そのもの）だけ、一覧を横に並べる。
@@ -678,7 +680,7 @@ private fun ColumnScope.ListDetail(
             Box(Modifier.width(1.dp).fillMaxHeight().background(colors.inputBoundary))
             Column(Modifier.weight(1f).fillMaxHeight()) {
                 if (listOnly) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(androidLabel("channels.selectPrompt", "チャンネルを選んでください"), color = colors.secondary)
+                    Text(androidLabel("welcome.description", "左のリストからチャンネルを選択すると、メッセージのやり取りを表示します。"), color = colors.secondary)
                 } else content()
             }
         }

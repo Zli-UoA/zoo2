@@ -190,7 +190,8 @@ internal class ConnectedScreenState(
     /** アプリ内で開いている PDF。 */
     var documentPreview by mutableStateOf<DocumentSource?>(null)
     var confirmingEntry by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
-    private var editingPost = false
+    var editingPost = false
+        private set
     private var returnOverlay: String? = null
     private sealed interface FeedOrigin {
         data class Surface(val overlay: String?) : FeedOrigin
@@ -321,12 +322,24 @@ internal class ConnectedScreenState(
     private fun draft(key: String): InputState =
         drafts[key] ?: InputState(text = if (memoryOnlyDraft(key)) "" else platform.readDraft(key))
 
-    private fun putDraft(key: String, value: InputState) {
+    /** `persist = false` は、端末への保存を呼び出し側が送信待ちの本文と一緒に書くとき。 */
+    private fun putDraft(key: String, value: InputState, persist: Boolean = true) {
         val previous = draft(key).text
         drafts[key] = value
         val channel = key.substringBefore(':')
         if (memoryOnlyDraft(key)) { if (purgedDraftChannels.add(channel)) platform.clearChannelDrafts(channel) }
-        else if (value.text != previous) platform.writeDraft(key, value.text)
+        else if (persist && value.text != previous) platform.writeDraft(key, value.text)
+    }
+
+    /** 送信待ちの本文を入力欄へ戻す。端末の記録は 1 回の書き込みで移す。 */
+    private fun recoverPendingSend(id: String, key: String, text: String, persisted: Boolean) {
+        if (persisted && !memoryOnlyDraft(key)) {
+            putDraft(key, InputState(text), persist = false)
+            platform.movePendingSendToDraft(id, key, text)
+        } else {
+            putDraft(key, InputState(text))
+            if (persisted) platform.removePendingSend(id)
+        }
     }
 
     /** 暗号化を確認したチャンネル（このセッションで端末の下書きを消し終えたもの）。 */
@@ -1668,15 +1681,27 @@ internal class ConnectedScreenState(
     private val unconfirmedSends = mutableMapOf<String, Pair<String, String>>()
     private var confirmingSends = false
 
-    /** 自分が参加しているチャンネル。`unavailable` を「届いていない」と決めてよいかの判定に使う。 */
+    /**
+     * 自分が参加しているチャンネル。`unavailable` を「届いていない」と決めてよいかの判定に使う。
+     * 端末に保存した前回の参加情報は使わず、今回の接続で同期し終えたもの（`membershipSynced`）だけで決める。
+     */
     private var joinedChannelIds: Set<String> = emptySet()
+    private var membershipSynced = false
+    /** 参加情報が変わるたびに進める。照合の間に変わったら、その応答では決めずに確かめ直す。 */
+    private var membershipVersion = 0
+    private var reconfirmSends = false
 
     /**
      * チャンネル一覧が届いたあと・通信が戻ったとき・参加しているチャンネルが変わったとき・会話を開いたときに呼ぶ
      * （DM・暗号化チャンネルの本文は戻さずに消す）。
      */
-    fun restorePendingSends(joined: Set<String>) {
-        joinedChannelIds = joined
+    fun restorePendingSends(joined: Set<String>, membershipSynced: Boolean) {
+        if (joined != joinedChannelIds || membershipSynced != this.membershipSynced) {
+            joinedChannelIds = joined
+            this.membershipSynced = membershipSynced
+            membershipVersion++
+            if (confirmingSends) reconfirmSends = true
+        }
         if (!pendingSendsRestored) {
             pendingSendsRestored = true
             val authorId = app.config.userId
@@ -1697,14 +1722,18 @@ internal class ConnectedScreenState(
     private fun confirmPendingSends() {
         if (confirmingSends || unconfirmedSends.isEmpty() || !platform.env.online) return
         confirmingSends = true
+        reconfirmSends = false
         setConfirmRetry(null)
         app.scope.launch {
             var failed = false
             try {
                 unconfirmedSends.keys.toList().chunked(100).forEach { ids ->
+                    val version = membershipVersion
                     val statuses = resolvedSendStatuses(app.api.request("/api/messages/forwards/resolve", "POST",
                         obj("ids" to JsonArray(ids.map(::JsonPrimitive)))))
                     if (statuses == null) { failed = true; return@forEach }
+                    // 照合の間に参加情報が変わったら、この応答では決めない（下で元の ID を確かめ直す）。
+                    if (version != membershipVersion) { reconfirmSends = true; return@forEach }
                     ids.forEach { id -> settleRestoredSend(id, statuses[id]) }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
@@ -1714,6 +1743,7 @@ internal class ConnectedScreenState(
                 // 確かめられなかった分は「送信中」のまま残す（再送はさせない）。通信が戻ったとき・会話を開いたときにも確かめ直すが、
                 // オンラインのままサーバーが戻ったときのために、確かめ直すだけの操作を出す。
                 if (failed) setConfirmRetry { confirmPendingSends() }
+                else if (reconfirmSends) confirmPendingSends()
             }
         }
     }
@@ -1728,7 +1758,7 @@ internal class ConnectedScreenState(
 
     private fun settleRestoredSend(id: String, status: String?) {
         val (key, text) = unconfirmedSends[id] ?: return
-        when (restoredSendOutcome(status, member = key.substringBefore(':') in joinedChannelIds)) {
+        when (restoredSendOutcome(status, member = membershipSynced && key.substringBefore(':') in joinedChannelIds)) {
             RestoredSendOutcome.Delivered -> {
                 unconfirmedSends.remove(id)
                 outgoing.removeAll { it.entry.id == id }
@@ -1745,9 +1775,8 @@ internal class ConnectedScreenState(
                         if (draft(key).text.isNotEmpty() || !channelFiles[key]?.items.isNullOrEmpty()) {
                             app.toast = app.t("android.composer.sendDraftFirst")
                         } else {
-                            putDraft(key, InputState(text))
                             outgoing.removeAll { it.entry.id == id }
-                            platform.removePendingSend(id)
+                            recoverPendingSend(id, key, text, persisted = true)
                         }
                     }))
             }
@@ -1803,7 +1832,6 @@ internal class ConnectedScreenState(
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()
         // 平文チャンネルの本文は、サーバーが受け付けるまで送信 ID ごとに端末へ残す（失敗のあとにアプリを閉じても戻せる）。
         val persisted = !homePost && text.isNotBlank() && !memoryOnlyDraft(key)
-        if (persisted) platform.writePendingSend(id, obj("key" to key, "text" to text, "created_at" to row.text("created_at")))
         val pending = Outgoing(destination, entry)
         outgoing.add(pending)
         files?.items?.clear()
@@ -1812,6 +1840,10 @@ internal class ConnectedScreenState(
             postDraft = ""
             postSelection = null
             overlay = null
+        } else if (persisted) {
+            // 下書きを消すのと送信待ちの本文を残すのは 1 回で書く（途中で終了しても本文を失わず、両方にも残らない）。
+            putDraft(key, InputState(lastSend = id), persist = false)
+            platform.moveDraftToPendingSend(key, id, obj("key" to key, "text" to text, "created_at" to row.text("created_at")))
         } else putDraft(key, InputState(lastSend = id))
         val lock = sendLocks.getOrPut(destination) { Mutex() }
         app.scope.launch {
@@ -1853,10 +1885,9 @@ internal class ConnectedScreenState(
                                 postVisibility = visibility
                                 federatePost = federate
                                 overlay = "new-post"
-                            } else putDraft(key, InputState(text))
+                            } else recoverPendingSend(id, key, text, persisted)
                             files?.items?.addAll(sent)
                             outgoing.removeAll { it.entry.id == id }
-                            if (persisted) platform.removePendingSend(id)
                         }
                     }))
             } finally {

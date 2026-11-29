@@ -191,14 +191,17 @@ internal fun DocumentPreview(
         }
     }
     // 平文の PDF は取得が終わるまで共有できない（取得したファイルから写す）。復号した PDF は手元の内容から共有する。
+    // プレビューの接続条件（HTTPS・公開アドレス）を満たさず取得できなかったときは、従来の添付の共有と同じく本体を取得して渡す。
     val downloaded = file
-    val canShare = downloaded != null || source is DocumentSource.Decrypted
+    val canShare = downloaded != null || source is DocumentSource.Decrypted || failed
     val share: () -> Unit = {
         session.run {
             try {
                 when {
                     downloaded != null -> platform.shareFile(downloaded, source.name, "application/pdf")
                     source is DocumentSource.Decrypted -> platform.shareFile(source.bytes, source.name, "application/pdf")
+                    source is DocumentSource.Signed -> platform.shareFile(
+                        session.api.getBytes(session.attachmentLinks.get(source.attachmentId)), source.name, "application/pdf")
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
