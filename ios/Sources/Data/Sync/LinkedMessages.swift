@@ -202,6 +202,7 @@ final class LinkedMessageSync {
             var query = state.query
             query["channel_id"] = channelID
             let useSSE = sseFailures < 3 && state.shape.isLive
+            let started = ContinuousClock.now
             do {
                 let result = try await ElectricTransport(api: api).read("api/shapes/messages", query: query, sse: useSSE) { data, response in
                     try self.check(version: version)
@@ -216,6 +217,7 @@ final class LinkedMessageSync {
                     try self.publish(receive)
                 }
                 if case .longPolling = result { sseFailures = 3 }
+                if useSSE && sseFailures < 3 { sseFailures = started.duration(to: .now) < .seconds(1) ? sseFailures + 1 : 0 }
             } catch where useSSE && isSSETransportFailure(error) && !Task.isCancelled {
                 sseFailures += 1
                 continue

@@ -353,6 +353,38 @@ struct MessageLinkPreviewTests {
         #expect(store.state(for: url).data == nil)
     }
 
+    @Test("64KiBを超えた応答は再試行せず5分間の再取得を抑制する")
+    func oversizedMetadata() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let requests = Mutex(0)
+        var now = Date(timeIntervalSince1970: 1000)
+        var clockReads = 0
+        harness.stub { request in
+            if request.url!.path.hasSuffix("-endpoint") {
+                return (200, ["Content-Type": "text/plain"], Data("https://api.test.invalid/summaly".utf8))
+            }
+            requests.withLock { $0 += 1 }
+            return (200, [:], Data(repeating: 32, count: 65_537))
+        }
+        let transport = HTTPTransport(session: harness.api.transport.session, maximumResponseBytes: 65_536)
+        let store = LinkPreviewStore(server: harness.client.serverURL, transport: transport, retryDelay: .milliseconds(1),
+                                     now: { clockReads += 1; return now })
+        defer { store.close() }
+        let url = URL(string: "https://example.test/oversized")!
+        let first = Task { await store.watch(url) }
+        try await wait { store.state(for: url).lastAttemptAt != nil }
+        #expect(requests.withLock { $0 } == 1)
+        #expect(store.state(for: url).data == nil)
+        first.cancel(); await first.value
+        now.addTimeInterval(299)
+        let before = clockReads
+        let cached = Task { await store.watch(url) }
+        defer { cached.cancel() }
+        try await wait { clockReads > before }
+        #expect(requests.withLock { $0 } == 1)
+    }
+
     @Test("5分以内の失敗は再取得せず、5分後の成功カードは表示を保って更新する", arguments: [false, true])
     func previewCacheLifetime(failed: Bool) async throws {
         let harness = try ChatHarness()
@@ -523,8 +555,8 @@ struct MessageLinkPreviewTests {
         #expect(try await cache.load("fresh", lease: lease) == Data("新しい会話".utf8))
     }
 
-    @Test("SSEだけが502を返す環境でも同じ同期位置からJSONへ切り替える")
-    func linkedSSEFallback() async throws {
+    @Test("SSEの502や同期直後の切断から同じ同期位置でJSONへ切り替える", arguments: [false, true])
+    func linkedSSEFallback(shortLived: Bool) async throws {
         let harness = try ChatHarness()
         defer { harness.close() }
         let channel = "11111111-1111-4111-8111-111111111111"
@@ -543,9 +575,19 @@ struct MessageLinkPreviewTests {
                 counts.withLock { $0["initial", default: 0] += 1 }
                 return (200, headers, Data(#"[{"headers":{"control":"up-to-date"}}]"#.utf8))
             }
-            if value("live_sse") == "true" { counts.withLock { $0["sse", default: 0] += 1 }; return (502, [:], Data()) }
+            if value("live_sse") == "true" {
+                counts.withLock { $0["sse", default: 0] += 1 }
+                if shortLived {
+                    return (200, ["Content-Type": "text/event-stream", "electric-handle": "h"],
+                            Data("data: {\"headers\":{\"control\":\"up-to-date\",\"global_last_seen_lsn\":\"123\"}}\n\n".utf8))
+                }
+                return (502, [:], Data())
+            }
             let count = counts.withLock { counts in counts["poll", default: 0] += 1; return counts["poll"]! }
-            if count == 1 { return (200, headers, Data(#"[{"key":"m","headers":{"operation":"update"},"value":{"content":"更新済み"}},{"headers":{"control":"up-to-date"}}]"#.utf8)) }
+            if count == 1 {
+                #expect(value("offset") == (shortLived ? "123_0" : "0_1"))
+                return (200, headers, Data(#"[{"key":"m","headers":{"operation":"update"},"value":{"content":"更新済み"}},{"headers":{"control":"up-to-date"}}]"#.utf8))
+            }
             try await Task.sleep(for: .seconds(60))
             throw CancellationError()
         }

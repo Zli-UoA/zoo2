@@ -164,7 +164,9 @@ final class LinkPreviewStore {
 
     private static func isTransient(_ error: Error) -> Bool {
         if case ZooError.rejected(let status, _) = error { return [408, 422, 429, 502, 503, 504].contains(status) }
-        if let error = error as? URLError { return error.code != .cancelled && error.code != .badURL && error.code != .unsupportedURL }
+        if let error = error as? URLError {
+            return ![.cancelled, .badURL, .unsupportedURL, .dataLengthExceedsMaximum].contains(error.code)
+        }
         return false
     }
 
