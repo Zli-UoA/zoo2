@@ -166,24 +166,27 @@ const KO_KP_PARTICLE_RULES = KO_KP_PARTICLE_NOUNS.map((noun) => {
   return { noun, pattern, kind };
 });
 
-/** Pure count nouns (or compound suffixes like 첨부화일) where a following " 수" means "number of N". */
-const PURE_COUNT_NOUN_SUFFIXES = ["화일", "파일", "글", "셀", "칸", "달", "날"] as const;
+/** Multi-syllable count-noun suffixes (e.g. 화일, 첨부화일) where " 수" means "number of N". */
+const COMPOUND_COUNT_NOUN_SUFFIXES = ["화일", "파일"] as const;
 
-/** Words ending in ㄹ that can be either a count noun ("열 수 설정") or a verb ("열 수 없습니다"). */
-const AMBIGUOUS_COUNT_NOUNS = new Set(["열", "줄"]);
+/** Exact 1-syllable count nouns ending in ㄹ (matched strictly so verbs like 떠날/보낼 are never exempted). */
+const EXACT_COUNT_NOUNS = new Set(["글", "줄", "열", "셀", "칸", "달", "날"]);
 
-/** Predicates after " 수" that mark the bound noun 수 ("can / cannot"). */
-const ABILITY_AFTER_SU_RE = /^(?:도|가|는|만|밖에)?\s*(?:있|없)/;
+/** Predicates after " 수(도|가|는|만|밖에)" that mark the bound noun 수 ("can / cannot"). */
+const ABILITY_AFTER_SU_RE = /^(?:있|없)/;
 
 function spacedBoundSuViolations(key: string, value: string): string[] {
   const violations: string[] = [];
-  for (const match of value.matchAll(/([가-힣]+) 수(?=\s|[.,!?]|$)/g)) {
+  for (const match of value.matchAll(/([가-힣]+) 수(도|가|는|만|밖에)?(?=\s|[.,!?]|$)/g)) {
     const word = match[1]!;
+    const particle = match[2] ?? "";
     if (hangulJongseong(word[word.length - 1]!) !== 8) continue;
-    if (PURE_COUNT_NOUN_SUFFIXES.some((suffix) => word.endsWith(suffix))) continue;
+    if (COMPOUND_COUNT_NOUN_SUFFIXES.some((suffix) => word.endsWith(suffix))) continue;
     const afterSu = value.slice(match.index + match[0].length).trimStart();
-    if (AMBIGUOUS_COUNT_NOUNS.has(word) && !ABILITY_AFTER_SU_RE.test(afterSu)) continue;
-    violations.push(`${key}: "${word} 수" — attach 의존명사 수 (e.g. ${word}수)`);
+    if (EXACT_COUNT_NOUNS.has(word) && !ABILITY_AFTER_SU_RE.test(afterSu)) continue;
+    violations.push(
+      `${key}: "${word} 수${particle}" — attach 의존명사 수 (e.g. ${word}수${particle})`,
+    );
   }
   return violations;
 }
