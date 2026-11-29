@@ -1798,6 +1798,14 @@ internal fun attachmentViewerType(name: String, declared: String): String {
     val extension = name.trimEnd { it == '.' || it.isWhitespace() }.substringAfterLast('.', "").lowercase()
     val inferred = if (extension == "log") "text/plain" else attachmentType(name, "")
     val unknown = "application/octet-stream"
-    return if (inferred == unknown) attachmentType(name, declared) ?: unknown
-        else inferred ?: unknown
+    if (inferred != unknown) return inferred ?: unknown
+    val validated = attachmentType(name, declared) ?: return unknown
+    return validated.takeIf { it in extensionlessViewerTypes } ?: unknown
 }
+
+private val extensionlessViewerTypes = setOf(
+    "text/plain", "application/pdf",
+    "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/avif",
+    "audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/flac",
+    "video/mp4", "video/webm", "video/quicktime",
+)
