@@ -129,6 +129,7 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
 
 /** 1 回の subset snapshot で取る行数と、オフライン用の控えの行数。Web の `MESSAGE_PAGE_SIZE` と揃える。 */
 const val MESSAGE_PAGE_SIZE = 50
+private const val INITIAL_MESSAGE_PAGE_TIMEOUT_MILLIS = 30_000L
 
 /** on-demand の messages で、1 ページずつ読む範囲。 */
 sealed interface PageScope {
@@ -358,7 +359,14 @@ class SyncedTable(
         pages.update { it + (scope to current.copy(loading = true)) }
         val epoch = refetchEpoch
         try {
-            val snapshot = fetchSubset(pageSubset(scope, current.oldest))
+            val subset = pageSubset(scope, current.oldest)
+            val snapshot = if (scope == PageScope.Main && !current.loaded) {
+                // A silent connection must release the first-page attempt so the existing retry loop can run.
+                withTimeoutOrNull(INITIAL_MESSAGE_PAGE_TIMEOUT_MILLIS) { fetchSubset(subset) }
+                    ?: error("Initial message page timed out")
+            } else {
+                fetchSubset(subset)
+            }
             // 取り直しが始まった: 範囲の状態は取り直しが作り直す。この結果では進めない。
             if (epoch != refetchEpoch) return false
             val values = snapshot.data.mapNotNull { it.jsonObject["value"] as? JsonObject }

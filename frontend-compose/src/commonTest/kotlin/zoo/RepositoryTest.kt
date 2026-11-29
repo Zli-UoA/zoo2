@@ -1017,6 +1017,49 @@ class RepositoryTest {
     }
 
     @Test
+    fun stalledFirstPageIsCancelledAndRetriedWithoutAnotherForegroundEvent() = runTest {
+        var attempts = 0
+        var firstRequestCancelled = false
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val parameters = request.url.parameters
+                    when {
+                        parameters["subset__where"] != null -> {
+                            if (++attempts == 1) {
+                                try { awaitCancellation() } finally { firstRequestCancelled = true }
+                            }
+                            respond(snapshot(listOf(message(1))), headers = protocolHeaders())
+                        }
+                        parameters["live"] == "true" -> awaitCancellation()
+                        else -> respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+            mapOf("channel_id" to "stalled-first-page"), options, onDemand = true)
+        try {
+            runCurrent()
+            assertEquals(1, attempts)
+            advanceTimeBy(30_000)
+            runCurrent()
+            assertTrue(firstRequestCancelled)
+            assertTrue(table.initialPageFailed.value)
+            assertEquals(1, attempts)
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertEquals(2, attempts)
+            assertFalse(table.initialPageFailed.value)
+            assertEquals(listOf("m001"), table.rows.value.map { it.text("id") })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun invalidationBeforeTheFirstPageDoesNotFetchAnExtraPage() = runTest {
         var subsetCalls = 0
         val http = HttpClient(MockEngine) {
@@ -1051,7 +1094,14 @@ class RepositoryTest {
     }
 
     @Test
-    fun reopeningChannelLoadsTheFirstPageWhenSyncCompletionIsOnlyInTheHeader() = runTest {
+    fun reopeningChannelLoadsTheFirstPageWhenSyncCompletionIsOnlyInTheHeader() =
+        assertReopeningChannelLoadsFirstPage(HttpStatusCode.OK)
+
+    @Test
+    fun reopeningChannelLoadsTheFirstPageWhenAnIntermediateResponseIsFollowedByNoContent() =
+        assertReopeningChannelLoadsFirstPage(HttpStatusCode.NoContent)
+
+    private fun assertReopeningChannelLoadsFirstPage(completion: HttpStatusCode) = runTest {
         var subsetCalls = 0
         val http = HttpClient(MockEngine) {
             engine {
@@ -1066,6 +1116,10 @@ class RepositoryTest {
                         }
                         parameters["live"] == "true" -> awaitCancellation()
                         subsetCalls == 0 -> respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+                        completion == HttpStatusCode.NoContent && parameters["offset"] == "now" ->
+                            respond("[]", headers = protocolHeaders(offset = "2_0"))
+                        completion == HttpStatusCode.NoContent ->
+                            respond("", completion, protocolHeaders(offset = "3_0"))
                         else -> respond("[]", headers = Headers.build {
                             appendAll(protocolHeaders())
                             append("electric-up-to-date", "true")
@@ -1074,8 +1128,8 @@ class RepositoryTest {
                 }
             }
         }
-        val repo = Repository(config.copy(apiBaseUrl = "https://header-only-reopen.zoo.test"), FakePlatform(), http, backgroundScope)
-        val channel = "header-only-reopen"
+        val repo = Repository(config.copy(apiBaseUrl = "https://reopen-${completion.value}.zoo.test"), FakePlatform(), http, backgroundScope)
+        val channel = "reopen"
         try {
             val first = repo.messages(channel)
             runCurrent()
