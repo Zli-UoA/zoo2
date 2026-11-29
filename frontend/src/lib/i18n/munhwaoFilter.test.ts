@@ -158,6 +158,8 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("에어컨버전 ", 6).value).toBe("자동랭풍장치판본 ");
     expect(applyMunhwaoFilter("에어컨서버 ", 6).value).toBe("자동랭풍장치봉사기 ");
     expect(applyMunhwaoFilter("비컨서버", 4, { finalize: true }).value).toBe("비컨봉사기");
+    expect(applyMunhwaoFilter("비컨서버토큰", 6, { finalize: true }).value).toBe("비컨봉사기토큰");
+    expect(applyMunhwaoFilter("비컨서버티켓", 6, { finalize: true }).value).toBe("비컨봉사기티켓");
     expect(applyMunhwaoFilter("서버티켓 ", 5).value).toBe("봉사기티켓 ");
     expect(applyMunhwaoFilter("인버전 ", 4).value).toBe("인버전 ");
     expect(applyMunhwaoFilter("컨버전 ", 4).value).toBe("컨버전 ");
@@ -167,6 +169,7 @@ describe("applyMunhwaoFilter", () => {
     expect(applyMunhwaoFilter("옵서버 ", 4).value).toBe("옵서버 ");
     expect(applyMunhwaoFilter("컨서버티브 ", 6).value).toBe("컨서버티브 ");
     expect(applyMunhwaoFilter("네오컨서버티브 ", 8).value).toBe("네오컨서버티브 ");
+    expect(applyMunhwaoFilter("컨서버티즘", 5, { finalize: true }).value).toBe("컨서버티즘");
     expect(applyMunhwaoFilter("컨서버토리", 5, { finalize: true }).value).toBe("컨서버토리");
   });
 

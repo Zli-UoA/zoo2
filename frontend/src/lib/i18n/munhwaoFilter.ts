@@ -30,8 +30,8 @@ export interface MunhwaoRule {
   readonly blockedRightPrefixes?: readonly string[];
   /**
    * Pairs of `[left, right]` strings that exempt this rule only when both immediately surround it
-   * (e.g. `["컨", "티"]` around `서버` protects `컨서버티브`/`네오컨서버티브` while still
-   * converting `비컨서버` and `서버티켓`).
+   * (e.g. `["컨", "티브"]` around `서버` protects `컨서버티브`/`네오컨서버티브` while still
+   * converting `비컨서버`, `비컨서버토큰`, and `비컨서버티켓`).
    */
   readonly blockedCircumfixes?: readonly (readonly [string, string])[];
 }
@@ -163,8 +163,10 @@ export const MUNHWAO_RULES: readonly MunhwaoRule[] = [
     matchInsideCompound: true,
     blockedLeftPrefixes: ["옵"],
     blockedCircumfixes: [
-      ["컨", "티"],
-      ["컨", "토"],
+      ["컨", "티브"],
+      ["컨", "티즘"],
+      ["컨", "토리"],
+      ["컨", "토와르"],
     ],
   },
   {
