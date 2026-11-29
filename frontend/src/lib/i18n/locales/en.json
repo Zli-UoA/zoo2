@@ -386,6 +386,7 @@
     "archiveForChannel": "Archived threads in {{channel}}",
     "untitled": "Untitled thread",
     "targetTooOld": "This message is too old to load here",
+    "jumpToUnread": "Jump to unread",
     "unreadTooOld": "Older unread messages are not loaded",
     "join": "Join thread",
     "leave": "Leave thread",

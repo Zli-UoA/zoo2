@@ -288,13 +288,21 @@ class ConversationScrollTest {
 
     @Test
     fun incompleteUnreadHistoryIsShownBelowTheConversationHeader() {
+        var jumpRequests = 0
         ui.setContent {
-            AndroidScreens(channel.copy(unreadHistoryIncomplete = true), false, true, dispatch = {}) { _, _ -> }
+            AndroidScreens(
+                channel.copy(unreadHistoryIncomplete = true, jumpToUnread = { jumpRequests++ }),
+                false, true, dispatch = {},
+            ) { _, _ -> }
         }
         val title = ui.onNodeWithText("開発")
         val notice = ui.onNodeWithText("これより古い未読は読み込まれていません")
         notice.assertIsDisplayed()
         assertTrue(notice.fetchSemanticsNode().boundsInRoot.top > title.fetchSemanticsNode().boundsInRoot.bottom)
+        ui.onNodeWithTag("conversation-timeline").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(0, jumpRequests) }
+        ui.onNodeWithText("未読へ移動").performClick()
+        ui.runOnIdle { assertEquals(1, jumpRequests) }
     }
 
     @Test

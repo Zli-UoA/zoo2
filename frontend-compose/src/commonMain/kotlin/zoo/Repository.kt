@@ -227,8 +227,12 @@ class SyncedTable(
         CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]))
     private val serverRows = MutableStateFlow(initialRows)
     val replicatedRows: StateFlow<List<Row>> = serverRows.asStateFlow()
-    internal var navigationFeed: CachedFeed? = null
-        private set
+    private val navigationCache = MutableStateFlow<CachedFeed?>(null)
+    internal val navigationFeed get() = navigationCache.value
+
+    internal suspend fun awaitCachedHistory() {
+        navigationCache.first { it != null }
+    }
     private val cachedPage = MutableStateFlow(initialCachedPage)
     val cachedMainPage: StateFlow<PageState?> = cachedPage.asStateFlow()
     private val successfulSnapshot = MutableStateFlow<List<Row>?>(null)
@@ -519,9 +523,9 @@ class SyncedTable(
                     try {
                         if (persist) {
                             val encoded = if (onDemand) snapshot.encode() else JsonArray(snapshot.rows).toString()
-                            if (onDemand) navigationFeed =
-                                snapshot.takeIf { encoded.length <= 2 * 1024 * 1024 }
                             platform.writeCache(cacheKey, encoded)
+                            if (onDemand) navigationCache.value =
+                                snapshot.takeIf { encoded.length <= 2 * 1024 * 1024 }
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -541,7 +545,7 @@ class SyncedTable(
                 error.value = null
                 loading.value = false
                 if (onDemand) {
-                    navigationFeed = null
+                    navigationCache.value = null
                     saveMainCache()
                 } else {
                     successfulSnapshot.value = rows.toList()
@@ -893,8 +897,23 @@ class Repository(
 
     fun messages(channelId: String) = table("messages", channelId)
 
-    fun refresh(reconnect: Boolean = false) {
-        (listOf(channels, users, members, notificationSettings, notifications) + dynamic.values).forEach { it.refresh(reconnect) }
+    suspend fun prefetchChannel(channelId: String, activeChannel: () -> String?) {
+        val key = "messages" to channelId
+        if (!synchronize || navigationCacheLimit == 0 || dynamic.containsKey(key) ||
+            recentMessages.containsKey(channelId) || activeChannel() == channelId) return
+        val table = messages(channelId)
+        try {
+            withTimeoutOrNull(12_000) { table.awaitCachedHistory() }
+        } finally {
+            if (activeChannel() != channelId && dynamic[key] === table) releaseChannel(channelId)
+        }
+    }
+
+    fun refresh(reconnect: Boolean = false, activeChannelId: String? = null) {
+        val active = activeChannelId?.let { dynamic["messages" to it] }
+        active?.refresh(reconnect)
+        (listOf(channels, users, members, notificationSettings, notifications) + dynamic.values)
+            .filterNot { it === active }.forEach { it.refresh(reconnect) }
         if (reconnect && linked.isInitialized()) linked.value.refresh()
     }
 

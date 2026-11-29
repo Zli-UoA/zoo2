@@ -251,7 +251,7 @@ internal fun ConnectedScreens(
         val cached by messageTable.cachedMainPage.collectAsState()
         cached
     }
-    val visiblePage = if (env.online || mainPage?.loaded == true) mainPage else cachedMainPage
+    val visiblePage = mainPage?.takeIf { it.loaded } ?: cachedMainPage
     var unreadPages by remember(messageTable, generation) { mutableIntStateOf(0) }
     var unreadHistoryFailed by remember(messageTable, generation, env.online) { mutableStateOf(false) }
     val firstUnreadInWindow = remember(ordered, readBoundary, session.config.userId) {
@@ -271,27 +271,42 @@ internal fun ConnectedScreens(
         saved.copy(hasUnread = saved.hasUnread || latestOtherTimestamp?.let { it > saved.timestamp } == true)
     } else visitHistoryPosition
     val unreadHistoryOutsideWindow = unreadHistoryOutsideWindow(visiblePage, positionForHistory)
-    val needsUnreadHistory = unreadHistoryOutsideWindow && unreadPages < MAX_UNREAD_PAGES && !unreadHistoryFailed
-    val unreadHistoryIncomplete = unreadHistoryOutsideWindow &&
-        (!needsUnreadHistory || !env.online || focusMessage != null)
+    var seekOlderUnread by remember(messageTable) { mutableStateOf(false) }
+    val unreadHistoryIncomplete = unreadHistoryOutsideWindow
     val mainPageReady = mainPage?.loaded == true
-    val awaitingInitialRead = env.online && channel?.present("archive_at") != true &&
-        (member || membershipsLoading) && (if (currentReadPosition == null)
-            !session.channelReadPositionsChecked else !mainPageReady)
-    val unreadPositionPending = !unreadPositioned && (awaitingInitialRead ||
-        (env.online && currentThread == null && focusMessage == null && needsUnreadHistory))
+    val historyAvailable = visiblePage?.loaded == true || ordered.isNotEmpty()
+    val awaitingInitialRead = env.online && (member || membershipsLoading) &&
+        currentReadPosition == null && !session.channelReadPositionsChecked
+    val unreadPositionPending = !historyAvailable && !mainPageReady
     val canLoadUnreadHistory = channel != null && currentThread == null && env.online && env.visible &&
-        focusMessage == null && positionForHistory?.hasUnread == true
+        focusMessage == null && unreadHistoryOutsideWindow
+    var historyRetry by remember(messageTable) { mutableIntStateOf(0) }
+    var slowInitialHistory by remember(messageTable, generation, env.online, env.visible, historyRetry) { mutableStateOf(false) }
+    LaunchedEffect(unreadPositionPending, env.online, env.visible, generation, historyRetry) {
+        if (unreadPositionPending && env.online && env.visible) {
+            delay(15_000)
+            slowInitialHistory = true
+        }
+    }
+    val memberChannelIds = remember(memberships, session) {
+        memberships.filter { it.text("user_id") == session.config.userId }.map { it.text("channel_id") }.toSet()
+    }
+    LaunchedEffect(channelId, env.online, env.visible, mainPageReady, session.channelReadPositionsChecked, memberChannelIds) {
+        channelId?.let(session::noteConversationVisit)
+        if (env.online && env.visible && (channelId == null || mainPageReady) && session.channelReadPositionsChecked) {
+            delay(1_000)
+            session.prefetchConversations(memberChannelIds)
+        }
+    }
     val waitingForTarget = focusMessage != null && rows.none { it.text("id") == focusMessage }
     val loadingDetail = when {
-        !env.online || (mainPageReady && !unreadPositionPending && !waitingForTarget) -> null
+        !env.online || ((historyAvailable || mainPageReady) && !waitingForTarget) -> null
         messageSyncFailed -> session.t("threads.loadingDetails.syncError")
         !initialMessageSyncReady -> session.t("threads.loadingDetails.sync")
         initialMessagePageFailed -> session.t("threads.loadingDetails.pageRetry")
         !mainPageReady -> session.t("threads.loadingDetails.messages")
         waitingForTarget -> session.t("threads.loadingDetails.position")
         awaitingInitialRead -> session.t("threads.loadingDetails.readPosition")
-        needsUnreadHistory && canLoadUnreadHistory -> session.t("threads.loadingDetails.unread")
         else -> session.t("threads.loadingDetails.position")
     }
     val unreadId = firstUnreadInWindow.takeUnless {
@@ -646,14 +661,19 @@ internal fun ConnectedScreens(
                 users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } }).copy(notices = recipientLines),
             canCall = channel.flag("is_dm") && member && !encrypted, focusMessage = focusMessage, focusRequest = focusRequest,
             loadOlder = pageStates[PageScope.Main]?.let { it.hasOlder && !it.loading } == true,
-            historyReady = !env.online || mainPageReady,
+            historyReady = !env.online || mainPageReady || historyAvailable,
             loadingDetail = loadingDetail,
-            unreadPositionPending = unreadPositionPending,
+            unreadPositionPending = env.online && unreadPositionPending && !messageSyncFailed && !initialMessagePageFailed,
             unreadHistoryIncomplete = unreadHistoryIncomplete,
+            jumpToUnread = if (canLoadUnreadHistory && !seekOlderUnread) {
+                { unreadPages = 0; unreadHistoryFailed = false; seekOlderUnread = true }
+            } else null,
             onUnreadPositioned = onUnreadPositioned.takeIf { env.online && currentReadPosition != null && !unreadPositioned },
             onReadThrough = onReadThrough.takeIf { unreadPositioned },
             retrySync = if (dmSyncDelayed && env.online) {
                 { session.repo.channels.refresh(); session.repo.members.refresh(); dmSyncRetry++ }
+            } else if (env.online && (messageSyncFailed || initialMessagePageFailed || (unreadPositionPending && slowInitialHistory))) {
+                { historyRetry++; messageTable?.refresh(reconnect = true); Unit }
             } else null)
         channelId != null && channelsLoading -> AndroidScreen.OpeningConversation(
             "channel:$channelId", session.t("common.loading"), env.online,
@@ -675,7 +695,7 @@ internal fun ConnectedScreens(
         screen is AndroidScreen.Thread -> screen.copy(input = screen.input.copy(notices = screen.input.notices + typingLabel))
         else -> screen
     }
-    val loadUnreadOnConversation = screen is AndroidScreen.Conversation && canLoadUnreadHistory
+    val loadUnreadOnConversation = screen is AndroidScreen.Conversation && canLoadUnreadHistory && seekOlderUnread
     LaunchedEffect(messageTable, generation, positionForHistory, loadUnreadOnConversation) {
         if (!loadUnreadOnConversation || messageTable == null) return@LaunchedEffect
         while (unreadPages < MAX_UNREAD_PAGES && !unreadHistoryFailed) {
@@ -685,6 +705,10 @@ internal fun ConnectedScreens(
             if (!unreadHistoryOutsideWindow(page, positionForHistory)) break
             if (messageTable.loadOlder(PageScope.Main)) unreadPages++ else unreadHistoryFailed = true
         }
+        if (!unreadHistoryFailed && !unreadHistoryOutsideWindow(messageTable.pageStates.value[PageScope.Main], positionForHistory)) {
+            unreadPositioned = false
+        }
+        seekOlderUnread = false
     }
     val readEnabled = screen is AndroidScreen.Conversation && member && env.online &&
         env.visible && env.focused && currentReadPosition != null && unreadPositioned &&

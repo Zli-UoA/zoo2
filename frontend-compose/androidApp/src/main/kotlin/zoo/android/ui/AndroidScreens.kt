@@ -183,6 +183,7 @@ internal sealed interface AndroidScreen {
         val retrySync: (() -> Unit)? = null,
         val unreadPositionPending: Boolean = false,
         val unreadHistoryIncomplete: Boolean = false,
+        val jumpToUnread: (() -> Unit)? = null,
         val onUnreadPositioned: (() -> Unit)? = null,
         val onReadThrough: ((String?) -> Unit)? = null,
     ) : AndroidScreen
@@ -479,6 +480,9 @@ private fun RenderAndroidScreen(
                     if (screen.unreadHistoryIncomplete) {
                         Text(androidLabel("threads.unreadTooOld", "これより古い未読は読み込まれていません"),
                             Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = colors.secondary)
+                        screen.jumpToUnread?.let { jump ->
+                            TextAction(androidLabel("threads.jumpToUnread", "未読へ移動"), colors, click = jump)
+                        }
                     }
                     TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
                         unreadPositionPending = screen.unreadPositionPending,
