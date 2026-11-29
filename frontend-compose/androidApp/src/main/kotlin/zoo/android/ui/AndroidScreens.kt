@@ -142,6 +142,8 @@ internal data class TimelineItem(
     val canQuoteRenote: Boolean = false,
     val delivery: EntryDelivery? = null,
     val recoverDraft: (() -> Unit)? = null,
+    /** 前回のアプリから残った送信で、届いたかを確かめられなかったとき。確かめ直すだけで、再送はしない。 */
+    val retryDelivery: (() -> Unit)? = null,
     val operationStatus: Map<EntryOperation, EntryOperationStatus> = emptyMap(),
     val continuesGroup: Boolean = false,
     val authorId: String = "",
@@ -1303,6 +1305,10 @@ private fun Timeline(
                         if (awaitingSync) {
                             Text(sentLabel, color = colors.secondary, fontSize = metadataTextSize,
                                 modifier = Modifier.semantics { hideFromAccessibility() })
+                        } else if (sending && entry.retryDelivery != null) {
+                            Text("届いたかを確認できませんでした", color = colors.secondary, fontSize = metadataTextSize,
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                            TextAction("確認し直す", colors, icon = UiIcon.Refresh, click = entry.retryDelivery)
                         } else if (entry.delivery == EntryDelivery.Failed) {
                             Text("送信を確認できませんでした", color = colors.secondary, fontSize = metadataTextSize,
                                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })

@@ -1,0 +1,29 @@
+package zoo.android
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+import kotlinx.serialization.json.Json
+
+class RestoredSendsTest {
+    @Test
+    fun statusesAreReadFromTheDataEnvelope() {
+        val response = Json.parseToJsonElement(
+            """{"data":{"items":{"a":{"status":"ok","attachments":[]},"b":{"status":"deleted"},"c":{"status":"unavailable"}}}}""")
+        assertEquals(mapOf("a" to "ok", "b" to "deleted", "c" to "unavailable"), resolvedSendStatuses(response))
+    }
+
+    @Test
+    fun aResponseWithoutTheEnvelopeIsNotTreatedAsAnswered() {
+        assertNull(resolvedSendStatuses(Json.parseToJsonElement("""{"items":{"a":{"status":"ok"}}}""")))
+    }
+
+    @Test
+    fun unavailableMeansUndeliveredOnlyWhileAMember() {
+        assertEquals(RestoredSendOutcome.Delivered, restoredSendOutcome("ok", member = false))
+        assertEquals(RestoredSendOutcome.Delivered, restoredSendOutcome("deleted", member = true))
+        assertEquals(RestoredSendOutcome.NotDelivered, restoredSendOutcome("unavailable", member = true))
+        assertEquals(RestoredSendOutcome.Undetermined, restoredSendOutcome("unavailable", member = false))
+        assertEquals(RestoredSendOutcome.Undetermined, restoredSendOutcome(null, member = true))
+    }
+}
