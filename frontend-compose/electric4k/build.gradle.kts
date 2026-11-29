@@ -11,8 +11,8 @@ if (androidEnabled) apply(plugin = "com.android.library")
 
 // Resolve a public, immutable source archive through Gradle's normal dependency cache.
 // No library source, submodule or local Maven publication is committed to this repository.
-val upstreamCommit = "489e32f85fd608e7e6a883e2f044d5edad8a7c44"
-val upstreamSha256 = "94ead69b6bbef7941d4c811a55f2a42dba41123f518e4fff1b268e685f4e399d"
+val upstreamCommit = "f1a068ce667b7a6a1fe22079d621906e4b90275f"
+val upstreamSha256 = "6427b5c87661e70708da40e06d5f299d74c78bd39ab0e548aeec231e59155d23"
 val upstreamArchive by configurations.creating {
     isCanBeConsumed = false
     isCanBeResolved = true
