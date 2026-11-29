@@ -29,6 +29,7 @@ on:
       - "frontend/src/lib/i18n/locales/**"
       - "frontend/public/icons/**"
       - "frontend/public/emojibase-data/**"
+      - "frontend/public/licenses/**"
       # zoo-crypto の UniFFI バインディング（#353）。APK に .so を入れ、単体テストでも使う。
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-ffi/**"
@@ -65,6 +66,7 @@ on:
       - "frontend/src/lib/i18n/locales/**"
       - "frontend/public/icons/**"
       - "frontend/public/emojibase-data/**"
+      - "frontend/public/licenses/**"
       # zoo-crypto の UniFFI バインディング（#353）。APK に .so を入れ、単体テストでも使う。
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-ffi/**"
