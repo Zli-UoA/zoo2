@@ -168,6 +168,10 @@ class IosParityLayoutSamplesTest {
         screen = AndroidScreen.SettingsDetail("スレッド設定", emptyList(), parent = TopPage.Channels)
         ui.onNode(rail and hasText("チャンネル") and isSelected()).assertExists()
         ui.onNode(rail and hasText("設定") and isSelected()).assertDoesNotExist()
+        screen = AndroidScreen.EditEntry(InputState("編集中", expanded = true), parent = TopPage.Home)
+        ui.onNode(rail and hasText("ホーム") and isSelected()).assertExists()
+        screen = AndroidScreen.EditEntry(InputState("編集中", expanded = true))
+        ui.onNode(rail and hasText("チャンネル") and isSelected()).assertExists()
     }
 
     @Test
@@ -252,7 +256,7 @@ class IosParityLayoutSamplesTest {
         ui.setContent {
             AndroidScreens(channels.copy(selected = null), false, true, dispatch = {}, language = "ja", sidebar = channels.copy(selected = null)) { _, _ -> }
         }
-        ui.onNodeWithText("チャンネルを選んでください").assertExists()
+        ui.onNodeWithText("左のリストからチャンネルを選択すると、メッセージのやり取りを表示します。").assertExists()
         capture("tablet-channels-light")
     }
 

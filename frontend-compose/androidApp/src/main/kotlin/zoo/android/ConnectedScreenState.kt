@@ -190,7 +190,8 @@ internal class ConnectedScreenState(
     /** アプリ内で開いている PDF。 */
     var documentPreview by mutableStateOf<DocumentSource?>(null)
     var confirmingEntry by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
-    private var editingPost = false
+    var editingPost = false
+        private set
     private var returnOverlay: String? = null
     private sealed interface FeedOrigin {
         data class Surface(val overlay: String?) : FeedOrigin
