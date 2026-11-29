@@ -33,4 +33,5 @@ https://nkinfo.unikorea.go.kr/nkp/word/nskWordCompare.do)
 for ko-KP (Munhwaŏ) localization and Munhwaŏ vocabulary mappings.
 CC BY-SA 2.0 KR (저작자표시-동일조건변경허락 2.0 대한민국);
 Copyright (c) National Institute of Korean Language (국립국어원).
+Attribution notice: ko-kp-dictionary.txt
 Full license: cc-by-sa-2.0-kr.txt

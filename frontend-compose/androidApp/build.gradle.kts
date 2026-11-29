@@ -162,7 +162,7 @@ val electricLicense by
 val i18nLicenses by
     tasks.registering(Sync::class) {
         from("../../frontend/public/licenses") {
-            include("README.txt", "cc-by-sa-2.0-kr.txt")
+            include("ko-kp-dictionary.txt", "cc-by-sa-2.0-kr.txt")
         }
         into(layout.buildDirectory.dir("generated/i18n-licenses/licenses"))
     }
