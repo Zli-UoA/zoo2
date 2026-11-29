@@ -141,7 +141,7 @@ internal class ConnectedScreenState(
                 return@launch
             }
             try {
-                if (preview) platform.previewFile(bytes, view.name.ifBlank { "attachment" }, view.mimetype)
+                if (preview) platform.previewFile(bytes, view.name.ifBlank { "attachment" }, attachmentViewerType(view.name, view.mimetype))
                 else platform.saveFile(bytes, view.name.ifBlank { "attachment" }, view.mimetype)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { app.toast = app.t("attachments.downloadError") }
@@ -390,6 +390,7 @@ internal class ConnectedScreenState(
             canQuoteRenote = isPost && (data.flag("apub") || data.flag("remote")) && data.text("visibility") in setOf("public", "unlisted"),
             canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
             reposted = metadata.flag("reposted"), reactions = badges, attachments = files, link = url,
+            attachmentTypes = fileRows.associate { it.text("id") to it.text("content_type") },
             attachmentSizes = fileRows.associate { it.text("id") to it.text("file_size") },
             richContent = richContent, postLinks = links.posts, channelLinks = links.channels.map { it.first },
             needsWorkspaceEmoji = allowPreview && !data.present("ciphertext") && (
@@ -538,7 +539,7 @@ internal class ConnectedScreenState(
         app.scope.launch {
             try {
                 val bytes = app.api.getBytes(app.attachmentLinks.get(action.value))
-                val type = attachmentType(name, "") ?: "application/octet-stream"
+                val type = attachmentViewerType(name, action.item.attachmentTypes[action.value].orEmpty())
                 if (preview) platform.previewFile(bytes, name, type) else platform.saveFile(bytes, name, type)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1791,4 +1792,11 @@ internal class ConnectedScreenState(
         postFiles.close()
         channelFiles.values.forEach { it.close() }
     }
+}
+
+internal fun attachmentViewerType(name: String, declared: String): String {
+    val extension = name.trimEnd { it == '.' || it.isWhitespace() }.substringAfterLast('.', "").lowercase()
+    val inferred = if (extension == "log") "text/plain" else attachmentType(name, "")
+    val normalized = declared.substringBefore(';').trim().lowercase()
+    return normalized.takeIf { it == inferred } ?: inferred ?: "application/octet-stream"
 }

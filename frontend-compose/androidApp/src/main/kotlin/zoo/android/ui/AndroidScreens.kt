@@ -113,6 +113,7 @@ internal data class TimelineItem(
     val reposted: Boolean = false, val reactions: List<TimelineReaction> = emptyList(),
     val attachments: List<Pair<String, String>> = emptyList(), val link: String? = null,
     val entryKey: String = id,
+    val attachmentTypes: Map<String, String> = emptyMap(),
     val attachmentSizes: Map<String, String> = emptyMap(),
     val media: List<TimelineMedia> = emptyList(),
     val quote: TimelineQuote? = null, val repostedBy: String? = null, val reposterAvatar: String? = null,
@@ -1138,7 +1139,7 @@ private fun Timeline(
                                 open = if (allowThreads) ({ dispatch(AndroidUiAction.OpenThread(entry.id)) }) else null,
                                 menu = { menuId = entry.id },
                                 swipeReply = swipeReply,
-                                keyboardFocusColor = colors.foreground.takeIf { allowThreads },
+                                keyboardFocusColor = colors.foreground,
                             ))
                             .padding(start = 16.dp, end = 16.dp, top = if (continuesGroup) 4.dp else 12.dp,
                                 bottom = if (posts || continuesGroup) 4.dp else 12.dp),
@@ -1219,6 +1220,7 @@ private fun Timeline(
                                 entry.postLinks.forEach { (url, id) ->
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
                                 }
+                                RestoreLinkPreview(entry.link)
                                 EntryCards(listOfNotNull(entry.linkCard), colors) { url ->
                                     dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
                                 }

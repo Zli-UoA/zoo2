@@ -88,7 +88,10 @@ class PreviewLoaderTest {
     }
 
     @Test fun metadataWithoutContentDoesNotCreateOrPersistAPreview() = runTest {
+        var requests = 0
+        val clock = kotlin.time.TestTimeSource()
         val platform = PublicPlatform {
+            requests++
             obj("body" to obj("sitename" to "Target").toString()).toString()
         }
         val http = HttpClient(MockEngine { error("Unexpected API request") })
@@ -96,8 +99,15 @@ class PreviewLoaderTest {
             platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
         val url = "https://target.test/"
         try {
-            assertNull(app.previews.load("https://summaly.test/url", url))
-            assertNull(app.previews.cached(url))
+            val loader = PreviewLoader(app, clock)
+            val service = "https://summaly.test/url"
+            assertNull(loader.load(service, url))
+            assertNull(loader.load(service, url))
+            assertEquals(1, requests)
+            clock += kotlin.time.Duration.parse("5m")
+            assertNull(loader.load(service, url))
+            assertEquals(2, requests)
+            assertNull(loader.cached(url))
             assertNull(platform.readLinkPreview(url))
         } finally { app.close(); http.close() }
     }

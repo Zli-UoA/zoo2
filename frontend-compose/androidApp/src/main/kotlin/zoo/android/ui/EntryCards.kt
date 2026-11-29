@@ -244,3 +244,14 @@ internal fun PostLinkCard(url: String, id: String, colors: AndroidColors, open: 
         else -> Unit
     }
 }
+
+internal val LocalRestoreLinkPreview =
+    androidx.compose.runtime.staticCompositionLocalOf<(suspend (String) -> Unit)?> { null }
+
+@Composable
+internal fun RestoreLinkPreview(url: String?) {
+    val restore = LocalRestoreLinkPreview.current
+    if (url != null && restore != null) {
+        androidx.compose.runtime.LaunchedEffect(url, restore) { restore(url) }
+    }
+}

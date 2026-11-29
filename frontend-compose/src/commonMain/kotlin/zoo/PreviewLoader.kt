@@ -5,6 +5,9 @@ import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlin.time.Duration.Companion.minutes
 
 fun publicUrl(raw: String): Url? =
     try {
@@ -128,9 +131,10 @@ fun parsePreview(data: Row, url: String) =
         data.text("sitename").trim().ifEmpty { Url(url).host }.take(300),
     )
 
-class PreviewLoader(private val app: Session) {
+class PreviewLoader(private val app: Session, private val clock: TimeSource = TimeSource.Monotonic) {
     private val cache = mutableStateMapOf<String, PreviewData>()
     private val order = linkedSetOf<String>()
+    private val emptyResults = linkedMapOf<String, TimeMark>()
 
     fun cached(url: String): PreviewData? = cache[url]
 
@@ -197,6 +201,7 @@ class PreviewLoader(private val app: Session) {
         val normalizedUrl = target.toString()
         cached(normalizedUrl)?.let { return it }
         val key = "$service\n$normalizedUrl"
+        if (emptyResults[key]?.elapsedNow()?.let { it < 5.minutes } == true) return null
         val work = pending.getOrPut(key) {
             Work(app.scope.async {
                 val cached = try {
@@ -228,7 +233,13 @@ class PreviewLoader(private val app: Session) {
                         ).jsonObject
                         val body = response.text("body")
                         val preview = parsePreview(json.parseToJsonElement(body).jsonObject, normalizedUrl)
-                        if (!preview.hasContentFor(target)) return@async null
+                        if (!preview.hasContentFor(target)) {
+                            emptyResults.remove(key)
+                            emptyResults[key] = clock.markNow()
+                            if (emptyResults.size > 256) emptyResults.remove(emptyResults.keys.first())
+                            return@async null
+                        }
+                        emptyResults.remove(key)
                         store(normalizedUrl, preview)
                         try {
                             app.platform.writeLinkPreview(

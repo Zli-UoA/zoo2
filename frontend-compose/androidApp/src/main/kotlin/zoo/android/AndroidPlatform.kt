@@ -98,7 +98,11 @@ internal class AndroidPlatform(
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private val cacheDirectory = accountCacheDirectory(activity, base, userId)
     private val cache = AccountCache(cacheDirectory)
-    private val linkPreviews = AccountCache(java.io.File(activity.noBackupFilesDir, "link-previews/${cacheDirectory.name}"))
+    private val previewRoot = java.io.File(activity.cacheDir, "preview-files")
+    private val previewDirectory = java.io.File(previewRoot, cacheDirectory.name)
+    private val previewLock = Mutex()
+    private var previewsClosed = false
+    private val linkPreviews = AccountCache(java.io.File(activity.noBackupFilesDir, "link-previews/${cacheDirectory.name}"), maxEntries = 1024)
     private val encryptionHistory = AccountCache(java.io.File(activity.noBackupFilesDir, "e2ee-channel-history/${cacheDirectory.name}"))
     private val mediaProxy = AndroidMediaProxy(activity, base)
     private val attachmentCachePreference = imageCachePreference(cacheDirectory.name)
@@ -169,6 +173,11 @@ internal class AndroidPlatform(
         cache.clear()
         encryptionHistory.clear()
         linkPreviews.clear()
+        previewLock.withLock {
+            previewsClosed = true
+            previewDirectory.deleteRecursively()
+            previewRoot.listFiles().orEmpty().filter { it.isFile }.forEach { it.delete() }
+        }
         files.clear()
     }
 
@@ -440,15 +449,18 @@ internal class AndroidPlatform(
     private suspend fun stageFile(bytes: ByteArray, name: String): Uri {
         require(bytes.size <= 64 * 1024 * 1024)
         val target = withContext(Dispatchers.IO) {
-            val directory = java.io.File(activity.cacheDir, "preview-files").apply { mkdirs() }
-            // Share only user-selected files, retaining at most 64 MiB in the private cache.
-            val existing = directory.listFiles().orEmpty().sortedBy { it.lastModified() }.toMutableList()
-            var total = existing.sumOf { it.length() }
-            while (existing.isNotEmpty() && (total + bytes.size > 64 * 1024 * 1024 || existing.first().lastModified() < System.currentTimeMillis() - 86_400_000)) {
-                val old = existing.removeAt(0); total -= old.length(); old.delete()
+            previewLock.withLock {
+                check(!previewsClosed)
+                val directory = previewDirectory.apply { mkdirs() }
+                // Share only user-selected files, retaining at most 64 MiB in the private cache.
+                val existing = directory.listFiles().orEmpty().sortedBy { it.lastModified() }.toMutableList()
+                var total = existing.sumOf { it.length() }
+                while (existing.isNotEmpty() && (total + bytes.size > 64 * 1024 * 1024 || existing.first().lastModified() < System.currentTimeMillis() - 86_400_000)) {
+                    val old = existing.removeAt(0); total -= old.length(); old.delete()
+                }
+                val safeName = sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))
+                java.io.File(directory, "${UUID.randomUUID()}-$safeName").apply { writeBytes(bytes) }
             }
-            val safeName = sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))
-            java.io.File(directory, "${UUID.randomUUID()}-$safeName").apply { writeBytes(bytes) }
         }
         return androidx.core.content.FileProvider.getUriForFile(
             activity, "${activity.packageName}.preview-files", target,
