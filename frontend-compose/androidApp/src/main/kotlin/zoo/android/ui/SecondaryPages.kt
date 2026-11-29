@@ -351,9 +351,31 @@ private fun FederationButton(enabled: Boolean, colors: AndroidColors, onToggle: 
 }
 
 @Composable
-internal fun AttachmentExportDialog(name: String, size: String?, cancel: () -> Unit, export: (Boolean) -> Unit) {
-    androidx.compose.material3.AlertDialog(onDismissRequest = cancel, title = { Text(name) },
-        text = { if (size != null) Text(size) },
-        confirmButton = { DialogAction("保存", UiIcon.Save) { export(false) } },
-        dismissButton = { DialogAction("共有", UiIcon.Share) { export(true) } })
+internal fun AttachmentDownloadDialog(
+    name: String, size: String?, colors: AndroidColors, cancel: () -> Unit, download: () -> Unit,
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = cancel,
+        shape = RoundedCornerShape(12.dp),
+        containerColor = colors.background,
+        titleContentColor = colors.foreground,
+        textContentColor = colors.secondary,
+        title = {
+            Text(androidLabel("attachments.downloadShort", "ダウンロード"), fontWeight = AndroidWeights.emphasis)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(name, color = colors.foreground, fontSize = entryTextSize)
+                size?.let { Text(it, color = colors.secondary) }
+            }
+        },
+        confirmButton = {
+            TextAction(androidLabel("attachments.downloadShort", "ダウンロード"), colors,
+                icon = UiIcon.Download, click = download)
+        },
+        dismissButton = {
+            TextAction(androidLabel("common.cancel", "キャンセル"), colors,
+                style = TextActionStyle.Plain, click = cancel)
+        },
+    )
 }

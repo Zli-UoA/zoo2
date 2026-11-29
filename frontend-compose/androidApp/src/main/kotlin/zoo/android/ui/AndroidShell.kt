@@ -68,6 +68,8 @@ internal class AndroidColors(dark: Boolean) {
     val mentionBackground = if (dark) Color(0xff303030) else Color(0xfffff6cc)
     val suggestionSelected = if (dark) Color(0xff2e2e2e) else Color(0xfffffbe8)
     val messageMention = if (dark) Color(0xffffc033) else Color(0xffac6100)
+    val messageMentionBackground = if (dark) Color(0xff2d2313) else Color(0xfffff6e0)
+    val link = if (dark) Color(0xff91baff) else Color(0xff1d4ed8)
     val messageTarget = if (dark) Color(0xff6ea8ff) else Color(0xff3b82f6)
     /** Search terms in results (Web's `--highlight`): a paler yellow than [accent], readable on both themes. */
     val searchHighlight = if (dark) Color(0xff5c4a00) else Color(0xffffe680)

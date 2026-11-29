@@ -169,7 +169,7 @@ internal fun ConnectedScreens(
         session.accountProfiles.associateBy { it.text("username") }
     }
     val mentionUsernames = remember(users) { users.map { it.text("user_name") }.toSet() }
-    val posts = state.home.posts.map { state.entry(it, usersById, previewService = previewService) }
+    val posts = state.home.posts.map { state.entry(it, usersById) }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
     val canPost = env.online && channel != null && member && !channel.present("archive_at")
     // 暗号ストアが変わったら（解錠、鍵の受信、鍵バックアップの取り込み）、表示中の行を復号し直す。
@@ -210,7 +210,7 @@ internal fun ConnectedScreens(
             entry(row, decrypted)
         }
     }
-    val messages = messageEntries.map { state.withLinkCard(it, previewService) }
+    val messages = messageEntries.map { state.withLinkCard(it) }
     val rowsById = remember(rows) { rows.associateBy { it.text("id") } }
     val recipientNotices by (encryption?.recipients ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap()) }).collectAsState()
     val encryptionLines = if (!encrypted || channelId == null) emptyList() else recipientNoticeLines(recipientNotices[channelId],
@@ -539,7 +539,7 @@ internal fun ConnectedScreens(
             state.people.map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) })
         state.overlay == "profile" -> AndroidScreen.Profile(
             author(profile), profile.text("summary"),
-            state.profilePosts.map { state.entry(it, usersById, previewService = previewService) }, state.followState,
+            state.profilePosts.map { state.entry(it, usersById) }, state.followState,
             handle = profile.text("user_name").takeIf { it.isNotBlank() }?.let { name ->
                 if (remoteProfile && profileHost.isNotBlank()) "@$name@$profileHost" else "@$name"
             },
@@ -603,7 +603,7 @@ internal fun ConnectedScreens(
             InputState(state.editDraft, expanded = true, canSend = env.online && !state.saving && state.editDraft.isNotBlank(),
                 selection = state.editSelection, characterLimit = 40_000), original = state.editing?.item?.body)
         state.overlay == "post" && state.postDetail.isNotEmpty() -> {
-            val entries = state.postDetail.map { state.entry(it, usersById, previewService = previewService) }
+            val entries = state.postDetail.map { state.entry(it, usersById) }
             val root = entries.firstOrNull { it.id == state.openedPostId } ?: entries.first()
             AndroidScreen.Post(root, entries.filter { it.id != root.id }, InputState(state.replyDraft, canSend = env.online && !state.saving && root.postHeader?.audience != null,
                 characterLimit = 1000, selection = state.replySelection, focusRequest = state.replyFocusRequest, lastSend = state.replyLastSend),
@@ -611,7 +611,7 @@ internal fun ConnectedScreens(
         }
         state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed)
         state.overlay in setOf("theme", "language", "notifications", "search-engine", "navigation-cache", "attachment-cache") -> state.settingsDetail(env, notificationOptions)
-        searching -> state.searchScreen(usersById, channels, memberships, previewService)
+        searching -> state.searchScreen(usersById, channels, memberships)
         route == "/home" -> AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             showingSavedHead = state.home.showingSavedHead, loadFailed = state.home.error || state.home.olderError, loading = state.home.loading || state.home.updating, online = env.online)
         route == "/notifications" -> state.inbox.screen(state.followResponses)
@@ -772,9 +772,8 @@ internal fun ConnectedScreens(
         else -> emptyList()
     }.mapNotNull { it.link }.distinct().take(20)
     LaunchedEffect(previewService, previewLinks, env.online, env.visible) {
-        if (previewService.isNotBlank() && env.online && env.visible) {
-            for (url in previewLinks) session.previews.load(previewService, url)
-        }
+        val activeService = previewService.takeIf { env.online && env.visible }.orEmpty()
+        for (url in previewLinks) session.previews.load(activeService, url)
     }
     val linkedPosts = rememberPostPreviews(session, env.visible && env.online, platform.navigationCacheLimit)
     val compactCall = callScreen?.takeIf { !showFullCall }
@@ -986,7 +985,10 @@ internal fun ConnectedScreens(
     state.attachmentAction?.let { action ->
         val file = action.item.attachments.firstOrNull { it.first == action.value }
         val size = action.item.attachmentSizes[action.value]?.takeIf { it.toLongOrNull() != null }?.let(::attachmentSize)
-        AttachmentExportDialog(file?.second ?: "添付ファイル", size, { state.attachmentAction = null }, state::exportAttachment)
+        CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
+            AttachmentDownloadDialog(file?.second ?: session.t("attachments.selected"), size, AndroidColors(env.dark),
+                { state.attachmentAction = null }, state::downloadAttachment)
+        }
     }
     state.memberToRemove?.let { user ->
         AlertDialog(

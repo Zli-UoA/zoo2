@@ -1,9 +1,6 @@
 package zoo
 
 import io.ktor.http.*
-import kotlin.time.TimeSource
-import kotlin.time.TimeMark
-import kotlin.time.Duration.Companion.minutes
 import androidx.compose.runtime.mutableStateMapOf
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.*
@@ -126,22 +123,21 @@ fun parsePreview(data: Row, url: String) =
     PreviewData(
         data.text("title").trim().ifEmpty { Url(url).host }.take(300),
         data.text("description").take(1000),
-        data.text("thumbnail"),
-        data.text("icon"),
+        data.text("thumbnail").takeIf { it.length <= 4096 }.orEmpty(),
+        data.text("icon").takeIf { it.length <= 4096 }.orEmpty(),
         data.text("sitename").trim().ifEmpty { Url(url).host }.take(300),
     )
 
-class PreviewLoader(private val app: Session, private val clock: TimeSource = TimeSource.Monotonic) {
-    private data class Cached(val data: PreviewData, val storedAt: TimeMark)
-    private val cache = mutableStateMapOf<String, Cached>()
+class PreviewLoader(private val app: Session) {
+    private val cache = mutableStateMapOf<String, PreviewData>()
     private val order = linkedSetOf<String>()
 
-    fun cached(service: String, url: String): PreviewData? = cache["$service:$url"]?.data
+    fun cached(url: String): PreviewData? = cache[url]
 
-    private fun store(key: String, data: PreviewData) {
-        order.remove(key)
-        order.add(key)
-        cache[key] = Cached(data, clock.markNow())
+    private fun store(url: String, data: PreviewData) {
+        order.remove(url)
+        order.add(url)
+        cache[url] = data
         while (order.size > 256) cache.remove(order.first().also { order.remove(it) })
     }
 
@@ -197,59 +193,66 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
     }
 
     suspend fun load(service: String, url: String): PreviewData? {
-        val key = "$service:$url"
-        val previous = cache[key]
-        if (previous != null && previous.storedAt.elapsedNow() < 5.minutes) {
-            order.remove(key)
-            order.add(key)
-            return previous.data
-        }
-        val work =
-            pending.getOrPut(key) {
-                Work(
-                    app.scope.async {
-                        repeat(3) { attempt ->
+        val target = publicUrl(url) ?: return null
+        val normalizedUrl = target.toString()
+        cached(normalizedUrl)?.let { return it }
+        val key = "$service\n$normalizedUrl"
+        val work = pending.getOrPut(key) {
+            Work(app.scope.async {
+                val cached = try {
+                    app.platform.readLinkPreview(normalizedUrl)?.let {
+                        parsePreview(json.parseToJsonElement(it).jsonObject, normalizedUrl)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (cached != null && cached.hasContentFor(target)) {
+                    store(normalizedUrl, cached)
+                    return@async cached
+                }
+                if (service.isBlank()) return@async null
+                val endpoint = publicUrl(
+                    if (service.startsWith('/') && !service.startsWith("//"))
+                        endpoint(app.config.assetsBaseUrl, service)
+                    else service
+                ) ?: return@async null
+                if (endpoint.protocol.name != "https" && endpoint.host !in listOf("localhost", "127.0.0.1"))
+                    return@async null
+                val path = URLBuilder(endpoint).apply { parameters["url"] = normalizedUrl }.buildString()
+                repeat(3) { attempt ->
+                    try {
+                        val response = json.parseToJsonElement(
+                            app.platform.invoke("publicGet", obj("url" to path).toString())
+                        ).jsonObject
+                        val body = response.text("body")
+                        val preview = parsePreview(json.parseToJsonElement(body).jsonObject, normalizedUrl)
+                        if (!preview.hasContentFor(target)) return@async null
+                        store(normalizedUrl, preview)
                         try {
-                            val target =
-                                publicUrl(
-                                    if (service.startsWith('/') && !service.startsWith("//"))
-                                        endpoint(app.config.assetsBaseUrl, service)
-                                    else service
-                                ) ?: return@async null
-                            if (
-                                target.protocol.name != "https" &&
-                                    target.host !in listOf("localhost", "127.0.0.1")
+                            app.platform.writeLinkPreview(
+                                normalizedUrl,
+                                obj(
+                                    "title" to preview.title, "description" to preview.description,
+                                    "thumbnail" to preview.image, "icon" to preview.icon, "sitename" to preview.site,
+                                ).toString(),
                             )
-                                return@async null
-                            val path =
-                                URLBuilder(target).apply { parameters["url"] = url }.buildString()
-                            val response =
-                                json
-                                    .parseToJsonElement(
-                                        app.platform.invoke(
-                                            "publicGet",
-                                            obj("url" to path).toString(),
-                                        )
-                                    )
-                                    .jsonObject
-                            return@async parsePreview(
-                                    json.parseToJsonElement(response.text("body")).jsonObject,
-                                    url,
-                                )
-                                .also {
-                                    store(key, it)
-                                }
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
-                            if (attempt < 2) delay(250L * (attempt + 1))
+                            // Keep the in-memory preview if the device cannot write it.
                         }
-                        }
-                        // Failed revalidation keeps the previous card and backs off.
-                        previous?.data?.also { store(key, it) }
+                        return@async preview
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        if (attempt < 2) delay(250L * (attempt + 1))
                     }
-                )
-            }
+                }
+                null
+            })
+        }
         work.users++
         return try {
             work.request.await()
@@ -262,3 +265,8 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
         }
     }
 }
+
+internal fun PreviewData.hasContentFor(url: Url): Boolean =
+    description.isNotBlank() || publicUrl(image) != null ||
+        (title.isNotBlank() && !title.equals(url.host, ignoreCase = true) &&
+            publicUrl(title)?.toString() != url.toString())

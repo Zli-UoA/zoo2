@@ -98,6 +98,7 @@ internal class AndroidPlatform(
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private val cacheDirectory = accountCacheDirectory(activity, base, userId)
     private val cache = AccountCache(cacheDirectory)
+    private val linkPreviews = AccountCache(java.io.File(activity.noBackupFilesDir, "link-previews/${cacheDirectory.name}"))
     private val encryptionHistory = AccountCache(java.io.File(activity.noBackupFilesDir, "e2ee-channel-history/${cacheDirectory.name}"))
     private val mediaProxy = AndroidMediaProxy(activity, base)
     private val attachmentCachePreference = imageCachePreference(cacheDirectory.name)
@@ -134,6 +135,11 @@ internal class AndroidPlatform(
 
     override suspend fun headers() = auth.headers()
 
+    override suspend fun readLinkPreview(url: String): String? = withContext(Dispatchers.IO) { linkPreviews.read(url) }
+
+    override suspend fun writeLinkPreview(url: String, value: String) =
+        withContext(Dispatchers.IO) { linkPreviews.write(url, value) }
+
     override suspend fun readEncryptionHistory(key: String): String? = withContext(Dispatchers.IO) { encryptionHistory.read(key) }
 
     override suspend fun writeEncryptionHistory(key: String, value: String) = withContext(Dispatchers.IO) { encryptionHistory.write(key, value) }
@@ -162,6 +168,7 @@ internal class AndroidPlatform(
         close()
         cache.clear()
         encryptionHistory.clear()
+        linkPreviews.clear()
         files.clear()
     }
 
@@ -430,7 +437,7 @@ internal class AndroidPlatform(
      * 端末の非公開キャッシュにファイルを書き、共有の画面で開く（プレビューの保存と、復号した暗号化の添付。
      * 暗号化の添付は平文を文字列にしないで、そのまま書く）。キャッシュは 64 MiB と 1 日までに保つ。
      */
-    suspend fun shareFile(bytes: ByteArray, name: String, type: String) {
+    private suspend fun stageFile(bytes: ByteArray, name: String): Uri {
         require(bytes.size <= 64 * 1024 * 1024)
         val target = withContext(Dispatchers.IO) {
             val directory = java.io.File(activity.cacheDir, "preview-files").apply { mkdirs() }
@@ -443,10 +450,25 @@ internal class AndroidPlatform(
             val safeName = sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))
             java.io.File(directory, "${UUID.randomUUID()}-$safeName").apply { writeBytes(bytes) }
         }
+        return androidx.core.content.FileProvider.getUriForFile(
+            activity, "${activity.packageName}.preview-files", target,
+        )
+    }
+
+    suspend fun shareFile(bytes: ByteArray, name: String, type: String) {
+        val uri = stageFile(bytes, name)
         withContext(Dispatchers.Main) {
-            val uri = androidx.core.content.FileProvider.getUriForFile(activity, "${activity.packageName}.preview-files", target)
             val share = fileShareIntent(activity.contentResolver, uri, name, type)
             activity.startActivity(Intent.createChooser(share, name))
+        }
+    }
+
+    suspend fun previewFile(bytes: ByteArray, name: String, type: String) {
+        val uri = stageFile(bytes, name)
+        withContext(Dispatchers.Main) {
+            val preview = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            activity.startActivity(preview)
         }
     }
 

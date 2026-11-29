@@ -53,6 +53,9 @@
 | 全文検索・エラー | [ライト](images/android-design/rebuild/search-error-light.png) | [ダーク](images/android-design/rebuild/search-error-dark.png) |
 | 外部記事のプレビュー | [ライト](images/android-design/rebuild/article-preview-light.png) | [ダーク](images/android-design/rebuild/article-preview-dark.png) |
 | チャンネル内の投稿リンク | [ライト](images/android-design/rebuild/channel-link-light.png) | [ダーク](images/android-design/rebuild/channel-link-dark.png) |
+| チャンネルの連携カード・添付・メンション | [ライト](images/android-design/rebuild/channel-cards-attachments-mention-light.png) | [ダーク](images/android-design/rebuild/channel-cards-attachments-mention-dark.png) |
+| チャンネルのリアクションなし | [ライト](images/android-design/rebuild/channel-without-reactions-light.png) | [ダーク](images/android-design/rebuild/channel-without-reactions-dark.png) |
+| ファイルのダウンロード確認 | [ライト](images/android-design/rebuild/attachment-download-light.png) | [ダーク](images/android-design/rebuild/attachment-download-dark.png) |
 | チャンネル設定の保存エラー | [ライト](images/android-design/rebuild/channel-save-error-light.png) | [ダーク](images/android-design/rebuild/channel-save-error-dark.png) |
 | チャンネル添付の再試行 | [ライト](images/android-design/rebuild/chat-attachment-retry-light.png) | [ダーク](images/android-design/rebuild/chat-attachment-retry-dark.png) |
 | 投稿の文字数上限 | [ライト](images/android-design/rebuild/composer-limit-light.png) | [ダーク](images/android-design/rebuild/composer-limit-dark.png) |
@@ -82,7 +85,7 @@
 | 共有された投稿へのリンク | [ライト](images/android-design/rebuild/shared-post-link-light.png) | [ダーク](images/android-design/rebuild/shared-post-link-dark.png) |
 | チャンネルの入力中表示 | [ライト](images/android-design/rebuild/typing-channel-light.png) | [ダーク](images/android-design/rebuild/typing-channel-dark.png) |
 
-[添付の保存と共有](images/android-design/rebuild/attachment-save-share.png) · [絵文字の完全一致検索](images/android-design/rebuild/emoji-picker-search-exact-first.png) · [会話を開けない場合・拡大文字](images/android-design/rebuild/opening-conversation-error-large.png) · [オフラインでの投稿・拡大文字](images/android-design/rebuild/post-offline-large.png)
+[絵文字の完全一致検索](images/android-design/rebuild/emoji-picker-search-exact-first.png) · [会話を開けない場合・拡大文字](images/android-design/rebuild/opening-conversation-error-large.png) · [オフラインでの投稿・拡大文字](images/android-design/rebuild/post-offline-large.png)
 
 [公開範囲のメニュー](images/android-design/rebuild/post-audience-menu.png) · [検索対象のメニュー](images/android-design/rebuild/search-type-menu.png)
 

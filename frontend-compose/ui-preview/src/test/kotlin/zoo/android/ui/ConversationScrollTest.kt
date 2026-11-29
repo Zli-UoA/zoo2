@@ -365,10 +365,13 @@ class ConversationScrollTest {
         var screen by mutableStateOf(channel.copy(entries = listOf(item), input = InputState("下書き")))
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
 
-        val attachment = ui.onNodeWithText("添付ファイル", useUnmergedTree = true)
-        attachment.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))
+        val preview = ui.onNodeWithText("添付ファイル")
+        val download = ui.onNodeWithContentDescription("添付ファイル をダウンロード")
+        preview.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))
+        download.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))
         ui.runOnIdle { screen = screen.copy(input = screen.input.copy(expanded = true)) }
-        attachment.assertDoesNotExist()
+        preview.assertDoesNotExist()
+        download.assertDoesNotExist()
     }
 
     @Test

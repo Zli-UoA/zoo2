@@ -60,12 +60,11 @@ import zoo.fetchedLinks
 
 private const val emojiTag = "zoo-entry-emoji"
 private const val channelLinkIconId = "zoo-channel-link-message"
-/** アイコンに置き換わる文字。幅も読みもない文字にして、読み上げとコピーに入れない。 */
-private const val channelLinkIconText = "\u2060"
+/** Compose のインラインアイコンに置き換える文字。 */
+private const val channelLinkIconText = "\uFFFC"
 private const val channelLinkTag = "zoo-channel-link"
 /** 1 つの本文で、短い表示にするアプリ内リンクの上限（取得する行き先の数を抑える）。 */
 private const val maxResolvedLinks = 20
-private val linked = SpanStyle(textDecoration = TextDecoration.Underline)
 private val monospace = SpanStyle(fontFamily = FontFamily.Monospace)
 
 /** Search terms to mark in the text parts of an entry; code, math, emoji and mentions are left as they are. */
@@ -90,9 +89,10 @@ private class EntryFormat(
     val allowedMentions: Set<String>?,
     val mentionProfiles: Map<String, Row>,
     val mentionUsernames: Set<String>,
+    val linkColor: Color,
 ) {
     /** リンクのラベル用。中の URL は、リンクにせず、短くせず、行き先も取らない。 */
-    fun withoutLinks() = EntryFormat(emoji, mark, links = false, channelLink = null, mentionStyle = null, allowedMentions = emptySet(), mentionProfiles = emptyMap(), mentionUsernames = emptySet())
+    fun withoutLinks() = EntryFormat(emoji, mark, links = false, channelLink = null, mentionStyle = null, allowedMentions = emptySet(), mentionProfiles = emptyMap(), mentionUsernames = emptySet(), linkColor = linkColor)
 }
 
 internal fun formatEntry(
@@ -100,9 +100,10 @@ internal fun formatEntry(
     mentionStyle: SpanStyle? = null, allowedMentions: Set<String>? = null,
     mentionProfiles: Map<String, Row> = emptyMap(),
     mentionUsernames: Set<String> = emptySet(),
+    linkColor: Color = Color.Unspecified,
     channelLink: ((url: String, bare: Boolean) -> EntryChannelLink?)? = null,
 ) = buildAnnotatedString {
-    val format = EntryFormat(emoji, highlight?.takeIf { it.terms.isNotEmpty() }, links, channelLink, mentionStyle, allowedMentions, mentionProfiles, mentionUsernames)
+    val format = EntryFormat(emoji, highlight?.takeIf { it.terms.isNotEmpty() }, links, channelLink, mentionStyle, allowedMentions, mentionProfiles, mentionUsernames, linkColor)
     messageHeadingBlocks(body).forEachIndexed { index, block ->
         if (index > 0) append('\n')
         val level = block.level
@@ -207,8 +208,9 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
                 else {
                     val bare = token.bare
                     val app = format.channelLink?.invoke(url, bare)
-                    val annotation = if (app == null) LinkAnnotation.Url(url, TextLinkStyles(style = linked))
-                    else LinkAnnotation.Clickable(channelLinkTag, TextLinkStyles(style = linked)) { app.open() }
+                    val style = entryLinkStyles(format.linkColor)
+                    val annotation = if (app == null) LinkAnnotation.Url(url, style)
+                    else LinkAnnotation.Clickable(channelLinkTag, style) { app.open() }
                     withLink(annotation) {
                         // 短くするのは URL の文字そのものだけ。検索語を強調している間は書き換えない。
                         val short = app?.label?.takeIf { bare && format.mark == null }
@@ -298,9 +300,11 @@ private fun AnnotatedString.Builder.appendEffect(source: String, format: EntryFo
 
 internal fun entryCode(value: String) = buildAnnotatedString { withStyle(monospace) { append(value) } }
 
-internal fun entryLabel(value: String, url: String?) = buildAnnotatedString {
+private fun entryLinkStyles(color: Color) = TextLinkStyles(style = SpanStyle(color = color, textDecoration = TextDecoration.None))
+
+internal fun entryLabel(value: String, url: String?, linkColor: Color = Color.Unspecified) = buildAnnotatedString {
     if (url == null) append(value)
-    else withLink(LinkAnnotation.Url(url, TextLinkStyles(style = linked))) { append(value) }
+    else withLink(LinkAnnotation.Url(url, entryLinkStyles(linkColor))) { append(value) }
 }
 
 /**
@@ -371,7 +375,7 @@ internal fun EntryBody(
         val lookup: ((String, Boolean) -> EntryChannelLink?)? =
             channelLinks?.let { found -> { url: String, _: Boolean -> found[url] } }
         formatEntry(body, emoji.keys, highlight, links, SpanStyle(fontWeight = AndroidWeights.label),
-            allowedMentions, mentionProfiles, mentionUsernames, channelLink = lookup)
+            allowedMentions, mentionProfiles, mentionUsernames, linkColor = mentionColors.link, channelLink = lookup)
     }
     val codes = remember(formatted) {
         entryEmojiCodes(formatted)
@@ -395,7 +399,7 @@ internal fun EntryBody(
             Image(image, contentDescription = code)
         }
     } + (channelLinkIconId to InlineTextContent(Placeholder(1.em, 1.em, PlaceholderVerticalAlign.TextCenter)) {
-        UiGlyph(UiIcon.Bubble, color, iconSize)
+        UiGlyph(UiIcon.Bubble, mentionColors.link, iconSize)
     })
     val mentionAvatars =
         formatted.getStringAnnotations(mentionAvatarTag, 0, formatted.length).associate { annotation ->

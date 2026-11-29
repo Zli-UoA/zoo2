@@ -349,7 +349,7 @@ class AndroidSamplesTest {
             "post-compose-federation-off" to AndroidScreen.NewPost(
                 InputState("新しい画面を共有します。"), emptyList(), true, visibility = "unlisted", federate = false,
             ),
-            "profile" to AndroidScreen.Profile("はる", "Android 版をテストしています。写真と通話の感想を投稿します。",
+            "profile" to AndroidScreen.Profile("はる", "Android 版をテストしています。[展示の案内](https://example.com/exhibit)",
                 homePosts.map {
                     it.copy(author = "はる", postHeader = it.postHeader?.copy(handle = "@haru", channel = null, server = "social.example"))
                 }, "フォロー", handle = "@haru@social.example", avatar = avatar, originalAvailable = true),
@@ -1193,7 +1193,7 @@ class AndroidSamplesTest {
                             selected = !selected
                         }
                         "" -> {
-                            check(action.item.id == if (channel) followUp.id else post.id)
+                            check(action.item.id == post.id || channel && action.item.id == followUp.id)
                             openPicker++
                         }
                         else -> error("Unexpected reaction")
@@ -1237,7 +1237,11 @@ class AndroidSamplesTest {
                     val firstBody = ui.onNodeWithText("展示の準備ができました。明日は10時からです。", useUnmergedTree = true)
                     val nextBody = ui.onNodeWithText("入口でお待ちしています。", useUnmergedTree = true)
                     assertEquals(firstBody.getUnclippedBoundsInRoot().left, nextBody.getUnclippedBoundsInRoot().left)
+                    ui.runOnIdle { hasReactions = false }
                     ui.onNodeWithContentDescription("リアクションを追加").assertDoesNotExist()
+                    capture("channel-without-reactions-${if (night) "dark" else "light"}")
+                    ui.runOnIdle { hasReactions = true }
+                    ui.onNodeWithContentDescription("リアクションを追加").performClick()
                     val postedBounds = nextBody.getUnclippedBoundsInRoot()
                     ui.runOnIdle { followUpDelivery = EntryDelivery.Sending }
                     assertEquals(postedBounds, nextBody.getUnclippedBoundsInRoot())
@@ -1275,18 +1279,65 @@ class AndroidSamplesTest {
                 }
             }
         }
-        ui.runOnIdle { assertEquals(6, openPicker) }
+        ui.runOnIdle { assertEquals(8, openPicker) }
     }
 
     @Test
-    fun captureAttachmentExport() {
-        var share: Boolean? = null
-        ui.setContent { AttachmentExportDialog("展示の案内.pdf", "1.5 MB", {}, { share = it }) }
-        capture("attachment-save-share", withSheet = true)
-        ui.onNodeWithText("共有").performClick()
-        ui.runOnIdle { assertEquals(true, share) }
-        ui.onNodeWithText("保存").performClick()
-        ui.runOnIdle { assertEquals(false, share) }
+    fun captureDownloadConfirmation() {
+        var dark by mutableStateOf(false)
+        var cancelled = false
+        var confirmed = false
+        ui.setContent {
+            val entry = TimelineItem("exhibit", "はる", "展示の案内を共有します。", "12:05",
+                attachments = listOf("pdf" to "展示の案内.pdf"))
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState()),
+                dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
+            AttachmentDownloadDialog("展示の案内.pdf", "1.5 MB", AndroidColors(dark),
+                { cancelled = true }, { confirmed = true })
+        }
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night }
+            capture("attachment-download-${if (night) "dark" else "light"}", centeredDialog = true)
+        }
+        ui.onNodeWithText("キャンセル").performClick()
+        ui.runOnIdle { assertEquals(true, cancelled); assertEquals(false, confirmed) }
+        ui.onNode(hasText("ダウンロード") and hasClickAction()).performClick()
+        ui.runOnIdle { assertEquals(true, confirmed) }
+    }
+
+    @Test
+    fun capturesConversationCardsAttachmentsAndMentions() {
+        var dark by mutableStateOf(false)
+        val actions = mutableListOf<EntryOperation>()
+        val entry = TimelineItem(
+            "exhibit", "はる", "@ao 展示の案内を共有します。", "12:05",
+            mentionsCurrentUser = true,
+            richContent = EntryRichContent(listOf(EntryCard(
+                "展示の準備", "明日の展示に向けて準備ができました。",
+                caption = "GitHub · 展示", badge = "完了", author = "展示ボット",
+                fields = listOf(EntryCardField("ブランチ", "main", code = true), EntryCardField("チェック", "すべて成功")),
+                accent = androidx.compose.ui.graphics.Color(0xff2eb886),
+            ))),
+            attachments = listOf("pdf" to "展示の案内.pdf"),
+            canReact = true,
+            reactions = listOf(TimelineReaction("👏", "👏", "3", false)),
+        )
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", listOf(entry), InputState()),
+                dark, foreground = true, dispatch = {
+                    if (it is AndroidUiAction.ActOnEntry) actions += it.operation
+                }, language = "ja") { _, _ -> }
+        }
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night }
+            capture("channel-cards-attachments-mention-${if (night) "dark" else "light"}")
+        }
+        val file = ui.onNodeWithText("展示の案内.pdf")
+        val download = ui.onNodeWithContentDescription("展示の案内.pdf をダウンロード")
+        check(file.getUnclippedBoundsInRoot().right <= download.getUnclippedBoundsInRoot().left)
+        file.performClick()
+        download.performClick()
+        ui.runOnIdle { assertEquals(listOf(EntryOperation.AttachmentPreview, EntryOperation.Attachment), actions) }
     }
 
     @Test
@@ -1484,7 +1535,9 @@ class AndroidSamplesTest {
         }
     }
 
-    private fun capture(name: String, withSheet: Boolean = false, bottomDialog: Boolean = false) {
+    private fun capture(
+        name: String, withSheet: Boolean = false, bottomDialog: Boolean = false, centeredDialog: Boolean = false,
+    ) {
         if (!name.startsWith("motion-")) ui.recordControlBounds(name)
         ui.runOnIdle {
             val view = ui.activity.findViewById<View>(android.R.id.content)
@@ -1492,10 +1545,13 @@ class AndroidSamplesTest {
             try {
                 val canvas = Canvas(bitmap)
                 view.draw(canvas)
-                if (withSheet || bottomDialog) {
+                if (withSheet || bottomDialog || centeredDialog) {
                     val window = checkNotNull(ShadowDialog.getLatestDialog()?.window)
                     val dialog = window.decorView
-                    if (bottomDialog) {
+                    if (centeredDialog) {
+                        canvas.drawColor(android.graphics.Color.argb((window.attributes.dimAmount * 255f).toInt(), 0, 0, 0))
+                        canvas.translate((view.width - dialog.width) / 2f, (view.height - dialog.height) / 2f)
+                    } else if (bottomDialog) {
                         // Robolectric exposes dialog decor before WindowManager positions it.
                         canvas.translate((view.width - dialog.width) / 2f, (view.height - dialog.height).toFloat())
                     } else {
