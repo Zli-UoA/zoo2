@@ -357,6 +357,21 @@ class ConversationScrollTest {
         ui.onNodeWithTag("conversation-timeline").assertIsDisplayed()
         ui.onNodeWithText("未読へ移動").assertIsDisplayed().assertIsNotEnabled()
         ui.onNodeWithText("これより古い未読は読み込まれていません").assertDoesNotExist()
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(3)
+        ui.onNodeWithText("未読へ移動").assertIsDisplayed().assertIsNotEnabled()
+        ui.onNodeWithText("末尾へ移動").assertIsDisplayed().assertIsEnabled()
+    }
+
+    @Test
+    fun unreadShortcutJumpsToABoundaryLoadedAfterTheInitialPosition() {
+        var screen by mutableStateOf(channel)
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.runOnIdle {
+            screen = screen.copy(entries = entries.map { if (it.id == "e6") it.copy(unreadDivider = "新着") else it })
+        }
+        ui.onNodeWithText("未読へ移動").performClick()
+        ui.onNodeWithTag("timeline-entry-e6").assertIsDisplayed()
     }
 
     @Test

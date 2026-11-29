@@ -736,6 +736,29 @@ private fun ChannelPage(screen: AndroidScreen.Channels, colors: AndroidColors, d
 private const val ConversationEndKey = "conversation:end"
 
 @Composable
+private fun ConversationJumpButton(
+    label: String,
+    colors: AndroidColors,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Box(
+        Modifier.heightIn(min = AndroidControlSize.target)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            Modifier.background(if (enabled) colors.accent else colors.inputBoundary, CircleShape)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            color = if (enabled) Color.Black else colors.secondary,
+            fontSize = 12.sp,
+            fontWeight = AndroidWeights.emphasis,
+        )
+    }
+}
+
+@Composable
 internal fun ColumnScope.TimelineWithInput(
     entries: List<TimelineItem>,
     input: InputState,
@@ -998,29 +1021,34 @@ internal fun ColumnScope.TimelineWithInput(
                     headerOverlayHeight = headerOverlayHeight, endAnchor = allowThreads,
                     focusMessage = focusMessage.takeIf { jumpRequest == focusRequest },
                     focusIntensity = { jumpIntensity })
-                val showOfflineUnread = unreadJumpOffline && !scroll.canScrollForward
-                if (allowThreads && !overlayInput && (jumpToUnread != null || showOfflineUnread || scroll.canScrollForward)) {
-                    val label = if (jumpToUnread != null || showOfflineUnread) androidLabel("threads.jumpToUnread", "未読へ移動")
-                        else androidLabel("threads.jumpToEnd", "末尾へ移動")
-                    Box(
-                        Modifier.align(Alignment.TopCenter).padding(top = headerOverlayHeight)
-                            .heightIn(min = AndroidControlSize.target)
-                            .clickable(enabled = !showOfflineUnread, role = Role.Button) {
+                val canJumpToLoadedUnread = !unreadPositionPending && unreadIndex >= 0 &&
+                    scroll.layoutInfo.visibleItemsInfo.none { it.index == unreadIndex }
+                val showUnreadAction = jumpToUnread != null || canJumpToLoadedUnread || unreadJumpOffline
+                if (allowThreads && !overlayInput && (showUnreadAction || scroll.canScrollForward)) {
+                    Row(
+                        Modifier.align(Alignment.TopCenter).padding(top = headerOverlayHeight),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    ) {
+                        if (showUnreadAction) {
+                            ConversationJumpButton(
+                                androidLabel("threads.jumpToUnread", "未読へ移動"), colors, enabled = !unreadJumpOffline,
+                            ) {
                                 if (jumpToUnread != null) jumpToUnread()
                                 else scrollScope.launch {
+                                    followEnd = false
+                                    scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
+                                }
+                            }
+                        }
+                        if (scroll.canScrollForward) {
+                            ConversationJumpButton(androidLabel("threads.jumpToEnd", "末尾へ移動"), colors) {
+                                scrollScope.launch {
                                     if (reducedMotion) scroll.scrollToItem(endIndex)
                                     else scroll.animateScrollToItem(endIndex)
                                     followEnd = true
                                 }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            label,
-                            Modifier.background(if (showOfflineUnread) colors.inputBoundary else colors.accent, CircleShape)
-                                .padding(horizontal = 12.dp, vertical = 6.dp),
-                            color = if (showOfflineUnread) colors.secondary else Color.Black, fontSize = 12.sp, fontWeight = AndroidWeights.emphasis,
-                        )
+                            }
+                        }
                     }
                 }
             }

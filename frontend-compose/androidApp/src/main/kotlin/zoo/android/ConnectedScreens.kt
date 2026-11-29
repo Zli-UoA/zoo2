@@ -709,8 +709,7 @@ internal fun ConnectedScreens(
     val canFillUnreadGap = mainPageReady && unreadPositioned && env.focused
     val loadUnreadOnConversation = screen is AndroidScreen.Conversation && canLoadUnreadHistory &&
         (seekOlderUnread || canFillUnreadGap)
-    val explicitUnreadJump by rememberUpdatedState(seekOlderUnread)
-    LaunchedEffect(messageTable, generation, positionForHistory, loadUnreadOnConversation) {
+    LaunchedEffect(messageTable, generation, positionForHistory, loadUnreadOnConversation, seekOlderUnread) {
         if (!loadUnreadOnConversation || messageTable == null) return@LaunchedEffect
         while (unreadPages < MAX_UNREAD_PAGES && !unreadHistoryFailed) {
             val page = messageTable.pageStates.first { states ->
@@ -719,7 +718,7 @@ internal fun ConnectedScreens(
             if (!unreadHistoryOutsideWindow(page, positionForHistory)) break
             if (messageTable.loadOlder(PageScope.Main)) unreadPages++ else unreadHistoryFailed = true
         }
-        if (explicitUnreadJump && !unreadHistoryFailed &&
+        if (seekOlderUnread && !unreadHistoryFailed &&
             !unreadHistoryOutsideWindow(messageTable.pageStates.value[PageScope.Main], positionForHistory)
         ) {
             unreadPositioned = false
