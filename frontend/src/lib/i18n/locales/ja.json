@@ -1045,7 +1045,8 @@
     "bio": "自己紹介",
     "editProfile": "プロフィールを編集",
     "originalProfile": "元のプロフィール",
-    "post": "投稿"
+    "post": "投稿",
+    "loadError": "プロフィールを読み込めませんでした"
   },
   "slackImport": {
     "tab": "Slack 取り込み",

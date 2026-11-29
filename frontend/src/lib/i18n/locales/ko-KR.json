@@ -1045,7 +1045,8 @@
     "bio": "자기소개",
     "editProfile": "프로필 편집",
     "originalProfile": "원본 프로필",
-    "post": "게시"
+    "post": "게시",
+    "loadError": "프로필을 불러오지 못했습니다"
   },
   "slackImport": {
     "tab": "Slack 가져오기",

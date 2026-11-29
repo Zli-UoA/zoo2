@@ -1307,6 +1307,7 @@ internal class ConnectedScreenState(
             }
             AndroidUiAction.LoadMoreThreads -> app.scope.launch { joinedThreads.loadMore() }
             AndroidUiAction.RetryThreads -> app.scope.launch { joinedThreads.retry() }
+            AndroidUiAction.RetryPublicProfile -> if (publicProfile == null && publicProfileFailed) request { loadPublicProfile() }
             is AndroidUiAction.ToggleFileSensitive -> if (draftKey !in encryptedFileKeys) {
                 channelFiles[draftKey]?.items?.firstOrNull { it.file.text("id") == action.id }?.let { it.sensitive = !it.sensitive }
             }

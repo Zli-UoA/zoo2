@@ -1045,7 +1045,8 @@
     "bio": "Bio",
     "editProfile": "Edit profile",
     "originalProfile": "Original profile",
-    "post": "Post"
+    "post": "Post",
+    "loadError": "Couldn't load your profile"
   },
   "slackImport": {
     "tab": "Slack import",

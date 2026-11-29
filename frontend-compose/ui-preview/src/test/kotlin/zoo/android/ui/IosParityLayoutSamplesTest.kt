@@ -102,6 +102,39 @@ class IosParityLayoutSamplesTest {
     }
 
     @Test
+    fun extremePagesStayWithinTheFrameAndFailuresShowRetry() {
+        var shared = 0
+        ui.setContent {
+            DocumentViewer("long.pdf", false, DocumentViewerState.Ready(2), ratio = { if (it == 0) 1000f else 0.025f },
+                page = { index, width -> if (index == 0) fakePage(index, width).asImageBitmap() else null },
+                save = {}, retry = {}, dismiss = {}, share = { shared++ })
+        }
+        // 縦長のページの枠は、幅の 4 倍まで。
+        val frame = ui.onNodeWithContentDescription("long.pdf 1 / 2").fetchSemanticsNode().boundsInRoot
+        assertTrue("${frame.width} x ${frame.height}", frame.height <= frame.width * MAX_FRAME_RATIO + 1)
+        // 横長のページで描画に失敗しても、再試行まで見える。
+        ui.onNodeWithTag("document-pages").performScrollToIndex(1)
+        ui.onNodeWithText("再試行").assertIsDisplayed()
+        capture("document-wide-page-failed-light", dialog = true)
+        ui.onNodeWithTag("document-share").performClick()
+        ui.runOnIdle { assertEquals(1, shared) }
+    }
+
+    @Test
+    fun publicProfileLoadFailureOffersRetry() {
+        val actions = mutableListOf<AndroidUiAction>()
+        ui.setContent {
+            AndroidScreens(AndroidScreen.EditChannel("プロフィールを編集", "", "", "保存", false, loadFailed = true,
+                nameLabel = "APub表示名", descriptionLabel = "自己紹介", parent = TopPage.Settings),
+                false, true, dispatch = { actions += it }, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithContentDescription("APub表示名").assertDoesNotExist()
+        capture("public-profile-load-failed-light")
+        ui.onNodeWithText("再試行").performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.RetryPublicProfile, actions.last()) }
+    }
+
+    @Test
     @Config(qualifiers = "ja-rJP-w840dp-h900dp-xhdpi")
     fun publicProfileEditorKeepsSettingsSelected() {
         ui.setContent {

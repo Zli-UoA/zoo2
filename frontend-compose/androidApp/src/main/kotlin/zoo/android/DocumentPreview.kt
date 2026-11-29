@@ -142,13 +142,17 @@ internal fun DocumentPreview(
             val downloaded = when (source) {
                 is DocumentSource.Signed -> downloadPreviewFile(session.attachmentLinks.get(source.attachmentId), context.cacheDir,
                     ".pdf", MaxDocumentBytes, ::isPdfHeader)
-                is DocumentSource.Decrypted -> withContext(Dispatchers.IO) {
+                is DocumentSource.Decrypted -> {
                     require(isPdfHeader(source.bytes.copyOf(minOf(source.bytes.size, 8))))
-                    File.createTempFile("zoo-preview-", ".pdf", context.cacheDir).apply { writeBytes(source.bytes) }
+                    val temporary = File.createTempFile("zoo-preview-", ".pdf", context.cacheDir)
+                    // 画面に引き渡すまでは、ここで消す責任を持つ（書き込み中に閉じた・失敗したときも残さない）。
+                    try { withContext(Dispatchers.IO) { temporary.writeBytes(source.bytes) }; temporary }
+                    catch (failure: Throwable) { temporary.delete(); throw failure }
                 }
             }
             file = downloaded
-            pages = withContext(Dispatchers.IO) { PdfPages(downloaded) }
+            pages = try { withContext(Dispatchers.IO) { PdfPages(downloaded) } }
+            catch (failure: Throwable) { downloaded.delete(); file = null; throw failure }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -165,6 +169,18 @@ internal fun DocumentPreview(
             }
         }
     }
+    val share: () -> Unit = {
+        session.run {
+            try {
+                val bytes = when (source) {
+                    is DocumentSource.Decrypted -> source.bytes
+                    is DocumentSource.Signed -> file?.let { withContext(Dispatchers.IO) { it.readBytes() } } ?: return@run
+                }
+                platform.shareFile(bytes, source.name, "application/pdf")
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
+        }
+    }
     val document = pages
     DocumentViewer(
         source.name, dark,
@@ -176,7 +192,7 @@ internal fun DocumentPreview(
         ratio = { index -> document?.let { runCatching { it.ratio(index) }.getOrNull() } },
         // 描けなかったページは null を返し、ビューアーがそのページに「再試行」を出す。
         page = { index, width -> document?.let { runCatching { it.render(index, width).asImageBitmap() }.getOrNull() } },
-        save = save, retry = { attempt++ }, dismiss = dismiss,
+        save = save, retry = { attempt++ }, dismiss = dismiss, share = share,
     )
 }
 

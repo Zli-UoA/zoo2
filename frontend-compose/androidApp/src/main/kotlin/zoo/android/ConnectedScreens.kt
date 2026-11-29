@@ -602,9 +602,10 @@ internal fun ConnectedScreens(
             nameHint = state.publicProfile?.text("default_display_name")?.ifBlank { null },
             description2 = session.t("activitypubSettings.description") + "\n" + session.t("activitypubSettings.nameHint"),
             loading = state.publicProfile == null && !state.publicProfileFailed,
+            loadFailed = state.publicProfile == null && state.publicProfileFailed,
             notice = when {
                 state.publicProfileSaved -> session.t("activitypubSettings.saved")
-                state.publicProfileFailed -> session.t("common.writeError")
+                state.publicProfileFailed && state.publicProfile != null -> session.t("common.writeError")
                 else -> null
             },
             parent = TopPage.Settings,
@@ -946,7 +947,11 @@ internal fun ConnectedScreens(
         }
     }
     state.documentPreview?.takeIf { env.visible && !showFullCall }?.let { source ->
-        key(source) { DocumentPreview(session, platform, source, env.dark) { state.documentPreview = null } }
+        key(source) {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
+                DocumentPreview(session, platform, source, env.dark) { state.documentPreview = null }
+            }
+        }
     }
     if (phone.error) {
         AlertDialog(
