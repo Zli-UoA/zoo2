@@ -187,6 +187,7 @@ internal sealed interface AndroidScreen {
         val showPendingHistory: Boolean = false,
         val unreadHistoryIncomplete: Boolean = false,
         val jumpToUnread: (() -> Unit)? = null,
+        val unreadJumpOffline: Boolean = false,
         val onUnreadPositioned: (() -> Unit)? = null,
         val onReadThrough: ((String?) -> Unit)? = null,
     ) : AndroidScreen
@@ -486,6 +487,7 @@ private fun RenderAndroidScreen(
                         showPendingHistory = screen.showPendingHistory,
                         loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
                         jumpToUnread = screen.jumpToUnread,
+                        unreadJumpOffline = screen.unreadJumpOffline,
                         onUnreadPositioned = screen.onUnreadPositioned,
                         onReadThrough = screen.onReadThrough.takeIf { foreground && !screen.unreadHistoryIncomplete },
                         headerMeasured = headerHeight > 0.dp,
@@ -755,6 +757,7 @@ internal fun ColumnScope.TimelineWithInput(
     showPendingHistory: Boolean = false,
     loadingDetail: String? = null,
     jumpToUnread: (() -> Unit)? = null,
+    unreadJumpOffline: Boolean = false,
     onUnreadPositioned: (() -> Unit)? = null,
     onReadThrough: ((String?) -> Unit)? = null,
     reducedMotion: Boolean = false,
@@ -995,13 +998,14 @@ internal fun ColumnScope.TimelineWithInput(
                     headerOverlayHeight = headerOverlayHeight, endAnchor = allowThreads,
                     focusMessage = focusMessage.takeIf { jumpRequest == focusRequest },
                     focusIntensity = { jumpIntensity })
-                if (allowThreads && !overlayInput && (jumpToUnread != null || scroll.canScrollForward)) {
-                    val label = if (jumpToUnread != null) androidLabel("threads.jumpToUnread", "未読へ移動")
+                val showOfflineUnread = unreadJumpOffline && !scroll.canScrollForward
+                if (allowThreads && !overlayInput && (jumpToUnread != null || showOfflineUnread || scroll.canScrollForward)) {
+                    val label = if (jumpToUnread != null || showOfflineUnread) androidLabel("threads.jumpToUnread", "未読へ移動")
                         else androidLabel("threads.jumpToEnd", "末尾へ移動")
                     Box(
                         Modifier.align(Alignment.TopCenter).padding(top = headerOverlayHeight)
                             .heightIn(min = AndroidControlSize.target)
-                            .clickable(role = Role.Button) {
+                            .clickable(enabled = !showOfflineUnread, role = Role.Button) {
                                 if (jumpToUnread != null) jumpToUnread()
                                 else scrollScope.launch {
                                     if (reducedMotion) scroll.scrollToItem(endIndex)
@@ -1013,9 +1017,9 @@ internal fun ColumnScope.TimelineWithInput(
                     ) {
                         Text(
                             label,
-                            Modifier.background(colors.accent, CircleShape)
+                            Modifier.background(if (showOfflineUnread) colors.inputBoundary else colors.accent, CircleShape)
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
-                            color = Color.Black, fontSize = 12.sp, fontWeight = AndroidWeights.emphasis,
+                            color = if (showOfflineUnread) colors.secondary else Color.Black, fontSize = 12.sp, fontWeight = AndroidWeights.emphasis,
                         )
                     }
                 }

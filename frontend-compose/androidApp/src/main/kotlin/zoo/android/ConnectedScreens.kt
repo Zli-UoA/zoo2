@@ -675,6 +675,7 @@ internal fun ConnectedScreens(
             unreadPositionPending = unreadPositionPending,
             showPendingHistory = historyAvailable || historyFetchFailed || slowInitialHistory,
             unreadHistoryIncomplete = unreadHistoryIncomplete,
+            unreadJumpOffline = unreadHistoryIncomplete && !env.online,
             jumpToUnread = if (canLoadUnreadHistory && !seekOlderUnread) {
                 { unreadPages = 0; unreadHistoryFailed = false; seekOlderUnread = true }
             } else null,
@@ -705,7 +706,10 @@ internal fun ConnectedScreens(
         screen is AndroidScreen.Thread -> screen.copy(input = screen.input.copy(notices = screen.input.notices + typingLabel))
         else -> screen
     }
-    val loadUnreadOnConversation = screen is AndroidScreen.Conversation && canLoadUnreadHistory && seekOlderUnread
+    val canFillUnreadGap = mainPageReady && unreadPositioned && env.focused
+    val loadUnreadOnConversation = screen is AndroidScreen.Conversation && canLoadUnreadHistory &&
+        (seekOlderUnread || canFillUnreadGap)
+    val explicitUnreadJump by rememberUpdatedState(seekOlderUnread)
     LaunchedEffect(messageTable, generation, positionForHistory, loadUnreadOnConversation) {
         if (!loadUnreadOnConversation || messageTable == null) return@LaunchedEffect
         while (unreadPages < MAX_UNREAD_PAGES && !unreadHistoryFailed) {
@@ -715,7 +719,9 @@ internal fun ConnectedScreens(
             if (!unreadHistoryOutsideWindow(page, positionForHistory)) break
             if (messageTable.loadOlder(PageScope.Main)) unreadPages++ else unreadHistoryFailed = true
         }
-        if (!unreadHistoryFailed && !unreadHistoryOutsideWindow(messageTable.pageStates.value[PageScope.Main], positionForHistory)) {
+        if (explicitUnreadJump && !unreadHistoryFailed &&
+            !unreadHistoryOutsideWindow(messageTable.pageStates.value[PageScope.Main], positionForHistory)
+        ) {
             unreadPositioned = false
         }
         seekOlderUnread = false

@@ -347,6 +347,19 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun olderUnreadHistoryIsIndicatedByADisabledShortcutOffline() {
+        ui.setContent {
+            AndroidScreens(
+                channel.copy(unreadHistoryIncomplete = true, unreadJumpOffline = true),
+                false, true, dispatch = {},
+            ) { _, _ -> }
+        }
+        ui.onNodeWithTag("conversation-timeline").assertIsDisplayed()
+        ui.onNodeWithText("未読へ移動").assertIsDisplayed().assertIsNotEnabled()
+        ui.onNodeWithText("これより古い未読は読み込まれていません").assertDoesNotExist()
+    }
+
+    @Test
     fun inputFollowsTheHandleBeforeReleaseInBothDirections() {
         var screen by mutableStateOf(channel.copy(input = InputState("下書き")))
         ui.setContent {
