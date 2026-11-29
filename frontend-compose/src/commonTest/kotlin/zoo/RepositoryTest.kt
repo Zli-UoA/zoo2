@@ -8,6 +8,7 @@ import io.ktor.client.*
 import io.ktor.client.engine.mock.*
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.HttpTimeoutCapability
+import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.http.*
 import kotlin.test.*
 import kotlinx.coroutines.*
@@ -1030,8 +1031,8 @@ class RepositoryTest {
                     when {
                         parameters["subset__where"] != null -> {
                             val timeout = assertNotNull(request.getCapabilityOrNull(HttpTimeoutCapability))
-                            assertEquals(30_000L, timeout?.socketTimeoutMillis)
-                            assertNull(timeout.requestTimeoutMillis)
+                            assertEquals(30_000L, timeout.socketTimeoutMillis)
+                            assertEquals(HttpTimeoutConfig.INFINITE_TIMEOUT_MS, timeout.requestTimeoutMillis)
                             if (++attempts == 1) {
                                 delay(30_000)
                                 respond("{}", HttpStatusCode.BadRequest)
