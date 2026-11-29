@@ -118,7 +118,7 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
   const definitions = [...WORKFLOWS, 'pr-ci'].map(name => ({ path: `${name}.yaml`, source: readWorkflow(name) }));
   const scenarios = [
     ['frontend-compose/androidApp/src/main/App.kt', ['ci-android']],
-    ['crates/zoo-crypto-ffi/src/lib.rs', ['ci-android']],
+    ['crates/zoo-crypto-ffi/src/lib.rs', ['ci-android', 'ci-ios']],
     ['frontend/src/android-phone/engine.ts', ['ci-android']],
     ['frontend/src/media-preview-entry.tsx', ['ci-android']],
     ['frontend/scripts/media-preview-bundle.test.mjs', ['ci-android']],
