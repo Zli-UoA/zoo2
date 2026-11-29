@@ -145,7 +145,7 @@ export function useMunhwaoInputFilter(
         if (textareaRef) {
           pendingCaretRef.current = result.caret;
         }
-        const state = createMunhwaoUndoState(text, result.value);
+        const state = createMunhwaoUndoState(text, result.value, result.replacements);
         notify(
           result,
           state

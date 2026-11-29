@@ -15,6 +15,11 @@ export interface MunhwaoReplacement {
   readonly notice: MunhwaoNoticeKind;
   /** Character offset of the converted word in the output text. */
   readonly index: number;
+  /** Original matched span in the input text (word + adjusted suffix). */
+  readonly rawStart: number;
+  readonly rawEnd: number;
+  /** End offset of the converted span (word + adjusted suffix) in the output text. */
+  readonly end: number;
 }
 
 export interface MunhwaoFilterOptions {
@@ -606,6 +611,9 @@ export function applyMunhwaoFilter(
       target: rule.target,
       notice: rule.notice ?? "default",
       index: outIndex,
+      rawStart: start,
+      rawEnd: totalEnd,
+      end: outIndex + replacementText.length,
     });
 
     cursor = totalEnd;
@@ -647,14 +655,30 @@ export interface MunhwaoUndoState {
 }
 
 /**
- * Create an exact tracked span representing the minimal diff between `previousValue` and
- * `convertedValue` so later edits can shift or invalidate the Undo range without heuristics.
+ * Create an exact tracked span covering the full replaced token range from `replacements`
+ * (including length-shrinking conversions like `페이지 → 페지` or `오류 → 오유`).
  */
 export function createMunhwaoUndoState(
   previousValue: string,
   convertedValue: string,
+  replacements?: readonly MunhwaoReplacement[],
 ): MunhwaoUndoState | null {
   if (previousValue === convertedValue) return null;
+  if (replacements && replacements.length > 0) {
+    const first = replacements[0]!;
+    const last = replacements[replacements.length - 1]!;
+    const rawSegment = previousValue.slice(first.rawStart, last.rawEnd);
+    const convertedSegment = convertedValue.slice(first.index, last.end);
+    if (!convertedSegment) return null;
+    return {
+      lastText: convertedValue,
+      start: first.index,
+      end: last.end,
+      rawSegment,
+      convertedSegment,
+    };
+  }
+
   let prefixLen = 0;
   const minLen = Math.min(previousValue.length, convertedValue.length);
   while (prefixLen < minLen && previousValue[prefixLen] === convertedValue[prefixLen]) {
@@ -681,9 +705,27 @@ export function createMunhwaoUndoState(
   };
 }
 
+function shiftSpanForEdit(
+  start: number,
+  end: number,
+  editStart: number,
+  prevEditEnd: number,
+  nextEditEnd: number,
+): { start: number; end: number } | null {
+  if (editStart >= end) {
+    return { start, end };
+  }
+  if (prevEditEnd <= start) {
+    const delta = nextEditEnd - prevEditEnd;
+    return { start: start + delta, end: end + delta };
+  }
+  return null;
+}
+
 /**
  * Update a tracked Undo span across an edit from `state.lastText` to `nextText`.
- * Returns `null` if the edit overlaps or alters the converted span itself.
+ * Computes BOTH the left-biased and right-biased minimal edits and only keeps the span
+ * when both agree unambiguously and neither overlaps the converted range.
  */
 export function trackMunhwaoUndoState(
   state: MunhwaoUndoState,
@@ -692,36 +734,55 @@ export function trackMunhwaoUndoState(
   const prevText = state.lastText;
   if (nextText === prevText) return state;
 
-  let commonPrefix = 0;
   const minLen = Math.min(prevText.length, nextText.length);
-  while (commonPrefix < minLen && prevText[commonPrefix] === nextText[commonPrefix]) {
-    commonPrefix++;
+
+  // Left-biased minimal edit (maximize common prefix first)
+  let leftPrefix = 0;
+  while (leftPrefix < minLen && prevText[leftPrefix] === nextText[leftPrefix]) {
+    leftPrefix++;
   }
-  let commonSuffix = 0;
+  let leftSuffix = 0;
   while (
-    commonSuffix < minLen - commonPrefix &&
-    prevText[prevText.length - 1 - commonSuffix] === nextText[nextText.length - 1 - commonSuffix]
+    leftSuffix < minLen - leftPrefix &&
+    prevText[prevText.length - 1 - leftSuffix] === nextText[nextText.length - 1 - leftSuffix]
   ) {
-    commonSuffix++;
+    leftSuffix++;
   }
+  const leftShifted = shiftSpanForEdit(
+    state.start,
+    state.end,
+    leftPrefix,
+    prevText.length - leftSuffix,
+    nextText.length - leftSuffix,
+  );
+  if (!leftShifted) return null;
 
-  const editStart = commonPrefix;
-  const prevEditEnd = prevText.length - commonSuffix;
-  const nextEditEnd = nextText.length - commonSuffix;
+  // Right-biased minimal edit (maximize common suffix first)
+  let rightSuffix = 0;
+  while (
+    rightSuffix < minLen &&
+    prevText[prevText.length - 1 - rightSuffix] === nextText[nextText.length - 1 - rightSuffix]
+  ) {
+    rightSuffix++;
+  }
+  let rightPrefix = 0;
+  while (rightPrefix < minLen - rightSuffix && prevText[rightPrefix] === nextText[rightPrefix]) {
+    rightPrefix++;
+  }
+  const rightShifted = shiftSpanForEdit(
+    state.start,
+    state.end,
+    rightPrefix,
+    prevText.length - rightSuffix,
+    nextText.length - rightSuffix,
+  );
+  if (!rightShifted) return null;
 
-  let nextStart = state.start;
-  let nextEnd = state.end;
-  if (editStart >= state.end) {
-    // Edit strictly after the converted span.
-  } else if (prevEditEnd <= state.start) {
-    const delta = nextEditEnd - prevEditEnd;
-    nextStart += delta;
-    nextEnd += delta;
-  } else {
-    // Edit overlaps or modifies the converted span itself.
+  if (leftShifted.start !== rightShifted.start || leftShifted.end !== rightShifted.end) {
     return null;
   }
 
+  const { start: nextStart, end: nextEnd } = leftShifted;
   if (nextStart < 0 || nextEnd > nextText.length) return null;
   if (nextText.slice(nextStart, nextEnd) !== state.convertedSegment) return null;
 

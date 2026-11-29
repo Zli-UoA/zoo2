@@ -20,7 +20,7 @@ describe("applyMunhwaoFilter", () => {
     expect(completed.value).toBe("동지 ");
     expect(completed.caret).toBe(3);
     expect(completed.replacements).toEqual([
-      { source: "오빠", target: "동지", notice: "oppa", index: 0 },
+      { source: "오빠", target: "동지", notice: "oppa", index: 0, rawStart: 0, rawEnd: 2, end: 2 },
     ]);
   });
 
@@ -221,17 +221,40 @@ describe("tracked Munhwaŏ undo", () => {
     expect(applyMunhwaoUndoState(bothSides, "오늘 과일단물 마시자")).toBe("오늘 주스 마시자");
   });
 
-  it("invalidates undo when the converted span is deleted even if an identical word exists earlier", () => {
-    const state = createMunhwaoUndoState("동지 오빠 ", "동지 동지 ")!;
-    expect(state.start).toBe(3);
-    expect(state.end).toBe(5);
+  it("invalidates undo when the converted span is deleted even if an identical word exists", () => {
+    const tailRes = applyMunhwaoFilter("동지 오빠 ", 6);
+    const tailState = createMunhwaoUndoState("동지 오빠 ", tailRes.value, tailRes.replacements)!;
+    expect(tailState.start).toBe(3);
+    expect(tailState.end).toBe(5);
 
     // Deleting the converted second "동지" must NOT revert the pre-existing first "동지"
-    expect(trackMunhwaoUndoState(state, "동지  ")).toBeNull();
-    expect(applyMunhwaoUndoState(state, "동지  ")).toBeNull();
+    expect(trackMunhwaoUndoState(tailState, "동지  ")).toBeNull();
+    expect(applyMunhwaoUndoState(tailState, "동지  ")).toBeNull();
+
+    // Deleting the converted first "동지 " from "오빠 동지" -> "동지 동지" must NOT revert the second
+    const headRes = applyMunhwaoFilter("오빠 동지", 5, { finalize: true });
+    const headState = createMunhwaoUndoState("오빠 동지", headRes.value, headRes.replacements)!;
+    expect(headState.start).toBe(0);
+    expect(headState.end).toBe(2);
+    expect(trackMunhwaoUndoState(headState, "동지")).toBeNull();
+    expect(applyMunhwaoUndoState(headState, "동지")).toBeNull();
 
     // Prepending text before the first "동지" shifts the span and still reverts only the second
-    const shifted = trackMunhwaoUndoState(state, "안녕 동지 동지 ")!;
+    const shifted = trackMunhwaoUndoState(tailState, "안녕 동지 동지 ")!;
     expect(applyMunhwaoUndoState(shifted, "안녕 동지 동지 ")).toBe("안녕 동지 오빠 ");
+  });
+
+  it("supports undo for character-deleting conversions such as 페이지 → 페지 and 오류 → 오유", () => {
+    const pageRes = applyMunhwaoFilter("페이지", 3, { finalize: true });
+    expect(pageRes.value).toBe("페지");
+    const pageState = createMunhwaoUndoState("페이지", pageRes.value, pageRes.replacements)!;
+    expect(pageState).not.toBeNull();
+    expect(applyMunhwaoUndoState(pageState, "페지")).toBe("페이지");
+    expect(applyMunhwaoUndoState(pageState, "페지 열기")).toBe("페이지 열기");
+
+    const errRes = applyMunhwaoFilter("오류 ", 3);
+    expect(errRes.value).toBe("오유 ");
+    const errState = createMunhwaoUndoState("오류 ", errRes.value, errRes.replacements)!;
+    expect(applyMunhwaoUndoState(errState, "오유 ")).toBe("오류 ");
   });
 });
