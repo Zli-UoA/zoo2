@@ -8,6 +8,7 @@ final class PreviewTestControl {
     var incomingReleased = false
     var incomingDelivered = false
     var waitingForHistory = false
+    var openedURL: String?
     static var typingVisible = true
     private static var historyWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
 
@@ -512,6 +513,10 @@ final class PreviewChatClient: ChatClient {
     private var historyLimits: [String: Int] = [:]
 
     func observeLinkedMessages(channelID: String, demand: LinkedMessageDemand, receive: @escaping @MainActor (String, Message?) -> Void) async throws {
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-delayed-link-previews") {
+            await PreviewTestControl.waitForHistory()
+            try Task.checkCancellation()
+        }
         for await id in demand.stream { receive(id, allMessages.first { $0.id == id && $0.channel_id == channelID && $0.deleted_at == nil }) }
     }
 

@@ -65,6 +65,7 @@ final class WorkspaceStore {
     let videoPlayback = AttachmentVideoPlayback()
     let images: RemoteImageStore
     let linkPreviews: LinkPreviewStore
+    let linkPreviewMeasurements = LinkPreviewMeasurements()
     let linkedMessages: LinkedMessages
     let recentEmojis: RecentEmojiStore
     private(set) var channels: [Channel] = []
@@ -903,6 +904,7 @@ final class WorkspaceStore {
         videoPlayback.stop()
         images.close()
         linkPreviews.close()
+        linkPreviewMeasurements.clear()
         linkedMessages.close()
         calls.shutdown()
         inbox.shutdown()

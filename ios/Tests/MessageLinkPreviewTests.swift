@@ -12,6 +12,73 @@ struct MessageLinkPreviewTests {
         #expect(condition())
     }
 
+    private func contentSize(_ message: Message, workspace: WorkspaceStore, width: CGFloat, type: DynamicTypeSize) -> CGSize {
+        let view = MessageContentView(message: message, workspace: workspace, renderState: MessageRenderState(), isVisible: false)
+            .environment(\.dynamicTypeSize, type)
+        let controller = UIHostingController(rootView: view)
+        let size = controller.sizeThatFits(in: CGSize(width: width, height: 10_000))
+        controller.view.frame = CGRect(origin: .zero, size: size)
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        return size
+    }
+
+    @Test("内部カードは文章量で高さを変え、再表示の読み込み中は前の寸法を保つ", arguments: [CGFloat(280), 390], [DynamicTypeSize.large, .accessibility3])
+    func internalLayout(width: CGFloat, type: DynamicTypeSize) async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        await workspace.refresh()
+        let channel = try #require(workspace.channels.first { $0.id == PreviewChatClient.channelID })
+        let url = try #require(MessageLink.url(serverURL: client.serverURL, channelID: channel.id, messageID: PreviewChatClient.messageID))
+        let source = Message(id: "layout", user_id: client.currentUser.id, channel_id: channel.id,
+                             content: url.absoluteString, created_at: "2026-11-30T00:00:00Z")
+        let label = workspace.shortLinkLabel(url)
+        let work = Task { await workspace.linkedMessages.watch(channelID: channel.id, messageID: PreviewChatClient.messageID) }
+        defer { work.cancel() }
+        try await wait { if case .found = workspace.linkedMessages.state(channelID: channel.id, messageID: PreviewChatClient.messageID)?.status { return true }; return false }
+        let state = try #require(workspace.linkedMessages.state(channelID: channel.id, messageID: PreviewChatClient.messageID))
+        guard case .found(var linked) = state.status else { return }
+        linked.content = "短い本文"
+        state.status = .found(linked)
+        let short = contentSize(source, workspace: workspace, width: width, type: type)
+        linked.content = String(repeating: "長い本文の折り返しを確認します。", count: 30)
+        linked.display_data?.author = .init(id: "author", user_name: "author", display_name: String(repeating: "長い投稿者名", count: 10), avatar_url: nil)
+        state.status = .found(linked)
+        #expect(workspace.shortLinkLabel(url) == label)
+        let loaded = contentSize(source, workspace: workspace, width: width, type: type)
+        #expect(loaded.height > short.height)
+        state.status = .loading
+        #expect(abs(loaded.height - contentSize(source, workspace: workspace, width: width, type: type).height) < 1)
+        state.status = .missing
+        #expect(workspace.shortLinkLabel(url) == nil)
+        state.status = .found(linked)
+        #expect(workspace.shortLinkLabel(url) == label)
+        work.cancel(); await work.value
+        #expect(abs(loaded.height - contentSize(source, workspace: workspace, width: width, type: type).height) < 1)
+    }
+
+    @Test("外部カードも文章量で高さを変え、再表示の寸法を保つ", arguments: [CGFloat(280), 390], [DynamicTypeSize.large, .accessibility3])
+    func externalLayout(width: CGFloat, type: DynamicTypeSize) {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let url = URL(string: "https://example.test/doc")!
+        let source = Message(id: "layout", user_id: client.currentUser.id, channel_id: PreviewChatClient.channelID,
+                             content: url.absoluteString, created_at: "2026-11-30T00:00:00Z")
+        let state = workspace.linkPreviews.state(for: url)
+        state.data = LinkPreviewData(title: "資料", description: nil, thumbnail: nil, icon: nil, sitename: "資料")
+        let short = contentSize(source, workspace: workspace, width: width, type: type)
+        state.data = nil
+        #expect(abs(short.height - contentSize(source, workspace: workspace, width: width, type: type).height) < 1)
+        state.data = LinkPreviewData(title: String(repeating: "長いタイトル", count: 20),
+            description: String(repeating: "長い説明文", count: 30), thumbnail: nil, icon: nil, sitename: "資料")
+        let loaded = contentSize(source, workspace: workspace, width: width, type: type)
+        #expect(loaded.height > short.height)
+        state.data = nil
+        #expect(abs(loaded.height - contentSize(source, workspace: workspace, width: width, type: type).height) < 1)
+    }
+
     @Test("コード・plain・サイレントリンクを除き、重複排除して3件まで表示する")
     func urls() {
         let document = MfmDocument("`https://code.test` <plain>https://plain.test</plain> ?[秘密](https://silent.test) **[資料](https://a.test)** https://a.test https://b.test https://c.test https://d.test")
@@ -483,7 +550,7 @@ struct MessageLinkPreviewTests {
         #expect(MessageLinks.fetchedTargets(in: named, serverURL: "https://zoo.test").map(\.messageID) == urls.prefix(3).map { MessageLink.target(URL(string: $0)!, serverURL: "https://zoo.test")!.messageID })
         let external = "https://a.test https://b.test https://c.test "
         #expect(MessageLinks.fetchedTargets(in: MfmDocument(external + named.source), serverURL: "https://zoo.test").isEmpty)
-        #expect(MessageLinks.fetchedTargets(in: MfmDocument(external + urls.joined(separator: " ")), serverURL: "https://zoo.test").count == 3)
+        #expect(MessageLinks.fetchedTargets(in: MfmDocument(external + urls.joined(separator: " ")), serverURL: "https://zoo.test").isEmpty)
     }
 
     @Test("暗号化フラグが格下げされたedmの旧投稿を外部取得と抜粋から保護する")

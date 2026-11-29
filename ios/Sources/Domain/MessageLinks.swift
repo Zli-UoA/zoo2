@@ -14,7 +14,7 @@ enum MessageLinks {
         return url
     }
 
-    static func urls(in document: MfmDocument, previewsOnly: Bool = true, bareOnly: Bool = false) -> [URL] {
+    static func urls(in document: MfmDocument, previewsOnly: Bool = true) -> [URL] {
         var found: [URL] = []
         var seen = Set<URL>()
         func add(_ raw: String) {
@@ -24,7 +24,6 @@ enum MessageLinks {
             for node in nodes {
                 switch node.kind {
                 case .link:
-                    if bareOnly && !node.children.isEmpty && node.children.map(\.plainText).joined() != node.argument { continue }
                     if !previewsOnly || !node.source.hasPrefix("?[") { add(node.argument) }
                 case .text:
                     for part in MessageContent.parse(node.value, emojiURL: { _ in nil }) {
@@ -40,9 +39,8 @@ enum MessageLinks {
     }
 
     static func fetchedTargets(in document: MfmDocument, serverURL: String) -> [MessageLink.Target] {
-        let candidates = urls(in: document) + urls(in: document, previewsOnly: false, bareOnly: true)
         var seen: Set<String> = []
-        return candidates.compactMap { url in
+        return urls(in: document).compactMap { url in
             guard let target = MessageLink.target(url, serverURL: serverURL), !target.invalid,
                   let id = target.messageID ?? target.threadID,
                   seen.insert(target.channelID + "|" + id).inserted else { return nil }
