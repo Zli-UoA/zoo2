@@ -1665,8 +1665,15 @@ internal class ConnectedScreenState(
     private val unconfirmedSends = mutableMapOf<String, Pair<String, String>>()
     private var confirmingSends = false
 
-    /** チャンネル一覧が届いたあと・通信が戻ったときに呼ぶ（DM・暗号化チャンネルの本文は戻さずに消す）。 */
-    fun restorePendingSends() {
+    /** 自分が参加しているチャンネル。`unavailable` を「届いていない」と決めてよいかの判定に使う。 */
+    private var joinedChannelIds: Set<String> = emptySet()
+
+    /**
+     * チャンネル一覧が届いたあと・通信が戻ったとき・参加しているチャンネルが変わったとき・会話を開いたときに呼ぶ
+     * （DM・暗号化チャンネルの本文は戻さずに消す）。
+     */
+    fun restorePendingSends(joined: Set<String>) {
+        joinedChannelIds = joined
         if (!pendingSendsRestored) {
             pendingSendsRestored = true
             val authorId = app.config.userId
@@ -1687,34 +1694,49 @@ internal class ConnectedScreenState(
     private fun confirmPendingSends() {
         if (confirmingSends || unconfirmedSends.isEmpty() || !platform.env.online) return
         confirmingSends = true
+        setConfirmRetry(null)
         app.scope.launch {
+            var failed = false
             try {
                 unconfirmedSends.keys.toList().chunked(100).forEach { ids ->
-                    val items = app.api.request("/api/messages/forwards/resolve", "POST",
-                        obj("ids" to JsonArray(ids.map(::JsonPrimitive)))).jsonObject["items"]?.jsonObject ?: return@forEach
-                    ids.forEach { id -> settleRestoredSend(id, items[id]?.jsonObject?.text("status")) }
+                    val statuses = resolvedSendStatuses(app.api.request("/api/messages/forwards/resolve", "POST",
+                        obj("ids" to JsonArray(ids.map(::JsonPrimitive)))))
+                    if (statuses == null) { failed = true; return@forEach }
+                    ids.forEach { id -> settleRestoredSend(id, statuses[id]) }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {
-                // 確かめられなかった分は「送信中」のまま残し、次に通信が戻ったときに確かめ直す。
-            } finally { confirmingSends = false }
+            catch (_: Exception) { failed = true }
+            finally {
+                confirmingSends = false
+                // 確かめられなかった分は「送信中」のまま残す（再送はさせない）。通信が戻ったとき・会話を開いたときにも確かめ直すが、
+                // オンラインのままサーバーが戻ったときのために、確かめ直すだけの操作を出す。
+                if (failed) setConfirmRetry { confirmPendingSends() }
+            }
+        }
+    }
+
+    private fun setConfirmRetry(retry: (() -> Unit)?) {
+        for (index in outgoing.indices) {
+            val item = outgoing[index]
+            if (item.entry.id in unconfirmedSends && item.entry.retryDelivery !== retry)
+                outgoing[index] = item.copy(entry = item.entry.copy(retryDelivery = retry))
         }
     }
 
     private fun settleRestoredSend(id: String, status: String?) {
         val (key, text) = unconfirmedSends[id] ?: return
-        when (status) {
-            // 受け付け済み（その後に削除されたものも含む）。もう一度送らない。
-            "ok", "deleted" -> {
+        when (restoredSendOutcome(status, member = key.substringBefore(':') in joinedChannelIds)) {
+            RestoredSendOutcome.Delivered -> {
                 unconfirmedSends.remove(id)
                 outgoing.removeAll { it.entry.id == id }
                 platform.removePendingSend(id)
             }
-            "unavailable" -> {
+            RestoredSendOutcome.NotDelivered -> {
                 unconfirmedSends.remove(id)
                 val index = outgoing.indexOfFirst { it.entry.id == id }
                 if (index < 0) { platform.removePendingSend(id); return }
                 outgoing[index] = outgoing[index].copy(entry = outgoing[index].entry.copy(delivery = EntryDelivery.Failed,
+                    retryDelivery = null,
                     recoverDraft = {
                         // 入力欄に本文か添付があるときは戻さない（別の投稿用の添付が、戻した本文に付かないように）。
                         if (draft(key).text.isNotEmpty() || !channelFiles[key]?.items.isNullOrEmpty()) {
@@ -1726,7 +1748,8 @@ internal class ConnectedScreenState(
                         }
                     }))
             }
-            else -> Unit
+            // 見えないチャンネル（外れている間）や応答に無い ID は決めずに残し、参加し直したときなどに確かめ直す。
+            RestoredSendOutcome.Undetermined -> Unit
         }
     }
 

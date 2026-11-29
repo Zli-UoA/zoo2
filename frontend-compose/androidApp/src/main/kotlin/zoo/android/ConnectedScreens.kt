@@ -699,9 +699,13 @@ internal fun ConnectedScreens(
             threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading)
     }
     LaunchedEffect(state, channels) { state.purgeEncryptedDrafts(channels) }
-    // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる（通信が戻ったときも確かめ直す）。
-    LaunchedEffect(state, channels.isNotEmpty(), env.online) {
-        if (channels.isNotEmpty()) state.restorePendingSends()
+    // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる
+    // （通信が戻ったとき・参加しているチャンネルが変わったとき・会話を開いたときも確かめ直す）。
+    val joinedChannelIds = remember(memberships, session.config.userId) {
+        memberships.filter { it.text("user_id") == session.config.userId }.mapTo(mutableSetOf()) { it.text("channel_id") }
+    }
+    LaunchedEffect(state, channels.isNotEmpty(), env.online, joinedChannelIds, channelId) {
+        if (channels.isNotEmpty()) state.restorePendingSends(joinedChannelIds)
     }
     // 幅の広い画面では、会話・スレッドの横にもチャンネル一覧を出す（AndroidScreens の ListDetail が幅で決める）。
     val wideWindow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp >= ListDetailWindowWidth
