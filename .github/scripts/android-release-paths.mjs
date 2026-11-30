@@ -11,6 +11,7 @@ export const isAndroidReleaseInput = pathMatcher([
   'frontend-compose/src/commonMain/**',
   'frontend-compose/androidApp/*.gradle.kts',
   'frontend-compose/androidApp/firebase-public.properties',
+  'frontend-compose/androidApp/proguard-rules.pro',
   'frontend-compose/androidApp/src/main/**',
   'frontend-compose/electric4k/*.gradle.kts',
   'frontend/src/android-phone/**',
