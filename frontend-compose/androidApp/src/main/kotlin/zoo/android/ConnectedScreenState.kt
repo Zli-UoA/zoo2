@@ -1619,7 +1619,8 @@ internal class ConnectedScreenState(
 
     /**
      * 自分が参加しているチャンネル。`unavailable` を「届いていない」と決めてよいかの判定に使う。
-     * 端末に保存した前回の参加情報は使わず、今回の接続で同期し終えたもの（`membershipSynced`）だけで決める。
+     * 端末に保存した前回の参加情報や切断前の参加情報は使わず、今の接続で同期し終えたもの（`membershipSynced`）だけで決める。
+     * 再接続すると `membershipSynced` は false に戻り、その接続で追いついて true になったときに保留中の元の ID を確かめ直す。
      */
     private var joinedChannelIds: Set<String> = emptySet()
     private var membershipSynced = false

@@ -4,6 +4,8 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import zoo.Row
+import zoo.text
 
 /** 前回のアプリで応答を受け取れなかった送信が、サーバーに届いていたか。 */
 internal enum class RestoredSendOutcome {
@@ -33,3 +35,10 @@ internal fun restoredSendOutcome(status: String?, member: Boolean): RestoredSend
     "unavailable" -> if (member) RestoredSendOutcome.NotDelivered else RestoredSendOutcome.Undetermined
     else -> RestoredSendOutcome.Undetermined
 }
+
+/**
+ * 今の接続で同期し終えた参加情報（`SyncedTable.connectionRows`）から、自分が参加しているチャンネルを取り出す。
+ * まだ追いついていない（再接続の直後など）ときは null。切断前の参加情報で「届いていない」と決めないために使う。
+ */
+internal fun syncedJoinedChannels(connectionRows: List<Row>?, userId: String): Set<String>? =
+    connectionRows?.filter { it.text("user_id") == userId }?.mapTo(mutableSetOf()) { it.text("channel_id") }

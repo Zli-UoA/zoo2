@@ -372,6 +372,56 @@ class RepositoryTest {
     }
 
     @Test
+    fun reconnectHidesMembershipsFromBeforeTheDisconnectUntilTheStreamCatchesUp() = runTest {
+        val catchUp = CompletableDeferred<Unit>()
+        fun headers(offset: String) = headersOf(
+            "electric-handle" to listOf("members"),
+            "electric-offset" to listOf(offset),
+            "electric-cursor" to listOf("1"),
+            "electric-schema" to listOf("{}"),
+            "content-type" to listOf("application/json"),
+        )
+        val membership = """{"key":"m1","value":{"user_id":"alice","channel_id":"private"},"headers":{"operation":"%s"}}"""
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/channel_users") awaitCancellation()
+                    val parameters = request.url.parameters
+                    when {
+                        parameters["live"] == "true" || parameters["live_sse"] == "true" -> awaitCancellation()
+                        parameters["offset"] == "-1" -> respond(
+                            """[${membership.format("insert")},{"headers":{"control":"up-to-date"}}]""", headers = headers("1_0"))
+                        else -> {
+                            // 切断中に外された。再接続の取り直しが届くまで待たせる。
+                            catchUp.await()
+                            respond("""[${membership.format("delete")},{"headers":{"control":"up-to-date"}}]""", headers = headers("2_0"))
+                        }
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("channel_users", config, FakePlatform(), http, backgroundScope, streamOptions = options)
+        try {
+            val synced = table.connectionRows.first { it != null }
+            assertEquals(listOf("private"), synced?.map { it.text("channel_id") })
+
+            table.refresh(reconnect = true)
+            // 切断前の参加情報は、今の接続で追いつくまで出さない（画面の行は残る）。
+            assertNull(table.connectionRows.value)
+            runCurrent()
+            assertNull(table.connectionRows.value)
+            assertEquals(listOf("private"), table.rows.value.map { it.text("channel_id") })
+
+            catchUp.complete(Unit)
+            assertEquals(emptyList(), table.connectionRows.first { it != null })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun foregroundRecoveryRestartsAStalledInitialShapeRequest() = runTest {
         val requests = Channel<Url>(Channel.UNLIMITED)
         val http = HttpClient(MockEngine) {

@@ -809,13 +809,16 @@ internal fun ConnectedScreens(
     LaunchedEffect(state, channels) { state.purgeEncryptedDrafts(channels) }
     // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる
     // （通信が戻ったとき・参加しているチャンネルが変わったとき・会話を開いたときも確かめ直す）。
-    val joinedChannelIds = remember(memberships, session.config.userId) {
-        memberships.filter { it.text("user_id") == session.config.userId }.mapTo(mutableSetOf()) { it.text("channel_id") }
+    // 参加情報は、端末に保存した前回の分や切断前の分ではなく、今の接続で同期し終えたものだけで「届いていない」を決める
+    // （再接続すると null に戻り、その接続で追いついたら届く。届いたら保留中の元の ID を確かめ直す）。
+    val syncedMemberships by session.repo.members.connectionRows.collectAsState()
+    val syncedJoinedIds = remember(syncedMemberships, session.config.userId) {
+        syncedJoinedChannels(syncedMemberships, session.config.userId)
     }
-    // 参加情報は、端末に保存した前回の分ではなく、今回の接続で同期し終えたものだけで「届いていない」を決める。
-    val membershipSynced by session.repo.members.initialSyncReady.collectAsState()
-    LaunchedEffect(state, channels.isNotEmpty(), env.online, joinedChannelIds, membershipSynced, channelId) {
-        if (channels.isNotEmpty()) state.restorePendingSends(joinedChannelIds, membershipSynced)
+    LaunchedEffect(state, channels.isNotEmpty(), env.online, syncedJoinedIds, channelId) {
+        // 通信が戻ったときは、画面に届く前の古い値を使わないよう、今の値を読み直す（再接続を始めた時点で null になっている）。
+        val joined = syncedJoinedChannels(session.repo.members.connectionRows.value, session.config.userId)
+        if (channels.isNotEmpty()) state.restorePendingSends(joined.orEmpty(), joined != null)
     }
     // 参加中のスレッド。チャンネル一覧を表示している間だけ、開いたときと 60 秒ごとに取り直す（iOS と同じ）。
     val showingChannels = screen is AndroidScreen.Channels && env.online && env.visible
