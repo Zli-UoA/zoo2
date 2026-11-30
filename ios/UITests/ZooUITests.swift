@@ -128,9 +128,10 @@ final class ZooUITests: XCTestCase {
     func testActiveCallIndicatorInPinnedAndRegularChannels() {
         let app = launchWorkspace(chatDetails: true, activeCalls: true)
         let channel = app.buttons["channel-11111111-1111-4111-8111-111111111111"]
-        let indicator = app.images["channel-active-call-11111111-1111-4111-8111-111111111111"]
+        let indicator = app.descendants(matching: .any)["channel-active-call-11111111-1111-4111-8111-111111111111"].firstMatch
         XCTAssertTrue(indicator.waitForExistence(timeout: 5))
         XCTAssertEqual(indicator.label, "通話中")
+        XCTAssertEqual(indicator.value as? String, "2人が参加中")
         XCTAssertGreaterThan(indicator.frame.minX, channel.frame.midX)
         XCTAssertTrue(app.buttons["channel-section-pinned"].exists)
         XCTAssertFalse(app.buttons["active-call"].exists)
@@ -145,14 +146,69 @@ final class ZooUITests: XCTestCase {
     }
 
     @MainActor
+    func testCallParticipantCountAppearsOnChannelToolbar() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-workspace", "--uitesting-unjoined-active-call",
+                               "--uitesting-long-history", "-zoo.appearance", "dark"]
+        app.launch()
+        let participants = app.descendants(matching: .any)["channel-active-call-11111111-1111-4111-8111-111111111111"].firstMatch
+        XCTAssertTrue(participants.waitForExistence(timeout: 10))
+        XCTAssertEqual(participants.value as? String, "2人が参加中")
+        XCTAssertFalse(app.descendants(matching: .any)["active-call-count"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["channel-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"].exists)
+        XCTAssertFalse(app.buttons["active-call"].exists)
+        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let call = app.buttons["start-call"]
+        XCTAssertTrue(call.waitForExistence(timeout: 5))
+        XCTAssertEqual(call.label, "音声通話")
+        XCTAssertEqual(call.value as? String, "2人が参加中")
+        let header = app.buttons["channel-details"]
+        let memberSummary = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "3人のメンバー"), object: header)
+        XCTAssertEqual(XCTWaiter.wait(for: [memberSummary], timeout: 5), .completed)
+        XCTAssertGreaterThan(call.frame.midX, app.navigationBars["一般"].frame.midX)
+        XCTAssertGreaterThan(call.frame.width, call.frame.height)
+        XCTAssertFalse(call.frame.intersects(app.buttons["channel-details"].frame))
+        let messages = app.scrollViews["message-list"]
+        XCTAssertTrue(messages.waitForExistence(timeout: 5))
+        messages.swipeDown()
+        capture(app, name: "2段のチャンネルボタンと上部の柔らかいぼかし")
+        header.tap()
+        XCTAssertTrue(app.navigationBars["チャンネル詳細"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testChannelHeaderSupportsAccessibilityTextSize() {
+        let app = launchWorkspace(dark: true, largeText: true, activeCalls: true)
+        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let header = app.buttons["channel-details"]
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        let memberSummary = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "3人のメンバー"), object: header)
+        XCTAssertEqual(XCTWaiter.wait(for: [memberSummary], timeout: 5), .completed)
+        XCTAssertTrue(header.isHittable)
+        XCTAssertFalse(header.frame.intersects(app.buttons["start-call"].frame))
+        capture(app, name: "大きな文字でも中央ボタンに収まるチャンネル名")
+        header.tap()
+        XCTAssertTrue(app.navigationBars["チャンネル詳細"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testActiveCallIndicatorFollowsLocalCall() {
         let app = launchWorkspace(call: true)
         let channel = app.buttons["channel-11111111-1111-4111-8111-111111111111"]
         XCTAssertFalse(channel.label.contains("通話中"))
         channel.tap()
+        XCTAssertEqual(app.buttons["start-call"].value as? String ?? "", "")
+        let idleCallWidth = app.buttons["start-call"].frame.width
+        let idleCallSpacing = app.buttons["start-call"].frame.minX - app.buttons["channel-details"].frame.maxX
         app.buttons["start-call"].tap()
         XCTAssertTrue(app.buttons["call-mute"].waitForExistence(timeout: 5))
         app.buttons["閉じる"].tap()
+        XCTAssertEqual(app.buttons["start-call"].value as? String, "1人が参加中")
+        XCTAssertGreaterThan(app.buttons["start-call"].frame.width, idleCallWidth)
+        XCTAssertFalse(app.buttons["start-call"].frame.intersects(app.buttons["channel-details"].frame))
+        XCTAssertEqual(app.buttons["start-call"].frame.minX - app.buttons["channel-details"].frame.maxX,
+                       idleCallSpacing, accuracy: 2)
+        capture(app, name: "人数の表示に合わせて横に広がるハドルボタン")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(channel.waitForExistence(timeout: 5))
         XCTAssertTrue(channel.label.contains("通話中"))
