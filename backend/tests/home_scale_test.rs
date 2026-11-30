@@ -301,6 +301,17 @@ async fn timeline_work_is_bounded_by_page_and_followees_not_history() -> anyhow:
 // Exercise the complete Axum handler, pool acquisition, decorations and JSON,
 // without network noise. Timings are observations, never flaky CI thresholds.
 async fn benchmark_home_requests(user: &str, count: usize) -> anyhow::Result<()> {
+    benchmark_requests(user, count, "Home", "/api/home?timeline=home", 3, 8).await
+}
+
+async fn benchmark_requests(
+    user: &str,
+    count: usize,
+    surface: &str,
+    uri: &str,
+    batches: usize,
+    concurrency: usize,
+) -> anyhow::Result<()> {
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
@@ -312,17 +323,18 @@ async fn benchmark_home_requests(user: &str, count: usize) -> anyhow::Result<()>
     let db = init_db(&config.database_url).await?;
     let app = create_router(AppState::new(db, config));
     let mut elapsed = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..batches {
         let mut tasks = tokio::task::JoinSet::new();
-        for _ in 0..8 {
+        for _ in 0..concurrency {
             let app = app.clone();
             let user = user.to_owned();
+            let uri = uri.to_owned();
             tasks.spawn(async move {
                 let start = std::time::Instant::now();
                 let response = app
                     .oneshot(
                         Request::builder()
-                            .uri("/api/home?timeline=home")
+                            .uri(uri)
                             .header("X-Dev-User", user)
                             .body(Body::empty())
                             .unwrap(),
@@ -344,8 +356,11 @@ async fn benchmark_home_requests(user: &str, count: usize) -> anyhow::Result<()>
     }
     elapsed.sort_by(f64::total_cmp);
     eprintln!(
-        "{count} full Home handler, 8 concurrent / 24 requests: p50={:.1}ms p95={:.1}ms max={:.1}ms (debug build)",
-        elapsed[12], elapsed[22], elapsed[23]
+        "{count} full {surface} handler, {concurrency} concurrent / {} requests: p50={:.1}ms p95={:.1}ms max={:.1}ms (debug build)",
+        elapsed.len(),
+        elapsed[elapsed.len() / 2],
+        elapsed[(elapsed.len() - 1) * 95 / 100],
+        elapsed.last().unwrap()
     );
     Ok(())
 }
@@ -970,5 +985,33 @@ async fn persisted_home_handler_budget() -> anyhow::Result<()> {
         "SELECT (SELECT count(*) FROM home_posts WHERE user_id=$1::text) + (SELECT count(*) FROM apub_remote_recipients WHERE user_id=$1::text)",
         &[&user],
     ).await?.get(0);
-    benchmark_home_requests(&user, count as usize).await
+    let count = count as usize;
+    benchmark_home_requests(&user, count).await?;
+    let viewer = uuid::Uuid::new_v4().to_string();
+    client
+        .execute(
+            "INSERT INTO users(id,user_name,display_name) VALUES($1::text,$1::text,$1::text)",
+            &[&viewer],
+        )
+        .await?;
+    let prefix = format!("https://{user}.test");
+    let actor = format!("{prefix}/actors/0");
+    let deep = format!("{prefix}/posts/{:09}", (count - count / 3) / 25 * 20);
+    let uri = format!(
+        "/api/home?timeline=social&author={}&before={}",
+        percent_encoding::utf8_percent_encode(&actor, percent_encoding::NON_ALPHANUMERIC),
+        percent_encoding::utf8_percent_encode(&deep, percent_encoding::NON_ALPHANUMERIC),
+    );
+    for concurrency in [1, 8] {
+        benchmark_requests(
+            &viewer,
+            count,
+            "remote public profile (deep page)",
+            &uri,
+            30,
+            concurrency,
+        )
+        .await?;
+    }
+    Ok(())
 }
