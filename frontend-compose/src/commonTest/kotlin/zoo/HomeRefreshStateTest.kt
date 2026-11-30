@@ -403,7 +403,7 @@ class HomeRefreshStateTest {
     }
 
     @Test
-    fun liveProfileRefreshCoalescesViewportWorkAndRediscoversTheTail() = runTest {
+    fun liveProfileRefreshCoalescesViewportWorkAndAllowsRetryingTheTail() = runTest {
         var olderImported = false
         var headRequests = 0
         var viewportRequests = 0
@@ -423,7 +423,7 @@ class HomeRefreshStateTest {
                         }
                         request.url.parameters["limit"] == "1" -> {
                             tailProbes++
-                            if (olderImported) listOf(61) else emptyList()
+                            return@addHandler respond("{}", HttpStatusCode.ServiceUnavailable)
                         }
                         else -> when (request.url.parameters["before"]) {
                             "50" -> (51..60).toList()
@@ -458,10 +458,14 @@ class HomeRefreshStateTest {
             assertEquals(2, headRequests)
             assertEquals(1, viewportRequests)
             assertEquals(1, tailProbes)
-            assertTrue(feed.canLoadOlder)
+            assertTrue(feed.olderError)
+            assertFalse(feed.error)
+            assertFalse(feed.canLoadOlder)
+            assertEquals("60", feed.posts.last().text("id"))
             feed.older()
             runCurrent()
             assertEquals("61", feed.posts.last().text("id"))
+            assertFalse(feed.olderError)
             assertFalse(feed.hasMore)
         } finally { feed.close(); app.close(); http.close() }
     }

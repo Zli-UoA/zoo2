@@ -60,6 +60,7 @@ vi.mock("../chat/messages/MessageAttachments", () => ({ MessageAttachments: () =
 let rows: HomePost[];
 let requests: URL[];
 let failOlder: boolean;
+let failTailProbe: boolean;
 let prefetchDistances: number[];
 let root: HTMLElement;
 function makeRouter(initialEntries = ["/home"]) {
@@ -117,6 +118,7 @@ beforeEach(async () => {
   requests = [];
   prefetchDistances = [];
   failOlder = false;
+  failTailProbe = false;
   failDelete = false;
   fixture.get.mockReset();
   fixture.get.mockImplementation(async (path: string) => {
@@ -139,7 +141,9 @@ beforeEach(async () => {
     const before = url.searchParams.get("before");
     if (before) {
       prefetchDistances.push(root.scrollHeight - root.scrollTop - root.clientHeight);
-      if (failOlder) throw new Error("offline");
+      if (failOlder || (failTailProbe && url.searchParams.get("limit") === "1")) {
+        throw new Error("offline");
+      }
     }
     const start = before ? rows.findIndex((row) => row.id === before) + 1 : 0;
     return rows.slice(start, start + Number(url.searchParams.get("limit") ?? 50));
@@ -237,33 +241,65 @@ it.each([
   15000,
 );
 
-it("rediscovers a remote profile's tail after a live update", async () => {
-  const actorId = "https://remote.example/users/history";
+it.each([false, true])(
+  "rediscovers a remote profile's tail after a live update (probe fails: %s)",
+  async (probeFails) => {
+    const actorId = `https://remote.example/users/history-${probeFails}`;
+    await router.navigate({ to: "/home/users/$actorId", params: { actorId } });
+    const imported = rows[60];
+    rows = rows.slice(0, 60);
+    await mount();
+    approachTail();
+    await waitFor(() => expect(prefetchDistances).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "読み込み中…" })).toBeNull());
+    root.scrollTop = root.scrollHeight;
+    fireEvent.scroll(root);
+    await screen.findByText(/^投稿 59/);
+    expect(screen.queryByRole("button", { name: "過去の投稿を読む" })).toBeNull();
+    rows.push(imported);
+    failTailProbe = probeFails;
+    act(() => fixture.live());
+    await waitFor(
+      () =>
+        expect(
+          requests
+            .filter((url) => url.searchParams.get("author") === actorId)
+            .map((url) => [url.searchParams.get("limit"), url.searchParams.get("before")]),
+        ).toContainEqual(["1", "p-59"]),
+      { timeout: 10000 },
+    );
+    if (probeFails) {
+      const retry = await screen.findByRole("button", { name: "過去の投稿を読む" });
+      expect(screen.getByText(/^投稿 59/)).toBeVisible();
+      expect(root.scrollTop).toBeGreaterThan(0);
+      expect(prefetchDistances).toHaveLength(2);
+      fireEvent.click(retry);
+      await waitFor(() => expect(prefetchDistances).toHaveLength(3));
+      expect(root.scrollTop).toBeGreaterThan(0);
+    }
+    root.scrollTop = root.scrollHeight;
+    fireEvent.scroll(root);
+    await screen.findByText(/^投稿 60/);
+  },
+  15000,
+);
+
+it("opens a second page when imports fill a previously short profile", async () => {
+  const actorId = "https://remote.example/users/short-history";
   await router.navigate({ to: "/home/users/$actorId", params: { actorId } });
-  const imported = rows[60];
-  rows = rows.slice(0, 60);
+  const imported = rows.slice(30, 60);
+  rows = rows.slice(0, 30);
   await mount();
-  approachTail();
+  expect(screen.queryByRole("button", { name: "過去の投稿を読む" })).toBeNull();
+  rows.push(...imported);
+  act(() => fixture.live());
+  await screen.findByRole("button", { name: "過去の投稿を読む" }, { timeout: 10000 });
+  root.scrollTop = root.scrollHeight;
+  fireEvent.scroll(root);
   await waitFor(() => expect(prefetchDistances).toHaveLength(1));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "読み込み中…" })).toBeNull());
   root.scrollTop = root.scrollHeight;
   fireEvent.scroll(root);
   await screen.findByText(/^投稿 59/);
-  expect(screen.queryByRole("button", { name: "過去の投稿を読む" })).toBeNull();
-  rows.push(imported);
-  act(() => fixture.live());
-  await waitFor(
-    () =>
-      expect(
-        requests
-          .filter((url) => url.searchParams.get("author") === actorId)
-          .map((url) => [url.searchParams.get("limit"), url.searchParams.get("before")]),
-      ).toContainEqual(["1", "p-59"]),
-    { timeout: 10000 },
-  );
-  root.scrollTop = root.scrollHeight;
-  fireEvent.scroll(root);
-  await screen.findByText(/^投稿 60/);
 }, 15000);
 
 it("stops automatic retries after a page error and supports an explicit retry", async () => {

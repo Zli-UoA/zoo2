@@ -399,6 +399,7 @@ function HomeScreenContent({
             complete ||
             !current.length ||
             postId ||
+            (actorId && head.length === 50 && visibleRows.length === 50) ||
             (atTop &&
               !head.some((p) =>
                 current.some((old) => timelineEntryId(old) === timelineEntryId(p)),
@@ -406,15 +407,27 @@ function HomeScreenContent({
         ) {
           setHasMore(!postId && head.length === 50);
         }
+        if (complete && actorId) setOlderError(false);
         if (fetchedHead) setError(false);
         setViewportError(!checkedSuccessfully);
-        if (actorId && fetchedHead && retain && visibleRows.length > 50 && !hasMoreRef.current) {
+        if (
+          actorId &&
+          fetchedHead &&
+          retain &&
+          visibleRows.length > 50 &&
+          !hasMoreRef.current &&
+          !olderErrorRef.current
+        ) {
           const tailId = timelineEntryId(visibleRows[visibleRows.length - 1]);
-          const next = await client.get<HomePost[]>(
-            `/api/home?timeline=${timelineQuery}&limit=1&before=${encodeURIComponent(tailId)}`,
-            { signal: controller.signal },
-          );
-          if (version === generation.current && next.length > 0) setHasMore(true);
+          try {
+            const next = await client.get<HomePost[]>(
+              `/api/home?timeline=${timelineQuery}&limit=1&before=${encodeURIComponent(tailId)}`,
+              { signal: controller.signal },
+            );
+            if (version === generation.current && next.length > 0) setHasMore(true);
+          } catch {
+            if (!controller.signal.aborted && version === generation.current) setOlderError(true);
+          }
         }
       } catch (cause) {
         if (!controller.signal.aborted) {
@@ -1164,7 +1177,7 @@ function HomeScreenContent({
               })}
             </ol>
           )}
-          {hasMore ? (
+          {hasMore || olderError ? (
             <div className="flex flex-col items-center gap-2 p-4">
               {olderError ? (
                 <p role="alert" className="text-sm text-destructive">

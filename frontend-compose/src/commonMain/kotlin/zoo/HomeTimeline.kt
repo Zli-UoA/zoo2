@@ -211,9 +211,15 @@ class HomeTimeline(
                         if (checkedSuccessfully) validatedIds = validatedIds + check
                         viewportError = !checkedSuccessfully
                     }
-                    if (actorId != null && fetchHead && retain && posts.size > 50 && !hasMore) {
-                        val next = app.api.request(path(1, key(posts.last()))).rows()
-                        if (version == generation) hasMore = next.isNotEmpty()
+                    if (actorId != null && fetchHead && retain && posts.size > 50 && !hasMore && !olderError) {
+                        try {
+                            val next = app.api.request(path(1, key(posts.last()))).rows()
+                            if (version == generation) hasMore = next.isNotEmpty()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            if (version == generation) olderError = true
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -266,7 +272,7 @@ class HomeTimeline(
     suspend fun awaitUpdate() { refreshJob?.join() }
 
     fun older() {
-        if (loading || loadingOlder || updating || !hasMore || posts.isEmpty()) return
+        if (loading || loadingOlder || updating || (!hasMore && !olderError) || posts.isEmpty()) return
         val version = generation
         loadingOlder = true
         error = false
