@@ -75,6 +75,7 @@ internal fun ConnectedScreens(
     val state = remember(session) { ConnectedScreenState(session, platform, phone) }
     val pageState = key(session.config.apiBaseUrl, session.config.userId) { rememberSaveableStateHolder() }
     DisposableEffect(state) { onDispose { state.close() } }
+    LaunchedEffect(state) { state.restorePostSettings() }
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }
     val channelLinks = rememberChannelLinks(session, platform, state::workspaceEmojiIndex, state::setLinkEmojiDemand, openChannelLink)
     val env = platform.env
@@ -653,12 +654,27 @@ internal fun ConnectedScreens(
             state.channelSettings(channel, member, encrypted,
                 channelNotificationLevel(notificationSettings, channel.text("id"))),
             channel.text("id"))
-        state.overlay == "new-post" -> AndroidScreen.NewPost(
-            InputState(state.postDraft, canSend = env.online && !state.saving && state.postFiles.canSend(state.postDraft), selection = state.postSelection),
-            state.recent, state.photosOpen, state.postVisibility,
-            state.postFiles.items.map { RecentPhoto(it.file.text("id"), it.name, it.failed, it.description, it.sensitive) },
-            state.federatePost.takeIf { state.federationAvailable }, quoting = state.quoteDraft,
-        )
+        state.overlay == "new-post" -> {
+            val syncedChannels by session.repo.channels.synchronizedRows.collectAsState()
+            val syncedMembers by session.repo.members.synchronizedRows.collectAsState()
+            val channelRows = syncedChannels ?: channels
+            val memberRows = syncedMembers ?: memberships
+            val postChannels = remember(channelRows, memberRows, session) {
+                homePostChannels(channelRows, memberRows, session.config.userId, session.config.isAdmin)
+            }
+            val channelPending = state.postChannelPending(postChannels, syncedChannels != null && syncedMembers != null)
+            AndroidScreen.NewPost(
+                InputState(state.postDraft, canSend = env.online && !state.saving && state.postSettingsReady &&
+                    !channelPending && !state.federationPending && state.postFiles.canSend(state.postDraft), selection = state.postSelection),
+                state.recent, state.photosOpen, state.postVisibility.takeIf { state.postSettingsReady },
+                state.postFiles.items.map { RecentPhoto(it.file.text("id"), it.name, it.failed, it.description, it.sensitive) },
+                state.federatePost.takeIf { state.postSettingsReady && (state.federationAvailable || state.federationPending) }, quoting = state.quoteDraft,
+                channels = postChannels,
+                channelId = state.postChannelId,
+                channelPending = channelPending,
+                federationPending = state.federationPending,
+            )
+        }
         state.overlay == "edit-entry" -> AndroidScreen.EditEntry(
             InputState(state.editDraft, expanded = true, canSend = env.online && !state.saving && state.editDraft.isNotBlank(),
                 selection = state.editSelection, characterLimit = 40_000), original = state.editing?.item?.body)
