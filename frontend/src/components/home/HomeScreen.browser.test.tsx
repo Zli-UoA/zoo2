@@ -20,7 +20,7 @@ const fixture = vi.hoisted(() => ({
   request: vi.fn(),
   config: { apiBaseUrl: "https://home.test", devUserId: "me" },
   user: "me",
-  live: () => {},
+  live: () => window.dispatchEvent(new Event("test-home-live")),
 }));
 vi.mock("../../lib/api/client", () => ({
   ApiError: class extends Error {
@@ -39,11 +39,17 @@ vi.mock("../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => ({ currentUserId: fixture.user }),
 }));
 vi.mock("../../hooks/useRealtime", () => ({ useUsers: () => ({ data: [] }) }));
-vi.mock("../../hooks/useHomeLive", () => ({
-  useHomeLive: (callback: () => void) => {
-    fixture.live = callback;
-  },
-}));
+vi.mock("../../hooks/useHomeLive", async () => {
+  const { useEffect } = await import("react");
+  return {
+    useHomeLive: (callback: () => void) => {
+      useEffect(() => {
+        window.addEventListener("test-home-live", callback);
+        return () => window.removeEventListener("test-home-live", callback);
+      }, [callback]);
+    },
+  };
+});
 // These controls are independent of timeline layout and data loading.
 vi.mock("./HomeComposer", () => ({ HomeComposer: () => null }));
 vi.mock("./HomeReactionPicker", () => ({ HomeReactionPicker: () => null }));
