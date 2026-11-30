@@ -87,7 +87,11 @@ internal fun mergeHomeWindow(current: List<Row>, head: List<Row>, checkedIds: Li
 
 const val startupHomeCacheKey = "home-startup-v1"
 
-data class StartupHome(val timeline: String, val posts: List<Row>)
+data class StartupHome(
+    val timeline: String,
+    val posts: List<Row>,
+    val allowSignedPreviews: Boolean = false,
+)
 
 fun startupHomeAttachmentRows(entry: Row): List<Row> {
     val post = entry.nested("post").ifEmpty { entry }
@@ -104,16 +108,19 @@ private fun cacheableStartupHomeEntry(entry: Row): Boolean {
         startupHomeAttachmentRows(entry).none { it.flag("is_sensitive") }
 }
 
+private const val startupSignedPreviewMaxAgeMillis = 5 * 60 * 1000L
+private const val startupHomePostLimit = 12
+private const val startupHomeSizeLimit = 96_000
+
 fun readStartupHome(timeline: String, raw: String?): StartupHome {
-    val posts = if (raw == null || raw.length > 96_000) emptyList() else {
-        val record = runCatching { json.parseToJsonElement(raw).objectOrEmpty() }.getOrNull()
-        val savedAt = record?.text("time")?.toLongOrNull()
-        val age = savedAt?.let { kotlin.time.Clock.System.now().toEpochMilliseconds() - it }
-        if (record != null && record.text("timeline") == timeline && age != null && age in 0..300_000)
-            record.array("posts").rows().take(12).takeWhile(::cacheableStartupHomeEntry)
-        else emptyList()
-    }
-    return StartupHome(timeline, posts)
+    val empty = StartupHome(timeline, emptyList())
+    if (raw == null || raw.length > startupHomeSizeLimit) return empty
+    val record = runCatching { json.parseToJsonElement(raw).objectOrEmpty() }.getOrNull() ?: return empty
+    val savedAt = record.text("time").toLongOrNull() ?: return empty
+    val age = kotlin.time.Clock.System.now().toEpochMilliseconds() - savedAt
+    if (record.text("timeline") != timeline) return empty
+    val posts = record.array("posts").rows().asSequence().filter(::cacheableStartupHomeEntry).take(startupHomePostLimit).toList()
+    return StartupHome(timeline, posts, allowSignedPreviews = age in 0..startupSignedPreviewMaxAgeMillis)
 }
 
 /** AccountCache supplies account isolation and atomic writes. Keep one recent head for cold startup. */
@@ -132,11 +139,21 @@ internal class StartupTimeline(private val platform: Platform) {
         if (version != revision) return@withLock
         // Only keep openly visible, non-sensitive standalone posts. Private embedded content
         // and URLs belonging to quotes or parent posts must never enter this startup cache.
-        val rows = head.take(12).takeWhile(::cacheableStartupHomeEntry)
-        val value = obj("timeline" to timeline, "time" to kotlin.time.Clock.System.now().toEpochMilliseconds(),
-            "posts" to JsonArray(rows)).toString()
+        val savedAt = kotlin.time.Clock.System.now().toEpochMilliseconds()
+        fun snapshot(posts: List<Row>) = obj("timeline" to timeline, "time" to savedAt, "posts" to JsonArray(posts)).toString()
+        var remaining = startupHomeSizeLimit - snapshot(emptyList()).length
+        val rows = mutableListOf<Row>()
+        for (entry in head) {
+            if (!cacheableStartupHomeEntry(entry)) continue
+            val size = entry.toString().length + if (rows.isEmpty()) 0 else 1
+            if (size > remaining) continue
+            rows.add(entry)
+            remaining -= size
+            if (rows.size == startupHomePostLimit) break
+        }
         try {
-            if (rows.isEmpty() || value.length > 96_000) platform.removeCache(startupHomeCacheKey) else platform.writeCache(startupHomeCacheKey, value)
+            if (rows.isEmpty()) platform.removeCache(startupHomeCacheKey)
+            else platform.writeCache(startupHomeCacheKey, snapshot(rows))
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { /* Rendering the fetched head does not depend on disk space. */ }
     }

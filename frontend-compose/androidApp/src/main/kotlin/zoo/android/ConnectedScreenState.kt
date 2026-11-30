@@ -19,6 +19,15 @@ import zoo.*
 import zoo.android.ui.*
 import zoo.phone.PhoneController
 
+internal fun TopPage.path(search: GlobalSearchController): String = when (this) {
+    TopPage.Home -> "/home"
+    TopPage.Channels -> "/"
+    TopPage.Search -> globalSearchPath(search.query, search.type, search.filters)
+    TopPage.Notifications -> "/notifications"
+    TopPage.Bubble -> "/bubble"
+    TopPage.Settings -> "/settings"
+}
+
 internal class ConnectedScreenState(
     private val app: Session,
     private val platform: AndroidPlatform,
@@ -1163,15 +1172,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.Navigate -> {
                 overlay = null
                 if (action.page == TopPage.Search) searchText = app.globalSearch.query
-                platform.navigate(when (action.page) {
-                    TopPage.Home -> "/home"
-                    TopPage.Channels -> "/"
-                    // The tab reopens the last words and kind; returning keeps the loaded results.
-                    TopPage.Search -> globalSearchPath(app.globalSearch.query, app.globalSearch.type, app.globalSearch.filters)
-                    TopPage.Notifications -> "/notifications"
-                    TopPage.Bubble -> "/bubble"
-                    TopPage.Settings -> "/settings"
-                })
+                platform.navigate(action.page.path(app.globalSearch))
             }
             is AndroidUiAction.OpenChannel -> { overlay = null; platform.navigate("/channels/${action.id.encodeURLParameter()}") }
             is AndroidUiAction.OpenChannelSettings -> if (action.id == channelId) overlay = "channel-settings"

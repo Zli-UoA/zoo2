@@ -31,6 +31,7 @@ import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.DialogAction
 import zoo.android.ui.UiIcon
+import zoo.android.ui.TopPage
 import zoo.android.update.UpdatePreferences
 import zoo.android.update.UpdateScheduler
 
@@ -225,6 +226,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AndroidApp() {
         var active by remember { mutableStateOf<RunningSession?>(null) }
+        var startupPage by rememberSaveable { mutableStateOf(TopPage.Home) }
         var loggingOut by remember { mutableStateOf(false) }
         val systemDark = isSystemInDarkTheme()
         val prefs = remember { getSharedPreferences("preferences", MODE_PRIVATE) }
@@ -325,7 +327,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 },
-            )
+            ).also { running ->
+                if (startupPage != TopPage.Home) running.platform.replace(startupPage.path(running.session.globalSearch))
+            }
         }
 
         LaunchedEffect(restoreAttempt) {
@@ -388,7 +392,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
             SignInRoute(
-                dark, language, restoring, startupHome, restoreError,
+                dark, language, restoring, startupHome,
+                selectedPage = startupPage,
+                selectPage = { startupPage = it },
+                error = restoreError,
                 homeScroll = homeScroll,
                 startupAccount = startupAccount,
                 cancellingRestore = cancellingRestore,

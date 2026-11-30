@@ -177,7 +177,8 @@ class HomeRefreshStateTest {
         val public = obj("id" to "open", "visibility" to "public", "content" to "受付を開始")
         val privatePost = obj("id" to "private", "visibility" to "followers", "content" to "非公開")
         val version = cache.invalidate()
-        cache.replace(version, "home", listOf(public, privatePost))
+        val tooLarge = obj("id" to "too-large", "visibility" to "public", "content" to "a".repeat(96_000))
+        cache.replace(version, "home", listOf(privatePost, tooLarge, public))
         val response = CompletableDeferred<Unit>()
         val http = HttpClient(MockEngine) {
             engine {
@@ -219,6 +220,26 @@ class HomeRefreshStateTest {
                 "posts" to JsonArray(listOf(public, excluded))).toString()
             assertEquals(listOf(public), readStartupHome("home", raw).posts)
         }
+    }
+
+    @Test
+    fun startupCacheDoesNotExpirePostsButRestrictsOldSignedPreviews() {
+        val post = obj("id" to "public", "visibility" to "public")
+        val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
+        fun snapshot(age: Long) = obj(
+            "timeline" to "home", "time" to now - age, "posts" to JsonArray(listOf(post)),
+        ).toString()
+
+        val recent = readStartupHome("home", snapshot(60_000))
+        assertEquals(listOf(post), recent.posts)
+        assertTrue(recent.allowSignedPreviews)
+
+        val yesterday = readStartupHome("home", snapshot(12 * 60 * 60 * 1000L))
+        assertEquals(listOf(post), yesterday.posts)
+        assertFalse(yesterday.allowSignedPreviews)
+        val lastMonth = readStartupHome("home", snapshot(30 * 24 * 60 * 60 * 1000L))
+        assertEquals(listOf(post), lastMonth.posts)
+        assertFalse(lastMonth.allowSignedPreviews)
     }
 
     private class TestPlatform : Platform {

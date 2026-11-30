@@ -53,12 +53,14 @@ internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageB
     return session.cachedImageBitmap("", signedAttachment = true, cacheKey = "$id:original")
 }
 
-internal suspend fun cachedStartupImage(base: String, cache: AndroidImageCache, media: TimelineMedia): ImageBitmap? =
+internal suspend fun cachedStartupImage(
+    base: String, cache: AndroidImageCache, media: TimelineMedia, allowSignedPreviews: Boolean,
+): ImageBitmap? =
     withContext(Dispatchers.IO) {
         fun decode(bytes: ByteArray) = runCatching {
             decodeOrientedBitmap(bytes, maxEdge = 1024).asImageBitmap()
         }.getOrNull()
-        media.attachmentId?.let { id ->
+        media.attachmentId?.takeIf { allowSignedPreviews }?.let { id ->
             for (variant in listOf("thumbnail", "original")) {
                 cache.cachedAttachmentPreview("$id:$variant")?.let(::decode)?.let { return@withContext it }
             }
