@@ -37,33 +37,72 @@ pub fn render_linked(
     profiles: &zoo2_client_core::store::AccountProfiles,
     short: &std::collections::HashMap<String, String>,
 ) -> Vec<Line<'static>> {
-    let parsed = core_mfm::parse_with_accounts(content, me, profiles);
-    let mut rendered = Vec::with_capacity(parsed.len());
-    for group in parsed.chunk_by(|left, right| left.code_block == right.code_block) {
-        if let Some(block) = &group[0].code_block
-            && let Some(highlighted) = highlight_block(group, &block.language)
-        {
-            rendered.extend(highlighted);
-        } else {
-            rendered.extend(group.iter().map(|line| {
-                Line::from_iter(line.spans.iter().map(|span| {
-                    let label = span
-                        .href
-                        .as_ref()
-                        .filter(|_| span.bare)
-                        .and_then(|href| short.get(href));
-                    Span::styled(
-                        label.unwrap_or(&span.content).clone(),
-                        to_ratatui_style(span.style),
-                    )
-                }))
-            }));
+    let mut lines = Vec::new();
+    for block in append_linked(&mut lines, content, me, profiles, short) {
+        if let Some(highlighted) = block.highlight(false) {
+            lines.splice(block.start..block.start + block.lines.len(), highlighted);
         }
     }
-    rendered
+    lines
 }
 
-fn highlight_block(lines: &[core_mfm::Line], language: &str) -> Option<Vec<Line<'static>>> {
+pub(crate) struct DeferredCode {
+    pub start: usize,
+    pub lines: Vec<core_mfm::Line>,
+}
+
+impl DeferredCode {
+    pub fn highlight(&self, cache: bool) -> Option<Vec<Line<'static>>> {
+        let language = &self.lines.first()?.code_block.as_ref()?.language;
+        highlight_block(&self.lines, language, cache)
+    }
+}
+
+/// Append ordinary styled lines and record the fenced blocks for later highlighting.
+pub(crate) fn append_linked(
+    lines: &mut Vec<Line<'static>>,
+    content: &str,
+    me: Option<&str>,
+    profiles: &zoo2_client_core::store::AccountProfiles,
+    short: &std::collections::HashMap<String, String>,
+) -> Vec<DeferredCode> {
+    let parsed = core_mfm::parse_with_accounts(content, me, profiles);
+    let mut deferred = Vec::new();
+    for group in parsed.chunk_by(|left, right| left.code_block == right.code_block) {
+        if group[0].code_block.is_some()
+            && group
+                .iter()
+                .map(|line| line.spans[0].content.len() + 1)
+                .sum::<usize>()
+                <= 8192
+        {
+            deferred.push(DeferredCode {
+                start: lines.len(),
+                lines: group.to_vec(),
+            });
+        }
+        lines.extend(group.iter().map(|line| {
+            Line::from_iter(line.spans.iter().map(|span| {
+                let label = span
+                    .href
+                    .as_ref()
+                    .filter(|_| span.bare)
+                    .and_then(|href| short.get(href));
+                Span::styled(
+                    label.unwrap_or(&span.content).clone(),
+                    to_ratatui_style(span.style),
+                )
+            }))
+        }));
+    }
+    deferred
+}
+
+fn highlight_block(
+    lines: &[core_mfm::Line],
+    language: &str,
+    cache: bool,
+) -> Option<Vec<Line<'static>>> {
     static SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_no_newlines);
     static THEMES: LazyLock<EmbeddedLazyThemeSet> = LazyLock::new(two_face::theme::extra);
     type Key = (String, Vec<String>);
@@ -73,13 +112,6 @@ fn highlight_block(lines: &[core_mfm::Line], language: &str) -> Option<Vec<Line<
     static CACHE: LazyLock<Mutex<HighlightCache>> =
         LazyLock::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(64).unwrap())));
 
-    let byte_count = lines
-        .iter()
-        .map(|line| line.spans.first().map_or(0, |span| span.content.len() + 1))
-        .sum::<usize>();
-    if byte_count > 8192 {
-        return None;
-    }
     let key = (
         language.to_owned(),
         lines
@@ -87,7 +119,7 @@ fn highlight_block(lines: &[core_mfm::Line], language: &str) -> Option<Vec<Line<
             .map(|line| line.spans.first().map(|span| span.content.clone()))
             .collect::<Option<Vec<_>>>()?,
     );
-    if let Some(cached) = CACHE.lock().unwrap().get(&key) {
+    if cache && let Some(cached) = CACHE.lock().unwrap().get(&key) {
         return cached.clone();
     }
 
@@ -111,7 +143,9 @@ fn highlight_block(lines: &[core_mfm::Line], language: &str) -> Option<Vec<Line<
             })
             .collect()
     })();
-    CACHE.lock().unwrap().put(key, highlighted.clone());
+    if cache {
+        CACHE.lock().unwrap().put(key, highlighted.clone());
+    }
     highlighted
 }
 

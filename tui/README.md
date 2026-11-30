@@ -386,6 +386,7 @@ make tui-check
 ## ライセンス
 
 zoo2 TUI (`tui/` 配下) は [MIT License](LICENSE) で配布します。
+コードの色分けに使う構文定義とテーマのライセンスは [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) に収録しています。
 
 カスタム絵文字のリアクションには `:custom_name:` を入力できる。存在確認とエイリアスの解決はバックエンドが行う。画像の登録・編集は共通絵文字サービスの管理画面で行う。
 

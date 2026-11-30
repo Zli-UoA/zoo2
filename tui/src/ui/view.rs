@@ -786,7 +786,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
             .rfind(|(_, range)| range.start < scroll + height)
             .map(|(id, _)| (channel_id.clone(), id.clone()));
     }
-    let visible: Vec<Line> = built.lines.into_iter().skip(scroll).take(height).collect();
+    let visible = built.visible_lines(scroll, height);
     frame.render_widget(Paragraph::new(visible), inner);
 }
 
@@ -953,7 +953,7 @@ fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
         thread.scroll = scroll;
         thread.inner_scroll = inner_scroll;
     }
-    let visible: Vec<Line> = built.lines.into_iter().skip(scroll).take(height).collect();
+    let visible = built.visible_lines(scroll, height);
     frame.render_widget(Paragraph::new(visible), inner);
 }
 

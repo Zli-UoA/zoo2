@@ -47,6 +47,7 @@ extended-description = "ターミナルで zoo2 のチャンネルを読み書�
 assets = [
     ["target/release/zoo2-tui", "usr/bin/", "755"],
     ["README.md", "usr/share/doc/zoo2-tui/README.md", "644"],
+    ["THIRD-PARTY-LICENSES.md", "usr/share/doc/zoo2-tui/THIRD-PARTY-LICENSES.md", "644"],
 ]
 license-file = ["LICENSE", "0"]
 copyright = "2026 Zli-UoA"
@@ -57,6 +58,7 @@ assets = [
     { source = "target/release/zoo2-tui", dest = "/usr/bin/zoo2-tui", mode = "755" },
     { source = "README.md", dest = "/usr/share/doc/zoo2-tui/README.md", mode = "644", doc = true },
     { source = "LICENSE", dest = "/usr/share/licenses/zoo2-tui/LICENSE", mode = "644", doc = true },
+    { source = "THIRD-PARTY-LICENSES.md", dest = "/usr/share/licenses/zoo2-tui/THIRD-PARTY-LICENSES.md", mode = "644", doc = true },
 ]
 
 [dev-dependencies]
