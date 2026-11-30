@@ -1056,6 +1056,55 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun homePostExplainsHowToSendWhileFederationIsUnconfirmed() {
+        var pending by mutableStateOf(true)
+        ui.setContent {
+            val screen = AndroidScreen.NewPost(
+                InputState("展示のご案内", canSend = !pending),
+                emptyList(), false, federate = pending, federationPending = pending,
+            )
+            AndroidScreens(screen, false, true, language = "ja", dispatch = { action ->
+                if (action == AndroidUiAction.OpenSetting("toggle-federation")) pending = false
+            }) { _, _ -> }
+        }
+        val notice = ui.onNodeWithText("配信をオフにすると投稿できます。", substring = true)
+        notice.assertIsDisplayed()
+        ui.onNodeWithText("投稿").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("ActivityPub で配信").performClick()
+        notice.assertDoesNotExist()
+        ui.onNodeWithText("投稿").assertIsEnabled()
+    }
+
+    @Test
+    fun homePostChannelSelection() {
+        var dark by mutableStateOf(false)
+        var channelId by mutableStateOf<String?>("general")
+        ui.setContent {
+            val screen = AndroidScreen.NewPost(
+                InputState("展示のご案内を共有します。", canSend = true),
+                emptyList(), false, visibility = "public", federate = true,
+                channels = listOf(SelectionItem("general", "雑談"), SelectionItem("events", "イベント")),
+                channelId = channelId,
+            )
+            AndroidScreens(screen, dark, true, language = "ja", dispatch = { action ->
+                if (action is AndroidUiAction.SelectPostChannel) channelId = action.id
+            }) { _, _ -> }
+        }
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night; channelId = "general" }
+            val theme = if (night) "dark" else "light"
+            val selector = ui.onNodeWithText("雑談")
+            selector.assertIsDisplayed()
+            capture("post-compose-channel-$theme")
+            selector.performClick()
+            ui.onNodeWithText("#イベント").assertIsDisplayed()
+            captureMenu("post-compose-channel-menu-$theme")
+            ui.onNodeWithText("#イベント").performClick()
+            ui.onNodeWithText("イベント").assertIsDisplayed()
+        }
+    }
+
+    @Test
     fun imageDescriptionStaysWithItsAttachment() {
         var description by mutableStateOf("")
         var sensitive by mutableStateOf(false)

@@ -997,6 +997,7 @@
     "postOptions": "投稿設定",
     "federationOn": "連合あり",
     "federationOff": "連合なし",
+    "federationPending": "ActivityPubの利用可否を確認できていません。配信をオフにすると投稿できます。",
     "localAudienceHint": {
       "public": "Zoo内のHome・ローカルタイムラインに表示します。外部には配送しません。",
       "unlisted": "ローカルタイムラインには載せず、自分のHomeに表示します。外部には配送しません。",

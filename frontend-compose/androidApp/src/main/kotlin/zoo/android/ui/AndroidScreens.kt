@@ -243,7 +243,9 @@ internal sealed interface AndroidScreen {
         val accountLoadFailed: Boolean = false, val followBusy: Boolean = false,
     ) : AndroidScreen
     data class NewPost(val input: InputState, val recent: List<RecentPhoto>, val showPhotos: Boolean,
-        val visibility: String? = null, val attached: List<RecentPhoto> = emptyList(), val federate: Boolean? = null, val quoting: TimelineItem? = null) : AndroidScreen
+        val visibility: String? = null, val attached: List<RecentPhoto> = emptyList(), val federate: Boolean? = null, val quoting: TimelineItem? = null,
+        val channels: List<SelectionItem> = emptyList(), val channelId: String? = null,
+        val channelPending: Boolean = false, val federationPending: Boolean = false) : AndroidScreen
     data class SignIn(val restoring: Boolean) : AndroidScreen
     data class Call(val caller: String, val incoming: Boolean, val active: Boolean = false,
         val muted: Boolean = false, val speaker: Boolean = false, val avatar: ImageBitmap? = null,
@@ -310,6 +312,7 @@ internal sealed interface AndroidUiAction {
     data object LoadOlderMessages : AndroidUiAction
     data class SelectTimeline(val id: String) : AndroidUiAction
     data class SelectPostVisibility(val id: String) : AndroidUiAction
+    data class SelectPostChannel(val id: String?) : AndroidUiAction
     data object StartCall : AndroidUiAction
     data object MuteCall : AndroidUiAction
     data object SpeakerCall : AndroidUiAction

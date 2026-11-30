@@ -40,6 +40,7 @@ import zoo.Row
 import zoo.flag
 import zoo.obj
 import zoo.phone.PhoneMedia
+import zoo.phone.SFU_AUDIO_READY
 import zoo.text
 import kotlin.coroutines.resume
 import kotlin.math.round
@@ -55,6 +56,8 @@ internal class NativePhoneMedia(
         val sender: RtpSender,
         val candidates: MutableList<IceCandidate>,
     ) {
+        var sfuReceiveReady = false
+        var remoteSfuReceiveReady = false
         var quality: Job? = null
         var answer: Pair<String, String>? = null
     }
@@ -248,9 +251,15 @@ internal class NativePhoneMedia(
             }
             "signal" -> {
                 val id = data.text("from_session_id")
-                if (sfu != null || id.isEmpty() || id == session || id in left) return
+                if (id.isEmpty() || id == session || id in left) return
                 val signal = data["signal"] as? JsonObject ?: return
-                receiveSignal(id, signal)
+                if (signal.text("type") == SFU_AUDIO_READY) {
+                    val peer = peers[id] ?: return
+                    peer.remoteSfuReceiveReady = true
+                    finishMeshHandoff(id, peer)
+                } else if (sfu == null) {
+                    receiveSignal(id, signal)
+                }
             }
         }
     }
@@ -266,9 +275,26 @@ internal class NativePhoneMedia(
                 event("connected", obj())
                 if (needsAudioMonitor) watchRemoteAudio()
             },
-            remoteReady = { id -> peers.remove(id)?.let(::closePeer) },
+            remoteReady = ::switchPeerPlaybackToSfu,
         )
         latestSfuTracks?.let { sfu?.updateTracks(it) }
+    }
+
+    private fun switchPeerPlaybackToSfu(id: String) {
+        val peer = peers[id] ?: return
+        if (peer.sfuReceiveReady) return
+        peer.sfuReceiveReady = true
+        for (receiver in peer.connection.receivers) {
+            (receiver.track() as? AudioTrack)?.setEnabled(false)
+        }
+        signal(id, obj("type" to SFU_AUDIO_READY))
+        finishMeshHandoff(id, peer)
+    }
+
+    private fun finishMeshHandoff(id: String, peer: Peer) {
+        if (!peer.sfuReceiveReady || !peer.remoteSfuReceiveReady) return
+        peers.remove(id)
+        closePeer(peer)
     }
 
     private fun watchRemoteAudio() = scope.launch {
@@ -278,7 +304,7 @@ internal class NativePhoneMedia(
             val server = sfu?.takeIf { it.isActive }
             val sfuLevel = server?.connection?.remoteAudioLevel() ?: 0.0
             val meshLevel = peers.entries.toList().maxOfOrNull { (id, peer) ->
-                if (peers[id] !== peer || (peerUserId.isNotEmpty() && members[id] != peerUserId)) 0.0
+                if (peers[id] !== peer || peer.sfuReceiveReady || (peerUserId.isNotEmpty() && members[id] != peerUserId)) 0.0
                 else peer.connection.remoteAudioLevel()
             } ?: 0.0
             val rounded = round(maxOf(sfuLevel, meshLevel) * 100) / 100

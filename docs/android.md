@@ -25,7 +25,9 @@ adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
 Android ターゲットは `zoo.android=true` で明示的に有効にします。
-フォントはチェックサムを固定して取得・生成し、翻訳辞書は
+日本語は Android のロケール別フォントを使います。標準絵文字は端末のフォントで表示し、
+対応するフォントプロバイダがある端末では Compose の EmojiCompat がダウンロードした絵文字で表示を補います。
+同梱フォントはチェックサムを固定して取得し、翻訳辞書は
 `frontend/src/lib/i18n/locales` から、翻訳辞書のライセンス表記は
 `frontend/public/licenses`（`ko-kp-dictionary.txt`・`cc-by-sa-2.0-kr.txt`）からビルド時に APK の assets へ取り込みます。
 CI Android はビルド・テスト・lint を実行し、debug APK を artifact に保存します。
@@ -273,11 +275,11 @@ production の `backend.yaml` の `env` にあり、Android の client ID（`129
 端末の再起動などで Shizuku が停止した場合は、再び起動してください。
 自動更新の有効化だけで Shizuku の権限を自動取得することはありません。
 
-- main に Android に関係する変更（`frontend-compose/**`、文言、アイコンなど。CI Android の
-  `push` の `paths` と同じ）が入るたびに、テスト・lint 後に固定鍵で署名した release APK を
-  ビルドし、GitHub Releases の開発版 `android-main` へ配布します。TUI など Android に関係しない
-  変更では、ビルドも配布も動きません。初回配布は main の CI Android を
-  `workflow_dispatch` で手動実行しても作成できます。
+- main への push で CI Android が起動する条件は、ワークフローの `push.paths` に定義します。
+  署名済み release APK を GitHub Releases の `android-main` へ配布するのは、その差分が
+  [APK の公開対象パス](../.github/scripts/android-release-paths.mjs) に一致し、テストと lint が通った場合です。
+  単独ビューアや通話テストだけの変更では CI を実行し、APK の配布はスキップします。
+  main の CI Android を `workflow_dispatch` で手動実行して配布することもできます。
 - APK は `zoo-android-main-<commit SHA>.apk`、更新情報は `update.json` です。
   更新情報には実際のビルドのコミット・バージョン・サイズ・SHA-256 が入ります。
   `android-main` タグ自体は初回作成時のコミットを指す固定の配布チャンネルです。
@@ -387,10 +389,9 @@ Home・投稿詳細・返信元・公開プロフィールは `HomePostContent` 
 
 ## 添付ファイルのプレビュー
 
-通常の添付とAPub投稿から、PDF・動画・音声・メール・Office文書・ZIP内のファイルをアプリ内で閲覧できます。
-Webと同じ部品をAPKへ同梱します。Androidのビルド前に `pnpm --dir frontend install --frozen-lockfile` を実行してください。
-対応形式、読み込み上限、同梱の手順は [media-previews.md](media-previews.md) を参照してください。
-配布前にはAPI 26・35でPDFのページ送り、動画・音声の操作、EML・MSG、メール内添付の保存、閉じる・画面回転・アカウント切替時の取得終了を確認してください。
+チャットの添付ファイルは「開く」で Android の対応アプリに渡します。暗号化添付は復号と整合性確認を済ませてから渡します。「保存」では保存先を選べます。タイムラインの画像・動画はアプリ内で表示します。
+
+配布前には API 26・35 で通常・暗号化添付を開く操作、対応アプリがない場合のエラー、保存、タイムラインの画像・動画を確認してください。旧ビューアの単独検証は `pnpm --dir frontend test:media-preview-bundle` で実行できます。詳細は [media-previews.md](media-previews.md) を参照してください。
 
 
 ## Android のレイアウト調整

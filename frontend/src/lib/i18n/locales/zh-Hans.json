@@ -997,6 +997,7 @@
     "postOptions": "发布设置",
     "federationOn": "开启联合",
     "federationOff": "关闭联合",
+    "federationPending": "尚未确认 ActivityPub 是否可用。关闭联邦发布后即可发帖。",
     "localAudienceHint": {
       "public": "在 Zoo 首页和本地时间线显示，不发送到其他服务器。",
       "unlisted": "仅在自己的首页显示，不列入本地时间线，也不发送到其他服务器。",
