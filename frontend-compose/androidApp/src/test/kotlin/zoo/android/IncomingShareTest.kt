@@ -75,6 +75,25 @@ class IncomingShareTest {
         assertTrue(app.cachedShareDestinations(account, "ja").all { it.channels.isEmpty() })
     }
 
+    @Config(sdk = [26])
+    @Test fun shareDestinationsRecoverFromAnInterruptedCacheWrite() {
+        val account = ShareAccount("https://zoo.example", "me")
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val directory = accountCacheDirectory(app, account.server, account.userId)
+        val cache = AccountCache(directory)
+        cache.write(shapeCacheKey(config, "channels"), JsonArray(listOf(
+            obj("id" to "dev", "channel_name" to "開発"),
+        )).toString())
+        val channelFile = directory.listFiles()!!.single()
+        assertTrue(channelFile.renameTo(java.io.File(channelFile.path + ".bak")))
+        channelFile.writeText("[")
+        cache.write(shapeCacheKey(config, "channel_users"), JsonArray(listOf(
+            obj("channel_id" to "dev", "user_id" to account.userId),
+        )).toString())
+
+        assertEquals(listOf("dev"), app.cachedShareDestinations(account, "ja").flatMap { it.channels }.map { it.id })
+    }
+
     @Config(sdk = [26, 28])
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun olderAndroidDecodesASharedPreviewWithinTheThumbnailBudget() {

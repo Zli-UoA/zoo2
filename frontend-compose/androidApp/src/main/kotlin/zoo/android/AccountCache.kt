@@ -6,6 +6,12 @@ import java.security.MessageDigest
 
 /** Serialize readers, writers and logout, including work already dispatched to the IO pool. */
 internal class AccountCache(private val directory: File, private val maxEntries: Int? = null) {
+    private companion object {
+        // Bound the number of locks while sharing one across instances for a directory.
+        val directoryLocks = Array(64) { Any() }
+    }
+
+    private val lock = directoryLocks[(directory.absoluteFile.normalize().hashCode() and Int.MAX_VALUE) % directoryLocks.size]
     private var closed = false
 
     private fun file(key: String): AtomicFile {
@@ -14,28 +20,19 @@ internal class AccountCache(private val directory: File, private val maxEntries:
         return AtomicFile(File(directory, name))
     }
 
-    @Synchronized
-    fun read(key: String): String? {
-        if (closed) return null
+    fun read(key: String): String? = synchronized(lock) {
+        if (closed) return@synchronized null
         val file = file(key)
         // openRead also recovers an interrupted atomic write.
-        return try {
+        try {
             file.openRead().bufferedReader(Charsets.UTF_8).use { it.readText() }
         } catch (_: java.io.FileNotFoundException) {
             null
         }
     }
 
-    /** Read the committed file without recovering it while another cache instance may be writing. */
-    fun readCommitted(key: String): String? = try {
-        file(key).baseFile.readText(Charsets.UTF_8)
-    } catch (_: java.io.FileNotFoundException) {
-        null
-    }
-
-    @Synchronized
-    fun write(key: String, value: String) {
-        if (closed) return
+    fun write(key: String, value: String): Unit = synchronized(lock) {
+        if (closed) return@synchronized
         check(directory.isDirectory || directory.mkdirs()) { "Cannot create account cache" }
         val file = file(key)
         val stream = file.startWrite()
@@ -54,14 +51,12 @@ internal class AccountCache(private val directory: File, private val maxEntries:
         }
     }
 
-    @Synchronized
-    fun delete(key: String) {
-        if (closed) return
+    fun delete(key: String): Unit = synchronized(lock) {
+        if (closed) return@synchronized
         file(key).delete()
     }
 
-    @Synchronized
-    fun clear() {
+    fun clear(): Unit = synchronized(lock) {
         closed = true
         directory.deleteRecursively()
     }

@@ -75,7 +75,7 @@ internal fun Context.cachedShareDestinations(account: ShareAccount, locale: Stri
     val config = Config(account.server, "/api/shapes", account.userId, false)
     val cache = AccountCache(accountCacheDirectory(this, account.server, account.userId))
     fun rows(name: String): List<Row> = try {
-        cache.readCommitted(shapeCacheKey(config, name))?.let { raw ->
+        cache.read(shapeCacheKey(config, name))?.let { raw ->
             json.parseToJsonElement(raw).jsonArray.map { it.jsonObject }
         }.orEmpty()
     } catch (_: Exception) {
