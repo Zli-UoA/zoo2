@@ -164,6 +164,33 @@ jobs:
       - name: Build, test and lint Android
         working-directory: frontend-compose
         run: ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :assembleDebugAndroidTest :androidApp:assembleDebugAndroidTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest
+      - name: Build a test-signed release APK for the WebRTC JNI test
+        working-directory: frontend-compose
+        run: |
+          # AGP generated this key when building the debug instrumentation APK.
+          ZOO_ANDROID_KEYSTORE="$HOME/.android/debug.keystore" \
+          ZOO_ANDROID_STORE_PASSWORD=android ZOO_ANDROID_KEY_ALIAS=androiddebugkey \
+          ZOO_ANDROID_KEY_PASSWORD=android \
+            ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true :androidApp:assembleRelease
+      - name: Test WebRTC JNI against the R8-shrunk APK
+        working-directory: frontend-compose
+        timeout-minutes: 12
+        run: |
+          image="system-images;android-35;default;x86_64"
+          sdkmanager "emulator" "$image"
+          sudo chmod a+rw /dev/kvm
+          echo no | avdmanager create avd --force --name zoo-jni-ci --package "$image"
+          "$ANDROID_HOME/emulator/emulator" -avd zoo-jni-ci -no-window -no-snapshot \
+            -no-audio -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/zoo-jni-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'status=$?; if [ "$status" -ne 0 ]; then tail -100 "$RUNNER_TEMP/zoo-jni-emulator.log"; adb logcat -b crash -d || true; fi; adb emu kill || kill "$emulator_pid" 2>/dev/null || true; exit "$status"' EXIT
+          timeout 180 adb wait-for-device
+          timeout 180 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
+          adb install androidApp/build/outputs/apk/release/androidApp-release.apk
+          adb install androidApp/build/outputs/apk/androidTest/debug/androidApp-debug-androidTest.apk
+          adb shell am instrument -w -e class zoo.android.phone.WebRtcJniTest \
+            works.zli.zoo.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/zoo-jni-test.log"
+          grep -Fx 'OK (1 test)' "$RUNNER_TEMP/zoo-jni-test.log"
       - name: Install Chromium for the standalone media viewer test
         if: needs.test-selection.outputs.androidMedia == 'true'
         run: pnpm --dir frontend exec playwright install --with-deps chromium
