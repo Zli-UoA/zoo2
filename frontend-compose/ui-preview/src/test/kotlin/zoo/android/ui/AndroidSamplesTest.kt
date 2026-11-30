@@ -1594,6 +1594,28 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun cachedShareDestinationCanBeSelectedAndCanceledDuringRestoration() {
+        var choice by mutableStateOf<String?>(null)
+        var canceled by mutableStateOf(false)
+        ui.setContent {
+            RestorationPage(false, "ログインを復元しています", null)
+            if (!canceled) {
+                ShareDestinationSheet(
+                    "展示会場はこちらです。", 0,
+                    listOf(ChannelSection("参加中", listOf(ChannelItem("gallery", "展示準備")))),
+                    AndroidColors(false), busy = choice != null, error = null, cancel = { canceled = true },
+                    allowCancelWhileBusy = true,
+                    select = { choice = it },
+                )
+            }
+        }
+        ui.onNodeWithText("展示準備").performClick()
+        ui.runOnIdle { assertEquals("gallery", choice) }
+        ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.onNodeWithTag("share-targets").assertDoesNotExist()
+    }
+
+    @Test
     fun shareSearchStaysAvailableAtTheEndOfALargeList() {
         val sections = listOf(
             ChannelSection("参加中", (1..120).map { ChannelItem("c$it", listOf("お知らせ", "会場設営", "受付", "広報", "作品搬入").getOrNull(it - 1) ?: "展示チーム $it") }),

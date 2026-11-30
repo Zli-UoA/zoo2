@@ -5,7 +5,10 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
@@ -63,7 +66,22 @@ internal class ConnectedScreenState(
     /** 暗号化した添付として上げる下書き（[channelFiles] のキー）。 */
     private val encryptedFileKeys = mutableSetOf<String>()
 
-    suspend fun receiveShare(share: IncomingShare, channelId: String?): String? {
+    suspend fun receiveShare(share: IncomingShare, channelId: String?, verifyDestination: Boolean): String? {
+        if (verifyDestination && channelId != null) {
+            val (channels, members) = withTimeoutOrNull(10_000) {
+                combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows, ::Pair)
+                    .first { (channels, members) -> channels != null && members != null }
+            } ?: return "共有先を確認できませんでした。もう一度お試しください"
+            val channel = channels.orEmpty().firstOrNull { it.text("id") == channelId }
+            if (channel == null || !shareChannelAvailable(channel, members.orEmpty(), app.config.userId)) {
+                return "この共有先は利用できません"
+            }
+            if (share.images.isNotEmpty()) {
+                val records = app.encryptionRecords().first { it != EncryptionRecords.Loading }
+                if (records != EncryptionRecords.Loaded) return app.t("common.writeError")
+                if (channel.flag("encrypted")) app.rememberEncryptedChannel(channelId)
+            }
+        }
         val files = if (share.images.isEmpty()) null else platform.registerFiles(share.images)
         if (files != null) {
             val attachments = if (channelId == null) postFiles else attachmentDrafts(channelId, channelId)
@@ -848,29 +866,10 @@ internal class ConnectedScreenState(
         }))
     }
 
-    fun channelSections(channels: List<Row>, users: Map<String, Row>, members: List<Row>): List<ChannelSection> {
-        val joined = members.filter { it.text("user_id") == app.config.userId }.map { it.text("channel_id") }.toSet()
-        val active = channels.filter {
-            it.text("id") in joined && !it.present("deleted_at") && !it.present("archive_at")
-        }.sortedWith { left, right ->
-            compareLocaleText(left.text("channel_name"), right.text("channel_name"), app.env.locale)
+    fun channelSections(channels: List<Row>, users: Map<String, Row>, members: List<Row>): List<ChannelSection> =
+        channelSections(channels, users, members, app.config.userId, app.env.locale, pins) {
+            app.channelReadPositions[it]?.hasUnread == true
         }
-        val peersByChannel = members.filter { it.text("user_id") != app.config.userId }.groupBy { it.text("channel_id") }
-        fun item(row: Row): ChannelItem {
-            val id = row.text("id")
-            val peer = if (row.flag("is_dm")) peersByChannel[id]?.singleOrNull()?.let { users[it.text("user_id")] } else null
-            val userName = peer?.let(::author)?.takeIf { it.isNotBlank() }
-            return ChannelItem(id, userName ?: row.text("channel_name"), app.channelReadPositions[id]?.hasUnread == true, userName != null, direct = row.flag("is_dm"),
-                handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") })
-        }
-        val activeById = active.associateBy { it.text("id") }
-        val unpinned = active.filterNot { it.text("id") in pins }
-        return listOf(
-            ChannelSection("ピン留め", pins.mapNotNull(activeById::get).map(::item)),
-            ChannelSection("参加中", unpinned.filterNot { it.flag("is_dm") }.map(::item)),
-            ChannelSection("ダイレクトメッセージ", unpinned.filter { it.flag("is_dm") }.map(::item)),
-        )
-    }
 
     private val searchPreviewLinks = SearchPreviewLinks()
 

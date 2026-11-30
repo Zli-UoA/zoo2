@@ -26,6 +26,13 @@ internal class AccountCache(private val directory: File, private val maxEntries:
         }
     }
 
+    /** Read the committed file without recovering it while another cache instance may be writing. */
+    fun readCommitted(key: String): String? = try {
+        file(key).baseFile.readText(Charsets.UTF_8)
+    } catch (_: java.io.FileNotFoundException) {
+        null
+    }
+
     @Synchronized
     fun write(key: String, value: String) {
         if (closed) return

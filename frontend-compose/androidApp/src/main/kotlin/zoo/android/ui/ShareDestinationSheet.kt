@@ -26,7 +26,7 @@ private enum class ShareScope(val label: String) { All("すべて"), Channels("�
 @Composable
 internal fun ShareDestinationSheet(
     text: String, imageCount: Int, sections: List<ChannelSection>, colors: AndroidColors, busy: Boolean, error: String?,
-    cancel: () -> Unit, preview: @Composable () -> Unit = {}, select: (String?) -> Unit,
+    cancel: () -> Unit, preview: @Composable () -> Unit = {}, allowCancelWhileBusy: Boolean = false, select: (String?) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val searchable = sections.sumOf { it.channels.size } > 6
@@ -43,14 +43,15 @@ internal fun ShareDestinationSheet(
         }) }.filter { it.channels.isNotEmpty() }
     }
     val list = rememberLazyListState()
-    ActionSheet(colors, { if (!busy) cancel() }, skipPartial = true) {
+    val canCancel = !busy || allowCancelWhileBusy
+    ActionSheet(colors, { if (canCancel) cancel() }, skipPartial = true) {
         LazyColumn(Modifier.fillMaxWidth().then(if (searchable) Modifier.fillMaxHeight() else Modifier)
             .imePadding().testTag("share-targets"), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("共有先", Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.emphasis, fontSize = 22.sp)
-                        UiIconButton(UiIcon.Close, "閉じる", colors.secondary, cancel, enabled = !busy, modifier = Modifier.size(36.dp))
+                        UiIconButton(UiIcon.Close, "閉じる", colors.secondary, cancel, enabled = canCancel, modifier = Modifier.size(36.dp))
                     }
                     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)
                         .background(colors.inputSurface, RoundedCornerShape(12.dp)).padding(12.dp),
