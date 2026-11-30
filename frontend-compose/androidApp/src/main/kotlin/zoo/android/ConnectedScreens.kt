@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -44,7 +45,6 @@ import zoo.android.phone.rememberCallImage
 /** 窓の外の対象まで古い方へ広げる、1 ページずつの読み込みの上限。 */
 private const val MAX_FOCUS_PAGES = 20
 private const val MAX_FOCUS_FAILURES = 3
-private const val MAX_UNREAD_PAGES = 20
 
 @Composable
 internal fun ConnectedScreens(
@@ -75,6 +75,7 @@ internal fun ConnectedScreens(
     val state = remember(session) { ConnectedScreenState(session, platform, phone) }
     val pageState = key(session.config.apiBaseUrl, session.config.userId) { rememberSaveableStateHolder() }
     DisposableEffect(state) { onDispose { state.close() } }
+    LaunchedEffect(state) { state.restorePostSettings() }
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }
     val channelLinks = rememberChannelLinks(session, platform, state::workspaceEmojiIndex, state::setLinkEmojiDemand, openChannelLink)
     val env = platform.env
@@ -169,9 +170,23 @@ internal fun ConnectedScreens(
         session.accountProfiles.associateBy { it.text("username") }
     }
     val mentionUsernames = remember(users) { users.map { it.text("user_name") }.toSet() }
-    val posts = state.home.posts.map { state.entry(it, usersById, previewService = previewService) }
+    val posts = state.home.posts.map { state.entry(it, usersById) }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
-    val canPost = env.online && channel != null && member && !channel.present("archive_at")
+    val cachedUnread by remember(messageTable) {
+        messageTable?.unreadHistoryWindow?.map { window ->
+            window?.targetId?.let { window.cursor to it }
+        } ?: MutableStateFlow(null)
+    }.collectAsState(initial = null)
+    var unreadWindowTarget by remember(messageTable, env.path) { mutableStateOf<String?>(null) }
+    var unreadWindowVisit by remember(messageTable, env.path) { mutableStateOf<String?>(null) }
+    fun openUnreadWindow(targetId: String) {
+        unreadWindowVisit = platform.uuid()
+        unreadWindowTarget = targetId
+    }
+    val unreadWindow = if (unreadWindowTarget == null) null
+        else messageTable?.unreadHistoryWindow?.collectAsState()?.value
+    val viewingUnreadWindow = unreadWindowTarget != null && session.thread == null
+    val canPost = env.online && channel != null && member && !viewingUnreadWindow && !channel.present("archive_at")
     // 暗号ストアが変わったら（解錠、鍵の受信、鍵バックアップの取り込み）、表示中の行を復号し直す。
     val encryption = platform.messageEncryption
     val cryptoChanges by (encryption?.changes ?: remember { kotlinx.coroutines.flow.MutableStateFlow(0L) }).collectAsState()
@@ -189,12 +204,29 @@ internal fun ConnectedScreens(
                     mentionUsernames, allowlist, entry.emoji.keys),
         )
     }
+    val threadFromUnreadWindow = unreadWindowTarget != null && session.thread != null
+    val unreadThreadParent = session.thread?.takeIf { threadFromUnreadWindow }?.let { id ->
+        unreadWindow?.rows?.firstOrNull { it.text("id") == id }
+    }
+    val displayedRows = when {
+        viewingUnreadWindow -> unreadWindow?.rows.orEmpty()
+        unreadThreadParent != null && rows.none { it.text("id") == session.thread } -> rows + unreadThreadParent
+        else -> rows
+    }
+    LaunchedEffect(unreadWindow == null, viewingUnreadWindow) {
+        if (viewingUnreadWindow && unreadWindow == null) unreadWindowTarget = null
+    }
     val ordered = remember(rows) {
         rows.filterNot { it.present("deleted_at") }.sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
     }
+    val displayedOrder = when {
+        viewingUnreadWindow -> displayedRows
+        displayedRows === rows -> ordered
+        else -> ordered + checkNotNull(unreadThreadParent)
+    }
     val decryptedEntries by key(session, channelId) {
-        produceState(emptyMap<Row, DecryptedBody>(), ordered, encryption, cryptoChanges) {
-            value = ordered.filter { it.present("ciphertext") }.associateWith { row ->
+        produceState(emptyMap<Row, DecryptedBody>(), displayedOrder, encryption, cryptoChanges) {
+            value = displayedOrder.filter { it.present("ciphertext") }.associateWith { row ->
                 try { encryption?.decrypt(row) ?: DecryptedBody(notice = "e2ee.sendUnavailable") }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { DecryptedBody(notice = "e2ee.undecryptable.failed") }
@@ -202,16 +234,16 @@ internal fun ConnectedScreens(
         }
     }
     LaunchedEffect(state, rows) { state.forgetSearchPreviews(rows) }
-    val messageEntries = remember(ordered, usersById, encrypted, canPost, decryptedEntries, session.workspaceEmojis, env.locale) {
-        ordered.map { row ->
+    val messageEntries = remember(displayedOrder, usersById, encrypted, canPost, decryptedEntries, session.workspaceEmojis, env.locale) {
+        displayedOrder.map { row ->
             val decrypted = if (row.present("ciphertext"))
                 decryptedEntries[row] ?: DecryptedBody(notice = "common.loading")
             else null
             entry(row, decrypted)
         }
     }
-    val messages = messageEntries.map { state.withLinkCard(it, previewService) }
-    val rowsById = remember(rows) { rows.associateBy { it.text("id") } }
+    val messages = messageEntries.map { state.withLinkCard(it) }
+    val rowsById = remember(displayedRows) { displayedRows.associateBy { it.text("id") } }
     val recipientNotices by (encryption?.recipients ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap()) }).collectAsState()
     val encryptionLines = if (!encrypted || channelId == null) emptyList() else recipientNoticeLines(recipientNotices[channelId],
         { id -> usersById[id]?.let(::author)?.ifBlank { null } ?: id }) { key, args -> session.t(key, *args) }
@@ -224,11 +256,16 @@ internal fun ConnectedScreens(
         currentThread != null && threadDetail.present("thread_archive_at") -> "このスレッドはアーカイブ済みです。"
         else -> null
     })
-    val conversationEntries = rows.filter { it.text("parent_id").isEmpty() }.map { it.text("id") }.toSet()
+    val conversationEntries = displayedRows.filter { it.text("parent_id").isEmpty() }.map { it.text("id") }.toSet()
     val currentReadPosition = session.channelReadPositions[channelId]
     var visitReadPosition by remember(session, channelId) { mutableStateOf<ChannelReadPosition?>(null) }
-    LaunchedEffect(channelId, currentReadPosition) {
-        if (visitReadPosition == null) visitReadPosition = currentReadPosition
+    val readPositionsVerified = session.hasVerifiedReadPositions
+    var visitReadVerified by remember(session, channelId) { mutableStateOf(false) }
+    LaunchedEffect(channelId, currentReadPosition, readPositionsVerified) {
+        if (!visitReadVerified && readPositionsVerified) {
+            visitReadPosition = currentReadPosition
+            visitReadVerified = true
+        }
     }
     val visitRead = visitReadPosition ?: currentReadPosition
     val readBoundary = visitRead?.timestamp
@@ -251,9 +288,7 @@ internal fun ConnectedScreens(
         val cached by messageTable.cachedMainPage.collectAsState()
         cached
     }
-    val visiblePage = if (env.online || mainPage?.loaded == true) mainPage else cachedMainPage
-    var unreadPages by remember(messageTable, generation) { mutableIntStateOf(0) }
-    var unreadHistoryFailed by remember(messageTable, generation, env.online) { mutableStateOf(false) }
+    val visiblePage = mainPage?.takeIf { it.loaded } ?: cachedMainPage
     val firstUnreadInWindow = remember(ordered, readBoundary, session.config.userId) {
         if (readBoundary == null) null else ordered.firstOrNull {
             it.text("parent_id").isEmpty() && it.text("user_id") != session.config.userId &&
@@ -271,37 +306,61 @@ internal fun ConnectedScreens(
         saved.copy(hasUnread = saved.hasUnread || latestOtherTimestamp?.let { it > saved.timestamp } == true)
     } else visitHistoryPosition
     val unreadHistoryOutsideWindow = unreadHistoryOutsideWindow(visiblePage, positionForHistory)
-    val needsUnreadHistory = unreadHistoryOutsideWindow && unreadPages < MAX_UNREAD_PAGES && !unreadHistoryFailed
-    val unreadHistoryIncomplete = unreadHistoryOutsideWindow &&
-        (!needsUnreadHistory || !env.online || focusMessage != null)
+    var unreadWindowRequest by remember(messageTable, env.path) { mutableIntStateOf(0) }
+    var unreadWindowLoading by remember(messageTable, env.path) { mutableStateOf(false) }
+    var openUnreadWhenReady by remember(messageTable, env.path) { mutableStateOf(false) }
+    val unreadCursor = positionForHistory?.cursor
+    var unreadLookupUnavailable by remember(messageTable, unreadCursor) { mutableStateOf(false) }
+    val cachedUnreadTarget = cachedUnread?.takeIf { it.first == positionForHistory?.cursor }?.second
+    val unreadHistoryIncomplete = unreadHistoryOutsideWindow
     val mainPageReady = mainPage?.loaded == true
-    val awaitingInitialRead = env.online && channel?.present("archive_at") != true &&
-        (member || membershipsLoading) && (if (currentReadPosition == null)
-            !session.channelReadPositionsChecked else !mainPageReady)
-    val unreadPositionPending = !unreadPositioned && (awaitingInitialRead ||
-        (env.online && currentThread == null && focusMessage == null && needsUnreadHistory))
+    val historyAvailable = visiblePage?.loaded == true || ordered.isNotEmpty()
+    val awaitingInitialRead = env.online && (member || membershipsLoading) && !visitReadVerified
+    val unreadPositionPending = env.online && !unreadPositioned && (!mainPageReady || awaitingInitialRead)
     val canLoadUnreadHistory = channel != null && currentThread == null && env.online && env.visible &&
-        focusMessage == null && positionForHistory?.hasUnread == true
+        focusMessage == null && unreadHistoryOutsideWindow && !unreadLookupUnavailable
+    var historyRetry by remember(messageTable) { mutableIntStateOf(0) }
+    var slowInitialHistory by remember(messageTable, generation, env.online, env.visible, historyRetry, mainPageReady) { mutableStateOf(false) }
+    LaunchedEffect(messageTable, mainPageReady, env.online, env.visible, generation, historyRetry) {
+        if (messageTable != null && !mainPageReady && env.online && env.visible) {
+            delay(15_000)
+            slowInitialHistory = true
+        }
+    }
+    val memberChannelIds = remember(memberships, session) {
+        memberships.filter { it.text("user_id") == session.config.userId }.map { it.text("channel_id") }.toSet()
+    }
+    val activeHistorySettled = channelId == null || mainPageReady
+    val prefetchReady = env.online && env.visible && activeHistorySettled && session.channelReadPositionsChecked
+    LaunchedEffect(session, channelId, prefetchReady, memberChannelIds) {
+        channelId?.let(session::noteConversationVisit)
+        if (prefetchReady) {
+            delay(1_000)
+            session.prefetchConversations(memberChannelIds)
+        }
+    }
+    val historyFetchFailed = messageSyncFailed || initialMessagePageFailed
+    val shouldRetryHistory = historyFetchFailed || (!mainPageReady && slowInitialHistory)
+    val shouldSettleUnread = !unreadPositioned && !unreadPositionPending && visitReadVerified
     val waitingForTarget = focusMessage != null && rows.none { it.text("id") == focusMessage }
     val loadingDetail = when {
-        !env.online || (mainPageReady && !unreadPositionPending && !waitingForTarget) -> null
+        !env.online || ((historyAvailable || mainPageReady) && !waitingForTarget) -> null
         messageSyncFailed -> session.t("threads.loadingDetails.syncError")
         !initialMessageSyncReady -> session.t("threads.loadingDetails.sync")
         initialMessagePageFailed -> session.t("threads.loadingDetails.pageRetry")
         !mainPageReady -> session.t("threads.loadingDetails.messages")
         waitingForTarget -> session.t("threads.loadingDetails.position")
         awaitingInitialRead -> session.t("threads.loadingDetails.readPosition")
-        needsUnreadHistory && canLoadUnreadHistory -> session.t("threads.loadingDetails.unread")
         else -> session.t("threads.loadingDetails.position")
     }
-    val unreadId = firstUnreadInWindow.takeUnless {
-        unreadHistoryOutsideWindow(visiblePage, visitHistoryPosition) || awaitingInitialRead
+    val unreadId = if (viewingUnreadWindow) unreadWindow?.targetId else firstUnreadInWindow.takeUnless {
+        unreadHistoryOutsideWindow(visiblePage, visitHistoryPosition)
     }
     val localDay by rememberConversationDay(context)
     val conversationWindow = remember(messages, conversationEntries, rowsById, encrypted, session) {
         withEncryptionBoundary(messages.filter { it.id in conversationEntries }, rowsById, encrypted, session::t)
     }
-    val conversationWithOutgoing = if (channelId != null && currentThread == null)
+    val conversationWithOutgoing = if (channelId != null && currentThread == null && !viewingUnreadWindow)
         state.withOutgoing(channelId, conversationWindow) else conversationWindow
     val conversationMessages = remember(conversationWithOutgoing, unreadId, env.locale, localDay, session) {
         withConversationDividers(
@@ -311,7 +370,8 @@ internal fun ConnectedScreens(
     val focusRow = focusMessage?.let(rowsById::get)
     val focusParent = focusRow?.text("parent_id")
     // Keep a deleted parent's thread readable and prevent replies to it.
-    val deletedRoot = currentThread?.let { rowsById[it]?.present("deleted_at") } == true
+    val deletedRoot = currentThread?.let { rowsById[it]?.present("deleted_at") } == true ||
+        (threadFromUnreadWindow && unreadThreadParent == null)
     LaunchedEffect(focusMessage, focusParent) {
         if (!focusParent.isNullOrBlank()) session.thread = focusParent
     }
@@ -351,12 +411,12 @@ internal fun ConnectedScreens(
         }
     }
     // スレッドの親（窓の外かもしれない）と、返信の最新の 1 ページ。
-    LaunchedEffect(messageTable, currentThread, env.online, env.visible, threadRetry) {
+    LaunchedEffect(messageTable, currentThread, env.online, env.visible, threadRetry, threadFromUnreadWindow) {
         if (!env.online || !env.visible) return@LaunchedEffect
         threadLoadFailed = false
         val table = messageTable ?: return@LaunchedEffect
         val thread = currentThread ?: return@LaunchedEffect
-        if (table.rows.value.none { it.text("id") == thread }) {
+        if (!threadFromUnreadWindow && table.rows.value.none { it.text("id") == thread }) {
             // 親を読み込みながらスレッド画面を表示し、対象行と同様に上限付きで再試行する。
             var found = false
             var tries = 0
@@ -370,7 +430,7 @@ internal fun ConnectedScreens(
             }
         }
         // 親行は、最初のメインのページが画面に反映されるまで rows に入らない。入るのを待ってから返信を取る。
-        table.rows.first { rows -> rows.any { it.text("id") == thread } }
+        if (!threadFromUnreadWindow) table.rows.first { rows -> rows.any { it.text("id") == thread } }
         val replies = PageScope.Replies(thread)
         if (table.pageStates.value[replies]?.loaded != true) table.loadOlder(replies)
     }
@@ -496,6 +556,7 @@ internal fun ConnectedScreens(
                 if (focusParent == currentThread) platform.replace(route)
                 session.thread = null
             }
+            viewingUnreadWindow -> unreadWindowTarget = null
             platform.back() -> Unit
             else -> {
                 background()
@@ -539,7 +600,7 @@ internal fun ConnectedScreens(
             state.people.map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) })
         state.overlay == "profile" -> AndroidScreen.Profile(
             author(profile), profile.text("summary"),
-            state.profilePosts.map { state.entry(it, usersById, previewService = previewService) }, state.followState,
+            state.profilePosts.map { state.entry(it, usersById) }, state.followState,
             handle = profile.text("user_name").takeIf { it.isNotBlank() }?.let { name ->
                 if (remoteProfile && profileHost.isNotBlank()) "@$name@$profileHost" else "@$name"
             },
@@ -593,17 +654,32 @@ internal fun ConnectedScreens(
             state.channelSettings(channel, member, encrypted,
                 channelNotificationLevel(notificationSettings, channel.text("id"))),
             channel.text("id"))
-        state.overlay == "new-post" -> AndroidScreen.NewPost(
-            InputState(state.postDraft, canSend = env.online && !state.saving && state.postFiles.canSend(state.postDraft), selection = state.postSelection),
-            state.recent, state.photosOpen, state.postVisibility,
-            state.postFiles.items.map { RecentPhoto(it.file.text("id"), it.name, it.failed, it.description, it.sensitive) },
-            state.federatePost.takeIf { state.federationAvailable }, quoting = state.quoteDraft,
-        )
+        state.overlay == "new-post" -> {
+            val syncedChannels by session.repo.channels.synchronizedRows.collectAsState()
+            val syncedMembers by session.repo.members.synchronizedRows.collectAsState()
+            val channelRows = syncedChannels ?: channels
+            val memberRows = syncedMembers ?: memberships
+            val postChannels = remember(channelRows, memberRows, session) {
+                homePostChannels(channelRows, memberRows, session.config.userId, session.config.isAdmin)
+            }
+            val channelPending = state.postChannelPending(postChannels, syncedChannels != null && syncedMembers != null)
+            AndroidScreen.NewPost(
+                InputState(state.postDraft, canSend = env.online && !state.saving && state.postSettingsReady &&
+                    !channelPending && !state.federationPending && state.postFiles.canSend(state.postDraft), selection = state.postSelection),
+                state.recent, state.photosOpen, state.postVisibility.takeIf { state.postSettingsReady },
+                state.postFiles.items.map { RecentPhoto(it.file.text("id"), it.name, it.failed, it.description, it.sensitive) },
+                state.federatePost.takeIf { state.postSettingsReady && (state.federationAvailable || state.federationPending) }, quoting = state.quoteDraft,
+                channels = postChannels,
+                channelId = state.postChannelId,
+                channelPending = channelPending,
+                federationPending = state.federationPending,
+            )
+        }
         state.overlay == "edit-entry" -> AndroidScreen.EditEntry(
             InputState(state.editDraft, expanded = true, canSend = env.online && !state.saving && state.editDraft.isNotBlank(),
                 selection = state.editSelection, characterLimit = 40_000), original = state.editing?.item?.body)
         state.overlay == "post" && state.postDetail.isNotEmpty() -> {
-            val entries = state.postDetail.map { state.entry(it, usersById, previewService = previewService) }
+            val entries = state.postDetail.map { state.entry(it, usersById) }
             val root = entries.firstOrNull { it.id == state.openedPostId } ?: entries.first()
             AndroidScreen.Post(root, entries.filter { it.id != root.id }, InputState(state.replyDraft, canSend = env.online && !state.saving && root.postHeader?.audience != null,
                 characterLimit = 1000, selection = state.replySelection, focusRequest = state.replyFocusRequest, lastSend = state.replyLastSend),
@@ -611,7 +687,7 @@ internal fun ConnectedScreens(
         }
         state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed)
         state.overlay in setOf("theme", "language", "notifications", "search-engine", "navigation-cache", "attachment-cache") -> state.settingsDetail(env, notificationOptions)
-        searching -> state.searchScreen(usersById, channels, memberships, previewService)
+        searching -> state.searchScreen(usersById, channels, memberships)
         route == "/home" -> AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             showingSavedHead = state.home.showingSavedHead, loadFailed = state.home.error || state.home.olderError, loading = state.home.loading || state.home.updating, online = env.online)
         route == "/notifications" -> state.inbox.screen(state.followResponses)
@@ -642,18 +718,37 @@ internal fun ConnectedScreens(
         channel != null && currentThread != null -> AndroidScreen.OpeningConversation(
             "thread:$currentThread", session.t("threads.title"), env.online, threadLoadFailed) { threadRetry++ }
         channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), channel.text("channel_name"), channel.text("description"),
-            conversationMessages, state.input(channelId.orEmpty(), canPost,
+            conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
                 users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } }).copy(notices = recipientLines),
-            canCall = channel.flag("is_dm") && member && !encrypted, focusMessage = focusMessage, focusRequest = focusRequest,
-            loadOlder = pageStates[PageScope.Main]?.let { it.hasOlder && !it.loading } == true,
-            historyReady = !env.online || mainPageReady,
+            canCall = channel.flag("is_dm") && member && !encrypted,
+            focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
+            focusRequest = if (viewingUnreadWindow) "unread:$unreadWindowVisit" else focusRequest,
+            historicalWindow = viewingUnreadWindow,
+            unreadJumpLoading = openUnreadWhenReady && unreadWindowLoading,
+            loadOlder = !viewingUnreadWindow && pageStates[PageScope.Main]?.let { it.hasOlder && !it.loading } == true,
+            historyReady = !env.online || mainPageReady || historyAvailable,
             loadingDetail = loadingDetail,
             unreadPositionPending = unreadPositionPending,
+            showPendingHistory = historyAvailable || historyFetchFailed || slowInitialHistory,
             unreadHistoryIncomplete = unreadHistoryIncomplete,
-            onUnreadPositioned = onUnreadPositioned.takeIf { env.online && currentReadPosition != null && !unreadPositioned },
-            onReadThrough = onReadThrough.takeIf { unreadPositioned },
+            unreadJumpOffline = unreadHistoryIncomplete && !env.online && !viewingUnreadWindow &&
+                cachedUnreadTarget == null && !unreadLookupUnavailable,
+            jumpToUnread = if (!viewingUnreadWindow && ((unreadHistoryIncomplete && cachedUnreadTarget != null) ||
+                (canLoadUnreadHistory && mainPageReady && visitReadVerified))) {
+                {
+                    if (cachedUnreadTarget != null) openUnreadWindow(cachedUnreadTarget)
+                    else {
+                        openUnreadWhenReady = true
+                        if (!unreadWindowLoading) unreadWindowRequest++
+                    }
+                }
+            } else null,
+            onUnreadPositioned = onUnreadPositioned.takeIf { !viewingUnreadWindow && env.online && shouldSettleUnread && currentReadPosition != null },
+            onReadThrough = onReadThrough.takeIf { !viewingUnreadWindow && unreadPositioned },
             retrySync = if (dmSyncDelayed && env.online) {
                 { session.repo.channels.refresh(); session.repo.members.refresh(); dmSyncRetry++ }
+            } else if (env.online && shouldRetryHistory) {
+                { historyRetry++; messageTable?.refresh(reconnect = true); Unit }
             } else null)
         channelId != null && channelsLoading -> AndroidScreen.OpeningConversation(
             "channel:$channelId", session.t("common.loading"), env.online,
@@ -675,19 +770,31 @@ internal fun ConnectedScreens(
         screen is AndroidScreen.Thread -> screen.copy(input = screen.input.copy(notices = screen.input.notices + typingLabel))
         else -> screen
     }
-    val loadUnreadOnConversation = screen is AndroidScreen.Conversation && canLoadUnreadHistory
-    LaunchedEffect(messageTable, generation, positionForHistory, loadUnreadOnConversation) {
-        if (!loadUnreadOnConversation || messageTable == null) return@LaunchedEffect
-        while (unreadPages < MAX_UNREAD_PAGES && !unreadHistoryFailed) {
-            val page = messageTable.pageStates.first { states ->
-                states[PageScope.Main]?.let { it.loaded && !it.loading } == true
-            }.getValue(PageScope.Main)
-            if (!unreadHistoryOutsideWindow(page, positionForHistory)) break
-            if (messageTable.loadOlder(PageScope.Main)) unreadPages++ else unreadHistoryFailed = true
+    val canFetchUnread = screen is AndroidScreen.Conversation && canLoadUnreadHistory &&
+        mainPageReady && visitReadVerified
+    LaunchedEffect(messageTable, canFetchUnread, unreadCursor, unreadWindowRequest) {
+        if (messageTable == null || !canFetchUnread || viewingUnreadWindow) return@LaunchedEffect
+        if (cachedUnreadTarget != null) return@LaunchedEffect
+        unreadWindowLoading = true
+        try {
+            when (val result = kotlinx.coroutines.withTimeoutOrNull(30_000) {
+                messageTable.unreadWindow(unreadCursor, session.config.userId)
+            }) {
+                UnreadWindowResult.Unavailable -> unreadLookupUnavailable = true
+                is UnreadHistoryWindow -> if (openUnreadWhenReady) result.targetId?.let(::openUnreadWindow)
+                null -> if (openUnreadWhenReady) session.toast = session.t("common.errors.network")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (openUnreadWhenReady) session.toast = session.t("common.errors.network")
+        } finally {
+            unreadWindowLoading = false
+            openUnreadWhenReady = false
         }
     }
-    val readEnabled = screen is AndroidScreen.Conversation && member && env.online &&
-        env.visible && env.focused && currentReadPosition != null && unreadPositioned &&
+    val readEnabled = screen is AndroidScreen.Conversation && !viewingUnreadWindow && member && env.online &&
+        env.visible && env.focused && readPositionsVerified && currentReadPosition != null && unreadPositioned &&
         !unreadPositionPending && !unreadHistoryOutsideWindow && mainPageReady
     LaunchedEffect(session, channelId, messageTable, readEnabled) {
         if (!readEnabled || channelId == null || messageTable == null) return@LaunchedEffect
@@ -772,9 +879,8 @@ internal fun ConnectedScreens(
         else -> emptyList()
     }.mapNotNull { it.link }.distinct().take(20)
     LaunchedEffect(previewService, previewLinks, env.online, env.visible) {
-        if (previewService.isNotBlank() && env.online && env.visible) {
-            for (url in previewLinks) session.previews.load(previewService, url)
-        }
+        val activeService = previewService.takeIf { env.online && env.visible }.orEmpty()
+        for (url in previewLinks) session.previews.load(activeService, url)
     }
     val linkedPosts = rememberPostPreviews(session, env.visible && env.online, platform.navigationCacheLimit)
     val compactCall = callScreen?.takeIf { !showFullCall }
@@ -804,6 +910,9 @@ internal fun ConnectedScreens(
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                     LocalChannelLinks provides channelLinks,
                     LocalPostPreviews provides linkedPosts,
+                    LocalRestoreLinkPreview provides remember(session) {
+                        { url: String -> session.previews.load("", url); Unit }
+                    },
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,
                 ) {
@@ -827,7 +936,7 @@ internal fun ConnectedScreens(
                                     state.canEditMembers(channel) && action.id != session.config.userId -> {
                                     usersById[action.id]?.let { state.memberToRemove = SelectionItem(action.id, author(it)) }
                                 }
-                                else -> state.dispatch(action, screen, channel, rows, dmPeer, usersById[dmPeer]?.let(::author), enableNotifications)
+                                else -> state.dispatch(action, screen, channel, displayedRows, dmPeer, usersById[dmPeer]?.let(::author), enableNotifications)
                             }
                         },
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState,
@@ -986,7 +1095,10 @@ internal fun ConnectedScreens(
     state.attachmentAction?.let { action ->
         val file = action.item.attachments.firstOrNull { it.first == action.value }
         val size = action.item.attachmentSizes[action.value]?.takeIf { it.toLongOrNull() != null }?.let(::attachmentSize)
-        AttachmentExportDialog(file?.second ?: "添付ファイル", size, { state.attachmentAction = null }, state::exportAttachment)
+        CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
+            AttachmentDownloadDialog(file?.second ?: session.t("attachments.selected"), size, AndroidColors(env.dark),
+                { state.attachmentAction = null }, state::downloadAttachment)
+        }
     }
     state.memberToRemove?.let { user ->
         AlertDialog(

@@ -1,4 +1,8 @@
 {
+  "tweetEmbed": {
+    "open": "打開推文",
+    "unavailable": "顯示唔到嵌入嘅推文。"
+  },
   "a11y": {
     "skipToContent": "跳去主要內容"
   },
@@ -386,6 +390,7 @@
     "archiveForChannel": "{{channel}}嘅已封存討論串",
     "untitled": "未命名子討論",
     "targetTooOld": "呢則訊息太舊，喺度載入唔到",
+    "jumpToUnread": "跳去未讀訊息",
     "unreadTooOld": "更早嘅未讀訊息未載入",
     "join": "加入討論串",
     "leave": "退出討論串",
@@ -992,6 +997,7 @@
     "postOptions": "發佈設定",
     "federationOn": "開啟聯合",
     "federationOff": "關閉聯合",
+    "federationPending": "未能確認可唔可以用 ActivityPub。關閉聯邦發佈就可以出帖。",
     "localAudienceHint": {
       "public": "喺 Zoo 首頁同本機時間線顯示，唔會傳送去其他伺服器。",
       "unlisted": "只喺自己嘅首頁顯示，唔會列入本機時間線，亦唔會傳送去其他伺服器。",

@@ -250,7 +250,6 @@ function MessageEditForm({
     if (finalized !== editingText) {
       onEditingTextChange(finalized);
     }
-    resetBypassed();
     onSaveEdit(finalized);
   }
 
@@ -574,6 +573,7 @@ export function MessageRow({
 
           {isEditing ? (
             <MessageEditForm
+              key={message.id}
               editingText={editingText}
               canSubmitEmptyEdit={canSubmitEmptyEdit}
               platform={platform}

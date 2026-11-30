@@ -1,4 +1,8 @@
 {
+  "tweetEmbed": {
+    "open": "트위트 열기",
+    "unavailable": "트위트를 불러올수 없습니다."
+  },
   "a11y": {
     "skipToContent": "본문으로 건너뛰기"
   },
@@ -386,6 +390,7 @@
     "archiveForChannel": "{{channel}}의 보관된 타래",
     "untitled": "제목 없는 타래",
     "targetTooOld": "이 통보문은 너무 오래되여 여기서 불러올수 없습니다",
+    "jumpToUnread": "못 읽은 통보문으로 이동",
     "unreadTooOld": "이보다 오래된 읽지 않은 통보문은 불러오지 않았습니다",
     "join": "타래 참가",
     "leave": "타래 나가기",
@@ -992,6 +997,7 @@
     "postOptions": "글 설정",
     "federationOn": "련합함",
     "federationOff": "련합 안함",
+    "federationPending": "ActivityPub를 리용할수 있는지 확인하지 못했습니다. 련합 배포를 끄면 게시할수 있습니다.",
     "localAudienceHint": {
       "public": "Zoo 안의 Home·로컬 시간선에 표시합니다. 외부로는 전달하지 않습니다.",
       "unlisted": "로컬 시간선에는 싣지 않고 자신의 Home에 표시합니다. 외부로는 전달하지 않습니다.",

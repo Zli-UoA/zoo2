@@ -119,7 +119,6 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
   const scenarios = [
     ['frontend-compose/androidApp/src/main/App.kt', ['ci-android']],
     ['crates/zoo-crypto-ffi/src/lib.rs', ['ci-android', 'ci-ios']],
-    ['frontend/src/android-phone/engine.ts', ['ci-android']],
     ['frontend/src/media-preview-entry.tsx', ['ci-android']],
     ['frontend/scripts/media-preview-bundle.test.mjs', ['ci-android']],
     ['frontend/e2e/oidc.spec.ts', ['ci-frontend-auth-e2e']],
@@ -137,15 +136,15 @@ test('PR gate and merge queue agree on platform and test ownership', () => {
     assert.deepEqual(expectedWorkflows([path], definitions).sort(),
       [...expected.filter(name => !PR_WORKFLOWS.includes(name)).map(name => `${name}.yaml`), 'pr-ci.yaml'].sort(), path);
   }
-  const selected = selectWorkflows(['frontend/src/lib/sip/controller.ts', 'frontend/src/android-phone/dm-media.browser.test.ts'], readWorkflow);
+  const selected = selectWorkflows(['frontend/src/lib/sip/controller.ts', 'frontend/src/lib/call/audio-media.browser.test.ts'], readWorkflow);
   assert.equal(selected['ci-frontend'], true);
-  assert.equal(selected['ci-android'], true);
+  assert.equal(selected['ci-android'], false);
   assert.equal(selectWorkflows(['infra/db/schema.sql'], readWorkflow)['ci-components-query-budget'], true);
 });
 
 test('a mixed platform diff retains only relevant files for per-workflow selection', () => {
   const web = { status: 'M', path: 'frontend/src/components/Button.tsx' };
-  const android = { status: 'D', path: 'frontend/src/android-phone/engine.ts' };
+  const android = { status: 'D', path: 'frontend/src/media-preview-entry.tsx' };
   assert.deepEqual(workflowChanges('ci-frontend', [android, web]), [web]);
   assert.deepEqual(workflowChanges('ci-android', [android, web]), [android]);
 });

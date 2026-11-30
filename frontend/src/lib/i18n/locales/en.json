@@ -1,4 +1,8 @@
 {
+  "tweetEmbed": {
+    "open": "Open tweet",
+    "unavailable": "Could not display the embedded tweet."
+  },
   "a11y": {
     "skipToContent": "Skip to content"
   },
@@ -386,6 +390,7 @@
     "archiveForChannel": "Archived threads in {{channel}}",
     "untitled": "Untitled thread",
     "targetTooOld": "This message is too old to load here",
+    "jumpToUnread": "Jump to unread",
     "unreadTooOld": "Older unread messages are not loaded",
     "join": "Join thread",
     "leave": "Leave thread",
@@ -992,6 +997,7 @@
     "postOptions": "Post settings",
     "federationOn": "Federation on",
     "federationOff": "Federation off",
+    "federationPending": "ActivityPub availability is unconfirmed. Turn off federation to post.",
     "localAudienceHint": {
       "public": "Visible on Zoo Home and the local timeline. Not delivered to other servers.",
       "unlisted": "Visible on your Home, excluded from the local timeline. Not delivered to other servers.",

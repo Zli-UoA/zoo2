@@ -1,4 +1,8 @@
 {
+  "tweetEmbed": {
+    "open": "打开推文",
+    "unavailable": "无法显示嵌入的推文。"
+  },
   "a11y": {
     "skipToContent": "跳到主要内容"
   },
@@ -386,6 +390,7 @@
     "archiveForChannel": "{{channel}}的已归档讨论串",
     "untitled": "未命名子线程",
     "targetTooOld": "这条消息太久远，无法在此加载",
+    "jumpToUnread": "跳转到未读消息",
     "unreadTooOld": "更早的未读消息未加载",
     "join": "加入讨论串",
     "leave": "退出讨论串",
@@ -992,6 +997,7 @@
     "postOptions": "发布设置",
     "federationOn": "开启联合",
     "federationOff": "关闭联合",
+    "federationPending": "尚未确认 ActivityPub 是否可用。关闭联邦发布后即可发帖。",
     "localAudienceHint": {
       "public": "在 Zoo 首页和本地时间线显示，不发送到其他服务器。",
       "unlisted": "仅在自己的首页显示，不列入本地时间线，也不发送到其他服务器。",
