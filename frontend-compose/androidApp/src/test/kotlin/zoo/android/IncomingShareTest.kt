@@ -14,6 +14,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import kotlin.test.*
+import kotlinx.serialization.json.JsonArray
+import zoo.obj
+import zoo.shapeCacheKey
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [26, 28, 35])
@@ -28,7 +31,9 @@ class IncomingShareTest {
 
     @Test fun acceptsTextAndKeepsClipOrderWithoutRepeatingImages() {
         val text = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "集合は北口です")
-        assertEquals(IncomingShare("集合は北口です", emptyList()), recipient.incomingShare(text))
+        val incoming = assertNotNull(recipient.incomingShare(text))
+        assertEquals("集合は北口です", incoming.text)
+        assertTrue(incoming.images.isEmpty())
         val clip = ClipData.newRawUri("写真", second).apply {
             addItem(ClipData.Item(readable))
             addItem(ClipData.Item(second))
@@ -42,6 +47,51 @@ class IncomingShareTest {
             Uri.parse("content://${app.packageName}.files/private"))) {
             assertNull(recipient.incomingShare(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uri)))
         }
+    }
+
+    @Test fun readsShareDestinationsOnlyFromTheSavedAccountCache() {
+        val account = ShareAccount("https://zoo.example", "me")
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val cache = AccountCache(accountCacheDirectory(app, account.server, account.userId))
+        fun channel(id: String, name: String, dm: Boolean = false) =
+            obj("id" to id, "channel_name" to name, "is_dm" to dm)
+        fun member(channelId: String, userId: String = account.userId) =
+            obj("channel_id" to channelId, "user_id" to userId)
+        fun save(name: String, vararg rows: zoo.Row) =
+            cache.write(shapeCacheKey(config, name), JsonArray(rows.toList()).toString())
+
+        save("channels", channel("dev", "開発"), channel("dm", "DM", dm = true), channel("unjoined", "未参加"),
+            obj("id" to "archived", "channel_name" to "アーカイブ済み", "archive_at" to "2026-11-01"))
+        save("channel_users", member("dev"), member("dm"), member("dm", "peer"), member("archived"))
+        save("users", obj("id" to "peer", "display_name" to "はる", "user_name" to "haru"))
+
+        val destinations = app.cachedShareDestinations(account, "ja").flatMap { it.channels }
+        assertEquals(listOf("dev", "dm"), destinations.map { it.id })
+        assertEquals("@haru", destinations.last().handle)
+        assertTrue(destinations.last().direct)
+        assertTrue(app.cachedShareDestinations(account.copy(userId = "other"), "ja").all { it.channels.isEmpty() })
+        assertTrue(app.cachedShareDestinations(account.copy(server = "https://other.example"), "ja").all { it.channels.isEmpty() })
+        cache.clear()
+        assertTrue(app.cachedShareDestinations(account, "ja").all { it.channels.isEmpty() })
+    }
+
+    @Config(sdk = [26])
+    @Test fun shareDestinationsRecoverFromAnInterruptedCacheWrite() {
+        val account = ShareAccount("https://zoo.example", "me")
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val directory = accountCacheDirectory(app, account.server, account.userId)
+        val cache = AccountCache(directory)
+        cache.write(shapeCacheKey(config, "channels"), JsonArray(listOf(
+            obj("id" to "dev", "channel_name" to "開発"),
+        )).toString())
+        val channelFile = directory.listFiles()!!.single()
+        assertTrue(channelFile.renameTo(java.io.File(channelFile.path + ".bak")))
+        channelFile.writeText("[")
+        cache.write(shapeCacheKey(config, "channel_users"), JsonArray(listOf(
+            obj("channel_id" to "dev", "user_id" to account.userId),
+        )).toString())
+
+        assertEquals(listOf("dev"), app.cachedShareDestinations(account, "ja").flatMap { it.channels }.map { it.id })
     }
 
     @Config(sdk = [26, 28])

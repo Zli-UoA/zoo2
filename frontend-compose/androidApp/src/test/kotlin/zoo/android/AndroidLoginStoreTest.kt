@@ -61,6 +61,18 @@ class AndroidLoginStoreTest {
     }
 
     @Test
+    fun bindingAnAccountKeepsTheCurrentRefreshTokenAndRequiresOwnership() {
+        val store = Fixture().store()
+        val oldOwner = store.beginSession()
+        val owner = store.beginSession()
+        store.save(login("rotated"), owner)
+        assertFailsWith<LoginFailure> { store.bindAccount("wrong-account", oldOwner) }
+        store.bindAccount("me", owner)
+        assertEquals("rotated", store.load()?.refreshToken)
+        assertEquals("me", store.load()?.userId)
+    }
+
+    @Test
     fun removalCommitFailureDoesNotPermitSendingTheToken() {
         val fixture = Fixture()
         val store = fixture.store()

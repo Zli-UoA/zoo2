@@ -234,9 +234,19 @@ private val TimelineMedia.aspect: Float
     get() = imageAspectRatio?.takeIf { it.isFinite() && it > 0f } ?: 4f / 3f
 
 @Composable
+internal fun CachedPostMedia(media: List<TimelineMedia>, colors: AndroidColors) {
+    Text("添付メディア ${media.size}件", color = colors.secondary, fontSize = metadataTextSize)
+    val images = media.filter { it.kind == TimelineMediaKind.Image }
+    if (images.isNotEmpty()) ApubImageGrid(images, colors, open = null)
+    media.filterNot(TimelineMedia::sensitive).mapNotNull { it.description?.takeIf(String::isNotBlank) }.forEach {
+        Text(it, color = colors.secondary, fontSize = metadataTextSize)
+    }
+}
+
+@Composable
 internal fun TimelineMediaGroup(
     media: List<TimelineMedia>, colors: AndroidColors, apub: Boolean,
-    showSensitiveToggle: Boolean = true, open: (TimelineMedia) -> Unit,
+    showSensitiveToggle: Boolean = true, open: ((TimelineMedia) -> Unit)?,
 ) {
     if (media.isEmpty()) return
     Column {
@@ -244,7 +254,7 @@ internal fun TimelineMediaGroup(
         while (start < media.size) {
             val first = media[start]
             if (first.kind == TimelineMediaKind.Video) {
-                key(first.key) { TimelineMediaTile(first, colors) { open(first) } }
+                key(first.key) { TimelineMediaTile(first, colors, open?.let { { it(first) } }) }
                 start++
             } else {
                 var end = start + 1
@@ -261,7 +271,7 @@ internal fun TimelineMediaGroup(
 }
 
 @Composable
-private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, open: (TimelineMedia) -> Unit) {
+private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, open: ((TimelineMedia) -> Unit)?) {
     val single = images.singleOrNull()
     var decodedRatio by remember(single) { mutableStateOf<Float?>(null) }
     val ratio = if (single == null) 16f / 9f
@@ -272,7 +282,8 @@ private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, op
         if (single != null) {
             MediaFrame(single, colors, Modifier.matchParentSize(),
                 contentScale = if (single.sensitive && single.imageAspectRatio == null) ContentScale.Fit else ContentScale.Crop,
-                onImageRatio = if (single.imageAspectRatio == null && !single.sensitive) ({ decodedRatio = it }) else null) { open(single) }
+                onImageRatio = if (open != null && single.imageAspectRatio == null && !single.sensitive) ({ decodedRatio = it }) else null,
+                open = open?.let { { it(single) } })
         } else {
             Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
                 val columns = when (images.size) {
@@ -286,7 +297,8 @@ private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, op
                             val image = images[index]
                             key(image.key) {
                                 MediaFrame(image, colors, Modifier.weight(1f).fillMaxWidth(),
-                                    more = if (index == 3) images.size - 4 else 0) { open(image) }
+                                    more = if (index == 3) images.size - 4 else 0,
+                                    open = open?.let { { it(image) } })
                             }
                         }
                     }
@@ -298,7 +310,7 @@ private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, op
 
 @Composable
 private fun ChannelImageStrip(
-    images: List<TimelineMedia>, colors: AndroidColors, showSensitiveToggle: Boolean, open: (TimelineMedia) -> Unit,
+    images: List<TimelineMedia>, colors: AndroidColors, showSensitiveToggle: Boolean, open: ((TimelineMedia) -> Unit)?,
 ) {
     val decodedRatios = remember(images) { mutableStateMapOf<String, Float>() }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 6.dp)) {
@@ -323,7 +335,8 @@ private fun ChannelImageStrip(
                     { decodedRatios[image.key] = it }
                 } else null,
                 showSensitiveToggle = showSensitiveToggle,
-            ) { open(image) }
+                open = open?.let { { it(image) } },
+            )
         }
         if (single) tile(images.first())
         else LazyRow(Modifier.fillMaxWidth().height(sizes.values.maxOf { it.height }).testTag("channel-image-strip"),
@@ -334,15 +347,16 @@ private fun ChannelImageStrip(
 }
 
 @Composable
-internal fun TimelineMediaTile(media: TimelineMedia, colors: AndroidColors, open: () -> Unit) {
+internal fun TimelineMediaTile(media: TimelineMedia, colors: AndroidColors, open: (() -> Unit)?) {
     val video = media.kind == TimelineMediaKind.Video
     if (video && !media.sensitive) {
         Row(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(8.dp))
-            .background(colors.inputSurface).clickable(role = Role.Button, onClick = open)
+            .background(colors.inputSurface)
+            .then(if (open == null) Modifier else Modifier.clickable(role = Role.Button, onClick = open))
             .heightIn(min = AndroidControlSize.target).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             UiGlyph(UiIcon.Play, colors.secondary, AndroidControlSize.inlineIcon)
-            Text("動画を再生", color = colors.foreground, fontSize = 14.sp)
+            Text(if (open == null) media.name else "動画を再生", color = colors.foreground, fontSize = 14.sp)
         }
         return
     }
@@ -364,7 +378,7 @@ internal fun rememberMediaBlurHash(hash: String?): ImageBitmap? = if (hash != nu
 private fun MediaFrame(
     media: TimelineMedia, colors: AndroidColors, modifier: Modifier,
     contentScale: ContentScale = ContentScale.Crop, more: Int = 0, imageAlignment: Alignment = Alignment.Center,
-    onImageRatio: ((Float) -> Unit)? = null, showSensitiveToggle: Boolean = true, open: () -> Unit,
+    onImageRatio: ((Float) -> Unit)? = null, showSensitiveToggle: Boolean = true, open: (() -> Unit)?,
 ) {
     val video = media.kind == TimelineMediaKind.Video
     var revealed by remember(media.key, media.url, media.previewUrl, media.sensitive) { mutableStateOf(false) }
@@ -380,10 +394,11 @@ private fun MediaFrame(
     val hideLabel = if (video) androidLabel("attachments.hideSensitiveVideo", "動画を隠す") else androidLabel("attachments.hideSensitive", "画像を隠す")
     val playLabel = androidLabel("attachments.play", "再生")
     Box(modifier.background(colors.inputSurface)) {
-        Box(Modifier.matchParentSize().clickable(
+        val action = if (open == null) Modifier else Modifier.clickable(
             role = Role.Button, onClickLabel = showLabel.takeIf { hidden },
             onClick = { if (hidden) revealed = true else open() },
-        ), contentAlignment = Alignment.Center) {
+        )
+        Box(Modifier.matchParentSize().then(action), contentAlignment = Alignment.Center) {
             when {
                 bitmap != null -> Image(bitmap, media.description ?: media.name, Modifier.matchParentSize(), alignment = imageAlignment, contentScale = contentScale)
                 placeholder != null -> Image(placeholder, (media.description ?: media.name).takeUnless { hidden }, Modifier.matchParentSize().testTag("media-blurhash"),

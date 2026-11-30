@@ -1,6 +1,47 @@
 import AVFAudio
 import SwiftUI
 
+struct CallCountLabel: View {
+    let count: Int
+
+    var body: some View {
+        Label("\(count)", systemImage: "headphones")
+            .labelStyle(.titleAndIcon)
+            .font(.subheadline.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(.green)
+            .fixedSize()
+            .accessibilityElement(children: .ignore)
+    }
+}
+
+struct ChannelCallButton: View {
+    let store: CallStore
+    let channel: Channel
+
+    var body: some View {
+        let count = store.participantCount(in: channel.id)
+        Button {
+            if store.channel == nil { store.start(channel: channel) }
+            else { store.showingCall = true }
+        } label: {
+            Group {
+                if count > 0 { CallCountLabel(count: count) }
+                else { Image(systemName: "headphones") }
+            }
+            .padding(.horizontal, count > 0 ? AppDesign.horizontalInset : 0)
+            .frame(minWidth: AppDesign.minimumControlSize, minHeight: AppDesign.minimumControlSize)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(store.channel != nil && store.channel?.id != channel.id)
+        .fixedSize(horizontal: true, vertical: false)
+        .accessibilityLabel("音声通話")
+        .accessibilityValue(count > 0 ? "\(count)人が参加中" : "")
+        .accessibilityIdentifier("start-call")
+    }
+}
+
 struct CallBanner: View {
     let workspace: WorkspaceStore
     @State private var joinTask: Task<Void, Never>?

@@ -282,15 +282,17 @@ describe("useMessageFeed", () => {
     });
   });
 
-  it("応答が 1.5 秒を超えたら控えを表示し、タイマーは unmount で止まる", async () => {
+  it("オンラインの応答待ちでも保存済みの控えをすぐ表示する", async () => {
     await withFeedEntry([makeRow("legacy", "old cached body")], async () => {
       state.query = { ...state.query, isLoading: true, isReady: false };
       const feed = renderHook(() => useMessageFeed(channel));
-      expect(feed.result.current.data).toEqual([]);
       await waitFor(
         () => expect(feed.result.current.data?.map((row) => row.id)).toEqual(["legacy"]),
-        { timeout: 3_000 },
+        { timeout: 500 },
       );
+      // 控えを出している間も、この要求の初回ネットワーク同期は待つ。
+      expect(feed.result.current.isInitialSyncLoading).toBe(true);
+      expect(feed.result.current.isLoading).toBe(false);
       feed.unmount();
     });
   });

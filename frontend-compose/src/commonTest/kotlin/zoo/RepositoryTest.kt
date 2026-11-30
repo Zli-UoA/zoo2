@@ -133,6 +133,7 @@ class RepositoryTest {
         var requests = 0
         val cases = listOf(true to 0L, false to 0L, true to 4_000L)
         for ((expected, responseDelay) in cases) {
+            var notificationRequests = 0
             val http = HttpClient(MockEngine) {
                 engine {
                     dispatcher = StandardTestDispatcher(testScheduler)
@@ -142,6 +143,10 @@ class RepositoryTest {
                                 requests++
                                 delay(responseDelay)
                                 respond("""{"enabled":$expected}""")
+                            }
+                            "/api/activitypub/notifications" -> {
+                                notificationRequests++
+                                respond("""{"items":[]}""")
                             }
                             else -> respond("{}", HttpStatusCode.NotFound)
                         }
@@ -155,10 +160,12 @@ class RepositoryTest {
                 assertNull(app.activityPubAvailable)
                 val startedAt = currentTime
                 app.start()
+                assertEquals(startedAt, currentTime)
+                runCurrent()
+                assertEquals(1, notificationRequests)
                 if (responseDelay > 0) {
-                    assertEquals(3_000L, currentTime - startedAt)
                     assertNull(app.activityPubAvailable)
-                    advanceTimeBy(responseDelay - 3_000L)
+                    advanceTimeBy(responseDelay)
                     runCurrent()
                 }
                 assertEquals(expected, app.activityPubAvailable)

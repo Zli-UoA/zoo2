@@ -15,6 +15,7 @@ android {
     defaultConfig {
         applicationId = "works.zli.zoo"
         minSdk = 26
+        testInstrumentationRunner = "zoo.android.phone.WebRtcJniTest"
         targetSdk = 35
         versionCode = providers.gradleProperty("zoo.android.versionCode").orNull?.toInt() ?: 1
         versionName = providers.gradleProperty("zoo.android.versionName").orNull ?: "0.1.0"

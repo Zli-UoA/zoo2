@@ -5,7 +5,10 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
@@ -16,12 +19,31 @@ import zoo.*
 import zoo.android.ui.*
 import zoo.phone.PhoneController
 
+internal fun TopPage.path(search: GlobalSearchController? = null): String = when (this) {
+    TopPage.Home -> "/home"
+    TopPage.Channels -> "/"
+    TopPage.Search -> globalSearchPath(search?.query.orEmpty(), search?.type ?: GlobalSearchType.All, search?.filters ?: GlobalSearchFilters())
+    TopPage.Notifications -> "/notifications"
+    TopPage.Bubble -> "/bubble"
+    TopPage.Settings -> "/settings"
+}
+
+internal fun topPage(path: String): TopPage = when (path.substringBefore('?').substringBefore('#')) {
+    "/home" -> TopPage.Home
+    "/search" -> TopPage.Search
+    "/notifications" -> TopPage.Notifications
+    "/bubble" -> TopPage.Bubble
+    "/settings" -> TopPage.Settings
+    else -> TopPage.Channels
+}
+
 internal class ConnectedScreenState(
     private val app: Session,
     private val platform: AndroidPlatform,
     private val phone: PhoneController,
+    startupHome: SavedHome? = null,
 ) {
-    val home = HomeTimeline(app, app.scope)
+    val home = HomeTimeline(app, app.scope, startupHome = startupHome)
     private var homeNeedsLiveRefresh = false
 
     fun homeInvalidated() {
@@ -81,7 +103,22 @@ internal class ConnectedScreenState(
     /** 暗号化した添付として上げる下書き（[channelFiles] のキー）。 */
     private val encryptedFileKeys = mutableSetOf<String>()
 
-    suspend fun receiveShare(share: IncomingShare, channelId: String?): String? {
+    suspend fun receiveShare(share: IncomingShare, channelId: String?, verifyDestination: Boolean): String? {
+        if (verifyDestination && channelId != null) {
+            val (channels, members) = withTimeoutOrNull(10_000) {
+                combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows, ::Pair)
+                    .first { (channels, members) -> channels != null && members != null }
+            } ?: return "共有先を確認できませんでした。もう一度お試しください"
+            val channel = channels.orEmpty().firstOrNull { it.text("id") == channelId }
+            if (channel == null || !shareChannelAvailable(channel, members.orEmpty(), app.config.userId)) {
+                return "この共有先は利用できません"
+            }
+            if (share.images.isNotEmpty()) {
+                val records = app.encryptionRecords().first { it != EncryptionRecords.Loading }
+                if (records != EncryptionRecords.Loaded) return app.t("common.writeError")
+                if (channel.flag("encrypted")) app.rememberEncryptedChannel(channelId)
+            }
+        }
         val files = if (share.images.isEmpty()) null else platform.registerFiles(share.images)
         if (files != null) {
             val attachments = if (channelId == null) postFiles else attachmentDrafts(channelId, channelId)
@@ -911,32 +948,15 @@ internal class ConnectedScreenState(
     }
 
     fun channelSections(channels: List<Row>, users: Map<String, Row>, members: List<Row>): List<ChannelSection> {
-        val joined = members.filter { it.text("user_id") == app.config.userId }.map { it.text("channel_id") }.toSet()
         val threads = joinedThreads.byChannel()
-        val active = channels.filter {
-            it.text("id") in joined && !it.present("deleted_at") && !it.present("archive_at")
-        }.sortedWith { left, right ->
-            compareLocaleText(left.text("channel_name"), right.text("channel_name"), app.env.locale)
-        }
-        val peersByChannel = members.filter { it.text("user_id") != app.config.userId }.groupBy { it.text("channel_id") }
-        fun item(row: Row): ChannelItem {
-            val id = row.text("id")
-            val peer = if (row.flag("is_dm")) peersByChannel[id]?.singleOrNull()?.let { users[it.text("user_id")] } else null
-            val userName = peer?.let(::author)?.takeIf { it.isNotBlank() }
-            return ChannelItem(id, userName ?: row.text("channel_name"), app.channelReadPositions[id]?.hasUnread == true, userName != null, direct = row.flag("is_dm"),
-                handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
-                threads = threads[id].orEmpty().map {
+        return channelSections(channels, users, members, app.config.userId, app.env.locale, pins,
+            hasUnread = { app.channelReadPositions[it]?.hasUnread == true },
+            threads = { id ->
+                threads[id].orEmpty().map {
                     ChannelThreadItem(it.id, it.content.lineSequence().firstOrNull { line -> line.isNotBlank() }?.trim()
                         ?: app.t("threads.untitled"), it.replies)
-                })
-        }
-        val activeById = active.associateBy { it.text("id") }
-        val unpinned = active.filterNot { it.text("id") in pins }
-        return listOf(
-            ChannelSection("ピン留め", pins.mapNotNull(activeById::get).map(::item)),
-            ChannelSection("参加中", unpinned.filterNot { it.flag("is_dm") }.map(::item)),
-            ChannelSection("ダイレクトメッセージ", unpinned.filter { it.flag("is_dm") }.map(::item)),
-        )
+                }
+            })
     }
 
     private val searchPreviewLinks = SearchPreviewLinks()
@@ -1180,8 +1200,6 @@ internal class ConnectedScreenState(
             SettingsEntry.Destination("logout", "ログアウト"))),
         SettingsGroup("通話", buildList {
             add(SettingsEntry.Destination("sip", app.t("sip.title")))
-            add(SettingsEntry.Toggle("dm-calls", app.t("androidPhone.receiveDm"), phone.dmWaiting))
-            if (phone.dmWaitingError) add(SettingsEntry.Information("dm-call-error", app.t("androidPhone.callError")))
             if (fullScreenAllowed != null) {
                 add(SettingsEntry.Destination("incoming-screen", app.t("androidPhone.incomingScreenSettings"), if (fullScreenAllowed) "許可" else "許可が必要"))
             }
@@ -1240,15 +1258,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.Navigate -> {
                 overlay = null
                 if (action.page == TopPage.Search) searchText = app.globalSearch.query
-                platform.navigate(when (action.page) {
-                    TopPage.Home -> "/home"
-                    TopPage.Channels -> "/"
-                    // The tab reopens the last words and kind; returning keeps the loaded results.
-                    TopPage.Search -> globalSearchPath(app.globalSearch.query, app.globalSearch.type, app.globalSearch.filters)
-                    TopPage.Notifications -> "/notifications"
-                    TopPage.Bubble -> "/bubble"
-                    TopPage.Settings -> "/settings"
-                })
+                platform.navigate(action.page.path(app.globalSearch))
             }
             is AndroidUiAction.OpenChannel -> { overlay = null; platform.navigate("/channels/${action.id.encodeURLParameter()}") }
             is AndroidUiAction.OpenChannelSettings -> if (action.id == channelId) overlay = "channel-settings"
@@ -1310,7 +1320,7 @@ internal class ConnectedScreenState(
             AndroidUiAction.RetryNotifications -> app.activityPubNotifications.refresh()
             AndroidUiAction.LoadMoreNotifications -> app.activityPubNotifications.loadMore()
             is AndroidUiAction.ViewedNotification -> inbox.dispatch(action)
-            is AndroidUiAction.Toggle -> if (!interaction.dispatch(action) && action.id == "dm-calls") phone.receiveDmCalls(action.value)
+            is AndroidUiAction.Toggle -> interaction.dispatch(action)
             is AndroidUiAction.TextChanged -> when (screen) {
                 is AndroidScreen.EditEntry -> editDraft = action.text
                 is AndroidScreen.NewPost -> postDraft = action.text

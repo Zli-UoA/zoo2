@@ -101,7 +101,7 @@ internal fun EntryBlocks(
 @Composable
 internal fun EntryCards(cards: List<EntryCard>, colors: AndroidColors, open: ((String) -> Unit)? = null) {
     if (cards.isEmpty()) return
-    Column(Modifier.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.padding(vertical = AndroidControlSize.entryCardVerticalInset), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         cards.forEach { card ->
             if (card.summaly) SummalyCard(card, colors, open)
             else IntegrationCard(card, colors)
