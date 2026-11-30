@@ -25,13 +25,13 @@ pub(super) async fn remote_repost_target(
     let rows = query(tx, r#"
         SELECT json_build_object('author',p.actor_id,'visibility',p.visibility,'local',false)::text
         FROM apub_remote_posts p JOIN apub_actors a ON a.id=p.actor_id
-        WHERE p.id=$1 AND p.deleted_at IS NULL AND NOT a.blocked AND p.visibility IN ('public','unlisted')
+        WHERE p.id=$1 AND p.deleted_at IS NULL AND NOT a.blocked AND NOT p.audience_hidden AND p.visibility IN ('public','unlisted')
           AND (NOT $2::boolean OR p.origin_verified)
-          AND NOT EXISTS(SELECT 1 FROM apub_quote_originals q WHERE q.id=p.id AND (
-              (q.actor_id<>p.actor_id AND NOT p.origin_verified)
+          AND (p.origin_verified OR NOT EXISTS(SELECT 1 FROM apub_quote_originals q WHERE q.id=p.id AND (
+              q.actor_id<>p.actor_id
               OR (q.actor_id=p.actor_id AND (q.updated_at>p.updated_at
                 OR (q.updated_at=p.updated_at AND NOT q.superseded_by_public)))
-            ) OFFSET 0)
+            ) OFFSET 0))
     "#, &[id, if require_verified { "true" } else { "false" }]).await?;
     Ok(rows.into_iter().next())
 }
@@ -209,7 +209,9 @@ pub(super) async fn store_public_note(
     object: &str,
     note: &Value,
 ) -> Result<(), AppError> {
-    store_original(state, user, object, note, false).await
+    store_original(state, user, object, note, false, false)
+        .await
+        .map(|_| ())
 }
 
 pub(super) async fn store_quoted_note(
@@ -218,7 +220,18 @@ pub(super) async fn store_quoted_note(
     object: &str,
     note: &Value,
 ) -> Result<(), AppError> {
-    store_original(state, user, object, note, true).await
+    store_original(state, user, object, note, true, false)
+        .await
+        .map(|_| ())
+}
+
+pub(super) async fn refresh_unlisted_note(
+    state: &AppState,
+    user: &str,
+    object: &str,
+    note: &Value,
+) -> Result<bool, AppError> {
+    store_original(state, user, object, note, false, true).await
 }
 
 async fn store_original(
@@ -227,7 +240,8 @@ async fn store_original(
     object: &str,
     note: &Value,
     allow_followers: bool,
-) -> Result<(), AppError> {
+    existing_only: bool,
+) -> Result<bool, AppError> {
     let (author, visibility, published, updated) =
         validate_original(note, object, allow_followers)?;
     let actor = remote_actor(state, Some(user), &author, false).await?;
@@ -246,6 +260,12 @@ async fn store_original(
     let emojis = emoji::tags(&note["tag"]);
     let media = emoji::note_media(note);
     let mut tx = db.transaction().await?;
+    if existing_only {
+        note_identity::lock(&mut tx, object).await?;
+        if query(&mut tx, "SELECT '{}'::text FROM apub_remote_posts WHERE id=$1 AND actor_id=$2 AND origin_verified AND visibility IN ('public','unlisted') AND deleted_at IS NULL", &[object, &author]).await?.is_empty() {
+            return Ok(false);
+        }
+    }
     if visibility == "followers" {
         one(&mut tx, "SELECT '{}'::text FROM apub_follows WHERE user_id=$1 AND actor_id=$2 AND direction='outgoing' AND accepted", &[user, &author]).await?;
     }
@@ -255,13 +275,15 @@ async fn store_original(
     let published = published.to_string();
     let updated = updated.to_string();
     let emojis = json!(emojis).to_string();
-    let media_json = json!(media).to_string();
+    let incoming_media = json!(media).to_string();
     let quote = emoji::note_quote_uri(note)
         .map(|url| url.to_string())
         .unwrap_or_default();
     let prefix = format!("{}/api/activitypub/notes/", base_url()?);
     let parent = inbox::note_parent(note, &prefix).unwrap_or("");
+    let stored;
     if visibility == "followers" {
+        stored = true;
         note_identity::lock(&mut tx, object).await?;
         // No Inbox row or delivery is changed by a private fetch. Equal timestamps
         // only grant access when the signer received the exact cached payload.
@@ -304,25 +326,45 @@ async fn store_original(
             ON CONFLICT(post_id,user_id) DO UPDATE SET note_revision=EXCLUDED.note_revision
             WHERE apub_quote_grants.note_revision<EXCLUDED.note_revision
             RETURNING '{}'::text
-        "#, &[object, user, &author, &updated, &content, &emojis, &media_json, parent, &published]).await?;
+        "#, &[object, user, &author, &updated, &content, &emojis, &incoming_media, parent, &published]).await?;
     } else {
         note_identity::reconcile(&mut tx, object, &author, Some(&proof)).await?;
+        let previous = query(
+            &mut tx,
+            "SELECT json_build_object('media',media)::text FROM apub_remote_posts WHERE id=$1 AND actor_id=$2 AND updated_at=$3::timestamptz",
+            &[object, &author, &updated],
+        )
+        .await?;
+        let media_unchanged = previous
+            .first()
+            .and_then(|post| post["media"].as_array())
+            .filter(|stored| same_media(stored, &media));
+        let media_json = media_unchanged
+            .map(|stored| json!(stored).to_string())
+            .unwrap_or_else(|| incoming_media.clone());
         let saved = query(&mut tx, r#"
             INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,emojis,origin_verified,media,quote_uri,parent_id)
             SELECT $1,$2,$3,$4,$5::timestamptz,$6::timestamptz,$7::jsonb,true,$8::jsonb,NULLIF($9,''),NULLIF($10,'')
             WHERE NOT EXISTS(SELECT 1 FROM apub_remote_tombstones WHERE id=$1 AND actor_id=$2)
               AND NOT EXISTS(SELECT 1 FROM apub_quote_originals q WHERE q.id=$1 AND q.actor_id=$2
                 AND (q.updated_at>$6::timestamptz OR (q.updated_at=$6::timestamptz AND q.observed_audience IS NOT NULL
+                  -- A canonical narrowing supersedes an already-accepted public observation.
+                  AND NOT ($4='unlisted' AND q.observed_audience='public' AND q.superseded_by_public)
                   AND (q.observed_audience,q.content,q.published,q.parent_id,q.emojis,q.media)
-                    IS DISTINCT FROM ($4,$3,$5::timestamptz,NULLIF($10,''),$7::jsonb,$8::jsonb))))
+                    IS DISTINCT FROM ($4,$3,$5::timestamptz,NULLIF($10,''),$7::jsonb,$11::jsonb))))
             ON CONFLICT(id) DO UPDATE SET origin_verified=true,content=EXCLUDED.content,visibility=EXCLUDED.visibility,
               published=EXCLUDED.published,emojis=EXCLUDED.emojis,media=EXCLUDED.media,quote_uri=EXCLUDED.quote_uri,
               parent_id=EXCLUDED.parent_id,updated_at=EXCLUDED.updated_at
             WHERE apub_remote_posts.actor_id=EXCLUDED.actor_id AND apub_remote_posts.deleted_at IS NULL
               AND apub_remote_posts.updated_at<=EXCLUDED.updated_at
+              AND (apub_remote_posts.updated_at<EXCLUDED.updated_at OR apub_remote_posts.visibility<>'unlisted' OR EXCLUDED.visibility<>'public')
+              AND (apub_remote_posts.origin_narrowed_at IS NULL OR apub_remote_posts.origin_narrowed_at<EXCLUDED.updated_at)
+              AND (apub_remote_posts.origin_unlisted_at IS NULL OR apub_remote_posts.origin_unlisted_at<EXCLUDED.updated_at
+                OR (EXCLUDED.visibility='unlisted' AND apub_remote_posts.origin_unlisted_at=EXCLUDED.updated_at))
             RETURNING '{}'::text
-        "#, &[object, &author, &content, visibility, &published, &updated, &emojis, &media_json, &quote, parent]).await?;
-        if !saved.is_empty() {
+        "#, &[object, &author, &content, visibility, &published, &updated, &emojis, &media_json, &quote, parent, &incoming_media]).await?;
+        stored = !saved.is_empty();
+        if stored {
             // The origin also establishes ownership of this id. Replace any
             // conflicting observation without scanning its grants.
             toasty::sql::statement(
@@ -347,14 +389,50 @@ async fn store_original(
             .bind(updated.as_str())
             .bind(parent)
             .bind(emojis.as_str())
-            .bind(media_json.as_str())
+            .bind(incoming_media.as_str())
             .exec(&mut tx)
             .await?;
-            emoji::queue_media_blurhash(&mut tx, object, &media).await?;
+            if media_unchanged.is_none() {
+                emoji::queue_media_blurhash(&mut tx, object, &media).await?;
+            }
         }
     }
     tx.commit().await?;
-    Ok(())
+    Ok(stored)
+}
+
+fn same_media(stored: &[Value], incoming: &[Value]) -> bool {
+    stored.len() == incoming.len()
+        && stored.iter().zip(incoming).all(|(stored, incoming)| {
+            if stored == incoming {
+                return true;
+            }
+            let mut stored = stored.clone();
+            incoming["blurhash"].is_null()
+                && stored.as_object_mut().is_some_and(|fields| {
+                    fields.remove("blurhash");
+                    true
+                })
+                && stored == *incoming
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn repeated_media_preserves_generated_blurhash_only_for_unchanged_attachments() {
+    let stored = [json!({"url":"https://example.test/image","blurhash":"generated"})];
+    assert!(same_media(
+        &stored,
+        &[json!({"url":"https://example.test/image"})]
+    ));
+    assert!(!same_media(
+        &stored,
+        &[json!({"url":"https://example.test/replacement"})]
+    ));
+    assert!(!same_media(
+        &stored,
+        &[json!({"url":"https://example.test/image","blurhash":"remote"})]
+    ));
 }
 
 #[cfg(test)]
@@ -370,7 +448,8 @@ fn validate_original(
     object: &str,
     allow_followers: bool,
 ) -> Result<(String, &'static str, jiff::Timestamp, jiff::Timestamp), AppError> {
-    let author = string(note, "attributedTo")?;
+    let author = inbox::object_id(&note["attributedTo"])
+        .ok_or_else(|| AppError::BadRequest("Missing or invalid attributedTo".into()))?;
     if note["id"] != object || note["type"] != "Note" || !same_origin(object, author) {
         return Err(AppError::BadRequest(
             "Announced Note identity mismatch".into(),
