@@ -82,17 +82,19 @@ internal class NativePhoneMedia(
     private var track: AudioTrack? = null
 
     override suspend fun command(method: String, payload: Row) = withContext(Dispatchers.Main.immediate) {
-        withTimeout(15_000) {
-            commands.withLock {
-                check(!closed)
-                when (method) {
-                    "rtc.start" -> start(payload)
-                    "rtc.event" -> handle(payload.text("event"), payload["data"] as JsonObject)
-                    "rtc.sfu.reply" -> sfu?.reply(payload) ?: Unit
-                    "mute" -> { track?.setEnabled(!payload.flag("muted")); Unit }
-                    else -> error("Unknown phone command")
+        check(!closed)
+        when (method) {
+            "mute" -> { track?.setEnabled(!payload.flag("muted")); Unit }
+            "rtc.sfu.reply" -> sfu?.reply(payload) ?: Unit
+            "rtc.start", "rtc.event" -> withTimeout(15_000) {
+                commands.withLock {
+                    check(!closed)
+                    if (method == "rtc.start") start(payload)
+                    else (payload["data"] as? JsonObject)?.let { handle(payload.text("event"), it) }
+                    Unit
                 }
             }
+            else -> error("Unknown phone command")
         }
     }
 
@@ -176,7 +178,7 @@ internal class NativePhoneMedia(
 
             override fun onConnectionChange(state: PeerConnection.PeerConnectionState) {
                 main.post {
-                    if (closed || sfu?.isActive == true) return@post
+                    if (closed) return@post
                     val peer = peers[id] ?: return@post
                     when (state) {
                         PeerConnection.PeerConnectionState.CONNECTED -> {
@@ -187,7 +189,7 @@ internal class NativePhoneMedia(
                                 watchRemoteAudio()
                             }
                         }
-                        PeerConnection.PeerConnectionState.FAILED -> event("failed", obj())
+                        PeerConnection.PeerConnectionState.FAILED -> if (sfu == null) event("failed", obj())
                         else -> Unit
                     }
                 }
@@ -247,22 +249,25 @@ internal class NativePhoneMedia(
             "signal" -> {
                 val id = data.text("from_session_id")
                 if (sfu != null || id.isEmpty() || id == session || id in left) return
-                receiveSignal(id, data["signal"] as JsonObject)
+                val signal = data["signal"] as? JsonObject ?: return
+                receiveSignal(id, signal)
             }
         }
     }
 
     private fun switchToSfu() {
         if (sfu != null) return
-        sfu = NativeSfuMedia(checkNotNull(factory), checkNotNull(track), scope, main, session, event) {
-            peers.values.forEach(::closePeer)
-            peers.clear()
-            early.clear()
-            val needsAudioMonitor = !connected
-            connected = true
-            event("connected", obj())
-            if (needsAudioMonitor) watchRemoteAudio()
-        }
+        early.clear()
+        sfu = NativeSfuMedia(
+            checkNotNull(factory), checkNotNull(track), scope, main, session, event,
+            ready = {
+                val needsAudioMonitor = !connected
+                connected = true
+                event("connected", obj())
+                if (needsAudioMonitor) watchRemoteAudio()
+            },
+            remoteReady = { id -> peers.remove(id)?.let(::closePeer) },
+        )
         latestSfuTracks?.let { sfu?.updateTracks(it) }
     }
 
@@ -271,15 +276,12 @@ internal class NativePhoneMedia(
         while (isActive) {
             delay(100)
             val server = sfu?.takeIf { it.isActive }
-            val level = if (server != null) {
-                server.connection.remoteAudioLevel()
-            } else {
-                peers.entries.toList().maxOfOrNull { (id, peer) ->
-                    if (peers[id] !== peer || (peerUserId.isNotEmpty() && members[id] != peerUserId)) 0.0
-                    else peer.connection.remoteAudioLevel()
-                } ?: 0.0
-            }
-            val rounded = round(level * 100) / 100
+            val sfuLevel = server?.connection?.remoteAudioLevel() ?: 0.0
+            val meshLevel = peers.entries.toList().maxOfOrNull { (id, peer) ->
+                if (peers[id] !== peer || (peerUserId.isNotEmpty() && members[id] != peerUserId)) 0.0
+                else peer.connection.remoteAudioLevel()
+            } ?: 0.0
+            val rounded = round(maxOf(sfuLevel, meshLevel) * 100) / 100
             if (rounded != lastLevel) {
                 event("remote_audio_level", obj("level" to rounded))
                 lastLevel = rounded

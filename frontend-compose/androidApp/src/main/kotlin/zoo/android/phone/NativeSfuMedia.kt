@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -36,6 +37,7 @@ internal class NativeSfuMedia(
     private val session: String,
     private val event: (String, Row) -> Unit,
     private val ready: () -> Unit,
+    private val remoteReady: (String) -> Unit,
 ) {
     private data class Track(val id: String, val session: String, val name: String, val revision: String)
     private data class Subscription(val track: Track, val mid: String)
@@ -66,7 +68,10 @@ internal class NativeSfuMedia(
                 main.post {
                     if (closed) return@post
                     when (state) {
-                        PeerConnection.PeerConnectionState.CONNECTED -> connected.complete(Unit)
+                        PeerConnection.PeerConnectionState.CONNECTED -> {
+                            connected.complete(Unit)
+                            if (isActive) selectRemoteTracks()
+                        }
                         PeerConnection.PeerConnectionState.FAILED -> {
                             if (isActive) event("failed", obj())
                             else connected.completeExceptionally(IllegalStateException("SFU connection failed"))
@@ -81,8 +86,22 @@ internal class NativeSfuMedia(
     init {
         job = scope.launch {
             try {
-                start(microphone)
-                collectTracks()
+                publish(microphone)
+                coroutineScope {
+                    // Negotiate the first subscriptions while the transport connects.
+                    launch {
+                        try {
+                            collectTracks()
+                        } catch (timeout: TimeoutCancellationException) {
+                            // A child coroutine's cancellation does not fail its parent.
+                            throw IllegalStateException("SFU subscription timed out", timeout)
+                        }
+                    }
+                    withTimeout(15_000) { connected.await() }
+                    isActive = true
+                    ready()
+                    selectRemoteTracks()
+                }
             } catch (_: TimeoutCancellationException) {
                 if (!closed) event("failed", obj())
             } catch (cancel: CancellationException) {
@@ -136,7 +155,7 @@ internal class NativeSfuMedia(
 
     private class RequestFailure(val status: Int?) : Exception("SFU request failed")
 
-    private suspend fun start(microphone: AudioTrack) {
+    private suspend fun publish(microphone: AudioTrack) {
         val joined = request("join", obj("cloudflare_only" to true))
         check(joined.text("sfu") == "cloudflare")
         updateTracks(joined)
@@ -149,9 +168,6 @@ internal class NativeSfuMedia(
         val local = gatheredDescription("offer")
         val published = request("cf/publish", obj("offer" to local))
         applyDescription(published, SessionDescription.Type.ANSWER)
-        withTimeout(15_000) { connected.await() }
-        isActive = true
-        ready()
     }
 
     private suspend fun collectTracks() {
@@ -181,14 +197,16 @@ internal class NativeSfuMedia(
                 val name = result.text("trackName")
                 if (mid.isEmpty() || name.isEmpty() || result.text("errorCode").isNotEmpty()) null else name to mid
             }.toMap()
-            for (track in missing) {
-                subscribed[track.name]?.let { subscriptions[track.id] = Subscription(track, it) }
-            }
             if (response.flag("requiresImmediateRenegotiation")) {
                 applyDescription(response, SessionDescription.Type.OFFER)
+                selectRemoteTracks()
                 val answer = checkNotNull(awaitPhoneSdp { connection.createAnswer(it, MediaConstraints()) })
                 awaitPhoneSdp { connection.setLocalDescription(it, answer) }
                 request("cf/answer", obj("answer" to gatheredDescription("answer")))
+            }
+            for (track in missing) {
+                if (tracks[track.id] != track) continue
+                subscribed[track.name]?.let { subscriptions[track.id] = Subscription(track, it) }
             }
             selectRemoteTracks()
             if (missing.all { it.name in subscribed }) {
@@ -205,11 +223,18 @@ internal class NativeSfuMedia(
     }
 
     private fun selectRemoteTracks() {
-        val enabled = subscriptions.values.filter { tracks[it.track.id] == it.track }.map { it.mid }.toSet()
+        val byMid = subscriptions.values.filter { tracks[it.track.id] == it.track }.associateBy { it.mid }
+        val transportReady = isActive && connection.connectionState() == PeerConnection.PeerConnectionState.CONNECTED
         for (transceiver in connection.transceivers) {
-            if (transceiver.direction != RtpTransceiver.RtpTransceiverDirection.SEND_ONLY) {
-                transceiver.receiver.track()?.setEnabled(transceiver.mid in enabled)
-            }
+            if (transceiver.direction == RtpTransceiver.RtpTransceiverDirection.SEND_ONLY) continue
+            val audio = transceiver.receiver.track() as? AudioTrack ?: continue
+            val subscription = byMid[transceiver.mid]
+            val direction = transceiver.currentDirection
+            val receiving = direction == RtpTransceiver.RtpTransceiverDirection.RECV_ONLY ||
+                direction == RtpTransceiver.RtpTransceiverDirection.SEND_RECV
+            val playable = subscription?.takeIf { transportReady && receiving }
+            audio.setEnabled(playable != null)
+            playable?.let { remoteReady(it.track.session) }
         }
     }
 
