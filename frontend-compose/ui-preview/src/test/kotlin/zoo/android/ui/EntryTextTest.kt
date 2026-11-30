@@ -26,6 +26,19 @@ class EntryTextTest {
     }
 
     @Test
+    fun mathKeepsItsOwnBoundariesAndLiteralRegionsStayLiteral() {
+        val inline = """\frac{a}{b}"""
+        val block = """\begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}"""
+        val text = formatEntry("**before \\($inline\\) after**\n\\[$block\\]\ntail \\[x\\] `\\(y\\)`")
+        assertEquals("before $inline after\n$block\ntail \\[x\\] \\(y\\)", text.text)
+        assertEquals(inline, text.getStringAnnotations("zoo-entry-math", 0, text.length).single().item)
+        val display = text.getStringAnnotations("zoo-entry-display-math", 0, text.length).single()
+        assertEquals(block, display.item)
+        assertEquals(androidx.compose.ui.text.style.TextAlign.Center, text.paragraphStyles.single().item.textAlign)
+        assertTrue(text.spanStyles.any { it.item.fontWeight == AndroidWeights.emphasis && it.end == display.start - 1 })
+    }
+
+    @Test
     fun linkLabelsKeepEmojiWhileCodeAndPlainRegionsKeepShortcodes() {
         val text = formatEntry("[**:お祝い 猫:**](https://example.test/emoji) `:お祝い 猫:` <plain>:お祝い 猫:</plain>",
             emoji = setOf(":お祝い 猫:"))

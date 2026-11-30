@@ -1,6 +1,8 @@
 package zoo.android.ui
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -35,11 +37,14 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -55,9 +60,15 @@ import zoo.parseInline
 import zoo.highlightSegments
 import zoo.publicUrlString
 import zoo.richSegments
+import zoo.supportedMfmFunctions
 import zoo.previewUrls
 import zoo.fetchedLinks
 
+private const val mathTag = "zoo-entry-math"
+private const val displayMathTag = "zoo-entry-display-math"
+private const val quoteTag = "zoo-entry-quote"
+private const val codeBlockTag = "zoo-entry-code-block"
+private val headingScale = listOf(1.75f, 1.5f, 1.25f, 1.125f, 1f, .9f)
 private const val emojiTag = "zoo-entry-emoji"
 private const val channelLinkIconId = "zoo-channel-link-message"
 /** Compose のインラインアイコンに置き換える文字。 */
@@ -108,7 +119,7 @@ internal fun formatEntry(
         if (index > 0) append('\n')
         val level = block.level
         if (level == null) appendBlocks(block.content, format)
-        else withStyle(SpanStyle(fontSize = (1.55f - (level - 1) * .09f).em,
+        else withStyle(SpanStyle(fontSize = headingScale[level - 1].em,
             fontWeight = AndroidWeights.emphasis)) { appendMfm(block.content, format) }
     }
 }
@@ -155,33 +166,61 @@ private fun AnnotatedString.Builder.appendBlocks(body: String, format: EntryForm
     }
     // The scanner distinguishes actual block tags from escaped tags and literal regions.
     val segments = richSegments(body)
-    if (segments.none { (source, block) ->
-            block && (source.startsWith("```") || source.startsWith("<center>") || source.startsWith("> "))
+    val pending = StringBuilder()
+    var offset = 0
+    var codeOwnsBreak = false
+    segments.forEach { (source, candidate) ->
+        val start = offset
+        offset += source.length
+        val block = candidate && isEntryBlock(source) &&
+            (start == 0 || body[start - 1] == '\n') &&
+            (offset == body.length || body[offset] == '\n')
+        if (!block) {
+            pending.append(if (codeOwnsBreak) source.removePrefix("\n") else source)
+            codeOwnsBreak = false
+            return@forEach
         }
-    ) {
-        appendMfm(body, format, depth)
-        return
-    }
-    segments.forEach { (source, block) ->
+        appendMfm(pending.toString(), format, depth)
+        pending.clear()
         when {
-            block && source.startsWith("```") ->
-                withStyle(monospace) { append(mfmCodeBlock(source).body) }
-            block && source.startsWith("<center>") ->
-                withStyle(ParagraphStyle(textAlign = TextAlign.Center)) {
-                    appendBlocks(source.removePrefix("<center>").removeSuffix("</center>").trim(), format, depth + 1)
+            source.startsWith("```") -> {
+                pushStringAnnotation(codeBlockTag, "")
+                val code = mfmCodeBlock(source).body
+                withStyle(ParagraphStyle(textIndent = TextIndent(.5.em, .5.em))) {
+                    withStyle(monospace) { append(code) }
                 }
-            block && source.startsWith("> ") -> {
-                withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                    source.lines().forEachIndexed { index, line ->
-                        if (index > 0) append('\n')
-                        append("│ ")
-                        appendMfm(line.removePrefix(">").trimStart(), format, depth + 1)
-                    }
-                }
+                pop()
+                codeOwnsBreak = code.endsWith('\n')
             }
-            else -> appendMfm(source, format, depth)
+            source.startsWith("\\[") -> withStyle(ParagraphStyle(textAlign = TextAlign.Center)) {
+                appendMath(source.removeSurrounding("\\[", "\\]").trim(), displayMathTag)
+            }
+            source.startsWith("<center>") -> withStyle(ParagraphStyle(textAlign = TextAlign.Center)) {
+                appendBlocks(source.removeSurrounding("<center>", "</center>").trim(), format, depth + 1)
+            }
+            else -> withStyle(ParagraphStyle(textIndent = TextIndent(.875.em, .875.em))) {
+                pushStringAnnotation(quoteTag, "")
+                val quote = source.lineSequence().joinToString("\n") { it.removePrefix("> ").removePrefix(">") }
+                appendBlocks(quote, format, depth + 1)
+                pop()
+            }
         }
     }
+    appendMfm(pending.toString(), format, depth)
+}
+
+private fun isEntryBlock(source: String) =
+    source.startsWith("```") || source.startsWith("<center>") ||
+        source.startsWith(">") || source.startsWith("\\[")
+
+private fun AnnotatedString.Builder.appendMath(source: String, tag: String) {
+    if (source.isBlank()) return
+    val id = "$tag:$length"
+    pushStringAnnotation(tag, source)
+    withStyle(monospace) {
+        appendInlineContent(id, source.replace('\r', ' ').replace('\n', ' '))
+    }
+    pop()
 }
 
 private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat, depth: Int = 0) {
@@ -196,7 +235,9 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
             "italic" -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendMfm(value, format, depth + 1) }
             "strike" -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { appendMfm(value, format, depth + 1) }
             "small" -> withStyle(SpanStyle(fontSize = .8.em)) { appendMfm(value, format, depth + 1) }
-            "code", "math" -> withStyle(monospace) { append(value) }
+            "code" -> withStyle(monospace) { append(value) }
+            "math" -> appendMath(value, mathTag)
+            "mathLiteral" -> append(value)
             "effect" -> appendEffect(value, format, depth)
             "link" -> {
                 val url = token.url?.let(::publicUrlString)
@@ -270,6 +311,10 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
 
 private fun AnnotatedString.Builder.appendEffect(source: String, format: EntryFormat, depth: Int) {
     val effect = mfmFunction(source.substring(2, source.length - 1))
+    if (effect.name !in supportedMfmFunctions) {
+        append(source)
+        return
+    }
     val style = when (effect.name) {
         "fg" -> SpanStyle(color = effect.argb("color")?.let(::Color) ?: Color.Unspecified)
         "bg" -> SpanStyle(background = effect.argb("color")?.let(::Color) ?: Color.Unspecified)
@@ -288,7 +333,7 @@ private fun AnnotatedString.Builder.appendEffect(source: String, format: EntryFo
         }
         "unixtime" -> {
             val seconds = mfmUnixSeconds(effect.body)
-            if (seconds == null) append(effect.body)
+            if (seconds == null) append(source)
             else append(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM)
                 .withZone(ZoneId.systemDefault()).format(Instant.ofEpochSecond(seconds)))
             return
@@ -413,9 +458,34 @@ internal fun EntryBody(
             }
         }
     val mentions = remember(formatted) { formatted.getStringAnnotations(renderedMentionTag, 0, formatted.length) }
+    val quotes = remember(formatted) { formatted.getStringAnnotations(quoteTag, 0, formatted.length) }
+    val codeBlocks = remember(formatted) { formatted.getStringAnnotations(codeBlockTag, 0, formatted.length) }
+    val math = remember(formatted) {
+        (formatted.getStringAnnotations(mathTag, 0, formatted.length) +
+            formatted.getStringAnnotations(displayMathTag, 0, formatted.length))
+            .sortedBy { it.start }.take(16)
+    }
     val layout = remember(formatted) { mutableStateOf<TextLayoutResult?>(null) }
-    val background = if (mentions.isEmpty()) Modifier else Modifier.drawBehind {
+    val decorations = if (mentions.isEmpty() && quotes.isEmpty() && codeBlocks.isEmpty()) Modifier else Modifier.drawBehind {
         val textLayout = layout.value ?: return@drawBehind
+        for (code in codeBlocks) {
+            val first = textLayout.getLineForOffset(code.start)
+            if (first >= textLayout.lineCount) continue
+            val last = textLayout.getLineForOffset((code.end - 1).coerceAtLeast(code.start))
+            val top = textLayout.getLineTop(first)
+            val bottom = textLayout.getLineBottom(last)
+            drawRoundRect(
+                mentionColors.inputSurface, Offset(0f, top), Size(size.width, bottom - top), CornerRadius(4.dp.toPx()),
+            )
+        }
+        for (quote in quotes) {
+            val first = textLayout.getLineForOffset(quote.start)
+            val last = textLayout.getLineForOffset((quote.end - 1).coerceAtLeast(quote.start))
+            val top = textLayout.getLineTop(first)
+            val left = textLayout.getLineLeft(first)
+            drawRect(mentionColors.secondary, Offset((left - 12.dp.toPx()).coerceAtLeast(0f), top),
+                Size(2.dp.toPx(), textLayout.getLineBottom(last) - top))
+        }
         val radius = CornerRadius(4.dp.toPx())
         for (mention in mentions) {
             val firstLine = textLayout.getLineForOffset(mention.start)
@@ -434,7 +504,46 @@ internal fun EntryBody(
             }
         }
     }
-    Text(formatted, modifier = background, color = color, fontSize = fontSize, lineHeight = lineHeight,
-        inlineContent = inline + mentionAvatars, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
-        onTextLayout = { if (mentions.isNotEmpty()) layout.value = it })
+    val paragraphModifier = if (codeBlocks.isNotEmpty() ||
+        formatted.paragraphStyles.any { it.item.textAlign == TextAlign.Center }
+    ) decorations.fillMaxWidth() else decorations
+    val paragraph: @Composable (Map<String, InlineTextContent>) -> Unit = { mathContent ->
+        Text(formatted, modifier = paragraphModifier, color = color, fontSize = fontSize, lineHeight = lineHeight,
+            inlineContent = inline + mentionAvatars + mathContent, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
+            onTextLayout = { if (decorations != Modifier) layout.value = it })
+    }
+    if (math.isEmpty()) paragraph(emptyMap())
+    else BoxWithConstraints {
+        val density = LocalDensity.current
+        val mathContent = math.mapNotNull { formula ->
+            val display = formatted.getStringAnnotations(displayMathTag, formula.start, formula.end).any()
+            val tag = if (display) displayMathTag else mathTag
+            val baseSize = if (fontSize == TextUnit.Unspecified) entryTextSize else fontSize
+            var size = baseSize
+            var foreground = color
+            for (span in formatted.spanStyles) {
+                if (formula.start !in span.start until span.end) continue
+                val style = span.item
+                if (style.fontSize.isSp) size = style.fontSize
+                if (style.fontSize.isEm) size = (size.value * style.fontSize.value).sp
+                if (style.color != Color.Unspecified) foreground = style.color
+            }
+            size = size.value.coerceAtMost(baseSize.value * 8).sp
+            val measured = remember(formula, size, density, foreground) { mutableStateOf<IntSize?>(null) }
+            val dimensions = measured.value
+            // If WebView is unavailable, leave the full TeX fallback in the Compose paragraph.
+            if (dimensions == IntSize.Zero) return@mapNotNull null
+            val fallback = with(density) { size.toDp() }
+            val width = (dimensions?.width?.dp ?: fallback * 3).coerceAtMost(maxWidth)
+            val height = dimensions?.height?.dp ?: fallback * 1.5f
+            "${tag}:${formula.start}" to InlineTextContent(
+                with(density) { Placeholder(width.toSp(), height.toSp(), PlaceholderVerticalAlign.TextCenter) },
+            ) {
+                EntryMath(formula.item.take(16_000), display, size, foreground, dimensions != null) {
+                    measured.value = it
+                }
+            }
+        }.toMap()
+        paragraph(mathContent)
+    }
 }
