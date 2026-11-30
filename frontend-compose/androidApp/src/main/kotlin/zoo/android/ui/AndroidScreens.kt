@@ -252,7 +252,8 @@ internal sealed interface AndroidScreen {
     data class Call(val caller: String, val incoming: Boolean, val active: Boolean = false,
         val muted: Boolean = false, val speaker: Boolean = false, val avatar: ImageBitmap? = null,
         val hasUser: Boolean = false, val minimize: Boolean = false, val pictureInPicture: Boolean = false,
-        val status: String? = null) : AndroidScreen
+        val status: String? = null, val connection: CallConnection? = null, val invites: CallInvites? = null,
+        val participantCount: Int? = null, val channelRoom: Boolean = false, val incomingChannel: String = "") : AndroidScreen
 }
 
 internal sealed interface AndroidUiAction {
@@ -318,6 +319,8 @@ internal sealed interface AndroidUiAction {
     data class SelectPostVisibility(val id: String) : AndroidUiAction
     data class SelectPostChannel(val id: String?) : AndroidUiAction
     data object StartCall : AndroidUiAction
+    data class InviteToCall(val userId: String) : AndroidUiAction
+    data class CancelCallInvite(val id: String) : AndroidUiAction
     data object MuteCall : AndroidUiAction
     data object SpeakerCall : AndroidUiAction
     data object Back : AndroidUiAction

@@ -1983,7 +1983,7 @@
     "floatCall": "작은 창으로 보기",
     "pipUnavailable": "Android 설정에서 화면 속 화면을 확인하십시오.",
     "incomingScreenSettings": "전체 화면 수신 설정",
-    "receiveDm": "DM 전화 받기",
+    "receiveDm": "DM 및 통로 통화 받기",
     "callError": "통화 준비 또는 조작에 실패했습니다. 미크로폰 권한, 장치의 통화 지원, 통신망과 회선 설정을 확인하십시오.",
     "speaker": "확성기",
     "waiting": "전화 수신 대기중",

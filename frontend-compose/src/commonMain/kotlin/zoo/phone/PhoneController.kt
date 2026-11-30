@@ -4,12 +4,27 @@ import androidx.compose.runtime.*
 import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import zoo.*
 
 /** No credentials are stored in UI state, saved state, notification extras or caches. */
-data class PhoneCall(val id: String, val kind: String, val target: String, val label: String, val status: String, val peer: String = "", val muted: Boolean = false, val speaker: Boolean = false, val peerUserId: String? = null)
+data class PhoneCall(
+    val id: String,
+    val kind: String,
+    val target: String,
+    val label: String,
+    val status: String,
+    val peer: String = "",
+    val muted: Boolean = false,
+    val speaker: Boolean = false,
+    val peerUserId: String? = null,
+    val channelLabel: String = "",
+) {
+    val presentationLabel: String
+        get() = if (status == "incoming" && channelLabel.isNotBlank()) "$label · #$channelLabel" else label
+}
 data class SipRegistration(val lineId: String? = null, val status: String = "offline")
 interface PhoneMedia {
     suspend fun command(method: String, payload: Row = obj())
@@ -52,6 +67,16 @@ class PhoneController(
     var writeError by mutableStateOf(false); private set
     var writing by mutableStateOf(false); private set
     var busy by mutableStateOf(false); private set
+    var roomConnected by mutableStateOf(false); private set
+    var participants by mutableStateOf<List<Row>>(emptyList()); private set
+    var peerStates by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    var outgoingInvites by mutableStateOf<List<Row>>(emptyList()); private set
+    var inviteBusy by mutableStateOf(false); private set
+    var inviteError by mutableStateOf(false); private set
+    var roomFull by mutableStateOf(false); private set
+    private var roomCapacity = 0
+    private val outgoingDeadlines = mutableMapOf<String, TimeMark>()
+    private var outgoingExpiry: Job? = null
     var dmWaiting by mutableStateOf(false); private set
     private var read: Job? = null
     private var readAgain = false
@@ -198,34 +223,47 @@ class PhoneController(
 
     /** Only the session-wide network subscription supplies committed, private invite rows. */
     fun invites(rows: List<Row>, userId: String, now: Long, preferredInviteId: String? = null) {
-        if (!dmWaiting || !lifetime.isActive) return
+        if (!lifetime.isActive) return
+        val room = call
+        if (room?.kind == "channel") {
+            updateOutgoingInvites(rows.filter {
+                it.text("channel_id") == room.target && it.text("inviter_id") == userId && it.text("status") == "pending"
+            }, now)
+        }
+        if (!dmWaiting) return
         val current = invite
         if (current != null && call?.status == "incoming" && answeringInvite != current.text("id") && rows.none { it.text("id") == current.text("id") && it.text("status") == "pending" }) finishCall()
         if (preferredInviteId != null && call != null) return
         val pending = rows.firstOrNull { (preferredInviteId == null || it.text("id") == preferredInviteId) && it.text("invitee_id") == userId && it.text("status") == "pending" && it.text("id") !in seenInvites && (timestampMillis(it.text("expires_at")) ?: 0L) > now } ?: return
         seenInvites.add(pending.text("id")); if (seenInvites.size > 1000) seenInvites.remove(seenInvites.first())
+        if (call?.let { it.kind != "sip" && it.target == pending.text("channel_id") } == true) return
         if (call != null) { scope.launch { runCatching { api("/api/call-invites/${pending.text("id").encodeURLPathPart()}/decline", "POST") } }; return }
-        val next = PhoneCall(uuid(), "dm", pending.text("channel_id"), pending.text("inviter_name").ifBlank { "Zoo" }, "incoming",
-            peerUserId = pending.text("inviter_id").ifBlank { null })
+        val next = PhoneCall(uuid(), pending.text("call_kind").ifBlank { "dm" }, pending.text("channel_id"), pending.text("inviter_name").ifBlank { "Zoo" }, "incoming",
+            peerUserId = pending.text("inviter_id").ifBlank { null }, channelLabel = pending.text("channel_label"))
         ++callEpoch; call = next; invite = pending
         try { telecom.incoming(next) } catch (_: Exception) { hangup(); error = true }
         val epoch = callEpoch
         inviteExpiry = scope.launch { delay(((timestampMillis(pending.text("expires_at")) ?: now) - now).coerceIn(0, 30_000)); if (epoch == callEpoch && call?.status == "incoming" && answeringInvite == null) finishCall() }
     }
-    fun callDm(channelId: String, label: String, peerUserId: String? = null) {
+    fun callDm(channelId: String, label: String, peerUserId: String? = null) =
+        startRoom(channelId, label, "dm", peerUserId)
+
+    fun callChannel(channelId: String, label: String) = startRoom(channelId, label, "channel", null)
+
+    private fun startRoom(channelId: String, label: String, kind: String, peerUserId: String?) {
         if (!lifetime.isActive || call != null || busy) return
-        val next = PhoneCall(uuid(), "dm", channelId, label, "dialing", peerUserId = peerUserId)
+        val next = PhoneCall(uuid(), kind, channelId, label, if (kind == "dm") "dialing" else "connecting", peerUserId = peerUserId)
         call = next; val epoch = ++callEpoch
         operation(epoch) {
             prepare(); if (epoch != callEpoch) return@operation
             telecom.outgoing(next); telecom.startAudio(next.id)
-            if (epoch == callEpoch) joinDm(next, epoch)
+            if (epoch == callEpoch) joinRoom(next, epoch)
         }
     }
     fun answer() {
         val next = call?.takeIf { it.status == "incoming" } ?: return
         if (busy) return
-        if (next.kind == "dm") answeringInvite = invite?.text("id")
+        if (next.kind != "sip") answeringInvite = invite?.text("id")
         val epoch = callEpoch
         operation(epoch) {
             prepare()
@@ -243,14 +281,25 @@ class PhoneController(
                 if (!accepted.flag("ok") || accepted.text("channel_id") != next.target) error("Invalid invitation")
                 if (epoch == callEpoch) {
                     inviteExpiry?.cancel(); invite = null; answeringInvite = null
-                    call = call?.copy(status = "connecting"); joinDm(next, epoch)
+                    val room = next.copy(
+                        status = "connecting",
+                        label = next.channelLabel.ifBlank { next.label },
+                    )
+                    call = room
+                    joinRoom(room, epoch)
                 }
             }
         }
     }
-    private fun joinDm(next: PhoneCall, epoch: Int) {
+    private fun joinRoom(next: PhoneCall, epoch: Int) {
         val session = uuid(); sessionId = session
-        setupExpiry = scope.launch { delay(45_000); if (epoch == callEpoch && call?.status != "active") hangup() }
+        setupExpiry = scope.launch {
+            delay(45_000)
+            if (epoch == callEpoch && call?.status != "active") {
+                hangup()
+                if (next.kind == "channel") error = true
+            }
+        }
         callJob = scope.launch {
             val early = mutableListOf<Pair<String, Row>>()
             try {
@@ -261,32 +310,136 @@ class PhoneController(
                         early.add(event to value); return@stream
                     }
                     if (event == "room_state" && dm == null) {
+                        roomConnected = true
                         val presenceStarted = heartbeatClock.markNow()
-                        val engine = media("dm") { type, payload ->
+                        val engine = media(next.kind) { type, payload ->
                             if (epoch == callEpoch) when (type) {
                                 "connected" -> { setupExpiry?.cancel(); call = call?.copy(status = "active") }
-                                "remote_audio_level" -> updateRemoteAudio("dm", payload)
+                                "remote_audio_level" -> updateRemoteAudio(next.kind, payload)
                                 "ended" -> hangup()
                                 "failed" -> { hangup(); error = true }
+                                "peer_state" -> {
+                                    val id = payload.text("session_id")
+                                    if (participants.any { it.text("session_id") == id }) {
+                                        peerStates = peerStates + (id to payload.text("state"))
+                                    }
+                                }
                                 "signal" -> signal(next.target, session, epoch, payload)
                                 "sfu_request" -> sfuRequest(next.target, session, epoch, payload)
                             }
                         }
                         dm = engine
                         engine.command("rtc.start", obj("session_id" to session, "ice_servers" to (value["ice_servers"] ?: JsonArray(emptyList())),
-                            "peer_user_id" to next.peerUserId))
+                            "peer_user_id" to next.peerUserId, "keep_room_open" to (next.kind == "channel")))
+                        if (epoch != callEpoch) return@stream
+                        if (next.kind == "channel") {
+                            setupExpiry?.cancel()
+                            call = call?.copy(status = "active")
+                        }
                         heartbeat = scope.launch { maintainDmPresence(next.target, session, epoch, presenceStarted) }
                     }
-                    dm?.command("rtc.event", obj("event" to event, "data" to value))
-                    for ((name, pending) in early) dm?.command("rtc.event", obj("event" to name, "data" to pending))
+                    roomEvent(event, value)
+                    for ((name, pending) in early) {
+                        if (epoch != callEpoch) return@stream
+                        roomEvent(name, pending)
+                    }
                     early.clear()
                 }
                 if (epoch == callEpoch) { hangup(); error = true }
             } catch (timeout: TimeoutCancellationException) { if (epoch == callEpoch) { hangup(); error = true } }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { if (epoch == callEpoch) { hangup(); error = true } }
+            catch (failure: Exception) {
+                if (epoch == callEpoch) {
+                    roomFull = next.kind == "channel" && !roomConnected && failure is ApiException && failure.status == 409
+                    hangup()
+                    error = true
+                }
+            }
         }
     }
+
+    private suspend fun roomEvent(event: String, value: Row) {
+        when (event) {
+            "room_state" -> {
+                participants = value["participants"]?.rows().orEmpty()
+                roomCapacity = value["max_participants"]?.jsonPrimitive?.intOrNull ?: 6
+            }
+            "mode_changed" -> value["max_participants"]?.jsonPrimitive?.intOrNull?.let {
+                roomCapacity = it
+            }
+            "participant_joined", "participant_updated" -> (value["participant"] as? JsonObject)?.let { participant ->
+                participants = participants.filterNot { it.text("session_id") == participant.text("session_id") } + participant
+            }
+            "participant_left" -> {
+                val id = value.text("session_id")
+                participants = participants.filterNot { it.text("session_id") == id }
+                peerStates = peerStates - id
+            }
+        }
+        dm?.command("rtc.event", obj("event" to event, "data" to value))
+    }
+
+    val remoteParticipants get() = participants.filterNot { it.text("session_id") == sessionId }
+    val inviteSlots: Int get() {
+        val present = participants.map { it.text("user_id") }.toSet()
+        val reserved = outgoingInvites.map { it.text("invitee_id") }.toSet() - present
+        return (roomCapacity - participants.size - reserved.size).coerceAtLeast(0)
+    }
+
+    private fun updateOutgoingInvites(rows: List<Row>, now: Long) {
+        // Like Web, use the server's invite duration and the local monotonic receipt time.
+        val ids = rows.map { it.text("id") }.toSet()
+        outgoingDeadlines.keys.retainAll(ids)
+        for (row in rows) {
+            outgoingDeadlines.getOrPut(row.text("id")) {
+                val expires = timestampMillis(row.text("expires_at")) ?: now
+                val created = timestampMillis(row.text("created_at")) ?: now
+                heartbeatClock.markNow() + (expires - created).coerceIn(0, 30_000).milliseconds
+            }
+        }
+        outgoingExpiry?.cancel()
+        val pending = rows.filter { outgoingDeadlines.getValue(it.text("id")).hasNotPassedNow() }
+        outgoingInvites = pending
+        if (pending.isNotEmpty()) {
+            outgoingExpiry = scope.launch {
+                for (row in pending.sortedByDescending { outgoingDeadlines.getValue(it.text("id")).elapsedNow() }) {
+                    delay((-outgoingDeadlines.getValue(row.text("id")).elapsedNow()).inWholeMilliseconds.coerceAtLeast(1))
+                    outgoingInvites = outgoingInvites.filterNot { it.text("id") == row.text("id") }
+                }
+            }
+        }
+    }
+
+    fun inviteToChannelCall(userId: String) {
+        val room = call?.takeIf { it.kind == "channel" && it.status == "active" } ?: return
+        if (inviteSlots == 0 || participants.any { it.text("user_id") == userId } ||
+            outgoingInvites.any { it.text("invitee_id") == userId }) return
+        manageInvite {
+            val result = api("/api/channels/${room.target.encodeURLPathPart()}/call/invites", "POST",
+                obj("user_ids" to JsonArray(listOf(JsonPrimitive(userId)))))
+            check(result.jsonObject["invites"]?.rows().orEmpty().isNotEmpty())
+        }
+    }
+
+    fun cancelChannelInvite(id: String) {
+        if (outgoingInvites.none { it.text("id") == id }) return
+        manageInvite { api("/api/call-invites/${id.encodeURLPathPart()}/cancel", "POST") }
+    }
+
+    private fun manageInvite(block: suspend () -> Unit) {
+        if (inviteBusy || !lifetime.isActive) return
+        val epoch = callEpoch
+        inviteBusy = true
+        inviteError = false
+        scope.launch {
+            try { block() }
+            catch (_: TimeoutCancellationException) { if (epoch == callEpoch) inviteError = true }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) { if (epoch == callEpoch) inviteError = true }
+            finally { if (epoch == callEpoch) inviteBusy = false }
+        }
+    }
+
     private suspend fun maintainDmPresence(channel: String, session: String, epoch: Int, presenceStarted: TimeMark) {
         val path = "/api/channels/${channel.encodeURLPathPart()}/call/heartbeat"
         val body = obj("session_id" to session)
@@ -333,7 +486,11 @@ class PhoneController(
                     try { api("/api/channels/${channel.encodeURLPathPart()}/call/signal", "POST", obj("session_id" to session, "target_session_id" to payload.text("target_session_id"), "signal" to payload["signal"])); return@launch }
                     catch (timeout: TimeoutCancellationException) { if (++attempt >= 3) throw timeout; delay(200L * attempt) }
                     catch (cancel: CancellationException) { throw cancel }
-                    catch (failure: Exception) { if (++attempt >= 3 || failure is ApiException && failure.status < 500) throw failure; delay(200L * attempt) }
+                    catch (failure: Exception) {
+                        if (failure is ApiException && failure.status == 404 && call?.kind == "channel") return@launch
+                        if (++attempt >= 3 || failure is ApiException && failure.status < 500) throw failure
+                        delay(200L * attempt)
+                    }
                 }
             } catch (timeout: TimeoutCancellationException) { if (!advisory && epoch == callEpoch) { hangup(); error = true } }
             catch (cancel: CancellationException) { throw cancel }
@@ -363,7 +520,7 @@ class PhoneController(
     }
     private fun operation(epoch: Int, fatal: Boolean = true, block: suspend () -> Unit) {
         if (busy || !lifetime.isActive) return
-        busy = true; error = false
+        busy = true; clearError()
         scope.launch {
             try { if (epoch == callEpoch) block() }
             catch (timeout: TimeoutCancellationException) { if (epoch == callEpoch) { if (fatal) hangup(); error = true } }
@@ -394,6 +551,9 @@ class PhoneController(
         remoteAudioLevel = 0f
         ++callEpoch; inviteExpiry?.cancel(); inviteExpiry = null; invite = null; answeringInvite = null; setupExpiry?.cancel(); setupExpiry = null
         callJob?.cancel(); callJob = null; heartbeat?.cancel(); heartbeat = null
+        roomConnected = false; participants = emptyList(); peerStates = emptyMap()
+        outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
+        outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
         dm?.close(); dm = null; sessionId = null; call = null; busy = false
         if (previous != null) telecom.ended(previous.id)
     }
@@ -403,14 +563,20 @@ class PhoneController(
         val epoch = callEpoch
         operation(epoch, fatal = false) {
             (if (current.kind == "sip") sip else dm)?.command("mute", obj("muted" to value))
-            if (epoch == callEpoch) call = call?.copy(muted = value)
-            if (current.kind == "dm") api("/api/channels/${current.target.encodeURLPathPart()}/call/state", "POST", obj("session_id" to sessionId, "is_muted" to value))
+            if (epoch == callEpoch) {
+                call = call?.copy(muted = value)
+                participants = participants.map { participant ->
+                    if (participant.text("session_id") == sessionId) JsonObject(participant + obj("is_muted" to value))
+                    else participant
+                }
+            }
+            if (current.kind != "sip" && epoch == callEpoch) api("/api/channels/${current.target.encodeURLPathPart()}/call/state", "POST", obj("session_id" to sessionId, "is_muted" to value))
         }
     }
     fun speaker() { val current = call ?: return; telecom.speaker(current.id, !current.speaker) }
     fun audioRoute(speaker: Boolean) { call = call?.copy(speaker = speaker) }
     fun dtmf(tone: String) { if (call?.kind != "sip" || call?.status != "active" || !Regex("[0-9*#]").matches(tone)) return; operation(callEpoch, fatal = false) { sip?.command("phone.dtmf", obj("tone" to tone)) } }
-    fun clearError() { error = false }
+    fun clearError() { error = false; roomFull = false }
     fun nativeFailed(id: String) { if (call?.id == id) { hangup(); error = true } }
     fun stop() { hangup(); disconnectSip(); dmWaiting = false; waiting(false) }
     fun close() { stop(); read?.cancel(); lifetime.cancel(); lines = emptyList(); loaded = false }

@@ -609,8 +609,10 @@ class AndroidSamplesTest {
                 if (name == "call-active") {
                     ui.onNodeWithText("ミュート").assertIsOff()
                     ui.onNodeWithText("スピーカー").assertIsOff()
-                    ui.onNodeWithContentDescription("通話画面をしまう").assertHasClickAction()
-                    ui.onNodeWithContentDescription("通話を小窓で表示").assertHasClickAction()
+                    ui.onNodeWithContentDescription("その他の操作").performClick()
+                    ui.onNodeWithText("通話画面をしまう").assertHasClickAction()
+                    ui.onNodeWithText("通話を小窓で表示").performClick()
+                    ui.runOnIdle { assertEquals(AndroidUiAction.FloatCall, actions.last()) }
                 }
                 if (example is AndroidScreen.Call) {
                     if (example.active) ui.mainClock.advanceTimeBy(150)
@@ -1801,6 +1803,82 @@ class AndroidSamplesTest {
         field.performTextInput("sample")
         ui.runOnIdle { assertEquals("sample", value); enabled = false }
         field.assertIsNotEnabled()
+    }
+
+    @Test
+    fun capturesChannelCallAndSharedConnectionSheet() {
+        var channel by mutableStateOf(true)
+        var selection by mutableStateOf<AndroidUiAction?>(null)
+        ui.setContent {
+            val call = AndroidScreen.Call(
+                if (channel) "雑談" else "はる", incoming = false, active = true, minimize = true,
+                participantCount = 2.takeIf { channel }, channelRoom = channel,
+                connection = CallConnection(true, listOf(CallPeer("はる", "connected", muted = channel))),
+                invites = CallInvites(listOf(CallInviteOption("aki", "あき")), emptyList(), 4, false, false)
+                    .takeIf { channel },
+            )
+            CallPage(call, AndroidColors(dark = !channel), motion = false, remoteAudioLevel = { 0f },
+                dispatch = { selection = it })
+        }
+        ui.onNodeWithText("2人が参加中").assertIsDisplayed()
+        ui.onNodeWithText("通信状況").assertDoesNotExist()
+        ui.onNodeWithText("メンバーを招待").assertDoesNotExist()
+        ui.onNodeWithText("ミュート").assertIsDisplayed()
+        ui.onNodeWithText("スピーカー").assertIsDisplayed()
+        ui.onNodeWithText("通話を終了").assertIsDisplayed()
+        capture("channel-call-light")
+        ui.onNodeWithContentDescription("その他の操作").performClick()
+        captureMenu("channel-call-menu-light")
+        ui.onNodeWithText("通信状況").performClick()
+        ui.onNodeWithText("通話サーバー").assertIsDisplayed()
+        ui.onNodeWithText("はる").assertIsDisplayed()
+        ui.onNodeWithText("接続済み · ミュート中").assertIsDisplayed()
+        capture("channel-call-connection-light", bottomDialog = true)
+        ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.onNodeWithContentDescription("その他の操作").performClick()
+        ui.onNodeWithText("メンバーを招待").performClick()
+        ui.onNodeWithText("あき").performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.InviteToCall("aki"), selection) }
+        capture("channel-call-invite-light", bottomDialog = true)
+        ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.onNodeWithContentDescription("その他の操作").performClick()
+        ui.onNodeWithText("通話画面をしまう").performClick()
+        ui.runOnIdle {
+            assertEquals(AndroidUiAction.MinimizeCall, selection)
+            channel = false
+        }
+        ui.onNodeWithContentDescription("その他の操作").performClick()
+        ui.onNodeWithText("メンバーを招待").assertDoesNotExist()
+        ui.onNodeWithText("通信状況").performClick()
+        ui.onNodeWithText("通話サーバー").assertIsDisplayed()
+        capture("dm-call-connection-dark", bottomDialog = true)
+    }
+
+    @Test
+    fun capturesChannelIncomingCallWithCallerAndRoom() {
+        ui.setContent {
+            CallPage(AndroidScreen.Call("はる", incoming = true, hasUser = true, incomingChannel = "雑談"),
+                AndroidColors(dark = true), motion = false, remoteAudioLevel = { 0f }, dispatch = {})
+        }
+        ui.onNodeWithText("#雑談\nはる さんが通話に招待しています").assertIsDisplayed()
+        ui.onNodeWithText("応答").assertIsDisplayed()
+        capture("channel-call-incoming-dark")
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w360dp-h400dp-xhdpi")
+    fun endsChannelCallFromShortWindow() {
+        var action by mutableStateOf<AndroidUiAction?>(null)
+        ui.setContent {
+            CallPage(
+                AndroidScreen.Call("雑談", incoming = false, active = true, channelRoom = true,
+                    participantCount = 2, minimize = true, connection = CallConnection(true, emptyList())),
+                AndroidColors(false), motion = false, remoteAudioLevel = { 0f }, dispatch = { action = it },
+            )
+        }
+        ui.onNodeWithText("通話を終了").performScrollTo().assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.HangUp, action) }
+        capture("channel-call-short-window")
     }
 
     private fun captureMenu(name: String) {
