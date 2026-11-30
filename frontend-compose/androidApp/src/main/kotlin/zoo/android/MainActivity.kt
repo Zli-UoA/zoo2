@@ -237,6 +237,7 @@ class MainActivity : ComponentActivity() {
             controller.isAppearanceLightNavigationBars = lightIconsBackground
         }
         var callPresentation by remember(current) { mutableIntStateOf(0) }
+        var notificationNavigation by remember(current) { mutableIntStateOf(0) }
         LaunchedEffect(current) {
             if (current != null && android.os.Build.VERSION.SDK_INT >= 33 &&
                 !current.notifications.allowed() &&
@@ -247,11 +248,14 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(current, notificationIntent) {
             if (current != null) {
                 notificationIntent?.let { intent ->
+                    val before = current.platform.navigations
                     if (!current.phone.open(intent) { callPresentation++ } &&
                         !current.push.open(intent, current.notifications::dismissTag)
                     ) {
                         current.notifications.open(intent)
                     }
+                    // 通知から別の画面へ移ったら、開いていた PDF を閉じる（ふつうの復帰では閉じない）。
+                    if (current.platform.navigations != before) notificationNavigation++
                 }
                 notificationIntent = null
             }
@@ -402,6 +406,7 @@ class MainActivity : ComponentActivity() {
                 enableNotifications = ::enableNotifications,
                 background = { moveTaskToBack(true) },
                 callPresentation = callPresentation,
+                notificationNavigation = notificationNavigation,
                 openIncomingSettings = if (android.os.Build.VERSION.SDK_INT >= 34) ::openIncomingSettings else null,
                 openPictureInPicture = if (packageManager.hasSystemFeature(
                     android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE,

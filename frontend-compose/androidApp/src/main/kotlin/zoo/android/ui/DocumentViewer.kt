@@ -45,16 +45,21 @@ internal fun DocumentViewer(
     dismiss: () -> Unit,
     share: () -> Unit = {},
     canShare: Boolean = true,
+    /** 保存できるか（暗号化した PDF は復号が終わるまで保存できない）。 */
+    canSave: Boolean = true,
     /** 閲覧位置。呼び出し側が持てば、ビューアーを一度外しても同じページから続けられる。 */
     list: LazyListState = rememberLazyListState(),
 ) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         AndroidShell(null, dark, {}, allowRail = false) { colors ->
             PageHeader(name, colors, onBack = dismiss) {
-                UiIconButton(UiIcon.Share, androidLabel("attachments.share", "共有"), colors.foreground, share,
+                // 押せない間は、色を薄くして待っていることを示す。
+                UiIconButton(UiIcon.Share, androidLabel("attachments.share", "共有"),
+                    if (canShare) colors.foreground else colors.secondary, share,
                     enabled = canShare, modifier = Modifier.testTag("document-share"))
-                UiIconButton(UiIcon.Download, androidLabel("attachments.downloadShort", "ダウンロード"), colors.foreground, save,
-                    modifier = Modifier.testTag("document-save"))
+                UiIconButton(UiIcon.Download, androidLabel("attachments.downloadShort", "ダウンロード"),
+                    if (canSave) colors.foreground else colors.secondary, save,
+                    enabled = canSave, modifier = Modifier.testTag("document-save"))
             }
             Box(Modifier.fillMaxSize().background(colors.quietSurface), contentAlignment = Alignment.Center) {
                 when (state) {

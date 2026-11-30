@@ -223,6 +223,10 @@ internal class ConnectedScreenState(
             (previewSource as? DocumentSource.Decrypting)?.takeIf { it !== value }?.job?.cancel()
             previewSource = value
         }
+    /** 通知から別の画面へ移ったとき。開いていた PDF は移動先を覆わないよう閉じる（復号中なら取得も取り消す）。 */
+    fun openedFromNotification() {
+        documentPreview = null
+    }
     var confirmingEntry by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
     var editingPost = false
         private set
@@ -1302,6 +1306,21 @@ internal class ConnectedScreenState(
         return AndroidScreen.SettingsDetail(title, listOf(SettingsGroup(groupTitle, entries)))
     }
 
+    /** 下部のナビゲーションやレールのタブへ移る（設定の子画面のレールからも使う）。 */
+    fun navigateTab(page: TopPage) {
+        overlay = null
+        if (page == TopPage.Search) searchText = app.globalSearch.query
+        platform.navigate(when (page) {
+            TopPage.Home -> "/home"
+            TopPage.Channels -> "/"
+            // The tab reopens the last words and kind; returning keeps the loaded results.
+            TopPage.Search -> globalSearchPath(app.globalSearch.query, app.globalSearch.type, app.globalSearch.filters)
+            TopPage.Notifications -> "/notifications"
+            TopPage.Bubble -> "/bubble"
+            TopPage.Settings -> "/settings"
+        })
+    }
+
     fun dispatch(action: AndroidUiAction, screen: AndroidScreen, channel: Row?, rows: List<Row>, callPeerId: String?, callPeerName: String?, enableNotifications: () -> Unit) {
         val channelId = channel?.text("id").orEmpty()
         val draftKey = channelId + (app.thread?.let { ":$it" } ?: "")
@@ -1309,19 +1328,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.ActOnEntry -> runEntryAction(action,
                 screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile,
                 channelId.isNotBlank() && app.isEncryptedChannel(channelId))
-            is AndroidUiAction.Navigate -> {
-                overlay = null
-                if (action.page == TopPage.Search) searchText = app.globalSearch.query
-                platform.navigate(when (action.page) {
-                    TopPage.Home -> "/home"
-                    TopPage.Channels -> "/"
-                    // The tab reopens the last words and kind; returning keeps the loaded results.
-                    TopPage.Search -> globalSearchPath(app.globalSearch.query, app.globalSearch.type, app.globalSearch.filters)
-                    TopPage.Notifications -> "/notifications"
-                    TopPage.Bubble -> "/bubble"
-                    TopPage.Settings -> "/settings"
-                })
-            }
+            is AndroidUiAction.Navigate -> navigateTab(action.page)
             is AndroidUiAction.OpenChannel -> {
                 overlay = null
                 platform.navigate("/channels/${action.id.encodeURLParameter()}")

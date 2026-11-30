@@ -92,6 +92,9 @@ internal class AndroidPlatform(
         private set
 
     var onNavigation: ((Environment) -> Unit)? = null
+    /** 画面を移した回数。通知を開いたときに移動が起きたかを比べる。 */
+    var navigations = 0
+        private set
 
     private val history = NavigationHistory(env.path)
     val navigationRevision: Long get() = history.revision
@@ -252,6 +255,7 @@ internal class AndroidPlatform(
     }
 
     private fun applyNavigation(entry: NavigationHistory.Entry) {
+        navigations++
         env = env.copy(path = entry.path, historyState = entry.state)
         onNavigation?.invoke(env)
     }

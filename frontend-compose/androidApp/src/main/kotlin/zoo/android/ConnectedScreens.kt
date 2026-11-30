@@ -58,6 +58,7 @@ internal fun ConnectedScreens(
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
     callPresentation: Int = 0,
+    notificationNavigation: Int = 0,
     openIncomingSettings: (() -> Unit)? = null,
     openPictureInPicture: ((String) -> Unit)? = null,
 ) {
@@ -76,6 +77,9 @@ internal fun ConnectedScreens(
     val state = remember(session) { ConnectedScreenState(session, platform, phone) }
     val pageState = key(session.config.apiBaseUrl, session.config.userId) { rememberSaveableStateHolder() }
     DisposableEffect(state) { onDispose { state.close() } }
+    LaunchedEffect(state, notificationNavigation) {
+        if (notificationNavigation != 0) state.openedFromNotification()
+    }
     LaunchedEffect(state) { state.restorePostSettings() }
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }
     val channelLinks = rememberChannelLinks(session, platform, state::workspaceEmojiIndex, state::setLinkEmojiDemand, openChannelLink)
@@ -583,6 +587,8 @@ internal fun ConnectedScreens(
     val channelListState = androidx.compose.runtime.saveable.rememberSaveable(
         session.config.apiBaseUrl, session.config.userId, saver = androidx.compose.foundation.lazy.LazyListState.Saver,
     ) { androidx.compose.foundation.lazy.LazyListState() }
+    // 投稿の詳細は下の画面に重ねて開くので、レールではその画面のタブを選択中にする。
+    val postParent = postParentTab(route, searching, channelId != null)
     val sipRoute = route == "/settings" && env.path.substringAfter('?', "").split('&').contains("tab=sip")
     fun back() {
         when {
@@ -620,12 +626,13 @@ internal fun ConnectedScreens(
     VerificationHost(session, platform)
     if (call == null && state.overlay == "app-update") {
         pageState.SaveableStateProvider("app-update") {
-            zoo.android.update.UpdateSettings(androidx.compose.ui.platform.LocalContext.current, env.dark, env.locale, ::back)
+            zoo.android.update.UpdateSettings(androidx.compose.ui.platform.LocalContext.current, env.dark, env.locale, ::back,
+                state::navigateTab)
         }
         return
     }
     if (call == null && state.overlay == "encryption" && platform.e2ee != null) {
-        pageState.SaveableStateProvider("encryption") { EncryptionRoute(session, platform, ::back) }
+        pageState.SaveableStateProvider("encryption") { EncryptionRoute(session, platform, ::back, state::navigateTab) }
         return
     }
     val profile = state.profile
@@ -765,9 +772,9 @@ internal fun ConnectedScreens(
             val root = entries.firstOrNull { it.id == state.openedPostId } ?: entries.first()
             AndroidScreen.Post(root, entries.filter { it.id != root.id }, InputState(state.replyDraft, canSend = env.online && !state.saving && state.replyOptions(root.id) != null,
                 characterLimit = 1000, selection = state.replySelection, focusRequest = state.replyFocusRequest, lastSend = state.replyLastSend),
-                loadFailed = state.postLoadFailed, online = env.online, loading = state.postPending)
+                loadFailed = state.postLoadFailed, online = env.online, loading = state.postPending, parent = postParent)
         }
-        state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed)
+        state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent)
         state.overlay in setOf("theme", "language", "notifications", "search-engine", "navigation-cache", "attachment-cache") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships)
         route == "/home" -> AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
@@ -1009,7 +1016,7 @@ internal fun ConnectedScreens(
         }
         Box(Modifier.weight(1f)) {
             if (!showFullCall && (state.overlay == "sip" || (state.overlay == null && sipRoute))) {
-                pageState.SaveableStateProvider("sip") { SipRoute(session, phone, users, ::back) }
+                pageState.SaveableStateProvider("sip") { SipRoute(session, phone, users, ::back, state::navigateTab) }
             } else {
                 CompositionLocalProvider(
                     LocalTimelineImage provides remember(session) { { media -> timelineImage(session, media) } },
@@ -1283,3 +1290,14 @@ private fun rememberConversationDay(context: Context): State<Pair<ZoneId, LocalD
         value = currentConversationDay()
         awaitDispose { context.unregisterReceiver(receiver) }
     }
+
+/** 投稿の詳細を重ねて開いた下の画面のタブ（会話の投稿リンクから開いたらチャンネル、ホームから開いたらホーム）。 */
+internal fun postParentTab(route: String, searching: Boolean, inChannel: Boolean): TopPage = when {
+    searching -> TopPage.Search
+    route == "/notifications" -> TopPage.Notifications
+    route == "/bubble" -> TopPage.Bubble
+    route == "/settings" -> TopPage.Settings
+    route == "/home" -> TopPage.Home
+    inChannel || route == "/" || route.startsWith("/channels") -> TopPage.Channels
+    else -> TopPage.Home
+}

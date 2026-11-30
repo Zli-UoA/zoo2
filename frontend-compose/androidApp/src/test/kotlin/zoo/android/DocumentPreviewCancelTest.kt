@@ -39,6 +39,16 @@ class DocumentPreviewCancelTest {
             assertFalse(second.job!!.isCancelled)
             state.documentPreview = null
             assertTrue(second.job!!.isCancelled)
+
+            // 通知から別の画面へ移ったときも閉じ、復号中なら取得を取り消す。
+            val third = DocumentSource.Decrypting("c.pdf").apply { job = Job() }
+            state.documentPreview = third
+            val before = platform.navigations
+            platform.navigate("/channels/other?message=m")
+            assertNotEquals(before, platform.navigations)
+            state.openedFromNotification()
+            assertNull(state.documentPreview)
+            assertTrue(third.job!!.isCancelled)
         } finally {
             state.close()
             phone.close()

@@ -135,6 +135,38 @@ class IosParityLayoutSamplesTest {
     }
 
     @Test
+    fun decryptingPdfWaitsBeforeDownloadAndShare() {
+        var saved = 0
+        ui.setContent {
+            DocumentViewer("secret.pdf", false, DocumentViewerState.Loading, ratio = { null }, page = { _, _ -> null },
+                save = { saved++ }, retry = {}, dismiss = {}, share = {}, canShare = false, canSave = false)
+        }
+        // 暗号化した PDF は、復号が終わるまで保存するものがないので「ダウンロード」も押せない。
+        ui.onNodeWithTag("document-save").assertIsNotEnabled()
+        ui.onNodeWithTag("document-share").assertIsNotEnabled()
+        capture("document-decrypting-light", dialog = true)
+        ui.runOnIdle { assertEquals(0, saved) }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w840dp-h900dp-xhdpi")
+    fun postOpenedFromAConversationKeepsChannelsSelected() {
+        val post = TimelineItem("p1", "みずき", "リリースノートの下書きを置きました。", "11:02")
+        var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Post(post, emptyList(), InputState(), parent = TopPage.Channels))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}, language = "ja") { _, _ -> } }
+        val rail = hasAnyAncestor(hasTestTag("navigation-rail"))
+        ui.onNode(rail and hasText("チャンネル") and isSelected()).assertExists()
+        ui.onNode(rail and hasText("ホーム") and isSelected()).assertDoesNotExist()
+        capture("tablet-post-from-channel-light")
+        // 読み込み中も同じタブのまま。
+        screen = AndroidScreen.PostLoading(online = true, failed = false, parent = TopPage.Channels)
+        ui.onNode(rail and hasText("チャンネル") and isSelected()).assertExists()
+        // ホームから開いたときはホーム。
+        screen = AndroidScreen.Post(post, emptyList(), InputState())
+        ui.onNode(rail and hasText("ホーム") and isSelected()).assertExists()
+    }
+
+    @Test
     fun publicProfileLoadFailureOffersRetry() {
         val actions = mutableListOf<AndroidUiAction>()
         ui.setContent {

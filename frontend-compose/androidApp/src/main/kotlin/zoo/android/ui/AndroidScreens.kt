@@ -226,10 +226,13 @@ internal sealed interface AndroidScreen {
         val loadingDetail: String? = null,
         val retry: (() -> Unit)? = null,
     ) : AndroidScreen
-    data class PostLoading(val online: Boolean, val failed: Boolean) : AndroidScreen
+    /** [parent] はレールで選択中にするタブ（投稿を開いた元の画面のタブ）。 */
+    data class PostLoading(val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home) : AndroidScreen
+    /** [parent] はレールで選択中にするタブ（会話の投稿リンクから開いたらチャンネル）。 */
     data class Post(
         val root: TimelineItem, val replies: List<TimelineItem>, val input: InputState,
         val loadFailed: Boolean = false, val online: Boolean = true, val loading: Boolean = false,
+        val parent: TopPage = TopPage.Home,
     ) : AndroidScreen
     data class ChannelSettings(val channel: String, val groups: List<SettingsGroup>, val id: String = channel) : AndroidScreen
     /** [parent] はレールで選択中にするタブ（スレッド設定はチャンネルから開く）。 */
@@ -512,7 +515,9 @@ private fun RenderAndroidScreen(
         is AndroidScreen.ChannelSettings -> TopPage.Channels
         is AndroidScreen.Directory -> screen.parent
         is AndroidScreen.EditChannel -> screen.parent
-        is AndroidScreen.Post, is AndroidScreen.Profile, is AndroidScreen.NewPost, is AndroidScreen.PostLoading -> TopPage.Home
+        is AndroidScreen.Post -> screen.parent
+        is AndroidScreen.PostLoading -> screen.parent
+        is AndroidScreen.Profile, is AndroidScreen.NewPost -> TopPage.Home
         is AndroidScreen.SettingsDetail -> screen.parent
         is AndroidScreen.EditEntry -> screen.parent
         else -> null
