@@ -1699,10 +1699,14 @@ internal class ConnectedScreenState(
                         is AndroidScreen.Post -> {
                             val id = screen.root.id
                             val text = replyDraft
-                            val visibility = replyVisibility(id) ?: return@request
+                            val parent = postDetail.asSequence().map { it.nested("post").ifEmpty { it } }
+                                .firstOrNull { it.text("id") == id } ?: return@request
+                            val visibility = replyVisibility(parent) ?: return@request
+                            if (!postSettingsReady || federationPending) return@request
+                            val federate = federationAvailable && federatePost && parent.flag("apub") && visibility != "local"
                             if (text.isBlank()) return@request
                             app.api.request("/api/home", "POST", obj("content" to text,
-                                "visibility" to visibility, "apub" to false, "in_reply_to" to id))
+                                "visibility" to visibility, "apub" to federate, "in_reply_to" to id))
                             val sent = platform.uuid()
                             if (overlay == "post" && openedPostId == id) {
                                 replyLastSend = sent
@@ -1731,9 +1735,8 @@ internal class ConnectedScreenState(
         app.openChannelLink(target, parentId)
     }
 
-    private fun replyVisibility(id: String): String? {
-        val row = postDetail.map { it.nested("post").ifEmpty { it } }.firstOrNull { it.text("id") == id }
-        return when (row?.text("visibility")?.takeIf { it.isNotBlank() }) {
+    private fun replyVisibility(parent: Row): String? {
+        return when (parent.text("visibility").takeIf { it.isNotBlank() }) {
             null -> null
             "followers" -> "followers"
             "local" -> "local"
