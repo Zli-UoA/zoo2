@@ -70,6 +70,31 @@ class EnglishLocaleSamplesTest {
         capture("en-conversation")
     }
 
+    @Test fun restoredSendRecheckIsEnglish() {
+        show(AndroidScreen.Conversation("dev", "dev", "", listOf(
+            TimelineItem("m1", "mizuki", "I put the release notes draft here.", "11:02", dateDivider = "Today"),
+            TimelineItem("p1", "you", "Yesterday's minutes", "11:10", delivery = EntryDelivery.Sending, retryDelivery = {}),
+        ), InputState()))
+        ui.onNodeWithText("Couldn't confirm delivery").assertExists()
+        ui.onNodeWithText("Check again").assertExists()
+        capture("en-restored-send-recheck")
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w1024dp-h768dp-xhdpi")
+    fun tabletChannelPromptIsEnglish() {
+        val list = AndroidScreen.Channels(listOf(
+            ChannelSection("Joined", listOf(ChannelItem("dev", "dev"), ChannelItem("random", "random"))),
+        ))
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
+                AndroidScreens(list, false, true, dispatch = {}, language = "en", sidebar = list) { _, _ -> }
+            }
+        }
+        ui.onAllNodesWithText("左のリスト", substring = true).assertCountEquals(0)
+        capture("en-tablet-channels")
+    }
+
     @Test fun profileFollowButtonIsEnglish() {
         show(AndroidScreen.Profile("haru", "Testing the Android app.", emptyList(), FollowState.Unfollow, handle = "@haru@social.example"))
         ui.onNodeWithText("Unfollow").assertExists()
