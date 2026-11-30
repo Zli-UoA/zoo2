@@ -70,12 +70,12 @@ class SlowComposerTest {
 
     @Test fun subsequentHomeDraftsAreIndependentOfHeldAcknowledgements() = runTest {
         val held = CompletableDeferred<Unit>()
-        val writes = mutableListOf<String>()
+        val writes = mutableListOf<JsonObject>()
         val engine = MockEngine(MockEngineConfig().apply {
             dispatcher = StandardTestDispatcher(testScheduler)
             addHandler { request ->
                 val response = if (request.method == HttpMethod.Post && request.url.encodedPath == "/api/home") {
-                    writes += Json.parseToJsonElement((request.body as TextContent).text).jsonObject.text("content")
+                    writes += Json.parseToJsonElement((request.body as TextContent).text).jsonObject
                     held.await()
                     """{"id":"post-${writes.size}"}"""
                 } else "[]"
@@ -94,15 +94,19 @@ class SlowComposerTest {
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
         try {
+            state.restorePostSettings()
             val screen = AndroidScreen.NewPost(InputState(), emptyList(), false)
-            for (text in listOf("一件目", "二件目")) {
+            for ((text, audience) in listOf("一件目" to "public", "二件目" to "followers")) {
                 state.postDraft = text
+                state.dispatch(AndroidUiAction.SelectPostVisibility(audience), screen, null, emptyList(), null, null) {}
                 state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), screen, null, emptyList(), null, null) {}
                 assertEquals("", state.postDraft)
             }
             state.postDraft = "三件目を編集中"
             runCurrent()
-            assertEquals(listOf("一件目"), writes)
+            assertEquals(listOf("一件目"), writes.map { it.text("content") })
+            val settingsKey = homePreferenceKey(session, "zoo-home-post-settings:v1:")
+            assertEquals("", readHomePreference(session, settingsKey))
             val pending = state.withOutgoing("/home", emptyList())
             assertEquals(listOf("一件目", "二件目"), pending.map { it.body })
             assertTrue(pending.all {
@@ -110,7 +114,15 @@ class SlowComposerTest {
             })
             held.complete(Unit)
             runCurrent()
-            assertEquals(listOf("一件目", "二件目"), writes)
+            assertEquals(listOf("一件目", "二件目"), writes.map { it.text("content") })
+            assertEquals(listOf("public", "followers"), writes.map { it.text("visibility") })
+            val reopened = ConnectedScreenState(session, platform, phone.controller)
+            try {
+                reopened.restorePostSettings()
+                assertEquals("followers", reopened.postVisibility)
+            } finally {
+                reopened.close()
+            }
             assertEquals("三件目を編集中", state.postDraft)
         } finally {
             state.close()
