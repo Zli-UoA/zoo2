@@ -1307,7 +1307,7 @@ private fun Timeline(
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
                                 }
                                 RestoreLinkPreview(entry.link)
-                                EntryCards(listOfNotNull(entry.linkCard), colors) { url ->
+                                TimelineLinkPreview(entry.link, entry.linkCard, colors) { url ->
                                     dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
                                 }
                                 if (entry.reactions.isNotEmpty()) {

@@ -1,12 +1,15 @@
 package zoo.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -19,7 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 
-internal enum class TextActionStyle { Primary, Neutral, Plain }
+internal enum class TextActionStyle { Primary, Neutral, Plain, CompactWhite }
 
 @Composable
 internal fun TextAction(
@@ -32,20 +35,32 @@ internal fun TextAction(
     labelWeight: FontWeight = AndroidWeights.emphasis,
     click: () -> Unit,
 ) {
+    val compact = style == TextActionStyle.CompactWhite
     val fill = when (style) {
         TextActionStyle.Primary -> if (enabled) colors.accent else colors.inputBoundary
         TextActionStyle.Neutral -> colors.inputSurface
         TextActionStyle.Plain -> Color.Transparent
+        TextActionStyle.CompactWhite -> if (enabled) Color.White else colors.inputSurface
     }
     val ink = when {
         !enabled -> colors.inputHint
-        style == TextActionStyle.Primary -> Color.Black
+        style == TextActionStyle.Primary || compact -> Color.Black
         else -> colors.foreground
     }
+    val shape = if (compact) RoundedCornerShape(AndroidControlSize.compactTextCorner) else CircleShape
+    val outline = if (compact) Modifier.border(1.dp, colors.inputBoundary, shape) else Modifier
+    val minimumWidth = if (compact) Modifier.widthIn(min = AndroidControlSize.target) else Modifier
+    val horizontalInset = when {
+        compact -> AndroidControlSize.compactTextInset
+        icon != null -> 16.dp
+        else -> AndroidControlSize.textInset
+    }
+    val verticalInset = if (compact) AndroidControlSize.compactTextVerticalInset else AndroidControlSize.textVerticalInset
     Row(
-        modifier.heightIn(min = AndroidControlSize.target).clip(CircleShape).background(fill)
+        modifier.heightIn(min = AndroidControlSize.target).then(minimumWidth)
+            .clip(shape).background(fill).then(outline)
             .clickable(enabled = enabled, role = Role.Button, onClick = click)
-            .padding(horizontal = if (icon == null) AndroidControlSize.textInset else 16.dp, vertical = AndroidControlSize.textVerticalInset),
+            .padding(horizontal = horizontalInset, vertical = verticalInset),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {

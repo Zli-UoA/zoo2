@@ -1,4 +1,8 @@
 {
+  "tweetEmbed": {
+    "open": "開啟推文",
+    "unavailable": "無法顯示嵌入的推文。"
+  },
   "a11y": {
     "skipToContent": "跳至主要內容"
   },

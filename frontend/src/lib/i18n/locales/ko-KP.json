@@ -1,4 +1,8 @@
 {
+  "tweetEmbed": {
+    "open": "트위트 열기",
+    "unavailable": "트위트를 불러올수 없습니다."
+  },
   "a11y": {
     "skipToContent": "본문으로 건너뛰기"
   },
