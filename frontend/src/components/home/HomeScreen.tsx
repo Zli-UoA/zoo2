@@ -407,7 +407,7 @@ function HomeScreenContent({
         ) {
           setHasMore(!postId && head.length === 50);
         }
-        if (complete && actorId) setOlderError(false);
+        if (complete) setOlderError(false);
         if (fetchedHead) setError(false);
         setViewportError(!checkedSuccessfully);
         if (

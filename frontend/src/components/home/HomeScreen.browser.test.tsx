@@ -314,6 +314,23 @@ it("stops automatic retries after a page error and supports an explicit retry", 
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
+it("clears the older page error when the next Home refresh fits in one page", async () => {
+  await mount();
+  failOlder = true;
+  approachTail();
+  await screen.findByRole("alert");
+  rows = rows.slice(0, 30);
+  act(() => fixture.live());
+  await waitFor(
+    () => {
+      expect(screen.queryByRole("button", { name: "過去の投稿を読む" })).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+    { timeout: 10000 },
+  );
+  expect(prefetchDistances).toHaveLength(1);
+}, 15000);
+
 it("refreshes only the head and viewport, applies edits/deletions, and preserves the reading anchor", async () => {
   await mount();
   approachTail();
