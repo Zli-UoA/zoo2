@@ -4842,3 +4842,7 @@ CREATE TRIGGER apub_quote_grants_home_live AFTER INSERT OR UPDATE OR DELETE ON a
   FOR EACH STATEMENT EXECUTE FUNCTION notify_home_timeline();
 
 ALTER TABLE home_posts ADD COLUMN quote_uri text;
+
+-- Ordered public history for a single remote profile.
+CREATE INDEX apub_remote_public_profile_order ON apub_remote_posts(actor_id,published DESC,id DESC)
+  WHERE origin_verified AND visibility='public' AND deleted_at IS NULL;

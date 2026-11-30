@@ -745,15 +745,15 @@ pub fn timeline_page_query_for_request(
     let streams: Vec<_> = sql[start..end].split("\n  UNION\n").collect();
     assert_eq!(
         streams.len(),
-        9,
+        10,
         "update surface stream selection with the template"
     );
     let selected: &[usize] = match (timeline, guest) {
-        ("home", _) => &[1, 2, 4, 5, 7, 8],
-        ("local", false) => &[0, 6],
-        ("local", true) => &[1, 2, 3, 6],
-        ("social", false) => &[0, 1, 2, 4, 5, 6, 7, 8],
-        ("social", true) => &[1, 2, 3, 4, 5, 6, 7, 8],
+        ("home", _) => &[1, 2, 4, 5, 8, 9],
+        ("local", false) => &[0, 7],
+        ("local", true) => &[1, 2, 3, 7],
+        ("social", false) => &[0, 1, 2, 4, 5, 6, 7, 8, 9],
+        ("social", true) => &[1, 2, 3, 4, 5, 6, 7, 8, 9],
         _ => return sql,
     };
     let specialized = format!(
@@ -770,6 +770,7 @@ pub fn timeline_page_query_for_request(
         .replace("$3", &format!("'{timeline}'"))
         .replace("$4", if guest { "true" } else { "false" })
         .replace("$7=''", if author { "false" } else { "true" })
+        .replace("$7<>''", if author { "true" } else { "false" })
         .replace("$2=''", if before { "false" } else { "true" })
         .replacen(
             "WITH ",
@@ -815,6 +816,7 @@ pub fn timeline_query_for(
   .replace("$6=''",if post {"false"}else{"true"})
   .replace("$6<>''",if post {"true"}else{"false"})
   .replace("$7=''",if author {"false"}else{"true"})
+  .replace("$7<>''",if author {"true"}else{"false"})
   .replace("$2=''",if before {"false"}else{"true"})
   .replacen("WITH RECURSIVE ","WITH RECURSIVE bound_params AS (SELECT $2::text,$4::text,$6::text,$7::text,$8::text), ",1)
 }

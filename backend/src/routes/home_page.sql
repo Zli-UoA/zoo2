@@ -64,6 +64,14 @@ WITH visible AS NOT MATERIALIZED (
      AND ($2='' OR (r.published,r.post_id)<(SELECT sort_at,entry_id FROM cursor))
    ORDER BY r.published DESC,r.post_id DESC LIMIT $5::integer)
   UNION
+  SELECT e.id,e.id AS entry_id,e.published AS sort_at
+  FROM apub_actors a CROSS JOIN LATERAL (
+    SELECT p.id,p.published FROM apub_remote_posts p
+    WHERE p.actor_id=a.id AND p.origin_verified AND p.visibility='public' AND p.deleted_at IS NULL
+      AND ($2='' OR (p.published,p.id)<(SELECT sort_at,entry_id FROM cursor))
+    ORDER BY p.published DESC,p.id DESC LIMIT $5::integer
+  ) e WHERE $3='social' AND $7<>'' AND a.id=$7 AND NOT a.blocked
+  UNION
   (SELECT e.id,e.entry_id,e.sort_at FROM apub_reposts r CROSS JOIN LATERAL (
      SELECT id,entry_id,sort_at FROM repost_entries WHERE activity_id=r.activity_id AND id=r.post_id OFFSET 0
    ) e WHERE $7='' AND $3 IN ('local','social') AND r.user_id IS NOT NULL AND r.visibility IN ('local','public')
