@@ -19,6 +19,12 @@ class HomePreferencesTest {
     }
 
     @Test
+    fun androidKeepsFederationOffUntilThereIsASavedPreference() {
+        assertFalse(parseHomePostSettings("", defaultApub = false).flag("apub"))
+        assertTrue(parseHomePostSettings("""{"apub":true}""", defaultApub = false).flag("apub"))
+    }
+
+    @Test
     fun repliesRetainTheNarrowerSavedAudience() {
         assertEquals("followers", homeReplyVisibility("followers", "public"))
         assertEquals("unlisted", homeReplyVisibility("public", "unlisted"))

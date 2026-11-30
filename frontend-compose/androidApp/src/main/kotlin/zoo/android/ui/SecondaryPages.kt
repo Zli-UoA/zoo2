@@ -118,6 +118,9 @@ internal fun NewPostPage(
         }
     }
     Column(Modifier.fillMaxSize().imePadding()) {
+        if (screen.visibility != null && screen.visibility != "followers") {
+            PostChannelSelector(screen, colors, dispatch)
+        }
         var editing by remember { mutableStateOf(TextFieldValue(input.text, input.selection ?: TextRange(input.text.length))) }
         val value = if (editing.text == input.text && (input.selection == null || input.selection == editing.selection)) {
             editing
@@ -303,6 +306,40 @@ internal fun ChannelEditorPage(
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             TextAction(screen.submitLabel, colors, screen.canSubmit,
                 icon = if (screen.submitLabel == "保存") UiIcon.Save else UiIcon.Add) { dispatch(AndroidUiAction.SubmitChannel) }
+        }
+    }
+}
+
+@Composable
+private fun PostChannelSelector(
+    screen: AndroidScreen.NewPost, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val label = androidLabel("home.channel", "連携先チャンネル")
+    val none = androidLabel("home.noChannel", "紐づけなし")
+    val selected = screen.channels.firstOrNull { it.id == screen.channelId }
+    val value = when {
+        selected != null -> "#${selected.title}"
+        screen.channelPending -> androidLabel("home.loading", "読み込み中")
+        else -> none
+    }
+    Box(Modifier.padding(horizontal = 16.dp)) {
+        TextAction("$label：$value", colors, style = TextActionStyle.Plain, icon = UiIcon.Channels) {
+            expanded = true
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
+            Column(Modifier.selectableGroup()) {
+                MenuOption(none, colors, chosen = selected == null && !screen.channelPending) {
+                    expanded = false
+                    dispatch(AndroidUiAction.SelectPostChannel(null))
+                }
+                for (channel in screen.channels) {
+                    MenuOption("#${channel.title}", colors, chosen = channel.id == selected?.id) {
+                        expanded = false
+                        dispatch(AndroidUiAction.SelectPostChannel(channel.id))
+                    }
+                }
+            }
         }
     }
 }
