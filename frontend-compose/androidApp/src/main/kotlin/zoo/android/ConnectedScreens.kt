@@ -55,7 +55,7 @@ internal fun ConnectedScreens(
     background: () -> Unit,
     settingsVersion: Int = 0,
     startupHome: StartupHome? = null,
-    homeScroll: androidx.compose.foundation.lazy.LazyListState? = null,
+    homeScroll: HomeScrollState,
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
     callPresentation: Int = 0,
@@ -75,6 +75,11 @@ internal fun ConnectedScreens(
         if (android.os.Build.VERSION.SDK_INT >= 34) manager.canUseFullScreenIntent() else null
     }
     val state = remember(session) { ConnectedScreenState(session, platform, phone, startupHome) }
+    val homeTimeline = state.home.timeline
+    val homeAccountKey = accountCacheDirectory(activityContext, session.config.apiBaseUrl, session.config.userId).name
+    val homeListScroll = remember(homeScroll, homeAccountKey, homeTimeline) {
+        homeScroll.open(homeAccountKey, homeTimeline)
+    }
     val pageState = key(session.config.apiBaseUrl, session.config.userId) { rememberSaveableStateHolder() }
     DisposableEffect(state) { onDispose { state.close() } }
     LaunchedEffect(state) { state.restorePostSettings() }
@@ -982,7 +987,8 @@ internal fun ConnectedScreens(
                                 else -> state.dispatch(action, screen, channel, displayedRows, dmPeer, usersById[dmPeer]?.let(::author), enableNotifications)
                             }
                         },
-                        language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, homeScroll = homeScroll,
+                        language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState,
+                        homeScroll = homeTimeline to homeListScroll,
                         remoteAudioLevel = { phone.remoteAudioLevel },
                         loadNotificationReactions = state.inbox::loadReactions,
                         loadNotificationAvatar = { url ->

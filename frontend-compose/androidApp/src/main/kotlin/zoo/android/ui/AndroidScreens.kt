@@ -348,7 +348,7 @@ internal fun AndroidScreens(
     loadNotificationAvatar: suspend (String) -> ImageBitmap? = { null },
     loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji> = { emptyList() },
     pageState: SaveableStateHolder = rememberSaveableStateHolder(),
-    homeScroll: LazyListState? = null,
+    homeScroll: Pair<String, LazyListState>? = null,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -444,7 +444,7 @@ private fun RenderAndroidScreen(
     loadNotificationAvatar: suspend (String) -> ImageBitmap?,
     loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji>,
     showLoadingDetail: Boolean,
-    homeScroll: LazyListState?,
+    homeScroll: Pair<String, LazyListState>?,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val top = when (screen) {
@@ -462,7 +462,7 @@ private fun RenderAndroidScreen(
     AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language,
         tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call) { colors ->
         when (screen) {
-            is AndroidScreen.Home -> HomePage(screen, colors, dispatch, scroll = homeScroll ?: rememberLazyListState())
+            is AndroidScreen.Home -> HomePage(screen, colors, dispatch, scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState())
             is AndroidScreen.Channels -> ChannelPage(screen, colors, dispatch)
             is AndroidScreen.Notifications -> NotificationPage(screen.items, foreground, colors,
                 nextCursor = screen.nextCursor, loadAvatar = loadNotificationAvatar, loadReactions = loadNotificationReactions,
@@ -647,19 +647,17 @@ internal fun HomePage(
                 headerOverlayHeight = if (headerVisible) headerHeight else 0.dp,
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
                 readOnly = readOnly,
-                scroll = scroll,
-                header = if (sessionActions != null || screen.showingSavedHead || (screen.posts.isNotEmpty() && screen.loadFailed && screen.online)) {
-                    {
-                        Column {
-                            sessionActions?.invoke()
-                            if (screen.posts.isNotEmpty() && screen.loadFailed && screen.online) {
-                                TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
-                            } else if (screen.showingSavedHead) {
-                                Text("前回の表示", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.secondary, fontSize = 12.sp)
-                            }
+                scroll = if (screen.posts.isEmpty()) rememberLazyListState() else scroll,
+                header = {
+                    Column {
+                        sessionActions?.invoke()
+                        if (screen.posts.isNotEmpty() && screen.loadFailed && screen.online) {
+                            TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
+                        } else if (screen.showingSavedHead) {
+                            Text("前回の表示", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.secondary, fontSize = 12.sp)
                         }
                     }
-                } else null,
+                },
             )
             if (!readOnly && screen.posts.isEmpty()) {
                 Column(Modifier.align(Alignment.Center).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {

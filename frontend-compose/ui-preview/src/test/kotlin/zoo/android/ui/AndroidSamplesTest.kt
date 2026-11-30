@@ -94,7 +94,12 @@ class AndroidSamplesTest {
             description = "展示の写真", localImage = bitmap)
         val posts = List(12) { index ->
             TimelineItem("post-$index", "みずき", if (index == 0) "" else "投稿 $index\n".repeat(6).trimEnd(), "",
-                media = if (index == 0) listOf(media) else emptyList())
+                media = if (index == 0) listOf(
+                    media,
+                    media.copy(key = "missing-photo", name = "端末にない写真", description = "入口", localImage = null),
+                    media.copy(key = "photo-three", description = "会場"),
+                    media.copy(key = "photo-four", description = "作品"),
+                ) else emptyList())
         }
         val scroll = LazyListState()
         var restoring by mutableStateOf(true)
@@ -106,7 +111,13 @@ class AndroidSamplesTest {
                 }
             }
         }
-        ui.onNodeWithText("添付メディア 1件").assertIsDisplayed()
+        ui.onNodeWithText("添付メディア 4件").assertIsDisplayed()
+        ui.onNodeWithTag("apub-image-grid").assertIsDisplayed()
+        ui.onNodeWithText("入口").assertIsDisplayed()
+        val top = ui.onNodeWithContentDescription("展示の写真").getUnclippedBoundsInRoot()
+        val bottom = ui.onNodeWithContentDescription("会場").getUnclippedBoundsInRoot()
+        assertEquals(top.left, bottom.left)
+        check(bottom.top > top.top)
         ui.onNodeWithContentDescription("展示の写真").assertIsDisplayed().assertHasNoClickAction()
         ui.runOnIdle { scroll.requestScrollToItem(6, 8) }
         ui.waitForIdle()

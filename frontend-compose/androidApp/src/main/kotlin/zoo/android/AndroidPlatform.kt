@@ -37,9 +37,9 @@ internal fun readSavedHome(context: android.content.Context, login: SavedLogin):
     val userId = login.userId ?: return null
     val base = login.connection.base
     val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
-    if (prefs.getInt("navigation-cache-limit", 8) == 0) return null
     val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)
     val timeline = savedHomeTimeline(prefs.getString("$base:$userId:$preference", "").orEmpty())
+    if (prefs.getInt("navigation-cache-limit", 8) == 0) return StartupHome(timeline, emptyList())
     val cache = AccountCache(accountCacheDirectory(context, base, userId))
     return readStartupHome(timeline, cache.read(startupHomeCacheKey))
 }

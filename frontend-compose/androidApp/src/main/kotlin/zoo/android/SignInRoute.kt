@@ -8,7 +8,7 @@ import android.net.NetworkCapabilities
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.Job
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -38,7 +38,7 @@ internal fun SignInRoute(
     restoring: Boolean,
     startupHome: StartupHome?,
     error: String,
-    homeScroll: LazyListState,
+    homeScroll: HomeScrollState,
     startupAccount: Pair<String, String>?,
     cancellingRestore: Boolean,
     cancelRestore: () -> Unit,
@@ -158,13 +158,18 @@ internal fun SignInRoute(
                     )
                 }.distinctBy(TimelineItem::entryKey)
             }
+            val startupTimeline = startupHome?.timeline
+            val accountKey = startupAccount?.let { (base, userId) -> accountCacheDirectory(context, base, userId).name }
+            val scroll = remember(homeScroll, accountKey, startupTimeline) {
+                if (accountKey == null || startupTimeline == null) null else homeScroll.open(accountKey, startupTimeline)
+            }
             CompositionLocalProvider(LocalTimelineImage provides loadCachedImage) {
                 HomePage(
                     AndroidScreen.Home(posts, startupHome?.timeline, showingSavedHead = posts.isNotEmpty()),
                     colors,
                     dispatch = {},
                     readOnly = true,
-                    scroll = homeScroll,
+                    scroll = scroll ?: rememberLazyListState(),
                     sessionActions = if (restoring && !showCancelRestore && !cancellingRestore) null else {
                         {
                             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),

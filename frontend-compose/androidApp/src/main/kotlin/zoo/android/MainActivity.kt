@@ -9,7 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -229,7 +229,7 @@ class MainActivity : ComponentActivity() {
         var restoreDiagnostics by remember { mutableStateOf("") }
         var startupHome by remember { mutableStateOf<StartupHome?>(null) }
         var startupAccount by remember { mutableStateOf<Pair<String, String>?>(null) }
-        var homeScroll by remember { mutableStateOf(LazyListState()) }
+        val homeScroll = rememberSaveable(saver = HomeScrollState.Saver) { HomeScrollState() }
         val current = active
         val lightIconsBackground = !(current?.platform?.env?.dark ?: dark)
         SideEffect {
@@ -269,7 +269,7 @@ class MainActivity : ComponentActivity() {
                         if (running != null && running.auth === expiredAuth) {
                             startupHome = null
                             startupAccount = null
-                            homeScroll = LazyListState()
+                            homeScroll.clear()
                             active = null
                             canRestore = false
                             restoreError = "認証情報の有効期限が切れました。ログインし直してください。"
@@ -292,7 +292,7 @@ class MainActivity : ComponentActivity() {
                             } finally {
                                 startupHome = null
                                 startupAccount = null
-                                homeScroll = LazyListState()
+                                homeScroll.clear()
                                 active = null
                                 canRestore = false
                                 loggingOut = false
@@ -316,7 +316,6 @@ class MainActivity : ComponentActivity() {
                     login to login?.let { runCatching { readSavedHome(this@MainActivity, it) }.getOrNull() }
                 }
                 val account = saved?.let { login -> login.userId?.let { login.connection.base to it } }
-                if (startupAccount != account) homeScroll = LazyListState()
                 startupAccount = account
                 startupHome = cached
                 if (saved == null) PushBinding(this@MainActivity).forgetAll()
@@ -333,7 +332,7 @@ class MainActivity : ComponentActivity() {
                 if (!canRestore) {
                     startupHome = null
                     startupAccount = null
-                    homeScroll = LazyListState()
+                    homeScroll.clear()
                 }
                 restoreJob = null
                 cancellingRestore = false
@@ -364,7 +363,7 @@ class MainActivity : ComponentActivity() {
                     restoreDiagnostics = ""
                     startupHome = null
                     startupAccount = null
-                    homeScroll = LazyListState()
+                    homeScroll.clear()
                     canRestore = false
                     loginStore.clear()
                     PushBinding(this@MainActivity).forgetAll()
