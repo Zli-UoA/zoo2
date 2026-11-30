@@ -164,6 +164,4 @@ IME 変換中も候補を表示します。半角の `$` では関数名、半�
 
 依存ライブラリとデータのライセンス全文・著作権表記は
 [`frontend/public/licenses/README.txt`](../frontend/public/licenses/README.txt) を参照してください。
-TUI のコード色分けに使う構文定義・テーマの通知は
-[`tui/THIRD-PARTY-LICENSES.md`](../tui/THIRD-PARTY-LICENSES.md) に収録しています。
 依存更新時は各通知も更新してください。絵文字コード表は `pnpm sync:emojibase` で再生成できます。

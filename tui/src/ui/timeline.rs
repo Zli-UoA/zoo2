@@ -35,73 +35,19 @@ const EMBED_BAR: &str = "┃ ";
 
 pub struct Timeline {
     pub lines: Vec<Line<'static>>,
-    code_blocks: Vec<WrappedCode>,
-    body_width: usize,
-    cache_highlighting: bool,
     /// メッセージ id と、それが占める行の範囲。
     pub ranges: Vec<(String, Range<usize>)>,
     /// アプリ内リンクのあるメッセージの id と、その行き先。
     pub links: Vec<(String, Vec<LinkTarget>)>,
 }
 
-struct WrappedCode {
-    rows: Range<usize>,
-    code: mfm::DeferredCode,
-    selected: bool,
-}
-
 impl Timeline {
-    pub fn visible_lines(self, scroll: usize, height: usize) -> Vec<Line<'static>> {
-        let end = scroll.saturating_add(height).min(self.lines.len());
-        if scroll >= end {
-            return Vec::new();
-        }
-        let mut visible: Vec<_> = self
-            .lines
-            .into_iter()
-            .skip(scroll)
-            .take(end - scroll)
-            .collect();
-        let first = self
-            .code_blocks
-            .partition_point(|block| block.rows.end <= scroll);
-        for block in self.code_blocks[first..]
-            .iter()
-            .take_while(|block| block.rows.start < end)
-        {
-            let Some(highlighted) = block.code.highlight(self.cache_highlighting) else {
-                continue;
-            };
-            let wrapped: Vec<_> = highlighted
-                .into_iter()
-                .flat_map(|line| wrap(line, self.body_width))
-                .collect();
-            if wrapped.len() != block.rows.len() {
-                continue;
-            }
-            for (row, line) in block.rows.clone().zip(wrapped) {
-                if (scroll..end).contains(&row)
-                    && same_text(&visible[row - scroll].spans[1..], &line.spans)
-                {
-                    visible[row - scroll] = gutter(line, block.selected);
-                }
-            }
-        }
-        visible
-    }
-
     pub fn range_of(&self, message_id: &str) -> Option<Range<usize>> {
         self.ranges
             .iter()
             .find(|(id, _)| id == message_id)
             .map(|(_, range)| range.clone())
     }
-}
-
-fn same_text(left: &[Span<'_>], right: &[Span<'_>]) -> bool {
-    left.iter()
-        .flat_map(|span| span.content.bytes())
-        .eq(right.iter().flat_map(|span| span.content.bytes()))
 }
 
 pub struct Context<'a> {
@@ -129,10 +75,6 @@ pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
     let width = usize::from(width).max(INDENT + 4);
     let mut timeline = Timeline {
         lines: Vec::new(),
-        code_blocks: Vec::new(),
-        body_width: width - INDENT,
-        // 復号した本文をプロセス全体のキャッシュには残さない。
-        cache_highlighting: !ctx.encrypted,
         ranges: Vec::new(),
         links: Vec::new(),
     };
@@ -171,38 +113,18 @@ pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
 
         let start = timeline.lines.len();
         let selected = ctx.selected == Some(message.id.as_str());
-        let (lines, targets, code_blocks) = message_lines(
+        let (lines, targets) = message_lines(
             message,
             created.as_ref(),
             ctx,
             unencrypted_after_encrypted,
             width - INDENT,
         );
-        let mut lines = lines.into_iter();
-        let mut line_index = 0;
-        for code in code_blocks {
-            let ordinary_count = code.start - line_index;
-            append_wrapped(
-                &mut timeline.lines,
-                lines.by_ref().take(ordinary_count),
-                width - INDENT,
-                selected,
-            );
-            let block_start = timeline.lines.len();
-            append_wrapped(
-                &mut timeline.lines,
-                lines.by_ref().take(code.lines.len()),
-                width - INDENT,
-                selected,
-            );
-            line_index = code.start + code.lines.len();
-            timeline.code_blocks.push(WrappedCode {
-                rows: block_start..timeline.lines.len(),
-                code,
-                selected,
-            });
+        for line in lines {
+            for wrapped in wrap(line, width - INDENT) {
+                timeline.lines.push(gutter(wrapped, selected));
+            }
         }
-        append_wrapped(&mut timeline.lines, lines, width - INDENT, selected);
         if !targets.is_empty() {
             timeline.links.push((message.id.clone(), targets));
         }
@@ -213,26 +135,13 @@ pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
     timeline
 }
 
-fn append_wrapped(
-    output: &mut Vec<Line<'static>>,
-    lines: impl Iterator<Item = Line<'static>>,
-    width: usize,
-    selected: bool,
-) {
-    output.extend(
-        lines
-            .flat_map(|line| wrap(line, width))
-            .map(|line| gutter(line, selected)),
-    );
-}
-
 fn message_lines(
     message: &Message,
     created: Option<&Zoned>,
     ctx: &Context,
     unencrypted_after_encrypted: bool,
     width: usize,
-) -> (Vec<Line<'static>>, Vec<LinkTarget>, Vec<mfm::DeferredCode>) {
+) -> (Vec<Line<'static>>, Vec<LinkTarget>) {
     let time = created
         .map(|zoned| zoned.strftime("%H:%M").to_string())
         .unwrap_or_default();
@@ -271,7 +180,6 @@ fn message_lines(
 
     let mut lines = vec![Line::from(header)];
     let mut links = BodyLinks::default();
-    let mut code_blocks = Vec::new();
     match shown {
         Shown::Plain | Shown::BeforeEncryption => {
             // メッセージ部品は文字にして出す。本文を隠すフラグがあれば、本文は部品の代わりの文字なので
@@ -293,13 +201,12 @@ fn message_lines(
             if let Some(resolve) = ctx.links.filter(|_| !replaces_content(message)) {
                 links = resolve(&message.content);
             }
-            code_blocks = mfm::append_linked(
-                &mut lines,
+            lines.extend(mfm::render_linked(
                 &text,
                 Some(ctx.me_name),
                 &ctx.store.account_profiles,
                 &links.inline,
-            );
+            ));
             // ボタン・select・入力欄は文字にならない（ボタンだけの部品では何も出ない）ので、Web 版で操作できることを示す
             if doc
                 .as_ref()
@@ -320,13 +227,12 @@ fn message_lines(
             if let Some(resolve) = ctx.links {
                 links = resolve(&d.body);
             }
-            code_blocks = mfm::append_linked(
-                &mut lines,
+            lines.extend(mfm::render_linked(
                 &d.body,
                 mentions_me.then_some(ctx.me_name),
                 &ctx.store.account_profiles,
                 &links.inline,
-            );
+            ));
             for attachment in &d.attachments {
                 lines.push(Line::styled(
                     format!(
@@ -377,7 +283,7 @@ fn message_lines(
             Style::new().fg(Color::Cyan),
         )));
     }
-    (lines, links.targets, code_blocks)
+    (lines, links.targets)
 }
 
 /// リンクの埋め込みを、左の線を付けて幅に収めた行にする。本文は決まった行数で切って `…` を付ける。
@@ -623,58 +529,6 @@ mod tests {
         assert!(timeline.lines[8].to_string().contains("返信 3 件"));
         assert!(timeline.lines[5].to_string().starts_with("▌ "));
         assert!(timeline.lines[1].to_string().starts_with("  "));
-    }
-
-    #[test]
-    fn highlights_only_after_layout_and_preserves_the_visible_rows() {
-        let mut store = Store::default();
-        let content =
-            "offscreen\n```kotlin\nval outside = 0\n```\nordinary\n```kotlin\nval inside = 42\n```";
-        store.apply(
-            &ShapeId::Messages("c1".into()),
-            Batch {
-                changes: vec![Change::Upsert {
-                    key: "m1".into(),
-                    row: json!({ "id": "m1", "user_id": "u1", "channel_id": "c1",
-                                 "content": content, "created_at": "2026-11-01 00:00:00" })
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-                }],
-                ..Default::default()
-            },
-        );
-        let ctx = Context {
-            store: &store,
-            me_name: "alice",
-            me_id: "u1",
-            decryptions: &Decryptions::default(),
-            encrypted: false,
-            encrypted_since: None,
-            selected: Some("m1"),
-            reply_counts: None,
-            reactions: &HashMap::new(),
-            links: None,
-        };
-        let messages = store.root_messages("c1");
-        let timeline = build(&messages, &ctx, 12);
-        let visible_code = timeline.code_blocks[1].rows.clone();
-        assert_eq!(visible_code.len(), 2);
-        let original = &timeline.lines[visible_code.clone()];
-        assert_eq!(original[0].spans[1].style.fg, Some(Color::Yellow));
-        let expected: Vec<_> = original.iter().map(Line::to_string).collect();
-        let visible = timeline.visible_lines(visible_code.start, visible_code.len());
-        assert_eq!(
-            visible.iter().map(Line::to_string).collect::<Vec<_>>(),
-            expected
-        );
-        assert_eq!(visible[0].style, SELECTED);
-        assert!(visible[0].spans.iter().any(|span| {
-            span.content == "val" && matches!(span.style.fg, Some(Color::Rgb(..)))
-        }));
-
-        let clipped = build(&messages, &ctx, 12).visible_lines(visible_code.start + 1, 1);
-        assert_eq!(clipped, visible[1..]);
     }
 
     #[test]

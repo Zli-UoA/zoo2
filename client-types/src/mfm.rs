@@ -249,22 +249,11 @@ impl Span {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
     pub spans: Vec<Span>,
-    pub code_block: Option<CodeBlock>,
-}
-
-/// A fenced code block with an explicit language. The opening line distinguishes adjacent blocks.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodeBlock {
-    pub opening_line: usize,
-    pub language: std::sync::Arc<str>,
 }
 
 impl Line {
     pub fn from_spans(spans: Vec<Span>) -> Self {
-        Self {
-            spans,
-            code_block: None,
-        }
+        Self { spans }
     }
 }
 
@@ -350,7 +339,6 @@ impl Inline<'_> {
     fn lines(&self, content: &str) -> Vec<Line> {
         let mut lines = Vec::new();
         let mut in_code = false;
-        let mut code_block = None;
         // 行をまたぐ `<plain>` の中か。
         let mut in_plain = false;
         // `</plain>` がある最後の行。これより前の行の閉じない `<plain>` は、行をまたいで開く。
@@ -384,19 +372,11 @@ impl Inline<'_> {
                 if let Some(after) = after {
                     in_plain = self.top_level(after, Style::new(), closes_later, &mut spans);
                 }
-            } else if let Some(header) = line.trim_start().strip_prefix("```") {
+            } else if line.trim_start().starts_with("```") {
                 in_code = !in_code;
-                let language = header.trim();
-                code_block = (in_code && (1..=64).contains(&language.len())).then(|| CodeBlock {
-                    opening_line: index,
-                    language: language.into(),
-                });
                 continue;
             } else if in_code {
-                lines.push(Line {
-                    spans: vec![Span::styled(line.to_string(), CODE)],
-                    code_block: code_block.clone(),
-                });
+                lines.push(Line::from_spans(vec![Span::styled(line.to_string(), CODE)]));
                 continue;
             } else {
                 let (body, base) = match line.strip_prefix('>') {

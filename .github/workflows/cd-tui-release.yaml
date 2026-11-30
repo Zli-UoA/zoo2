@@ -106,8 +106,8 @@ jobs:
       - name: Archive
         run: |
           mkdir -p ../dist stage
-          cp target/${{ matrix.target }}/release/zoo2-tui README.md LICENSE THIRD-PARTY-LICENSES.md stage/
-          tar -czf ../dist/zoo2-tui-${{ matrix.name }}.tar.gz -C stage zoo2-tui README.md LICENSE THIRD-PARTY-LICENSES.md
+          cp target/${{ matrix.target }}/release/zoo2-tui README.md LICENSE stage/
+          tar -czf ../dist/zoo2-tui-${{ matrix.name }}.tar.gz -C stage zoo2-tui README.md LICENSE
       - name: Install packagers
         if: runner.os == 'Linux'
         uses: taiki-e/install-action@4a76afe23f9e08d2d9550fb56e556444e8611d21 # v2
