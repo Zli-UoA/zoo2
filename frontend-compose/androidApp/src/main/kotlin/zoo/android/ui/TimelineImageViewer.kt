@@ -95,34 +95,35 @@ internal fun TimelineImagePages(
             val loadWithPreview = LocalTimelineImageWithPreview.current
             val retry = LocalTimelineImageRetry.current
             var attempt by remember(image) { mutableIntStateOf(0) }
-            val result = key(image, hidden, attempt, cached, load, loadWithPreview, retry, isDenied) {
+            val result = key(image, hidden, cached, load, loadWithPreview, retry, isDenied) {
                 val initial = remember { if (hidden || denied) null else cached(image) }
                 val thumbnail = remember { if (initial == null && !hidden && !denied) cached(item) else null }
-                var state by remember { mutableStateOf(ViewerImage(initial ?: thumbnail)) }
-                LaunchedEffect(Unit) {
+                var state by remember { mutableStateOf(ViewerImage(original = initial, preview = thumbnail)) }
+                LaunchedEffect(attempt) {
                     if (hidden) return@LaunchedEffect
+                    state = state.copy(failed = false)
                     var first = true
                     snapshotFlow { image.attachmentId?.let(isDenied) == true }.collectLatest { blocked ->
                         val opening = first
                         first = false
                         if (blocked && !opening) {
-                            state = ViewerImage(null, failed = true)
+                            state = ViewerImage(failed = true)
                             return@collectLatest
                         }
                         if (opening && initial != null && image.attachmentId == null) return@collectLatest
 
                         val loaded = when {
                             opening && attempt > 0 -> retry(image)
-                            opening && loadWithPreview != null -> loadWithPreview(image) { state = ViewerImage(it) }
+                            opening && loadWithPreview != null -> loadWithPreview(image) { state = state.copy(preview = it) }
                             else -> load(image)
                         }
-                        val fallback = thumbnail.takeIf { image.attachmentId == null }
-                        state = ViewerImage(loaded ?: fallback, failed = loaded == null)
+                        state = if (image.attachmentId?.let(isDenied) == true) ViewerImage(failed = true)
+                        else state.copy(original = loaded, failed = loaded == null)
                     }
                 }
                 state
             }
-            val bitmap = result.bitmap.takeUnless { denied }
+            val bitmap = (result.original ?: result.preview).takeUnless { denied }
             val blur = rememberMediaBlurHash(image.blurhash.takeIf { bitmap == null && !denied })
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 if (bitmap != null) {
@@ -136,7 +137,7 @@ internal fun TimelineImagePages(
                         }
                     }
                 }
-                if (!hidden && bitmap == null) {
+                if (!hidden) {
                     val hasSource = image.attachmentId != null || image.url != null ||
                         image.previewUrl != null || image.thumbnailUrl != null
                     if (denied || (result.failed && (hasSource || blur == null))) {
@@ -146,7 +147,7 @@ internal fun TimelineImagePages(
                             UiIconButton(UiIcon.Refresh, androidLabel("attachments.retry", "再試行"), Color.White,
                                 { attempt++ })
                         }
-                    } else if (blur == null) {
+                    } else if (bitmap == null && blur == null) {
                         CircularProgressIndicator(color = Color.White)
                     }
                 }
@@ -171,4 +172,8 @@ internal fun TimelineImagePages(
     }
 }
 
-private data class ViewerImage(val bitmap: ImageBitmap?, val failed: Boolean = false)
+private data class ViewerImage(
+    val original: ImageBitmap? = null,
+    val preview: ImageBitmap? = null,
+    val failed: Boolean = false,
+)

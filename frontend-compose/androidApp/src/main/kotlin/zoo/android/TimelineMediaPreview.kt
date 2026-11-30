@@ -68,7 +68,11 @@ internal suspend fun timelineImage(
     val thumbnailUrl = media.thumbnailUrl
     if (publicUrl != null || thumbnailUrl != null) {
         if (media.useThumbnail) thumbnailUrl?.let { load(it) }?.let { return it }
-        return publicUrl?.let { load(it) } ?: thumbnailUrl?.takeUnless { media.useThumbnail }?.let { load(it) }
+        val original = publicUrl?.let { load(it) }
+        if (original == null && onCached != null && !media.useThumbnail) {
+            thumbnailUrl?.let { load(it) }?.let(onCached)
+        }
+        return original
     }
     val id = media.attachmentId ?: return null
     return coroutineScope {
@@ -111,7 +115,7 @@ internal suspend fun timelineImage(
 
         var result = verification.await()
         var retryDelay = 5_000L
-        while (cached != null && canUseCached() &&
+        while ((cached != null || cachedThumbnail != null) && canUseCached() &&
             (result.exceptionOrNull() as? Exception)?.isTemporaryImageFailure() == true
         ) {
             withTimeoutOrNull(retryDelay) { snapshotFlow { canConfirm() }.first { !it } }
@@ -120,7 +124,7 @@ internal suspend fun timelineImage(
         }
         val links = result.getOrNull()
             ?: access.cachedLinks(id)?.takeIf { !access.isDenied(id) && access.accessVersion(id) != previewVersion }
-            ?: return@coroutineScope (cached ?: cachedThumbnail)?.takeIf { canUseCached() }
+            ?: return@coroutineScope cached?.takeIf { canUseCached() }
         if (cached != null && canUseCached()) return@coroutineScope cached
 
         suspend fun loadAttachment(url: String, variant: String): ImageBitmap? = try {
@@ -133,9 +137,11 @@ internal suspend fun timelineImage(
 
         if (media.useThumbnail) links.thumbnail?.let { loadAttachment(it, "thumbnail") }?.let { return@coroutineScope it }
         val original = loadAttachment(links.original, "original")
-        original ?: if (media.useThumbnail) null else {
-            cachedThumbnail?.takeIf { canUseCached() } ?: links.thumbnail?.let { loadAttachment(it, "thumbnail") }
+        if (original == null && onCached != null && !media.useThumbnail && cachedThumbnail == null) {
+            links.thumbnail?.let { loadAttachment(it, "thumbnail") }
+                ?.takeUnless { access.isDenied(id) }?.let(onCached)
         }
+        original
     }
 }
 
