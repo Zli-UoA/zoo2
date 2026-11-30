@@ -1,12 +1,11 @@
 package zoo.android.phone;
 
+import android.app.Activity;
+import android.app.Instrumentation;
 import android.content.Context;
+import android.os.Bundle;
+import android.util.Log;
 
-import androidx.test.ext.junit.runners.AndroidJUnit4;
-import androidx.test.platform.app.InstrumentationRegistry;
-
-import org.junit.Test;
-import org.junit.runner.RunWith;
 import org.webrtc.DataChannel;
 import org.webrtc.IceCandidate;
 import org.webrtc.MediaStream;
@@ -19,22 +18,33 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertTrue;
+/** Uses only the platform runner because the app under test has been shrunk by R8. */
+public class WebRtcJniTest extends Instrumentation {
+    @Override public void onCreate(Bundle arguments) {
+        super.onCreate(arguments);
+        start();
+    }
 
-@RunWith(AndroidJUnit4.class)
-public class WebRtcJniTest {
-    @Test
-    public void nativeStatisticsAreDeliveredFromThePackagedApp() throws Exception {
-        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+    @Override public void onStart() {
+        Bundle result = new Bundle();
+        try {
+            verifyNativeStatistics(getTargetContext());
+            result.putString("stream", "\nWebRTC JNI statistics callback delivered\n");
+            finish(Activity.RESULT_OK, result);
+        } catch (Exception | AssertionError | LinkageError failure) {
+            result.putString("stream", "\n" + Log.getStackTraceString(failure) + "\n");
+            finish(Activity.RESULT_CANCELED, result);
+        }
+    }
+
+    private static void verifyNativeStatistics(Context context) throws InterruptedException {
         PeerConnectionFactory.initialize(
                 PeerConnectionFactory.InitializationOptions.builder(context).createInitializationOptions());
         PeerConnectionFactory factory = PeerConnectionFactory.builder().createPeerConnectionFactory();
         try {
             PeerConnection connection = factory.createPeerConnection(
                     new PeerConnection.RTCConfiguration(Collections.emptyList()), new PeerObserver());
-            assertNotNull(connection);
+            if (connection == null) throw new AssertionError("WebRTC could not create a peer connection");
             try {
                 AtomicReference<RTCStatsReport> result = new AtomicReference<>();
                 CountDownLatch delivered = new CountDownLatch(1);
@@ -42,8 +52,12 @@ public class WebRtcJniTest {
                     result.set(report);
                     delivered.countDown();
                 });
-                assertTrue("WebRTC did not deliver statistics", delivered.await(10, TimeUnit.SECONDS));
-                assertFalse(result.get().getStatsMap().isEmpty());
+                if (!delivered.await(10, TimeUnit.SECONDS)) {
+                    throw new AssertionError("WebRTC did not deliver statistics");
+                }
+                if (result.get().getStatsMap().isEmpty()) {
+                    throw new AssertionError("WebRTC delivered an empty statistics report");
+                }
             } finally {
                 connection.dispose();
             }

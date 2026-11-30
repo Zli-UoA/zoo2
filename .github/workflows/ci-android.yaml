@@ -214,9 +214,9 @@ jobs:
           ' _ "$emulator_pid"
           timeout -k 5 90 adb install "$RUNNER_TEMP/zoo-jni-release.apk"
           timeout -k 5 90 adb install "$RUNNER_TEMP/zoo-jni-test.apk"
-          timeout -k 5 120 adb shell am instrument -w -e class zoo.android.phone.WebRtcJniTest \
-            works.zli.zoo.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/zoo-jni-test.log"
-          grep -Fx 'OK (1 test)' "$RUNNER_TEMP/zoo-jni-test.log"
+          timeout -k 5 120 adb shell am instrument -w \
+            works.zli.zoo.test/zoo.android.phone.WebRtcJniTest | tee "$RUNNER_TEMP/zoo-jni-test.log"
+          grep -Fx 'WebRTC JNI statistics callback delivered' "$RUNNER_TEMP/zoo-jni-test.log"
       - name: Install Chromium for the standalone media viewer test
         if: needs.test-selection.outputs.androidMedia == 'true'
         run: pnpm --dir frontend exec playwright install --with-deps chromium

@@ -15,7 +15,7 @@ android {
     defaultConfig {
         applicationId = "works.zli.zoo"
         minSdk = 26
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "zoo.android.phone.WebRtcJniTest"
         targetSdk = 35
         versionCode = providers.gradleProperty("zoo.android.versionCode").orNull?.toInt() ?: 1
         versionName = providers.gradleProperty("zoo.android.versionName").orNull ?: "0.1.0"
@@ -138,8 +138,6 @@ android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/ap
 tasks.named("preBuild") { dependsOn(translations, emojiCatalogs) }
 
 dependencies {
-    androidTestImplementation("androidx.test.ext:junit:1.3.0")
-    androidTestImplementation("androidx.test:runner:1.7.0")
     testImplementation(kotlin("test-junit"))
     testImplementation(project(":electric4k"))
     testImplementation("org.robolectric:robolectric:4.16.1")
