@@ -31,7 +31,7 @@ if release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/android-main" 2>"$RU
 elif grep -q 'HTTP 404' "$RUNNER_TEMP/gh-release.err"; then
   echo "No android-main release yet." >&2
 else
-  cat "$RUNNER_TEMP/gh-release.err"
+  cat "$RUNNER_TEMP/gh-release.err" >&2
   echo "::error::Could not read the published release; stop to avoid replacing a newer update.json." >&2
   exit 1
 fi
