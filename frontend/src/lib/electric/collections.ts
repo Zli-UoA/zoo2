@@ -88,6 +88,9 @@ type PersistentRow =
  * `initialRender` は eager と on-demand の両方で使える。on-demand では、要求
  * (filter / order / limit) ごとの coverage がオンラインで確定したときだけ、
  * オフラインで SQLite の行から load を settle させる (docs/offline-windowed-messages.md)。
+ * networkTimeoutMs は 0 にする。coverage が有効な要求は保存済み行から即座に settle し、
+ * ネットワーク取得は裏で続く。2 秒待つと保存済み行が見えている間も isLoading が落ちず、
+ * 送信欄と既読境界が遅れるため待たない。
  */
 function withPersistence<
   T extends PersistentRow,
@@ -108,7 +111,7 @@ function withPersistence<
     getKey,
     persistence,
     schemaVersion: OFFLINE_SCHEMA_VERSION,
-    initialRender: { strategy: "network-first", networkTimeoutMs: 2_000 },
+    initialRender: { strategy: "network-first", networkTimeoutMs: 0 },
   }) as TOptions;
 }
 
