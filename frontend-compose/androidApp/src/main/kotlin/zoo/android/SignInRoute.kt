@@ -28,10 +28,8 @@ import zoo.array
 import zoo.rows
 import zoo.startupHomeAttachmentRows
 import zoo.Row
-import zoo.present
-import zoo.flag
 import zoo.HomeTimeline
-import zoo.StartupHome
+import zoo.SavedHome
 import zoo.nested
 import zoo.text
 import zoo.android.ui.*
@@ -41,7 +39,7 @@ internal fun SignInRoute(
     dark: Boolean,
     language: String,
     restoring: Boolean,
-    startupHome: StartupHome?,
+    startupHome: SavedHome?,
     selectedPage: TopPage,
     selectPage: (TopPage) -> Unit,
     error: String,
@@ -120,11 +118,10 @@ internal fun SignInRoute(
         }
     }
     DisposableEffect(images) { onDispose { images?.close() } }
-    val allowSignedPreviews = startupHome?.allowSignedPreviews == true
-    val loadCachedImage = remember(images, startupAccount, allowSignedPreviews) {
+    val loadCachedImage = remember(images, startupAccount) {
         val load: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap? = { media ->
             if (images == null || startupAccount == null) null
-            else cachedStartupImage(startupAccount.server, images, media, allowSignedPreviews)
+            else cachedHomeImage(startupAccount.server, images, media)
         }
         load
     }
@@ -195,7 +192,7 @@ internal fun SignInRoute(
             if (selectedPage != TopPage.Home) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                     if (!restoring || selectedPage == TopPage.Settings) sessionActions?.invoke()
-                    else Text("ログイン後に表示されます", Modifier.padding(16.dp), color = colors.secondary)
+                    else Text(androidLabel("auth.restoringPage", "ログイン後に表示されます"), Modifier.padding(16.dp), color = colors.secondary)
                 }
             } else {
                 val posts = remember(startupHome, startupAccount) {
@@ -209,8 +206,8 @@ internal fun SignInRoute(
                             time = "",
                             entryKey = HomeTimeline.key(entry).ifBlank { id },
                             media = startupPostMedia(startupAccount?.server.orEmpty(), entry),
-                            repostedBy = post.text("reposted_by").ifBlank { post.text("reposter_actor") }.ifBlank { null },
-                        )
+                        repostedBy = post.text("reposted_by").ifBlank { post.text("reposter_actor") }.ifBlank { null },
+                            )
                     }.distinctBy(TimelineItem::entryKey)
                 }
                 val startupTimeline = startupHome?.timeline
@@ -260,9 +257,7 @@ internal fun SignInRoute(
 
 internal fun startupPostMedia(base: String, entry: Row): List<TimelineMedia> {
     val post = entry.nested("post").ifEmpty { entry }
-    val attachments = if (post.text("visibility") == "public" && post.present("channel_id"))
-        startupHomeAttachmentRows(entry).filterNot { it.flag("is_sensitive") }
-    else emptyList()
+    val attachments = startupHomeAttachmentRows(entry)
     val remaining = attachments.mapNotNull(::timelineAttachmentMedia).toMutableList()
     // Home publishes the original images and their channel attachments in upload order.
     // Match their shared metadata before associating a description with an attachment.

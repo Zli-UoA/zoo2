@@ -89,6 +89,7 @@
     "description": "Electric Shape 訂閱同 REST 寫入嘅測試介面已經搬咗去首頁同頻道畫面。呢度只會顯示連線設定。"
   },
   "auth": {
+    "restoringPage": "登入後就會顯示。",
     "logout": "登出",
     "profile": "編輯個人資料",
     "loggedOut": "你已經登出咗",

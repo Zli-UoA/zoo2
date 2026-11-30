@@ -33,15 +33,15 @@ internal fun accountCacheDirectory(context: android.content.Context, base: Strin
 internal fun accountImageDirectory(context: android.content.Context, base: String, user: String) =
     context.noBackupFilesDir.resolve("image-cache/${AttachmentImageDiskCache.digest("$base:$user")}/images")
 
-internal fun readSavedHome(context: android.content.Context, login: SavedLogin): StartupHome? {
+internal fun readSavedHomeForAccount(context: android.content.Context, login: SavedLogin): SavedHome? {
     val userId = login.userId.takeIf(String::isNotBlank) ?: return null
     val base = login.connection.base
     val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
     val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)
     val timeline = savedHomeTimeline(prefs.getString("$base:$userId:$preference", "").orEmpty())
-    if (prefs.getInt("navigation-cache-limit", 8) == 0) return StartupHome(timeline, emptyList())
+    if (prefs.getInt("navigation-cache-limit", 8) == 0) return SavedHome(timeline, emptyList())
     val cache = AccountCache(accountCacheDirectory(context, base, userId))
-    return readStartupHome(timeline, cache.read(startupHomeCacheKey))
+    return readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
 }
 
 internal fun androidTheme(prefs: android.content.SharedPreferences): String =
@@ -211,6 +211,11 @@ internal class AndroidPlatform(
 
     override fun navigate(path: String, state: Row) {
         applyNavigation(history.navigate(path, state))
+    }
+
+    fun restoreNavigation(paths: List<String>) {
+        for (path in paths) history.navigate(path)
+        applyNavigation(history.current)
     }
 
     private fun applyNavigation(entry: NavigationHistory.Entry) {

@@ -236,9 +236,9 @@ private val TimelineMedia.aspect: Float
 @Composable
 internal fun CachedPostMedia(media: List<TimelineMedia>, colors: AndroidColors) {
     Text("添付メディア ${media.size}件", color = colors.secondary, fontSize = metadataTextSize)
-    val images = media.filter { it.kind == TimelineMediaKind.Image && !it.sensitive }
+    val images = media.filter { it.kind == TimelineMediaKind.Image }
     if (images.isNotEmpty()) ApubImageGrid(images, colors, open = null)
-    media.mapNotNull { it.description?.takeIf(String::isNotBlank) }.forEach {
+    media.filterNot(TimelineMedia::sensitive).mapNotNull { it.description?.takeIf(String::isNotBlank) }.forEach {
         Text(it, color = colors.secondary, fontSize = metadataTextSize)
     }
 }
@@ -417,7 +417,7 @@ private fun MediaFrame(
                 Text("+$more", color = Color.White, fontSize = 24.sp, fontWeight = AndroidWeights.emphasis)
             }
         }
-        if (open != null && media.sensitive && (showSensitiveToggle || !hidden)) {
+        if (media.sensitive && (showSensitiveToggle || !hidden)) {
             UiIconButton(
                 when {
                     !showSensitiveToggle -> UiIcon.Close

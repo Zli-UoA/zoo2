@@ -89,6 +89,7 @@
     "description": "Electric Shape 구독과 REST 쓰기 검증 UI는 홈과 채널 화면으로 옮겨졌습니다. 여기에서는 연결 설정만 표시합니다."
   },
   "auth": {
+    "restoringPage": "로그인한 후에 표시됩니다.",
     "logout": "로그아웃",
     "profile": "프로필 편집",
     "loggedOut": "로그아웃했습니다",

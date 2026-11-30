@@ -89,6 +89,7 @@
     "description": "Electric Shape の購読と REST 書き込みの検証 UI はトップとチャンネル画面へ移行しました。 ここでは接続設定だけを表示します。"
   },
   "auth": {
+    "restoringPage": "ログイン後に表示されます",
     "logout": "ログアウト",
     "profile": "プロフィールを編集",
     "loggedOut": "ログアウトしました",

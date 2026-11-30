@@ -6,7 +6,6 @@ import java.io.ByteArrayOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
@@ -56,8 +55,7 @@ class StartupHomeTest {
             fixture.server.enqueue(MockResponse().setBody(Buffer().write(png)))
             fixture.cache().use { cache -> cache.signedImage(fixture.url, "attachment-id:thumbnail") }
             fixture.cache().use { cache ->
-                assertNotNull(cachedStartupImage("https://zoo.example", cache, media, allowSignedPreviews = true))
-                assertNull(cachedStartupImage("https://zoo.example", cache, media, allowSignedPreviews = false))
+                assertNotNull(cachedHomeImage("https://zoo.example", cache, media))
             }
             assertEquals(1, fixture.server.requestCount)
         }

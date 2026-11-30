@@ -89,6 +89,7 @@
     "description": "Electric Shape 订阅与 REST 写入的测试界面已移至首页和频道页面。此处仅显示连接设置。"
   },
   "auth": {
+    "restoringPage": "登录后显示。",
     "logout": "退出登录",
     "profile": "编辑个人资料",
     "loggedOut": "您已退出登录",

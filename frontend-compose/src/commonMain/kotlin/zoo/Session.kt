@@ -21,11 +21,16 @@ private fun Row.channelReadPosition() = ChannelReadPosition(
 
 class Session(val repo: Repository, val scope: CoroutineScope, initial: Environment) {
     internal val homeTimelines = HomeTimelineCache()
-    internal val startupTimeline = StartupTimeline(repo.platform)
+    internal val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
 
-    internal fun clearStartupTimeline() {
-        val version = startupTimeline.invalidate()
-        scope.launch { startupTimeline.replace(version, "", emptyList()) }
+    internal fun clearHomeTimelineDiskCache() {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { homeTimelineDiskCache.clear() }
+    }
+
+    internal fun saveHomeTimelineWindow(timeline: String, window: List<Row>) {
+        if (homeTimelines.limit > 0) scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            homeTimelineDiskCache.replace(timeline, window)
+        }
     }
 
     var navigationCacheRevision by mutableIntStateOf(0)
@@ -33,7 +38,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
 
     fun clearNavigationCache() {
         homeTimelines.clear()
-        clearStartupTimeline()
+        clearHomeTimelineDiskCache()
         val limit = repo.navigationCacheLimit
         repo.navigationCacheLimit = 0
         repo.navigationCacheLimit = limit
@@ -41,7 +46,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
     }
 
     fun setNavigationCacheLimit(limit: Int) {
-        if (limit == 0) clearStartupTimeline()
+        if (limit == 0) clearHomeTimelineDiskCache()
         homeTimelines.limit = limit.coerceIn(0, 16)
         repo.navigationCacheLimit = limit
     }

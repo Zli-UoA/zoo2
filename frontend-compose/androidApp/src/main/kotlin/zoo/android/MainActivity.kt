@@ -6,6 +6,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -226,7 +227,10 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AndroidApp() {
         var active by remember { mutableStateOf<RunningSession?>(null) }
-        var startupPage by rememberSaveable { mutableStateOf(TopPage.Home) }
+        var startupPages by rememberSaveable { mutableStateOf(arrayListOf(TopPage.Home.name)) }
+        BackHandler(active == null && startupPages.size > 1) {
+            startupPages = ArrayList(startupPages.dropLast(1))
+        }
         var loggingOut by remember { mutableStateOf(false) }
         val systemDark = isSystemInDarkTheme()
         val prefs = remember { getSharedPreferences("preferences", MODE_PRIVATE) }
@@ -241,7 +245,7 @@ class MainActivity : ComponentActivity() {
         var canRestore by remember { mutableStateOf(false) }
         var restoreError by remember { mutableStateOf("") }
         var restoreDiagnostics by remember { mutableStateOf("") }
-        var startupHome by remember { mutableStateOf<StartupHome?>(null) }
+        var startupHome by remember { mutableStateOf<SavedHome?>(null) }
         var startupAccount by remember { mutableStateOf<ShareAccount?>(null) }
         val homeScroll = rememberSaveable(saver = HomeScrollState.Saver) { HomeScrollState() }
         var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
@@ -328,7 +332,9 @@ class MainActivity : ComponentActivity() {
                     }
                 },
             ).also { running ->
-                if (startupPage != TopPage.Home) running.platform.replace(startupPage.path(running.session.globalSearch))
+                if (startupPages.size > 1) running.platform.restoreNavigation(
+                    startupPages.drop(1).map { TopPage.valueOf(it).path(running.session.globalSearch) },
+                )
             }
         }
 
@@ -342,7 +348,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val (saved, cached) = withContext(Dispatchers.IO) {
                     val login = loginStore.load()
-                    login to login?.let { runCatching { readSavedHome(this@MainActivity, it) }.getOrNull() }
+                    login to login?.let { runCatching { readSavedHomeForAccount(this@MainActivity, it) }.getOrNull() }
                 }
                 val account = saved?.let { login -> login.userId.takeIf(String::isNotBlank)?.let { ShareAccount(login.connection.base, it) } }
                 startupAccount = account
@@ -393,8 +399,8 @@ class MainActivity : ComponentActivity() {
             }
             SignInRoute(
                 dark, language, restoring, startupHome,
-                selectedPage = startupPage,
-                selectPage = { startupPage = it },
+                selectedPage = TopPage.valueOf(startupPages.last()),
+                selectPage = { if (it.name != startupPages.last()) startupPages = ArrayList(startupPages + it.name) },
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupAccount = startupAccount,

@@ -2,6 +2,8 @@ package zoo
 
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -85,76 +87,64 @@ internal fun mergeHomeWindow(current: List<Row>, head: List<Row>, checkedIds: Li
     }
 }
 
-const val startupHomeCacheKey = "home-startup-v1"
+const val legacyStartupHomeCacheKey = "home-startup-v1"
 
-data class StartupHome(
-    val timeline: String,
-    val posts: List<Row>,
-    val allowSignedPreviews: Boolean = false,
-)
+private val persistedHomeTimelines = setOf("home", "local", "social")
+
+fun homeTimelineCacheKey(timeline: String): String = "home-timeline:$timeline"
+
+data class SavedHome(val timeline: String, val posts: List<Row>)
 
 fun startupHomeAttachmentRows(entry: Row): List<Row> {
     val post = entry.nested("post").ifEmpty { entry }
     return entry.nested("display").ifEmpty { post }.array("attachments").rows()
 }
 
-private fun cacheableStartupHomeEntry(entry: Row): Boolean {
-    val post = entry.nested("post").ifEmpty { entry }
-    val display = entry.nested("display")
-    return post.text("visibility") == "public" && !post.flag("sensitive") &&
-        !post.present("parent_id") && post.nested("parent").isEmpty() && display.nested("parent").isEmpty() &&
-        !post.present("quote") && post.nested("quote").isEmpty() && !post.present("ciphertext") &&
-        post.array("media").rows().none { it.flag("is_sensitive") } &&
-        startupHomeAttachmentRows(entry).none { it.flag("is_sensitive") }
+fun readSavedHome(timeline: String, raw: String?): SavedHome {
+    val record = raw?.let { runCatching { json.parseToJsonElement(it).objectOrEmpty() }.getOrNull() }
+    val posts = record?.takeIf { it.text("timeline") == timeline }?.array("posts")?.rows().orEmpty()
+    return SavedHome(timeline, posts)
 }
 
-private const val startupSignedPreviewMaxAgeMillis = 5 * 60 * 1000L
-private const val startupHomePostLimit = 12
-private const val startupHomeSizeLimit = 96_000
-
-fun readStartupHome(timeline: String, raw: String?): StartupHome {
-    val empty = StartupHome(timeline, emptyList())
-    if (raw == null || raw.length > startupHomeSizeLimit) return empty
-    val record = runCatching { json.parseToJsonElement(raw).objectOrEmpty() }.getOrNull() ?: return empty
-    val savedAt = record.text("time").toLongOrNull() ?: return empty
-    val age = kotlin.time.Clock.System.now().toEpochMilliseconds() - savedAt
-    if (record.text("timeline") != timeline) return empty
-    val posts = record.array("posts").rows().asSequence().filter(::cacheableStartupHomeEntry).take(startupHomePostLimit).toList()
-    return StartupHome(timeline, posts, allowSignedPreviews = age in 0..startupSignedPreviewMaxAgeMillis)
-}
-
-/** AccountCache supplies account isolation and atomic writes. Keep one recent head for cold startup. */
-internal class StartupTimeline(private val platform: Platform) {
+/** AccountCache supplies account isolation and atomic writes for each timeline window. */
+internal class HomeTimelineDiskCache(private val platform: Platform) {
     private val lock = Mutex()
-    private var revision = 0
 
     suspend fun read(timeline: String): List<Row> = lock.withLock {
-        val raw = try { platform.readCache(startupHomeCacheKey) } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { null }
-        readStartupHome(timeline, raw).posts
+        val raw = try {
+            platform.readCache(homeTimelineCacheKey(timeline)) ?: platform.readCache(legacyStartupHomeCacheKey)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        withContext(Dispatchers.Default) { readSavedHome(timeline, raw).posts }
     }
 
-    fun invalidate(): Int = ++revision
-    suspend fun replace(version: Int, timeline: String, head: List<Row>) = lock.withLock {
-        if (version != revision) return@withLock
-        // Only keep openly visible, non-sensitive standalone posts. Private embedded content
-        // and URLs belonging to quotes or parent posts must never enter this startup cache.
-        val savedAt = kotlin.time.Clock.System.now().toEpochMilliseconds()
-        fun snapshot(posts: List<Row>) = obj("timeline" to timeline, "time" to savedAt, "posts" to JsonArray(posts)).toString()
-        var remaining = startupHomeSizeLimit - snapshot(emptyList()).length
-        val rows = mutableListOf<Row>()
-        for (entry in head) {
-            if (!cacheableStartupHomeEntry(entry)) continue
-            val size = entry.toString().length + if (rows.isEmpty()) 0 else 1
-            if (size > remaining) continue
-            rows.add(entry)
-            remaining -= size
-            if (rows.size == startupHomePostLimit) break
+    suspend fun clear() = lock.withLock {
+        for (key in persistedHomeTimelines.map(::homeTimelineCacheKey) + legacyStartupHomeCacheKey) {
+            try {
+                platform.removeCache(key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Continue clearing the other timelines if one file cannot be removed.
+            }
+        }
+    }
+
+    suspend fun replace(timeline: String, window: List<Row>) = lock.withLock {
+        if (timeline !in persistedHomeTimelines) return@withLock
+        val encoded = withContext(Dispatchers.Default) {
+            obj("timeline" to timeline, "posts" to JsonArray(window.distinctBy(HomeTimeline::key))).toString()
         }
         try {
-            if (rows.isEmpty()) platform.removeCache(startupHomeCacheKey)
-            else platform.writeCache(startupHomeCacheKey, snapshot(rows))
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { /* Rendering the fetched head does not depend on disk space. */ }
+            // Keep an explicit empty snapshot so a legacy window cannot reappear after an empty response.
+            platform.writeCache(homeTimelineCacheKey(timeline), encoded)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Rendering the fetched window does not depend on disk space.
+        }
     }
 }
