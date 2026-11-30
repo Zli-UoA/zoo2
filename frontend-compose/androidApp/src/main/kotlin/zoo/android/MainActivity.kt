@@ -338,6 +338,15 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        val cachedHomeAccount = startupAccount
+        LaunchedEffect(cachedHomeAccount, current == null) {
+            if (cachedHomeAccount == null || active != null || startupHome != null) return@LaunchedEffect
+            val cached = withContext(Dispatchers.IO) {
+                runCatching { readSavedHomeForAccount(this@MainActivity, cachedHomeAccount) }.getOrNull()
+            }
+            if (active == null && startupAccount == cachedHomeAccount) startupHome = cached
+        }
+
         LaunchedEffect(restoreAttempt) {
             restoreJob = currentCoroutineContext()[Job]
             restoring = true
@@ -346,13 +355,10 @@ class MainActivity : ComponentActivity() {
             restoreDiagnostics = ""
             val stages = mutableListOf(LoginStage.SavedSession)
             try {
-                val (saved, cached) = withContext(Dispatchers.IO) {
-                    val login = loginStore.load()
-                    login to login?.let { runCatching { readSavedHomeForAccount(this@MainActivity, it) }.getOrNull() }
-                }
+                val saved = withContext(Dispatchers.IO) { loginStore.load() }
                 val account = saved?.let { login -> login.userId.takeIf(String::isNotBlank)?.let { ShareAccount(login.connection.base, it) } }
+                if (startupAccount != account) startupHome = null
                 startupAccount = account
-                startupHome = cached
                 if (saved == null) PushBinding(this@MainActivity).forgetAll()
                 else connect(saved.connection, saved) { stages.add(it) }
             } catch (failure: CancellationException) {
