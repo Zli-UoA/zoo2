@@ -131,7 +131,40 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
 const val MESSAGE_PAGE_SIZE = 50
 private const val INITIAL_MESSAGE_PAGE_IDLE_TIMEOUT_MILLIS = 30_000L
 
-data class UnreadHistoryWindow(val rows: List<Row>, val targetId: String)
+data class UnreadHistoryWindow internal constructor(
+    val cursor: String?,
+    private val readerId: String,
+    private val boundary: Pair<String, String>,
+    private val records: Map<String, Row>,
+) {
+    val rows: List<Row> = records.values.toList()
+    val targetId: String? = rows.firstOrNull {
+        val time = it.text("created_at")
+        it.text("user_id") != readerId &&
+            (time > boundary.first || (time == boundary.first && it.text("id") >= boundary.second))
+    }?.text("id")
+
+    internal fun applyChanges(batch: JsonArray): UnreadHistoryWindow {
+        var amended: MutableMap<String, Row>? = null
+        for (message in batch) {
+            val change = message.jsonObject
+            val key = change.text("key")
+            val row = (amended ?: records)[key] ?: continue
+            val operation = change["headers"]?.jsonObject?.text("operation")
+            val changed = when (operation) {
+                "delete" -> null
+                "insert", "update" -> {
+                    val value = change["value"] as? JsonObject ?: continue
+                    JsonObject(row + value).takeUnless { it.present("deleted_at") }
+                }
+                else -> continue
+            }
+            val target = amended ?: records.toMutableMap().also { amended = it }
+            if (changed == null) target.remove(key) else target[key] = changed
+        }
+        return amended?.let { copy(records = it) } ?: this
+    }
+}
 
 /** on-demand の messages で、1 ページずつ読む範囲。 */
 sealed interface PageScope {
@@ -306,6 +339,9 @@ class SyncedTable(
         listOf(name, "attachments", "message_reactions").map { resource ->
             "zoo-compose:v2:${config.apiBaseUrl}:${config.shapeProxyPath}:${config.shapeMode}:${config.electricShapeUrl}:${config.userId}:$resource:${params.entries.sortedBy { it.key }}"
         }
+    private val unreadHistory = MutableStateFlow<UnreadHistoryWindow?>(null)
+    val unreadHistoryWindow: StateFlow<UnreadHistoryWindow?> = unreadHistory.asStateFlow()
+
     private var worker = startSync(readCache = true)
 
     private fun pageSubset(scope: PageScope, before: Pair<String, String>?): SubsetParams {
@@ -423,22 +459,37 @@ class SyncedTable(
         return fetchAround(id).getOrDefault(false)
     }
 
-    /** Read two bounded slices without adding them to the live Shape or its contiguous page range. */
-    suspend fun unreadWindow(cursor: String?): UnreadHistoryWindow? {
+    /** Locate the first unread message and read its context without publishing it to the main Shape. */
+    suspend fun unreadWindow(cursor: String?, readerId: String): UnreadHistoryWindow? {
         if (!onDemand || !synchronize) return null
         val source = streamReady.await()
-        val baseWhere = "parent_id IS NULL AND deleted_at IS NULL"
-        val params = cursor?.let { mapOf("1" to JsonPrimitive(it)) }.orEmpty()
-        suspend fun fetch(where: String, orderBy: String): List<Row> =
-            source.fetchSnapshot(
-                SubsetParams(where = where, params = params, limit = MESSAGE_PAGE_SIZE / 2, orderBy = orderBy),
-            ).data.mapNotNull { it.jsonObject["value"] as? JsonObject }
+        val epoch = refetchEpoch
+        val where = "parent_id IS NULL AND deleted_at IS NULL"
+        suspend fun fetch(filter: String, params: Map<String, JsonPrimitive>, limit: Int, orderBy: String) =
+            source.fetchSnapshot(SubsetParams(where = "$where AND $filter", params = params, limit = limit, orderBy = orderBy))
+                .data.associate { it.jsonObject.text("key") to it.jsonObject.getValue("value").jsonObject }
 
-        val after = fetch(if (cursor == null) baseWhere else "$baseWhere AND created_at > \$1", "created_at ASC, id ASC")
-        val target = after.firstOrNull()?.text("id") ?: return null
-        if (cursor == null) return UnreadHistoryWindow(after, target)
-        val before = fetch("$baseWhere AND created_at <= \$1", "created_at DESC, id DESC")
-        return UnreadHistoryWindow(before.asReversed() + after, target)
+        val ascending = "created_at ASC, id ASC"
+        val unreadFilter = if (cursor == null) "user_id <> \$1" else "user_id <> \$1 AND created_at > \$2"
+        val unreadParams = buildMap {
+            put("1", JsonPrimitive(readerId))
+            cursor?.let { put("2", JsonPrimitive(it)) }
+        }
+        val unread = fetch(unreadFilter, unreadParams, 1, ascending)
+        val target = unread.values.firstOrNull() ?: return null
+        val boundary = target.text("created_at") to target.text("id")
+        val params = mapOf("1" to JsonPrimitive(boundary.first), "2" to JsonPrimitive(boundary.second))
+        val before = fetch(
+            "(created_at < \$1 OR (created_at = \$1 AND id < \$2))", params,
+            MESSAGE_PAGE_SIZE / 2, "created_at DESC, id DESC",
+        )
+        val after = fetch(
+            "(created_at > \$1 OR (created_at = \$1 AND id >= \$2))", params,
+            MESSAGE_PAGE_SIZE / 2, ascending,
+        )
+        if (epoch != refetchEpoch) return null
+        return UnreadHistoryWindow(cursor, readerId, boundary, before.toList().asReversed().toMap() + after)
+            .takeIf { it.targetId != null }?.also { unreadHistory.value = it }
     }
 
     private fun startSync(readCache: Boolean): Job {
@@ -585,6 +636,7 @@ class SyncedTable(
                         val changed =
                             batch.any { it.jsonObject["headers"]?.jsonObject?.containsKey("operation") == true }
                         if (batch.any { control(it) == "must-refetch" }) {
+                            unreadHistory.value = null
                             pendingTxids.clear()
                             refetchEpoch++
                             refetchPending = true
@@ -615,6 +667,7 @@ class SyncedTable(
                             }
                         pendingTxids.addAll(txids)
                         if (onDemand) {
+                            if (changed) unreadHistory.update { it?.applyChanges(batch) }
                             if (accepting.value && (changed || upToDate)) acceptSnapshot(materialized.currentRows)
                             if (upToDate || (accepting.value && changed)) acceptTxids()
                         } else if (materialized.isUpToDate) {

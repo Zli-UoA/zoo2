@@ -809,8 +809,9 @@ class RepositoryTest {
                 params["subset__where"] != null -> {
                     snapshots += params.entries().associate { it.key to it.value.first() }
                     val indices = when {
+                        params["subset__where"]!!.contains("user_id <>") -> listOf(101)
                         params["subset__where"]!!.contains("created_at >") -> listOf(101, 102)
-                        params["subset__where"]!!.contains("created_at <=") -> listOf(100, 99)
+                        params["subset__where"]!!.contains("created_at <") -> listOf(100, 99)
                         else -> listOf(500)
                     }
                     respond(snapshot(indices.map(::message)), headers = protocolHeaders())
@@ -825,12 +826,21 @@ class RepositoryTest {
         try {
             val latestRows = table.rows.first { it.isNotEmpty() }
             val latestPage = table.pageStates.first { it[PageScope.Main]?.loaded == true }
-            val window = checkNotNull(table.unreadWindow("2026-11-01T00:01:40.123456Z"))
+            val window = checkNotNull(table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"))
             assertEquals("m101", window.targetId)
             assertEquals(listOf("m099", "m100", "m101", "m102"), window.rows.map { it.text("id") })
-            assertEquals(listOf("25", "25"), snapshots.drop(1).map { it["subset__limit"] })
-            assertEquals(listOf("created_at ASC, id ASC", "created_at DESC, id DESC"),
+            assertEquals(listOf("1", "25", "25"), snapshots.drop(1).map { it["subset__limit"] })
+            assertEquals(listOf("created_at ASC, id ASC", "created_at DESC, id DESC", "created_at ASC, id ASC"),
                 snapshots.drop(1).map { it["subset__order_by"] })
+            val changes = json.parseToJsonElement("""[
+                {"key":"m101","headers":{"operation":"delete"}},
+                {"key":"m102","value":{"content":"edited"},"headers":{"operation":"update"}},
+                {"key":"m500","value":{"content":"unrelated"},"headers":{"operation":"update"}}
+            ]""").jsonArray
+            val updated = window.applyChanges(changes)
+            assertEquals("m102", updated.targetId)
+            assertEquals(listOf("m099", "m100", "m102"), updated.rows.map { it.text("id") })
+            assertEquals("edited", updated.rows.last().text("content"))
             assertEquals(latestRows, table.rows.value)
             assertEquals(latestPage, table.pageStates.value)
         } finally {

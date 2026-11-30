@@ -836,23 +836,17 @@ internal fun ColumnScope.TimelineWithInput(
     LaunchedEffect(jumpRequest, focusRequest, reducedMotion) {
         jumpIntensity = 0f
         if (focusRequest != null && jumpRequest == focusRequest) {
+            jumpIntensity = 0.5f
+            kotlinx.coroutines.delay(if (reducedMotion) 1500L else 650L)
             if (!reducedMotion) {
-                repeat(3) {
-                    jumpIntensity = 1f
-                    kotlinx.coroutines.delay(83)
-                    jumpIntensity = 0f
-                    kotlinx.coroutines.delay(83)
+                val fadeStart = withFrameNanos { it }
+                while (jumpIntensity > 0f) {
+                    jumpIntensity = withFrameNanos { frame ->
+                        0.5f * (1f - (frame - fadeStart) / 250_000_000f).coerceAtLeast(0f)
+                    }
                 }
             }
-            jumpIntensity = 1f
-            kotlinx.coroutines.delay(if (reducedMotion) 2000 else 1502)
-            // Use elapsed time so a system animation scale of zero still gets the quiet fade.
-            val fadeStart = withFrameNanos { it }
-            while (jumpIntensity > 0f) {
-                jumpIntensity = withFrameNanos { frame ->
-                    (1f - (frame - fadeStart) / 500_000_000f).coerceAtLeast(0f)
-                }
-            }
+            jumpIntensity = 0f
         }
     }
     var seenFocusRequest by rememberSaveable { mutableStateOf<String?>(null) }

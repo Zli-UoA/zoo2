@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -170,13 +171,19 @@ internal fun ConnectedScreens(
     val mentionUsernames = remember(users) { users.map { it.text("user_name") }.toSet() }
     val posts = state.home.posts.map { state.entry(it, usersById) }
     val encrypted = channel?.let { session.isEncryptedChannel(it.text("id")) } == true
-    var unreadWindow by remember(messageTable, env.path) { mutableStateOf<Pair<String?, UnreadHistoryWindow>?>(null) }
+    val cachedUnread by remember(messageTable) {
+        messageTable?.unreadHistoryWindow?.map { window ->
+            window?.targetId?.let { window.cursor to it }
+        } ?: MutableStateFlow(null)
+    }.collectAsState(initial = null)
     var unreadWindowTarget by remember(messageTable, env.path) { mutableStateOf<String?>(null) }
-    var unreadWindowVisit by remember(messageTable, env.path) { mutableIntStateOf(0) }
+    var unreadWindowVisit by remember(messageTable, env.path) { mutableStateOf<String?>(null) }
     fun openUnreadWindow(targetId: String) {
-        unreadWindowVisit++
+        unreadWindowVisit = platform.uuid()
         unreadWindowTarget = targetId
     }
+    val unreadWindow = if (unreadWindowTarget == null) null
+        else messageTable?.unreadHistoryWindow?.collectAsState()?.value
     val viewingUnreadWindow = unreadWindowTarget != null && session.thread == null
     val canPost = env.online && channel != null && member && !viewingUnreadWindow && !channel.present("archive_at")
     // 暗号ストアが変わったら（解錠、鍵の受信、鍵バックアップの取り込み）、表示中の行を復号し直す。
@@ -196,11 +203,26 @@ internal fun ConnectedScreens(
                     mentionUsernames, allowlist, entry.emoji.keys),
         )
     }
-    val displayedRows = if (viewingUnreadWindow) unreadWindow?.second?.rows.orEmpty() else rows
+    val threadFromUnreadWindow = unreadWindowTarget != null && session.thread != null
+    val unreadThreadParent = session.thread?.takeIf { threadFromUnreadWindow }?.let { id ->
+        unreadWindow?.rows?.firstOrNull { it.text("id") == id }
+    }
+    val displayedRows = when {
+        viewingUnreadWindow -> unreadWindow?.rows.orEmpty()
+        unreadThreadParent != null && rows.none { it.text("id") == session.thread } -> rows + unreadThreadParent
+        else -> rows
+    }
+    LaunchedEffect(unreadWindow == null, viewingUnreadWindow) {
+        if (viewingUnreadWindow && unreadWindow == null) unreadWindowTarget = null
+    }
     val ordered = remember(rows) {
         rows.filterNot { it.present("deleted_at") }.sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
     }
-    val displayedOrder = if (viewingUnreadWindow) displayedRows else ordered
+    val displayedOrder = when {
+        viewingUnreadWindow -> displayedRows
+        displayedRows === rows -> ordered
+        else -> ordered + checkNotNull(unreadThreadParent)
+    }
     val decryptedEntries by key(session, channelId) {
         produceState(emptyMap<Row, DecryptedBody>(), displayedOrder, encryption, cryptoChanges) {
             value = displayedOrder.filter { it.present("ciphertext") }.associateWith { row ->
@@ -286,6 +308,7 @@ internal fun ConnectedScreens(
     var unreadWindowRequest by remember(messageTable, env.path) { mutableIntStateOf(0) }
     var unreadWindowLoading by remember(messageTable, env.path) { mutableStateOf(false) }
     var openUnreadWhenReady by remember(messageTable, env.path) { mutableStateOf(false) }
+    val cachedUnreadTarget = cachedUnread?.takeIf { it.first == positionForHistory?.cursor }?.second
     val unreadHistoryIncomplete = unreadHistoryOutsideWindow
     val mainPageReady = mainPage?.loaded == true
     val historyAvailable = visiblePage?.loaded == true || ordered.isNotEmpty()
@@ -327,7 +350,7 @@ internal fun ConnectedScreens(
         awaitingInitialRead -> session.t("threads.loadingDetails.readPosition")
         else -> session.t("threads.loadingDetails.position")
     }
-    val unreadId = if (viewingUnreadWindow) unreadWindowTarget else firstUnreadInWindow.takeUnless {
+    val unreadId = if (viewingUnreadWindow) unreadWindow?.targetId else firstUnreadInWindow.takeUnless {
         unreadHistoryOutsideWindow(visiblePage, visitHistoryPosition)
     }
     val localDay by rememberConversationDay(context)
@@ -344,7 +367,8 @@ internal fun ConnectedScreens(
     val focusRow = focusMessage?.let(rowsById::get)
     val focusParent = focusRow?.text("parent_id")
     // Keep a deleted parent's thread readable and prevent replies to it.
-    val deletedRoot = currentThread?.let { rowsById[it]?.present("deleted_at") } == true
+    val deletedRoot = currentThread?.let { rowsById[it]?.present("deleted_at") } == true ||
+        (threadFromUnreadWindow && unreadThreadParent == null)
     LaunchedEffect(focusMessage, focusParent) {
         if (!focusParent.isNullOrBlank()) session.thread = focusParent
     }
@@ -384,12 +408,12 @@ internal fun ConnectedScreens(
         }
     }
     // スレッドの親（窓の外かもしれない）と、返信の最新の 1 ページ。
-    LaunchedEffect(messageTable, currentThread, env.online, env.visible, threadRetry) {
+    LaunchedEffect(messageTable, currentThread, env.online, env.visible, threadRetry, threadFromUnreadWindow) {
         if (!env.online || !env.visible) return@LaunchedEffect
         threadLoadFailed = false
         val table = messageTable ?: return@LaunchedEffect
         val thread = currentThread ?: return@LaunchedEffect
-        if (table.rows.value.none { it.text("id") == thread }) {
+        if (!threadFromUnreadWindow && table.rows.value.none { it.text("id") == thread }) {
             // 親を読み込みながらスレッド画面を表示し、対象行と同様に上限付きで再試行する。
             var found = false
             var tries = 0
@@ -403,7 +427,7 @@ internal fun ConnectedScreens(
             }
         }
         // 親行は、最初のメインのページが画面に反映されるまで rows に入らない。入るのを待ってから返信を取る。
-        table.rows.first { rows -> rows.any { it.text("id") == thread } }
+        if (!threadFromUnreadWindow) table.rows.first { rows -> rows.any { it.text("id") == thread } }
         val replies = PageScope.Replies(thread)
         if (table.pageStates.value[replies]?.loaded != true) table.loadOlder(replies)
     }
@@ -679,7 +703,7 @@ internal fun ConnectedScreens(
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
                 users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } }).copy(notices = recipientLines),
             canCall = channel.flag("is_dm") && member && !encrypted,
-            focusMessage = if (viewingUnreadWindow) unreadWindowTarget else focusMessage,
+            focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
             focusRequest = if (viewingUnreadWindow) "unread:$unreadWindowVisit" else focusRequest,
             historicalWindow = viewingUnreadWindow,
             unreadJumpLoading = openUnreadWhenReady && unreadWindowLoading,
@@ -689,11 +713,11 @@ internal fun ConnectedScreens(
             unreadPositionPending = unreadPositionPending,
             showPendingHistory = historyAvailable || historyFetchFailed || slowInitialHistory,
             unreadHistoryIncomplete = unreadHistoryIncomplete,
-            unreadJumpOffline = unreadHistoryIncomplete && !env.online && !viewingUnreadWindow,
-            jumpToUnread = if (canLoadUnreadHistory && mainPageReady && visitReadVerified && !viewingUnreadWindow) {
+            unreadJumpOffline = unreadHistoryIncomplete && !env.online && !viewingUnreadWindow && cachedUnreadTarget == null,
+            jumpToUnread = if (!viewingUnreadWindow && ((unreadHistoryIncomplete && cachedUnreadTarget != null) ||
+                (canLoadUnreadHistory && mainPageReady && visitReadVerified))) {
                 {
-                    val cached = unreadWindow?.takeIf { it.first == positionForHistory?.cursor }?.second
-                    if (cached != null) openUnreadWindow(cached.targetId)
+                    if (cachedUnreadTarget != null) openUnreadWindow(cachedUnreadTarget)
                     else {
                         openUnreadWhenReady = true
                         if (!unreadWindowLoading) unreadWindowRequest++
@@ -732,14 +756,15 @@ internal fun ConnectedScreens(
         mainPageReady && visitReadVerified
     LaunchedEffect(messageTable, canFetchUnread, unreadCursor, unreadWindowRequest) {
         if (messageTable == null || !canFetchUnread || viewingUnreadWindow) return@LaunchedEffect
-        if (unreadWindow?.let { it.first == unreadCursor } == true) return@LaunchedEffect
+        if (cachedUnreadTarget != null) return@LaunchedEffect
         unreadWindowLoading = true
         try {
-            val window = kotlinx.coroutines.withTimeoutOrNull(30_000) { messageTable.unreadWindow(unreadCursor) }
-            if (window != null) unreadWindow = unreadCursor to window
+            val target = kotlinx.coroutines.withTimeoutOrNull(30_000) {
+                messageTable.unreadWindow(unreadCursor, session.config.userId)?.targetId
+            }
             if (openUnreadWhenReady) {
-                if (window == null) session.toast = session.t("common.errors.network")
-                else openUnreadWindow(window.targetId)
+                if (target == null) session.toast = session.t("common.errors.network")
+                else openUnreadWindow(target)
             }
         } catch (e: CancellationException) {
             throw e
