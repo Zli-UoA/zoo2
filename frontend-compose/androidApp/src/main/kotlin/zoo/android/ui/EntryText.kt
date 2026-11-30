@@ -168,6 +168,7 @@ private fun AnnotatedString.Builder.appendBlocks(body: String, format: EntryForm
     val segments = richSegments(body)
     val pending = StringBuilder()
     var offset = 0
+    var afterBlock = false
     var codeOwnsBreak = false
     segments.forEach { (source, candidate) ->
         val start = offset
@@ -176,12 +177,17 @@ private fun AnnotatedString.Builder.appendBlocks(body: String, format: EntryForm
             (start == 0 || body[start - 1] == '\n') &&
             (offset == body.length || body[offset] == '\n')
         if (!block) {
-            pending.append(if (codeOwnsBreak) source.removePrefix("\n") else source)
+            // MFM consumes an adjacent blank line. Keep the paragraph's separating newline.
+            val content = if (afterBlock && source.startsWith("\n\n")) source.drop(1) else source
+            pending.append(if (codeOwnsBreak) content.removePrefix("\n") else content)
+            afterBlock = false
             codeOwnsBreak = false
             return@forEach
         }
+        if (pending.endsWith("\n\n")) pending.setLength(pending.length - 1)
         appendMfm(pending.toString(), format, depth)
         pending.clear()
+        afterBlock = true
         when {
             source.startsWith("```") -> {
                 pushStringAnnotation(codeBlockTag, "")

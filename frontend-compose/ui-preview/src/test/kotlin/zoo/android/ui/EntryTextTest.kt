@@ -29,7 +29,7 @@ class EntryTextTest {
     fun mathKeepsItsOwnBoundariesAndLiteralRegionsStayLiteral() {
         val inline = """\frac{a}{b}"""
         val block = """\begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}"""
-        val text = formatEntry("**before \\($inline\\) after**\n\\[$block\\]\ntail \\[x\\] `\\(y\\)`")
+        val text = formatEntry("**before \\($inline\\) after**\n\n\\[$block\\]\n\ntail \\[x\\] `\\(y\\)`")
         assertEquals("before $inline after\n$block\ntail \\[x\\] \\(y\\)", text.text)
         assertEquals(inline, text.getStringAnnotations("zoo-entry-math", 0, text.length).single().item)
         val display = text.getStringAnnotations("zoo-entry-display-math", 0, text.length).single()
