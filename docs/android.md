@@ -292,11 +292,11 @@ production の `backend.yaml` の `env` にあり、Android の client ID（`129
 端末の再起動などで Shizuku が停止した場合は、再び起動してください。
 自動更新の有効化だけで Shizuku の権限を自動取得することはありません。
 
-- main に Android に関係する変更（`frontend-compose/**`、文言、アイコンなど。CI Android の
-  `push` の `paths` と同じ）が入るたびに、テスト・lint 後に固定鍵で署名した release APK を
-  ビルドし、GitHub Releases の開発版 `android-main` へ配布します。TUI など Android に関係しない
-  変更では、ビルドも配布も動きません。初回配布は main の CI Android を
-  `workflow_dispatch` で手動実行しても作成できます。
+- main への push で CI Android が起動する条件は、ワークフローの `push.paths` に定義します。
+  署名済み release APK を GitHub Releases の `android-main` へ配布するのは、その差分が
+  [APK の公開対象パス](../.github/scripts/android-release-paths.mjs) に一致し、テストと lint が通った場合です。
+  単独ビューアや通話テストだけの変更では CI を実行し、APK の配布はスキップします。
+  main の CI Android を `workflow_dispatch` で手動実行して配布することもできます。
 - APK は `zoo-android-main-<commit SHA>.apk`、更新情報は `update.json` です。
   更新情報には実際のビルドのコミット・バージョン・サイズ・SHA-256 が入ります。
   `android-main` タグ自体は初回作成時のコミットを指す固定の配布チャンネルです。

@@ -402,3 +402,23 @@ test('Android push runs viewer verification without publishing an unchanged APK'
   assert.equal(plan('pull_request', [apk]).androidRelease, false);
   assert.equal(plan('workflow_dispatch').androidRelease, true);
 });
+
+test('Android call tests do not trigger an APK update', () => {
+  const plan = path => selectWorkflowPlan('push', 'ci-android', [change(path)]);
+
+  for (const path of [
+    'frontend/src/android-phone/dm-media.browser.test.ts',
+    'frontend/src/lib/sip/driver.browser.test.ts',
+    'frontend/src/lib/call/sfu/sfu.test.ts',
+    'frontend/scripts/android-phone-smoke.mjs',
+  ]) {
+    assert.equal(plan(path).androidRelease, false, path);
+  }
+
+  for (const path of [
+    'frontend/src/android-phone/engine.ts',
+    'frontend/src/lib/call/rtc-audio.ts',
+  ]) {
+    assert.equal(plan(path).androidRelease, true, path);
+  }
+});

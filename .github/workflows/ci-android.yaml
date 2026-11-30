@@ -199,7 +199,8 @@ jobs:
       contents: write
     concurrency:
       group: android-main-release
-      cancel-in-progress: false
+      # 検証が前後しても、待機中の新しい APK を古い実行で取り消さない。
+      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
