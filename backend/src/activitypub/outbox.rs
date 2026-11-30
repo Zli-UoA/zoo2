@@ -62,22 +62,13 @@ pub(crate) fn schedule_visible_recheck(state: AppState, user: String, rows: &[Va
     let Ok(slot) = ACTIVE.try_acquire() else {
         return;
     };
-    let mut candidates: Vec<_> = {
-        let recent = RECENT.lock().expect("outbox cooldown lock");
-        rows.iter()
-            .filter(|row| {
-                row["remote"] == true
-                    && matches!(row["visibility"].as_str(), Some("public" | "unlisted"))
-            })
-            .filter_map(|row| row["id"].as_str())
-            .filter_map(|id| recheck_age(id, &recent).map(|last_checked| (last_checked, id)))
-            .collect()
-    };
-    candidates.sort_by_key(|(last_checked, _)| *last_checked);
-    let ids: Vec<_> = candidates
-        .into_iter()
-        .map(|(_, id)| id)
-        .take(MAX_NOTES)
+    let ids: Vec<_> = rows
+        .iter()
+        .filter(|row| {
+            row["remote"] == true
+                && matches!(row["visibility"].as_str(), Some("public" | "unlisted"))
+        })
+        .filter_map(|row| row["id"].as_str())
         .collect();
     if ids.is_empty() {
         return;
@@ -86,23 +77,30 @@ pub(crate) fn schedule_visible_recheck(state: AppState, user: String, rows: &[Va
     tokio::spawn(async move {
         let _slot = slot;
         if let Ok(Err(error)) = tokio::time::timeout(DEADLINE, async {
-            let mut db = state.db.clone();
-            let mut tx = db.transaction().await?;
-            let posts = query(&mut tx, "
-                SELECT json_build_object('id',p.id,'actor',p.actor_id,'updated_at',p.updated_at)::text
-                FROM jsonb_array_elements_text($1::jsonb) WITH ORDINALITY ids(id,position)
-                CROSS JOIN LATERAL (
-                    SELECT * FROM apub_remote_posts p WHERE p.id=ids.id AND p.origin_verified
-                        AND p.visibility IN ('public','unlisted') AND p.deleted_at IS NULL AND NOT p.audience_hidden OFFSET 0
-                ) p
-                JOIN apub_actors a ON a.id=p.actor_id AND NOT a.blocked ORDER BY ids.position", &[&ids]).await?;
-            tx.commit().await?;
+            let posts = select_rechecks(cached_visible_notes(&state, &ids).await?, MAX_NOTES);
             recheck_cached(&state, &user, &posts, 4).await;
             Ok::<_, AppError>(())
-        }).await {
+        })
+        .await
+        {
             tracing::debug!(%error, "ActivityPub visible Note recheck failed");
         }
     });
+}
+
+async fn cached_visible_notes(state: &AppState, ids: &str) -> Result<Vec<Value>, AppError> {
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let posts = query(&mut tx, "
+        SELECT json_build_object('id',p.id,'actor',p.actor_id,'updated_at',p.updated_at)::text
+        FROM jsonb_array_elements_text($1::jsonb) WITH ORDINALITY ids(id,position)
+        CROSS JOIN LATERAL (
+            SELECT * FROM apub_remote_posts p WHERE p.id=ids.id AND p.origin_verified
+                AND p.visibility IN ('public','unlisted') AND p.deleted_at IS NULL AND NOT p.audience_hidden OFFSET 0
+        ) p
+        JOIN apub_actors a ON a.id=p.actor_id AND NOT a.blocked ORDER BY ids.position", &[ids]).await?;
+    tx.commit().await?;
+    Ok(posts)
 }
 
 async fn backfill(
@@ -111,8 +109,13 @@ async fn backfill(
     actor: &str,
     outbox: Option<Value>,
 ) -> Result<(), AppError> {
-    let pending = cached_pending_notes(state, actor).await?;
     let public = cached_public_notes(state, actor).await?;
+    let pending_limit = if public.is_empty() {
+        MAX_NOTES
+    } else {
+        MAX_NOTES / 2
+    };
+    let pending = cached_pending_notes(state, actor, pending_limit).await?;
     let versions = pending
         .iter()
         .chain(&public)
@@ -124,12 +127,6 @@ async fn backfill(
         })
         .collect();
 
-    let pending_limit = if public.is_empty() {
-        MAX_NOTES
-    } else {
-        MAX_NOTES / 2
-    };
-    let pending = select_rechecks(pending, pending_limit);
     let public = select_rechecks(public, MAX_NOTES - pending.len());
     // Reserve one lane each for recovery and deletion checks. A slow Actor,
     // collection page or batch of new Notes must not stall either lane.
@@ -386,7 +383,11 @@ async fn observe_note(
     result
 }
 
-async fn cached_pending_notes(state: &AppState, actor: &str) -> Result<Vec<Value>, AppError> {
+async fn cached_pending_notes(
+    state: &AppState,
+    actor: &str,
+    limit: usize,
+) -> Result<Vec<Value>, AppError> {
     let after = PENDING_CURSOR
         .lock()
         .expect("outbox pending cursor lock")
@@ -406,28 +407,27 @@ async fn cached_pending_notes(state: &AppState, actor: &str) -> Result<Vec<Value
              OR origin_unlisted_at=updated_at AND visibility='public')
            AND (origin_unlisted_at,id)>($3::timestamptz,$4)
          ORDER BY origin_unlisted_at,id LIMIT $2::integer",
-        &[actor, &MAX_NOTES.to_string(), time, id],
+        &[actor, &limit.to_string(), time, id],
     ).await?;
     tx.commit().await?;
-    let mut cursors = PENDING_CURSOR.lock().expect("outbox pending cursor lock");
-    if posts.len() == MAX_NOTES {
-        let last = &posts[MAX_NOTES - 1];
-        if cursors.len() >= MAX_COOLDOWN_ENTRIES
-            && let Some(key) = cursors.keys().next().cloned()
-        {
-            cursors.remove(&key);
-        }
-        cursors.insert(
-            actor.to_owned(),
-            (
-                string(last, "pending_at")?.to_owned(),
-                string(last, "id")?.to_owned(),
-            ),
-        );
-    } else {
-        cursors.remove(actor);
+    if posts.is_empty() && after.is_some() {
+        PENDING_CURSOR
+            .lock()
+            .expect("outbox pending cursor lock")
+            .remove(actor);
     }
     Ok(posts)
+}
+
+fn advance_pending_cursor(actor: &str, time: &str, id: &str) {
+    let mut cursors = PENDING_CURSOR.lock().expect("outbox pending cursor lock");
+    if cursors.len() >= MAX_COOLDOWN_ENTRIES
+        && !cursors.contains_key(actor)
+        && let Some(key) = cursors.keys().next().cloned()
+    {
+        cursors.remove(&key);
+    }
+    cursors.insert(actor.to_owned(), (time.to_owned(), id.to_owned()));
 }
 
 async fn cached_public_notes(state: &AppState, actor: &str) -> Result<Vec<Value>, AppError> {
@@ -450,11 +450,14 @@ async fn recheck_cached(state: &AppState, user: &str, posts: &[Value], concurren
         let id = post["id"].as_str()?;
         let actor = post["actor"].as_str()?;
         let version = post["updated_at"].as_str()?;
-        same_origin(id, actor).then_some((id, actor, version))
+        same_origin(id, actor).then_some((id, actor, version, post["pending_at"].as_str()))
     }))
-    .for_each_concurrent(concurrency, |(id, actor, version)| async move {
+    .for_each_concurrent(concurrency, |(id, actor, version, pending_at)| async move {
         if !claim(format!("note:{id}")) {
             return;
+        }
+        if let Some(pending_at) = pending_at {
+            advance_pending_cursor(actor, pending_at, id);
         }
         if let Err(error) = recheck_note(state, user, actor, id, Some(version)).await {
             tracing::debug!(%error, "ActivityPub cached Note recheck failed");
@@ -582,14 +585,32 @@ mod tests {
             Err(AppError::BadRequest(_))
         ));
         assert!(cached_public_notes(&state, &actor).await?.is_empty());
-        assert_eq!(cached_pending_notes(&state, &actor).await?[0]["id"], id);
+        assert_eq!(
+            cached_pending_notes(&state, &actor, MAX_NOTES).await?[0]["id"],
+            id
+        );
         let mut stale_unlisted = note.clone();
         stale_unlisted["updated"] = json!("2026-01-02T00:00:00Z");
         observe_note(&state, &user, &actor, &id, &stale_unlisted).await?;
         let remote_actor = json!({"id":actor,"followers_url":actor});
         let stale_update = json!({"id":format!("{actor}/updates/stale-unlisted"),"type":"Update","actor":actor,"object":stale_unlisted});
         inbox::receive_verified(&state, &user, &remote_actor, &stale_update).await?;
-        assert_eq!(cached_pending_notes(&state, &actor).await?[0]["id"], id);
+        assert_eq!(
+            cached_pending_notes(&state, &actor, MAX_NOTES).await?[0]["id"],
+            id
+        );
+        let later_pending = format!("{id}/later");
+        toasty::sql::statement("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,origin_verified,origin_unlisted_at) VALUES($1,$2,'old','public','2026-01-01','2026-01-01',true,'2026-01-04')")
+            .bind(later_pending.as_str()).bind(actor.as_str()).exec(&mut db).await?;
+        let first_pending = cached_pending_notes(&state, &actor, 1).await?;
+        assert_eq!(first_pending.len(), 1);
+        assert_eq!(first_pending[0]["id"], id);
+        assert_eq!(cached_pending_notes(&state, &actor, 1).await?[0]["id"], id);
+        advance_pending_cursor(&actor, string(&first_pending[0], "pending_at")?, &id);
+        assert_eq!(
+            cached_pending_notes(&state, &actor, 1).await?[0]["id"],
+            later_pending
+        );
         observe_note(&state, &user, &actor, &id, &note).await?;
         assert!(cached_public_notes(&state, &actor).await?.is_empty());
         let snapshot = |version: &str, audience: &str| {
@@ -605,6 +626,14 @@ mod tests {
             assert_eq!(row["visibility"], "unlisted");
             assert_eq!(row["hidden"], false);
         }
+        toasty::sql::statement("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at)
+            SELECT $1||'/unverified/'||n,$2,'unverified','unlisted','2026-01-01','2026-01-01' FROM generate_series(1,24) n")
+            .bind(id.as_str()).bind(actor.as_str()).exec(&mut db).await?;
+        let mut displayed: Vec<_> = (1..=24).map(|n| format!("{id}/unverified/{n}")).collect();
+        displayed.push(id.clone());
+        let eligible = cached_visible_notes(&state, &json!(displayed).to_string()).await?;
+        assert_eq!(eligible.len(), 1);
+        assert_eq!(select_rechecks(eligible, MAX_NOTES)[0]["id"], id);
         let mut old_public = snapshot("2026-01-01T00:00:00Z", PUBLIC);
         old_public["content"] = json!("listed");
         observe_note(&state, &user, &actor, &id, &old_public).await?;
