@@ -63,7 +63,7 @@ private fun showBoundDmCallPush(context: Context, store: PushBinding, user: Stri
         dismissIncomingCall(context, tag)
         return
     }
-    if (store.dmInviteEnded(id) || !notificationsAllowed(context)) return
+    if (!store.telecomAvailable() || store.dmInviteEnded(id) || !notificationsAllowed(context)) return
     val answer = DmCallPushAnswer(id, binding, data["expiresAt"]?.toLongOrNull() ?: return)
     val timeout = answer.remainingMillis()
     if (timeout == 0L || manager.activeNotifications.any { it.tag == tag && it.id == INCOMING_NOTIFICATION }) return

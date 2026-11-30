@@ -153,7 +153,7 @@ class AndroidPushTest {
 
     @Test fun dmCallPushRingsOnColdStartAndAnEndPreventsReorderedDelivery() {
         val store = PushBinding(context)
-        val binding = store.bind("https://zoo.example", user)
+        val binding = store.bind("https://zoo.example", user, telecomAvailable = true)
         val payload = data(binding) + mapOf(
             "notificationType" to "call_invite", "inviteId" to id, "title" to "山田 葵",
             "expiresAt" to (System.currentTimeMillis() / 1000L + 25).toString(),
@@ -185,9 +185,27 @@ class AndroidPushTest {
         assertTrue(manager.activeNotifications.isEmpty())
     }
 
+    @Test fun deviceWithoutTelecomStillReceivesOrdinaryNotifications() {
+        val store = PushBinding(context)
+        val binding = store.bind("https://zoo.example", user, telecomAvailable = true)
+        val payload = data(binding)
+        val invite = payload + mapOf(
+            "notificationType" to "call_invite", "inviteId" to id,
+            "expiresAt" to (System.currentTimeMillis() / 1000L + 25).toString(),
+        )
+        showPushNotification(context, invite)
+        assertEquals(1, manager.activeNotifications.size)
+        assertEquals(binding, store.bind("https://zoo.example", user, telecomAvailable = false))
+        assertTrue(manager.activeNotifications.isEmpty())
+        showPushNotification(context, invite)
+        assertTrue(manager.activeNotifications.isEmpty())
+        showPushNotification(context, payload)
+        assertEquals(1, manager.activeNotifications.size)
+    }
+
     @Test fun changingBindingsClearsRingingNotificationAndRejectsStalePush() {
         val store = PushBinding(context)
-        val binding = store.bind("https://zoo.example", user)
+        val binding = store.bind("https://zoo.example", user, telecomAvailable = true)
         val payload = data(binding) + mapOf(
             "notificationType" to "call_invite", "inviteId" to id,
             "expiresAt" to (System.currentTimeMillis() / 1000L + 25).toString(),

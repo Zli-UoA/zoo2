@@ -63,16 +63,24 @@ internal class PushBinding(private val context: Context) {
         prefs.getString("endpoint", null)?.let { deferRemoval(base, user, it) }
     }
 
-    fun bind(base: String, user: String): String = synchronized(lock) {
+    fun bind(base: String, user: String, telecomAvailable: Boolean = false): String = synchronized(lock) {
         context.cacheDir.resolve("push-images").deleteRecursively()
         if (prefs.getString("base", null) == base && prefs.getString("user", null) == user) {
-            prefs.getString("binding", null)?.let { return@synchronized it }
+            prefs.getString("binding", null)?.let {
+                check(prefs.edit().putBoolean("telecomAvailable", telecomAvailable).commit())
+                if (!telecomAvailable) {
+                    val manager = context.getSystemService(NotificationManager::class.java)
+                    manager.activeNotifications.filter { it.tag?.startsWith("zoo:$user:call:") == true }
+                        .forEach { zoo.android.phone.dismissIncomingCall(context, it.tag) }
+                }
+                return@synchronized it
+            }
         }
         retireCurrent()
         prefs.getString("user", null)?.let { clearNotifications(context, it) }
         UUID.randomUUID().toString().also {
             check(prefs.edit().clear().putString("base", base).putString("user", user)
-                .putString("binding", it).commit())
+                .putString("binding", it).putBoolean("telecomAvailable", telecomAvailable).commit())
         }
     }
 
@@ -80,6 +88,8 @@ internal class PushBinding(private val context: Context) {
         !binding.isNullOrEmpty() && !user.isNullOrEmpty() &&
             prefs.getString("binding", null) == binding && prefs.getString("user", null) == user
     }
+
+    fun telecomAvailable(): Boolean = prefs.getBoolean("telecomAvailable", false)
 
     fun phoneLocale(): String? = prefs.getString("locale", null)
 
@@ -153,28 +163,42 @@ internal class PushSubscriptionRegistration(
     private val binding: String,
     private val request: suspend (method: String, endpoint: String) -> Unit,
 ) {
-    private var registeredEndpoint: String? = null
+    private var registeredEndpoint: Pair<String, Boolean>? = null
 
-    suspend fun refresh(token: String, supportsDmCalls: Boolean) {
-        val suffix = if (supportsDmCalls) ":dm-calls" else ""
-        val endpoint = "fcm:$token:$binding$suffix"
-        cleanup()
-        if (endpoint == registeredEndpoint) return
+    suspend fun refresh(token: String, supportsDmCalls: Boolean, atomicRegistration: Boolean = false) {
+        val ordinary = "fcm:$token:$binding"
+        val calls = "$ordinary:dm-calls"
+        val variants = setOf(ordinary, calls)
+        val desired = if (supportsDmCalls) calls else ordinary
+        // Older servers cannot switch the capability without losing the existing subscription.
+        val endpoint = if (atomicRegistration) desired else store.endpoint(binding)
+            ?.takeIf { it in variants } ?: desired
+        val registration = endpoint to atomicRegistration
+        if (registration == registeredEndpoint) {
+            cleanupExcept(variants)
+            return
+        }
         registeredEndpoint = null
-        register(endpoint)
-        registeredEndpoint = endpoint
+        register(endpoint, atomicRegistration, variants)
+        registeredEndpoint = registration
     }
 
-    suspend fun cleanup() {
+    suspend fun cleanup() = cleanupExcept(emptySet())
+
+    private suspend fun cleanupExcept(retained: Set<String>) {
         for (endpoint in store.pendingRemovals(base, user)) {
+            if (endpoint in retained) continue
             request("DELETE", endpoint)
             store.removed(base, user, endpoint)
         }
     }
 
-    suspend fun register(endpoint: String) {
-        store.endpoint(binding)?.takeIf { it != endpoint }?.let { store.deferRemoval(base, user, it) }
-        cleanup() // Do not create more subscriptions while old registrations cannot be removed.
+    suspend fun register(endpoint: String) = register(endpoint, false, emptySet())
+
+    private suspend fun register(endpoint: String, atomic: Boolean, variants: Set<String>) {
+        store.endpoint(binding)?.takeIf { it != endpoint && it !in variants }
+            ?.let { store.deferRemoval(base, user, it) }
+        cleanupExcept(variants + endpoint)
         store.deferRemoval(base, user, endpoint)
         var settled = false
         try {
@@ -182,10 +206,12 @@ internal class PushSubscriptionRegistration(
             // Finish a committed POST even if the Activity is disposed or logout cancels its worker.
             withContext(NonCancellable) {
                 withTimeout(10_000) {
-                    request("POST", endpoint)
+                    request(if (atomic) "PUT" else "POST", endpoint)
                     if (!store.registered(binding, endpoint)) {
                         request("DELETE", endpoint)
                         store.removed(base, user, endpoint)
+                    } else if (atomic) {
+                        variants.filter { it != endpoint }.forEach { store.removed(base, user, it) }
                     }
                     settled = true
                 }
@@ -211,14 +237,15 @@ internal class AndroidPushRegistration(
     private val context: Context,
     private val app: Session,
     private val logoutApi: ZooApi,
+    private val telecomAvailable: Boolean = false,
 ) {
     private val store = PushBinding(context)
-    private val binding = store.bind(app.repo.config.apiBaseUrl, app.repo.config.userId)
+    private val binding = store.bind(app.repo.config.apiBaseUrl, app.repo.config.userId, telecomAvailable)
     private val updates = Channel<Unit>(Channel.CONFLATED)
     private var closed = false
     private val registration = PushSubscriptionRegistration(store, app.config.apiBaseUrl, app.config.userId, binding) { method, endpoint ->
         app.api.request("/api/push/subscriptions", method,
-            if (method == "POST") obj("transport" to "fcm", "endpoint" to endpoint) else obj("endpoint" to endpoint))
+            if (method == "DELETE") obj("endpoint" to endpoint) else obj("transport" to "fcm", "endpoint" to endpoint))
         Unit
     }
     private val observer = app.scope.launch {
@@ -242,7 +269,7 @@ internal class AndroidPushRegistration(
                 val messaging = FirebaseMessaging.getInstance()
                 messaging.isAutoInitEnabled = true
                 val token = messaging.token.awaitPushTask()
-                registration.refresh(token, config.flag("fcmDmCalls"))
+                registration.refresh(token, telecomAvailable && config.flag("fcmDmCalls"), config.flag("fcmAtomicRegistration"))
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {

@@ -200,7 +200,7 @@ async fn post_message(
 }
 
 /// A binding changes on logout/account switch, so delayed pushes cannot cross sessions.
-const DM_CALLS_SUFFIX: &str = ":dm-calls";
+pub(crate) const DM_CALLS_SUFFIX: &str = ":dm-calls";
 
 pub(super) fn accepts_notification(endpoint: &str, kind: &str) -> bool {
     match kind {

@@ -441,7 +441,7 @@ APKのビルドでは次の公開識別子を4つまとめて設定します。�
 登録は既存の認証付き `/api/push/config` と `/api/push/subscriptions` を使います。
 `fcmProjectId`がAPKのプロジェクトと一致し、通知が許可されている場合だけ、
 `transport: "fcm"`、`endpoint: "fcm:<registration-token>:<binding-uuid>"` を登録します。
-`fcmDmCalls` はサーバーでAndroidへのDM着信のFCM配送を利用できることを表します。値が `true` の場合は `fcm:<registration-token>:<binding-uuid>:dm-calls` を登録し、従来の購読がある場合は旧endpointを削除して新しいendpointを登録します。DM着信とその取り消しは接尾辞がある購読にだけ配送します。旧版は通常のFCM通知を受け取れます。
+`fcmDmCalls` はサーバーでAndroidへのDM着信のFCM配送を利用できることを表します。値が `true` で端末のTelecom登録にも成功した場合は `fcm:<registration-token>:<binding-uuid>:dm-calls` を登録します。同じトークンの通常通知用購読はサーバーのトランザクションで置き換えます。DM着信とその取り消しは接尾辞がある購読にだけ配送します。旧版は通常のFCM通知を受け取れます。
 Firebase登録トークンとendpointは配送先の秘密情報としてログや同期データへ出しません。
 未設定・登録失敗時もセッション同期の通知は維持し、ログイン・復帰・接続回復・動作中のトークン更新で登録を再確認します。
 アプリが終了している間にFCMトークンが更新された場合は、次のログイン復元で再登録します。

@@ -224,6 +224,7 @@ class TelecomIntegrationTest {
 
     @Test fun hangupBeforeServiceDeliveryAcknowledgesStartWithoutMicrophone() = runTest {
         Fixture(backgroundScope).use {
+            it.shadow.grantPermissions(android.Manifest.permission.RECORD_AUDIO)
             runCurrent()
             val call = it.ring()
             call.onAnswer()
@@ -261,6 +262,7 @@ class TelecomIntegrationTest {
     @Config(sdk = [35], shadows = [MicrophoneDeniedServiceShadow::class])
     fun nativeMicrophonePromotionFailureAcknowledgesStartAndEndsCall() = runTest {
         Fixture(backgroundScope).use {
+            it.shadow.grantPermissions(android.Manifest.permission.RECORD_AUDIO)
             runCurrent()
             it.ring().onAnswer()
             runCurrent()
@@ -273,6 +275,26 @@ class TelecomIntegrationTest {
             assertNull(it.host.controller.call)
             assertTrue(it.host.controller.error)
             service.onDestroy()
+        }
+    }
+
+    @Test fun headsetAnswerWithoutMicrophoneLeavesTheNotificationAvailableForAnswering() = runTest {
+        Fixture(backgroundScope).use {
+            it.shadow.denyPermissions(android.Manifest.permission.RECORD_AUDIO)
+            runCurrent()
+            val call = it.ring()
+            call.onAnswer()
+            runCurrent()
+            assertEquals("incoming", it.host.controller.call?.status)
+            assertFalse(it.host.controller.error)
+            assertNull(it.shadow.nextStartedService)
+
+            val answer = it.notifications.activeNotifications.single().notification.actions.single { action ->
+                shadowOf(action.actionIntent).savedIntent.action == "zoo.phone.ANSWER"
+            }
+            assertTrue(it.host.open(shadowOf(answer.actionIntent).savedIntent))
+            runCurrent()
+            assertNotNull(it.shadow.nextStartedService)
         }
     }
 

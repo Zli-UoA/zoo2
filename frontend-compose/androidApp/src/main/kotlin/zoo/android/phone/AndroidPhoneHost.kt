@@ -30,6 +30,7 @@ internal class AndroidPhoneHost(
     private val manager = context.getSystemService(TelecomManager::class.java)
     private val handle = PhoneAccountHandle(ComponentName(context, ZooConnectionService::class.java), "zoo.calls")
     private var available = false
+    val telecomAvailable: Boolean get() = available
     private var connection: ZooConnection? = null
     private var connectionReady: CompletableDeferred<Unit>? = null
     private var inviteTable: SyncedTable? = null
@@ -86,7 +87,12 @@ internal class AndroidPhoneHost(
         service != null && audioCallId == controller.call?.id && controller.call?.kind == kind &&
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     override fun valid(id: String) = matches(token, id)
-    override fun answer(id: String) { if (valid(id)) controller.answer() }
+    override fun answer(id: String) {
+        if (!valid(id)) return
+        // The notification can open the Activity to request permission while the invite is ringing.
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        controller.answer()
+    }
     override fun end(id: String) { if (valid(id)) controller.hangup() }
     override fun tone(id: String, tone: String) { if (valid(id)) controller.dtmf(tone) }
     override fun incomingUi(id: String) = showIncoming(id)

@@ -98,31 +98,43 @@ class PushSubscriptionRegistrationTest {
         assertEquals(listOf("other-server"), store.pendingRemovals("https://other.example", user))
     }
 
-    @Test fun retryingTheSupportedCallEndpointReplacesTheLegacyEndpoint() = runTest {
+    @Test fun atomicUpgradeKeepsOrdinaryPushOnFailureAndRetriesWithoutUnsubscribing() = runTest {
         val store = PushBinding(context)
         val binding = store.bind(base, user)
         val ordinary = "fcm:token:$binding"
         val calls = "$ordinary:dm-calls"
         val server = mutableSetOf<String>()
-        val posts = mutableListOf<String>()
-        var failCalls = true
+        val requests = mutableListOf<Pair<String, String>>()
+        var failBeforeCommit = true
+        var loseResponse = true
         val registration = PushSubscriptionRegistration(store, base, user, binding) { method, endpoint ->
-            if (method == "DELETE") server.remove(endpoint)
-            else {
-                posts += endpoint
-                if (endpoint == calls && failCalls) throw IOException("unavailable")
-                server.add(endpoint)
+            requests += method to endpoint
+            when (method) {
+                "POST" -> server += endpoint
+                "PUT" -> {
+                    check(endpoint == calls)
+                    if (failBeforeCommit) throw IOException("unavailable")
+                    server -= ordinary
+                    server += calls
+                    if (loseResponse) throw IOException("lost response")
+                }
+                else -> error("Unexpected unsubscribe")
             }
         }
 
         registration.refresh("token", supportsDmCalls = false)
+        registration.refresh("token", supportsDmCalls = true) // Older servers retain the ordinary endpoint.
         assertEquals(setOf(ordinary), server)
-        assertFailsWith<IOException> { registration.refresh("token", supportsDmCalls = true) }
-        assertTrue(server.isEmpty())
-        failCalls = false
-        registration.refresh("token", supportsDmCalls = true)
+        assertFailsWith<IOException> { registration.refresh("token", true, atomicRegistration = true) }
+        assertEquals(setOf(ordinary), server)
+        failBeforeCommit = false
+        assertFailsWith<IOException> { registration.refresh("token", true, atomicRegistration = true) }
         assertEquals(setOf(calls), server)
-        assertEquals(listOf(ordinary, calls, calls), posts)
+        loseResponse = false
+        registration.refresh("token", true, atomicRegistration = true)
+        assertEquals(setOf(calls), server)
+        assertEquals(listOf("POST" to ordinary) + List(3) { "PUT" to calls }, requests)
+        assertTrue(store.pendingRemovals(base, user).isEmpty())
     }
 
     @Test fun rotatingATokenRemovesItsOldRegistrationBeforeTheDeviceLimitCheck() = runTest {
