@@ -80,8 +80,11 @@ class IosParityLayoutSamplesTest {
         var retried = false
         ui.setContent {
             DocumentViewer("broken.pdf", false, DocumentViewerState.Failed, ratio = { null }, page = { _, _ -> null },
-                save = {}, retry = { retried = true }, dismiss = {})
+                save = {}, retry = { retried = true }, dismiss = {}, share = {}, canShare = true)
         }
+        // プレビューできなくても、共有はできる。
+        ui.onNodeWithTag("document-share").assertIsEnabled()
+        capture("document-failed-share-light", dialog = true)
         ui.onNodeWithText("再試行").performClick()
         ui.runOnIdle { assertTrue(retried) }
     }
@@ -170,8 +173,10 @@ class IosParityLayoutSamplesTest {
         ui.onNode(rail and hasText("設定") and isSelected()).assertDoesNotExist()
         screen = AndroidScreen.EditEntry(InputState("編集中", expanded = true), parent = TopPage.Home)
         ui.onNode(rail and hasText("ホーム") and isSelected()).assertExists()
+        capture("entry-edit-rail-home-light")
         screen = AndroidScreen.EditEntry(InputState("編集中", expanded = true))
         ui.onNode(rail and hasText("チャンネル") and isSelected()).assertExists()
+        capture("entry-edit-rail-channels-light")
     }
 
     @Test
