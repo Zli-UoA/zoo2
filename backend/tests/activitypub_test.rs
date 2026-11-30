@@ -3450,7 +3450,7 @@ async fn renotes_accept_cc_followers_and_quote_links_survive_create_update() -> 
             .as_array()
             .unwrap()
             .iter()
-            .all(|p| p["reposted_by"].is_null())
+            .all(|p| p["entry_id"] != format!("repost:{}", announce["id"].as_str().unwrap()))
     );
     let undo = peer_activity(&f, "Undo", announce.clone());
     assert_eq!(receive_peer(&f, &undo).await?, StatusCode::ACCEPTED);
@@ -3515,7 +3515,8 @@ async fn quote_cards_are_batched_public_verified_and_follow_updates() -> anyhow:
     assert_eq!(body["quote"]["uri"], original);
     assert_eq!(body["quote"]["post"]["content"], "Original body");
     assert_eq!(body["quote"]["post"]["user_name"], "quoted@quoted.example");
-    // Importing a public quote grants no timeline/recipient access to the original.
+    // Verified public originals can be opened directly. Resolving a quote does
+    // not grant a receipt or publish the original to the reader's Home feed.
     assert_eq!(
         request(&f.app, "GET", Some(&f.other), &path, None).await?.0,
         StatusCode::NOT_FOUND
@@ -3524,12 +3525,12 @@ async fn quote_cards_are_batched_public_verified_and_follow_updates() -> anyhow:
         "/api/home/{}",
         percent_encoding::utf8_percent_encode(&original, percent_encoding::NON_ALPHANUMERIC)
     );
-    assert_eq!(
-        request(&f.app, "GET", Some(&f.user), &original_path, None)
-            .await?
-            .0,
-        StatusCode::NOT_FOUND
-    );
+    let (status, original_post) =
+        request(&f.app, "GET", Some(&f.user), &original_path, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(original_post["content"], "Original body");
+    let (_, home) = request(&f.app, "GET", Some(&f.user), "/api/home", None).await?;
+    assert!(home.as_array().unwrap().iter().all(|p| p["id"] != original));
     for sql in [
         "UPDATE apub_remote_posts SET visibility='followers' WHERE id=$1",
         "UPDATE apub_remote_posts SET visibility='public',deleted_at=now() WHERE id=$1",

@@ -70,14 +70,13 @@ pub(crate) fn schedule_visible_recheck(state: AppState, user: String, rows: &[Va
                     && matches!(row["visibility"].as_str(), Some("public" | "unlisted"))
             })
             .filter_map(|row| row["id"].as_str())
-            .map(|id| (recent.get(&format!("note:{id}")).copied(), id))
+            .filter_map(|id| recheck_age(id, &recent).map(|last_checked| (last_checked, id)))
             .collect()
     };
     candidates.sort_by_key(|(last_checked, _)| *last_checked);
     let ids: Vec<_> = candidates
         .into_iter()
         .map(|(_, id)| id)
-        .filter(|id| claim(format!("note:{id}")))
         .take(MAX_NOTES)
         .collect();
     if ids.is_empty() {
@@ -91,14 +90,14 @@ pub(crate) fn schedule_visible_recheck(state: AppState, user: String, rows: &[Va
             let mut tx = db.transaction().await?;
             let posts = query(&mut tx, "
                 SELECT json_build_object('id',p.id,'actor',p.actor_id,'updated_at',p.updated_at)::text
-                FROM jsonb_array_elements_text($1::jsonb) ids(id)
+                FROM jsonb_array_elements_text($1::jsonb) WITH ORDINALITY ids(id,position)
                 CROSS JOIN LATERAL (
                     SELECT * FROM apub_remote_posts p WHERE p.id=ids.id AND p.origin_verified
                         AND p.visibility IN ('public','unlisted') AND p.deleted_at IS NULL AND NOT p.audience_hidden OFFSET 0
                 ) p
-                JOIN apub_actors a ON a.id=p.actor_id AND NOT a.blocked", &[&ids]).await?;
+                JOIN apub_actors a ON a.id=p.actor_id AND NOT a.blocked ORDER BY ids.position", &[&ids]).await?;
             tx.commit().await?;
-            recheck_cached(&state, &user, &posts).await;
+            recheck_cached(&state, &user, &posts, 4).await;
             Ok::<_, AppError>(())
         }).await {
             tracing::debug!(%error, "ActivityPub visible Note recheck failed");
@@ -112,6 +111,65 @@ async fn backfill(
     actor: &str,
     outbox: Option<Value>,
 ) -> Result<(), AppError> {
+    let pending = cached_pending_notes(state, actor).await?;
+    let public = cached_public_notes(state, actor).await?;
+    let versions = pending
+        .iter()
+        .chain(&public)
+        .filter_map(|post| {
+            Some((
+                post["id"].as_str()?.to_owned(),
+                post["updated_at"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+
+    let pending_limit = if public.is_empty() {
+        MAX_NOTES
+    } else {
+        MAX_NOTES / 2
+    };
+    let pending = select_rechecks(pending, pending_limit);
+    let public = select_rechecks(public, MAX_NOTES - pending.len());
+    // Reserve one lane each for recovery and deletion checks. A slow Actor,
+    // collection page or batch of new Notes must not stall either lane.
+    let crawl_concurrency = 4 - usize::from(!pending.is_empty()) - usize::from(!public.is_empty());
+    let (result, _, _) = tokio::join!(
+        crawl(state, user, actor, outbox, &versions, crawl_concurrency),
+        recheck_cached(state, user, &pending, 1),
+        recheck_cached(state, user, &public, 1),
+    );
+    result
+}
+
+fn recheck_age(id: &str, recent: &HashMap<String, Instant>) -> Option<Option<Instant>> {
+    let last = recent.get(&format!("note:{id}")).copied();
+    last.is_none_or(|started| started.elapsed() >= COOLDOWN)
+        .then_some(last)
+}
+
+fn select_rechecks(posts: Vec<Value>, limit: usize) -> Vec<Value> {
+    let recent = RECENT.lock().expect("outbox cooldown lock");
+    let mut candidates: Vec<_> = posts
+        .into_iter()
+        .filter_map(|post| recheck_age(post["id"].as_str()?, &recent).map(|last| (last, post)))
+        .collect();
+    candidates.sort_by_key(|(last, _)| *last);
+    candidates
+        .into_iter()
+        .take(limit)
+        .map(|(_, post)| post)
+        .collect()
+}
+
+async fn crawl(
+    state: &AppState,
+    user: &str,
+    actor: &str,
+    outbox: Option<Value>,
+    versions: &HashMap<String, String>,
+    concurrency: usize,
+) -> Result<(), AppError> {
     let outbox = match outbox {
         Some(outbox) => outbox,
         None => {
@@ -123,43 +181,7 @@ async fn backfill(
             outbox
         }
     };
-    let mut cached = cached_pending_notes(state, actor).await?;
-    cached.extend(cached_public_notes(state, actor).await?);
-    let mut seen_notes = HashSet::new();
-    let versions: HashMap<_, _> = cached
-        .iter()
-        .filter_map(|post| {
-            Some((
-                post["id"].as_str()?.to_owned(),
-                post["updated_at"].as_str()?.to_owned(),
-            ))
-        })
-        .collect();
-    let result = crawl(state, user, actor, &outbox, &mut seen_notes, &versions).await;
-    // An ID absent from the current outbox may have fallen off its first pages.
-    // Recheck a bounded window at the origin before retiring any cached Note.
-    let missing: Vec<_> = cached
-        .into_iter()
-        .filter(|post| {
-            post["id"]
-                .as_str()
-                .is_some_and(|id| !seen_notes.contains(id) && claim(format!("note:{id}")))
-        })
-        .take(MAX_NOTES)
-        .collect();
-    recheck_cached(state, user, &missing).await;
-    result
-}
-
-async fn crawl(
-    state: &AppState,
-    user: &str,
-    actor: &str,
-    outbox: &Value,
-    seen_notes: &mut HashSet<String>,
-    versions: &HashMap<String, String>,
-) -> Result<(), AppError> {
-    let Some(outbox) = link_url(outbox).filter(|url| same_origin(url, actor)) else {
+    let Some(outbox) = link_url(&outbox).filter(|url| same_origin(url, actor)) else {
         return Ok(());
     };
     let mut page =
@@ -186,21 +208,13 @@ async fn crawl(
             .take(remaining)
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        let fetched: Vec<_> = stream::iter(notes)
-            .map(|id| async move {
-                match import_note(state, user, actor, &id, versions).await {
-                    Ok(id) => id,
-                    Err(error) => {
-                        tracing::debug!(%error, "ActivityPub outbox Note skipped");
-                        None
-                    }
+        stream::iter(notes)
+            .for_each_concurrent(concurrency, |id| async move {
+                if let Err(error) = import_note(state, user, actor, &id, versions).await {
+                    tracing::debug!(%error, "ActivityPub outbox Note skipped");
                 }
             })
-            .buffer_unordered(4)
-            .filter_map(std::future::ready)
-            .collect()
             .await;
-        seen_notes.extend(fetched);
         if seen_sources.len() >= MAX_NOTES || index + 1 == MAX_PAGES {
             break;
         }
@@ -258,16 +272,16 @@ async fn import_note(
     actor: &str,
     id: &str,
     versions: &HashMap<String, String>,
-) -> Result<Option<String>, AppError> {
+) -> Result<(), AppError> {
     if !claim(format!("note:{id}")) {
-        return Ok(Some(id.to_owned()));
+        return Ok(());
     }
     let response = transport::request(state, Some(user), reqwest::Method::GET, id, None).await?;
     if response.status() == reqwest::StatusCode::GONE {
         if let Some(version) = versions.get(id) {
             retire_cached(state, actor, id, version).await?;
         }
-        return Ok(Some(id.to_owned()));
+        return Ok(());
     }
     let document = transport::read_json(response, 256 * 1024).await?;
     if document["type"] == "Create" {
@@ -282,12 +296,10 @@ async fn import_note(
                 )
                 .await?;
             }
-            return Ok(Some(object.to_owned()));
         }
-        return Ok(None);
+        return Ok(());
     }
-    observe_note(state, user, actor, id, &document).await?;
-    Ok(Some(id.to_owned()))
+    observe_note(state, user, actor, id, &document).await
 }
 
 async fn recheck_note(
@@ -433,14 +445,17 @@ async fn cached_public_notes(state: &AppState, actor: &str) -> Result<Vec<Value>
     Ok(posts)
 }
 
-async fn recheck_cached(state: &AppState, user: &str, posts: &[Value]) {
+async fn recheck_cached(state: &AppState, user: &str, posts: &[Value], concurrency: usize) {
     stream::iter(posts.iter().filter_map(|post| {
         let id = post["id"].as_str()?;
         let actor = post["actor"].as_str()?;
         let version = post["updated_at"].as_str()?;
         same_origin(id, actor).then_some((id, actor, version))
     }))
-    .for_each_concurrent(4, |(id, actor, version)| async move {
+    .for_each_concurrent(concurrency, |(id, actor, version)| async move {
+        if !claim(format!("note:{id}")) {
+            return;
+        }
         if let Err(error) = recheck_note(state, user, actor, id, Some(version)).await {
             tracing::debug!(%error, "ActivityPub cached Note recheck failed");
         }
@@ -657,6 +672,27 @@ mod tests {
         assert_eq!(row["hidden"], true);
         assert_eq!(row["receipt_hidden"], true);
         Ok(())
+    }
+
+    #[test]
+    fn rechecks_rotate_after_the_cooldown() {
+        let prefix = uuid::Uuid::new_v4().to_string();
+        let posts: Vec<_> = (0..24)
+            .map(|n| json!({"id":format!("{prefix}/{n}")}))
+            .collect();
+        let first = select_rechecks(posts.clone(), 23);
+        assert_eq!(first.len(), 23);
+        // Simulate each previously selected ID becoming eligible again.
+        {
+            let mut recent = RECENT.lock().unwrap();
+            for post in &first {
+                let key = format!("note:{}", post["id"].as_str().unwrap());
+                recent.insert(key, Instant::now() - COOLDOWN);
+            }
+        }
+        let next = select_rechecks(posts.clone(), 23);
+        assert_eq!(next.len(), 23);
+        assert_eq!(next[0], posts[23]);
     }
 
     #[test]
