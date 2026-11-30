@@ -2,6 +2,7 @@ package zoo.android.ui
 
 import android.annotation.SuppressLint
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -81,15 +82,10 @@ internal fun TimelineLinkPreview(
             if (!ready && card != null) EntryCards(listOf(card), colors, open)
         }
 
-        val label = when {
-            ready -> androidLabel("common.close", "閉じる")
-            requested -> androidLabel("common.loading", "読み込み中…")
-            else -> androidLabel("tweetEmbed.open", "ツイートを開く")
-        }
-        TextAction(
-            label, colors, enabled = !requested || ready, style = TextActionStyle.CompactWhite,
-        ) {
-            if (ready) {
+        val label = if (requested) androidLabel("common.close", "閉じる")
+            else androidLabel("tweetEmbed.open", "ツイートを開く")
+        TextAction(label, colors, style = TextActionStyle.CompactWhite) {
+            if (requested) {
                 requested = false
                 height = null
             } else {
@@ -97,6 +93,7 @@ internal fun TimelineLinkPreview(
                 requested = true
             }
         }
+        if (requested && !ready) Text(androidLabel("common.loading", "読み込み中…"), color = colors.secondary)
         if (failed) Text(
             androidLabel("tweetEmbed.unavailable", "ツイートの埋め込みを表示できませんでした。"),
             color = colors.secondary,
@@ -158,12 +155,16 @@ private fun TweetEmbed(
                 }
             },
             update = {
+                it.isFocusableInTouchMode = ready
+                it.isFocusable = ready
+                it.descendantFocusability = if (ready) ViewGroup.FOCUS_BEFORE_DESCENDANTS
+                    else ViewGroup.FOCUS_BLOCK_DESCENDANTS
                 it.importantForAccessibility =
                     if (ready) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                     else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             },
             onRelease = {
-                (it.parent as? android.view.ViewGroup)?.removeView(it)
+                (it.parent as? ViewGroup)?.removeView(it)
                 if (!rendererGone) {
                     it.webChromeClient = null
                     it.stopLoading()

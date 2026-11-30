@@ -1,16 +1,18 @@
 package zoo.android.ui
 
+import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.core.view.allViews
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -43,12 +45,16 @@ class TweetPreviewUiTest {
         val open = ui.onNodeWithText("ツイートを開く").assertIsDisplayed()
         val openBounds = open.fetchSemanticsNode().boundsInRoot
         open.performClick()
-        ui.onNodeWithText("読み込み中…").assertIsDisplayed().assertIsNotEnabled()
+        ui.onNodeWithText("読み込み中…").assertIsDisplayed()
         ui.onNodeWithText("ZliOfficial").assertIsDisplayed()
-        ui.onNodeWithText("閉じる").assertDoesNotExist()
+        ui.onNodeWithText("閉じる").assertIsDisplayed().assertIsEnabled()
 
         val webView = ui.runOnIdle {
-            tweetWebView().also { checkNotNull(it.webChromeClient).onReceivedTitle(it, "280") }
+            tweetWebView().also {
+                assertFalse(it.isFocusable)
+                assertEquals(ViewGroup.FOCUS_BLOCK_DESCENDANTS, it.descendantFocusability)
+                checkNotNull(it.webChromeClient).onReceivedTitle(it, "280")
+            }
         }
         ui.onNodeWithText("ZliOfficial").assertDoesNotExist()
         ui.onNodeWithText("Example").assertIsDisplayed()
@@ -56,9 +62,31 @@ class TweetPreviewUiTest {
         val closeBounds = close.fetchSemanticsNode().boundsInRoot
         assertEquals(openBounds.left, closeBounds.left)
         assertTrue(closeBounds.top > openBounds.top)
-        ui.runOnIdle { assertSame(webView, tweetWebView()) }
+        ui.runOnIdle {
+            assertSame(webView, tweetWebView())
+            assertTrue(webView.isFocusable)
+            assertEquals(ViewGroup.FOCUS_BEFORE_DESCENDANTS, webView.descendantFocusability)
+        }
         close.performClick()
         ui.onNodeWithText("ZliOfficial").assertIsDisplayed()
+    }
+
+    @Test
+    fun closeCancelsLoadingAndKeepsPreview() {
+        val tweet = "https://twitter.com/ZliOfficial/status/2116553910358049058"
+        ui.setContent {
+            TimelineLinkPreview(tweet, EntryCard("ZliOfficial", "Zoo !", tweet, summaly = true), AndroidColors(dark = false)) {}
+        }
+        ui.onNodeWithText("ツイートを開く").performClick()
+        val webView = ui.runOnIdle { tweetWebView() }
+        ui.onNodeWithText("閉じる").performClick()
+        ui.onNodeWithText("ZliOfficial").assertIsDisplayed()
+        ui.onNodeWithText("読み込み中…").assertDoesNotExist()
+        ui.onNodeWithText("ツイートを開く").assertIsEnabled()
+        ui.runOnIdle {
+            assertNull(webView.parent)
+            assertTrue(shadowOf(webView).wasDestroyCalled())
+        }
     }
 
     @Test
