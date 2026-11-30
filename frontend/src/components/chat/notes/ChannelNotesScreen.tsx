@@ -148,6 +148,16 @@ interface Notice {
   key: NoteNoticeSuffix;
 }
 
+/**
+ * 未確定の作成 POST の所在。一覧の 403/404 で表示を捨てた後も、同じスコープで
+ * この POST が完了するまでは新しい作成を始めない。完了時に finally で消えるため、
+ * 残っている間は必ず応答待ちだが、別スコープへ pending は引き継がない。
+ */
+interface CreateAttempt {
+  /** 開始時のアカウント・チャンネル。 */
+  scope: string;
+}
+
 interface ReorderState {
   items: ChannelNoteSummary[];
   expectedIds: string[];
@@ -251,6 +261,7 @@ export function ChannelNotesScreen({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<NoteErrorSuffix | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+  const [createBlocked, setCreateBlocked] = useState(false);
 
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -286,6 +297,8 @@ export function ChannelNotesScreen({
   const reorderRequest = useRef(0);
   const dragIndex = useRef<number | null>(null);
   const saveInFlight = useRef(false);
+  const createAttempt = useRef<CreateAttempt | null>(null);
+  const createBlockedRef = useRef(false);
   const deleteInFlight = useRef(false);
   const restoreInFlight = useRef(false);
   const reorderStartInFlight = useRef(false);
@@ -330,6 +343,12 @@ export function ChannelNotesScreen({
     setEditor(next);
   }, []);
 
+  /** 作成の再開可否はイベント内の同期的な判定にも使うため、ref と state を揃える。 */
+  const updateCreateBlocked = useCallback((blocked: boolean) => {
+    createBlockedRef.current = blocked;
+    setCreateBlocked(blocked);
+  }, []);
+
   const clearDrafts = useCallback(() => {
     setSelection(null);
     setDetail(null);
@@ -347,7 +366,21 @@ export function ChannelNotesScreen({
   }, [closeReorder, setEditorSync]);
 
   const resetSession = useCallback(
-    (nextNotice: Notice | null = null) => {
+    (
+      nextNotice: Notice | null = null,
+      activeError: NoteErrorSuffix | null = null,
+      keepCreateGuard = false,
+    ) => {
+      // 表示失効では同じスコープの未確定 POST だけを残し、アカウント・
+      // チャンネル切替やログアウトでは前の pending を引き継がない。
+      const pendingCreate = createAttempt.current;
+      if (!keepCreateGuard) {
+        createAttempt.current = null;
+        updateCreateBlocked(false);
+      } else if (pendingCreate && pendingCreate.scope === sessionRef.current) {
+        // createAttempt は POST の finally で消えるため、残っていれば応答待ち。
+        updateCreateBlocked(true);
+      }
       sessionEpoch.current += 1;
       activeRequest.current += 1;
       deletedRequest.current += 1;
@@ -361,7 +394,19 @@ export function ChannelNotesScreen({
       reorderSaveInFlight.current = false;
       reorderRequest.current += 1;
       abortRequests();
-      setActive(emptyList());
+      // 一覧の拒否を案内する場合は、空の一覧ではなくエラー表示を残す。
+      setActive(
+        activeError
+          ? {
+              status: "error",
+              items: [],
+              error: activeError,
+              hasMore: false,
+              loadingMore: false,
+              loadingMoreError: null,
+            }
+          : emptyList(),
+      );
       setDeleted(emptyList());
       setDeletedOpen(false);
       setReorderLoading(false);
@@ -369,7 +414,7 @@ export function ChannelNotesScreen({
       clearDrafts();
       setNotice(nextNotice);
     },
-    [abortRequests, clearDrafts],
+    [abortRequests, clearDrafts, updateCreateBlocked],
   );
 
   // アカウント・チャンネルが変わったら、進行中の応答を捨てて本文と下書きを消す。
@@ -423,6 +468,12 @@ export function ChannelNotesScreen({
       // 末尾のノートを一覧から消さない。
       const currentEditor = editorRef.current;
       const confirmingUnknownCreate = mode === "reset" && Boolean(currentEditor?.unknownCreate);
+      // 一覧の拒否で作成を止めている間も、作成結果不明と同じ全ページ確認を使う。
+      const confirmingCreateBlocked = mode === "reset" && createBlockedRef.current;
+      const confirmingAllPages = confirmingUnknownCreate || confirmingCreateBlocked;
+      // この取得を始めた時点で POST が未確定なら、成功しても解除しない。
+      // POST の完了後に始まった全ページ取得が成功したときだけ解除する。
+      const createSettledAtStart = createAttempt.current === null;
       if (confirmingUnknownCreate && currentEditor?.unknownCreate === "ready") {
         // 全ページの確認が終わるまで、同じ下書きの再送を止める。
         setEditorSync({ ...currentEditor, unknownCreate: "checking" });
@@ -449,7 +500,7 @@ export function ChannelNotesScreen({
           ? activeNotesCursor(currentItems[currentItems.length - 1]!)
           : undefined;
       try {
-        if (confirmingUnknownCreate) {
+        if (confirmingAllPages) {
           const items: ChannelNoteSummary[] = [];
           const seen = new Set<string>();
           while (items.length < MAX_ACTIVE_NOTES) {
@@ -465,7 +516,7 @@ export function ChannelNotesScreen({
             if (nextAfter === after) break;
             after = nextAfter;
           }
-          // すべてのページを確認できてから、再送を許可する。
+          // すべてのページを確認できてから、再送・新しい作成を許可する。
           setActive({
             status: "ready",
             items,
@@ -474,6 +525,9 @@ export function ChannelNotesScreen({
             loadingMore: false,
             loadingMoreError: null,
           });
+          if (confirmingCreateBlocked && createSettledAtStart) {
+            updateCreateBlocked(false);
+          }
           const previous = editorRef.current;
           if (previous?.unknownCreate) {
             setEditorSync({ ...previous, unknownCreate: "ready" });
@@ -508,23 +562,13 @@ export function ChannelNotesScreen({
         const status = apiStatus(error);
         if (status === 403 || status === 404) {
           // 閲覧権限・チャンネル自体が変わったら、前回の一覧・本文・下書きを
-          // 残さない。遅れて届く本文取得も破棄する。
-          setActive({
-            status: "error",
-            items: [],
-            error: listErrorKey(error, false),
-            hasMore: false,
-            loadingMore: false,
-            loadingMoreError: null,
-          });
-          setDeleted(emptyList());
-          setDeletedOpen(false);
-          deletedRequest.current += 1;
-          deletedController.current?.abort();
-          clearDrafts();
+          // 残さない。拒否より前に始まった保存・復元・削除の完了処理も、
+          // resetSession と同じ境界で無効にする（一覧のエラー表示だけは残す）。
+          // 未確定の作成 POST は同じスコープの間だけ再作成を止める。
+          resetSession(null, listErrorKey(error, false), true);
           return;
         }
-        if (confirmingUnknownCreate && status === 409 && attempt < 2) {
+        if (confirmingAllPages && status === 409 && attempt < 2) {
           // 確認中の全ページ取得で並び・構成が変わったら、先頭から有限回だけ取り直す。
           return loadActive("reset", attempt + 1, onReadyNotice);
         }
@@ -541,7 +585,7 @@ export function ChannelNotesScreen({
             loadingMore: false,
           }));
           // 確認中の一覧取得にも失敗したら、確認中で止めず再試行できる状態にする。
-          // 全ページを確認できるまでは ready にしない（再送は保留のまま）。
+          // 全ページを確認できるまでは ready にせず、再送・新しい作成も保留する。
           const current = editorRef.current;
           if (current?.unknownCreate) {
             if (current.unknownCreate !== "error") {
@@ -559,7 +603,7 @@ export function ChannelNotesScreen({
         return;
       }
     },
-    [api, channelId, clearDrafts, setEditorSync],
+    [api, channelId, resetSession, setEditorSync, updateCreateBlocked],
   );
 
   const loadDeleted = useCallback(
@@ -758,7 +802,7 @@ export function ChannelNotesScreen({
     if (!canRead) {
       if (!readLostRef.current) {
         readLostRef.current = true;
-        resetSession({ tone: "error", key: "readPermissionLost" });
+        resetSession({ tone: "error", key: "readPermissionLost" }, null, true);
       }
       return;
     }
@@ -790,7 +834,10 @@ export function ChannelNotesScreen({
       saveInFlight.current ||
       editorRef.current?.saving ||
       reorderSaveInFlight.current ||
-      reorderRef.current?.saving
+      reorderRef.current?.saving ||
+      // 削除要求の応答待ち中に下書きや選択を置き換えると、遅れて成功した
+      // 古い削除が新しい下書きを消す。完了までは既存の保存と同じ扱いにする。
+      deleteInFlight.current
     ) {
       return false;
     }
@@ -819,7 +866,7 @@ export function ChannelNotesScreen({
   }
 
   function startNew() {
-    if (!canWrite || reorderStartInFlight.current) return;
+    if (!canWrite || reorderStartInFlight.current || createBlockedRef.current) return;
     if (!confirmDiscard()) return;
     closeReorder();
     setCheckingListWithDraft(false);
@@ -922,7 +969,12 @@ export function ChannelNotesScreen({
   );
 
   async function submitCreate(editorState: EditorState) {
+    // 新規・新規として保存・再送のすべてがここを通る。表示失効後は、先行 POST が
+    // 完了して一覧を取り直すまで、同じスコープで新しい作成を始めない。
+    if (createBlockedRef.current) return;
     const epoch = sessionEpoch.current;
+    const attempt: CreateAttempt = { scope: sessionRef.current };
+    createAttempt.current = attempt;
     setEditor((previous) =>
       previous ? { ...previous, saving: true, error: null, validation: null } : previous,
     );
@@ -956,6 +1008,21 @@ export function ChannelNotesScreen({
       setEditor((previous) =>
         previous ? { ...previous, saving: false, error: "saveFailed" } : previous,
       );
+    } finally {
+      if (createAttempt.current === attempt) {
+        createAttempt.current = null;
+        // 一覧の失効で止めていた場合も、応答が確定した後に始まる全ページ取得で
+        // 作成結果を確認する。失敗した場合は手動の再試行まで止めたままにする。
+        if (createBlockedRef.current) {
+          if (sessionRef.current === attempt.scope) {
+            // 失効した表示へ古い本文・下書きを戻さず、一覧の取り直しだけを行う。
+            void loadActive("reset");
+          } else {
+            // 別スコープへ切り替わった後は、前の pending の後始末をしない。
+            updateCreateBlocked(false);
+          }
+        }
+      }
     }
   }
 
@@ -1582,7 +1649,9 @@ export function ChannelNotesScreen({
               active.status === "loading" ||
               Boolean(editor?.saving) ||
               Boolean(reorder?.saving) ||
-              reorderLoading
+              reorderLoading ||
+              deleting ||
+              createBlocked
             }
           >
             <PlusIcon />
@@ -1598,7 +1667,8 @@ export function ChannelNotesScreen({
               reorderLoading ||
               active.status !== "ready" ||
               active.items.length === 0 ||
-              Boolean(editor?.saving)
+              Boolean(editor?.saving) ||
+              deleting
             }
           >
             <ArrowUpDownIcon />
@@ -1610,7 +1680,9 @@ export function ChannelNotesScreen({
             size="sm"
             variant={deletedVisible ? "secondary" : "ghost"}
             onClick={toggleDeletedOpen}
-            disabled={Boolean(editor?.saving) || Boolean(reorder?.saving) || reorderLoading}
+            disabled={
+              Boolean(editor?.saving) || Boolean(reorder?.saving) || reorderLoading || deleting
+            }
           >
             <RotateCcwIcon />
             {deletedVisible ? t("notes.active") : t("notes.deleted")}
@@ -1643,7 +1715,7 @@ export function ChannelNotesScreen({
             state={deleted}
             canWrite={canWrite && !isArchived}
             restoringId={restoringId}
-            disabled={Boolean(editor?.saving) || reorderLoading}
+            disabled={Boolean(editor?.saving) || reorderLoading || deleting}
             onSelect={selectDeleted}
             onRestore={(note) => void restore(note)}
             onLoadMore={() => void loadDeleted("more")}
@@ -1653,7 +1725,7 @@ export function ChannelNotesScreen({
           <ActiveList
             state={active}
             selection={selection}
-            disabled={Boolean(editor?.saving) || reorderLoading}
+            disabled={Boolean(editor?.saving) || reorderLoading || deleting}
             onSelect={selectActive}
             onLoadMore={() => void loadActive("more")}
             onRetry={() => void loadActive("reset")}
@@ -1672,6 +1744,7 @@ export function ChannelNotesScreen({
           <Button
             variant="ghost"
             size="sm"
+            disabled={deleting}
             onClick={() => {
               const hadUnknownCreate = Boolean(editorRef.current?.unknownCreate);
               if (!confirmDiscard()) return;
@@ -1697,6 +1770,7 @@ export function ChannelNotesScreen({
           <NoteEditor
             editor={editor}
             canWrite={canWrite && !editor.writeLost}
+            createBlocked={createBlocked}
             wide={wide}
             onChange={(patch) =>
               setEditor((previous) => (previous ? { ...previous, ...patch } : previous))
@@ -1714,6 +1788,7 @@ export function ChannelNotesScreen({
           <NoteDetailView
             detail={visibleDetail}
             canWrite={canWrite && !isArchived}
+            disabled={deleting}
             onEdit={startEdit}
             onDelete={() => {
               const note = visibleDetail?.note;
@@ -1974,6 +2049,7 @@ function DeletedList({
 function NoteDetailView({
   detail,
   canWrite,
+  disabled,
   onEdit,
   onDelete,
   onRetry,
@@ -1981,6 +2057,7 @@ function NoteDetailView({
 }: {
   detail: DetailState;
   canWrite: boolean;
+  disabled?: boolean;
   onEdit: () => void;
   onDelete: () => void;
   onRetry: () => void;
@@ -2031,11 +2108,11 @@ function NoteDetailView({
         </h2>
         {deleted && canWrite ? null : canWrite ? (
           <>
-            <Button variant="outline" size="sm" onClick={onEdit}>
+            <Button variant="outline" size="sm" onClick={onEdit} disabled={disabled}>
               <PencilIcon />
               {t("notes.edit")}
             </Button>
-            <Button variant="destructive" size="sm" onClick={onDelete}>
+            <Button variant="destructive" size="sm" onClick={onDelete} disabled={disabled}>
               <Trash2Icon />
               {t("notes.delete")}
             </Button>
@@ -2057,6 +2134,7 @@ function NoteDetailView({
 function NoteEditor({
   editor,
   canWrite,
+  createBlocked,
   wide,
   onChange,
   onSave,
@@ -2070,6 +2148,8 @@ function NoteEditor({
 }: {
   editor: EditorState;
   canWrite: boolean;
+  /** 一覧の失効後に作成 POST の完了を待っている間は、作成になる操作だけを止める。 */
+  createBlocked: boolean;
   wide: boolean;
   onChange: (patch: Partial<EditorState>) => void;
   onSave: () => void;
@@ -2084,6 +2164,9 @@ function NoteEditor({
   const { t } = useTranslation();
   const readOnly = !canWrite || editor.writeLost || editor.saving;
   const sendBlocked = editor.unknownCreate === "checking" || editor.unknownCreate === "error";
+  // 既存ノートの PATCH は許可し、新規作成・新規として保存・再送だけを止める。
+  const createBlockedHere =
+    createBlocked && (editor.mode === "new" || editor.unknownCreate !== null);
   return (
     <div className="mx-auto flex max-w-4xl flex-col gap-3">
       <h2 className="text-base font-semibold">
@@ -2175,7 +2258,7 @@ function NoteEditor({
             size="sm"
             className="self-start"
             onClick={onSaveAsNew}
-            disabled={editor.saving || sendBlocked}
+            disabled={editor.saving || sendBlocked || createBlocked}
           >
             <SaveIcon />
             {t("notes.saveAsNew")}
@@ -2205,7 +2288,7 @@ function NoteEditor({
       ) : null}
       <div className="flex flex-wrap gap-2">
         {canWrite ? (
-          <Button onClick={onSave} disabled={editor.saving || sendBlocked}>
+          <Button onClick={onSave} disabled={editor.saving || sendBlocked || createBlockedHere}>
             <SaveIcon />
             {editor.saving
               ? t("notes.saving")

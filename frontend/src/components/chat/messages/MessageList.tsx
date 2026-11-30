@@ -647,7 +647,7 @@ function MessageScrollViewport({
 
   const handleScroll = useCallback(() => {
     const element = scrollRef.current;
-    if (!element || settlingRef.current) {
+    if (!isActive || !element || settlingRef.current) {
       return;
     }
     captureScrollAnchor();
@@ -666,7 +666,15 @@ function MessageScrollViewport({
     if (element.scrollTop <= LOAD_OLDER_THRESHOLD && messages.length > 0) {
       loadOlder();
     }
-  }, [captureScrollAnchor, editingId, markRead, readStatePending, messages.length, loadOlder]);
+  }, [
+    isActive,
+    captureScrollAnchor,
+    editingId,
+    markRead,
+    readStatePending,
+    messages.length,
+    loadOlder,
+  ]);
 
   const oldestCreatedAt = messages[0] ? parseUtcTimestamp(messages[0].created_at).getTime() : NaN;
   const unreadCovered = isUnreadCovered({

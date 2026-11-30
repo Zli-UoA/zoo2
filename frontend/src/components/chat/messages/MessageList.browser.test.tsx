@@ -435,6 +435,17 @@ it("does not backfill older messages while hidden and resumes when active", asyn
 
   view.rerender(list(true, [message("1"), message("2"), message("3")]));
   await waitFor(() => expect(onLoadOlder).toHaveBeenCalledTimes(1));
+
+  await waitFor(() => {
+    onLoadOlder.mockClear();
+    fireEvent.scroll(scroller);
+    expect(onLoadOlder).toHaveBeenCalledTimes(1);
+  });
+  onLoadOlder.mockClear();
+  view.rerender(list(false, [message("1"), message("2"), message("3")]));
+  expect(scroller.scrollTop).toBe(0);
+  fireEvent.scroll(scroller);
+  expect(onLoadOlder).not.toHaveBeenCalled();
 });
 
 it("does not write read state while the channel notes view is active", async () => {
