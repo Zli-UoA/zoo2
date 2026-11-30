@@ -803,3 +803,266 @@ it("keeps a pending unread jump while older history arrives during the notes vie
     visibility.mockRestore();
   }
 });
+
+it("keeps the unread boundary when the covering history page arrives with the pending jump", async () => {
+  await startMockServer();
+  mockServer.use(
+    http.get("*/api/channels/prepend-unread/read-state", () =>
+      HttpResponse.json({
+        channel_id: "prepend-unread",
+        last_read_at: "2026-01-02T00:00:10Z",
+        has_unread: true,
+      }),
+    ),
+    http.post("*/api/channels/prepend-unread/read-state", () =>
+      HttpResponse.json({
+        data: { last_read_at: "2026-01-02T00:00:44Z" },
+        txid: "1",
+      }),
+    ),
+  );
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const noop = () => {};
+  const message = (index: number): FeedMessage => ({
+    id: `prepend-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+    content: `Message ${index}`,
+  });
+  // 最初のページは既読位置 (10 秒) より新しく、未読の先頭を含まない。
+  const firstPage = Array.from({ length: 30 }, (_, index) => message(index + 15));
+  const fullPage = Array.from({ length: 45 }, (_, index) => message(index));
+  const onLoadOlder = vi.fn();
+  const list = (messages: FeedMessage[]) => (
+    <LocaleProvider>
+      <div className="flex h-[400px] w-[360px] flex-col">
+        <MessageList
+          channelId="prepend-unread"
+          messages={messages}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder
+          onLoadOlder={onLoadOlder}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  try {
+    const view = render(list(firstPage));
+    await waitFor(() => expect(onLoadOlder).toHaveBeenCalled());
+    // 既読位置まで届いていないので、未読移動を保留したまま古いページを待っている。
+    await screen.findByRole("separator", { name: "新着メッセージ" });
+    await nextFrame();
+    await nextFrame();
+
+    // 未読の先頭を含むページが届くと、同じコミットで保留中の未読移動が再開する。
+    // ここで以前のアンカー復元を始めると、遅れて戻す復元が未読位置を上書きする。
+    view.rerender(list(fullPage));
+    await nextFrame();
+    await nextFrame();
+
+    await waitFor(() => {
+      const scroller = screen.getByTestId("message-scroll");
+      const unreadRow = scroller.querySelector<HTMLElement>('[data-message-id="prepend-11"]');
+      expect(unreadRow).toBeTruthy();
+      const viewport = scroller.getBoundingClientRect();
+      const row = unreadRow!.getBoundingClientRect();
+      expect(row.top).toBeGreaterThanOrEqual(viewport.top - 4);
+      expect(row.top).toBeLessThan(viewport.top + 48);
+      expect(row.bottom).toBeGreaterThan(viewport.top + 1);
+    });
+  } finally {
+    focus.mockRestore();
+    visibility.mockRestore();
+  }
+});
+
+it("preserves the reading anchor when a normal history page arrives while visible", async () => {
+  const noop = () => {};
+  const message = (index: number): FeedMessage => ({
+    id: `anchor-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+    content: `Message ${index}\nLine one\nLine two`,
+  });
+  const firstPage = Array.from({ length: 50 }, (_, index) => message(index + 10));
+  const fullPage = Array.from({ length: 60 }, (_, index) => message(index));
+  const list = (messages: FeedMessage[]) => (
+    <LocaleProvider>
+      <div className="flex h-[400px] w-[360px] flex-col">
+        <MessageList
+          messages={messages}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder={false}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(list(firstPage));
+  const scroller = screen.getByTestId("message-scroll");
+  await waitFor(() =>
+    expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeLessThanOrEqual(
+      1,
+    ),
+  );
+  await nextFrame();
+  await nextFrame();
+
+  // 利用者が先頭まで戻る。通常の履歴追加では、この行の位置を保つ。
+  scroller.scrollTop = 0;
+  fireEvent.scroll(scroller);
+  await waitFor(() => expect(scroller.querySelector('[data-message-id="anchor-10"]')).toBeTruthy());
+  await nextFrame();
+  const before = scroller
+    .querySelector<HTMLElement>('[data-message-id="anchor-10"]')!
+    .getBoundingClientRect().top;
+
+  view.rerender(list(fullPage));
+  await nextFrame();
+  await nextFrame();
+
+  await waitFor(() => {
+    const anchor = scroller.querySelector<HTMLElement>('[data-message-id="anchor-10"]');
+    expect(anchor).toBeTruthy();
+    expect(Math.abs(anchor!.getBoundingClientRect().top - before)).toBeLessThanOrEqual(2);
+  });
+});
+
+it("moves and highlights a target row that arrives during the notes view", async () => {
+  await startMockServer();
+  mockServer.use(
+    http.get("*/api/channels/hidden-target/read-state", () =>
+      HttpResponse.json({
+        channel_id: "hidden-target",
+        last_read_at: "2026-01-02T00:00:10Z",
+        has_unread: true,
+      }),
+    ),
+    http.post("*/api/channels/hidden-target/read-state", () =>
+      HttpResponse.json({
+        data: { last_read_at: "2026-01-02T00:00:44Z" },
+        txid: "1",
+      }),
+    ),
+  );
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const noop = () => {};
+  const message = (index: number): FeedMessage => ({
+    id: `hidden-target-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+    content: `Message ${index}`,
+  });
+  const firstPage = Array.from({ length: 30 }, (_, index) => message(index + 15));
+  const fullPage = Array.from({ length: 45 }, (_, index) =>
+    index === 30 ? { ...message(index), id: "target-during-notes" } : message(index),
+  );
+  const onLoadOlder = vi.fn();
+  const list = (isActive: boolean, messages: FeedMessage[]) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          height: 400,
+          width: 360,
+        }}
+      >
+        <MessageList
+          channelId="hidden-target"
+          targetMessageId="target-during-notes"
+          messages={messages}
+          isActive={isActive}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder
+          onLoadOlder={onLoadOlder}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  try {
+    const view = render(list(true, firstPage));
+    await waitFor(() => expect(onLoadOlder).toHaveBeenCalled());
+    await nextFrame();
+    await nextFrame();
+
+    // 対象の行はノート表示中に届く。非表示のまま移動を完了すると、
+    // 表示に戻ってもスクロール済みの印だけが残り、中央寄せと強調が動かない。
+    view.rerender(list(false, fullPage));
+    await nextFrame();
+    await nextFrame();
+    expect(screen.getByTestId("message-scroll").clientHeight).toBe(0);
+
+    view.rerender(list(true, fullPage));
+    await waitFor(() => {
+      const scroller = screen.getByTestId("message-scroll");
+      const target = scroller.querySelector<HTMLElement>('[data-message-id="target-during-notes"]');
+      expect(target).toBeTruthy();
+      expect(target!.querySelector("[data-message-target-highlight]")).toBeTruthy();
+      const viewport = scroller.getBoundingClientRect();
+      const bounds = target!.getBoundingClientRect();
+      const viewportMid = (viewport.top + viewport.bottom) / 2;
+      const targetMid = (bounds.top + bounds.bottom) / 2;
+      // 明示した対象を中央に置き、未読の先頭への移動より優先する。
+      expect(Math.abs(targetMid - viewportMid)).toBeLessThan(viewport.height * 0.35);
+    });
+  } finally {
+    focus.mockRestore();
+    visibility.mockRestore();
+  }
+});

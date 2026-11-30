@@ -67,6 +67,7 @@ type NoteErrorSuffix =
   | "notFoundUnconfirmed"
   | "writePermissionLost"
   | "deleteConflict"
+  | "deleteFailed"
   | "reorderConflict"
   | "reorderLoadError";
 
@@ -459,6 +460,20 @@ export function ChannelNotesScreen({
 
   const isCurrent = (epoch: number) => epoch === sessionEpoch.current;
 
+  /**
+   * 一覧取得の 403/404 は、どの経路でも loadActive と同じ境界で表示・本文・下書きを
+   * 失効させる。作成結果の確認義務は resetSession に引き継ぐ。
+   */
+  const resetForListDenial = useCallback(
+    (error: unknown): boolean => {
+      const status = apiStatus(error);
+      if (status !== 403 && status !== 404) return false;
+      resetSession(null, listErrorKey(error, false), true);
+      return true;
+    },
+    [resetSession],
+  );
+
   const loadActive = useCallback(
     async (
       mode: "reset" | "more",
@@ -564,12 +579,11 @@ export function ChannelNotesScreen({
         if (!isCurrent(epoch) || request !== activeRequest.current || controller.signal.aborted)
           return;
         const status = apiStatus(error);
-        if (status === 403 || status === 404) {
+        if (resetForListDenial(error)) {
           // 閲覧権限・チャンネル自体が変わったら、前回の一覧・本文・下書きを
           // 残さない。拒否より前に始まった保存・復元・削除の完了処理も、
           // resetSession と同じ境界で無効にする（一覧のエラー表示だけは残す）。
           // 作成結果の確認が終わっていなければ、同じスコープで再作成を止める。
-          resetSession(null, listErrorKey(error, false), true);
           return;
         }
         if (confirmingAllPages && status === 409 && attempt < 2) {
@@ -607,7 +621,7 @@ export function ChannelNotesScreen({
         return;
       }
     },
-    [api, channelId, resetSession, setEditorSync, updateCreateBlocked],
+    [api, channelId, resetForListDenial, setEditorSync, updateCreateBlocked],
   );
 
   const loadDeleted = useCallback(
@@ -1200,7 +1214,8 @@ export function ChannelNotesScreen({
                   : status === 404
                     ? "notFoundUnconfirmed"
                     : "saveFailed",
-              writeLost: status === 403 && !canWriteRef.current,
+              // 削除確認の失敗理由ではなく、現在の権限でコピー可否を決める。
+              writeLost: !canWriteRef.current,
             }
           : previous,
       );
@@ -1349,7 +1364,7 @@ export function ChannelNotesScreen({
         void loadActive("reset");
         if (deletedOpenRef.current) void loadDeleted("reset");
       } else {
-        setDeleteError("saveFailed");
+        setDeleteError("deleteFailed");
       }
     } finally {
       if (isCurrent(epoch)) {
@@ -1487,7 +1502,10 @@ export function ChannelNotesScreen({
       detailRequest.current += 1;
       detailController.current?.abort();
     } catch (error) {
-      if (!isCurrent(epoch) || op !== reorderRequest.current || !canWriteRef.current) return;
+      // 古い操作の拒否や中断では、現在の一覧・本文・下書きを失効させない。
+      if (!isCurrent(epoch) || op !== reorderRequest.current) return;
+      if (resetForListDenial(error)) return;
+      if (!canWriteRef.current) return;
       if (apiStatus(error) === 409) {
         setNotice({ tone: "error", key: "reorderConflict" });
       } else {
@@ -1571,8 +1589,9 @@ export function ChannelNotesScreen({
             reloading: false,
             error: "reorderConflict",
           });
-        } catch {
+        } catch (error) {
           if (!canApplyReorderReload(epoch, op)) return;
+          if (resetForListDenial(error)) return;
           setReorder((previous) =>
             previous
               ? { ...previous, saving: false, reloading: false, error: "reorderLoadError" }
@@ -1805,6 +1824,9 @@ export function ChannelNotesScreen({
               if (selection) void loadDetail(selection.kind, selection.id);
             }}
             onBack={() => {
+              // 遅れて成功した無通知の本文取得が、閉じた詳細欄を再表示しないようにする。
+              detailRequest.current += 1;
+              detailController.current?.abort();
               setSelection(null);
               setDetail(null);
             }}

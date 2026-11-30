@@ -2114,6 +2114,7 @@
     "deleteDescription": "「{{title}}」を削除します。削除後24時間以内は削除済みから復元できます。",
     "deletedNotice": "ノートを削除しました。",
     "deleteConflict": "他の参加者が更新したため削除できませんでした。最新の内容を確認してください。",
+    "deleteFailed": "ノートを削除できませんでした。もう一度お試しください。",
     "deleted": "削除済み",
     "active": "有効なノート",
     "deletedTitle": "削除済みノート",

@@ -2114,6 +2114,7 @@
     "deleteDescription": "\"{{title}}\"을(를) 삭제합니다. 삭제 후 24시간 이내에는 삭제됨에서 복원할 수 있습니다.",
     "deletedNotice": "노트를 삭제했습니다.",
     "deleteConflict": "다른 참여자가 수정하여 삭제하지 못했습니다. 최신 내용을 확인하세요.",
+    "deleteFailed": "노트를 삭제하지 못했습니다. 다시 시도하세요.",
     "deleted": "삭제됨",
     "active": "유효한 노트",
     "deletedTitle": "삭제된 노트",

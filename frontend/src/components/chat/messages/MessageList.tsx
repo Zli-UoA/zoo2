@@ -1096,7 +1096,10 @@ function MessageScrollViewport({
       // 自分の送信は、上にスクロールしていても最下部へ追従する (下の append の処理)。
       lastItem?.message.user_id !== currentUserId;
     let stopRestoring: (() => void) | undefined;
-    const awaitingUnread = pendingUnreadJumpRef.current && change === "prepend";
+    // 未読ジャンプを予約した直後のコミットでも、アンカー復元で位置を戻さない。
+    // 未読効果が保留を解除して rAF を予約した場合も、未読待ちとして扱う。
+    const awaitingUnread =
+      (pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null) && change === "prepend";
     const hasTargetInItems = Boolean(
       targetMessageId && items.some((item) => item.message.id === targetMessageId),
     );
@@ -1367,6 +1370,10 @@ function MessageScrollViewport({
       scrolledTarget.current = undefined;
       return;
     }
+    // ノート表示などで隠れている間は、移動を完了にしない。高さが戻ったときの
+    // この効果で、中央寄せと強調をやり直す。
+    const element = scrollRef.current;
+    if (!isActive || !element || element.clientHeight === 0) return;
     if (scrolledTarget.current === targetMessageId) return;
     const index = items.findIndex((item) => item.message.id === targetMessageId);
     if (index < 0) return;
@@ -1375,6 +1382,8 @@ function MessageScrollViewport({
     pendingUnreadJumpRef.current = false;
     alignIndexSync(index, "center");
     const frame = requestAnimationFrame(() => {
+      const current = scrollRef.current;
+      if (!isActive || !current || current.clientHeight === 0) return;
       atBottomRef.current = false;
       scrolledTarget.current = targetMessageId;
       virtualizer.scrollToIndex(index, { align: "center" });
@@ -1383,6 +1392,7 @@ function MessageScrollViewport({
     return () => cancelAnimationFrame(frame);
   }, [
     targetMessageId,
+    isActive,
     items,
     virtualizer,
     alignIndexSync,

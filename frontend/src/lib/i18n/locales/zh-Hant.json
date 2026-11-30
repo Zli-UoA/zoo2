@@ -2114,6 +2114,7 @@
     "deleteDescription": "將刪除「{{title}}」。刪除後 24 小時內可從已刪除中還原。",
     "deletedNotice": "已刪除筆記。",
     "deleteConflict": "其他參與者更新了筆記，無法刪除。請查看最新內容。",
+    "deleteFailed": "無法刪除筆記。請重試。",
     "deleted": "已刪除",
     "active": "有效筆記",
     "deletedTitle": "已刪除的筆記",

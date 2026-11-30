@@ -2114,6 +2114,7 @@
     "deleteDescription": "Delete \"{{title}}\". It can be restored from Deleted within 24 hours.",
     "deletedNotice": "Note deleted.",
     "deleteConflict": "The note couldn't be deleted because another member updated it. Check the latest content.",
+    "deleteFailed": "Couldn't delete the note. Try again.",
     "deleted": "Deleted",
     "active": "Active notes",
     "deletedTitle": "Deleted notes",
