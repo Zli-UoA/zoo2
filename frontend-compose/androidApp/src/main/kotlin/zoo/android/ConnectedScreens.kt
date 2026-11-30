@@ -53,6 +53,8 @@ internal fun ConnectedScreens(
     settingsVersion: Int = 0,
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
+    shareList: ShareDestinationListState,
+    cachedShareDestinations: List<ChannelSection> = emptyList(),
     pendingDestination: PendingShareDestination? = null,
     consumeDestination: () -> Unit = {},
     callPresentation: Int = 0,
@@ -131,10 +133,12 @@ internal fun ConnectedScreens(
         val verifyDestination = remember { pendingDestination != null }
         var busy by remember { mutableStateOf(verifyDestination) }
         var error by remember { mutableStateOf<String?>(null) }
-        val destinations = state.channelSections(channels, usersById, memberships)
-        suspend fun openDraft(destination: String?) {
+        val showingCachedDestinations = (channelsLoading || membershipsLoading) && cachedShareDestinations.any { it.channels.isNotEmpty() }
+        val destinations = if (showingCachedDestinations) cachedShareDestinations
+            else state.channelSections(channels, usersById, memberships)
+        suspend fun openDraft(destination: String?, verify: Boolean) {
             try {
-                error = state.receiveShare(incoming, destination, verifyDestination)
+                error = state.receiveShare(incoming, destination, verify)
                 if (error == null) finishShare()
             } catch (e: CancellationException) {
                 throw e
@@ -148,16 +152,16 @@ internal fun ConnectedScreens(
             if (pendingDestination != null) {
                 consumeDestination()
                 if (pendingDestination.account == ShareAccount(session.config.apiBaseUrl, session.config.userId)) {
-                    openDraft(pendingDestination.channelId)
+                    openDraft(pendingDestination.channelId, verify = true)
                 } else {
                     busy = false
                 }
             }
         }
-        IncomingShareSheet(incoming, destinations, env.dark, busy, error, finishShare) { destination ->
+        IncomingShareSheet(incoming, destinations, env.dark, busy, error, finishShare, state = shareList) { destination ->
             if (!busy) {
                 busy = true
-                scope.launch { openDraft(destination) }
+                scope.launch { openDraft(destination, verify = verifyDestination || showingCachedDestinations) }
             }
         }
     }

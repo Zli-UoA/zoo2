@@ -27,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import zoo.android.ui.AndroidColors
 import zoo.android.ui.ShareDestinationSheet
+import zoo.android.ui.ShareDestinationListState
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import zoo.*
@@ -119,7 +120,8 @@ internal fun shareChannelAvailable(channel: Row, members: List<Row>, userId: Str
 @Composable
 internal fun IncomingShareSheet(
     incoming: IncomingShare, destinations: List<ChannelSection>, dark: Boolean, busy: Boolean,
-    error: String?, cancel: () -> Unit, allowCancelWhileBusy: Boolean = false, select: (String?) -> Unit,
+    error: String?, cancel: () -> Unit, allowCancelWhileBusy: Boolean = false,
+    state: ShareDestinationListState, allowSelection: Boolean = true, select: (String?) -> Unit,
 ) {
     val colors = AndroidColors(dark)
     val resolver = LocalContext.current.contentResolver
@@ -141,5 +143,5 @@ internal fun IncomingShareSheet(
                 }
             }
         }
-    }, allowCancelWhileBusy = allowCancelWhileBusy, select = select)
+    }, allowCancelWhileBusy = allowCancelWhileBusy, state = state, allowSelection = allowSelection, select = select)
 }

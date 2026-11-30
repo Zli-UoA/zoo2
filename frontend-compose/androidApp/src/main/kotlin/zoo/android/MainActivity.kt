@@ -27,6 +27,7 @@ import zoo.android.phone.AndroidPhoneHost
 import zoo.android.phone.PhonePermissionRequest
 import zoo.android.phone.PhonePictureInPictureActivity
 import zoo.android.ui.ChannelSection
+import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.DialogAction
 import zoo.android.ui.UiIcon
 import zoo.android.update.UpdatePreferences
@@ -239,6 +240,17 @@ class MainActivity : ComponentActivity() {
         var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
         val incoming = shared
         val current = active
+        val cachedAccount = restoringAccount
+        val shareAccount = current?.let { ShareAccount(it.session.config.apiBaseUrl, it.session.config.userId) }
+            ?: cachedAccount
+        val shareList = remember(incoming, shareAccount) { ShareDestinationListState() }
+        val cachedDestinations = if (incoming != null && cachedAccount != null && cachedAccount == shareAccount) {
+            val locale = getSharedPreferences("preferences", MODE_PRIVATE).getString("locale", "ja") ?: "ja"
+            val sections by produceState(emptyList<ChannelSection>(), cachedAccount, locale) {
+                value = withContext(Dispatchers.IO) { cachedShareDestinations(cachedAccount, locale) }
+            }
+            sections
+        } else emptyList()
         val lightIconsBackground = !(current?.platform?.env?.dark ?: dark)
         SideEffect {
             val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
@@ -275,6 +287,7 @@ class MainActivity : ComponentActivity() {
                         val running = active
                         if (running == null && !loginStore.hasSession) PushBinding(this@MainActivity).forgetAll()
                         if (running != null && running.auth === expiredAuth) {
+                            restoringAccount = null
                             active = null
                             canRestore = false
                             restoreError = "認証情報の有効期限が切れました。ログインし直してください。"
@@ -295,6 +308,7 @@ class MainActivity : ComponentActivity() {
                             } catch (failure: LoginFailure) {
                                 restoreError = failure.message.orEmpty()
                             } finally {
+                                restoringAccount = null
                                 active = null
                                 canRestore = false
                                 loggingOut = false
@@ -334,21 +348,20 @@ class MainActivity : ComponentActivity() {
                 restoreDiagnostics = loginDiagnosticLog(stages, failure)
             } finally {
                 canRestore = loginStore.hasSession
-                restoringAccount = null
-                if (active == null) pendingDestination = null
+                if (active == null) {
+                    restoringAccount = null
+                    pendingDestination = null
+                }
                 restoring = false
                 restoreJob = null
             }
         }
         if (current == null) {
-            val account = restoringAccount
-            if (restoring && incoming != null && account != null) {
-                val locale = getSharedPreferences("preferences", MODE_PRIVATE).getString("locale", "ja") ?: "ja"
-                val destinations by produceState(emptyList<ChannelSection>(), account, locale) {
-                    value = withContext(Dispatchers.IO) { cachedShareDestinations(account, locale) }
-                }
+            if (restoring && incoming != null) {
+                val theme = getSharedPreferences("preferences", MODE_PRIVATE).getString("theme", "system") ?: "system"
+                val shareThemeDark = theme == "dark" || (theme == "system" && dark)
                 key(incoming) {
-                    IncomingShareSheet(incoming, destinations, dark,
+                    IncomingShareSheet(incoming, cachedDestinations, shareThemeDark,
                         busy = pendingDestination?.share === incoming,
                         error = null,
                         cancel = {
@@ -358,9 +371,11 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         allowCancelWhileBusy = true,
+                        state = shareList,
+                        allowSelection = cachedAccount != null,
                     ) { channelId ->
-                        if (shared === incoming && pendingDestination?.share !== incoming) {
-                            pendingDestination = PendingShareDestination(incoming, account, channelId)
+                        if (cachedAccount != null && shared === incoming && pendingDestination?.share !== incoming) {
+                            pendingDestination = PendingShareDestination(incoming, cachedAccount, channelId)
                         }
                     }
                 }
@@ -374,6 +389,7 @@ class MainActivity : ComponentActivity() {
                 restoreDiagnostics = restoreDiagnostics,
                 connect = { connection, stage ->
                     restoreDiagnostics = ""
+                    restoringAccount = null
                     canRestore = false
                     loginStore.clear()
                     PushBinding(this@MainActivity).forgetAll()
@@ -433,6 +449,8 @@ class MainActivity : ComponentActivity() {
             ConnectedScreens(current.session, platform, current.phone.controller,
                 settingsVersion = notificationSettingsVersion,
                 incoming = incoming,
+                shareList = shareList,
+                cachedShareDestinations = cachedDestinations,
                 pendingDestination = pendingDestination?.takeIf { it.share === incoming },
                 consumeDestination = {
                     if (pendingDestination?.share === incoming) pendingDestination = null
