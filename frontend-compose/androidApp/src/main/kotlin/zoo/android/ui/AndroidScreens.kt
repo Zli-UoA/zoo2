@@ -241,6 +241,8 @@ internal sealed interface AndroidScreen {
         val id: String = handle ?: name,
         val postsPending: Boolean = false, val postsLoadFailed: Boolean = false, val online: Boolean = true,
         val accountLoadFailed: Boolean = false, val followBusy: Boolean = false,
+        val loadOlder: Boolean = false, val loadingOlder: Boolean = false, val olderError: Boolean = false,
+        val viewportError: Boolean = false,
     ) : AndroidScreen
     data class NewPost(val input: InputState, val recent: List<RecentPhoto>, val showPhotos: Boolean,
         val visibility: String? = null, val attached: List<RecentPhoto> = emptyList(), val federate: Boolean? = null, val quoting: TimelineItem? = null,
@@ -250,7 +252,8 @@ internal sealed interface AndroidScreen {
     data class Call(val caller: String, val incoming: Boolean, val active: Boolean = false,
         val muted: Boolean = false, val speaker: Boolean = false, val avatar: ImageBitmap? = null,
         val hasUser: Boolean = false, val minimize: Boolean = false, val pictureInPicture: Boolean = false,
-        val status: String? = null) : AndroidScreen
+        val status: String? = null, val connection: CallConnection? = null, val invites: CallInvites? = null,
+        val participantCount: Int? = null, val channelRoom: Boolean = false, val incomingChannel: String = "") : AndroidScreen
 }
 
 internal sealed interface AndroidUiAction {
@@ -272,6 +275,7 @@ internal sealed interface AndroidUiAction {
     data class OpenPost(val id: String) : AndroidUiAction
     data object RetryPost : AndroidUiAction
     data object RetryProfile : AndroidUiAction
+    data object RetryProfileViewport : AndroidUiAction
     data object RetryProfileAccount : AndroidUiAction
     data object RetryTimeline : AndroidUiAction
     data class OpenProfile(val author: zoo.Row) : AndroidUiAction
@@ -308,12 +312,15 @@ internal sealed interface AndroidUiAction {
     data object CreateChannel : AndroidUiAction
     data object CreateDm : AndroidUiAction
     data object LoadOlderPosts : AndroidUiAction
+    data class ProfileViewport(val ids: List<String>, val atTop: Boolean) : AndroidUiAction
     /** チャンネル（開いているスレッドがあれば、その返信）の、次の古い 1 ページ。 */
     data object LoadOlderMessages : AndroidUiAction
     data class SelectTimeline(val id: String) : AndroidUiAction
     data class SelectPostVisibility(val id: String) : AndroidUiAction
     data class SelectPostChannel(val id: String?) : AndroidUiAction
     data object StartCall : AndroidUiAction
+    data class InviteToCall(val userId: String) : AndroidUiAction
+    data class CancelCallInvite(val id: String) : AndroidUiAction
     data object MuteCall : AndroidUiAction
     data object SpeakerCall : AndroidUiAction
     data object Back : AndroidUiAction
@@ -563,21 +570,35 @@ private fun RenderAndroidScreen(
                     if (screen.originalAvailable) UiIconButton(UiIcon.External, "公開プロフィールを開く", colors.foreground,
                         { dispatch(AndroidUiAction.OpenSetting("profile-original")) })
                 }
-                Timeline(screen.posts, colors, Modifier.weight(1f), dispatch, posts = true, header = {
-                    Column {
-                        ProfileHeader(screen, colors) { dispatch(AndroidUiAction.OpenSetting("profile-follow")) }
-                        if (screen.accountLoadFailed && screen.online) {
-                            FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors) {
-                                dispatch(AndroidUiAction.RetryProfileAccount)
-                            }
-                        }
-                        if (screen.postsPending) {
+                if (screen.viewportError && screen.online) {
+                    TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryProfileViewport) }
+                }
+                Timeline(screen.posts, colors, Modifier.weight(1f), dispatch, posts = true,
+                    loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
+                    onViewport = { ids, atTop -> dispatch(AndroidUiAction.ProfileViewport(ids, atTop)) },
+                    footer = if (screen.loadingOlder || screen.olderError && screen.online) {
+                        {
                             Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-                                LoadingStatus(screen.online, screen.postsLoadFailed, colors, { dispatch(AndroidUiAction.RetryProfile) })
+                                LoadingStatus(screen.online, screen.olderError, colors, { dispatch(AndroidUiAction.LoadOlderPosts) })
                             }
                         }
-                    }
-                })
+                    } else null,
+                    header = {
+                        Column {
+                            ProfileHeader(screen, colors) { dispatch(AndroidUiAction.OpenSetting("profile-follow")) }
+                            if (screen.accountLoadFailed && screen.online) {
+                                FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors) {
+                                    dispatch(AndroidUiAction.RetryProfileAccount)
+                                }
+                            }
+                            if (screen.postsPending) {
+                                Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                                    LoadingStatus(screen.online, screen.postsLoadFailed, colors, { dispatch(AndroidUiAction.RetryProfile) })
+                                }
+                            }
+                        }
+                    },
+                )
             }
             is AndroidScreen.NewPost -> NewPostPage(screen, colors, dispatch, photo)
             is AndroidScreen.Search -> SearchPage(screen, colors, dispatch)
@@ -1179,14 +1200,28 @@ private fun Timeline(
     focusIntensity: () -> Float = { 0f },
     endAnchor: Boolean = false,
     unreadDividerModifier: Modifier = Modifier,
+    footer: (@Composable () -> Unit)? = null,
+    onViewport: ((List<String>, Boolean) -> Unit)? = null,
 ) {
     if (entries.isEmpty() && header == null) return
     var menuId by remember { mutableStateOf<String?>(null) }
-    val lastVisible = scroll.layoutInfo.visibleItemsInfo.lastOrNull()?.key
+    val visibleItems = scroll.layoutInfo.visibleItemsInfo
     val lastEntry = entries.lastOrNull()?.entryKey
+    val tailVisible = lastEntry != null && visibleItems.lastOrNull()?.key == lastEntry
     val requestOlder by rememberUpdatedState(loadOlder)
-    LaunchedEffect(lastVisible, lastEntry, loadOlder != null) {
-        if (lastEntry != null && lastVisible == lastEntry) requestOlder?.invoke()
+    LaunchedEffect(tailVisible, lastEntry, loadOlder != null) {
+        if (tailVisible) requestOlder?.invoke()
+    }
+    if (onViewport != null) {
+        val visibleIds = visibleItems.mapNotNull { it.key as? String }
+        val atTop = !scroll.canScrollBackward
+        val callback by rememberUpdatedState(onViewport)
+        LaunchedEffect(visibleIds, atTop) {
+            if (visibleIds.isNotEmpty()) {
+                delay(250)
+                callback(visibleIds, atTop)
+            }
+        }
     }
     WithHeaderBringIntoView(headerOverlayHeight) { inheritedBringIntoView ->
         LazyColumn(modifier, state = scroll, contentPadding = PaddingValues(top = topContentPadding)) {
@@ -1347,6 +1382,7 @@ private fun Timeline(
                     }
                 }
             }
+            if (footer != null) item { footer() }
             // Anchor below the last row so even a row taller than the viewport starts at the end.
             if (endAnchor) item(ConversationEndKey) {}
         }

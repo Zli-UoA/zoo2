@@ -60,18 +60,19 @@ class PhonePictureInPictureActivity : ComponentActivity() {
             }
         }
         setContent {
-            val users by host.app.repo.users.replicatedRows.collectAsState()
-            val members by host.app.repo.members.rows.collectAsState()
-            val peerId = call.peerUserId ?: members.filter {
-                it.text("channel_id") == call.target && it.text("user_id") != host.app.config.userId
-            }.map { it.text("user_id") }.distinct().singleOrNull()
-            val peer = users.firstOrNull { it.text("id") == peerId }
-            val avatar = rememberCallImage(host.app, peer?.text("avatar_url"))
+            val avatar = if (call.kind == "dm") {
+                val users by host.app.repo.users.replicatedRows.collectAsState()
+                val members by host.app.repo.members.rows.collectAsState()
+                val peerId = call.peerUserId ?: members.filter {
+                    it.text("channel_id") == call.target && it.text("user_id") != host.app.config.userId
+                }.map { it.text("user_id") }.distinct().singleOrNull()
+                rememberCallImage(host.app, users.firstOrNull { it.text("id") == peerId }?.text("avatar_url"))
+            } else null
             val colors = AndroidColors(dark = true)
             BoxWithConstraints(Modifier.fillMaxSize().background(colors.background), contentAlignment = Alignment.Center) {
                 if (inPictureInPicture) {
                     CallPortrait(AndroidScreen.Call(call.label, incoming = false, active = true, avatar = avatar,
-                        hasUser = call.kind == "dm"), colors, minOf(maxWidth, maxHeight) * .64f)
+                        hasUser = call.kind == "dm", channelRoom = call.kind == "channel"), colors, minOf(maxWidth, maxHeight) * .64f)
                 } else Column(
                     Modifier.safeDrawingPadding().padding(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

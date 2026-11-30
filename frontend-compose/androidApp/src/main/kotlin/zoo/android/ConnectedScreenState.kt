@@ -22,6 +22,24 @@ internal class ConnectedScreenState(
     private val phone: PhoneController,
 ) {
     val home = HomeTimeline(app, app.scope)
+    private var homeNeedsLiveRefresh = false
+
+    fun homeInvalidated() {
+        if (overlay == "profile") {
+            homeNeedsLiveRefresh = true
+            refreshActiveProfile()
+        } else {
+            homeNeedsLiveRefresh = false
+            home.refresh(retain = true)
+        }
+    }
+
+    fun resumeHome() {
+        if (homeNeedsLiveRefresh || home.needsRefresh()) {
+            homeNeedsLiveRefresh = false
+            home.refresh(retain = true)
+        }
+    }
     val inbox = NotificationInboxBinding(app)
     private val instanceColors = mutableStateMapOf<String, Int?>()
 
@@ -215,11 +233,7 @@ internal class ConnectedScreenState(
         private set
     var profile by mutableStateOf<Row>(obj())
         private set
-    var profilePosts by mutableStateOf<List<Row>>(emptyList())
-        private set
-    private var profilePostsRevision by mutableIntStateOf(0)
-    val profilePostsPending: Boolean get() = profilePostsRevision != postRevision
-    var profilePostsLoadFailed by mutableStateOf(false)
+    var profileTimeline by mutableStateOf<HomeTimeline?>(null)
         private set
     var profileAccountLoadFailed by mutableStateOf(false)
         private set
@@ -603,39 +617,19 @@ internal class ConnectedScreenState(
         mediaPreview = null
         home.remove(id)
         feedBackStack.removeAll { it is FeedOrigin.Post && it.id == id }
-        profilePosts = profilePosts.mapNotNull { it.withoutUnavailableHomePost(id) }
+        profileTimeline?.remove(id)
         postDetail = postDetail.mapNotNull { it.withoutUnavailableHomePost(id) }
     }
 
-    private suspend fun loadProfilePosts(id: String): List<Row> =
-        app.api.request("/api/home?timeline=social&author=${id.encodeURLParameter()}&limit=40").rows()
+    fun refreshActiveProfile(includeHead: Boolean = true) {
+        if (overlay != "profile" || !platform.env.online || !platform.env.visible) return
+        val timeline = profileTimeline ?: return
+        timeline.requestProfileRefresh(includeHead)
+    }
 
-    suspend fun reloadActiveProfile() {
-        if (overlay != "profile" || !profilePostsPending) return
-        val id = profile.text("id")
-        val revision = postRevision
-        val screen = feedScreenRevision
-        fun isCurrent() = overlay == "profile" && profile.text("id") == id &&
-            postRevision == revision && feedScreenRevision == screen
-        profilePostsLoadFailed = false
-        try {
-            val posts = loadProfilePosts(id)
-            if (isCurrent()) {
-                profilePosts = posts
-                app.cacheHomeDetail("profile:$id", posts)
-                profilePostsRevision = revision
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            if (isCurrent()) {
-                if (failure is ApiException && failure.status in setOf(403, 404)) {
-                    app.removeCachedHomeDetail("profile:$id")
-                    profilePosts = emptyList()
-                }
-                profilePostsLoadFailed = true
-            }
-        }
+    private fun setProfileTimeline(id: String?) {
+        profileTimeline?.close()
+        profileTimeline = id?.let { HomeTimeline(app, app.scope, actorId = it).apply { restoreCachedWindow() } }
     }
 
     private suspend fun refreshOpenPost(id: String) {
@@ -698,7 +692,10 @@ internal class ConnectedScreenState(
 
     private fun revalidateAfterUnfollow() {
         postRevision++
-        profilePosts = emptyList()
+        profileTimeline?.let { timeline ->
+            timeline.discardWindow()
+            setProfileTimeline(profile.text("id"))
+        }
         postDetail = emptyList()
         postDetailRevision = -1
         mediaPreview = null
@@ -717,11 +714,9 @@ internal class ConnectedScreenState(
         if (id.isBlank() || (source == "profile" && profile.text("id") == id)) return
         rememberFeedOrigin(source)
         clearPost()
-        profilePostsLoadFailed = false
         profile = person
         profileAccountLoadFailed = false
-        profilePosts = app.cachedHomeDetail("profile:$id")
-        profilePostsRevision = -1
+        setProfileTimeline(id)
         overlay = "profile"
         feedScreenRevision++
     }
@@ -739,12 +734,11 @@ internal class ConnectedScreenState(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             if (failure is ApiException && failure.status in setOf(403, 404)) {
-                app.removeCachedHomeDetail("profile:$id")
                 followStates.remove(id)
                 feedBackStack.removeAll { it is FeedOrigin.Profile && it.account.text("id") == id }
                 if (isCurrent()) {
                     profile = obj()
-                    profilePosts = emptyList()
+                    profileTimeline?.discardWindow()
                     closeProfile()
                     app.toast = app.t("common.errors.notFound")
                 }
@@ -1238,6 +1232,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.OpenPost -> openPost(action.id)
             AndroidUiAction.RetryPost -> postReloadRequest++
             AndroidUiAction.RetryProfile -> profileReloadRequest++
+            AndroidUiAction.RetryProfileViewport -> refreshActiveProfile(includeHead = false)
             AndroidUiAction.RetryProfileAccount -> profileAccountRetry++
             AndroidUiAction.RetryTimeline -> if (home.olderError) home.older()
                 else home.refresh(retain = home.posts.isNotEmpty())
@@ -1414,7 +1409,12 @@ internal class ConnectedScreenState(
             is AndroidUiAction.SelectTimeline -> if (action.id != home.timeline) {
                 home.select(action.id)
             }
-            AndroidUiAction.LoadOlderPosts -> home.older()
+            AndroidUiAction.LoadOlderPosts -> if (screen is AndroidScreen.Profile) profileTimeline?.older() else home.older()
+            is AndroidUiAction.ProfileViewport -> profileTimeline?.let { timeline ->
+                if (overlay == "profile" && !timeline.loading && !timeline.error && timeline.viewport(action.ids, action.atTop)) {
+                    refreshActiveProfile(includeHead = false)
+                }
+            }
             AndroidUiAction.LoadOlderMessages -> if (channelId.isNotBlank()) app.scope.launch {
                 app.repo.messages(channelId).loadOlder(app.thread?.let(PageScope::Replies) ?: PageScope.Main)
             }
@@ -1431,8 +1431,12 @@ internal class ConnectedScreenState(
             AndroidUiAction.HangUp -> phone.hangup()
             AndroidUiAction.MuteCall -> phone.mute()
             AndroidUiAction.SpeakerCall -> phone.speaker()
-            AndroidUiAction.StartCall -> if (channel != null && channel.flag("is_dm")) {
-                phone.callDm(channelId, callPeerName.orEmpty().ifBlank { channel.text("channel_name") }, callPeerId)
+            is AndroidUiAction.InviteToCall -> phone.inviteToChannelCall(action.userId)
+            is AndroidUiAction.CancelCallInvite -> phone.cancelChannelInvite(action.id)
+            AndroidUiAction.StartCall -> if (channel != null && !channel.present("archive_at") && app.env.online) {
+                val name = channel.text("channel_name")
+                if (channel.flag("is_dm")) phone.callDm(channelId, callPeerName.orEmpty().ifBlank { name }, callPeerId)
+                else phone.callChannel(channelId, name)
             }
             AndroidUiAction.SignIn, AndroidUiAction.Back -> Unit
         }
@@ -1759,6 +1763,7 @@ internal class ConnectedScreenState(
     }
 
     private fun restoreFeedOrigin() {
+        setProfileTimeline(null)
         feedScreenRevision++
         when (val previous = feedBackStack.removeLastOrNull()) {
             is FeedOrigin.Post -> {
@@ -1774,9 +1779,7 @@ internal class ConnectedScreenState(
             is FeedOrigin.Profile -> {
                 profile = previous.account
                 profileAccountLoadFailed = false
-                profilePosts = app.cachedHomeDetail("profile:${previous.account.text("id")}")
-                profilePostsRevision = -1
-                profilePostsLoadFailed = false
+                setProfileTimeline(previous.account.text("id"))
                 overlay = "profile"
             }
             is FeedOrigin.Surface -> overlay = previous.overlay
@@ -1790,11 +1793,12 @@ internal class ConnectedScreenState(
             if (focusReply) replyFocusRequest++
             return
         }
-        val known = sequenceOf(postDetail, profilePosts, home.posts).flatten()
+        val known = sequenceOf(postDetail, profileTimeline?.posts.orEmpty(), home.posts).flatten()
             .map { it.nested("post").ifEmpty { it } }
             .flatMap { sequenceOf(it, it.nested("parent"), it.nested("quote").nested("post")) }
             .firstOrNull { it.text("id") == id }
         rememberFeedOrigin(source)
+        setProfileTimeline(null)
         clearPost()
         openedPostId = id
         val cached = app.cachedHomeDetail("post:$id")
@@ -1843,6 +1847,7 @@ internal class ConnectedScreenState(
 
     fun close() {
         home.close()
+        profileTimeline?.close()
         postFiles.close()
         channelFiles.values.forEach { it.close() }
     }

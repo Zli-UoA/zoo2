@@ -361,6 +361,116 @@ class HomeRefreshStateTest {
     }
 
     @Test
+    fun profilePagesKeepTheActorAndCursorAcrossRetryAndReopen() = runTest {
+        val actor = "https://example.org/users/alice"
+        val cursors = mutableListOf<String?>()
+        var fail = true
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    assertEquals("social", request.url.parameters["timeline"])
+                    assertEquals(actor, request.url.parameters["author"])
+                    val before = request.url.parameters["before"]
+                    cursors += before
+                    when {
+                        before == null -> respond(JsonArray((60 downTo 11).map { obj("id" to "$it") }).toString())
+                        fail -> respond("{}", HttpStatusCode.ServiceUnavailable)
+                        else -> respond(JsonArray((10 downTo 1).map { obj("id" to "$it") }).toString())
+                    }
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false), TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, actorId = actor)
+        try {
+            feed.refresh(); runCurrent(); feed.older(); runCurrent()
+            assertTrue(feed.olderError)
+            assertFalse(feed.canLoadOlder)
+            fail = false
+            feed.older(); runCurrent()
+            assertFalse(feed.olderError)
+            assertFalse(feed.hasMore)
+            assertEquals(listOf(null, "11", "11"), cursors)
+            assertEquals((60 downTo 1).map(Int::toString), feed.posts.map(HomeTimeline::key))
+            feed.close()
+            val reopened = HomeTimeline(app, backgroundScope, actorId = actor)
+            reopened.restoreCachedWindow()
+            assertEquals(feed.posts, reopened.posts)
+            assertFalse(reopened.canLoadOlder)
+            reopened.close()
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
+    fun liveProfileRefreshCoalescesViewportWorkAndAllowsRetryingTheTail() = runTest {
+        var olderImported = false
+        var headRequests = 0
+        var viewportRequests = 0
+        var tailProbes = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val ids = when {
+                        request.url.encodedPath.endsWith("/entries") -> {
+                            viewportRequests++
+                            listOf(55)
+                        }
+                        request.url.parameters["before"] == null -> {
+                            headRequests++
+                            (1..50).toList()
+                        }
+                        request.url.parameters["limit"] == "1" -> {
+                            tailProbes++
+                            return@addHandler respond("{}", HttpStatusCode.ServiceUnavailable)
+                        }
+                        else -> when (request.url.parameters["before"]) {
+                            "50" -> (51..60).toList()
+                            "60" -> if (olderImported) listOf(61) else emptyList()
+                            else -> error("Unexpected cursor")
+                        }
+                    }
+                    respond(JsonArray(ids.map { obj("id" to "$it") }).toString())
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false), TestPlatform(), http,
+            backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, actorId = "https://example.org/users/alice")
+        try {
+            feed.requestProfileRefresh(includeHead = true)
+            runCurrent()
+            feed.older()
+            runCurrent()
+            assertFalse(feed.hasMore)
+            feed.viewport(listOf("55"), top = false)
+            feed.requestProfileRefresh(includeHead = false)
+            feed.requestProfileRefresh(includeHead = true)
+            feed.requestProfileRefresh(includeHead = false)
+            olderImported = true
+            advanceTimeBy(4999)
+            runCurrent()
+            assertEquals(1, headRequests)
+            assertEquals(0, tailProbes)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(2, headRequests)
+            assertEquals(1, viewportRequests)
+            assertEquals(1, tailProbes)
+            assertTrue(feed.olderError)
+            assertFalse(feed.error)
+            assertFalse(feed.canLoadOlder)
+            assertEquals("60", feed.posts.last().text("id"))
+            feed.older()
+            runCurrent()
+            assertEquals("61", feed.posts.last().text("id"))
+            assertFalse(feed.olderError)
+            assertFalse(feed.hasMore)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
     fun aCompleteRefreshClearsTheErrorForAnOlderPageThatNoLongerExists() = runTest {
         var headSize = 50
         val http = HttpClient(MockEngine) {
