@@ -88,6 +88,7 @@ android {
 
 dependencies {
     implementation(project(":"))
+    implementation("io.github.webrtc-sdk:android:144.7559.15")
     implementation("io.github.huarangmeng:latex-renderer:1.6.3")
     implementation("dev.snipme:highlights:1.2.0")
     runtimeOnly("io.github.huarangmeng:latex-fonts-katex:1.6.3")
@@ -117,7 +118,7 @@ dependencies {
 val translations by
     tasks.registering(Sync::class) {
         from("../../frontend/src/lib/i18n/locales")
-        into(layout.buildDirectory.dir("generated/assets/locales"))
+        into(layout.buildDirectory.dir("generated/app-assets/locales"))
     }
 
 val emojiCatalogs by tasks.registering(Sync::class) {
@@ -127,10 +128,11 @@ val emojiCatalogs by tasks.registering(Sync::class) {
     from("../../frontend/public/emojibase-data") {
         include("*/data.json", "*/messages.json", "LICENSE")
     }
-    into(layout.buildDirectory.dir("generated/assets/emoji"))
+    into(layout.buildDirectory.dir("generated/app-assets/emoji"))
 }
 
-android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/assets"))
+// Use a separate root so old generated phone WebView assets are skipped on incremental builds.
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/app-assets"))
 
 tasks.named("preBuild") { dependsOn(translations, emojiCatalogs) }
 
@@ -175,7 +177,7 @@ val electricLicense by
         from(project(":electric4k").layout.buildDirectory.dir("upstream")) {
             include("LICENSE", "NOTICE")
         }
-        into(layout.buildDirectory.dir("generated/assets/licenses/electric4k"))
+        into(layout.buildDirectory.dir("generated/app-assets/licenses/electric4k"))
     }
 
 val i18nLicenses by
@@ -189,20 +191,3 @@ val i18nLicenses by
 android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/i18n-licenses"))
 
 tasks.named("preBuild") { dependsOn(electricLicense, i18nLicenses) }
-
-// Bundle the shared WebRTC engine; SIP and credentials stay on the backend.
-// Keep generated phone assets in this module so neither bundler consumes the other output.
-val phoneEngine = layout.buildDirectory.dir("generated/phone-engine")
-val buildAndroidPhone by tasks.registering(Exec::class) {
-    val frontend = rootDir.resolve("../frontend")
-    inputs.files(fileTree(frontend.resolve("src/android-phone")), fileTree(frontend.resolve("src/lib/sip")), fileTree(frontend.resolve("src/lib/call")), frontend.resolve("vite.android-phone.config.ts"), frontend.resolve("scripts/android-phone-smoke.mjs"), frontend.resolve("package.json"), frontend.resolve("pnpm-lock.yaml"))
-    outputs.dir(phoneEngine)
-    workingDir(frontend)
-    commandLine("pnpm", "build:android-phone")
-}
-val androidPhoneAssets by tasks.registering(Sync::class) {
-    dependsOn(buildAndroidPhone)
-    from(phoneEngine) { include("engine.js") }
-    into(layout.buildDirectory.dir("generated/assets/phone"))
-}
-tasks.named("preBuild") { dependsOn(androidPhoneAssets) }

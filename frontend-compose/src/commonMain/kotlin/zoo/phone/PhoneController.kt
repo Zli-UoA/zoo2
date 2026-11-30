@@ -22,6 +22,7 @@ interface PhoneTelecom {
     fun ended(id: String)
     fun speaker(id: String, enabled: Boolean)
 }
+const val SFU_AUDIO_READY = "sfu_audio_ready"
 private val SFU_OPS = setOf("join", "cf/publish", "cf/pull", "cf/answer")
 class PhoneController(
     parent: CoroutineScope,
@@ -324,6 +325,7 @@ class PhoneController(
         }
     }
     private fun signal(channel: String, session: String, epoch: Int, payload: Row) {
+        val advisory = (payload["signal"] as? JsonObject)?.text("type") == SFU_AUDIO_READY
         scope.launch {
             try {
                 var attempt = 0
@@ -333,12 +335,12 @@ class PhoneController(
                     catch (cancel: CancellationException) { throw cancel }
                     catch (failure: Exception) { if (++attempt >= 3 || failure is ApiException && failure.status < 500) throw failure; delay(200L * attempt) }
                 }
-            } catch (timeout: TimeoutCancellationException) { if (epoch == callEpoch) { hangup(); error = true } }
+            } catch (timeout: TimeoutCancellationException) { if (!advisory && epoch == callEpoch) { hangup(); error = true } }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { if (epoch == callEpoch) { hangup(); error = true } }
+            catch (_: Exception) { if (!advisory && epoch == callEpoch) { hangup(); error = true } }
         }
     }
-    /** The WebView engine cannot reach the API itself; only these SFU calls are relayed (docs/calls-sfu.md). */
+    /** The media engine delegates authenticated SFU requests here (docs/calls-sfu.md). */
     private fun sfuRequest(channel: String, session: String, epoch: Int, payload: Row) {
         val id = payload["id"] as? JsonPrimitive ?: return
         val op = payload.text("op")
@@ -354,6 +356,7 @@ class PhoneController(
             // api() の 15 秒の制限は CancellationException の派生なので、先に失敗の返信にする（エンジンの待機を終わらせる）。
             catch (_: TimeoutCancellationException) { obj("id" to id, "ok" to false) }
             catch (cancel: CancellationException) { throw cancel }
+            catch (failure: ApiException) { obj("id" to id, "ok" to false, "status" to failure.status) }
             catch (_: Exception) { obj("id" to id, "ok" to false) }
             if (epoch == callEpoch) runCatching { dm?.command("rtc.sfu.reply", reply) }
         }

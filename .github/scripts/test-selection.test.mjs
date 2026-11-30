@@ -149,7 +149,7 @@ test('shared component schema versions verify TUI', () => {
   const changes = [change('crates/zoo-components/src/lib.rs')];
   assert.deepEqual(selectOtherJobs('pull_request', changes).clients, { tui: true });
   assert.deepEqual(selectOtherJobs('merge_group', changes).clients, { tui: true });
-  assert.equal(selectOtherJobs('pull_request', [change('frontend/src/android-phone/engine.ts')]).storybookPreview, false);
+  assert.equal(selectOtherJobs('pull_request', [change('frontend/src/media-preview-entry.tsx')]).storybookPreview, false);
 });
 
 test('main, unknown configuration, deletions and missing diffs retain all cross-package jobs', () => {
@@ -404,21 +404,21 @@ test('Android push runs viewer verification without publishing an unchanged APK'
   assert.equal(plan('workflow_dispatch').androidRelease, true);
 });
 
-test('Android call tests do not trigger an APK update', () => {
+test('Only Android call implementation changes trigger an APK update', () => {
   const plan = path => selectWorkflowPlan('push', 'ci-android', [change(path)]);
 
   for (const path of [
-    'frontend/src/android-phone/dm-media.browser.test.ts',
+    'frontend/src/lib/call/audio-media.browser.test.ts',
     'frontend/src/lib/sip/driver.browser.test.ts',
     'frontend/src/lib/call/sfu/sfu.test.ts',
-    'frontend/scripts/android-phone-smoke.mjs',
+    'frontend-compose/androidApp/src/test/kotlin/zoo/android/phone/NativePhoneMediaTest.kt',
+    'frontend/src/lib/call/rtc-audio.ts',
   ]) {
     assert.equal(plan(path).androidRelease, false, path);
   }
 
   for (const path of [
-    'frontend/src/android-phone/engine.ts',
-    'frontend/src/lib/call/rtc-audio.ts',
+    'frontend-compose/androidApp/src/main/kotlin/zoo/android/phone/NativePhoneMedia.kt',
   ]) {
     assert.equal(plan(path).androidRelease, true, path);
   }
