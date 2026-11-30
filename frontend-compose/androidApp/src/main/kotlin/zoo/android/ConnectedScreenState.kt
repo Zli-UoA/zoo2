@@ -19,13 +19,22 @@ import zoo.*
 import zoo.android.ui.*
 import zoo.phone.PhoneController
 
-internal fun TopPage.path(search: GlobalSearchController): String = when (this) {
+internal fun TopPage.path(search: GlobalSearchController? = null): String = when (this) {
     TopPage.Home -> "/home"
     TopPage.Channels -> "/"
-    TopPage.Search -> globalSearchPath(search.query, search.type, search.filters)
+    TopPage.Search -> globalSearchPath(search?.query.orEmpty(), search?.type ?: GlobalSearchType.All, search?.filters ?: GlobalSearchFilters())
     TopPage.Notifications -> "/notifications"
     TopPage.Bubble -> "/bubble"
     TopPage.Settings -> "/settings"
+}
+
+internal fun topPage(path: String): TopPage = when (path.substringBefore('?').substringBefore('#')) {
+    "/home" -> TopPage.Home
+    "/search" -> TopPage.Search
+    "/notifications" -> TopPage.Notifications
+    "/bubble" -> TopPage.Bubble
+    "/settings" -> TopPage.Settings
+    else -> TopPage.Channels
 }
 
 internal class ConnectedScreenState(

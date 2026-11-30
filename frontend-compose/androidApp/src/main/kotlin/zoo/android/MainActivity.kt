@@ -32,7 +32,6 @@ import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.DialogAction
 import zoo.android.ui.UiIcon
-import zoo.android.ui.TopPage
 import zoo.android.update.UpdatePreferences
 import zoo.android.update.UpdateScheduler
 
@@ -227,10 +226,8 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AndroidApp() {
         var active by remember { mutableStateOf<RunningSession?>(null) }
-        var startupPages by rememberSaveable { mutableStateOf(arrayListOf(TopPage.Home.name)) }
-        BackHandler(active == null && startupPages.size > 1) {
-            startupPages = ArrayList(startupPages.dropLast(1))
-        }
+        val navigation = rememberSaveable(saver = NavigationHistory.Saver) { NavigationHistory() }
+        BackHandler(active == null && navigation.canGoBack) { navigation.back() }
         var loggingOut by remember { mutableStateOf(false) }
         val systemDark = isSystemInDarkTheme()
         val prefs = remember { getSharedPreferences("preferences", MODE_PRIVATE) }
@@ -292,7 +289,7 @@ class MainActivity : ComponentActivity() {
 
         suspend fun connect(connection: LoginConnection, saved: SavedLogin?, stage: (LoginStage) -> Unit) {
             active = openSession(
-                connection, loginStore, systemDark, saved, stage,
+                connection, loginStore, systemDark, saved, navigation, stage,
                 onExpired = { expiredAuth ->
                     scope.launch {
                         val running = active
@@ -300,6 +297,7 @@ class MainActivity : ComponentActivity() {
                         if (running != null && running.auth === expiredAuth) {
                             startupHome = null
                             startupAccount = null
+                            navigation.reset(topPage(navigation.current.path).path())
                             homeScroll.clear()
                             active = null
                             canRestore = false
@@ -323,6 +321,7 @@ class MainActivity : ComponentActivity() {
                             } finally {
                                 startupHome = null
                                 startupAccount = null
+                                navigation.reset(topPage(navigation.current.path).path())
                                 homeScroll.clear()
                                 active = null
                                 canRestore = false
@@ -331,11 +330,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 },
-            ).also { running ->
-                if (startupPages.size > 1) running.platform.restoreNavigation(
-                    startupPages.drop(1).map { TopPage.valueOf(it).path(running.session.globalSearch) },
-                )
-            }
+            ).also { it.platform.applyCurrentNavigation() }
         }
 
         val cachedHomeAccount = startupAccount
@@ -357,7 +352,10 @@ class MainActivity : ComponentActivity() {
             try {
                 val saved = withContext(Dispatchers.IO) { loginStore.load() }
                 val account = saved?.let { login -> login.userId.takeIf(String::isNotBlank)?.let { ShareAccount(login.connection.base, it) } }
-                if (startupAccount != account) startupHome = null
+                if (startupAccount != account) {
+                    startupHome = null
+                    if (startupAccount != null) navigation.reset(topPage(navigation.current.path).path())
+                }
                 startupAccount = account
                 if (saved == null) PushBinding(this@MainActivity).forgetAll()
                 else connect(saved.connection, saved) { stages.add(it) }
@@ -373,6 +371,7 @@ class MainActivity : ComponentActivity() {
                 if (!canRestore) {
                     startupHome = null
                     startupAccount = null
+                    navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
                 }
                 if (active == null) pendingDestination = null
@@ -405,8 +404,12 @@ class MainActivity : ComponentActivity() {
             }
             SignInRoute(
                 dark, language, restoring, startupHome,
-                selectedPage = TopPage.valueOf(startupPages.last()),
-                selectPage = { if (it.name != startupPages.last()) startupPages = ArrayList(startupPages + it.name) },
+                selectedPage = topPage(navigation.current.path),
+                selectPage = { navigation.navigate(it.path()) },
+                channelId = navigation.current.path.takeIf { it.startsWith("/channels/") }
+                    ?.substringBefore('?')?.substringAfter("/channels/")?.decodeURLPart(),
+                openChannel = { navigation.navigate("/channels/${it.encodeURLParameter()}") },
+                closeChannel = { navigation.back() },
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupAccount = startupAccount,
@@ -429,6 +432,7 @@ class MainActivity : ComponentActivity() {
                     restoreDiagnostics = ""
                     startupHome = null
                     startupAccount = null
+                    navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
                     pendingDestination = null
                     canRestore = false
@@ -545,6 +549,7 @@ class MainActivity : ComponentActivity() {
         loginStore: AndroidLoginStore,
         systemDark: Boolean,
         saved: SavedLogin?,
+        navigation: NavigationHistory,
         stage: (LoginStage) -> Unit,
         onExpired: (DeviceAuth) -> Unit,
         logout: () -> Unit,
@@ -613,7 +618,7 @@ class MainActivity : ComponentActivity() {
             stage(LoginStage.Session)
             val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             val platform = AndroidPlatform(
-                this, http, auth, connection.base, me.text("id"), logout, ::chooseFiles, recentPhotos, ::requestRecentPhotos, ::confirmUnbackedKeys, ::saveFile,
+                this, http, auth, connection.base, me.text("id"), logout, ::chooseFiles, recentPhotos, ::requestRecentPhotos, ::confirmUnbackedKeys, ::saveFile, navigation,
             )
             platform.systemDark(systemDark)
             platform.visible(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))

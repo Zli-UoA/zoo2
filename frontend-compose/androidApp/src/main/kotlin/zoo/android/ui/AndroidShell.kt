@@ -100,7 +100,7 @@ internal fun StartupNavigation(
 ) {
     CompositionLocalProvider(LocalAndroidTranslation provides label) {
         AndroidShell(page, dark, onSelect, language) { colors ->
-            if (page != null && page != TopPage.Home) PageHeader(androidLabel(page.translationKey, page.title), colors)
+            if (page != null && page !in setOf(TopPage.Home, TopPage.Channels, TopPage.Notifications)) PageHeader(androidLabel(page.translationKey, page.title), colors)
             content(colors)
         }
     }

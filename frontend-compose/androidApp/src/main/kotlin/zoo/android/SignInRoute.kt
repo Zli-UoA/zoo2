@@ -22,6 +22,8 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import zoo.array
@@ -42,6 +44,9 @@ internal fun SignInRoute(
     startupHome: SavedHome?,
     selectedPage: TopPage,
     selectPage: (TopPage) -> Unit,
+    channelId: String?,
+    openChannel: (String) -> Unit,
+    closeChannel: () -> Unit,
     error: String,
     homeScroll: HomeScrollState,
     startupAccount: ShareAccount?,
@@ -129,7 +134,7 @@ internal fun SignInRoute(
         runCatching { readAndroidDictionary(context, language) }.getOrDefault(zoo.obj())
     }
     StartupNavigation(
-        page = selectedPage.takeUnless { editing && !busy },
+        page = selectedPage.takeUnless { (editing && !busy) || channelId != null },
         dark = dark, language = language,
         onSelect = selectPage,
         label = { key, args -> translateDictionary(dictionary, language, key, args.toMap()) },
@@ -189,7 +194,32 @@ internal fun SignInRoute(
                     }
                 }
             }
-            if (selectedPage != TopPage.Home) {
+            if (selectedPage == TopPage.Channels) {
+                key(startupAccount) {
+                    CachedChannels(
+                        startupAccount, channelId, openChannel, closeChannel,
+                        language = language, colors = colors, loadImage = loadCachedImage,
+                        sessionActions = sessionActions,
+                    )
+                }
+            } else if (selectedPage == TopPage.Notifications) {
+                val items by key(startupAccount, language) {
+                    produceState(emptyList<InboxItem>(), context) {
+                        val account = startupAccount ?: return@produceState
+                        value = withContext(Dispatchers.IO) {
+                            AndroidChannelCache(context, account).notifications(language) { key, args ->
+                                translateDictionary(dictionary, language, key, args)
+                            }
+                        }
+                    }
+                }
+                NotificationPage(
+                    items, foreground = false, colors, nextCursor = null,
+                    loadAvatar = { url -> loadCachedImage(TimelineMedia(url, "", TimelineMediaKind.Image, url = url)) },
+                    loadReactions = { emptyList() }, onViewed = {}, onOpen = {}, loadMore = {},
+                    loadFailed = false, retry = {}, respond = { _, _, _ -> }, sessionActions = sessionActions,
+                )
+            } else if (selectedPage != TopPage.Home) {
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                     if (!restoring || selectedPage == TopPage.Settings) sessionActions?.invoke()
                     else Text(androidLabel("auth.restoringPage", "ログイン後に表示されます"), Modifier.padding(16.dp), color = colors.secondary)
@@ -251,6 +281,52 @@ internal fun SignInRoute(
                 },
                 dismissButton = { DialogAction("閉じる", UiIcon.Close) { showDiagnostics = false } },
             )
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.CachedChannels(
+    account: ShareAccount?,
+    channelId: String?,
+    openChannel: (String) -> Unit,
+    closeChannel: () -> Unit,
+    language: String,
+    colors: AndroidColors,
+    loadImage: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
+    sessionActions: (@Composable () -> Unit)?,
+) {
+    val context = LocalContext.current
+    val cache = remember(context, account) { account?.let { AndroidChannelCache(context, it) } }
+    val saved by produceState<CachedChannelList?>(null, cache) {
+        value = withContext(Dispatchers.IO) { cache?.channels() }
+    }
+    val sections = remember(saved, account, language) {
+        if (account == null) emptyList() else saved?.sections(account.userId, language).orEmpty()
+    }
+    if (channelId == null) {
+        ChannelPage(AndroidScreen.Channels(sections), colors, { action ->
+            if (action is AndroidUiAction.OpenChannel) {
+                openChannel(action.id)
+            }
+        }, readOnly = true, sessionActions = sessionActions)
+    } else {
+        val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }
+        val row = selectedChannel?.let { selected -> saved?.channels?.firstOrNull { it.text("id") == selected.id } }
+        val users = saved?.users.orEmpty()
+        val translate = LocalAndroidTranslation.current
+        val initial = remember(channelId, selectedChannel) {
+            AndroidScreen.Conversation(channelId, selectedChannel?.title.orEmpty(), "", emptyList(), InputState())
+        }
+        val conversation by key(channelId, language) {
+            produceState(initial, cache, row, users) {
+                if (cache != null && row != null) value = withContext(Dispatchers.IO) {
+                    cache.conversation(row, selectedChannel.title, users, language) { translate(it, emptyArray()) }
+                }
+            }
+        }
+        CompositionLocalProvider(LocalTimelineImage provides loadImage) {
+            ConversationPage(conversation, colors, {}, back = closeChannel, readOnly = true)
         }
     }
 }

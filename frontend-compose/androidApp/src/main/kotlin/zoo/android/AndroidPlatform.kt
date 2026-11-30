@@ -75,6 +75,7 @@ internal class AndroidPlatform(
      */
     private val confirmUnbackedKeys: suspend (count: Int) -> Boolean,
     val saveFile: suspend (ByteArray, String, String) -> Unit,
+    private val history: NavigationHistory = NavigationHistory(),
 ) : Platform {
     /** E2EE の端末（#359）。ログインしたあとに設定する。 */
     override var messageEncryption: zoo.MessageEncryption? = null
@@ -100,7 +101,7 @@ internal class AndroidPlatform(
         activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
     ) == 0f
 
-    var env by mutableStateOf(Environment(path = "/home", touch = true, oidc = true,
+    var env by mutableStateOf(Environment(path = history.current.path, historyState = history.current.state, touch = true, oidc = true,
         theme = savedTheme,
         locale = androidLanguage(prefs),
         dark = androidDark(savedTheme, (activity.resources.configuration.uiMode and 48) == 32),
@@ -112,7 +113,6 @@ internal class AndroidPlatform(
 
     var onNavigation: ((Environment) -> Unit)? = null
 
-    private val history = NavigationHistory(env.path)
     val navigationRevision: Long get() = history.revision
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private val cacheDirectory = accountCacheDirectory(activity, base, userId)
@@ -212,10 +212,7 @@ internal class AndroidPlatform(
         applyNavigation(history.navigate(path, state))
     }
 
-    fun restoreNavigation(paths: List<String>) {
-        for (path in paths) history.navigate(path)
-        applyNavigation(history.current)
-    }
+    fun applyCurrentNavigation() = applyNavigation(history.current)
 
     private fun applyNavigation(entry: NavigationHistory.Entry) {
         env = env.copy(path = entry.path, historyState = entry.state)
