@@ -1072,14 +1072,14 @@ class AndroidSamplesTest {
         for (night in listOf(false, true)) {
             ui.runOnIdle { dark = night; channelId = "general" }
             val theme = if (night) "dark" else "light"
-            val selector = ui.onNodeWithText("：#雑談", substring = true)
+            val selector = ui.onNodeWithText("雑談")
             selector.assertIsDisplayed()
             capture("post-compose-channel-$theme")
             selector.performClick()
             ui.onNodeWithText("#イベント").assertIsDisplayed()
             captureMenu("post-compose-channel-menu-$theme")
             ui.onNodeWithText("#イベント").performClick()
-            ui.onNodeWithText("：#イベント", substring = true).assertIsDisplayed()
+            ui.onNodeWithText("イベント").assertIsDisplayed()
         }
     }
 

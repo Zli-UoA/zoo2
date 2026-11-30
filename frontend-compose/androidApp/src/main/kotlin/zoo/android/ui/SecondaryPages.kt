@@ -319,14 +319,18 @@ private fun PostChannelSelector(
     val none = androidLabel("home.noChannel", "紐づけなし")
     val selected = screen.channels.firstOrNull { it.id == screen.channelId }
     val value = when {
-        selected != null -> "#${selected.title}"
+        selected != null -> selected.title
         screen.channelPending -> androidLabel("home.loading", "読み込み中")
         else -> none
     }
     Box(Modifier.padding(horizontal = 16.dp)) {
-        TextAction("$label：$value", colors, style = TextActionStyle.Plain, icon = UiIcon.Channels) {
-            expanded = true
-        }
+        TextAction(
+            value,
+            colors,
+            style = TextActionStyle.Plain,
+            modifier = Modifier.semantics { contentDescription = "$label：$value" },
+            icon = UiIcon.Channels,
+        ) { expanded = true }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
             Column(Modifier.selectableGroup()) {
                 MenuOption(none, colors, chosen = selected == null && !screen.channelPending) {
