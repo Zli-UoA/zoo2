@@ -67,7 +67,7 @@ internal class PushBinding(private val context: Context) {
         context.cacheDir.resolve("push-images").deleteRecursively()
         if (prefs.getString("base", null) == base && prefs.getString("user", null) == user) {
             prefs.getString("binding", null)?.let {
-                check(prefs.edit().putBoolean("telecomAvailable", telecomAvailable).commit())
+                check(prefs.edit().putBoolean("telecomAvailable", telecomAvailable).remove("dmCalls").commit())
                 if (!telecomAvailable) {
                     val manager = context.getSystemService(NotificationManager::class.java)
                     manager.activeNotifications.filter { it.tag?.startsWith("zoo:$user:call:") == true }
@@ -89,7 +89,10 @@ internal class PushBinding(private val context: Context) {
             prefs.getString("binding", null) == binding && prefs.getString("user", null) == user
     }
 
-    fun telecomAvailable(): Boolean = prefs.getBoolean("telecomAvailable", false)
+    fun telecomAvailable(): Boolean {
+        // A push may arrive after an app update, before Telecom has been registered again.
+        return prefs.getBoolean("telecomAvailable", prefs.getBoolean("dmCalls", false))
+    }
 
     fun phoneLocale(): String? = prefs.getString("locale", null)
 

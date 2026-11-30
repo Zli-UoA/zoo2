@@ -185,6 +185,24 @@ class AndroidPushTest {
         assertTrue(manager.activeNotifications.isEmpty())
     }
 
+    @Test fun existingCallOptInSurvivesAnUpdateBeforeTheFirstLaunch() {
+        val store = PushBinding(context)
+        val binding = store.bind("https://zoo.example", user)
+        val prefs = context.getSharedPreferences("push-binding", Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().remove("telecomAvailable").putBoolean("dmCalls", true).commit())
+        val payload = data(binding) + mapOf(
+            "notificationType" to "call_invite", "inviteId" to id,
+            "expiresAt" to (System.currentTimeMillis() / 1000L + 25).toString(),
+        )
+
+        showPushNotification(context, payload)
+        assertEquals(1, manager.activeNotifications.size)
+        assertEquals(binding, store.bind("https://zoo.example", user, telecomAvailable = false))
+        assertFalse(prefs.contains("dmCalls"))
+        showPushNotification(context, payload)
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
+
     @Test fun deviceWithoutTelecomStillReceivesOrdinaryNotifications() {
         val store = PushBinding(context)
         val binding = store.bind("https://zoo.example", user, telecomAvailable = true)
