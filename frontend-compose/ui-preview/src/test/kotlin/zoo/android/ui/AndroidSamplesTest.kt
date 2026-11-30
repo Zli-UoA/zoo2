@@ -609,8 +609,10 @@ class AndroidSamplesTest {
                 if (name == "call-active") {
                     ui.onNodeWithText("ミュート").assertIsOff()
                     ui.onNodeWithText("スピーカー").assertIsOff()
-                    ui.onNodeWithContentDescription("通話画面をしまう").assertHasClickAction()
-                    ui.onNodeWithContentDescription("通話を小窓で表示").assertHasClickAction()
+                    ui.onNodeWithContentDescription("その他の操作").performClick()
+                    ui.onNodeWithText("通話画面をしまう").assertHasClickAction()
+                    ui.onNodeWithText("通話を小窓で表示").performClick()
+                    ui.runOnIdle { assertEquals(AndroidUiAction.FloatCall, actions.last()) }
                 }
                 if (example is AndroidScreen.Call) {
                     if (example.active) ui.mainClock.advanceTimeBy(150)
@@ -1775,19 +1777,33 @@ class AndroidSamplesTest {
                 dispatch = { selection = it })
         }
         ui.onNodeWithText("2人が参加中").assertIsDisplayed()
+        ui.onNodeWithText("通信状況").assertDoesNotExist()
+        ui.onNodeWithText("メンバーを招待").assertDoesNotExist()
+        ui.onNodeWithText("ミュート").assertIsDisplayed()
+        ui.onNodeWithText("スピーカー").assertIsDisplayed()
+        ui.onNodeWithText("通話を終了").assertIsDisplayed()
         capture("channel-call-light")
+        ui.onNodeWithContentDescription("その他の操作").performClick()
+        captureMenu("channel-call-menu-light")
         ui.onNodeWithText("通信状況").performClick()
         ui.onNodeWithText("通話サーバー").assertIsDisplayed()
         ui.onNodeWithText("はる").assertIsDisplayed()
         ui.onNodeWithText("接続済み · ミュート中").assertIsDisplayed()
         capture("channel-call-connection-light", bottomDialog = true)
         ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.onNodeWithContentDescription("その他の操作").performClick()
         ui.onNodeWithText("メンバーを招待").performClick()
         ui.onNodeWithText("あき").performClick()
         ui.runOnIdle { assertEquals(AndroidUiAction.InviteToCall("aki"), selection) }
         capture("channel-call-invite-light", bottomDialog = true)
         ui.onNodeWithContentDescription("閉じる").performClick()
-        ui.runOnIdle { channel = false }
+        ui.onNodeWithContentDescription("その他の操作").performClick()
+        ui.onNodeWithText("通話画面をしまう").performClick()
+        ui.runOnIdle {
+            assertEquals(AndroidUiAction.MinimizeCall, selection)
+            channel = false
+        }
+        ui.onNodeWithContentDescription("その他の操作").performClick()
         ui.onNodeWithText("メンバーを招待").assertDoesNotExist()
         ui.onNodeWithText("通信状況").performClick()
         ui.onNodeWithText("通話サーバー").assertIsDisplayed()

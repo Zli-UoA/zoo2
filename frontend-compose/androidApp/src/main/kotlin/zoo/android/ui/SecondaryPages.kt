@@ -258,6 +258,7 @@ internal fun BrandPage(
     detailWeight: FontWeight = AndroidWeights.body,
     compact: Boolean = false,
     badge: @Composable () -> Unit = { ZooBadge(colors, Modifier.size(88.dp)) },
+    headerAction: (@Composable () -> Unit)? = null,
     actions: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
@@ -266,6 +267,7 @@ internal fun BrandPage(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (headerAction != null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { headerAction() }
         if (!compact) {
             Spacer(Modifier.weight(2f))
             badge()
