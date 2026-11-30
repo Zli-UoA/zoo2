@@ -1,4 +1,8 @@
 {
+  "tweetEmbed": {
+    "open": "Open tweet",
+    "unavailable": "Could not display the embedded tweet."
+  },
   "a11y": {
     "skipToContent": "Skip to content"
   },

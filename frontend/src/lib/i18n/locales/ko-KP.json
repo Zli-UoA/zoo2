@@ -1,4 +1,8 @@
 {
+  "tweetEmbed": {
+    "open": "트위트 열기",
+    "unavailable": "삽입된 트위트를 표시할 수 없습니다."
+  },
   "a11y": {
     "skipToContent": "본문으로 건너뛰기"
   },
