@@ -77,6 +77,7 @@ internal class AndroidPhoneHost(
                     connection?.setActive()
                     pendingMute?.let { mute -> pendingMute = null; controller.mute(mute) }
                 }
+                updateInviteSubscription()
                 service?.refresh()
             }
         }
@@ -192,27 +193,31 @@ internal class AndroidPhoneHost(
     }
 
     private fun updateInviteSubscription() {
-        if (!controller.dmWaiting && ringback == null) {
+        if (!controller.dmWaiting && ringback == null && controller.call?.kind != "channel") {
             invites?.cancel(); invites = null; inviteTable?.close(); inviteTable = null
         } else if (inviteTable == null) {
             val table = SyncedTable("call_invites", app.config, app.platform, http, app.scope, persist = false)
             inviteTable = table
             invites = app.scope.launch {
                 val inviteRows = table.synchronizedRows.filterNotNull().onEach(::updateRingbackInvites)
-                val dmRows = combine(inviteRows, app.repo.channels.replicatedRows, app.repo.users.replicatedRows) { rows, channels, users ->
-                    val dmIds = channels.filter { it.flag("is_dm") }.map { it.text("id") }.toSet()
-                    rows.filter { it.text("channel_id") in dmIds }.map { row ->
+                val callRows = combine(inviteRows, app.repo.channels.replicatedRows, app.repo.users.replicatedRows) { rows, channels, users ->
+                    rows.mapNotNull { row ->
+                        val channel = channels.find { it.text("id") == row.text("channel_id") } ?: return@mapNotNull null
                         val user = users.find { it.text("id") == row.text("inviter_id") }
-                        kotlinx.serialization.json.JsonObject(row + ("inviter_name" to kotlinx.serialization.json.JsonPrimitive(user?.text("display_name").orEmpty().ifBlank { "Zoo" })))
+                        val dm = channel.flag("is_dm")
+                        kotlinx.serialization.json.JsonObject(row + obj(
+                            "inviter_name" to user?.text("display_name").orEmpty().ifBlank { user?.text("user_name").orEmpty() },
+                            "call_kind" to if (dm) "dm" else "channel",
+                            "channel_label" to if (dm) "" else channel.text("channel_name"),
+                        ))
                     }
                 }
-                combine(dmRows, pushedInvite, inviteEvaluation) { rows, selection, _ -> rows to selection }
+                combine(callRows, pushedInvite, inviteEvaluation) { rows, selection, _ -> rows to selection }
                     .collect { (rows, selection) ->
-                        if (!controller.dmWaiting) return@collect
-                        currentInviteRows = rows
+                        if (controller.dmWaiting) currentInviteRows = rows
                         val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
                         val target = selection?.invite?.takeIf {
-                            it.remainingMillis() > 0 && !pushBinding.dmInviteEnded(it.id)
+                            controller.dmWaiting && it.remainingMillis() > 0 && !pushBinding.dmInviteEnded(it.id)
                         }?.id
                         if (target != null && selection?.answer == false) {
                             val row = rows.firstOrNull {
@@ -334,7 +339,7 @@ internal class AndroidPhoneHost(
         val call = controller.call ?: return true
         present()
         if (intent.action == "zoo.phone.ANSWER") controller.answer()
-        app.navigate(if (call.kind == "dm") "/channels/${call.target.encodeURLPathPart()}" else "/settings?tab=sip")
+        app.navigate(if (call.kind != "sip") "/channels/${call.target.encodeURLPathPart()}" else "/settings?tab=sip")
         return true
     }
     fun serviceDestroyed(instance: PhoneService) {

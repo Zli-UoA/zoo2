@@ -71,7 +71,7 @@ class PhonePictureInPictureActivity : ComponentActivity() {
             BoxWithConstraints(Modifier.fillMaxSize().background(colors.background), contentAlignment = Alignment.Center) {
                 if (inPictureInPicture) {
                     CallPortrait(AndroidScreen.Call(call.label, incoming = false, active = true, avatar = avatar,
-                        hasUser = call.kind == "dm"), colors, minOf(maxWidth, maxHeight) * .64f)
+                        hasUser = call.kind == "dm", channelRoom = call.kind == "channel"), colors, minOf(maxWidth, maxHeight) * .64f)
                 } else Column(
                     Modifier.safeDrawingPadding().padding(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

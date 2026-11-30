@@ -103,9 +103,12 @@ internal class NativePhoneMedia(
         }
     }
 
+    private var keepRoomOpen = false
+
     private suspend fun start(payload: Row) {
         check(factory == null && mayCapture())
         session = payload.text("session_id")
+        keepRoomOpen = payload.flag("keep_room_open")
         peerUserId = payload.text("peer_user_id")
         require(session.isNotEmpty())
         configuration = PeerConnection.RTCConfiguration(phoneIceServers(payload["ice_servers"] as? JsonArray)).apply {
@@ -185,6 +188,7 @@ internal class NativePhoneMedia(
                 main.post {
                     if (closed) return@post
                     val peer = peers[id] ?: return@post
+                    if (!peer.sfuReceiveReady) reportPeerState(id, state.name.lowercase())
                     when (state) {
                         PeerConnection.PeerConnectionState.CONNECTED -> {
                             if (peer.quality == null) peer.quality = monitorQuality(peer)
@@ -194,7 +198,7 @@ internal class NativePhoneMedia(
                                 watchRemoteAudio()
                             }
                         }
-                        PeerConnection.PeerConnectionState.FAILED -> if (sfu == null) event("failed", obj())
+                        PeerConnection.PeerConnectionState.FAILED -> if (sfu == null && !keepRoomOpen) event("failed", obj())
                         else -> Unit
                     }
                 }
@@ -249,7 +253,7 @@ internal class NativePhoneMedia(
                 members.remove(id)
                 peers.remove(id)?.let(::closePeer)
                 early.remove(id)
-                if (hadRemote && members.isEmpty()) event("ended", obj())
+                if (!keepRoomOpen && hadRemote && members.isEmpty()) event("ended", obj())
             }
             "signal" -> {
                 val id = data.text("from_session_id")
@@ -296,6 +300,9 @@ internal class NativePhoneMedia(
             return
         }
         sfuReconnected = true
+        for (id in members.keys) {
+            reportPeerState(id, peers[id]?.connection?.connectionState()?.name?.lowercase() ?: "connecting")
+        }
         // Mesh peers that have not completed the handoff can still provide audio.
         for (peer in peers.values) {
             if (!peer.sfuReceiveReady) continue
@@ -311,7 +318,12 @@ internal class NativePhoneMedia(
         }
     }
 
+    private fun reportPeerState(id: String, state: String) {
+        if (id in members) event("peer_state", obj("session_id" to id, "state" to state))
+    }
+
     private fun switchPeerPlaybackToSfu(id: String) {
+        reportPeerState(id, "connected")
         val peer = peers[id] ?: return
         if (peer.sfuReceiveReady) return
         peer.sfuReceiveReady = true

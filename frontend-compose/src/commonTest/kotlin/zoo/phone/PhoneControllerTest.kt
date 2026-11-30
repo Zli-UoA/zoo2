@@ -82,6 +82,50 @@ class PhoneControllerTest {
         }, prepare = { check(permission) }, waiting = { native.add("waiting:$it") }, uuid = { "id-${++number}" }, heartbeatClock = scheduler.timeSource)
         fun invitation() = obj("id" to "invite", "channel_id" to "dm", "invitee_id" to "alice", "inviter_name" to "Bob", "status" to "pending", "expires_at" to "2030-01-01T00:00:30Z")
     }
+    @Test fun channelRoomRemainsActiveWhileAloneAndUpdatesParticipantConnection() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        assertEquals(listOf("outgoing:channel"), f.native)
+        val local = obj("session_id" to "id-2", "user_id" to "alice")
+        val remote = obj("session_id" to "other", "user_id" to "bob")
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(local, remote)), "max_participants" to 6))
+        assertTrue(f.payloads.first().flag("keep_room_open"))
+        assertTrue(f.controller.roomConnected)
+        assertEquals("active", f.controller.call?.status)
+        assertEquals(listOf(remote), f.controller.remoteParticipants)
+        f.events.getValue("channel")("peer_state", obj("session_id" to "other", "state" to "connected"))
+        assertEquals("connected", f.controller.peerStates["other"])
+        f.streamEvent!!("participant_left", obj("session_id" to "other"))
+        advanceTimeBy(46_000); runCurrent()
+        assertTrue(f.controller.remoteParticipants.isEmpty())
+        assertTrue(f.controller.peerStates.isEmpty())
+        assertEquals("active", f.controller.call?.status)
+        assertEquals(5, f.controller.inviteSlots)
+        f.controller.hangup()
+        runCurrent()
+        assertTrue("POST /api/channels/general/call/leave" in f.requests)
+        assertFalse(f.controller.roomConnected)
+        f.controller.close()
+    }
+
+    @Test fun channelInvitationIsAnsweredThroughTheExistingTelecomAndAcceptFlow() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.restoreDmWaiting()
+        f.controller.invites(listOf(JsonObject(f.invitation() + obj(
+            "call_kind" to "channel", "channel_id" to "general", "channel_label" to "General",
+        ))), "alice", 1893456000000)
+        assertEquals("incoming:channel", f.native.last())
+        assertNull(f.streamEvent)
+        f.pendingAccept = CompletableDeferred(obj("ok" to true, "channel_id" to "general"))
+        f.controller.answer()
+        runCurrent()
+        assertTrue("POST /api/call-invites/invite/accept" in f.requests)
+        assertNotNull(f.streamEvent)
+        assertEquals("General", f.controller.call?.label)
+        f.controller.close()
+    }
+
     @Test fun registrationDoesNotPlaceANativeCallAndExplicitDialRechecksMembership() = runTest {
         val f = Fixture(backgroundScope); f.controller.refresh(); runCurrent(); f.controller.connectSip("home"); runCurrent()
         assertEquals("ready", f.controller.registration.status); assertFalse(f.controller.lines.toString().contains("dummy"))

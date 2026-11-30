@@ -1111,7 +1111,7 @@ internal class ConnectedScreenState(
             SettingsEntry.Destination("logout", "ログアウト"))),
         SettingsGroup("通話", buildList {
             add(SettingsEntry.Destination("sip", app.t("sip.title")))
-            add(SettingsEntry.Toggle("dm-calls", "DMの着信を受ける", phone.dmWaiting))
+            add(SettingsEntry.Toggle("dm-calls", app.t("androidPhone.receiveDm"), phone.dmWaiting))
             if (phone.dmWaitingError) add(SettingsEntry.Information("dm-call-error", app.t("androidPhone.callError")))
             if (fullScreenAllowed != null) {
                 add(SettingsEntry.Destination("incoming-screen", app.t("androidPhone.incomingScreenSettings"), if (fullScreenAllowed) "許可" else "許可が必要"))
@@ -1433,8 +1433,12 @@ internal class ConnectedScreenState(
             AndroidUiAction.HangUp -> phone.hangup()
             AndroidUiAction.MuteCall -> phone.mute()
             AndroidUiAction.SpeakerCall -> phone.speaker()
-            AndroidUiAction.StartCall -> if (channel != null && channel.flag("is_dm")) {
-                phone.callDm(channelId, callPeerName.orEmpty().ifBlank { channel.text("channel_name") }, callPeerId)
+            is AndroidUiAction.InviteToCall -> phone.inviteToChannelCall(action.userId)
+            is AndroidUiAction.CancelCallInvite -> phone.cancelChannelInvite(action.id)
+            AndroidUiAction.StartCall -> if (channel != null && !channel.present("archive_at") && app.env.online) {
+                val name = channel.text("channel_name")
+                if (channel.flag("is_dm")) phone.callDm(channelId, callPeerName.orEmpty().ifBlank { name }, callPeerId)
+                else phone.callChannel(channelId, name)
             }
             AndroidUiAction.SignIn, AndroidUiAction.Back -> Unit
         }

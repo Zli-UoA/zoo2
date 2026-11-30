@@ -1759,6 +1759,40 @@ class AndroidSamplesTest {
         field.assertIsNotEnabled()
     }
 
+    @Test
+    fun capturesChannelCallAndSharedConnectionSheet() {
+        var channel by mutableStateOf(true)
+        var selection by mutableStateOf<AndroidUiAction?>(null)
+        ui.setContent {
+            val call = AndroidScreen.Call(
+                if (channel) "雑談" else "はる", incoming = false, active = true, minimize = true,
+                participantCount = 2.takeIf { channel }, channelRoom = channel,
+                connection = CallConnection(true, listOf(CallPeer("はる", "connected"))),
+                invites = CallInvites(listOf(CallInviteOption("aki", "あき")), emptyList(), 4, false, false)
+                    .takeIf { channel },
+            )
+            CallPage(call, AndroidColors(dark = !channel), motion = false, remoteAudioLevel = { 0f },
+                dispatch = { selection = it })
+        }
+        ui.onNodeWithText("2人が参加中").assertIsDisplayed()
+        capture("channel-call-light")
+        ui.onNodeWithText("通信状況").performClick()
+        ui.onNodeWithText("通話サーバー").assertIsDisplayed()
+        ui.onNodeWithText("はる").assertIsDisplayed()
+        capture("channel-call-connection-light", bottomDialog = true)
+        ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.onNodeWithText("メンバーを招待").performClick()
+        ui.onNodeWithText("あき").performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.InviteToCall("aki"), selection) }
+        capture("channel-call-invite-light", bottomDialog = true)
+        ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.runOnIdle { channel = false }
+        ui.onNodeWithText("メンバーを招待").assertDoesNotExist()
+        ui.onNodeWithText("通信状況").performClick()
+        ui.onNodeWithText("通話サーバー").assertIsDisplayed()
+        capture("dm-call-connection-dark", bottomDialog = true)
+    }
+
     private fun captureMenu(name: String) {
         ui.runOnIdle {
             val popup = android.view.inspector.WindowInspector.getGlobalWindowViews().last { it.javaClass.simpleName == "PopupLayout" }

@@ -119,7 +119,7 @@ internal fun showIncomingCall(context: Context, host: AndroidPhoneHost, call: Ph
     val endAction = action(host.app.t("sip.hangup"), end)
     val builder = callNotification(context, host, call, INCOMING_CHANNEL)
     incomingPresentation(context, builder, tag, call.id, answer, end, endAction.title.toString(),
-        callerName = call.label.takeIf { call.kind == "dm" }, nativeSession = host.token)
+        callerName = call.label.takeIf { call.kind != "sip" }, nativeSession = host.token)
     if (Build.VERSION.SDK_INT >= 31) {
         builder.setStyle(Notification.CallStyle.forIncomingCall(person(call), end, answer))
     } else builder.setActions(answerAction, endAction)

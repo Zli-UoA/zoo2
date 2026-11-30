@@ -438,17 +438,45 @@ internal fun ConnectedScreens(
     val callChannelId = call?.target ?: channelId
     val dmPeer = memberships.filter { it.text("channel_id") == callChannelId && it.text("user_id") != session.config.userId }
         .map { it.text("user_id") }.distinct().singleOrNull()
-    val callUserId = if (call?.kind == "dm") call.peerUserId ?: dmPeer else null
+    val callUserId = when {
+        call?.kind == "dm" -> call.peerUserId ?: dmPeer
+        call?.status == "incoming" -> call.peerUserId
+        else -> null
+    }
     val caller = usersById[callUserId]
     val callAvatar = rememberCallImage(session, caller?.text("avatar_url"))
     var minimized by remember(call?.id, callPresentation) { mutableStateOf(false) }
     val callScreen = call?.let {
+        val status = if (call.kind == "sip" || call.status == "incoming") null else CallConnection(
+            phone.roomConnected, phone.remoteParticipants.map { participant ->
+                CallPeer(
+                    participant.text("display_name").ifBlank { participant.text("user_name") },
+                    phone.peerStates[participant.text("session_id")],
+                )
+            },
+        )
+        val invites = if (call.kind == "channel" && call.status == "active") {
+            val present = phone.participants.map { it.text("user_id") }.toSet() + session.config.userId
+            val invited = phone.outgoingInvites.map { it.text("invitee_id") }.toSet()
+            val candidates = memberships.asSequence().filter { it.text("channel_id") == call.target }
+                .map { it.text("user_id") }.distinct().filter { it !in present && it !in invited }
+                .mapNotNull { usersById[it] }.filterNot { it.flag("is_bot") || it.flag("is_deactivated") }
+                .map { CallInviteOption(it.text("id"), author(it)) }.toList()
+            CallInvites(candidates, phone.outgoingInvites.map {
+                val user = it.text("invitee_id")
+                CallInviteOption(it.text("id"), usersById[user]?.let(::author).orEmpty().ifBlank { user })
+            }, phone.inviteSlots, phone.busy, phone.inviteError)
+        } else null
         AndroidScreen.Call(
             caller?.let(::author).orEmpty().ifBlank { call.label },
             call.status == "incoming", call.status == "active", call.muted, call.speaker,
             avatar = callAvatar, hasUser = callUserId != null, minimize = !phone.error,
             pictureInPicture = call.status == "active" && openPictureInPicture != null,
             status = session.t("sip.status.${call.status}"),
+            connection = status,
+            invites = invites,
+            participantCount = phone.participants.size.takeIf { call.kind == "channel" && call.status == "active" },
+            channelRoom = call.kind == "channel",
         )
     }
     val showFullCall = callScreen != null && (!minimized || callScreen.incoming || phone.error)
@@ -720,7 +748,8 @@ internal fun ConnectedScreens(
         channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), channel.text("channel_name"), channel.text("description"),
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
                 users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } }).copy(notices = recipientLines),
-            canCall = channel.flag("is_dm") && member && !encrypted,
+            canCall = !channel.present("archive_at") && env.online && call == null && !encrypted &&
+                (!channel.flag("is_dm") || member),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
             focusRequest = if (viewingUnreadWindow) "unread:$unreadWindowVisit" else focusRequest,
             historicalWindow = viewingUnreadWindow,
@@ -1014,7 +1043,7 @@ internal fun ConnectedScreens(
     if (phone.error) {
         AlertDialog(
             onDismissRequest = phone::clearError,
-            title = { Text(session.t("androidPhone.callError")) },
+            title = { Text(session.t(if (phone.roomFull) "call.full" else "androidPhone.callError")) },
             confirmButton = { DialogAction(session.t("common.close"), UiIcon.Close, click = phone::clearError) },
         )
     }
