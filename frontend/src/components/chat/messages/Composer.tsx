@@ -135,6 +135,7 @@ interface ComposerProps {
     sensitiveAttachmentIds?: string[],
   ) => Promise<boolean>;
   /** ファイルをアップロードして添付 ID を返す。未指定なら添付 UI を出さない。 */
+  recordHistory?: boolean;
   onUploadAttachment?: (file: File) => Promise<UploadedAttachment>;
   disabled?: boolean;
   placeholder?: string;
@@ -152,6 +153,7 @@ export function Composer({
   mentionUsers = [],
   mentionMemberIds = new Set(),
   onSend,
+  recordHistory = true,
   onUploadAttachment,
   disabled = false,
   placeholder,
@@ -613,6 +615,7 @@ export function Composer({
       ) : null}
       <ComposerField>
         <ComposerEmojiButton
+          recordHistory={recordHistory}
           className="md:mt-1"
           textareaRef={textareaRef}
           value={value}

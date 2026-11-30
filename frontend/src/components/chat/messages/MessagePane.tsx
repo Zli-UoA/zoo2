@@ -1149,6 +1149,7 @@ export function MessagePane({
                   ) : null}
                 </div>
                 <Composer
+                  recordHistory={!checkingEncryption && !treatAsEncrypted && !!currentChannel}
                   commands={commandSuggestions.commands}
                   onRequestCommands={commandSuggestions.load}
                   mentionUsers={mentionUsers}
@@ -1192,6 +1193,7 @@ export function MessagePane({
 
           {threadPaneRoot ? (
             <ThreadPane
+              recordHistory={!checkingEncryption && !treatAsEncrypted && !!currentChannel}
               commands={commandSuggestions.commands}
               onRequestCommands={commandSuggestions.load}
               targetMessageId={threadTargetMessageId}
