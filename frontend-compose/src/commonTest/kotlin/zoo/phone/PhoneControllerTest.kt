@@ -210,6 +210,31 @@ class PhoneControllerTest {
         assertTrue(f.events.isEmpty()); assertEquals("offline", f.controller.registration.status); assertEquals("home", f.controller.sipConnectionError)
         f.controller.close()
     }
+    @Test fun nativeIncomingFailureDoesNotDeclineTheInviteForOtherDevices() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.startDmWaiting()
+        f.controller.invites(listOf(f.invitation()), "alice", 1893456000000)
+        val call = assertNotNull(f.controller.call)
+        f.controller.nativeFailed(call.id)
+        runCurrent()
+
+        assertNull(f.controller.call)
+        assertTrue(f.controller.error)
+        assertTrue(f.requests.none { it.endsWith("/decline") })
+        assertEquals(listOf("waiting:true", "incoming:dm", "end:${call.id}"), f.native)
+    }
+
+    @Test fun aBusyDeviceDoesNotDeclineTheInviteForOtherDevices() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.startDmWaiting()
+        f.controller.callDm("other-dm", "Carol")
+        f.controller.invites(listOf(f.invitation()), "alice", 1893456000000)
+        runCurrent()
+
+        assertEquals("other-dm", f.controller.call?.target)
+        assertTrue(f.requests.none { it.endsWith("/decline") })
+    }
+
     @Test fun inviteRemovalDuringAcceptDoesNotCancelTheAcceptedCall() = runTest {
         val f = Fixture(backgroundScope)
         f.permission = false
@@ -311,7 +336,7 @@ class PhoneControllerTest {
         assertFalse(f.requests.any { it.endsWith("/accept") })
         ready.completeExceptionally(IllegalStateException("Foreground microphone unavailable")); runCurrent()
         assertFalse(f.requests.any { it.endsWith("/accept") })
-        assertTrue(f.requests.any { it.endsWith("/decline") })
+        assertTrue(f.requests.none { it.endsWith("/decline") })
         assertNull(f.controller.call)
         assertTrue(f.controller.error)
     }

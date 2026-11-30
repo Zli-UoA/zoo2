@@ -226,12 +226,18 @@ class PhoneController(
         if (preferredInviteId != null && call != null) return
         val pending = rows.firstOrNull { (preferredInviteId == null || it.text("id") == preferredInviteId) && it.text("invitee_id") == userId && it.text("status") == "pending" && it.text("id") !in seenInvites && (timestampMillis(it.text("expires_at")) ?: 0L) > now } ?: return
         seenInvites.add(pending.text("id")); if (seenInvites.size > 1000) seenInvites.remove(seenInvites.first())
-        if (call?.let { it.kind != "sip" && it.target == pending.text("channel_id") } == true) return
-        if (call != null) { scope.launch { runCatching { api("/api/call-invites/${pending.text("id").encodeURLPathPart()}/decline", "POST") } }; return }
+        // Being busy on this device does not reject the invitation for the account.
+        if (call != null) return
         val next = PhoneCall(uuid(), pending.text("call_kind").ifBlank { "dm" }, pending.text("channel_id"), pending.text("inviter_name").ifBlank { "Zoo" }, "incoming",
             peerUserId = pending.text("inviter_id").ifBlank { null }, channelLabel = pending.text("channel_label"))
         ++callEpoch; call = next; invite = pending
-        try { telecom.incoming(next) } catch (_: Exception) { hangup(); error = true }
+        try {
+            telecom.incoming(next)
+        } catch (_: Exception) {
+            nativeFailed(next.id)
+            return
+        }
+        if (call?.id != next.id) return
         val epoch = callEpoch
         inviteExpiry = scope.launch { delay(((timestampMillis(pending.text("expires_at")) ?: now) - now).coerceIn(0, 30_000)); if (epoch == callEpoch && call?.status == "incoming" && answeringInvite == null) finishCall() }
     }
@@ -513,9 +519,9 @@ class PhoneController(
         busy = true; clearError()
         scope.launch {
             try { if (epoch == callEpoch) block() }
-            catch (timeout: TimeoutCancellationException) { if (epoch == callEpoch) { if (fatal) hangup(); error = true } }
+            catch (timeout: TimeoutCancellationException) { if (epoch == callEpoch) { if (fatal) finishFailedCall(); error = true } }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { if (epoch == callEpoch) { val sipCall = call?.kind == "sip"; if (fatal) { hangup(); if (sipCall) disconnectSip() }; error = true } }
+            catch (_: Exception) { if (epoch == callEpoch) { val sipCall = call?.kind == "sip"; if (fatal) { finishFailedCall(); if (sipCall) disconnectSip() }; error = true } }
             finally { if (epoch == callEpoch) busy = false }
         }
     }
@@ -567,6 +573,22 @@ class PhoneController(
     fun audioRoute(speaker: Boolean) { call = call?.copy(speaker = speaker) }
     fun dtmf(tone: String) { if (call?.kind != "sip" || call?.status != "active" || !Regex("[0-9*#]").matches(tone)) return; operation(callEpoch, fatal = false) { sip?.command("phone.dtmf", obj("tone" to tone)) } }
     fun clearError() { error = false; roomFull = false }
-    fun nativeFailed(id: String) { if (call?.id == id) { hangup(); error = true } }
-    fun close() { hangup(); disconnectSip(); dmWaiting = false; waiting(false); read?.cancel(); lifetime.cancel(); lines = emptyList(); loaded = false }
+    private fun finishFailedCall() {
+        if (invite != null) finishCall() else hangup()
+    }
+    fun nativeFailed(id: String) {
+        if (call?.id != id) return
+        finishFailedCall()
+        error = true
+    }
+    fun close() {
+        finishFailedCall()
+        disconnectSip()
+        dmWaiting = false
+        waiting(false)
+        read?.cancel()
+        lifetime.cancel()
+        lines = emptyList()
+        loaded = false
+    }
 }

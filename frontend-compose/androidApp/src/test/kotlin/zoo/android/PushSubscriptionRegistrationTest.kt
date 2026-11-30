@@ -137,6 +137,23 @@ class PushSubscriptionRegistrationTest {
         assertTrue(store.pendingRemovals(base, user).isEmpty())
     }
 
+    @Test fun oldServerRetriesTheUnacknowledgedEndpointWithoutRegisteringADuplicate() = runTest {
+        val store = PushBinding(context)
+        val binding = store.bind(base, user)
+        val ordinary = "fcm:token:$binding"
+        store.deferRemoval(base, user, ordinary)
+        val requests = mutableListOf<Pair<String, String>>()
+        val registration = PushSubscriptionRegistration(store, base, user, binding) { method, endpoint ->
+            requests += method to endpoint
+        }
+
+        registration.refresh("token", supportsDmCalls = true)
+
+        assertEquals(listOf("POST" to ordinary), requests)
+        assertEquals(ordinary, store.endpoint(binding))
+        assertTrue(store.pendingRemovals(base, user).isEmpty())
+    }
+
     @Test fun rotatingATokenRemovesItsOldRegistrationBeforeTheDeviceLimitCheck() = runTest {
         val store = PushBinding(context)
         val binding = store.bind(base, user)

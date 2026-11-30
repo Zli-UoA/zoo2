@@ -174,8 +174,11 @@ internal class PushSubscriptionRegistration(
         val variants = setOf(ordinary, calls)
         val desired = if (supportsDmCalls) calls else ordinary
         // Older servers cannot switch the capability without losing the existing subscription.
-        val endpoint = if (atomicRegistration) desired else store.endpoint(binding)
-            ?.takeIf { it in variants } ?: desired
+        val endpoint = if (atomicRegistration) desired else {
+            store.endpoint(binding)?.takeIf { it in variants }
+                ?: store.pendingRemovals(base, user).firstOrNull { it in variants }
+                ?: desired
+        }
         val registration = endpoint to atomicRegistration
         if (registration == registeredEndpoint) {
             cleanupExcept(variants)
@@ -265,7 +268,8 @@ internal class AndroidPushRegistration(
                 val config = pushConfig ?: app.api.request("/api/push/config") as? Row ?: continue
                 val projectId = config.text("fcmProjectId")
                 if (projectId.isEmpty()) continue
-                pushConfig = config
+                // Keep checking on resume or reconnect until the server can switch endpoints atomically.
+                pushConfig = config.takeIf { it.flag("fcmAtomicRegistration") }
                 if (!notificationsAllowed(context)) continue
                 val firebase = FirebaseApp.initializeApp(context) ?: continue
                 if (projectId != firebase.options.projectId) continue
