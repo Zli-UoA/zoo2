@@ -361,6 +361,48 @@ class HomeRefreshStateTest {
     }
 
     @Test
+    fun profilePagesKeepTheActorAndCursorAcrossRetryAndReopen() = runTest {
+        val actor = "https://example.org/users/alice"
+        val cursors = mutableListOf<String?>()
+        var fail = true
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    assertEquals("social", request.url.parameters["timeline"])
+                    assertEquals(actor, request.url.parameters["author"])
+                    val before = request.url.parameters["before"]
+                    cursors += before
+                    when {
+                        before == null -> respond(JsonArray((60 downTo 11).map { obj("id" to "$it") }).toString())
+                        fail -> respond("{}", HttpStatusCode.ServiceUnavailable)
+                        else -> respond(JsonArray((10 downTo 1).map { obj("id" to "$it") }).toString())
+                    }
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false), TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, actorId = actor)
+        try {
+            feed.refresh(); runCurrent(); feed.older(); runCurrent()
+            assertTrue(feed.olderError)
+            assertFalse(feed.canLoadOlder)
+            fail = false
+            feed.older(); runCurrent()
+            assertFalse(feed.olderError)
+            assertFalse(feed.hasMore)
+            assertEquals(listOf(null, "11", "11"), cursors)
+            assertEquals((60 downTo 1).map(Int::toString), feed.posts.map(HomeTimeline::key))
+            feed.close()
+            val reopened = HomeTimeline(app, backgroundScope, actorId = actor)
+            reopened.restoreCachedWindow()
+            assertEquals(feed.posts, reopened.posts)
+            assertFalse(reopened.canLoadOlder)
+            reopened.close()
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
     fun aCompleteRefreshClearsTheErrorForAnOlderPageThatNoLongerExists() = runTest {
         var headSize = 50
         val http = HttpClient(MockEngine) {

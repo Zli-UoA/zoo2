@@ -75,6 +75,8 @@ class HomeTimeline(
             validatedIds = it.posts.take(50).map(::key).toSet()
         }
     }
+    fun restoreCachedWindow() { restore() }
+
     fun needsRefresh(): Boolean = posts.isEmpty() || kotlin.time.Clock.System.now().toEpochMilliseconds() - checkedAt >= 30_000
     private fun save(index: Int = 0, offset: Int = 0) {
         app.homeTimelines.save(cacheKey, HomeTimelineSnapshot(posts, hasMore, index, offset, checkedAt))
@@ -196,9 +198,8 @@ class HomeTimeline(
                     throw e
                 } catch (cause: Exception) {
                     if (version == generation) {
-                        if (postId != null && (cause as? ApiException)?.status in listOf(403, 404)) {
-                            app.homeTimelines.remove(postId)
-                            posts = emptyList()
+                        if ((postId != null || actorId != null) && (cause as? ApiException)?.status in listOf(403, 404)) {
+                            discardWindow()
                         }
                         error = true
                     }
@@ -273,6 +274,13 @@ class HomeTimeline(
                     }
                 }
             }
+    }
+
+    fun discardWindow() {
+        app.homeTimelines.removeEntry(cacheKey)
+        postId?.let(app.homeTimelines::remove)
+        posts = emptyList()
+        hasMore = false
     }
 
     fun close(index: Int = 0, offset: Int = 0) {
