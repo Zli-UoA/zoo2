@@ -521,35 +521,40 @@ internal fun EntryBody(
     if (math.isEmpty()) paragraph(emptyMap())
     else BoxWithConstraints {
         val density = LocalDensity.current
-        val mathContent = math.mapNotNull { formula ->
+        val mathContent = mutableMapOf<String, InlineTextContent>()
+        for (formula in math) {
             val display = formatted.getStringAnnotations(displayMathTag, formula.start, formula.end).any()
             val tag = if (display) displayMathTag else mathTag
-            val baseSize = if (fontSize == TextUnit.Unspecified) entryTextSize else fontSize
-            var size = baseSize
-            var foreground = color
-            for (span in formatted.spanStyles) {
-                if (formula.start !in span.start until span.end) continue
-                val style = span.item
-                if (style.fontSize.isSp) size = style.fontSize
-                if (style.fontSize.isEm) size = (size.value * style.fontSize.value).sp
-                if (style.color != Color.Unspecified) foreground = style.color
-            }
-            size = size.value.coerceAtMost(baseSize.value * 8).sp
-            val measured = remember(formula, size, density, foreground) { mutableStateOf<IntSize?>(null) }
-            val dimensions = measured.value
-            // If WebView is unavailable, leave the full TeX fallback in the Compose paragraph.
-            if (dimensions == IntSize.Zero) return@mapNotNull null
-            val fallback = with(density) { size.toDp() }
-            val width = (dimensions?.width?.dp ?: fallback * 3).coerceAtMost(maxWidth)
-            val height = dimensions?.height?.dp ?: fallback * 1.5f
-            "${tag}:${formula.start}" to InlineTextContent(
-                with(density) { Placeholder(width.toSp(), height.toSp(), PlaceholderVerticalAlign.TextCenter) },
-            ) {
-                EntryMath(formula.item.take(16_000), display, size, foreground, dimensions != null) {
-                    measured.value = it
+            val id = "$tag:${formula.start}"
+            key(id) {
+                val baseSize = if (fontSize == TextUnit.Unspecified) entryTextSize else fontSize
+                var size = baseSize
+                var foreground = color
+                for (span in formatted.spanStyles) {
+                    if (formula.start !in span.start until span.end) continue
+                    val style = span.item
+                    if (style.fontSize.isSp) size = style.fontSize
+                    if (style.fontSize.isEm) size = (size.value * style.fontSize.value).sp
+                    if (style.color != Color.Unspecified) foreground = style.color
+                }
+                size = size.value.coerceAtMost(baseSize.value * 8).sp
+                val measured = remember(formula, size, density, foreground) { mutableStateOf<IntSize?>(null) }
+                val dimensions = measured.value
+                // When WebView is unavailable, Compose displays the placeholder's full TeX alternative.
+                if (dimensions != IntSize.Zero) {
+                    val fallback = with(density) { size.toDp() }
+                    val width = (dimensions?.width?.dp ?: fallback * 3).coerceAtMost(maxWidth)
+                    val height = dimensions?.height?.dp ?: fallback * 1.5f
+                    mathContent[id] = InlineTextContent(
+                        with(density) { Placeholder(width.toSp(), height.toSp(), PlaceholderVerticalAlign.TextCenter) },
+                    ) {
+                        EntryMath(formula.item.take(16_000), display, size, foreground, dimensions != null) {
+                            measured.value = it
+                        }
+                    }
                 }
             }
-        }.toMap()
+        }
         paragraph(mathContent)
     }
 }
