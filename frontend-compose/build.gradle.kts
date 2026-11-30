@@ -133,25 +133,7 @@ compose.resources {
     customDirectory("commonMain", catalogResources.map { layout.buildDirectory.dir("generated/composeResources").get() })
 }
 
-// The Android build already installs the Web workspace from its frozen pnpm lockfile.
-val webKatex = rootDir.resolve("../frontend/node_modules/katex")
-val katexAssetDirectory = layout.buildDirectory.dir("generated/katexAssets")
-val katexAssets by tasks.registering(Sync::class) {
-    from(webKatex.resolve("dist")) {
-        include("katex.min.js", "katex.min.css", "fonts/**")
-        into("katex")
-    }
-    from(webKatex.resolve("LICENSE")) { into("katex") }
-    into(katexAssetDirectory)
-    doFirst {
-        check(webKatex.resolve("dist/katex.min.js").isFile) {
-            "Run pnpm install --frozen-lockfile in frontend before building Android."
-        }
-    }
-}
-
 if (androidEnabled) extensions.configure<com.android.build.gradle.LibraryExtension> {
-    sourceSets["main"].assets.srcDir(katexAssetDirectory)
     namespace = "works.zli.zoo.shared"
     compileSdk = 35
     defaultConfig { minSdk = 26; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner" }
@@ -228,7 +210,7 @@ if (androidEnabled) {
     extensions.configure<com.android.build.gradle.LibraryExtension> {
         sourceSets.getByName("main").jniLibs.srcDir(cryptoJniLibsDir)
     }
-    tasks.named("preBuild") { dependsOn(buildCryptoAndroid, katexAssets) }
+    tasks.named("preBuild") { dependsOn(buildCryptoAndroid) }
     tasks.withType<Test>().configureEach {
         dependsOn(buildCryptoHost)
         inputs.file(hostLibrary)

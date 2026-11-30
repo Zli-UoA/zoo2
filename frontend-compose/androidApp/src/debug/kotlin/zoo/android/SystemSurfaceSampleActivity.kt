@@ -26,7 +26,7 @@ class SystemSurfaceSampleActivity : ComponentActivity() {
                 > **引用**には *斜体* や ~~取り消し線~~ も使えます。
 
                 \[
-                \underbrace{\int_{-\infty}^{\infty}e^{-x^2}\,dx}_{\text{Gaussian integral}} = \sqrt{\pi}
+                \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
                 \]
 
                 <center>行列の例</center>

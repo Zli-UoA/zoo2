@@ -117,10 +117,12 @@ class MathParser(private val source: String, private val budget: Int = 0) {
     private var depth = 0
     private var invalid = false
 
-    fun parse(): MathNode {
-        if (budget > 16) return MathNode.Literal(source)
+    fun parse(): MathNode = parseOrNull() ?: MathNode.Literal(source)
+
+    fun parseOrNull(): MathNode? {
+        if (budget > 16) return null
         val parsed = group(false)
-        return if (invalid) MathNode.Literal(source) else parsed
+        return parsed.takeUnless { invalid }
     }
 
     private fun group(braced: Boolean): MathNode {
@@ -183,8 +185,7 @@ class MathParser(private val source: String, private val budget: Int = 0) {
         return when (command) {
             "frac",
             "dfrac",
-            "tfrac",
-            "binom" -> MathNode.Fraction(next(), next())
+            "tfrac" -> MathNode.Fraction(next(), next())
             "sqrt" -> MathNode.Root(next())
             "hat",
             "widehat",
@@ -228,7 +229,10 @@ class MathParser(private val source: String, private val budget: Int = 0) {
                 if (source.getOrNull(at) == '{')
                     at = source.indexOf('}', at).takeIf { it >= 0 }?.plus(1) ?: at
                 val end = source.indexOf("\\end{$environment}", at)
-                if (end < 0) MathNode.Literal("\\begin{$environment}")
+                if (end < 0 || environment !in setOf("matrix", "pmatrix", "bmatrix", "Bmatrix", "vmatrix", "Vmatrix", "cases")) {
+                    invalid = true
+                    MathNode.Literal("")
+                }
                 else {
                     val body = source.substring(at, end)
                     at = end + environment.length + 6
@@ -244,7 +248,12 @@ class MathParser(private val source: String, private val budget: Int = 0) {
                         }
                     MathNode.Matrix(
                         body.split("\\\\").map { row ->
-                            row.split('&').map { MathParser(it, budget + 1).parse() }
+                            row.split('&').map {
+                                MathParser(it, budget + 1).parseOrNull() ?: run {
+                                    invalid = true
+                                    MathNode.Literal(it)
+                                }
+                            }
                         },
                         brackets,
                     )

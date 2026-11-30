@@ -1283,6 +1283,29 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun capturesNativeMathInAPost() {
+        val body = """
+            # MFM と数式
+            本文の途中に \(E = mc^2\) を入れられます。
+            > **引用**には *斜体* も使えます。
+            \[\frac{1}{2} + \sqrt{\pi}\]
+            <center>行列の例</center>
+            \[A = \begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}\]
+            ```kotlin
+            val energy = mass * c * c
+            ```
+        """.trimIndent()
+        val entry = TimelineItem("mfm-sample", "はる", body, "10:00",
+            canReact = true, canRepost = true,
+            postHeader = PostHeaderData("@haru", "11/28 10:00", PostAudience.Public, null, "zli.chat"))
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Home(listOf(entry), timeline = "home", showingSavedHead = true),
+                false, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        capture("android-mfm-native")
+    }
+
+    @Test
     fun captureDownloadConfirmation() {
         var dark by mutableStateOf(false)
         var cancelled = false

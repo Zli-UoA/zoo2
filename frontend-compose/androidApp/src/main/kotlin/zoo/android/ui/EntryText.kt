@@ -23,6 +23,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import kotlin.math.ceil
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.ParagraphStyle
@@ -44,7 +46,6 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.IntSize
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -538,19 +539,19 @@ internal fun EntryBody(
                     if (style.color != Color.Unspecified) foreground = style.color
                 }
                 size = size.value.coerceAtMost(baseSize.value * 8).sp
-                val measured = remember(formula, size, density, foreground) { mutableStateOf<IntSize?>(null) }
-                val dimensions = measured.value
-                // When WebView is unavailable, Compose displays the placeholder's full TeX alternative.
-                if (dimensions != IntSize.Zero) {
-                    val fallback = with(density) { size.toDp() }
-                    val width = (dimensions?.width?.dp ?: fallback * 3).coerceAtMost(maxWidth)
-                    val height = dimensions?.height?.dp ?: fallback * 1.5f
+                val pixels = with(density) { size.toPx() }
+                val box = remember(formula.item, pixels, foreground, display) {
+                    entryMathBox(formula.item, pixels, foreground.toArgb(), display)
+                }
+                if (box != null) {
+                    val naturalWidth = with(density) { ceil(box.width).toDp() }
+                    val width = naturalWidth.coerceAtMost(maxWidth)
                     mathContent[id] = InlineTextContent(
-                        with(density) { Placeholder(width.toSp(), height.toSp(), PlaceholderVerticalAlign.TextCenter) },
+                        with(density) {
+                            Placeholder(width.toSp(), ceil(box.height).toSp(), PlaceholderVerticalAlign.TextCenter)
+                        },
                     ) {
-                        EntryMath(formula.item.take(16_000), display, size, foreground, dimensions != null) {
-                            measured.value = it
-                        }
+                        EntryMath(box, scroll = width < naturalWidth)
                     }
                 }
             }
