@@ -36,4 +36,5 @@ export const isAndroidReleaseInput = pathMatcher([
   'rust-toolchain.toml',
   '.github/workflows/ci-android.yaml',
   '.github/scripts/android-update-manifest*.py',
+  '.github/scripts/android-release-eligible.sh',
 ]);
