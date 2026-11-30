@@ -5,7 +5,7 @@
 | SFU | 使う人 | つなぎ方 |
 | --- | --- | --- |
 | LiveKit（zoo2 の k8s） | k8s と同じ LAN にいる人 | シグナリングは Cloudflare Tunnel の `wss`。メディアは LAN のプライベート IP（UDP 7882・TCP 7881） |
-| Cloudflare Realtime（SFU API） | それ以外の全員、Android の WebView | Cloudflare の anycast。API は backend が代わりに呼ぶ |
+| Cloudflare Realtime（SFU API） | それ以外の全員、Android | Cloudflare の anycast。API は backend が代わりに呼ぶ |
 
 同じ通話に両方の参加者がいるときは、`sfu-bridge`（`sfu-bridge/`、Go）が 2 つの SFU の音声を中継します。kubecamp は HTTP Ingress しかなく、メディアを入れられないので使いません。
 
@@ -94,7 +94,7 @@
 | クライアント | SFU |
 | --- | --- |
 | Web・Tauri | LiveKit と Cloudflare（`frontend/src/lib/call/sfu/`）。`livekit-client` は LiveKit に割り当てられたときだけ読み込む |
-| Android | Cloudflare だけ（`frontend/src/android-phone/sfu-call.ts`）。WebView の CSP は外へ接続させない（`connect-src 'none'`）ので、API は Kotlin が代わりに呼ぶ（`sfu_request` → `rtc.sfu.reply`。操作は 4 つに限る） |
+| Android | libwebrtc で Cloudflare に接続する。API は既存の Kotlin の認証済み HTTP 経路で呼ぶ（`sfu_request` → `rtc.sfu.reply`。操作は 4 つに限る） |
 | iOS | 未対応。`sfu=1` を付けないので、iOS がいる部屋は mesh のまま |
 | TUI | 通話の機能がない |
 

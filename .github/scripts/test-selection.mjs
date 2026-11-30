@@ -190,7 +190,7 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
   }
   selection.androidMedia = !relevant?.length || relevant.some(({ path }) =>
     path === '.github/workflows/ci-android.yaml' ||
-    (path.startsWith('frontend/') && !/^(?:frontend\/src\/(?:android-phone|lib\/(?:sip|call))\/|frontend\/vite\.android-phone\.config\.ts$|frontend\/scripts\/android-phone-smoke\.mjs$)/.test(path)));
+    (path.startsWith('frontend/') && !/^frontend\/src\/lib\/(?:sip|call)\//.test(path)));
   selection.desktopTauri ??= { check: true, macos: true, windows: true };
   if (eventName === 'pull_request' && relevant?.length &&
       ['ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e'].includes(workflow)) {

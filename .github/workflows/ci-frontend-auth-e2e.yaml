@@ -6,12 +6,9 @@ on:
     branches: [main]
     paths:
       - "frontend/**"
-      - "!frontend/src/android-phone/engine.ts"
       - "!frontend/src/media-preview-entry.tsx"
       - "!frontend/media-preview.html"
       - "!frontend/vite.media-preview.config.ts"
-      - "!frontend/vite.android-phone.config.ts"
-      - "!frontend/scripts/android-phone-smoke.mjs"
       - "!frontend/scripts/media-preview-bundle.test.mjs"
       - "!frontend/src/**/*.test.ts"
       - "!frontend/src/**/*.test.tsx"
@@ -41,12 +38,9 @@ on:
   pull_request:
     paths:
       - "frontend/**"
-      - "!frontend/src/android-phone/engine.ts"
       - "!frontend/src/media-preview-entry.tsx"
       - "!frontend/media-preview.html"
       - "!frontend/vite.media-preview.config.ts"
-      - "!frontend/vite.android-phone.config.ts"
-      - "!frontend/scripts/android-phone-smoke.mjs"
       - "!frontend/scripts/media-preview-bundle.test.mjs"
       - "!frontend/src/**/*.test.ts"
       - "!frontend/src/**/*.test.tsx"

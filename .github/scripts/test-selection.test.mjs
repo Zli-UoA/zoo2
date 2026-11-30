@@ -149,7 +149,7 @@ test('shared component schema versions verify TUI', () => {
   const changes = [change('crates/zoo-components/src/lib.rs')];
   assert.deepEqual(selectOtherJobs('pull_request', changes).clients, { tui: true });
   assert.deepEqual(selectOtherJobs('merge_group', changes).clients, { tui: true });
-  assert.equal(selectOtherJobs('pull_request', [change('frontend/src/android-phone/engine.ts')]).storybookPreview, false);
+  assert.equal(selectOtherJobs('pull_request', [change('frontend/src/media-preview-entry.tsx')]).storybookPreview, false);
 });
 
 test('main, unknown configuration, deletions and missing diffs retain all cross-package jobs', () => {

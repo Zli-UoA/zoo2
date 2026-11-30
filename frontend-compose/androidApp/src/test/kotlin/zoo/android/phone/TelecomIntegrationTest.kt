@@ -502,13 +502,6 @@ class TelecomIntegrationTest {
         call.onCallAudioStateChanged(CallAudioState(false, CallAudioState.ROUTE_EARPIECE, CallAudioState.ROUTE_SPEAKER or CallAudioState.ROUTE_EARPIECE))
         assertEquals(1, actions.calls.size)
     }
-    @Test fun onlyPackagedAssetsAtTheAuthenticatedHttpsOriginCanLoad() {
-        val origin = phoneOrigin("https://zli.chat/")
-        assertEquals("https://zli.chat", origin)
-        assertEquals("engine.js", phoneAsset(origin, "$origin/__zoo_phone__/engine.js"))
-        for (url in listOf("https://zli.chat.evil/__zoo_phone__/engine.js", "$origin/api/users/me", "$origin/__zoo_phone__/%2e%2e/engine.js", "$origin/__zoo_phone__/engine.js?secret=x", "file:///engine.js", "http://zli.chat/__zoo_phone__/engine.js")) assertNull(phoneAsset(origin, url))
-        for (url in listOf("http://zli.chat", "https://user@zli.chat", "https://zli.chat/path", "https://zli.chat?x=y")) assertFails { phoneOrigin(url) }
-    }
     @Suppress("DEPRECATION")
     @Test fun routeNotificationsDoNotUndoAppMuteAndNextCallsResetNativeMute() {
         val actions=Actions(); val call=ZooConnection(actions,"call",false)
