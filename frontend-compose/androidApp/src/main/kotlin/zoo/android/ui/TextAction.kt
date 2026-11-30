@@ -1,6 +1,7 @@
 package zoo.android.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -19,7 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.FontWeight
 
-internal enum class TextActionStyle { Primary, Neutral, Plain }
+internal enum class TextActionStyle { Primary, Neutral, Plain, White }
 
 @Composable
 internal fun TextAction(
@@ -36,14 +37,17 @@ internal fun TextAction(
         TextActionStyle.Primary -> if (enabled) colors.accent else colors.inputBoundary
         TextActionStyle.Neutral -> colors.inputSurface
         TextActionStyle.Plain -> Color.Transparent
+        TextActionStyle.White -> if (enabled) Color.White else colors.inputSurface
     }
     val ink = when {
         !enabled -> colors.inputHint
-        style == TextActionStyle.Primary -> Color.Black
+        style == TextActionStyle.Primary || style == TextActionStyle.White -> Color.Black
         else -> colors.foreground
     }
+    val outline = if (style == TextActionStyle.White) Modifier.border(1.dp, colors.inputBoundary, CircleShape)
+        else Modifier
     Row(
-        modifier.heightIn(min = AndroidControlSize.target).clip(CircleShape).background(fill)
+        modifier.heightIn(min = AndroidControlSize.target).clip(CircleShape).background(fill).then(outline)
             .clickable(enabled = enabled, role = Role.Button, onClick = click)
             .padding(horizontal = if (icon == null) AndroidControlSize.textInset else 16.dp, vertical = AndroidControlSize.textVerticalInset),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
