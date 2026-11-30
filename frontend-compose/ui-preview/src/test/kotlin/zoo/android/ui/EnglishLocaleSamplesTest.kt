@@ -115,6 +115,16 @@ class EnglishLocaleSamplesTest {
         capture("en-share-destinations", dialog = true)
     }
 
+    @Test fun activeCallIsEnglish() {
+        show(AndroidScreen.Call("haru", false, active = true, hasUser = true, minimize = true, pictureInPicture = true))
+        ui.onAllNodesWithText("通話", substring = true).assertCountEquals(0)
+        capture("en-call-active")
+        // メニューは別のウィンドウに出るのでキャプチャには写らない。項目が英語になることだけ確かめる。
+        ui.onNodeWithContentDescription("More actions").performClick()
+        ui.onNodeWithText("Hide call screen").assertExists()
+        ui.onNodeWithText("Show call in a small window").assertExists()
+    }
+
     @Test fun oneImageIsSingular() {
         ui.setContent {
             CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
