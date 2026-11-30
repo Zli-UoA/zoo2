@@ -497,6 +497,10 @@ async fn list(
             "p.id IN (SELECT entry_id FROM request_entries) AND p.apub",
         )
         .replace(
+            "/* linked_remote_ids */ false",
+            "p.id IN (SELECT entry_id FROM request_entries)",
+        )
+        .replace(
             "b.original_visible OR false",
             "b.original_visible OR b.id IN (SELECT entry_id FROM request_entries)",
         )
@@ -535,6 +539,9 @@ async fn list(
     activitypub::remember_display_emojis(&mut tx, &parents).await?;
     activitypub::remember_display_emojis(&mut tx, &rows).await?;
     tx.commit().await?;
+    if page.post_id.is_some() || (page.author.is_some() && page.before.is_some()) {
+        activitypub::outbox::schedule_visible_recheck(state, user.id, &rows);
+    }
     Ok(Json(rows))
 }
 fn valid_entry_id(id: &str) -> bool {
@@ -717,6 +724,14 @@ fn fill_audience(sql: String) -> String {
     .replace(
         "/* remote_original_audience */",
         include_str!("home_remote_original_audience.sql").trim(),
+    )
+    .replace(
+        "/* remote_public_audience */",
+        activitypub::REMOTE_PUBLIC_AUDIENCE,
+    )
+    .replace(
+        "/* remote_public_current */",
+        activitypub::REMOTE_PUBLIC_CURRENT,
     )
 }
 

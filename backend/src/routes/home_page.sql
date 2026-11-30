@@ -67,7 +67,7 @@ WITH visible AS NOT MATERIALIZED (
   SELECT e.id,e.id AS entry_id,e.published AS sort_at
   FROM apub_actors a CROSS JOIN LATERAL (
     SELECT p.id,p.published FROM apub_remote_posts p
-    WHERE p.actor_id=a.id AND p.origin_verified AND p.visibility='public' AND p.deleted_at IS NULL
+    WHERE p.actor_id=a.id AND (/* remote_public_audience */) AND p.deleted_at IS NULL
       AND ($2='' OR (p.published,p.id)<(SELECT sort_at,entry_id FROM cursor))
     ORDER BY p.published DESC,p.id DESC LIMIT $5::integer
   ) e WHERE $3='social' AND $7<>'' AND a.id=$7 AND NOT a.blocked

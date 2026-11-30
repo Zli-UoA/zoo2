@@ -8,7 +8,12 @@ mod instance_colors;
 pub(crate) mod interactions;
 mod kitchen;
 mod note_identity;
-mod outbox;
+pub(crate) mod outbox;
+pub(crate) const REMOTE_PUBLIC_CURRENT: &str = include_str!("remote_public_current.sql");
+pub(crate) const REMOTE_PUBLIC_AUDIENCE: &str = concat!(
+    "p.origin_verified AND p.visibility='public' AND ",
+    include_str!("remote_public_current.sql")
+);
 mod profile;
 mod public_profile;
 pub(crate) mod quotes;

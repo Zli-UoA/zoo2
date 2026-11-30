@@ -2704,6 +2704,70 @@ async fn remote_public_history_is_visible_on_the_author_page_and_by_id() -> anyh
             }
         );
     }
+    toasty::sql::statement("UPDATE apub_remote_posts SET parent_id=$2 WHERE id=$1")
+        .bind(ids[1].as_str())
+        .bind(ids[0].as_str())
+        .exec(&mut db)
+        .await?;
+    let root = format!("/api/home/{}/thread", encode(&ids[0]));
+    let child = format!("/api/home/{}/thread", encode(&ids[1]));
+    for path in [&root, &child] {
+        let (status, thread) = request(&app, "GET", Some(&user), path, None).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(thread[0]["id"], ids[0]);
+        assert_eq!(thread[0]["replies"], 1);
+        assert_eq!(thread[1]["id"], ids[1]);
+        assert_eq!(thread[1]["parent"]["id"], ids[0]);
+    }
+    let linked = json!({"entries":ids,"linked_posts":true});
+    let (status, cards) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home/entries",
+        Some(linked.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cards.as_array().unwrap().len(), 2);
+    let (status, viewport) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home/entries",
+        Some(json!({"entries":ids})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(viewport, json!([]));
+
+    toasty::sql::statement("INSERT INTO apub_quote_originals(id,actor_id,content,published,updated_at,observed_audience,emojis,media) SELECT id,actor_id,content,published,updated_at,'followers','[]','[]' FROM apub_remote_posts WHERE id=$1")
+        .bind(ids[1].as_str()).exec(&mut db).await?;
+    let (status, first) = request(&app, "GET", Some(&user), &profile, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first[0]["id"], ids[0]);
+    assert_eq!(
+        request(&app, "GET", Some(&user), &child, None).await?.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            Some(&user),
+            "/api/activitypub/reactions",
+            Some(json!({"post_id":ids[1]})),
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND,
+    );
+    let (_, thread) = request(&app, "GET", Some(&user), &root, None).await?;
+    assert_eq!(thread.as_array().unwrap().len(), 1);
+    assert_eq!(thread[0]["replies"], 0);
+    let (_, cards) = request(&app, "POST", Some(&user), "/api/home/entries", Some(linked)).await?;
+    assert_eq!(cards.as_array().unwrap().len(), 1);
+    assert_eq!(cards[0]["id"], ids[0]);
     let (status, feed) = request(&app, "GET", Some(&user), "/api/home?timeline=home", None).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(feed, json!([]));

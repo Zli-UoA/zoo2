@@ -255,7 +255,7 @@ async fn store_original(
     let published = published.to_string();
     let updated = updated.to_string();
     let emojis = json!(emojis).to_string();
-    let media_json = json!(media).to_string();
+    let incoming_media = json!(media).to_string();
     let quote = emoji::note_quote_uri(note)
         .map(|url| url.to_string())
         .unwrap_or_default();
@@ -304,9 +304,22 @@ async fn store_original(
             ON CONFLICT(post_id,user_id) DO UPDATE SET note_revision=EXCLUDED.note_revision
             WHERE apub_quote_grants.note_revision<EXCLUDED.note_revision
             RETURNING '{}'::text
-        "#, &[object, user, &author, &updated, &content, &emojis, &media_json, parent, &published]).await?;
+        "#, &[object, user, &author, &updated, &content, &emojis, &incoming_media, parent, &published]).await?;
     } else {
         note_identity::reconcile(&mut tx, object, &author, Some(&proof)).await?;
+        let previous = query(
+            &mut tx,
+            "SELECT json_build_object('media',media)::text FROM apub_remote_posts WHERE id=$1 AND actor_id=$2 AND updated_at=$3::timestamptz",
+            &[object, &author, &updated],
+        )
+        .await?;
+        let media_unchanged = previous
+            .first()
+            .and_then(|post| post["media"].as_array())
+            .filter(|stored| same_media(stored, &media));
+        let media_json = media_unchanged
+            .map(|stored| json!(stored).to_string())
+            .unwrap_or_else(|| incoming_media.clone());
         let saved = query(&mut tx, r#"
             INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,emojis,origin_verified,media,quote_uri,parent_id)
             SELECT $1,$2,$3,$4,$5::timestamptz,$6::timestamptz,$7::jsonb,true,$8::jsonb,NULLIF($9,''),NULLIF($10,'')
@@ -314,14 +327,14 @@ async fn store_original(
               AND NOT EXISTS(SELECT 1 FROM apub_quote_originals q WHERE q.id=$1 AND q.actor_id=$2
                 AND (q.updated_at>$6::timestamptz OR (q.updated_at=$6::timestamptz AND q.observed_audience IS NOT NULL
                   AND (q.observed_audience,q.content,q.published,q.parent_id,q.emojis,q.media)
-                    IS DISTINCT FROM ($4,$3,$5::timestamptz,NULLIF($10,''),$7::jsonb,$8::jsonb))))
+                    IS DISTINCT FROM ($4,$3,$5::timestamptz,NULLIF($10,''),$7::jsonb,$11::jsonb))))
             ON CONFLICT(id) DO UPDATE SET origin_verified=true,content=EXCLUDED.content,visibility=EXCLUDED.visibility,
               published=EXCLUDED.published,emojis=EXCLUDED.emojis,media=EXCLUDED.media,quote_uri=EXCLUDED.quote_uri,
               parent_id=EXCLUDED.parent_id,updated_at=EXCLUDED.updated_at
             WHERE apub_remote_posts.actor_id=EXCLUDED.actor_id AND apub_remote_posts.deleted_at IS NULL
               AND apub_remote_posts.updated_at<=EXCLUDED.updated_at
             RETURNING '{}'::text
-        "#, &[object, &author, &content, visibility, &published, &updated, &emojis, &media_json, &quote, parent]).await?;
+        "#, &[object, &author, &content, visibility, &published, &updated, &emojis, &media_json, &quote, parent, &incoming_media]).await?;
         if !saved.is_empty() {
             // The origin also establishes ownership of this id. Replace any
             // conflicting observation without scanning its grants.
@@ -347,14 +360,50 @@ async fn store_original(
             .bind(updated.as_str())
             .bind(parent)
             .bind(emojis.as_str())
-            .bind(media_json.as_str())
+            .bind(incoming_media.as_str())
             .exec(&mut tx)
             .await?;
-            emoji::queue_media_blurhash(&mut tx, object, &media).await?;
+            if media_unchanged.is_none() {
+                emoji::queue_media_blurhash(&mut tx, object, &media).await?;
+            }
         }
     }
     tx.commit().await?;
     Ok(())
+}
+
+fn same_media(stored: &[Value], incoming: &[Value]) -> bool {
+    stored.len() == incoming.len()
+        && stored.iter().zip(incoming).all(|(stored, incoming)| {
+            if stored == incoming {
+                return true;
+            }
+            let mut stored = stored.clone();
+            incoming["blurhash"].is_null()
+                && stored.as_object_mut().is_some_and(|fields| {
+                    fields.remove("blurhash");
+                    true
+                })
+                && stored == *incoming
+        })
+}
+
+#[cfg(test)]
+#[test]
+fn repeated_media_preserves_generated_blurhash_only_for_unchanged_attachments() {
+    let stored = [json!({"url":"https://example.test/image","blurhash":"generated"})];
+    assert!(same_media(
+        &stored,
+        &[json!({"url":"https://example.test/image"})]
+    ));
+    assert!(!same_media(
+        &stored,
+        &[json!({"url":"https://example.test/replacement"})]
+    ));
+    assert!(!same_media(
+        &stored,
+        &[json!({"url":"https://example.test/image","blurhash":"remote"})]
+    ));
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 (p.origin_verified AND p.visibility='public' AND (
-  ($7<>'' AND p.actor_id=$7) OR ($6<>'' AND p.id=$6)
+  ($7<>'' AND p.actor_id=$7) OR $6<>'' OR /* linked_remote_ids */ false
 ))
 OR (
   EXISTS(SELECT 1 FROM apub_remote_recipients WHERE post_id=p.id AND user_id=$1 OFFSET 0)
