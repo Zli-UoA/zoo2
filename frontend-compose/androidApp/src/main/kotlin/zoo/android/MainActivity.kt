@@ -323,7 +323,12 @@ class MainActivity : ComponentActivity() {
         if (current == null) {
             SignInRoute(
                 dark, restoring, startupHome, restoreError,
-                retry = if (canRestore && !restoring) ({ restoreAttempt++ }) else null,
+                retry = if (canRestore && !restoring) ({
+                    if (!restoring) {
+                        restoring = true
+                        restoreAttempt++
+                    }
+                }) else null,
                 restoreDiagnostics = restoreDiagnostics,
                 connect = { connection, stage ->
                     restoreDiagnostics = ""
