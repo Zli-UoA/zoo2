@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.*
 import androidx.compose.ui.semantics.*
@@ -605,7 +606,9 @@ private fun AttachmentItem(
         }
     }
     var preview by remember(id) { mutableStateOf(false) }
-    if (preview) AttachmentPreview(app, file) { preview = false }
+    if (preview) AttachmentPreview(app, file, bitmap) { preview = false }
+    val blurhash = file.text("blurhash")
+    val hasBlurhash = image && remember(blurhash) { decodeBlurhash(blurhash) != null }
     val remoteFailure = app.attachmentLinks.errors[id] == true
     if (image && bitmap != null && !loading && !remoteFailure)
         Box(
@@ -624,13 +627,16 @@ private fun AttachmentItem(
                 contentScale = ContentScale.Fit,
             )
         }
-    else if (image && loading)
+    else if (image && (loading || hasBlurhash))
         Box(
             modifier
-                .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .clickable(role = Role.Button, enabled = hasBlurhash,
+                    onClickLabel = app.t("attachments.preview", "name" to file.text("file_name"))) { preview = true }
         ) {
-            BlurhashPlaceholder(file.text("blurhash"), Modifier.fillMaxSize())
-            Text(app.t("attachments.loading"), Modifier.align(Alignment.Center), small = true)
+            BlurhashPlaceholder(blurhash, Modifier.fillMaxSize())
+            if (!hasBlurhash) Text(app.t("attachments.loading"), Modifier.align(Alignment.Center), small = true)
         }
     else
         Row(
@@ -664,7 +670,7 @@ private fun AttachmentItem(
 }
 
 @Composable
-private fun AttachmentPreview(app: Session, file: Row, close: () -> Unit) {
+private fun AttachmentPreview(app: Session, file: Row, thumbnail: ImageBitmap?, close: () -> Unit) {
     val id = file.text("id")
     var url by remember(id) { mutableStateOf<String?>(null) }
     var attempt by remember(id) { mutableStateOf(0) }
@@ -676,7 +682,12 @@ private fun AttachmentPreview(app: Session, file: Row, close: () -> Unit) {
         catch (_: Exception) { failed = true }
     }
     MediaPreviewPanel(file.text("file_name"), close) {
-        if (failed) {
+        val mime = file.text("content_type").substringBefore(';').trim().lowercase()
+        if (mime in imageTypes) {
+            NativeImagePreview(app, url, file.text("file_name"), Modifier.fillMaxWidth().weight(1f),
+                thumbnail, file.text("blurhash"), sourceFailed = failed)
+            if (failed) Button(app.t("attachments.retry")) { attempt++ }
+        } else if (failed) {
             Text(app.t("attachments.loadError"))
             Button(app.t("attachments.retry")) { attempt++ }
         } else if (url == null) Text(app.t("attachments.loading"))

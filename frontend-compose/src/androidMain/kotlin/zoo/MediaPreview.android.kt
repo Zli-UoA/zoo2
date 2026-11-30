@@ -45,7 +45,7 @@ internal actual fun MediaPreviewSurface(app: Session, src: String, name: String,
                     app.run { app.platform.invoke("attachmentDownload", obj("url" to src, "name" to name).toString()) }
                 }
             }
-            mime.startsWith("image/") -> NativeImagePreview(app, src, name, modifier)
+            mime.startsWith("image/") -> NativeImagePreview(app, src, name, modifier, null, "", false)
             mime == "application/pdf" || mime.startsWith("video/") || mime.startsWith("audio/") ->
                 NativeFilePreview(app, src, name, mime, modifier)
             else -> BundledDocumentPreview(app, src, name, contentType, dark, modifier)

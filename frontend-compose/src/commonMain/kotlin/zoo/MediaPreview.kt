@@ -3,6 +3,7 @@ package zoo
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 
 /** Android uses native media renderers and a bundled document/mail reader. */
 @Composable
@@ -26,3 +27,14 @@ internal fun hasMediaPreview(contentType: String, name: String = ""): Boolean {
 /** Native preview window: one bounded surface, without a second web modal. */
 @Composable
 internal expect fun MediaPreviewPanel(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit)
+
+@Composable
+internal expect fun NativeImagePreview(
+    app: Session,
+    src: String?,
+    name: String,
+    modifier: Modifier,
+    thumbnail: ImageBitmap? = null,
+    blurhash: String = "",
+    sourceFailed: Boolean = false,
+)

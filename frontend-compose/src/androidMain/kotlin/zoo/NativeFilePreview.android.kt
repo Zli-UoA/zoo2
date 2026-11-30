@@ -28,18 +28,29 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.*
 
 @Composable
-internal fun NativeImagePreview(app: Session, src: String, name: String, modifier: Modifier) {
-    var bitmap by remember(src) { mutableStateOf<ImageBitmap?>(null) }
-    var failed by remember(src) { mutableStateOf(false) }
-    LaunchedEffect(src) {
+internal actual fun NativeImagePreview(
+    app: Session,
+    src: String?,
+    name: String,
+    modifier: Modifier,
+    thumbnail: ImageBitmap?,
+    blurhash: String,
+    sourceFailed: Boolean,
+) {
+    var bitmap by remember(app, src) { mutableStateOf<ImageBitmap?>(null) }
+    var failed by remember(app, src) { mutableStateOf(false) }
+    LaunchedEffect(app, src) {
+        if (src == null) return@LaunchedEffect
         try { app.platform.imageFrames(app.image(src)).collect { bitmap = it } }
         catch (error: CancellationException) { throw error }
         catch (_: Exception) { failed = true }
     }
     Box(modifier) {
-        val frame = bitmap
+        val frame = bitmap ?: thumbnail
         if (frame != null) Image(frame, name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-        else Text(app.t(if (failed) "attachments.loadError" else "attachments.loading"))
+        else if (remember(blurhash) { decodeBlurhash(blurhash) != null })
+            BlurhashPlaceholder(blurhash, Modifier.fillMaxSize())
+        else Text(app.t(if (failed || sourceFailed) "attachments.loadError" else "attachments.loading"))
     }
 }
 
