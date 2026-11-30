@@ -209,20 +209,23 @@ private struct ChannelHeaderLabel: View {
         let titleFont = summary == nil
             ? preferredTitle.withSize(preferredTitle.pointSize * min(1, AppDesign.minimumControlSize / preferredTitle.lineHeight))
             : preferredTitle
-        let summaryFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
-        let firstBounds = glyphBounds(title, font: titleFont)
-        let lastBounds = summary.map { glyphBounds($0, font: summaryFont) } ?? firstBounds
-        ChannelHeaderGlyphLayout(firstBounds: firstBounds, lastBounds: lastBounds) {
-            Image(systemName: channel.symbol)
-                .resizable().scaledToFit().accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(title).font(Font(titleFont)).lineLimit(1)
-                    .offset(x: -firstBounds.minX)
-                if let summary {
+        if let summary {
+            let summaryFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
+            let firstBounds = glyphBounds(title, font: titleFont)
+            let lastBounds = glyphBounds(summary, font: summaryFont)
+            ChannelHeaderGlyphLayout(firstBounds: firstBounds, lastBounds: lastBounds) {
+                Image(systemName: channel.symbol)
+                    .resizable().scaledToFit().accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).font(Font(titleFont)).lineLimit(1)
+                        .offset(x: -firstBounds.minX)
                     Text(summary).font(Font(summaryFont)).foregroundStyle(.secondary).lineLimit(1)
                         .offset(x: -lastBounds.minX)
                 }
             }
+        } else {
+            Text(title).font(Font(titleFont)).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

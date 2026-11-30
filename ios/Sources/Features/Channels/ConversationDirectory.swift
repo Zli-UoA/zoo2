@@ -186,8 +186,10 @@ struct ConversationDirectory: View {
             let title = HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(workspace.name(for: channel))
                     .fontWeight(workspace.unread.contains(channel.id) ? .semibold : .regular)
-                    .foregroundStyle(workspace.unread.contains(channel.id)
-                                     ? AppDesign.unreadConversationForeground : AppDesign.readConversationForeground)
+                    .foregroundStyle(isSidebar && workspace.path.first?.channelID == channel.id
+                                     ? AppDesign.selectionForeground
+                                     : workspace.unread.contains(channel.id)
+                                        ? AppDesign.unreadConversationForeground : AppDesign.readConversationForeground)
                 if directMessages, channel.encrypted == true {
                     Image(systemName: "lock.shield")
                         .font(.caption).foregroundStyle(.secondary)

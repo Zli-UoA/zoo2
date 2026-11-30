@@ -34,6 +34,7 @@ struct ChannelCallButton: View {
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .disabled(store.channel != nil && store.channel?.id != channel.id)
         .fixedSize(horizontal: true, vertical: false)
         .accessibilityLabel("音声通話")
         .accessibilityValue(count > 0 ? "\(count)人が参加中" : "")

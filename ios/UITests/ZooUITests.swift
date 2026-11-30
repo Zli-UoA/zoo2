@@ -219,6 +219,30 @@ final class ZooUITests: XCTestCase {
     }
 
     @MainActor
+    func testOtherChannelCallButtonIsDisabledDuringCall() {
+        let app = launchWorkspace(call: true, activeCalls: true)
+        app.buttons["channel-55555555-5555-4555-8555-555555555555"].tap()
+        app.buttons["start-call"].tap()
+        XCTAssertTrue(app.buttons["call-mute"].waitForExistence(timeout: 5))
+        app.buttons["閉じる"].tap()
+        XCTAssertTrue(app.buttons["start-call"].isEnabled)
+        app.navigationBars.buttons.firstMatch.tap()
+        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let call = app.buttons["start-call"]
+        XCTAssertTrue(call.waitForExistence(timeout: 5))
+        XCTAssertEqual(call.value as? String, "2人が参加中")
+        XCTAssertFalse(call.isEnabled)
+        let banner = app.buttons["active-call"]
+        XCTAssertTrue(banner.isEnabled)
+        banner.tap()
+        XCTAssertTrue(app.buttons["call-end"].waitForExistence(timeout: 5))
+        app.buttons["call-end"].tap()
+        XCTAssertTrue(call.waitForExistence(timeout: 5))
+        XCTAssertTrue(call.isEnabled)
+        XCTAssertEqual(call.value as? String, "2人が参加中")
+    }
+
+    @MainActor
     func testChannelCallInvitesAndCancellation() {
         let app = launchWorkspace(call: true, callInviteFailure: true)
         app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
