@@ -1,6 +1,6 @@
 [package]
 name = "zoo2-tui"
-version = "0.21.0"
+version = "0.22.0"
 edition = "2024"
 license = "MIT"
 description = "zoo2 をターミナルから使うチャットクライアント"
@@ -18,6 +18,8 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "syn
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 jiff = "0.2"
 ratatui = "0.29"
+lru = "0.12"
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 crossterm = { version = "0.28", features = ["event-stream"] }
 futures-util = "0.3"
 tui-textarea = "0.7"
