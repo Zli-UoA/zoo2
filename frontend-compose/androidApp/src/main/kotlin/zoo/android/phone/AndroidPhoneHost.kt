@@ -30,6 +30,7 @@ internal class AndroidPhoneHost(
     private val manager = context.getSystemService(TelecomManager::class.java)
     private val handle = PhoneAccountHandle(ComponentName(context, ZooConnectionService::class.java), "zoo.calls")
     private var available = false
+    val telecomAvailable: Boolean get() = available
     private var connection: ZooConnection? = null
     private var connectionReady: CompletableDeferred<Unit>? = null
     private var inviteTable: SyncedTable? = null
@@ -81,13 +82,18 @@ internal class AndroidPhoneHost(
                 service?.refresh()
             }
         }
-        if (available && pushBinding.dmCallsEnabled(app.config.userId)) controller.restoreDmWaiting()
+        if (available) controller.startDmWaiting()
     }
     private fun mayCapture(kind: String) =
         service != null && audioCallId == controller.call?.id && controller.call?.kind == kind &&
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     override fun valid(id: String) = matches(token, id)
-    override fun answer(id: String) { if (valid(id)) controller.answer() }
+    override fun answer(id: String) {
+        if (!valid(id)) return
+        // The notification can open the Activity to request permission while the invite is ringing.
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        controller.answer()
+    }
     override fun end(id: String) { if (valid(id)) controller.hangup() }
     override fun tone(id: String, tone: String) { if (valid(id)) controller.dtmf(tone) }
     override fun incomingUi(id: String) = showIncoming(id)
@@ -179,7 +185,6 @@ internal class AndroidPhoneHost(
         })
     }
     private fun waiting(enabled: Boolean) {
-        if (current === this) pushBinding.setDmCallsEnabled(app.config.userId, enabled)
         if (!enabled) {
             clearPushedInvite()
             currentInviteRows = emptyList()
@@ -318,7 +323,7 @@ internal class AndroidPhoneHost(
             val invite = DmCallPushAnswer.fromIntent(intent) ?: return true
             val remaining = invite.remainingMillis()
             if (available && pushBinding.matches(invite.binding, app.config.userId) &&
-                pushBinding.dmCallsEnabled(app.config.userId) && !pushBinding.dmInviteEnded(invite.id) &&
+                !pushBinding.dmInviteEnded(invite.id) &&
                 remaining > 0
             ) {
                 pushedInviteExpiry?.cancel()
@@ -329,7 +334,6 @@ internal class AndroidPhoneHost(
                     pushedInviteExpiry = null
                 }
                 present()
-                controller.restoreDmWaiting()
                 openPushedInviteIfReady()
             }
             return true

@@ -163,7 +163,7 @@ class AndroidSamplesTest {
                 SettingsEntry.Destination("notifications", "通知"),
                 SettingsEntry.Destination("navigation-cache", "画面遷移キャッシュ", "8 件"),
                 SettingsEntry.Destination("update", "アプリの更新"))),
-            SettingsGroup("通話", listOf(SettingsEntry.Toggle("dm-calls", "DMの着信を受ける", true),
+            SettingsGroup("通話", listOf(SettingsEntry.Destination("sip", "電話（SIP）"),
                 SettingsEntry.Destination("incoming-screen", "着信時の全画面表示を設定"))),
         )
         val channels = AndroidScreen.Channels(listOf(
