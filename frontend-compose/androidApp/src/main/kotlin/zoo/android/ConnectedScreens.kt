@@ -655,16 +655,20 @@ internal fun ConnectedScreens(
                 channelNotificationLevel(notificationSettings, channel.text("id"))),
             channel.text("id"))
         state.overlay == "new-post" -> {
-            val postChannels = remember(channels, memberships, session) {
-                homePostChannels(channels, memberships, session.config.userId, session.config.isAdmin)
+            val syncedChannels by session.repo.channels.synchronizedRows.collectAsState()
+            val syncedMembers by session.repo.members.synchronizedRows.collectAsState()
+            val channelRows = syncedChannels ?: channels
+            val memberRows = syncedMembers ?: memberships
+            val postChannels = remember(channelRows, memberRows, session) {
+                homePostChannels(channelRows, memberRows, session.config.userId, session.config.isAdmin)
             }
-            val channelPending = state.postChannelPending(postChannels, channelsLoading || membershipsLoading)
+            val channelPending = state.postChannelPending(postChannels, syncedChannels != null && syncedMembers != null)
             AndroidScreen.NewPost(
                 InputState(state.postDraft, canSend = env.online && !state.saving && state.postSettingsReady &&
-                    !channelPending && state.postFiles.canSend(state.postDraft), selection = state.postSelection),
+                    !channelPending && !state.federationPending && state.postFiles.canSend(state.postDraft), selection = state.postSelection),
                 state.recent, state.photosOpen, state.postVisibility.takeIf { state.postSettingsReady },
                 state.postFiles.items.map { RecentPhoto(it.file.text("id"), it.name, it.failed, it.description, it.sensitive) },
-                state.federatePost.takeIf { state.postSettingsReady && state.federationAvailable }, quoting = state.quoteDraft,
+                state.federatePost.takeIf { state.postSettingsReady && (state.federationAvailable || state.federationPending) }, quoting = state.quoteDraft,
                 channels = postChannels,
                 channelId = state.postChannelId,
                 channelPending = channelPending,

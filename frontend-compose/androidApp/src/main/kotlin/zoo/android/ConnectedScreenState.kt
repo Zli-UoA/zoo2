@@ -237,6 +237,8 @@ internal class ConnectedScreenState(
         private set
     val federationAvailable: Boolean
         get() = app.activityPubAvailable == true
+    val federationPending: Boolean
+        get() = federatePost && app.activityPubAvailable == null
     var query by mutableStateOf("")
     /** The `/search` field; the controller searches it after typing pauses. */
     var searchText by mutableStateOf(app.globalSearch.query)
@@ -278,8 +280,8 @@ internal class ConnectedScreenState(
         postSettingsReady = true
     }
 
-    fun postChannelPending(channels: List<SelectionItem>, loading: Boolean): Boolean =
-        loading && postVisibility != "followers" &&
+    fun postChannelPending(channels: List<SelectionItem>, initialSyncSucceeded: Boolean): Boolean =
+        !initialSyncSucceeded && postVisibility != "followers" &&
             postChannelId?.let { id -> channels.none { it.id == id } } == true
 
     /** Serializes notification-level PATCHes per channel so the last selection is saved last. */
@@ -1286,7 +1288,7 @@ internal class ConnectedScreenState(
                 else -> Unit
             }
             is AndroidUiAction.OpenSetting -> when {
-                action.id == "toggle-federation" -> if (postSettingsReady && federationAvailable) federatePost = !federatePost else Unit
+                action.id == "toggle-federation" -> if (postSettingsReady && (federationAvailable || federationPending)) federatePost = !federatePost else Unit
                 action.id == "profile-original" -> {
                     val url = profile.text("url")
                     if (publicUrl(url) != null) platform.action("open:$url")
@@ -1527,13 +1529,20 @@ internal class ConnectedScreenState(
         val federationPreference = federatePost
         val federate = federationPreference && federationAvailable
         val linkedChannel = if (homePost) {
-            if (!postSettingsReady) return
+            if (!postSettingsReady || federationPending) return
+            val syncedChannels = app.repo.channels.synchronizedRows.value
+            val syncedMembers = app.repo.members.synchronizedRows.value
+            val channelRows = syncedChannels ?: app.repo.channels.rows.value
             val channels = homePostChannels(
-                app.repo.channels.rows.value, app.repo.members.rows.value, app.config.userId, app.config.isAdmin,
+                channelRows, syncedMembers ?: app.repo.members.rows.value,
+                app.config.userId, app.config.isAdmin,
             )
-            if (postChannelPending(channels, app.repo.channels.loading.value || app.repo.members.loading.value)) return
+            if (postChannelPending(channels, syncedChannels != null && syncedMembers != null)) return
             postChannelId?.takeIf { selected -> visibility != "followers" && channels.any { it.id == selected } }
+                ?.let { id -> channelRows.firstOrNull { it.text("id") == id } }
         } else null
+        val linkedChannelId = linkedChannel?.text("id")
+        val sensitivePreview = sensitiveChannel || linkedChannel?.flag("is_nsfw") == true
         val id = platform.uuid()
         val authorId = app.config.userId
         val author = app.repo.users.rows.value.firstOrNull { it.text("id") == authorId }
@@ -1544,7 +1553,7 @@ internal class ConnectedScreenState(
         )
         val attachments = sent.zip(uploaded) { draft, upload ->
             obj("id" to upload.text("id"), "file_name" to draft.name,
-                "content_type" to draft.type.takeUnless { encrypted }, "is_sensitive" to (draft.sensitive || sensitiveChannel),
+                "content_type" to draft.type.takeUnless { encrypted }, "is_sensitive" to (draft.sensitive || sensitivePreview),
                 "width" to draft.bitmap?.width, "height" to draft.bitmap?.height)
         }
         val localImages = sent.zip(uploaded).associate { (draft, upload) -> upload.text("id") to draft.bitmap }
@@ -1563,7 +1572,7 @@ internal class ConnectedScreenState(
         outgoing.add(pending)
         files?.items?.clear()
         if (homePost) {
-            postChannelId = linkedChannel
+            postChannelId = linkedChannelId
             quoteDraft = null
             postDraft = ""
             postSelection = null
@@ -1580,12 +1589,12 @@ internal class ConnectedScreenState(
                         }.toMap()
                         app.api.request("/api/home", "POST", obj("content" to text, "visibility" to visibility, "quote_post_id" to quoted?.id,
                             "image_ids" to JsonArray(uploaded.map { JsonPrimitive(it.text("id")) }),
-                            "image_descriptions" to JsonObject(descriptions), "apub" to federate, "channel_id" to linkedChannel,
+                            "image_descriptions" to JsonObject(descriptions), "apub" to federate, "channel_id" to linkedChannelId,
                             "sensitive_image_ids" to JsonArray(sent.filter { it.sensitive }.mapNotNull { it.uploaded?.get("id") })))
                         writeHomePreference(app, postSettingsKey, obj(
                             "visibility" to visibility,
-                            "apub" to federationPreference,
-                            "channel_id" to linkedChannel,
+                            "apub" to federate,
+                            "channel_id" to linkedChannelId,
                         ).toString())
                         home.refresh(retain = true)
                     } else check(app.send(channelId, text, parent,
@@ -1610,7 +1619,7 @@ internal class ConnectedScreenState(
                                 postDraft = text
                                 postVisibility = visibility
                                 federatePost = federationPreference
-                                postChannelId = linkedChannel
+                                postChannelId = linkedChannelId
                                 overlay = "new-post"
                             } else drafts[key] = InputState(text)
                             files?.items?.addAll(sent)
