@@ -326,9 +326,7 @@ async fn observe_note(
     if inbox::audience(note, "to").contains(&PUBLIC) {
         return reposts::store_public_note(state, user, id, note).await;
     }
-    if inbox::audience(note, "cc").contains(&PUBLIC) {
-        return reposts::refresh_unlisted_note(state, user, id, note).await;
-    }
+    let unlisted = inbox::audience(note, "cc").contains(&PUBLIC);
     let published = string(note, "published")?
         .parse::<jiff::Timestamp>()
         .map_err(internal)?;
@@ -344,16 +342,30 @@ async fn observe_note(
     if published > future || updated > future {
         return Ok(());
     }
+    let result = if unlisted {
+        let result = reposts::refresh_unlisted_note(state, user, id, note).await;
+        if result.is_ok() {
+            return Ok(());
+        }
+        result
+    } else {
+        Ok(())
+    };
+    // Audience and version are valid even when this payload cannot be stored.
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     note_identity::lock(&mut tx, id).await?;
     query(&mut tx, "
-        UPDATE apub_remote_posts SET origin_narrowed_at=$3::timestamptz
+        UPDATE apub_remote_posts SET
+            origin_narrowed_at=CASE WHEN $4::boolean THEN origin_narrowed_at ELSE $3::timestamptz END,
+            origin_unlisted_at=CASE WHEN $4::boolean THEN $3::timestamptz ELSE origin_unlisted_at END
         WHERE id=$1 AND actor_id=$2 AND origin_verified AND visibility IN ('public','unlisted') AND deleted_at IS NULL
-            AND updated_at<=$3::timestamptz AND (origin_narrowed_at IS NULL OR origin_narrowed_at<$3::timestamptz)
-        RETURNING '{}'::text", &[id,actor,&updated.to_string()]).await?;
+            AND updated_at<=$3::timestamptz
+            AND CASE WHEN $4::boolean THEN origin_unlisted_at IS NULL OR origin_unlisted_at<$3::timestamptz
+                     ELSE origin_narrowed_at IS NULL OR origin_narrowed_at<$3::timestamptz END
+        RETURNING '{}'::text", &[id,actor,&updated.to_string(), if unlisted {"true"} else {"false"}]).await?;
     tx.commit().await?;
-    Ok(())
+    result
 }
 
 async fn cached_public_notes(state: &AppState, actor: &str) -> Result<Vec<Value>, AppError> {
@@ -497,6 +509,13 @@ mod tests {
             .bind(id.as_str()).exec(&mut db).await?;
         let state = AppState::new(db.clone(), config);
         let note = json!({"id":id,"type":"Note","attributedTo":actor,"published":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z","cc":[PUBLIC],"content":"unlisted version"});
+        let mut oversized = note.clone();
+        oversized["content"] = json!("x".repeat(129 * 1024));
+        assert!(matches!(
+            observe_note(&state, &user, &actor, &id, &oversized).await,
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(cached_public_notes(&state, &actor).await?.is_empty());
         observe_note(&state, &user, &actor, &id, &note).await?;
         assert!(cached_public_notes(&state, &actor).await?.is_empty());
         let snapshot = |version: &str, audience: &str| {
@@ -523,7 +542,20 @@ mod tests {
             let mut tx = db.transaction().await?;
             one(&mut tx, "SELECT '{}'::text FROM apub_remote_posts WHERE id=$1 AND visibility='unlisted' AND NOT audience_hidden", &[&id]).await?;
         }
-        let coeval_private = snapshot("2026-01-01T00:00:00Z", &actor);
+        let mut edited = snapshot("2026-01-02T00:00:00Z", &actor);
+        edited["cc"] = json!([PUBLIC]);
+        let edit = json!({"id":format!("{actor}/updates/ordinary"),"type":"Update","actor":actor,"object":edited});
+        inbox::receive_verified(&state, &user, &remote, &edit).await?;
+        {
+            let mut tx = db.transaction().await?;
+            one(&mut tx, "SELECT '{}'::text FROM apub_remote_posts p JOIN apub_remote_recipients r ON r.post_id=p.id WHERE p.id=$1 AND r.user_id=$2 AND p.visibility='unlisted' AND p.content='newer' AND NOT r.post_deleted", &[&id,&user]).await?;
+            assert!(
+                reposts::remote_repost_target(&mut tx, &id, true)
+                    .await?
+                    .is_some()
+            );
+        }
+        let coeval_private = snapshot("2026-01-02T00:00:00Z", &actor);
         let update = json!({"id":format!("{actor}/updates/coeval"),"type":"Update","actor":actor,"object":coeval_private});
         inbox::receive_verified(&state, &user, &remote, &update).await?;
         {
@@ -549,7 +581,7 @@ mod tests {
         .await?;
         let mut tx = db.transaction().await?;
         let row = one(&mut tx, "SELECT json_build_object('body',p.content,'hidden',p.audience_hidden,'receipt_hidden',r.post_deleted)::text FROM apub_remote_posts p JOIN apub_remote_recipients r ON r.post_id=p.id WHERE p.id=$1 AND r.user_id=$2", &[&id,&user]).await?;
-        assert_eq!(row["body"], "unlisted version");
+        assert_eq!(row["body"], "newer");
         assert_eq!(row["hidden"], true);
         assert_eq!(row["receipt_hidden"], true);
         Ok(())

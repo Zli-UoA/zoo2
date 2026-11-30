@@ -27,11 +27,11 @@ pub(super) async fn remote_repost_target(
         FROM apub_remote_posts p JOIN apub_actors a ON a.id=p.actor_id
         WHERE p.id=$1 AND p.deleted_at IS NULL AND NOT a.blocked AND NOT p.audience_hidden AND p.visibility IN ('public','unlisted')
           AND (NOT $2::boolean OR p.origin_verified)
-          AND NOT EXISTS(SELECT 1 FROM apub_quote_originals q WHERE q.id=p.id AND (
-              (q.actor_id<>p.actor_id AND NOT p.origin_verified)
+          AND (p.origin_verified OR NOT EXISTS(SELECT 1 FROM apub_quote_originals q WHERE q.id=p.id AND (
+              q.actor_id<>p.actor_id
               OR (q.actor_id=p.actor_id AND (q.updated_at>p.updated_at
                 OR (q.updated_at=p.updated_at AND NOT q.superseded_by_public)))
-            ) OFFSET 0)
+            ) OFFSET 0))
     "#, &[id, if require_verified { "true" } else { "false" }]).await?;
     Ok(rows.into_iter().next())
 }
@@ -353,6 +353,7 @@ async fn store_original(
               AND apub_remote_posts.updated_at<=EXCLUDED.updated_at
               AND (apub_remote_posts.updated_at<EXCLUDED.updated_at OR apub_remote_posts.visibility<>'unlisted' OR EXCLUDED.visibility<>'public')
               AND (apub_remote_posts.origin_narrowed_at IS NULL OR apub_remote_posts.origin_narrowed_at<EXCLUDED.updated_at)
+              AND (EXCLUDED.visibility<>'public' OR apub_remote_posts.origin_unlisted_at IS NULL OR apub_remote_posts.origin_unlisted_at<EXCLUDED.updated_at)
             RETURNING '{}'::text
         "#, &[object, &author, &content, visibility, &published, &updated, &emojis, &media_json, &quote, parent, &incoming_media]).await?;
         if !saved.is_empty() {

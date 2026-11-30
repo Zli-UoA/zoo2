@@ -1,4 +1,4 @@
-h1:ZpmOL+IpCMj/prxvx09ZWdKpcmfC4U4qYqgDqRWfvrg=
+h1:i9SKFuFXg3VXhkyXVdWnSc3aUTdsAh/MLcSZVx8e5sI=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -134,3 +134,4 @@ h1:ZpmOL+IpCMj/prxvx09ZWdKpcmfC4U4qYqgDqRWfvrg=
 20261208000007_apub_public_reply_statement_counts.sql h1:JmhAu3Ohfl6D51U42HIjVR4rOjhlQM0vJZag8t6aKRs=
 20261208000008_apub_unlisted_origin_restriction.sql h1:UlL4I3GCmrT0Py5OX/lESXCAQExS7R/vxHLB7Pjrqvc=
 20261208000009_apub_unlisted_inbox_restriction.sql h1:yJ3Qm0Hn4ircf5xMuPjhzV4/U48yTOxB9lKUVNHOfXg=
+20261208000010_apub_repair_unlisted_audience.sql h1:JBN0LdqfrPFWx47dNd+69fpXGwJhDrBlqqdw7VN4d70=

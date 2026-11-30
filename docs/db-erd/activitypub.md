@@ -154,6 +154,7 @@ erDiagram
       jsonb media
       timestamptz origin_narrowed_at
       boolean audience_hidden
+      timestamptz origin_unlisted_at
     }
     apub_remote_posts }o--o| apub_actors : apub_remote_posts_actor_id_fkey
     apub_remote_recipients {
