@@ -70,7 +70,7 @@ private const val mathTag = "zoo-entry-math"
 private const val displayMathTag = "zoo-entry-display-math"
 private const val blockBoundaryTag = "zoo-entry-block-boundary"
 private const val quoteTag = "zoo-entry-quote"
-private const val codeBlockTag = "zoo-entry-code-block"
+internal const val codeBlockTag = "zoo-entry-code-block"
 private val headingScale = listOf(1.75f, 1.5f, 1.25f, 1.125f, 1f, .9f)
 private const val emojiTag = "zoo-entry-emoji"
 private const val channelLinkIconId = "zoo-channel-link-message"
@@ -162,9 +162,12 @@ internal fun AnnotatedString.Builder.appendHighlighted(text: String, highlight: 
     }
 }
 
-private fun AnnotatedString.Builder.appendBlocks(body: String, format: EntryFormat, depth: Int = 0) {
+private fun AnnotatedString.Builder.appendBlocks(
+    body: String, format: EntryFormat, depth: Int = 0, trailingBoundary: Boolean = false,
+) {
     if (depth >= 16) {
         append(body)
+        if (trailingBoundary && !body.endsWith('\n')) appendBlockBoundary()
         return
     }
     // The scanner distinguishes actual block tags from escaped tags and literal regions.
@@ -198,36 +201,36 @@ private fun AnnotatedString.Builder.appendBlocks(body: String, format: EntryForm
         }
         flush(beforeBlock = true)
         afterBlock = true
+        val needsBoundary = offset < body.length || trailingBoundary
         when {
             source.startsWith("```") -> {
-                pushStringAnnotation(codeBlockTag, "")
-                val code = mfmCodeBlock(source).body.let {
-                    if (offset == body.length) it else it.removeSuffix("\n")
-                }
+                val block = mfmCodeBlock(source)
+                val code = if (needsBoundary) block.body.removeSuffix("\n") else block.body
                 withStyle(ParagraphStyle(textIndent = TextIndent(.5.em, .5.em))) {
+                    pushStringAnnotation(codeBlockTag, block.language)
                     withStyle(monospace) { append(code) }
-                    if (offset < body.length) appendBlockBoundary()
+                    pop()
+                    if (needsBoundary) appendBlockBoundary()
                 }
-                pop()
             }
             source.startsWith("\\[") -> withStyle(ParagraphStyle(textAlign = TextAlign.Center)) {
                 appendMath(source.removeSurrounding("\\[", "\\]").trim(), displayMathTag)
-                if (offset < body.length) appendBlockBoundary()
+                if (needsBoundary) appendBlockBoundary()
             }
             source.startsWith("<center>") -> withStyle(ParagraphStyle(textAlign = TextAlign.Center)) {
-                appendBlocks(source.removeSurrounding("<center>", "</center>").trim(), format, depth + 1)
-                if (offset < body.length) appendBlockBoundary()
+                appendBlocks(source.removeSurrounding("<center>", "</center>").trim(), format, depth + 1, needsBoundary)
             }
             else -> withStyle(ParagraphStyle(textIndent = TextIndent(.875.em, .875.em))) {
                 pushStringAnnotation(quoteTag, "")
                 val quote = source.lineSequence().joinToString("\n") { it.removePrefix(">").removePrefix(" ") }
-                appendBlocks(quote, format, depth + 1)
+                appendBlocks(quote, format, depth + 1, needsBoundary)
                 pop()
-                if (offset < body.length) appendBlockBoundary()
             }
         }
     }
+    val terminalBlockCarriesBoundary = afterBlock && pending.isEmpty()
     flush(beforeBlock = false)
+    if (trailingBoundary && !terminalBlockCarriesBoundary && !body.endsWith('\n')) appendBlockBoundary()
 }
 
 private fun AnnotatedString.Builder.appendBlockBoundary() {
@@ -507,6 +510,7 @@ internal fun EntryBody(
             formatted.getStringAnnotations(displayMathTag, 0, formatted.length))
             .sortedBy { it.start }.take(16)
     }
+    val highlighted = rememberEntryCodeHighlighting(formatted, mentionColors)
     val layout = remember(formatted) { mutableStateOf<TextLayoutResult?>(null) }
     val decorations = if (mentions.isEmpty() && quotes.isEmpty() && codeBlocks.isEmpty()) Modifier else Modifier.drawBehind {
         val textLayout = layout.value ?: return@drawBehind
@@ -557,7 +561,7 @@ internal fun EntryBody(
             inlineContent = inline + mentionAvatars + mathContent, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
             onTextLayout = { if (decorations != Modifier) layout.value = it })
     }
-    if (math.isEmpty()) paragraph(formatted, emptyMap())
+    if (math.isEmpty()) paragraph(highlighted, emptyMap())
     else BoxWithConstraints {
         val density = LocalDensity.current
         val measurer = rememberLatexMeasurer()
@@ -585,7 +589,7 @@ internal fun EntryBody(
                 }
             }
         }
-        paragraph(flattenMathPlaceholders(formatted, placeholders), mathContent)
+        paragraph(flattenMathPlaceholders(highlighted, placeholders), mathContent)
     }
 }
 

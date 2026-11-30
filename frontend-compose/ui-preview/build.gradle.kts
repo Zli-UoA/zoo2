@@ -21,6 +21,7 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 dependencies {
     implementation(project(":"))
     implementation("io.github.huarangmeng:latex-renderer:1.6.3")
+    implementation("dev.snipme:highlights:1.2.0")
     runtimeOnly("io.github.huarangmeng:latex-fonts-katex:1.6.3")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     implementation("org.jetbrains.compose.material3:material3:1.9.0")

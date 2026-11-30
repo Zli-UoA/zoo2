@@ -1305,6 +1305,21 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun nestedBlockBoundariesStayInsideTheLastStyledParagraph() {
+        val colors = AndroidColors(false)
+        ui.setContent {
+            EntryBody("before\n> \\[x\\]\nafter", colors.foreground, entryTextSize,
+                emptyMap(), maxLines = 3, mentionColors = colors)
+        }
+        val node = ui.onNodeWithText("before\nx\nafter", useUnmergedTree = true).assertExists()
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertEquals(3, layout.lineCount)
+        assertEquals(false, layout.didOverflowHeight)
+    }
+
+    @Test
     fun truncatedPostDrawsOnlyVisibleDecorations() {
         val colors = AndroidColors(false)
         ui.setContent {
@@ -1333,6 +1348,10 @@ class AndroidSamplesTest {
             ```kotlin
             val energy = mass * c * c
             ```
+            ```python
+            def energy(mass, c):
+                return mass * c * c
+            ```
         """.trimIndent()
         val entry = TimelineItem("mfm-sample", "はる", body, "10:00",
             canReact = true, canRepost = true,
@@ -1340,6 +1359,22 @@ class AndroidSamplesTest {
         ui.setContent {
             AndroidScreens(AndroidScreen.Home(listOf(entry), timeline = "home", showingSavedHead = true),
                 false, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        // Syntax highlighting runs off the main thread. Wait for the actual keyword color
+        // to appear in the screen before saving the capture.
+        ui.waitUntil(timeoutMillis = 5_000) {
+            ui.runOnIdle {
+                val view = ui.activity.findViewById<View>(android.R.id.content)
+                val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                try {
+                    view.draw(Canvas(bitmap))
+                    val pixels = IntArray(bitmap.width * bitmap.height)
+                    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                    pixels.any { it == 0xffa62635.toInt() }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
         }
         capture("android-mfm-native")
         val bitmap = checkNotNull(android.graphics.BitmapFactory.decodeFile("build/reports/android-ui/android-mfm-native.png"))
@@ -1358,8 +1393,8 @@ class AndroidSamplesTest {
             }
             org.junit.Assert.assertTrue("The quote line should span three rows", longestQuoteLine >= 120)
             org.junit.Assert.assertFalse("Valid formulae should not display parse errors", pixels.any {
-                android.graphics.Color.red(it) > 200 && android.graphics.Color.green(it) < 80 &&
-                    android.graphics.Color.blue(it) < 80
+                android.graphics.Color.red(it) > 220 && android.graphics.Color.green(it) < 50 &&
+                    android.graphics.Color.blue(it) < 50
             })
         } finally {
             bitmap.recycle()

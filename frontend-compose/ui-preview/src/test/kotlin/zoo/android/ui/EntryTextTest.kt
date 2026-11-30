@@ -8,6 +8,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
 import org.junit.Test
+import kotlinx.coroutines.runBlocking
 import zoo.obj
 
 class EntryTextTest {
@@ -30,8 +31,22 @@ class EntryTextTest {
         val text = formatEntry("> first\n> second\n> third\nnormal\n> separate")
         val quotes = text.getStringAnnotations("zoo-entry-quote", 0, text.length)
         assertEquals(listOf("first\nsecond\nthird", "separate"), quotes.map {
-            text.text.substring(it.start, it.end)
+            entryAccessibilityText(text).text.substring(it.start, it.end).removeSuffix("\n")
         })
+    }
+
+    @Test
+    fun codeHighlightingUsesTheSpecifiedLanguageAndTheme() = runBlocking {
+        fun block(language: String) = formatEntry("```$language\nval x = 42\n```")
+        fun keywordColor(text: androidx.compose.ui.text.AnnotatedString) =
+            text.spanStyles.singleOrNull { it.start == 0 && it.end == 3 && it.item.color != Color.Unspecified }?.item?.color
+
+        val kotlin = block("kt")
+        assertEquals(Color(0xffa62635), keywordColor(highlightEntryCode(kotlin, dark = false)))
+        assertEquals(Color(0xffff7b72), keywordColor(highlightEntryCode(kotlin, dark = true)))
+        assertEquals(null, keywordColor(highlightEntryCode(block("python"), dark = false)))
+        assertEquals(block("unknown"), highlightEntryCode(block("unknown"), dark = false))
+        assertEquals(kotlin.text, highlightEntryCode(kotlin, dark = false).text)
     }
 
     @Test

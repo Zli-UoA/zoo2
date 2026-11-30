@@ -51,7 +51,7 @@ internal enum class TopPage(val title: String, val icon: UiIcon, val translation
     Settings("設定", UiIcon.Settings, "settings.navTitle"),
 }
 
-internal class AndroidColors(dark: Boolean) {
+internal class AndroidColors(internal val dark: Boolean) {
     val background = if (dark) Color.Black else Color.White
     val foreground = if (dark) Color(0xfffaf9f7) else Color(0xff191816)
     val secondary = if (dark) Color(0xffaaa79b) else Color(0xff66635a)

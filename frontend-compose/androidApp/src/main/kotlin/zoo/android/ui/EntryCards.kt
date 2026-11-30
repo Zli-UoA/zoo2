@@ -134,7 +134,7 @@ private fun IntegrationCard(card: EntryCard, colors: AndroidColors) {
             }
             var expanded by remember(description) { mutableStateOf(false) }
             var overflows by remember(description) { mutableStateOf(false) }
-            Text(description, modifier = Modifier.entryTextSemantics(description), color = colors.secondary, fontSize = entryTextSize,
+            Text(rememberEntryCodeHighlighting(description, colors), modifier = Modifier.entryTextSemantics(description), color = colors.secondary, fontSize = entryTextSize,
                 maxLines = if (expanded) Int.MAX_VALUE else 8, overflow = TextOverflow.Ellipsis,
                 onTextLayout = { if (!expanded) overflows = it.didOverflowHeight })
             if (expanded || overflows) {
@@ -186,7 +186,7 @@ private fun IntegrationField(field: EntryCardField, colors: AndroidColors, modif
             field.code -> entryCode(field.value)
             else -> formatEntry(field.value, linkColor = colors.link)
         }
-        Text(value, modifier = Modifier.entryTextSemantics(value), color = if (field.url == null) colors.secondary else colors.link, fontSize = 14.sp,
+        Text(rememberEntryCodeHighlighting(value, colors), modifier = Modifier.entryTextSemantics(value), color = if (field.url == null) colors.secondary else colors.link, fontSize = 14.sp,
             fontFamily = if (field.code) FontFamily.Monospace else null)
     }
 }

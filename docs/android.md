@@ -95,6 +95,9 @@ CIの `zoo-android-test-reports` artifactにテストレポートと一緒に収
 分数・添字・平方根・行列などをオフラインで表示できます。ライブラリが寸法を返せない式は TeX の原文を表示します。
 Web の KaTeX とはサポートする記法と組版に差があります。
 
+言語を指定したコードブロックは SnipMeDev/Highlights で色分けします。
+言語指定がない場合やライブラリが対応しない言語では、等幅のテキストで表示します。
+
 本文の解析と境界は `MfmParserTest` と `EntryTextTest` で検証します。
 デバッグビルドでは `zoo.sample.MFM` アクションでサンプル投稿を表示できます。
 
