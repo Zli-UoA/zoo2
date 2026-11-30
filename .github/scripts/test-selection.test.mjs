@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { classifyTranslationChanges, translationOnlyChange, validateTranslationDictionaries } from './test-selection-diff.mjs';
 import { test } from 'node:test';
 import { readdirSync } from 'node:fs';
-import { selectSuites, shouldVerifySelector } from './test-selection.mjs';
+import { selectWorkflowPlan, selectSuites, shouldVerifySelector } from './test-selection.mjs';
 import { cargoCommands, routeTestTargets, rustCaseFilters, slackTests } from './backend-e2e-selection.mjs';
 import { selectOtherJobs } from './test-selection-jobs.mjs';
 
@@ -387,4 +387,38 @@ test('lightweight translations enforce Munhwaŏ policy on ko-KP additions', () =
   assert.doesNotThrow(() =>
     validateTranslationDictionaries({ ...base, 'ko-KP.json': '{"server":{"label":"봉사기 (첨부화일 수 제한)"}}' }),
   );
+});
+
+test('Android push runs viewer verification without publishing an unchanged APK', () => {
+  const viewer = change('frontend/vite.media-preview.config.ts');
+  const apk = change('frontend-compose/androidApp/src/main/AndroidManifest.xml');
+  const plan = (event, changes) => selectWorkflowPlan(event, 'ci-android', changes);
+
+  assert.equal(plan('push', [viewer]).androidMedia, true);
+  assert.equal(plan('push', [viewer]).androidRelease, false);
+  assert.equal(plan('push', [viewer, apk]).androidRelease, true);
+  assert.equal(plan('push', [change('frontend/src/lib/i18n/locales/ja.json')]).androidRelease, true);
+  assert.equal(plan('push', [change('frontend-compose/androidApp/src/test/kotlin/ExampleTest.kt')]).androidRelease, false);
+  assert.equal(plan('pull_request', [apk]).androidRelease, false);
+  assert.equal(plan('workflow_dispatch').androidRelease, true);
+});
+
+test('Android call tests do not trigger an APK update', () => {
+  const plan = path => selectWorkflowPlan('push', 'ci-android', [change(path)]);
+
+  for (const path of [
+    'frontend/src/android-phone/dm-media.browser.test.ts',
+    'frontend/src/lib/sip/driver.browser.test.ts',
+    'frontend/src/lib/call/sfu/sfu.test.ts',
+    'frontend/scripts/android-phone-smoke.mjs',
+  ]) {
+    assert.equal(plan(path).androidRelease, false, path);
+  }
+
+  for (const path of [
+    'frontend/src/android-phone/engine.ts',
+    'frontend/src/lib/call/rtc-audio.ts',
+  ]) {
+    assert.equal(plan(path).androidRelease, true, path);
+  }
 });

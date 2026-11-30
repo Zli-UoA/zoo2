@@ -18,6 +18,7 @@ on:
       - "frontend/build/**"
       - "frontend/package.json"
       - "frontend/pnpm-lock.yaml"
+      - "frontend/pnpm-workspace.yaml"
       - "frontend/tsconfig.json"
       - "frontend/src/android-phone/**"
       - "frontend/src/lib/sip/**"
@@ -36,10 +37,11 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/ci-android.yaml"
       - ".github/scripts/android-update-manifest*.py"
+      - ".github/scripts/android-release-eligible.sh"
   push:
     branches: [main]
     # Android に関係しない変更 (TUI、backend など) では、検証も main の公開もやり直さない。
-    # pull_request の paths と同じ一覧にする。
+    # 単独ビューアの検証も起動する。APK 公開は test-selection が別に判定する。
     paths:
       - "frontend-compose/**"
       - "frontend/src/components/ui/**"
@@ -55,6 +57,7 @@ on:
       - "frontend/build/**"
       - "frontend/package.json"
       - "frontend/pnpm-lock.yaml"
+      - "frontend/pnpm-workspace.yaml"
       - "frontend/tsconfig.json"
       - "frontend/src/android-phone/**"
       - "frontend/src/lib/sip/**"
@@ -73,13 +76,13 @@ on:
       - "rust-toolchain.toml"
       - ".github/workflows/ci-android.yaml"
       - ".github/scripts/android-update-manifest*.py"
+      - ".github/scripts/android-release-eligible.sh"
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  # PR と merge queue は新しい実行で古いものを止める。main は実行中のものを止めない（待機中の古いものは最新に置き換わる）。
-  # 止めると、成功したジョブの最後に保存する Rust などのキャッシュが main に残らず、PR が cold build になる。
-  group: ci-android-${{ github.event.pull_request.number || github.ref }}
+  # main のビューア検証が、待機中の APK 更新を取り消さないようにする。公開の直列化は publish-main が行う。
+  group: ci-android-${{ github.ref == 'refs/heads/main' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   test-selection:
@@ -167,12 +170,12 @@ jobs:
       - name: Build, test and lint Android
         working-directory: frontend-compose
         run: ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :assembleDebugAndroidTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest
-      - name: Install Chromium for the APK media viewer test
+      - name: Install Chromium for the standalone media viewer test
         if: needs.test-selection.outputs.androidMedia == 'true'
         run: pnpm --dir frontend exec playwright install --with-deps chromium
-      - name: APK media viewer bundle smoke test
+      - name: Standalone media viewer bundle smoke test
         if: needs.test-selection.outputs.androidMedia == 'true'
-        run: node frontend/scripts/media-preview-bundle.test.mjs
+        run: pnpm --dir frontend test:media-preview-bundle
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: zoo-android-debug
@@ -189,8 +192,8 @@ jobs:
             frontend-compose/androidApp/build/reports/tests/
 
   publish-main:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: android
+    if: github.ref == 'refs/heads/main' && fromJSON(needs.test-selection.outputs.plan).androidRelease
+    needs: [android, test-selection]
     # 署名鍵の Secret を移す先。main に限り、必要ならレビュアーを付ける（リポジトリの Settings で設定する）。
     environment: android-release
     runs-on: ubuntu-latest
@@ -198,27 +201,40 @@ jobs:
       contents: write
     concurrency:
       group: android-main-release
-      cancel-in-progress: false
+      # 検証が前後しても、待機中の新しい APK を古い実行で取り消さない。
+      queue: max
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Check Android release eligibility before setup
+        id: release-eligibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          eligible=$(bash .github/scripts/android-release-eligible.sh)
+          echo "eligible=$eligible" >> "$GITHUB_OUTPUT"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        if: steps.release-eligibility.outputs.eligible == 'true'
         with:
           version: 12.23.0
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        if: steps.release-eligibility.outputs.eligible == 'true'
         with:
           node-version: 24
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
       - name: Install frontend dependencies for shared media and phone engines
+        if: steps.release-eligibility.outputs.eligible == 'true'
         run: pnpm --dir frontend install --frozen-lockfile
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        if: steps.release-eligibility.outputs.eligible == 'true'
         with:
           distribution: temurin
           java-version: "21"
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        if: steps.release-eligibility.outputs.eligible == 'true'
         with:
           cmdline-tools-version: 13114758
           # NDK は zoo-crypto のバインディング（crates/zoo-crypto-ffi）を cargo-ndk でビルドするのに使う。
@@ -226,12 +242,15 @@ jobs:
           packages: platform-tools platforms;android-35 platforms;android-36 build-tools;35.0.0 ndk;29.0.14206865
           log-accepted-android-sdk-licenses: false
       - name: Use the Android NDK
+        if: steps.release-eligibility.outputs.eligible == 'true'
         run: echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
       - name: Read Rust toolchain
+        if: steps.release-eligibility.outputs.eligible == 'true'
         id: rust-toolchain
         # Install only the toolchain pinned in rust-toolchain.toml, not stable as well.
         run: echo "channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
       - name: Setup Rust
+        if: steps.release-eligibility.outputs.eligible == 'true'
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: ${{ steps.rust-toolchain.outputs.channel }}
@@ -239,21 +258,24 @@ jobs:
           # frontend-compose/build.gradle.kts の cryptoAbis と同じ ABI。
           targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
       - name: Restore Rust cache
+        if: steps.release-eligibility.outputs.eligible == 'true'
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # キャッシュの保存は main だけにする。PR ごとに数百 MB ずつ保存すると、容量の上限（10GB）を超えて、main のキャッシュも追い出される。
           save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: crates/zoo-crypto-ffi
       - name: Install cargo-ndk
+        if: steps.release-eligibility.outputs.eligible == 'true'
         run: cargo install --locked cargo-ndk@4.1.2
       - name: Restore Gradle wrapper distribution
+        if: steps.release-eligibility.outputs.eligible == 'true'
         id: gradle-wrapper
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.gradle/wrapper/dists
           key: gradle-wrapper-${{ hashFiles('frontend-compose/gradle/wrapper/gradle-wrapper.properties') }}
       - name: Download Gradle wrapper distribution
-        if: steps.gradle-wrapper.outputs.cache-hit != 'true'
+        if: steps.release-eligibility.outputs.eligible == 'true' && steps.gradle-wrapper.outputs.cache-hit != 'true'
         working-directory: frontend-compose
         run: |
           for attempt in 1 2 3 4 5; do
@@ -264,13 +286,15 @@ jobs:
           exit 1
       # Save right after the download so later dependency failures do not discard it.
       - name: Save Gradle wrapper distribution
-        if: steps.gradle-wrapper.outputs.cache-hit != 'true'
+        if: steps.release-eligibility.outputs.eligible == 'true' && steps.gradle-wrapper.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.gradle/wrapper/dists
           key: ${{ steps.gradle-wrapper.outputs.cache-primary-key }}
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
+        if: steps.release-eligibility.outputs.eligible == 'true'
       - name: Build with the persistent Android signing key
+        if: steps.release-eligibility.outputs.eligible == 'true'
         working-directory: frontend-compose
         env:
           ZOO_ANDROID_FIREBASE_APP_ID: ${{ vars.ZOO_ANDROID_FIREBASE_APP_ID }}
@@ -302,41 +326,12 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify "$apk"
           python3 ../.github/scripts/android-update-manifest.py "$apk" "$version_code" "$version_name" "$GITHUB_SHA" "$RUNNER_TEMP/update.json"
       - name: Publish the main update channel
+        if: steps.release-eligibility.outputs.eligible == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          latest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
-          if [ "$latest" != "$GITHUB_SHA" ]; then
-            # push の paths と同じ一覧。Android に関係しない新しいコミット (TUI など) はビルドを起動しないので、
-            # それだけが後から入ったときは、このビルドが最新の Android と同じ内容として公開する。
-            paths=(frontend-compose frontend/src/android-phone frontend/src/lib/sip frontend/src/lib/call frontend/vite.android-phone.config.ts frontend/scripts/android-phone-smoke.mjs frontend/src/components/ui frontend/src/components/i18n frontend/src/lib/documents frontend/src/lib/i18n frontend/src/lib/attachments.ts frontend/src/lib/imageMetadata.ts frontend/src/styles.css frontend/src/media-preview-entry.tsx frontend/media-preview.html frontend/vite.media-preview.config.ts frontend/build frontend/package.json frontend/pnpm-lock.yaml frontend/tsconfig.json frontend/public/icons frontend/public/emojibase-data frontend/public/licenses crates/zoo-crypto crates/zoo-crypto-ffi rust-toolchain.toml .github/workflows/ci-android.yaml '.github/scripts/android-update-manifest*.py')
-            git fetch --quiet origin "$latest"
-            if ! git diff --quiet "$GITHUB_SHA" "$latest" -- "${paths[@]}"; then
-              echo "A newer main commit changes Android; skip this older build."
-              exit 0
-            fi
-            echo "Newer main commits do not change Android; publish this build."
-          fi
-          # 過去の実行の再実行などで、公開済みより古い版の更新情報に戻さない。端末は versionCode が
-          # 現在より大きいときだけ更新するので、戻すと、後から入った変更を取り込めなくなる。
-          # 公開済みの版を確かめられないとき (通信・権限・サーバーの障害、不正な JSON) は、公開を止める。
-          # 公開済みがないと分かる場合 (release か update.json がない初回) だけ、0 として公開する。
-          published=0
-          if release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/android-main" 2>"$RUNNER_TEMP/gh-release.err"); then
-            if [ "$(printf '%s' "$release" | jq '[.assets[] | select(.name == "update.json")] | length')" -gt 0 ]; then
-              manifest=$(gh release download android-main --repo "$GITHUB_REPOSITORY" --pattern update.json --output -)
-              published=$(printf '%s' "$manifest" | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["versionCode"]))')
-            fi
-          elif grep -q 'HTTP 404' "$RUNNER_TEMP/gh-release.err"; then
-            echo "No android-main release yet."
-          else
-            cat "$RUNNER_TEMP/gh-release.err"
-            echo "::error::Could not read the published release; stop to avoid replacing a newer update.json."
-            exit 1
-          fi
-          version_code=$(python3 -c 'import json, sys; print(int(json.load(open(sys.argv[1]))["versionCode"]))' "$RUNNER_TEMP/update.json")
-          if [ "$published" -ge "$version_code" ]; then
-            echo "Published versionCode $published is not older than $version_code; skip this build."
+          eligible=$(bash .github/scripts/android-release-eligible.sh)
+          if [ "$eligible" != true ]; then
             exit 0
           fi
           if ! gh release view android-main --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
