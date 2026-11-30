@@ -54,7 +54,7 @@ internal fun ConnectedScreens(
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
     shareList: ShareDestinationListState,
-    shareStartedDuringRestore: Boolean = false,
+    shareReceivedWithoutSession: Boolean = false,
     cachedShareDestinations: List<ChannelSection> = emptyList(),
     pendingDestination: PendingShareDestination? = null,
     consumeDestination: () -> Unit = {},
@@ -163,7 +163,7 @@ internal fun ConnectedScreens(
                 busy = true
                 // Cache hydration clears loading before the first server snapshots arrive.
                 scope.launch {
-                    openDraft(destination, verify = shareStartedDuringRestore)
+                    openDraft(destination, verify = shareReceivedWithoutSession)
                 }
             }
         }

@@ -240,12 +240,12 @@ class MainActivity : ComponentActivity() {
         var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
         val incoming = shared
         val current = active
-        val shareStartedDuringRestore = remember(incoming) { incoming != null && current == null && restoring }
+        val shareReceivedWithoutSession = remember(incoming) { incoming != null && current == null }
         val cachedAccount = restoringAccount
         val shareAccount = current?.let { ShareAccount(it.session.config.apiBaseUrl, it.session.config.userId) }
             ?: cachedAccount
         val shareList = remember(incoming, shareAccount) { ShareDestinationListState() }
-        val cachedDestinations = if (shareStartedDuringRestore && cachedAccount != null && cachedAccount == shareAccount) {
+        val cachedDestinations = if (shareReceivedWithoutSession && cachedAccount != null && cachedAccount == shareAccount) {
             val locale = getSharedPreferences("preferences", MODE_PRIVATE).getString("locale", "ja") ?: "ja"
             val sections by produceState(emptyList<ChannelSection>(), cachedAccount, locale) {
                 value = withContext(Dispatchers.IO) { cachedShareDestinations(cachedAccount, locale) }
@@ -451,7 +451,7 @@ class MainActivity : ComponentActivity() {
                 settingsVersion = notificationSettingsVersion,
                 incoming = incoming,
                 shareList = shareList,
-                shareStartedDuringRestore = shareStartedDuringRestore,
+                shareReceivedWithoutSession = shareReceivedWithoutSession,
                 cachedShareDestinations = cachedDestinations,
                 pendingDestination = pendingDestination?.takeIf { it.share === incoming },
                 consumeDestination = {
