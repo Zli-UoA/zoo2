@@ -8,9 +8,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertFalse
 import org.junit.Test
+import kotlinx.coroutines.runBlocking
 import zoo.obj
 
 class EntryTextTest {
+    @Test
+    fun kitchenFallbackUsesTheOriginalEmojiOutsideLiteralRegions() {
+        val code = ":kitchen_1f431_1f600:"
+        val formatted = formatEntry("**$code** `$code` <plain>$code</plain>")
+        assertEquals("🐱 + 😀 $code $code", formatted.text)
+        assertEquals(code, formatEntry(code, emoji = setOf(code)).text)
+    }
+
     @Test
     fun parsesNestedFormattingAndRetainsLiteralText() {
         val text = formatEntry("**bold ~~gone~~** <plain>**literal**</plain> `code`")
@@ -21,8 +30,63 @@ class EntryTextTest {
     @Test
     fun showsCodeFencesWithoutTheLanguageAndKeepsLinkAnnotations() {
         val text = formatEntry("[Guide](https://example.test/guide)\n```kotlin\nval a = 1\n```")
-        assertEquals("Guide\nval a = 1\n", text.text)
+        assertEquals("Guide\nval a = 1\n", entryAccessibilityText(text).text)
         assertEquals("https://example.test/guide", (text.getLinkAnnotations(0, 5).single().item as LinkAnnotation.Url).url)
+    }
+
+    @Test
+    fun consecutiveQuoteLinesShareOneBlock() {
+        val text = formatEntry("> first\n> second\n> third\nnormal\n> separate")
+        val quotes = text.getStringAnnotations("zoo-entry-quote", 0, text.length)
+        assertEquals(listOf("first\nsecond\nthird", "separate"), quotes.map {
+            entryAccessibilityText(text).text.substring(it.start, it.end).removeSuffix("\n")
+        })
+    }
+
+    @Test
+    fun codeHighlightingUsesTheSpecifiedLanguageAndTheme() = runBlocking {
+        fun block(language: String) = formatEntry("```$language\nval x = 42\n```")
+        fun keywordColor(text: androidx.compose.ui.text.AnnotatedString) =
+            text.spanStyles.singleOrNull { it.start == 0 && it.end == 3 && it.item.color != Color.Unspecified }?.item?.color
+
+        val kotlin = block("kt")
+        assertEquals(Color(0xffa62635), keywordColor(highlightEntryCode(kotlin, dark = false)))
+        assertEquals(Color(0xffff7b72), keywordColor(highlightEntryCode(kotlin, dark = true)))
+        assertEquals(null, keywordColor(highlightEntryCode(block("python"), dark = false)))
+        assertEquals(block("unknown"), highlightEntryCode(block("unknown"), dark = false))
+        assertEquals(kotlin.text, highlightEntryCode(kotlin, dark = false).text)
+    }
+
+    @Test
+    fun mathKeepsItsOwnBoundariesAndLiteralRegionsStayLiteral() {
+        val inline = """\frac{a}{b}"""
+        val block = """\begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}"""
+        val text = formatEntry("**before \\($inline\\) after**\n\n\\[$block\\]\n\ntail \\[x\\] `\\(y\\)`")
+        assertEquals("before $inline after\n$block\ntail \\[x\\] \\(y\\)", entryAccessibilityText(text).text)
+        assertEquals(inline, text.getStringAnnotations("zoo-entry-math", 0, text.length).single().item)
+        val display = text.getStringAnnotations("zoo-entry-display-math", 0, text.length).single()
+        assertEquals(block, display.item)
+        assertEquals(androidx.compose.ui.text.style.TextAlign.Center, text.paragraphStyles.single().item.textAlign)
+        assertTrue(text.spanStyles.any { it.item.fontWeight == AndroidWeights.emphasis && it.end == display.start - 1 })
+    }
+
+    @Test
+    fun multilineMathKeepsItsSourceUnlessItHasAnInlinePlaceholder() {
+        val first = "a + b\n= c"
+        val second = "x + y\n= z"
+        val text = formatEntry("\\[$first\\]\n\\[$second\\]")
+        val formulae = text.getStringAnnotations("zoo-entry-display-math", 0, text.length)
+        assertEquals(listOf(first, second), formulae.map { text.text.substring(it.start, it.end) })
+
+        val laidOut = flattenMathPlaceholders(text, formulae.take(1))
+        assertEquals(first.replace('\n', ' ') + "\n" + second, entryAccessibilityText(laidOut).text)
+        assertEquals(formulae, laidOut.getStringAnnotations("zoo-entry-display-math", 0, laidOut.length))
+    }
+
+    @Test
+    fun quotedCodeKeepsTheLeadingRedirectionOperator() {
+        val text = formatEntry("> ```sh\n> > output.txt\n> ```")
+        assertEquals("> output.txt\n", text.text)
     }
 
     @Test
@@ -43,7 +107,7 @@ class EntryTextTest {
             "**Rust** と `rust` と \$[x2 rust] と @rust と [Rust の本](https://example.test) と <plain>**rust**</plain>\n```\nrust\n```",
             highlight = EntryHighlight(listOf("rust"), mark),
         )
-        assertEquals("Rust と rust と rust と @rust と Rust の本 と **rust**\nrust\n", text.text)
+        assertEquals("Rust と rust と rust と @rust と Rust の本 と **rust**\nrust\n", entryAccessibilityText(text).text)
         // The bold, effect, link-label and `<plain>` words are marked (the `<plain>` syntax stays literal, as on Web);
         // inline code, the mention and the code fence are not.
         val marked = text.spanStyles.filter { it.item == mark }.map { it.start until it.end }

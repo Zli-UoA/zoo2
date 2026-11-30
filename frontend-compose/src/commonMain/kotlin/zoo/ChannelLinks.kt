@@ -171,6 +171,7 @@ data class LinkedMessage(
     val attachmentCount: Int,
     /** 別のメッセージを転送（引用）した投稿か。暗号化されたメッセージは常に false。 */
     val forwarded: Boolean,
+    val avatar: String? = null,
 )
 
 /** アプリ内リンクの行き先が、いま分かっていること（Web の `ChannelLinkInfo`）。 */
@@ -262,6 +263,9 @@ internal fun linkedMessage(
         kind = kind,
         excerpt = if (kind == LinkedMessageKind.Text) messageExcerpt(row.text("content"), customEmojis = customEmojis(row)) else "",
         attachmentCount = attachments,
+        avatar = row.nested("display_data").nested("author").text("avatar_url")
+            .ifBlank { row.text("avatar_url") }.ifBlank { users[userId]?.text("avatar_url").orEmpty() }
+            .ifBlank { null },
         forwarded = kind != LinkedMessageKind.Encrypted && row.array("forwarded_message_ids").isNotEmpty(),
     )
 }

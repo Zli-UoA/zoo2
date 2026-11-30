@@ -12,7 +12,6 @@ import { OFFLINE_SCHEMA_VERSION } from "../offline/schema";
 import { createShapeFetch, type ShapeFetchSource } from "./headers";
 import { MESSAGE_INDEX_COMPARE_OPTIONS } from "./messageOrder";
 import { buildShapeRequestUrl, resolveShapeUrl, type ShapeQueryOptions } from "./query";
-import { asElectricOptions, asPersistedOptions } from "./rowTypes";
 import { SHAPE_META, coerceElectricRow, type ShapeName } from "./schema";
 import type {
   AttachmentRow,
@@ -86,7 +85,9 @@ type PersistentRow =
  *
  * `schemaMismatchPolicy` は永続化側の設定（`sync-present-reset`）に任せ、
  * スキーマ変更時は古いキャッシュを捨てて Electric から取り直す。
- * `initialRender` を付けると、ネットワークより先に復元済みの行を描画できる。
+ * `initialRender` は eager と on-demand の両方で使える。on-demand では、要求
+ * (filter / order / limit) ごとの coverage がオンラインで確定したときだけ、
+ * オフラインで SQLite の行から load を settle させる (docs/offline-windowed-messages.md)。
  */
 function withPersistence<
   T extends PersistentRow,
@@ -96,28 +97,19 @@ function withPersistence<
   options: TOptions,
   persistence: PersistedCollectionPersistence | null | undefined,
   getKey: (row: T) => TKey,
-  /** 初回の描画で、ネットワークより先に復元済みの行を出すか。on-demand の同期では使えない。 */
-  networkFirst = true,
 ): TOptions {
   if (!persistence) {
     return options;
   }
-  // 永続化ラッパーは型に schema / utils を足すが、アプリ側の公開型は
-  // 従来の Electric コレクションのまま扱う。境界キャストは rowTypes.ts に集約する。
-  return asElectricOptions<TOptions>(
-    persistedCollectionOptions(
-      asPersistedOptions({
-        ...options,
-        getKey,
-        persistence,
-        schemaVersion: OFFLINE_SCHEMA_VERSION,
-        // `initialRender` は eager の同期でだけ使える (on-demand では、永続化の設定がエラーにする)。
-        ...(networkFirst
-          ? { initialRender: { strategy: "network-first", networkTimeoutMs: 2_000 } }
-          : {}),
-      }),
-    ),
-  );
+  // RC の永続化オプションは Electric のオプションと直接揃う。キャストは汎用ヘルパの
+  // 型引数 TOptions を呼び出し側へ戻すためだけに残し、値は一切触らない。
+  return persistedCollectionOptions({
+    ...options,
+    getKey,
+    persistence,
+    schemaVersion: OFFLINE_SCHEMA_VERSION,
+    initialRender: { strategy: "network-first", networkTimeoutMs: 2_000 },
+  }) as TOptions;
 }
 
 function channelsCollection(
@@ -334,7 +326,6 @@ function messagesCollection(
       }),
       persistence,
       (row: MessageRow) => row.id,
-      false,
     ),
   );
   collection.createIndex((row) => row.id);

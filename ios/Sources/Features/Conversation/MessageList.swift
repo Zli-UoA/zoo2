@@ -514,7 +514,6 @@ struct MessageList: View {
                         MessageContentView(message: message, workspace: workspace, renderState: renderState, isVisible: isVisible)
                         .font(.body)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("message-content-\(message.id)")
                         .accessibilityAction(named: "メッセージの操作", showActions)
                         .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
                     }

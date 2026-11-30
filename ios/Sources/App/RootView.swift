@@ -27,8 +27,19 @@ struct RootView: View {
             }
         }
         #if DEBUG
+        .environment(\.openURL, OpenURLAction { url in
+            if AppSession.isUITesting, ProcessInfo.processInfo.arguments.contains("--uitesting-preview-link-taps") {
+                PreviewTestControl.shared.openedURL = url.absoluteString
+                return .handled
+            }
+            return .systemAction
+        })
         .overlay(alignment: .topTrailing) {
             if AppSession.isUITesting {
+                if ProcessInfo.processInfo.arguments.contains("--uitesting-preview-link-taps") {
+                    Text(PreviewTestControl.shared.openedURL ?? "リンク未選択")
+                        .accessibilityIdentifier("preview-opened-url")
+                }
                 if ProcessInfo.processInfo.arguments.contains("--uitesting-paged-history") {
                     Button("取得を再開") { PreviewTestControl.releaseHistory() }
                         .disabled(!PreviewTestControl.shared.waitingForHistory)

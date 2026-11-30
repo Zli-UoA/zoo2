@@ -36,7 +36,8 @@ internal fun ProfileHeader(profile: AndroidScreen.Profile, colors: AndroidColors
                 Text(handle, color = colors.secondary, fontSize = 14.sp)
             }
             if (profile.bio.isNotBlank()) {
-                Text(formatEntry(profile.bio), Modifier.padding(top = 10.dp), color = colors.foreground,
+                val bio = formatEntry(profile.bio, linkColor = colors.link)
+                Text(rememberEntryCodeHighlighting(bio, colors), Modifier.padding(top = 10.dp).entryTextSemantics(bio), color = colors.foreground,
                     fontSize = 15.sp, lineHeight = 22.sp)
             }
             Text("投稿", Modifier.padding(top = 18.dp, bottom = 4.dp), color = colors.foreground,

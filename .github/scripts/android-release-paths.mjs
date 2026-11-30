@@ -1,0 +1,33 @@
+import { pathMatcher } from './merge-queue-changes.mjs';
+
+// Keep APK publication independent of the standalone media viewer smoke test.
+export const isAndroidReleaseInput = pathMatcher([
+  'frontend-compose/*.gradle.kts',
+  'frontend-compose/gradle.properties',
+  'frontend-compose/gradlew',
+  'frontend-compose/gradle/**',
+  'frontend-compose/fonts.lock',
+  'frontend-compose/src/androidMain/**',
+  'frontend-compose/src/commonMain/**',
+  'frontend-compose/androidApp/*.gradle.kts',
+  'frontend-compose/androidApp/firebase-public.properties',
+  'frontend-compose/androidApp/proguard-rules.pro',
+  'frontend-compose/androidApp/src/main/**',
+  'frontend-compose/electric4k/*.gradle.kts',
+  'frontend/src/lib/i18n/locales/**',
+  'frontend/public/emojibase-data/**',
+  'frontend/src/lib/emoji/emoji-kitchen.json',
+  'frontend/src/lib/emoji/shortcodes.json',
+  'frontend/public/licenses/ko-kp-dictionary.txt',
+  'frontend/public/licenses/cc-by-sa-2.0-kr.txt',
+  'frontend/package.json',
+  'frontend/pnpm-lock.yaml',
+  'frontend/pnpm-workspace.yaml',
+  'frontend/tsconfig.json',
+  'crates/zoo-crypto/**',
+  'crates/zoo-crypto-ffi/**',
+  'rust-toolchain.toml',
+  '.github/workflows/ci-android.yaml',
+  '.github/scripts/android-update-manifest*.py',
+  '.github/scripts/android-release-eligible.sh',
+]);

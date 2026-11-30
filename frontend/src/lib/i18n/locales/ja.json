@@ -1,4 +1,8 @@
 {
+  "tweetEmbed": {
+    "open": "ツイートを開く",
+    "unavailable": "ツイートの埋め込みを表示できませんでした。"
+  },
   "a11y": {
     "skipToContent": "本文へスキップ"
   },
@@ -386,6 +390,7 @@
     "archiveForChannel": "{{channel}}のアーカイブ済みスレッド",
     "untitled": "無題のスレッド",
     "targetTooOld": "このメッセージは古すぎて、ここまで読み込めませんでした",
+    "jumpToUnread": "未読へ移動",
     "unreadTooOld": "これより古い未読は読み込まれていません",
     "join": "参加する",
     "leave": "退出する",
@@ -457,6 +462,13 @@
   "dates": {
     "today": "今日",
     "yesterday": "昨日"
+  },
+  "munhwaoFilter": {
+    "converted": "文化語に変換しました: {{pairs}}",
+    "oppaNotice": "「오빠」は実の兄にのみ使えます。「동지」に変換しました。",
+    "undo": "元に戻す",
+    "settingLabel": "文化語自動変換フィルター",
+    "settingDescription": "入力した韓国語表記や用語を文化語へ自動的に変換します"
   },
   "composer": {
     "editorTitle": "メッセージの編集",
@@ -985,6 +997,7 @@
     "postOptions": "投稿設定",
     "federationOn": "連合あり",
     "federationOff": "連合なし",
+    "federationPending": "ActivityPubの利用可否を確認できていません。配信をオフにすると投稿できます。",
     "localAudienceHint": {
       "public": "Zoo内のHome・ローカルタイムラインに表示します。外部には配送しません。",
       "unlisted": "ローカルタイムラインには載せず、自分のHomeに表示します。外部には配送しません。",
@@ -1970,7 +1983,7 @@
     "floatCall": "フローティング表示",
     "pipUnavailable": "Androidの設定でピクチャーインピクチャーを確認してください。",
     "incomingScreenSettings": "着信時の全画面表示を設定",
-    "receiveDm": "DM通話の着信を受ける",
+    "receiveDm": "DM・チャンネル通話の着信を受ける",
     "callError": "通話の準備または操作に失敗しました。マイク権限、端末の通話対応、ネットワークと回線設定を確認してください。",
     "speaker": "スピーカー",
     "waiting": "電話の着信を待ち受け中",

@@ -22,6 +22,24 @@ internal class ConnectedScreenState(
     private val phone: PhoneController,
 ) {
     val home = HomeTimeline(app, app.scope)
+    private var homeNeedsLiveRefresh = false
+
+    fun homeInvalidated() {
+        if (overlay == "profile") {
+            homeNeedsLiveRefresh = true
+            refreshActiveProfile()
+        } else {
+            homeNeedsLiveRefresh = false
+            home.refresh(retain = true)
+        }
+    }
+
+    fun resumeHome() {
+        if (homeNeedsLiveRefresh || home.needsRefresh()) {
+            homeNeedsLiveRefresh = false
+            home.refresh(retain = true)
+        }
+    }
     val inbox = NotificationInboxBinding(app)
     private val instanceColors = mutableStateMapOf<String, Int?>()
 
@@ -122,7 +140,7 @@ internal class ConnectedScreenState(
      * 暗号化した添付を取得して復号し、端末の共有で開く（ハッシュが合わなければ開かない）。平文の添付ならサーバーが
      * 拒否する種類は、取得も保存もしない（Web の `receivedAttachmentView`）。
      */
-    private fun openEncryptedAttachment(raw: String, share: Boolean) {
+    private fun openEncryptedAttachment(raw: String, preview: Boolean) {
         val encryption = platform.messageEncryption ?: return
         val info = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
         val view = receivedAttachment(info)
@@ -141,7 +159,7 @@ internal class ConnectedScreenState(
                 return@launch
             }
             try {
-                if (share) platform.shareFile(bytes, view.name.ifBlank { "attachment" }, view.mimetype)
+                if (preview) platform.previewFile(bytes, view.name.ifBlank { "attachment" }, attachmentViewerType(view.name, view.mimetype))
                 else platform.saveFile(bytes, view.name.ifBlank { "attachment" }, view.mimetype)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { app.toast = app.t("attachments.downloadError") }
@@ -215,11 +233,7 @@ internal class ConnectedScreenState(
         private set
     var profile by mutableStateOf<Row>(obj())
         private set
-    var profilePosts by mutableStateOf<List<Row>>(emptyList())
-        private set
-    private var profilePostsRevision by mutableIntStateOf(0)
-    val profilePostsPending: Boolean get() = profilePostsRevision != postRevision
-    var profilePostsLoadFailed by mutableStateOf(false)
+    var profileTimeline by mutableStateOf<HomeTimeline?>(null)
         private set
     var profileAccountLoadFailed by mutableStateOf(false)
         private set
@@ -237,6 +251,8 @@ internal class ConnectedScreenState(
         private set
     val federationAvailable: Boolean
         get() = app.activityPubAvailable == true
+    val federationPending: Boolean
+        get() = federatePost && app.activityPubAvailable == null
     var query by mutableStateOf("")
     /** The `/search` field; the controller searches it after typing pauses. */
     var searchText by mutableStateOf(app.globalSearch.query)
@@ -267,6 +283,27 @@ internal class ConnectedScreenState(
     var channelEncrypted by mutableStateOf(false)
         private set
     var postVisibility by mutableStateOf("unlisted")
+        private set
+    var postChannelId by mutableStateOf<String?>(null)
+        private set
+    private var savedPostSettings by mutableStateOf<Row?>(null)
+    val postSettingsReady get() = savedPostSettings != null
+    private val postSettingsKey = homePreferenceKey(app, "zoo-home-post-settings:v1:")
+
+    suspend fun restorePostSettings() {
+        if (postSettingsReady) return
+        val saved = parseHomePostSettings(readHomePreference(app, postSettingsKey), defaultApub = false)
+        postVisibility = if (quoteDraft?.postHeader?.audience == PostAudience.Unlisted &&
+            saved.text("visibility") == "public") "unlisted" else saved.text("visibility")
+        federatePost = saved.flag("apub")
+        postChannelId = saved.text("channel_id").takeIf(String::isNotEmpty)
+        savedPostSettings = saved
+    }
+
+    fun postChannelPending(channels: List<SelectionItem>, initialSyncSucceeded: Boolean): Boolean =
+        !initialSyncSucceeded && postVisibility != "followers" &&
+            postChannelId?.let { id -> channels.none { it.id == id } } == true
+
     /** Serializes notification-level PATCHes per channel so the last selection is saved last. */
     private val notificationLevelLocks = mutableMapOf<String, Mutex>()
     private val drafts = mutableStateMapOf<String, InputState>()
@@ -354,7 +391,7 @@ internal class ConnectedScreenState(
 
     fun entry(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
-        reactions: List<Row> = emptyList(), previewService: String = "", writable: Boolean = false,
+        reactions: List<Row> = emptyList(), writable: Boolean = false,
         allowPreview: Boolean = true,
     ): TimelineItem {
         val post = row.nested("post")
@@ -449,6 +486,7 @@ internal class ConnectedScreenState(
             canQuoteRenote = isPost && (data.flag("apub") || data.flag("remote")) && data.text("visibility") in setOf("public", "unlisted"),
             canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
             reposted = metadata.flag("reposted"), reactions = badges, attachments = files, link = url,
+            attachmentTypes = fileRows.associate { it.text("id") to it.text("content_type") },
             attachmentSizes = fileRows.associate { it.text("id") to it.text("file_size") },
             richContent = richContent, postLinks = links.posts, channelLinks = links.channels.map { it.first },
             needsWorkspaceEmoji = allowPreview && !data.present("ciphertext") && (
@@ -464,7 +502,7 @@ internal class ConnectedScreenState(
                 "avatar" to data["reposter_avatar"]), users[data.text("reposter_actor").removePrefix("local:")]),
             repostedBy = data.text("reposted_by").ifBlank { data.text("reposter_actor") }.ifBlank { null },
             authorId = data.text("user_id"), createdAt = createdAt, edited = !isPost && data.present("updated_at"),
-        ), previewService)
+        ))
     }
 
     private fun postAuthor(post: Row, name: String = post.text("display_name")): Row? =
@@ -477,14 +515,14 @@ internal class ConnectedScreenState(
 
     fun operationStatus(action: AndroidUiAction.ActOnEntry) = operationStates[action.item.id to action.operation]
 
-    fun withLinkCard(entry: TimelineItem, service: String): TimelineItem {
+    fun withLinkCard(entry: TimelineItem): TimelineItem {
         val status = buildMap {
             for (operation in listOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.Delete)) {
                 operationStates[entry.id to operation]?.let { put(operation, it) }
             }
         }
         return entry.copy(operationStatus = status, linkCard = entry.link?.let {
-            summalyCard(service, it, entry.attachedImageUrls)
+            summalyCard(it, entry.attachedImageUrls)
         })
     }
 
@@ -510,8 +548,8 @@ internal class ConnectedScreenState(
         }
     }
 
-    private fun summalyCard(service: String, url: String, attachedImages: Set<String> = emptySet()): EntryCard? {
-        val preview = app.previews.cached(service, url) ?: return null
+    private fun summalyCard(url: String, attachedImages: Set<String> = emptySet()): EntryCard? {
+        val preview = app.previews.cached(url) ?: return null
         val image = publicUrlString(preview.image)?.takeUnless { it in attachedImages }
             ?.let { TimelineMedia(it, "", TimelineMediaKind.Image, url = it) }
         return EntryCard(preview.title, preview.description, url, preview.site, image = image,
@@ -567,6 +605,7 @@ internal class ConnectedScreenState(
                 refreshPost()
             }
             EntryOperation.Attachment -> attachmentAction = action
+            EntryOperation.AttachmentPreview -> openAttachment(action, preview = true)
             EntryOperation.Link -> if (!encrypted && publicUrl(action.value) != null) platform.action("open:${action.value}")
             EntryOperation.Media -> if (!encrypted) {
                 val media = if (action.quotedMedia) action.item.quote?.media.orEmpty() else action.item.media
@@ -584,15 +623,29 @@ internal class ConnectedScreenState(
 
     var attachmentAction by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
 
-    fun exportAttachment(share: Boolean) {
+    fun downloadAttachment() {
         val action = attachmentAction ?: return
         attachmentAction = null
-        action.item.encryptedFiles[action.value]?.let { openEncryptedAttachment(it, share); return }
+        openAttachment(action, preview = false)
+    }
+
+    private fun openAttachment(action: AndroidUiAction.ActOnEntry, preview: Boolean) {
+        action.item.encryptedFiles[action.value]?.let { openEncryptedAttachment(it, preview); return }
         val name = action.item.attachments.firstOrNull { it.first == action.value }?.second ?: return
-        request {
-            val bytes = app.api.getBytes(app.attachmentLinks.get(action.value))
-            val type = attachmentType(name, "") ?: "application/octet-stream"
-            if (share) platform.shareFile(bytes, name, type) else platform.saveFile(bytes, name, type)
+        app.scope.launch {
+            try {
+                val bytes = app.api.getBytes(app.attachmentLinks.get(action.value))
+                val declared = action.item.attachmentTypes[action.value].orEmpty()
+                if (preview) {
+                    platform.previewFile(bytes, name, attachmentViewerType(name, declared))
+                } else {
+                    platform.saveFile(bytes, name, attachmentType(name, declared) ?: "application/octet-stream")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                app.toast = app.t(if (preview) "attachments.loadError" else "attachments.downloadError")
+            }
         }
     }
 
@@ -623,39 +676,19 @@ internal class ConnectedScreenState(
         mediaPreview = null
         home.remove(id)
         feedBackStack.removeAll { it is FeedOrigin.Post && it.id == id }
-        profilePosts = profilePosts.mapNotNull { it.withoutUnavailableHomePost(id) }
+        profileTimeline?.remove(id)
         postDetail = postDetail.mapNotNull { it.withoutUnavailableHomePost(id) }
     }
 
-    private suspend fun loadProfilePosts(id: String): List<Row> =
-        app.api.request("/api/home?timeline=social&author=${id.encodeURLParameter()}&limit=40").rows()
+    fun refreshActiveProfile(includeHead: Boolean = true) {
+        if (overlay != "profile" || !platform.env.online || !platform.env.visible) return
+        val timeline = profileTimeline ?: return
+        timeline.requestProfileRefresh(includeHead)
+    }
 
-    suspend fun reloadActiveProfile() {
-        if (overlay != "profile" || !profilePostsPending) return
-        val id = profile.text("id")
-        val revision = postRevision
-        val screen = feedScreenRevision
-        fun isCurrent() = overlay == "profile" && profile.text("id") == id &&
-            postRevision == revision && feedScreenRevision == screen
-        profilePostsLoadFailed = false
-        try {
-            val posts = loadProfilePosts(id)
-            if (isCurrent()) {
-                profilePosts = posts
-                app.cacheHomeDetail("profile:$id", posts)
-                profilePostsRevision = revision
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
-            if (isCurrent()) {
-                if (failure is ApiException && failure.status in setOf(403, 404)) {
-                    app.removeCachedHomeDetail("profile:$id")
-                    profilePosts = emptyList()
-                }
-                profilePostsLoadFailed = true
-            }
-        }
+    private fun setProfileTimeline(id: String?) {
+        profileTimeline?.close()
+        profileTimeline = id?.let { HomeTimeline(app, app.scope, actorId = it).apply { restoreCachedWindow() } }
     }
 
     private suspend fun refreshOpenPost(id: String) {
@@ -718,7 +751,10 @@ internal class ConnectedScreenState(
 
     private fun revalidateAfterUnfollow() {
         postRevision++
-        profilePosts = emptyList()
+        profileTimeline?.let { timeline ->
+            timeline.discardWindow()
+            setProfileTimeline(profile.text("id"))
+        }
         postDetail = emptyList()
         postDetailRevision = -1
         mediaPreview = null
@@ -737,11 +773,9 @@ internal class ConnectedScreenState(
         if (id.isBlank() || (source == "profile" && profile.text("id") == id)) return
         rememberFeedOrigin(source)
         clearPost()
-        profilePostsLoadFailed = false
         profile = person
         profileAccountLoadFailed = false
-        profilePosts = app.cachedHomeDetail("profile:$id")
-        profilePostsRevision = -1
+        setProfileTimeline(id)
         overlay = "profile"
         feedScreenRevision++
     }
@@ -759,12 +793,11 @@ internal class ConnectedScreenState(
         } catch (cancelled: CancellationException) { throw cancelled }
         catch (failure: Exception) {
             if (failure is ApiException && failure.status in setOf(403, 404)) {
-                app.removeCachedHomeDetail("profile:$id")
                 followStates.remove(id)
                 feedBackStack.removeAll { it is FeedOrigin.Profile && it.account.text("id") == id }
                 if (isCurrent()) {
                     profile = obj()
-                    profilePosts = emptyList()
+                    profileTimeline?.discardWindow()
                     closeProfile()
                     app.toast = app.t("common.errors.notFound")
                 }
@@ -918,7 +951,7 @@ internal class ConnectedScreenState(
     }
 
     fun searchScreen(
-        users: Map<String, Row>, channels: List<Row>, members: List<Row>, previewService: String,
+        users: Map<String, Row>, channels: List<Row>, members: List<Row>,
     ): AndroidScreen.Search {
         val search = app.globalSearch
         val channelsById = channels.associateBy { it.text("id") }
@@ -961,7 +994,7 @@ internal class ConnectedScreenState(
                     needsWorkspaceEmoji = !file && hasMissingWorkspaceEmoji(body, emoji),
                     avatar = timelineAvatarUrl(app.config.apiBaseUrl, user, searchAuthor),
                     media = if (file) searchImage(row, channel) else null,
-                    linkCard = link?.let { summalyCard(previewService, it) },
+                    linkCard = link?.let { summalyCard(it) },
                 )
             },
             loading = search.loading, loadingOlder = search.loadingOlder, error = search.error, loaded = search.loaded,
@@ -1147,7 +1180,7 @@ internal class ConnectedScreenState(
             SettingsEntry.Destination("logout", "ログアウト"))),
         SettingsGroup("通話", buildList {
             add(SettingsEntry.Destination("sip", app.t("sip.title")))
-            add(SettingsEntry.Toggle("dm-calls", "DMの着信を受ける", phone.dmWaiting))
+            add(SettingsEntry.Toggle("dm-calls", app.t("androidPhone.receiveDm"), phone.dmWaiting))
             if (phone.dmWaitingError) add(SettingsEntry.Information("dm-call-error", app.t("androidPhone.callError")))
             if (fullScreenAllowed != null) {
                 add(SettingsEntry.Destination("incoming-screen", app.t("androidPhone.incomingScreenSettings"), if (fullScreenAllowed) "許可" else "許可が必要"))
@@ -1289,6 +1322,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.OpenPost -> openPost(action.id)
             AndroidUiAction.RetryPost -> postReloadRequest++
             AndroidUiAction.RetryProfile -> profileReloadRequest++
+            AndroidUiAction.RetryProfileViewport -> refreshActiveProfile(includeHead = false)
             AndroidUiAction.RetryProfileAccount -> profileAccountRetry++
             AndroidUiAction.RetryTimeline -> if (home.olderError) home.older()
                 else home.refresh(retain = home.posts.isNotEmpty())
@@ -1343,7 +1377,7 @@ internal class ConnectedScreenState(
                 else -> Unit
             }
             is AndroidUiAction.OpenSetting -> when {
-                action.id == "toggle-federation" -> if (federationAvailable) federatePost = !federatePost else Unit
+                action.id == "toggle-federation" -> if (postSettingsReady && (federationAvailable || federationPending)) federatePost = !federatePost else Unit
                 action.id == "profile-original" -> {
                     val url = profile.text("url")
                     if (publicUrl(url) != null) platform.action("open:$url")
@@ -1473,18 +1507,34 @@ internal class ConnectedScreenState(
             is AndroidUiAction.SelectTimeline -> if (action.id != home.timeline) {
                 home.select(action.id)
             }
-            AndroidUiAction.LoadOlderPosts -> home.older()
+            AndroidUiAction.LoadOlderPosts -> if (screen is AndroidScreen.Profile) profileTimeline?.older() else home.older()
+            is AndroidUiAction.ProfileViewport -> profileTimeline?.let { timeline ->
+                if (overlay == "profile" && !timeline.loading && !timeline.error && timeline.viewport(action.ids, action.atTop)) {
+                    refreshActiveProfile(includeHead = false)
+                }
+            }
             AndroidUiAction.LoadOlderMessages -> if (channelId.isNotBlank()) app.scope.launch {
                 app.repo.messages(channelId).loadOlder(app.thread?.let(PageScope::Replies) ?: PageScope.Main)
             }
-            is AndroidUiAction.SelectPostVisibility -> if (quoteDraft?.postHeader?.audience != PostAudience.Unlisted || action.id !in setOf("public", "local")) postVisibility = action.id
+            is AndroidUiAction.SelectPostVisibility -> if (postSettingsReady &&
+                (quoteDraft?.postHeader?.audience != PostAudience.Unlisted || action.id !in setOf("public", "local"))) {
+                postVisibility = action.id
+                if (postVisibility == "followers") postChannelId = null
+            }
+            is AndroidUiAction.SelectPostChannel -> if (postSettingsReady && postVisibility != "followers") {
+                postChannelId = action.id
+            }
             AndroidUiAction.MinimizeCall, AndroidUiAction.FloatCall -> Unit
             AndroidUiAction.Answer -> phone.answer()
             AndroidUiAction.HangUp -> phone.hangup()
             AndroidUiAction.MuteCall -> phone.mute()
             AndroidUiAction.SpeakerCall -> phone.speaker()
-            AndroidUiAction.StartCall -> if (channel != null && channel.flag("is_dm")) {
-                phone.callDm(channelId, callPeerName.orEmpty().ifBlank { channel.text("channel_name") }, callPeerId)
+            is AndroidUiAction.InviteToCall -> phone.inviteToChannelCall(action.userId)
+            is AndroidUiAction.CancelCallInvite -> phone.cancelChannelInvite(action.id)
+            AndroidUiAction.StartCall -> if (channel != null && !channel.present("archive_at") && app.env.online) {
+                val name = channel.text("channel_name")
+                if (channel.flag("is_dm")) phone.callDm(channelId, callPeerName.orEmpty().ifBlank { name }, callPeerId)
+                else phone.callChannel(channelId, name)
             }
             AndroidUiAction.SignIn, AndroidUiAction.Back -> Unit
         }
@@ -1690,7 +1740,23 @@ internal class ConnectedScreenState(
         val parent = app.thread
         val quoted = quoteDraft.takeIf { homePost }
         val visibility = postVisibility
-        val federate = federatePost && federationAvailable
+        val federationPreference = federatePost
+        val federate = federationPreference && federationAvailable
+        val linkedChannel = if (homePost) {
+            if (!postSettingsReady || federationPending) return
+            val syncedChannels = app.repo.channels.synchronizedRows.value
+            val syncedMembers = app.repo.members.synchronizedRows.value
+            val channelRows = syncedChannels ?: app.repo.channels.rows.value
+            val channels = homePostChannels(
+                channelRows, syncedMembers ?: app.repo.members.rows.value,
+                app.config.userId, app.config.isAdmin,
+            )
+            if (postChannelPending(channels, syncedChannels != null && syncedMembers != null)) return
+            postChannelId?.takeIf { selected -> visibility != "followers" && channels.any { it.id == selected } }
+                ?.let { id -> channelRows.firstOrNull { it.text("id") == id } }
+        } else null
+        val linkedChannelId = linkedChannel?.text("id")
+        val sensitivePreview = sensitiveChannel || linkedChannel?.flag("is_nsfw") == true
         val id = platform.uuid()
         val authorId = app.config.userId
         val author = app.repo.users.rows.value.firstOrNull { it.text("id") == authorId }
@@ -1701,7 +1767,7 @@ internal class ConnectedScreenState(
         )
         val attachments = sent.zip(uploaded) { draft, upload ->
             obj("id" to upload.text("id"), "file_name" to draft.name,
-                "content_type" to draft.type.takeUnless { encrypted }, "is_sensitive" to (draft.sensitive || sensitiveChannel),
+                "content_type" to draft.type.takeUnless { encrypted }, "is_sensitive" to (draft.sensitive || sensitivePreview),
                 "width" to draft.bitmap?.width, "height" to draft.bitmap?.height)
         }
         val localImages = sent.zip(uploaded).associate { (draft, upload) -> upload.text("id") to draft.bitmap }
@@ -1722,6 +1788,7 @@ internal class ConnectedScreenState(
         outgoing.add(pending)
         files?.items?.clear()
         if (homePost) {
+            postChannelId = linkedChannelId
             quoteDraft = null
             postDraft = ""
             postSelection = null
@@ -1742,8 +1809,15 @@ internal class ConnectedScreenState(
                         }.toMap()
                         app.api.request("/api/home", "POST", obj("content" to text, "visibility" to visibility, "quote_post_id" to quoted?.id,
                             "image_ids" to JsonArray(uploaded.map { JsonPrimitive(it.text("id")) }),
-                            "image_descriptions" to JsonObject(descriptions), "apub" to federate,
+                            "image_descriptions" to JsonObject(descriptions), "apub" to federate, "channel_id" to linkedChannelId,
                             "sensitive_image_ids" to JsonArray(sent.filter { it.sensitive }.mapNotNull { it.uploaded?.get("id") })))
+                        val saved = obj(
+                            "visibility" to visibility,
+                            "apub" to federate,
+                            "channel_id" to linkedChannelId,
+                        )
+                        savedPostSettings = saved
+                        writeHomePreference(app, postSettingsKey, saved.toString())
                         home.refresh(retain = true)
                     } else check(app.send(channelId, text, parent,
                         attachmentIds = uploaded.filter { it["encrypted"] == null }.map { it.text("id") },
@@ -1769,7 +1843,8 @@ internal class ConnectedScreenState(
                                 quoteDraft = quoted
                                 postDraft = text
                                 postVisibility = visibility
-                                federatePost = federate
+                                federatePost = federationPreference
+                                postChannelId = linkedChannelId
                                 overlay = "new-post"
                             } else recoverPendingSend(id, key, text, persisted)
                             files?.items?.addAll(sent)
@@ -1849,10 +1924,10 @@ internal class ConnectedScreenState(
                         is AndroidScreen.Post -> {
                             val id = screen.root.id
                             val text = replyDraft
-                            val visibility = replyVisibility(id) ?: return@request
+                            val options = replyOptions(id) ?: return@request
                             if (text.isBlank()) return@request
                             app.api.request("/api/home", "POST", obj("content" to text,
-                                "visibility" to visibility, "apub" to false, "in_reply_to" to id))
+                                "visibility" to options.visibility, "apub" to options.federate, "in_reply_to" to id))
                             val sent = platform.uuid()
                             if (overlay == "post" && openedPostId == id) {
                                 replyLastSend = sent
@@ -1881,14 +1956,11 @@ internal class ConnectedScreenState(
         app.openChannelLink(target, parentId)
     }
 
-    private fun replyVisibility(id: String): String? {
-        val row = postDetail.map { it.nested("post").ifEmpty { it } }.firstOrNull { it.text("id") == id }
-        return when (row?.text("visibility")?.takeIf { it.isNotBlank() }) {
-            null -> null
-            "followers" -> "followers"
-            "local" -> "local"
-            else -> "unlisted"
-        }
+    fun replyOptions(id: String): HomeReplyOptions? {
+        val saved = savedPostSettings ?: return null
+        val parent = postDetail.asSequence().map { it.nested("post").ifEmpty { it } }
+            .firstOrNull { it.text("id") == id } ?: return null
+        return homeReplyOptions(saved, parent, app.activityPubAvailable)
     }
 
     private fun updateSavedPost(id: String, update: (FeedOrigin.Post) -> FeedOrigin.Post) {
@@ -1912,6 +1984,7 @@ internal class ConnectedScreenState(
     }
 
     private fun restoreFeedOrigin() {
+        setProfileTimeline(null)
         feedScreenRevision++
         when (val previous = feedBackStack.removeLastOrNull()) {
             is FeedOrigin.Post -> {
@@ -1927,9 +2000,7 @@ internal class ConnectedScreenState(
             is FeedOrigin.Profile -> {
                 profile = previous.account
                 profileAccountLoadFailed = false
-                profilePosts = app.cachedHomeDetail("profile:${previous.account.text("id")}")
-                profilePostsRevision = -1
-                profilePostsLoadFailed = false
+                setProfileTimeline(previous.account.text("id"))
                 overlay = "profile"
             }
             is FeedOrigin.Surface -> overlay = previous.overlay
@@ -1943,11 +2014,12 @@ internal class ConnectedScreenState(
             if (focusReply) replyFocusRequest++
             return
         }
-        val known = sequenceOf(postDetail, profilePosts, home.posts).flatten()
+        val known = sequenceOf(postDetail, profileTimeline?.posts.orEmpty(), home.posts).flatten()
             .map { it.nested("post").ifEmpty { it } }
             .flatMap { sequenceOf(it, it.nested("parent"), it.nested("quote").nested("post")) }
             .firstOrNull { it.text("id") == id }
         rememberFeedOrigin(source)
+        setProfileTimeline(null)
         clearPost()
         openedPostId = id
         val cached = app.cachedHomeDetail("post:$id")
@@ -1996,7 +2068,52 @@ internal class ConnectedScreenState(
 
     fun close() {
         home.close()
+        profileTimeline?.close()
         postFiles.close()
         channelFiles.values.forEach { it.close() }
     }
+}
+
+internal fun attachmentViewerType(name: String, declared: String): String {
+    val extension = name.trimEnd { it == '.' || it.isWhitespace() }.substringAfterLast('.', "").lowercase()
+    val inferred = if (extension == "log") "text/plain" else attachmentType(name, "")
+    val unknown = "application/octet-stream"
+    if (inferred != unknown) return inferred ?: unknown
+    val validated = attachmentType(name, declared) ?: return unknown
+    return validated.takeIf { it in extensionlessViewerTypes } ?: unknown
+}
+
+private val extensionlessViewerTypes = setOf(
+    "text/plain", "text/csv", "application/pdf",
+    "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/avif",
+    "audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/flac",
+    "video/mp4", "video/webm", "video/quicktime",
+)
+
+internal data class HomeReplyOptions(val visibility: String, val federate: Boolean)
+
+internal fun homeReplyOptions(saved: Row, parent: Row, activityPubAvailable: Boolean?): HomeReplyOptions? {
+    val parentVisibility = parent.text("visibility").takeIf(String::isNotBlank) ?: return null
+    val visibility = if (parentVisibility == "local") "local" else {
+        zoo.homeReplyVisibility(saved.text("visibility"), parentVisibility, parent.text("channel_id").isNotBlank())
+    }
+    val wantsFederation = visibility != "local" && parent.flag("apub") && saved.flag("apub")
+    if (wantsFederation && activityPubAvailable == null) return null
+    return HomeReplyOptions(visibility, wantsFederation && activityPubAvailable == true)
+}
+
+internal fun homePostChannels(
+    channels: List<Row>, memberships: List<Row>, userId: String, isAdmin: Boolean,
+): List<SelectionItem> {
+    if (userId.isBlank()) return emptyList()
+    val joined = memberships.filter { it.text("user_id") == userId }.mapTo(mutableSetOf()) { it.text("channel_id") }
+    return channels.asSequence()
+        .filter {
+            it.text("id") in joined && !it.flag("is_private") && !it.flag("is_dm") &&
+                !it.present("archive_at") && !it.present("deleted_at") &&
+                (it.text("posting_policy") != "managers" || canManage(it, userId, isAdmin))
+        }
+        .map { SelectionItem(it.text("id"), it.text("channel_name")) }
+        .sortedBy { it.title }
+        .toList()
 }

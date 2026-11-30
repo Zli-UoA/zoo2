@@ -315,7 +315,11 @@
             nativeBuildInputs = [
               iosToolchain
               pkgs.gnumake
+              pkgs.git
+              pkgs.nodejs_24
               pkgs.xcodegen
+              # Homebrewを使う配布準備もローカルで検証できるようにする。
+              pkgs.rustup
             ];
           };
         };

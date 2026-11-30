@@ -1,6 +1,6 @@
 -- Count directly through parent indexes; do not resolve a complete visible
 -- post (and repeat its PK/actor/audience joins) separately for every reply.
-SELECT parent.id AS parent_id,local_replies.n+remote_replies.n AS n
+SELECT parent.id AS parent_id,local_replies.n+remote_replies.n+public_replies.n AS n
 FROM (SELECT DISTINCT id FROM page) parent
 CROSS JOIN LATERAL (
   SELECT count(*) AS n FROM (
@@ -13,9 +13,14 @@ CROSS JOIN LATERAL (
   WHERE /* local_audience */
 ) local_replies
 CROSS JOIN LATERAL (
-  SELECT COALESCE(sum(c.n),0)::bigint AS n FROM apub_reply_counts c JOIN apub_actors a ON a.id=c.actor_id
+  SELECT COALESCE(sum(c.n-CASE WHEN $6<>'' OR $7<>'' OR /* linked_reply_scope */ false THEN c.public_n ELSE 0 END),0)::bigint AS n FROM apub_reply_counts c JOIN apub_actors a ON a.id=c.actor_id
   WHERE c.user_id=$1 AND c.parent_id=parent.id AND NOT a.blocked AND (
     c.actor_id IN (SELECT actor_id FROM apub_follows WHERE user_id=$1 AND direction='outgoing' AND accepted)
     OR EXISTS(SELECT 1 FROM home_posts owner WHERE owner.id=parent.id AND owner.user_id=$1 OFFSET 0)
   )
 ) remote_replies
+CROSS JOIN LATERAL (
+  SELECT COALESCE(sum(c.n),0)::bigint AS n
+  FROM apub_public_reply_counts c JOIN apub_actors a ON a.id=c.actor_id AND NOT a.blocked
+  WHERE ($6<>'' OR $7<>'' OR /* linked_reply_scope */ false) AND c.parent_id=parent.id
+) public_replies
