@@ -9,6 +9,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsActions
@@ -16,6 +17,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -168,6 +170,31 @@ class TimelineMediaLayoutTest {
             assertEquals(2, loads)
             assertEquals(image, opened)
         }
+    }
+
+    @Test
+    fun viewerKeepsTheThumbnailVisibleWhileRetryingTheOriginal() {
+        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).asImageBitmap()
+        val image = images.first().copy(attachmentId = "original")
+        val retryResult = CompletableDeferred<ImageBitmap>()
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalTimelineImageWithPreview provides { _, showPreview ->
+                    showPreview(bitmap)
+                    null
+                },
+                LocalTimelineImageRetry provides { retryResult.await() },
+            ) {
+                TimelineImagePages(TimelineMediaSelection(listOf(image), 0)) {}
+            }
+        }
+
+        ui.onNodeWithTag("viewer-image-0").assertIsDisplayed()
+        ui.onNodeWithContentDescription("再試行").performClick()
+        ui.onNodeWithTag("viewer-image-0").assertIsDisplayed()
+        ui.runOnIdle { retryResult.complete(bitmap) }
+        ui.onNodeWithTag("viewer-image-0").assertIsDisplayed()
+        ui.onNodeWithContentDescription("再試行").assertDoesNotExist()
     }
 
     @Test
