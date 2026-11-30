@@ -209,7 +209,7 @@ pub(super) async fn store_public_note(
     object: &str,
     note: &Value,
 ) -> Result<(), AppError> {
-    store_original(state, user, object, note, false).await
+    store_original(state, user, object, note, false, false).await
 }
 
 pub(super) async fn store_quoted_note(
@@ -218,7 +218,16 @@ pub(super) async fn store_quoted_note(
     object: &str,
     note: &Value,
 ) -> Result<(), AppError> {
-    store_original(state, user, object, note, true).await
+    store_original(state, user, object, note, true, false).await
+}
+
+pub(super) async fn refresh_unlisted_note(
+    state: &AppState,
+    user: &str,
+    object: &str,
+    note: &Value,
+) -> Result<(), AppError> {
+    store_original(state, user, object, note, false, true).await
 }
 
 async fn store_original(
@@ -227,6 +236,7 @@ async fn store_original(
     object: &str,
     note: &Value,
     allow_followers: bool,
+    existing_only: bool,
 ) -> Result<(), AppError> {
     let (author, visibility, published, updated) =
         validate_original(note, object, allow_followers)?;
@@ -246,6 +256,12 @@ async fn store_original(
     let emojis = emoji::tags(&note["tag"]);
     let media = emoji::note_media(note);
     let mut tx = db.transaction().await?;
+    if existing_only {
+        note_identity::lock(&mut tx, object).await?;
+        if query(&mut tx, "SELECT '{}'::text FROM apub_remote_posts WHERE id=$1 AND actor_id=$2 AND origin_verified AND visibility IN ('public','unlisted') AND deleted_at IS NULL", &[object, &author]).await?.is_empty() {
+            return Ok(());
+        }
+    }
     if visibility == "followers" {
         one(&mut tx, "SELECT '{}'::text FROM apub_follows WHERE user_id=$1 AND actor_id=$2 AND direction='outgoing' AND accepted", &[user, &author]).await?;
     }

@@ -61,7 +61,10 @@ pub(crate) fn schedule_visible_recheck(state: AppState, user: String, rows: &[Va
     let mut candidates: Vec<_> = {
         let recent = RECENT.lock().expect("outbox cooldown lock");
         rows.iter()
-            .filter(|row| row["remote"] == true && row["visibility"] == "public")
+            .filter(|row| {
+                row["remote"] == true
+                    && matches!(row["visibility"].as_str(), Some("public" | "unlisted"))
+            })
             .filter_map(|row| row["id"].as_str())
             .map(|id| (recent.get(&format!("note:{id}")).copied(), id))
             .collect()
@@ -87,7 +90,7 @@ pub(crate) fn schedule_visible_recheck(state: AppState, user: String, rows: &[Va
                 FROM jsonb_array_elements_text($1::jsonb) ids(id)
                 CROSS JOIN LATERAL (
                     SELECT * FROM apub_remote_posts p WHERE p.id=ids.id AND p.origin_verified
-                        AND p.visibility='public' AND p.deleted_at IS NULL AND NOT p.audience_hidden OFFSET 0
+                        AND p.visibility IN ('public','unlisted') AND p.deleted_at IS NULL AND NOT p.audience_hidden OFFSET 0
                 ) p
                 JOIN apub_actors a ON a.id=p.actor_id AND NOT a.blocked", &[&ids]).await?;
             tx.commit().await?;
@@ -323,6 +326,9 @@ async fn observe_note(
     if inbox::audience(note, "to").contains(&PUBLIC) {
         return reposts::store_public_note(state, user, id, note).await;
     }
+    if inbox::audience(note, "cc").contains(&PUBLIC) {
+        return reposts::refresh_unlisted_note(state, user, id, note).await;
+    }
     let published = string(note, "published")?
         .parse::<jiff::Timestamp>()
         .map_err(internal)?;
@@ -343,7 +349,7 @@ async fn observe_note(
     note_identity::lock(&mut tx, id).await?;
     query(&mut tx, "
         UPDATE apub_remote_posts SET origin_narrowed_at=$3::timestamptz
-        WHERE id=$1 AND actor_id=$2 AND origin_verified AND visibility='public' AND deleted_at IS NULL
+        WHERE id=$1 AND actor_id=$2 AND origin_verified AND visibility IN ('public','unlisted') AND deleted_at IS NULL
             AND updated_at<=$3::timestamptz AND (origin_narrowed_at IS NULL OR origin_narrowed_at<$3::timestamptz)
         RETURNING '{}'::text", &[id,actor,&updated.to_string()]).await?;
     tx.commit().await?;
@@ -394,7 +400,7 @@ async fn retire_cached(
         r#"
         WITH retired AS (
           UPDATE apub_remote_posts SET deleted_at=now()
-          WHERE id=$1 AND actor_id=$2 AND origin_verified AND visibility='public' AND deleted_at IS NULL
+          WHERE id=$1 AND actor_id=$2 AND origin_verified AND visibility IN ('public','unlisted') AND deleted_at IS NULL
             AND updated_at=$3::timestamptz
           RETURNING id,actor_id
         )
@@ -451,7 +457,7 @@ mod tests {
         toasty::sql::statement("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,origin_verified) VALUES($1,$2,'history','public','2026-01-01','2026-01-02',true)")
             .bind(id.as_str()).bind(actor.as_str()).exec(&mut db).await?;
         let state = AppState::new(db, config);
-        let mut note = json!({"id":id,"type":"Note","attributedTo":actor,"published":"2026-01-01T00:00:00Z","cc":[PUBLIC]});
+        let mut note = json!({"id":id,"type":"Note","attributedTo":actor,"published":"2026-01-01T00:00:00Z","to":[format!("{actor}/followers")]});
         observe_note(&state, "unused", &actor, &id, &note).await?;
         note["updated"] = json!("2026-01-02T00:00:00Z");
         note["id"] = json!(format!("{id}/wrong"));
@@ -460,6 +466,67 @@ mod tests {
         note["id"] = json!(id);
         observe_note(&state, "unused", &actor, &id, &note).await?;
         assert!(cached_public_notes(&state, &actor).await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a migrated PostgreSQL database"]
+    async fn unlisted_refresh_preserves_receipts_and_rejects_delayed_inbox_update()
+    -> anyhow::Result<()> {
+        let config = crate::config::Config::from_env();
+        let mut db = crate::db::init_db(&config.database_url).await?;
+        let actor = format!("https://{}.test/actor", uuid::Uuid::new_v4());
+        let id = format!("{actor}/posts/1");
+        let user = uuid::Uuid::new_v4().to_string();
+        toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$1,$1)")
+            .bind(user.as_str())
+            .exec(&mut db)
+            .await?;
+        toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$1,'remote','Remote',$1,'dummy')")
+            .bind(actor.as_str()).exec(&mut db).await?;
+        toasty::sql::statement("INSERT INTO apub_follows(user_id,actor_id,direction,activity_id,accepted) VALUES($1,$2,'outgoing',$2,true)")
+            .bind(user.as_str()).bind(actor.as_str()).exec(&mut db).await?;
+        toasty::sql::statement("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,origin_verified) VALUES($1,$2,'listed','public','2026-01-01','2026-01-01',true)")
+            .bind(id.as_str()).bind(actor.as_str()).exec(&mut db).await?;
+        toasty::sql::statement("INSERT INTO apub_remote_recipients(post_id,user_id) VALUES($1,$2)")
+            .bind(id.as_str())
+            .bind(user.as_str())
+            .exec(&mut db)
+            .await?;
+        let state = AppState::new(db.clone(), config);
+        let note = json!({"id":id,"type":"Note","attributedTo":actor,"published":"2026-01-01T00:00:00Z","updated":"2026-01-02T00:00:00Z","cc":[PUBLIC],"content":"unlisted version"});
+        observe_note(&state, &user, &actor, &id, &note).await?;
+        assert!(cached_public_notes(&state, &actor).await?.is_empty());
+        let snapshot = |version: &str, audience: &str| {
+            json!({
+                "id": id, "type": "Note", "attributedTo": actor, "published": "2026-01-01T00:00:00Z",
+                "updated": version, "to": [audience], "content": "newer"
+            })
+        };
+        {
+            let mut tx = db.transaction().await?;
+            let row = one(&mut tx, "SELECT json_build_object('content',p.content,'visibility',p.visibility,'hidden',r.post_deleted)::text FROM apub_remote_posts p JOIN apub_remote_recipients r ON r.post_id=p.id WHERE p.id=$1 AND r.user_id=$2", &[&id,&user]).await?;
+            assert_eq!(row["content"], "unlisted version");
+            assert_eq!(row["visibility"], "unlisted");
+            assert_eq!(row["hidden"], false);
+        }
+        let private = snapshot("2026-01-04T00:00:00Z", &actor);
+        observe_note(&state, &user, &actor, &id, &private).await?;
+        let mut stale = snapshot("2026-01-03T00:00:00Z", &actor);
+        stale["cc"] = json!([PUBLIC]);
+        let activity = json!({"id":format!("{actor}/updates/old"),"type":"Update","actor":actor,"object":stale});
+        inbox::receive_verified(
+            &state,
+            &user,
+            &json!({"id":actor,"followers_url":actor}),
+            &activity,
+        )
+        .await?;
+        let mut tx = db.transaction().await?;
+        let row = one(&mut tx, "SELECT json_build_object('body',p.content,'hidden',p.audience_hidden,'receipt_hidden',r.post_deleted)::text FROM apub_remote_posts p JOIN apub_remote_recipients r ON r.post_id=p.id WHERE p.id=$1 AND r.user_id=$2", &[&id,&user]).await?;
+        assert_eq!(row["body"], "unlisted version");
+        assert_eq!(row["hidden"], true);
+        assert_eq!(row["receipt_hidden"], true);
         Ok(())
     }
 
