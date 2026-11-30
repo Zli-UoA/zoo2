@@ -31,11 +31,7 @@ internal data class LoginConnection(
 }
 
 /** The encrypted record binds the refresh token to the original API and OIDC settings. */
-internal class SavedLogin(
-    val connection: LoginConnection,
-    val refreshToken: String,
-    val userId: String? = null,
-) {
+internal class SavedLogin(val connection: LoginConnection, val refreshToken: String, val userId: String = "") {
     fun encode(): String = obj(
         "base" to connection.base, "issuer" to connection.issuer,
         "client" to connection.client, "resource" to connection.resource,
@@ -48,7 +44,7 @@ internal class SavedLogin(
             val connection = LoginConnection(row.text("base"), row.text("issuer"), row.text("client"), row.text("resource"))
             connection.validate()
             require(row.text("refreshToken").isNotBlank())
-            return SavedLogin(connection, row.text("refreshToken"), row.text("userId").takeIf(String::isNotBlank))
+            return SavedLogin(connection, row.text("refreshToken"), row.text("userId"))
         }
     }
 }

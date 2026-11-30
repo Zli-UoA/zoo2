@@ -34,7 +34,7 @@ internal fun accountImageDirectory(context: android.content.Context, base: Strin
     context.noBackupFilesDir.resolve("image-cache/${AttachmentImageDiskCache.digest("$base:$user")}/images")
 
 internal fun readSavedHome(context: android.content.Context, login: SavedLogin): StartupHome? {
-    val userId = login.userId ?: return null
+    val userId = login.userId.takeIf(String::isNotBlank) ?: return null
     val base = login.connection.base
     val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
     val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)

@@ -11,22 +11,22 @@ class SavedLoginTest {
     @Test
     fun encryptedSessionRoundTripKeepsOriginalConnectionAndRefreshToken() {
         val cipher = newCipher()
-        val original = SavedLogin(connection, "test-refresh-token", "verified-user")
+        val original = SavedLogin(connection, "test-refresh-token", "account-id")
         val encrypted = cipher.encrypt(original.encode())
         assertFalse(String(encrypted, Charsets.ISO_8859_1).contains("test-refresh-token"))
         val restored = SavedLogin.decode(cipher.decrypt(encrypted))
         assertEquals(connection, restored.connection)
         assertEquals("test-refresh-token", restored.refreshToken)
-        assertEquals("verified-user", restored.userId)
+        assertEquals("account-id", restored.userId)
     }
 
     @Test
-    fun legacyEncryptedSessionHasNoVerifiedAccount() {
-        val cipher = newCipher()
-        val legacy = """{"base":"https://zoo.example","issuer":"https://id.example/auth","client":"client","resource":"https://zoo.example/api","refreshToken":"test-refresh-token"}"""
-        val restored = SavedLogin.decode(cipher.decrypt(cipher.encrypt(legacy)))
-        assertEquals(connection, restored.connection)
-        assertNull(restored.userId)
+    fun legacySavedSessionCanStillRestoreWithoutAnAccountBinding() {
+        val saved = SavedLogin.decode(
+            """{"base":"https://zoo.example","issuer":"https://id.example/auth","client":"client","resource":"https://zoo.example/api","refreshToken":"legacy-token"}""",
+        )
+        assertEquals("legacy-token", saved.refreshToken)
+        assertEquals("", saved.userId)
     }
 
     @Test

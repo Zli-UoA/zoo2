@@ -44,7 +44,7 @@ internal fun SignInRoute(
     startupHome: StartupHome?,
     error: String,
     homeScroll: HomeScrollState,
-    startupAccount: Pair<String, String>?,
+    startupAccount: ShareAccount?,
     cancellingRestore: Boolean,
     cancelRestore: () -> Unit,
     retry: (() -> Unit)?,
@@ -120,7 +120,7 @@ internal fun SignInRoute(
     DisposableEffect(images) { onDispose { images?.close() } }
     val loadCachedImage = remember(images, startupAccount) {
         val load: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap? = { media ->
-            if (images == null || startupAccount == null) null else cachedStartupImage(startupAccount.first, images, media)
+            if (images == null || startupAccount == null) null else cachedStartupImage(startupAccount.server, images, media)
         }
         load
     }
@@ -158,7 +158,7 @@ internal fun SignInRoute(
                         body = post.text("content"),
                         time = "",
                         entryKey = HomeTimeline.key(entry).ifBlank { id },
-                        media = startupPostMedia(startupAccount?.first.orEmpty(), entry),
+                        media = startupPostMedia(startupAccount?.server.orEmpty(), entry),
                     )
                 }.distinctBy(TimelineItem::entryKey)
             }
