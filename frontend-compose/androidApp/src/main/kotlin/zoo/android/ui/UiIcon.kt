@@ -39,7 +39,8 @@ internal object AndroidControlSize {
     val navigationIndicatorHeight = 32.dp
     val textInset = 24.dp
     val textVerticalInset = 8.dp
-    val compactTextInset = 12.dp
+    val entryCardVerticalInset = 4.dp
+    val compactTextInset = 8.dp
     val compactTextVerticalInset = 4.dp
     val compactTextCorner = 8.dp
 }

@@ -1,14 +1,17 @@
 package zoo.android.ui
 
 import android.annotation.SuppressLint
+import android.view.View
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -18,6 +21,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -53,47 +58,73 @@ internal fun TimelineLinkPreview(
         return
     }
 
-    var expanded by remember(url) { mutableStateOf(false) }
+    val dark = colors.background == Color.Black
+    var requested by remember(url) { mutableStateOf(false) }
     var failed by remember(url) { mutableStateOf(false) }
+    var height by remember(url, dark) { mutableStateOf<Int?>(null) }
+    val ready = requested && height != null
     Column(Modifier.fillMaxWidth()) {
-        if (expanded) {
-            TextAction(androidLabel("common.close", "閉じる"), colors, style = TextActionStyle.Plain) {
-                expanded = false
+        Box(Modifier.fillMaxWidth()) {
+            if (requested) {
+                val embedModifier = if (ready) {
+                    Modifier.fillMaxWidth().padding(vertical = AndroidControlSize.entryCardVerticalInset)
+                        .height(checkNotNull(height).dp)
+                } else {
+                    Modifier.matchParentSize().alpha(0f).clearAndSetSemantics {}
+                }
+                TweetEmbed(id, dark, ready, embedModifier, open, onHeight = { height = it }) {
+                    failed = true
+                    requested = false
+                    height = null
+                }
             }
-            TweetEmbed(colors, id, open) {
-                failed = true
-                expanded = false
-            }
-        } else {
-            if (card != null) EntryCards(listOf(card), colors, open)
-            if (failed) Text(
-                androidLabel("tweetEmbed.unavailable", "ツイートの埋め込みを表示できませんでした。"),
-                color = colors.secondary,
-            )
-            TextAction(androidLabel("tweetEmbed.open", "ツイートを開く"), colors, style = TextActionStyle.CompactWhite) {
+            if (!ready && card != null) EntryCards(listOf(card), colors, open)
+        }
+
+        val label = when {
+            ready -> androidLabel("common.close", "閉じる")
+            requested -> androidLabel("common.loading", "読み込み中…")
+            else -> androidLabel("tweetEmbed.open", "ツイートを開く")
+        }
+        TextAction(
+            label, colors, enabled = !requested || ready, style = TextActionStyle.CompactWhite,
+        ) {
+            if (ready) {
+                requested = false
+                height = null
+            } else {
                 failed = false
-                expanded = true
+                requested = true
             }
         }
+        if (failed) Text(
+            androidLabel("tweetEmbed.unavailable", "ツイートの埋め込みを表示できませんでした。"),
+            color = colors.secondary,
+        )
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun TweetEmbed(colors: AndroidColors, id: String, open: (String) -> Unit, onFailure: () -> Unit) {
-    val dark = colors.background == Color.Black
-    var height by remember(id, dark) { mutableStateOf<Int?>(null) }
-    LaunchedEffect(id, height != null) {
-        if (height == null) {
+private fun TweetEmbed(
+    id: String,
+    dark: Boolean,
+    ready: Boolean,
+    modifier: Modifier,
+    open: (String) -> Unit,
+    onHeight: (Int) -> Unit,
+    onFailure: () -> Unit,
+) {
+    LaunchedEffect(id, dark, ready) {
+        if (!ready) {
             delay(15_000)
             onFailure()
         }
     }
-    if (height == null) Text(androidLabel("common.loading", "読み込み中…"), color = colors.secondary)
     key(id, dark) {
         var rendererGone by remember { mutableStateOf(false) }
         AndroidView(
-            modifier = Modifier.fillMaxWidth().height(height?.dp ?: AndroidControlSize.target),
+            modifier = modifier,
             factory = { context ->
                 WebView(context).apply {
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
@@ -109,7 +140,6 @@ private fun TweetEmbed(colors: AndroidColors, id: String, open: (String) -> Unit
                             return true
                         }
 
-
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                             if (!request.isForMainFrame && request.url.scheme == "https") return false
                             if (request.hasGesture() && request.url.scheme == "https") {
@@ -121,11 +151,16 @@ private fun TweetEmbed(colors: AndroidColors, id: String, open: (String) -> Unit
                     webChromeClient = object : WebChromeClient() {
                         override fun onReceivedTitle(view: WebView, title: String) {
                             if (title == "unavailable") onFailure()
-                            title.toIntOrNull()?.takeIf { it > 0 }?.let { height = it }
+                            title.toIntOrNull()?.takeIf { it > 0 }?.let(onHeight)
                         }
                     }
                     loadDataWithBaseURL("https://tweet-embed.invalid/", tweetHtml(id, dark), "text/html", "UTF-8", null)
                 }
+            },
+            update = {
+                it.importantForAccessibility =
+                    if (ready) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             },
             onRelease = {
                 (it.parent as? android.view.ViewGroup)?.removeView(it)
