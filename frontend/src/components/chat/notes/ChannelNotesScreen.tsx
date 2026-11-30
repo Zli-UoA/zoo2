@@ -371,14 +371,18 @@ export function ChannelNotesScreen({
       activeError: NoteErrorSuffix | null = null,
       keepCreateGuard = false,
     ) => {
-      // 表示失効では同じスコープの未確定 POST だけを残し、アカウント・
-      // チャンネル切替やログアウトでは前の pending を引き継がない。
+      // 表示失効では進行中の作成と、まだ終わっていない一覧確認を引き継ぐ。
+      // アカウント・チャンネル切替やログアウトでは引き継がない。
       const pendingCreate = createAttempt.current;
+      const unknownCreate = editorRef.current?.unknownCreate;
       if (!keepCreateGuard) {
         createAttempt.current = null;
         updateCreateBlocked(false);
-      } else if (pendingCreate && pendingCreate.scope === sessionRef.current) {
-        // createAttempt は POST の finally で消えるため、残っていれば応答待ち。
+      } else if (
+        pendingCreate?.scope === sessionRef.current ||
+        unknownCreate === "checking" ||
+        unknownCreate === "error"
+      ) {
         updateCreateBlocked(true);
       }
       sessionEpoch.current += 1;
@@ -564,7 +568,7 @@ export function ChannelNotesScreen({
           // 閲覧権限・チャンネル自体が変わったら、前回の一覧・本文・下書きを
           // 残さない。拒否より前に始まった保存・復元・削除の完了処理も、
           // resetSession と同じ境界で無効にする（一覧のエラー表示だけは残す）。
-          // 未確定の作成 POST は同じスコープの間だけ再作成を止める。
+          // 作成結果の確認が終わっていなければ、同じスコープで再作成を止める。
           resetSession(null, listErrorKey(error, false), true);
           return;
         }

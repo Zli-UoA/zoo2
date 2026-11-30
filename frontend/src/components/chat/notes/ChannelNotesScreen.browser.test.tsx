@@ -1206,6 +1206,59 @@ it.each(["success", "unknown"] as const)(
   },
 );
 
+it("keeps creation blocked when the unknown outcome check loses read access", async () => {
+  let releaseSecondPage!: () => void;
+  const pendingSecondPage = new Promise<void>((resolve) => {
+    releaseSecondPage = resolve;
+  });
+  const firstPage = Array.from({ length: 50 }, (_, index) => summary(index));
+  let listRequests = 0;
+  let secondPageRequests = 0;
+  let posts = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", async ({ request }) => {
+      listRequests += 1;
+      if (listRequests === 2) return new HttpResponse(null, { status: 403 });
+      if (!new URL(request.url).searchParams.get("after")) return envelope(firstPage);
+      secondPageRequests += 1;
+      await pendingSecondPage;
+      return envelope([summary(50, { title: "Runbook" })]);
+    }),
+    http.post("*/api/channels/:channelId/notes", () => {
+      posts += 1;
+      return new HttpResponse(null, { status: 503 });
+    }),
+  );
+
+  renderNotes();
+  try {
+    const newNote = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(newNote).not.toBeDisabled());
+    await userEvent.click(newNote);
+    await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+    await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    const denial = await screen.findByText(
+      "このチャンネルのノートを閲覧できません。権限が変わった可能性があります。",
+    );
+    expect(denial).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull();
+    expect(screen.getByRole("button", { name: "新規ノート" })).toBeDisabled();
+
+    await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+    await waitFor(() => expect(secondPageRequests).toBe(1));
+    expect(screen.getByRole("button", { name: "新規ノート" })).toBeDisabled();
+    releaseSecondPage();
+
+    expect(await screen.findByRole("button", { name: "Runbook" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "新規ノート" })).not.toBeDisabled();
+    expect(posts).toBe(1);
+  } finally {
+    releaseSecondPage();
+  }
+});
+
 it("keeps save as new disabled while creation is blocked but allows an existing note update", async () => {
   let releaseCreate!: () => void;
   const pendingCreate = new Promise<void>((resolve) => {
