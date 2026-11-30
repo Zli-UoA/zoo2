@@ -1333,6 +1333,36 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun entryRendersKitchenImagesAndPrefersPostEmoji() {
+        val colors = AndroidColors(false)
+        val kitchen = ":kitchen_1f431_1f600:"
+        val custom = ":kitchen_1f602_1f60d:"
+        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).asImageBitmap()
+        val resolved = mutableListOf<String>()
+        val loaded = mutableListOf<String?>()
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalKitchenReactionImage provides { resolved.add(it); "fixture-kitchen" },
+                LocalTimelineImage provides { loaded.add(it.url); bitmap },
+            ) {
+                EntryBody(
+                    "**$kitchen** $custom `:kitchen_2615_263a:` <plain>:kitchen_1f601_1f603:</plain>",
+                    colors.foreground, entryTextSize,
+                    mapOf(custom to TimelineMedia(custom, custom, TimelineMediaKind.Image, url = "fixture-custom")),
+                    mentionColors = colors,
+                )
+            }
+        }
+
+        ui.onNodeWithContentDescription(kitchen, useUnmergedTree = true).assertExists()
+        ui.onNodeWithContentDescription(custom, useUnmergedTree = true).assertExists()
+        ui.runOnIdle {
+            assertEquals(listOf("kitchen:1f431_1f600"), resolved)
+            assertEquals(listOf("fixture-custom", "fixture-kitchen"), loaded.sortedBy { it })
+        }
+    }
+
+    @Test
     fun entryReadsBlockBoundariesWithoutAddingVisualLines() {
         val colors = AndroidColors(false)
         ui.setContent {

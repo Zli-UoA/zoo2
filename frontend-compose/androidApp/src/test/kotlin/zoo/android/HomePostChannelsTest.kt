@@ -1,11 +1,35 @@
 package zoo.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import zoo.obj
 import zoo.text
 
 class HomePostChannelsTest {
+    @Test
+    fun repliesKeepSavedAudienceAndApplyParentRestrictions() {
+        val saved = obj("visibility" to "followers", "apub" to true)
+        val public = obj("visibility" to "public", "apub" to true)
+        val unlisted = obj("visibility" to "unlisted", "apub" to true)
+        assertEquals(HomeReplyOptions("followers", true), homeReplyOptions(saved, public, true))
+        assertEquals(HomeReplyOptions("unlisted", true),
+            homeReplyOptions(obj("visibility" to "public", "apub" to true), unlisted, true))
+    }
+
+    @Test
+    fun localRepliesDoNotWaitForFederationAvailability() {
+        val saved = obj("visibility" to "unlisted", "apub" to true)
+        val localOnly = obj("visibility" to "public", "apub" to false)
+        val local = obj("visibility" to "local", "apub" to false)
+        val federated = obj("visibility" to "public", "apub" to true)
+        assertEquals(HomeReplyOptions("unlisted", false), homeReplyOptions(saved, localOnly, null))
+        assertEquals(HomeReplyOptions("local", false), homeReplyOptions(saved, local, null))
+        assertEquals(HomeReplyOptions("unlisted", false),
+            homeReplyOptions(obj("visibility" to "unlisted", "apub" to false), federated, null))
+        assertNull(homeReplyOptions(saved, federated, null))
+    }
+
     @Test
     fun onlyJoinedActivePublicChannelsAreOffered() {
         val channels = listOf(

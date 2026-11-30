@@ -266,8 +266,8 @@ internal class ConnectedScreenState(
         private set
     var postChannelId by mutableStateOf<String?>(null)
         private set
-    var postSettingsReady by mutableStateOf(false)
-        private set
+    private var savedPostSettings by mutableStateOf<Row?>(null)
+    val postSettingsReady get() = savedPostSettings != null
     private val postSettingsKey = homePreferenceKey(app, "zoo-home-post-settings:v1:")
 
     suspend fun restorePostSettings() {
@@ -277,7 +277,7 @@ internal class ConnectedScreenState(
             saved.text("visibility") == "public") "unlisted" else saved.text("visibility")
         federatePost = saved.flag("apub")
         postChannelId = saved.text("channel_id").takeIf(String::isNotEmpty)
-        postSettingsReady = true
+        savedPostSettings = saved
     }
 
     fun postChannelPending(channels: List<SelectionItem>, initialSyncSucceeded: Boolean): Boolean =
@@ -1591,11 +1591,13 @@ internal class ConnectedScreenState(
                             "image_ids" to JsonArray(uploaded.map { JsonPrimitive(it.text("id")) }),
                             "image_descriptions" to JsonObject(descriptions), "apub" to federate, "channel_id" to linkedChannelId,
                             "sensitive_image_ids" to JsonArray(sent.filter { it.sensitive }.mapNotNull { it.uploaded?.get("id") })))
-                        writeHomePreference(app, postSettingsKey, obj(
+                        val saved = obj(
                             "visibility" to visibility,
                             "apub" to federate,
                             "channel_id" to linkedChannelId,
-                        ).toString())
+                        )
+                        savedPostSettings = saved
+                        writeHomePreference(app, postSettingsKey, saved.toString())
                         home.refresh(retain = true)
                     } else check(app.send(channelId, text, parent,
                         attachmentIds = uploaded.filter { it["encrypted"] == null }.map { it.text("id") },
@@ -1699,10 +1701,10 @@ internal class ConnectedScreenState(
                         is AndroidScreen.Post -> {
                             val id = screen.root.id
                             val text = replyDraft
-                            val visibility = replyVisibility(id) ?: return@request
+                            val options = replyOptions(id) ?: return@request
                             if (text.isBlank()) return@request
                             app.api.request("/api/home", "POST", obj("content" to text,
-                                "visibility" to visibility, "apub" to false, "in_reply_to" to id))
+                                "visibility" to options.visibility, "apub" to options.federate, "in_reply_to" to id))
                             val sent = platform.uuid()
                             if (overlay == "post" && openedPostId == id) {
                                 replyLastSend = sent
@@ -1731,14 +1733,11 @@ internal class ConnectedScreenState(
         app.openChannelLink(target, parentId)
     }
 
-    private fun replyVisibility(id: String): String? {
-        val row = postDetail.map { it.nested("post").ifEmpty { it } }.firstOrNull { it.text("id") == id }
-        return when (row?.text("visibility")?.takeIf { it.isNotBlank() }) {
-            null -> null
-            "followers" -> "followers"
-            "local" -> "local"
-            else -> "unlisted"
-        }
+    fun replyOptions(id: String): HomeReplyOptions? {
+        val saved = savedPostSettings ?: return null
+        val parent = postDetail.asSequence().map { it.nested("post").ifEmpty { it } }
+            .firstOrNull { it.text("id") == id } ?: return null
+        return homeReplyOptions(saved, parent, app.activityPubAvailable)
     }
 
     private fun updateSavedPost(id: String, update: (FeedOrigin.Post) -> FeedOrigin.Post) {
@@ -1866,6 +1865,18 @@ private val extensionlessViewerTypes = setOf(
     "audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/flac",
     "video/mp4", "video/webm", "video/quicktime",
 )
+
+internal data class HomeReplyOptions(val visibility: String, val federate: Boolean)
+
+internal fun homeReplyOptions(saved: Row, parent: Row, activityPubAvailable: Boolean?): HomeReplyOptions? {
+    val parentVisibility = parent.text("visibility").takeIf(String::isNotBlank) ?: return null
+    val visibility = if (parentVisibility == "local") "local" else {
+        zoo.homeReplyVisibility(saved.text("visibility"), parentVisibility, parent.text("channel_id").isNotBlank())
+    }
+    val wantsFederation = visibility != "local" && parent.flag("apub") && saved.flag("apub")
+    if (wantsFederation && activityPubAvailable == null) return null
+    return HomeReplyOptions(visibility, wantsFederation && activityPubAvailable == true)
+}
 
 internal fun homePostChannels(
     channels: List<Row>, memberships: List<Row>, userId: String, isAdmin: Boolean,
