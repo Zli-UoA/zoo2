@@ -183,13 +183,15 @@ internal class PushSubscriptionRegistration(
         val calls = "$ordinary:dm-calls"
         val variants = setOf(ordinary, calls)
         val desired = if (supportsDmCalls) calls else ordinary
-        // An unacknowledged PUT may have left either endpoint live. Wait for a server that can reconcile it.
-        if (!atomicRegistration && store.hasPendingAtomicRegistration(base, user, variants)) return
         val endpoint = if (atomicRegistration) desired else {
+            val pending = store.pendingRemovals(base, user).filter { it in variants }
+            val confirmed = store.endpoint(binding)?.takeIf { it in variants }
+            val candidates = (pending + listOfNotNull(confirmed)).toSet()
+            // An unacknowledged switch may have left either variant live. A single candidate can
+            // still be registered idempotently even when the server no longer supports PUT.
+            if (candidates.size > 1 && store.hasPendingAtomicRegistration(base, user, candidates)) return
             // A legacy POST attempt comes after removal of the previous endpoint.
-            store.pendingRemovals(base, user).firstOrNull { it in variants }
-                ?: store.endpoint(binding)?.takeIf { it in variants }
-                ?: desired
+            pending.firstOrNull() ?: confirmed ?: desired
         }
         val registration = endpoint to atomicRegistration
         if (registration == registeredEndpoint) {

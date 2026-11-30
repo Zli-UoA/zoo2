@@ -173,6 +173,28 @@ class PushSubscriptionRegistrationTest {
         assertTrue(store.pendingRemovals(base, user).isEmpty())
     }
 
+    @Test fun oldServerCanConfirmTheFirstAtomicRegistrationAfterALostResponse() = runTest {
+        val store = PushBinding(context)
+        val binding = store.bind(base, user)
+        val calls = "fcm:token:$binding:dm-calls"
+        val interrupted = PushSubscriptionRegistration(store, base, user, binding) { _, _ ->
+            throw IOException("request did not reach server")
+        }
+        assertFailsWith<IOException> { interrupted.refresh("token", true, atomicRegistration = true) }
+        assertNull(store.endpoint(binding))
+
+        val reopened = PushBinding(context)
+        val requests = mutableListOf<Pair<String, String>>()
+        val registration = PushSubscriptionRegistration(reopened, base, user, binding) { method, endpoint ->
+            requests += method to endpoint
+        }
+        registration.refresh("token", supportsDmCalls = false)
+
+        assertEquals(listOf("POST" to calls), requests)
+        assertEquals(calls, reopened.endpoint(binding))
+        assertTrue(reopened.pendingRemovals(base, user).isEmpty())
+    }
+
     @Test fun oldServerLeavesAnUnacknowledgedAtomicSwitchUntouched() = runTest {
         val store = PushBinding(context)
         val binding = store.bind(base, user)
