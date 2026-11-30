@@ -143,6 +143,7 @@ export const Complete: Story = {
   play: async () => {
     await screen.findByText("レビューをお願いします。");
     const markRead = await screen.findByRole("button", { name: "既読にする" });
+    await waitFor(() => expect(markRead).toBeEnabled());
     await userEvent.click(markRead);
     await waitFor(() => expect(screen.getByText("2 / 2")).toBeVisible());
     const keepUnread = await screen.findByRole("button", { name: "未読のまま次へ" });

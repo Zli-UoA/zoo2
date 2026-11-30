@@ -5,10 +5,24 @@ import http from "node:http";
 import { chromium, firefox } from "@playwright/test";
 
 const warm = process.argv.includes("--warm");
+// RC の OPFS worker は opener と同じパッケージビルドかを init で検証する。
+const persistencePackage = JSON.parse(
+  await readFile(
+    new URL(
+      "../node_modules/@tanstack/browser-db-sqlite-persistence/package.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
+const openerVersion = `@tanstack/browser-db-sqlite-persistence@${persistencePackage.version}`;
 const assets = new URL("../dist/client/assets/", import.meta.url);
 const workerName = (await readdir(assets)).find((name) => /^opfs-worker-.*\.js$/.test(name));
 assert.ok(workerName, "Run pnpm build before this test");
+const wasmName = (await readdir(assets)).find((name) => /^wa-sqlite-.*\.wasm$/.test(name));
+assert.ok(wasmName, "Run pnpm build before this test");
 const workerSource = await readFile(new URL(workerName, assets));
+const wasmSource = await readFile(new URL(wasmName, assets));
 const sw = await readFile(new URL("../public/sw.js", import.meta.url), "utf8");
 // Simulate the already-deployed version: Cache API versioning without HTTP cache busting.
 const previousSW = sw
@@ -78,13 +92,20 @@ const server = http.createServer((request, response) => {
     response.end(
       JSON.stringify({
         entry: html.match(/\/assets\/index-[^"'?#]+\.js/)[0],
-        assets: [html.match(/\/assets\/index-[^"'?#]+\.js/)[0], `/assets/${servedWorkerName}`],
+        assets: [
+          html.match(/\/assets\/index-[^"'?#]+\.js/)[0],
+          `/assets/${servedWorkerName}`,
+          `/assets/${wasmName}`,
+        ],
       }),
     );
   else if (path === "/sw.js") response.end(swSource);
   else if (path === "/assets/registration.js") response.end(registrationSource);
   else if (path === `/assets/${servedWorkerName}`) response.end(workerSource);
-  else if (path === `/assets/${workerName}`) response.writeHead(404).end();
+  else if (path === `/assets/${wasmName}`) {
+    response.setHeader("Content-Type", "application/wasm");
+    response.end(wasmSource);
+  } else if (path === `/assets/${workerName}`) response.writeHead(404).end();
   else response.end("");
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -154,7 +175,7 @@ async function registerAndWaitForControl(page, legacy) {
   );
   return scriptURL;
 }
-const sqliteProbe = async (workerName) => {
+const sqliteProbe = async ({ workerName, openerVersion, wasmName }) => {
   async function connect() {
     const worker = new Worker(`/assets/${workerName}`);
     let sequence = 0;
@@ -183,7 +204,13 @@ const sqliteProbe = async (workerName) => {
       });
     }
     try {
-      await request({ type: "init", databaseName: "csp-test.sqlite", vfsName: "opfs" });
+      await request({
+        type: "init",
+        databaseName: "csp-test.sqlite",
+        vfsName: "opfs",
+        wasmUrl: `/assets/${wasmName}`,
+        packageVersion: openerVersion,
+      });
       return { worker, request };
     } catch (error) {
       // The warm-cache test deliberately starts a CSP-blocked worker. It must
@@ -252,7 +279,10 @@ try {
           await page.goto(origin);
           if (warm) {
             const oldURL = await registerAndControl(page, legacy);
-            await assert.rejects(page.evaluate(sqliteProbe, workerName), /Aborted|blocked by CSP/);
+            await assert.rejects(
+              page.evaluate(sqliteProbe, { workerName, openerVersion, wasmName }),
+              /Aborted|blocked by CSP/,
+            );
             await page.waitForFunction(
               async (path) => !!(await caches.match(path)),
               `/assets/${workerName}`,
@@ -282,7 +312,10 @@ try {
           }
           if (mode === "same-policy-update") {
             // The previous PR updates the SW/CSP, yet immutable HTTP responses still carry old CSP.
-            await assert.rejects(page.evaluate(sqliteProbe, workerName), /Aborted|blocked by CSP/);
+            await assert.rejects(
+              page.evaluate(sqliteProbe, { workerName, openerVersion, wasmName }),
+              /Aborted|blocked by CSP/,
+            );
             const previousURL = await page.evaluate(
               () => navigator.serviceWorker.controller.scriptURL,
             );
@@ -380,7 +413,11 @@ try {
               /index-fixture/,
             );
           }
-          const rows = await page.evaluate(sqliteProbe, servedWorkerName);
+          const rows = await page.evaluate(sqliteProbe, {
+            workerName: servedWorkerName,
+            openerVersion,
+            wasmName,
+          });
           assert.deepEqual(rows, [{ content: "保存確認" }]);
           if (warm) {
             const cachedPolicy = await page.evaluate(

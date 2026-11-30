@@ -98,6 +98,11 @@ internal class AndroidPlatform(
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private val cacheDirectory = accountCacheDirectory(activity, base, userId)
     private val cache = AccountCache(cacheDirectory)
+    private val previewRoot = java.io.File(activity.cacheDir, "preview-files")
+    private val previewDirectory = java.io.File(previewRoot, cacheDirectory.name)
+    private val previewLock = Mutex()
+    private var previewsClosed = false
+    private val linkPreviews = AccountCache(java.io.File(activity.noBackupFilesDir, "link-previews/${cacheDirectory.name}"), maxEntries = 1024)
     private val encryptionHistory = AccountCache(java.io.File(activity.noBackupFilesDir, "e2ee-channel-history/${cacheDirectory.name}"))
     private val mediaProxy = AndroidMediaProxy(activity, base)
     private val attachmentCachePreference = imageCachePreference(cacheDirectory.name)
@@ -191,6 +196,11 @@ internal class AndroidPlatform(
 
     override suspend fun headers() = auth.headers()
 
+    override suspend fun readLinkPreview(url: String): String? = withContext(Dispatchers.IO) { linkPreviews.read(url) }
+
+    override suspend fun writeLinkPreview(url: String, value: String) =
+        withContext(Dispatchers.IO) { linkPreviews.write(url, value) }
+
     override suspend fun readEncryptionHistory(key: String): String? = withContext(Dispatchers.IO) { encryptionHistory.read(key) }
 
     override suspend fun writeEncryptionHistory(key: String, value: String) = withContext(Dispatchers.IO) { encryptionHistory.write(key, value) }
@@ -219,6 +229,12 @@ internal class AndroidPlatform(
         close()
         cache.clear()
         encryptionHistory.clear()
+        linkPreviews.clear()
+        previewLock.withLock {
+            previewsClosed = true
+            previewDirectory.deleteRecursively()
+            deleteLegacyPreviewFiles(previewRoot)
+        }
         files.clear()
         accountInput.edit().clear().commit()
     }
@@ -561,36 +577,57 @@ internal class AndroidPlatform(
      * 端末の非公開キャッシュにファイルを書き、共有の画面で開く（プレビューの保存と、復号した暗号化の添付。
      * 暗号化の添付は平文を文字列にしないで、そのまま書く）。キャッシュは 64 MiB と 1 日までに保つ。
      */
-    suspend fun shareFile(bytes: ByteArray, name: String, type: String) {
+    private suspend fun stageFile(bytes: ByteArray, name: String): Uri {
         require(bytes.size <= 64 * 1024 * 1024)
-        shareInto(bytes.size.toLong(), name, type) { it.writeBytes(bytes) }
+        return stageInto(bytes.size.toLong(), name) { it.writeBytes(bytes) }
     }
+
+    /** [write] で共有用の場所に書き、FileProvider の URI を返す。古いものから消して 64 MiB と 1 日までに保つ。 */
+    private suspend fun stageInto(size: Long, name: String, write: (java.io.File) -> Unit): Uri {
+        val target = withContext(Dispatchers.IO) {
+            previewLock.withLock {
+                check(!previewsClosed)
+                deleteLegacyPreviewFiles(previewRoot)
+                val directory = previewDirectory.apply { mkdirs() }
+                // Share only user-selected files, retaining at most 64 MiB in the private cache.
+                val existing = directory.listFiles().orEmpty().sortedBy { it.lastModified() }.toMutableList()
+                var total = existing.sumOf { it.length() }
+                while (existing.isNotEmpty() && (total + size > 64 * 1024 * 1024 || existing.first().lastModified() < System.currentTimeMillis() - 86_400_000)) {
+                    val old = existing.removeAt(0); total -= old.length(); old.delete()
+                }
+                val safeName = sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))
+                java.io.File(directory, "${UUID.randomUUID()}-$safeName").also { file ->
+                    try { write(file) } catch (failure: Throwable) { file.delete(); throw failure }
+                }
+            }
+        }
+        return androidx.core.content.FileProvider.getUriForFile(
+            activity, "${activity.packageName}.preview-files", target,
+        )
+    }
+
+    suspend fun shareFile(bytes: ByteArray, name: String, type: String) = openShare(stageFile(bytes, name), name, type)
 
     /** 端末にあるファイルを共有する。中身をヒープに読まず、共有用の場所へストリームで写す（大きな PDF でもメモリを使わない）。 */
     suspend fun shareFile(source: java.io.File, name: String, type: String) {
         val size = withContext(Dispatchers.IO) { source.length() }
         require(size <= 64 * 1024 * 1024)
-        shareInto(size, name, type) { target -> source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } } }
+        openShare(stageInto(size, name) { target -> source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } } }, name, type)
     }
 
-    private suspend fun shareInto(size: Long, name: String, type: String, write: (java.io.File) -> Unit) {
-        val target = withContext(Dispatchers.IO) {
-            val directory = java.io.File(activity.cacheDir, "preview-files").apply { mkdirs() }
-            // Share only user-selected files, retaining at most 64 MiB in the private cache.
-            val existing = directory.listFiles().orEmpty().sortedBy { it.lastModified() }.toMutableList()
-            var total = existing.sumOf { it.length() }
-            while (existing.isNotEmpty() && (total + size > 64 * 1024 * 1024 || existing.first().lastModified() < System.currentTimeMillis() - 86_400_000)) {
-                val old = existing.removeAt(0); total -= old.length(); old.delete()
-            }
-            val safeName = sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))
-            java.io.File(directory, "${UUID.randomUUID()}-$safeName").also { file ->
-                try { write(file) } catch (failure: Throwable) { file.delete(); throw failure }
-            }
-        }
+    private suspend fun openShare(uri: Uri, name: String, type: String) {
         withContext(Dispatchers.Main) {
-            val uri = androidx.core.content.FileProvider.getUriForFile(activity, "${activity.packageName}.preview-files", target)
             val share = fileShareIntent(activity.contentResolver, uri, name, type)
             activity.startActivity(Intent.createChooser(share, name))
+        }
+    }
+
+    suspend fun previewFile(bytes: ByteArray, name: String, type: String) {
+        val uri = stageFile(bytes, name)
+        withContext(Dispatchers.Main) {
+            val preview = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            activity.startActivity(preview)
         }
     }
 
@@ -699,5 +736,9 @@ internal fun fileShareIntent(resolver: android.content.ContentResolver, uri: Uri
         clipData = android.content.ClipData.newUri(resolver, name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
+
+internal fun deleteLegacyPreviewFiles(root: java.io.File) {
+    root.listFiles()?.forEach { if (it.isFile) it.delete() }
+}
 
 private const val PendingSendPrefix = "pending-send:"

@@ -1,5 +1,6 @@
 package zoo.android
 
+import androidx.compose.ui.graphics.Color
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -109,8 +110,22 @@ private fun Row.toEntryCard() = EntryCard(
     title = text("title"),
     description = text("description").ifBlank { text("body") }.ifBlank { text("content") },
     url = safeUrl(text("url").ifBlank { text("title_url") }),
-    caption = listOf("source", "context", "author", "badge", "subtitle", "subtext").map(::text).filter(String::isNotBlank).joinToString(" · "),
+    caption = listOf("source", "context", "subtitle", "subtext").map(::text).filter(String::isNotBlank).joinToString(" · "),
     fields = array("fields").rows().take(10).map {
-        EntryCardField(it.text("title"), it.text("value"), it.flag("code"), safeUrl(it.text("url")))
+        EntryCardField(it.text("title"), it.text("value"), it.flag("code"), safeUrl(it.text("url")), it.flag("short"))
     },
+    author = text("author"),
+    badge = text("badge"),
+    accent = cardAccent(text("color")),
 )
+
+private fun cardAccent(value: String): Color? {
+    val hex = when (value) {
+        "good" -> "2eb886"
+        "warning" -> "daa038"
+        "danger" -> "a30200"
+        else -> value.removePrefix("#")
+    }
+    return hex.takeIf { it.length == 6 && it.all { char -> char.digitToIntOrNull(16) != null } }
+        ?.toIntOrNull(16)?.let { Color((0xff000000L or it.toLong()).toInt()) }
+}

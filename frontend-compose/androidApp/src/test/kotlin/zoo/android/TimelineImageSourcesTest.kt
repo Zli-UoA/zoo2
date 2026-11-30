@@ -148,6 +148,19 @@ class TimelineImageSourcesTest {
     }
 
     @Test
+    fun unregisteredPostImageCanUseBlurhashWithoutLoadingTheRemoteUrl() {
+        val hash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+        val media = checkNotNull(timelinePostMedia(base, obj(
+            "url" to "https://remote.example/unregistered.png", "media_type" to "image/png",
+            "blurhash" to hash, "is_sensitive" to true,
+        )))
+        assertEquals(hash, media.blurhash)
+        assertTrue(media.sensitive)
+        assertNull(media.url)
+        assertNull(media.previewUrl)
+    }
+
+    @Test
     fun postAndChannelImagesUseStoredDimensions() {
         val hash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
         val post = timelinePostMedia(base, obj(

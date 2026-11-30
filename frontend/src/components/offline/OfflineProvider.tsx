@@ -23,8 +23,9 @@ import {
   resolveOfflineNamespace,
 } from "../../lib/offline/identity";
 import { useOnlineStatus } from "../../lib/offline/online";
-import { clearChannelMeasurementCache } from "../chat/messages/messageScroll";
+// 最新ページの控えをログアウト時に書き直さないよう、名前空間の有効・無効を伝える。
 import { blockFeedCache, enableFeedCache } from "../../lib/offline/feedCache";
+import { clearChannelMeasurementCache } from "../chat/messages/messageScroll";
 import {
   OfflineContext,
   type OfflineContextValue,
@@ -129,6 +130,7 @@ export function OfflineProvider({
       ? "anonymous"
       : resolveOfflineNamespace({ devUserId: config.devUserId, currentUserId });
   const key = `${namespace}:${retryToken}`;
+
   useEffect(() => {
     enableFeedCache(namespace);
   }, [namespace]);

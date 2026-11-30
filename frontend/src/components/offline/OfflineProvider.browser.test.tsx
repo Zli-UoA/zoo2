@@ -54,6 +54,7 @@ vi.mock("../layout/ShellSkeleton", () => ({ ShellSkeleton: () => <p>Loading</p> 
 
 beforeEach(() => {
   clearChannelMeasurementCache();
+  localStorage.removeItem("zoo.offline.pendingDelete");
   mocks.state = { currentUserId: null, isLoading: true, isAdmin: false, me: null, error: null };
   mocks.online = true;
   mocks.ensureLoaded.mockReset();
@@ -271,5 +272,7 @@ it.each([false, true])(
     expect(localStorage.getItem("zoo-compose:user-a:draft:private:")).toBeNull();
     expect(localStorage.getItem("zoo-compose:user-ab:draft:private:")).toBe("other user's draft");
     expect(getChannelMeasurementCache(scrollCacheKey)).toBeUndefined();
+    // 削除に失敗したら印を残し、次回起動の再試行と利用者への通知が働く。
+    expect(localStorage.getItem("zoo.offline.pendingDelete")).toBe(fails ? "user-user-a" : null);
   },
 );

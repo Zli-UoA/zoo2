@@ -36,10 +36,19 @@ class ChannelLinkTextTest {
     fun onlyBareLinksToThisAppAreShortened() {
         val text = formatEntry("見て $app と [資料]($app) と https://example.test/a", channelLink = labelled)
         // アイコンの位置は、読みのない文字にする。
-        assertEquals("見て \u2060 はるさん: #開発 と 資料 と https://example.test/a", text.text)
+        assertEquals("見て \uFFFC はるさん: #開発 と 資料 と https://example.test/a", text.text)
         val links = text.getLinkAnnotations(0, text.length).map { it.item }
         assertEquals(2, links.count { it is LinkAnnotation.Clickable })
         assertEquals("https://example.test/a", links.filterIsInstance<LinkAnnotation.Url>().single().url)
+    }
+
+    @Test
+    fun internalAndExternalLinksUseTheSameBlueWithoutUnderline() {
+        val blue = AndroidColors(false).link
+        val text = formatEntry("$app と https://example.test/a", linkColor = blue, channelLink = labelled)
+        val styles = text.getLinkAnnotations(0, text.length).map { it.item.styles?.style }
+        assertEquals(listOf(blue, blue), styles.map { it?.color })
+        assertTrue(styles.all { it?.textDecoration == androidx.compose.ui.text.style.TextDecoration.None })
     }
 
     @Test
@@ -94,8 +103,11 @@ class ChannelLinkCardTest {
     )
     private val opened = mutableListOf<Pair<ChannelLinkTarget, String?>>()
     private val provider = ChannelLinkProvider(
-        target = { link -> link.substringAfter("?message=", "").takeIf { it.isNotEmpty() }?.let { ChannelLinkTarget("dev", it) } },
-        view = { target -> views.getValue(target.messageId.orEmpty()) },
+        target = { link ->
+            if (link == "https://zoo.test/channels/dev") ChannelLinkTarget("dev")
+            else link.substringAfter("?message=", "").takeIf { it.isNotEmpty() }?.let { ChannelLinkTarget("dev", it) }
+        },
+        view = { target -> views.getValue(target.messageId ?: "channel") },
         open = { target, parent -> opened += target to parent },
     )
 
@@ -130,7 +142,7 @@ class ChannelLinkCardTest {
         show(listOf(entry("e1", "${url("gone")} ${url("wait")}", listOf(url("gone"), url("wait")))))
         // 見られない行き先と読み込み中は、URL のまま。
         ui.onNodeWithText(url("gone"), substring = true).assertIsDisplayed()
-        ui.onNodeWithText("メッセージを表示できません").assertHasNoClickAction()
+        ui.onNodeWithText("メッセージを表示できません").assertDoesNotExist()
         ui.onNodeWithContentDescription("リンク先を読み込み中").assertHasNoClickAction()
     }
 
@@ -158,9 +170,15 @@ class ChannelLinkCardTest {
     fun captureBothThemes() {
         val setDark = show(listOf(
             entry("e1", "こうだと？ ${url("reply")}", listOf(url("reply"))),
-            entry("e2", "暗号化と、見られないリンク", listOf(url("locked"), url("gone"))),
-            entry("e3", "読み込み中と、チャンネル", listOf(url("wait"), url("channel"))),
+            entry("e2", "チャンネルは https://zoo.test/channels/dev", listOf("https://zoo.test/channels/dev")),
+            entry("e3", "展開できないリンク: ${url("gone")}", listOf(url("gone"))),
+            entry("e4", "添付のない外部リンク: https://example.com/document", emptyList())
+                .copy(link = "https://example.com/document"),
         ))
+        ui.onNodeWithText("#お知らせ", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("全体への連絡").assertDoesNotExist()
+        ui.onNodeWithText(url("gone"), substring = true).assertIsDisplayed()
+        ui.onNodeWithText("https://example.com/document", substring = true).assertIsDisplayed()
         for (dark in listOf(false, true)) {
             setDark(dark)
             ui.waitForIdle()

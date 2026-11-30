@@ -22,6 +22,7 @@ import {
 import { ActivityPubProfile } from "./ActivityPubProfile";
 import { HomeReactionPicker, type ReactionChoice } from "./HomeReactionPicker";
 import { useHomeLive } from "../../hooks/useHomeLive";
+import { useMunhwaoInputFilter } from "../../hooks/useMunhwaoInputFilter";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   homePostSettingsKey,
@@ -199,6 +200,31 @@ function HomeScreenContent({
     startEdit,
     cancelEdit,
   } = usePostEditState();
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const editComposingRef = useRef(false);
+  const {
+    filterInput: filterEditInput,
+    finalizeText: finalizeEditText,
+    resetBypassed: resetEditBypassed,
+  } = useMunhwaoInputFilter(editTextareaRef, {
+    maxLength: 40000,
+    onRestore: setEditText,
+  });
+  useEffect(() => {
+    resetEditBypassed();
+  }, [editingId, resetEditBypassed]);
+  const handleEditTextChange = (
+    element: HTMLTextAreaElement,
+    isComposing: boolean,
+    finalize = false,
+  ) => {
+    if (isComposing) {
+      setEditText(element.value);
+      return;
+    }
+    const filtered = filterEditInput(element.value, element.selectionStart, { finalize });
+    setEditText(filtered.value);
+  };
   const loadControls = useCallback(async () => {
     const results = await Promise.allSettled([
       client.get<typeof federation>("/api/activitypub/status"),
@@ -373,6 +399,7 @@ function HomeScreenContent({
             complete ||
             !current.length ||
             postId ||
+            (actorId && head.length === 50 && visibleRows.length === 50) ||
             (atTop &&
               !head.some((p) =>
                 current.some((old) => timelineEntryId(old) === timelineEntryId(p)),
@@ -380,8 +407,28 @@ function HomeScreenContent({
         ) {
           setHasMore(!postId && head.length === 50);
         }
+        if (complete) setOlderError(false);
         if (fetchedHead) setError(false);
         setViewportError(!checkedSuccessfully);
+        if (
+          actorId &&
+          fetchedHead &&
+          retain &&
+          visibleRows.length > 50 &&
+          !hasMoreRef.current &&
+          !olderErrorRef.current
+        ) {
+          const tailId = timelineEntryId(visibleRows[visibleRows.length - 1]);
+          try {
+            const next = await client.get<HomePost[]>(
+              `/api/home?timeline=${timelineQuery}&limit=1&before=${encodeURIComponent(tailId)}`,
+              { signal: controller.signal },
+            );
+            if (version === generation.current && next.length > 0) setHasMore(true);
+          } catch {
+            if (!controller.signal.aborted && version === generation.current) setOlderError(true);
+          }
+        }
       } catch (cause) {
         if (!controller.signal.aborted) {
           if (postId && cause instanceof ApiError && [403, 404].includes(cause.status)) {
@@ -401,7 +448,7 @@ function HomeScreenContent({
         }
       }
     },
-    [client, timelineQuery, postId, cacheScope],
+    [client, timelineQuery, postId, actorId, cacheScope],
   );
 
   useEffect(() => {
@@ -892,15 +939,17 @@ function HomeScreenContent({
                             onSubmit={(e) => {
                               e.preventDefault();
                               if (editPending) return;
+                              const finalizedEdit = finalizeEditText(editText);
                               setEditPending(true);
                               setEditError(false);
                               void client
                                 .request(`/api/home/${encodeURIComponent(post.id)}`, {
                                   method: "PATCH",
-                                  body: { content: editText },
+                                  body: { content: finalizedEdit },
                                 })
                                 .then(async () => {
                                   window.dispatchEvent(new Event(THREADS_CHANGED));
+                                  resetEditBypassed();
                                   cancelEdit();
                                   await refresh();
                                 })
@@ -909,10 +958,27 @@ function HomeScreenContent({
                             }}
                           >
                             <Textarea
+                              ref={editTextareaRef}
                               aria-label={t("home.edit")}
                               value={editText}
                               disabled={editPending}
-                              onChange={(e) => setEditText(e.target.value)}
+                              onCompositionStart={() => {
+                                editComposingRef.current = true;
+                              }}
+                              onCompositionEnd={(e) => {
+                                editComposingRef.current = false;
+                                handleEditTextChange(e.currentTarget, false);
+                              }}
+                              onChange={(e) => {
+                                const native = e.nativeEvent as Partial<InputEvent>;
+                                const isComposing =
+                                  editComposingRef.current || Boolean(native.isComposing);
+                                handleEditTextChange(
+                                  e.currentTarget,
+                                  isComposing,
+                                  native.inputType === "insertFromPaste",
+                                );
+                              }}
                             />
                             <Button
                               type="submit"
@@ -924,7 +990,14 @@ function HomeScreenContent({
                             >
                               {t("home.save")}
                             </Button>
-                            <Button variant="ghost" disabled={editPending} onClick={cancelEdit}>
+                            <Button
+                              variant="ghost"
+                              disabled={editPending}
+                              onClick={() => {
+                                resetEditBypassed();
+                                cancelEdit();
+                              }}
+                            >
                               {t("common.cancel")}
                             </Button>
                             {editError ? (
@@ -1104,7 +1177,7 @@ function HomeScreenContent({
               })}
             </ol>
           )}
-          {hasMore ? (
+          {hasMore || olderError ? (
             <div className="flex flex-col items-center gap-2 p-4">
               {olderError ? (
                 <p role="alert" className="text-sm text-destructive">

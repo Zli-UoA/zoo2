@@ -48,7 +48,9 @@ export const AddCandidates: Story = {
   play: playForImplementation(async ({ args }) => {
     const input = await screen.findByRole("combobox", { name: "メンバーを追加" });
     await userEvent.click(input);
-    await expect(screen.getByRole("listbox", { name: "メンバー候補" })).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("listbox", { name: "メンバー候補" })).toBeVisible(),
+    );
     // 候補を開いているあいだの Escape は候補だけを閉じ、ダイアログは閉じない。
     await userEvent.keyboard("{Escape}");
     await expect(screen.queryByRole("listbox", { name: "メンバー候補" })).not.toBeInTheDocument();

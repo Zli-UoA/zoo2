@@ -17,7 +17,9 @@ import { NotificationCard, type NotificationPreviewState } from "./notifications
 export function NotificationsScreen() {
   const { t } = useTranslation();
   const { channel, activitypub: apub, entries, markRead, unreadCount } = useUnifiedNotifications();
-  const { isLoading, isError } = channel;
+  // 通信断 (isSyncError) では保存済みの通知を隠さない。取得失敗だけをエラー表示する。
+  const isError = channel.isLoadingError || channel.isCrashed;
+  const isLoading = channel.isLoading;
   const usersQuery = useUsers();
   const channelsQuery = useActiveChannels();
   const users = useMemo(

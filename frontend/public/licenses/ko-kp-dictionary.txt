@@ -1,0 +1,12 @@
+Korean / Munhwaŏ (ko-KP) dictionary references
+
+National Institute of Korean Language (국립국어원) — 우리말샘 / 표준국어대사전
+https://opendict.korean.go.kr/ / https://stdict.korean.go.kr/
+Referenced via the Ministry of Unification North Korea Information Portal
+(통일부 북한정보포털 남북한 IT용어비교 / 남북한 언어비교:
+https://nkinfo.unikorea.go.kr/nkp/word/nskItWordCompare.do,
+https://nkinfo.unikorea.go.kr/nkp/word/nskWordCompare.do)
+for ko-KP (Munhwaŏ) localization and Munhwaŏ vocabulary mappings.
+CC BY-SA 2.0 KR (저작자표시-동일조건변경허락 2.0 대한민국);
+Copyright (c) National Institute of Korean Language (국립국어원).
+Full license: cc-by-sa-2.0-kr.txt

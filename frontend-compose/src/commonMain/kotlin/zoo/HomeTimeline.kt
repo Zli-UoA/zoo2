@@ -46,6 +46,18 @@ class HomeTimeline(
 
     private var refreshJob: Job? = null
     private var olderJob: Job? = null
+    private var profileHeadRequested = false
+    private val profileUpdates = actorId?.let {
+        CoalescedRefresh(scope, allowed = { app.env.visible && app.env.online }) {
+            olderJob?.join()
+            awaitUpdate()
+            if (!app.env.visible || !app.env.online) return@CoalescedRefresh
+            val includeHead = profileHeadRequested
+            profileHeadRequested = false
+            refresh(retain = true, includeHead = includeHead)
+            awaitUpdate()
+        }
+    }
     private var deferred = false
     private var deferredHead = false
     private var validatedIds = emptySet<String>()
@@ -75,6 +87,8 @@ class HomeTimeline(
             validatedIds = it.posts.take(50).map(::key).toSet()
         }
     }
+    fun restoreCachedWindow() { restore() }
+
     fun needsRefresh(): Boolean = posts.isEmpty() || kotlin.time.Clock.System.now().toEpochMilliseconds() - checkedAt >= 30_000
     private fun save(index: Int = 0, offset: Int = 0) {
         app.homeTimelines.save(cacheKey, HomeTimelineSnapshot(posts, hasMore, index, offset, checkedAt))
@@ -125,6 +139,11 @@ class HomeTimeline(
         atTop = true
         restore()
         refresh(retain = posts.isNotEmpty())
+    }
+
+    fun requestProfileRefresh(includeHead: Boolean) {
+        profileHeadRequested = profileHeadRequested || includeHead
+        profileUpdates?.request()
     }
 
     fun refresh(retain: Boolean = false, includeHead: Boolean = true) {
@@ -192,13 +211,22 @@ class HomeTimeline(
                         if (checkedSuccessfully) validatedIds = validatedIds + check
                         viewportError = !checkedSuccessfully
                     }
+                    if (actorId != null && fetchHead && retain && posts.size > 50 && !hasMore && !olderError) {
+                        try {
+                            val next = app.api.request(path(1, key(posts.last()))).rows()
+                            if (version == generation) hasMore = next.isNotEmpty()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            if (version == generation) olderError = true
+                        }
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (cause: Exception) {
                     if (version == generation) {
-                        if (postId != null && (cause as? ApiException)?.status in listOf(403, 404)) {
-                            app.homeTimelines.remove(postId)
-                            posts = emptyList()
+                        if ((postId != null || actorId != null) && (cause as? ApiException)?.status in listOf(403, 404)) {
+                            discardWindow()
                         }
                         error = true
                     }
@@ -244,7 +272,7 @@ class HomeTimeline(
     suspend fun awaitUpdate() { refreshJob?.join() }
 
     fun older() {
-        if (loading || loadingOlder || updating || !hasMore || posts.isEmpty()) return
+        if (loading || loadingOlder || updating || (!hasMore && !olderError) || posts.isEmpty()) return
         val version = generation
         loadingOlder = true
         error = false
@@ -275,7 +303,15 @@ class HomeTimeline(
             }
     }
 
+    fun discardWindow() {
+        app.homeTimelines.removeEntry(cacheKey)
+        postId?.let(app.homeTimelines::remove)
+        posts = emptyList()
+        hasMore = false
+    }
+
     fun close(index: Int = 0, offset: Int = 0) {
+        profileUpdates?.close()
         if (posts.isNotEmpty()) save(index, offset)
         generation++
         updating = false

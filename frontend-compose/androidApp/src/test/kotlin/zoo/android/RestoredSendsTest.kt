@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlinx.serialization.json.Json
+import zoo.obj
 
 class RestoredSendsTest {
     @Test
@@ -25,5 +26,16 @@ class RestoredSendsTest {
         assertEquals(RestoredSendOutcome.NotDelivered, restoredSendOutcome("unavailable", member = true))
         assertEquals(RestoredSendOutcome.Undetermined, restoredSendOutcome("unavailable", member = false))
         assertEquals(RestoredSendOutcome.Undetermined, restoredSendOutcome(null, member = true))
+    }
+
+    @Test
+    fun membershipIsUnknownUntilTheCurrentConnectionHasSynced() {
+        assertNull(syncedJoinedChannels(null, "me"))
+        val rows = listOf(
+            obj("user_id" to "me", "channel_id" to "joined"),
+            obj("user_id" to "other", "channel_id" to "elsewhere"),
+        )
+        assertEquals(setOf("joined"), syncedJoinedChannels(rows, "me"))
+        assertEquals(emptySet(), syncedJoinedChannels(emptyList(), "me"))
     }
 }

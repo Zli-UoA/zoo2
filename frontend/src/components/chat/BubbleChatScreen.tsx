@@ -3,8 +3,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 
-import { useBubbleChat } from "../../hooks/useBubbleChat";
+import { MAX_BUBBLE_CHAT_LENGTH, useBubbleChat } from "../../hooks/useBubbleChat";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
+import { useMunhwaoInputFilter } from "../../hooks/useMunhwaoInputFilter";
 import { useAllUsers } from "../../hooks/useRealtime";
 import { useMediaQuery } from "../layout/useMediaQuery";
 import { AppAvatar } from "./AppIdentity";
@@ -185,12 +186,30 @@ export function BubbleChatScreen() {
     return list;
   }, [currentUserId, me, otherEntries, hasOwnBubble, fadingBubble, t]);
 
+  const handleContentChange = useCallback(
+    (value: string) => {
+      if (fadeTimerRef.current) {
+        clearTimeout(fadeTimerRef.current);
+        fadeTimerRef.current = null;
+        setFadingBubble(null);
+      }
+      setContent(value);
+    },
+    [setContent],
+  );
+
+  const { filterInput, resetBypassed } = useMunhwaoInputFilter(textareaRef, {
+    maxLength: MAX_BUBBLE_CHAT_LENGTH,
+    onRestore: handleContentChange,
+  });
+
   const triggerBubbleFade = useCallback(() => {
     if (fadeTimerRef.current) {
       clearTimeout(fadeTimerRef.current);
       fadeTimerRef.current = null;
     }
     const current = content.trim();
+    resetBypassed();
     if (current.length > 0) {
       setContent("");
       setFadingBubble({ content: current, id: Date.now() });
@@ -203,18 +222,18 @@ export function BubbleChatScreen() {
       clearContent();
       setFadingBubble(null);
     }
-  }, [content, setContent, clearContent]);
+  }, [content, setContent, clearContent, resetBypassed]);
 
-  const handleContentChange = useCallback(
-    (value: string) => {
-      if (fadeTimerRef.current) {
-        clearTimeout(fadeTimerRef.current);
-        fadeTimerRef.current = null;
-        setFadingBubble(null);
+  const handleTextareaChange = useCallback(
+    (element: HTMLTextAreaElement, isComposing: boolean, finalize = false) => {
+      if (isComposing) {
+        handleContentChange(element.value);
+        return;
       }
-      setContent(value);
+      const filtered = filterInput(element.value, element.selectionStart, { finalize });
+      handleContentChange(filtered.value);
     },
-    [setContent],
+    [filterInput, handleContentChange],
   );
 
   const participantsListContent = (
@@ -376,10 +395,19 @@ export function BubbleChatScreen() {
                   onCompositionStart={() => {
                     composingRef.current = true;
                   }}
-                  onCompositionEnd={() => {
+                  onCompositionEnd={(event) => {
                     composingRef.current = false;
+                    handleTextareaChange(event.currentTarget, false);
                   }}
-                  onChange={(event) => handleContentChange(event.currentTarget.value)}
+                  onChange={(event) => {
+                    const native = event.nativeEvent as Partial<InputEvent>;
+                    const isComposing = composingRef.current || Boolean(native.isComposing);
+                    handleTextareaChange(
+                      event.currentTarget,
+                      isComposing,
+                      native.inputType === "insertFromPaste",
+                    );
+                  }}
                   onKeyDown={(event) => {
                     if (
                       composingRef.current ||

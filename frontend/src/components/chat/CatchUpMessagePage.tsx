@@ -68,7 +68,7 @@ export function CatchUpMessagePage({
     currentUserId,
     users: usersQuery.data,
     usersLoading: usersQuery.isLoading,
-    readOnly: readOnly || !isOnline || feed.isLoading || feed.isError,
+    readOnly: readOnly || !isOnline || feed.isLoading || feed.isLoadingError || feed.isCrashed,
   });
   const attachmentsQuery = useMessageAttachments(
     channelId,
@@ -217,7 +217,7 @@ export function CatchUpMessagePage({
           channelId={undefined}
           messages={messages}
           isLoading={feed.isLoading}
-          isError={feed.isError}
+          isError={feed.isLoadingError || feed.isCrashed}
           currentUserId={null}
           viewerId={currentUserId}
           editingId={null}

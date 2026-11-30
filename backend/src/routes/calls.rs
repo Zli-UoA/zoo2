@@ -139,6 +139,7 @@ pub enum CallServerEvent {
     ModeChanged {
         mode: RoomMode,
         epoch: i64,
+        max_participants: Option<usize>,
     },
     /// Cloudflare Realtime のトラック一覧が変わった。`version` が手元より古いものは捨てる。
     SfuTracks {
@@ -195,9 +196,14 @@ impl CallServerEvent {
                 "mode": mode,
                 "epoch": epoch,
             }),
-            Self::ModeChanged { mode, epoch } => serde_json::json!({
+            Self::ModeChanged {
+                mode,
+                epoch,
+                max_participants,
+            } => serde_json::json!({
                 "mode": mode,
                 "epoch": epoch,
+                "max_participants": max_participants,
             }),
             Self::SfuTracks {
                 epoch,
@@ -267,6 +273,8 @@ pub enum CallDistributedEvent {
         channel_id: String,
         mode: RoomMode,
         epoch: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_participants: Option<usize>,
     },
     /// 一覧そのものは載せない（NOTIFY の上限 8000 バイトを超えるため）。受けた各レプリカが DB から読む。
     #[serde(rename = "sfu_tracks_changed")]
@@ -728,11 +736,16 @@ impl CallRegistry {
                 channel_id,
                 mode,
                 epoch,
+                max_participants,
             } => {
                 self.wake_bridge();
                 self.broadcast_local(
                     &channel_id,
-                    CallServerEvent::ModeChanged { mode, epoch },
+                    CallServerEvent::ModeChanged {
+                        mode,
+                        epoch,
+                        max_participants,
+                    },
                     None,
                 )
                 .await;
@@ -2236,6 +2249,7 @@ async fn maybe_switch_to_sfu(
         channel_id: channel_id.to_string(),
         mode: RoomMode::Sfu,
         epoch: room.epoch,
+        max_participants: Some(sfu.capacity(RoomMode::Sfu)),
     };
     let payload = serde_json::to_string(&event).map_err(|e| AppError::Internal(e.into()))?;
     toasty::sql::statement("SELECT pg_notify('zoo_call_events', $1)")
@@ -2248,6 +2262,35 @@ async fn maybe_switch_to_sfu(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn mode_change_reports_the_new_capacity_to_existing_sessions() {
+        let registry = CallRegistry::new();
+        let (tx, mut rx) = mpsc::channel(4);
+        registry
+            .register_local_session(Uuid::new_v4(), "chan-1".into(), "user-1".into(), tx)
+            .await;
+
+        for (payload, expected) in [
+            (
+                serde_json::json!({"type": "mode_changed", "channel_id": "chan-1", "mode": "sfu", "epoch": 2, "max_participants": 50}),
+                Some(50),
+            ),
+            (
+                serde_json::json!({"type": "mode_changed", "channel_id": "chan-1", "mode": "sfu", "epoch": 3}),
+                None,
+            ),
+        ] {
+            registry
+                .dispatch_distributed_event(&payload.to_string())
+                .await;
+            let event = rx
+                .try_recv()
+                .expect("mode change is delivered to existing sessions");
+            assert_eq!(event.event_type(), "mode_changed");
+            assert_eq!(event.to_json()["max_participants"].as_u64(), expected);
+        }
+    }
 
     #[tokio::test]
     async fn test_call_registry_dispatch_events() {

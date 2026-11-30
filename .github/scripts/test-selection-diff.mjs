@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { englishCopyKeys, translationVariables } from "../../frontend/src/lib/i18n/translation-policy.ts";
+import { englishCopyKeys, koKpPolicyViolations, translationVariables } from "../../frontend/src/lib/i18n/translation-policy.ts";
 import { isAndroidFrontendOnly, isDedicatedPlaywrightTypecheckInput } from './frontend-test-selection-paths.mjs';
 import { pathMatcher, testWorkflowPaths } from './merge-queue-changes.mjs';
 import { fileURLToPath } from 'node:url';
@@ -97,6 +97,10 @@ export function validateTranslationDictionaries(dictionaries) {
     }
     const copied = file === 'en.json' ? [] : englishCopyKeys(englishText, text(entries));
     if (copied.length) throw new Error(`${file}: untranslated English copy at ${copied.join(', ')}`);
+    if (file === 'ko-KP.json') {
+      const violations = koKpPolicyViolations(text(entries));
+      if (violations.length) throw new Error(`${file}: Munhwaŏ policy violations: ${violations.join('; ')}`);
+    }
   }
 }
 

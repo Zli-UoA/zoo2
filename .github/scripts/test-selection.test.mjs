@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { classifyTranslationChanges, translationOnlyChange, validateTranslationDictionaries } from './test-selection-diff.mjs';
 import { test } from 'node:test';
 import { readdirSync } from 'node:fs';
-import { selectSuites, shouldVerifySelector } from './test-selection.mjs';
+import { selectWorkflowPlan, selectSuites, shouldVerifySelector } from './test-selection.mjs';
 import { cargoCommands, routeTestTargets, rustCaseFilters, slackTests } from './backend-e2e-selection.mjs';
 import { selectOtherJobs } from './test-selection-jobs.mjs';
 
@@ -149,7 +149,7 @@ test('shared component schema versions verify TUI', () => {
   const changes = [change('crates/zoo-components/src/lib.rs')];
   assert.deepEqual(selectOtherJobs('pull_request', changes).clients, { tui: true });
   assert.deepEqual(selectOtherJobs('merge_group', changes).clients, { tui: true });
-  assert.equal(selectOtherJobs('pull_request', [change('frontend/src/android-phone/engine.ts')]).storybookPreview, false);
+  assert.equal(selectOtherJobs('pull_request', [change('frontend/src/media-preview-entry.tsx')]).storybookPreview, false);
 });
 
 test('main, unknown configuration, deletions and missing diffs retain all cross-package jobs', () => {
@@ -369,4 +369,57 @@ test('a new plural variant of an existing message runs localization tests', () =
 
 test('the Android reauthentication callback validates its production container', () => {
   assert.equal(selectSuites('pull_request', [change('frontend/public/android/reauth-callback.html')]).frontend.container, true);
+});
+
+test('lightweight translations enforce Munhwaŏ policy on ko-KP additions', () => {
+  const base = {
+    'ja.json': '{"server":{"label":"サーバー"}}',
+    'en.json': '{"server":{"label":"Server"}}',
+  };
+  assert.throws(
+    () => validateTranslationDictionaries({ ...base, 'ko-KP.json': '{"server":{"label":"서버"}}' }),
+    /Munhwaŏ policy violations/,
+  );
+  assert.throws(
+    () => validateTranslationDictionaries({ ...base, 'ko-KP.json': '{"server":{"label":"화면을 열 수 없습니다"}}' }),
+    /Munhwaŏ policy violations/,
+  );
+  assert.doesNotThrow(() =>
+    validateTranslationDictionaries({ ...base, 'ko-KP.json': '{"server":{"label":"봉사기 (첨부화일 수 제한)"}}' }),
+  );
+});
+
+test('Android push runs viewer verification without publishing an unchanged APK', () => {
+  const viewer = change('frontend/vite.media-preview.config.ts');
+  const apk = change('frontend-compose/androidApp/src/main/AndroidManifest.xml');
+  const plan = (event, changes) => selectWorkflowPlan(event, 'ci-android', changes);
+
+  assert.equal(plan('push', [viewer]).androidMedia, true);
+  assert.equal(plan('push', [viewer]).androidRelease, false);
+  assert.equal(plan('push', [viewer, apk]).androidRelease, true);
+  assert.equal(plan('push', [change('frontend-compose/androidApp/proguard-rules.pro')]).androidRelease, true);
+  assert.equal(plan('push', [change('frontend/src/lib/i18n/locales/ja.json')]).androidRelease, true);
+  assert.equal(plan('push', [change('frontend-compose/androidApp/src/test/kotlin/ExampleTest.kt')]).androidRelease, false);
+  assert.equal(plan('pull_request', [apk]).androidRelease, false);
+  assert.equal(plan('workflow_dispatch').androidRelease, true);
+});
+
+test('Only Android call implementation changes trigger an APK update', () => {
+  const plan = path => selectWorkflowPlan('push', 'ci-android', [change(path)]);
+
+  for (const path of [
+    'frontend/src/lib/call/audio-media.browser.test.ts',
+    'frontend/src/lib/sip/driver.browser.test.ts',
+    'frontend/src/lib/call/sfu/sfu.test.ts',
+    'frontend-compose/androidApp/src/test/kotlin/zoo/android/phone/NativePhoneMediaTest.kt',
+    'frontend/src/lib/call/rtc-audio.ts',
+  ]) {
+    assert.equal(plan(path).androidRelease, false, path);
+  }
+
+  for (const path of [
+    'frontend-compose/androidApp/src/main/kotlin/zoo/android/phone/NativePhoneMedia.kt',
+  ]) {
+    assert.equal(plan(path).androidRelease, true, path);
+  }
 });

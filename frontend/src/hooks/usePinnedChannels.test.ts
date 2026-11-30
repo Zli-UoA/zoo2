@@ -26,7 +26,7 @@ const fixture = vi.hoisted(() => ({
   },
   live: undefined as unknown,
   liveLoading: false,
-  persistedReady: false,
+  isReady: false,
   currentUserId: "user-alice",
   collections: {
     config: {},
@@ -51,12 +51,19 @@ vi.mock("../lib/electric/writes", () => ({
 }));
 
 vi.mock("@tanstack/react-db", () => ({
-  useLiveQuery: () => ({
-    data: fixture.live,
-    isLoading: fixture.liveLoading,
-    isPersistedReady: fixture.persistedReady,
-    isError: false,
-  }),
+  useLiveQuery: () => {
+    const hasRows = Array.isArray(fixture.live) && fixture.live.length > 0;
+    return {
+      data: fixture.live,
+      // RC では保存済み行から ready になると isLoading が落ちる。空の復元は同期を待つ。
+      isLoading: fixture.liveLoading && !(fixture.isReady && hasRows),
+      isInitialSyncLoading: fixture.liveLoading,
+      isReady: fixture.isReady,
+      isLoadingError: false,
+      isCrashed: false,
+      isSyncError: false,
+    };
+  },
 }));
 
 vi.mock("react-i18next", () => ({
@@ -96,7 +103,7 @@ function wrapper({ children }: { children: ReactNode }) {
 beforeEach(() => {
   fixture.live = undefined;
   fixture.liveLoading = false;
-  fixture.persistedReady = false;
+  fixture.isReady = false;
   fixture.currentUserId = "user-alice";
   fixture.translate = (key: string) => key;
   fixture.api.getChannelPins.mockReset().mockResolvedValue({ pins: [], version: 0 });
@@ -171,7 +178,7 @@ describe("usePinnedChannels", () => {
     try {
       fixture.live = [];
       fixture.liveLoading = true;
-      fixture.persistedReady = true;
+      fixture.isReady = true;
       fixture.api.getChannelPins.mockImplementationOnce(
         createChannelPinsApi(
           createApiClient({
@@ -205,7 +212,7 @@ describe("usePinnedChannels", () => {
   it("同期前の空配列で初回の読み込みを完了しない", async () => {
     fixture.live = [];
     fixture.liveLoading = true;
-    fixture.persistedReady = true;
+    fixture.isReady = true;
     let resolveInitial!: (value: unknown) => void;
     fixture.api.getChannelPins.mockImplementationOnce(
       () =>
@@ -227,7 +234,7 @@ describe("usePinnedChannels", () => {
   it("保存済みのピンは遅い通信を待たずに表示する", () => {
     fixture.live = [pin("a", 0)];
     fixture.liveLoading = true;
-    fixture.persistedReady = true;
+    fixture.isReady = true;
     fixture.api.getChannelPins.mockImplementationOnce(() => new Promise(() => {}));
 
     const { result } = renderHook(() => usePinnedChannels(), { wrapper });

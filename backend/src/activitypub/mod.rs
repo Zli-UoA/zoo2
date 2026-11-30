@@ -8,6 +8,9 @@ mod instance_colors;
 pub(crate) mod interactions;
 mod kitchen;
 mod note_identity;
+pub(crate) mod outbox;
+pub(crate) const REMOTE_PUBLIC_AUDIENCE: &str =
+    "p.origin_verified AND p.visibility='public' AND NOT p.audience_hidden";
 mod profile;
 mod public_profile;
 pub(crate) mod quotes;
@@ -325,7 +328,7 @@ async fn load_remote_actor(
         return Err(AppError::BadRequest("Invalid followers collection".into()));
     }
     Ok((
-        json!({"id":id,"inbox":inbox,"followers_url":followers,"user_name":username,"display_name":display,"key_id":key_id,"public_key":pem,"emojis":emoji::tags(&doc["tag"]),"avatar":emoji::avatar(&doc["icon"]),"summary":emoji::plain_content(doc["summary"].as_str().unwrap_or("")).chars().take(1000).collect::<String>()}),
+        json!({"id":id,"inbox":inbox,"outbox":doc["outbox"],"followers_url":followers,"user_name":username,"display_name":display,"key_id":key_id,"public_key":pem,"emojis":emoji::tags(&doc["tag"]),"avatar":emoji::avatar(&doc["icon"]),"summary":emoji::plain_content(doc["summary"].as_str().unwrap_or("")).chars().take(1000).collect::<String>()}),
         true,
     ))
 }

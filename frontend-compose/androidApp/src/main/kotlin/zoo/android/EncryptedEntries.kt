@@ -46,6 +46,7 @@ internal fun encryptedEntry(
         // 復号できない行と、古い版を返された行は編集させない（古い本文から作った版で上書きしないため）。
         editable = entry.editable && decrypted.body != null && decrypted.revisionNotice == null,
         attachments = files.map { (id, info) -> id to receivedAttachment(info).name.ifBlank { id } },
+        attachmentSizes = files.mapValues { it.value.text("size") },
         encryptedFiles = files.mapValues { it.value.toString() },
         media = emptyList(),
         link = null,
