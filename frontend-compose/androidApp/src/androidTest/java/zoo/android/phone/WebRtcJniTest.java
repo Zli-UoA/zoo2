@@ -20,21 +20,37 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** Uses only the platform runner because the app under test has been shrunk by R8. */
 public class WebRtcJniTest extends Instrumentation {
+    private static final int TEST_STARTED = 1;
+    private static final int TEST_PASSED = 0;
+    private static final int TEST_FAILED = -2;
+
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         start();
     }
 
     @Override public void onStart() {
+        Bundle test = new Bundle();
+        test.putString("class", WebRtcJniTest.class.getName());
+        test.putString("test", "verifyNativeStatistics");
+        test.putInt("numtests", 1);
+        test.putInt("current", 1);
+        sendStatus(TEST_STARTED, test);
+
         Bundle result = new Bundle();
         try {
             verifyNativeStatistics(getTargetContext());
-            result.putString("stream", "\nWebRTC JNI statistics callback delivered\n");
-            finish(Activity.RESULT_OK, result);
         } catch (Exception | AssertionError | LinkageError failure) {
-            result.putString("stream", "\n" + Log.getStackTraceString(failure) + "\n");
+            String stack = Log.getStackTraceString(failure);
+            test.putString("stack", stack);
+            sendStatus(TEST_FAILED, test);
+            result.putString("stream", "\n" + stack + "\n");
             finish(Activity.RESULT_CANCELED, result);
+            return;
         }
+        sendStatus(TEST_PASSED, test);
+        result.putString("stream", "\nWebRTC JNI statistics callback delivered\n");
+        finish(Activity.RESULT_OK, result);
     }
 
     private static void verifyNativeStatistics(Context context) throws InterruptedException {
