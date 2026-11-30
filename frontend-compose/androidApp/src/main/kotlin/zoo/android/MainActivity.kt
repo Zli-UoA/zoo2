@@ -220,13 +220,11 @@ class MainActivity : ComponentActivity() {
         val loginStore = remember { AndroidLoginStore(this) }
         val scope = rememberCoroutineScope()
         var restoring by remember { mutableStateOf(true) }
-        var restorationStage by remember { mutableStateOf(LoginStage.SavedSession) }
-        var restoreCancelRequested by remember { mutableStateOf(false) }
         var restoreAttempt by remember { mutableIntStateOf(0) }
-        var restoreJob by remember { mutableStateOf<Job?>(null) }
         var canRestore by remember { mutableStateOf(false) }
         var restoreError by remember { mutableStateOf("") }
         var restoreDiagnostics by remember { mutableStateOf("") }
+        var startupHome by remember { mutableStateOf<StartupHome?>(null) }
         val current = active
         val lightIconsBackground = !(current?.platform?.env?.dark ?: dark)
         SideEffect {
@@ -256,14 +254,15 @@ class MainActivity : ComponentActivity() {
         }
         DisposableEffect(Unit) { onDispose { active?.close() } }
 
-        suspend fun connect(connection: LoginConnection, refresh: String?, stage: (LoginStage) -> Unit) {
+        suspend fun connect(connection: LoginConnection, saved: SavedLogin?, stage: (LoginStage) -> Unit) {
             active = openSession(
-                connection, loginStore, dark, refresh, stage,
+                connection, loginStore, dark, saved, stage,
                 onExpired = { expiredAuth ->
                     scope.launch {
                         val running = active
                         if (running == null && !loginStore.hasSession) PushBinding(this@MainActivity).forgetAll()
                         if (running != null && running.auth === expiredAuth) {
+                            startupHome = null
                             active = null
                             canRestore = false
                             restoreError = "認証情報の有効期限が切れました。ログインし直してください。"
@@ -284,6 +283,7 @@ class MainActivity : ComponentActivity() {
                             } catch (failure: LoginFailure) {
                                 restoreError = failure.message.orEmpty()
                             } finally {
+                                startupHome = null
                                 active = null
                                 canRestore = false
                                 loggingOut = false
@@ -295,45 +295,39 @@ class MainActivity : ComponentActivity() {
         }
 
         LaunchedEffect(restoreAttempt) {
-            restoreJob = currentCoroutineContext()[Job]
             restoring = true
-            restorationStage = LoginStage.SavedSession
-            restoreCancelRequested = false
             restoreError = ""
             restoreDiagnostics = ""
             val stages = mutableListOf(LoginStage.SavedSession)
             try {
-                val saved = withContext(Dispatchers.IO) { loginStore.load() }
-                canRestore = saved != null
+                val (saved, cached) = withContext(Dispatchers.IO) {
+                    val login = loginStore.load()
+                    login to login?.let { runCatching { readSavedHome(this@MainActivity, it) }.getOrNull() }
+                }
+                startupHome = cached
                 if (saved == null) PushBinding(this@MainActivity).forgetAll()
-                if (saved != null) connect(saved.connection, saved.refreshToken) { stage -> stages.add(stage); restorationStage = stage }
+                else connect(saved.connection, saved) { stages.add(it) }
             } catch (failure: CancellationException) {
                 throw failure
-            } catch (failure: LoginFailure) {
-                canRestore = loginStore.hasSession
-                restoreError = failure.message.orEmpty()
-                restoreDiagnostics = loginDiagnosticLog(stages, failure)
             } catch (failure: Exception) {
-                canRestore = loginStore.hasSession
-                restoreError = loginNetworkMessage(failure, captivePortal = false)
+                restoreError = if (failure is LoginFailure) failure.message.orEmpty()
+                else loginNetworkMessage(failure, captivePortal = false)
                     ?: "自動ログインできませんでした。ネットワークを確認して再試行してください。"
                 restoreDiagnostics = loginDiagnosticLog(stages, failure)
             } finally {
                 canRestore = loginStore.hasSession
+                if (!canRestore) startupHome = null
                 restoring = false
-                restoreJob = null
             }
         }
         if (current == null) {
-            SignInRoute(dark, restoring, restoreError, restorationStage = restorationStage,
+            SignInRoute(
+                dark, restoring, startupHome, restoreError,
                 retry = if (canRestore && !restoring) ({ restoreAttempt++ }) else null,
-                cancelRestore = if (restoreCancelRequested) null else ({
-                    restoreCancelRequested = true
-                    restoreJob?.cancel()
-                }),
                 restoreDiagnostics = restoreDiagnostics,
                 connect = { connection, stage ->
                     restoreDiagnostics = ""
+                    startupHome = null
                     canRestore = false
                     loginStore.clear()
                     PushBinding(this@MainActivity).forgetAll()
@@ -392,6 +386,7 @@ class MainActivity : ComponentActivity() {
             }
             ConnectedScreens(current.session, platform, current.phone.controller,
                 settingsVersion = notificationSettingsVersion,
+                startupHome = startupHome,
                 incoming = shared,
                 finishShare = {
                     shared = null
@@ -436,13 +431,14 @@ class MainActivity : ComponentActivity() {
         connection: LoginConnection,
         loginStore: AndroidLoginStore,
         dark: Boolean,
-        savedRefresh: String?,
+        saved: SavedLogin?,
         stage: (LoginStage) -> Unit,
         onExpired: (DeviceAuth) -> Unit,
         logout: () -> Unit,
     ): RunningSession {
         connection.validate()
-        val owner = withContext(Dispatchers.IO) { loginStore.beginSession(savedRefresh?.let { SavedLogin(connection, it) }) }
+        val owner = withContext(Dispatchers.IO) { loginStore.beginSession(saved) }
+        var verifiedUserId = saved?.userId
         val oidcRoutes = OidcNetworkRoutes()
         val transport = SessionHttpEngine {
             // Refresh tokens are single-use: never replay a request inside OkHttp.
@@ -464,7 +460,7 @@ class MainActivity : ComponentActivity() {
             http,
             persistRefresh = { refresh ->
                 if (refresh == null) loginStore.clear(owner)
-                else loginStore.save(SavedLogin(connection, refresh), owner)
+                else loginStore.save(SavedLogin(connection, refresh, verifiedUserId), owner)
             },
             consumeRefresh = { loginStore.consume(owner) },
             onExpired = onExpired,
@@ -473,10 +469,10 @@ class MainActivity : ComponentActivity() {
         val reauthenticator = AndroidReauth(this, http, connection, ::launchAuthTab, oidcRoutes::discover)
         reauth = reauthenticator
         try {
-            if (savedRefresh == null) {
+            if (saved == null) {
                 auth.acceptBrowserLogin(connection, reauthenticator.signIn(stage))
             } else {
-                auth.restore(connection.issuer, connection.client, connection.resource, savedRefresh, stage)
+                auth.restore(connection.issuer, connection.client, connection.resource, saved.refreshToken, stage)
             }
             stage(LoginStage.ZooApi)
             val authHeaders = auth.headers()
@@ -488,7 +484,18 @@ class MainActivity : ComponentActivity() {
                 throw LoginFailure("Zoo に接続できません (HTTP ${response.status.value})")
             }
             val me = json.parseToJsonElement(response.bodyAsText()).jsonObject
-            require(me.text("id").isNotBlank())
+            val userId = me.text("id")
+            require(userId.isNotBlank())
+            if (verifiedUserId != null && verifiedUserId != userId) {
+                withContext(Dispatchers.IO) { auth.forget() }
+                throw LoginFailure("保存したアカウントと一致しません。ログインし直してください。", requiresLogin = true)
+            }
+            if (verifiedUserId == null) {
+                withContext(Dispatchers.IO) {
+                    verifiedUserId = userId
+                    auth.persistCurrentRefresh()
+                }
+            }
             currentCoroutineContext().ensureActive()
             stage(LoginStage.Session)
             val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

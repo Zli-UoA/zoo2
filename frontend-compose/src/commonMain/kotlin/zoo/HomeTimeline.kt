@@ -13,16 +13,17 @@ class HomeTimeline(
     private val scope: CoroutineScope,
     private val postId: String? = null,
     private val actorId: String? = null,
+    startupHome: StartupHome? = null,
 ) {
     private val initialPost = postId?.let { app.homeTimelines.takePost(it) }
-    private val settingsKey = homePreferenceKey(app, "zoo-home-timeline:v1:")
-    var timeline by mutableStateOf("home")
+    private val settingsKey = homePreferenceKey(app, homeTimelinePreferencePrefix)
+    var timeline by mutableStateOf(startupHome?.timeline ?: "home")
         private set
 
-    var posts by mutableStateOf<List<Row>>(listOfNotNull(initialPost))
+    var posts by mutableStateOf(startupHome?.posts ?: listOfNotNull(initialPost))
         private set
 
-    var loading by mutableStateOf(initialPost == null)
+    var loading by mutableStateOf(posts.isEmpty())
         private set
 
     var refreshing by mutableStateOf(false)
@@ -94,13 +95,13 @@ class HomeTimeline(
         app.homeTimelines.save(cacheKey, HomeTimelineSnapshot(posts, hasMore, index, offset, checkedAt))
     }
 
-    var showingSavedHead by mutableStateOf(false)
+    var showingSavedHead by mutableStateOf(startupHome?.posts?.isNotEmpty() == true)
         private set
-    private var attemptedDiskRestore = false
+    private var attemptedDiskRestore = startupHome != null
     private var selectionChanged = false
     suspend fun restoreSelection() {
         val saved = readHomePreference(app, settingsKey)
-        if (!selectionChanged) timeline = saved.takeIf { it in listOf("home", "local", "social") } ?: "home"
+        if (!selectionChanged) timeline = savedHomeTimeline(saved)
         if (!attemptedDiskRestore && postId == null && actorId == null && app.homeTimelines.limit > 0 && posts.isEmpty()) {
             attemptedDiskRestore = true
             val selected = timeline

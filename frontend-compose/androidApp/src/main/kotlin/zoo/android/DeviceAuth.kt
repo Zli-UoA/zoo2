@@ -169,6 +169,11 @@ internal class DeviceAuth(
         }
     }
 
+    fun persistCurrentRefresh() = synchronized(persistenceLock) {
+        check(!closed)
+        if (refresh.isNotBlank()) persistRefresh(refresh)
+    }
+
     /** Cleanup must never start or wait for refresh-token rotation during logout. */
     fun headersWithoutRefresh(): Map<String, String> = synchronized(persistenceLock) {
         check(!closed && token.isNotBlank()) { "認証セッションは終了しています" }

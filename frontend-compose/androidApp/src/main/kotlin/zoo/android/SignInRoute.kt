@@ -22,23 +22,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import zoo.HomeTimeline
+import zoo.StartupHome
+import zoo.nested
+import zoo.text
 import zoo.android.ui.*
 
 @Composable
 internal fun SignInRoute(
     dark: Boolean,
     restoring: Boolean,
+    startupHome: StartupHome?,
     error: String,
     retry: (() -> Unit)?,
-    cancelRestore: (() -> Unit)?,
-    restorationStage: LoginStage = LoginStage.SavedSession,
     restoreDiagnostics: String,
     connect: suspend (LoginConnection, (LoginStage) -> Unit) -> Unit,
 ) {
-    if (restoring) {
-        RestorationPage(dark, restorationStage.label, cancelRestore)
-        return
-    }
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("connection", Context.MODE_PRIVATE) }
     var server by rememberSaveable { mutableStateOf(preferences.getString("base", "https://zli.chat").orEmpty()) }
@@ -104,31 +103,58 @@ internal fun SignInRoute(
                 TextAction(if (signInError == wifiSignInMessage) "それでも試す" else "ログイン", colors, icon = UiIcon.SignIn, enabled = client.isNotBlank(), click = submit)
             }
         } else {
-            val pending = busy
-            val description = if (pending) "" else signInError.ifBlank { error }.ifBlank {
-                "ブラウザーで認証を完了すると、Zooに戻ります。"
+            val posts = remember(startupHome) {
+                startupHome?.posts.orEmpty().map { entry ->
+                    val post = entry.nested("post").ifEmpty { entry }
+                    val id = post.text("id")
+                    TimelineItem(
+                        id = id,
+                        author = post.text("display_name").ifBlank { post.text("user_name") },
+                        body = post.text("content"),
+                        time = "",
+                        entryKey = HomeTimeline.key(entry).ifBlank { id },
+                    )
+                }.distinctBy(TimelineItem::entryKey)
             }
-            BrandPage("Zoo", description, colors, loading = pending) {
-                if (busy) {
-                    TextAction("キャンセル", colors, icon = UiIcon.Close, style = TextActionStyle.Plain) { loginJob?.cancel() }
-                } else {
-                    if (diagnostics.isNotBlank()) TextAction("診断ログを見る", colors, icon = UiIcon.Document,
-                        style = TextActionStyle.Plain) { showDiagnostics = true }
-                    retry?.let { TextAction("自動ログインを再試行", colors, icon = UiIcon.Refresh, style = TextActionStyle.Plain) {
-                        signInError = ""
-                        signInDiagnostics = ""
-                        showDiagnostics = false
-                        it()
-                    } }
-                    if (client.isNotBlank()) {
-                        TextAction("接続先の設定", colors, icon = UiIcon.Settings, style = TextActionStyle.Plain) { editing = true }
+            HomePage(
+                AndroidScreen.Home(posts, startupHome?.timeline, showingSavedHead = posts.isNotEmpty()),
+                colors,
+                dispatch = {},
+                readOnly = true,
+                sessionActions = if (restoring) null else {
+                    {
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                            if (busy) {
+                                TextAction("キャンセル", colors, icon = UiIcon.Close, style = TextActionStyle.Plain) { loginJob?.cancel() }
+                            } else {
+                                (signInError.ifBlank { error }).takeIf(String::isNotEmpty)?.let {
+                                    Text(it, color = colors.foreground)
+                                }
+                                retry?.let { retryRestore ->
+                                    TextAction("再試行", colors, icon = UiIcon.Refresh) {
+                                        signInError = ""
+                                        signInDiagnostics = ""
+                                        showDiagnostics = false
+                                        retryRestore()
+                                    }
+                                }
+                                TextAction(
+                                    if (client.isBlank()) "接続先を設定" else if (signInError == wifiSignInMessage) "それでも試す" else "ログイン",
+                                    colors, icon = if (client.isBlank()) UiIcon.Settings else UiIcon.SignIn,
+                                    style = if (retry == null) TextActionStyle.Primary else TextActionStyle.Plain,
+                                ) { if (client.isBlank()) editing = true else submit() }
+                                if (client.isNotBlank()) {
+                                    TextAction("接続先の設定", colors, icon = UiIcon.Settings, style = TextActionStyle.Plain) { editing = true }
+                                }
+                                if (diagnostics.isNotBlank()) {
+                                    TextAction("診断ログを見る", colors, icon = UiIcon.Document, style = TextActionStyle.Plain) { showDiagnostics = true }
+                                }
+                            }
+                        }
                     }
-                    TextAction(if (client.isBlank()) "接続先を設定" else if (signInError == wifiSignInMessage) "それでも試す" else "ログイン", colors,
-                        icon = if (client.isBlank()) UiIcon.Settings else UiIcon.SignIn) {
-                        if (client.isBlank()) editing = true else submit()
-                    }
-                }
-            }
+                },
+            )
         }
 
         if (showDiagnostics && diagnostics.isNotBlank()) {

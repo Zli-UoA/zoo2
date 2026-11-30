@@ -51,6 +51,42 @@ class AndroidSamplesTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun startupHomeShowsCachedPostsWithoutProgressOrPostActions() {
+        var posts by mutableStateOf(emptyList<TimelineItem>())
+        var dark by mutableStateOf(false)
+        var retry by mutableStateOf(false)
+        var retries = 0
+        ui.setContent {
+            AndroidShell(null, dark, {}) { colors ->
+                HomePage(
+                    AndroidScreen.Home(posts, timeline = "home", showingSavedHead = posts.isNotEmpty()),
+                    colors,
+                    dispatch = { error("Startup home must be read-only") },
+                    readOnly = true,
+                    sessionActions = if (retry) {
+                        { TextAction("再試行", colors, icon = UiIcon.Refresh) { retries++ } }
+                    } else null,
+                )
+            }
+        }
+        val progress = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
+        ui.onAllNodesWithText("ホーム").onFirst().assertExists()
+        ui.onNode(progress).assertDoesNotExist()
+        ui.runOnIdle {
+            posts = listOf(TimelineItem("saved", "みずき", "前回の公開投稿", ""))
+        }
+        ui.onNodeWithTag("timeline-entry-saved").assertIsDisplayed().assertHasNoClickAction()
+        ui.onNodeWithContentDescription("新しい投稿").assertDoesNotExist()
+        ui.onNode(progress).assertDoesNotExist()
+        capture("android-startup-home-light")
+        ui.runOnIdle { dark = true }
+        capture("android-startup-home-dark")
+        ui.runOnIdle { retry = true }
+        ui.onNodeWithText("再試行").performClick()
+        ui.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test
     fun sensitiveVideoRevealsThePlayActionWithoutStartingPlayback() {
         var opens = 0
         ui.setContent {

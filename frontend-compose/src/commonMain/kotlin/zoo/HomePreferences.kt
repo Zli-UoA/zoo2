@@ -4,9 +4,17 @@ import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
 
 fun homePreferenceKey(app: Session, prefix: String): String? =
-    app.config.userId.takeIf { it.isNotEmpty() }?.let {
-        prefix + JsonArray(listOf(JsonPrimitive(app.config.apiBaseUrl), JsonPrimitive(it))).toString()
+    homePreferenceKey(app.config.apiBaseUrl, app.config.userId, prefix)
+
+fun homePreferenceKey(base: String, userId: String, prefix: String): String? =
+    userId.takeIf { it.isNotEmpty() }?.let {
+        prefix + JsonArray(listOf(JsonPrimitive(base), JsonPrimitive(it))).toString()
     }
+
+const val homeTimelinePreferencePrefix = "zoo-home-timeline:v1:"
+
+fun savedHomeTimeline(value: String): String =
+    value.takeIf { it in listOf("home", "local", "social") } ?: "home"
 
 suspend fun readHomePreference(app: Session, key: String?): String {
     if (key == null) return ""

@@ -54,6 +54,7 @@ internal fun ConnectedScreens(
     enableNotifications: () -> Unit,
     background: () -> Unit,
     settingsVersion: Int = 0,
+    startupHome: StartupHome? = null,
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
     callPresentation: Int = 0,
@@ -72,7 +73,7 @@ internal fun ConnectedScreens(
     val fullScreenAllowed = remember(settingsVersion, manager) {
         if (android.os.Build.VERSION.SDK_INT >= 34) manager.canUseFullScreenIntent() else null
     }
-    val state = remember(session) { ConnectedScreenState(session, platform, phone) }
+    val state = remember(session) { ConnectedScreenState(session, platform, phone, startupHome) }
     val pageState = key(session.config.apiBaseUrl, session.config.userId) { rememberSaveableStateHolder() }
     DisposableEffect(state) { onDispose { state.close() } }
     LaunchedEffect(state) { state.restorePostSettings() }
@@ -729,7 +730,7 @@ internal fun ConnectedScreens(
         state.overlay in setOf("theme", "language", "notifications", "search-engine", "navigation-cache", "attachment-cache") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships)
         route == "/home" -> AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
-            showingSavedHead = state.home.showingSavedHead, loadFailed = state.home.error || state.home.olderError, loading = state.home.loading || state.home.updating, online = env.online)
+            showingSavedHead = state.home.showingSavedHead, loadFailed = state.home.error || state.home.olderError, online = env.online)
         route == "/notifications" -> state.inbox.screen(state.followResponses)
         route == "/bubble" -> AndroidScreen.Bubble(bubbles.map { state.entry(it, usersById) }, InputState(bubbleDraft, live = true, characterLimit = 1000), bubbleParticipants.map { it.title })
         route == "/settings" -> AndroidScreen.Settings(state.settings(env, fullScreenAllowed))

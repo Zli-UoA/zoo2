@@ -169,7 +169,7 @@ internal data class ChannelSection(val label: String, val channels: List<Channel
 internal sealed interface AndroidScreen {
     data class Home(
         val posts: List<TimelineItem>, val timeline: String? = null, val loadOlder: Boolean = false,
-        val loadFailed: Boolean = false, val loading: Boolean = false, val online: Boolean = true, val showingSavedHead: Boolean = false,
+        val loadFailed: Boolean = false, val online: Boolean = true, val showingSavedHead: Boolean = false,
     ) : AndroidScreen
     data class Channels(val sections: List<ChannelSection>) : AndroidScreen
     data class Notifications(val items: List<InboxItem>, val nextCursor: String? = null, val loadFailed: Boolean = false, val appendFailed: Boolean = false) : AndroidScreen
@@ -617,16 +617,22 @@ private fun RenderAndroidScreen(
 }
 
 @Composable
-private fun HomePage(screen: AndroidScreen.Home, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
+internal fun HomePage(
+    screen: AndroidScreen.Home,
+    colors: AndroidColors,
+    dispatch: (AndroidUiAction) -> Unit,
+    readOnly: Boolean = false,
+    sessionActions: (@Composable () -> Unit)? = null,
+) {
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), header = {
         Column(Modifier.background(colors.background)) {
             PageHeader(androidLabel("home.title", "ホーム"), colors) {
-                UiIconButton(UiIcon.Search, "ユーザーを検索", colors.foreground,
+                if (!readOnly) UiIconButton(UiIcon.Search, "ユーザーを検索", colors.foreground,
                     { dispatch(AndroidUiAction.OpenSetting("people")) })
             }
             if (screen.timeline != null) Row(Modifier.fillMaxWidth().selectableGroup()) {
                 for ((id, title) in listOf("home" to "ホーム", "local" to "ローカル", "social" to "ソーシャル")) {
-                    ScopeTab(androidLabel("home.timelineLabels.$id", title), id == screen.timeline, colors, Modifier.weight(1f)) { dispatch(AndroidUiAction.SelectTimeline(id)) }
+                    ScopeTab(androidLabel("home.timelineLabels.$id", title), id == screen.timeline, colors, Modifier.weight(1f), enabled = !readOnly) { dispatch(AndroidUiAction.SelectTimeline(id)) }
                 }
             }
         }
@@ -637,22 +643,29 @@ private fun HomePage(screen: AndroidScreen.Home, colors: AndroidColors, dispatch
                 topContentPadding = headerHeight,
                 headerOverlayHeight = if (headerVisible) headerHeight else 0.dp,
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
-                header = if (screen.posts.isNotEmpty() && screen.loadFailed && screen.online) {
-                    { TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) } }
-                } else if (screen.showingSavedHead) {
-                    { Text("前回の表示", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.secondary, fontSize = 12.sp) }
+                readOnly = readOnly,
+                header = if (sessionActions != null || screen.showingSavedHead || (screen.posts.isNotEmpty() && screen.loadFailed && screen.online)) {
+                    {
+                        Column {
+                            sessionActions?.invoke()
+                            if (screen.posts.isNotEmpty() && screen.loadFailed && screen.online) {
+                                TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
+                            } else if (screen.showingSavedHead) {
+                                Text("前回の表示", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.secondary, fontSize = 12.sp)
+                            }
+                        }
+                    }
                 } else null,
             )
-            if (screen.posts.isEmpty()) {
+            if (!readOnly && screen.posts.isEmpty()) {
                 Column(Modifier.align(Alignment.Center).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     when {
                         !screen.online -> Text(androidLabel("offline.bannerTitle", "オフラインです"), color = colors.secondary)
-                        screen.loading -> CircularProgressIndicator(color = colors.accent)
                         screen.loadFailed -> TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
                     }
                 }
             }
-            Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
+            if (!readOnly) Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
                 UiIconButton(UiIcon.Create, "新しい投稿", Color.Black,
                     action = { dispatch(AndroidUiAction.ComposePost) }, fill = colors.accent)
             }
@@ -795,6 +808,7 @@ internal fun ColumnScope.TimelineWithInput(
     input: InputState,
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
+    readOnly: Boolean = false,
     swipeReply: Boolean = false,
     allowThreads: Boolean = false,
     focusMessage: String? = null,
@@ -1254,7 +1268,7 @@ private fun Timeline(
                                 val stripe = if (entry.mentionsCurrentUser) colors.messageMention else colors.messageTarget.copy(alpha = focus)
                                 drawRect(stripe, topLeft = Offset(start, 0f), size = Size(accentWidth, size.height))
                             } else Modifier)
-                            .then(if (!confirmed) Modifier else if (posts) Modifier.combinedClickable(
+                            .then(if (readOnly || !confirmed) Modifier else if (posts) Modifier.combinedClickable(
                                 onClick = { dispatch(AndroidUiAction.OpenPost(entry.id)) },
                                 onLongClick = { menuId = entry.id },
                             ) else conversationGestures(
@@ -1315,7 +1329,7 @@ private fun Timeline(
                                 }
                                 if (!entry.richContent.hidesBody && entry.body.isNotBlank()) {
                                     EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji,
-                                        mentionColors = colors, allowedMentions = entry.allowedMentions)
+                                        links = !readOnly, mentionColors = colors, allowedMentions = entry.allowedMentions)
                                 }
                                 EntryBlocks(entry.richContent.blocks, colors, entryTextSize, entry.emoji)
                                 entry.attachments.forEach { (id, name) ->
@@ -1351,7 +1365,7 @@ private fun Timeline(
                                 if (entry.reactions.isNotEmpty()) {
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
                                 }
-                                if (posts) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id })
+                                if (posts && !readOnly) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id })
                                 entry.operationStatus.forEach { (operation, status) ->
                                     val name = when (operation) {
                                         EntryOperation.React -> "リアクション"

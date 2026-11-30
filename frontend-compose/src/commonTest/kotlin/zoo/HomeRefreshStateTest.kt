@@ -186,9 +186,12 @@ class HomeRefreshStateTest {
         }
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
             platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
-        val feed = HomeTimeline(app, backgroundScope)
+        val startup = readStartupHome("home", disk[startupHomeCacheKey])
+        val feed = HomeTimeline(app, backgroundScope, startupHome = startup)
         try {
             assertTrue(cache.read("local").isEmpty())
+            assertEquals(listOf(public), feed.posts)
+            assertTrue(feed.showingSavedHead)
             feed.restoreSelection()
             feed.refresh(retain = true)
             runCurrent()
