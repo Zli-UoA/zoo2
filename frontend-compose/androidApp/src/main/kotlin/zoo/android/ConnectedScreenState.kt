@@ -674,7 +674,10 @@ internal class ConnectedScreenState(
 
     private fun revalidateAfterUnfollow() {
         postRevision++
-        profileTimeline?.discardWindow()
+        profileTimeline?.let { timeline ->
+            timeline.discardWindow()
+            setProfileTimeline(profile.text("id"))
+        }
         postDetail = emptyList()
         postDetailRevision = -1
         mediaPreview = null
