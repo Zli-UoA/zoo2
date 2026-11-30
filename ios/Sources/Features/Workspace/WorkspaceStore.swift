@@ -64,6 +64,9 @@ final class WorkspaceStore {
     @ObservationIgnored weak var systemCalls: SystemCallController?
     let videoPlayback = AttachmentVideoPlayback()
     let images: RemoteImageStore
+    let linkPreviews: LinkPreviewStore
+    let linkPreviewMeasurements = LinkPreviewMeasurements()
+    let linkedMessages: LinkedMessages
     let recentEmojis: RecentEmojiStore
     private(set) var channels: [Channel] = []
     private(set) var people: [String: Person] = [:]
@@ -164,6 +167,8 @@ final class WorkspaceStore {
 
     init(client: any ChatClient, user: Person, recentEmojiDefaults: UserDefaults? = .standard, calls: CallStore? = nil) {
         self.client = client
+        self.linkPreviews = LinkPreviewStore(server: client.serverURL)
+        self.linkedMessages = LinkedMessages(client: client)
         self.user = user
         images = RemoteImageStore(namespace: client.serverURL + "|" + user.id)
         self.calls = calls ?? CallStore(client: client, userID: user.id)
@@ -190,6 +195,20 @@ final class WorkspaceStore {
             return names.count > 3 ? "\(summary) ほか\(names.count - 3)人" : summary
         }
         return directMessagePeer(for: channel)?.name ?? "ダイレクトメッセージ"
+    }
+
+    func loadedLinkedMessage(channelID: String, messageID: String) -> Message? {
+        guard path.last?.channelID == channelID, let store = conversations[channelID], !store.blocked,
+              !store.showingCachedMessages, !store.loading, store.syncError == nil else { return nil }
+        let parentID: String?
+        if case .thread(_, let id, _) = path.last { parentID = id } else { parentID = nil }
+        return store.messages.first { $0.id == messageID && $0.deleted_at == nil && $0.parent_id == parentID }
+    }
+
+    func linkChannelEncrypted(_ channel: Channel) -> Bool {
+        channel.encrypted == true || channel.channel_name.hasPrefix("edm:") || encryptionStorageUnavailable || downgradedChannelIDs.contains(channel.id) ||
+        linkedMessages.encryptedChannelIDs.contains(channel.id) ||
+        conversations[channel.id]?.messages.contains { $0.ciphertext != nil || $0.epoch != nil } == true
     }
 
     func updateCurrentUser(_ current: Person) {
@@ -884,6 +903,9 @@ final class WorkspaceStore {
         e2ee = nil
         videoPlayback.stop()
         images.close()
+        linkPreviews.close()
+        linkPreviewMeasurements.clear()
+        linkedMessages.close()
         calls.shutdown()
         inbox.shutdown()
         channelNotifications.shutdown()

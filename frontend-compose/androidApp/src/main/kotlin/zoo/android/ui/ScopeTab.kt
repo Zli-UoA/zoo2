@@ -14,8 +14,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 @Composable
-internal fun ScopeTab(label: String, selected: Boolean, colors: AndroidColors, modifier: Modifier = Modifier, select: () -> Unit) {
-    Box(modifier.selectable(selected, role = Role.Tab, onClick = select).heightIn(min = 40.dp),
+internal fun ScopeTab(
+    label: String, selected: Boolean, colors: AndroidColors, modifier: Modifier = Modifier,
+    enabled: Boolean = true, select: () -> Unit,
+) {
+    Box(modifier.selectable(selected, enabled = enabled, role = Role.Tab, onClick = select).heightIn(min = 40.dp),
         contentAlignment = Alignment.Center) {
         Text(label, Modifier.background(if (selected) colors.headerLight else Color.Transparent, CircleShape)
             .padding(horizontal = 12.dp, vertical = 3.dp), color = if (selected) colors.foreground else colors.secondary,

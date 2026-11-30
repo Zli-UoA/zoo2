@@ -6,6 +6,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val buildAbiApks = providers.gradleProperty("zoo.android.abiSplits").orNull == "true"
+
 android {
     namespace = "works.zli.zoo"
     compileSdk = 36
@@ -13,6 +15,7 @@ android {
     defaultConfig {
         applicationId = "works.zli.zoo"
         minSdk = 26
+        testInstrumentationRunner = "zoo.android.phone.WebRtcJniTest"
         targetSdk = 35
         versionCode = providers.gradleProperty("zoo.android.versionCode").orNull?.toInt() ?: 1
         versionName = providers.gradleProperty("zoo.android.versionName").orNull ?: "0.1.0"
@@ -49,10 +52,23 @@ android {
         }
         firebase.forEach { (name, value) -> resValue("string", name, value) }
     }
+    splits.abi {
+        isEnable = buildAbiApks
+        reset()
+        include("arm64-v8a", "armeabi-v7a", "x86_64")
+        isUniversalApk = true
+    }
+    // JNA and AndroidX also ship binaries for ABIs without the Zoo crypto library.
+    packaging.jniLibs.excludes += setOf("lib/armeabi/**", "lib/mips/**", "lib/mips64/**", "lib/x86/**")
     buildFeatures {
         aidl = true
         compose = true
         buildConfig = true
+    }
+    buildTypes.named("release") {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
     val signingPath = providers.environmentVariable("ZOO_ANDROID_KEYSTORE").orNull
     if (signingPath != null) {
@@ -73,6 +89,10 @@ android {
 
 dependencies {
     implementation(project(":"))
+    implementation("io.github.webrtc-sdk:android:144.7559.15")
+    implementation("io.github.huarangmeng:latex-renderer:1.6.3")
+    implementation("dev.snipme:highlights:1.2.0")
+    runtimeOnly("io.github.huarangmeng:latex-fonts-katex:1.6.3")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
@@ -99,25 +119,27 @@ dependencies {
 val translations by
     tasks.registering(Sync::class) {
         from("../../frontend/src/lib/i18n/locales")
-        into(layout.buildDirectory.dir("generated/assets/locales"))
+        into(layout.buildDirectory.dir("generated/app-assets/locales"))
     }
 
 val emojiCatalogs by tasks.registering(Sync::class) {
-    from("../src/commonMain/composeResources/files") {
+    from("../../frontend/src/lib/emoji") {
         include("shortcodes.json", "emoji-kitchen.json")
     }
     from("../../frontend/public/emojibase-data") {
         include("*/data.json", "*/messages.json", "LICENSE")
     }
-    into(layout.buildDirectory.dir("generated/assets/emoji"))
+    into(layout.buildDirectory.dir("generated/app-assets/emoji"))
 }
 
-android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/assets"))
+// Use a separate root so old generated phone WebView assets are skipped on incremental builds.
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/app-assets"))
 
 tasks.named("preBuild") { dependsOn(translations, emojiCatalogs) }
 
 dependencies {
     testImplementation(kotlin("test-junit"))
+    testImplementation(project(":electric4k"))
     testImplementation("org.robolectric:robolectric:4.16.1")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
@@ -156,25 +178,17 @@ val electricLicense by
         from(project(":electric4k").layout.buildDirectory.dir("upstream")) {
             include("LICENSE", "NOTICE")
         }
-        into(layout.buildDirectory.dir("generated/assets/licenses/electric4k"))
+        into(layout.buildDirectory.dir("generated/app-assets/licenses/electric4k"))
     }
 
-tasks.named("preBuild") { dependsOn(electricLicense) }
+val i18nLicenses by
+    tasks.registering(Sync::class) {
+        from("../../frontend/public/licenses") {
+            include("ko-kp-dictionary.txt", "cc-by-sa-2.0-kr.txt")
+        }
+        into(layout.buildDirectory.dir("generated/i18n-licenses/licenses"))
+    }
 
-// Bundle the shared WebRTC engine; SIP and credentials stay on the backend.
-// frontend/build contains media-viewer build tools and is an input of buildMediaPreview.
-// Keep generated phone assets in this module so neither bundler consumes the other output.
-val phoneEngine = layout.buildDirectory.dir("generated/phone-engine")
-val buildAndroidPhone by tasks.registering(Exec::class) {
-    val frontend = rootDir.resolve("../frontend")
-    inputs.files(fileTree(frontend.resolve("src/android-phone")), fileTree(frontend.resolve("src/lib/sip")), fileTree(frontend.resolve("src/lib/call")), frontend.resolve("vite.android-phone.config.ts"), frontend.resolve("scripts/android-phone-smoke.mjs"), frontend.resolve("package.json"), frontend.resolve("pnpm-lock.yaml"))
-    outputs.dir(phoneEngine)
-    workingDir(frontend)
-    commandLine("pnpm", "build:android-phone")
-}
-val androidPhoneAssets by tasks.registering(Sync::class) {
-    dependsOn(buildAndroidPhone)
-    from(phoneEngine) { include("engine.js") }
-    into(layout.buildDirectory.dir("generated/assets/phone"))
-}
-tasks.named("preBuild") { dependsOn(androidPhoneAssets) }
+android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/i18n-licenses"))
+
+tasks.named("preBuild") { dependsOn(electricLicense, i18nLicenses) }

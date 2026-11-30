@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -118,6 +119,19 @@ internal fun NewPostPage(
         }
     }
     Column(Modifier.fillMaxSize().imePadding()) {
+        if (screen.visibility != null && screen.visibility != "followers") {
+            PostChannelSelector(screen, colors, dispatch)
+        }
+        if (screen.federationPending) {
+            Text(
+                androidLabel(
+                    "home.federationPending",
+                    "ActivityPubの利用可否を確認できていません。配信をオフにすると投稿できます。",
+                ),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                color = colors.secondary,
+            )
+        }
         var editing by remember { mutableStateOf(TextFieldValue(input.text, input.selection ?: TextRange(input.text.length))) }
         val value = if (editing.text == input.text && (input.selection == null || input.selection == editing.selection)) {
             editing
@@ -217,42 +231,27 @@ internal fun NewPostPage(
     }
 }
 
-/** Paint immediately; show the current operation only when restoration outlasts a short startup. */
-@Composable
-internal fun RestorationPage(dark: Boolean, stage: String, cancel: (() -> Unit)?) {
-    var showProgress by androidx.compose.runtime.remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(400)
-        showProgress = true
-    }
-    AndroidShell(null, dark, {}, tintedHeader = false) { colors ->
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ZooBadge(colors, Modifier.size(72.dp))
-                if (showProgress) {
-                    Text(stage, color = colors.secondary, fontSize = 14.sp)
-                    if (cancel != null) TextAction("キャンセル", colors, style = TextActionStyle.Plain, click = cancel)
-                }
-            }
-        }
-    }
-}
-
 @Composable
 internal fun BrandPage(
     title: String, detail: String, colors: AndroidColors, loading: Boolean = false,
     detailWeight: FontWeight = AndroidWeights.body,
     compact: Boolean = false,
     badge: @Composable () -> Unit = { ZooBadge(colors, Modifier.size(88.dp)) },
+    headerAction: (@Composable () -> Unit)? = null,
+    scrollHeight: Dp? = null,
     actions: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(colors.headerLight, colors.background), endY = 680f))
-            .then(if (compact) Modifier.verticalScroll(rememberScrollState()).padding(8.dp) else Modifier.padding(24.dp)),
+            .then(when {
+                compact -> Modifier.verticalScroll(rememberScrollState()).padding(8.dp)
+                scrollHeight != null -> Modifier.verticalScroll(rememberScrollState()).heightIn(min = scrollHeight).padding(24.dp)
+                else -> Modifier.padding(24.dp)
+            }),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (headerAction != null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { headerAction() }
         if (!compact) {
             Spacer(Modifier.weight(2f))
             badge()
@@ -308,6 +307,44 @@ internal fun ChannelEditorPage(
 }
 
 @Composable
+private fun PostChannelSelector(
+    screen: AndroidScreen.NewPost, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val label = androidLabel("home.channel", "連携先チャンネル")
+    val none = androidLabel("home.noChannel", "紐づけなし")
+    val selected = screen.channels.firstOrNull { it.id == screen.channelId }
+    val value = when {
+        selected != null -> selected.title
+        screen.channelPending -> androidLabel("home.loading", "読み込み中")
+        else -> none
+    }
+    Box(Modifier.padding(horizontal = 16.dp)) {
+        TextAction(
+            value,
+            colors,
+            style = TextActionStyle.Plain,
+            modifier = Modifier.semantics { contentDescription = "$label：$value" },
+            icon = UiIcon.Channels,
+        ) { expanded = true }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
+            Column(Modifier.selectableGroup()) {
+                MenuOption(none, colors, chosen = selected == null && !screen.channelPending) {
+                    expanded = false
+                    dispatch(AndroidUiAction.SelectPostChannel(null))
+                }
+                for (channel in screen.channels) {
+                    MenuOption("#${channel.title}", colors, chosen = channel.id == selected?.id) {
+                        expanded = false
+                        dispatch(AndroidUiAction.SelectPostChannel(channel.id))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PostAudienceButton(visibility: String, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
     val audience = PostAudience.fromApi(visibility) ?: return
     var expanded by remember { mutableStateOf(false) }
@@ -351,9 +388,31 @@ private fun FederationButton(enabled: Boolean, colors: AndroidColors, onToggle: 
 }
 
 @Composable
-internal fun AttachmentExportDialog(name: String, size: String?, cancel: () -> Unit, export: (Boolean) -> Unit) {
-    androidx.compose.material3.AlertDialog(onDismissRequest = cancel, title = { Text(name) },
-        text = { if (size != null) Text(size) },
-        confirmButton = { DialogAction("保存", UiIcon.Save) { export(false) } },
-        dismissButton = { DialogAction("共有", UiIcon.Share) { export(true) } })
+internal fun AttachmentDownloadDialog(
+    name: String, size: String?, colors: AndroidColors, cancel: () -> Unit, download: () -> Unit,
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = cancel,
+        shape = RoundedCornerShape(12.dp),
+        containerColor = colors.background,
+        titleContentColor = colors.foreground,
+        textContentColor = colors.secondary,
+        title = {
+            Text(androidLabel("attachments.downloadShort", "ダウンロード"), fontWeight = AndroidWeights.emphasis)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(name, color = colors.foreground, fontSize = entryTextSize)
+                size?.let { Text(it, color = colors.secondary) }
+            }
+        },
+        confirmButton = {
+            TextAction(androidLabel("attachments.downloadShort", "ダウンロード"), colors,
+                icon = UiIcon.Download, click = download)
+        },
+        dismissButton = {
+            TextAction(androidLabel("common.cancel", "キャンセル"), colors,
+                style = TextActionStyle.Plain, click = cancel)
+        },
+    )
 }

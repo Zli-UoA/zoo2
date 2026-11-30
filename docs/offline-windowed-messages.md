@@ -46,9 +46,11 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
 - 永続化するコレクション: `channels` / `users` / `channel_user` / `notifications` / `messages`（チャンネル単位）。
   リアクションは今回永続化しない（オフラインでは非表示）。
 - `schemaVersion` は `OFFLINE_SCHEMA_VERSION`（`lib/offline/schema.ts`）。スキーマ不一致は `sync-present-reset` で古いキャッシュを破棄し、Electric から取り直す。
-- すべての永続化コレクションに `initialRender: { strategy: "network-first", networkTimeoutMs: 2000 }` を付ける。
+- すべての永続化コレクションに `initialRender: { strategy: "network-first", networkTimeoutMs: 0 }` を付ける。
   RC では eager と on-demand の両方が `initialRender` をサポートし、status が復元済み行からの描画を表すため、
   アプリ側で専用の persisted フラグや控えを持たない（`isPersistedReady` / `persistedStatus` は廃止）。
+  締め切りを 2 秒にすると、保存済み行が見えている間も `isLoading` が落ちず、送信欄と既読境界が
+  遅れるため、coverage が有効な要求は保存済み行から即座に settle させる。ネットワーク取得は裏で続く。
 - on-demand の `messages` は要求（filter / order / limit）ごとの coverage を持つが、coverage は load が
   settle した時点の行のキー集合なので、live で新着・削除が届いて窓が変わると失われる。**ライブラリ単独で
   オフラインを賄うのは諦め、BASE と同じ `feedCache.ts` の最新ページ控えを interim として維持する。**
@@ -56,12 +58,14 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
 - **_interim_（RC 移行用・#2456 到着まで）**: `useMessageFeed` が、通常一覧（`parentId=null`,
   `MESSAGE_PAGE_SIZE`）の確定済み最新ページを IndexedDB へ控え直す。保存対象は元の messages
   コレクションの `base` にあり、`$hasPendingWrites` が偽の行だけ（未送信の投稿は除外）。
-  オフライン・取得失敗・応答遅延のときに控えを表示し、この要求のネットワーク応答が届いたら
-  ライブの行（正常な 0 件を含む）へ切り替える。控えと保存は同じキーなので、保存に成功したときだけ
+  オフライン・取得失敗・オンラインでの応答待ちのときに控えをすぐ表示し、この要求のネットワーク応答が
+  届いたらライブの行（正常な 0 件を含む）へ切り替える。控えを出している間も `isInitialSyncLoading` は
+  維持するので、既読境界と投稿先はネットワーク同期まで確定しない。控えと保存は同じキーなので、保存に成功したときだけ
   置き換わり、失敗したときは旧控えが残る。削除が同期されて 0 件になったときだけ空を反映して消す。
   初回取得待ちの 0 件では既存の控えを保持する（BASE の `loadedEmpty` 判定）。
-- **_interim_（初回同期ガード）**: `isLoading` は network-first の 2 秒で落ち、保存済み行だけでも ready になる。
-  そのため、キャッシュに無い投稿先を消す判定とキャッチアップの既読境界の確定には `isInitialSyncLoading` を使う。
+- **_interim_（初回同期ガード）**: `networkTimeoutMs: 0` のため、保存済み行が描画可能になると `isLoading` はすぐ落ちるが、
+  ネットワーク同期はまだ完了していない。そのため、キャッシュに無い投稿先を消す判定、キャッチアップの既読境界の確定、
+  控えを表示中の未読位置への移動と既読更新、保存済み参加行だけでの未参加判定には `isInitialSyncLoading` を使う。
   `useInitialNetworkSync` が要求（コレクション＋`parentId`＋`pageSize`）ごとにネットワーク応答を 1 度だけ
   待って記録する。保存済み行や楽観更新は数えない。on-demand では `subset-end` の where / params / limit
   を見て照合するため、通常一覧 50 件の同期でキャッチアップ 150 件まで同期済みにはしない。控えの表示終了と
@@ -87,6 +91,10 @@ Android も、メッセージを on-demand の subset snapshot で取る。以�
   直前のページが満杯でなければ、それより古い行はない。
 - 古いページは、画面の先頭に来たときに 1 ページだけ取る（`TimelineWithInput` の先頭トリガー）。チャンネルは末尾への初期位置合わせが済むまで、
   スレッドは利用者がドラッグするまで呼ばない。既存の `Timeline.loadOlder` は末尾で呼ぶ Home 用で、チャンネルには使わない。
+- 既読位置が最新ページより古い場合は、チャンネルの既読状態APIで他の利用者の最初の未読を特定し、
+  同じ Shape の独立した subset snapshot でその前後を最大25件ずつ先読みする。先読みの途中と完了後に届く変更は、未読付近の一覧に反映する。「未読へ移動」で先読みした範囲を表示し、
+  戻る操作で元の一覧を復元する。先読み結果が残っていればオフラインでも表示できる。
+  履歴に欠けがある間は既読位置を進めない。
 - 通知・リンク・検索の対象と、スレッドの親は `id = $1` の subset で 1 行だけ取り、対象を含むまで 1 ページずつ古い方へ広げる（最大 20 ページ）。
 - 添付・リアクションは別 Shape をやめ、メッセージ行の `display_data` から出す。ActivityPub のリアクション（`apub:` で始まる `emoji`）は表示しない。
 - 新着・編集・削除は、取得済みの行について live で届く。窓の外の行への更新は無視される。送信の確認（txid）は、live で届いたもののほか、
@@ -98,7 +106,7 @@ Android も、メッセージを on-demand の subset snapshot で取る。以�
 
 `public/sw.js` を v2 に更新した。
 
-- install で `/`、`/index.html`、`/offline.html`、manifest、アイコンを precache する。
+- install で `/`、`/index.html`、`/offline.html`、アイコンを precache する。manifest はキャッシュせず、`/offline.html` はオンラインで取得できたときだけ更新して失敗時は保存済みの案内を返す（`docs/pwa-and-push.md` の「起動時の配色」を参照）。
 - 通常のSPAルートへのナビゲーションでは、保存済みの app shell を即座に返し、ネットワークでの更新は裏で行う。
   明示的な再読み込み（`no-cache` / `reload`）はネットワークを優先し、デプロイ後のチャンク取得エラーから復旧できるようにする。
   ライセンスなどの静的ファイルへの直接遷移もネットワークを優先する。

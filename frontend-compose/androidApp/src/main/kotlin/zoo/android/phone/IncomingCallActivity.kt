@@ -59,6 +59,7 @@ internal fun incomingPresentation(
     timeoutMillis: Long = 0,
     callerName: String? = null,
     nativeSession: String? = null,
+    incomingChannel: String = "",
 ) {
     builder.setOngoing(true)
     val screen = Intent(context, IncomingCallActivity::class.java)
@@ -66,6 +67,7 @@ internal fun incomingPresentation(
         .putExtra("tag", tag).putExtra("answer", answer).putExtra("dismiss", dismiss)
         .putExtra("dismissLabel", dismissLabel)
         .putExtra("callerName", callerName)
+        .putExtra("incomingChannel", incomingChannel)
         .putExtra(PHONE_CALL, callId).putExtra(PHONE_SESSION, nativeSession)
         .putExtra("deadline", if (timeoutMillis > 0) System.currentTimeMillis() + timeoutMillis else 0L)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
@@ -127,7 +129,8 @@ class IncomingCallActivity : ComponentActivity() {
             Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) {
                 CallPage(
                     AndroidScreen.Call(callerName ?: "Zoo", incoming = true, avatar = avatar,
-                        hasUser = callerName != null, status = title),
+                        hasUser = callerName != null, status = title,
+                        incomingChannel = intent.getStringExtra("incomingChannel").orEmpty()),
                     colors, motion, { 0f }, dispatch = { action ->
                         when (action) {
                             AndroidUiAction.Answer -> answerWhenUnlocked(answer)

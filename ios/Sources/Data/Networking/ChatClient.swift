@@ -24,6 +24,7 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient {
     func attachmentFile(_ attachment: MessageAttachment, channelID: String?) async throws -> AttachmentFile
     func readStates(allowCached: Bool) async throws -> [ChannelReadState]
     func observeMessages(channelID: String, receive: @MainActor ([Message]?) -> Void) async throws
+    func observeLinkedMessages(channelID: String, demand: LinkedMessageDemand, receive: @escaping @MainActor (String, Message?) -> Void) async throws
     func observeMessageFeed(channelID: String, request: MessageFeedRequest, receive: @MainActor (MessageFeedSnapshot) -> Void) async throws
     func cachedWorkspace() async throws -> CachedWorkspace?
     func cachedPeople() async throws -> [Person]?
@@ -57,6 +58,13 @@ struct CachedWorkspace: Sendable {
 }
 
 extension ChatClient {
+    func observeLinkedMessages(channelID: String, demand: LinkedMessageDemand, receive: @escaping @MainActor (String, Message?) -> Void) async throws {
+        try await observeMessageFeed(channelID: channelID, request: MessageFeedRequest(limit: 0)) { snapshot in
+            if let rows = snapshot.messages {
+                for id in demand.ids { receive(id, rows.first { $0.id == id }) }
+            }
+        }
+    }
     func channelPins() async throws -> ChannelPins { try await channelPins(allowOfflineFallback: true) }
     func readState(channelID: String) async throws -> ChannelReadState {
         try await readState(channelID: channelID, allowCached: true)

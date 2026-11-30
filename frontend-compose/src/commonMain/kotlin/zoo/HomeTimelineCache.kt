@@ -85,21 +85,46 @@ internal fun mergeHomeWindow(current: List<Row>, head: List<Row>, checkedIds: Li
     }
 }
 
+const val startupHomeCacheKey = "home-startup-v1"
+
+data class StartupHome(val timeline: String, val posts: List<Row>)
+
+fun startupHomeAttachmentRows(entry: Row): List<Row> {
+    val post = entry.nested("post").ifEmpty { entry }
+    return entry.nested("display").ifEmpty { post }.array("attachments").rows()
+}
+
+private fun cacheableStartupHomeEntry(entry: Row): Boolean {
+    val post = entry.nested("post").ifEmpty { entry }
+    val display = entry.nested("display")
+    return post.text("visibility") == "public" && !post.flag("sensitive") &&
+        !post.present("parent_id") && post.nested("parent").isEmpty() && display.nested("parent").isEmpty() &&
+        !post.present("quote") && post.nested("quote").isEmpty() && !post.present("ciphertext") &&
+        post.array("media").rows().none { it.flag("is_sensitive") } &&
+        startupHomeAttachmentRows(entry).none { it.flag("is_sensitive") }
+}
+
+fun readStartupHome(timeline: String, raw: String?): StartupHome {
+    val posts = if (raw == null || raw.length > 96_000) emptyList() else {
+        val record = runCatching { json.parseToJsonElement(raw).objectOrEmpty() }.getOrNull()
+        val savedAt = record?.text("time")?.toLongOrNull()
+        val age = savedAt?.let { kotlin.time.Clock.System.now().toEpochMilliseconds() - it }
+        if (record != null && record.text("timeline") == timeline && age != null && age in 0..300_000)
+            record.array("posts").rows().take(12).takeWhile(::cacheableStartupHomeEntry)
+        else emptyList()
+    }
+    return StartupHome(timeline, posts)
+}
+
 /** AccountCache supplies account isolation and atomic writes. Keep one recent head for cold startup. */
 internal class StartupTimeline(private val platform: Platform) {
-    private val key = "home-startup-v1"
     private val lock = Mutex()
     private var revision = 0
 
     suspend fun read(timeline: String): List<Row> = lock.withLock {
-        val raw = try { platform.readCache(key) } catch (e: CancellationException) { throw e }
+        val raw = try { platform.readCache(startupHomeCacheKey) } catch (e: CancellationException) { throw e }
             catch (_: Exception) { null }
-        if (raw == null || raw.length > 96_000) return@withLock emptyList()
-        val record = runCatching { json.parseToJsonElement(raw).objectOrEmpty() }.getOrNull() ?: return@withLock emptyList()
-        val savedAt = record.text("time").toLongOrNull() ?: return@withLock emptyList()
-        val age = kotlin.time.Clock.System.now().toEpochMilliseconds() - savedAt
-        if (record.text("timeline") == timeline && age in 0..300_000) record.array("posts").rows().take(12)
-        else emptyList()
+        readStartupHome(timeline, raw).posts
     }
 
     fun invalidate(): Int = ++revision
@@ -107,16 +132,11 @@ internal class StartupTimeline(private val platform: Platform) {
         if (version != revision) return@withLock
         // Only keep openly visible, non-sensitive standalone posts. Private embedded content
         // and URLs belonging to quotes or parent posts must never enter this startup cache.
-        val rows = head.take(12).takeWhile { entry ->
-            val post = entry.nested("post").ifEmpty { entry }
-            post.text("visibility") == "public" && !post.flag("sensitive") &&
-                !post.present("parent") && !post.present("quote") && !post.present("ciphertext") &&
-                post.array("media").rows().none { it.flag("is_sensitive") }
-        }
+        val rows = head.take(12).takeWhile(::cacheableStartupHomeEntry)
         val value = obj("timeline" to timeline, "time" to kotlin.time.Clock.System.now().toEpochMilliseconds(),
             "posts" to JsonArray(rows)).toString()
         try {
-            if (rows.isEmpty() || value.length > 96_000) platform.removeCache(key) else platform.writeCache(key, value)
+            if (rows.isEmpty() || value.length > 96_000) platform.removeCache(startupHomeCacheKey) else platform.writeCache(startupHomeCacheKey, value)
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { /* Rendering the fetched head does not depend on disk space. */ }
     }

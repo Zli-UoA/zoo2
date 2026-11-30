@@ -10,7 +10,7 @@ parser.add_argument("large", type=Path)
 args = parser.parse_args()
 small = {p.name: json.loads(p.read_text()) for p in args.small.glob("*-work.json")}
 large = {p.name: json.loads(p.read_text()) for p in args.large.glob("*-work.json")}
-assert len(small) == len(large) == 16 and small.keys() == large.keys(), "missing measured SQL conditions"
+assert len(small) == len(large) == 17 and small.keys() == large.keys(), "missing measured SQL conditions"
 for name, before in sorted(small.items()):
     after = large[name]
     assert before["row_budget"] == after["row_budget"], name + ": fixture K/F changed"

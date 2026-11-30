@@ -1,4 +1,8 @@
 {
+  "tweetEmbed": {
+    "open": "트윗 열기",
+    "unavailable": "삽입된 트윗을 표시할 수 없습니다."
+  },
   "a11y": {
     "skipToContent": "본문으로 건너뛰기"
   },
@@ -386,6 +390,7 @@
     "archiveForChannel": "{{channel}}의 보관된 스레드",
     "untitled": "제목 없는 스레드",
     "targetTooOld": "이 메시지는 너무 오래되어 여기서 불러올 수 없습니다",
+    "jumpToUnread": "읽지 않은 메시지로 이동",
     "unreadTooOld": "이보다 오래된 읽지 않은 메시지는 불러오지 않았습니다",
     "join": "스레드 참여",
     "leave": "스레드 나가기",
@@ -992,6 +997,7 @@
     "postOptions": "게시 설정",
     "federationOn": "연합 사용",
     "federationOff": "연합 미사용",
+    "federationPending": "ActivityPub 사용 가능 여부를 확인하지 못했습니다. 연합 배포를 끄면 게시할 수 있습니다.",
     "localAudienceHint": {
       "public": "Zoo 안의 Home·로컬 타임라인에 표시합니다. 외부로는 전송하지 않습니다.",
       "unlisted": "로컬 타임라인에는 표시하지 않고 내 Home에 표시합니다. 외부로는 전송하지 않습니다.",
@@ -1971,13 +1977,11 @@
   "androidPhone": {
     "description": "개인 또는 공유 SIP 회선과 DM 음성 통화를 기기의 통화 기능과 함께 사용합니다.",
     "nativeCalls": "기기 통화 기능 연동",
-    "nativeHelp": "전화가 오면 통화 알림이 표시됩니다. 알림을 허용하면 지원되는 기기에서 백그라운드에서도 DM 전화를 받을 수 있습니다. SIP 전화를 기다리거나 FCM을 사용할 수 없는 기기에서 DM 전화를 기다릴 때는 Zoo를 화면에 열어 둔 상태를 유지해 주세요. 기기의 통화 제어로 응답, 종료 및 음성 출력을 조작할 수 있으며 마이크 권한이 필요합니다.",
     "minimizeCall": "최소화",
     "expandCall": "통화 열기",
     "floatCall": "작은 창으로 보기",
     "pipUnavailable": "Android 설정에서 화면 속 화면을 확인해 주세요.",
     "incomingScreenSettings": "전체 화면 수신 설정",
-    "receiveDm": "DM 전화 받기",
     "callError": "통화 준비 또는 조작에 실패했습니다. 마이크 권한, 기기의 통화 지원, 네트워크와 회선 설정을 확인해 주세요.",
     "speaker": "스피커",
     "waiting": "전화 수신 대기 중",

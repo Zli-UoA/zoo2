@@ -136,12 +136,22 @@ async fn account(
             .into_iter()
             .next()
         };
+        let mut discovered_outbox = None;
         let remote = match cached {
             Some(actor) if actor["blocked"] == true => {
                 return Err(AppError::Forbidden("Actor is blocked".into()));
             }
             Some(actor) => actor,
-            None => remote_actor(&state, Some(&user.id), id, false).await?,
+            None => {
+                let (mut actor, fetched) =
+                    load_remote_actor(&state, Some(&user.id), id, false).await?;
+                if fetched {
+                    discovered_outbox = Some(actor["outbox"].take());
+                    save_remote_actor(&state, &actor).await?
+                } else {
+                    actor
+                }
+            }
         };
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
@@ -158,6 +168,7 @@ async fn account(
         .await?;
         let follow = query(&mut tx,"SELECT json_build_object('accepted',accepted)::text FROM apub_follows WHERE user_id=$1 AND actor_id=$2 AND direction='outgoing'",&[&user.id,id]).await?;
         tx.commit().await?;
+        outbox::schedule(state, user.id, id, discovered_outbox);
         return Ok(Json(
             json!({"id":id,"user_name":remote["user_name"],"display_name":remote["display_name"],"summary":remote["summary"],"avatar":remote["avatar"],"emojis":remote["emojis"],"remote":true,"url":id,"following":follow.first().map(|v|v["accepted"].clone())}),
         ));

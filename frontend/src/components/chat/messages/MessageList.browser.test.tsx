@@ -295,6 +295,78 @@ it("keeps an initial unread boundary without marking later messages read when th
   }
 });
 
+it("does not send a read update while cached rows await the initial network sync", async () => {
+  await startMockServer();
+  const writes: unknown[] = [];
+  const cursor = {
+    channel_id: "cached-sync",
+    last_read_at: "2026-01-02T00:00:01Z",
+    has_unread: false,
+  };
+  mockServer.use(
+    http.get("*/api/channels/cached-sync/read-state", () => HttpResponse.json(cursor)),
+    http.post("*/api/channels/cached-sync/read-state", async ({ request }) => {
+      writes.push(await request.json());
+      return HttpResponse.json({
+        data: { ...cursor, last_read_at: "2026-01-02T00:00:30Z" },
+        txid: "1",
+      });
+    }),
+  );
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const noop = () => {};
+  const messages: FeedMessage[] = ["1", "2"].map((id) => ({
+    id,
+    // 2 は自分の投稿なので未読区切りが入らず、既読更新だけを検証できる。
+    user_id: id === "2" ? "me" : "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:0${id}.000`,
+    content: `Message ${id}`,
+  }));
+  const list = (isInitialSyncLoading: boolean) => (
+    <LocaleProvider>
+      <div className="flex h-[400px] w-[360px] flex-col">
+        <MessageList
+          channelId="cached-sync"
+          messages={messages}
+          isLoading={false}
+          isInitialSyncLoading={isInitialSyncLoading}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+        />
+      </div>
+    </LocaleProvider>
+  );
+  try {
+    const view = render(list(true));
+    await screen.findByText("Message 2");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(writes).toEqual([]);
+
+    view.rerender(list(false));
+    fireEvent.scroll(screen.getByTestId("message-scroll"));
+    await waitFor(() => expect(writes).toHaveLength(1));
+  } finally {
+    focus.mockRestore();
+    visibility.mockRestore();
+  }
+});
+
 it("shows the boundary to encrypted messages and warns only about plaintext rows after them (#367)", async () => {
   const noop = () => {};
   const ciphertext = {
@@ -520,4 +592,214 @@ it("does not write read state while the channel notes view is active", async () 
   window.dispatchEvent(new Event("focus"));
   document.dispatchEvent(new Event("visibilitychange"));
   await waitFor(() => expect(readStatePosts).toHaveLength(1), { timeout: 3_000 });
+});
+
+it("keeps the initial unread position until the messages view is visible again (#825)", async () => {
+  await startMockServer();
+  const readStatePosts: unknown[] = [];
+  let readStateGets = 0;
+  mockServer.use(
+    http.get("*/api/channels/hidden-initial-unread/read-state", () => {
+      readStateGets += 1;
+      return HttpResponse.json({
+        channel_id: "hidden-initial-unread",
+        last_read_at: "2026-01-02T00:00:10Z",
+        has_unread: true,
+      });
+    }),
+    http.post("*/api/channels/hidden-initial-unread/read-state", async ({ request }) => {
+      readStatePosts.push(await request.json());
+      return HttpResponse.json({
+        data: { last_read_at: "2026-01-02T00:00:39Z" },
+        txid: "1",
+      });
+    }),
+  );
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const noop = () => {};
+  const messages: FeedMessage[] = Array.from({ length: 40 }, (_, index) => ({
+    id: `hidden-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+    content: `Message ${index}`,
+  }));
+  const list = (isActive: boolean, isInitialSyncLoading: boolean) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          height: 400,
+          width: 360,
+        }}
+      >
+        <MessageList
+          channelId="hidden-initial-unread"
+          messages={messages}
+          isActive={isActive}
+          isLoading={false}
+          isInitialSyncLoading={isInitialSyncLoading}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  try {
+    const view = render(list(false, true));
+    await waitFor(() => expect(readStateGets).toBe(1));
+    // 初回同期の完了が、ノート表示で隠れたまま届く。
+    view.rerender(list(false, false));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await nextFrame();
+    await nextFrame();
+    expect(readStatePosts).toHaveLength(0);
+    const hiddenScroller = screen.getByTestId("message-scroll");
+    expect(hiddenScroller.clientHeight).toBe(0);
+
+    view.rerender(list(true, false));
+    // 表示に戻った同じコミットで、未読位置へ一度だけ移動する。次のフレーム任せにしない。
+    const visibleScroller = screen.getByTestId("message-scroll");
+    expect(visibleScroller.clientHeight).toBeGreaterThan(0);
+    expect(visibleScroller.scrollTop).toBeGreaterThan(50);
+    await waitFor(() => {
+      const scroller = screen.getByTestId("message-scroll");
+      const unreadRow = scroller.querySelector<HTMLElement>('[data-message-id="hidden-11"]');
+      expect(unreadRow).toBeTruthy();
+      const viewport = scroller.getBoundingClientRect();
+      const row = unreadRow!.getBoundingClientRect();
+      expect(row.bottom).toBeGreaterThan(viewport.top + 1);
+      expect(row.top).toBeLessThan(viewport.bottom - 1);
+      expect(scroller.scrollTop).toBeGreaterThan(50);
+    });
+    await nextFrame();
+    // 未読位置へ移動しても、既読の書き込みは送らない。
+    expect(readStatePosts).toHaveLength(0);
+  } finally {
+    focus.mockRestore();
+    visibility.mockRestore();
+  }
+});
+
+it("keeps a pending unread jump while older history arrives during the notes view", async () => {
+  await startMockServer();
+  const readStatePosts: unknown[] = [];
+  mockServer.use(
+    http.get("*/api/channels/hidden-older-unread/read-state", () =>
+      HttpResponse.json({
+        channel_id: "hidden-older-unread",
+        last_read_at: "2026-01-02T00:00:10Z",
+        has_unread: true,
+      }),
+    ),
+    http.post("*/api/channels/hidden-older-unread/read-state", async ({ request }) => {
+      readStatePosts.push(await request.json());
+      return HttpResponse.json({
+        data: { last_read_at: "2026-01-02T00:00:44Z" },
+        txid: "1",
+      });
+    }),
+  );
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const noop = () => {};
+  const message = (index: number): FeedMessage => ({
+    id: `older-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+    content: `Message ${index}`,
+  });
+  // 既読位置が最初のページより古いので、未読位置へ移る前に古い履歴を読む。
+  const firstPage = Array.from({ length: 30 }, (_, index) => message(index + 15));
+  const withOlderPage = Array.from({ length: 45 }, (_, index) => message(index));
+  const onLoadOlder = vi.fn();
+  const list = (isActive: boolean, messages: FeedMessage[], isLoadingOlder: boolean) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          height: 400,
+          width: 360,
+        }}
+      >
+        <MessageList
+          channelId="hidden-older-unread"
+          messages={messages}
+          isActive={isActive}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder
+          isLoadingOlder={isLoadingOlder}
+          onLoadOlder={onLoadOlder}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  try {
+    const view = render(list(true, firstPage, false));
+    await waitFor(() => expect(onLoadOlder).toHaveBeenCalled());
+
+    // 古い履歴の取得待ちのままノートへ切り替え、隠れている間に次のページが届く。
+    view.rerender(list(false, firstPage, true));
+    view.rerender(list(false, withOlderPage, false));
+    await nextFrame();
+    await nextFrame();
+    expect(readStatePosts).toHaveLength(0);
+
+    view.rerender(list(true, withOlderPage, false));
+    // 古い履歴の取得待ちで保留した未読移動を、表示に戻った同じコミットで再開する。
+    const visibleScroller = screen.getByTestId("message-scroll");
+    expect(visibleScroller.clientHeight).toBeGreaterThan(0);
+    expect(visibleScroller.scrollTop).toBeGreaterThan(50);
+    await waitFor(() => {
+      const scroller = screen.getByTestId("message-scroll");
+      const unreadRow = scroller.querySelector<HTMLElement>('[data-message-id="older-11"]');
+      expect(unreadRow).toBeTruthy();
+      const viewport = scroller.getBoundingClientRect();
+      const row = unreadRow!.getBoundingClientRect();
+      expect(row.bottom).toBeGreaterThan(viewport.top + 1);
+      expect(row.top).toBeLessThan(viewport.bottom - 1);
+      expect(scroller.scrollTop).toBeGreaterThan(50);
+    });
+    await nextFrame();
+    expect(readStatePosts).toHaveLength(0);
+  } finally {
+    focus.mockRestore();
+    visibility.mockRestore();
+  }
 });

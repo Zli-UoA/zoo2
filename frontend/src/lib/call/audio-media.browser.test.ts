@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser/context";
-import { AudioCallMedia as DmMedia } from "../lib/call/audio-media";
+import { AudioCallMedia } from "./audio-media";
 it("negotiates two real audio-only WebRTC peers and releases capture on close", async () => {
   const context = new AudioContext();
   const output = context.createMediaStreamDestination();
@@ -39,10 +39,10 @@ it("negotiates two real audio-only WebRTC peers and releases capture on close", 
   const connectedB = vi.fn();
   const failed = vi.fn();
   const signals: unknown[] = [];
-  let a!: DmMedia;
-  let b!: DmMedia;
+  let a!: AudioCallMedia;
+  let b!: AudioCallMedia;
   const route =
-    (target: () => DmMedia, from: string, connected: () => void) =>
+    (target: () => AudioCallMedia, from: string, connected: () => void) =>
     (event: string, payload?: unknown) => {
       if (event === "signal") {
         signals.push(payload);
@@ -53,13 +53,13 @@ it("negotiates two real audio-only WebRTC peers and releases capture on close", 
       } else if (event === "connected") connected();
       else if (event === "failed") failed();
     };
-  a = new DmMedia(
+  a = new AudioCallMedia(
     "a",
     [],
     route(() => b, "a", connectedA),
     acquire,
   );
-  b = new DmMedia(
+  b = new AudioCallMedia(
     "b",
     [],
     route(() => a, "b", connectedB),
@@ -113,7 +113,7 @@ it("stops a late microphone stream after the call has already been closed", asyn
   const context = new AudioContext();
   const stream = context.createMediaStreamDestination().stream;
   let finish!: (stream: MediaStream) => void;
-  const driver = new DmMedia(
+  const driver = new AudioCallMedia(
     "a",
     [],
     vi.fn(),
@@ -133,7 +133,7 @@ it("does not end a group call while another member is still negotiating", async 
   const context = new AudioContext();
   const stream = context.createMediaStreamDestination().stream;
   const events = vi.fn();
-  const driver = new DmMedia("z", [], events, async () => stream);
+  const driver = new AudioCallMedia("z", [], events, async () => stream);
   try {
     await driver.start();
     await driver.event("room_state", {
@@ -156,7 +156,7 @@ it("reduces audio bitrate on loss and restores WebRTC defaults after sustained r
   const constructor = vi.spyOn(window, "RTCPeerConnection").mockImplementation(function () {
     return pc;
   });
-  const driver = new DmMedia("a", [], vi.fn(), async () => stream);
+  const driver = new AudioCallMedia("a", [], vi.fn(), async () => stream);
   try {
     await driver.start();
     await driver.event("room_state", { participants: [{ session_id: "b" }] });

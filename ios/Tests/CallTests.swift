@@ -365,9 +365,18 @@ struct CallStoreTests {
         #expect(store.hasActiveCall(in: channel.id))
         #expect(!store.hasActiveCall(in: "empty"))
         #expect(!store.hasActiveCall(in: "other"))
+        #expect(store.participantCount(in: channel.id) == 2)
+        #expect(store.participantCount(in: "empty") == 0)
+        #expect(store.participantCount(in: "other") == 0)
+        client.activeCallRows = [ActiveCallSummary(channel_id: channel.id, participant_count: 4),
+                                 ActiveCallSummary(channel_id: "unjoined", participant_count: 3)]
+        await store.refreshActiveCalls()
+        #expect(store.participantCount(in: channel.id) == 4)
+        #expect(store.participantCount(in: "unjoined") == 3)
         client.activeCallRows = []
         await store.refreshActiveCalls()
         #expect(!store.hasActiveCall(in: channel.id))
+        #expect(store.participantCount(in: channel.id) == 0)
     }
 
     @Test("通話一覧の失敗で古い表示を消し、次の取得で復帰する")
@@ -380,6 +389,7 @@ struct CallStoreTests {
         client.activeCallsFailure = URLError(.notConnectedToInternet)
         await store.refreshActiveCalls()
         #expect(store.activeChannelIDs.isEmpty)
+        #expect(store.participantCount(in: channel.id) == 0)
         #expect(store.error == nil)
         client.activeCallsFailure = nil
         await store.refreshActiveCalls()
@@ -434,8 +444,27 @@ struct CallStoreTests {
         defer { store.shutdown() }
         #expect(store.activeChannelIDs.isEmpty)
         #expect(store.hasActiveCall(in: channel.id))
+        #expect(store.participantCount(in: channel.id) == 1)
         store.finish()
         #expect(!store.hasActiveCall(in: channel.id))
+    }
+
+    @Test("参加中の通話はリアルタイムの人数を優先する")
+    func localCallCountOverridesSnapshot() async throws {
+        let client = FakeCallClient()
+        let peer = CallParticipant(session_id: "peer", user_id: "other", user_name: "相手", display_name: "相手", is_muted: false)
+        let me = CallParticipant(session_id: "me", user_id: "me", user_name: "自分", display_name: "自分", is_muted: false)
+        let store = try await connected(client, participants: [me, peer])
+        defer { store.shutdown() }
+        client.activeCallRows = [ActiveCallSummary(channel_id: channel.id, participant_count: 5),
+                                 ActiveCallSummary(channel_id: "other", participant_count: 3)]
+        await store.refreshActiveCalls()
+        #expect(store.participantCount(in: channel.id) == 2)
+        #expect(store.participantCount(in: "other") == 3)
+        store.revokeChannel("other")
+        #expect(store.participantCount(in: "other") == 0)
+        store.shutdown()
+        #expect(store.participantCount(in: channel.id) == 0)
     }
 
     private func connected(_ client: FakeCallClient, channel: Channel? = nil, participants: [CallParticipant] = [], capacity: Int = 6) async throws -> CallStore {

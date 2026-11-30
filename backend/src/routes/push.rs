@@ -18,7 +18,7 @@ use crate::{
 pub fn router() -> Router<AppState> {
     Router::new().route("/api/push/config", get(config)).route(
         "/api/push/subscriptions",
-        post(subscribe).delete(unsubscribe),
+        post(subscribe).put(replace_fcm).delete(unsubscribe),
     )
 }
 
@@ -26,7 +26,7 @@ async fn config(_actor: AuthUser) -> Result<Json<Value>, AppError> {
     let config = PushConfig::from_env().map_err(AppError::Internal)?;
     let android = crate::push::fcm::FcmConfig::from_env().map_err(AppError::Internal)?;
     Ok(Json(
-        json!({"publicKey": config.map(|c| c.public_key), "fcmDmCalls": android.is_some(), "fcmProjectId": android.map(|c| c.project_id)}),
+        json!({"publicKey": config.map(|c| c.public_key), "fcmDmCalls": android.is_some(), "fcmAtomicRegistration": true, "fcmProjectId": android.map(|c| c.project_id)}),
     ))
 }
 
@@ -62,6 +62,28 @@ async fn subscribe(
     State(state): State<AppState>,
     actor: AuthUser,
     Json(body): Json<SubscriptionRequest>,
+) -> Result<Json<Value>, AppError> {
+    save_subscription(state, actor, body, false).await
+}
+
+async fn replace_fcm(
+    State(state): State<AppState>,
+    actor: AuthUser,
+    Json(body): Json<SubscriptionRequest>,
+) -> Result<Json<Value>, AppError> {
+    if body.transport != Transport::Fcm {
+        return Err(AppError::BadRequest(
+            "Expected an Android push registration".into(),
+        ));
+    }
+    save_subscription(state, actor, body, true).await
+}
+
+async fn save_subscription(
+    state: AppState,
+    actor: AuthUser,
+    body: SubscriptionRequest,
+    replace_fcm: bool,
 ) -> Result<Json<Value>, AppError> {
     let (p256dh, auth_secret) = match body.transport {
         Transport::Fcm => {
@@ -101,6 +123,28 @@ async fn subscribe(
     let id = endpoint_id(&body.endpoint);
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
+    // Serialize registrations for the user so the device limit and replacement share one decision.
+    toasty::sql::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(actor.id.as_str())
+        .exec(&mut tx)
+        .await?;
+    if replace_fcm {
+        let suffix = crate::push::fcm::DM_CALLS_SUFFIX;
+        let alternate = match body.endpoint.strip_suffix(suffix) {
+            Some(ordinary) => ordinary.to_owned(),
+            None => format!("{}{suffix}", body.endpoint),
+        };
+        let alternate_id = endpoint_id(&alternate);
+        PushSubscription::filter(
+            PushSubscription::fields()
+                .id()
+                .eq(alternate_id.as_str())
+                .and(PushSubscription::fields().user_id().eq(actor.id.as_str())),
+        )
+        .delete()
+        .exec(&mut tx)
+        .await?;
+    }
     let existing = PushSubscription::filter(PushSubscription::fields().id().eq(id.as_str()))
         .first()
         .exec(&mut tx)

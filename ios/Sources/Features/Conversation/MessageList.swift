@@ -202,6 +202,7 @@ struct MessageList: View {
         .accessibilityIdentifier(parentID == nil ? "message-list" : "thread-message-list")
         .accessibilityValue("\(messages.count)件のメッセージ")
         .scrollBounceBehavior(store.hasOlder(parentID: parentID) ? .always : .basedOnSize)
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .defaultScrollAnchor(.bottom, for: .initialOffset)
         .defaultScrollAnchor(parentID == nil ? .bottom : .top, for: .alignment)
         .scrollPosition($scrollPosition)
@@ -514,7 +515,6 @@ struct MessageList: View {
                         MessageContentView(message: message, workspace: workspace, renderState: renderState, isVisible: isVisible)
                         .font(.body)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("message-content-\(message.id)")
                         .accessibilityAction(named: "メッセージの操作", showActions)
                         .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
                     }

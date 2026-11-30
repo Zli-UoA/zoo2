@@ -33,6 +33,26 @@ internal fun accountCacheDirectory(context: android.content.Context, base: Strin
 internal fun accountImageDirectory(context: android.content.Context, base: String, user: String) =
     context.noBackupFilesDir.resolve("image-cache/${AttachmentImageDiskCache.digest("$base:$user")}/images")
 
+internal fun readSavedHome(context: android.content.Context, login: SavedLogin): StartupHome? {
+    val userId = login.userId.takeIf(String::isNotBlank) ?: return null
+    val base = login.connection.base
+    val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
+    val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)
+    val timeline = savedHomeTimeline(prefs.getString("$base:$userId:$preference", "").orEmpty())
+    if (prefs.getInt("navigation-cache-limit", 8) == 0) return StartupHome(timeline, emptyList())
+    val cache = AccountCache(accountCacheDirectory(context, base, userId))
+    return readStartupHome(timeline, cache.read(startupHomeCacheKey))
+}
+
+internal fun androidTheme(prefs: android.content.SharedPreferences): String =
+    prefs.getString("theme", "system") ?: "system"
+
+internal fun androidLanguage(prefs: android.content.SharedPreferences): String =
+    prefs.getString("locale", "ja") ?: "ja"
+
+internal fun androidDark(theme: String, systemDark: Boolean): Boolean =
+    theme == "dark" || theme == "system" && systemDark
+
 private fun imageCachePreference(account: String) = "attachment-cache-mib:$account"
 
 internal fun readImageCacheSize(context: android.content.Context, account: String): Int =
@@ -76,15 +96,15 @@ internal class AndroidPlatform(
         navigationCacheLimit = limit
         prefs.edit().putInt("navigation-cache-limit", limit).apply()
     }
-    private val savedTheme = prefs.getString("theme", "system") ?: "system"
+    private val savedTheme = androidTheme(prefs)
     private fun reducedMotion() = android.provider.Settings.Global.getFloat(
         activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
     ) == 0f
 
     var env by mutableStateOf(Environment(path = "/home", touch = true, oidc = true,
         theme = savedTheme,
-        locale = prefs.getString("locale", "ja") ?: "ja",
-        dark = savedTheme == "dark" || savedTheme == "system" && (activity.resources.configuration.uiMode and 48) == 32,
+        locale = androidLanguage(prefs),
+        dark = androidDark(savedTheme, (activity.resources.configuration.uiMode and 48) == 32),
         reducedMotion = reducedMotion(),
         swipeReply = prefs.getBoolean("swipe-reply", true),
         operationHaptics = prefs.getBoolean("operation-haptics", true),
@@ -98,6 +118,11 @@ internal class AndroidPlatform(
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private val cacheDirectory = accountCacheDirectory(activity, base, userId)
     private val cache = AccountCache(cacheDirectory)
+    private val previewRoot = java.io.File(activity.cacheDir, "preview-files")
+    private val previewDirectory = java.io.File(previewRoot, cacheDirectory.name)
+    private val previewLock = Mutex()
+    private var previewsClosed = false
+    private val linkPreviews = AccountCache(java.io.File(activity.noBackupFilesDir, "link-previews/${cacheDirectory.name}"), maxEntries = 1024)
     private val encryptionHistory = AccountCache(java.io.File(activity.noBackupFilesDir, "e2ee-channel-history/${cacheDirectory.name}"))
     private val mediaProxy = AndroidMediaProxy(activity, base)
     private val attachmentCachePreference = imageCachePreference(cacheDirectory.name)
@@ -134,6 +159,11 @@ internal class AndroidPlatform(
 
     override suspend fun headers() = auth.headers()
 
+    override suspend fun readLinkPreview(url: String): String? = withContext(Dispatchers.IO) { linkPreviews.read(url) }
+
+    override suspend fun writeLinkPreview(url: String, value: String) =
+        withContext(Dispatchers.IO) { linkPreviews.write(url, value) }
+
     override suspend fun readEncryptionHistory(key: String): String? = withContext(Dispatchers.IO) { encryptionHistory.read(key) }
 
     override suspend fun writeEncryptionHistory(key: String, value: String) = withContext(Dispatchers.IO) { encryptionHistory.write(key, value) }
@@ -162,6 +192,12 @@ internal class AndroidPlatform(
         close()
         cache.clear()
         encryptionHistory.clear()
+        linkPreviews.clear()
+        previewLock.withLock {
+            previewsClosed = true
+            previewDirectory.deleteRecursively()
+            deleteLegacyPreviewFiles(previewRoot)
+        }
         files.clear()
     }
 
@@ -212,16 +248,7 @@ internal class AndroidPlatform(
     }
 
     override fun translate(key: String, args: Map<String, String>): String {
-        val dictionary =
-            dictionaries.getOrPut(env.locale) {
-                json
-                    .parseToJsonElement(
-                        activity.assets.open("locales/${env.locale}.json").bufferedReader().use {
-                            it.readText()
-                        }
-                    )
-                    .jsonObject
-            }
+        val dictionary = dictionaries.getOrPut(env.locale) { readAndroidDictionary(activity, env.locale) }
         return translateDictionary(dictionary, env.locale, key, args)
     }
 
@@ -273,10 +300,7 @@ internal class AndroidPlatform(
                 env =
                     env.copy(
                         theme = theme,
-                        dark =
-                            theme == "dark" ||
-                                theme == "system" &&
-                                    (activity.resources.configuration.uiMode and 48) == 32,
+                        dark = androidDark(theme, (activity.resources.configuration.uiMode and 48) == 32),
                     )
             }
             name.startsWith("locale:") -> {
@@ -430,23 +454,42 @@ internal class AndroidPlatform(
      * 端末の非公開キャッシュにファイルを書き、共有の画面で開く（プレビューの保存と、復号した暗号化の添付。
      * 暗号化の添付は平文を文字列にしないで、そのまま書く）。キャッシュは 64 MiB と 1 日までに保つ。
      */
-    suspend fun shareFile(bytes: ByteArray, name: String, type: String) {
+    private suspend fun stageFile(bytes: ByteArray, name: String): Uri {
         require(bytes.size <= 64 * 1024 * 1024)
         val target = withContext(Dispatchers.IO) {
-            val directory = java.io.File(activity.cacheDir, "preview-files").apply { mkdirs() }
-            // Share only user-selected files, retaining at most 64 MiB in the private cache.
-            val existing = directory.listFiles().orEmpty().sortedBy { it.lastModified() }.toMutableList()
-            var total = existing.sumOf { it.length() }
-            while (existing.isNotEmpty() && (total + bytes.size > 64 * 1024 * 1024 || existing.first().lastModified() < System.currentTimeMillis() - 86_400_000)) {
-                val old = existing.removeAt(0); total -= old.length(); old.delete()
+            previewLock.withLock {
+                check(!previewsClosed)
+                deleteLegacyPreviewFiles(previewRoot)
+                val directory = previewDirectory.apply { mkdirs() }
+                // Share only user-selected files, retaining at most 64 MiB in the private cache.
+                val existing = directory.listFiles().orEmpty().sortedBy { it.lastModified() }.toMutableList()
+                var total = existing.sumOf { it.length() }
+                while (existing.isNotEmpty() && (total + bytes.size > 64 * 1024 * 1024 || existing.first().lastModified() < System.currentTimeMillis() - 86_400_000)) {
+                    val old = existing.removeAt(0); total -= old.length(); old.delete()
+                }
+                val safeName = sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))
+                java.io.File(directory, "${UUID.randomUUID()}-$safeName").apply { writeBytes(bytes) }
             }
-            val safeName = sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))
-            java.io.File(directory, "${UUID.randomUUID()}-$safeName").apply { writeBytes(bytes) }
         }
+        return androidx.core.content.FileProvider.getUriForFile(
+            activity, "${activity.packageName}.preview-files", target,
+        )
+    }
+
+    suspend fun shareFile(bytes: ByteArray, name: String, type: String) {
+        val uri = stageFile(bytes, name)
         withContext(Dispatchers.Main) {
-            val uri = androidx.core.content.FileProvider.getUriForFile(activity, "${activity.packageName}.preview-files", target)
             val share = fileShareIntent(activity.contentResolver, uri, name, type)
             activity.startActivity(Intent.createChooser(share, name))
+        }
+    }
+
+    suspend fun previewFile(bytes: ByteArray, name: String, type: String) {
+        val uri = stageFile(bytes, name)
+        withContext(Dispatchers.Main) {
+            val preview = Intent(Intent.ACTION_VIEW).setDataAndType(uri, type)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            activity.startActivity(preview)
         }
     }
 
@@ -545,3 +588,7 @@ internal fun fileShareIntent(resolver: android.content.ContentResolver, uri: Uri
         clipData = android.content.ClipData.newUri(resolver, name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
+
+internal fun deleteLegacyPreviewFiles(root: java.io.File) {
+    root.listFiles()?.forEach { if (it.isFile) it.delete() }
+}

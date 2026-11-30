@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -22,6 +23,8 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
@@ -50,6 +53,26 @@ internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageB
     return session.cachedImageBitmap("", signedAttachment = true, cacheKey = "$id:original")
 }
 
+internal suspend fun cachedStartupImage(base: String, cache: AndroidImageCache, media: TimelineMedia): ImageBitmap? =
+    withContext(Dispatchers.IO) {
+        fun decode(bytes: ByteArray) = runCatching {
+            decodeOrientedBitmap(bytes, maxEdge = 1024).asImageBitmap()
+        }.getOrNull()
+        media.attachmentId?.let { id ->
+            for (variant in listOf("thumbnail", "original")) {
+                cache.cachedAttachmentPreview("$id:$variant")?.let(::decode)?.let { return@withContext it }
+            }
+        }
+        val urls = listOfNotNull(media.thumbnailUrl, media.previewUrl ?: media.url)
+        for (url in urls) {
+            val source = normalizedImageSource(base, url)?.toString() ?: continue
+            val bytes = cache.cachedPublicImage(source, limit = 20 * 1024 * 1024) ?: continue
+            val bitmap = decode(bytes)
+            if (bitmap != null) return@withContext bitmap
+        }
+        null
+    }
+
 internal suspend fun timelineImage(
     session: Session,
     media: TimelineMedia,
@@ -65,9 +88,14 @@ internal suspend fun timelineImage(
     }
 
     val publicUrl = media.previewUrl ?: media.url
-    if (publicUrl != null) {
-        if (media.useThumbnail) media.thumbnailUrl?.let { load(it) }?.let { return it }
-        return load(publicUrl)
+    val thumbnailUrl = media.thumbnailUrl
+    if (publicUrl != null || thumbnailUrl != null) {
+        if (media.useThumbnail) thumbnailUrl?.let { load(it) }?.let { return it }
+        val original = publicUrl?.let { load(it) }
+        if (original == null && onCached != null && !media.useThumbnail) {
+            thumbnailUrl?.let { load(it) }?.let(onCached)
+        }
+        return original
     }
     val id = media.attachmentId ?: return null
     return coroutineScope {
@@ -88,6 +116,7 @@ internal suspend fun timelineImage(
         }
         val verification = async { verify() }
 
+        var cachedThumbnail: ImageBitmap? = null
         val cached = if (onCached != null && !retry && canUseCached()) {
             suspend fun decode(key: String): ImageBitmap? = try {
                 session.cachedAttachmentBitmap(key)
@@ -98,13 +127,18 @@ internal suspend fun timelineImage(
             }
             val memory = cachedTimelineImage(session, media)
             val thumbnail = if (memory == null && media.useThumbnail) decode("$id:thumbnail") else null
-            (memory ?: thumbnail ?: decode("$id:original"))
-                ?.takeIf { canUseCached() }?.also(onCached)
+            val preferred = (memory ?: thumbnail ?: decode("$id:original"))?.takeIf { canUseCached() }
+            if (preferred == null && !media.useThumbnail) {
+                cachedThumbnail = (session.cachedImageBitmap("", signedAttachment = true, cacheKey = "$id:thumbnail")
+                    ?: decode("$id:thumbnail")).takeIf { canUseCached() }
+            }
+            (preferred ?: cachedThumbnail)?.let(onCached)
+            preferred
         } else null
 
         var result = verification.await()
         var retryDelay = 5_000L
-        while (cached != null && canUseCached() &&
+        while ((cached != null || cachedThumbnail != null) && canUseCached() &&
             (result.exceptionOrNull() as? Exception)?.isTemporaryImageFailure() == true
         ) {
             withTimeoutOrNull(retryDelay) { snapshotFlow { canConfirm() }.first { !it } }
@@ -124,8 +158,13 @@ internal suspend fun timelineImage(
             null
         }
 
-        val thumbnail = links.thumbnail.takeIf { media.useThumbnail }
-        thumbnail?.let { loadAttachment(it, "thumbnail") } ?: loadAttachment(links.original, "original")
+        if (media.useThumbnail) links.thumbnail?.let { loadAttachment(it, "thumbnail") }?.let { return@coroutineScope it }
+        val original = loadAttachment(links.original, "original")
+        if (original == null && onCached != null && !media.useThumbnail && cachedThumbnail == null) {
+            links.thumbnail?.let { loadAttachment(it, "thumbnail") }
+                ?.takeUnless { access.isDenied(id) }?.let(onCached)
+        }
+        original
     }
 }
 

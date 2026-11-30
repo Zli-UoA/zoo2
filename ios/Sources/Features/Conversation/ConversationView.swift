@@ -1,3 +1,4 @@
+import CoreText
 import SwiftUI
 
 struct ConversationView: View {
@@ -8,6 +9,7 @@ struct ConversationView: View {
     @State private var didRequestInitialFocus = false
     @State private var threadDidAppear = false
     @State private var navigationContentWidth: CGFloat?
+    @State private var callButtonWidth = AppDesign.minimumControlSize
 
     private var parentID: String? {
         if case .thread(_, let parent, _) = route { return parent }
@@ -28,12 +30,8 @@ struct ConversationView: View {
     }
 
     var body: some View {
+        let memberSummary = workspace.channelMembers[store.channel.id].map { "\($0.count)人のメンバー" }
         VStack(spacing: 0) {
-            if parentID == nil, let description = store.channel.description, !description.isEmpty {
-                Text(description).font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, AppDesign.horizontalInset).padding(.bottom, AppDesign.spacing)
-            }
             if store.channel.encrypted == true && !store.supportsEncryption {
                 ContentUnavailableView("暗号化された会話", systemImage: "lock.shield",
                                        description: Text("この iOS 版では暗号化された会話をまだ開けません。対応済みの Zoo クライアントをご利用ください。"))
@@ -97,14 +95,17 @@ struct ConversationView: View {
             if parentID == nil {
                 ToolbarItem(placement: .principal) {
                     Button { composerFocused = false; workspace.presentedSheet = .channelDetails(store.channel) } label: {
-                        HStack(spacing: 4) {
-                            Text(workspace.name(for: store.channel)).font(.headline).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.caption2)
+                        ViewThatFits(in: .vertical) {
+                            ChannelHeaderLabel(channel: store.channel, title: workspace.name(for: store.channel),
+                                               summary: memberSummary ?? "チャンネル詳細")
+                            ChannelHeaderLabel(channel: store.channel, title: workspace.name(for: store.channel), summary: nil)
                         }
-                        .padding(.horizontal, 16)
+                        .padding(.leading, 16)
+                        .padding(.trailing, 16)
                         // タイトル欄自身は内容幅へ縮むため、本文の安全領域内の幅から左右のボタンと余白を引く。
                         .frame(width: navigationContentWidth.map { width in
-                            max(0, width - 2 * (AppDesign.minimumControlSize + 16 + 12))
+                            max(0, width - (AppDesign.minimumControlSize + 16 + 12)
+                                - (max(AppDesign.minimumControlSize, callButtonWidth) + 16 + 12))
                         })
                         .frame(height: AppDesign.minimumControlSize)
                         .contentShape(Capsule())
@@ -114,6 +115,7 @@ struct ConversationView: View {
                     .foregroundStyle(.primary)
                     .tint(.primary)
                     .accessibilityLabel("\(workspace.name(for: store.channel))の詳細")
+                    .accessibilityValue(memberSummary ?? "")
                     .accessibilityIdentifier("channel-details")
                 }
             } else {
@@ -142,10 +144,8 @@ struct ConversationView: View {
             }
             if parentID == nil, store.canCall, !composerFocused {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("音声通話", systemImage: "headphones") {
-                        if workspace.calls.channel == nil { workspace.calls.start(channel: store.channel) }
-                        else { workspace.calls.showingCall = true }
-                    }.accessibilityIdentifier("start-call")
+                    ChannelCallButton(store: workspace.calls, channel: store.channel)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { callButtonWidth = $0 }
                 }
             }
             if isVisible && composerFocused {
@@ -195,4 +195,74 @@ struct ConversationView: View {
         composerFocused = true
     }
 
+}
+
+private struct ChannelHeaderLabel: View {
+    let channel: Channel
+    let title: String
+    let summary: String?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        let preferredTitle = UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits)
+        let titleFont = summary == nil
+            ? preferredTitle.withSize(preferredTitle.pointSize * min(1, AppDesign.minimumControlSize / preferredTitle.lineHeight))
+            : preferredTitle
+        if let summary {
+            let summaryFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
+            let firstBounds = glyphBounds(title, font: titleFont)
+            let lastBounds = glyphBounds(summary, font: summaryFont)
+            ChannelHeaderGlyphLayout(firstBounds: firstBounds, lastBounds: lastBounds) {
+                Image(systemName: channel.symbol)
+                    .resizable().scaledToFit().accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).font(Font(titleFont)).lineLimit(1)
+                        .offset(x: -firstBounds.minX)
+                    Text(summary).font(Font(summaryFont)).foregroundStyle(.secondary).lineLimit(1)
+                        .offset(x: -lastBounds.minX)
+                }
+            }
+        } else {
+            Text(title).font(Font(titleFont)).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func glyphBounds(_ text: String, font: UIFont) -> CGRect {
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        // 行高の余白を含めず、実際に描かれる文字の範囲へアイコンを合わせる。
+        return CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+    }
+}
+
+private struct ChannelHeaderGlyphLayout: Layout {
+    let firstBounds: CGRect
+    let lastBounds: CGRect
+    private let iconScale: CGFloat = 0.8
+
+    private func geometry(proposal: ProposedViewSize, subviews: Subviews) -> (text: ViewDimensions, top: CGFloat, height: CGFloat) {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let text = subviews[1].dimensions(in: ProposedViewSize(width: width, height: nil))
+        let top = text[.firstTextBaseline] - firstBounds.maxY
+        let bottom = text[.lastTextBaseline] - lastBounds.minY
+        return (text, top, max(0, bottom - top))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let layout = geometry(proposal: proposal, subviews: subviews)
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+            ?? (layout.height * iconScale + AppDesign.spacing + layout.text.width)
+        return CGSize(width: width, height: layout.text.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = geometry(proposal: ProposedViewSize(width: bounds.width, height: bounds.height), subviews: subviews)
+        let iconSize = layout.height * iconScale
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY + layout.top + (layout.height - iconSize) / 2), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: iconSize, height: iconSize))
+        subviews[1].place(at: CGPoint(x: bounds.minX + iconSize + AppDesign.spacing, y: bounds.minY), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: max(0, bounds.width - iconSize - AppDesign.spacing),
+                                                     height: layout.text.height))
+    }
 }

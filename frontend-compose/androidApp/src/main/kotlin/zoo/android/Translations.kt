@@ -1,8 +1,12 @@
 package zoo.android
 
+import android.content.Context
 import java.util.Locale
 import kotlinx.serialization.json.*
 import zoo.Row
+
+internal fun readAndroidDictionary(context: Context, locale: String): Row =
+    context.assets.open("locales/$locale.json").bufferedReader().use { zoo.json.parseToJsonElement(it.readText()).jsonObject }
 
 internal fun translateDictionary(dictionary: Row, locale: String, key: String, args: Map<String, String>): String {
     fun lookup(path: String): String? {

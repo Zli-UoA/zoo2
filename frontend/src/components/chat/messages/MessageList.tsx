@@ -69,6 +69,8 @@ interface MessageListProps {
   channelId?: string;
   messages: FeedMessage[];
   isLoading: boolean;
+  /** 初回ネットワーク同期が未完了か。控えを表示中は未読位置への移動と既読更新を保留する。 */
+  isInitialSyncLoading?: boolean;
   isWritePending?: boolean;
   /** 画面に表示されているか。非表示中は既読の書き込みと古いメッセージの自動補填を行わない。 */
   isActive?: boolean;
@@ -197,6 +199,7 @@ export function MessageList({
   channelId,
   messages,
   isLoading,
+  isInitialSyncLoading = false,
   isWritePending = false,
   isError,
   currentUserId,
@@ -239,7 +242,7 @@ export function MessageList({
     channelId,
     currentUserId,
     messages,
-    isLoading || isError,
+    isInitialSyncLoading || isLoading || isError,
     isWritePending,
     isActive,
   );
@@ -260,6 +263,16 @@ export function MessageList({
     [messages, boundaryId],
   );
   const readBoundary = unreadBoundaryAt ?? lastRead;
+  // 控えを先に出している間は、未読位置への移動と既読更新を両方保留する。
+  const readStatePending =
+    unreadBoundaryId === undefined &&
+    Boolean(channelId && currentUserId) &&
+    (isInitialSyncLoading ||
+      isLoading ||
+      isError ||
+      readStateLoading ||
+      readStateError ||
+      lastRead === null);
   // 暗号化チャンネルで、読み込んだうちで最初の暗号化したメッセージ（#367）。ここに「ここから暗号化されています」の
   // 区切りを出す。これより後ろの暗号文のない行は、正しいサーバーが作れないので警告の印を付ける。
   const firstEncryptedIndex = useMemo(
@@ -363,11 +376,7 @@ export function MessageList({
           isActive={isActive}
           firstUnreadId={boundaryId}
           lastRead={readBoundary}
-          readStatePending={
-            unreadBoundaryId === undefined &&
-            Boolean(channelId && currentUserId) &&
-            (isLoading || isError || readStateLoading || readStateError || lastRead === null)
-          }
+          readStatePending={readStatePending}
           markRead={markRead}
           firstEncryptedIndex={firstEncryptedIndex}
           currentUserId={currentUserId}
@@ -519,6 +528,15 @@ function MessageScrollViewport({
       const index = instance.indexFromElement(el);
       const key = instance.options.getItemKey(index);
       const containerWidth = scrollRef.current?.clientWidth ?? 0;
+      // ノート表示などで隠れている間は行の実寸が0になる。その値を覚えると、
+      // 表示に戻った直後の未読位置計算まで0基準になるため、推定値のまま次の実測を待つ。
+      if (!isActive && (scrollRef.current?.clientHeight ?? 0) === 0) {
+        const cachedSize = instance.itemSizeCache.get(key);
+        if (cachedSize !== undefined && cachedSize > 0) {
+          return cachedSize;
+        }
+        return activeEstimateRef.current.rowHeight;
+      }
       if (containerWidth > 0) {
         if (measuredWidthRef.current === null) {
           measuredWidthRef.current = containerWidth;
@@ -686,6 +704,7 @@ function MessageScrollViewport({
 
   const latestMountDepsRef = useRef({
     items,
+    isActive,
     editingId,
     targetMessageId,
     firstUnreadId,
@@ -700,6 +719,7 @@ function MessageScrollViewport({
   useLayoutEffect(() => {
     latestMountDepsRef.current = {
       items,
+      isActive,
       editingId,
       targetMessageId,
       firstUnreadId,
@@ -729,6 +749,14 @@ function MessageScrollViewport({
           activeTargetIndex >= 0 ||
           (deps.targetMessageId && scrolledTarget.current === deps.targetMessageId)
         ) {
+          pendingUnreadJumpRef.current = false;
+          return;
+        }
+        const el = scrollRef.current;
+        if (!deps.isActive || !el || el.clientHeight === 0) {
+          // 非表示中に完了させず、表示に戻ったときの効果でやり直す。
+          pendingUnreadJumpRef.current = true;
+          atBottomRef.current = false;
           return;
         }
         if (!deps.firstUnreadId) return;
@@ -737,8 +765,12 @@ function MessageScrollViewport({
         atBottomRef.current = false;
         virtualizer.scrollToIndex(idx, { align: "start" });
         alignIndexSync(idx, "start");
-        const el = scrollRef.current;
-        if (el && el.clientHeight > 0 && !settlingRef.current && !pendingUnreadJumpRef.current) {
+        if (
+          el.clientHeight > 0 &&
+          deps.isActive &&
+          !settlingRef.current &&
+          !pendingUnreadJumpRef.current
+        ) {
           const near = isNearBottom(el.scrollTop, el.scrollHeight, el.clientHeight);
           atBottomRef.current = near && deps.editingId === null;
           if (near && !deps.readStatePending) {
@@ -840,6 +872,9 @@ function MessageScrollViewport({
 
     const alignTargetNow = () => {
       const deps = latestMountDepsRef.current;
+      const el = scrollRef.current;
+      // 隠れている間に未読の保留を消費しない。表示に戻ったときの未読 effect がやり直す。
+      const canAlign = deps.isActive && !!el && el.clientHeight > 0;
       if (deps.targetMessageId) {
         const idx = deps.items.findIndex((item) => item.message.id === deps.targetMessageId);
         if (idx >= 0) {
@@ -857,16 +892,23 @@ function MessageScrollViewport({
         const idx = deps.items.findIndex((item) => item.message.id === deps.firstUnreadId);
         if (idx >= 0) {
           atBottomRef.current = false;
-          pendingUnreadJumpRef.current = !deps.unreadCovered;
+          if (canAlign) {
+            pendingUnreadJumpRef.current = !deps.unreadCovered;
+          } else {
+            // 隠れている間は位置を確定せず、表示に戻ってから未読移動をやり直す。
+            pendingUnreadJumpRef.current = true;
+          }
           return {
             mode: "unread" as const,
             targetId: deps.firstUnreadId,
-            expectedTop: deps.alignIndexSync(idx, "start"),
+            expectedTop: canAlign ? deps.alignIndexSync(idx, "start") : null,
           };
         }
       }
       atBottomRef.current = true;
-      deps.scrollToBottom("auto");
+      if (canAlign) {
+        deps.scrollToBottom("auto");
+      }
       return { mode: "bottom" as const, targetId: null as string | null, expectedTop: null };
     };
 
@@ -973,32 +1015,57 @@ function MessageScrollViewport({
   }, [virtualizer, invalidateWidthGeneration, cancelUnreadJump]);
 
   useLayoutEffect(() => {
-    if (readStatePending || initialUnreadResolvedRef.current) return;
-    initialUnreadResolvedRef.current = true;
-    if (userInteractedRef.current) return;
+    if (readStatePending) return;
+    // ノート表示などで隠れている間は、未読位置の確定も既読更新もしない。
+    // 高さ0のまま初期未読を確定すると、表示に戻ったときに移動し直せなくなる。
+    const element = scrollRef.current;
+    if (!isActive || !element || element.clientHeight === 0) return;
+
+    if (!initialUnreadResolvedRef.current) {
+      initialUnreadResolvedRef.current = true;
+      if (userInteractedRef.current) return;
+      const hasTarget = Boolean(
+        targetMessageId && items.some((item) => item.message.id === targetMessageId),
+      );
+      if (hasTarget || (targetMessageId && scrolledTarget.current === targetMessageId)) {
+        return;
+      }
+      if (!unreadCovered) {
+        atBottomRef.current = false;
+        pendingUnreadJumpRef.current = true;
+        if (firstUnreadId) {
+          const idx = items.findIndex((item) => item.message.id === firstUnreadId);
+          if (idx >= 0) {
+            alignIndexSync(idx, "start");
+          }
+        }
+        return;
+      }
+      if (!firstUnreadId) return;
+      const index = items.findIndex((item) => item.message.id === firstUnreadId);
+      if (index >= 0) {
+        scheduleUnreadJump(index);
+      }
+      return;
+    }
+
+    // 非表示中に完了できなかった未読ジャンプを、表示に戻ったここで一度だけ再開する。
+    if (!pendingUnreadJumpRef.current || !unreadCovered || isLoadingOlder) return;
     const hasTarget = Boolean(
       targetMessageId && items.some((item) => item.message.id === targetMessageId),
     );
     if (hasTarget || (targetMessageId && scrolledTarget.current === targetMessageId)) {
-      return;
-    }
-    if (!unreadCovered) {
-      atBottomRef.current = false;
-      pendingUnreadJumpRef.current = true;
-      if (firstUnreadId) {
-        const idx = items.findIndex((item) => item.message.id === firstUnreadId);
-        if (idx >= 0) {
-          alignIndexSync(idx, "start");
-        }
-      }
+      pendingUnreadJumpRef.current = false;
       return;
     }
     if (!firstUnreadId) return;
     const index = items.findIndex((item) => item.message.id === firstUnreadId);
-    if (index >= 0) {
-      scheduleUnreadJump(index);
-    }
+    if (index < 0) return;
+    pendingUnreadJumpRef.current = false;
+    scheduleUnreadJump(index);
   }, [
+    isActive,
+    isLoadingOlder,
     readStatePending,
     firstUnreadId,
     unreadCovered,
@@ -1125,7 +1192,13 @@ function MessageScrollViewport({
       (pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null)
     ) {
       // 保留中・予約済みの未読ジャンプが完了するまで末尾追従しない。
-    } else if (change === "replace" && !initialUnreadResolvedRef.current && firstUnreadId) {
+    } else if (
+      change === "replace" &&
+      !initialUnreadResolvedRef.current &&
+      firstUnreadId &&
+      isActive &&
+      element.clientHeight > 0
+    ) {
       const index = items.findIndex((item) => item.message.id === firstUnreadId);
       if (index >= 0) {
         atBottomRef.current = false;
@@ -1153,7 +1226,14 @@ function MessageScrollViewport({
       }
     }
 
-    if (pendingUnreadJumpRef.current && change !== "initial" && unreadCovered && !isLoadingOlder) {
+    if (
+      pendingUnreadJumpRef.current &&
+      change !== "initial" &&
+      unreadCovered &&
+      !isLoadingOlder &&
+      isActive &&
+      element.clientHeight > 0
+    ) {
       pendingUnreadJumpRef.current = false;
       if (!hasTargetInItems && (!targetMessageId || scrolledTarget.current !== targetMessageId)) {
         const index = firstUnreadId
@@ -1170,6 +1250,7 @@ function MessageScrollViewport({
   }, [
     items,
     messages,
+    isActive,
     unreadCovered,
     hasOlder,
     isLoadingOlder,

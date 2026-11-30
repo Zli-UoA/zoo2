@@ -1106,6 +1106,7 @@ export function MessagePane({
               messages={feed}
               isWritePending={isWritePending}
               isLoading={messagesQuery.isLoading}
+              isInitialSyncLoading={messagesQuery.isInitialSyncLoading}
               isError={messagesQuery.isLoadingError || messagesQuery.isCrashed}
               isActive={isActive}
               currentUserId={readOnly ? null : currentUserId}

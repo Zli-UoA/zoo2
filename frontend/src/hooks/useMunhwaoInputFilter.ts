@@ -1,4 +1,12 @@
-import { useCallback, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -18,6 +26,7 @@ import {
 } from "../lib/i18n/munhwaoFilterPreference";
 
 const MUNHWAO_TOAST_ID = "munhwao-filter";
+let activeToastOwner: symbol | null = null;
 
 export interface UseMunhwaoInputFilterOptions {
   /** Optional Unicode code-point cap; replacements that would exceed it are skipped. */
@@ -53,6 +62,7 @@ export function useMunhwaoInputFilter(
   const bypassedSourcesRef = useRef<Set<string>>(new Set());
   const draftTokenRef = useRef(0);
   const activeUndoRef = useRef<ActiveUndo | null>(null);
+  const [toastOwner] = useState(() => Symbol("munhwao-toast"));
   const onRestoreRef = useRef(hookOptions.onRestore);
   onRestoreRef.current = hookOptions.onRestore;
 
@@ -71,9 +81,19 @@ export function useMunhwaoInputFilter(
   const dismissActiveUndo = useCallback(() => {
     if (activeUndoRef.current) {
       activeUndoRef.current = null;
-      toast.dismiss(MUNHWAO_TOAST_ID);
+      if (activeToastOwner === toastOwner) {
+        activeToastOwner = null;
+        toast.dismiss(MUNHWAO_TOAST_ID);
+      }
     }
-  }, []);
+  }, [toastOwner]);
+
+  useEffect(() => {
+    return () => {
+      draftTokenRef.current++;
+      dismissActiveUndo();
+    };
+  }, [dismissActiveUndo]);
 
   const notify = useCallback(
     (result: MunhwaoFilterResult, undo?: ActiveUndo) => {
@@ -84,6 +104,7 @@ export function useMunhwaoInputFilter(
       const capturedToken = draftTokenRef.current;
       const canUndo = Boolean(undo && onRestoreRef.current);
       activeUndoRef.current = canUndo && undo ? undo : null;
+      activeToastOwner = toastOwner;
 
       const action =
         canUndo && undo
@@ -94,10 +115,15 @@ export function useMunhwaoInputFilter(
                 const currentUndo = activeUndoRef.current;
                 const restore = onRestoreRef.current;
                 if (!currentUndo || !restore) return;
-                const currentValue = textareaRef?.current?.value ?? currentUndo.state.lastText;
+                const element = textareaRef?.current;
+                if (textareaRef && !element) return;
+                const currentValue = element ? element.value : currentUndo.state.lastText;
                 const reverted = applyMunhwaoUndoState(currentUndo.state, currentValue);
                 activeUndoRef.current = null;
-                toast.dismiss(MUNHWAO_TOAST_ID);
+                if (activeToastOwner === toastOwner) {
+                  activeToastOwner = null;
+                  toast.dismiss(MUNHWAO_TOAST_ID);
+                }
                 if (reverted === null) return;
                 for (const source of currentUndo.sources) {
                   bypassedSourcesRef.current.add(source);
@@ -128,7 +154,7 @@ export function useMunhwaoInputFilter(
         ...(action ? { action } : {}),
       });
     },
-    [t, textareaRef],
+    [t, textareaRef, toastOwner],
   );
 
   const filterInput = useCallback(

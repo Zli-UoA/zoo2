@@ -63,13 +63,19 @@ async fn timeline_work_is_bounded_by_page_and_followees_not_history() -> anyhow:
     tx.execute("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) SELECT $1||'/actors/'||n,$1,$1,'actor','Actor',$1,'dummy' FROM generate_series(0,19)n", &[&prefix]).await?;
     tx.execute("INSERT INTO apub_follows(user_id,actor_id,direction,activity_id,accepted) SELECT $1,$2||'/actors/'||n,'outgoing',$2||'/follow/'||n,true FROM generate_series(0,19)n", &[&user,&prefix]).await?;
     tx.batch_execute(&format!("INSERT INTO home_posts(id,user_id,content,created_at,visibility) SELECT '{user}-'||lpad(n::text,9,'0'),'{user}',repeat('content ',80),now()-n*interval '1 second','public' FROM generate_series(1,{local})n")).await?;
-    tx.batch_execute(&format!("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at) SELECT '{prefix}/posts/'||lpad(n::text,9,'0'),'{prefix}/actors/'||(n%20),repeat('content ',80),'public',now()-n*interval '1 second',now() FROM generate_series(1,{})n",count-local)).await?;
+    tx.batch_execute(&format!("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,origin_verified) SELECT '{prefix}/posts/'||lpad(n::text,9,'0'),'{prefix}/actors/'||(n%20),repeat('content ',80),'public',now()-n*interval '1 second',now(),true FROM generate_series(1,{})n",count-local)).await?;
+    let narrowed_actor = format!("{prefix}/actors/2");
+    tx.execute("UPDATE apub_remote_posts SET origin_narrowed_at=updated_at WHERE id IN (
+        SELECT id FROM apub_remote_posts WHERE actor_id=$1 AND origin_verified AND visibility='public'
+            AND deleted_at IS NULL AND NOT audience_hidden ORDER BY published DESC,id DESC LIMIT 1000
+    )", &[&narrowed_actor]).await?;
     tx.execute("INSERT INTO apub_remote_recipients(post_id,user_id) SELECT id,$1 FROM apub_remote_posts WHERE starts_with(id,$2||'/posts/')", &[&user,&prefix]).await?;
     tx.batch_execute("ANALYZE home_posts; ANALYZE apub_remote_posts; ANALYZE apub_remote_recipients; ANALYZE apub_follows; ANALYZE apub_actors").await?;
     tx.batch_execute("SET LOCAL statement_timeout='30s'")
         .await?;
     let actor = format!("{prefix}/actors/0");
     let deep = format!("{user}-{:09}", local * 4 / 5);
+    let remote_deep = format!("{prefix}/posts/{:09}", (count - local) / 25 * 20);
     for (name, viewer, timeline, author, before, expected) in [
         ("home", &user, "home", "", "", 50),
         ("deep", &user, "home", "", deep.as_str(), 50),
@@ -77,6 +83,30 @@ async fn timeline_work_is_bounded_by_page_and_followees_not_history() -> anyhow:
         ("social", &user, "social", "", "", 50),
         ("author", &user, "social", user.as_str(), "", 50),
         ("remote-author", &user, "social", actor.as_str(), "", 50),
+        (
+            "public-remote-author",
+            &empty,
+            "social",
+            actor.as_str(),
+            "",
+            50,
+        ),
+        (
+            "public-remote-narrowed",
+            &empty,
+            "social",
+            narrowed_actor.as_str(),
+            "",
+            50,
+        ),
+        (
+            "public-remote-deep",
+            &empty,
+            "social",
+            actor.as_str(),
+            remote_deep.as_str(),
+            50,
+        ),
         ("empty", &empty, "home", "", "", 0),
         ("invalid-cursor", &user, "home", "", "missing", 0),
     ] {
@@ -109,6 +139,24 @@ async fn timeline_work_is_bounded_by_page_and_followees_not_history() -> anyhow:
                 "{name} spills to disk"
             );
         });
+        if name.starts_with("public-remote") {
+            let indexed_rows = std::cell::Cell::new(0.);
+            visit(&p["Plan"], &|n| {
+                let loops = n["Actual Loops"].as_f64().unwrap_or(0.);
+                let rows = n["Actual Rows"].as_f64().unwrap_or(0.) * loops;
+                if n["Relation Name"] == "apub_remote_posts" {
+                    let removed = n["Rows Removed by Filter"].as_f64().unwrap_or(0.) * loops;
+                    assert!(
+                        rows + removed <= 50.,
+                        "public history scans more than a page: {n}"
+                    );
+                }
+                if n["Index Name"] == "apub_remote_public_profile_order_visible" {
+                    indexed_rows.set(indexed_rows.get() + rows);
+                }
+            });
+            assert_eq!(indexed_rows.get(), 50.);
+        }
         eprintln!(
             "{count} {name}: plan={}ms execute={}ms",
             p["Planning Time"], p["Execution Time"]
@@ -266,6 +314,17 @@ async fn timeline_work_is_bounded_by_page_and_followees_not_history() -> anyhow:
 // Exercise the complete Axum handler, pool acquisition, decorations and JSON,
 // without network noise. Timings are observations, never flaky CI thresholds.
 async fn benchmark_home_requests(user: &str, count: usize) -> anyhow::Result<()> {
+    benchmark_requests(user, count, "Home", "/api/home?timeline=home", 3, 8).await
+}
+
+async fn benchmark_requests(
+    user: &str,
+    count: usize,
+    surface: &str,
+    uri: &str,
+    batches: usize,
+    concurrency: usize,
+) -> anyhow::Result<()> {
     use axum::{
         body::{Body, to_bytes},
         http::{Request, StatusCode},
@@ -277,17 +336,18 @@ async fn benchmark_home_requests(user: &str, count: usize) -> anyhow::Result<()>
     let db = init_db(&config.database_url).await?;
     let app = create_router(AppState::new(db, config));
     let mut elapsed = Vec::new();
-    for _ in 0..3 {
+    for _ in 0..batches {
         let mut tasks = tokio::task::JoinSet::new();
-        for _ in 0..8 {
+        for _ in 0..concurrency {
             let app = app.clone();
             let user = user.to_owned();
+            let uri = uri.to_owned();
             tasks.spawn(async move {
                 let start = std::time::Instant::now();
                 let response = app
                     .oneshot(
                         Request::builder()
-                            .uri("/api/home?timeline=home")
+                            .uri(uri)
                             .header("X-Dev-User", user)
                             .body(Body::empty())
                             .unwrap(),
@@ -309,8 +369,11 @@ async fn benchmark_home_requests(user: &str, count: usize) -> anyhow::Result<()>
     }
     elapsed.sort_by(f64::total_cmp);
     eprintln!(
-        "{count} full Home handler, 8 concurrent / 24 requests: p50={:.1}ms p95={:.1}ms max={:.1}ms (debug build)",
-        elapsed[12], elapsed[22], elapsed[23]
+        "{count} full {surface} handler, {concurrency} concurrent / {} requests: p50={:.1}ms p95={:.1}ms max={:.1}ms (debug build)",
+        elapsed.len(),
+        elapsed[elapsed.len() / 2],
+        elapsed[(elapsed.len() - 1) * 95 / 100],
+        elapsed.last().unwrap()
     );
     Ok(())
 }
@@ -424,7 +487,9 @@ async fn verify_budget(user: &str, root: &str, count: usize) -> anyhow::Result<(
     // Fixture positioning, outside the timed application queries.
     let deep:String=fixture.query_one("SELECT id FROM home_posts WHERE user_id=$1 ORDER BY created_at,id LIMIT 1 OFFSET 10000", &[&user]).await?.get(0);
     let other = seed_engagement_fixture(&mut fixture, user, root, count).await?;
-    let remote_author = format!("{}/actors/0", root.split("/posts/").next().unwrap());
+    let remote_prefix = root.split("/posts/").next().unwrap();
+    let remote_author = format!("{remote_prefix}/actors/0");
+    let remote_deep = format!("{remote_prefix}/posts/{:09}", (count - count / 3) / 25 * 20);
     let reply = root.replace("/posts/000000001", "/posts/000000020");
     let writer = format!("{user}-budget-writer");
     fixture
@@ -503,6 +568,21 @@ async fn verify_budget(user: &str, root: &str, count: usize) -> anyhow::Result<(
             &[
                 user,
                 "",
+                "social",
+                "false",
+                "50",
+                "",
+                &remote_author,
+                "false",
+                "[]",
+            ],
+        ),
+        make(
+            "remote_public_deep",
+            timeline_page_query_for_request("social", false, true, true),
+            &[
+                "empty-budget-user",
+                &remote_deep,
                 "social",
                 "false",
                 "50",
@@ -630,7 +710,7 @@ async fn verify_budget(user: &str, root: &str, count: usize) -> anyhow::Result<(
 }
 
 // Constants describe this fixture, not total history: F=20, at most two
-// copies of each of nine candidate streams, and 32 point/group probes per DTO
+// copies of each of ten candidate streams, and 32 point/group probes per DTO
 // (including its parent and 20 reply-actor groups). Independent scale fixtures
 // additionally compare these observed quantities; N, A and P are never limits.
 fn assert_bounded_work(name: &str, args: &[String], root: &Value) -> Value {
@@ -918,5 +998,33 @@ async fn persisted_home_handler_budget() -> anyhow::Result<()> {
         "SELECT (SELECT count(*) FROM home_posts WHERE user_id=$1::text) + (SELECT count(*) FROM apub_remote_recipients WHERE user_id=$1::text)",
         &[&user],
     ).await?.get(0);
-    benchmark_home_requests(&user, count as usize).await
+    let count = count as usize;
+    benchmark_home_requests(&user, count).await?;
+    let viewer = uuid::Uuid::new_v4().to_string();
+    client
+        .execute(
+            "INSERT INTO users(id,user_name,display_name) VALUES($1::text,$1::text,$1::text)",
+            &[&viewer],
+        )
+        .await?;
+    let prefix = format!("https://{user}.test");
+    let actor = format!("{prefix}/actors/0");
+    let deep = format!("{prefix}/posts/{:09}", (count - count / 3) / 25 * 20);
+    let uri = format!(
+        "/api/home?timeline=social&author={}&before={}",
+        percent_encoding::utf8_percent_encode(&actor, percent_encoding::NON_ALPHANUMERIC),
+        percent_encoding::utf8_percent_encode(&deep, percent_encoding::NON_ALPHANUMERIC),
+    );
+    for concurrency in [1, 8] {
+        benchmark_requests(
+            &viewer,
+            count,
+            "remote public profile (deep page)",
+            &uri,
+            30,
+            concurrency,
+        )
+        .await?;
+    }
+    Ok(())
 }

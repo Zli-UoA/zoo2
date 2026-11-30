@@ -16,7 +16,8 @@ final class CallStore {
     private(set) var recoveryWaiters = 0
     private(set) var channel: Channel?
     private(set) var participants: [CallParticipant] = []
-    private(set) var activeChannelIDs: Set<String> = []
+    private var activeCallParticipantCounts: [String: Int] = [:]
+    var activeChannelIDs: Set<String> { Set(activeCallParticipantCounts.keys) }
     private var activeCallsGeneration = UUID()
     private var revokedChannelIDs: Set<String> = []
     private var withheldInvitations: [CallInvitation] = []
@@ -103,7 +104,12 @@ final class CallStore {
     }
 
     func hasActiveCall(in channelID: String) -> Bool {
-        activeChannelIDs.contains(channelID) || (ready && channel?.id == channelID)
+        participantCount(in: channelID) > 0
+    }
+
+    func participantCount(in channelID: String) -> Int {
+        if ready, channel?.id == channelID { return max(1, participants.count) }
+        return activeCallParticipantCounts[channelID] ?? 0
     }
 
     func isChannelRevoked(_ id: String) -> Bool { revokedChannelIDs.contains(id) }
@@ -123,7 +129,7 @@ final class CallStore {
     func revokeChannel(_ id: String) {
         revokedChannelIDs.insert(id)
         activeCallsGeneration = UUID()
-        activeChannelIDs.remove(id)
+        activeCallParticipantCounts[id] = nil
         if retryChannel?.id == id { retryChannel = nil }
         invitations.removeAll { $0.channel_id == id }
         outgoingInvitations.removeAll { $0.channel_id == id }
@@ -152,10 +158,12 @@ final class CallStore {
             let calls = try await client.activeCalls()
             try Task.checkCancellation()
             guard active, activeCallsGeneration == generation else { return }
-            activeChannelIDs = Set(calls.filter { $0.participant_count > 0 && !revokedChannelIDs.contains($0.channel_id) }.map(\.channel_id))
+            activeCallParticipantCounts = Dictionary(calls.filter {
+                $0.participant_count > 0 && !revokedChannelIDs.contains($0.channel_id)
+            }.map { ($0.channel_id, $0.participant_count) }, uniquingKeysWith: max)
         } catch {
             guard active, !Task.isCancelled, activeCallsGeneration == generation else { return }
-            activeChannelIDs = []
+            activeCallParticipantCounts = [:]
             if case ZooError.expiredSession = error { onExpiredSession?() }
         }
     }
@@ -656,7 +664,7 @@ final class CallStore {
         recovery?.cancel()
         active = false; finish(); invitations = []; outgoingInvitations = []; cancelledInvitationExpirations = [:]
         withheldInvitations = []
-        activeChannelIDs = []
+        activeCallParticipantCounts = [:]
         error = nil; showingCall = false
     }
 }

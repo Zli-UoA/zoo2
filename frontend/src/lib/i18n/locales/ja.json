@@ -1,4 +1,8 @@
 {
+  "tweetEmbed": {
+    "open": "ツイートを開く",
+    "unavailable": "ツイートの埋め込みを表示できませんでした。"
+  },
   "a11y": {
     "skipToContent": "本文へスキップ"
   },
@@ -386,6 +390,7 @@
     "archiveForChannel": "{{channel}}のアーカイブ済みスレッド",
     "untitled": "無題のスレッド",
     "targetTooOld": "このメッセージは古すぎて、ここまで読み込めませんでした",
+    "jumpToUnread": "未読へ移動",
     "unreadTooOld": "これより古い未読は読み込まれていません",
     "join": "参加する",
     "leave": "退出する",
@@ -992,6 +997,7 @@
     "postOptions": "投稿設定",
     "federationOn": "連合あり",
     "federationOff": "連合なし",
+    "federationPending": "ActivityPubの利用可否を確認できていません。配信をオフにすると投稿できます。",
     "localAudienceHint": {
       "public": "Zoo内のHome・ローカルタイムラインに表示します。外部には配送しません。",
       "unlisted": "ローカルタイムラインには載せず、自分のHomeに表示します。外部には配送しません。",
@@ -1971,13 +1977,11 @@
   "androidPhone": {
     "description": "個人用・共有回線のSIP電話とDM音声通話を、端末の通話機能と連携して利用できます。",
     "nativeCalls": "端末の通話機能との連携",
-    "nativeHelp": "着信時に通話通知を表示します。通知を許可すると、対応端末ではDM着信をバックグラウンドでも受け取れます。SIPの着信待ちと、FCMが使えない端末でのDMの着信待ちでは、Zooを前面に開いてください。応答・切断・音声出力は端末の通話機能と連携し、マイクの許可が必要です。",
     "minimizeCall": "最小化",
     "expandCall": "通話を開く",
     "floatCall": "フローティング表示",
     "pipUnavailable": "Androidの設定でピクチャーインピクチャーを確認してください。",
     "incomingScreenSettings": "着信時の全画面表示を設定",
-    "receiveDm": "DM通話の着信を受ける",
     "callError": "通話の準備または操作に失敗しました。マイク権限、端末の通話対応、ネットワークと回線設定を確認してください。",
     "speaker": "スピーカー",
     "waiting": "電話の着信を待ち受け中",

@@ -5,7 +5,7 @@ import kotlinx.serialization.json.*
 import io.ktor.http.encodeURLPathPart
 import zoo.*
 
-/** Authenticated gateway control; the WebView receives only WebRTC SDP/ICE. */
+/** Authenticated gateway control; the media engine handles WebRTC SDP/ICE. */
 internal class GatewayPhone(
     private val parent: CoroutineScope,
     private val request: suspend (String, String, Row?) -> JsonElement,
