@@ -73,6 +73,9 @@ android {
 
 dependencies {
     implementation(project(":"))
+    implementation("io.github.huarangmeng:latex-renderer:1.6.3")
+    implementation("dev.snipme:highlights:1.2.0")
+    runtimeOnly("io.github.huarangmeng:latex-fonts-katex:1.6.3")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
     implementation("androidx.work:work-runtime-ktx:2.10.1")

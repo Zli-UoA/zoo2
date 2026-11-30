@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -1280,6 +1281,124 @@ class AndroidSamplesTest {
             }
         }
         ui.runOnIdle { assertEquals(8, openPicker) }
+    }
+
+    @Test
+    fun entryReadsBlockBoundariesWithoutAddingVisualLines() {
+        val colors = AndroidColors(false)
+        ui.setContent {
+            EntryBody("hello\n> world\n[next](https://example.test/next)",
+                colors.foreground, entryTextSize, emptyMap(), mentionColors = colors)
+        }
+
+        val node = ui.onNodeWithText("hello\nworld\nnext", useUnmergedTree = true).assertExists()
+        val accessible = node.fetchSemanticsNode().config[SemanticsProperties.Text].single()
+        val link = accessible.getLinkAnnotations(0, accessible.length).single()
+        assertEquals("next", accessible.text.substring(link.start, link.end))
+
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertEquals(3, layout.lineCount)
+        assertEquals(accessible.length, layout.layoutInput.text.length)
+        assertEquals("next", layout.layoutInput.text.text.substring(link.start, link.end))
+    }
+
+    @Test
+    fun nestedBlockBoundariesStayInsideTheLastStyledParagraph() {
+        val colors = AndroidColors(false)
+        ui.setContent {
+            EntryBody("before\n> \\[x\\]\nafter", colors.foreground, entryTextSize,
+                emptyMap(), maxLines = 3, mentionColors = colors)
+        }
+        val node = ui.onNodeWithText("before\nx\nafter", useUnmergedTree = true).assertExists()
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertEquals(3, layout.lineCount)
+        assertEquals(false, layout.didOverflowHeight)
+    }
+
+    @Test
+    fun truncatedPostDrawsOnlyVisibleDecorations() {
+        val colors = AndroidColors(false)
+        ui.setContent {
+            Column {
+                for (suffix in listOf("> 引用\n> 次の行", "```sh\necho hello\n```", "@haru")) {
+                    EntryBody("1行目\n2行目\n3行目\n4行目\n$suffix",
+                        colors.foreground, entryTextSize, emptyMap(), maxLines = 3, mentionColors = colors)
+                }
+            }
+        }
+        capture("android-mfm-truncated")
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w360dp-h820dp-xhdpi")
+    fun capturesNativeMathInAPost() {
+        val body = """
+            # MFM と数式
+            本文の途中に \(x^ 2 + y_ i\) を入れられます。
+            > **引用**の1行目
+            > 2行目も同じ引用に含まれます。
+            > 3行目まで一本の線が続きます。
+            \[\frac{1}{2} + \sqrt[3]{8} + \underline{x} + \mathbb{R}\]
+            <center>行列の例</center>
+            \[A = \begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}\]
+            ```kotlin
+            val energy = mass * c * c
+            ```
+            ```python
+            def energy(mass, c):
+                return mass * c * c
+            ```
+        """.trimIndent()
+        val entry = TimelineItem("mfm-sample", "はる", body, "10:00",
+            canReact = true, canRepost = true,
+            postHeader = PostHeaderData("@haru", "11/28 10:00", PostAudience.Public, null, "zli.chat"))
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Home(listOf(entry), timeline = "home", showingSavedHead = true),
+                false, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        // Syntax highlighting runs off the main thread. Wait for the actual keyword color
+        // to appear in the screen before saving the capture.
+        ui.waitUntil(timeoutMillis = 5_000) {
+            ui.runOnIdle {
+                val view = ui.activity.findViewById<View>(android.R.id.content)
+                val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                try {
+                    view.draw(Canvas(bitmap))
+                    val pixels = IntArray(bitmap.width * bitmap.height)
+                    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                    pixels.any { it == 0xffa62635.toInt() }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        }
+        capture("android-mfm-native")
+        val bitmap = checkNotNull(android.graphics.BitmapFactory.decodeFile("build/reports/android-ui/android-mfm-native.png"))
+        try {
+            val quoteColor = AndroidColors(false).secondary.toArgb()
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            val longestQuoteLine = (0 until bitmap.width).maxOf { x ->
+                var run = 0
+                var longest = 0
+                for (y in 0 until bitmap.height) {
+                    run = if (pixels[y * bitmap.width + x] == quoteColor) run + 1 else 0
+                    longest = maxOf(longest, run)
+                }
+                longest
+            }
+            org.junit.Assert.assertTrue("The quote line should span three rows", longestQuoteLine >= 120)
+            org.junit.Assert.assertFalse("Valid formulae should not display parse errors", pixels.any {
+                android.graphics.Color.red(it) > 220 && android.graphics.Color.green(it) < 50 &&
+                    android.graphics.Color.blue(it) < 50
+            })
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     @Test
