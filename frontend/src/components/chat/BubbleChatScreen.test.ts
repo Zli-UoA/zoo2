@@ -18,6 +18,7 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("../../hooks/useBubbleChat", () => ({
+  MAX_BUBBLE_CHAT_LENGTH: 1000,
   useBubbleChat: () => ({
     entries: state.entries,
     content: state.content,
@@ -32,7 +33,7 @@ vi.mock("../../hooks/useCurrentUser", () => ({
 }));
 
 vi.mock("../../hooks/useRealtime", () => ({
-  useUsers: () => ({
+  useAllUsers: () => ({
     data: [
       {
         id: "user-me",

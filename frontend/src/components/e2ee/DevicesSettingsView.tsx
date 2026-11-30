@@ -258,7 +258,7 @@ export function DeviceSummary({
         {cleanup.length > 0 ? (
           // 削除を勧める理由を文字でも出す（背景の色だけで区別しない）。30 日の印があれば、7 日の印は
           // 重ねない。
-          <span className="flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-xs text-amber-800 dark:text-amber-300">
+          <span className="flex items-center gap-1 rounded border border-warning/40 bg-warning/10 px-1.5 py-0.5 text-xs text-warning-strong">
             <ClockIcon aria-hidden="true" className="size-3" />
             {cleanup.includes("stale")
               ? t("e2ee.devices.stale", { days: STALE_DEVICE_DAYS })
@@ -274,7 +274,7 @@ export function DeviceSummary({
           .filter(Boolean)
           .join(" · ")}
       </p>
-      <p className="font-mono text-[11px] text-muted-foreground" translate="no">
+      <p className="font-mono text-micro text-muted-foreground" translate="no">
         {device.deviceId}
       </p>
     </div>
@@ -392,7 +392,7 @@ function DeviceList({ state, handlers }: { state: Ready; handlers: DevicesSettin
             key={device.deviceId}
             className={cn(
               "flex items-start justify-between gap-3 p-3",
-              (cleanup.get(device.deviceId)?.length ?? 0) > 0 && "bg-amber-500/5",
+              (cleanup.get(device.deviceId)?.length ?? 0) > 0 && "bg-warning/5",
             )}
           >
             <div className="flex min-w-0 items-start gap-3">
@@ -716,17 +716,18 @@ export function AuthzSteps({
   after: boolean;
 }) {
   const { t } = useTranslation();
+  // キーを配列で回すと x18n が追えないので、訳文をリテラルキーから作る。
   const steps = after
-    ? (["e2ee.authz.disconnectAgain", "e2ee.authz.signOut"] as const)
-    : (["e2ee.authz.revokeSessions", "e2ee.authz.disconnect"] as const);
+    ? [t("e2ee.authz.disconnectAgain"), t("e2ee.authz.signOut")]
+    : [t("e2ee.authz.revokeSessions"), t("e2ee.authz.disconnect")];
   return (
     <div className="space-y-2 rounded-md border p-3">
       <p className="text-sm font-medium">
         {t(after ? "e2ee.authz.afterTitle" : "e2ee.authz.beforeTitle")}
       </p>
       <ol className="list-decimal space-y-1 pl-5 text-sm">
-        {steps.map((key) => (
-          <li key={key}>{t(key)}</li>
+        {steps.map((step, index) => (
+          <li key={index}>{step}</li>
         ))}
       </ol>
       <p className="text-xs text-muted-foreground">{t("e2ee.authz.note")}</p>

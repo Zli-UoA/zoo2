@@ -5907,17 +5907,20 @@ dependencies = [
  "anyhow",
  "emojis",
  "jiff",
+ "percent-encoding",
  "serde",
  "serde_json",
+ "url",
  "zoo-components",
 ]
 
 [[package]]
 name = "zoo2-desktop-tauri"
-version = "0.2.11"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "jiff",
+ "libc",
  "notify-rust",
  "reqwest 0.12.28",
  "serde",
@@ -5931,6 +5934,7 @@ dependencies = [
  "tokio",
  "url",
  "webkit2gtk",
+ "windows",
  "zoo2-client-core",
  "zoo2-client-types",
 ]

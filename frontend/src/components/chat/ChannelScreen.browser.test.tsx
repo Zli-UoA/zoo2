@@ -8,6 +8,8 @@ const state = vi.hoisted(() => ({
     data: [{ id: "cached", channel_name: "Cached channel", is_dm: false }],
     isLoading: false,
     isInitialSyncLoading: true,
+    isLoadingError: false,
+    isCrashed: false,
     isError: false,
   },
 }));
@@ -19,6 +21,7 @@ vi.mock("../../hooks/useCurrentUser", () => ({ useCurrentUser: () => ({ currentU
 vi.mock("../../hooks/useRealtime", () => ({
   useActiveChannels: () => state.query,
   useUsers: () => ({ data: [] }),
+  useAllUsers: () => ({ data: [] }),
   useChannelAccess: () => ({ members: [], canRead: true, isMembershipPending: false }),
 }));
 vi.mock("./ChannelHeader", () => ({
@@ -33,6 +36,8 @@ vi.mock("./messages/MessagePane", () => ({
 beforeEach(() => {
   state.query.data = [{ id: "cached", channel_name: "Cached channel", is_dm: false }];
   state.query.isInitialSyncLoading = true;
+  state.query.isLoadingError = false;
+  state.query.isCrashed = false;
 });
 
 it("waits for initial sync when the requested channel is absent from the cache", () => {
@@ -62,5 +67,14 @@ it("renders a cached channel while initial sync is still pending", () => {
   const { container } = render(<ChannelScreen channelId="cached" />);
   expect(screen.getByRole("heading", { name: "Cached channel" })).toBeTruthy();
   expect(screen.getByText("messages:cached")).toBeTruthy();
+  expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
+});
+
+it("shows the load error even while initial sync is still pending", () => {
+  state.query.data = [];
+  state.query.isInitialSyncLoading = true;
+  state.query.isLoadingError = true;
+  const { container } = render(<ChannelScreen channelId="missing" />);
+  expect(screen.getByText("channels.loadError")).toBeTruthy();
   expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
 });

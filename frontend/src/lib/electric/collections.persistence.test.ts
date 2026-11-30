@@ -10,6 +10,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { resolveConfig } from "../config";
 import { getCollections } from "./collections";
 import { CollectionsProvider } from "./collections-context";
+import { PinnedChannelsProvider, usePinnedChannels } from "../../hooks/usePinnedChannels";
 import {
   useActiveChannels,
   useChannelMembers,
@@ -35,10 +36,17 @@ it.each([true, false])(
     const user = { id: "dev-user", user_name: "alice", display_name: "Alice" };
     const channel = { id: message.channel_id, channel_name: "Saved channel", deleted_at: null };
     const membership = { user_id: user.id, channel_id: channel.id, joined_at: message.created_at };
+    const pin = {
+      ...membership,
+      position: 0,
+      created_at: message.created_at,
+      updated_at: message.created_at,
+    };
     const snapshots: Record<string, { key: string; value: Record<string, unknown> }[]> = {
-      users: [{ key: user.id, value: user }],
+      sharedUsers: [{ key: user.id, value: user }],
       channels: [{ key: channel.id, value: channel }],
       channel_user: [{ key: `${user.id}:${channel.id}`, value: membership }],
+      [`user_pinned_channels:${user.id}`]: [{ key: `${user.id}:${channel.id}`, value: pin }],
       [`messages:${channel.id}`]: [{ key: message.id, value: message }],
     };
     const cachedRows = (target: PersistedStorageTarget) => {
@@ -81,27 +89,38 @@ it.each([true, false])(
         channels: useActiveChannels(),
         users: useUsers(),
         members: useChannelMembers(message.channel_id),
+        pins: usePinnedChannels(),
       }),
       {
         wrapper: ({ children }: { children: ReactNode }) =>
-          createElement(CollectionsProvider, { value: bundle, children }),
+          createElement(CollectionsProvider, {
+            value: bundle,
+            children: createElement(PinnedChannelsProvider, { children }),
+          }),
       },
     );
     try {
-      // メッセージは on-demand (画面の範囲だけを subset snapshot で取る) で、`initialRender` は使えない。
-      // 永続化された行の再描画は、on-demand では、管理されたキャッシュ (managed target) 経由になり、このテストの
-      // 偽のアダプターでは再現できない。ブラウザーのテストで確認する (docs/offline-windowed-messages.md)。
+      // メッセージは on-demand (画面の範囲だけを subset snapshot で取る)。RC では on-demand も
+      // `initialRender` に対応するが、要求ごとの coverage はスキーマをまたぐため、この偽アダプターでは
+      // 再現できない。coverage の挙動はブラウザーのテストで確認する (docs/offline-windowed-messages.md)。
       expect(messages.config.syncMode).toBe("on-demand");
       await waitFor(
         () => {
-          for (const [name, query] of Object.entries(result.current)) {
-            if (name === "feed") continue;
-            expect(query.isPersistedReady).toBe(true);
+          for (const query of [
+            result.current.channels,
+            result.current.users,
+            result.current.members,
+          ]) {
+            // RC では保存済み行から ready になるのは network-first の締め切り (2 秒) のあと。
+            expect(query.isReady).toBe(cached);
             expect(query.isLoading).toBe(!cached);
           }
+          // 保存済み行から ready になっても、ネットワーク応答が無いので同期待ちは維持する。
           expect(result.current.channels.isInitialSyncLoading).toBe(true);
+          expect(result.current.pins.loading).toBe(!cached);
+          expect(result.current.pins.isPinned(channel.id)).toBe(cached);
         },
-        { timeout: 1_000 },
+        { timeout: 5_000 },
       );
     } finally {
       unmount();
@@ -110,6 +129,7 @@ it.each([true, false])(
         bundle.channels.cleanup(),
         bundle.users.cleanup(),
         bundle.channelUsers.cleanup(),
+        bundle.userPinnedChannels(user.id).cleanup(),
         bundle.reactions(message.channel_id).cleanup(),
       ]);
     }

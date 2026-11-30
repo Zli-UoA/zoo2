@@ -9,8 +9,12 @@ import zoo.*
 @OptIn(ExperimentalCoroutinesApi::class)
 class PhoneControllerTest {
     private class Fixture(val scope: CoroutineScope) {
+        private val scheduler = checkNotNull(scope.coroutineContext[TestCoroutineScheduler])
+        val heartbeatSentAt = mutableListOf<Long>()
         val requests = mutableListOf<String>()
         val commands = mutableListOf<String>()
+        val payloads = mutableListOf<Row>()
+        val bodies = mutableMapOf<String, Row?>()
         val events = mutableMapOf<String, (String, Row) -> Unit>()
         val closed = mutableListOf<String>()
         val native = mutableListOf<String>()
@@ -18,25 +22,37 @@ class PhoneControllerTest {
         var revision = "v1"
         var authorize = true
         var permission = true
-        var heartbeatTimeout = false
+        var heartbeatTimeouts = 0
+        var heartbeatStatus: Int? = null
+        var heartbeatDelay = 0L
         var signalTimeouts = 0
+        var sfuTimeout = false
         var streamTimeout = false
         var phoneStreamTimeout = false
         var pendingAccept: CompletableDeferred<JsonElement>? = null
         var beforeRead: CompletableDeferred<Unit>? = null
         var streamEvent: (suspend (String, Row) -> Unit)? = null
         var phoneEvent: (suspend (String, Row) -> Unit)? = null
+        var pendingAudio: CompletableDeferred<Unit>? = null
         var pendingPhoneCall: CompletableDeferred<Unit>? = null
         val phoneActions = mutableListOf<String>()
         val line = obj("id" to "home", "name" to "Home", "can_connect" to true, "can_manage" to true)
         val controller = PhoneController(scope, request = { path, method, body ->
             requests.add("$method $path")
+            bodies[path] = body
             when {
                 path == "/api/sip/lines" -> { beforeRead?.await(); obj("enabled" to true, "lines" to JsonArray(listOf(line))) }
                 path.endsWith("/connect") -> obj("data" to obj("revision" to revision, "session_id" to "phone-session", "peer_id" to "gateway-peer", "ice_servers" to JsonArray(emptyList())))
                 path.endsWith("/authorize") -> { check(authorize); obj("data" to obj("revision" to revision)) }
-                path.endsWith("/accept") -> pendingAccept?.await() ?: obj("data" to obj("channel_id" to "dm"))
-                path.endsWith("/call/heartbeat") && heartbeatTimeout -> { delay(20_000); obj() }
+                path.endsWith("/accept") -> pendingAccept?.await() ?: obj("ok" to true, "channel_id" to "dm")
+                path.endsWith("/call/heartbeat") -> {
+                    heartbeatSentAt.add(scheduler.currentTime)
+                    heartbeatStatus?.let { throw ApiException(it) }
+                    if (heartbeatTimeouts > 0) { heartbeatTimeouts--; delay(20_000) }
+                    delay(heartbeatDelay)
+                    obj()
+                }
+                path.contains("/call/sfu/") && sfuTimeout -> { delay(20_000); obj() }
                 path.endsWith("/call/signal") && signalTimeouts > 0 -> { signalTimeouts--; delay(20_000); obj() }
                 path.endsWith("/command") -> {
                     val action = body?.text("action").orEmpty(); phoneActions.add(action)
@@ -51,7 +67,7 @@ class PhoneControllerTest {
             events[kind] = callback
             object : PhoneMedia {
                 override suspend fun command(method: String, payload: Row) {
-                    commands.add(method)
+                    commands.add(method); payloads.add(payload)
                     if (kind == "sip" && method == "rtc.start" && payload["room_state"]?.jsonObject?.text("offerer_session_id") == payload.text("session_id")) callback("signal", obj("signal" to obj("type" to "offer", "sdp" to "v=0")))
                     if (kind == "sip" && method == "rtc.event" && payload["data"]?.jsonObject?.get("signal")?.jsonObject?.text("type") == "offer") callback("signal", obj("signal" to obj("type" to "answer", "sdp" to "v=0")))
                 }
@@ -59,10 +75,11 @@ class PhoneControllerTest {
             }
         }, telecom = object : PhoneTelecom {
             override suspend fun outgoing(call: PhoneCall) { native.add("outgoing:${call.kind}") }
+            override suspend fun startAudio(id: String) { pendingAudio?.await() }
             override fun incoming(call: PhoneCall) { native.add("incoming:${call.kind}") }
             override fun ended(id: String) { native.add("end:$id") }
             override fun speaker(id: String, enabled: Boolean) { native.add("speaker:$enabled") }
-        }, prepare = { check(permission) }, waiting = { native.add("waiting:$it") }, uuid = { "id-${++number}" })
+        }, prepare = { check(permission) }, waiting = { native.add("waiting:$it") }, uuid = { "id-${++number}" }, heartbeatClock = scheduler.timeSource)
         fun invitation() = obj("id" to "invite", "channel_id" to "dm", "invitee_id" to "alice", "inviter_name" to "Bob", "status" to "pending", "expires_at" to "2030-01-01T00:00:30Z")
     }
     @Test fun registrationDoesNotPlaceANativeCallAndExplicitDialRechecksMembership() = runTest {
@@ -97,7 +114,7 @@ class PhoneControllerTest {
     }
     @Test fun permissionsAreRequiredBeforeCreatingAMediaEngine() = runTest {
         val f = Fixture(backgroundScope); f.permission = false; f.controller.refresh(); runCurrent(); f.controller.connectSip("home"); runCurrent()
-        assertTrue(f.events.isEmpty()); assertEquals("offline", f.controller.registration.status); assertTrue(f.controller.error)
+        assertTrue(f.events.isEmpty()); assertEquals("offline", f.controller.registration.status); assertEquals("home", f.controller.sipConnectionError)
         f.controller.close()
     }
     @Test fun inviteRemovalDuringAcceptDoesNotCancelTheAcceptedCall() = runTest {
@@ -107,13 +124,55 @@ class PhoneControllerTest {
         f.pendingAccept = CompletableDeferred(); f.controller.answer(); runCurrent()
         f.controller.invites(emptyList(), "alice", 1893456000100)
         assertNotNull(f.controller.call)
-        f.pendingAccept!!.complete(obj("data" to obj("channel_id" to "dm"))); runCurrent()
-        assertEquals("dialing", f.controller.call?.status); assertNotNull(f.streamEvent)
+        f.pendingAccept!!.complete(obj("ok" to true, "channel_id" to "dm")); runCurrent()
+        assertEquals("connecting", f.controller.call?.status); assertNotNull(f.streamEvent)
         f.streamEvent!!("room_state", obj("ice_servers" to JsonArray(emptyList()))); runCurrent()
         assertTrue("rtc.start" in f.commands)
         f.events.getValue("dm")("connected", obj()); assertEquals("active", f.controller.call?.status)
         f.controller.close(); runCurrent(); assertNull(f.controller.call); assertTrue("dm" in f.closed)
     }
+    @Test fun unsuccessfulOrMismatchedInviteAcceptanceDoesNotJoinDm() = runTest {
+        val responses = listOf(
+            Result.success(obj("data" to obj("channel_id" to "dm"))),
+            Result.success(obj("ok" to false, "channel_id" to "dm")),
+            Result.success(obj("ok" to true, "channel_id" to "other-dm")),
+            Result.success(obj("ok" to true)),
+            Result.failure(ApiException(404)),
+            Result.failure(ApiException(409)),
+        )
+        for (response in responses) {
+            val f = Fixture(backgroundScope)
+            f.controller.restoreDmWaiting()
+            f.controller.invites(listOf(f.invitation()), "alice", 1893456000000)
+            val accept = CompletableDeferred<JsonElement>()
+            response.fold({ accept.complete(it) }, { accept.completeExceptionally(it) })
+            f.pendingAccept = accept
+
+            f.controller.answer()
+            runCurrent()
+
+            assertTrue(f.requests.contains("POST /api/call-invites/invite/accept"))
+            assertNull(f.streamEvent)
+            assertNull(f.controller.call)
+            assertTrue(f.controller.error)
+            f.controller.close()
+        }
+    }
+
+    @Test fun preferredInviteWaitsWhileAnUnrelatedInviteSyncsFirst() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.restoreDmWaiting()
+        val first = f.invitation()
+        val selected = obj("id" to "selected", "channel_id" to "selected-dm",
+            "invitee_id" to "alice", "inviter_name" to "Carol", "status" to "pending",
+            "expires_at" to "2030-01-01T00:00:30Z")
+        f.controller.invites(listOf(first), "alice", 1893456000000, preferredInviteId = "selected")
+        assertNull(f.controller.call)
+        f.controller.invites(listOf(first, selected), "alice", 1893456000000, preferredInviteId = "selected")
+        assertEquals("selected-dm", f.controller.call?.target)
+        f.controller.close()
+    }
+
     @Test fun expiredForeignAndDuplicateInvitesNeverCreateAdditionalNativeCalls() = runTest {
         val f = Fixture(backgroundScope); f.controller.receiveDmCalls(true); runCurrent()
         f.controller.invites(listOf(f.invitation()), "bob", 1893456000000); assertNull(f.controller.call)
@@ -134,6 +193,61 @@ class PhoneControllerTest {
         assertEquals(listOf("outgoing:dm"), f.native); assertNotNull(f.streamEvent); assertTrue(f.commands.isEmpty())
         advanceTimeBy(45_001); runCurrent(); assertNull(f.controller.call)
         assertTrue(f.requests.any { it.endsWith("/call/leave") }); f.controller.close()
+    }
+    @Test fun outgoingDmDoesNotJoinUntilNativeAudioIsReady() = runTest {
+        val f = Fixture(backgroundScope)
+        val ready = CompletableDeferred<Unit>()
+        f.pendingAudio = ready
+        f.controller.callDm("dm", "Bob"); runCurrent()
+        assertEquals(listOf("outgoing:dm"), f.native)
+        assertNull(f.streamEvent)
+        ready.complete(Unit); runCurrent()
+        assertNotNull(f.streamEvent)
+    }
+
+    @Test fun failedAudioStartupDoesNotAcceptIncomingInvite() = runTest {
+        val f = Fixture(backgroundScope)
+        val ready = CompletableDeferred<Unit>()
+        f.pendingAudio = ready
+        f.controller.receiveDmCalls(true); runCurrent()
+        f.controller.invites(listOf(f.invitation()), "alice", 1893456000000)
+        f.controller.answer(); runCurrent()
+        assertFalse(f.requests.any { it.endsWith("/accept") })
+        ready.completeExceptionally(IllegalStateException("Foreground microphone unavailable")); runCurrent()
+        assertFalse(f.requests.any { it.endsWith("/accept") })
+        assertTrue(f.requests.any { it.endsWith("/decline") })
+        assertNull(f.controller.call)
+        assertTrue(f.controller.error)
+    }
+
+    @Test fun sfuRequestsAreRelayedOnlyForAllowedOperationsWithTheCallSession() = runTest {
+        val f = Fixture(backgroundScope); f.controller.callDm("dm", "Bob"); runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(emptyList()))); runCurrent()
+        // The engine cannot pick another session or call an arbitrary API.
+        f.events["dm"]!!("sfu_request", obj("id" to 1, "op" to "join", "body" to obj("cloudflare_only" to true, "session_id" to "someone-else"))); runCurrent()
+        val joinBody = f.bodies["/api/channels/dm/call/sfu/join"]
+        // The call id takes id-1; the call session is id-2.
+        assertEquals("id-2", joinBody?.text("session_id"))
+        assertEquals(true, joinBody?.flag("cloudflare_only"))
+        assertEquals("rtc.sfu.reply", f.commands.last())
+        assertEquals(true, f.payloads.last().flag("ok"))
+        f.events["dm"]!!("sfu_request", obj("id" to 2, "op" to "../../admin", "body" to obj())); runCurrent()
+        assertFalse(f.requests.any { it.contains("admin") })
+        assertEquals(false, f.payloads.last().flag("ok"))
+        f.controller.close()
+    }
+    @Test fun timedOutSfuRequestsAreRepliedAsFailures() = runTest {
+        val f = Fixture(backgroundScope); f.controller.callDm("dm", "Bob"); runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(emptyList()))); runCurrent()
+        f.sfuTimeout = true
+        f.events["dm"]!!("sfu_request", obj("id" to 3, "op" to "cf/pull", "body" to obj("track_ids" to JsonArray(emptyList())))); runCurrent()
+        assertNotEquals("rtc.sfu.reply", f.commands.last())
+        advanceTimeBy(15_001); runCurrent()
+        assertEquals("rtc.sfu.reply", f.commands.last())
+        assertEquals(false, f.payloads.last().flag("ok"))
+        // 要求の失敗だけで、通話は続く。
+        assertNotNull(f.controller.call)
+        f.controller.close()
     }
     @Test fun earlySignalsAreBufferedUntilTheInitialRoomState() = runTest {
         val f = Fixture(backgroundScope); f.controller.callDm("dm", "Bob"); runCurrent()
@@ -179,16 +293,89 @@ class PhoneControllerTest {
         f.controller.answer(); runCurrent(); f.controller.hangup(); runCurrent()
         val second=JsonObject(f.invitation() + ("id" to JsonPrimitive("next-invite")))
         f.controller.invites(listOf(second),"alice",1893456000000)
-        first.complete(obj("data" to obj("channel_id" to "dm"))); runCurrent()
+        first.complete(obj("ok" to true, "channel_id" to "dm")); runCurrent()
         assertEquals("incoming",f.controller.call?.status)
         f.pendingAccept=null; f.controller.answer(); runCurrent()
         assertTrue(f.requests.any {it.endsWith("/next-invite/accept")})
-        assertEquals("dialing",f.controller.call?.status); f.controller.close()
+        assertEquals("connecting",f.controller.call?.status); f.controller.close()
     }
-    @Test fun heartbeatTimeoutClosesMediaAndShowsAnError() = runTest {
+    @Test fun queuedMuteDoesNotSendStateAfterHangup() = runTest {
+        val f = Fixture(backgroundScope); f.controller.callDm("dm", "Bob"); runCurrent()
+        f.streamEvent!!("room_state", obj()); f.events.getValue("dm")("connected", obj())
+
+        f.controller.mute(true)
+        f.controller.hangup()
+        runCurrent()
+
+        assertTrue(f.requests.any { it.endsWith("/call/leave") })
+        assertFalse(f.requests.any { it.endsWith("/call/state") })
+        f.controller.close()
+    }
+    @Test fun acceptedDmThatNeverConnectsStillTimesOut() = runTest {
+        val f = Fixture(backgroundScope); f.controller.receiveDmCalls(true); runCurrent()
+        f.controller.invites(listOf(f.invitation()), "alice", 1893456000000)
+        f.controller.answer(); runCurrent()
+        assertEquals("connecting", f.controller.call?.status)
+        advanceTimeBy(45_001); runCurrent()
+        assertNull(f.controller.call)
+        assertTrue(f.requests.any { it.endsWith("/call/leave") })
+        f.controller.close()
+    }
+    @Test fun heartbeatResponsesTakingSixSecondsKeepTheCallActive() = runTest {
+        val f = Fixture(backgroundScope); f.controller.callDm("dm", "Bob"); runCurrent()
+        f.streamEvent!!("room_state", obj()); f.events.getValue("dm")("connected", obj())
+        f.heartbeatDelay = 6_000
+        advanceTimeBy(48_001); runCurrent()
+        assertEquals(listOf(10_000L, 20_000L, 30_000L, 40_000L), f.heartbeatSentAt)
+        assertEquals("active", f.controller.call?.status)
+        assertFalse(f.controller.error)
+        f.controller.close()
+    }
+    @Test fun delayedHeartbeatResponseDoesNotPushRetryPastTheLease() = runTest {
+        val f = Fixture(backgroundScope); f.controller.callDm("dm", "Bob"); runCurrent()
+        f.streamEvent!!("room_state", obj()); f.events.getValue("dm")("connected", obj())
+        f.heartbeatDelay = 4_500
+        advanceTimeBy(14_501); runCurrent()
+        assertEquals(listOf(10_000L), f.heartbeatSentAt)
+
+        f.heartbeatDelay = 0
+        f.heartbeatTimeouts = 1
+        advanceTimeBy(21_500); runCurrent()
+        assertEquals(listOf(10_000L, 20_000L, 36_000L), f.heartbeatSentAt)
+        assertEquals("active", f.controller.call?.status)
+        assertFalse(f.controller.error)
+        f.controller.close()
+    }
+    @Test fun transientHeartbeatTimeoutKeepsMediaAndResumesNormalCadence() = runTest {
+        val f = Fixture(backgroundScope); f.controller.callDm("dm", "Bob"); runCurrent()
+        f.streamEvent!!("room_state", obj()); f.events.getValue("dm")("connected", obj())
+        f.heartbeatTimeouts = 1
+        advanceTimeBy(26_001); runCurrent()
+        assertEquals(2, f.requests.count { it.endsWith("/call/heartbeat") })
+        assertEquals("active", f.controller.call?.status)
+        assertFalse(f.controller.error)
+        assertFalse("dm" in f.closed)
+        advanceTimeBy(9_998); runCurrent()
+        assertEquals(2, f.requests.count { it.endsWith("/call/heartbeat") })
+        advanceTimeBy(2); runCurrent()
+        assertEquals(3, f.requests.count { it.endsWith("/call/heartbeat") })
+        f.controller.close()
+    }
+    @Test fun missingCallSessionEndsWithoutRetryingHeartbeat() = runTest {
+        val f = Fixture(backgroundScope); f.controller.callDm("dm", "Bob"); runCurrent()
+        f.streamEvent!!("room_state", obj()); f.events.getValue("dm")("connected", obj())
+        f.heartbeatStatus = 404
+        advanceTimeBy(12_001); runCurrent()
+        assertEquals(1, f.requests.count { it.endsWith("/call/heartbeat") })
+        assertNull(f.controller.call)
+        assertTrue(f.controller.error)
+        f.controller.close()
+    }
+    @Test fun heartbeatDeadlineClosesMediaAndShowsAnError() = runTest {
         val f=Fixture(backgroundScope); f.controller.callDm("dm","Bob"); runCurrent()
         f.streamEvent!!("room_state",obj()); f.events.getValue("dm")("connected",obj())
-        f.heartbeatTimeout=true; advanceTimeBy(25_001); runCurrent()
+        f.heartbeatTimeouts = 3; advanceTimeBy(29_001); runCurrent()
+        assertEquals(2, f.requests.count { it.endsWith("/call/heartbeat") })
         assertNull(f.controller.call); assertTrue(f.controller.error); assertTrue("dm" in f.closed)
         f.controller.close()
     }
@@ -212,7 +399,7 @@ class PhoneControllerTest {
         val f=Fixture(backgroundScope); f.phoneStreamTimeout=true
         f.controller.refresh(); runCurrent(); f.controller.connectSip("home"); runCurrent()
         advanceTimeBy(2); runCurrent()
-        assertEquals("offline",f.controller.registration.status); assertTrue(f.controller.error)
+        assertEquals("offline",f.controller.registration.status); assertEquals("home",f.controller.sipConnectionError)
         f.controller.close()
     }
 

@@ -5,12 +5,13 @@ import type { UserRow } from "../../../lib/electric/types";
 import type { RecipientSummary, UndeliverableReason } from "../../../lib/e2ee/store/megolm";
 import { userLabel } from "../memberCandidates";
 
-const REASON_KEYS = {
-  notSetUp: "e2ee.undeliverable.notSetUp",
-  invalidKeys: "e2ee.undeliverable.invalidKeys",
-  needsReverification: "e2ee.undeliverable.needsReverification",
-  pinPending: "e2ee.undeliverable.pinPending",
-  blocked: "e2ee.undeliverable.blocked",
+// 辞書のキーは `e2ee.undeliverable.` + 接尾辞。x18n が前方一致で追えるようにする。
+const REASON_SUFFIXES = {
+  notSetUp: "notSetUp",
+  invalidKeys: "invalidKeys",
+  needsReverification: "needsReverification",
+  pinPending: "pinPending",
+  blocked: "blocked",
 } as const satisfies Record<UndeliverableReason, string>;
 
 /**
@@ -47,7 +48,7 @@ export function EncryptionRecipientsNotice({
         </p>
       ) : null}
       {summary.undeliverable.length > 0 ? (
-        <div className="flex flex-col gap-0.5 text-amber-800 dark:text-amber-300">
+        <div className="flex flex-col gap-0.5 text-warning-strong">
           <p className="flex items-center gap-1.5 font-medium">
             <ShieldAlertIcon className="size-3.5 shrink-0" aria-hidden="true" />
             {t("e2ee.undeliverable.title")}
@@ -55,7 +56,9 @@ export function EncryptionRecipientsNotice({
           <ul className="ml-5 list-disc">
             {summary.undeliverable.map((entry) => (
               <li key={entry.userId}>
-                {t(REASON_KEYS[entry.reason], { name: name(entry.userId) })}
+                {t(`e2ee.undeliverable.${REASON_SUFFIXES[entry.reason]}`, {
+                  name: name(entry.userId),
+                })}
               </li>
             ))}
           </ul>

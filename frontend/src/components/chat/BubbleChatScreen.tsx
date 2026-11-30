@@ -3,22 +3,27 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { cn } from "cn";
 
-import { useBubbleChat } from "../../hooks/useBubbleChat";
+import { MAX_BUBBLE_CHAT_LENGTH, useBubbleChat } from "../../hooks/useBubbleChat";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
-import { useUsers } from "../../hooks/useRealtime";
+import { useMunhwaoInputFilter } from "../../hooks/useMunhwaoInputFilter";
+import { useAllUsers } from "../../hooks/useRealtime";
 import { useMediaQuery } from "../layout/useMediaQuery";
 import { AppAvatar } from "./AppIdentity";
-import { ComposerField, composerTextareaClassName } from "./messages/ComposerField";
-import { useAutosizeTextarea } from "../../hooks/useAutosizeTextarea";
+import { ComposerField } from "./messages/ComposerField";
 import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
 import { ScrollArea } from "../ui/scroll-area";
 import { Textarea } from "../ui/textarea";
 import { PaneHeader, ScreenHeader } from "../layout/PaneHeader";
 
-const MAX_INPUT_HEIGHT = 180;
 export const FADE_DURATION_MS = 3000;
 export const POP_DURATION_MS = FADE_DURATION_MS;
+
+// ComposerField と同じ入力欄スタイルを、静的クラスとしてここでも保持する。
+const COMPOSER_TEXTAREA_CLASS =
+  "min-w-0 flex-1 resize-none rounded-none border-0 text-base leading-6 shadow-none focus-visible:ring-0 md:text-sm";
+const COMPOSER_TEXTAREA_FIT_EMPTY = "field-sizing-fixed overflow-y-hidden";
+const COMPOSER_TEXTAREA_FIT_CONTENT = "field-sizing-content overflow-y-auto";
 
 interface DisplayedOtherEntry {
   userId: string;
@@ -52,7 +57,7 @@ export function BubbleChatScreen() {
   const { t } = useTranslation();
   const { entries, content, isSharing, setContent, clearContent } = useBubbleChat(true);
   const { currentUserId } = useCurrentUser();
-  const usersQuery = useUsers();
+  const usersQuery = useAllUsers();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
   const isDesktop = useMediaQuery("(min-width: 768px)");
@@ -181,26 +186,6 @@ export function BubbleChatScreen() {
     return list;
   }, [currentUserId, me, otherEntries, hasOwnBubble, fadingBubble, t]);
 
-  const triggerBubbleFade = useCallback(() => {
-    if (fadeTimerRef.current) {
-      clearTimeout(fadeTimerRef.current);
-      fadeTimerRef.current = null;
-    }
-    const current = content.trim();
-    if (current.length > 0) {
-      setContent("");
-      setFadingBubble({ content: current, id: Date.now() });
-      fadeTimerRef.current = setTimeout(() => {
-        fadeTimerRef.current = null;
-        setFadingBubble(null);
-        clearContent();
-      }, FADE_DURATION_MS);
-    } else {
-      clearContent();
-      setFadingBubble(null);
-    }
-  }, [content, setContent, clearContent]);
-
   const handleContentChange = useCallback(
     (value: string) => {
       if (fadeTimerRef.current) {
@@ -213,7 +198,43 @@ export function BubbleChatScreen() {
     [setContent],
   );
 
-  useAutosizeTextarea(textareaRef, content, MAX_INPUT_HEIGHT);
+  const { filterInput, resetBypassed } = useMunhwaoInputFilter(textareaRef, {
+    maxLength: MAX_BUBBLE_CHAT_LENGTH,
+    onRestore: handleContentChange,
+  });
+
+  const triggerBubbleFade = useCallback(() => {
+    if (fadeTimerRef.current) {
+      clearTimeout(fadeTimerRef.current);
+      fadeTimerRef.current = null;
+    }
+    const current = content.trim();
+    resetBypassed();
+    if (current.length > 0) {
+      setContent("");
+      setFadingBubble({ content: current, id: Date.now() });
+      fadeTimerRef.current = setTimeout(() => {
+        fadeTimerRef.current = null;
+        setFadingBubble(null);
+        clearContent();
+      }, FADE_DURATION_MS);
+    } else {
+      clearContent();
+      setFadingBubble(null);
+    }
+  }, [content, setContent, clearContent, resetBypassed]);
+
+  const handleTextareaChange = useCallback(
+    (element: HTMLTextAreaElement, isComposing: boolean, finalize = false) => {
+      if (isComposing) {
+        handleContentChange(element.value);
+        return;
+      }
+      const filtered = filterInput(element.value, element.selectionStart, { finalize });
+      handleContentChange(filtered.value);
+    },
+    [filterInput, handleContentChange],
+  );
 
   const participantsListContent = (
     <ul className="flex flex-col gap-1 p-2">
@@ -232,25 +253,23 @@ export function BubbleChatScreen() {
             <div className="flex items-center gap-1.5">
               <span className="truncate text-xs font-semibold">{p.displayName}</span>
               {p.isSelf ? (
-                <span className="shrink-0 rounded bg-muted px-1.5 py-0.2 text-[10px] font-medium text-muted-foreground">
+                <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
                   {t("bubbleChat.you")}
                 </span>
               ) : null}
             </div>
             {p.userName ? (
-              <span className="block truncate text-[11px] text-muted-foreground">
-                @{p.userName}
-              </span>
+              <span className="block truncate text-micro text-muted-foreground">@{p.userName}</span>
             ) : null}
           </div>
           <div className="shrink-0">
             {p.isTyping ? (
-              <span className="inline-flex items-center gap-1 rounded-full bg-brand-muted px-2 py-0.5 text-[10px] font-medium text-brand-muted-foreground">
+              <span className="inline-flex items-center gap-1 rounded-full bg-brand-muted px-2 py-0.5 text-2xs font-medium text-brand-muted-foreground">
                 <span className="size-1.5 animate-pulse rounded-full bg-brand motion-reduce:animate-none" />
                 {t("bubbleChat.typing")}
               </span>
             ) : (
-              <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
+              <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-2xs text-muted-foreground">
                 {t("bubbleChat.active")}
               </span>
             )}
@@ -273,7 +292,6 @@ export function BubbleChatScreen() {
             size="sm"
             aria-label={`${t("bubbleChat.participants")} ${participants.length}`}
             title={t("bubbleChat.participantsTitle", { count: participants.length })}
-            className="gap-1.5"
             onClick={() => setIsParticipantsOpen((prev) => !prev)}
           >
             <UsersIcon className="size-4" aria-hidden="true" />
@@ -373,14 +391,23 @@ export function BubbleChatScreen() {
                   value={content}
                   placeholder={t("bubbleChat.placeholder")}
                   aria-label={t("bubbleChat.inputLabel")}
-                  className={`${composerTextareaClassName} min-h-9 px-2 py-1.5`}
+                  className={`${COMPOSER_TEXTAREA_CLASS} ${content.length === 0 ? COMPOSER_TEXTAREA_FIT_EMPTY : COMPOSER_TEXTAREA_FIT_CONTENT} max-h-[180px] min-h-11 px-2 py-2.5`}
                   onCompositionStart={() => {
                     composingRef.current = true;
                   }}
-                  onCompositionEnd={() => {
+                  onCompositionEnd={(event) => {
                     composingRef.current = false;
+                    handleTextareaChange(event.currentTarget, false);
                   }}
-                  onChange={(event) => handleContentChange(event.currentTarget.value)}
+                  onChange={(event) => {
+                    const native = event.nativeEvent as Partial<InputEvent>;
+                    const isComposing = composingRef.current || Boolean(native.isComposing);
+                    handleTextareaChange(
+                      event.currentTarget,
+                      isComposing,
+                      native.inputType === "insertFromPaste",
+                    );
+                  }}
                   onKeyDown={(event) => {
                     if (
                       composingRef.current ||
@@ -407,7 +434,7 @@ export function BubbleChatScreen() {
                 <Button
                   type="button"
                   size="icon-lg"
-                  className="mb-1 size-11! md:size-9!"
+                  className="size-11!"
                   disabled={content.trim().length === 0}
                   aria-label={t("bubbleChat.clear")}
                   title={t("bubbleChat.clear")}
@@ -417,7 +444,7 @@ export function BubbleChatScreen() {
                 </Button>
               </ComposerField>
               {!isTouch ? (
-                <p className="mt-1.5 px-1 text-[11px] text-muted-foreground">
+                <p className="mt-1.5 px-1 text-micro text-muted-foreground">
                   {t("bubbleChat.hint")}
                 </p>
               ) : null}

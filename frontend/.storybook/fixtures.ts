@@ -6,6 +6,7 @@ import type {
   AttachmentRow,
   ChannelRow,
   ChannelLeaveRow,
+  ChannelNotificationSettingRow,
   ChannelUserRow,
   MessageReactionRow,
   MessageRow,
@@ -20,6 +21,7 @@ export interface StoryCollectionsInput {
   users?: UserRow[];
   channels?: ChannelRow[];
   channelUsers?: ChannelUserRow[];
+  channelNotificationSettings?: ChannelNotificationSettingRow[];
   channelLeaves?: ChannelLeaveRow[];
   callInvites?: CallInviteRow[];
   messages?: MessageRow[];
@@ -42,13 +44,17 @@ function rowsCollection<Row extends object>(
   getKey: (row: Row) => string,
   rows: Row[],
 ) {
-  return createCollection(
+  const collection = createCollection(
     localOnlyCollectionOptions<Row>({
       id: collectionId(label),
       getKey,
       initialData: rows,
     }),
   );
+  // Storybook には Electric の stream が無い。初回同期の待機を即解決して、
+  // 公開プレビューとストーリーテストの両方で「既読にする」等操作を有効にする。
+  Object.assign(collection.utils, { awaitMatch: async () => true });
+  return collection;
 }
 
 function groupBy<Row>(rows: Row[], key: (row: Row) => string): Map<string, Row[]> {
@@ -86,6 +92,7 @@ export function createStoryCollections(input: StoryCollectionsInput = {}): Colle
 
   const channels = rowsCollection<ChannelRow>("channels", (row) => row.id, input.channels ?? []);
   const users = rowsCollection<UserRow>("users", (row) => row.id, input.users ?? []);
+  const allUsers = rowsCollection<UserRow>("allUsers", (row) => row.id, input.users ?? []);
   const channelUsers = rowsCollection<ChannelUserRow>(
     "channelUsers",
     (row) => `${row.user_id}:${row.channel_id}`,
@@ -134,6 +141,11 @@ export function createStoryCollections(input: StoryCollectionsInput = {}): Colle
 
   const notificationsByUser = groupBy(input.notifications ?? [], (row) => row.user_id);
   const notificationCache = new Map<string, ReturnType<typeof createStoryNotificationCollection>>();
+  const settingsByUser = groupBy(input.channelNotificationSettings ?? [], (row) => row.user_id);
+  const notificationSettingsCache = new Map<
+    string,
+    ReturnType<typeof createStoryNotificationSettingsCollection>
+  >();
   const callInviteCache = new Map<string, ReturnType<typeof rowsCollection<CallInviteRow>>>();
   for (const userId of new Set((input.notifications ?? []).map((row) => row.user_id))) {
     notificationCache.set(
@@ -146,7 +158,16 @@ export function createStoryCollections(input: StoryCollectionsInput = {}): Colle
     config,
     channels,
     users,
+    allUsers,
     channelUsers,
+    channelNotificationSettings: (userId: string) => {
+      let collection = notificationSettingsCache.get(userId);
+      if (!collection) {
+        collection = createStoryNotificationSettingsCollection(settingsByUser.get(userId) ?? []);
+        notificationSettingsCache.set(userId, collection);
+      }
+      return collection as unknown as ReturnType<CollectionsBundle["channelNotificationSettings"]>;
+    },
     // ユーザーごとに同じコレクションを返す（`useCallInvites` が購読する）。
     callInvites: (userId: string) => {
       let collection = callInviteCache.get(userId);
@@ -219,6 +240,14 @@ function createStoryReactionCollection(rows: MessageReactionRow[]) {
 
 function createStoryNotificationCollection(rows: NotificationRow[]) {
   return rowsCollection<NotificationRow>("notifications", (row) => row.id, rows);
+}
+
+function createStoryNotificationSettingsCollection(rows: ChannelNotificationSettingRow[]) {
+  return rowsCollection<ChannelNotificationSettingRow>(
+    "channelNotificationSettings",
+    (row) => `${row.user_id}:${row.channel_id}`,
+    rows,
+  );
 }
 
 function createStoryChannelLeaveCollection(rows: ChannelLeaveRow[]) {
@@ -372,18 +401,54 @@ export const storyChannelUsers: ChannelUserRow[] = [
     channel_id: "00000000-0000-4000-8000-000000000001",
     joined_at: timestamp(1, 0),
   },
-  { user_id: "user-alice", channel_id: "channel-design", joined_at: timestamp(1, 0) },
-  { user_id: "user-carol", channel_id: "channel-design", joined_at: timestamp(1, 0) },
-  { user_id: "user-dave", channel_id: "channel-design", joined_at: timestamp(1, 0) },
-  { user_id: "user-alice", channel_id: "channel-secret", joined_at: timestamp(1, 0) },
-  { user_id: "user-bob", channel_id: "channel-secret", joined_at: timestamp(1, 0) },
+  {
+    user_id: "user-alice",
+    channel_id: "channel-design",
+    joined_at: timestamp(1, 0),
+  },
+  {
+    user_id: "user-carol",
+    channel_id: "channel-design",
+    joined_at: timestamp(1, 0),
+  },
+  {
+    user_id: "user-dave",
+    channel_id: "channel-design",
+    joined_at: timestamp(1, 0),
+  },
+  {
+    user_id: "user-alice",
+    channel_id: "channel-secret",
+    joined_at: timestamp(1, 0),
+  },
+  {
+    user_id: "user-bob",
+    channel_id: "channel-secret",
+    joined_at: timestamp(1, 0),
+  },
   {
     user_id: "user-admin",
     channel_id: "00000000-0000-4000-8000-000000000001",
     joined_at: timestamp(1, 0),
   },
-  { user_id: "user-admin", channel_id: "channel-archive", joined_at: timestamp(1, 0) },
+  {
+    user_id: "user-admin",
+    channel_id: "channel-archive",
+    joined_at: timestamp(1, 0),
+  },
 ];
+
+/**
+ * 本人の通知設定だけを配信する Shape（`user_channel_notification_settings`）の fixture。
+ * メンバー一覧（channel_user）には設定列がない。既定では全チャンネル「メンションのみ」。
+ */
+export const storyChannelNotificationSettings: ChannelNotificationSettingRow[] = storyChannels.map(
+  (channel) => ({
+    user_id: "user-alice",
+    channel_id: channel.id,
+    notification_level: "mentions",
+  }),
+);
 
 export const storyMessages: MessageRow[] = [
   {
@@ -562,6 +627,7 @@ export const storyCollections = {
   users: storyUsers,
   channels: storyChannels,
   channelUsers: storyChannelUsers,
+  channelNotificationSettings: storyChannelNotificationSettings,
   messages: storyMessages,
   reactions: storyReactions,
   notifications: storyNotifications,
@@ -590,6 +656,13 @@ export const storyDmMembers: ChannelUserRow[] = storyDmChannels.flatMap((channel
     user_id: user.id,
     joined_at: channel.created_at,
   })),
+);
+export const storyDmNotificationSettings: ChannelNotificationSettingRow[] = storyDmChannels.map(
+  (channel) => ({
+    user_id: "user-alice",
+    channel_id: channel.id,
+    notification_level: "mentions",
+  }),
 );
 export const storyDmNotifications: NotificationRow[] = storyDmChannels.map((channel, index) => ({
   ...storyNotifications[0],

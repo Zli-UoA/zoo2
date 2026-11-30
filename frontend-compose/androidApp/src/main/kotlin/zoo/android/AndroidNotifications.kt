@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.net.Uri
 import android.graphics.Bitmap
+import android.os.Bundle
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.*
@@ -27,6 +30,9 @@ internal class AndroidNotifications(
     private val errors = mutableMapOf<String, String>()
     private val avatars = linkedMapOf<String, Bitmap>()
     private val avatarJobs = mutableMapOf<String, Job>()
+    private val pictures = linkedMapOf<String, Bitmap?>()
+    private val pendingPictures = linkedSetOf<String>()
+    private val pictureJobs = mutableMapOf<String, Job>()
     private val avatarSlots = Semaphore(2)
     private var closed = false
     private val actions = NotificationActions(
@@ -42,6 +48,10 @@ internal class AndroidNotifications(
         dismiss = { dismiss(it) },
     )
     private val observer: Job
+    private val pictureAccessObserver: Job
+    private val pictureVersions = mutableMapOf<String, Long>()
+    private data class PostedPicture(val attachmentId: String, val accessVersion: Long)
+    private val postedPictures = mutableStateMapOf<String, PostedPicture>()
 
     init {
         active = this
@@ -49,18 +59,26 @@ internal class AndroidNotifications(
         manager.activeNotifications.filter { notice ->
             notice.tag?.let { it.startsWith("zoo:") && (!it.startsWith(prefix) || it.startsWith("${prefix}group:")) } == true
         }.forEach { manager.cancel(it.tag, it.id) }
-        listOf(
-            "mentions" to "androidNotifications.mentions",
-            "messages" to "androidNotifications.messages",
-            "reactions" to "androidNotifications.reactions",
-        ).forEach { (id, label) ->
-            manager.createNotificationChannel(NotificationChannel(
-                "zoo.$id", app.t(label, "actor" to ""),
-                if (id == "reactions") NotificationManager.IMPORTANCE_DEFAULT else NotificationManager.IMPORTANCE_HIGH,
-            ).apply { enableVibration(true) })
-        }
+        DeliveryChannel.entries.forEach { it.register(activity, manager) }
         observer = app.scope.launch {
             app.repo.notifications.synchronizedRows.collectLatest(::update)
+        }
+        pictureAccessObserver = app.scope.launch {
+            snapshotFlow {
+                postedPictures.filterValues {
+                    app.attachmentLinks.accessVersion(it.attachmentId) != it.accessVersion
+                }
+            }.collect { revoked ->
+                for ((notificationId, picture) in revoked) {
+                    if (postedPictures[notificationId] != picture) continue
+                    val id = picture.attachmentId
+                    if (pictureVersions[id] == picture.accessVersion) {
+                        pictureVersions.remove(id)
+                        pictures.remove(id)
+                    }
+                    shown[notificationId]?.let { post(it, refreshSummary = false, suppressPicture = true) }
+                }
+            }
         }
     }
 
@@ -108,10 +126,20 @@ internal class AndroidNotifications(
     private fun replyParent(row: Row): String? =
         notificationReplyParent(row, app.repo.cachedMessages(row.text("channel_id")))
 
+    private fun previewImage(row: Row): Row? {
+        if (row.text("notification_type") == "reaction") return null
+        val id = row.text("channel_id")
+        val channel = app.repo.channels.rows.value.find { it.text("id") == id } ?: return null
+        return notificationPreviewImage(
+            notificationCachedMessage(channel, row.text("message_id"), app.repo.cachedMessages(id)),
+        )
+    }
+
     private fun post(
         row: Row,
         error: String? = errors[row.text("id")],
         refreshSummary: Boolean = true,
+        suppressPicture: Boolean = false,
     ) {
         if (!allowed()) return
         val id = row.text("id")
@@ -121,8 +149,17 @@ internal class AndroidNotifications(
         val channel = data.nested("channel").text("channel_name")
         val kind = row.text("notification_type")
         val channelId = notificationChannel(row)
-        val body = notificationBody(row) { key, name -> app.t(key, "actor" to name) }
+        // Push で端末が復号した本文が同じ通知に出ていれば、それを残す（サーバーは暗号化チャンネルの本文を持たない。#510）。
+        // 印は端末が復号したときだけ付けるので、チャンネルの行がまだ同期されていなくても使う。
+        val tag = notificationTag(app.config.userId, id)
+        val decrypted = preservedDecryptedBody(manager, tag)
+        val body = decrypted ?: notificationBody(row) { key, name -> app.t(key, "actor" to name) }
         val avatar = avatars[notificationAvatar(row)]
+        val image = if (suppressPicture) null else previewImage(row)
+        val pictureId = image?.text("id")?.takeIf {
+            !app.attachmentLinks.isDenied(it) && pictureVersions[it] == app.attachmentLinks.accessVersion(it)
+        }
+        val picture = pictureId?.let(pictures::get)
         val self = app.repo.users.rows.value.find { it.text("id") == app.config.userId }
             ?.let(::author)?.ifEmpty { null } ?: "Zoo"
         val destination = PushBinding(activity).openIntent(app.config.userId, id,
@@ -135,8 +172,11 @@ internal class AndroidNotifications(
             .setSmallIcon(works.zli.zoo.R.drawable.ic_notification)
             .setContentTitle(if (channel.isEmpty()) actor else "$actor · $channel")
             .setContentText(error ?: body)
-            .setStyle(if (error != null) Notification.BigTextStyle().bigText(error)
-                else notificationStyle(row, body, self, avatar))
+            .setStyle(when {
+                error != null -> Notification.BigTextStyle().bigText(error)
+                picture != null -> Notification.BigPictureStyle().bigPicture(picture).setSummaryText(body)
+                else -> notificationStyle(row, body, self, avatar)
+            })
             .setLargeIcon(avatar)
             .setWhen(timestampMillis(row.text("created_at")) ?: System.currentTimeMillis())
             .setGroup("zoo:${app.config.userId}:${notificationGroup(row)}")
@@ -145,7 +185,8 @@ internal class AndroidNotifications(
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
             .setAutoCancel(true).setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setCategory(if (kind == "reaction") Notification.CATEGORY_SOCIAL else Notification.CATEGORY_MESSAGE)
+            .setExtras(android.os.Bundle().apply { decrypted?.let { putString(PUSH_DECRYPTED_BODY, it) } })
             .setDeleteIntent(action(id, "dismiss"))
             .addAction(Notification.Action.Builder(null, app.t("notifications.read"), action(id, "read")).build())
         if (kind != "reaction" && !actions.hasReplied(id) && canReply(row)) {
@@ -153,10 +194,80 @@ internal class AndroidNotifications(
             builder.addAction(Notification.Action.Builder(null, app.t("home.reply"), action(id, "reply", true))
                 .addRemoteInput(input).setAllowGeneratedReplies(true).build())
         }
-        try { manager.notify(notificationTag(app.repo.config.userId, id), 0, builder.build()) }
-        catch (_: SecurityException) { /* Permission may be revoked while building the notification. */ }
+        // Push と同じロックで、出す直前にもう一度確かめる（読んでから出すまでのあいだに Push が復号した本文を出したら、
+        // それで上書きしない）。
+        synchronized(PushBinding.lock) {
+            val latest = preservedDecryptedBody(manager, tag)
+            // エラーを出すときも、復号した本文の印は残す（次に出し直すときに本文へ戻すため）。
+            (latest ?: decrypted)?.let { kept -> builder.setExtras(android.os.Bundle().apply { putString(PUSH_DECRYPTED_BODY, kept) }) }
+            if (latest != null && latest != decrypted && error == null) {
+                builder.setContentText(latest)
+                    .setStyle(if (picture != null) Notification.BigPictureStyle().bigPicture(picture).setSummaryText(latest)
+                        else notificationStyle(row, latest, self, avatar))
+            }
+            try {
+                manager.notify(tag, 0, builder.build())
+                if (error == null && picture != null && pictureId != null) {
+                    postedPictures[id] = PostedPicture(pictureId, app.attachmentLinks.accessVersion(pictureId))
+                } else {
+                    postedPictures.remove(id)
+                }
+            } catch (_: SecurityException) { /* Permission may be revoked while building the notification. */ }
+        }
         if (refreshSummary) updateSummaries()
         loadAvatar(row)
+        if (error == null && image != null) loadPicture(image.text("id"))
+    }
+
+    private fun loadPicture(id: String) {
+        if (closed || id.isBlank() || id in pictures || id in pictureJobs) return
+        if (pictureJobs.size >= 2) {
+            pendingPictures.add(id)
+            return
+        }
+        pendingPictures.remove(id)
+        val job = app.scope.launch(start = CoroutineStart.LAZY) {
+            fun show(bitmap: Bitmap?) {
+                if (closed) return
+                pictures[id] = bitmap
+                if (bitmap != null) pictureVersions[id] = app.attachmentLinks.accessVersion(id)
+                while (pictures.size > 8) {
+                    val oldest = pictures.keys.first()
+                    pictures.remove(oldest)
+                    pictureVersions.remove(oldest)
+                }
+                shown.values.filter { previewImage(it)?.text("id") == id }.toList()
+                    .forEach { post(it, refreshSummary = false) }
+            }
+
+            suspend fun decode(bytes: ByteArray): Bitmap =
+                withContext(avatarDispatcher) { decodeOrientedBitmap(bytes, maxEdge = 720) }
+
+            val access = app.attachmentLinks
+            val version = access.accessVersion(id)
+            val key = "$id:original"
+            val cached = if (access.isDenied(id)) null else try {
+                app.platform.cachedAttachmentPreview(key)?.let { decode(it) }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+            if (cached != null && !access.isDenied(id) && access.accessVersion(id) == version) show(cached)
+            val bitmap = try {
+                withTimeoutOrNull(8_000) {
+                    val url = access.get(id, force = true)
+                    val authorizedVersion = access.accessVersion(id)
+                    val image = if (cached != null && authorizedVersion == version) cached
+                    else decode(app.image(url, signedAttachment = true, cacheKey = key))
+                    image.takeIf { !access.isDenied(id) && access.accessVersion(id) == authorizedVersion }
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+            val visible = bitmap ?: cached?.takeIf { !access.isDenied(id) && access.accessVersion(id) == version }
+            if (visible !== pictures[id] || id !in pictures) show(visible)
+            pictureJobs.remove(id)
+            pendingPictures.firstOrNull()?.let(::loadPicture)
+        }
+        pictureJobs[id] = job
+        job.start()
     }
 
     private fun loadAvatar(row: Row) {
@@ -239,6 +350,7 @@ internal class AndroidNotifications(
     private fun dismiss(id: String, refreshSummary: Boolean = true) {
         manager.cancel(notificationTag(app.repo.config.userId, id), 0)
         shown.remove(id)
+        postedPictures.remove(id)
         errors.remove(id)
         if (refreshSummary) updateSummaries()
     }
@@ -260,10 +372,17 @@ internal class AndroidNotifications(
     fun close(preserveNotifications: Boolean = false) {
         closed = true
         observer.cancel()
+        pictureAccessObserver.cancel()
+        pictureVersions.clear()
         avatarJobs.values.forEach { it.cancel() }
         avatarJobs.clear()
+        pictureJobs.values.forEach { it.cancel() }
+        pictureJobs.clear()
+        pendingPictures.clear()
+        pictures.clear()
         avatars.clear()
-        if (preserveNotifications) {
+        // Push と同じロックの中で、今出ている通知を読んでから出し直す（あいだに Push が出した復号した本文を上書きしない）。
+        if (preserveNotifications) synchronized(PushBinding.lock) {
             val posted = manager.activeNotifications.associateBy { it.tag }
             for (row in shown.values.toList()) {
                 val id = row.text("id")
@@ -275,8 +394,11 @@ internal class AndroidNotifications(
                     dismiss(id, refreshSummary = false)
                     continue
                 }
-                val detached = Notification.Builder.recoverBuilder(activity, notification)
-                    .setActions().setDeleteIntent(null).setGroup(null)
+                val hasPicture = id in postedPictures ||
+                    notification.extras.getString(Notification.EXTRA_TEMPLATE) == Notification.BigPictureStyle::class.java.name
+                val builder = if (hasPicture) notificationWithoutPicture(notification)
+                    else Notification.Builder.recoverBuilder(activity, notification)
+                val detached = builder.setActions().setDeleteIntent(null).setGroup(null)
                     .setContentIntent(PendingIntent.getActivity(activity, 0, destination,
                         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
                     .setOnlyAlertOnce(true).build().apply {
@@ -289,8 +411,27 @@ internal class AndroidNotifications(
             shown.clear()
         }
         else shown.keys.toList().forEach { dismiss(it, refreshSummary = false) }
+        postedPictures.clear()
         updateSummaries()
         if (active === this) active = null
+    }
+
+    private fun notificationWithoutPicture(notification: Notification): Notification.Builder {
+        val extras = notification.extras
+        val body = extras.getCharSequence(Notification.EXTRA_TEXT)
+        return Notification.Builder(activity, notification.channelId)
+            .setSmallIcon(notification.smallIcon)
+            .setLargeIcon(notification.getLargeIcon())
+            .setContentTitle(extras.getCharSequence(Notification.EXTRA_TITLE))
+            .setContentText(body)
+            .setStyle(Notification.BigTextStyle().bigText(body))
+            .setWhen(notification.`when`)
+            .setCategory(notification.category)
+            .setVisibility(notification.visibility)
+            .setAutoCancel(true)
+            .setExtras(Bundle().apply {
+                extras.getString(PUSH_DECRYPTED_BODY)?.let { putString(PUSH_DECRYPTED_BODY, it) }
+            })
     }
 
     fun dispatch(intent: Intent, finished: () -> Unit) {

@@ -5,7 +5,7 @@ import java.io.File
 import java.security.MessageDigest
 
 /** Serialize readers, writers and logout, including work already dispatched to the IO pool. */
-internal class AccountCache(private val directory: File) {
+internal class AccountCache(private val directory: File, private val maxEntries: Int? = null) {
     private var closed = false
 
     private fun file(key: String): AtomicFile {
@@ -39,6 +39,18 @@ internal class AccountCache(private val directory: File) {
             file.failWrite(stream)
             throw failure
         }
+        maxEntries?.let { limit ->
+            val entries = directory.listFiles().orEmpty().filter { it.isFile && it.name.length == 64 }
+            if (entries.size > limit) {
+                entries.sortedByDescending { it.lastModified() }.drop(limit).forEach { AtomicFile(it).delete() }
+            }
+        }
+    }
+
+    @Synchronized
+    fun delete(key: String) {
+        if (closed) return
+        file(key).delete()
     }
 
     @Synchronized

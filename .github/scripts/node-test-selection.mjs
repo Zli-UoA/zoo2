@@ -1,15 +1,13 @@
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { readFileSync, statSync, readdirSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import { dirname, resolve, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { readChanges } from './test-selection-diff.mjs';
+import { closeSourceParser, parseSource, requireBot } from './source-test-selection.mjs';
+import { readChanges, testBaseSha, usesSelectiveTests, workflowChanges } from './test-selection-diff.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const requireBot = createRequire(new URL('../../apps/github-bot/package.json', import.meta.url));
-const requireFrontend = createRequire(new URL('../../frontend/package.json', import.meta.url));
 
-export function selectNodeTests(entries, changes, { compiler, read = path => readFileSync(resolve(root, path), 'utf8'), exists = path => statSync(resolve(root, path), { throwIfNoEntry: false })?.isFile() ?? false, frontendAliases = false, log = () => {}, onModule = () => {} } = {}) {
+export function selectNodeTests(entries, changes, { read = path => readFileSync(resolve(root, path), 'utf8'), exists = path => statSync(resolve(root, path), { throwIfNoEntry: false })?.isFile() ?? false, frontendAliases = false, requireFrom, log = () => {}, onModule = () => {} } = {}) {
   if (!changes?.length || changes.some(c => !['A', 'M'].includes(c.status) || !/\.(ts|tsx|mjs|js)$/.test(c.path))) return entries;
   const changed = new Set(changes.map(c => c.path));
   const cache = new Map();
@@ -17,24 +15,24 @@ export function selectNodeTests(entries, changes, { compiler, read = path => rea
     if (cache.has(path)) return cache.get(path);
     if (!/\.(?:[cm]?js|jsx|ts|tsx)$/.test(path)) return [];
     const source = read(path);
-    const ast = compiler.createSourceFile(path, source, compiler.ScriptTarget.Latest, true);
-    if (ast.parseDiagnostics.length) throw new Error('Cannot parse module');
+    const { ast, parseDiagnostics, ts } = parseSource(path, source, { requireFrom });
+    if (parseDiagnostics.length) throw new Error('Cannot parse module');
     onModule(path, source);
     const imports = [];
     function visit(node) {
-      if (compiler.isImportDeclaration(node) || compiler.isExportDeclaration(node)) {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
         if (node.isTypeOnly || node.importClause?.isTypeOnly) return;
         const clause = node.importClause;
-        if (clause && !clause.name && clause.namedBindings && compiler.isNamedImports(clause.namedBindings) && clause.namedBindings.elements.length > 0 && clause.namedBindings.elements.every(e => e.isTypeOnly)) return;
+        if (clause && !clause.name && clause.namedBindings && ts.isNamedImports(clause.namedBindings) && clause.namedBindings.elements.length > 0 && clause.namedBindings.elements.every(e => e.isTypeOnly)) return;
         if (node.moduleSpecifier) imports.push(node.moduleSpecifier.text);
-      } else if (compiler.isCallExpression(node) && (node.expression.kind === compiler.SyntaxKind.ImportKeyword || node.expression.getText(ast) === 'require')) {
-        if (!node.arguments[0] || !compiler.isStringLiteral(node.arguments[0])) throw new Error('Computed import');
+      } else if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || node.expression.getText(ast) === 'require')) {
+        if (!node.arguments[0] || !ts.isStringLiteral(node.arguments[0])) throw new Error('Computed import');
         imports.push(node.arguments[0].text);
-      } else if (compiler.isNewExpression(node) && node.expression.getText(ast) === 'URL' && node.arguments?.[1]?.getText(ast) === 'import.meta.url') {
-        if (!compiler.isStringLiteral(node.arguments[0])) throw new Error('Computed resource URL');
+      } else if (ts.isNewExpression(node) && node.expression.getText(ast) === 'URL' && node.arguments?.[1]?.getText(ast) === 'import.meta.url') {
+        if (!ts.isStringLiteral(node.arguments[0])) throw new Error('Computed resource URL');
         if (node.arguments[0].text.startsWith('.')) imports.push(node.arguments[0].text);
       }
-      compiler.forEachChild(node, visit);
+      node.forEachChild(visit);
     }
     visit(ast);
     const paths = imports.flatMap(specifier => {
@@ -81,12 +79,18 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     : group === 'sdk' ? ['sdk/src/e2ee.test.ts', 'examples/e2ee-echo-bot/echo.test.ts']
       : [group === 'pwa' ? 'frontend/scripts/pwa.test.mjs' : 'frontend/scripts/avatar-cache.test.mjs'];
   let selected = entries;
-  if (process.env.GITHUB_EVENT_NAME === 'pull_request') {
-    try {
-      const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
-      const compiler = ['bot', 'sdk'].includes(group) ? requireBot('typescript') : requireFrontend('typescript');
-      selected = selectNodeTests(entries, readChanges(event.pull_request?.base?.sha, execFileSync), { compiler, frontendAliases: ['pwa', 'avatar'].includes(group) });
-    } catch { console.log('Node Test Selection: analysis unavailable; running all tests'); }
+  try {
+    const eventName = process.env.GITHUB_EVENT_NAME;
+    if (usesSelectiveTests(eventName)) {
+      try {
+        const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+        const bot = ['bot', 'sdk'].includes(group);
+        const changes = workflowChanges(bot ? 'ci-github-bot' : 'ci-frontend', readChanges(testBaseSha(eventName, event)));
+        selected = selectNodeTests(entries, changes, { frontendAliases: !bot, requireFrom: bot ? requireBot : undefined });
+      } catch { console.log('Node Test Selection: analysis unavailable; running all tests'); }
+    }
+  } finally {
+    closeSourceParser();
   }
   console.log(`Node Test Selection (${group}): ${selected.length}/${entries.length}: ${selected.join(', ')}`);
   if (selected.length) {

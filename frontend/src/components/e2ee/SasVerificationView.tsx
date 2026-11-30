@@ -1,12 +1,20 @@
-import { useState, type ReactNode } from "react";
+import { lazy, Suspense, useState, type ReactNode } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { CameraIcon, QrCodeIcon, ShieldAlertIcon, ShieldCheckIcon, SmileIcon } from "lucide-react";
 
 import type { QrScanResult, SasEntry } from "../../lib/e2ee/sasController";
 import { SAS_EMOJI } from "../../lib/e2ee/sasEmoji";
-import { QrCodeImage } from "./QrCodeImage";
-import { QrCodeScanner, type QrCodeScannerProps } from "./QrCodeScanner";
+import type { QrCodeScannerProps } from "./QrCodeScanner";
+
+// QR の生成・読み取りは検証ダイアログを開いたときだけ要る。jsqr / qrcode-generator を
+// 初期チャンクから外すため、ダイアログ内の部品だけ遅延読み込みする。
+const QrCodeImage = lazy(() =>
+  import("./QrCodeImage").then((module) => ({ default: module.QrCodeImage })),
+);
+const QrCodeScanner = lazy(() =>
+  import("./QrCodeScanner").then((module) => ({ default: module.QrCodeScanner })),
+);
 import { Button } from "../ui/button";
 import {
   Dialog,
@@ -83,7 +91,7 @@ export function SasEmojiList({ emoji }: { emoji: number[] }) {
           <span aria-hidden="true" className="text-3xl leading-none">
             {SAS_EMOJI[index]}
           </span>
-          <span className="w-full break-words text-[11px] leading-tight text-muted-foreground">
+          <span className="w-full break-words text-micro leading-tight text-muted-foreground">
             {
               // 翻訳のキーは 0〜63 の文字列（型では 1 つに代表させる）。
               t(`e2ee.sas.emoji.${String(index) as "0"}`)
@@ -118,10 +126,14 @@ function ChooseMethod({
   return (
     <div className="flex flex-col items-center gap-3">
       {showScanner ? (
-        <QrCodeScanner onScan={handlers.onScanQr} {...scannerProps} />
+        <Suspense fallback={null}>
+          <QrCodeScanner onScan={handlers.onScanQr} {...scannerProps} />
+        </Suspense>
       ) : view.qr_code ? (
         <>
-          <QrCodeImage bytes={view.qr_code} label={t("e2ee.qr.codeLabel")} />
+          <Suspense fallback={null}>
+            <QrCodeImage bytes={view.qr_code} label={t("e2ee.qr.codeLabel")} />
+          </Suspense>
           <p className="text-center text-sm text-muted-foreground">
             {view.phase === "requested"
               ? t("e2ee.qr.waitingForAccept", { name })

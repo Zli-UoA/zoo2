@@ -3,7 +3,12 @@ import { ArchiveIcon, ArrowLeftIcon } from "lucide-react";
 import { useMemo } from "react";
 
 import { useCurrentUser } from "../../hooks/useCurrentUser";
-import { useActiveChannels, useChannelAccess, useUsers } from "../../hooks/useRealtime";
+import {
+  useActiveChannels,
+  useAllUsers,
+  useChannelAccess,
+  useUsers,
+} from "../../hooks/useRealtime";
 import { useLocale } from "../i18n/LocaleProvider";
 import { useShell } from "../layout/shell-context";
 import { Button } from "../ui/button";
@@ -46,7 +51,7 @@ export function ChannelScreen({
   const { t } = useTranslation();
   const shell = useShell();
   const { locale } = useLocale();
-  const { currentUserId } = useCurrentUser();
+  const { currentUserId, isLoading: currentUserLoading } = useCurrentUser();
   const channelsQuery = useActiveChannels();
   const usersQuery = useUsers();
   const channels = channelsQuery.data ?? [];
@@ -56,6 +61,12 @@ export function ChannelScreen({
   );
   // 権限判定（閲覧可否・参加状態・保留中）は `useChannelAccess` に集約する。
   const access = useChannelAccess(channel);
+  // 参加中・DM では共有ユーザーで足りる。未参加の公開チャンネルだけ人数判定に全件を使う。
+  // 参加状態が確定する前は判定しない（loading 中に全件購読が始まらないようにする）。
+  const needsAllUsers =
+    !!channel && !access.isSyncing && !channel.is_dm && !channel.is_private && !access.isMember;
+  const allUsersQuery = useAllUsers(needsAllUsers);
+  const countUsers = needsAllUsers ? (allUsersQuery.data ?? []) : (usersQuery.data ?? []);
   const dm = useMemo(() => {
     if (!channel?.is_dm) {
       return null;
@@ -74,28 +85,39 @@ export function ChannelScreen({
   }, [access.members, channel, currentUserId, locale, t, usersQuery.data]);
 
   if (!channel) {
-    if (channelsQuery.isInitialSyncLoading) {
+    // 初回取得の失敗は、同期待ちが残っていても先に表示する。
+    // isInitialSyncLoading は「キャッシュに無い行を存在しないと断定しない」ためのガードで、
+    // 取得失敗のエラー表示を抑えるものではない。
+    if (
+      !channelsQuery.isInitialSyncLoading ||
+      channelsQuery.isLoadingError ||
+      channelsQuery.isCrashed
+    ) {
       return (
-        <div className="flex h-full min-h-0 flex-col">
-          <ChannelLoading />
+        <div className="flex h-full items-center justify-center p-6">
+          <div className="flex max-w-sm flex-col items-center gap-3 text-center">
+            <p
+              className={
+                channelsQuery.isLoadingError || channelsQuery.isCrashed
+                  ? "text-sm text-destructive"
+                  : "text-sm text-muted-foreground"
+              }
+            >
+              {channelsQuery.isLoadingError || channelsQuery.isCrashed
+                ? t("channels.loadError")
+                : t("channels.notFound")}
+            </p>
+            <Button variant="outline" size="sm" onClick={shell.showSidebar}>
+              <ArrowLeftIcon />
+              {t("channels.back")}
+            </Button>
+          </div>
         </div>
       );
     }
     return (
-      <div className="flex h-full items-center justify-center p-6">
-        <div className="flex max-w-sm flex-col items-center gap-3 text-center">
-          <p
-            className={
-              channelsQuery.isError ? "text-sm text-destructive" : "text-sm text-muted-foreground"
-            }
-          >
-            {channelsQuery.isError ? t("channels.loadError") : t("channels.notFound")}
-          </p>
-          <Button variant="outline" size="sm" onClick={shell.showSidebar}>
-            <ArrowLeftIcon />
-            {t("channels.back")}
-          </Button>
-        </div>
+      <div className="flex h-full min-h-0 flex-col">
+        <ChannelLoading />
       </div>
     );
   }
@@ -122,7 +144,7 @@ export function ChannelScreen({
             : access.canRead
               ? access.isLoading
                 ? null
-                : withoutDeactivatedMembers(access.members, usersQuery.data ?? []).length
+                : withoutDeactivatedMembers(access.members, countUsers).length
               : undefined
         }
       />
@@ -147,6 +169,13 @@ export function ChannelScreen({
                 isMember={access.isMember}
                 canModerate={!channel.is_dm && access.canManageChannel}
                 readOnly={access.isArchived}
+                // 閲覧はできるまま、書き込みだけを止める（投稿権限は管理者・作成者のみ）。
+                // 現在のユーザー（管理者か）が確定するまでは止めない。
+                postingForbidden={
+                  !currentUserLoading &&
+                  channel.posting_policy === "managers" &&
+                  !access.canManageChannel
+                }
                 encrypted={channel.encrypted === true}
                 membershipEpoch={channel.membership_epoch ?? null}
                 channelName={channel.channel_name}

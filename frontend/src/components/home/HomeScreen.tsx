@@ -22,6 +22,7 @@ import {
 import { ActivityPubProfile } from "./ActivityPubProfile";
 import { HomeReactionPicker, type ReactionChoice } from "./HomeReactionPicker";
 import { useHomeLive } from "../../hooks/useHomeLive";
+import { useMunhwaoInputFilter } from "../../hooks/useMunhwaoInputFilter";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   homePostSettingsKey,
@@ -30,9 +31,19 @@ import {
   saveHomeTimeline,
 } from "../../lib/homePreferences";
 import { HomeComposer, type HomeComposerHandle } from "./HomeComposer";
+import { usePostEditState } from "./usePostEditState";
+import { usePullToRefresh } from "./usePullToRefresh";
 import { Input } from "../ui/input";
 import { ExternalLink } from "../ui/external-link";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   HomeIcon,
@@ -171,16 +182,49 @@ function HomeScreenContent({
   const [searchPending, setSearchPending] = useState(false);
   const [searchError, setSearchError] = useState(false);
   const searchVersion = useRef(0);
-  const [pull, setPull] = useState(0);
-  const [pulling, setPulling] = useState(false);
-  const touchStart = useRef<number | null>(null);
   const [account, setAccount] = useState("");
   const [controlsPending, setControlsPending] = useState(false);
   const [controlsError, setControlsError] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editText, setEditText] = useState("");
-  const [editError, setEditError] = useState(false);
-  const [editPending, setEditPending] = useState(false);
+  const { pull, pulling, onTouchStart, onTouchMove, onTouchCancel, onTouchEnd } = usePullToRefresh(
+    () => refresh(),
+    () => scrollRoot.current?.scrollTop ?? 0,
+  );
+  const {
+    editingId,
+    editText,
+    setEditText,
+    editError,
+    setEditError,
+    editPending,
+    setEditPending,
+    startEdit,
+    cancelEdit,
+  } = usePostEditState();
+  const editTextareaRef = useRef<HTMLTextAreaElement>(null);
+  const editComposingRef = useRef(false);
+  const {
+    filterInput: filterEditInput,
+    finalizeText: finalizeEditText,
+    resetBypassed: resetEditBypassed,
+  } = useMunhwaoInputFilter(editTextareaRef, {
+    maxLength: 40000,
+    onRestore: setEditText,
+  });
+  useEffect(() => {
+    resetEditBypassed();
+  }, [editingId, resetEditBypassed]);
+  const handleEditTextChange = (
+    element: HTMLTextAreaElement,
+    isComposing: boolean,
+    finalize = false,
+  ) => {
+    if (isComposing) {
+      setEditText(element.value);
+      return;
+    }
+    const filtered = filterEditInput(element.value, element.selectionStart, { finalize });
+    setEditText(filtered.value);
+  };
   const loadControls = useCallback(async () => {
     const results = await Promise.allSettled([
       client.get<typeof federation>("/api/activitypub/status"),
@@ -627,17 +671,19 @@ function HomeScreenContent({
       />
       {newPosts > 0 && !postId ? (
         <div className="absolute inset-x-0 top-20 z-10 flex justify-center pointer-events-none">
-          <Button
-            className="pointer-events-auto rounded-full shadow-md"
-            onClick={() => {
-              virtualizer.scrollToOffset(0);
-              setNewPosts(0);
-              void refresh(true);
-            }}
-          >
-            <ArrowDownIcon className="rotate-180" />
-            {t("home.newPosts", { count: newPosts })}
-          </Button>
+          <span className="pointer-events-auto inline-flex rounded-full shadow-md">
+            <Button
+              shape="circle"
+              onClick={() => {
+                virtualizer.scrollToOffset(0);
+                setNewPosts(0);
+                void refresh(true);
+              }}
+            >
+              <ArrowDownIcon className="rotate-180" />
+              {t("home.newPosts", { count: newPosts })}
+            </Button>
+          </span>
         </div>
       ) : null}
       <div
@@ -648,35 +694,10 @@ function HomeScreenContent({
             scheduleRefresh.current(true);
         }}
         className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain pb-24 [overflow-anchor:none]"
-        onTouchStart={(event) => {
-          touchStart.current =
-            event.touches.length === 1 && (scrollRoot.current?.scrollTop ?? 0) <= 0
-              ? event.touches[0].clientY
-              : null;
-        }}
-        onTouchMove={(event) => {
-          if (touchStart.current === null || pulling) return;
-          if ((scrollRoot.current?.scrollTop ?? 0) > 0 || event.touches.length !== 1) {
-            touchStart.current = null;
-            setPull(0);
-            return;
-          }
-          setPull(Math.min(100, Math.max(0, (event.touches[0].clientY - touchStart.current) / 2)));
-        }}
-        onTouchCancel={() => {
-          touchStart.current = null;
-          setPull(0);
-        }}
-        onTouchEnd={() => {
-          touchStart.current = null;
-          if (pull >= 60 && !pulling) {
-            setPulling(true);
-            void refresh().finally(() => {
-              setPulling(false);
-              setPull(0);
-            });
-          } else setPull(0);
-        }}
+        onTouchStart={onTouchStart}
+        onTouchMove={onTouchMove}
+        onTouchCancel={onTouchCancel}
+        onTouchEnd={onTouchEnd}
       >
         <div className="mx-auto w-full max-w-2xl">
           {actorId ? <ActivityPubProfile actorId={actorId} avatarUrls={avatarUrls} /> : null}
@@ -707,8 +728,8 @@ function HomeScreenContent({
           {pull > 0 || pulling ? (
             <div
               role="status"
-              className="flex items-center justify-center gap-2 text-xs text-muted-foreground md:hidden"
-              style={{ height: pulling ? 60 : pull }}
+              className="flex h-(--pull-height) items-center justify-center gap-2 text-xs text-muted-foreground md:hidden"
+              style={{ "--pull-height": `${pulling ? 60 : pull}px` } as CSSProperties}
             >
               {pulling ? (
                 <RefreshCwIcon className="size-4 animate-spin" />
@@ -742,11 +763,13 @@ function HomeScreenContent({
             <ol
               ref={listRef}
               aria-label={t("home.timeline")}
-              style={{
-                position: "relative",
-                height: virtualizer.getTotalSize(),
-                overflowAnchor: "none",
-              }}
+              className="relative h-(--timeline-height) [overflow-anchor:var(--timeline-overflow-anchor)]"
+              style={
+                {
+                  "--timeline-height": `${virtualizer.getTotalSize()}px`,
+                  "--timeline-overflow-anchor": "none",
+                } as CSSProperties
+              }
             >
               {virtualRows.map((virtualRow) => {
                 const post = posts[virtualRow.index];
@@ -758,17 +781,15 @@ function HomeScreenContent({
                     ref={virtualizer.measureElement}
                     aria-posinset={virtualRow.index + 1}
                     aria-setsize={hasMore ? -1 : posts.length}
-                    className="border-b px-4 pt-4 pb-2"
-                    style={{
-                      position: "absolute",
-                      top: 0,
-                      left: 0,
-                      width: "100%",
-                      transform: `translateY(${virtualRow.start - listOffset}px)`,
-                      paddingInlineStart: postId
-                        ? `${16 + Math.min(post.tree_depth ?? 0, 6) * 16}px`
-                        : undefined,
-                    }}
+                    className="absolute top-0 left-0 w-full border-b pe-4 pt-4 pb-2 ps-(--row-indent) translate-y-(--row-offset)"
+                    style={
+                      {
+                        "--row-offset": `${virtualRow.start - listOffset}px`,
+                        "--row-indent": postId
+                          ? `${16 + Math.min(post.tree_depth ?? 0, 6) * 16}px`
+                          : "1rem",
+                      } as CSSProperties
+                    }
                     aria-current={postId === post.id ? "true" : undefined}
                   >
                     {!postId && post.parent_id ? (
@@ -810,10 +831,12 @@ function HomeScreenContent({
                       className="flex min-w-0 cursor-pointer gap-3"
                       onClick={(event) => {
                         if (editingId === (post.entry_id ?? post.id) || post.id === postId) return;
+                        const target = event.target;
+                        // Dialog portals bubble clicks through React even outside the article.
                         if (
-                          (event.target as HTMLElement).closest(
-                            "a,button,input,textarea,[role=button],pre",
-                          ) ||
+                          !(target instanceof Element) ||
+                          !event.currentTarget.contains(target) ||
+                          target.closest("a,button,input,textarea,[role=button],pre") ||
                           window.getSelection()?.toString()
                         )
                           return;
@@ -895,16 +918,18 @@ function HomeScreenContent({
                             onSubmit={(e) => {
                               e.preventDefault();
                               if (editPending) return;
+                              const finalizedEdit = finalizeEditText(editText);
                               setEditPending(true);
                               setEditError(false);
                               void client
                                 .request(`/api/home/${encodeURIComponent(post.id)}`, {
                                   method: "PATCH",
-                                  body: { content: editText },
+                                  body: { content: finalizedEdit },
                                 })
                                 .then(async () => {
                                   window.dispatchEvent(new Event(THREADS_CHANGED));
-                                  setEditingId(null);
+                                  resetEditBypassed();
+                                  cancelEdit();
                                   await refresh();
                                 })
                                 .catch(() => setEditError(true))
@@ -912,10 +937,27 @@ function HomeScreenContent({
                             }}
                           >
                             <Textarea
+                              ref={editTextareaRef}
                               aria-label={t("home.edit")}
                               value={editText}
                               disabled={editPending}
-                              onChange={(e) => setEditText(e.target.value)}
+                              onCompositionStart={() => {
+                                editComposingRef.current = true;
+                              }}
+                              onCompositionEnd={(e) => {
+                                editComposingRef.current = false;
+                                handleEditTextChange(e.currentTarget, false);
+                              }}
+                              onChange={(e) => {
+                                const native = e.nativeEvent as Partial<InputEvent>;
+                                const isComposing =
+                                  editComposingRef.current || Boolean(native.isComposing);
+                                handleEditTextChange(
+                                  e.currentTarget,
+                                  isComposing,
+                                  native.inputType === "insertFromPaste",
+                                );
+                              }}
                             />
                             <Button
                               type="submit"
@@ -930,7 +972,10 @@ function HomeScreenContent({
                             <Button
                               variant="ghost"
                               disabled={editPending}
-                              onClick={() => setEditingId(null)}
+                              onClick={() => {
+                                resetEditBypassed();
+                                cancelEdit();
+                              }}
                             >
                               {t("common.cancel")}
                             </Button>
@@ -1050,11 +1095,9 @@ function HomeScreenContent({
                               {post.user_id === currentUserId && !post.remote ? (
                                 <>
                                   <DropdownMenuItem
-                                    onClick={() => {
-                                      setEditingId(post.entry_id ?? post.id);
-                                      setEditText(post.content);
-                                      setEditError(false);
-                                    }}
+                                    onClick={() =>
+                                      startEdit(post.entry_id ?? post.id, post.content)
+                                    }
                                   >
                                     <PencilIcon />
                                     {t("home.edit")}
