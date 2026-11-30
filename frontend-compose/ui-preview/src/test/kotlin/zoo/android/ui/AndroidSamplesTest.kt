@@ -1450,16 +1450,21 @@ class AndroidSamplesTest {
     }
 
     @Test
-    fun channelFloatingJumpToEnd() {
-        val entries = (1..25).map { TimelineItem("m$it", "はる", "会話のメッセージ $it", "14:20") }
-        val screen = AndroidScreen.Conversation("dev", "開発", "", entries, InputState())
+    fun unreadHistoryWindowOpensAtItsDividerWithoutAComposer() {
+        val entries = (1..25).map {
+            TimelineItem("u$it", "はる", "会話のメッセージ $it", "14:20",
+                unreadDivider = "新着メッセージ".takeIf { _ -> it == 12 })
+        }
+        val screen = AndroidScreen.Conversation(
+            "dev", "開発", "", entries, InputState(),
+            focusMessage = "u12", historicalWindow = true,
+        )
         ui.setContent { AndroidScreens(screen, false, true, {}) { _, _ -> } }
-        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(4)
-        ui.onNodeWithText("末尾へ移動").assertIsDisplayed()
-        capture("channel-jump-to-end")
-        ui.onNodeWithText("末尾へ移動").performClick()
-        ui.onNodeWithText("会話のメッセージ 25").assertIsDisplayed()
+        ui.onNodeWithText("新着メッセージ").assertIsDisplayed()
+        ui.onNodeWithText("会話のメッセージ 12").assertIsDisplayed()
+        ui.onNodeWithText("メッセージを送信").assertDoesNotExist()
         ui.onNodeWithText("末尾へ移動").assertDoesNotExist()
+        capture("channel-unread-window")
     }
 
     @Test

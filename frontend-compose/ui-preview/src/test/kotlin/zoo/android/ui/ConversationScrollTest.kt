@@ -360,7 +360,7 @@ class ConversationScrollTest {
         ui.onNodeWithText("これより古い未読は読み込まれていません").assertDoesNotExist()
         ui.onNodeWithTag("conversation-timeline").performScrollToIndex(3)
         ui.onNodeWithText("未読へ移動").assertIsDisplayed().assertIsNotEnabled()
-        ui.onNodeWithText("末尾へ移動").assertIsDisplayed().assertIsEnabled()
+        ui.onNodeWithText("末尾へ移動").assertDoesNotExist()
     }
 
     @Test
@@ -380,7 +380,7 @@ class ConversationScrollTest {
         ui.onNodeWithText("未読へ移動").performClick()
         ui.onNodeWithTag("timeline-entry-e6").assertIsDisplayed()
         ui.onNodeWithText("新着").assertIsDisplayed()
-        ui.onNodeWithText("末尾へ移動").performClick()
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(entries.lastIndex)
         ui.runOnIdle { assertEquals("e40", reported.lastOrNull()) }
     }
 

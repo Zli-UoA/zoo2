@@ -11,11 +11,12 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 
-data class ChannelReadPosition(val timestamp: Long, val hasUnread: Boolean)
+data class ChannelReadPosition(val timestamp: Long, val hasUnread: Boolean, val cursor: String? = null)
 
 private fun Row.channelReadPosition() = ChannelReadPosition(
     timestampMillis(text("last_read_at")) ?: Long.MIN_VALUE,
     flag("has_unread"),
+    text("last_read_at").ifEmpty { null },
 )
 
 class Session(val repo: Repository, val scope: CoroutineScope, initial: Environment) {
@@ -226,6 +227,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
                 put(id, buildJsonObject {
                     put("timestamp", position.timestamp)
                     put("unread", position.hasUnread)
+                    position.cursor?.let { put("cursor", it) }
                 })
             }
         }
@@ -578,7 +580,10 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
                     channelReadPositions = cached.mapNotNull { (id, value) ->
                         val position = value.jsonObject
                         val timestamp = position["timestamp"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
-                        id to ChannelReadPosition(timestamp, position["unread"]?.jsonPrimitive?.booleanOrNull == true)
+                        id to ChannelReadPosition(
+                            timestamp, position["unread"]?.jsonPrimitive?.booleanOrNull == true,
+                            position["cursor"]?.jsonPrimitive?.contentOrNull,
+                        )
                     }.toMap() + channelReadPositions
                 }
             } catch (e: CancellationException) { throw e }

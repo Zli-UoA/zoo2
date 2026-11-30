@@ -801,6 +801,45 @@ class RepositoryTest {
     }
 
     @Test
+    fun unreadWindowUsesBoundedSnapshotsWithoutChangingTheLatestTimeline() = runTest {
+        val snapshots = mutableListOf<Map<String, String>>()
+        val http = HttpClient(MockEngine { request ->
+            val params = request.url.parameters
+            when {
+                params["subset__where"] != null -> {
+                    snapshots += params.entries().associate { it.key to it.value.first() }
+                    val indices = when {
+                        params["subset__where"]!!.contains("created_at >") -> listOf(101, 102)
+                        params["subset__where"]!!.contains("created_at <=") -> listOf(100, 99)
+                        else -> listOf(500)
+                    }
+                    respond(snapshot(indices.map(::message)), headers = protocolHeaders())
+                }
+                params["offset"] == "now" ->
+                    respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
+                else -> awaitCancellation()
+            }
+        })
+        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+            mapOf("channel_id" to "channel-a"), options, onDemand = true)
+        try {
+            val latestRows = table.rows.first { it.isNotEmpty() }
+            val latestPage = table.pageStates.first { it[PageScope.Main]?.loaded == true }
+            val window = checkNotNull(table.unreadWindow("2026-11-01T00:01:40.123456Z"))
+            assertEquals("m101", window.targetId)
+            assertEquals(listOf("m099", "m100", "m101", "m102"), window.rows.map { it.text("id") })
+            assertEquals(listOf("25", "25"), snapshots.drop(1).map { it["subset__limit"] })
+            assertEquals(listOf("created_at ASC, id ASC", "created_at DESC, id DESC"),
+                snapshots.drop(1).map { it["subset__order_by"] })
+            assertEquals(latestRows, table.rows.value)
+            assertEquals(latestPage, table.pageStates.value)
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun foregroundRecoveryRetriesThePendingFirstMessagePage() = runTest {
         val subsets = Channel<Url>(Channel.UNLIMITED)
         val cancelled = CompletableDeferred<Unit>()

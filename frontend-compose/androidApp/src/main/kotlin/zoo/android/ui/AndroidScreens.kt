@@ -191,6 +191,8 @@ internal sealed interface AndroidScreen {
         val unreadHistoryIncomplete: Boolean = false,
         val jumpToUnread: (() -> Unit)? = null,
         val unreadJumpOffline: Boolean = false,
+        val unreadJumpLoading: Boolean = false,
+        val historicalWindow: Boolean = false,
         val onUnreadPositioned: (() -> Unit)? = null,
         val onReadThrough: ((String?) -> Unit)? = null,
     ) : AndroidScreen
@@ -408,7 +410,7 @@ private fun AndroidScreen.isDetailOf(parent: AndroidScreen): Boolean = when (thi
 
 private fun AndroidScreen.routeKey(): String = when (this) {
     is AndroidScreen.Home -> "home:$timeline"
-    is AndroidScreen.Conversation -> "channel:$id"
+    is AndroidScreen.Conversation -> if (historicalWindow) "channel:$id:unread" else "channel:$id"
     is AndroidScreen.OpeningConversation -> key
     is AndroidScreen.Thread -> "thread:${root.id}"
     is AndroidScreen.Post -> "post:${root.id}"
@@ -491,6 +493,8 @@ private fun RenderAndroidScreen(
                         loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
                         jumpToUnread = screen.jumpToUnread,
                         unreadJumpOffline = screen.unreadJumpOffline,
+                        unreadJumpLoading = screen.unreadJumpLoading,
+                        historicalWindow = screen.historicalWindow,
                         onUnreadPositioned = screen.onUnreadPositioned,
                         onReadThrough = screen.onReadThrough.takeIf { foreground && !screen.unreadHistoryIncomplete },
                         headerMeasured = headerHeight > 0.dp,
@@ -784,6 +788,8 @@ internal fun ColumnScope.TimelineWithInput(
     loadingDetail: String? = null,
     jumpToUnread: (() -> Unit)? = null,
     unreadJumpOffline: Boolean = false,
+    unreadJumpLoading: Boolean = false,
+    historicalWindow: Boolean = false,
     onUnreadPositioned: (() -> Unit)? = null,
     onReadThrough: ((String?) -> Unit)? = null,
     reducedMotion: Boolean = false,
@@ -864,6 +870,7 @@ internal fun ColumnScope.TimelineWithInput(
     var unreadBounds by remember(unreadKey) { mutableStateOf<Pair<Float, Float>?>(null) }
     val visibleUnreadRow = scroll.layoutInfo.visibleItemsInfo.any { it.key == unreadKey }
     val headerHeightPx = with(density) { headerOverlayHeight.toPx() }
+    val focusOffset = if (historicalWindow) -headerHeightPx.roundToInt() else 0
     val unreadDividerVisible = visibleUnreadRow && viewport?.let { (top, bottom) ->
         unreadBounds?.let { (dividerTop, dividerBottom) ->
             dividerTop >= top + headerHeightPx && dividerBottom <= bottom
@@ -892,7 +899,7 @@ internal fun ColumnScope.TimelineWithInput(
             // Prime the list before it is measured or exposed at a different position.
             // The effect below completes the request before enabling read reporting.
             when {
-                focusPending && focusedIndex >= 0 -> scroll.requestScrollToItem(focusedIndex)
+                focusPending && focusedIndex >= 0 -> scroll.requestScrollToItem(focusedIndex, focusOffset)
                 !firstLayoutRequested && shouldPositionUnread ->
                     scroll.requestScrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
                 !firstLayoutRequested && restoredIndex >= 0 ->
@@ -929,7 +936,7 @@ internal fun ColumnScope.TimelineWithInput(
                 restorePending = false
                 followEnd = false
                 // Complete the layout before the read observer can see this request as handled.
-                scroll.scrollToItem(focusedIndex)
+                scroll.scrollToItem(focusedIndex, focusOffset)
                 jumpRequest = focusRequest
                 openedTarget = focusRequest
                 positioned = true
@@ -1049,36 +1056,23 @@ internal fun ColumnScope.TimelineWithInput(
                     })
                 val canJumpToLoadedUnread = !unreadPositionPending && unreadIndex >= 0 && !unreadDividerVisible
                 val showUnreadAction = jumpToUnread != null || canJumpToLoadedUnread || unreadJumpOffline
-                if (allowThreads && !overlayInput && (showUnreadAction || scroll.canScrollForward)) {
-                    Row(
-                        Modifier.align(Alignment.TopCenter).padding(top = headerOverlayHeight),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    ) {
-                        if (showUnreadAction) {
-                            ConversationJumpButton(
-                                androidLabel("threads.jumpToUnread", "未読へ移動"), colors, enabled = !unreadJumpOffline,
-                            ) {
-                                if (jumpToUnread != null) jumpToUnread()
-                                else scrollScope.launch {
-                                    followEnd = false
-                                    scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
-                                }
-                            }
-                        }
-                        if (scroll.canScrollForward) {
-                            ConversationJumpButton(androidLabel("threads.jumpToEnd", "末尾へ移動"), colors) {
-                                scrollScope.launch {
-                                    if (reducedMotion) scroll.scrollToItem(endIndex)
-                                    else scroll.animateScrollToItem(endIndex)
-                                    followEnd = true
-                                }
+                if (allowThreads && !overlayInput && showUnreadAction) {
+                    Box(Modifier.align(Alignment.TopCenter).padding(top = headerOverlayHeight)) {
+                        val label = if (unreadJumpLoading) androidLabel("common.loading", "読み込み中")
+                            else androidLabel("threads.jumpToUnread", "未読へ移動")
+                        ConversationJumpButton(label, colors, enabled = !unreadJumpOffline && !unreadJumpLoading) {
+                            if (jumpToUnread != null) jumpToUnread()
+                            else scrollScope.launch {
+                                followEnd = false
+                                scroll.scrollToItem(unreadIndex, -with(density) { headerOverlayHeight.roundToPx() })
                             }
                         }
                     }
                 }
             }
         }
-        Box(Modifier.onSizeChanged { if (!overlayInput) compactInputHeight = it.height }
+        if (historicalWindow) Spacer(Modifier.height(0.dp))
+        else Box(Modifier.onSizeChanged { if (!overlayInput) compactInputHeight = it.height }
             .then(if (input.expanded) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier)) {
             ConversationInput(input, colors, { dispatch(AndroidUiAction.TextChanged(it)) },
                 { dispatch(AndroidUiAction.UseInputTool(it)) },

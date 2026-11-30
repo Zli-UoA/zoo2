@@ -131,6 +131,8 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
 const val MESSAGE_PAGE_SIZE = 50
 private const val INITIAL_MESSAGE_PAGE_IDLE_TIMEOUT_MILLIS = 30_000L
 
+data class UnreadHistoryWindow(val rows: List<Row>, val targetId: String)
+
 /** on-demand の messages で、1 ページずつ読む範囲。 */
 sealed interface PageScope {
     /** チャンネル直下（`parent_id IS NULL`）。 */
@@ -419,6 +421,24 @@ class SyncedTable(
     suspend fun loadAround(id: String): Boolean {
         if (!onDemand || !synchronize) return false
         return fetchAround(id).getOrDefault(false)
+    }
+
+    /** Read two bounded slices without adding them to the live Shape or its contiguous page range. */
+    suspend fun unreadWindow(cursor: String?): UnreadHistoryWindow? {
+        if (!onDemand || !synchronize) return null
+        val source = streamReady.await()
+        val baseWhere = "parent_id IS NULL AND deleted_at IS NULL"
+        val params = cursor?.let { mapOf("1" to JsonPrimitive(it)) }.orEmpty()
+        suspend fun fetch(where: String, orderBy: String): List<Row> =
+            source.fetchSnapshot(
+                SubsetParams(where = where, params = params, limit = MESSAGE_PAGE_SIZE / 2, orderBy = orderBy),
+            ).data.mapNotNull { it.jsonObject["value"] as? JsonObject }
+
+        val after = fetch(if (cursor == null) baseWhere else "$baseWhere AND created_at > \$1", "created_at ASC, id ASC")
+        val target = after.firstOrNull()?.text("id") ?: return null
+        if (cursor == null) return UnreadHistoryWindow(after, target)
+        val before = fetch("$baseWhere AND created_at <= \$1", "created_at DESC, id DESC")
+        return UnreadHistoryWindow(before.asReversed() + after, target)
     }
 
     private fun startSync(readCache: Boolean): Job {
