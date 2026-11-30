@@ -9,6 +9,7 @@ use std::{
 
 const MAX_PAGES: usize = 2;
 const MAX_NOTES: usize = 24;
+const MAX_COLLECTION_BYTES: usize = 512 * 1024;
 const MAX_ACTORS: usize = 512;
 const COOLDOWN: Duration = Duration::from_secs(300);
 const DEADLINE: Duration = Duration::from_secs(25);
@@ -65,7 +66,8 @@ async fn backfill(
     let Some(outbox) = link_url(&outbox).filter(|url| same_origin(url, actor)) else {
         return Ok(());
     };
-    let mut page = transport::fetch_json_limit(state, Some(user), outbox, 512 * 1024).await?;
+    let mut page =
+        transport::fetch_json_limit(state, Some(user), outbox, MAX_COLLECTION_BYTES).await?;
     let mut seen_pages = HashSet::from([outbox.to_owned()]);
     let mut seen_notes = HashSet::new();
     for index in 0..MAX_PAGES {
@@ -119,7 +121,7 @@ async fn read_page(
             return Ok(None);
         }
         if !link["orderedItems"].is_array() && !link["items"].is_array() {
-            return transport::fetch_json(state, Some(user), url)
+            return transport::fetch_json_limit(state, Some(user), url, MAX_COLLECTION_BYTES)
                 .await
                 .map(Some);
         }
