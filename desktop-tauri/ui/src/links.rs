@@ -464,7 +464,7 @@ pub fn LinkCard(url: String, target: LinkTarget) -> impl IntoView {
                     <a class="link-card" href=url.clone() on:click=open>
                         <span class="meta">
                             <span class="title">{author}</span>
-                            <time>{card_time(created_at)}</time>
+                            <time>{move || crate::local_time(created_at, ctx.calendar.with(|calendar| calendar.0))}</time>
                         </span>
                         <span class="sub">{place}</span>
                         {body
@@ -482,17 +482,6 @@ pub fn LinkCard(url: String, target: LinkTarget) -> impl IntoView {
             {status}
         </div>
         {link}
-    }
-}
-
-/// タイムラインの時刻。今年でなければ年も付ける。
-fn card_time(created_at: DateTime) -> String {
-    let (year, time) = crate::local_time(created_at);
-    if year == Some(js_sys::Date::new_0().get_full_year()) {
-        time
-    } else {
-        year.map(|year| format!("{year}/{time}"))
-            .unwrap_or_default()
     }
 }
 
