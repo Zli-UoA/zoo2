@@ -77,6 +77,22 @@ private val kitchenShortcode = Regex(":kitchen_([a-f0-9]{1,6}(?:-[a-f0-9]{1,6})*
 private fun kitchenBodyReaction(code: String): String? =
     kitchenShortcode.matchEntire(code)?.groupValues?.get(1)?.let { "kitchen:$it" }
 
+private fun kitchenBodyLabel(reaction: String): String? {
+    val glyphs = reaction.removePrefix("kitchen:").split('_').map { component ->
+        buildString {
+            for (part in component.split('-')) {
+                val point = part.toInt(16)
+                if (!Character.isValidCodePoint(point) || point in 0xd800..0xdfff ||
+                    Character.isISOControl(point) ||
+                    (Character.getType(point) == Character.FORMAT.toInt() && point != 0x200d && point !in 0xe0020..0xe007f)
+                ) return null
+                appendCodePoint(point)
+            }
+        }
+    }
+    return glyphs.joinToString(" + ")
+}
+
 private const val emojiTag = "zoo-entry-emoji"
 private const val channelLinkIconId = "zoo-channel-link-message"
 /** Compose のインラインアイコンに置き換える文字。 */
@@ -320,11 +336,13 @@ private fun AnnotatedString.Builder.appendMfm(body: String, format: EntryFormat,
                 }
             }
             "emoji" -> {
-                if (value in format.emoji || kitchenBodyReaction(value) != null) {
+                val fallback = if (value in format.emoji) value else kitchenBodyReaction(value)?.let(::kitchenBodyLabel)
+                if (fallback == null) append(value)
+                else {
                     pushStringAnnotation(emojiTag, value)
-                    appendInlineContent(value, value)
+                    appendInlineContent(value, fallback)
                     pop()
-                } else append(value)
+                }
             }
             "mention" -> {
                 val allowed = format.allowedMentions

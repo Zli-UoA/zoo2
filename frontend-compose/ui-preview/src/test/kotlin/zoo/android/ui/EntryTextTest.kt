@@ -13,6 +13,14 @@ import zoo.obj
 
 class EntryTextTest {
     @Test
+    fun kitchenFallbackUsesTheOriginalEmojiOutsideLiteralRegions() {
+        val code = ":kitchen_1f431_1f600:"
+        val formatted = formatEntry("**$code** `$code` <plain>$code</plain>")
+        assertEquals("🐱 + 😀 $code $code", formatted.text)
+        assertEquals(code, formatEntry(code, emoji = setOf(code)).text)
+    }
+
+    @Test
     fun parsesNestedFormattingAndRetainsLiteralText() {
         val text = formatEntry("**bold ~~gone~~** <plain>**literal**</plain> `code`")
         assertEquals("bold gone **literal** code", text.text)
