@@ -46,6 +46,18 @@ class HomeTimeline(
 
     private var refreshJob: Job? = null
     private var olderJob: Job? = null
+    private var profileHeadRequested = false
+    private val profileUpdates = actorId?.let {
+        CoalescedRefresh(scope, allowed = { app.env.visible && app.env.online }) {
+            olderJob?.join()
+            awaitUpdate()
+            if (!app.env.visible || !app.env.online) return@CoalescedRefresh
+            val includeHead = profileHeadRequested
+            profileHeadRequested = false
+            refresh(retain = true, includeHead = includeHead)
+            awaitUpdate()
+        }
+    }
     private var deferred = false
     private var deferredHead = false
     private var validatedIds = emptySet<String>()
@@ -129,6 +141,11 @@ class HomeTimeline(
         refresh(retain = posts.isNotEmpty())
     }
 
+    fun requestProfileRefresh(includeHead: Boolean) {
+        profileHeadRequested = profileHeadRequested || includeHead
+        profileUpdates?.request()
+    }
+
     fun refresh(retain: Boolean = false, includeHead: Boolean = true) {
         if (retain && (loadingOlder || refreshJob?.isActive == true)) {
             deferred = true
@@ -193,6 +210,10 @@ class HomeTimeline(
                         }
                         if (checkedSuccessfully) validatedIds = validatedIds + check
                         viewportError = !checkedSuccessfully
+                    }
+                    if (actorId != null && fetchHead && retain && posts.size > 50 && !hasMore) {
+                        val next = app.api.request(path(1, key(posts.last()))).rows()
+                        if (version == generation) hasMore = next.isNotEmpty()
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -284,6 +305,7 @@ class HomeTimeline(
     }
 
     fun close(index: Int = 0, offset: Int = 0) {
+        profileUpdates?.close()
         if (posts.isNotEmpty()) save(index, offset)
         generation++
         updating = false

@@ -22,6 +22,24 @@ internal class ConnectedScreenState(
     private val phone: PhoneController,
 ) {
     val home = HomeTimeline(app, app.scope)
+    private var homeNeedsLiveRefresh = false
+
+    fun homeInvalidated() {
+        if (overlay == "profile") {
+            homeNeedsLiveRefresh = true
+            refreshActiveProfile()
+        } else {
+            homeNeedsLiveRefresh = false
+            home.refresh(retain = true)
+        }
+    }
+
+    fun resumeHome() {
+        if (homeNeedsLiveRefresh || home.needsRefresh()) {
+            homeNeedsLiveRefresh = false
+            home.refresh(retain = true)
+        }
+    }
     val inbox = NotificationInboxBinding(app)
     private val instanceColors = mutableStateMapOf<String, Int?>()
 
@@ -606,7 +624,7 @@ internal class ConnectedScreenState(
     fun refreshActiveProfile(includeHead: Boolean = true) {
         if (overlay != "profile" || !platform.env.online || !platform.env.visible) return
         val timeline = profileTimeline ?: return
-        timeline.refresh(retain = true, includeHead = includeHead)
+        timeline.requestProfileRefresh(includeHead)
     }
 
     private fun setProfileTimeline(id: String?) {
@@ -1216,6 +1234,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.OpenPost -> openPost(action.id)
             AndroidUiAction.RetryPost -> postReloadRequest++
             AndroidUiAction.RetryProfile -> profileReloadRequest++
+            AndroidUiAction.RetryProfileViewport -> refreshActiveProfile(includeHead = false)
             AndroidUiAction.RetryProfileAccount -> profileAccountRetry++
             AndroidUiAction.RetryTimeline -> if (home.olderError) home.older()
                 else home.refresh(retain = home.posts.isNotEmpty())

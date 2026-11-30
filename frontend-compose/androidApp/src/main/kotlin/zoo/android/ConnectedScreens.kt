@@ -497,18 +497,18 @@ internal fun ConnectedScreens(
         if (route == "/bubble" && env.online && env.visible) state.bubble.run()
     }
     LaunchedEffect(route, env.visible, env.online) {
-        if (route == "/home" && env.visible) {
-            state.home.restoreSelection()
-            if (env.online && state.home.needsRefresh()) state.home.refresh(retain = true)
-        }
         if (route == "/notifications" && env.online && env.visible) session.activityPubNotifications.ensureLoaded()
+    }
+    LaunchedEffect(route, state.overlay == null, env.visible, env.online) {
+        if (route == "/home" && state.overlay == null && env.visible) {
+            state.home.restoreSelection()
+            if (env.online) state.resumeHome()
+        }
     }
     val homeFeedOpen = route == "/home" || state.overlay == "profile"
     DisposableEffect(state, homeFeedOpen, env.visible) {
         val unsubscribe = if (env.visible && homeFeedOpen) {
-            session.homeLive.subscribe {
-                if (state.overlay == "profile") state.refreshActiveProfile() else state.home.refresh(retain = true)
-            }
+            session.homeLive.subscribe(state::homeInvalidated)
         } else null
         onDispose { unsubscribe?.invoke() }
     }
@@ -612,6 +612,7 @@ internal fun ConnectedScreens(
             avatar = profileAvatar, originalAvailable = profileUrl != null, id = profile.text("id"),
             postsPending = state.profileTimeline?.let { it.loading || it.error } == true, online = env.online,
             postsLoadFailed = state.profileTimeline?.error == true,
+            viewportError = state.profileTimeline?.viewportError == true,
             loadOlder = env.online && env.visible && state.profileTimeline?.canLoadOlder == true,
             loadingOlder = state.profileTimeline?.loadingOlder == true,
             olderError = state.profileTimeline?.olderError == true,

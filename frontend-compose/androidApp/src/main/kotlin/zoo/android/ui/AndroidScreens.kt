@@ -242,6 +242,7 @@ internal sealed interface AndroidScreen {
         val postsPending: Boolean = false, val postsLoadFailed: Boolean = false, val online: Boolean = true,
         val accountLoadFailed: Boolean = false, val followBusy: Boolean = false,
         val loadOlder: Boolean = false, val loadingOlder: Boolean = false, val olderError: Boolean = false,
+        val viewportError: Boolean = false,
     ) : AndroidScreen
     data class NewPost(val input: InputState, val recent: List<RecentPhoto>, val showPhotos: Boolean,
         val visibility: String? = null, val attached: List<RecentPhoto> = emptyList(), val federate: Boolean? = null, val quoting: TimelineItem? = null,
@@ -273,6 +274,7 @@ internal sealed interface AndroidUiAction {
     data class OpenPost(val id: String) : AndroidUiAction
     data object RetryPost : AndroidUiAction
     data object RetryProfile : AndroidUiAction
+    data object RetryProfileViewport : AndroidUiAction
     data object RetryProfileAccount : AndroidUiAction
     data object RetryTimeline : AndroidUiAction
     data class OpenProfile(val author: zoo.Row) : AndroidUiAction
@@ -564,6 +566,9 @@ private fun RenderAndroidScreen(
                 PageHeader("プロフィール", colors, onBack = back, paintBackground = false) {
                     if (screen.originalAvailable) UiIconButton(UiIcon.External, "公開プロフィールを開く", colors.foreground,
                         { dispatch(AndroidUiAction.OpenSetting("profile-original")) })
+                }
+                if (screen.viewportError && screen.online) {
+                    TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryProfileViewport) }
                 }
                 Timeline(screen.posts, colors, Modifier.weight(1f), dispatch, posts = true,
                     loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,

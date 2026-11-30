@@ -403,6 +403,70 @@ class HomeRefreshStateTest {
     }
 
     @Test
+    fun liveProfileRefreshCoalescesViewportWorkAndRediscoversTheTail() = runTest {
+        var olderImported = false
+        var headRequests = 0
+        var viewportRequests = 0
+        var tailProbes = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val ids = when {
+                        request.url.encodedPath.endsWith("/entries") -> {
+                            viewportRequests++
+                            listOf(55)
+                        }
+                        request.url.parameters["before"] == null -> {
+                            headRequests++
+                            (1..50).toList()
+                        }
+                        request.url.parameters["limit"] == "1" -> {
+                            tailProbes++
+                            if (olderImported) listOf(61) else emptyList()
+                        }
+                        else -> when (request.url.parameters["before"]) {
+                            "50" -> (51..60).toList()
+                            "60" -> if (olderImported) listOf(61) else emptyList()
+                            else -> error("Unexpected cursor")
+                        }
+                    }
+                    respond(JsonArray(ids.map { obj("id" to "$it") }).toString())
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false), TestPlatform(), http,
+            backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, actorId = "https://example.org/users/alice")
+        try {
+            feed.requestProfileRefresh(includeHead = true)
+            runCurrent()
+            feed.older()
+            runCurrent()
+            assertFalse(feed.hasMore)
+            feed.viewport(listOf("55"), top = false)
+            feed.requestProfileRefresh(includeHead = false)
+            feed.requestProfileRefresh(includeHead = true)
+            feed.requestProfileRefresh(includeHead = false)
+            olderImported = true
+            advanceTimeBy(4999)
+            runCurrent()
+            assertEquals(1, headRequests)
+            assertEquals(0, tailProbes)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(2, headRequests)
+            assertEquals(1, viewportRequests)
+            assertEquals(1, tailProbes)
+            assertTrue(feed.canLoadOlder)
+            feed.older()
+            runCurrent()
+            assertEquals("61", feed.posts.last().text("id"))
+            assertFalse(feed.hasMore)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
     fun aCompleteRefreshClearsTheErrorForAnOlderPageThatNoLongerExists() = runTest {
         var headSize = 50
         val http = HttpClient(MockEngine) {

@@ -990,6 +990,19 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun profileCanRetryVisiblePostsWithoutRemovingThem() {
+        val post = TimelineItem("checked-post", "はる", "確認中の投稿", "12:05")
+        val actions = mutableListOf<AndroidUiAction>()
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Profile("はる", "", listOf(post), viewportError = true),
+                false, true, dispatch = { actions.add(it) }, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithText("確認中の投稿").assertIsDisplayed()
+        ui.onNodeWithText("再試行").assertIsDisplayed().performClick()
+        ui.runOnIdle { check(actions.count { it == AndroidUiAction.RetryProfileViewport } == 1) }
+    }
+
+    @Test
     fun profileRefreshFailureShowsRetryInsteadOfAnEmptyFeed() {
         val actions = mutableListOf<AndroidUiAction>()
         ui.setContent {
