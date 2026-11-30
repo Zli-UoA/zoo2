@@ -2130,6 +2130,18 @@ async fn remote_reply_notifications_include_content_only_for_recipient_until_del
     )
     .await?;
     assert!(other["items"].as_array().unwrap().is_empty());
+    toasty::sql::statement("UPDATE apub_remote_posts SET origin_verified=true,origin_narrowed_at=updated_at WHERE id=$1")
+        .bind(remote_reply.as_str()).exec(&mut f.db).await?;
+    let (_, hidden) = request(
+        &f.app,
+        "GET",
+        Some(&f.user),
+        "/api/activitypub/notifications",
+        None,
+    )
+    .await?;
+    assert!(hidden["items"][0]["content"].is_null());
+
     assert_eq!(
         receive_peer(
             &f,
