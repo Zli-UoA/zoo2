@@ -41,6 +41,7 @@ internal object AndroidControlSize {
     val textVerticalInset = 8.dp
     val compactTextInset = 12.dp
     val compactTextVerticalInset = 4.dp
+    val compactTextCorner = 8.dp
 }
 
 // Google Material Design Icons (Outlined, 24px), Apache-2.0.
