@@ -6,6 +6,8 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val buildAbiApks = providers.gradleProperty("zoo.android.abiSplits").orNull == "true"
+
 android {
     namespace = "works.zli.zoo"
     compileSdk = 36
@@ -49,10 +51,23 @@ android {
         }
         firebase.forEach { (name, value) -> resValue("string", name, value) }
     }
+    splits.abi {
+        isEnable = buildAbiApks
+        reset()
+        include("arm64-v8a", "armeabi-v7a", "x86_64")
+        isUniversalApk = true
+    }
+    // JNA and AndroidX also ship binaries for ABIs without the Zoo crypto library.
+    packaging.jniLibs.excludes += setOf("lib/armeabi/**", "lib/mips/**", "lib/mips64/**", "lib/x86/**")
     buildFeatures {
         aidl = true
         compose = true
         buildConfig = true
+    }
+    buildTypes.named("release") {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
     val signingPath = providers.environmentVariable("ZOO_ANDROID_KEYSTORE").orNull
     if (signingPath != null) {
@@ -106,7 +121,7 @@ val translations by
     }
 
 val emojiCatalogs by tasks.registering(Sync::class) {
-    from("../src/commonMain/composeResources/files") {
+    from("../../frontend/src/lib/emoji") {
         include("shortcodes.json", "emoji-kitchen.json")
     }
     from("../../frontend/public/emojibase-data") {

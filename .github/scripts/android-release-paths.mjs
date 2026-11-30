@@ -25,6 +25,8 @@ export const isAndroidReleaseInput = pathMatcher([
   'frontend/vite.android-phone.config.ts',
   'frontend/src/lib/i18n/locales/**',
   'frontend/public/emojibase-data/**',
+  'frontend/src/lib/emoji/emoji-kitchen.json',
+  'frontend/src/lib/emoji/shortcodes.json',
   'frontend/public/licenses/ko-kp-dictionary.txt',
   'frontend/public/licenses/cc-by-sa-2.0-kr.txt',
   'frontend/package.json',

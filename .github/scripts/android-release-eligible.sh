@@ -22,11 +22,13 @@ fi
 # 公開済みの版を確かめられないとき (通信・権限・サーバーの障害、不正な JSON) は、公開を止める。
 # 公開済みがないと分かる場合 (release か update.json がない初回) だけ、0 として公開する。
 published=0
+previous_manifest="$RUNNER_TEMP/previous-android-update.json"
+rm -f "$previous_manifest"
 if release=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/android-main" 2>"$RUNNER_TEMP/gh-release.err"); then
   manifest_count=$(jq '[.assets[] | select(.name == "update.json")] | length' <<< "$release")
   if [ "$manifest_count" -gt 0 ]; then
-    manifest=$(gh release download android-main --repo "$GITHUB_REPOSITORY" --pattern update.json --output -)
-    published=$(printf '%s' "$manifest" | python3 -c 'import json, sys; print(int(json.load(sys.stdin)["versionCode"]))')
+    gh release download android-main --repo "$GITHUB_REPOSITORY" --pattern update.json --output "$previous_manifest"
+    published=$(python3 -c 'import json, sys; data = json.load(sys.stdin); print(int(data.get("release", data)["versionCode"]))' < "$previous_manifest")
   fi
 elif grep -q 'HTTP 404' "$RUNNER_TEMP/gh-release.err"; then
   echo "No android-main release yet." >&2
