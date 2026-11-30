@@ -114,6 +114,10 @@ beforeEach(async () => {
   fixture.get.mockImplementation(async (path: string) => {
     if (path.includes("/activitypub/status")) return { enabled: true };
     if (path.includes("/activitypub/follows")) return [];
+    if (path.includes("/activitypub/accounts?")) {
+      const actorId = new URL(path, "https://home.test").searchParams.get("actor");
+      return { id: actorId, user_name: "alice", display_name: "Alice", remote: true, url: actorId };
+    }
     const url = new URL(path, "https://home.test");
     requests.push(url);
     if (url.searchParams.has("entries")) {
@@ -183,10 +187,18 @@ it("stays on the timeline when dismissing a post media preview", async () => {
   await waitFor(() => expect(router.state.location.pathname).toBe("/home/posts/p-0"));
 });
 
-it.each([390, 1440])(
-  "virtualizes variable height posts and prefetches before the end at width %s",
-  async (width) => {
+it.each([
+  { width: 390, profile: false },
+  { width: 1440, profile: false },
+  { width: 390, profile: true },
+])(
+  "prefetches virtualized posts at width $width (profile: $profile)",
+  async ({ width, profile }) => {
     await page.viewport(width, 900);
+    const actorId = "https://remote.example/users/alice";
+    if (profile) {
+      await router.navigate({ to: "/home/users/$actorId", params: { actorId } });
+    }
     await mount();
     expect(root.querySelectorAll("[data-home-post]").length).toBeLessThan(30);
     for (const count of [1, 2, 3]) {
@@ -195,6 +207,12 @@ it.each([390, 1440])(
       await waitFor(() => expect(screen.queryByRole("button", { name: "読み込み中…" })).toBeNull());
     }
     expect(prefetchDistances.every((distance) => distance > 0)).toBe(true);
+    if (profile) {
+      const olderRequests = requests.filter((url) => url.searchParams.has("before"));
+      expect(olderRequests.map((url) => url.searchParams.get("author"))).toEqual(
+        Array(3).fill(actorId),
+      );
+    }
     expect(root.querySelectorAll("[data-home-post]").length).toBeLessThan(30);
     root.scrollTop = root.scrollHeight;
     fireEvent.scroll(root);

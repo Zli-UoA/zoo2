@@ -29,6 +29,7 @@
 | 絵文字ピッカー・カスタム | [ライト](images/android-design/rebuild/emoji-picker-custom-light.png) | [ダーク](images/android-design/rebuild/emoji-picker-custom-dark.png) |
 | 絵文字ピッカー・Emoji Kitchen | [ライト](images/android-design/rebuild/emoji-picker-kitchen-light.png) | [ダーク](images/android-design/rebuild/emoji-picker-kitchen-dark.png) |
 | プロフィール | [ライト](images/android-design/rebuild/profile-light.png) | [ダーク](images/android-design/rebuild/profile-dark.png) |
+| プロフィールの過去投稿を再試行 | [ライト](images/android-design/rebuild/profile-history-retry-light.png) | [ダーク](images/android-design/rebuild/profile-history-retry-dark.png) |
 | チャンネル検索 | [ライト](images/android-design/rebuild/directory-light.png) | [ダーク](images/android-design/rebuild/directory-dark.png) |
 | チャンネル作成 | [ライト](images/android-design/rebuild/channel-edit-light.png) | [ダーク](images/android-design/rebuild/channel-edit-dark.png) |
 | チャンネル設定 | [ライト](images/android-design/rebuild/channel-settings-light.png) | [ダーク](images/android-design/rebuild/channel-settings-dark.png) |
