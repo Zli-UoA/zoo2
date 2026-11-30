@@ -48,7 +48,7 @@ class TweetPreviewUiTest {
         ui.onNodeWithText("閉じる").assertDoesNotExist()
 
         val webView = ui.runOnIdle {
-            tweetWebView().also { it.webChromeClient.onReceivedTitle(it, "280") }
+            tweetWebView().also { checkNotNull(it.webChromeClient).onReceivedTitle(it, "280") }
         }
         ui.onNodeWithText("ZliOfficial").assertDoesNotExist()
         ui.onNodeWithText("Example").assertIsDisplayed()
