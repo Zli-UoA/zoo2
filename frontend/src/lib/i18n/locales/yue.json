@@ -1,4 +1,8 @@
 {
+  "tweetEmbed": {
+    "open": "打開推文",
+    "unavailable": "顯示唔到嵌入嘅推文。"
+  },
   "a11y": {
     "skipToContent": "跳去主要內容"
   },
@@ -389,6 +393,7 @@
     "archiveForChannel": "{{channel}}嘅已封存討論串",
     "untitled": "未命名子討論",
     "targetTooOld": "呢則訊息太舊，喺度載入唔到",
+    "jumpToUnread": "跳去未讀訊息",
     "unreadTooOld": "更早嘅未讀訊息未載入",
     "join": "加入討論串",
     "leave": "退出討論串",
@@ -460,6 +465,13 @@
   "dates": {
     "today": "今日",
     "yesterday": "尋日"
+  },
+  "munhwaoFilter": {
+    "converted": "已經轉做文化語：{{pairs}}",
+    "oppaNotice": "「오빠」只可以叫親阿哥，已經改做「동지」。",
+    "undo": "還原",
+    "settingLabel": "文化語自動轉換過濾器",
+    "settingDescription": "輸入嗰陣自動將南韓用語同拼寫轉做文化語"
   },
   "composer": {
     "editorTitle": "編輯訊息",
@@ -988,6 +1000,7 @@
     "postOptions": "發佈設定",
     "federationOn": "開啟聯合",
     "federationOff": "關閉聯合",
+    "federationPending": "未能確認可唔可以用 ActivityPub。關閉聯邦發佈就可以出帖。",
     "localAudienceHint": {
       "public": "喺 Zoo 首頁同本機時間線顯示，唔會傳送去其他伺服器。",
       "unlisted": "只喺自己嘅首頁顯示，唔會列入本機時間線，亦唔會傳送去其他伺服器。",
@@ -1974,7 +1987,7 @@
     "floatCall": "浮動視窗",
     "pipUnavailable": "請喺 Android 設定入面檢查子母畫面。",
     "incomingScreenSettings": "全螢幕來電設定",
-    "receiveDm": "接收私訊來電",
+    "receiveDm": "接收私訊同頻道來電",
     "callError": "準備或操作通話失敗，請檢查咪高峰權限、裝置通話支援、網絡同線路設定。",
     "speaker": "揚聲器",
     "waiting": "正在等候來電",

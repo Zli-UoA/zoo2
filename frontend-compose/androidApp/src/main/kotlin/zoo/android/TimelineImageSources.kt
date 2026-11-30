@@ -141,12 +141,14 @@ internal fun timelinePostMedia(
     val preview = if (kind == TimelineMediaKind.Image && id != null) {
         timelineImageUrl(base, "/api/activitypub/media-images/$id")
     } else null
-    if (kind == TimelineMediaKind.Image && !local && preview == null) return null
-    val original = if (local || !raw.startsWith('/')) timelineImageUrl(base, raw) else null
-    val url = original ?: preview ?: return null
-    val thumbnail = if (local && kind == TimelineMediaKind.Image) "$url?thumbnail=true" else null
+    val blurhash = row.text("blurhash").ifBlank { null }
+    val mayLoadOriginal = local || (kind != TimelineMediaKind.Image || preview != null) && !raw.startsWith('/')
+    val original = if (mayLoadOriginal) timelineImageUrl(base, raw) else null
+    val url = original ?: preview
+    val key = url ?: blurhash?.takeIf { kind == TimelineMediaKind.Image }?.let { "blurhash:$row" } ?: return null
+    val thumbnail = url?.takeIf { local && kind == TimelineMediaKind.Image }?.let { "$it?thumbnail=true" }
     val name = row.text("name").ifBlank { fallbackName(kind) }
-    return TimelineMedia(url, name, kind, row.flag("is_sensitive"), description = row.text("description").ifBlank { null }, url = url, previewUrl = preview, thumbnailUrl = thumbnail, imageAspectRatio = row.imageAspectRatio(kind), blurhash = row.text("blurhash").ifBlank { null })
+    return TimelineMedia(key, name, kind, row.flag("is_sensitive"), description = row.text("description").ifBlank { null }, url = url, previewUrl = preview, thumbnailUrl = thumbnail, imageAspectRatio = row.imageAspectRatio(kind), blurhash = blurhash)
 }
 
 internal fun selectTimelineMedia(post: List<TimelineMedia>, attachments: List<TimelineMedia>, preferAttachments: Boolean) =

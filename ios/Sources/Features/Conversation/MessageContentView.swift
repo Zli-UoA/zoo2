@@ -48,6 +48,14 @@ final class MessageRenderState {
     @ObservationIgnored private var attachments: [String: AttachmentRenderState] = [:]
     @ObservationIgnored private var mfmState: MfmNativeState?
     @ObservationIgnored private var mfmScope = ""
+    @ObservationIgnored private var linkDocument: MfmDocument?
+
+    func links(content: String) -> MfmDocument {
+        if let linkDocument, linkDocument.source == content { return linkDocument }
+        let document = MfmDocument(content)
+        linkDocument = document
+        return document
+    }
 
     func mfm(content: String, scope: String = "") -> MfmNativeState {
         if let mfmState, mfmScope == scope, mfmState.document.source == content { return mfmState }
@@ -96,16 +104,20 @@ struct MessageContentView: View {
     }
 
     var body: some View {
-        Group {
-            if let mfm = renderState.mfmIfNeeded(content: message.content, scope: workspace.client.serverURL + "|" + workspace.user.id) {
-                MfmMessageView(message: message, workspace: workspace, isVisible: isVisible,
-                               state: mfm)
-            } else {
-                plainBody
-            }
+        VStack(alignment: .leading, spacing: 8) {
+            Group {
+                if let mfm = renderState.mfmIfNeeded(content: message.content, scope: workspace.client.serverURL + "|" + workspace.user.id) {
+                    MfmMessageView(message: message, workspace: workspace, isVisible: isVisible,
+                                   state: mfm)
+                } else {
+                    plainBody
+                }
+            }.accessibilityIdentifier("message-content-\(message.id)")
+            MessageLinkPreviews(message: message, workspace: workspace, document: renderState.links(content: message.content), isVisible: isVisible)
         }
         .environment(\.openURL, OpenURLAction { url in
             if let target = MessageLink.target(url, serverURL: workspace.client.serverURL) {
+                guard !target.invalid else { return .discarded }
                 Task { _ = await workspace.openMessage(channelID: target.channelID, messageID: target.messageID, threadID: target.threadID) }
                 return .handled
             }
@@ -124,7 +136,8 @@ struct MessageContentView: View {
         })).sorted { $0.absoluteString < $1.absoluteString }
         let states = Dictionary(uniqueKeysWithValues: urls.map { ($0, workspace.images.state(for: $0)) })
         let images = states.compactMapValues { $0.inlineImage(height: emojiHeight) }
-        MessageContentText.render(parts, images: images, emojiHeight: emojiHeight)
+        MessageContentText.render(parts, images: images, emojiHeight: emojiHeight,
+                                  linkLabels: workspace.linkLabels(in: renderState.links(content: message.content)))
         .tint(AppDesign.externalLink)
         .task(id: ImageLoadKey(stateID: renderState.id, urls: urls, active: scenePhase == .active)) {
             guard scenePhase == .active, !urls.isEmpty else { return }
@@ -135,7 +148,8 @@ struct MessageContentView: View {
 
 @MainActor
 enum MessageContentText {
-    static func render(_ parts: [MessageContent.Part], images: [URL: UIImage], emojiHeight: CGFloat) -> Text {
+    static func render(_ parts: [MessageContent.Part], images: [URL: UIImage], emojiHeight: CGFloat,
+                       linkLabels: [String: String] = [:]) -> Text {
         var runs: [Text] = []
         var text = AttributedString()
         func flush() {
@@ -145,7 +159,7 @@ enum MessageContentText {
             switch part {
             case .text(let value): text.append(AttributedString(value))
             case .link(let value, let url):
-                var link = AttributedString(value)
+                var link = AttributedString(linkLabels[url.absoluteString] ?? value)
                 link.link = url
                 text.append(link)
             case .mention(let value, let isSelf):
@@ -175,12 +189,12 @@ enum MessageContentText {
 }
 
 enum MessageLink {
-    struct Target: Equatable { let channelID: String; let messageID: String?; let threadID: String? }
+    struct Target: Hashable { let channelID: String; let messageID: String?; let threadID: String?; var invalid = false }
     static func url(serverURL: String, channelID: String, messageID: String? = nil, threadID: String? = nil) -> URL? {
         guard var parts = URLComponents(string: serverURL), ["http", "https"].contains(parts.scheme?.lowercased() ?? ""),
               parts.host?.isEmpty == false, parts.user == nil, parts.password == nil,
-              UUID(uuidString: channelID) != nil,
-              [messageID, threadID].compactMap({ $0 }).allSatisfy({ UUID(uuidString: $0) != nil }) else { return nil }
+              MessageLinks.validID(channelID),
+              [messageID, threadID].compactMap({ $0 }).allSatisfy({ MessageLinks.validID($0) }) else { return nil }
         parts.path = "/channels/" + channelID
         let query = [threadID.map { URLQueryItem(name: "thread", value: $0) }, messageID.map { URLQueryItem(name: "message", value: $0) }].compactMap { $0 }
         parts.queryItems = query.isEmpty ? nil : query
@@ -193,11 +207,12 @@ enum MessageLink {
               url.host?.lowercased() == server.host?.lowercased(),
               (url.port ?? (url.scheme?.lowercased() == "https" ? 443 : 80)) == (server.port ?? (server.scheme?.lowercased() == "https" ? 443 : 80)) else { return nil }
         let path = url.pathComponents
-        guard path.count == 3, path[1] == "channels", UUID(uuidString: path[2]) != nil else { return nil }
+        guard path.count == 3, path[1] == "channels", MessageLinks.validID(path[2]) else { return nil }
         let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         func id(_ key: String) -> String? {
-            query.first(where: { $0.name == key })?.value.flatMap { UUID(uuidString: $0) == nil ? nil : $0 }
+            query.first(where: { $0.name == key })?.value.flatMap { MessageLinks.validID($0) ? $0 : nil }
         }
-        return Target(channelID: path[2], messageID: id("message"), threadID: id("thread"))
+        let invalid = ["message", "thread"].contains { key in query.contains { $0.name == key } && id(key) == nil }
+        return Target(channelID: path[2], messageID: id("message"), threadID: id("thread"), invalid: invalid)
     }
 }

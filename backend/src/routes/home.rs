@@ -497,6 +497,14 @@ async fn list(
             "p.id IN (SELECT entry_id FROM request_entries) AND p.apub",
         )
         .replace(
+            "/* linked_remote_ids */ false",
+            "p.id IN (SELECT entry_id FROM request_entries)",
+        )
+        .replace(
+            "/* linked_reply_scope */ false",
+            "parent.id IN (SELECT entry_id FROM request_entries)",
+        )
+        .replace(
             "b.original_visible OR false",
             "b.original_visible OR b.id IN (SELECT entry_id FROM request_entries)",
         )
@@ -535,6 +543,9 @@ async fn list(
     activitypub::remember_display_emojis(&mut tx, &parents).await?;
     activitypub::remember_display_emojis(&mut tx, &rows).await?;
     tx.commit().await?;
+    if page.post_id.is_some() || (seek_page && page.author.is_some()) {
+        activitypub::outbox::schedule_visible_recheck(state, user.id, &rows);
+    }
     Ok(Json(rows))
 }
 fn valid_entry_id(id: &str) -> bool {
@@ -718,6 +729,10 @@ fn fill_audience(sql: String) -> String {
         "/* remote_original_audience */",
         include_str!("home_remote_original_audience.sql").trim(),
     )
+    .replace(
+        "/* remote_public_audience */",
+        activitypub::REMOTE_PUBLIC_AUDIENCE,
+    )
 }
 
 /// Only plan streams used by this surface. Retain their audience predicates;
@@ -745,15 +760,15 @@ pub fn timeline_page_query_for_request(
     let streams: Vec<_> = sql[start..end].split("\n  UNION\n").collect();
     assert_eq!(
         streams.len(),
-        9,
+        10,
         "update surface stream selection with the template"
     );
     let selected: &[usize] = match (timeline, guest) {
-        ("home", _) => &[1, 2, 4, 5, 7, 8],
-        ("local", false) => &[0, 6],
-        ("local", true) => &[1, 2, 3, 6],
-        ("social", false) => &[0, 1, 2, 4, 5, 6, 7, 8],
-        ("social", true) => &[1, 2, 3, 4, 5, 6, 7, 8],
+        ("home", _) => &[1, 2, 4, 5, 8, 9],
+        ("local", false) => &[0, 7],
+        ("local", true) => &[1, 2, 3, 7],
+        ("social", false) => &[0, 1, 2, 4, 5, 6, 7, 8, 9],
+        ("social", true) => &[1, 2, 3, 4, 5, 6, 7, 8, 9],
         _ => return sql,
     };
     let specialized = format!(
@@ -770,6 +785,7 @@ pub fn timeline_page_query_for_request(
         .replace("$3", &format!("'{timeline}'"))
         .replace("$4", if guest { "true" } else { "false" })
         .replace("$7=''", if author { "false" } else { "true" })
+        .replace("$7<>''", if author { "true" } else { "false" })
         .replace("$2=''", if before { "false" } else { "true" })
         .replacen(
             "WITH ",
@@ -815,6 +831,7 @@ pub fn timeline_query_for(
   .replace("$6=''",if post {"false"}else{"true"})
   .replace("$6<>''",if post {"true"}else{"false"})
   .replace("$7=''",if author {"false"}else{"true"})
+  .replace("$7<>''",if author {"true"}else{"false"})
   .replace("$2=''",if before {"false"}else{"true"})
   .replacen("WITH RECURSIVE ","WITH RECURSIVE bound_params AS (SELECT $2::text,$4::text,$6::text,$7::text,$8::text), ",1)
 }

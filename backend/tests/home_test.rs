@@ -2646,3 +2646,187 @@ async fn quote_renote_roundtrips_home_and_federated_note() -> anyhow::Result<()>
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn remote_public_history_is_visible_on_the_author_page_and_by_id() -> anyhow::Result<()> {
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let mut db = init_db(&config.database_url).await?;
+    let app = create_router(AppState::new(db.clone(), config));
+    let user = uuid::Uuid::new_v4().to_string();
+    let actor = format!("https://{}.test/actor", uuid::Uuid::new_v4());
+    toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$1,$1)")
+        .bind(user.as_str())
+        .exec(&mut db)
+        .await?;
+    toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$1,'remote','Remote',$1,'dummy')")
+        .bind(actor.as_str()).exec(&mut db).await?;
+    let ids: Vec<_> = (0..6).map(|n| format!("{actor}/posts/{n}")).collect();
+    for (n, visibility, verified, deleted) in [
+        (0, "public", true, false),
+        (1, "public", true, false),
+        (2, "public", false, false),
+        (3, "followers", true, false),
+        (4, "unlisted", true, false),
+        (5, "public", true, true),
+    ] {
+        toasty::sql::statement("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,origin_verified,deleted_at) VALUES($1,$2,'history',$3,'2026-01-01',now(),$4::boolean,CASE WHEN $5::boolean THEN now() END)")
+            .bind(ids[n].as_str()).bind(actor.as_str()).bind(visibility)
+            .bind(verified.to_string()).bind(deleted.to_string()).exec(&mut db).await?;
+    }
+    let encode = |id: &str| {
+        percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC).to_string()
+    };
+    let profile = format!(
+        "/api/home?timeline=social&limit=1&author={}",
+        encode(&actor)
+    );
+    let (status, first) = request(&app, "GET", Some(&user), &profile, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first[0]["id"], ids[1]);
+    let second = format!("{profile}&before={}", encode(&ids[1]));
+    let (status, next) = request(&app, "GET", Some(&user), &second, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(next[0]["id"], ids[0]);
+    let end = format!("{profile}&before={}", encode(&ids[0]));
+    let (status, next) = request(&app, "GET", Some(&user), &end, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(next, json!([]));
+    for (n, id) in ids.iter().enumerate() {
+        let path = format!("/api/home/{}/thread", encode(id));
+        let (status, _) = request(&app, "GET", Some(&user), &path, None).await?;
+        assert_eq!(
+            status,
+            if n < 2 {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            }
+        );
+    }
+    toasty::sql::statement("UPDATE apub_remote_posts SET parent_id=$2 WHERE id=$1")
+        .bind(ids[1].as_str())
+        .bind(ids[0].as_str())
+        .exec(&mut db)
+        .await?;
+    let root = format!("/api/home/{}/thread", encode(&ids[0]));
+    let child = format!("/api/home/{}/thread", encode(&ids[1]));
+    for path in [&root, &child] {
+        let (status, thread) = request(&app, "GET", Some(&user), path, None).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(thread[0]["id"], ids[0]);
+        assert_eq!(thread[0]["replies"], 1);
+        assert_eq!(thread[1]["id"], ids[1]);
+        assert_eq!(thread[1]["parent"]["id"], ids[0]);
+    }
+    let linked = json!({"entries":ids,"linked_posts":true});
+    let (status, cards) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home/entries",
+        Some(linked.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cards.as_array().unwrap().len(), 2);
+    let (status, viewport) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home/entries",
+        Some(json!({"entries":ids})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(viewport, json!([]));
+
+    toasty::sql::statement("INSERT INTO apub_remote_recipients(post_id,user_id) VALUES($1,$2)")
+        .bind(ids[1].as_str())
+        .bind(user.as_str())
+        .exec(&mut db)
+        .await?;
+    toasty::sql::statement("INSERT INTO apub_quote_originals(id,actor_id,content,published,updated_at,observed_audience,emojis,media) SELECT id,actor_id,content,published,updated_at,'followers','[]','[]' FROM apub_remote_posts WHERE id=$1")
+        .bind(ids[1].as_str()).exec(&mut db).await?;
+    let (status, first) = request(&app, "GET", Some(&user), &profile, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first[0]["id"], ids[0]);
+    assert_eq!(
+        request(&app, "GET", Some(&user), &child, None).await?.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            Some(&user),
+            "/api/activitypub/reactions",
+            Some(json!({"post_id":ids[1]})),
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND,
+    );
+    let (_, thread) = request(&app, "GET", Some(&user), &root, None).await?;
+    assert_eq!(thread.as_array().unwrap().len(), 1);
+    assert_eq!(thread[0]["replies"], 0);
+    let (_, cards) = request(&app, "POST", Some(&user), "/api/home/entries", Some(linked)).await?;
+    assert_eq!(cards.as_array().unwrap().len(), 1);
+    assert_eq!(cards[0]["id"], ids[0]);
+    toasty::sql::statement("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,parent_id,origin_verified) SELECT $1 || '/reply/' || n,$1,'reply','public','2026-01-01',now(),$2,true FROM generate_series(1,26) n")
+        .bind(actor.as_str()).bind(ids[0].as_str()).exec(&mut db).await?;
+    let (status, thread) = request(&app, "GET", Some(&user), &root, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(thread.as_array().unwrap().len(), 27);
+    assert_eq!(thread[0]["replies"], 26);
+    let (status, linked_preview) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home/entries",
+        Some(json!({"entries":[ids[0]],"linked_posts":true})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(linked_preview[0]["replies"], 26);
+
+    let (status, feed) = request(&app, "GET", Some(&user), "/api/home?timeline=home", None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(feed, json!([]));
+    toasty::sql::statement("INSERT INTO apub_follows(user_id,actor_id,direction,activity_id,accepted) VALUES($1,$2,'outgoing',$2,true)")
+        .bind(user.as_str()).bind(actor.as_str()).exec(&mut db).await?;
+    toasty::sql::statement(
+        "INSERT INTO apub_remote_recipients(post_id,user_id) VALUES($1,$2),($3,$2)",
+    )
+    .bind(ids[0].as_str())
+    .bind(user.as_str())
+    .bind(format!("{actor}/reply/1"))
+    .exec(&mut db)
+    .await?;
+    let (_, thread) = request(&app, "GET", Some(&user), &root, None).await?;
+    assert_eq!(thread[0]["replies"], 26);
+    let (status, feed) = request(
+        &app,
+        "GET",
+        Some(&user),
+        "/api/home?timeline=home&limit=2",
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(feed.as_array().unwrap().len(), 2);
+    assert!(
+        feed.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != ids[1])
+    );
+    toasty::sql::statement("UPDATE apub_actors SET blocked=true WHERE id=$1")
+        .bind(actor.as_str())
+        .exec(&mut db)
+        .await?;
+    let (status, blocked) = request(&app, "GET", Some(&user), &profile, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(blocked, json!([]));
+    Ok(())
+}

@@ -80,7 +80,7 @@ interface MessageListProps {
   onEditingTextChange: (value: string) => void;
   onStartEdit: (id: string, content: string) => void;
   onCancelEdit: () => void;
-  onSaveEdit: () => void;
+  onSaveEdit: (overrideText?: string) => void;
   onRequestDelete: (id: string) => void;
   reactions: Map<string, ReactionGroup[]>;
   kitchenCatalog: KitchenCatalog | null;
@@ -166,7 +166,7 @@ interface MessageScrollViewportProps {
   onEditingTextChange: (value: string) => void;
   onStartEdit: (id: string, content: string) => void;
   onCancelEdit: () => void;
-  onSaveEdit: () => void;
+  onSaveEdit: (overrideText?: string) => void;
   onRequestDelete: (id: string) => void;
   reactions: Map<string, ReactionGroup[]>;
   kitchenCatalog: KitchenCatalog | null;

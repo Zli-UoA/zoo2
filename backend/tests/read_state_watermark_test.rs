@@ -1,4 +1,7 @@
-use backend::{config::Config, routes::read_states::states_sql};
+use backend::{
+    config::Config,
+    routes::read_states::{states_sql, unread_boundary_sql},
+};
 use serde_json::Value;
 use tokio_postgres::{NoTls, Transaction};
 
@@ -101,6 +104,15 @@ async fn unread_count_and_first_unread_are_bounded_by_the_read_boundary() -> any
     .await?;
     let after = state(&tx, &viewer, &channel).await?;
     assert_eq!(after["unread_count"], 1);
+    let boundary = tx
+        .query_one(
+            &unread_boundary_sql(),
+            &[&viewer, &channel, &"2025-01-01 00:00:01"],
+        )
+        .await?;
+    let boundary: Value = serde_json::from_str(&boundary.get::<_, String>(0))?;
+    assert_eq!(boundary["id"], format!("{viewer}-m2"));
+
     assert!(
         after["first_unread_at"]
             .as_str()

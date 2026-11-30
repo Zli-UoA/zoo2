@@ -199,7 +199,7 @@ export function useChannelLinkInfo(
         ? {
             rows: query.data as readonly LinkedMessageRow[] | undefined,
             loading: query.isLoading,
-            failed: query.isError,
+            failed: query.isLoadingError || query.isCrashed,
           }
         : undefined,
     treatAsEncrypted,

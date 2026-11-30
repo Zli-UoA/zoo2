@@ -326,7 +326,7 @@ export function CreateDmDialog({
               <p className="flex h-full items-center justify-center px-2 text-center text-sm text-muted-foreground">
                 {t("dms.usersLoading")}
               </p>
-            ) : usersQuery.isError ? (
+            ) : usersQuery.isLoadingError || usersQuery.isCrashed ? (
               <p className="flex h-full items-center justify-center px-2 text-center text-sm text-destructive">
                 {t("dms.usersError")}
               </p>

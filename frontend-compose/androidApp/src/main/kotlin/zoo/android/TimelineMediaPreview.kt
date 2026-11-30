@@ -65,9 +65,14 @@ internal suspend fun timelineImage(
     }
 
     val publicUrl = media.previewUrl ?: media.url
-    if (publicUrl != null) {
-        if (media.useThumbnail) media.thumbnailUrl?.let { load(it) }?.let { return it }
-        return load(publicUrl)
+    val thumbnailUrl = media.thumbnailUrl
+    if (publicUrl != null || thumbnailUrl != null) {
+        if (media.useThumbnail) thumbnailUrl?.let { load(it) }?.let { return it }
+        val original = publicUrl?.let { load(it) }
+        if (original == null && onCached != null && !media.useThumbnail) {
+            thumbnailUrl?.let { load(it) }?.let(onCached)
+        }
+        return original
     }
     val id = media.attachmentId ?: return null
     return coroutineScope {
@@ -88,6 +93,7 @@ internal suspend fun timelineImage(
         }
         val verification = async { verify() }
 
+        var cachedThumbnail: ImageBitmap? = null
         val cached = if (onCached != null && !retry && canUseCached()) {
             suspend fun decode(key: String): ImageBitmap? = try {
                 session.cachedAttachmentBitmap(key)
@@ -98,13 +104,18 @@ internal suspend fun timelineImage(
             }
             val memory = cachedTimelineImage(session, media)
             val thumbnail = if (memory == null && media.useThumbnail) decode("$id:thumbnail") else null
-            (memory ?: thumbnail ?: decode("$id:original"))
-                ?.takeIf { canUseCached() }?.also(onCached)
+            val preferred = (memory ?: thumbnail ?: decode("$id:original"))?.takeIf { canUseCached() }
+            if (preferred == null && !media.useThumbnail) {
+                cachedThumbnail = (session.cachedImageBitmap("", signedAttachment = true, cacheKey = "$id:thumbnail")
+                    ?: decode("$id:thumbnail")).takeIf { canUseCached() }
+            }
+            (preferred ?: cachedThumbnail)?.let(onCached)
+            preferred
         } else null
 
         var result = verification.await()
         var retryDelay = 5_000L
-        while (cached != null && canUseCached() &&
+        while ((cached != null || cachedThumbnail != null) && canUseCached() &&
             (result.exceptionOrNull() as? Exception)?.isTemporaryImageFailure() == true
         ) {
             withTimeoutOrNull(retryDelay) { snapshotFlow { canConfirm() }.first { !it } }
@@ -124,8 +135,13 @@ internal suspend fun timelineImage(
             null
         }
 
-        val thumbnail = links.thumbnail.takeIf { media.useThumbnail }
-        thumbnail?.let { loadAttachment(it, "thumbnail") } ?: loadAttachment(links.original, "original")
+        if (media.useThumbnail) links.thumbnail?.let { loadAttachment(it, "thumbnail") }?.let { return@coroutineScope it }
+        val original = loadAttachment(links.original, "original")
+        if (original == null && onCached != null && !media.useThumbnail && cachedThumbnail == null) {
+            links.thumbnail?.let { loadAttachment(it, "thumbnail") }
+                ?.takeUnless { access.isDenied(id) }?.let(onCached)
+        }
+        original
     }
 }
 
@@ -187,6 +203,16 @@ internal fun TimelineVideoPreview(
 }
 
 private const val MaxVideoBytes = 64L * 1024 * 1024
+/**
+ * プレビューの接続条件を外して、添付の本体をファイルへ取る（共有の代替経路。従来の `getBytes` と同じ接続先に届く）。
+ * リダイレクトは [downloadPreviewFile] で 1 回ずつ確かめるので、ここでは追わない。
+ */
+private val attachmentFileClient = OkHttpClient.Builder()
+    .followRedirects(false)
+    .followSslRedirects(false)
+    .callTimeout(90, TimeUnit.SECONDS)
+    .build()
+
 private val previewVideoClient = OkHttpClient.Builder()
     .followRedirects(false)
     .followSslRedirects(false)
@@ -217,6 +243,7 @@ private fun isPublicVideoAddress(address: InetAddress): Boolean {
  */
 internal suspend fun downloadPreviewFile(
     rawUrl: String, cacheDir: File, suffix: String, maxBytes: Long, accept: (ByteArray) -> Boolean,
+    publicOnly: Boolean = true,
 ): File =
     suspendCancellableCoroutine { continuation ->
         val url = rawUrl.toHttpUrl()
@@ -224,12 +251,12 @@ internal suspend fun downloadPreviewFile(
         continuation.invokeOnCancellation { active.get()?.cancel() }
         fun start(target: HttpUrl, depth: Int) {
             if (!continuation.isActive) return
-            if (!target.isHttps || target.username.isNotEmpty() || target.password.isNotEmpty() ||
-                target.host.none { it in 'a'..'z' } || ':' in target.host || depth >= 6) {
+            if (target.username.isNotEmpty() || target.password.isNotEmpty() || depth >= 6 ||
+                (publicOnly && (!target.isHttps || target.host.none { it in 'a'..'z' } || ':' in target.host))) {
                 continuation.resumeWithException(IOException("Invalid preview destination"))
                 return
             }
-            val call = previewVideoClient.newCall(Request.Builder().url(target).build())
+            val call = (if (publicOnly) previewVideoClient else attachmentFileClient).newCall(Request.Builder().url(target).build())
             active.set(call)
             if (!continuation.isActive) call.cancel()
             call.enqueue(object : Callback {

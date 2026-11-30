@@ -165,7 +165,7 @@ test('pullRequestComponents covers renames and huge diffs', () => {
   assert.equal(pullRequestComponents(Array.from({length: 3000}, () => ({filename: 'docs/a.md'}))).length, 4);
 });
 test('Android-only inputs, test files and DB measurement tooling do not build app images', () => {
-  const paths = ['frontend/src/android-phone/engine.ts', 'frontend/vite.media-preview.config.ts',
+  const paths = ['frontend/vite.media-preview.config.ts',
     'frontend/scripts/media-preview-bundle.test.mjs', 'infra/db/compare-phone-work.py', 'infra/db/erd.sh',
     'frontend/e2e/oidc.spec.ts', 'frontend/src/components/Button.browser.test.tsx', 'backend/tests/apns_test.rs'];
   assert.deepEqual(changedComponents(paths), []);

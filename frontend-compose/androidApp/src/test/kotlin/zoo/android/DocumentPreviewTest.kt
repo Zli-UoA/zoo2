@@ -5,6 +5,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.nio.file.Files
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
 
 class DocumentPreviewTest {
     @Test fun pdfAttachmentsAreRecognizedByName() {
@@ -53,5 +58,25 @@ class DocumentPreviewTest {
         assertEquals("http://localhost:8080/settings/profile", accountProfileUrl("http://localhost:8080/api/auth/"))
         assertNull(accountProfileUrl("zoo.example/api/auth"))
         assertNull(accountProfileUrl("javascript:alert(1)"))
+    }
+
+    @Test fun sharingFallbackStreamsToAFileWithinTheLimit() = runBlocking {
+        val directory = Files.createTempDirectory("zoo-share").toFile()
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("%PDF-1.7 small"))
+            server.enqueue(MockResponse().setBody(Buffer().write(ByteArray(64))).removeHeader("Content-Length")
+                .setChunkedBody(Buffer().write(ByteArray(64)), 8))
+            server.enqueue(MockResponse().setBody("%PDF-1.7"))
+            // 共有の代替経路は、プレビューでは拒む HTTP・内部のアドレスにも届く。
+            val file = downloadPreviewFile(server.url("/a.pdf").toString(), directory, ".pdf", 32, { true }, publicOnly = false)
+            assertEquals("%PDF-1.7 small", file.readText())
+            // 長さを先に送らない応答も、受信中に上限を超えたら止め、途中のファイルを残さない。
+            assertTrue(runCatching { downloadPreviewFile(server.url("/b.pdf").toString(), directory, ".pdf", 32, { true }, publicOnly = false) }.isFailure)
+            assertEquals(listOf(file), directory.listFiles().orEmpty().toList())
+            // プレビューの経路は、従来どおり HTTP を拒む。
+            assertTrue(runCatching { downloadPreviewFile(server.url("/c.pdf").toString(), directory, ".pdf", 32, { true }) }.isFailure)
+        }
+        directory.deleteRecursively()
+        Unit
     }
 }

@@ -25,6 +25,7 @@ import { EditedIndicator, MessageBody } from "./MessageBody";
 import { ForwardedMessageCard } from "./ForwardedMessageCard";
 export { MessageBody } from "./MessageBody";
 
+import { useMunhwaoInputFilter } from "../../../hooks/useMunhwaoInputFilter";
 import { useLocale } from "../../i18n/LocaleProvider";
 import type { KitchenCatalog } from "../../../lib/emoji/kitchen";
 import { kitchenLabel, kitchenParts, reactionKey } from "../../../lib/emoji/kitchen";
@@ -57,7 +58,7 @@ import type { MessageItem } from "./messageGrouping";
 import { EncryptedMessageAttachments } from "./EncryptedMessageAttachments";
 import { MessageAttachments } from "./MessageAttachments";
 import { ReactionEmoji } from "./ReactionEmoji";
-import { detectComposerPlatform, shouldSendFromKey } from "./Composer";
+import { detectComposerPlatform, shouldSendFromKey, type ComposerPlatform } from "./Composer";
 import {
   useEncryptedChannel,
   useMentionUserNames,
@@ -94,7 +95,7 @@ export interface MessageRowProps {
   onEditingTextChange: (value: string) => void;
   onStartEdit: () => void;
   onCancelEdit: () => void;
-  onSaveEdit: () => void;
+  onSaveEdit: (overrideText?: string) => void;
   onRequestDelete: () => void;
   reactions: ReactionGroup[];
   kitchenCatalog: KitchenCatalog | null;
@@ -213,6 +214,124 @@ function ReplyLink({ count, onOpen }: { count: number; onOpen: () => void }) {
       <MessageSquareTextIcon className="size-3.5" aria-hidden="true" />
       <span className="tabular-nums">{t("threads.replyCount", { count })}</span>
     </button>
+  );
+}
+
+function MessageEditForm({
+  editingText,
+  canSubmitEmptyEdit,
+  platform,
+  onEditingTextChange,
+  onCancelEdit,
+  onSaveEdit,
+}: {
+  editingText: string;
+  canSubmitEmptyEdit: boolean;
+  platform: ComposerPlatform;
+  onEditingTextChange: (value: string) => void;
+  onCancelEdit: () => void;
+  onSaveEdit: (overrideText?: string) => void;
+}) {
+  const { t } = useTranslation();
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const composingRef = useRef(false);
+  const { filterInput, finalizeText, resetBypassed } = useMunhwaoInputFilter(textareaRef, {
+    maxLength: 40000,
+    onRestore: onEditingTextChange,
+  });
+
+  function updateEditText(element: HTMLTextAreaElement, isComposing: boolean, finalize = false) {
+    if (isComposing) {
+      onEditingTextChange(element.value);
+      return;
+    }
+    const filtered = filterInput(element.value, element.selectionStart, { finalize });
+    onEditingTextChange(filtered.value);
+  }
+
+  function submitEdit() {
+    const finalized = finalizeText(editingText);
+    if (finalized !== editingText) {
+      onEditingTextChange(finalized);
+    }
+    onSaveEdit(finalized);
+  }
+
+  return (
+    <form
+      autoComplete="off"
+      className="mt-1 flex flex-col gap-2 rounded-lg border bg-background p-2"
+      onSubmit={(event) => {
+        event.preventDefault();
+        submitEdit();
+      }}
+    >
+      <Textarea
+        ref={textareaRef}
+        value={editingText}
+        autoFocus
+        rows={1}
+        aria-label={t("messages.editLabel")}
+        className="max-h-48 min-h-9 resize-none overflow-y-auto text-base md:text-sm"
+        onCompositionStart={() => {
+          composingRef.current = true;
+        }}
+        onCompositionEnd={(event) => {
+          composingRef.current = false;
+          updateEditText(event.currentTarget, false);
+        }}
+        onChange={(event) => {
+          const native = event.nativeEvent as Partial<InputEvent>;
+          const isComposing = composingRef.current || Boolean(native.isComposing);
+          updateEditText(event.currentTarget, isComposing, native.inputType === "insertFromPaste");
+        }}
+        onKeyDown={(event) => {
+          if (
+            composingRef.current ||
+            event.nativeEvent.isComposing ||
+            event.nativeEvent.keyCode === 229
+          )
+            return;
+          if (event.key === "Escape") {
+            event.preventDefault();
+            resetBypassed();
+            onCancelEdit();
+            return;
+          }
+          if (
+            shouldSendFromKey(
+              {
+                key: event.key,
+                metaKey: event.metaKey,
+                ctrlKey: event.ctrlKey,
+                shiftKey: event.shiftKey,
+                isComposing: event.nativeEvent.isComposing,
+              },
+              platform,
+            )
+          ) {
+            event.preventDefault();
+            if (editingText.trim() || canSubmitEmptyEdit) submitEdit();
+          }
+        }}
+      />
+      <div className="flex justify-end gap-2">
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            resetBypassed();
+            onCancelEdit();
+          }}
+        >
+          {t("common.cancelShort")}
+        </Button>
+        <Button type="submit" size="sm" disabled={!editingText.trim() && !canSubmitEmptyEdit}>
+          {t("common.save")}
+        </Button>
+      </div>
+    </form>
   );
 }
 
@@ -453,58 +572,15 @@ export function MessageRow({
           ) : null}
 
           {isEditing ? (
-            <form
-              autoComplete="off"
-              className="mt-1 flex flex-col gap-2 rounded-lg border bg-background p-2"
-              onSubmit={(event) => {
-                event.preventDefault();
-                onSaveEdit();
-              }}
-            >
-              <Textarea
-                value={editingText}
-                autoFocus
-                rows={1}
-                aria-label={t("messages.editLabel")}
-                className="max-h-48 min-h-9 resize-none overflow-y-auto text-base md:text-sm"
-                onChange={(event) => onEditingTextChange(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-                  if (event.key === "Escape") {
-                    event.preventDefault();
-                    onCancelEdit();
-                    return;
-                  }
-                  if (
-                    shouldSendFromKey(
-                      {
-                        key: event.key,
-                        metaKey: event.metaKey,
-                        ctrlKey: event.ctrlKey,
-                        shiftKey: event.shiftKey,
-                        isComposing: event.nativeEvent.isComposing,
-                      },
-                      platform,
-                    )
-                  ) {
-                    event.preventDefault();
-                    if (editingText.trim() || canSubmitEmptyEdit) onSaveEdit();
-                  }
-                }}
-              />
-              <div className="flex justify-end gap-2">
-                <Button type="button" variant="ghost" size="sm" onClick={onCancelEdit}>
-                  {t("common.cancelShort")}
-                </Button>
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={!editingText.trim() && !canSubmitEmptyEdit}
-                >
-                  {t("common.save")}
-                </Button>
-              </div>
-            </form>
+            <MessageEditForm
+              key={message.id}
+              editingText={editingText}
+              canSubmitEmptyEdit={canSubmitEmptyEdit}
+              platform={platform}
+              onEditingTextChange={onEditingTextChange}
+              onCancelEdit={onCancelEdit}
+              onSaveEdit={onSaveEdit}
+            />
           ) : (
             <>
               {resolvedDecryption?.status === "undecryptable" ? (

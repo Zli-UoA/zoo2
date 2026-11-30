@@ -34,7 +34,7 @@ on:
         description: Whether Storybook build inputs changed
         value: ${{ jobs.select.outputs.storybookPreview }}
       androidMedia:
-        description: Whether to run the APK media viewer smoke test
+        description: Whether to run the standalone media viewer smoke test
         value: ${{ jobs.select.outputs.androidMedia }}
       desktopTauri:
         description: Tauri platform jobs to validate
