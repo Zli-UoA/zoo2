@@ -237,9 +237,11 @@ it("rediscovers a remote profile's tail after a live update", async () => {
   await mount();
   approachTail();
   await waitFor(() => expect(prefetchDistances).toHaveLength(1));
-  await waitFor(() =>
-    expect(screen.queryByRole("button", { name: "過去の投稿を読む" })).toBeNull(),
-  );
+  await waitFor(() => expect(screen.queryByRole("button", { name: "読み込み中…" })).toBeNull());
+  root.scrollTop = root.scrollHeight;
+  fireEvent.scroll(root);
+  await screen.findByText(/^投稿 59/);
+  expect(screen.queryByRole("button", { name: "過去の投稿を読む" })).toBeNull();
   rows.push(imported);
   act(() => fixture.live());
   await waitFor(
