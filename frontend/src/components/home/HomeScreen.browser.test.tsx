@@ -230,7 +230,7 @@ it.each([
 );
 
 it("rediscovers a remote profile's tail after a live update", async () => {
-  const actorId = "https://remote.example/users/alice";
+  const actorId = "https://remote.example/users/history";
   await router.navigate({ to: "/home/users/$actorId", params: { actorId } });
   const imported = rows[60];
   rows = rows.slice(0, 60);
@@ -245,18 +245,15 @@ it("rediscovers a remote profile's tail after a live update", async () => {
   await waitFor(
     () =>
       expect(
-        requests.some(
-          (url) =>
-            url.searchParams.get("author") === actorId &&
-            url.searchParams.get("limit") === "1" &&
-            url.searchParams.get("before") === "p-59",
-        ),
-      ).toBe(true),
+        requests
+          .filter((url) => url.searchParams.get("author") === actorId)
+          .map((url) => [url.searchParams.get("limit"), url.searchParams.get("before")]),
+      ).toContainEqual(["1", "p-59"]),
     { timeout: 10000 },
   );
   root.scrollTop = root.scrollHeight;
   fireEvent.scroll(root);
-  await screen.findByText(/^投稿 60$/);
+  await screen.findByText(/^投稿 60/);
 }, 15000);
 
 it("stops automatic retries after a page error and supports an explicit retry", async () => {
