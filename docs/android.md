@@ -16,6 +16,8 @@ Android Studio で `frontend-compose` を開き、Gradle プロパティに
 `nix develop .#android` は CI と同じ Android 35・36 / Build Tools 35.0.0 と NDK を含め、
 `ANDROID_HOME`・`ANDROID_NDK_HOME` を設定します。
 SDK の場所は `ANDROID_HOME` または Git 管理外の `local.properties` で指定します。
+Linux x86_64 の Android 開発シェルには WebRTC JNI テスト用のエミュレーターと API 35 の AOSP イメージも含まれます。
+`avdmanager create avd --name zoo-jni --package 'system-images;android-35;default;x86_64'` で CI と同じイメージの AVD を作成できます。
 
 ```sh
 cd frontend-compose

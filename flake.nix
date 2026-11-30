@@ -201,12 +201,18 @@
         };
         # CI Android（.github/workflows/ci-android.yaml）の setup-android と同じ版にそろえる。
         androidNdkVersion = "29.0.14206865";
-        androidComposition = androidPkgs.androidenv.composeAndroidPackages {
+        androidJniEmulator = system == "x86_64-linux";
+        androidComposition = androidPkgs.androidenv.composeAndroidPackages ({
           platformVersions = [ "35" "36" ];
           buildToolsVersions = [ "35.0.0" ];
           includeNDK = true;
           ndkVersions = [ androidNdkVersion ];
-        };
+        } // pkgs.lib.optionalAttrs androidJniEmulator {
+          includeEmulator = true;
+          includeSystemImages = true;
+          systemImageTypes = [ "default" ];
+          abiVersions = [ "x86_64" ];
+        });
         # crates/zoo-crypto-ffi の ANDROID_TARGETS（frontend-compose/build.gradle.kts）と同じ。
         # rust-toolchain.toml には足さない（Android を触らない人の rustup に std を入れないため）。
         # 版は rust-toolchain.toml と同じで、sha256 も同じ版のマニフェストのもの。
@@ -250,7 +256,7 @@
           name = "zoo2-android";
           nativeBuildInputs = with pkgs; [
             androidToolchain
-            # APKに同梱するWebRTC/SIPエンジン。CI Androidと同じNode.jsを使う。
+            # Compose の共有アセット生成で CI Android と同じ Node.js を使う。
             devTools.nodejs
             devTools.pnpm
             # nixpkgs の版（4.1.2）は CI Android の `cargo install cargo-ndk@4.1.2` と同じ。nixpkgs を上げたら合わせる。
