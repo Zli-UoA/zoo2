@@ -20,7 +20,9 @@ const fixture = vi.hoisted(() => ({
   request: vi.fn(),
   config: { apiBaseUrl: "https://home.test", devUserId: "me" },
   user: "me",
-  live: () => window.dispatchEvent(new Event("test-home-live")),
+  live: () => {
+    window.dispatchEvent(new Event("test-home-live"));
+  },
 }));
 vi.mock("../../lib/api/client", () => ({
   ApiError: class extends Error {
