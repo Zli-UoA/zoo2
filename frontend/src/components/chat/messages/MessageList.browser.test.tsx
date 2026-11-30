@@ -382,6 +382,61 @@ it("shows the boundary to encrypted messages and warns only about plaintext rows
   expect(screen.queryByRole("separator", { name: "ここから暗号化されています" })).toBeNull();
 });
 
+it("does not backfill older messages while hidden and resumes when active", async () => {
+  const onLoadOlder = vi.fn();
+  const noop = () => {};
+  const message = (id: string): FeedMessage => ({
+    id,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: "2026-01-02 00:00:00.000",
+    content: `Message ${id}`,
+  });
+  const list = (isActive: boolean, messages: FeedMessage[]) => (
+    <LocaleProvider>
+      <div style={{ display: isActive ? "block" : "none", height: 400, width: 360 }}>
+        <MessageList
+          messages={messages}
+          isActive={isActive}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          onLoadOlder={onLoadOlder}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(list(false, [message("1"), message("2")]));
+  const scroller = screen.getByTestId("message-scroll");
+  // 非表示中はスクロール領域が 0 になり、上端判定だけでは補填が走ってしまう。
+  expect(scroller.scrollHeight).toBe(0);
+  expect(scroller.clientHeight).toBe(0);
+  expect(onLoadOlder).not.toHaveBeenCalled();
+
+  view.rerender(list(false, [message("1"), message("2"), message("3")]));
+  // 非表示のままメッセージが増えても、古いページを読み足さない。
+  expect(scroller.scrollHeight).toBe(0);
+  expect(onLoadOlder).not.toHaveBeenCalled();
+
+  view.rerender(list(true, [message("1"), message("2"), message("3")]));
+  await waitFor(() => expect(onLoadOlder).toHaveBeenCalledTimes(1));
+});
+
 it("does not write read state while the channel notes view is active", async () => {
   await startMockServer();
   vi.spyOn(document, "hasFocus").mockReturnValue(true);

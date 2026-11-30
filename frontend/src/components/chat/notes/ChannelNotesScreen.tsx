@@ -87,6 +87,7 @@ type NoteNoticeSuffix =
   | "reorderConflict"
   | "reorderLoadError"
   | "reorderSaved"
+  | "reorderWritePermissionLost"
   | "readPermissionLost"
   | "writePermissionLost"
   | "copied"
@@ -150,7 +151,10 @@ interface Notice {
 interface ReorderState {
   items: ChannelNoteSummary[];
   expectedIds: string[];
+  /** PATCH の送信中。送信中は画面を破棄できない。 */
   saving: boolean;
+  /** 保存の 409 後に最新順を取得中。破棄はできるが、移動と保存はできない。 */
+  reloading: boolean;
   error: NoteErrorSuffix | null;
 }
 
@@ -239,7 +243,11 @@ export function ChannelNotesScreen({
   const [reorder, setReorder] = useState<ReorderState | null>(null);
   const [reorderLoading, setReorderLoading] = useState(false);
   const [checkingListWithDraft, setCheckingListWithDraft] = useState(false);
-  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    id: string;
+    title: string;
+    version: number;
+  } | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<NoteErrorSuffix | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
@@ -313,20 +321,30 @@ export function ChannelNotesScreen({
     setReorder(null);
   }, []);
 
+  /**
+   * state と ref を同時に更新する。一覧の確認は `editorRef` を同期的に読むため、
+   * `setEditor` の反映を待たずに `unknownCreate` を観測できるようにする。
+   */
+  const setEditorSync = useCallback((next: EditorState | null) => {
+    editorRef.current = next;
+    setEditor(next);
+  }, []);
+
   const clearDrafts = useCallback(() => {
     setSelection(null);
     setDetail(null);
-    setEditor(null);
+    setEditorSync(null);
     setCheckingListWithDraft(false);
     closeReorder();
-    setDeleteOpen(false);
+    setDeleteTarget(null);
     setDeleteError(null);
     setRestoringId(null);
+    setNotice(null);
     detailRequest.current += 1;
     detailController.current?.abort();
     deletedConfirmController.current?.abort();
     deletedConfirmController.current = null;
-  }, [closeReorder]);
+  }, [closeReorder, setEditorSync]);
 
   const resetSession = useCallback(
     (nextNotice: Notice | null = null) => {
@@ -375,8 +393,8 @@ export function ChannelNotesScreen({
 
   useEffect(() => {
     navigationGuardRef.current =
-      isDirty(editor) || reorderHasChanges(reorder) || Boolean(editor?.saving);
-    onBusyChange?.(Boolean(editor?.saving || reorder?.saving));
+      isDirty(editor) || reorderHasChanges(reorder) || Boolean(editor?.saving || reorder?.saving);
+    onBusyChange?.(Boolean(editor?.saving || reorder?.saving || reorder?.reloading));
   }, [editor, onBusyChange, reorder]);
 
   useBlocker({
@@ -392,15 +410,6 @@ export function ChannelNotesScreen({
 
   const isCurrent = (epoch: number) => epoch === sessionEpoch.current;
 
-  /**
-   * state と ref を同時に更新する。一覧の確認は `editorRef` を同期的に読むため、
-   * `setEditor` の反映を待たずに `unknownCreate` を観測できるようにする。
-   */
-  const setEditorSync = useCallback((next: EditorState | null) => {
-    editorRef.current = next;
-    setEditor(next);
-  }, []);
-
   const loadActive = useCallback(
     async (
       mode: "reset" | "more",
@@ -410,10 +419,14 @@ export function ChannelNotesScreen({
       if (!canReadRef.current) return;
       // 新規ノートは末尾（MAX(position) + 1）に入るため、既存が 50 件以上あると
       // 先頭ページだけでは作成結果を確認できない。確認中は全ページを取得する。
-      const confirmingUnknownCreate =
-        mode === "reset" &&
-        Boolean(editorRef.current?.unknownCreate) &&
-        editorRef.current?.unknownCreate !== "ready";
+      // 再送可能（ready）の後も、一覧を取り直すときは同じ範囲を確認して
+      // 末尾のノートを一覧から消さない。
+      const currentEditor = editorRef.current;
+      const confirmingUnknownCreate = mode === "reset" && Boolean(currentEditor?.unknownCreate);
+      if (confirmingUnknownCreate && currentEditor?.unknownCreate === "ready") {
+        // 全ページの確認が終わるまで、同じ下書きの再送を止める。
+        setEditorSync({ ...currentEditor, unknownCreate: "checking" });
+      }
       const epoch = sessionEpoch.current;
       const request = ++activeRequest.current;
       const controller = new AbortController();
@@ -462,7 +475,7 @@ export function ChannelNotesScreen({
             loadingMoreError: null,
           });
           const previous = editorRef.current;
-          if (previous?.unknownCreate && previous.unknownCreate !== "ready") {
+          if (previous?.unknownCreate) {
             setEditorSync({ ...previous, unknownCreate: "ready" });
             setNotice({ tone: "error", key: "createUnknown" });
           }
@@ -492,11 +505,30 @@ export function ChannelNotesScreen({
       } catch (error) {
         if (!isCurrent(epoch) || request !== activeRequest.current || controller.signal.aborted)
           return;
-        if (confirmingUnknownCreate && apiStatus(error) === 409 && attempt < 2) {
+        const status = apiStatus(error);
+        if (status === 403 || status === 404) {
+          // 閲覧権限・チャンネル自体が変わったら、前回の一覧・本文・下書きを
+          // 残さない。遅れて届く本文取得も破棄する。
+          setActive({
+            status: "error",
+            items: [],
+            error: listErrorKey(error, false),
+            hasMore: false,
+            loadingMore: false,
+            loadingMoreError: null,
+          });
+          setDeleted(emptyList());
+          setDeletedOpen(false);
+          deletedRequest.current += 1;
+          deletedController.current?.abort();
+          clearDrafts();
+          return;
+        }
+        if (confirmingUnknownCreate && status === 409 && attempt < 2) {
           // 確認中の全ページ取得で並び・構成が変わったら、先頭から有限回だけ取り直す。
           return loadActive("reset", attempt + 1, onReadyNotice);
         }
-        if (mode === "more" && apiStatus(error) === 409 && attempt < 2) {
+        if (mode === "more" && status === 409 && attempt < 2) {
           // 前ページ取得後に並び・構成が変わった。位置カーソルでは続きを特定できないため、
           // 先頭から取り直す（有限回）。古い操作は自動で適用し直さない。
           return loadActive("reset", attempt + 1, "loadMoreConflict");
@@ -511,7 +543,7 @@ export function ChannelNotesScreen({
           // 確認中の一覧取得にも失敗したら、確認中で止めず再試行できる状態にする。
           // 全ページを確認できるまでは ready にしない（再送は保留のまま）。
           const current = editorRef.current;
-          if (current?.unknownCreate && current.unknownCreate !== "ready") {
+          if (current?.unknownCreate) {
             if (current.unknownCreate !== "error") {
               setEditorSync({ ...current, unknownCreate: "error" });
             }
@@ -527,7 +559,7 @@ export function ChannelNotesScreen({
         return;
       }
     },
-    [api, channelId, setEditorSync],
+    [api, channelId, clearDrafts, setEditorSync],
   );
 
   const loadDeleted = useCallback(
@@ -708,16 +740,17 @@ export function ChannelNotesScreen({
     deletedConfirmController.current = null;
     // 削除済み本文の確認結果が届かなくなるため、新規ノートとして保存できる印も外す。
     // 下書き自体は閲覧権限が残る間そのまま保持する。
-    setEditor((previous) =>
-      previous?.deletedSource ? { ...previous, deletedSource: null } : previous,
-    );
+    const previousEditor = editorRef.current;
+    if (previousEditor?.deletedSource) {
+      setEditorSync({ ...previousEditor, deletedSource: null });
+    }
     if (selectionRef.current?.kind === "deleted") {
       setSelection(null);
       setDetail(null);
       detailRequest.current += 1;
       detailController.current?.abort();
     }
-  }, [isMember]);
+  }, [isMember, setEditorSync]);
 
   // 閲覧権限を失ったら本文と下書きを即座に消す。書き込みだけを失った場合は下書きを残し、
   // コピーできる読み取り専用の表示にする（手動の離脱とは区別する）。
@@ -731,25 +764,36 @@ export function ChannelNotesScreen({
     }
     readLostRef.current = false;
     if (!canWrite) {
-      setEditor((previous) =>
-        previous && isDirty(previous) ? { ...previous, writeLost: true } : previous,
-      );
+      const previousEditor = editorRef.current;
+      if (previousEditor && isDirty(previousEditor)) {
+        setEditorSync({ ...previousEditor, writeLost: true });
+      }
       // 並べ替えの準備中や競合後の再取得中でも、古い応答が閉じた画面を開き直さない
       // ように要求番号を進める。開いていた場合だけ案内を出す。
+      setDeleteTarget(null);
+      setDeleteError(null);
       const wasOpen = reorderRef.current !== null;
       closeReorder();
       if (wasOpen) {
-        setNotice({ tone: "error", key: "writePermissionLost" });
+        setNotice({ tone: "error", key: "reorderWritePermissionLost" });
       }
     } else {
-      setEditor((previous) =>
-        previous?.writeLost ? { ...previous, writeLost: false, error: null } : previous,
-      );
+      const previousEditor = editorRef.current;
+      if (previousEditor?.writeLost) {
+        setEditorSync({ ...previousEditor, writeLost: false, error: null });
+      }
     }
-  }, [canRead, canWrite, closeReorder, resetSession]);
+  }, [canRead, canWrite, closeReorder, resetSession, setEditorSync]);
 
   const confirmDiscard = useCallback((): boolean => {
-    if (saveInFlight.current || editorRef.current?.saving) return false;
+    if (
+      saveInFlight.current ||
+      editorRef.current?.saving ||
+      reorderSaveInFlight.current ||
+      reorderRef.current?.saving
+    ) {
+      return false;
+    }
     if (!isDirty(editorRef.current) && !reorderHasChanges(reorderRef.current)) return true;
     return window.confirm(t("notes.leaveUnsaved"));
   }, [t]);
@@ -759,7 +803,7 @@ export function ChannelNotesScreen({
     closeReorder();
     setCheckingListWithDraft(false);
     setSelection({ kind: "active", id: note.id });
-    setEditor(null);
+    setEditorSync(null);
     setNotice(null);
     void loadDetail("active", note.id);
   }
@@ -769,7 +813,7 @@ export function ChannelNotesScreen({
     closeReorder();
     setCheckingListWithDraft(false);
     setSelection({ kind: "deleted", id: note.id });
-    setEditor(null);
+    setEditorSync(null);
     setNotice(null);
     void loadDetail("deleted", note.id);
   }
@@ -784,7 +828,7 @@ export function ChannelNotesScreen({
     detailRequest.current += 1;
     detailController.current?.abort();
     setNotice(null);
-    setEditor({
+    setEditorSync({
       mode: "new",
       title: "",
       content: "",
@@ -807,7 +851,7 @@ export function ChannelNotesScreen({
     if (!confirmDiscard()) return;
     closeReorder();
     setCheckingListWithDraft(false);
-    setEditor({
+    setEditorSync({
       mode: "edit",
       title: note.title,
       content: note.content,
@@ -824,10 +868,25 @@ export function ChannelNotesScreen({
     });
   }
 
+  function clearUnknownCreateNotice() {
+    setNotice((previous) =>
+      previous &&
+      (previous.key === "createUnknownChecking" ||
+        previous.key === "createUnknown" ||
+        previous.key === "createUnknownRefreshFailed")
+        ? null
+        : previous,
+    );
+  }
+
   function cancelEditor() {
+    const hadUnknownCreate = Boolean(editorRef.current?.unknownCreate);
     if (!confirmDiscard()) return;
     setCheckingListWithDraft(false);
-    setEditor(null);
+    setEditorSync(null);
+    if (hadUnknownCreate) {
+      clearUnknownCreateNotice();
+    }
   }
 
   function toggleDeletedOpen() {
@@ -840,7 +899,7 @@ export function ChannelNotesScreen({
     setDeletedOpen(next);
     setSelection(null);
     setDetail(null);
-    setEditor(null);
+    setEditorSync(null);
     detailRequest.current += 1;
     detailController.current?.abort();
     setNotice(null);
@@ -853,13 +912,13 @@ export function ChannelNotesScreen({
       detailController.current?.abort();
       setSelection({ kind: "active", id: saved.id });
       setDetail({ status: "ready", note: saved, deletedNote: null, error: null });
-      setEditor(null);
+      setEditorSync(null);
       setCheckingListWithDraft(false);
       closeReorder();
       setNotice({ tone: "info", key });
       void loadActive("reset");
     },
-    [closeReorder, loadActive],
+    [closeReorder, loadActive, setEditorSync],
   );
 
   async function submitCreate(editorState: EditorState) {
@@ -1145,27 +1204,24 @@ export function ChannelNotesScreen({
   }
 
   function useLatest() {
-    const latest = editorRef.current?.conflictLatest;
-    if (!latest) return;
+    const current = editorRef.current;
+    const latest = current?.conflictLatest;
+    if (!current || !latest) return;
     // 最新版を採用したら、編集中に始まった古い本文取得を捨てて表示も最新にする。
     detailRequest.current += 1;
     detailController.current?.abort();
-    setEditor((previous) =>
-      previous
-        ? {
-            ...previous,
-            title: latest.title,
-            content: latest.content,
-            baseTitle: latest.title,
-            baseContent: latest.content,
-            baseVersion: latest.version,
-            conflictLatest: null,
-            error: null,
-            validation: null,
-            unknownCreate: null,
-          }
-        : previous,
-    );
+    setEditorSync({
+      ...current,
+      title: latest.title,
+      content: latest.content,
+      baseTitle: latest.title,
+      baseContent: latest.content,
+      baseVersion: latest.version,
+      conflictLatest: null,
+      error: null,
+      validation: null,
+      unknownCreate: null,
+    });
     setDetail({ status: "ready", note: latest, deletedNote: null, error: null });
   }
 
@@ -1181,22 +1237,22 @@ export function ChannelNotesScreen({
   }
 
   async function confirmDelete() {
-    const note = detail?.note;
-    if (!note || deleting || !canWrite || deleteInFlight.current) return;
+    const target = deleteTarget;
+    if (!target || deleting || !canWrite || deleteInFlight.current) return;
     const epoch = sessionEpoch.current;
     deleteInFlight.current = true;
     setDeleting(true);
     setDeleteError(null);
     try {
-      await api.remove(channelId, note.id, note.version);
+      await api.remove(channelId, target.id, target.version);
       if (!isCurrent(epoch)) return;
       // 削除前に始まった無通知の本文取得が、削除済みの本文を画面へ戻さないようにする。
       detailRequest.current += 1;
       detailController.current?.abort();
-      setDeleteOpen(false);
+      setDeleteTarget(null);
       setSelection(null);
       setDetail(null);
-      setEditor(null);
+      setEditorSync(null);
       setNotice({ tone: "info", key: "deletedNotice" });
       void loadActive("reset");
       if (deletedOpenRef.current) void loadDeleted("reset");
@@ -1204,12 +1260,19 @@ export function ChannelNotesScreen({
       if (!isCurrent(epoch)) return;
       const status = apiStatus(error);
       if (status === 409) {
-        setDeleteOpen(false);
+        setDeleteTarget(null);
         setNotice({ tone: "error", key: "deleteConflict" });
-        await loadDetail("active", note.id, true);
+        await loadDetail("active", target.id, true);
         void loadActive("reset");
       } else if (status === 404) {
-        setDeleteOpen(false);
+        // 既に削除・移動されたノートは、確認ダイアログを閉じて選択・本文・下書きを
+        // 消す。削除前に始まった無通知の本文取得も画面へ戻さない。
+        detailRequest.current += 1;
+        detailController.current?.abort();
+        setDeleteTarget(null);
+        setSelection(null);
+        setDetail(null);
+        setEditorSync(null);
         setNotice({ tone: "error", key: "notFoundUnconfirmed" });
         void loadActive("reset");
         if (deletedOpenRef.current) void loadDeleted("reset");
@@ -1253,7 +1316,7 @@ export function ChannelNotesScreen({
       setDeletedOpen(false);
       setSelection({ kind: "active", id: saved.id });
       setDetail({ status: "ready", note: saved, deletedNote: null, error: null });
-      setEditor(null);
+      setEditorSync(null);
       setNotice({ tone: "info", key: "restored" });
     } catch (error) {
       if (!isCurrent(epoch)) return;
@@ -1342,12 +1405,13 @@ export function ChannelNotesScreen({
         items,
         expectedIds: items.map((note) => note.id),
         saving: false,
+        reloading: false,
         error: null,
       });
       setCheckingListWithDraft(false);
       setSelection(null);
       setDetail(null);
-      setEditor(null);
+      setEditorSync(null);
       detailRequest.current += 1;
       detailController.current?.abort();
     } catch (error) {
@@ -1367,7 +1431,7 @@ export function ChannelNotesScreen({
 
   function moveReorder(index: number, delta: number) {
     setReorder((previous) => {
-      if (!previous || previous.saving) return previous;
+      if (!previous || previous.saving || previous.reloading) return previous;
       const next = moveNote(previous.items, index, index + delta);
       if (next === previous.items) return previous;
       return { ...previous, items: next, error: null };
@@ -1380,7 +1444,7 @@ export function ChannelNotesScreen({
     dragIndex.current = null;
     if (from === null) return;
     setReorder((previous) => {
-      if (!previous || previous.saving) return previous;
+      if (!previous || previous.saving || previous.reloading) return previous;
       const next = moveNote(previous.items, from, targetIndex);
       if (next === previous.items) return previous;
       return { ...previous, items: next, error: null };
@@ -1389,7 +1453,15 @@ export function ChannelNotesScreen({
 
   async function saveReorder() {
     const current = reorderRef.current;
-    if (!current || current.saving || !canWrite || reorderSaveInFlight.current) return;
+    if (
+      !current ||
+      current.saving ||
+      current.reloading ||
+      !canWrite ||
+      reorderSaveInFlight.current
+    ) {
+      return;
+    }
     const epoch = sessionEpoch.current;
     const op = reorderRequest.current;
     reorderSaveInFlight.current = true;
@@ -1410,6 +1482,12 @@ export function ChannelNotesScreen({
         // 競合後の再取得は、今も表示中の同じ並べ替えだけが行う。破棄済みの保存が
         // 新しい並べ替えの取得を abort しないよう、取得の前に確認する。
         if (!canApplyReorderReload(epoch, op)) return;
+        // PATCH はサーバーに拒否されたため、保存のロックを解いて再取得中の表示へ移る。
+        // 再取得中はキャンセルできるが、移動と保存はできない。
+        reorderSaveInFlight.current = false;
+        setReorder((previous) =>
+          previous ? { ...previous, saving: false, reloading: true, error: null } : previous,
+        );
         // 競合後の再取得中に画面が閉じたり権限を失った場合は、結果を反映しない。
         try {
           const latest = await loadAllActivePages();
@@ -1418,23 +1496,28 @@ export function ChannelNotesScreen({
             items: latest,
             expectedIds: latest.map((note) => note.id),
             saving: false,
+            reloading: false,
             error: "reorderConflict",
           });
         } catch {
           if (!canApplyReorderReload(epoch, op)) return;
           setReorder((previous) =>
-            previous ? { ...previous, saving: false, error: "reorderLoadError" } : previous,
+            previous
+              ? { ...previous, saving: false, reloading: false, error: "reorderLoadError" }
+              : previous,
           );
         }
       } else if (apiStatus(error) === 403 || apiStatus(error) === 400) {
         if (!canApplyReorderReload(epoch, op)) return;
         closeReorder();
-        setNotice({ tone: "error", key: "writePermissionLost" });
+        setNotice({ tone: "error", key: "reorderWritePermissionLost" });
         void loadActive("reset");
       } else {
         if (!canApplyReorderReload(epoch, op)) return;
         setReorder((previous) =>
-          previous ? { ...previous, saving: false, error: "saveFailed" } : previous,
+          previous
+            ? { ...previous, saving: false, reloading: false, error: "saveFailed" }
+            : previous,
         );
       }
     } finally {
@@ -1495,7 +1578,12 @@ export function ChannelNotesScreen({
             size="sm"
             variant="outline"
             onClick={startNew}
-            disabled={active.status === "loading" || Boolean(editor?.saving) || reorderLoading}
+            disabled={
+              active.status === "loading" ||
+              Boolean(editor?.saving) ||
+              Boolean(reorder?.saving) ||
+              reorderLoading
+            }
           >
             <PlusIcon />
             {t("notes.new")}
@@ -1522,7 +1610,7 @@ export function ChannelNotesScreen({
             size="sm"
             variant={deletedVisible ? "secondary" : "ghost"}
             onClick={toggleDeletedOpen}
-            disabled={Boolean(editor?.saving) || reorderLoading}
+            disabled={Boolean(editor?.saving) || Boolean(reorder?.saving) || reorderLoading}
           >
             <RotateCcwIcon />
             {deletedVisible ? t("notes.active") : t("notes.deleted")}
@@ -1585,12 +1673,16 @@ export function ChannelNotesScreen({
             variant="ghost"
             size="sm"
             onClick={() => {
+              const hadUnknownCreate = Boolean(editorRef.current?.unknownCreate);
               if (!confirmDiscard()) return;
               closeReorder();
               setCheckingListWithDraft(false);
               setSelection(null);
               setDetail(null);
-              setEditor(null);
+              setEditorSync(null);
+              if (hadUnknownCreate) {
+                clearUnknownCreateNotice();
+              }
               detailRequest.current += 1;
               detailController.current?.abort();
             }}
@@ -1624,8 +1716,10 @@ export function ChannelNotesScreen({
             canWrite={canWrite && !isArchived}
             onEdit={startEdit}
             onDelete={() => {
+              const note = visibleDetail?.note;
+              if (!note) return;
               setDeleteError(null);
-              setDeleteOpen(true);
+              setDeleteTarget({ id: note.id, title: note.title, version: note.version });
             }}
             onRetry={() => {
               if (selection) void loadDetail(selection.kind, selection.id);
@@ -1686,11 +1780,13 @@ export function ChannelNotesScreen({
         {wide || showContent ? contentPane : null}
       </div>
       <ConfirmActionDialog
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteTarget(null);
+        }}
         title={t("notes.deleteTitle")}
         description={t("notes.deleteDescription", {
-          title: detail?.note ? summaryTitle(t, detail.note.title) : "",
+          title: deleteTarget ? summaryTitle(t, deleteTarget.title) : "",
         })}
         confirmLabel={deleting ? t("notes.deleting") : t("notes.delete")}
         onConfirm={() => void confirmDelete()}
@@ -2154,14 +2250,14 @@ function ReorderList({
         {reorder.items.map((note, index) => (
           <li
             key={note.id}
-            draggable={canWrite && !reorder.saving}
+            draggable={canWrite && !reorder.saving && !reorder.reloading}
             onDragStart={(event) => {
               onDragStart(index);
               event.dataTransfer.effectAllowed = "move";
               event.dataTransfer.setData("text/plain", note.id);
             }}
             onDragOver={(event) => {
-              if (canWrite && !reorder.saving) event.preventDefault();
+              if (canWrite && !reorder.saving && !reorder.reloading) event.preventDefault();
             }}
             onDrop={(event) => onDrop(index, event)}
             className="flex items-center gap-1 border-b px-1 py-1"
@@ -2173,7 +2269,7 @@ function ReorderList({
               variant="ghost"
               size="icon-sm"
               aria-label={t("notes.reorderUp", { title: summaryTitle(t, note.title) })}
-              disabled={!canWrite || reorder.saving || index === 0}
+              disabled={!canWrite || reorder.saving || reorder.reloading || index === 0}
               onClick={() => onMove(index, -1)}
             >
               <ChevronUpIcon />
@@ -2182,7 +2278,12 @@ function ReorderList({
               variant="ghost"
               size="icon-sm"
               aria-label={t("notes.reorderDown", { title: summaryTitle(t, note.title) })}
-              disabled={!canWrite || reorder.saving || index === reorder.items.length - 1}
+              disabled={
+                !canWrite ||
+                reorder.saving ||
+                reorder.reloading ||
+                index === reorder.items.length - 1
+              }
               onClick={() => onMove(index, 1)}
             >
               <ChevronDownIcon />
@@ -2196,9 +2297,16 @@ function ReorderList({
         </p>
       ) : null}
       <div className="flex flex-wrap gap-2">
-        <Button onClick={onSave} disabled={!canWrite || reorder.saving || !reorderDirty}>
+        <Button
+          onClick={onSave}
+          disabled={!canWrite || reorder.saving || reorder.reloading || !reorderDirty}
+        >
           <SaveIcon />
-          {reorder.saving ? t("notes.saving") : t("notes.reorderSave")}
+          {reorder.saving
+            ? t("notes.saving")
+            : reorder.reloading
+              ? t("notes.loading")
+              : t("notes.reorderSave")}
         </Button>
         <Button variant="outline" onClick={onCancel} disabled={reorder.saving}>
           {t("notes.reorderCancel")}

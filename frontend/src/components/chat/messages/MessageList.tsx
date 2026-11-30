@@ -70,7 +70,7 @@ interface MessageListProps {
   messages: FeedMessage[];
   isLoading: boolean;
   isWritePending?: boolean;
-  /** 画面に表示されているか。非表示中は既読の書き込みを行わない。 */
+  /** 画面に表示されているか。非表示中は既読の書き込みと古いメッセージの自動補填を行わない。 */
   isActive?: boolean;
   isError: boolean;
   currentUserId: string | null;
@@ -155,6 +155,7 @@ interface MessageScrollViewportProps {
   targetMessageId?: string;
   messages: FeedMessage[];
   items: MessageItem[];
+  isActive: boolean;
   firstUnreadId: string | null;
   lastRead: number | null;
   readStatePending: boolean;
@@ -273,7 +274,7 @@ export function MessageList({
   // 既読位置が、いま読み込んでいる範囲より古いときは、既読位置を含むまで読み足す (未読の区切りを置くため)。
   // 未読が多すぎるときのために、読み足す回数には上限がある。
   useEffect(() => {
-    if (readBoundary === null || readBoundary <= 0 || messages.length === 0) return;
+    if (!isActive || readBoundary === null || readBoundary <= 0 || messages.length === 0) return;
     const decision = decideUnreadLoad({
       readBoundary,
       oldestCreatedAt: parseUtcTimestamp(messages[0]!.created_at).getTime(),
@@ -289,7 +290,7 @@ export function MessageList({
       // 上限までに、既読位置まで届かなかった。未読の先頭は、読み込んでいない範囲にある。
       toast.info(t("threads.unreadTooOld"), { id: "unread-too-old" });
     }
-  }, [readBoundary, messages, hasOlder, isLoadingOlder, onLoadOlder, t]);
+  }, [isActive, readBoundary, messages, hasOlder, isLoadingOlder, onLoadOlder, t]);
 
   const stalled = useLoadingTimeout(
     (isLoading || readStateLoading) && messages.length === 0 && !isOffline,
@@ -359,6 +360,7 @@ export function MessageList({
           targetMessageId={targetMessageId}
           messages={messages}
           items={items}
+          isActive={isActive}
           firstUnreadId={boundaryId}
           lastRead={readBoundary}
           readStatePending={
@@ -411,6 +413,7 @@ function MessageScrollViewport({
   targetMessageId,
   messages,
   items,
+  isActive,
   firstUnreadId,
   lastRead,
   readStatePending,
@@ -1228,15 +1231,17 @@ function MessageScrollViewport({
 
   // 一覧がスクロールできないほど短い場合でも、上端スクロール相当の操作が
   // できないため、古いメッセージがあれば自動で 1 ページずつ読み足す。
+  // 非表示中は scrollHeight と clientHeight が 0 になり、表示していない画面の
+  // 履歴を読み進めてしまうため、表示に戻るまで補填しない。
   useEffect(() => {
     const element = scrollRef.current;
-    if (!element || messages.length === 0) {
+    if (!isActive || !element || messages.length === 0) {
       return;
     }
     if (element.scrollHeight <= element.clientHeight + LOAD_OLDER_THRESHOLD) {
       loadOlder();
     }
-  }, [messages, loadOlder]);
+  }, [messages, loadOlder, isActive]);
 
   useEffect(() => {
     const update = () => {

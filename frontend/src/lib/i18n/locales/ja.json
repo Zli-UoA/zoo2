@@ -2127,6 +2127,7 @@
     "leaveUnsaved": "保存していない下書きがあります。破棄して移動しますか？",
     "readPermissionLost": "このチャンネルのノートを閲覧する権限がなくなりました。",
     "writePermissionLost": "書き込み権限がなくなりました。下書きはこの画面に残っています。",
+    "reorderWritePermissionLost": "書き込み権限がなくなったため、並べ替えを終了しました。",
     "copyDraft": "下書きをコピー",
     "copied": "下書きをコピーしました。",
     "copyFailed": "コピーできませんでした。",

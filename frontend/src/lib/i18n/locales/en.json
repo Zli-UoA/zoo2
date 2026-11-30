@@ -2127,6 +2127,7 @@
     "leaveUnsaved": "You have an unsaved draft. Discard it and leave?",
     "readPermissionLost": "You no longer have permission to view notes in this channel.",
     "writePermissionLost": "You no longer have write permission. Your draft is still on this screen.",
+    "reorderWritePermissionLost": "Write permission was lost, so reordering was closed.",
     "copyDraft": "Copy draft",
     "copied": "Draft copied.",
     "copyFailed": "Couldn't copy the draft.",

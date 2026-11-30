@@ -2127,6 +2127,7 @@
     "leaveUnsaved": "有未保存的草稿。要丢弃并离开吗？",
     "readPermissionLost": "你已失去查看此频道笔记的权限。",
     "writePermissionLost": "你已失去写入权限。草稿仍保留在此屏幕上。",
+    "reorderWritePermissionLost": "你已失去写入权限，已退出排序。",
     "copyDraft": "复制草稿",
     "copied": "已复制草稿。",
     "copyFailed": "无法复制草稿。",
