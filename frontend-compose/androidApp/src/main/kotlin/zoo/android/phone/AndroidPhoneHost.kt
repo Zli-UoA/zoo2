@@ -80,7 +80,7 @@ internal class AndroidPhoneHost(
                 service?.refresh()
             }
         }
-        if (available && pushBinding.dmCallsEnabled(app.config.userId)) controller.restoreDmWaiting()
+        if (available) controller.startDmWaiting()
     }
     private fun mayCapture(kind: String) =
         service != null && audioCallId == controller.call?.id && controller.call?.kind == kind &&
@@ -178,7 +178,6 @@ internal class AndroidPhoneHost(
         })
     }
     private fun waiting(enabled: Boolean) {
-        if (current === this) pushBinding.setDmCallsEnabled(app.config.userId, enabled)
         if (!enabled) {
             clearPushedInvite()
             currentInviteRows = emptyList()
@@ -313,7 +312,7 @@ internal class AndroidPhoneHost(
             val invite = DmCallPushAnswer.fromIntent(intent) ?: return true
             val remaining = invite.remainingMillis()
             if (available && pushBinding.matches(invite.binding, app.config.userId) &&
-                pushBinding.dmCallsEnabled(app.config.userId) && !pushBinding.dmInviteEnded(invite.id) &&
+                !pushBinding.dmInviteEnded(invite.id) &&
                 remaining > 0
             ) {
                 pushedInviteExpiry?.cancel()
@@ -324,7 +323,6 @@ internal class AndroidPhoneHost(
                     pushedInviteExpiry = null
                 }
                 present()
-                controller.restoreDmWaiting()
                 openPushedInviteIfReady()
             }
             return true

@@ -48,7 +48,6 @@ class PhoneController(
     var loadError by mutableStateOf(false); private set
     var error by mutableStateOf(false); private set
     var sipConnectionError by mutableStateOf<String?>(null); private set
-    var dmWaitingError by mutableStateOf(false); private set
     var writeError by mutableStateOf(false); private set
     var writing by mutableStateOf(false); private set
     var busy by mutableStateOf(false); private set
@@ -179,16 +178,7 @@ class PhoneController(
         ++callEpoch; call = next
         try { telecom.incoming(next) } catch (_: Exception) { hangup(); error = true }
     }
-    fun receiveDmCalls(value: Boolean) {
-        if (!lifetime.isActive || value == dmWaiting || busy) return
-        dmWaitingError = false
-        scope.launch {
-            try { if (value) prepare(); ensureActive(); dmWaiting = value; waiting(value) }
-            catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { dmWaiting = false; runCatching { waiting(false) }; dmWaitingError = true }
-        }
-    }
-    fun restoreDmWaiting() {
+    fun startDmWaiting() {
         if (!lifetime.isActive || dmWaiting) return
         dmWaiting = true
         waiting(true)
@@ -412,6 +402,5 @@ class PhoneController(
     fun dtmf(tone: String) { if (call?.kind != "sip" || call?.status != "active" || !Regex("[0-9*#]").matches(tone)) return; operation(callEpoch, fatal = false) { sip?.command("phone.dtmf", obj("tone" to tone)) } }
     fun clearError() { error = false }
     fun nativeFailed(id: String) { if (call?.id == id) { hangup(); error = true } }
-    fun stop() { hangup(); disconnectSip(); dmWaiting = false; waiting(false) }
-    fun close() { stop(); read?.cancel(); lifetime.cancel(); lines = emptyList(); loaded = false }
+    fun close() { hangup(); disconnectSip(); dmWaiting = false; waiting(false); read?.cancel(); lifetime.cancel(); lines = emptyList(); loaded = false }
 }

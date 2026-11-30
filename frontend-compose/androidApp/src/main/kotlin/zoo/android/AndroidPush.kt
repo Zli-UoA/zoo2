@@ -81,27 +81,11 @@ internal class PushBinding(private val context: Context) {
             prefs.getString("binding", null) == binding && prefs.getString("user", null) == user
     }
 
-    fun dmCallsEnabled(user: String): Boolean = synchronized(lock) {
-        prefs.getString("user", null) == user && prefs.getBoolean("dmCalls", false)
-    }
-
     fun phoneLocale(): String? = prefs.getString("locale", null)
 
     fun setPhoneLocale(binding: String, locale: String) = synchronized(lock) {
         if (prefs.getString("binding", null) == binding && phoneLocale() != locale) {
             prefs.edit().putString("locale", locale).apply()
-        }
-    }
-
-    fun setDmCallsEnabled(user: String, enabled: Boolean) = synchronized(lock) {
-        if (prefs.getString("user", null) == user && prefs.getBoolean("dmCalls", false) != enabled) {
-            check(prefs.edit().putBoolean("dmCalls", enabled).commit())
-            if (!enabled) {
-                val manager = context.getSystemService(NotificationManager::class.java)
-                manager.activeNotifications.filter { it.tag?.startsWith("zoo:$user:call:") == true }
-                    .forEach { zoo.android.phone.dismissIncomingCall(context, it.tag) }
-            }
-            AndroidPushRegistration.tokenChanged()
         }
     }
 
@@ -172,7 +156,7 @@ internal class PushSubscriptionRegistration(
     private var registeredEndpoint: String? = null
 
     suspend fun refresh(token: String, supportsDmCalls: Boolean) {
-        val suffix = if (supportsDmCalls && store.dmCallsEnabled(user)) ":dm-calls" else ""
+        val suffix = if (supportsDmCalls) ":dm-calls" else ""
         val endpoint = "fcm:$token:$binding$suffix"
         cleanup()
         if (endpoint == registeredEndpoint) return

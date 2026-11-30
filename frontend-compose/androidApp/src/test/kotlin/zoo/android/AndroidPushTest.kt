@@ -151,17 +151,13 @@ class AndroidPushTest {
         assertTrue(manager.activeNotifications.isEmpty())
     }
 
-    @Test fun optedInDmCallPushRingsOnColdStartAndAnEndPreventsReorderedDelivery() {
+    @Test fun dmCallPushRingsOnColdStartAndAnEndPreventsReorderedDelivery() {
         val store = PushBinding(context)
         val binding = store.bind("https://zoo.example", user)
         val payload = data(binding) + mapOf(
             "notificationType" to "call_invite", "inviteId" to id, "title" to "山田 葵",
             "expiresAt" to (System.currentTimeMillis() / 1000L + 25).toString(),
         )
-        showPushNotification(context, payload)
-        assertTrue(manager.activeNotifications.isEmpty())
-
-        store.setDmCallsEnabled(user, true)
         repeat(2) { showPushNotification(context, payload) }
         val notification = manager.activeNotifications.single().notification
         assertEquals(Notification.CATEGORY_CALL, notification.category)
@@ -189,10 +185,9 @@ class AndroidPushTest {
         assertTrue(manager.activeNotifications.isEmpty())
     }
 
-    @Test fun disablingDmCallingClearsRingingNotificationAndRejectsNewOrStaleBinding() {
+    @Test fun changingBindingsClearsRingingNotificationAndRejectsStalePush() {
         val store = PushBinding(context)
         val binding = store.bind("https://zoo.example", user)
-        store.setDmCallsEnabled(user, true)
         val payload = data(binding) + mapOf(
             "notificationType" to "call_invite", "inviteId" to id,
             "expiresAt" to (System.currentTimeMillis() / 1000L + 25).toString(),
@@ -201,7 +196,7 @@ class AndroidPushTest {
         assertTrue(manager.activeNotifications.isEmpty())
         showPushNotification(context, payload)
         assertEquals(1, manager.activeNotifications.size)
-        store.setDmCallsEnabled(user, false)
+        store.bind("https://zoo.example", "other-user")
         assertTrue(manager.activeNotifications.isEmpty())
         showPushNotification(context, payload)
         assertTrue(manager.activeNotifications.isEmpty())

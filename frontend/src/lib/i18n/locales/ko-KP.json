@@ -1977,13 +1977,11 @@
   "androidPhone": {
     "description": "개인용 또는 공유 SIP 회선과 DM 음성 통화를 장치의 통화 기능과 련동하여 리용합니다.",
     "nativeCalls": "장치 통화 기능 련동",
-    "nativeHelp": "전화가 오면 통화 알림이 표시됩니다. 알림을 허용하면 지원되는 장치에서 배경에서도 DM 전화를 받을수 있습니다. SIP 전화를 기다리거나 FCM을 쓸수 없는 장치에서 DM 전화를 기다릴 때는 Zoo를 앞화면에 열어 두십시오. 장치의 통화 조종으로 응답, 종료 및 음성 출력을 조작할수 있으며 미크로폰 권한이 필요합니다.",
     "minimizeCall": "최소화",
     "expandCall": "통화 열기",
     "floatCall": "작은 창으로 보기",
     "pipUnavailable": "Android 설정에서 화면 속 화면을 확인하십시오.",
     "incomingScreenSettings": "전체 화면 수신 설정",
-    "receiveDm": "DM 전화 받기",
     "callError": "통화 준비 또는 조작에 실패했습니다. 미크로폰 권한, 장치의 통화 지원, 통신망과 회선 설정을 확인하십시오.",
     "speaker": "확성기",
     "waiting": "전화 수신 대기중",

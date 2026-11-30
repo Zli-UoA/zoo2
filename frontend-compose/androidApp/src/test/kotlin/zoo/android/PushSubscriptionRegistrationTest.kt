@@ -98,7 +98,7 @@ class PushSubscriptionRegistrationTest {
         assertEquals(listOf("other-server"), store.pendingRemovals("https://other.example", user))
     }
 
-    @Test fun restoringThePreviousSettingReregistersAfterTheReplacementFails() = runTest {
+    @Test fun retryingTheSupportedCallEndpointReplacesTheLegacyEndpoint() = runTest {
         val store = PushBinding(context)
         val binding = store.bind(base, user)
         val ordinary = "fcm:token:$binding"
@@ -115,20 +115,14 @@ class PushSubscriptionRegistrationTest {
             }
         }
 
-        store.setDmCallsEnabled(user, true)
         registration.refresh("token", supportsDmCalls = false)
         assertEquals(setOf(ordinary), server)
         assertFailsWith<IOException> { registration.refresh("token", supportsDmCalls = true) }
         assertTrue(server.isEmpty())
-        store.setDmCallsEnabled(user, false)
-        registration.refresh("token", supportsDmCalls = true)
-        assertEquals(setOf(ordinary), server)
-        assertEquals(listOf(ordinary, calls, ordinary), posts)
-
         failCalls = false
-        store.setDmCallsEnabled(user, true)
         registration.refresh("token", supportsDmCalls = true)
         assertEquals(setOf(calls), server)
+        assertEquals(listOf(ordinary, calls, calls), posts)
     }
 
     @Test fun rotatingATokenRemovesItsOldRegistrationBeforeTheDeviceLimitCheck() = runTest {

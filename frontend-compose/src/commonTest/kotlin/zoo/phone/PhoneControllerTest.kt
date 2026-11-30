@@ -118,9 +118,12 @@ class PhoneControllerTest {
         f.controller.close()
     }
     @Test fun inviteRemovalDuringAcceptDoesNotCancelTheAcceptedCall() = runTest {
-        val f = Fixture(backgroundScope); f.controller.receiveDmCalls(true); runCurrent()
+        val f = Fixture(backgroundScope)
+        f.permission = false
+        f.controller.startDmWaiting()
         f.controller.invites(listOf(f.invitation()), "alice", 1893456000000)
         assertEquals("incoming:dm", f.native.last()); assertTrue(f.commands.isEmpty())
+        f.permission = true
         f.pendingAccept = CompletableDeferred(); f.controller.answer(); runCurrent()
         f.controller.invites(emptyList(), "alice", 1893456000100)
         assertNotNull(f.controller.call)
@@ -142,7 +145,7 @@ class PhoneControllerTest {
         )
         for (response in responses) {
             val f = Fixture(backgroundScope)
-            f.controller.restoreDmWaiting()
+            f.controller.startDmWaiting()
             f.controller.invites(listOf(f.invitation()), "alice", 1893456000000)
             val accept = CompletableDeferred<JsonElement>()
             response.fold({ accept.complete(it) }, { accept.completeExceptionally(it) })
@@ -161,7 +164,7 @@ class PhoneControllerTest {
 
     @Test fun preferredInviteWaitsWhileAnUnrelatedInviteSyncsFirst() = runTest {
         val f = Fixture(backgroundScope)
-        f.controller.restoreDmWaiting()
+        f.controller.startDmWaiting()
         val first = f.invitation()
         val selected = obj("id" to "selected", "channel_id" to "selected-dm",
             "invitee_id" to "alice", "inviter_name" to "Carol", "status" to "pending",
@@ -174,7 +177,7 @@ class PhoneControllerTest {
     }
 
     @Test fun expiredForeignAndDuplicateInvitesNeverCreateAdditionalNativeCalls() = runTest {
-        val f = Fixture(backgroundScope); f.controller.receiveDmCalls(true); runCurrent()
+        val f = Fixture(backgroundScope); f.controller.startDmWaiting(); runCurrent()
         f.controller.invites(listOf(f.invitation()), "bob", 1893456000000); assertNull(f.controller.call)
         f.controller.invites(listOf(f.invitation()), "alice", 1893456040000); assertNull(f.controller.call)
         repeat(2) { f.controller.invites(listOf(f.invitation()), "alice", 1893456000000) }
@@ -209,7 +212,7 @@ class PhoneControllerTest {
         val f = Fixture(backgroundScope)
         val ready = CompletableDeferred<Unit>()
         f.pendingAudio = ready
-        f.controller.receiveDmCalls(true); runCurrent()
+        f.controller.startDmWaiting(); runCurrent()
         f.controller.invites(listOf(f.invitation()), "alice", 1893456000000)
         f.controller.answer(); runCurrent()
         assertFalse(f.requests.any { it.endsWith("/accept") })
@@ -287,7 +290,7 @@ class PhoneControllerTest {
         f.controller.close()
     }
     @Test fun lateAcceptCannotEraseTheNextDmInvitation() = runTest {
-        val f=Fixture(backgroundScope); f.controller.receiveDmCalls(true); runCurrent()
+        val f=Fixture(backgroundScope); f.controller.startDmWaiting(); runCurrent()
         f.controller.invites(listOf(f.invitation()),"alice",1893456000000)
         val first=CompletableDeferred<JsonElement>(); f.pendingAccept=first
         f.controller.answer(); runCurrent(); f.controller.hangup(); runCurrent()
@@ -312,7 +315,7 @@ class PhoneControllerTest {
         f.controller.close()
     }
     @Test fun acceptedDmThatNeverConnectsStillTimesOut() = runTest {
-        val f = Fixture(backgroundScope); f.controller.receiveDmCalls(true); runCurrent()
+        val f = Fixture(backgroundScope); f.controller.startDmWaiting(); runCurrent()
         f.controller.invites(listOf(f.invitation()), "alice", 1893456000000)
         f.controller.answer(); runCurrent()
         assertEquals("connecting", f.controller.call?.status)
