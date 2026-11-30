@@ -62,14 +62,17 @@ pub(crate) fn schedule_visible_recheck(state: AppState, user: String, rows: &[Va
     let Ok(slot) = ACTIVE.try_acquire() else {
         return;
     };
-    let ids: Vec<_> = rows
-        .iter()
-        .filter(|row| {
-            row["remote"] == true
-                && matches!(row["visibility"].as_str(), Some("public" | "unlisted"))
-        })
-        .filter_map(|row| row["id"].as_str())
-        .collect();
+    let ids: Vec<_> = {
+        let recent = RECENT.lock().expect("outbox cooldown lock");
+        rows.iter()
+            .filter(|row| {
+                row["remote"] == true
+                    && matches!(row["visibility"].as_str(), Some("public" | "unlisted"))
+            })
+            .filter_map(|row| row["id"].as_str())
+            .filter(|id| recheck_age(id, &recent).is_some())
+            .collect()
+    };
     if ids.is_empty() {
         return;
     }
@@ -393,29 +396,36 @@ async fn cached_pending_notes(
         .expect("outbox pending cursor lock")
         .get(actor)
         .cloned();
-    let (time, id) = after
-        .as_ref()
-        .map_or(("-infinity", ""), |(time, id)| (time.as_str(), id.as_str()));
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let posts = query(&mut tx,
-        "SELECT json_build_object('id',id,'actor',actor_id,'updated_at',updated_at,'pending_at',origin_unlisted_at)::text
-         FROM apub_remote_posts
-         WHERE actor_id=$1 AND origin_verified AND deleted_at IS NULL AND audience_hidden
-           AND (origin_narrowed_at IS NULL OR origin_narrowed_at<origin_unlisted_at)
-           AND (origin_unlisted_at>updated_at AND visibility IN ('public','unlisted')
-             OR origin_unlisted_at=updated_at AND visibility='public')
-           AND (origin_unlisted_at,id)>($3::timestamptz,$4)
-         ORDER BY origin_unlisted_at,id LIMIT $2::integer",
-        &[actor, &limit.to_string(), time, id],
-    ).await?;
-    tx.commit().await?;
-    if posts.is_empty() && after.is_some() {
+    let mut posts = Vec::new();
+    let start = ("-infinity", "");
+    for (time, id) in after
+        .as_ref()
+        .map(|(time, id)| (time.as_str(), id.as_str()))
+        .into_iter()
+        .chain(std::iter::once(start))
+    {
+        posts = query(&mut tx,
+            "SELECT json_build_object('id',id,'actor',actor_id,'updated_at',updated_at,'pending_at',origin_unlisted_at)::text
+             FROM apub_remote_posts
+             WHERE actor_id=$1 AND origin_verified AND deleted_at IS NULL AND audience_hidden
+               AND (origin_narrowed_at IS NULL OR origin_narrowed_at<origin_unlisted_at)
+               AND (origin_unlisted_at>updated_at AND visibility IN ('public','unlisted')
+                 OR origin_unlisted_at=updated_at AND visibility='public')
+               AND (origin_unlisted_at,id)>($3::timestamptz,$4)
+             ORDER BY origin_unlisted_at,id LIMIT $2::integer",
+            &[actor, &limit.to_string(), time, id],
+        ).await?;
+        if !posts.is_empty() {
+            break;
+        }
         PENDING_CURSOR
             .lock()
             .expect("outbox pending cursor lock")
             .remove(actor);
     }
+    tx.commit().await?;
     Ok(posts)
 }
 
@@ -611,6 +621,13 @@ mod tests {
             cached_pending_notes(&state, &actor, 1).await?[0]["id"],
             later_pending
         );
+        let last_pending = cached_pending_notes(&state, &actor, 1).await?;
+        advance_pending_cursor(
+            &actor,
+            string(&last_pending[0], "pending_at")?,
+            &later_pending,
+        );
+        assert_eq!(cached_pending_notes(&state, &actor, 1).await?[0]["id"], id);
         observe_note(&state, &user, &actor, &id, &note).await?;
         assert!(cached_public_notes(&state, &actor).await?.is_empty());
         let snapshot = |version: &str, audience: &str| {
