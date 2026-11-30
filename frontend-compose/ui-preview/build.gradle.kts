@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "zoo.android.uipreview"
-    compileSdk = 35
+    compileSdk = 36
     defaultConfig { minSdk = 26 }
     sourceSets["main"].java.srcDir("../androidApp/src/main/kotlin/zoo/android/ui")
     compileOptions {
@@ -20,6 +20,7 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 
 dependencies {
     implementation(project(":"))
+    implementation("io.github.huarangmeng:latex-renderer:1.6.3")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     implementation("org.jetbrains.compose.material3:material3:1.9.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest:1.9.0")

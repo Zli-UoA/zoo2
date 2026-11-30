@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -1283,12 +1284,15 @@ class AndroidSamplesTest {
     }
 
     @Test
+    @Config(qualifiers = "ja-rJP-w360dp-h820dp-xhdpi")
     fun capturesNativeMathInAPost() {
         val body = """
             # MFM と数式
             本文の途中に \(E = mc^2\) を入れられます。
-            > **引用**には *斜体* も使えます。
-            \[\frac{1}{2} + \sqrt{\pi}\]
+            > **引用**の1行目
+            > 2行目も同じ引用に含まれます。
+            > 3行目まで一本の線が続きます。
+            \[\frac{1}{2} + \sqrt{\pi} + \binom{n}{k}\]
             <center>行列の例</center>
             \[A = \begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}\]
             ```kotlin
@@ -1303,6 +1307,28 @@ class AndroidSamplesTest {
                 false, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
         }
         capture("android-mfm-native")
+        val bitmap = checkNotNull(android.graphics.BitmapFactory.decodeFile("build/reports/android-ui/android-mfm-native.png"))
+        try {
+            val quoteColor = AndroidColors(false).secondary.toArgb()
+            val pixels = IntArray(bitmap.width * bitmap.height)
+            bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+            val longestQuoteLine = (0 until bitmap.width).maxOf { x ->
+                var run = 0
+                var longest = 0
+                for (y in 0 until bitmap.height) {
+                    run = if (pixels[y * bitmap.width + x] == quoteColor) run + 1 else 0
+                    longest = maxOf(longest, run)
+                }
+                longest
+            }
+            org.junit.Assert.assertTrue("The quote line should span three rows", longestQuoteLine >= 120)
+            org.junit.Assert.assertFalse("Valid formulae should not display parse errors", pixels.any {
+                android.graphics.Color.red(it) > 200 && android.graphics.Color.green(it) < 80 &&
+                    android.graphics.Color.blue(it) < 80
+            })
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     @Test

@@ -26,6 +26,15 @@ class EntryTextTest {
     }
 
     @Test
+    fun consecutiveQuoteLinesShareOneBlock() {
+        val text = formatEntry("> first\n> second\n> third\nnormal\n> separate")
+        val quotes = text.getStringAnnotations("zoo-entry-quote", 0, text.length)
+        assertEquals(listOf("first\nsecond\nthird", "separate"), quotes.map {
+            text.text.substring(it.start, it.end)
+        })
+    }
+
+    @Test
     fun mathKeepsItsOwnBoundariesAndLiteralRegionsStayLiteral() {
         val inline = """\frac{a}{b}"""
         val block = """\begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}"""

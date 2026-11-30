@@ -1,6 +1,7 @@
 package zoo.android.ui
 
 import androidx.compose.foundation.Image
+import com.hrm.latex.renderer.measure.rememberLatexMeasurer
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.mutableStateOf
@@ -23,8 +24,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
-import kotlin.math.ceil
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.ParagraphStyle
@@ -522,6 +521,7 @@ internal fun EntryBody(
     if (math.isEmpty()) paragraph(emptyMap())
     else BoxWithConstraints {
         val density = LocalDensity.current
+        val measurer = rememberLatexMeasurer()
         val mathContent = mutableMapOf<String, InlineTextContent>()
         for (formula in math) {
             val display = formatted.getStringAnnotations(displayMathTag, formula.start, formula.end).any()
@@ -539,20 +539,8 @@ internal fun EntryBody(
                     if (style.color != Color.Unspecified) foreground = style.color
                 }
                 size = size.value.coerceAtMost(baseSize.value * 8).sp
-                val pixels = with(density) { size.toPx() }
-                val box = remember(formula.item, pixels, foreground, display) {
-                    entryMathBox(formula.item, pixels, foreground.toArgb(), display)
-                }
-                if (box != null) {
-                    val naturalWidth = with(density) { ceil(box.width).toDp() }
-                    val width = naturalWidth.coerceAtMost(maxWidth)
-                    mathContent[id] = InlineTextContent(
-                        with(density) {
-                            Placeholder(width.toSp(), ceil(box.height).toSp(), PlaceholderVerticalAlign.TextCenter)
-                        },
-                    ) {
-                        EntryMath(box, scroll = width < naturalWidth)
-                    }
+                measurer.entryMath(formula.item, size, foreground, display, maxWidth, density)?.let {
+                    mathContent[id] = it
                 }
             }
         }
