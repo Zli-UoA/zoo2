@@ -140,7 +140,6 @@ tasks.named("preBuild") { dependsOn(translations, emojiCatalogs) }
 dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
-    androidTestImplementation("androidx.test:rules:1.7.0")
     testImplementation(kotlin("test-junit"))
     testImplementation(project(":electric4k"))
     testImplementation("org.robolectric:robolectric:4.16.1")
