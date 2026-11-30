@@ -186,6 +186,10 @@ struct ConversationDirectory: View {
             let title = HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(workspace.name(for: channel))
                     .fontWeight(workspace.unread.contains(channel.id) ? .semibold : .regular)
+                    .foregroundStyle(isSidebar && workspace.path.first?.channelID == channel.id
+                                     ? AppDesign.selectionForeground
+                                     : workspace.unread.contains(channel.id)
+                                        ? AppDesign.unreadConversationForeground : AppDesign.readConversationForeground)
                 if directMessages, channel.encrypted == true {
                     Image(systemName: "lock.shield")
                         .font(.caption).foregroundStyle(.secondary)
@@ -209,12 +213,11 @@ struct ConversationDirectory: View {
                 labels
             }
             Spacer(minLength: 4)
-            if workspace.calls.hasActiveCall(in: channel.id) {
-                Image(systemName: "headphones")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.green)
-                    .fixedSize()
+            let participantCount = workspace.calls.participantCount(in: channel.id)
+            if participantCount > 0 {
+                CallCountLabel(count: participantCount)
                     .accessibilityLabel("通話中")
+                    .accessibilityValue("\(participantCount)人が参加中")
                     .accessibilityIdentifier("channel-active-call-\(channel.id)")
             }
             if workspace.unread.contains(channel.id) {
