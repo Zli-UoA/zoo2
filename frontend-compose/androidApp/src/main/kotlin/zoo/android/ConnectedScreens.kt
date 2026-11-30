@@ -54,6 +54,7 @@ internal fun ConnectedScreens(
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
     shareList: ShareDestinationListState,
+    shareStartedDuringRestore: Boolean = false,
     cachedShareDestinations: List<ChannelSection> = emptyList(),
     pendingDestination: PendingShareDestination? = null,
     consumeDestination: () -> Unit = {},
@@ -130,8 +131,7 @@ internal fun ConnectedScreens(
     val usersById = remember(users) { users.associateBy { it.text("id") } }
     if (incoming != null) key(incoming, session) {
         val scope = rememberCoroutineScope()
-        val verifyDestination = remember { pendingDestination != null }
-        var busy by remember { mutableStateOf(verifyDestination) }
+        var busy by remember { mutableStateOf(pendingDestination != null) }
         var error by remember { mutableStateOf<String?>(null) }
         val showingCachedDestinations = (channelsLoading || membershipsLoading) && cachedShareDestinations.any { it.channels.isNotEmpty() }
         val destinations = if (showingCachedDestinations) cachedShareDestinations
@@ -161,7 +161,10 @@ internal fun ConnectedScreens(
         IncomingShareSheet(incoming, destinations, env.dark, busy, error, finishShare, state = shareList) { destination ->
             if (!busy) {
                 busy = true
-                scope.launch { openDraft(destination, verify = verifyDestination || showingCachedDestinations) }
+                // Cache hydration clears loading before the first server snapshots arrive.
+                scope.launch {
+                    openDraft(destination, verify = shareStartedDuringRestore)
+                }
             }
         }
     }
