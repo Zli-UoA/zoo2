@@ -39,6 +39,8 @@ internal object AndroidControlSize {
     val navigationIndicatorHeight = 32.dp
     val textInset = 24.dp
     val textVerticalInset = 8.dp
+    val compactTextInset = 12.dp
+    val compactTextVerticalInset = 4.dp
 }
 
 // Google Material Design Icons (Outlined, 24px), Apache-2.0.

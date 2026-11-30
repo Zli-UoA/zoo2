@@ -70,7 +70,7 @@ internal fun TimelineLinkPreview(
                 androidLabel("tweetEmbed.unavailable", "ツイートの埋め込みを表示できませんでした。"),
                 color = colors.secondary,
             )
-            TextAction(androidLabel("tweetEmbed.open", "ツイートを開く"), colors, style = TextActionStyle.White) {
+            TextAction(androidLabel("tweetEmbed.open", "ツイートを開く"), colors, style = TextActionStyle.CompactWhite) {
                 failed = false
                 expanded = true
             }
