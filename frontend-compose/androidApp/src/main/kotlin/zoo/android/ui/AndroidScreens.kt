@@ -245,7 +245,7 @@ internal sealed interface AndroidScreen {
     data class NewPost(val input: InputState, val recent: List<RecentPhoto>, val showPhotos: Boolean,
         val visibility: String? = null, val attached: List<RecentPhoto> = emptyList(), val federate: Boolean? = null, val quoting: TimelineItem? = null,
         val channels: List<SelectionItem> = emptyList(), val channelId: String? = null,
-        val channelPending: Boolean = false) : AndroidScreen
+        val channelPending: Boolean = false, val federationPending: Boolean = false) : AndroidScreen
     data class SignIn(val restoring: Boolean) : AndroidScreen
     data class Call(val caller: String, val incoming: Boolean, val active: Boolean = false,
         val muted: Boolean = false, val speaker: Boolean = false, val avatar: ImageBitmap? = null,

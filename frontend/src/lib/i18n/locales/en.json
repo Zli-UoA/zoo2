@@ -993,6 +993,7 @@
     "postOptions": "Post settings",
     "federationOn": "Federation on",
     "federationOff": "Federation off",
+    "federationPending": "ActivityPub availability is unconfirmed. Turn off federation to post.",
     "localAudienceHint": {
       "public": "Visible on Zoo Home and the local timeline. Not delivered to other servers.",
       "unlisted": "Visible on your Home, excluded from the local timeline. Not delivered to other servers.",

@@ -1055,6 +1055,26 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun homePostExplainsHowToSendWhileFederationIsUnconfirmed() {
+        var pending by mutableStateOf(true)
+        ui.setContent {
+            val screen = AndroidScreen.NewPost(
+                InputState("展示のご案内", canSend = !pending),
+                emptyList(), false, federate = pending, federationPending = pending,
+            )
+            AndroidScreens(screen, false, true, language = "ja", dispatch = { action ->
+                if (action == AndroidUiAction.OpenSetting("toggle-federation")) pending = false
+            }) { _, _ -> }
+        }
+        val notice = ui.onNodeWithText("配信をオフにすると投稿できます。", substring = true)
+        notice.assertIsDisplayed()
+        ui.onNodeWithText("投稿").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("ActivityPub で配信").performClick()
+        notice.assertDoesNotExist()
+        ui.onNodeWithText("投稿").assertIsEnabled()
+    }
+
+    @Test
     fun homePostChannelSelection() {
         var dark by mutableStateOf(false)
         var channelId by mutableStateOf<String?>("general")

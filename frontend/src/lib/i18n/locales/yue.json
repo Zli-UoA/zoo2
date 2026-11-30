@@ -993,6 +993,7 @@
     "postOptions": "發佈設定",
     "federationOn": "開啟聯合",
     "federationOff": "關閉聯合",
+    "federationPending": "未能確認可唔可以用 ActivityPub。關閉聯邦發佈就可以出帖。",
     "localAudienceHint": {
       "public": "喺 Zoo 首頁同本機時間線顯示，唔會傳送去其他伺服器。",
       "unlisted": "只喺自己嘅首頁顯示，唔會列入本機時間線，亦唔會傳送去其他伺服器。",

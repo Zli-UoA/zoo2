@@ -672,6 +672,7 @@ internal fun ConnectedScreens(
                 channels = postChannels,
                 channelId = state.postChannelId,
                 channelPending = channelPending,
+                federationPending = state.federationPending,
             )
         }
         state.overlay == "edit-entry" -> AndroidScreen.EditEntry(

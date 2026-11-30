@@ -993,6 +993,7 @@
     "postOptions": "글 설정",
     "federationOn": "련합함",
     "federationOff": "련합 안함",
+    "federationPending": "ActivityPub를 리용할 수 있는지 확인하지 못했습니다. 련합 배포를 끄면 게시할 수 있습니다.",
     "localAudienceHint": {
       "public": "Zoo 안의 Home·로컬 시간선에 표시합니다. 외부로는 전달하지 않습니다.",
       "unlisted": "로컬 시간선에는 싣지 않고 자신의 Home에 표시합니다. 외부로는 전달하지 않습니다.",

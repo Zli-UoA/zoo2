@@ -121,6 +121,16 @@ internal fun NewPostPage(
         if (screen.visibility != null && screen.visibility != "followers") {
             PostChannelSelector(screen, colors, dispatch)
         }
+        if (screen.federationPending) {
+            Text(
+                androidLabel(
+                    "home.federationPending",
+                    "ActivityPubの利用可否を確認できていません。配信をオフにすると投稿できます。",
+                ),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                color = colors.secondary,
+            )
+        }
         var editing by remember { mutableStateOf(TextFieldValue(input.text, input.selection ?: TextRange(input.text.length))) }
         val value = if (editing.text == input.text && (input.selection == null || input.selection == editing.selection)) {
             editing
