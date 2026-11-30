@@ -159,6 +159,7 @@ internal fun SignInRoute(
                         time = "",
                         entryKey = HomeTimeline.key(entry).ifBlank { id },
                         media = startupPostMedia(startupAccount?.server.orEmpty(), entry),
+                        repostedBy = post.text("reposted_by").ifBlank { post.text("reposter_actor") }.ifBlank { null },
                     )
                 }.distinctBy(TimelineItem::entryKey)
             }

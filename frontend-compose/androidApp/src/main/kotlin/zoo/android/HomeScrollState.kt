@@ -3,35 +3,42 @@ package zoo.android
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.saveable.listSaver
 
-/** Keep one viewport per Activity, scoped to the account and the selected timeline. */
+/** Retain the account's viewport for each Home timeline across Activity recreation. */
 internal class HomeScrollState {
     private var account = ""
-    private var timeline = ""
-    private var scroll = LazyListState()
+    private val viewports = mutableMapOf<String, LazyListState>()
 
     fun open(account: String, timeline: String): LazyListState {
-        if (this.account != account || this.timeline != timeline) {
+        if (this.account != account) {
+            viewports.clear()
             this.account = account
-            this.timeline = timeline
-            scroll = LazyListState()
         }
-        return scroll
+        return viewports.getOrPut(timeline) { LazyListState() }
     }
 
     fun clear() {
         account = ""
-        timeline = ""
-        scroll = LazyListState()
+        viewports.clear()
     }
 
     companion object {
         val Saver = listSaver<HomeScrollState, Any>(
-            save = { listOf(it.account, it.timeline, it.scroll.firstVisibleItemIndex, it.scroll.firstVisibleItemScrollOffset) },
-            restore = {
+            save = { state ->
+                buildList {
+                    add(state.account)
+                    for ((timeline, scroll) in state.viewports) {
+                        add(timeline)
+                        add(scroll.firstVisibleItemIndex)
+                        add(scroll.firstVisibleItemScrollOffset)
+                    }
+                }
+            },
+            restore = { saved ->
                 HomeScrollState().apply {
-                    account = it[0] as String
-                    timeline = it[1] as String
-                    scroll = LazyListState(it[2] as Int, it[3] as Int)
+                    account = saved.first() as String
+                    for ((timeline, index, offset) in saved.drop(1).chunked(3)) {
+                        viewports[timeline as String] = LazyListState(index as Int, offset as Int)
+                    }
                 }
             },
         )
