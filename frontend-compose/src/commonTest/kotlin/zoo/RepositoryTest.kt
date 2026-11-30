@@ -803,14 +803,22 @@ class RepositoryTest {
     @Test
     fun unreadWindowUsesBoundedSnapshotsWithoutChangingTheLatestTimeline() = runTest {
         val snapshots = mutableListOf<Map<String, String>>()
+        val secondSnapshotRequested = CompletableDeferred<Unit>()
+        val changesDelivered = CompletableDeferred<Unit>()
         val http = HttpClient(MockEngine { request ->
             val params = request.url.parameters
             when {
+                params["boundary"] == "1" -> respond(
+                    """{"last_read_at":"2026-11-01T00:01:40.123456Z","unread_boundary":{"id":"m101","created_at":"2026-11-01T00:01:41Z"}}""",
+                )
                 params["subset__where"] != null -> {
                     snapshots += params.entries().associate { it.key to it.value.first() }
                     val indices = when {
-                        params["subset__where"]!!.contains("user_id <>") -> listOf(101)
-                        params["subset__where"]!!.contains("created_at >") -> listOf(101, 102)
+                        params["subset__where"]!!.contains("created_at >") -> {
+                            secondSnapshotRequested.complete(Unit)
+                            changesDelivered.await()
+                            listOf(101, 102)
+                        }
                         params["subset__where"]!!.contains("created_at <") -> listOf(100, 99)
                         else -> listOf(500)
                     }
@@ -818,19 +826,29 @@ class RepositoryTest {
                 }
                 params["offset"] == "now" ->
                     respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
-                else -> awaitCancellation()
+                params["offset"] == "1_0" -> {
+                    secondSnapshotRequested.await()
+                    respond("""[
+                        {"key":"m99","headers":{"operation":"delete","lsn":"2"}},
+                        {"headers":{"control":"up-to-date"}}
+                    ]""", headers = protocolHeaders(offset = "2_0", cursor = "2"))
+                }
+                else -> {
+                    if (params["offset"] == "2_0") changesDelivered.complete(Unit)
+                    awaitCancellation()
+                }
             }
         })
         val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
-            mapOf("channel_id" to "channel-a"), options, onDemand = true)
+            mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
         try {
             val latestRows = table.rows.first { it.isNotEmpty() }
             val latestPage = table.pageStates.first { it[PageScope.Main]?.loaded == true }
             val window = checkNotNull(table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"))
             assertEquals("m101", window.targetId)
-            assertEquals(listOf("m099", "m100", "m101", "m102"), window.rows.map { it.text("id") })
-            assertEquals(listOf("1", "25", "25"), snapshots.drop(1).map { it["subset__limit"] })
-            assertEquals(listOf("created_at ASC, id ASC", "created_at DESC, id DESC", "created_at ASC, id ASC"),
+            assertEquals(listOf("m100", "m101", "m102"), window.rows.map { it.text("id") })
+            assertEquals(listOf("25", "25"), snapshots.drop(1).map { it["subset__limit"] })
+            assertEquals(listOf("created_at DESC, id DESC", "created_at ASC, id ASC"),
                 snapshots.drop(1).map { it["subset__order_by"] })
             val changes = json.parseToJsonElement("""[
                 {"key":"m101","headers":{"operation":"delete"}},
@@ -839,7 +857,7 @@ class RepositoryTest {
             ]""").jsonArray
             val updated = window.applyChanges(changes)
             assertEquals("m102", updated.targetId)
-            assertEquals(listOf("m099", "m100", "m102"), updated.rows.map { it.text("id") })
+            assertEquals(listOf("m100", "m102"), updated.rows.map { it.text("id") })
             assertEquals("edited", updated.rows.last().text("content"))
             assertEquals(latestRows, table.rows.value)
             assertEquals(latestPage, table.pageStates.value)

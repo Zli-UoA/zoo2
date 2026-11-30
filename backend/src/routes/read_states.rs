@@ -27,6 +27,7 @@ pub struct MarkReadRequest {
 #[derive(Deserialize)]
 pub struct DetailsQuery {
     details: Option<String>,
+    boundary: Option<String>,
 }
 
 impl DetailsQuery {
@@ -209,18 +210,61 @@ async fn list(
     ))
 }
 
+// One seek per other author. Never return an approximate boundary if the author limit is exceeded.
+#[doc(hidden)]
+pub fn unread_boundary_sql() -> String {
+    format!(
+        r#"WITH authors AS MATERIALIZED (
+            SELECT a.user_id
+            FROM channel_message_authors a
+            WHERE a.channel_id = $2 AND a.user_id <> $1
+              AND a.latest_at > COALESCE(NULLIF($3, '')::timestamp, '-infinity'::timestamp)
+            ORDER BY a.latest_at DESC, a.user_id DESC
+            LIMIT {FIRST_UNREAD_AUTHOR_LIMIT} + 1
+        )
+        SELECT json_build_object('id', first.id, 'created_at', first.created_at)::text
+        FROM authors a
+        CROSS JOIN LATERAL (
+            SELECT m.id, m.created_at FROM messages m
+            WHERE m.channel_id = $2 AND m.user_id = a.user_id
+              AND m.parent_id IS NULL AND m.deleted_at IS NULL
+              AND m.created_at > COALESCE(NULLIF($3, '')::timestamp, '-infinity'::timestamp)
+            ORDER BY m.created_at, m.id LIMIT 1
+        ) first
+        WHERE (SELECT count(*) FROM authors) <= {FIRST_UNREAD_AUTHOR_LIMIT}
+        ORDER BY first.created_at, first.id LIMIT 1"#
+    )
+}
+
 async fn show(
     State(state): State<AppState>,
     actor: AuthUser,
     Path(channel_id): Path<String>,
+    Query(query): Query<DetailsQuery>,
 ) -> Result<Json<Value>, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     authorize(&mut tx, &actor.id, &channel_id).await?;
-    let state = states(&mut tx, &actor.id, Some(&channel_id), false)
+    let mut state = states(&mut tx, &actor.id, Some(&channel_id), false)
         .await?
         .pop()
         .ok_or_else(|| AppError::NotFound("Channel not found".into()))?;
+    if query.boundary.as_deref() == Some("1") {
+        let cursor = state["last_read_at"].as_str().unwrap_or("");
+        let sql = unread_boundary_sql();
+        let result = toasty::sql::query(sql)
+            .bind(&actor.id)
+            .bind(&channel_id)
+            .bind(cursor)
+            .exec(&mut tx)
+            .await?;
+        if let Some(toasty::stmt::Value::Record(rec)) = result.into_iter().next()
+            && let Some(toasty::stmt::Value::String(value)) = rec.fields.into_iter().next()
+        {
+            state["unread_boundary"] =
+                serde_json::from_str(&value).map_err(|e| AppError::Internal(e.into()))?;
+        }
+    }
     Ok(Json(state))
 }
 

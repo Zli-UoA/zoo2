@@ -134,15 +134,13 @@ private const val INITIAL_MESSAGE_PAGE_IDLE_TIMEOUT_MILLIS = 30_000L
 data class UnreadHistoryWindow internal constructor(
     val cursor: String?,
     private val readerId: String,
-    private val boundary: Pair<String, String>,
+    private val unreadKeys: Set<String>,
     private val records: Map<String, Row>,
 ) {
     val rows: List<Row> = records.values.toList()
-    val targetId: String? = rows.firstOrNull {
-        val time = it.text("created_at")
-        it.text("user_id") != readerId &&
-            (time > boundary.first || (time == boundary.first && it.text("id") >= boundary.second))
-    }?.text("id")
+    val targetId: String? = records.entries.firstOrNull { (key, row) ->
+        key in unreadKeys && row.text("user_id") != readerId
+    }?.value?.text("id")
 
     internal fun applyChanges(batch: JsonArray): UnreadHistoryWindow {
         var amended: MutableMap<String, Row>? = null
@@ -467,32 +465,59 @@ class SyncedTable(
         val where = "parent_id IS NULL AND deleted_at IS NULL"
         suspend fun fetch(filter: String, params: Map<String, JsonPrimitive>, limit: Int, orderBy: String) =
             source.fetchSnapshot(SubsetParams(where = "$where AND $filter", params = params, limit = limit, orderBy = orderBy))
-                .data.associate { it.jsonObject.text("key") to it.jsonObject.getValue("value").jsonObject }
+        fun SubsetSnapshot.records(): Map<String, Row> =
+            data.associate { it.jsonObject.text("key") to it.jsonObject.getValue("value").jsonObject }
 
-        val ascending = "created_at ASC, id ASC"
-        val unreadFilter = if (cursor == null) "user_id <> \$1" else "user_id <> \$1 AND created_at > \$2"
-        val unreadParams = buildMap {
-            put("1", JsonPrimitive(readerId))
-            cursor?.let { put("2", JsonPrimitive(it)) }
-        }
-        val unread = fetch(unreadFilter, unreadParams, 1, ascending)
-        val target = unread.values.firstOrNull() ?: return null
+        val channel = params.getValue("channel_id").encodeURLPathPart()
+        val state = ZooApi(config, platform, http)
+            .request("/api/channels/$channel/read-state?boundary=1").jsonObject
+        if (state.text("last_read_at").ifEmpty { null } != cursor) return null
+        val target = state["unread_boundary"] as? JsonObject ?: return null
         val boundary = target.text("created_at") to target.text("id")
-        val params = mapOf("1" to JsonPrimitive(boundary.first), "2" to JsonPrimitive(boundary.second))
-        val before = fetch(
-            "(created_at < \$1 OR (created_at = \$1 AND id < \$2))", params,
-            MESSAGE_PAGE_SIZE / 2, "created_at DESC, id DESC",
-        )
-        val after = fetch(
-            "(created_at > \$1 OR (created_at = \$1 AND id >= \$2))", params,
-            MESSAGE_PAGE_SIZE / 2, ascending,
-        )
-        if (epoch != refetchEpoch) return null
-        return UnreadHistoryWindow(cursor, readerId, boundary, before.toList().asReversed().toMap() + after)
-            .takeIf { it.targetId != null }?.also { unreadHistory.value = it }
+        val pending = MutableStateFlow<List<JsonElement>?>(emptyList())
+        val unsubscribe = source.subscribe({ batch ->
+            val edits = batch.filter {
+                val operation = it.jsonObject["headers"]?.jsonObject?.text("operation")
+                operation == "update" || operation == "delete"
+            }
+            if (edits.isNotEmpty()) pending.update { changes ->
+                changes?.takeIf { it.size + edits.size <= 256 }?.plus(edits)
+            }
+        }, {})
+        try {
+            val params = mapOf("1" to JsonPrimitive(boundary.first), "2" to JsonPrimitive(boundary.second))
+            val before = fetch(
+                "(created_at < \$1 OR (created_at = \$1 AND id < \$2))", params,
+                MESSAGE_PAGE_SIZE / 2, "created_at DESC, id DESC",
+            )
+            val after = fetch(
+                "(created_at > \$1 OR (created_at = \$1 AND id >= \$2))", params,
+                MESSAGE_PAGE_SIZE / 2, "created_at ASC, id ASC",
+            )
+            if (epoch != refetchEpoch) return null
+            val changes = pending.value ?: return null
+            val beforeRows = before.records()
+            val afterRows = after.records()
+            val newerChanges = changes.filter { change ->
+                val key = change.jsonObject.text("key")
+                val snapshot = when (key) {
+                    in afterRows -> after
+                    in beforeRows -> before
+                    else -> return@filter false
+                }
+                val lsn = change.jsonObject["headers"]?.jsonObject?.text("lsn")?.toULongOrNull()
+                val snapshotLsn = snapshot.metadata.database_lsn.toULongOrNull()
+                lsn == null || snapshotLsn == null || lsn > snapshotLsn
+            }
+            return UnreadHistoryWindow(cursor, readerId, afterRows.keys, beforeRows.toList().asReversed().toMap() + afterRows)
+                .applyChanges(JsonArray(newerChanges)).takeIf { it.targetId != null }?.also { unreadHistory.value = it }
+        } finally {
+            unsubscribe()
+        }
     }
 
     private fun startSync(readCache: Boolean): Job {
+        unreadHistory.value = null
         initialSyncCompleted.value = false
         initialPageFailure.value = false
         streamReady = CompletableDeferred()
