@@ -88,6 +88,8 @@
 | 共有された投稿へのリンク | [ライト](images/android-design/rebuild/shared-post-link-light.png) | [ダーク](images/android-design/rebuild/shared-post-link-dark.png) |
 | チャンネルの入力中表示 | [ライト](images/android-design/rebuild/typing-channel-light.png) | [ダーク](images/android-design/rebuild/typing-channel-dark.png) |
 
+他のアプリから共有したときは、ログイン復元中も同じ共有先シートで保存済みのチャンネルとDMを選べる。復元したアカウントと共有先を確認できたら、共有内容を下書きに入れる。
+
 [絵文字の完全一致検索](images/android-design/rebuild/emoji-picker-search-exact-first.png) · [会話を開けない場合・拡大文字](images/android-design/rebuild/opening-conversation-error-large.png) · [オフラインでの投稿・拡大文字](images/android-design/rebuild/post-offline-large.png)
 
 [公開範囲のメニュー](images/android-design/rebuild/post-audience-menu.png) · [検索対象のメニュー](images/android-design/rebuild/search-type-menu.png)

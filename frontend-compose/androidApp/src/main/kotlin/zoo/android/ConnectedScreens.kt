@@ -9,10 +9,7 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -56,6 +53,11 @@ internal fun ConnectedScreens(
     settingsVersion: Int = 0,
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
+    shareList: ShareDestinationListState,
+    shareReceivedWithoutSession: Boolean = false,
+    cachedShareDestinations: List<ChannelSection> = emptyList(),
+    pendingDestination: PendingShareDestination? = null,
+    consumeDestination: () -> Unit = {},
     callPresentation: Int = 0,
     openIncomingSettings: (() -> Unit)? = null,
     openPictureInPicture: ((String) -> Unit)? = null,
@@ -129,38 +131,39 @@ internal fun ConnectedScreens(
     val usersById = remember(users) { users.associateBy { it.text("id") } }
     if (incoming != null) key(incoming, session) {
         val scope = rememberCoroutineScope()
-        var busy by remember { mutableStateOf(false) }
+        var busy by remember { mutableStateOf(pendingDestination != null) }
         var error by remember { mutableStateOf<String?>(null) }
-        val destinations = state.channelSections(channels, usersById, memberships)
-        val resolver = androidx.compose.ui.platform.LocalContext.current.contentResolver
-        ShareDestinationSheet(incoming.text, incoming.images.size, destinations, AndroidColors(env.dark), busy, error, finishShare, preview = {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                itemsIndexed(incoming.images, key = { _, uri -> uri.toString() }) { index, uri ->
-                    val thumbnail by produceState<ImageBitmap?>(null, uri) {
-                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            try { resolver.shareThumbnail(uri)?.asImageBitmap() }
-                            catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { null }
-                        }
-                    }
-                    val label = "画像 ${index + 1}"
-                    Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) {
-                        val bitmap = thumbnail
-                        if (bitmap == null) Text(label, color = AndroidColors(env.dark).secondary)
-                        else Image(bitmap, label, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                    }
+        val showingCachedDestinations = (channelsLoading || membershipsLoading) && cachedShareDestinations.any { it.channels.isNotEmpty() }
+        val destinations = if (showingCachedDestinations) cachedShareDestinations
+            else state.channelSections(channels, usersById, memberships)
+        suspend fun openDraft(destination: String?, verify: Boolean) {
+            try {
+                error = state.receiveShare(incoming, destination, verify)
+                if (error == null) finishShare()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                error = "共有内容を開けませんでした"
+            } finally {
+                busy = false
+            }
+        }
+        LaunchedEffect(Unit) {
+            if (pendingDestination != null) {
+                consumeDestination()
+                if (pendingDestination.account == ShareAccount(session.config.apiBaseUrl, session.config.userId)) {
+                    openDraft(pendingDestination.channelId, verify = true)
+                } else {
+                    busy = false
                 }
             }
-        }) { dest ->
+        }
+        IncomingShareSheet(incoming, destinations, env.dark, busy, error, finishShare, state = shareList) { destination ->
             if (!busy) {
                 busy = true
+                // Cache hydration clears loading before the first server snapshots arrive.
                 scope.launch {
-                    try {
-                        error = state.receiveShare(incoming, dest)
-                        if (error == null) finishShare()
-                    } catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { error = "共有内容を開けませんでした" }
-                    finally { busy = false }
+                    openDraft(destination, verify = shareReceivedWithoutSession)
                 }
             }
         }

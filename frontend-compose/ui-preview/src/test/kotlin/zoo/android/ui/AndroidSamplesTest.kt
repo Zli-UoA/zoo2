@@ -1640,6 +1640,66 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun cachedShareDestinationCanBeSelectedAndCanceledDuringRestoration() {
+        var choice by mutableStateOf<String?>(null)
+        var canceled by mutableStateOf(false)
+        ui.setContent {
+            RestorationPage(false, "ログインを復元しています", null)
+            if (!canceled) {
+                ShareDestinationSheet(
+                    "展示会場はこちらです。", 0,
+                    listOf(ChannelSection("参加中", listOf(ChannelItem("gallery", "展示準備")))),
+                    AndroidColors(false), busy = choice != null, error = null, cancel = { canceled = true },
+                    allowCancelWhileBusy = true,
+                    select = { choice = it },
+                )
+            }
+        }
+        ui.onNodeWithText("展示準備").performClick()
+        ui.runOnIdle { assertEquals("gallery", choice) }
+        ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.onNodeWithTag("share-targets").assertDoesNotExist()
+    }
+
+    @Test
+    fun shareSearchSurvivesConnectingWithTheSameAccount() {
+        var connected by mutableStateOf(false)
+        val sections = listOf(
+            ChannelSection("参加中", listOf(ChannelItem("gallery", "展示準備"))),
+            ChannelSection("ダイレクトメッセージ", (1..12).map {
+                ChannelItem("dm$it", "はる $it", direct = true, handle = "@haru$it")
+            }),
+        )
+        ui.setContent {
+            val state = remember { ShareDestinationListState() }
+            key(connected) {
+                ShareDestinationSheet("展示会場はこちらです。", 0, sections, AndroidColors(false),
+                    false, null, {}, state = state, select = {})
+            }
+        }
+        ui.onNodeWithText("DM").performClick()
+        ui.onNodeWithTag("share-search").performTextInput("@haru1")
+        ui.onNodeWithText("@haru12").assertIsDisplayed()
+        ui.runOnIdle { connected = true }
+        ui.onNodeWithText("@haru12").assertIsDisplayed()
+        ui.onNodeWithText("展示準備").assertDoesNotExist()
+    }
+
+    @Test
+    fun shareWithoutAnAccountCanBeCanceled() {
+        var canceled by mutableStateOf(false)
+        ui.setContent {
+            if (!canceled) {
+                ShareDestinationSheet("展示会場はこちらです。", 0, emptyList(), AndroidColors(false),
+                    false, null, { canceled = true }, allowSelection = false, select = { error("No account") })
+            }
+        }
+        ui.onNodeWithText("ホーム").assertDoesNotExist()
+        ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.onNodeWithTag("share-targets").assertDoesNotExist()
+    }
+
+    @Test
     fun shareSearchStaysAvailableAtTheEndOfALargeList() {
         val sections = listOf(
             ChannelSection("参加中", (1..120).map { ChannelItem("c$it", listOf("お知らせ", "会場設営", "受付", "広報", "作品搬入").getOrNull(it - 1) ?: "展示チーム $it") }),

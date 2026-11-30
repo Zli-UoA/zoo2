@@ -76,6 +76,13 @@ internal class AndroidLoginStore(
         }
     }
 
+    fun bindAccount(userId: String, owner: Long) = synchronized(lock) {
+        checkOwner(owner)
+        load()?.let { login ->
+            if (login.userId != userId) save(SavedLogin(login.connection, login.refreshToken, userId), owner)
+        }
+    }
+
     fun clear(owner: Long? = null) = synchronized(lock) {
         if (owner != null && owner != generation) return@synchronized
         if (owner == null) generation++

@@ -5,14 +5,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
@@ -20,37 +19,44 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private enum class ShareScope(val label: String) { All("すべて"), Channels("チャンネル"), Direct("DM") }
+internal enum class ShareScope(val label: String) { All("すべて"), Channels("チャンネル"), Direct("DM") }
+
+internal class ShareDestinationListState(val list: LazyListState = LazyListState()) {
+    var query by mutableStateOf("")
+    var scope by mutableStateOf(ShareScope.All)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ShareDestinationSheet(
     text: String, imageCount: Int, sections: List<ChannelSection>, colors: AndroidColors, busy: Boolean, error: String?,
-    cancel: () -> Unit, preview: @Composable () -> Unit = {}, select: (String?) -> Unit,
+    cancel: () -> Unit, preview: @Composable () -> Unit = {}, allowCancelWhileBusy: Boolean = false,
+    state: ShareDestinationListState = remember { ShareDestinationListState() }, allowSelection: Boolean = true,
+    select: (String?) -> Unit,
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
+    val query = state.query
     val searchable = sections.sumOf { it.channels.size } > 6
     val term = query.trim().takeIf { searchable }.orEmpty()
     val hasBothTypes = searchable && sections.any { it.channels.any(ChannelItem::direct) } &&
         sections.any { section -> section.channels.any { !it.direct } }
-    var selectedScope by rememberSaveable { mutableStateOf(ShareScope.All) }
-    val scope = if (hasBothTypes) selectedScope else ShareScope.All
-    val showHome = scope == ShareScope.All && "ホーム".contains(term)
+    val scope = if (hasBothTypes) state.scope else ShareScope.All
+    val showHome = allowSelection && scope == ShareScope.All && "ホーム".contains(term)
     val matches = remember(sections, term, scope) {
         sections.map { section -> section.copy(channels = section.channels.filter {
             (scope == ShareScope.All || it.direct == (scope == ShareScope.Direct)) &&
                 (it.title.contains(term, ignoreCase = true) || it.handle?.contains(term, ignoreCase = true) == true)
         }) }.filter { it.channels.isNotEmpty() }
     }
-    val list = rememberLazyListState()
-    ActionSheet(colors, { if (!busy) cancel() }, skipPartial = true) {
+    val list = state.list
+    val canCancel = !busy || allowCancelWhileBusy
+    ActionSheet(colors, { if (canCancel) cancel() }, skipPartial = true) {
         LazyColumn(Modifier.fillMaxWidth().then(if (searchable) Modifier.fillMaxHeight() else Modifier)
             .imePadding().testTag("share-targets"), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("共有先", Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.emphasis, fontSize = 22.sp)
-                        UiIconButton(UiIcon.Close, "閉じる", colors.secondary, cancel, enabled = !busy, modifier = Modifier.size(36.dp))
+                        UiIconButton(UiIcon.Close, "閉じる", colors.secondary, cancel, enabled = canCancel, modifier = Modifier.size(36.dp))
                     }
                     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)
                         .background(colors.inputSurface, RoundedCornerShape(12.dp)).padding(12.dp),
@@ -68,14 +74,14 @@ internal fun ShareDestinationSheet(
             if (searchable) stickyHeader(key = "search") {
                 Column(Modifier.fillMaxWidth().background(colors.background)) {
                     SearchInput(query, {
-                        query = it
+                        state.query = it
                         list.requestScrollToItem(1)
                     }, "共有先を検索", colors, Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("share-search"))
                     if (hasBothTypes) Row(Modifier.selectableGroup().padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         ShareScope.entries.forEach { option ->
                             ScopeTab(option.label, scope == option, colors) {
-                                selectedScope = option
+                                state.scope = option
                                 list.requestScrollToItem(1)
                             }
                         }
