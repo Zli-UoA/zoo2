@@ -473,6 +473,10 @@ fn search_result_metadata(
             }
         }
     }
+    let compact = date.unwrap_or(time);
+    if reply && !compact.is_empty() && compact.width() < available {
+        return Some(Span::styled(format!(" {compact}"), DIM));
+    }
     if reply && " 返信".width() <= available {
         return Some(Span::styled(" 返信", DIM));
     }
@@ -4009,11 +4013,18 @@ mod tests {
         let narrow = render_sized(&mut app, 20, 40);
         let selected = narrow.lines().find(|line| line.contains("▶ #g")).unwrap();
         assert!(
-            !selected.contains(&timestamp[5..10]) && selected.contains("返信"),
+            selected.contains(&timestamp[..10]) && !selected.contains("返信"),
             "{narrow}"
         );
         app.global_search.items[0].channel_name = "a".into();
         app.global_search.items[0].author = None;
+        let date_only = render_sized(&mut app, 20, 40);
+        assert!(
+            date_only.contains(&format!("▶ #a {}", &timestamp[..10])),
+            "{date_only}"
+        );
+        let label_only = render_sized(&mut app, 16, 40);
+        assert!(label_only.contains("▶ #a 返信"), "{label_only}");
         let dated_reply = render_sized(&mut app, 22, 40);
         assert!(
             dated_reply.contains(&format!("▶ #a {} 返信", &timestamp[..10])),

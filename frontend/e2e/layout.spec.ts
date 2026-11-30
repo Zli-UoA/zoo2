@@ -266,9 +266,13 @@ test.describe("grouped timestamps", () => {
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await expect(stamp).toHaveText("2026/01/02 09:00");
     await expect(stamp).toHaveCSS("opacity", "1");
-    const time = await stamp.boundingBox();
-    const body = await row.locator(".mfm-body").boundingBox();
-    expect(time!.y + time!.height).toBeLessThanOrEqual(body!.y);
+    // スクロール位置の復元をまたがないよう、同じフレームで両方の位置を測る。
+    const gap = await row.evaluate((element) => {
+      const time = element.querySelector("time")!.getBoundingClientRect();
+      const body = element.querySelector(".mfm-body")!.getBoundingClientRect();
+      return body.top - time.bottom;
+    });
+    expect(gap).toBeGreaterThanOrEqual(0);
   });
 });
 
