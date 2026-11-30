@@ -55,6 +55,7 @@ internal fun ConnectedScreens(
     background: () -> Unit,
     settingsVersion: Int = 0,
     startupHome: StartupHome? = null,
+    homeScroll: androidx.compose.foundation.lazy.LazyListState? = null,
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
     callPresentation: Int = 0,
@@ -981,7 +982,7 @@ internal fun ConnectedScreens(
                                 else -> state.dispatch(action, screen, channel, displayedRows, dmPeer, usersById[dmPeer]?.let(::author), enableNotifications)
                             }
                         },
-                        language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState,
+                        language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, homeScroll = homeScroll,
                         remoteAudioLevel = { phone.remoteAudioLevel },
                         loadNotificationReactions = state.inbox::loadReactions,
                         loadNotificationAvatar = { url ->

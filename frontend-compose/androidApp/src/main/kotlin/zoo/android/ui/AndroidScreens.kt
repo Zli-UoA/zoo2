@@ -348,6 +348,7 @@ internal fun AndroidScreens(
     loadNotificationAvatar: suspend (String) -> ImageBitmap? = { null },
     loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji> = { emptyList() },
     pageState: SaveableStateHolder = rememberSaveableStateHolder(),
+    homeScroll: LazyListState? = null,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -381,7 +382,7 @@ internal fun AndroidScreens(
             pageState.SaveableStateProvider(visibleScreen.routeKey()) {
                 RenderAndroidScreen(visibleScreen, dark, foreground && visibleScreen == screen,
                     dispatch, language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
-                    showLoadingDetail && visibleScreen.routeKey() == waitingRoute, photo)
+                    showLoadingDetail && visibleScreen.routeKey() == waitingRoute, homeScroll, photo)
             }
         }
         if (interaction.reducedMotion) render(screen) else AnimatedContent(
@@ -443,6 +444,7 @@ private fun RenderAndroidScreen(
     loadNotificationAvatar: suspend (String) -> ImageBitmap?,
     loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji>,
     showLoadingDetail: Boolean,
+    homeScroll: LazyListState?,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val top = when (screen) {
@@ -460,7 +462,7 @@ private fun RenderAndroidScreen(
     AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language,
         tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call) { colors ->
         when (screen) {
-            is AndroidScreen.Home -> HomePage(screen, colors, dispatch)
+            is AndroidScreen.Home -> HomePage(screen, colors, dispatch, scroll = homeScroll ?: rememberLazyListState())
             is AndroidScreen.Channels -> ChannelPage(screen, colors, dispatch)
             is AndroidScreen.Notifications -> NotificationPage(screen.items, foreground, colors,
                 nextCursor = screen.nextCursor, loadAvatar = loadNotificationAvatar, loadReactions = loadNotificationReactions,
@@ -623,6 +625,7 @@ internal fun HomePage(
     dispatch: (AndroidUiAction) -> Unit,
     readOnly: Boolean = false,
     sessionActions: (@Composable () -> Unit)? = null,
+    scroll: LazyListState = rememberLazyListState(),
 ) {
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), header = {
         Column(Modifier.background(colors.background)) {
@@ -644,6 +647,7 @@ internal fun HomePage(
                 headerOverlayHeight = if (headerVisible) headerHeight else 0.dp,
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
                 readOnly = readOnly,
+                scroll = scroll,
                 header = if (sessionActions != null || screen.showingSavedHead || (screen.posts.isNotEmpty() && screen.loadFailed && screen.online)) {
                     {
                         Column {
@@ -1239,7 +1243,7 @@ private fun Timeline(
     }
     WithHeaderBringIntoView(headerOverlayHeight) { inheritedBringIntoView ->
         LazyColumn(modifier, state = scroll, contentPadding = PaddingValues(top = topContentPadding)) {
-            if (header != null) item { header() }
+            if (header != null) item(key = "timeline-header") { header() }
             items(entries, key = { it.entryKey }) { entry ->
                 CompositionLocalProvider(LocalBringIntoViewSpec provides inheritedBringIntoView) {
                     val continuesGroup = allowThreads && entry.continuesGroup
@@ -1339,7 +1343,9 @@ private fun Timeline(
                                         download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
                                     )
                                 }
-                                TimelineMediaGroup(entry.media, colors, apub = posts) { media ->
+                                if (readOnly && entry.media.isNotEmpty()) {
+                                    CachedPostMedia(entry.media, colors)
+                                } else TimelineMediaGroup(entry.media, colors, apub = posts) { media ->
                                     if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, media.key))
                                 }
                                 entry.quote?.let { quote ->

@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -220,11 +221,15 @@ class MainActivity : ComponentActivity() {
         val loginStore = remember { AndroidLoginStore(this) }
         val scope = rememberCoroutineScope()
         var restoring by remember { mutableStateOf(true) }
+        var restoreJob by remember { mutableStateOf<Job?>(null) }
+        var cancellingRestore by remember { mutableStateOf(false) }
         var restoreAttempt by remember { mutableIntStateOf(0) }
         var canRestore by remember { mutableStateOf(false) }
         var restoreError by remember { mutableStateOf("") }
         var restoreDiagnostics by remember { mutableStateOf("") }
         var startupHome by remember { mutableStateOf<StartupHome?>(null) }
+        var startupAccount by remember { mutableStateOf<Pair<String, String>?>(null) }
+        var homeScroll by remember { mutableStateOf(LazyListState()) }
         val current = active
         val lightIconsBackground = !(current?.platform?.env?.dark ?: dark)
         SideEffect {
@@ -263,6 +268,8 @@ class MainActivity : ComponentActivity() {
                         if (running == null && !loginStore.hasSession) PushBinding(this@MainActivity).forgetAll()
                         if (running != null && running.auth === expiredAuth) {
                             startupHome = null
+                            startupAccount = null
+                            homeScroll = LazyListState()
                             active = null
                             canRestore = false
                             restoreError = "認証情報の有効期限が切れました。ログインし直してください。"
@@ -284,6 +291,8 @@ class MainActivity : ComponentActivity() {
                                 restoreError = failure.message.orEmpty()
                             } finally {
                                 startupHome = null
+                                startupAccount = null
+                                homeScroll = LazyListState()
                                 active = null
                                 canRestore = false
                                 loggingOut = false
@@ -295,7 +304,9 @@ class MainActivity : ComponentActivity() {
         }
 
         LaunchedEffect(restoreAttempt) {
+            restoreJob = currentCoroutineContext()[Job]
             restoring = true
+            cancellingRestore = false
             restoreError = ""
             restoreDiagnostics = ""
             val stages = mutableListOf(LoginStage.SavedSession)
@@ -304,6 +315,9 @@ class MainActivity : ComponentActivity() {
                     val login = loginStore.load()
                     login to login?.let { runCatching { readSavedHome(this@MainActivity, it) }.getOrNull() }
                 }
+                val account = saved?.let { login -> login.userId?.let { login.connection.base to it } }
+                if (startupAccount != account) homeScroll = LazyListState()
+                startupAccount = account
                 startupHome = cached
                 if (saved == null) PushBinding(this@MainActivity).forgetAll()
                 else connect(saved.connection, saved) { stages.add(it) }
@@ -316,13 +330,28 @@ class MainActivity : ComponentActivity() {
                 restoreDiagnostics = loginDiagnosticLog(stages, failure)
             } finally {
                 canRestore = loginStore.hasSession
-                if (!canRestore) startupHome = null
+                if (!canRestore) {
+                    startupHome = null
+                    startupAccount = null
+                    homeScroll = LazyListState()
+                }
+                restoreJob = null
+                cancellingRestore = false
                 restoring = false
             }
         }
         if (current == null) {
             SignInRoute(
                 dark, restoring, startupHome, restoreError,
+                homeScroll = homeScroll,
+                startupAccount = startupAccount,
+                cancellingRestore = cancellingRestore,
+                cancelRestore = {
+                    restoreJob?.let {
+                        cancellingRestore = true
+                        it.cancel()
+                    }
+                },
                 retry = if (canRestore && !restoring) ({
                     if (!restoring) {
                         restoring = true
@@ -331,8 +360,11 @@ class MainActivity : ComponentActivity() {
                 }) else null,
                 restoreDiagnostics = restoreDiagnostics,
                 connect = { connection, stage ->
+                    if (restoring || active != null) throw CancellationException()
                     restoreDiagnostics = ""
                     startupHome = null
+                    startupAccount = null
+                    homeScroll = LazyListState()
                     canRestore = false
                     loginStore.clear()
                     PushBinding(this@MainActivity).forgetAll()
@@ -392,6 +424,7 @@ class MainActivity : ComponentActivity() {
             ConnectedScreens(current.session, platform, current.phone.controller,
                 settingsVersion = notificationSettingsVersion,
                 startupHome = startupHome,
+                homeScroll = homeScroll,
                 incoming = shared,
                 finishShare = {
                     shared = null
@@ -554,6 +587,7 @@ class MainActivity : ComponentActivity() {
                 try {
                     session.start()
                     e2ee.start()
+                    currentCoroutineContext().ensureActive()
                 } catch (failure: Throwable) {
                     it.close()
                     throw failure

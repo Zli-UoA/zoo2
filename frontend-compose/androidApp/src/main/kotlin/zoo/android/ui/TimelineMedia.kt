@@ -234,6 +234,25 @@ private val TimelineMedia.aspect: Float
     get() = imageAspectRatio?.takeIf { it.isFinite() && it > 0f } ?: 4f / 3f
 
 @Composable
+internal fun CachedPostMedia(media: List<TimelineMedia>, colors: AndroidColors) {
+    Text("添付メディア ${media.size}件", color = colors.secondary, fontSize = metadataTextSize)
+    media.forEach { item ->
+        key(item.key) {
+            item.description?.takeIf(String::isNotBlank)?.let {
+                Text(it, color = colors.secondary, fontSize = metadataTextSize)
+            }
+            if (item.kind == TimelineMediaKind.Image && !item.sensitive) {
+                rememberTimelineImage(item)?.let { bitmap ->
+                    Image(bitmap, item.description, Modifier.fillMaxWidth()
+                        .aspectRatio((bitmap.width.toFloat() / bitmap.height).coerceIn(0.75f, 16f / 9f)),
+                        contentScale = ContentScale.Crop)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun TimelineMediaGroup(
     media: List<TimelineMedia>, colors: AndroidColors, apub: Boolean,
     showSensitiveToggle: Boolean = true, open: (TimelineMedia) -> Unit,

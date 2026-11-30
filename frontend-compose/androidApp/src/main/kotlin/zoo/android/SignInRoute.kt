@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import androidx.activity.compose.BackHandler
 import kotlinx.coroutines.Job
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -22,6 +23,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import zoo.array
+import zoo.rows
 import zoo.HomeTimeline
 import zoo.StartupHome
 import zoo.nested
@@ -34,10 +38,21 @@ internal fun SignInRoute(
     restoring: Boolean,
     startupHome: StartupHome?,
     error: String,
+    homeScroll: LazyListState,
+    startupAccount: Pair<String, String>?,
+    cancellingRestore: Boolean,
+    cancelRestore: () -> Unit,
     retry: (() -> Unit)?,
     restoreDiagnostics: String,
     connect: suspend (LoginConnection, (LoginStage) -> Unit) -> Unit,
 ) {
+    var showCancelRestore by remember(restoring) { mutableStateOf(false) }
+    LaunchedEffect(restoring) {
+        if (restoring) {
+            delay(400)
+            showCancelRestore = true
+        }
+    }
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("connection", Context.MODE_PRIVATE) }
     var server by rememberSaveable { mutableStateOf(preferences.getString("base", "https://zli.chat").orEmpty()) }
@@ -55,7 +70,7 @@ internal fun SignInRoute(
     var loginJob by remember { mutableStateOf<Job?>(null) }
     BackHandler(editing && !busy && !restoring) { editing = false }
     val submit = {
-        if (!busy) {
+        if (!busy && !restoring) {
             val allowPortalAttempt = signInError == wifiSignInMessage
             busy = true
             loginJob = scope.launch {
@@ -88,7 +103,28 @@ internal fun SignInRoute(
             }
         }
     }
+    val images = remember(context, startupAccount) {
+        startupAccount?.let { (base, userId) ->
+            val account = accountCacheDirectory(context, base, userId)
+            val maxBytes = readImageCacheSize(context, account.name) * BytesPerMiB
+            if (maxBytes == 0L) null else AndroidImageCache(
+                accountImageDirectory(context, base, userId), maxBytes, legacyDirectory = account.resolve("images"),
+            )
+        }
+    }
+    DisposableEffect(images) { onDispose { images?.close() } }
+    val loadCachedImage = remember(images, startupAccount) {
+        val load: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap? = { media ->
+            if (images == null || startupAccount == null) null else cachedStartupImage(startupAccount.first, images, media)
+        }
+        load
+    }
     AndroidShell(null, dark, {}) { colors ->
+        val restoreAction: @Composable () -> Unit = {
+            if (cancellingRestore) Text("認証情報の保存が終わるまでお待ちください", color = colors.secondary)
+            else if (showCancelRestore || editing) TextAction("自動ログインを中止", colors, icon = UiIcon.Close,
+                style = TextActionStyle.Plain, click = cancelRestore)
+        }
         if (editing && !busy) {
             PageHeader("接続先の設定", colors, onBack = { editing = false })
             Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -100,10 +136,11 @@ internal fun SignInRoute(
                 (signInError.ifBlank { error }).takeIf(String::isNotEmpty)?.let { Text(it, color = colors.foreground) }
                 if (diagnostics.isNotBlank()) TextAction("診断ログを見る", colors, icon = UiIcon.Document,
                     style = TextActionStyle.Plain) { showDiagnostics = true }
-                TextAction(if (signInError == wifiSignInMessage) "それでも試す" else "ログイン", colors, icon = UiIcon.SignIn, enabled = client.isNotBlank(), click = submit)
+                TextAction(if (signInError == wifiSignInMessage) "それでも試す" else "ログイン", colors, icon = UiIcon.SignIn, enabled = client.isNotBlank() && !restoring, click = submit)
+                if (restoring) restoreAction()
             }
         } else {
-            val posts = remember(startupHome) {
+            val posts = remember(startupHome, startupAccount) {
                 startupHome?.posts.orEmpty().map { entry ->
                     val post = entry.nested("post").ifEmpty { entry }
                     val id = post.text("id")
@@ -113,48 +150,58 @@ internal fun SignInRoute(
                         body = post.text("content"),
                         time = "",
                         entryKey = HomeTimeline.key(entry).ifBlank { id },
+                        media = post.array("media").rows().mapIndexed { index, row ->
+                            startupAccount?.first?.let { timelinePostMedia(it, row) }
+                                ?: TimelineMedia("saved-media:$index", "", TimelineMediaKind.Image,
+                                    description = row.text("description").ifBlank { null })
+                        }.distinctBy(TimelineMedia::key),
                     )
                 }.distinctBy(TimelineItem::entryKey)
             }
-            HomePage(
-                AndroidScreen.Home(posts, startupHome?.timeline, showingSavedHead = posts.isNotEmpty()),
-                colors,
-                dispatch = {},
-                readOnly = true,
-                sessionActions = if (restoring) null else {
-                    {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                            horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-                            if (busy) {
-                                TextAction("キャンセル", colors, icon = UiIcon.Close, style = TextActionStyle.Plain) { loginJob?.cancel() }
-                            } else {
-                                (signInError.ifBlank { error }).takeIf(String::isNotEmpty)?.let {
-                                    Text(it, color = colors.foreground)
-                                }
-                                retry?.let { retryRestore ->
-                                    TextAction("再試行", colors, icon = UiIcon.Refresh) {
-                                        signInError = ""
-                                        signInDiagnostics = ""
-                                        showDiagnostics = false
-                                        retryRestore()
+            CompositionLocalProvider(LocalTimelineImage provides loadCachedImage) {
+                HomePage(
+                    AndroidScreen.Home(posts, startupHome?.timeline, showingSavedHead = posts.isNotEmpty()),
+                    colors,
+                    dispatch = {},
+                    readOnly = true,
+                    scroll = homeScroll,
+                    sessionActions = if (restoring && !showCancelRestore && !cancellingRestore) null else {
+                        {
+                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                                horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                                if (restoring) {
+                                    restoreAction()
+                                } else if (busy) {
+                                    TextAction("キャンセル", colors, icon = UiIcon.Close, style = TextActionStyle.Plain) { loginJob?.cancel() }
+                                } else {
+                                    (signInError.ifBlank { error }).takeIf(String::isNotEmpty)?.let {
+                                        Text(it, color = colors.foreground)
                                     }
-                                }
-                                TextAction(
-                                    if (client.isBlank()) "接続先を設定" else if (signInError == wifiSignInMessage) "それでも試す" else "ログイン",
-                                    colors, icon = if (client.isBlank()) UiIcon.Settings else UiIcon.SignIn,
-                                    style = if (retry == null) TextActionStyle.Primary else TextActionStyle.Plain,
-                                ) { if (client.isBlank()) editing = true else submit() }
-                                if (client.isNotBlank()) {
-                                    TextAction("接続先の設定", colors, icon = UiIcon.Settings, style = TextActionStyle.Plain) { editing = true }
-                                }
-                                if (diagnostics.isNotBlank()) {
-                                    TextAction("診断ログを見る", colors, icon = UiIcon.Document, style = TextActionStyle.Plain) { showDiagnostics = true }
+                                    retry?.let { retryRestore ->
+                                        TextAction("再試行", colors, icon = UiIcon.Refresh) {
+                                            signInError = ""
+                                            signInDiagnostics = ""
+                                            showDiagnostics = false
+                                            retryRestore()
+                                        }
+                                    }
+                                    TextAction(
+                                        if (client.isBlank()) "接続先を設定" else if (signInError == wifiSignInMessage) "それでも試す" else "ログイン",
+                                        colors, icon = if (client.isBlank()) UiIcon.Settings else UiIcon.SignIn,
+                                        style = if (retry == null) TextActionStyle.Primary else TextActionStyle.Plain,
+                                    ) { if (client.isBlank()) editing = true else submit() }
+                                    if (client.isNotBlank()) {
+                                        TextAction("接続先の設定", colors, icon = UiIcon.Settings, style = TextActionStyle.Plain) { editing = true }
+                                    }
+                                    if (diagnostics.isNotBlank()) {
+                                        TextAction("診断ログを見る", colors, icon = UiIcon.Document, style = TextActionStyle.Plain) { showDiagnostics = true }
+                                    }
                                 }
                             }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
         }
 
         if (showDiagnostics && diagnostics.isNotBlank()) {

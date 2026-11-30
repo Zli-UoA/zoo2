@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
@@ -84,6 +85,38 @@ class AndroidSamplesTest {
         ui.runOnIdle { retry = true }
         ui.onNodeWithText("再試行").performClick()
         ui.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test
+    fun startupHomeShowsImageOnlyPostsAndKeepsItsAnchorAfterSignIn() {
+        val bitmap = ImageBitmap(8, 8)
+        val media = TimelineMedia("photo", "写真", TimelineMediaKind.Image,
+            description = "展示の写真", localImage = bitmap)
+        val posts = List(12) { index ->
+            TimelineItem("post-$index", "みずき", if (index == 0) "" else "投稿 $index\n".repeat(6).trimEnd(), "",
+                media = if (index == 0) listOf(media) else emptyList())
+        }
+        val scroll = LazyListState()
+        var restoring by mutableStateOf(true)
+        ui.setContent {
+            key(restoring) {
+                AndroidShell(null, false, {}) { colors ->
+                    HomePage(AndroidScreen.Home(posts, "home", showingSavedHead = restoring),
+                        colors, dispatch = {}, readOnly = restoring, scroll = scroll)
+                }
+            }
+        }
+        ui.onNodeWithText("添付メディア 1件").assertIsDisplayed()
+        ui.onNodeWithContentDescription("展示の写真").assertIsDisplayed().assertHasNoClickAction()
+        ui.runOnIdle { scroll.requestScrollToItem(6, 8) }
+        ui.waitForIdle()
+        val anchor = ui.runOnIdle { scroll.layoutInfo.visibleItemsInfo.first { it.index == scroll.firstVisibleItemIndex }.key }
+        val offset = ui.runOnIdle { scroll.firstVisibleItemScrollOffset }
+        ui.runOnIdle { restoring = false }
+        ui.runOnIdle {
+            assertEquals(anchor, scroll.layoutInfo.visibleItemsInfo.first { it.index == scroll.firstVisibleItemIndex }.key)
+            assertEquals(offset, scroll.firstVisibleItemScrollOffset)
+        }
     }
 
     @Test
