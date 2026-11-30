@@ -241,6 +241,28 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun openingAChannelMarksUnreadWhenTheWholeUnreadRangeFits() {
+        val reported = mutableListOf<String>()
+        var screen by mutableStateOf(channel.copy(
+            entries = entries.map { if (it.id == "e38") it.copy(unreadDivider = "新着") else it },
+            unreadPositionPending = true,
+            onReadThrough = { id -> if (id != null) reported.add(id) },
+        ))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+
+        ui.runOnIdle {
+            assertTrue(reported.isEmpty())
+            screen = screen.copy(unreadPositionPending = false, onUnreadPositioned = {
+                screen = screen.copy(onUnreadPositioned = null)
+            })
+        }
+
+        ui.onNodeWithText("新着").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(listOf("e40"), reported) }
+    }
+
+    @Test
     fun reopeningAChannelShowsTheUnreadDividerAndReportsReadOnlyInTheForeground() {
         val unreadEntry = entries[10].copy(dateDivider = "昨日", unreadDivider = "新着メッセージ")
         var foreground by mutableStateOf(false)

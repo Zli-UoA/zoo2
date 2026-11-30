@@ -973,6 +973,8 @@ internal fun ColumnScope.TimelineWithInput(
     }
     val latestEntry by rememberUpdatedState(entries.lastOrNull())
     val reportReadThrough by rememberUpdatedState(onReadThrough)
+    val currentUnreadDividerVisible by rememberUpdatedState(unreadDividerVisible)
+    val currentHeaderHeight by rememberUpdatedState(headerHeightPx)
     val reachedUnreadDivider = unreadKey == null || seenUnreadKey == unreadKey
     val canReportRead = onReadThrough != null && historyReady && !unreadPositionPending && !seekUnread &&
         !overlayInput && reachedUnreadDivider
@@ -982,10 +984,15 @@ internal fun ColumnScope.TimelineWithInput(
         try {
             snapshotFlow {
                 val entry = latestEntry
-                val last = scroll.layoutInfo.visibleItemsInfo.lastOrNull { it.key != ConversationEndKey }
-                entry?.id?.takeIf { positioned && !restorePending && !scroll.canScrollForward &&
-                    !scroll.isScrollInProgress && (focusRequest == null || openedTarget == focusRequest) &&
-                    last?.key == entry.entryKey }
+                val layout = scroll.layoutInfo
+                val latestItem = layout.visibleItemsInfo.lastOrNull { it.key != ConversationEndKey }
+                    ?.takeIf { it.key == entry?.entryKey }
+                val unreadFitsInViewport = currentUnreadDividerVisible && latestItem != null &&
+                    latestItem.offset >= layout.viewportStartOffset + currentHeaderHeight &&
+                    latestItem.offset + latestItem.size <= layout.viewportEndOffset
+                entry?.id?.takeIf { positioned && !restorePending && latestItem != null &&
+                    (!scroll.canScrollForward || unreadFitsInViewport) && !scroll.isScrollInProgress &&
+                    (focusRequest == null || openedTarget == focusRequest) }
             }.collect { report(it) }
         } finally {
             report(null)
