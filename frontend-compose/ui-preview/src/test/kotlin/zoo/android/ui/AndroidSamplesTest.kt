@@ -1730,7 +1730,9 @@ class AndroidSamplesTest {
         var choice by mutableStateOf<String?>(null)
         var canceled by mutableStateOf(false)
         ui.setContent {
-            RestorationPage(false, "ログインを復元しています", null)
+            AndroidShell(null, false, {}) { colors ->
+                HomePage(AndroidScreen.Home(emptyList()), colors, dispatch = {}, readOnly = true)
+            }
             if (!canceled) {
                 ShareDestinationSheet(
                     "展示会場はこちらです。", 0,
