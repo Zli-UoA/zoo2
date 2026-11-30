@@ -23,6 +23,8 @@
 | 投稿詳細 | [ライト](images/android-design/rebuild/post-light.png) | [ダーク](images/android-design/rebuild/post-dark.png) |
 | 新しい投稿・ActivityPub配信オン | [ライト](images/android-design/rebuild/post-compose-light.png) | [ダーク](images/android-design/rebuild/post-compose-dark.png) |
 | 新しい投稿・ActivityPub配信オフ | [ライト](images/android-design/rebuild/post-compose-federation-off-light.png) | [ダーク](images/android-design/rebuild/post-compose-federation-off-dark.png) |
+| 新しい投稿・同期先チャンネル選択済み | [ライト](images/android-design/rebuild/post-compose-channel-light.png) | [ダーク](images/android-design/rebuild/post-compose-channel-dark.png) |
+| 同期先チャンネルのメニュー | [ライト](images/android-design/rebuild/post-compose-channel-menu-light.png) | [ダーク](images/android-design/rebuild/post-compose-channel-menu-dark.png) |
 | 投稿の絵文字ピッカー・標準 | [ライト](images/android-design/rebuild/emoji-picker-light.png) | [ダーク](images/android-design/rebuild/emoji-picker-dark.png) |
 | 絵文字ピッカー・カスタム | [ライト](images/android-design/rebuild/emoji-picker-custom-light.png) | [ダーク](images/android-design/rebuild/emoji-picker-custom-dark.png) |
 | 絵文字ピッカー・Emoji Kitchen | [ライト](images/android-design/rebuild/emoji-picker-kitchen-light.png) | [ダーク](images/android-design/rebuild/emoji-picker-kitchen-dark.png) |
