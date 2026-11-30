@@ -1,6 +1,7 @@
 package zoo.android.ui
 
 import android.annotation.SuppressLint
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -90,6 +91,7 @@ private fun TweetEmbed(colors: AndroidColors, id: String, open: (String) -> Unit
     }
     if (height == null) Text(androidLabel("common.loading", "読み込み中…"), color = colors.secondary)
     key(id, dark) {
+        var rendererGone by remember { mutableStateOf(false) }
         AndroidView(
             modifier = Modifier.fillMaxWidth().height(height?.dp ?: AndroidControlSize.target),
             factory = { context ->
@@ -99,6 +101,15 @@ private fun TweetEmbed(colors: AndroidColors, id: String, open: (String) -> Unit
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     webViewClient = object : WebViewClient() {
+                        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                            if (!rendererGone) {
+                                rendererGone = true
+                                onFailure()
+                            }
+                            return true
+                        }
+
+
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                             if (!request.isForMainFrame && request.url.scheme == "https") return false
                             if (request.hasGesture() && request.url.scheme == "https") {
@@ -117,10 +128,12 @@ private fun TweetEmbed(colors: AndroidColors, id: String, open: (String) -> Unit
                 }
             },
             onRelease = {
-                it.webChromeClient = null
                 (it.parent as? android.view.ViewGroup)?.removeView(it)
-                it.stopLoading()
-                it.webViewClient = WebViewClient()
+                if (!rendererGone) {
+                    it.webChromeClient = null
+                    it.stopLoading()
+                    it.webViewClient = WebViewClient()
+                }
                 it.destroy()
             },
         )
