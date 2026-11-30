@@ -408,6 +408,14 @@ function HomeScreenContent({
         }
         if (fetchedHead) setError(false);
         setViewportError(!checkedSuccessfully);
+        if (actorId && fetchedHead && retain && visibleRows.length > 50 && !hasMoreRef.current) {
+          const tailId = timelineEntryId(visibleRows[visibleRows.length - 1]);
+          const next = await client.get<HomePost[]>(
+            `/api/home?timeline=${timelineQuery}&limit=1&before=${encodeURIComponent(tailId)}`,
+            { signal: controller.signal },
+          );
+          if (version === generation.current && next.length > 0) setHasMore(true);
+        }
       } catch (cause) {
         if (!controller.signal.aborted) {
           if (postId && cause instanceof ApiError && [403, 404].includes(cause.status)) {
@@ -427,7 +435,7 @@ function HomeScreenContent({
         }
       }
     },
-    [client, timelineQuery, postId, cacheScope],
+    [client, timelineQuery, postId, actorId, cacheScope],
   );
 
   useEffect(() => {

@@ -134,7 +134,7 @@ beforeEach(async () => {
       if (failOlder) throw new Error("offline");
     }
     const start = before ? rows.findIndex((row) => row.id === before) + 1 : 0;
-    return rows.slice(start, start + 50);
+    return rows.slice(start, start + Number(url.searchParams.get("limit") ?? 50));
   });
   fixture.request.mockReset();
   fixture.request.mockImplementation(
@@ -228,6 +228,36 @@ it.each([
   },
   15000,
 );
+
+it("rediscovers a remote profile's tail after a live update", async () => {
+  const actorId = "https://remote.example/users/alice";
+  await router.navigate({ to: "/home/users/$actorId", params: { actorId } });
+  const imported = rows[60];
+  rows = rows.slice(0, 60);
+  await mount();
+  approachTail();
+  await waitFor(() => expect(prefetchDistances).toHaveLength(1));
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "過去の投稿を読む" })).toBeNull(),
+  );
+  rows.push(imported);
+  act(() => fixture.live());
+  await waitFor(
+    () =>
+      expect(
+        requests.some(
+          (url) =>
+            url.searchParams.get("author") === actorId &&
+            url.searchParams.get("limit") === "1" &&
+            url.searchParams.get("before") === "p-59",
+        ),
+      ).toBe(true),
+    { timeout: 10000 },
+  );
+  root.scrollTop = root.scrollHeight;
+  fireEvent.scroll(root);
+  await screen.findByText(/^投稿 60$/);
+}, 15000);
 
 it("stops automatic retries after a page error and supports an explicit retry", async () => {
   await mount();
