@@ -529,8 +529,13 @@ internal class AndroidPlatform(
                 resolver.delete(uri, null, null)
                 throw failure
             }
+            // 同じ名前があると MediaStore が「report (1).pdf」のように付け直すので、確定した名前を読む。
+            resolver.query(uri, arrayOf(android.provider.MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { row ->
+                if (row.moveToFirst()) row.getString(0) else null
+            } ?: fileName
+        }.let { savedName ->
+            withContext(Dispatchers.Main) { toast(translate("attachments.downloadSaved", mapOf("name" to savedName))) }
         }
-        withContext(Dispatchers.Main) { toast(translate("attachments.downloadSaved", mapOf("name" to fileName))) }
     }
 
     /** 「ダウンロード」にある名前と、このアプリが DownloadManager に頼んだ名前（取得中のものも含む）。 */

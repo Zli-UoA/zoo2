@@ -130,6 +130,8 @@ class IosParityLayoutSamplesTest {
                 save = {}, retry = {}, dismiss = {}, share = {}, canShare = false)
         }
         ui.onNodeWithTag("document-share").assertIsNotEnabled()
+        // 暗号化した PDF も、押した時点でこの読み込み中の画面を開き、復号が終わるまで待つ。
+        capture("document-loading-light", dialog = true)
     }
 
     @Test

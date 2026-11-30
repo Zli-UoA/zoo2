@@ -131,26 +131,34 @@ internal class ConnectedScreenState(
             app.toast = app.t("attachments.downloadError")
             return
         }
-        app.scope.launch {
+        val name = view.name.ifBlank { "attachment" }
+        // PDF は押した時点で読み込み中のビューアーを開く。閉じたり別の添付を開いたりしたら取得を取り消し、移動先の画面を覆わない。
+        val pending = if (share == null) DocumentSource.Decrypting(name).also { documentPreview = it } else null
+        val job = app.scope.launch {
             val bytes = try {
                 fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 // 取得や照合の失敗。ハッシュが合わない場合も含むので、中身が変わったおそれを伝える。
+                if (pending != null && documentPreview === pending) documentPreview = null
                 app.toast = app.t("e2ee.attachments.decryptFailed")
                 return@launch
             }
             try {
-                val name = view.name.ifBlank { "attachment" }
                 when (share) {
                     // PDF はアプリ内で開く（iOS と同じ）。保存はプレビューの保存ボタンから行う。
-                    null -> documentPreview = DocumentSource.Decrypted(bytes, name)
+                    // 置き換えで自分の取得を取り消さないよう、先に job を外す。
+                    null -> if (pending != null && documentPreview === pending) {
+                        pending.job = null
+                        documentPreview = DocumentSource.Decrypted(bytes, name)
+                    }
                     true -> platform.shareFile(bytes, name, view.mimetype)
                     false -> platform.saveFile(bytes, name, view.mimetype)
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { app.toast = app.t("attachments.downloadError") }
         }
+        pending?.job = job
     }
 
     var feedScreenRevision by mutableIntStateOf(0)
@@ -188,7 +196,14 @@ internal class ConnectedScreenState(
         private set
     var mediaPreview by mutableStateOf<TimelineMediaSelection?>(null)
     /** アプリ内で開いている PDF。 */
-    var documentPreview by mutableStateOf<DocumentSource?>(null)
+    private var previewSource by mutableStateOf<DocumentSource?>(null)
+    /** 開いている PDF。復号中のものを閉じる・置き換えるときは、その取得を取り消す。 */
+    var documentPreview: DocumentSource?
+        get() = previewSource
+        set(value) {
+            (previewSource as? DocumentSource.Decrypting)?.takeIf { it !== value }?.job?.cancel()
+            previewSource = value
+        }
     var confirmingEntry by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
     var editingPost = false
         private set

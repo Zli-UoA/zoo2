@@ -187,6 +187,16 @@ internal fun TimelineVideoPreview(
 }
 
 private const val MaxVideoBytes = 64L * 1024 * 1024
+/**
+ * プレビューの接続条件を外して、添付の本体をファイルへ取る（共有の代替経路。従来の `getBytes` と同じ接続先に届く）。
+ * リダイレクトは [downloadPreviewFile] で 1 回ずつ確かめるので、ここでは追わない。
+ */
+private val attachmentFileClient = OkHttpClient.Builder()
+    .followRedirects(false)
+    .followSslRedirects(false)
+    .callTimeout(90, TimeUnit.SECONDS)
+    .build()
+
 private val previewVideoClient = OkHttpClient.Builder()
     .followRedirects(false)
     .followSslRedirects(false)
@@ -217,6 +227,7 @@ private fun isPublicVideoAddress(address: InetAddress): Boolean {
  */
 internal suspend fun downloadPreviewFile(
     rawUrl: String, cacheDir: File, suffix: String, maxBytes: Long, accept: (ByteArray) -> Boolean,
+    publicOnly: Boolean = true,
 ): File =
     suspendCancellableCoroutine { continuation ->
         val url = rawUrl.toHttpUrl()
@@ -224,12 +235,12 @@ internal suspend fun downloadPreviewFile(
         continuation.invokeOnCancellation { active.get()?.cancel() }
         fun start(target: HttpUrl, depth: Int) {
             if (!continuation.isActive) return
-            if (!target.isHttps || target.username.isNotEmpty() || target.password.isNotEmpty() ||
-                target.host.none { it in 'a'..'z' } || ':' in target.host || depth >= 6) {
+            if (target.username.isNotEmpty() || target.password.isNotEmpty() || depth >= 6 ||
+                (publicOnly && (!target.isHttps || target.host.none { it in 'a'..'z' } || ':' in target.host))) {
                 continuation.resumeWithException(IOException("Invalid preview destination"))
                 return
             }
-            val call = previewVideoClient.newCall(Request.Builder().url(target).build())
+            val call = (if (publicOnly) previewVideoClient else attachmentFileClient).newCall(Request.Builder().url(target).build())
             active.set(call)
             if (!continuation.isActive) call.cancel()
             call.enqueue(object : Callback {

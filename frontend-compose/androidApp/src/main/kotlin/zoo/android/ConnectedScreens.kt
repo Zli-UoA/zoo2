@@ -485,7 +485,10 @@ internal fun ConnectedScreens(
         if (searching && env.path != path) platform.replace(path)
     }
     // チャンネル一覧のスクロール位置はアカウント単位で持つ（SIP 設定などで AndroidScreens が外れても保つ）。
-    val channelListState = remember(session) { androidx.compose.foundation.lazy.LazyListState() }
+    // Activity を作り直したとき（フォントサイズの変更など）も、保存した位置から戻す。
+    val channelListState = androidx.compose.runtime.saveable.rememberSaveable(
+        session.config.apiBaseUrl, session.config.userId, saver = androidx.compose.foundation.lazy.LazyListState.Saver,
+    ) { androidx.compose.foundation.lazy.LazyListState() }
     val sipRoute = route == "/settings" && env.path.substringAfter('?', "").split('&').contains("tab=sip")
     fun back() {
         when {

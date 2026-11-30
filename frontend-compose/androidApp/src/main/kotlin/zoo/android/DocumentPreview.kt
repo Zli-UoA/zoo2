@@ -20,6 +20,8 @@ internal sealed interface DocumentSource {
     val name: String
     data class Signed(val attachmentId: String, override val name: String) : DocumentSource
     class Decrypted(val bytes: ByteArray, override val name: String) : DocumentSource
+    /** 暗号化した添付を取得・復号している間。ビューアーは読み込み中を出し、閉じると [job] を取り消す。 */
+    class Decrypting(override val name: String) : DocumentSource { var job: kotlinx.coroutines.Job? = null }
 }
 
 /** PDF として開く添付か（名前で判定する。中身は開くときに `%PDF-` で確かめる）。 */
@@ -158,6 +160,8 @@ internal fun DocumentPreview(
     LaunchedEffect(source, attempt) {
         failed = false
         pages?.close(); pages = null
+        // 復号が終わると、呼び出し元が Decrypted に置き換える。それまでは読み込み中のまま待つ。
+        if (source is DocumentSource.Decrypting) return@LaunchedEffect
         try {
             // 取得済みのファイルがあれば（描画だけ失敗した）、同じファイルで開き直す。取得に失敗したときだけ取り直す。
             val downloaded = file ?: when (source) {
@@ -170,6 +174,7 @@ internal fun DocumentPreview(
                     try { withContext(Dispatchers.IO) { temporary.writeBytes(source.bytes) }; temporary }
                     catch (failure: Throwable) { temporary.delete(); throw failure }
                 }
+                is DocumentSource.Decrypting -> return@LaunchedEffect
             }
             // 開けない PDF（パスワード付きなど）でも共有できるよう、取得したファイルは閉じるまで残す（onDispose で消す）。
             file = downloaded
@@ -188,20 +193,25 @@ internal fun DocumentPreview(
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
             }
+            is DocumentSource.Decrypting -> Unit
         }
     }
     // 平文の PDF は取得が終わるまで共有できない（取得したファイルから写す）。復号した PDF は手元の内容から共有する。
-    // プレビューの接続条件（HTTPS・公開アドレス）を満たさず取得できなかったときは、従来の添付の共有と同じく本体を取得して渡す。
+    // プレビューの接続条件（HTTPS・公開アドレス）を満たさず取得できなかったときは、接続条件を外して一時ファイルへ取り直して渡す
+    // （受信中も 64 MiB を超えたら止める。本体をヒープに読み込まない）。
     val downloaded = file
-    val canShare = downloaded != null || source is DocumentSource.Decrypted || failed
+    val canShare = downloaded != null || source is DocumentSource.Decrypted || (failed && source is DocumentSource.Signed)
     val share: () -> Unit = {
         session.run {
             try {
                 when {
                     downloaded != null -> platform.shareFile(downloaded, source.name, "application/pdf")
                     source is DocumentSource.Decrypted -> platform.shareFile(source.bytes, source.name, "application/pdf")
-                    source is DocumentSource.Signed -> platform.shareFile(
-                        session.api.getBytes(session.attachmentLinks.get(source.attachmentId)), source.name, "application/pdf")
+                    source is DocumentSource.Signed -> {
+                        val fetched = downloadPreviewFile(session.attachmentLinks.get(source.attachmentId),
+                            DocumentPreviewFiles.directory(context.cacheDir), ".pdf", MaxDocumentBytes, accept = { true }, publicOnly = false)
+                        try { platform.shareFile(fetched, source.name, "application/pdf") } finally { fetched.delete() }
+                    }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
