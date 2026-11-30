@@ -501,6 +501,10 @@ async fn list(
             "p.id IN (SELECT entry_id FROM request_entries)",
         )
         .replace(
+            "/* linked_reply_scope */ false",
+            "parent.id IN (SELECT entry_id FROM request_entries)",
+        )
+        .replace(
             "b.original_visible OR false",
             "b.original_visible OR b.id IN (SELECT entry_id FROM request_entries)",
         )

@@ -16,6 +16,10 @@ const DEADLINE: Duration = Duration::from_secs(25);
 static ACTIVE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 static RECENT: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Mutex::default);
 
+type PendingCursor = (String, String);
+static PENDING_CURSOR: LazyLock<Mutex<HashMap<String, PendingCursor>>> =
+    LazyLock::new(Mutex::default);
+
 pub(super) fn schedule(state: AppState, user: String, actor: &str, outbox: Option<Value>) {
     let Ok(slot) = ACTIVE.try_acquire() else {
         return;
@@ -119,7 +123,8 @@ async fn backfill(
             outbox
         }
     };
-    let cached = cached_public_notes(state, actor).await?;
+    let mut cached = cached_pending_notes(state, actor).await?;
+    cached.extend(cached_public_notes(state, actor).await?);
     let mut seen_notes = HashSet::new();
     let versions: HashMap<_, _> = cached
         .iter()
@@ -140,6 +145,7 @@ async fn backfill(
                 .as_str()
                 .is_some_and(|id| !seen_notes.contains(id) && claim(format!("note:{id}")))
         })
+        .take(MAX_NOTES)
         .collect();
     recheck_cached(state, user, &missing).await;
     result
@@ -368,6 +374,50 @@ async fn observe_note(
     result
 }
 
+async fn cached_pending_notes(state: &AppState, actor: &str) -> Result<Vec<Value>, AppError> {
+    let after = PENDING_CURSOR
+        .lock()
+        .expect("outbox pending cursor lock")
+        .get(actor)
+        .cloned();
+    let (time, id) = after
+        .as_ref()
+        .map_or(("-infinity", ""), |(time, id)| (time.as_str(), id.as_str()));
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let posts = query(&mut tx,
+        "SELECT json_build_object('id',id,'actor',actor_id,'updated_at',updated_at,'pending_at',origin_unlisted_at)::text
+         FROM apub_remote_posts
+         WHERE actor_id=$1 AND origin_verified AND deleted_at IS NULL AND audience_hidden
+           AND (origin_narrowed_at IS NULL OR origin_narrowed_at<origin_unlisted_at)
+           AND (origin_unlisted_at>updated_at AND visibility IN ('public','unlisted')
+             OR origin_unlisted_at=updated_at AND visibility='public')
+           AND (origin_unlisted_at,id)>($3::timestamptz,$4)
+         ORDER BY origin_unlisted_at,id LIMIT $2::integer",
+        &[actor, &MAX_NOTES.to_string(), time, id],
+    ).await?;
+    tx.commit().await?;
+    let mut cursors = PENDING_CURSOR.lock().expect("outbox pending cursor lock");
+    if posts.len() == MAX_NOTES {
+        let last = &posts[MAX_NOTES - 1];
+        if cursors.len() >= MAX_COOLDOWN_ENTRIES
+            && let Some(key) = cursors.keys().next().cloned()
+        {
+            cursors.remove(&key);
+        }
+        cursors.insert(
+            actor.to_owned(),
+            (
+                string(last, "pending_at")?.to_owned(),
+                string(last, "id")?.to_owned(),
+            ),
+        );
+    } else {
+        cursors.remove(actor);
+    }
+    Ok(posts)
+}
+
 async fn cached_public_notes(state: &AppState, actor: &str) -> Result<Vec<Value>, AppError> {
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
@@ -508,7 +558,8 @@ mod tests {
         toasty::sql::statement("INSERT INTO apub_quote_originals(id,actor_id,content,published,updated_at,emojis,media,superseded,superseded_by_public,observed_audience) SELECT id,actor_id,content,published,updated_at,'[]','[]',true,true,'public' FROM apub_remote_posts WHERE id=$1")
             .bind(id.as_str()).exec(&mut db).await?;
         let state = AppState::new(db.clone(), config);
-        let note = json!({"id":id,"type":"Note","attributedTo":actor,"published":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z","cc":[PUBLIC],"content":"unlisted version"});
+        let mut note = json!({"id":id,"type":"Note","attributedTo":actor,"published":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z","cc":[PUBLIC],"content":"unlisted version"});
+        note["updated"] = json!("2026-01-03T00:00:00Z");
         let mut oversized = note.clone();
         oversized["content"] = json!("x".repeat(129 * 1024));
         assert!(matches!(
@@ -516,6 +567,14 @@ mod tests {
             Err(AppError::BadRequest(_))
         ));
         assert!(cached_public_notes(&state, &actor).await?.is_empty());
+        assert_eq!(cached_pending_notes(&state, &actor).await?[0]["id"], id);
+        let mut stale_unlisted = note.clone();
+        stale_unlisted["updated"] = json!("2026-01-02T00:00:00Z");
+        observe_note(&state, &user, &actor, &id, &stale_unlisted).await?;
+        let remote_actor = json!({"id":actor,"followers_url":actor});
+        let stale_update = json!({"id":format!("{actor}/updates/stale-unlisted"),"type":"Update","actor":actor,"object":stale_unlisted});
+        inbox::receive_verified(&state, &user, &remote_actor, &stale_update).await?;
+        assert_eq!(cached_pending_notes(&state, &actor).await?[0]["id"], id);
         observe_note(&state, &user, &actor, &id, &note).await?;
         assert!(cached_public_notes(&state, &actor).await?.is_empty());
         let snapshot = |version: &str, audience: &str| {
@@ -542,7 +601,7 @@ mod tests {
             let mut tx = db.transaction().await?;
             one(&mut tx, "SELECT '{}'::text FROM apub_remote_posts WHERE id=$1 AND visibility='unlisted' AND NOT audience_hidden", &[&id]).await?;
         }
-        let mut edited = snapshot("2026-01-02T00:00:00Z", &actor);
+        let mut edited = snapshot("2026-01-04T00:00:00Z", &actor);
         edited["cc"] = json!([PUBLIC]);
         let edit = json!({"id":format!("{actor}/updates/ordinary"),"type":"Update","actor":actor,"object":edited});
         inbox::receive_verified(&state, &user, &remote, &edit).await?;
@@ -555,7 +614,7 @@ mod tests {
                     .is_some()
             );
         }
-        let coeval_private = snapshot("2026-01-02T00:00:00Z", &actor);
+        let coeval_private = snapshot("2026-01-04T00:00:00Z", &actor);
         let update = json!({"id":format!("{actor}/updates/coeval"),"type":"Update","actor":actor,"object":coeval_private});
         inbox::receive_verified(&state, &user, &remote, &update).await?;
         {
@@ -567,9 +626,22 @@ mod tests {
             )
             .await?;
         }
-        let private = snapshot("2026-01-04T00:00:00Z", &actor);
+        let mut replay = snapshot("2026-01-04T00:00:00Z", &actor);
+        replay["cc"] = json!([PUBLIC]);
+        let update = json!({"id":format!("{actor}/updates/replay"),"type":"Update","actor":actor,"object":replay});
+        inbox::receive_verified(&state, &user, &remote, &update).await?;
+        {
+            let mut tx = db.transaction().await?;
+            one(
+                &mut tx,
+                "SELECT '{}'::text FROM apub_remote_posts WHERE id=$1 AND audience_hidden",
+                &[&id],
+            )
+            .await?;
+        }
+        let private = snapshot("2026-01-06T00:00:00Z", &actor);
         observe_note(&state, &user, &actor, &id, &private).await?;
-        let mut stale = snapshot("2026-01-03T00:00:00Z", &actor);
+        let mut stale = snapshot("2026-01-05T00:00:00Z", &actor);
         stale["cc"] = json!([PUBLIC]);
         let activity = json!({"id":format!("{actor}/updates/old"),"type":"Update","actor":actor,"object":stale});
         inbox::receive_verified(

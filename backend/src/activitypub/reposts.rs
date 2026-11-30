@@ -353,7 +353,8 @@ async fn store_original(
               AND apub_remote_posts.updated_at<=EXCLUDED.updated_at
               AND (apub_remote_posts.updated_at<EXCLUDED.updated_at OR apub_remote_posts.visibility<>'unlisted' OR EXCLUDED.visibility<>'public')
               AND (apub_remote_posts.origin_narrowed_at IS NULL OR apub_remote_posts.origin_narrowed_at<EXCLUDED.updated_at)
-              AND (EXCLUDED.visibility<>'public' OR apub_remote_posts.origin_unlisted_at IS NULL OR apub_remote_posts.origin_unlisted_at<EXCLUDED.updated_at)
+              AND (apub_remote_posts.origin_unlisted_at IS NULL OR apub_remote_posts.origin_unlisted_at<EXCLUDED.updated_at
+                OR (EXCLUDED.visibility='unlisted' AND apub_remote_posts.origin_unlisted_at=EXCLUDED.updated_at))
             RETURNING '{}'::text
         "#, &[object, &author, &content, visibility, &published, &updated, &emojis, &media_json, &quote, parent, &incoming_media]).await?;
         if !saved.is_empty() {

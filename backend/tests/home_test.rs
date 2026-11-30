@@ -2779,6 +2779,17 @@ async fn remote_public_history_is_visible_on_the_author_page_and_by_id() -> anyh
     assert_eq!(status, StatusCode::OK);
     assert_eq!(thread.as_array().unwrap().len(), 27);
     assert_eq!(thread[0]["replies"], 26);
+    let (status, linked_preview) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home/entries",
+        Some(json!({"entries":[ids[0]],"linked_posts":true})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(linked_preview[0]["replies"], 26);
+
     let (status, feed) = request(&app, "GET", Some(&user), "/api/home?timeline=home", None).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(feed, json!([]));

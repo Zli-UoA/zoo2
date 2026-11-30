@@ -256,7 +256,7 @@ pub(super) async fn receive_verified(
             let write = if activity["type"] == "Create" || origin_proof.is_some() {
                 query(&mut tx, "INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,parent_id,emojis,origin_verified,media,quote_uri) SELECT $1,$2,$3,$4,$5::timestamptz,$6::timestamptz,NULLIF($7,''),$8::jsonb,$9::boolean,$10::jsonb,NULLIF($11,'') WHERE NOT EXISTS(SELECT 1 FROM apub_remote_tombstones WHERE id=$1 AND actor_id=$2) ON CONFLICT(id) DO UPDATE SET origin_verified=apub_remote_posts.origin_verified OR EXCLUDED.origin_verified WHERE apub_remote_posts.actor_id=EXCLUDED.actor_id RETURNING json_build_object('saved',xmax=0)::text", &[post_id, actor_id, &content, visibility, &published.to_string(), &updated.to_string(), parent_id.unwrap_or(""), &json!(note_emojis).to_string(), &origin_verified.to_string(), &json!(media).to_string(), quote_uri.as_deref().unwrap_or("")]).await?
             } else {
-                query(&mut tx, "UPDATE apub_remote_posts SET content=$3,visibility=$4,updated_at=$5::timestamptz,parent_id=NULLIF($6,''),emojis=$7::jsonb,media=$8::jsonb,quote_uri=NULLIF($9,'') WHERE id=$1 AND actor_id=$2 AND deleted_at IS NULL AND updated_at<$5::timestamptz AND (origin_narrowed_at IS NULL OR origin_narrowed_at<$5::timestamptz) AND ($4<>'public' OR origin_unlisted_at IS NULL OR origin_unlisted_at<$5::timestamptz) RETURNING json_build_object('saved',true)::text", &[post_id, actor_id, &content, visibility, &updated.to_string(), parent_id.unwrap_or(""), &json!(note_emojis).to_string(), &json!(media).to_string(), quote_uri.as_deref().unwrap_or("")]).await?
+                query(&mut tx, "UPDATE apub_remote_posts SET content=$3,visibility=$4,updated_at=$5::timestamptz,parent_id=NULLIF($6,''),emojis=$7::jsonb,media=$8::jsonb,quote_uri=NULLIF($9,'') WHERE id=$1 AND actor_id=$2 AND deleted_at IS NULL AND updated_at<$5::timestamptz AND (origin_narrowed_at IS NULL OR origin_narrowed_at<$5::timestamptz) AND (origin_unlisted_at IS NULL OR origin_unlisted_at<$5::timestamptz OR ($4<>'public' AND origin_unlisted_at=$5::timestamptz)) RETURNING json_build_object('saved',true)::text", &[post_id, actor_id, &content, visibility, &updated.to_string(), parent_id.unwrap_or(""), &json!(note_emojis).to_string(), &json!(media).to_string(), quote_uri.as_deref().unwrap_or("")]).await?
             };
             if activity["type"] == "Update" {
                 // The activity envelope can reach former recipients. The Note
@@ -291,7 +291,8 @@ pub(super) async fn receive_verified(
                     SELECT $1,$2,$5,$6::timestamptz,$3::timestamptz,NULLIF($7,''),$8::jsonb,$9::jsonb,true,$4
                     WHERE NOT EXISTS(SELECT 1 FROM apub_remote_posts p WHERE p.id=$1 AND p.actor_id=$2
                           AND (p.deleted_at IS NOT NULL OR p.updated_at>$3::timestamptz OR p.origin_narrowed_at>=$3::timestamptz
-                            OR ($4='public' AND (p.origin_unlisted_at>=$3::timestamptz OR (p.updated_at=$3::timestamptz AND p.visibility='unlisted')))))
+                            OR p.origin_unlisted_at>$3::timestamptz
+                            OR ($4='public' AND (p.origin_unlisted_at=$3::timestamptz OR (p.updated_at=$3::timestamptz AND p.visibility='unlisted')))))
                       AND NOT EXISTS(SELECT 1 FROM apub_remote_tombstones WHERE id=$1 AND actor_id=$2)
                       AND (EXISTS(SELECT 1 FROM apub_quote_originals WHERE id=$1 AND actor_id=$2)
                         OR NOT EXISTS(SELECT 1 FROM inbox_match WHERE matches))
@@ -301,7 +302,11 @@ pub(super) async fn receive_verified(
                       emojis=EXCLUDED.emojis,media=EXCLUDED.media,observed_audience=EXCLUDED.observed_audience
                     WHERE q.actor_id=EXCLUDED.actor_id AND (
                       q.updated_at<EXCLUDED.updated_at OR (
-                        q.updated_at=EXCLUDED.updated_at AND (
+                        q.updated_at=EXCLUDED.updated_at
+                        AND (q.superseded_by_public OR (NOT (COALESCE(q.observed_audience,'followers') IN ('followers','direct')
+                          AND EXCLUDED.observed_audience IN ('public','unlisted'))
+                        AND NOT (q.observed_audience IS NOT DISTINCT FROM 'direct' AND EXCLUDED.observed_audience='followers')))
+                        AND (
                           (q.superseded_by_public AND NOT EXISTS(SELECT 1 FROM inbox_match WHERE matches))
                           OR (NOT q.superseded_by_public AND (
                             EXCLUDED.observed_audience IS DISTINCT FROM COALESCE(q.observed_audience,'followers')
