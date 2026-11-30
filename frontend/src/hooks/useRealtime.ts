@@ -63,8 +63,6 @@ export interface MessageFeedOptions {
   pageSize?: number;
 }
 
-const ONLINE_CACHE_FALLBACK_MS = 1_500;
-
 /**
  * 楽観更新中の行は控えに書かない。
  *
@@ -153,8 +151,10 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
   const [cached, setCached] = useState<{ channelId: string; rows: FeedRow[] | null } | null>(null);
   const [fallbackChannelId, setFallbackChannelId] = useState<string | null>(null);
   const showingCache = cached?.channelId === channelId && cached.rows !== null;
-  // オフライン・取得失敗では即座に、オンラインの応答待ちでは少し待ってから控えを表示する。
-  // navigator.onLine はサーバーに届かない状態でも真なので、時間経過も条件に含める。
+  // 保存済み控えはオフライン・取得失敗だけでなく、オンラインで応答を待っている間も
+  // すぐ表示する。Android / iOS と同じく、確定済みの行を先に見せ、ネットワークの
+  // 結果が届いたら live の行へ差し替える。coverage の無い要求は demandSynced が
+  // 立つまで isInitialSyncLoading を維持するので、既読境界と投稿先は確定しない。
   const immediateCache =
     cacheable && !loadedEmpty && !emptyConfirmed && live.length === 0 && (!isOnline || hasError);
   const waitingOnline =
@@ -172,16 +172,13 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
       setCached((prev) => (prev?.channelId === channelId ? null : prev));
       return;
     }
-    if (immediateCache) {
+    if (immediateCache || waitingOnline) {
       setFallbackChannelId(channelId);
       return;
     }
-    if (!waitingOnline) {
-      if (fallbackChannelId !== channelId) setFallbackChannelId(null);
-      return;
-    }
-    const timer = setTimeout(() => setFallbackChannelId(channelId), ONLINE_CACHE_FALLBACK_MS);
-    return () => clearTimeout(timer);
+    // 控えが無かった場合も含め、いったん試した要求は保つ。クリアすると
+    // waitingOnline がまた真になって無限に再試行する。
+    if (fallbackChannelId !== channelId) setFallbackChannelId(null);
   }, [
     cacheable,
     live.length,

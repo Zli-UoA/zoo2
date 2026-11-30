@@ -111,7 +111,7 @@ it.each([true, false])(
             result.current.users,
             result.current.members,
           ]) {
-            // RC では保存済み行から ready になるのは network-first の締め切り (2 秒) のあと。
+            // networkTimeoutMs=0 なので保存済み行からすぐ ready になる。
             expect(query.isReady).toBe(cached);
             expect(query.isLoading).toBe(!cached);
           }
