@@ -159,7 +159,7 @@ class PhoneControllerTest {
 
     @Test fun channelInvitationIsAnsweredThroughTheExistingTelecomAndAcceptFlow() = runTest {
         val f = Fixture(backgroundScope)
-        f.controller.restoreDmWaiting()
+        f.controller.startDmWaiting()
         f.controller.invites(listOf(JsonObject(f.invitation() + obj(
             "call_kind" to "channel", "channel_id" to "general", "channel_label" to "General",
         ))), "alice", 1893456000000)
