@@ -120,7 +120,7 @@ internal class AndroidPhoneHost(
             return Connection.createFailedConnection(DisconnectCause(DisconnectCause.CANCELED))
         }
         val native = ZooConnection(this, call.id, incoming)
-        native.setCallerDisplayName(call.label.ifBlank { "Zoo" }, TelecomManager.PRESENTATION_ALLOWED)
+        native.setCallerDisplayName(call.presentationLabel.ifBlank { "Zoo" }, TelecomManager.PRESENTATION_ALLOWED)
         address?.let { native.setAddress(it, TelecomManager.PRESENTATION_ALLOWED) }
         connection = native; connectionReady?.complete(Unit)
         if (incoming && pushedInvite.value?.answer == true) app.scope.launch {

@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -116,7 +117,7 @@ internal fun CallPortrait(call: AndroidScreen.Call, colors: AndroidColors, size:
     } else ZooBadge(colors, modifier)
 }
 
-internal data class CallPeer(val name: String, val state: String?)
+internal data class CallPeer(val name: String, val state: String?, val muted: Boolean = false)
 internal data class CallConnection(val serverConnected: Boolean, val peers: List<CallPeer>)
 internal data class CallInviteOption(val id: String, val name: String)
 internal data class CallInvites(
@@ -140,7 +141,12 @@ internal fun CallPage(
         androidLabel("call.participantCount", "${it}人が参加中", "count" to it.toString())
     } ?: call.status ?: if (call.incoming) "着信中" else "通話中"
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        BrandPage(status, call.caller, colors,
+        val detail = if (call.incomingChannel.isBlank()) call.caller else {
+            val caller = androidLabel("call.incomingChannel", "${call.caller} さんが通話に招待しています", "name" to call.caller)
+            "#${call.incomingChannel}\n$caller"
+        }
+        val channel = call.channelRoom && !call.incoming
+        BrandPage(if (channel) call.caller else status, if (channel) status else detail, colors,
             detailWeight = AndroidWeights.userName, compact = maxHeight < 360.dp || (call.connection != null && LocalDensity.current.fontScale >= 1.5f), badge = { CallAvatar(call, colors, motion, remoteAudioLevel) }) {
             if (call.incoming) {
                 Row(
@@ -171,6 +177,12 @@ internal fun CallPage(
                     colors, style = TextActionStyle.Plain, modifier = Modifier.fillMaxWidth(), icon = UiIcon.Person) {
                     sheet = CallSheet.Invites
                 }
+                val pending = call.invites?.pending.orEmpty()
+                if (pending.isNotEmpty()) {
+                    val names = pending.map { androidLabel("call.calling", "${it.name}さんを呼び出し中…", "name" to it.name) }
+                    Text(names.joinToString("\n"), color = colors.secondary, fontSize = 13.sp,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
                 TextAction("通話を終了", colors, style = TextActionStyle.Neutral, modifier = Modifier.fillMaxWidth(),
                     icon = UiIcon.PhoneOff, labelWeight = AndroidWeights.emphasis) { dispatch(AndroidUiAction.HangUp) }
             }
@@ -200,7 +212,9 @@ private fun ConnectionSheet(connection: CallConnection, muted: Boolean, colors: 
     val connecting = androidLabel("call.connecting", "接続中…")
     val disconnected = androidLabel("call.diagDisconnected", "切断")
     val server = androidLabel("call.diagServerConn", "通話サーバー")
+    val self = androidLabel("call.diagMe", "自分")
     val mic = androidLabel("call.diagMuted", "ミュート")
+    val mutedLabel = androidLabel("call.muted", "ミュート中")
     val micState = if (muted) androidLabel("call.diagYes", "あり") else androidLabel("call.diagNo", "なし")
     val peers = androidLabel("call.diagPeers", "参加者との通信")
     val empty = androidLabel("call.diagNoPeers", "接続中の参加者はいません")
@@ -208,7 +222,7 @@ private fun ConnectionSheet(connection: CallConnection, muted: Boolean, colors: 
         LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
             item { CallSheetTitle(title, colors, close) }
             item { LabeledRow(server, if (connection.serverConnected) connected else connecting, colors) }
-            item { LabeledRow(mic, micState, colors) }
+            item { LabeledRow(self, "$mic · $micState", colors) }
             item { LabeledRow(peers, empty.takeIf { connection.peers.isEmpty() }, colors, titleWeight = AndroidWeights.emphasis) }
             items(connection.peers) { peer ->
                 val state = when (peer.state) {
@@ -216,7 +230,7 @@ private fun ConnectionSheet(connection: CallConnection, muted: Boolean, colors: 
                     "disconnected", "failed", "closed" -> disconnected
                     else -> connecting
                 }
-                LabeledRow(peer.name, state, colors)
+                LabeledRow(peer.name, if (peer.muted) "$state · $mutedLabel" else state, colors)
             }
         }
     }

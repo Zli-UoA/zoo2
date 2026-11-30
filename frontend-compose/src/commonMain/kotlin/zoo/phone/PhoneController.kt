@@ -4,12 +4,27 @@ import androidx.compose.runtime.*
 import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 import zoo.*
 
 /** No credentials are stored in UI state, saved state, notification extras or caches. */
-data class PhoneCall(val id: String, val kind: String, val target: String, val label: String, val status: String, val peer: String = "", val muted: Boolean = false, val speaker: Boolean = false, val peerUserId: String? = null)
+data class PhoneCall(
+    val id: String,
+    val kind: String,
+    val target: String,
+    val label: String,
+    val status: String,
+    val peer: String = "",
+    val muted: Boolean = false,
+    val speaker: Boolean = false,
+    val peerUserId: String? = null,
+    val channelLabel: String = "",
+) {
+    val presentationLabel: String
+        get() = if (status == "incoming" && channelLabel.isNotBlank()) "$label · #$channelLabel" else label
+}
 data class SipRegistration(val lineId: String? = null, val status: String = "offline")
 interface PhoneMedia {
     suspend fun command(method: String, payload: Row = obj())
@@ -56,9 +71,12 @@ class PhoneController(
     var participants by mutableStateOf<List<Row>>(emptyList()); private set
     var peerStates by mutableStateOf<Map<String, String>>(emptyMap()); private set
     var outgoingInvites by mutableStateOf<List<Row>>(emptyList()); private set
+    var inviteBusy by mutableStateOf(false); private set
     var inviteError by mutableStateOf(false); private set
     var roomFull by mutableStateOf(false); private set
     private var roomCapacity = 0
+    private val outgoingDeadlines = mutableMapOf<String, TimeMark>()
+    private var outgoingExpiry: Job? = null
     var dmWaiting by mutableStateOf(false); private set
     private var read: Job? = null
     private var readAgain = false
@@ -207,10 +225,11 @@ class PhoneController(
     fun invites(rows: List<Row>, userId: String, now: Long, preferredInviteId: String? = null) {
         if (!lifetime.isActive) return
         val room = call
-        outgoingInvites = if (room?.kind == "channel") rows.filter {
-            it.text("channel_id") == room.target && it.text("inviter_id") == userId &&
-                it.text("status") == "pending" && (timestampMillis(it.text("expires_at")) ?: 0L) > now
-        } else emptyList()
+        if (room?.kind == "channel") {
+            updateOutgoingInvites(rows.filter {
+                it.text("channel_id") == room.target && it.text("inviter_id") == userId && it.text("status") == "pending"
+            }, now)
+        }
         if (!dmWaiting) return
         val current = invite
         if (current != null && call?.status == "incoming" && answeringInvite != current.text("id") && rows.none { it.text("id") == current.text("id") && it.text("status") == "pending" }) finishCall()
@@ -220,7 +239,7 @@ class PhoneController(
         if (call?.let { it.kind != "sip" && it.target == pending.text("channel_id") } == true) return
         if (call != null) { scope.launch { runCatching { api("/api/call-invites/${pending.text("id").encodeURLPathPart()}/decline", "POST") } }; return }
         val next = PhoneCall(uuid(), pending.text("call_kind").ifBlank { "dm" }, pending.text("channel_id"), pending.text("inviter_name").ifBlank { "Zoo" }, "incoming",
-            peerUserId = pending.text("inviter_id").ifBlank { null })
+            peerUserId = pending.text("inviter_id").ifBlank { null }, channelLabel = pending.text("channel_label"))
         ++callEpoch; call = next; invite = pending
         try { telecom.incoming(next) } catch (_: Exception) { hangup(); error = true }
         val epoch = callEpoch
@@ -264,7 +283,7 @@ class PhoneController(
                     inviteExpiry?.cancel(); invite = null; answeringInvite = null
                     val room = next.copy(
                         status = "connecting",
-                        label = pending.text("channel_label").ifBlank { next.label },
+                        label = next.channelLabel.ifBlank { next.label },
                     )
                     call = room
                     joinRoom(room, epoch)
@@ -364,6 +383,30 @@ class PhoneController(
         return (roomCapacity - participants.size - reserved.size).coerceAtLeast(0)
     }
 
+    private fun updateOutgoingInvites(rows: List<Row>, now: Long) {
+        // Like Web, use the server's invite duration and the local monotonic receipt time.
+        val ids = rows.map { it.text("id") }.toSet()
+        outgoingDeadlines.keys.retainAll(ids)
+        for (row in rows) {
+            outgoingDeadlines.getOrPut(row.text("id")) {
+                val expires = timestampMillis(row.text("expires_at")) ?: now
+                val created = timestampMillis(row.text("created_at")) ?: now
+                heartbeatClock.markNow() + (expires - created).coerceIn(0, 30_000).milliseconds
+            }
+        }
+        outgoingExpiry?.cancel()
+        val pending = rows.filter { outgoingDeadlines.getValue(it.text("id")).hasNotPassedNow() }
+        outgoingInvites = pending
+        if (pending.isNotEmpty()) {
+            outgoingExpiry = scope.launch {
+                for (row in pending.sortedByDescending { outgoingDeadlines.getValue(it.text("id")).elapsedNow() }) {
+                    delay((-outgoingDeadlines.getValue(row.text("id")).elapsedNow()).inWholeMilliseconds.coerceAtLeast(1))
+                    outgoingInvites = outgoingInvites.filterNot { it.text("id") == row.text("id") }
+                }
+            }
+        }
+    }
+
     fun inviteToChannelCall(userId: String) {
         val room = call?.takeIf { it.kind == "channel" && it.status == "active" } ?: return
         if (inviteSlots == 0 || participants.any { it.text("user_id") == userId } ||
@@ -381,13 +424,16 @@ class PhoneController(
     }
 
     private fun manageInvite(block: suspend () -> Unit) {
+        if (inviteBusy || !lifetime.isActive) return
         val epoch = callEpoch
-        operation(epoch, fatal = false) {
-            inviteError = false
+        inviteBusy = true
+        inviteError = false
+        scope.launch {
             try { block() }
             catch (_: TimeoutCancellationException) { if (epoch == callEpoch) inviteError = true }
             catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { if (epoch == callEpoch) inviteError = true }
+            finally { if (epoch == callEpoch) inviteBusy = false }
         }
     }
 
@@ -503,7 +549,8 @@ class PhoneController(
         ++callEpoch; inviteExpiry?.cancel(); inviteExpiry = null; invite = null; answeringInvite = null; setupExpiry?.cancel(); setupExpiry = null
         callJob?.cancel(); callJob = null; heartbeat?.cancel(); heartbeat = null
         roomConnected = false; participants = emptyList(); peerStates = emptyMap()
-        outgoingInvites = emptyList(); roomCapacity = 0; inviteError = false
+        outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
+        outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
         dm?.close(); dm = null; sessionId = null; call = null; busy = false
         if (previous != null) telecom.ended(previous.id)
     }
@@ -513,7 +560,13 @@ class PhoneController(
         val epoch = callEpoch
         operation(epoch, fatal = false) {
             (if (current.kind == "sip") sip else dm)?.command("mute", obj("muted" to value))
-            if (epoch == callEpoch) call = call?.copy(muted = value)
+            if (epoch == callEpoch) {
+                call = call?.copy(muted = value)
+                participants = participants.map { participant ->
+                    if (participant.text("session_id") == sessionId) JsonObject(participant + obj("is_muted" to value))
+                    else participant
+                }
+            }
             if (current.kind != "sip" && epoch == callEpoch) api("/api/channels/${current.target.encodeURLPathPart()}/call/state", "POST", obj("session_id" to sessionId, "is_muted" to value))
         }
     }

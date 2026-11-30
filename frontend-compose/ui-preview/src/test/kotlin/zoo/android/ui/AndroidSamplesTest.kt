@@ -1767,7 +1767,7 @@ class AndroidSamplesTest {
             val call = AndroidScreen.Call(
                 if (channel) "雑談" else "はる", incoming = false, active = true, minimize = true,
                 participantCount = 2.takeIf { channel }, channelRoom = channel,
-                connection = CallConnection(true, listOf(CallPeer("はる", "connected"))),
+                connection = CallConnection(true, listOf(CallPeer("はる", "connected", muted = channel))),
                 invites = CallInvites(listOf(CallInviteOption("aki", "あき")), emptyList(), 4, false, false)
                     .takeIf { channel },
             )
@@ -1779,6 +1779,7 @@ class AndroidSamplesTest {
         ui.onNodeWithText("通信状況").performClick()
         ui.onNodeWithText("通話サーバー").assertIsDisplayed()
         ui.onNodeWithText("はる").assertIsDisplayed()
+        ui.onNodeWithText("接続済み · ミュート中").assertIsDisplayed()
         capture("channel-call-connection-light", bottomDialog = true)
         ui.onNodeWithContentDescription("閉じる").performClick()
         ui.onNodeWithText("メンバーを招待").performClick()
@@ -1791,6 +1792,17 @@ class AndroidSamplesTest {
         ui.onNodeWithText("通信状況").performClick()
         ui.onNodeWithText("通話サーバー").assertIsDisplayed()
         capture("dm-call-connection-dark", bottomDialog = true)
+    }
+
+    @Test
+    fun capturesChannelIncomingCallWithCallerAndRoom() {
+        ui.setContent {
+            CallPage(AndroidScreen.Call("はる", incoming = true, hasUser = true, incomingChannel = "雑談"),
+                AndroidColors(dark = true), motion = false, remoteAudioLevel = { 0f }, dispatch = {})
+        }
+        ui.onNodeWithText("#雑談\nはる さんが通話に招待しています").assertIsDisplayed()
+        ui.onNodeWithText("応答").assertIsDisplayed()
+        capture("channel-call-incoming-dark")
     }
 
     private fun captureMenu(name: String) {

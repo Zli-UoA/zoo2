@@ -119,7 +119,7 @@ internal fun showIncomingCall(context: Context, host: AndroidPhoneHost, call: Ph
     val endAction = action(host.app.t("sip.hangup"), end)
     val builder = callNotification(context, host, call, INCOMING_CHANNEL)
     incomingPresentation(context, builder, tag, call.id, answer, end, endAction.title.toString(),
-        callerName = call.label.takeIf { call.kind != "sip" }, nativeSession = host.token)
+        callerName = call.label.takeIf { call.kind != "sip" }, nativeSession = host.token, incomingChannel = call.channelLabel)
     if (Build.VERSION.SDK_INT >= 31) {
         builder.setStyle(Notification.CallStyle.forIncomingCall(person(call), end, answer))
     } else builder.setActions(answerAction, endAction)
@@ -136,7 +136,7 @@ internal fun dismissIncomingCall(context: Context, tag: String? = null) {
 }
 
 @RequiresApi(28)
-private fun person(call: PhoneCall) = Person.Builder().setName(call.label.ifBlank { "Zoo" }).build()
+private fun person(call: PhoneCall) = Person.Builder().setName(call.presentationLabel.ifBlank { "Zoo" }).build()
 
 private fun action(label: String, intent: PendingIntent) =
     Notification.Action.Builder(null as Icon?, label, intent).build()
@@ -144,7 +144,7 @@ private fun action(label: String, intent: PendingIntent) =
 private fun callNotification(context: Context, host: AndroidPhoneHost, call: PhoneCall, channel: String) =
     Notification.Builder(context, channel)
         .setSmallIcon(R.drawable.ic_notification)
-        .setContentTitle(call.label.ifBlank { "Zoo" })
+        .setContentTitle(call.presentationLabel.ifBlank { "Zoo" })
         .setContentText(host.app.t("sip.status.${call.status}"))
         .setContentIntent(callActivity(context, host, call.id, "OPEN"))
         .setCategory(Notification.CATEGORY_CALL)

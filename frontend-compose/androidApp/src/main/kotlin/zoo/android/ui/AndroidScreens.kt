@@ -251,7 +251,7 @@ internal sealed interface AndroidScreen {
         val muted: Boolean = false, val speaker: Boolean = false, val avatar: ImageBitmap? = null,
         val hasUser: Boolean = false, val minimize: Boolean = false, val pictureInPicture: Boolean = false,
         val status: String? = null, val connection: CallConnection? = null, val invites: CallInvites? = null,
-        val participantCount: Int? = null, val channelRoom: Boolean = false) : AndroidScreen
+        val participantCount: Int? = null, val channelRoom: Boolean = false, val incomingChannel: String = "") : AndroidScreen
 }
 
 internal sealed interface AndroidUiAction {

@@ -33,6 +33,7 @@ class PhoneControllerTest {
         var beforeRead: CompletableDeferred<Unit>? = null
         var streamEvent: (suspend (String, Row) -> Unit)? = null
         var phoneEvent: (suspend (String, Row) -> Unit)? = null
+        var pendingInviteRequest: CompletableDeferred<Unit>? = null
         var pendingAudio: CompletableDeferred<Unit>? = null
         var pendingPhoneCall: CompletableDeferred<Unit>? = null
         val phoneActions = mutableListOf<String>()
@@ -45,6 +46,10 @@ class PhoneControllerTest {
                 path.endsWith("/connect") -> obj("data" to obj("revision" to revision, "session_id" to "phone-session", "peer_id" to "gateway-peer", "ice_servers" to JsonArray(emptyList())))
                 path.endsWith("/authorize") -> { check(authorize); obj("data" to obj("revision" to revision)) }
                 path.endsWith("/accept") -> pendingAccept?.await() ?: obj("ok" to true, "channel_id" to "dm")
+                path.endsWith("/call/invites") -> {
+                    pendingInviteRequest?.await()
+                    obj("invites" to JsonArray(listOf(obj("id" to "invite"))))
+                }
                 path.endsWith("/call/heartbeat") -> {
                     heartbeatSentAt.add(scheduler.currentTime)
                     heartbeatStatus?.let { throw ApiException(it) }
@@ -109,6 +114,45 @@ class PhoneControllerTest {
         f.controller.close()
     }
 
+    @Test fun outgoingInvitesUseReceiptTimeAndDoNotBlockMicrophoneControls() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        val self = obj("session_id" to "id-2", "user_id" to "alice", "is_muted" to false)
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(self))))
+        val request = CompletableDeferred<Unit>()
+        f.pendingInviteRequest = request
+        f.controller.inviteToChannelCall("bob")
+        f.controller.inviteToChannelCall("carol")
+        runCurrent()
+        assertTrue(f.controller.inviteBusy)
+        assertEquals(1, f.requests.count { it.endsWith("/call/invites") })
+        f.controller.mute(true)
+        runCurrent()
+        assertTrue(f.controller.call?.muted == true)
+        assertTrue(f.controller.participants.single().flag("is_muted"))
+        assertTrue(f.controller.inviteBusy)
+        request.complete(Unit)
+        runCurrent()
+
+        val invite = JsonObject(f.invitation() + obj(
+            "inviter_id" to "alice", "invitee_id" to "bob", "channel_id" to "general",
+            "created_at" to "2030-01-01T00:00:00Z",
+        ))
+        val clockAhead = 1893456060000L
+        f.controller.invites(listOf(invite), "alice", clockAhead)
+        assertEquals(listOf(invite), f.controller.outgoingInvites)
+        f.controller.cancelChannelInvite("invite")
+        runCurrent()
+        assertTrue("POST /api/call-invites/invite/cancel" in f.requests)
+        advanceTimeBy(20_000)
+        f.controller.invites(listOf(invite), "alice", clockAhead + 20_000)
+        advanceTimeBy(10_001)
+        runCurrent()
+        assertTrue(f.controller.outgoingInvites.isEmpty())
+        f.controller.close()
+    }
+
     @Test fun channelInvitationIsAnsweredThroughTheExistingTelecomAndAcceptFlow() = runTest {
         val f = Fixture(backgroundScope)
         f.controller.restoreDmWaiting()
@@ -116,6 +160,7 @@ class PhoneControllerTest {
             "call_kind" to "channel", "channel_id" to "general", "channel_label" to "General",
         ))), "alice", 1893456000000)
         assertEquals("incoming:channel", f.native.last())
+        assertEquals("Bob · #General", f.controller.call?.presentationLabel)
         assertNull(f.streamEvent)
         f.pendingAccept = CompletableDeferred(obj("ok" to true, "channel_id" to "general"))
         f.controller.answer()

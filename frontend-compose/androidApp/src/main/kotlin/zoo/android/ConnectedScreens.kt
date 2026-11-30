@@ -452,6 +452,7 @@ internal fun ConnectedScreens(
                 CallPeer(
                     participant.text("display_name").ifBlank { participant.text("user_name") },
                     phone.peerStates[participant.text("session_id")],
+                    muted = participant.flag("is_muted"),
                 )
             },
         )
@@ -465,7 +466,7 @@ internal fun ConnectedScreens(
             CallInvites(candidates, phone.outgoingInvites.map {
                 val user = it.text("invitee_id")
                 CallInviteOption(it.text("id"), usersById[user]?.let(::author).orEmpty().ifBlank { user })
-            }, phone.inviteSlots, phone.busy, phone.inviteError)
+            }, phone.inviteSlots, phone.inviteBusy, phone.inviteError)
         } else null
         AndroidScreen.Call(
             caller?.let(::author).orEmpty().ifBlank { call.label },
@@ -477,6 +478,7 @@ internal fun ConnectedScreens(
             invites = invites,
             participantCount = phone.participants.size.takeIf { call.kind == "channel" && call.status == "active" },
             channelRoom = call.kind == "channel",
+            incomingChannel = call.channelLabel.takeIf { call.status == "incoming" }.orEmpty(),
         )
     }
     val showFullCall = callScreen != null && (!minimized || callScreen.incoming || phone.error)
