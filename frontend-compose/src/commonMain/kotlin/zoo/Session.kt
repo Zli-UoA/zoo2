@@ -658,6 +658,8 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         encryptedAttachments: List<JsonObject> = emptyList(),
         messageId: String = platform.uuid(),
         onAccepted: (() -> Unit)? = null,
+        /** スラッシュコマンドが見つからず（404）、同じ本文を `messageId` の通常の投稿として送り直す直前に呼ぶ。 */
+        onCommandFallback: (() -> Unit)? = null,
     ): Boolean {
         try { encryptedChannels.remember() }
         catch (failure: CancellationException) { throw failure }
@@ -684,7 +686,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
             }
         }
         if (encryptedAttachments.isNotEmpty()) { toast = t("common.writeError"); return false }
-        val command = Regex("^/([a-zA-Z0-9_-]+)(?:\\s+([\\s\\S]*))?$").matchEntire(content.trim())
+        val command = slashCommand(content)
         if (command != null && attachmentIds.isEmpty()) {
             try {
                 val body = buildJsonObject {
@@ -711,6 +713,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
                     toast = t("apps.actionError")
                     return false
                 }
+                onCommandFallback?.invoke()
             }
         }
         val id = messageId
@@ -855,3 +858,11 @@ internal fun sendFailureKey(parent: String?, failure: Exception, encrypted: Bool
 
 /** 件数に合う複数形のキー (`key_one` / `key_other`) */
 fun pluralKey(key: String, count: Int): String = "${key}_${if (count == 1) "one" else "other"}"
+
+private val slashCommandPattern = Regex("^/([a-zA-Z0-9_-]+)(?:\\s+([\\s\\S]*))?$")
+
+/**
+ * `/name 引数` の形の本文。添付がなければ [Session.send] は登録済みスラッシュコマンドとして送る（`groupValues[1]` が名前、
+ * `groupValues[2]` が引数）。コマンドの API は送信 ID を使わないので、元の ID ではサーバーで実行されたかを確かめられない。
+ */
+fun slashCommand(content: String): MatchResult? = slashCommandPattern.matchEntire(content.trim())

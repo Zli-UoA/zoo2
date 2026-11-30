@@ -1857,6 +1857,12 @@
     "empty": "選択できる公開チャンネルがありません。",
     "saved": "保存しました。"
   },
+  "android": {
+    "message": {
+      "deliveryUnknown": "届いたかを確認できませんでした",
+      "recheckDelivery": "確認し直す"
+    }
+  },
   "androidUpdate": {
     "title": "アプリの更新"
   },

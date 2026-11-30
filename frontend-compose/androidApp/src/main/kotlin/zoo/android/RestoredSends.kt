@@ -15,6 +15,11 @@ internal enum class RestoredSendOutcome {
     NotDelivered,
     /** まだ決められない。「送信中」のまま残し、あとで元の ID で確かめ直す。 */
     Undetermined,
+    /**
+     * 登録済みスラッシュコマンドとして送ったもの。コマンドの API は送信 ID を使わないので、実行されたかを元の ID で確かめられない。
+     * 同じ操作を二度実行させないよう、「下書きに戻す」も確かめ直しも出さずに終える。
+     */
+    Unconfirmable,
 }
 
 /**
@@ -29,10 +34,13 @@ internal fun resolvedSendStatuses(response: JsonElement): Map<String, String?>? 
 /**
  * `unavailable` は「無い」だけでなく「見えない」（非公開チャンネルから外れている間など）も含む。
  * 今そのチャンネルに参加しているときだけ、届いていないと決める。参加していなければ、参加し直したときに確かめ直す。
+ * `command` は登録済みスラッシュコマンドとして送ったもの（コマンドが無く通常の投稿へ切り替えたものは含まない）。元の ID の
+ * 投稿が見つかったとき（通常の投稿に切り替えて届いていた）だけ届いたと決め、それ以外は [RestoredSendOutcome.Unconfirmable]。
  */
-internal fun restoredSendOutcome(status: String?, member: Boolean): RestoredSendOutcome = when (status) {
-    "ok", "deleted" -> RestoredSendOutcome.Delivered
-    "unavailable" -> if (member) RestoredSendOutcome.NotDelivered else RestoredSendOutcome.Undetermined
+internal fun restoredSendOutcome(status: String?, member: Boolean, command: Boolean = false): RestoredSendOutcome = when {
+    status == "ok" || status == "deleted" -> RestoredSendOutcome.Delivered
+    command -> RestoredSendOutcome.Unconfirmable
+    status == "unavailable" -> if (member) RestoredSendOutcome.NotDelivered else RestoredSendOutcome.Undetermined
     else -> RestoredSendOutcome.Undetermined
 }
 

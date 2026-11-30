@@ -429,6 +429,66 @@ class RepositoryTest {
     }
 
     @Test
+    fun mustRefetchHidesMembershipsFromTheOldShapeUntilTheRefetchCatchesUp() = runTest {
+        val catchUp = CompletableDeferred<Unit>()
+        val invalidate = CompletableDeferred<Unit>()
+        var invalidated = false
+        fun headers(handle: String, offset: String) = headersOf(
+            "electric-handle" to listOf(handle),
+            "electric-offset" to listOf(offset),
+            "electric-cursor" to listOf("1"),
+            "electric-schema" to listOf("{}"),
+            "content-type" to listOf("application/json"),
+        )
+        val membership = """{"key":"m1","value":{"user_id":"alice","channel_id":"private"},"headers":{"operation":"insert"}}"""
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/channel_users") awaitCancellation()
+                    val parameters = request.url.parameters
+                    val live = parameters["live"] == "true" || parameters["live_sse"] == "true"
+                    when {
+                        // 最初の Shape。live に進んだら、サーバーが取り直し（409 = must-refetch）を求める。
+                        parameters["handle"] != "members-2" && live -> {
+                            if (invalidated) awaitCancellation()
+                            invalidate.await()
+                            invalidated = true
+                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "members-2"))
+                        }
+                        parameters["handle"] != "members-2" -> respond(
+                            """[$membership,{"headers":{"control":"up-to-date"}}]""", headers = headers("members", "1_0"))
+                        live -> awaitCancellation()
+                        else -> {
+                            // 取り直した Shape では外れている。届くまで待たせる。
+                            catchUp.await()
+                            respond("""[{"headers":{"control":"up-to-date"}}]""", headers = headers("members-2", "2_0"))
+                        }
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("channel_users", config, FakePlatform(), http, backgroundScope, streamOptions = options)
+        try {
+            val synced = table.connectionRows.first { it != null }
+            assertEquals(listOf("private"), synced?.map { it.text("channel_id") })
+
+            // 取り直しの間は、直前の Shape の参加情報を今のものとして出さない。
+            invalidate.complete(Unit)
+            table.connectionRows.first { it == null }
+            runCurrent()
+            assertTrue(invalidated)
+            assertNull(table.connectionRows.value)
+
+            catchUp.complete(Unit)
+            assertEquals(emptyList(), table.connectionRows.first { it != null })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun foregroundRecoveryRestartsAStalledInitialShapeRequest() = runTest {
         val requests = Channel<Url>(Channel.UNLIMITED)
         val http = HttpClient(MockEngine) {

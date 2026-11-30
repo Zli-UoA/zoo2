@@ -1857,6 +1857,12 @@
     "empty": "冇可用嘅公開頻道。",
     "saved": "已儲存。"
   },
+  "android": {
+    "message": {
+      "deliveryUnknown": "未能確認係咪已經送到",
+      "recheckDelivery": "再確認"
+    }
+  },
   "androidUpdate": {
     "title": "應用程式更新"
   },

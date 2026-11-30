@@ -160,6 +160,14 @@ internal class AndroidPlatform(
         accountInput.edit().apply { if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text) }.apply()
     }
 
+    /** チャンネル本体と、その配下の全スレッドの下書き（キーは `channel` または `channel:thread`）。 */
+    fun readChannelDrafts(channelId: String): Map<String, String> {
+        val own = "draft:$channelId"
+        return accountInput.all.mapNotNull { (key, value) ->
+            if ((key == own || key.startsWith("$own:")) && value is String && value.isNotEmpty()) key.removePrefix("draft:") to value else null
+        }.toMap()
+    }
+
     /** チャンネル本体と、その配下の全スレッドの下書きと送信待ちの本文を消す（暗号化に切り替わったチャンネル・DM）。 */
     fun clearChannelDrafts(channelId: String) {
         val own = "draft:$channelId"

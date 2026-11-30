@@ -299,7 +299,8 @@ class SyncedTable(
     private val connectionSnapshot = MutableStateFlow<List<Row>?>(null)
     /**
      * 今の接続でサーバーに追いついた行（on-demand でない表だけ）。追いつくまでは null。
-     * 再接続（`refresh(reconnect = true)`）を始めたときと同期が失敗したときに null へ戻し、その接続で追いついたら入れる。
+     * 再接続（`refresh(reconnect = true)`）を始めたとき・Shape が取り直し（must-refetch）を求めたとき・同期が失敗したときに
+     * null へ戻し、その接続（取り直しならその世代）で追いついたら入れる。
      * 切断前の行を「今の状態」として使ってはいけない判定（送信待ちの照合など）に使う。
      */
     val connectionRows: StateFlow<List<Row>?> = connectionSnapshot.asStateFlow()
@@ -710,6 +711,8 @@ class SyncedTable(
                             } else {
                                 serverRows.value = emptyList()
                                 loading.value = true
+                                // 取り直しが追いつくまで、直前の行を「今の接続で追いついたもの」として使わせない（再接続と同じ）。
+                                connectionSnapshot.value = null
                             }
                         }
                         val txids =
@@ -765,6 +768,8 @@ class SyncedTable(
                                 acceptSnapshot(rows)
                                 acceptTxids()
                             }
+                            // must-refetch で未確定に戻した行を、この世代で追いついた行で確定する。
+                            markConnectionSynced()
                         }
                         return@collect
                     }

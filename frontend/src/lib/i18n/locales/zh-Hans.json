@@ -1857,6 +1857,12 @@
     "empty": "没有可用的公开频道。",
     "saved": "已保存。"
   },
+  "android": {
+    "message": {
+      "deliveryUnknown": "无法确认是否已送达",
+      "recheckDelivery": "重新确认"
+    }
+  },
   "androidUpdate": {
     "title": "应用更新"
   },

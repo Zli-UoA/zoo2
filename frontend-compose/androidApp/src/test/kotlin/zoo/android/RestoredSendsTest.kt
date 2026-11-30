@@ -29,6 +29,14 @@ class RestoredSendsTest {
     }
 
     @Test
+    fun aSlashCommandIsNeverJudgedUndeliveredByItsMessageId() {
+        assertEquals(RestoredSendOutcome.Delivered, restoredSendOutcome("ok", member = true, command = true))
+        assertEquals(RestoredSendOutcome.Unconfirmable, restoredSendOutcome("unavailable", member = true, command = true))
+        assertEquals(RestoredSendOutcome.Unconfirmable, restoredSendOutcome("unavailable", member = false, command = true))
+        assertEquals(RestoredSendOutcome.Unconfirmable, restoredSendOutcome(null, member = true, command = true))
+    }
+
+    @Test
     fun membershipIsUnknownUntilTheCurrentConnectionHasSynced() {
         assertNull(syncedJoinedChannels(null, "me"))
         val rows = listOf(

@@ -1857,6 +1857,12 @@
     "empty": "No public channels are available.",
     "saved": "Saved."
   },
+  "android": {
+    "message": {
+      "deliveryUnknown": "Couldn't confirm whether this was delivered",
+      "recheckDelivery": "Check again"
+    }
+  },
   "androidUpdate": {
     "title": "App updates"
   },

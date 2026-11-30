@@ -352,14 +352,26 @@ internal class ConnectedScreenState(
      * DM は平文でも作れる（`createDm` の `encrypted` が false）ので、暗号化の有無によらずメモリだけにする。
      */
     private fun draft(key: String): InputState =
-        drafts[key] ?: InputState(text = if (memoryOnlyDraft(key)) "" else platform.readDraft(key))
+        drafts[key] ?: InputState(text = loadedDrafts.getOrPut(key) { platform.readDraft(key) })
+
+    /**
+     * 端末から読み込んだ下書き（まだ入力していない会話の分）。読み込んだ本文は、暗号化と分かって端末の保存値を消したあとも
+     * メモリ上の下書きとして残す（未編集の復元本文を失わない）。状態ではなくキャッシュなので、描画中に書いてよい。
+     */
+    private val loadedDrafts = mutableMapOf<String, String>()
+
+    /** 暗号化チャンネル・DM の、端末に保存した下書きと送信待ちの本文を消す。下書きの本文は先にメモリへ移して残す。 */
+    private fun purgeChannelDrafts(channel: String) {
+        platform.readChannelDrafts(channel).forEach { (key, text) -> loadedDrafts.putIfAbsent(key, text) }
+        platform.clearChannelDrafts(channel)
+    }
 
     /** `persist = false` は、端末への保存を呼び出し側が送信待ちの本文と一緒に書くとき。 */
     private fun putDraft(key: String, value: InputState, persist: Boolean = true) {
         val previous = draft(key).text
         drafts[key] = value
         val channel = key.substringBefore(':')
-        if (memoryOnlyDraft(key)) { if (purgedDraftChannels.add(channel)) platform.clearChannelDrafts(channel) }
+        if (memoryOnlyDraft(key)) { if (purgedDraftChannels.add(channel)) purgeChannelDrafts(channel) }
         else if (persist && value.text != previous) platform.writeDraft(key, value.text)
     }
 
@@ -388,7 +400,7 @@ internal class ConnectedScreenState(
             val id = row.text("id")
             if (id.isBlank()) return@forEach
             if (id in encrypted || row.flag("is_dm")) memoryOnlyDraftChannels.add(id)
-            if (id in memoryOnlyDraftChannels && purgedDraftChannels.add(id)) platform.clearChannelDrafts(id)
+            if (id in memoryOnlyDraftChannels && purgedDraftChannels.add(id)) purgeChannelDrafts(id)
         }
     }
 
@@ -1624,7 +1636,10 @@ internal class ConnectedScreenState(
      * 再送（「下書きに戻す」）はさせない。受け付けていれば消し、届いていなければ失敗した送信として戻す。
      */
     private var pendingSendsRestored = false
-    private val unconfirmedSends = mutableMapOf<String, Pair<String, String>>()
+    private val unconfirmedSends = mutableMapOf<String, UnconfirmedSend>()
+
+    /** 前回のアプリから引き継いだ、届いたかをまだ決めていない送信。`command` は登録済みスラッシュコマンドとして送ったもの。 */
+    private data class UnconfirmedSend(val key: String, val text: String, val command: Boolean)
     private var confirmingSends = false
 
     /**
@@ -1658,7 +1673,7 @@ internal class ConnectedScreenState(
                 if (key.isBlank() || text.isBlank() || memoryOnlyDraft(key)) { platform.removePendingSend(id); return@forEach }
                 val row = obj("id" to id, "user_id" to authorId, "content" to text, "created_at" to saved.text("created_at"))
                 val entry = entry(row, mapOf(authorId to obj("display_name" to app.t("members.you"))), emptyList(), allowPreview = false)
-                unconfirmedSends[id] = key to text
+                unconfirmedSends[id] = UnconfirmedSend(key, text, command = saved.flag("command"))
                 outgoing.add(Outgoing(key, entry.copy(delivery = EntryDelivery.Sending, editable = false, canReact = false, canRepost = false)))
             }
         }
@@ -1704,8 +1719,8 @@ internal class ConnectedScreenState(
     }
 
     private fun settleRestoredSend(id: String, status: String?) {
-        val (key, text) = unconfirmedSends[id] ?: return
-        when (restoredSendOutcome(status, member = membershipSynced && key.substringBefore(':') in joinedChannelIds)) {
+        val (key, text, command) = unconfirmedSends[id] ?: return
+        when (restoredSendOutcome(status, member = membershipSynced && key.substringBefore(':') in joinedChannelIds, command)) {
             RestoredSendOutcome.Delivered -> {
                 unconfirmedSends.remove(id)
                 outgoing.removeAll { it.entry.id == id }
@@ -1729,6 +1744,14 @@ internal class ConnectedScreenState(
             }
             // 見えないチャンネル（外れている間）や応答に無い ID は決めずに残し、参加し直したときなどに確かめ直す。
             RestoredSendOutcome.Undetermined -> Unit
+            // 実行されたかを確かめられないコマンド。再実行させないよう、本文は戻さずに「送信を確認できませんでした」で終える。
+            RestoredSendOutcome.Unconfirmable -> {
+                unconfirmedSends.remove(id)
+                platform.removePendingSend(id)
+                val index = outgoing.indexOfFirst { it.entry.id == id }
+                if (index >= 0) outgoing[index] = outgoing[index].copy(entry = outgoing[index].entry.copy(
+                    delivery = EntryDelivery.Failed, retryDelivery = null, recoverDraft = null))
+            }
         }
     }
 
@@ -1795,6 +1818,9 @@ internal class ConnectedScreenState(
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()
         // 平文チャンネルの本文は、サーバーが受け付けるまで送信 ID ごとに端末へ残す（失敗のあとにアプリを閉じても戻せる）。
         val persisted = !homePost && text.isNotBlank() && !memoryOnlyDraft(key)
+        // 登録済みスラッシュコマンドとして送るもの（`Session.send` と同じ条件）。元の ID では実行を確かめられないので、印を付けて残す。
+        val command = !homePost && sent.isEmpty() && slashCommand(text) != null
+        val pendingRecord = obj("key" to key, "text" to text, "created_at" to row.text("created_at"))
         val pending = Outgoing(destination, entry)
         outgoing.add(pending)
         files?.items?.clear()
@@ -1807,7 +1833,7 @@ internal class ConnectedScreenState(
         } else if (persisted) {
             // 下書きを消すのと送信待ちの本文を残すのは 1 回で書く（途中で終了しても本文を失わず、両方にも残らない）。
             putDraft(key, InputState(lastSend = id), persist = false)
-            platform.moveDraftToPendingSend(key, id, obj("key" to key, "text" to text, "created_at" to row.text("created_at")))
+            platform.moveDraftToPendingSend(key, id, if (command) JsonObject(pendingRecord + ("command" to JsonPrimitive(true))) else pendingRecord)
         } else putDraft(key, InputState(lastSend = id))
         val lock = sendLocks.getOrPut(destination) { Mutex() }
         app.scope.launch {
@@ -1834,7 +1860,9 @@ internal class ConnectedScreenState(
                         attachmentIds = uploaded.filter { it["encrypted"] == null }.map { it.text("id") },
                         sensitiveAttachmentIds = sent.zip(uploaded).filter { (draft, upload) -> draft.sensitive && upload["encrypted"] == null }
                             .map { (_, upload) -> upload.text("id") },
-                        encryptedAttachments = uploaded.mapNotNull { it["encrypted"] as? JsonObject }, messageId = id, onAccepted = { serverAccepted = true }))
+                        encryptedAttachments = uploaded.mapNotNull { it["encrypted"] as? JsonObject }, messageId = id, onAccepted = { serverAccepted = true },
+                        // コマンドが無く、通常の投稿として元の ID で送り直す。以後は通常の投稿と同じく元の ID で確かめられる。
+                        onCommandFallback = { if (persisted && command) platform.writePendingSend(id, pendingRecord) }))
                 }
                 if (persisted) platform.removePendingSend(id)
                 files?.release(sent)

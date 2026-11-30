@@ -1857,6 +1857,12 @@
     "empty": "선택할수 있는 공개 통로가 없습니다.",
     "saved": "저장했습니다."
   },
+  "android": {
+    "message": {
+      "deliveryUnknown": "전달되였는지 확인하지 못했습니다",
+      "recheckDelivery": "다시 확인"
+    }
+  },
   "androidUpdate": {
     "title": "응용프로그람 갱신"
   },

@@ -245,9 +245,19 @@ class ParityTransportTest {
         assertEquals("hello", requests.last().second.nested("values").text("text"))
         assertFalse(app.send("c", "/echo secret", null, "forbidden"))
         assertTrue(requests.none { it.first == "/api/messages" })
-        assertTrue(app.send("c", "/unknown ordinary text", null))
+        // 見つからない（404）ときだけ、元の ID の通常の投稿へ切り替える前に知らせる。
+        val fallbacks = mutableListOf<Int>()
+        assertTrue(app.send("c", "/known run", null, messageId = "command-1", onCommandFallback = { fallbacks += requests.size }))
+        assertEquals("/api/apps/commands/known", requests.last().first)
+        assertEquals(emptyList(), fallbacks)
+        assertTrue(app.send("c", "/unknown ordinary text", null, messageId = "fallback-1", onCommandFallback = { fallbacks += requests.size }))
         assertEquals("/api/messages", requests.last().first)
         assertEquals("/unknown ordinary text", requests.last().second.text("content"))
+        assertEquals("fallback-1", requests.last().second.text("id"))
+        // 通常の投稿を送る前（コマンドの要求のあと）に呼ばれる。
+        assertEquals(listOf(requests.size - 1), fallbacks)
+        assertNotNull(slashCommand("  /echo hello\nworld "))
+        assertNull(slashCommand("hello /echo"))
         assertTrue(app.send("c", "/echo attached", null, "notes", listOf("attachment-1")))
         assertEquals("/api/messages", requests.last().first)
         assertEquals(
