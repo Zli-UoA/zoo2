@@ -485,36 +485,9 @@ private fun RenderAndroidScreen(
                 }
             }
             is AndroidScreen.Settings -> SettingsPage(screen.groups, colors, openSetting, toggle)
-            is AndroidScreen.Conversation -> {
-                CollapsingHeader(header = {
-                    PageHeader(screen.name, colors, screen.description, onBack = back,
-                        onOpen = { dispatch(AndroidUiAction.OpenChannelSettings(screen.id)) }) {
-                        if (screen.canCall) UiIconButton(UiIcon.Phone, "通話を開始", colors.foreground,
-                            { dispatch(AndroidUiAction.StartCall) })
-                    }
-                }) { headerHeight, headerVisible ->
-                    val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
-                    val hasStatusAboveHistory = screen.retrySync != null
-                    if (hasStatusAboveHistory) Spacer(Modifier.height(visibleHeaderHeight))
-                    screen.retrySync?.let { retry ->
-                        FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors, retry)
-                    }
-                    TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
-                        unreadPositionPending = screen.unreadPositionPending,
-                        showPendingHistory = screen.showPendingHistory,
-                        loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
-                        jumpToUnread = screen.jumpToUnread,
-                        unreadJumpOffline = screen.unreadJumpOffline,
-                        unreadJumpLoading = screen.unreadJumpLoading,
-                        historicalWindow = screen.historicalWindow,
-                        onUnreadPositioned = screen.onUnreadPositioned,
-                        onReadThrough = screen.onReadThrough.takeIf { foreground && !screen.unreadHistoryIncomplete },
-                        headerMeasured = headerHeight > 0.dp,
-                        topContentPadding = if (hasStatusAboveHistory) 0.dp else headerHeight,
-                        headerOverlayHeight = if (hasStatusAboveHistory) 0.dp else visibleHeaderHeight,
-                        loadEarlier = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null)
-                }
-            }
+            is AndroidScreen.Conversation -> ConversationPage(
+                screen, colors, dispatch, back, interaction, foreground, showLoadingDetail,
+            )
             is AndroidScreen.Thread -> {
                 PageHeader("スレッド", colors, onBack = back,
                     onOpen = { dispatch(AndroidUiAction.OpenSetting("thread-settings")) })
@@ -734,18 +707,68 @@ private fun ChannelMenuButton(colors: AndroidColors, dispatch: (AndroidUiAction)
 }
 
 @Composable
-private fun ChannelPage(screen: AndroidScreen.Channels, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
-    PageHeader(androidLabel("channels.title", "チャンネル"), colors) { ChannelMenuButton(colors, dispatch) }
+internal fun ColumnScope.ConversationPage(
+    screen: AndroidScreen.Conversation,
+    colors: AndroidColors,
+    dispatch: (AndroidUiAction) -> Unit,
+    back: () -> Unit,
+    interaction: AndroidInteractionSettings = AndroidInteractionSettings(),
+    foreground: Boolean = true,
+    showLoadingDetail: Boolean = false,
+    readOnly: Boolean = false,
+) {
+    CollapsingHeader(header = {
+        PageHeader(screen.name, colors, screen.description, onBack = back,
+            onOpen = if (readOnly) null else ({ dispatch(AndroidUiAction.OpenChannelSettings(screen.id)) })) {
+            if (screen.canCall) UiIconButton(UiIcon.Phone, "通話を開始", colors.foreground,
+                { dispatch(AndroidUiAction.StartCall) })
+        }
+    }) { headerHeight, headerVisible ->
+        val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
+        val hasStatusAboveHistory = screen.retrySync != null
+        if (hasStatusAboveHistory) Spacer(Modifier.height(visibleHeaderHeight))
+        screen.retrySync?.let { retry ->
+            FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors, retry)
+        }
+        TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
+            unreadPositionPending = screen.unreadPositionPending,
+            showPendingHistory = screen.showPendingHistory,
+            loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
+            jumpToUnread = screen.jumpToUnread,
+            unreadJumpOffline = screen.unreadJumpOffline,
+            unreadJumpLoading = screen.unreadJumpLoading,
+            historicalWindow = screen.historicalWindow,
+            onUnreadPositioned = screen.onUnreadPositioned,
+            onReadThrough = screen.onReadThrough.takeIf { foreground && !screen.unreadHistoryIncomplete },
+            headerMeasured = headerHeight > 0.dp,
+            readOnly = readOnly,
+            topContentPadding = if (hasStatusAboveHistory) 0.dp else headerHeight,
+            headerOverlayHeight = if (hasStatusAboveHistory) 0.dp else visibleHeaderHeight,
+            loadEarlier = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null)
+    }
+}
+
+@Composable
+internal fun ColumnScope.ChannelPage(
+    screen: AndroidScreen.Channels,
+    colors: AndroidColors,
+    dispatch: (AndroidUiAction) -> Unit,
+    readOnly: Boolean = false,
+    sessionActions: (@Composable () -> Unit)? = null,
+) {
+    PageHeader(androidLabel("channels.title", "チャンネル"), colors) {
+        if (!readOnly) ChannelMenuButton(colors, dispatch)
+    }
     val scroll = rememberLazyListState()
     val visibleScroll = if (screen.sections.any { it.channels.isNotEmpty() }) scroll else rememberLazyListState()
-    LazyColumn(state = visibleScroll, contentPadding = PaddingValues(vertical = 8.dp)) {
-        screen.sections.forEach { section ->
+    LazyColumn(Modifier.weight(1f), state = visibleScroll, contentPadding = PaddingValues(vertical = 8.dp)) {
+        screen.sections.filter { !readOnly || it.channels.isNotEmpty() }.forEach { section ->
             item {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(section.label, Modifier.weight(1f), color = colors.secondary, fontSize = 13.sp,
                         fontWeight = AndroidWeights.label)
                     val dm = section.label == "ダイレクトメッセージ"
-                    UiIconButton(
+                    if (!readOnly) UiIconButton(
                         UiIcon.Add, if (dm) "DMを作成" else "チャンネルを作成", colors.secondary,
                         { dispatch(if (dm) AndroidUiAction.CreateDm else AndroidUiAction.CreateChannel) },
                         iconSize = AndroidControlSize.inlineIcon,
@@ -777,6 +800,7 @@ private fun ChannelPage(screen: AndroidScreen.Channels, colors: AndroidColors, d
             }
         }
     }
+    sessionActions?.invoke()
 }
 
 private const val ConversationEndKey = "conversation:end"
@@ -833,6 +857,7 @@ internal fun ColumnScope.TimelineWithInput(
     onReadThrough: ((String?) -> Unit)? = null,
     reducedMotion: Boolean = false,
     imeInsets: WindowInsets = WindowInsets.ime.exclude(WindowInsets.systemBars),
+    readOnly: Boolean = false,
 ) {
     val scroll = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
@@ -1085,7 +1110,7 @@ internal fun ColumnScope.TimelineWithInput(
                 Timeline(entries, colors, Modifier.fillMaxSize().testTag("conversation-timeline").onGloballyPositioned {
                     val top = it.positionInRoot().y
                     viewport = top to (top + it.size.height)
-                }, dispatch, posts = posts,
+                }, dispatch, posts = posts, readOnly = readOnly,
                     swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
                     headerOverlayHeight = headerOverlayHeight, endAnchor = allowThreads,
                     focusMessage = focusMessage.takeIf { jumpRequest == focusRequest },
@@ -1111,7 +1136,7 @@ internal fun ColumnScope.TimelineWithInput(
                 }
             }
         }
-        if (historicalWindow) Spacer(Modifier.height(0.dp))
+        if (historicalWindow || readOnly) Spacer(Modifier.height(0.dp))
         else Box(Modifier.onSizeChanged { if (!overlayInput) compactInputHeight = it.height }
             .then(if (input.expanded) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier)) {
             ConversationInput(input, colors, { dispatch(AndroidUiAction.TextChanged(it)) },
@@ -1337,13 +1362,15 @@ private fun Timeline(
                                 EntryBlocks(entry.richContent.blocks, colors, entryTextSize, entry.emoji)
                                 entry.attachments.forEach { (id, name) ->
                                     TimelineAttachmentRow(
-                                        name, colors, confirmed,
+                                        name, colors, confirmed && !readOnly,
                                         preview = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.AttachmentPreview, id)) },
                                         download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
                                     )
                                 }
-                                if (readOnly && entry.media.isNotEmpty()) {
+                                if (readOnly && posts && entry.media.isNotEmpty()) {
                                     CachedPostMedia(entry.media, colors)
+                                } else if (readOnly) {
+                                    TimelineMediaGroup(entry.media, colors, apub = false, open = null)
                                 } else TimelineMediaGroup(entry.media, colors, apub = posts) { media ->
                                     if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, media.key))
                                 }

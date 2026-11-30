@@ -52,13 +52,37 @@ class AndroidSamplesTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun startupNavigationDoesNotBlockTabsWhileRestorationCanBeCancelled() {
+        var page by mutableStateOf(TopPage.Home)
+        var cancellations = 0
+        ui.setContent {
+            StartupNavigation(page, false, "ja", onSelect = { page = it }, label = { key, _ -> key }) { colors ->
+                if (page == TopPage.Home) HomePage(
+                    AndroidScreen.Home(listOf(TimelineItem("cached", "みずき", "前回の投稿", ""))),
+                    colors, dispatch = {}, readOnly = true,
+                    sessionActions = { TextAction("自動ログインを中止", colors) { cancellations++ } },
+                )
+            }
+        }
+        val tab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+        ui.onNodeWithText("前回の投稿").assertIsDisplayed()
+        ui.onNodeWithText("自動ログインを中止").assertIsDisplayed()
+        ui.onNode(tab and hasText("チャンネル")).performClick().assertIsSelected()
+        ui.onNodeWithText("自動ログインを中止").assertDoesNotExist()
+        ui.onNode(tab and hasText("通知")).performClick().assertIsSelected()
+        ui.onNode(tab and hasText("ホーム")).performClick().assertIsSelected()
+        ui.onNodeWithText("前回の投稿").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(0, cancellations) }
+    }
+
+    @Test
     fun startupHomeShowsCachedPostsWithoutProgressOrPostActions() {
         var posts by mutableStateOf(emptyList<TimelineItem>())
         var dark by mutableStateOf(false)
         var retry by mutableStateOf(false)
         var retries = 0
         ui.setContent {
-            AndroidShell(null, dark, {}) { colors ->
+            StartupNavigation(TopPage.Home, dark, "ja", onSelect = {}, label = { key, _ -> key }) { colors ->
                 HomePage(
                     AndroidScreen.Home(posts, timeline = "home", showingSavedHead = posts.isNotEmpty()),
                     colors,

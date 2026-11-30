@@ -229,6 +229,8 @@ internal data class CachedFeed(val rows: List<Row>, val page: PageState? = null)
     }
 }
 
+fun decodeCachedMessageRows(raw: String): List<Row> = CachedFeed.decode(json.parseToJsonElement(raw)).rows
+
 internal fun cacheFeed(rows: List<Row>, page: PageState): CachedFeed {
     val window = feedCacheRows(rows, MESSAGE_PAGE_SIZE + 1)
     val retained = window.take(MESSAGE_PAGE_SIZE)

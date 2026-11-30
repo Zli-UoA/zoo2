@@ -11,7 +11,6 @@ import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class HomeRefreshStateTest {
@@ -173,11 +172,10 @@ class HomeRefreshStateTest {
             override suspend fun writeCache(key: String, value: String) { disk[key] = value }
             override suspend fun removeCache(key: String) { disk.remove(key) }
         }
-        val cache = StartupTimeline(platform)
+        val cache = HomeTimelineDiskCache(platform)
         val public = obj("id" to "open", "visibility" to "public", "content" to "受付を開始")
         val privatePost = obj("id" to "private", "visibility" to "followers", "content" to "非公開")
-        val version = cache.invalidate()
-        cache.replace(version, "home", listOf(public, privatePost))
+        cache.replace("home", listOf(privatePost, public))
         val response = CompletableDeferred<Unit>()
         val http = HttpClient(MockEngine) {
             engine {
@@ -187,38 +185,80 @@ class HomeRefreshStateTest {
         }
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
             platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
-        val startup = readStartupHome("home", disk[startupHomeCacheKey])
+        val startup = readSavedHome("home", disk[homeTimelineCacheKey("home")])
         val feed = HomeTimeline(app, backgroundScope, startupHome = startup)
         try {
             assertTrue(cache.read("local").isEmpty())
-            assertEquals(listOf(public), feed.posts)
+            assertEquals(listOf(privatePost, public), feed.posts)
             assertTrue(feed.showingSavedHead)
             feed.restoreSelection()
+            assertEquals(listOf(privatePost, public), feed.posts)
             feed.refresh(retain = true)
             runCurrent()
-            assertEquals(listOf(public), feed.posts)
+            assertEquals(listOf(privatePost, public), feed.posts)
             assertTrue(feed.showingSavedHead)
             response.complete(Unit)
             runCurrent()
             assertTrue(feed.posts.isEmpty())
             assertFalse(feed.showingSavedHead)
-            assertTrue(cache.read("home").isEmpty())
+            assertTrue(app.homeTimelineDiskCache.read("home").isEmpty())
         } finally { feed.close(); http.close() }
     }
 
     @Test
-    fun startupCacheReadsOnlyPublicStandalonePostsWithNonSensitiveAttachments() {
-        val public = obj("post" to obj("id" to "public", "visibility" to "public", "channel_id" to "channel"),
-            "display" to obj("attachments" to JsonArray(listOf(obj("id" to "image", "is_sensitive" to false)))))
-        val sensitive = obj("post" to public.nested("post"), "display" to
-            obj("attachments" to JsonArray(listOf(obj("id" to "sensitive", "is_sensitive" to true)))))
-        val reply = obj("post" to public.nested("post"), "display" to obj("parent" to obj("id" to "parent")))
-        val quote = obj("post" to JsonObject(public.nested("post") + ("quote" to obj("post" to obj("id" to "quoted")))))
-        for (excluded in listOf(sensitive, reply, quote)) {
-            val raw = obj("timeline" to "home", "time" to kotlin.time.Clock.System.now().toEpochMilliseconds(),
-                "posts" to JsonArray(listOf(public, excluded))).toString()
-            assertEquals(listOf(public), readStartupHome("home", raw).posts)
+    fun theSameSavedWindowIncludesRepostsAndAttachmentsRegardlessOfAge() {
+        val post = obj("post" to obj("id" to "public", "visibility" to "public", "reposted_by" to "Alice"),
+            "display" to obj("entry_id" to "repost:public", "attachments" to JsonArray(listOf(obj("id" to "image")))))
+        val old = obj("timeline" to "home", "time" to 0, "posts" to JsonArray(listOf(post))).toString()
+        assertEquals(listOf(post), readSavedHome("home", old).posts)
+        assertTrue(readSavedHome("local", old).posts.isEmpty())
+    }
+
+    @Test
+    fun diskCacheKeepsEntirePagedWindowsApart() = runTest {
+        val disk = mutableMapOf<String, String>()
+        val platform = object : Platform by TestPlatform() {
+            override suspend fun readCache(key: String) = disk[key]
+            override suspend fun writeCache(key: String, value: String) { disk[key] = value }
+            override suspend fun removeCache(key: String) { disk.remove(key) }
         }
+        val cache = HomeTimelineDiskCache(platform)
+        fun post(id: String) = obj("id" to id, "visibility" to "public",
+            "attachments" to JsonArray(listOf(obj("id" to "image-$id"))))
+        val home = (1..210).map { post("home-$it") }
+        val local = listOf(post("local"))
+        cache.replace("home", home.take(50))
+        cache.replace("local", local)
+        cache.replace("home", home)
+        val restored = readSavedHome("home", disk[homeTimelineCacheKey("home")])
+        assertEquals(home, restored.posts)
+        assertEquals(local, cache.read("local"))
+        cache.replace("home", emptyList())
+        assertTrue(cache.read("home").isEmpty())
+        assertEquals(local, cache.read("local"))
+        cache.clear()
+        assertTrue(disk.isEmpty())
+    }
+
+    @Test
+    fun switchingToAnOfflineTimelineReadsItsOwnDiskWindow() = runTest {
+        val local = obj("id" to "local", "visibility" to "public")
+        val raw = obj("timeline" to "local", "time" to 0, "posts" to JsonArray(listOf(local))).toString()
+        val platform = object : Platform by TestPlatform() {
+            override suspend fun readCache(key: String): String? = raw.takeIf { key == homeTimelineCacheKey("local") }
+        }
+        val http = HttpClient(MockEngine) { engine { addHandler { error("Offline tab must not make a request") } } }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment(online = false))
+        val feed = HomeTimeline(app, this)
+        try {
+            feed.select("local")
+            runCurrent()
+            app.homeTimelineDiskCache.read("local")
+            runCurrent()
+            assertEquals(listOf(local), feed.posts)
+            assertTrue(feed.showingSavedHead)
+        } finally { feed.close(); app.close(); http.close() }
     }
 
     private class TestPlatform : Platform {

@@ -6,6 +6,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
+import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -225,6 +226,8 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun AndroidApp() {
         var active by remember { mutableStateOf<RunningSession?>(null) }
+        val navigation = rememberSaveable(saver = NavigationHistory.Saver) { NavigationHistory() }
+        BackHandler(active == null && navigation.canGoBack) { navigation.back() }
         var loggingOut by remember { mutableStateOf(false) }
         val systemDark = isSystemInDarkTheme()
         val prefs = remember { getSharedPreferences("preferences", MODE_PRIVATE) }
@@ -239,7 +242,7 @@ class MainActivity : ComponentActivity() {
         var canRestore by remember { mutableStateOf(false) }
         var restoreError by remember { mutableStateOf("") }
         var restoreDiagnostics by remember { mutableStateOf("") }
-        var startupHome by remember { mutableStateOf<StartupHome?>(null) }
+        var startupHome by remember { mutableStateOf<SavedHome?>(null) }
         var startupAccount by remember { mutableStateOf<ShareAccount?>(null) }
         val homeScroll = rememberSaveable(saver = HomeScrollState.Saver) { HomeScrollState() }
         var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
@@ -286,7 +289,7 @@ class MainActivity : ComponentActivity() {
 
         suspend fun connect(connection: LoginConnection, saved: SavedLogin?, stage: (LoginStage) -> Unit) {
             active = openSession(
-                connection, loginStore, systemDark, saved, stage,
+                connection, loginStore, systemDark, saved, navigation, stage,
                 onExpired = { expiredAuth ->
                     scope.launch {
                         val running = active
@@ -294,6 +297,7 @@ class MainActivity : ComponentActivity() {
                         if (running != null && running.auth === expiredAuth) {
                             startupHome = null
                             startupAccount = null
+                            navigation.reset(topPage(navigation.current.path).path())
                             homeScroll.clear()
                             active = null
                             canRestore = false
@@ -317,6 +321,7 @@ class MainActivity : ComponentActivity() {
                             } finally {
                                 startupHome = null
                                 startupAccount = null
+                                navigation.reset(topPage(navigation.current.path).path())
                                 homeScroll.clear()
                                 active = null
                                 canRestore = false
@@ -325,7 +330,16 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 },
-            )
+            ).also { it.platform.applyCurrentNavigation() }
+        }
+
+        val cachedHomeAccount = startupAccount
+        LaunchedEffect(cachedHomeAccount, current == null) {
+            if (cachedHomeAccount == null || active != null || startupHome != null) return@LaunchedEffect
+            val cached = withContext(Dispatchers.IO) {
+                runCatching { readSavedHomeForAccount(this@MainActivity, cachedHomeAccount) }.getOrNull()
+            }
+            if (active == null && startupAccount == cachedHomeAccount) startupHome = cached
         }
 
         LaunchedEffect(restoreAttempt) {
@@ -336,13 +350,13 @@ class MainActivity : ComponentActivity() {
             restoreDiagnostics = ""
             val stages = mutableListOf(LoginStage.SavedSession)
             try {
-                val (saved, cached) = withContext(Dispatchers.IO) {
-                    val login = loginStore.load()
-                    login to login?.let { runCatching { readSavedHome(this@MainActivity, it) }.getOrNull() }
-                }
+                val saved = withContext(Dispatchers.IO) { loginStore.load() }
                 val account = saved?.let { login -> login.userId.takeIf(String::isNotBlank)?.let { ShareAccount(login.connection.base, it) } }
+                if (startupAccount != account) {
+                    startupHome = null
+                    if (startupAccount != null) navigation.reset(topPage(navigation.current.path).path())
+                }
                 startupAccount = account
-                startupHome = cached
                 if (saved == null) PushBinding(this@MainActivity).forgetAll()
                 else connect(saved.connection, saved) { stages.add(it) }
             } catch (failure: CancellationException) {
@@ -357,6 +371,7 @@ class MainActivity : ComponentActivity() {
                 if (!canRestore) {
                     startupHome = null
                     startupAccount = null
+                    navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
                 }
                 if (active == null) pendingDestination = null
@@ -388,7 +403,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
             SignInRoute(
-                dark, language, restoring, startupHome, restoreError,
+                dark, language, restoring, startupHome,
+                selectedPage = topPage(navigation.current.path),
+                selectPage = { navigation.navigate(it.path()) },
+                channelId = navigation.current.path.takeIf { it.startsWith("/channels/") }
+                    ?.substringBefore('?')?.substringAfter("/channels/")?.decodeURLPart(),
+                openChannel = { navigation.navigate("/channels/${it.encodeURLParameter()}") },
+                closeChannel = { navigation.back() },
+                error = restoreError,
                 homeScroll = homeScroll,
                 startupAccount = startupAccount,
                 cancellingRestore = cancellingRestore,
@@ -410,6 +432,7 @@ class MainActivity : ComponentActivity() {
                     restoreDiagnostics = ""
                     startupHome = null
                     startupAccount = null
+                    navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
                     pendingDestination = null
                     canRestore = false
@@ -526,6 +549,7 @@ class MainActivity : ComponentActivity() {
         loginStore: AndroidLoginStore,
         systemDark: Boolean,
         saved: SavedLogin?,
+        navigation: NavigationHistory,
         stage: (LoginStage) -> Unit,
         onExpired: (DeviceAuth) -> Unit,
         logout: () -> Unit,
@@ -594,7 +618,7 @@ class MainActivity : ComponentActivity() {
             stage(LoginStage.Session)
             val lifetime = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
             val platform = AndroidPlatform(
-                this, http, auth, connection.base, me.text("id"), logout, ::chooseFiles, recentPhotos, ::requestRecentPhotos, ::confirmUnbackedKeys, ::saveFile,
+                this, http, auth, connection.base, me.text("id"), logout, ::chooseFiles, recentPhotos, ::requestRecentPhotos, ::confirmUnbackedKeys, ::saveFile, navigation,
             )
             platform.systemDark(systemDark)
             platform.visible(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))

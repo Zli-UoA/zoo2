@@ -236,9 +236,9 @@ private val TimelineMedia.aspect: Float
 @Composable
 internal fun CachedPostMedia(media: List<TimelineMedia>, colors: AndroidColors) {
     Text("添付メディア ${media.size}件", color = colors.secondary, fontSize = metadataTextSize)
-    val images = media.filter { it.kind == TimelineMediaKind.Image && !it.sensitive }
+    val images = media.filter { it.kind == TimelineMediaKind.Image }
     if (images.isNotEmpty()) ApubImageGrid(images, colors, open = null)
-    media.mapNotNull { it.description?.takeIf(String::isNotBlank) }.forEach {
+    media.filterNot(TimelineMedia::sensitive).mapNotNull { it.description?.takeIf(String::isNotBlank) }.forEach {
         Text(it, color = colors.secondary, fontSize = metadataTextSize)
     }
 }
@@ -246,7 +246,7 @@ internal fun CachedPostMedia(media: List<TimelineMedia>, colors: AndroidColors) 
 @Composable
 internal fun TimelineMediaGroup(
     media: List<TimelineMedia>, colors: AndroidColors, apub: Boolean,
-    showSensitiveToggle: Boolean = true, open: (TimelineMedia) -> Unit,
+    showSensitiveToggle: Boolean = true, open: ((TimelineMedia) -> Unit)?,
 ) {
     if (media.isEmpty()) return
     Column {
@@ -254,7 +254,7 @@ internal fun TimelineMediaGroup(
         while (start < media.size) {
             val first = media[start]
             if (first.kind == TimelineMediaKind.Video) {
-                key(first.key) { TimelineMediaTile(first, colors) { open(first) } }
+                key(first.key) { TimelineMediaTile(first, colors, open?.let { { it(first) } }) }
                 start++
             } else {
                 var end = start + 1
@@ -310,7 +310,7 @@ private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, op
 
 @Composable
 private fun ChannelImageStrip(
-    images: List<TimelineMedia>, colors: AndroidColors, showSensitiveToggle: Boolean, open: (TimelineMedia) -> Unit,
+    images: List<TimelineMedia>, colors: AndroidColors, showSensitiveToggle: Boolean, open: ((TimelineMedia) -> Unit)?,
 ) {
     val decodedRatios = remember(images) { mutableStateMapOf<String, Float>() }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 6.dp)) {
@@ -335,7 +335,8 @@ private fun ChannelImageStrip(
                     { decodedRatios[image.key] = it }
                 } else null,
                 showSensitiveToggle = showSensitiveToggle,
-            ) { open(image) }
+                open = open?.let { { it(image) } },
+            )
         }
         if (single) tile(images.first())
         else LazyRow(Modifier.fillMaxWidth().height(sizes.values.maxOf { it.height }).testTag("channel-image-strip"),
@@ -346,15 +347,16 @@ private fun ChannelImageStrip(
 }
 
 @Composable
-internal fun TimelineMediaTile(media: TimelineMedia, colors: AndroidColors, open: () -> Unit) {
+internal fun TimelineMediaTile(media: TimelineMedia, colors: AndroidColors, open: (() -> Unit)?) {
     val video = media.kind == TimelineMediaKind.Video
     if (video && !media.sensitive) {
         Row(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(8.dp))
-            .background(colors.inputSurface).clickable(role = Role.Button, onClick = open)
+            .background(colors.inputSurface)
+            .then(if (open == null) Modifier else Modifier.clickable(role = Role.Button, onClick = open))
             .heightIn(min = AndroidControlSize.target).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             UiGlyph(UiIcon.Play, colors.secondary, AndroidControlSize.inlineIcon)
-            Text("動画を再生", color = colors.foreground, fontSize = 14.sp)
+            Text(if (open == null) media.name else "動画を再生", color = colors.foreground, fontSize = 14.sp)
         }
         return
     }
@@ -417,7 +419,7 @@ private fun MediaFrame(
                 Text("+$more", color = Color.White, fontSize = 24.sp, fontWeight = AndroidWeights.emphasis)
             }
         }
-        if (open != null && media.sensitive && (showSensitiveToggle || !hidden)) {
+        if (media.sensitive && (showSensitiveToggle || !hidden)) {
             UiIconButton(
                 when {
                     !showSensitiveToggle -> UiIcon.Close

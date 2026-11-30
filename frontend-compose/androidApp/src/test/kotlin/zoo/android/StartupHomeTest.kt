@@ -54,7 +54,9 @@ class StartupHomeTest {
         AndroidImageCacheTest.Fixture().use { fixture ->
             fixture.server.enqueue(MockResponse().setBody(Buffer().write(png)))
             fixture.cache().use { cache -> cache.signedImage(fixture.url, "attachment-id:thumbnail") }
-            fixture.cache().use { cache -> assertNotNull(cachedStartupImage("https://zoo.example", cache, media)) }
+            fixture.cache().use { cache ->
+                assertNotNull(cachedHomeImage("https://zoo.example", cache, media))
+            }
             assertEquals(1, fixture.server.requestCount)
         }
     }

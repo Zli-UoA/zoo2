@@ -51,7 +51,7 @@ internal fun ConnectedScreens(
     enableNotifications: () -> Unit,
     background: () -> Unit,
     settingsVersion: Int = 0,
-    startupHome: StartupHome? = null,
+    startupHome: SavedHome? = null,
     homeScroll: HomeScrollState,
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},

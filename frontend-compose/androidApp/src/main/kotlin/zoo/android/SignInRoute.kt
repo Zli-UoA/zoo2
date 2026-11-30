@@ -22,16 +22,16 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import zoo.array
 import zoo.rows
 import zoo.startupHomeAttachmentRows
 import zoo.Row
-import zoo.present
-import zoo.flag
 import zoo.HomeTimeline
-import zoo.StartupHome
+import zoo.SavedHome
 import zoo.nested
 import zoo.text
 import zoo.android.ui.*
@@ -41,7 +41,12 @@ internal fun SignInRoute(
     dark: Boolean,
     language: String,
     restoring: Boolean,
-    startupHome: StartupHome?,
+    startupHome: SavedHome?,
+    selectedPage: TopPage,
+    selectPage: (TopPage) -> Unit,
+    channelId: String?,
+    openChannel: (String) -> Unit,
+    closeChannel: () -> Unit,
     error: String,
     homeScroll: HomeScrollState,
     startupAccount: ShareAccount?,
@@ -73,7 +78,7 @@ internal fun SignInRoute(
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var loginJob by remember { mutableStateOf<Job?>(null) }
-    BackHandler(editing && !busy && !restoring) { editing = false }
+    BackHandler(editing && !busy) { editing = false }
     val submit = {
         if (!busy && !restoring) {
             val allowPortalAttempt = signInError == wifiSignInMessage
@@ -120,14 +125,37 @@ internal fun SignInRoute(
     DisposableEffect(images) { onDispose { images?.close() } }
     val loadCachedImage = remember(images, startupAccount) {
         val load: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap? = { media ->
-            if (images == null || startupAccount == null) null else cachedStartupImage(startupAccount.server, images, media)
+            if (images == null || startupAccount == null) null
+            else cachedHomeImage(startupAccount.server, images, media)
         }
         load
     }
     val dictionary = remember(context, language) {
         runCatching { readAndroidDictionary(context, language) }.getOrDefault(zoo.obj())
     }
-    AndroidShell(null, dark, {}, language) { colors ->
+    val channelCache = remember(context, startupAccount) {
+        startupAccount?.let { AndroidChannelCache(context, it) }
+    }
+    val cachedChannels by key(channelCache) {
+        produceState<CachedChannelList?>(null) {
+            value = withContext(Dispatchers.IO) { channelCache?.channels() }
+        }
+    }
+    val cachedNotifications by key(channelCache, language) {
+        produceState(emptyList<InboxItem>(), dictionary) {
+            value = withContext(Dispatchers.IO) {
+                channelCache?.notifications(language) { key, args ->
+                    translateDictionary(dictionary, language, key, args)
+                }.orEmpty()
+            }
+        }
+    }
+    StartupNavigation(
+        page = selectedPage.takeUnless { (editing && !busy) || channelId != null },
+        dark = dark, language = language,
+        onSelect = selectPage,
+        label = { key, args -> translateDictionary(dictionary, language, key, args.toMap()) },
+    ) { colors ->
         val restoreAction: @Composable () -> Unit = {
             if (cancellingRestore) Text("認証情報の保存が終わるまでお待ちください", color = colors.secondary)
             else if (showCancelRestore || editing) TextAction("自動ログインを中止", colors, icon = UiIcon.Close,
@@ -148,72 +176,94 @@ internal fun SignInRoute(
                 if (restoring) restoreAction()
             }
         } else {
-            val posts = remember(startupHome, startupAccount) {
-                startupHome?.posts.orEmpty().map { entry ->
-                    val post = entry.nested("post").ifEmpty { entry }
-                    val id = post.text("id")
-                    TimelineItem(
-                        id = id,
-                        author = post.text("display_name").ifBlank { post.text("user_name") },
-                        body = post.text("content"),
-                        time = "",
-                        entryKey = HomeTimeline.key(entry).ifBlank { id },
-                        media = startupPostMedia(startupAccount?.server.orEmpty(), entry),
-                        repostedBy = post.text("reposted_by").ifBlank { post.text("reposter_actor") }.ifBlank { null },
-                    )
-                }.distinctBy(TimelineItem::entryKey)
-            }
-            val startupTimeline = startupHome?.timeline
-            val accountKey = startupAccount?.let { (base, userId) -> accountCacheDirectory(context, base, userId).name }
-            val scroll = remember(homeScroll, accountKey, startupTimeline) {
-                if (accountKey == null || startupTimeline == null) null else homeScroll.open(accountKey, startupTimeline)
-            }
-            CompositionLocalProvider(
-                LocalTimelineImage provides loadCachedImage,
-                LocalAndroidTranslation provides { key, args -> translateDictionary(dictionary, language, key, args.toMap()) },
-            ) {
-                HomePage(
-                    AndroidScreen.Home(posts, startupHome?.timeline, showingSavedHead = posts.isNotEmpty()),
-                    colors,
-                    dispatch = {},
-                    readOnly = true,
-                    scroll = scroll ?: rememberLazyListState(),
-                    sessionActions = if (restoring && !showCancelRestore && !cancellingRestore) null else {
-                        {
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                                horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-                                if (restoring) {
-                                    restoreAction()
-                                } else if (busy) {
-                                    TextAction("キャンセル", colors, icon = UiIcon.Close, style = TextActionStyle.Plain) { loginJob?.cancel() }
-                                } else {
-                                    (signInError.ifBlank { error }).takeIf(String::isNotEmpty)?.let {
-                                        Text(it, color = colors.foreground)
-                                    }
-                                    retry?.let { retryRestore ->
-                                        TextAction("再試行", colors, icon = UiIcon.Refresh) {
-                                            signInError = ""
-                                            signInDiagnostics = ""
-                                            showDiagnostics = false
-                                            retryRestore()
-                                        }
-                                    }
-                                    TextAction(
-                                        if (client.isBlank()) "接続先を設定" else if (signInError == wifiSignInMessage) "それでも試す" else "ログイン",
-                                        colors, icon = if (client.isBlank()) UiIcon.Settings else UiIcon.SignIn,
-                                        style = if (retry == null) TextActionStyle.Primary else TextActionStyle.Plain,
-                                    ) { if (client.isBlank()) editing = true else submit() }
-                                    if (client.isNotBlank()) {
-                                        TextAction("接続先の設定", colors, icon = UiIcon.Settings, style = TextActionStyle.Plain) { editing = true }
-                                    }
-                                    if (diagnostics.isNotBlank()) {
-                                        TextAction("診断ログを見る", colors, icon = UiIcon.Document, style = TextActionStyle.Plain) { showDiagnostics = true }
-                                    }
+            val sessionActions: (@Composable () -> Unit)? = if (restoring && !showCancelRestore && !cancellingRestore) null else {
+                {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                        if (restoring) {
+                            restoreAction()
+                        } else if (busy) {
+                            TextAction("キャンセル", colors, icon = UiIcon.Close, style = TextActionStyle.Plain) { loginJob?.cancel() }
+                        } else {
+                            (signInError.ifBlank { error }).takeIf(String::isNotEmpty)?.let {
+                                Text(it, color = colors.foreground)
+                            }
+                            retry?.let { retryRestore ->
+                                TextAction("再試行", colors, icon = UiIcon.Refresh) {
+                                    signInError = ""
+                                    signInDiagnostics = ""
+                                    showDiagnostics = false
+                                    retryRestore()
                                 }
                             }
+                            TextAction(
+                                if (client.isBlank()) "接続先を設定" else if (signInError == wifiSignInMessage) "それでも試す" else "ログイン",
+                                colors, icon = if (client.isBlank()) UiIcon.Settings else UiIcon.SignIn,
+                                style = if (retry == null) TextActionStyle.Primary else TextActionStyle.Plain,
+                            ) { if (client.isBlank()) editing = true else submit() }
+                            if (client.isNotBlank()) {
+                                TextAction("接続先の設定", colors, icon = UiIcon.Settings, style = TextActionStyle.Plain) { editing = true }
+                            }
+                            if (diagnostics.isNotBlank()) {
+                                TextAction("診断ログを見る", colors, icon = UiIcon.Document, style = TextActionStyle.Plain) { showDiagnostics = true }
+                            }
                         }
-                    },
+                    }
+                }
+            }
+            if (selectedPage == TopPage.Channels) {
+                key(startupAccount) {
+                    CachedChannels(
+                        startupAccount, channelCache, cachedChannels, channelId, openChannel, closeChannel,
+                        language = language, colors = colors, loadImage = loadCachedImage,
+                        sessionActions = sessionActions,
+                    )
+                }
+            } else if (selectedPage == TopPage.Notifications) {
+                NotificationPage(
+                    cachedNotifications, foreground = false, colors, nextCursor = null,
+                    loadAvatar = { url -> loadCachedImage(TimelineMedia(url, "", TimelineMediaKind.Image, url = url)) },
+                    loadReactions = { emptyList() }, onViewed = {}, onOpen = {}, loadMore = {},
+                    loadFailed = false, retry = {}, respond = { _, _, _ -> }, sessionActions = sessionActions,
                 )
+            } else if (selectedPage != TopPage.Home) {
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                    if (!restoring || selectedPage == TopPage.Settings) sessionActions?.invoke()
+                    else Text(androidLabel("auth.restoringPage", "ログイン後に表示されます"), Modifier.padding(16.dp), color = colors.secondary)
+                }
+            } else {
+                val posts = remember(startupHome, startupAccount) {
+                    startupHome?.posts.orEmpty().map { entry ->
+                        val post = entry.nested("post").ifEmpty { entry }
+                        val id = post.text("id")
+                        TimelineItem(
+                            id = id,
+                            author = post.text("display_name").ifBlank { post.text("user_name") },
+                            body = post.text("content"),
+                            time = "",
+                            entryKey = HomeTimeline.key(entry).ifBlank { id },
+                            media = startupPostMedia(startupAccount?.server.orEmpty(), entry),
+                        repostedBy = post.text("reposted_by").ifBlank { post.text("reposter_actor") }.ifBlank { null },
+                            )
+                    }.distinctBy(TimelineItem::entryKey)
+                }
+                val startupTimeline = startupHome?.timeline
+                val accountKey = startupAccount?.let { (base, userId) -> accountCacheDirectory(context, base, userId).name }
+                val scroll = remember(homeScroll, accountKey, startupTimeline) {
+                    if (accountKey == null || startupTimeline == null) null else homeScroll.open(accountKey, startupTimeline)
+                }
+                CompositionLocalProvider(
+                    LocalTimelineImage provides loadCachedImage,
+                ) {
+                    HomePage(
+                        AndroidScreen.Home(posts, startupHome?.timeline, showingSavedHead = posts.isNotEmpty()),
+                        colors,
+                        dispatch = {},
+                        readOnly = true,
+                        scroll = scroll ?: rememberLazyListState(),
+                        sessionActions = sessionActions,
+                    )
+                }
             }
         }
 
@@ -242,11 +292,52 @@ internal fun SignInRoute(
     }
 }
 
+@Composable
+private fun ColumnScope.CachedChannels(
+    account: ShareAccount?,
+    cache: AndroidChannelCache?,
+    saved: CachedChannelList?,
+    channelId: String?,
+    openChannel: (String) -> Unit,
+    closeChannel: () -> Unit,
+    language: String,
+    colors: AndroidColors,
+    loadImage: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
+    sessionActions: (@Composable () -> Unit)?,
+) {
+    val sections = remember(saved, account, language) {
+        if (account == null) emptyList() else saved?.sections(account.userId, language).orEmpty()
+    }
+    if (channelId == null) {
+        ChannelPage(AndroidScreen.Channels(sections), colors, { action ->
+            if (action is AndroidUiAction.OpenChannel) {
+                openChannel(action.id)
+            }
+        }, readOnly = true, sessionActions = sessionActions)
+    } else {
+        val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }
+        val row = selectedChannel?.let { selected -> saved?.channels?.firstOrNull { it.text("id") == selected.id } }
+        val users = saved?.users.orEmpty()
+        val translate = LocalAndroidTranslation.current
+        val initial = remember(channelId, selectedChannel) {
+            AndroidScreen.Conversation(channelId, selectedChannel?.title.orEmpty(), "", emptyList(), InputState())
+        }
+        val conversation by key(channelId, language) {
+            produceState(initial, cache, row, users) {
+                if (cache != null && row != null) value = withContext(Dispatchers.IO) {
+                    cache.conversation(row, selectedChannel.title, users, language) { translate(it, emptyArray()) }
+                }
+            }
+        }
+        CompositionLocalProvider(LocalTimelineImage provides loadImage) {
+            ConversationPage(conversation, colors, {}, back = closeChannel, readOnly = true)
+        }
+    }
+}
+
 internal fun startupPostMedia(base: String, entry: Row): List<TimelineMedia> {
     val post = entry.nested("post").ifEmpty { entry }
-    val attachments = if (post.text("visibility") == "public" && post.present("channel_id"))
-        startupHomeAttachmentRows(entry).filterNot { it.flag("is_sensitive") }
-    else emptyList()
+    val attachments = startupHomeAttachmentRows(entry)
     val remaining = attachments.mapNotNull(::timelineAttachmentMedia).toMutableList()
     // Home publishes the original images and their channel attachments in upload order.
     // Match their shared metadata before associating a description with an attachment.

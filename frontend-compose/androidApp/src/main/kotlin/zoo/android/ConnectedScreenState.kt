@@ -19,11 +19,29 @@ import zoo.*
 import zoo.android.ui.*
 import zoo.phone.PhoneController
 
+internal fun TopPage.path(search: GlobalSearchController? = null): String = when (this) {
+    TopPage.Home -> "/home"
+    TopPage.Channels -> "/"
+    TopPage.Search -> globalSearchPath(search?.query.orEmpty(), search?.type ?: GlobalSearchType.All, search?.filters ?: GlobalSearchFilters())
+    TopPage.Notifications -> "/notifications"
+    TopPage.Bubble -> "/bubble"
+    TopPage.Settings -> "/settings"
+}
+
+internal fun topPage(path: String): TopPage = when (path.substringBefore('?').substringBefore('#')) {
+    "/home" -> TopPage.Home
+    "/search" -> TopPage.Search
+    "/notifications" -> TopPage.Notifications
+    "/bubble" -> TopPage.Bubble
+    "/settings" -> TopPage.Settings
+    else -> TopPage.Channels
+}
+
 internal class ConnectedScreenState(
     private val app: Session,
     private val platform: AndroidPlatform,
     private val phone: PhoneController,
-    startupHome: StartupHome? = null,
+    startupHome: SavedHome? = null,
 ) {
     val home = HomeTimeline(app, app.scope, startupHome = startupHome)
     private var homeNeedsLiveRefresh = false
@@ -1163,15 +1181,7 @@ internal class ConnectedScreenState(
             is AndroidUiAction.Navigate -> {
                 overlay = null
                 if (action.page == TopPage.Search) searchText = app.globalSearch.query
-                platform.navigate(when (action.page) {
-                    TopPage.Home -> "/home"
-                    TopPage.Channels -> "/"
-                    // The tab reopens the last words and kind; returning keeps the loaded results.
-                    TopPage.Search -> globalSearchPath(app.globalSearch.query, app.globalSearch.type, app.globalSearch.filters)
-                    TopPage.Notifications -> "/notifications"
-                    TopPage.Bubble -> "/bubble"
-                    TopPage.Settings -> "/settings"
-                })
+                platform.navigate(action.page.path(app.globalSearch))
             }
             is AndroidUiAction.OpenChannel -> { overlay = null; platform.navigate("/channels/${action.id.encodeURLParameter()}") }
             is AndroidUiAction.OpenChannelSettings -> if (action.id == channelId) overlay = "channel-settings"
