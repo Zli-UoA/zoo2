@@ -23,8 +23,9 @@ internal class ConnectedScreenState(
     private val app: Session,
     private val platform: AndroidPlatform,
     private val phone: PhoneController,
+    startupHome: StartupHome? = null,
 ) {
-    val home = HomeTimeline(app, app.scope)
+    val home = HomeTimeline(app, app.scope, startupHome = startupHome)
     private var homeNeedsLiveRefresh = false
 
     fun homeInvalidated() {

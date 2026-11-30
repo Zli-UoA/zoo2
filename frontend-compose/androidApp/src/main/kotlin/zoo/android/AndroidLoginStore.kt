@@ -36,7 +36,7 @@ internal class AndroidLoginStore(
         if (expected != null) {
             val current = load()
             if (current == null || current.connection != expected.connection ||
-                current.refreshToken != expected.refreshToken
+                current.refreshToken != expected.refreshToken || current.userId != expected.userId
             ) throw LoginFailure("保存した認証情報が変更されました。自動ログインを再試行してください")
         }
         ++generation

@@ -169,7 +169,7 @@ internal data class ChannelSection(val label: String, val channels: List<Channel
 internal sealed interface AndroidScreen {
     data class Home(
         val posts: List<TimelineItem>, val timeline: String? = null, val loadOlder: Boolean = false,
-        val loadFailed: Boolean = false, val loading: Boolean = false, val online: Boolean = true, val showingSavedHead: Boolean = false,
+        val loadFailed: Boolean = false, val online: Boolean = true, val showingSavedHead: Boolean = false,
     ) : AndroidScreen
     data class Channels(val sections: List<ChannelSection>) : AndroidScreen
     data class Notifications(val items: List<InboxItem>, val nextCursor: String? = null, val loadFailed: Boolean = false, val appendFailed: Boolean = false) : AndroidScreen
@@ -348,6 +348,7 @@ internal fun AndroidScreens(
     loadNotificationAvatar: suspend (String) -> ImageBitmap? = { null },
     loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji> = { emptyList() },
     pageState: SaveableStateHolder = rememberSaveableStateHolder(),
+    homeScroll: Pair<String, LazyListState>? = null,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -381,7 +382,7 @@ internal fun AndroidScreens(
             pageState.SaveableStateProvider(visibleScreen.routeKey()) {
                 RenderAndroidScreen(visibleScreen, dark, foreground && visibleScreen == screen,
                     dispatch, language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
-                    showLoadingDetail && visibleScreen.routeKey() == waitingRoute, photo)
+                    showLoadingDetail && visibleScreen.routeKey() == waitingRoute, homeScroll, photo)
             }
         }
         if (interaction.reducedMotion) render(screen) else AnimatedContent(
@@ -443,6 +444,7 @@ private fun RenderAndroidScreen(
     loadNotificationAvatar: suspend (String) -> ImageBitmap?,
     loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji>,
     showLoadingDetail: Boolean,
+    homeScroll: Pair<String, LazyListState>?,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val top = when (screen) {
@@ -460,7 +462,7 @@ private fun RenderAndroidScreen(
     AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language,
         tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call) { colors ->
         when (screen) {
-            is AndroidScreen.Home -> HomePage(screen, colors, dispatch)
+            is AndroidScreen.Home -> HomePage(screen, colors, dispatch, scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState())
             is AndroidScreen.Channels -> ChannelPage(screen, colors, dispatch)
             is AndroidScreen.Notifications -> NotificationPage(screen.items, foreground, colors,
                 nextCursor = screen.nextCursor, loadAvatar = loadNotificationAvatar, loadReactions = loadNotificationReactions,
@@ -617,16 +619,23 @@ private fun RenderAndroidScreen(
 }
 
 @Composable
-private fun HomePage(screen: AndroidScreen.Home, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
+internal fun HomePage(
+    screen: AndroidScreen.Home,
+    colors: AndroidColors,
+    dispatch: (AndroidUiAction) -> Unit,
+    readOnly: Boolean = false,
+    sessionActions: (@Composable () -> Unit)? = null,
+    scroll: LazyListState = rememberLazyListState(),
+) {
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), header = {
         Column(Modifier.background(colors.background)) {
             PageHeader(androidLabel("home.title", "ホーム"), colors) {
-                UiIconButton(UiIcon.Search, "ユーザーを検索", colors.foreground,
+                if (!readOnly) UiIconButton(UiIcon.Search, "ユーザーを検索", colors.foreground,
                     { dispatch(AndroidUiAction.OpenSetting("people")) })
             }
             if (screen.timeline != null) Row(Modifier.fillMaxWidth().selectableGroup()) {
                 for ((id, title) in listOf("home" to "ホーム", "local" to "ローカル", "social" to "ソーシャル")) {
-                    ScopeTab(androidLabel("home.timelineLabels.$id", title), id == screen.timeline, colors, Modifier.weight(1f)) { dispatch(AndroidUiAction.SelectTimeline(id)) }
+                    ScopeTab(androidLabel("home.timelineLabels.$id", title), id == screen.timeline, colors, Modifier.weight(1f), enabled = !readOnly) { dispatch(AndroidUiAction.SelectTimeline(id)) }
                 }
             }
         }
@@ -637,22 +646,28 @@ private fun HomePage(screen: AndroidScreen.Home, colors: AndroidColors, dispatch
                 topContentPadding = headerHeight,
                 headerOverlayHeight = if (headerVisible) headerHeight else 0.dp,
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
-                header = if (screen.posts.isNotEmpty() && screen.loadFailed && screen.online) {
-                    { TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) } }
-                } else if (screen.showingSavedHead) {
-                    { Text("前回の表示", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.secondary, fontSize = 12.sp) }
-                } else null,
+                readOnly = readOnly,
+                scroll = if (screen.posts.isEmpty()) rememberLazyListState() else scroll,
+                header = {
+                    Column {
+                        sessionActions?.invoke()
+                        if (screen.posts.isNotEmpty() && screen.loadFailed && screen.online) {
+                            TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
+                        } else if (screen.showingSavedHead) {
+                            Text("前回の表示", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.secondary, fontSize = 12.sp)
+                        }
+                    }
+                },
             )
-            if (screen.posts.isEmpty()) {
+            if (!readOnly && screen.posts.isEmpty()) {
                 Column(Modifier.align(Alignment.Center).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     when {
                         !screen.online -> Text(androidLabel("offline.bannerTitle", "オフラインです"), color = colors.secondary)
-                        screen.loading -> CircularProgressIndicator(color = colors.accent)
                         screen.loadFailed -> TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
                     }
                 }
             }
-            Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
+            if (!readOnly) Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
                 UiIconButton(UiIcon.Create, "新しい投稿", Color.Black,
                     action = { dispatch(AndroidUiAction.ComposePost) }, fill = colors.accent)
             }
@@ -1189,6 +1204,7 @@ private fun FollowHistoryDuringIme(
 private fun Timeline(
     entries: List<TimelineItem>, colors: AndroidColors, modifier: Modifier,
     dispatch: (AndroidUiAction) -> Unit, posts: Boolean = false,
+    readOnly: Boolean = false,
     swipeReply: Boolean = false,
     allowThreads: Boolean = false,
     loadOlder: (() -> Unit)? = null,
@@ -1213,7 +1229,8 @@ private fun Timeline(
         if (tailVisible) requestOlder?.invoke()
     }
     if (onViewport != null) {
-        val visibleIds = visibleItems.mapNotNull { it.key as? String }
+        val entryKeys = remember(entries) { entries.mapTo(HashSet(), TimelineItem::entryKey) }
+        val visibleIds = visibleItems.mapNotNull { (it.key as? String)?.takeIf(entryKeys::contains) }
         val atTop = !scroll.canScrollBackward
         val callback by rememberUpdatedState(onViewport)
         LaunchedEffect(visibleIds, atTop) {
@@ -1225,7 +1242,7 @@ private fun Timeline(
     }
     WithHeaderBringIntoView(headerOverlayHeight) { inheritedBringIntoView ->
         LazyColumn(modifier, state = scroll, contentPadding = PaddingValues(top = topContentPadding)) {
-            if (header != null) item { header() }
+            if (header != null) item(key = "timeline-header") { header() }
             items(entries, key = { it.entryKey }) { entry ->
                 CompositionLocalProvider(LocalBringIntoViewSpec provides inheritedBringIntoView) {
                     val continuesGroup = allowThreads && entry.continuesGroup
@@ -1254,7 +1271,7 @@ private fun Timeline(
                                 val stripe = if (entry.mentionsCurrentUser) colors.messageMention else colors.messageTarget.copy(alpha = focus)
                                 drawRect(stripe, topLeft = Offset(start, 0f), size = Size(accentWidth, size.height))
                             } else Modifier)
-                            .then(if (!confirmed) Modifier else if (posts) Modifier.combinedClickable(
+                            .then(if (readOnly || !confirmed) Modifier else if (posts) Modifier.combinedClickable(
                                 onClick = { dispatch(AndroidUiAction.OpenPost(entry.id)) },
                                 onLongClick = { menuId = entry.id },
                             ) else conversationGestures(
@@ -1315,7 +1332,7 @@ private fun Timeline(
                                 }
                                 if (!entry.richContent.hidesBody && entry.body.isNotBlank()) {
                                     EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji,
-                                        mentionColors = colors, allowedMentions = entry.allowedMentions)
+                                        links = !readOnly, mentionColors = colors, allowedMentions = entry.allowedMentions)
                                 }
                                 EntryBlocks(entry.richContent.blocks, colors, entryTextSize, entry.emoji)
                                 entry.attachments.forEach { (id, name) ->
@@ -1325,7 +1342,9 @@ private fun Timeline(
                                         download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
                                     )
                                 }
-                                TimelineMediaGroup(entry.media, colors, apub = posts) { media ->
+                                if (readOnly && entry.media.isNotEmpty()) {
+                                    CachedPostMedia(entry.media, colors)
+                                } else TimelineMediaGroup(entry.media, colors, apub = posts) { media ->
                                     if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, media.key))
                                 }
                                 entry.quote?.let { quote ->
@@ -1351,7 +1370,7 @@ private fun Timeline(
                                 if (entry.reactions.isNotEmpty()) {
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
                                 }
-                                if (posts) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id })
+                                if (posts && !readOnly) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id })
                                 entry.operationStatus.forEach { (operation, status) ->
                                     val name = when (operation) {
                                         EntryOperation.React -> "リアクション"

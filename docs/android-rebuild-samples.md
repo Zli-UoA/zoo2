@@ -76,6 +76,7 @@
 | ホームのリアクション・選択済み | [ライト](images/android-design/rebuild/reaction-home-light-after.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-after.png) |
 | ホームのリアクション・既存 | [ライト](images/android-design/rebuild/reaction-home-light-before.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-before.png) |
 | ホームのリアクション・追加前 | [ライト](images/android-design/rebuild/reaction-home-light-empty.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-empty.png) |
+| セッション復元中のホーム | [ライト](images/android-design/rebuild/startup-home-light.png) | [ダーク](images/android-design/rebuild/startup-home-dark.png) |
 | オフラインのリアクション | [ライト](images/android-design/rebuild/reaction-offline-light.png) | [ダーク](images/android-design/rebuild/reaction-offline-dark.png) |
 | リノート処理中 | [ライト](images/android-design/rebuild/repost-pending-light.png) | [ダーク](images/android-design/rebuild/repost-pending-dark.png) |
 | 検索条件の選択 | [ライト](images/android-design/rebuild/search-filter-sheet-light.png) | [ダーク](images/android-design/rebuild/search-filter-sheet-dark.png) |

@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -22,6 +23,8 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
@@ -49,6 +52,26 @@ internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageB
     }
     return session.cachedImageBitmap("", signedAttachment = true, cacheKey = "$id:original")
 }
+
+internal suspend fun cachedStartupImage(base: String, cache: AndroidImageCache, media: TimelineMedia): ImageBitmap? =
+    withContext(Dispatchers.IO) {
+        fun decode(bytes: ByteArray) = runCatching {
+            decodeOrientedBitmap(bytes, maxEdge = 1024).asImageBitmap()
+        }.getOrNull()
+        media.attachmentId?.let { id ->
+            for (variant in listOf("thumbnail", "original")) {
+                cache.cachedAttachmentPreview("$id:$variant")?.let(::decode)?.let { return@withContext it }
+            }
+        }
+        val urls = listOfNotNull(media.thumbnailUrl, media.previewUrl ?: media.url)
+        for (url in urls) {
+            val source = normalizedImageSource(base, url)?.toString() ?: continue
+            val bytes = cache.cachedPublicImage(source, limit = 20 * 1024 * 1024) ?: continue
+            val bitmap = decode(bytes)
+            if (bitmap != null) return@withContext bitmap
+        }
+        null
+    }
 
 internal suspend fun timelineImage(
     session: Session,
