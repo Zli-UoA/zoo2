@@ -1,3 +1,6 @@
+-- atlas:txmode none
+
+BEGIN;
 ALTER TABLE apub_remote_posts ADD COLUMN origin_unlisted_at timestamptz;
 
 CREATE FUNCTION apub_quote_conflicts_with_post(p apub_remote_posts, q apub_quote_originals)
@@ -57,10 +60,36 @@ CREATE TRIGGER apub_quote_audience AFTER INSERT OR DELETE OR UPDATE OF actor_id,
 
 -- Reproject both missed origin restrictions and already-hidden matching edits.
 -- The existing post trigger synchronizes recipient ordering and reply totals.
-UPDATE apub_remote_posts p SET audience_hidden=false
-WHERE p.origin_verified AND p.visibility='unlisted'
-  AND p.audience_hidden IS DISTINCT FROM (
-    COALESCE(p.origin_narrowed_at>=p.updated_at,false) OR EXISTS(
-      SELECT 1 FROM apub_quote_originals q WHERE q.id=p.id AND apub_quote_conflicts_with_post(p,q)
-    )
-  );
+COMMIT;
+
+-- Each transaction checks at most 128 post IDs. A restart safely resumes
+-- by rechecking earlier batches; the UPDATE only touches stale projections.
+DO $backfill$
+DECLARE after_id text; batch text[]; stripe integer;
+BEGIN
+  LOOP
+    IF after_id IS NULL THEN
+      SELECT array_agg(id ORDER BY id) INTO batch
+      FROM (SELECT id FROM apub_remote_posts ORDER BY id LIMIT 128) page;
+    ELSE
+      SELECT array_agg(id ORDER BY id) INTO batch
+      FROM (SELECT id FROM apub_remote_posts WHERE id>after_id ORDER BY id LIMIT 128) page;
+    END IF;
+    EXIT WHEN batch IS NULL;
+    PERFORM p.id FROM apub_remote_posts p WHERE p.id=ANY(batch) ORDER BY p.id FOR UPDATE;
+    FOR stripe IN SELECT DISTINCT (hashtextextended(p.parent_id,0) & 1023)::integer
+      FROM apub_remote_posts p WHERE p.id=ANY(batch) AND p.parent_id IS NOT NULL ORDER BY 1
+    LOOP
+      PERFORM pg_advisory_xact_lock(20880,stripe);
+    END LOOP;
+    UPDATE apub_remote_posts p SET audience_hidden=false
+    WHERE p.id=ANY(batch) AND p.origin_verified AND p.visibility='unlisted'
+      AND p.audience_hidden IS DISTINCT FROM (
+        COALESCE(p.origin_narrowed_at>=p.updated_at,false) OR EXISTS(
+          SELECT 1 FROM apub_quote_originals q WHERE q.id=p.id AND apub_quote_conflicts_with_post(p,q)
+        )
+      );
+    after_id:=batch[array_length(batch,1)];
+    COMMIT;
+  END LOOP;
+END $backfill$;

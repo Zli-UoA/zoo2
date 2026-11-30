@@ -209,7 +209,9 @@ pub(super) async fn store_public_note(
     object: &str,
     note: &Value,
 ) -> Result<(), AppError> {
-    store_original(state, user, object, note, false, false).await
+    store_original(state, user, object, note, false, false)
+        .await
+        .map(|_| ())
 }
 
 pub(super) async fn store_quoted_note(
@@ -218,7 +220,9 @@ pub(super) async fn store_quoted_note(
     object: &str,
     note: &Value,
 ) -> Result<(), AppError> {
-    store_original(state, user, object, note, true, false).await
+    store_original(state, user, object, note, true, false)
+        .await
+        .map(|_| ())
 }
 
 pub(super) async fn refresh_unlisted_note(
@@ -226,7 +230,7 @@ pub(super) async fn refresh_unlisted_note(
     user: &str,
     object: &str,
     note: &Value,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     store_original(state, user, object, note, false, true).await
 }
 
@@ -237,7 +241,7 @@ async fn store_original(
     note: &Value,
     allow_followers: bool,
     existing_only: bool,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let (author, visibility, published, updated) =
         validate_original(note, object, allow_followers)?;
     let actor = remote_actor(state, Some(user), &author, false).await?;
@@ -259,7 +263,7 @@ async fn store_original(
     if existing_only {
         note_identity::lock(&mut tx, object).await?;
         if query(&mut tx, "SELECT '{}'::text FROM apub_remote_posts WHERE id=$1 AND actor_id=$2 AND origin_verified AND visibility IN ('public','unlisted') AND deleted_at IS NULL", &[object, &author]).await?.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
     }
     if visibility == "followers" {
@@ -277,7 +281,9 @@ async fn store_original(
         .unwrap_or_default();
     let prefix = format!("{}/api/activitypub/notes/", base_url()?);
     let parent = inbox::note_parent(note, &prefix).unwrap_or("");
+    let stored;
     if visibility == "followers" {
+        stored = true;
         note_identity::lock(&mut tx, object).await?;
         // No Inbox row or delivery is changed by a private fetch. Equal timestamps
         // only grant access when the signer received the exact cached payload.
@@ -357,7 +363,8 @@ async fn store_original(
                 OR (EXCLUDED.visibility='unlisted' AND apub_remote_posts.origin_unlisted_at=EXCLUDED.updated_at))
             RETURNING '{}'::text
         "#, &[object, &author, &content, visibility, &published, &updated, &emojis, &media_json, &quote, parent, &incoming_media]).await?;
-        if !saved.is_empty() {
+        stored = !saved.is_empty();
+        if stored {
             // The origin also establishes ownership of this id. Replace any
             // conflicting observation without scanning its grants.
             toasty::sql::statement(
@@ -391,7 +398,7 @@ async fn store_original(
         }
     }
     tx.commit().await?;
-    Ok(())
+    Ok(stored)
 }
 
 fn same_media(stored: &[Value], incoming: &[Value]) -> bool {
@@ -441,7 +448,8 @@ fn validate_original(
     object: &str,
     allow_followers: bool,
 ) -> Result<(String, &'static str, jiff::Timestamp, jiff::Timestamp), AppError> {
-    let author = string(note, "attributedTo")?;
+    let author = inbox::object_id(&note["attributedTo"])
+        .ok_or_else(|| AppError::BadRequest("Missing or invalid attributedTo".into()))?;
     if note["id"] != object || note["type"] != "Note" || !same_origin(object, author) {
         return Err(AppError::BadRequest(
             "Announced Note identity mismatch".into(),

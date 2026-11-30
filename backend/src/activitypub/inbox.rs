@@ -64,7 +64,7 @@ pub(super) async fn verify_and_store_actor(
     }
     Ok(())
 }
-fn object_id(v: &Value) -> Option<&str> {
+pub(super) fn object_id(v: &Value) -> Option<&str> {
     v.as_str().or_else(|| v["id"].as_str())
 }
 pub(super) fn note_parent<'a>(note: &'a Value, local_note_prefix: &str) -> Option<&'a str> {

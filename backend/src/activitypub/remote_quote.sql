@@ -18,7 +18,8 @@ FROM (
       ORDER BY f.user_id,f.actor_id,f.direction LIMIT 1
     )
     AND NOT EXISTS(SELECT 1 FROM apub_remote_posts p WHERE p.id=q.id AND (
-      (p.actor_id<>q.actor_id AND p.origin_verified) OR (p.actor_id=q.actor_id AND (
+      (p.origin_verified AND (p.actor_id<>q.actor_id
+        OR (NOT p.audience_hidden AND p.deleted_at IS NULL AND p.visibility IN ('public','unlisted')))) OR (p.actor_id=q.actor_id AND (
         p.deleted_at IS NOT NULL OR p.updated_at>q.updated_at OR
         (p.updated_at=q.updated_at AND p.visibility='followers' AND q.observed_audience IS NULL AND (
           (p.content,p.published,p.parent_id,p.emojis) IS DISTINCT FROM (q.content,q.published,q.parent_id,q.emojis) OR

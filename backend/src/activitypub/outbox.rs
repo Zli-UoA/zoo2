@@ -95,10 +95,10 @@ async fn cached_visible_notes(state: &AppState, ids: &str) -> Result<Vec<Value>,
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let posts = query(&mut tx, "
-        SELECT json_build_object('id',p.id,'actor',p.actor_id,'updated_at',p.updated_at)::text
+        SELECT json_build_object('id',p.id,'actor',p.actor_id,'row_version',p.row_version)::text
         FROM jsonb_array_elements_text($1::jsonb) WITH ORDINALITY ids(id,position)
         CROSS JOIN LATERAL (
-            SELECT * FROM apub_remote_posts p WHERE p.id=ids.id AND p.origin_verified
+            SELECT p.*,p.xmin::text AS row_version FROM apub_remote_posts p WHERE p.id=ids.id AND p.origin_verified
                 AND p.visibility IN ('public','unlisted') AND p.deleted_at IS NULL AND NOT p.audience_hidden OFFSET 0
         ) p
         JOIN apub_actors a ON a.id=p.actor_id AND NOT a.blocked ORDER BY ids.position", &[ids]).await?;
@@ -119,18 +119,18 @@ async fn backfill(
         MAX_NOTES / 2
     };
     let pending = cached_pending_notes(state, actor, pending_limit).await?;
+    let public = select_rechecks(public, MAX_NOTES - pending.len());
     let versions = pending
         .iter()
         .chain(&public)
         .filter_map(|post| {
             Some((
                 post["id"].as_str()?.to_owned(),
-                post["updated_at"].as_str()?.to_owned(),
+                post["row_version"].as_str()?.to_owned(),
             ))
         })
         .collect();
 
-    let public = select_rechecks(public, MAX_NOTES - pending.len());
     // Reserve one lane each for recovery and deletion checks. A slow Actor,
     // collection page or batch of new Notes must not stall either lane.
     let crawl_concurrency = 4 - usize::from(!pending.is_empty()) - usize::from(!public.is_empty());
@@ -336,7 +336,7 @@ async fn observe_note(
 ) -> Result<(), AppError> {
     if note["type"] != "Note"
         || note["id"] != id
-        || note["attributedTo"] != actor
+        || inbox::object_id(&note["attributedTo"]) != Some(actor)
         || !same_origin(id, actor)
     {
         return Ok(());
@@ -361,11 +361,11 @@ async fn observe_note(
         return Ok(());
     }
     let result = if unlisted {
-        let result = reposts::refresh_unlisted_note(state, user, id, note).await;
-        if result.is_ok() {
-            return Ok(());
+        match reposts::refresh_unlisted_note(state, user, id, note).await {
+            Ok(true) => return Ok(()),
+            Ok(false) => Ok(()),
+            Err(error) => Err(error),
         }
-        result
     } else {
         Ok(())
     };
@@ -407,7 +407,7 @@ async fn cached_pending_notes(
         .chain(std::iter::once(start))
     {
         posts = query(&mut tx,
-            "SELECT json_build_object('id',id,'actor',actor_id,'updated_at',updated_at,'pending_at',origin_unlisted_at)::text
+            "SELECT json_build_object('id',id,'actor',actor_id,'row_version',xmin::text,'pending_at',origin_unlisted_at)::text
              FROM apub_remote_posts
              WHERE actor_id=$1 AND origin_verified AND deleted_at IS NULL AND audience_hidden
                AND (origin_narrowed_at IS NULL OR origin_narrowed_at<origin_unlisted_at)
@@ -445,7 +445,7 @@ async fn cached_public_notes(state: &AppState, actor: &str) -> Result<Vec<Value>
     let mut tx = db.transaction().await?;
     let posts = query(
         &mut tx,
-        "SELECT json_build_object('id',id,'actor',actor_id,'updated_at',updated_at)::text FROM apub_remote_posts
+        "SELECT json_build_object('id',id,'actor',actor_id,'row_version',xmin::text)::text FROM apub_remote_posts
          WHERE actor_id=$1 AND origin_verified AND visibility='public' AND deleted_at IS NULL AND NOT audience_hidden
          ORDER BY published DESC,id DESC LIMIT $2::integer",
         &[actor, &MAX_NOTES.to_string()],
@@ -459,7 +459,7 @@ async fn recheck_cached(state: &AppState, user: &str, posts: &[Value], concurren
     stream::iter(posts.iter().filter_map(|post| {
         let id = post["id"].as_str()?;
         let actor = post["actor"].as_str()?;
-        let version = post["updated_at"].as_str()?;
+        let version = post["row_version"].as_str()?;
         same_origin(id, actor).then_some((id, actor, version, post["pending_at"].as_str()))
     }))
     .for_each_concurrent(concurrency, |(id, actor, version, pending_at)| async move {
@@ -491,7 +491,7 @@ async fn retire_cached(
         WITH retired AS (
           UPDATE apub_remote_posts SET deleted_at=now()
           WHERE id=$1 AND actor_id=$2 AND origin_verified AND visibility IN ('public','unlisted') AND deleted_at IS NULL
-            AND updated_at=$3::timestamptz
+            AND xmin::text=$3
           RETURNING id,actor_id
         )
         INSERT INTO apub_remote_tombstones(id,actor_id)
@@ -520,10 +520,27 @@ mod tests {
         toasty::sql::statement("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,origin_verified) VALUES($1,$2,'history','public','2026-01-01','2026-01-02',true)")
             .bind(id.as_str()).bind(actor.as_str()).exec(&mut db).await?;
         let state = AppState::new(db, config);
-        retire_cached(&state, &actor, &id, "2026-01-01T00:00:00Z").await?;
-        assert_eq!(cached_public_notes(&state, &actor).await?.len(), 1);
-        retire_cached(&state, &actor, &id, "2026-01-02T00:00:00Z").await?;
-        assert!(cached_public_notes(&state, &actor).await?.is_empty());
+        let version = cached_public_notes(&state, &actor).await?[0]["row_version"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut writer = state.db.clone();
+        toasty::sql::statement(
+            "UPDATE apub_remote_posts SET content='edited',visibility='unlisted' WHERE id=$1",
+        )
+        .bind(id.as_str())
+        .exec(&mut writer)
+        .await?;
+        retire_cached(&state, &actor, &id, &version).await?;
+        let visible = cached_visible_notes(&state, &json!([id]).to_string()).await?;
+        assert_eq!(visible.len(), 1);
+        let current = string(&visible[0], "row_version")?;
+        retire_cached(&state, &actor, &id, current).await?;
+        assert!(
+            cached_visible_notes(&state, &json!([id]).to_string())
+                .await?
+                .is_empty()
+        );
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
         one(
@@ -587,6 +604,7 @@ mod tests {
             .bind(id.as_str()).exec(&mut db).await?;
         let state = AppState::new(db.clone(), config);
         let mut note = json!({"id":id,"type":"Note","attributedTo":actor,"published":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z","cc":[PUBLIC],"content":"unlisted version"});
+        note["attributedTo"] = json!({"id":actor});
         note["updated"] = json!("2026-01-03T00:00:00Z");
         let mut oversized = note.clone();
         oversized["content"] = json!("x".repeat(129 * 1024));

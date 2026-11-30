@@ -39,3 +39,28 @@ CREATE TRIGGER apub_post_public_counts_update AFTER UPDATE ON apub_remote_posts
   FOR EACH STATEMENT EXECUTE FUNCTION apub_count_public_reply_changes();
 CREATE TRIGGER apub_post_public_counts_delete AFTER DELETE ON apub_remote_posts
   REFERENCING OLD TABLE AS old_posts FOR EACH STATEMENT EXECUTE FUNCTION apub_count_public_reply_changes();
+
+DROP TRIGGER apub_post_audience ON apub_remote_posts;
+CREATE OR REPLACE FUNCTION apub_project_post_audience() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='UPDATE' AND NEW.updated_at>OLD.updated_at AND NEW.updated_at>NEW.origin_narrowed_at THEN
+    NEW.origin_narrowed_at:=NULL;
+  END IF;
+  NEW.audience_hidden:=NEW.origin_verified AND NEW.visibility='public' AND (
+    COALESCE(NEW.origin_narrowed_at>=NEW.updated_at,false) OR EXISTS(
+      SELECT 1 FROM apub_quote_originals q WHERE q.id=NEW.id AND q.actor_id=NEW.actor_id
+        AND (q.updated_at>NEW.updated_at OR (q.updated_at=NEW.updated_at AND NOT q.superseded_by_public))
+    )
+  );
+  RETURN NEW;
+END $$;
+CREATE TRIGGER apub_post_audience BEFORE INSERT OR UPDATE OF origin_verified,visibility,updated_at,origin_narrowed_at,audience_hidden,actor_id
+  ON apub_remote_posts FOR EACH ROW EXECUTE FUNCTION apub_project_post_audience();
+
+DROP TRIGGER apub_post_recipient_order ON apub_remote_posts;
+CREATE TRIGGER apub_post_recipient_order AFTER UPDATE ON apub_remote_posts FOR EACH ROW
+  WHEN ((OLD.actor_id,OLD.published,OLD.parent_id,OLD.deleted_at IS NOT NULL,OLD.audience_hidden,OLD.origin_verified,OLD.visibility)
+    IS DISTINCT FROM (NEW.actor_id,NEW.published,NEW.parent_id,NEW.deleted_at IS NOT NULL,NEW.audience_hidden,NEW.origin_verified,NEW.visibility))
+  EXECUTE FUNCTION sync_apub_recipient_order();
+
+ALTER TABLE apub_remote_posts DROP COLUMN public_reply_initialized;

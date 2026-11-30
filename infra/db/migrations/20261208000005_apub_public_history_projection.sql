@@ -1,5 +1,8 @@
+-- atlas:txmode none
 
+BEGIN;
 ALTER TABLE apub_remote_posts ADD COLUMN origin_narrowed_at timestamptz;
+ALTER TABLE apub_remote_posts ADD COLUMN public_reply_initialized boolean NOT NULL DEFAULT false;
 ALTER TABLE apub_remote_posts ADD COLUMN audience_hidden boolean NOT NULL DEFAULT false;
 ALTER TABLE apub_remote_recipients ADD COLUMN public_reply boolean NOT NULL DEFAULT false;
 
@@ -16,6 +19,7 @@ BEGIN
   IF TG_OP='UPDATE' AND NEW.updated_at>OLD.updated_at AND NEW.updated_at>NEW.origin_narrowed_at THEN
     NEW.origin_narrowed_at:=NULL;
   END IF;
+  NEW.public_reply_initialized:=true;
   NEW.audience_hidden:=NEW.origin_verified AND NEW.visibility='public' AND (
     COALESCE(NEW.origin_narrowed_at>=NEW.updated_at,false) OR EXISTS(
       SELECT 1 FROM apub_quote_originals q WHERE q.id=NEW.id AND q.actor_id=NEW.actor_id
@@ -24,7 +28,7 @@ BEGIN
   );
   RETURN NEW;
 END $$;
-CREATE TRIGGER apub_post_audience BEFORE INSERT OR UPDATE OF origin_verified,visibility,updated_at,origin_narrowed_at,audience_hidden,actor_id
+CREATE TRIGGER apub_post_audience BEFORE INSERT OR UPDATE
   ON apub_remote_posts FOR EACH ROW EXECUTE FUNCTION apub_project_post_audience();
 
 CREATE FUNCTION apub_sync_quote_audience() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -80,8 +84,8 @@ BEGIN
 END $$;
 DROP TRIGGER apub_post_recipient_order ON apub_remote_posts;
 CREATE TRIGGER apub_post_recipient_order AFTER UPDATE ON apub_remote_posts FOR EACH ROW
-  WHEN ((OLD.actor_id,OLD.published,OLD.parent_id,OLD.deleted_at IS NOT NULL,OLD.audience_hidden,OLD.origin_verified,OLD.visibility)
-    IS DISTINCT FROM (NEW.actor_id,NEW.published,NEW.parent_id,NEW.deleted_at IS NOT NULL,NEW.audience_hidden,NEW.origin_verified,NEW.visibility))
+  WHEN ((OLD.actor_id,OLD.published,OLD.parent_id,OLD.deleted_at IS NOT NULL,OLD.audience_hidden,OLD.origin_verified,OLD.visibility,OLD.public_reply_initialized)
+    IS DISTINCT FROM (NEW.actor_id,NEW.published,NEW.parent_id,NEW.deleted_at IS NOT NULL,NEW.audience_hidden,NEW.origin_verified,NEW.visibility,NEW.public_reply_initialized))
   EXECUTE FUNCTION sync_apub_recipient_order();
 
 CREATE OR REPLACE FUNCTION maintain_apub_reply_counts() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -114,10 +118,10 @@ CREATE TRIGGER apub_reply_counts_change AFTER INSERT OR DELETE OR UPDATE OF user
 CREATE FUNCTION apub_count_public_replies() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE old_parent text; old_actor text; new_parent text; new_actor text; item record; stripe integer;
 BEGIN
-  IF TG_OP<>'INSERT' AND OLD.origin_verified AND OLD.visibility='public' AND OLD.deleted_at IS NULL AND NOT OLD.audience_hidden THEN
+  IF TG_OP<>'INSERT' AND OLD.public_reply_initialized AND OLD.origin_verified AND OLD.visibility='public' AND OLD.deleted_at IS NULL AND NOT OLD.audience_hidden THEN
     old_parent:=OLD.parent_id; old_actor:=OLD.actor_id;
   END IF;
-  IF TG_OP<>'DELETE' AND NEW.origin_verified AND NEW.visibility='public' AND NEW.deleted_at IS NULL AND NOT NEW.audience_hidden THEN
+  IF TG_OP<>'DELETE' AND NEW.public_reply_initialized AND NEW.origin_verified AND NEW.visibility='public' AND NEW.deleted_at IS NULL AND NOT NEW.audience_hidden THEN
     new_parent:=NEW.parent_id; new_actor:=NEW.actor_id;
   END IF;
   IF (old_parent,old_actor) IS NOT DISTINCT FROM (new_parent,new_actor) THEN RETURN NULL; END IF;
@@ -136,19 +140,34 @@ BEGIN
   END LOOP;
   RETURN NULL;
 END $$;
-CREATE TRIGGER apub_post_public_counts AFTER INSERT OR DELETE OR UPDATE OF actor_id,parent_id,deleted_at,origin_verified,visibility,updated_at,audience_hidden,origin_narrowed_at
+CREATE TRIGGER apub_post_public_counts AFTER INSERT OR DELETE OR UPDATE
   ON apub_remote_posts FOR EACH ROW EXECUTE FUNCTION apub_count_public_replies();
+COMMIT;
 
-INSERT INTO apub_public_reply_counts(parent_id,actor_id,n)
-SELECT parent_id,actor_id,count(*) FROM apub_remote_posts
-WHERE parent_id IS NOT NULL AND origin_verified AND visibility='public' AND deleted_at IS NULL
-GROUP BY parent_id,actor_id;
-
-UPDATE apub_remote_recipients r SET public_reply=true
-FROM apub_remote_posts p
-WHERE p.id=r.post_id AND p.origin_verified AND p.visibility='public' AND p.deleted_at IS NULL;
-
-UPDATE apub_remote_posts p SET audience_hidden=true
-FROM apub_quote_originals q
-WHERE p.id=q.id AND p.actor_id=q.actor_id AND p.origin_verified AND p.visibility='public'
-  AND (q.updated_at>p.updated_at OR (q.updated_at=p.updated_at AND NOT q.superseded_by_public));
+-- Each transaction checks at most 128 post IDs. A restart safely resumes
+-- by rechecking earlier batches; the UPDATE only touches stale projections.
+DO $backfill$
+DECLARE after_id text; batch text[]; stripe integer;
+BEGIN
+  LOOP
+    IF after_id IS NULL THEN
+      SELECT array_agg(id ORDER BY id) INTO batch
+      FROM (SELECT id FROM apub_remote_posts ORDER BY id LIMIT 128) page;
+    ELSE
+      SELECT array_agg(id ORDER BY id) INTO batch
+      FROM (SELECT id FROM apub_remote_posts WHERE id>after_id ORDER BY id LIMIT 128) page;
+    END IF;
+    EXIT WHEN batch IS NULL;
+    PERFORM p.id FROM apub_remote_posts p WHERE p.id=ANY(batch) ORDER BY p.id FOR UPDATE;
+    FOR stripe IN SELECT DISTINCT (hashtextextended(p.parent_id,0) & 1023)::integer
+      FROM apub_remote_posts p WHERE p.id=ANY(batch) AND p.parent_id IS NOT NULL ORDER BY 1
+    LOOP
+      PERFORM pg_advisory_xact_lock(20880,stripe);
+    END LOOP;
+    UPDATE apub_remote_posts p SET audience_hidden=false
+    WHERE p.id=ANY(batch) AND p.origin_verified AND p.visibility='public'
+      AND NOT p.public_reply_initialized;
+    after_id:=batch[array_length(batch,1)];
+    COMMIT;
+  END LOOP;
+END $backfill$;

@@ -1,3 +1,6 @@
+-- atlas:txmode none
+
+BEGIN;
 CREATE OR REPLACE FUNCTION apub_project_post_audience() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF TG_OP='UPDATE' AND NEW.updated_at>OLD.updated_at AND NEW.updated_at>NEW.origin_narrowed_at THEN
@@ -26,9 +29,34 @@ BEGIN
   END IF;
   RETURN NULL;
 END $$;
+COMMIT;
 
-UPDATE apub_remote_posts p SET audience_hidden=true
-FROM apub_quote_originals q
-WHERE p.id=q.id AND p.actor_id=q.actor_id AND p.origin_verified AND p.visibility='unlisted'
-  AND NOT p.audience_hidden
-  AND (q.updated_at>p.updated_at OR (q.updated_at=p.updated_at AND NOT q.superseded_by_public));
+-- Each transaction checks at most 128 post IDs. A restart safely resumes
+-- by rechecking earlier batches; the UPDATE only touches stale projections.
+DO $backfill$
+DECLARE after_id text; batch text[]; stripe integer;
+BEGIN
+  LOOP
+    IF after_id IS NULL THEN
+      SELECT array_agg(id ORDER BY id) INTO batch
+      FROM (SELECT id FROM apub_remote_posts ORDER BY id LIMIT 128) page;
+    ELSE
+      SELECT array_agg(id ORDER BY id) INTO batch
+      FROM (SELECT id FROM apub_remote_posts WHERE id>after_id ORDER BY id LIMIT 128) page;
+    END IF;
+    EXIT WHEN batch IS NULL;
+    PERFORM p.id FROM apub_remote_posts p WHERE p.id=ANY(batch) ORDER BY p.id FOR UPDATE;
+    FOR stripe IN SELECT DISTINCT (hashtextextended(p.parent_id,0) & 1023)::integer
+      FROM apub_remote_posts p WHERE p.id=ANY(batch) AND p.parent_id IS NOT NULL ORDER BY 1
+    LOOP
+      PERFORM pg_advisory_xact_lock(20880,stripe);
+    END LOOP;
+    UPDATE apub_remote_posts p SET audience_hidden=true
+    FROM apub_quote_originals q
+    WHERE p.id=ANY(batch) AND p.id=q.id AND p.actor_id=q.actor_id AND p.origin_verified AND p.visibility='unlisted'
+      AND NOT p.audience_hidden
+      AND (q.updated_at>p.updated_at OR (q.updated_at=p.updated_at AND NOT q.superseded_by_public));
+    after_id:=batch[array_length(batch,1)];
+    COMMIT;
+  END LOOP;
+END $backfill$;
