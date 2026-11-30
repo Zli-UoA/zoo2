@@ -1229,7 +1229,8 @@ private fun Timeline(
         if (tailVisible) requestOlder?.invoke()
     }
     if (onViewport != null) {
-        val visibleIds = visibleItems.mapNotNull { it.key as? String }
+        val entryKeys = remember(entries) { entries.mapTo(HashSet(), TimelineItem::entryKey) }
+        val visibleIds = visibleItems.mapNotNull { (it.key as? String)?.takeIf(entryKeys::contains) }
         val atTop = !scroll.canScrollBackward
         val callback by rememberUpdatedState(onViewport)
         LaunchedEffect(visibleIds, atTop) {

@@ -26,6 +26,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import zoo.array
 import zoo.rows
+import zoo.startupHomeAttachmentRows
+import zoo.Row
+import zoo.present
+import zoo.flag
 import zoo.HomeTimeline
 import zoo.StartupHome
 import zoo.nested
@@ -35,6 +39,7 @@ import zoo.android.ui.*
 @Composable
 internal fun SignInRoute(
     dark: Boolean,
+    language: String,
     restoring: Boolean,
     startupHome: StartupHome?,
     error: String,
@@ -119,7 +124,10 @@ internal fun SignInRoute(
         }
         load
     }
-    AndroidShell(null, dark, {}) { colors ->
+    val dictionary = remember(context, language) {
+        runCatching { readAndroidDictionary(context, language) }.getOrDefault(zoo.obj())
+    }
+    AndroidShell(null, dark, {}, language) { colors ->
         val restoreAction: @Composable () -> Unit = {
             if (cancellingRestore) Text("認証情報の保存が終わるまでお待ちください", color = colors.secondary)
             else if (showCancelRestore || editing) TextAction("自動ログインを中止", colors, icon = UiIcon.Close,
@@ -150,11 +158,7 @@ internal fun SignInRoute(
                         body = post.text("content"),
                         time = "",
                         entryKey = HomeTimeline.key(entry).ifBlank { id },
-                        media = post.array("media").rows().mapIndexed { index, row ->
-                            startupAccount?.first?.let { timelinePostMedia(it, row) }
-                                ?: TimelineMedia("saved-media:$index", "", TimelineMediaKind.Image,
-                                    description = row.text("description").ifBlank { null })
-                        }.distinctBy(TimelineMedia::key),
+                        media = startupPostMedia(startupAccount?.first.orEmpty(), entry),
                     )
                 }.distinctBy(TimelineItem::entryKey)
             }
@@ -163,7 +167,10 @@ internal fun SignInRoute(
             val scroll = remember(homeScroll, accountKey, startupTimeline) {
                 if (accountKey == null || startupTimeline == null) null else homeScroll.open(accountKey, startupTimeline)
             }
-            CompositionLocalProvider(LocalTimelineImage provides loadCachedImage) {
+            CompositionLocalProvider(
+                LocalTimelineImage provides loadCachedImage,
+                LocalAndroidTranslation provides { key, args -> translateDictionary(dictionary, language, key, args.toMap()) },
+            ) {
                 HomePage(
                     AndroidScreen.Home(posts, startupHome?.timeline, showingSavedHead = posts.isNotEmpty()),
                     colors,
@@ -232,6 +239,18 @@ internal fun SignInRoute(
             )
         }
     }
+}
+
+internal fun startupPostMedia(base: String, entry: Row): List<TimelineMedia> {
+    val post = entry.nested("post").ifEmpty { entry }
+    val attachments = if (post.text("visibility") == "public" && post.present("channel_id"))
+        startupHomeAttachmentRows(entry).filterNot { it.flag("is_sensitive") }
+    else emptyList()
+    val postMedia = post.array("media").rows().mapIndexed { index, row ->
+        timelinePostMedia(base, row) ?: TimelineMedia("saved-media:$index", "", TimelineMediaKind.Image,
+            description = row.text("description").ifBlank { null })
+    }
+    return selectTimelineMedia(postMedia, attachments.mapNotNull(::timelineAttachmentMedia), attachments.isNotEmpty())
 }
 
 private fun wifiNeedsSignIn(context: Context): Boolean {

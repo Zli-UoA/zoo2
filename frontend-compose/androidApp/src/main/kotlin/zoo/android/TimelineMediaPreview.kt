@@ -55,11 +55,19 @@ internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageB
 
 internal suspend fun cachedStartupImage(base: String, cache: AndroidImageCache, media: TimelineMedia): ImageBitmap? =
     withContext(Dispatchers.IO) {
+        fun decode(bytes: ByteArray) = runCatching {
+            decodeOrientedBitmap(bytes, maxEdge = 1024).asImageBitmap()
+        }.getOrNull()
+        media.attachmentId?.let { id ->
+            for (variant in listOf("thumbnail", "original")) {
+                cache.cachedAttachmentPreview("$id:$variant")?.let(::decode)?.let { return@withContext it }
+            }
+        }
         val urls = listOfNotNull(media.thumbnailUrl, media.previewUrl ?: media.url)
         for (url in urls) {
             val source = normalizedImageSource(base, url)?.toString() ?: continue
             val bytes = cache.cachedPublicImage(source, limit = 20 * 1024 * 1024) ?: continue
-            val bitmap = runCatching { decodeOrientedBitmap(bytes, maxEdge = 1024).asImageBitmap() }.getOrNull()
+            val bitmap = decode(bytes)
             if (bitmap != null) return@withContext bitmap
         }
         null

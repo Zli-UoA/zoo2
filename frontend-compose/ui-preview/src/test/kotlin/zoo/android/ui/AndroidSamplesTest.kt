@@ -1079,6 +1079,12 @@ class AndroidSamplesTest {
             AndroidScreens(AndroidScreen.Profile("はる", "", listOf(post), viewportError = true),
                 false, true, dispatch = { actions.add(it) }, language = "ja") { _, _ -> }
         }
+        ui.mainClock.advanceTimeBy(300)
+        ui.runOnIdle {
+            val viewports = actions.filterIsInstance<AndroidUiAction.ProfileViewport>()
+            check(viewports.isNotEmpty())
+            check(viewports.all { it.ids == listOf("checked-post") })
+        }
         ui.onNodeWithText("確認中の投稿").assertIsDisplayed()
         ui.onNodeWithText("再試行").assertIsDisplayed().performClick()
         ui.runOnIdle { check(actions.count { it == AndroidUiAction.RetryProfileViewport } == 1) }

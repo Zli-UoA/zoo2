@@ -217,7 +217,10 @@ class MainActivity : ComponentActivity() {
     private fun AndroidApp() {
         var active by remember { mutableStateOf<RunningSession?>(null) }
         var loggingOut by remember { mutableStateOf(false) }
-        val dark = isSystemInDarkTheme()
+        val systemDark = isSystemInDarkTheme()
+        val prefs = remember { getSharedPreferences("preferences", MODE_PRIVATE) }
+        val dark = androidDark(androidTheme(prefs), systemDark)
+        val language = androidLanguage(prefs)
         val loginStore = remember { AndroidLoginStore(this) }
         val scope = rememberCoroutineScope()
         var restoring by remember { mutableStateOf(true) }
@@ -261,7 +264,7 @@ class MainActivity : ComponentActivity() {
 
         suspend fun connect(connection: LoginConnection, saved: SavedLogin?, stage: (LoginStage) -> Unit) {
             active = openSession(
-                connection, loginStore, dark, saved, stage,
+                connection, loginStore, systemDark, saved, stage,
                 onExpired = { expiredAuth ->
                     scope.launch {
                         val running = active
@@ -341,7 +344,7 @@ class MainActivity : ComponentActivity() {
         }
         if (current == null) {
             SignInRoute(
-                dark, restoring, startupHome, restoreError,
+                dark, language, restoring, startupHome, restoreError,
                 homeScroll = homeScroll,
                 startupAccount = startupAccount,
                 cancellingRestore = cancellingRestore,
@@ -372,8 +375,8 @@ class MainActivity : ComponentActivity() {
             )
         } else {
             val platform = current.platform
-            LaunchedEffect(platform.env, dark) {
-                platform.systemDark(dark)
+            LaunchedEffect(platform.env, systemDark) {
+                platform.systemDark(systemDark)
                 current.session.update(platform.env)
             }
             DisposableEffect(current) {
@@ -467,7 +470,7 @@ class MainActivity : ComponentActivity() {
     private suspend fun openSession(
         connection: LoginConnection,
         loginStore: AndroidLoginStore,
-        dark: Boolean,
+        systemDark: Boolean,
         saved: SavedLogin?,
         stage: (LoginStage) -> Unit,
         onExpired: (DeviceAuth) -> Unit,
@@ -539,7 +542,7 @@ class MainActivity : ComponentActivity() {
             val platform = AndroidPlatform(
                 this, http, auth, connection.base, me.text("id"), logout, ::chooseFiles, recentPhotos, ::requestRecentPhotos, ::confirmUnbackedKeys, ::saveFile,
             )
-            platform.systemDark(dark)
+            platform.systemDark(systemDark)
             platform.visible(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
             val config = Config(
                 connection.base, "/api/shapes", me.text("id"), me.flag("is_admin"),

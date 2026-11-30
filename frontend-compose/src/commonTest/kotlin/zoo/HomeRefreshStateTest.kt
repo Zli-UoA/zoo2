@@ -11,6 +11,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 
 @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class HomeRefreshStateTest {
@@ -203,6 +204,21 @@ class HomeRefreshStateTest {
             assertFalse(feed.showingSavedHead)
             assertTrue(cache.read("home").isEmpty())
         } finally { feed.close(); http.close() }
+    }
+
+    @Test
+    fun startupCacheReadsOnlyPublicStandalonePostsWithNonSensitiveAttachments() {
+        val public = obj("post" to obj("id" to "public", "visibility" to "public", "channel_id" to "channel"),
+            "display" to obj("attachments" to JsonArray(listOf(obj("id" to "image", "is_sensitive" to false)))))
+        val sensitive = obj("post" to public.nested("post"), "display" to
+            obj("attachments" to JsonArray(listOf(obj("id" to "sensitive", "is_sensitive" to true)))))
+        val reply = obj("post" to public.nested("post"), "display" to obj("parent" to obj("id" to "parent")))
+        val quote = obj("post" to JsonObject(public.nested("post") + ("quote" to obj("post" to obj("id" to "quoted")))))
+        for (excluded in listOf(sensitive, reply, quote)) {
+            val raw = obj("timeline" to "home", "time" to kotlin.time.Clock.System.now().toEpochMilliseconds(),
+                "posts" to JsonArray(listOf(public, excluded))).toString()
+            assertEquals(listOf(public), readStartupHome("home", raw).posts)
+        }
     }
 
     private class TestPlatform : Platform {

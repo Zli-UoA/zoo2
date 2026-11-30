@@ -89,13 +89,28 @@ const val startupHomeCacheKey = "home-startup-v1"
 
 data class StartupHome(val timeline: String, val posts: List<Row>)
 
+fun startupHomeAttachmentRows(entry: Row): List<Row> {
+    val post = entry.nested("post").ifEmpty { entry }
+    return entry.nested("display").ifEmpty { post }.array("attachments").rows()
+}
+
+private fun cacheableStartupHomeEntry(entry: Row): Boolean {
+    val post = entry.nested("post").ifEmpty { entry }
+    val display = entry.nested("display")
+    return post.text("visibility") == "public" && !post.flag("sensitive") &&
+        !post.present("parent_id") && post.nested("parent").isEmpty() && display.nested("parent").isEmpty() &&
+        !post.present("quote") && post.nested("quote").isEmpty() && !post.present("ciphertext") &&
+        post.array("media").rows().none { it.flag("is_sensitive") } &&
+        startupHomeAttachmentRows(entry).none { it.flag("is_sensitive") }
+}
+
 fun readStartupHome(timeline: String, raw: String?): StartupHome {
     val posts = if (raw == null || raw.length > 96_000) emptyList() else {
         val record = runCatching { json.parseToJsonElement(raw).objectOrEmpty() }.getOrNull()
         val savedAt = record?.text("time")?.toLongOrNull()
         val age = savedAt?.let { kotlin.time.Clock.System.now().toEpochMilliseconds() - it }
         if (record != null && record.text("timeline") == timeline && age != null && age in 0..300_000)
-            record.array("posts").rows().take(12)
+            record.array("posts").rows().take(12).takeWhile(::cacheableStartupHomeEntry)
         else emptyList()
     }
     return StartupHome(timeline, posts)
@@ -117,12 +132,7 @@ internal class StartupTimeline(private val platform: Platform) {
         if (version != revision) return@withLock
         // Only keep openly visible, non-sensitive standalone posts. Private embedded content
         // and URLs belonging to quotes or parent posts must never enter this startup cache.
-        val rows = head.take(12).takeWhile { entry ->
-            val post = entry.nested("post").ifEmpty { entry }
-            post.text("visibility") == "public" && !post.flag("sensitive") &&
-                !post.present("parent") && !post.present("quote") && !post.present("ciphertext") &&
-                post.array("media").rows().none { it.flag("is_sensitive") }
-        }
+        val rows = head.take(12).takeWhile(::cacheableStartupHomeEntry)
         val value = obj("timeline" to timeline, "time" to kotlin.time.Clock.System.now().toEpochMilliseconds(),
             "posts" to JsonArray(rows)).toString()
         try {

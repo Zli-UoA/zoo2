@@ -44,6 +44,15 @@ internal fun readSavedHome(context: android.content.Context, login: SavedLogin):
     return readStartupHome(timeline, cache.read(startupHomeCacheKey))
 }
 
+internal fun androidTheme(prefs: android.content.SharedPreferences): String =
+    prefs.getString("theme", "system") ?: "system"
+
+internal fun androidLanguage(prefs: android.content.SharedPreferences): String =
+    prefs.getString("locale", "ja") ?: "ja"
+
+internal fun androidDark(theme: String, systemDark: Boolean): Boolean =
+    theme == "dark" || theme == "system" && systemDark
+
 private fun imageCachePreference(account: String) = "attachment-cache-mib:$account"
 
 internal fun readImageCacheSize(context: android.content.Context, account: String): Int =
@@ -87,15 +96,15 @@ internal class AndroidPlatform(
         navigationCacheLimit = limit
         prefs.edit().putInt("navigation-cache-limit", limit).apply()
     }
-    private val savedTheme = prefs.getString("theme", "system") ?: "system"
+    private val savedTheme = androidTheme(prefs)
     private fun reducedMotion() = android.provider.Settings.Global.getFloat(
         activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
     ) == 0f
 
     var env by mutableStateOf(Environment(path = "/home", touch = true, oidc = true,
         theme = savedTheme,
-        locale = prefs.getString("locale", "ja") ?: "ja",
-        dark = savedTheme == "dark" || savedTheme == "system" && (activity.resources.configuration.uiMode and 48) == 32,
+        locale = androidLanguage(prefs),
+        dark = androidDark(savedTheme, (activity.resources.configuration.uiMode and 48) == 32),
         reducedMotion = reducedMotion(),
         swipeReply = prefs.getBoolean("swipe-reply", true),
         operationHaptics = prefs.getBoolean("operation-haptics", true),
@@ -239,16 +248,7 @@ internal class AndroidPlatform(
     }
 
     override fun translate(key: String, args: Map<String, String>): String {
-        val dictionary =
-            dictionaries.getOrPut(env.locale) {
-                json
-                    .parseToJsonElement(
-                        activity.assets.open("locales/${env.locale}.json").bufferedReader().use {
-                            it.readText()
-                        }
-                    )
-                    .jsonObject
-            }
+        val dictionary = dictionaries.getOrPut(env.locale) { readAndroidDictionary(activity, env.locale) }
         return translateDictionary(dictionary, env.locale, key, args)
     }
 
@@ -300,10 +300,7 @@ internal class AndroidPlatform(
                 env =
                     env.copy(
                         theme = theme,
-                        dark =
-                            theme == "dark" ||
-                                theme == "system" &&
-                                    (activity.resources.configuration.uiMode and 48) == 32,
+                        dark = androidDark(theme, (activity.resources.configuration.uiMode and 48) == 32),
                     )
             }
             name.startsWith("locale:") -> {
