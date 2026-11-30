@@ -1,6 +1,7 @@
 package zoo.android.phone
 
 import android.os.Handler
+import android.os.SystemClock
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -8,11 +9,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -38,6 +39,8 @@ internal class NativeSfuMedia(
     private val event: (String, Row) -> Unit,
     private val ready: () -> Unit,
     private val remoteReady: (String) -> Unit,
+    private val nextRequestId: () -> Int,
+    private val reconnectAfterPull: () -> Unit,
 ) {
     private data class Track(val id: String, val session: String, val name: String, val revision: String)
     private data class Subscription(val track: Track, val mid: String)
@@ -47,7 +50,7 @@ internal class NativeSfuMedia(
     private val subscriptions = mutableMapOf<String, Subscription>()
     private var version = -1L
     private var tracks = emptyMap<String, Track>()
-    private var serial = 0
+    private val backoff = SfuPullBackoff<Track>(SystemClock::elapsedRealtime)
     private var pending: Pair<Int, CompletableDeferred<Row>>? = null
     private var closed = false
     var isActive = false
@@ -102,6 +105,8 @@ internal class NativeSfuMedia(
                     ready()
                     selectRemoteTracks()
                 }
+            } catch (_: PullOutcomeUnknown) {
+                if (!closed) reconnectAfterPull()
             } catch (_: TimeoutCancellationException) {
                 if (!closed) event("failed", obj())
             } catch (cancel: CancellationException) {
@@ -116,6 +121,7 @@ internal class NativeSfuMedia(
         val nextVersion = (data["version"] as? JsonPrimitive)?.longOrNull ?: return
         if (nextVersion < version) return
         val next = (data["tracks"] as? JsonArray) ?: return
+        val changedVersion = nextVersion > version
         version = nextVersion
         tracks = next.mapNotNull { value ->
             val row = value as? JsonObject ?: return@mapNotNull null
@@ -131,6 +137,7 @@ internal class NativeSfuMedia(
         }.associateBy(Track::id)
         if (isActive) selectRemoteTracks()
         subscriptions.keys.retainAll(tracks.keys)
+        backoff.updateTracks(tracks.values.toSet(), changedVersion)
         changed.trySend(Unit)
     }
 
@@ -140,7 +147,7 @@ internal class NativeSfuMedia(
     }
 
     private suspend fun request(op: String, body: Row): Row {
-        val id = ++serial
+        val id = nextRequestId()
         val response = CompletableDeferred<Row>()
         pending = id to response
         try {
@@ -152,6 +159,8 @@ internal class NativeSfuMedia(
             pending = null
         }
     }
+
+    private class PullOutcomeUnknown(cause: Exception) : Exception(cause)
 
     private class RequestFailure(val status: Int?) : Exception("SFU request failed")
 
@@ -171,25 +180,26 @@ internal class NativeSfuMedia(
     }
 
     private suspend fun collectTracks() {
-        var retries = 0
-        var retryVersion = version
         while (true) {
-            if (version != retryVersion) {
-                retryVersion = version
-                retries = 0
-            }
             val missing = tracks.values.filter { subscriptions[it.id]?.track != it }
-            if (missing.isEmpty() || retries > 4) {
-                changed.receive()
-                retries = 0
+            val batch = backoff.nextBatch(missing)
+            if (batch.isEmpty()) {
+                val wait = backoff.nextDelay()
+                if (wait == null) changed.receive()
+                else withTimeoutOrNull(wait) { changed.receive() }
                 continue
             }
             val response = try {
-                request("cf/pull", obj("track_ids" to JsonArray(missing.map { JsonPrimitive(it.id) })))
+                request("cf/pull", obj("track_ids" to JsonArray(batch.map { JsonPrimitive(it.id) })))
+            } catch (timeout: TimeoutCancellationException) {
+                throw PullOutcomeUnknown(timeout)
             } catch (error: RequestFailure) {
-                // A lost response may have created an offer. Retrying it could duplicate subscriptions.
-                if (error.status !in setOf(400, 403, 404)) throw error
-                obj()
+                // An uncertain pull may already have changed the remote SDP.
+                when (error.status) {
+                    400, 403, 404 -> obj()
+                    null, 409, in 500..599 -> throw PullOutcomeUnknown(error)
+                    else -> throw error
+                }
             }
             val subscribed = (response["tracks"] as? JsonArray).orEmpty().mapNotNull { value ->
                 val result = value as? JsonObject ?: return@mapNotNull null
@@ -204,21 +214,17 @@ internal class NativeSfuMedia(
                 awaitPhoneSdp { connection.setLocalDescription(it, answer) }
                 request("cf/answer", obj("answer" to gatheredDescription("answer")))
             }
-            for (track in missing) {
+            for (track in batch) {
                 if (tracks[track.id] != track) continue
-                subscribed[track.name]?.let { subscriptions[track.id] = Subscription(track, it) }
-            }
-            selectRemoteTracks()
-            if (missing.all { it.name in subscribed }) {
-                retries = 0
-            } else if (version == retryVersion) {
-                if (retries < 4) delay(1000L shl retries)
-                retries++
-                if (retries > 4) {
-                    // Discard the notification corresponding to the version already processed.
-                    changed.tryReceive()
+                val mid = subscribed[track.name]
+                if (mid != null) {
+                    subscriptions[track.id] = Subscription(track, mid)
+                    backoff.succeeded(track)
+                } else {
+                    backoff.failed(track)
                 }
             }
+            selectRemoteTracks()
         }
     }
 
@@ -257,6 +263,39 @@ internal class NativeSfuMedia(
         closed = true
         job.cancel()
         connection.dispose()
+    }
+}
+
+/** Tracks are keyed by publication revision so a fresh publication can be pulled immediately. */
+internal class SfuPullBackoff<T>(private val now: () -> Long) {
+    private data class Failure(val count: Int, val retryAt: Long?)
+    private val failures = mutableMapOf<T, Failure>()
+
+    fun nextBatch(missing: List<T>): List<T> {
+        val time = now()
+        return missing.asSequence().filter { track ->
+            val failure = failures[track]
+            failure == null || failure.retryAt?.let { it <= time } == true
+        }.take(64).toList()
+    }
+
+    fun nextDelay(): Long? =
+        failures.values.mapNotNull { it.retryAt }.minOrNull()?.let { (it - now()).coerceAtLeast(1) }
+
+    fun succeeded(track: T) {
+        failures.remove(track)
+    }
+
+    fun failed(track: T) {
+        val count = (failures[track]?.count ?: 0) + 1
+        val retryAt = if (count <= 4) now() + (1_000L shl (count - 1)) else null
+        failures[track] = Failure(count, retryAt)
+    }
+
+    fun updateTracks(current: Set<T>, changedVersion: Boolean) {
+        failures.entries.removeAll { (track, failure) ->
+            track !in current || (changedVersion && failure.retryAt == null)
+        }
     }
 }
 

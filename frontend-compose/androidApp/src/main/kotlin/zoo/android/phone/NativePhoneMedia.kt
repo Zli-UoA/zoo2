@@ -78,6 +78,8 @@ internal class NativePhoneMedia(
     private var offerer = ""
     private var peerUserId = ""
     private var sfu: NativeSfuMedia? = null
+    private var sfuRequestId = 0
+    private var sfuReconnected = false
     private var latestSfuTracks: Row? = null
     private lateinit var configuration: PeerConnection.RTCConfiguration
     private var factory: PeerConnectionFactory? = null
@@ -267,6 +269,10 @@ internal class NativePhoneMedia(
     private fun switchToSfu() {
         if (sfu != null) return
         early.clear()
+        startSfu()
+    }
+
+    private fun startSfu() {
         sfu = NativeSfuMedia(
             checkNotNull(factory), checkNotNull(track), scope, main, session, event,
             ready = {
@@ -276,8 +282,33 @@ internal class NativePhoneMedia(
                 if (needsAudioMonitor) watchRemoteAudio()
             },
             remoteReady = ::switchPeerPlaybackToSfu,
+            nextRequestId = { ++sfuRequestId },
+            reconnectAfterPull = ::reconnectSfu,
         )
         latestSfuTracks?.let { sfu?.updateTracks(it) }
+    }
+
+    private fun reconnectSfu() {
+        sfu?.close()
+        sfu = null
+        if (sfuReconnected) {
+            event("failed", obj())
+            return
+        }
+        sfuReconnected = true
+        // Mesh peers that have not completed the handoff can still provide audio.
+        for (peer in peers.values) {
+            if (!peer.sfuReceiveReady) continue
+            peer.sfuReceiveReady = false
+            for (receiver in peer.connection.receivers) {
+                (receiver.track() as? AudioTrack)?.setEnabled(true)
+            }
+        }
+        try {
+            startSfu()
+        } catch (_: Exception) {
+            event("failed", obj())
+        }
     }
 
     private fun switchPeerPlaybackToSfu(id: String) {
