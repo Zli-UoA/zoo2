@@ -13,6 +13,15 @@ enum ReactionEmoji {
         kitchenParts(value)?.joined(separator: " + ")
     }
 
+    static func kitchenReaction(from shortcode: String) -> String? {
+        guard shortcode.utf8.count <= 256, shortcode.hasPrefix(":kitchen_"), shortcode.hasSuffix(":") else { return nil }
+        let pair = shortcode.dropFirst(9).dropLast()
+        guard pair.allSatisfy({ $0.isASCII && ($0.isHexDigit || $0 == "-" || $0 == "_") }) else { return nil }
+        let value = "kitchen:" + pair
+        guard kitchenParts(value) != nil else { return nil }
+        return key(value)
+    }
+
     @MainActor static func kitchenImageURL(_ value: String) async -> URL? {
         guard let parts = kitchenParts(value), let catalog = await catalogTask.value else { return nil }
         resolvedCatalog = catalog

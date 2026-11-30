@@ -124,6 +124,10 @@ struct MessageContentView: View {
             openURL(url)
             return .handled
         })
+        .task(id: isVisible && scenePhase == .active ? message.content : nil) {
+            guard isVisible, scenePhase == .active else { return }
+            await workspace.loadKitchenEmojis(renderState.links(content: message.content).emojiCodes)
+        }
     }
 
     @ViewBuilder private var plainBody: some View {

@@ -90,6 +90,7 @@ final class WorkspaceStore {
     private(set) var emojis: [WorkspaceEmoji] = []
     private(set) var emojiError: String?
     private var emojisByKey: [String: WorkspaceEmoji] = [:]
+    private var kitchenImages: [String: URL] = [:]
     private var emojiGeneration = UUID()
     private(set) var emojiAccounts: [EmojiAccount] = []
     private(set) var emojiAccountError: String?
@@ -628,6 +629,16 @@ final class WorkspaceStore {
 
     func emoji(for key: String) -> WorkspaceEmoji? { emojisByKey[key] }
 
+    func loadKitchenEmojis(_ codes: Set<String>) async {
+        for code in codes.sorted() {
+            guard active, !Task.isCancelled else { return }
+            guard kitchenImages[code] == nil, let reaction = ReactionEmoji.kitchenReaction(from: code),
+                  let url = await ReactionEmoji.kitchenImageURL(reaction) else { continue }
+            guard active, !Task.isCancelled else { return }
+            kitchenImages[code] = url
+        }
+    }
+
     func emojiImageURL(for key: String, message: Message?) -> URL? {
         guard key.hasPrefix(":"), key.hasSuffix(":"), key.count > 2 else { return nil }
         let name = String(key.dropFirst().dropLast())
@@ -637,7 +648,7 @@ final class WorkspaceStore {
         for spelling in spellings {
             if let url = message?.display_data?.emojis[spelling]?.imageURL(relativeTo: client.serverURL) { return url }
         }
-        return custom?.imageURL
+        return custom?.imageURL ?? kitchenImages[key]
     }
 
     func emojiAccount(named username: String) -> EmojiAccount? { accountsByName[username] }

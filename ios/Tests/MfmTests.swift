@@ -6,6 +6,29 @@ import UIKit
 
 @MainActor @Suite("ネイティブMFM")
 struct MfmTests {
+    @Test("Kitchen本文を文字列ではなく行内画像として描画する")
+    func kitchenInlineImage() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let state = MfmNativeState(content: ":kitchen_1f431_1f600:")
+        await workspace.loadKitchenEmojis(state.document.emojiCodes)
+        let url = try #require(workspace.emojiImageURL(for: ":kitchen_1f431_1f600:", message: nil))
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { context in
+            UIColor.systemGreen.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+        }
+        let images = state.retainImages(urls: [":kitchen_1f431_1f600:": url], available: [":kitchen_1f431_1f600:": image])
+        var value = key()
+        value = MfmRenderKey(fontSize: value.fontSize, width: value.width, dark: value.dark,
+                             emojis: [.init(code: ":kitchen_1f431_1f600:", image: ObjectIdentifier(image), registered: true)],
+                             mentions: value.mentions, channels: value.channels, restrictedMentions: false,
+                             revealed: [], locale: value.locale, timeZone: value.timeZone)
+        let block = try #require(state.prepare(key: value, images: images).first)
+        let rendered = try #require(ImageRenderer(content: block.text).uiImage)
+        #expect(rendered.size.width <= 32 && rendered.size.height > 0)
+    }
+
     private func key(width: CGFloat = 320, dark: Bool = false, size: CGFloat = 17, revealed: Set<Int> = []) -> MfmRenderKey {
         MfmRenderKey(fontSize: size, width: width, dark: dark, emojis: [], mentions: ["you": true], channels: [:],
                      restrictedMentions: false, revealed: revealed, locale: "ja_JP", timeZone: "Asia/Tokyo")
