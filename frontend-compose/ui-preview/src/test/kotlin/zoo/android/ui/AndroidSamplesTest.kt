@@ -1284,6 +1284,27 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun entryReadsBlockBoundariesWithoutAddingVisualLines() {
+        val colors = AndroidColors(false)
+        ui.setContent {
+            EntryBody("hello\n> world\n[next](https://example.test/next)",
+                colors.foreground, entryTextSize, emptyMap(), mentionColors = colors)
+        }
+
+        val node = ui.onNodeWithText("hello\nworld\nnext", useUnmergedTree = true).assertExists()
+        val accessible = node.fetchSemanticsNode().config[SemanticsProperties.Text].single()
+        val link = accessible.getLinkAnnotations(0, accessible.length).single()
+        assertEquals("next", accessible.text.substring(link.start, link.end))
+
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertEquals(3, layout.lineCount)
+        assertEquals(accessible.length, layout.layoutInput.text.length)
+        assertEquals("next", layout.layoutInput.text.text.substring(link.start, link.end))
+    }
+
+    @Test
     fun truncatedPostDrawsOnlyVisibleDecorations() {
         val colors = AndroidColors(false)
         ui.setContent {

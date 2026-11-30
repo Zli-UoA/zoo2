@@ -26,6 +26,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
@@ -66,6 +68,7 @@ import zoo.fetchedLinks
 
 private const val mathTag = "zoo-entry-math"
 private const val displayMathTag = "zoo-entry-display-math"
+private const val blockBoundaryTag = "zoo-entry-block-boundary"
 private const val quoteTag = "zoo-entry-quote"
 private const val codeBlockTag = "zoo-entry-code-block"
 private val headingScale = listOf(1.75f, 1.5f, 1.25f, 1.125f, 1f, .9f)
@@ -178,6 +181,9 @@ private fun AnnotatedString.Builder.appendBlocks(body: String, format: EntryForm
             text = text.removeSuffix("\n").removeSuffix("\n")
         }
         appendMfm(text, format, depth)
+        if (beforeBlock && text.isNotEmpty() && !text.endsWith('\n') && pending.endsWith('\n')) {
+            appendBlockBoundary()
+        }
         pending.clear()
     }
     segments.forEach { (source, candidate) ->
@@ -200,24 +206,49 @@ private fun AnnotatedString.Builder.appendBlocks(body: String, format: EntryForm
                 }
                 withStyle(ParagraphStyle(textIndent = TextIndent(.5.em, .5.em))) {
                     withStyle(monospace) { append(code) }
+                    if (offset < body.length) appendBlockBoundary()
                 }
                 pop()
             }
             source.startsWith("\\[") -> withStyle(ParagraphStyle(textAlign = TextAlign.Center)) {
                 appendMath(source.removeSurrounding("\\[", "\\]").trim(), displayMathTag)
+                if (offset < body.length) appendBlockBoundary()
             }
             source.startsWith("<center>") -> withStyle(ParagraphStyle(textAlign = TextAlign.Center)) {
                 appendBlocks(source.removeSurrounding("<center>", "</center>").trim(), format, depth + 1)
+                if (offset < body.length) appendBlockBoundary()
             }
             else -> withStyle(ParagraphStyle(textIndent = TextIndent(.875.em, .875.em))) {
                 pushStringAnnotation(quoteTag, "")
                 val quote = source.lineSequence().joinToString("\n") { it.removePrefix(">").removePrefix(" ") }
                 appendBlocks(quote, format, depth + 1)
                 pop()
+                if (offset < body.length) appendBlockBoundary()
             }
         }
     }
     flush(beforeBlock = false)
+}
+
+private fun AnnotatedString.Builder.appendBlockBoundary() {
+    pushStringAnnotation(blockBoundaryTag, "")
+    // ParagraphStyle makes the visual break. A single code unit reserves the same
+    // offset for the accessibility newline without creating an empty line.
+    append('\u200B')
+    pop()
+}
+
+internal fun entryAccessibilityText(formatted: AnnotatedString): AnnotatedString {
+    val boundaries = formatted.getStringAnnotations(blockBoundaryTag, 0, formatted.length)
+    if (boundaries.isEmpty()) return formatted
+    val text = StringBuilder(formatted.text)
+    boundaries.forEach { text.setCharAt(it.start, '\n') }
+    return formatted.withSameLengthText(text.toString())
+}
+
+internal fun Modifier.entryTextSemantics(formatted: AnnotatedString): Modifier {
+    val accessible = entryAccessibilityText(formatted)
+    return if (accessible === formatted) this else semantics { text = accessible }
 }
 
 private fun isEntryBlock(source: String) =
@@ -522,7 +553,7 @@ internal fun EntryBody(
         formatted.paragraphStyles.any { it.item.textAlign == TextAlign.Center }
     ) decorations.fillMaxWidth() else decorations
     val paragraph: @Composable (AnnotatedString, Map<String, InlineTextContent>) -> Unit = { text, mathContent ->
-        Text(text, modifier = paragraphModifier, color = color, fontSize = fontSize, lineHeight = lineHeight,
+        Text(text, modifier = paragraphModifier.entryTextSemantics(formatted), color = color, fontSize = fontSize, lineHeight = lineHeight,
             inlineContent = inline + mentionAvatars + mathContent, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
             onTextLayout = { if (decorations != Modifier) layout.value = it })
     }
@@ -569,7 +600,11 @@ internal fun flattenMathPlaceholders(
             if (text[index] == '\n') text.setCharAt(index, ' ')
         }
     }
+    return formatted.withSameLengthText(text.toString())
+}
+
+private fun AnnotatedString.withSameLengthText(value: String): AnnotatedString {
     val annotations = mutableListOf<AnnotatedString.Range<out AnnotatedString.Annotation>>()
-    formatted.mapAnnotations { annotations += it; it }
-    return AnnotatedString(text.toString(), annotations)
+    mapAnnotations { annotations += it; it }
+    return AnnotatedString(value, annotations)
 }

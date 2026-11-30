@@ -21,7 +21,7 @@ class EntryTextTest {
     @Test
     fun showsCodeFencesWithoutTheLanguageAndKeepsLinkAnnotations() {
         val text = formatEntry("[Guide](https://example.test/guide)\n```kotlin\nval a = 1\n```")
-        assertEquals("Guideval a = 1\n", text.text)
+        assertEquals("Guide\nval a = 1\n", entryAccessibilityText(text).text)
         assertEquals("https://example.test/guide", (text.getLinkAnnotations(0, 5).single().item as LinkAnnotation.Url).url)
     }
 
@@ -39,12 +39,12 @@ class EntryTextTest {
         val inline = """\frac{a}{b}"""
         val block = """\begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}"""
         val text = formatEntry("**before \\($inline\\) after**\n\n\\[$block\\]\n\ntail \\[x\\] `\\(y\\)`")
-        assertEquals("before $inline after${block}tail \\[x\\] \\(y\\)", text.text)
+        assertEquals("before $inline after\n$block\ntail \\[x\\] \\(y\\)", entryAccessibilityText(text).text)
         assertEquals(inline, text.getStringAnnotations("zoo-entry-math", 0, text.length).single().item)
         val display = text.getStringAnnotations("zoo-entry-display-math", 0, text.length).single()
         assertEquals(block, display.item)
         assertEquals(androidx.compose.ui.text.style.TextAlign.Center, text.paragraphStyles.single().item.textAlign)
-        assertTrue(text.spanStyles.any { it.item.fontWeight == AndroidWeights.emphasis && it.end == display.start })
+        assertTrue(text.spanStyles.any { it.item.fontWeight == AndroidWeights.emphasis && it.end == display.start - 1 })
     }
 
     @Test
@@ -56,7 +56,7 @@ class EntryTextTest {
         assertEquals(listOf(first, second), formulae.map { text.text.substring(it.start, it.end) })
 
         val laidOut = flattenMathPlaceholders(text, formulae.take(1))
-        assertEquals(first.replace('\n', ' ') + second, laidOut.text)
+        assertEquals(first.replace('\n', ' ') + "\n" + second, entryAccessibilityText(laidOut).text)
         assertEquals(formulae, laidOut.getStringAnnotations("zoo-entry-display-math", 0, laidOut.length))
     }
 
@@ -84,7 +84,7 @@ class EntryTextTest {
             "**Rust** と `rust` と \$[x2 rust] と @rust と [Rust の本](https://example.test) と <plain>**rust**</plain>\n```\nrust\n```",
             highlight = EntryHighlight(listOf("rust"), mark),
         )
-        assertEquals("Rust と rust と rust と @rust と Rust の本 と **rust**rust\n", text.text)
+        assertEquals("Rust と rust と rust と @rust と Rust の本 と **rust**\nrust\n", entryAccessibilityText(text).text)
         // The bold, effect, link-label and `<plain>` words are marked (the `<plain>` syntax stays literal, as on Web);
         // inline code, the mention and the code fence are not.
         val marked = text.spanStyles.filter { it.item == mark }.map { it.start until it.end }
