@@ -134,6 +134,13 @@ internal fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = tr
     }
 }
 
+/**
+ * 名前のない添付・メディアの表示名（読み込み中の表示と TalkBack の説明）を表示言語で返す。
+ * 日本語の既定値は持たせない。timelinePostMedia などは呼び出し側にこれを必ず渡させる。
+ */
+internal fun translatedTimelineMediaName(kind: TimelineMediaKind, t: (String) -> String): String =
+    t(if (kind == TimelineMediaKind.Video) "android.media.video" else "home.image")
+
 internal fun timelineMediaKind(mimeType: String): TimelineMediaKind? = when (mimeType.lowercase().substringBefore('/')) {
     "image" -> TimelineMediaKind.Image
     "video" -> TimelineMediaKind.Video

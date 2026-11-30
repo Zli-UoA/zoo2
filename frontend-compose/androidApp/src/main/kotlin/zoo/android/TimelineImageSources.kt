@@ -111,15 +111,9 @@ private fun Row.imageAspectRatio(kind: TimelineMediaKind): Float? {
     return width.toFloat() / height
 }
 
-/** 名前のない添付・メディアの表示名。呼び出し側は `session.t("android.media.video")` / `session.t("home.image")` を渡す。 */
-internal fun defaultTimelineMediaName(kind: TimelineMediaKind): String = if (kind == TimelineMediaKind.Video) "動画" else "画像"
-
-internal fun translatedTimelineMediaName(kind: TimelineMediaKind, t: (String) -> String): String =
-    t(if (kind == TimelineMediaKind.Video) "android.media.video" else "home.image")
-
 internal fun timelineAttachmentMedia(
     row: Row,
-    fallbackName: (TimelineMediaKind) -> String = ::defaultTimelineMediaName,
+    fallbackName: (TimelineMediaKind) -> String,
 ): TimelineMedia? {
     val id = row.text("id").takeIf(String::isNotBlank) ?: return null
     val kind = timelineMediaKind(row.text("content_type")) ?: return null
@@ -131,7 +125,7 @@ internal fun timelineAttachmentMedia(
 internal fun timelinePostMedia(
     base: String,
     row: Row,
-    fallbackName: (TimelineMediaKind) -> String = ::defaultTimelineMediaName,
+    fallbackName: (TimelineMediaKind) -> String,
 ): TimelineMedia? {
     val raw = row.text("url")
     val local = raw.matches(localMediaPath)

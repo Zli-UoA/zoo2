@@ -10,6 +10,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.io.File
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -27,14 +28,16 @@ import kotlinx.serialization.json.JsonPrimitive
 class EnglishLocaleSamplesTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
-    private val english = generateSequence(File("").absoluteFile) { it.parentFile }
-        .first { File(it, "frontend/src/lib/i18n/locales/en.json").isFile }
-        .resolve("frontend/src/lib/i18n/locales/en.json").readText().let { Json.parseToJsonElement(it).jsonObject }
+    private fun dictionary(locale: String) = generateSequence(File("").absoluteFile) { it.parentFile }
+        .first { File(it, "frontend/src/lib/i18n/locales/$locale.json").isFile }
+        .resolve("frontend/src/lib/i18n/locales/$locale.json").readText().let { Json.parseToJsonElement(it).jsonObject }
+
+    private val english = dictionary("en")
 
     /** 辞書を引く（アプリの translateDictionary と同じ。count が 1 なら _one、ほかは _other）。 */
-    private fun lookup(key: String, args: Array<out Pair<String, String>>): String {
+    private fun lookup(key: String, args: Array<out Pair<String, String>>, words: JsonObject = english): String {
         fun find(path: String): String? {
-            var value: JsonElement? = english
+            var value: JsonElement? = words
             path.split('.').forEach { value = (value as? JsonObject)?.get(it) }
             return (value as? JsonPrimitive)?.content
         }
@@ -134,6 +137,75 @@ class EnglishLocaleSamplesTest {
         }
         ui.onNodeWithText("1 image").assertExists()
         capture("en-share-one-image", dialog = true)
+    }
+
+    /** 名前のないリンク先の投稿の画像は、読み込み中の表示と TalkBack の説明が英語の「Image」になる。 */
+    @Test fun linkedPostPreviewUnnamedImageIsEnglish() {
+        val name = translatedTimelineMediaName(TimelineMediaKind.Image) { lookup(it, emptyArray()) }
+        assertEquals("Image", name)
+        val preview = object : PostPreviewSource {
+            override fun watch(id: String) {}
+            override fun release(id: String) {}
+            override fun retry(id: String) {}
+            override fun read(id: String) = PostPreview.Loaded("nagi", "The venue is five minutes from the north exit.", null, listOf(
+                TimelineMedia("loading", name, TimelineMediaKind.Image, imageAspectRatio = 16f / 9f),
+                TimelineMedia("blurred", name, TimelineMediaKind.Image, imageAspectRatio = 16f / 9f, blurhash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj"),
+            ))
+        }
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }, LocalPostPreviews provides preview) {
+                AndroidScreens(AndroidScreen.Conversation("dev", "dev", "", listOf(
+                    TimelineItem("m1", "mizuki", "Here's yesterday's announcement.", "11:02",
+                        postLinks = listOf("https://zli.chat/home/posts/42" to "42")),
+                ), InputState()), false, true, dispatch = {}, language = "en") { _, _ -> }
+            }
+        }
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("media-blurhash", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        ui.onAllNodesWithText("Image", useUnmergedTree = true).onFirst().assertExists()
+        ui.onAllNodesWithContentDescription("Image", useUnmergedTree = true).onFirst().assertExists()
+        ui.onAllNodesWithText("画像", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        ui.onAllNodesWithContentDescription("画像", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        capture("en-linked-post-unnamed-image")
+    }
+
+    /** 下のタブの名前も表示言語の localeList を持つ（中国語で日本語の字形にならない）。 */
+    @Test
+    @Config(qualifiers = "zh-rCN-w360dp-h760dp-xhdpi")
+    fun navigationLabelsKeepTheChineseLocale() {
+        val chinese = dictionary("zh-Hans")
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args, chinese) }) {
+                AndroidScreens(AndroidScreen.Channels(listOf(
+                    ChannelSection("已加入", listOf(ChannelItem("dev", "dev"), ChannelItem("random", "random"))),
+                )), false, true, dispatch = {}, language = "zh-Hans") { _, _ -> }
+            }
+        }
+        val label = lookup("notifications.title", emptyArray(), chinese)
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        ui.onNodeWithText(label, useUnmergedTree = true)
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(androidx.compose.ui.text.intl.LocaleList("zh-Hans"), layouts.single().layoutInput.style.localeList)
+        capture("zh-hans-navigation")
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w1024dp-h768dp-xhdpi")
+    fun navigationRailLabelsKeepTheChineseLocale() {
+        val chinese = dictionary("zh-Hans")
+        val list = AndroidScreen.Channels(listOf(
+            ChannelSection("已加入", listOf(ChannelItem("dev", "dev"), ChannelItem("random", "random"))),
+        ))
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args, chinese) }) {
+                AndroidScreens(list, false, true, dispatch = {}, language = "zh-Hans", sidebar = list) { _, _ -> }
+            }
+        }
+        val label = lookup("settings.navTitle", emptyArray(), chinese)
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        ui.onNodeWithText(label, useUnmergedTree = true)
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(androidx.compose.ui.text.intl.LocaleList("zh-Hans"), layouts.single().layoutInput.style.localeList)
+        capture("zh-hans-tablet-navigation-rail")
     }
 
     private fun capture(name: String, dialog: Boolean = false) {
