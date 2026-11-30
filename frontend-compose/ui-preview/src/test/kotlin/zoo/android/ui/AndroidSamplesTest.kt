@@ -1821,6 +1821,22 @@ class AndroidSamplesTest {
         capture("channel-call-incoming-dark")
     }
 
+    @Test
+    @Config(qualifiers = "ja-rJP-w360dp-h400dp-xhdpi")
+    fun endsChannelCallFromShortWindow() {
+        var action by mutableStateOf<AndroidUiAction?>(null)
+        ui.setContent {
+            CallPage(
+                AndroidScreen.Call("雑談", incoming = false, active = true, channelRoom = true,
+                    participantCount = 2, minimize = true, connection = CallConnection(true, emptyList())),
+                AndroidColors(false), motion = false, remoteAudioLevel = { 0f }, dispatch = { action = it },
+            )
+        }
+        ui.onNodeWithText("通話を終了").performScrollTo().assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.HangUp, action) }
+        capture("channel-call-short-window")
+    }
+
     private fun captureMenu(name: String) {
         ui.runOnIdle {
             val popup = android.view.inspector.WindowInspector.getGlobalWindowViews().last { it.javaClass.simpleName == "PopupLayout" }

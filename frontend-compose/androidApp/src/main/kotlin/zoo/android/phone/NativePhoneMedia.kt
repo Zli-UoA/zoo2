@@ -225,7 +225,11 @@ internal class NativePhoneMedia(
         if (id.isEmpty() || id == session || id in left) return
         members[id] = participant.text("user_id")
         hadRemote = true
-        if (id in peers || sfu != null) return
+        sfu?.let {
+            if (it.isRemotePlayable(id)) switchPeerPlaybackToSfu(id)
+            return
+        }
+        if (id in peers) return
         if (if (offerer.isEmpty()) session < id else offerer == session) {
             val connection = peer(id).connection
             val offer = checkNotNull(sdp { connection.createOffer(it, MediaConstraints()) })
@@ -286,6 +290,7 @@ internal class NativePhoneMedia(
                 if (needsAudioMonitor) watchRemoteAudio()
             },
             remoteReady = ::switchPeerPlaybackToSfu,
+            remoteLost = { reportPeerState(it, "disconnected") },
             nextRequestId = { ++sfuRequestId },
             reconnectAfterPull = ::reconnectSfu,
         )

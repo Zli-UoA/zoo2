@@ -364,6 +364,9 @@ class PhoneController(
                 participants = value["participants"]?.rows().orEmpty()
                 roomCapacity = value["max_participants"]?.jsonPrimitive?.intOrNull ?: 6
             }
+            "mode_changed" -> value["max_participants"]?.jsonPrimitive?.intOrNull?.let {
+                roomCapacity = it
+            }
             "participant_joined", "participant_updated" -> (value["participant"] as? JsonObject)?.let { participant ->
                 participants = participants.filterNot { it.text("session_id") == participant.text("session_id") } + participant
             }

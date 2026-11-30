@@ -152,6 +152,7 @@ internal fun CallPage(
             detailWeight = AndroidWeights.userName,
             compact = maxHeight < 360.dp || (call.connection != null && LocalDensity.current.fontScale >= 1.5f),
             badge = { CallAvatar(call, colors, motion, remoteAudioLevel) },
+            scrollHeight = maxHeight,
             headerAction = if (showMenu) {
                 { CallMenu(call, colors, dispatch) { sheet = it } }
             } else null,

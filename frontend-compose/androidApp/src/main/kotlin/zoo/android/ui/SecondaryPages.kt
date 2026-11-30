@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -259,11 +260,16 @@ internal fun BrandPage(
     compact: Boolean = false,
     badge: @Composable () -> Unit = { ZooBadge(colors, Modifier.size(88.dp)) },
     headerAction: (@Composable () -> Unit)? = null,
+    scrollHeight: Dp? = null,
     actions: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(colors.headerLight, colors.background), endY = 680f))
-            .then(if (compact) Modifier.verticalScroll(rememberScrollState()).padding(8.dp) else Modifier.padding(24.dp)),
+            .then(when {
+                compact -> Modifier.verticalScroll(rememberScrollState()).padding(8.dp)
+                scrollHeight != null -> Modifier.verticalScroll(rememberScrollState()).heightIn(min = scrollHeight).padding(24.dp)
+                else -> Modifier.padding(24.dp)
+            }),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {

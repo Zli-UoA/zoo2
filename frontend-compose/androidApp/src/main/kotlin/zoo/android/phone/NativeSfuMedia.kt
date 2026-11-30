@@ -39,6 +39,7 @@ internal class NativeSfuMedia(
     private val event: (String, Row) -> Unit,
     private val ready: () -> Unit,
     private val remoteReady: (String) -> Unit,
+    private val remoteLost: (String) -> Unit,
     private val nextRequestId: () -> Int,
     private val reconnectAfterPull: () -> Unit,
 ) {
@@ -50,6 +51,7 @@ internal class NativeSfuMedia(
     private val subscriptions = mutableMapOf<String, Subscription>()
     private var version = -1L
     private var tracks = emptyMap<String, Track>()
+    private var playableSessions = emptySet<String>()
     private val backoff = SfuPullBackoff<Track>(SystemClock::elapsedRealtime)
     private var pending: Pair<Int, CompletableDeferred<Row>>? = null
     private var closed = false
@@ -73,7 +75,6 @@ internal class NativeSfuMedia(
                     when (state) {
                         PeerConnection.PeerConnectionState.CONNECTED -> {
                             connected.complete(Unit)
-                            if (isActive) selectRemoteTracks()
                         }
                         PeerConnection.PeerConnectionState.FAILED -> {
                             if (isActive) event("failed", obj())
@@ -81,6 +82,7 @@ internal class NativeSfuMedia(
                         }
                         else -> Unit
                     }
+                    if (isActive && !closed) selectRemoteTracks()
                 }
             }
         },
@@ -116,6 +118,8 @@ internal class NativeSfuMedia(
             }
         }
     }
+
+    fun isRemotePlayable(id: String) = id in playableSessions
 
     fun updateTracks(data: Row) {
         val nextVersion = (data["version"] as? JsonPrimitive)?.longOrNull ?: return
@@ -231,6 +235,7 @@ internal class NativeSfuMedia(
     private fun selectRemoteTracks() {
         val byMid = subscriptions.values.filter { tracks[it.track.id] == it.track }.associateBy { it.mid }
         val transportReady = isActive && connection.connectionState() == PeerConnection.PeerConnectionState.CONNECTED
+        val playableNow = mutableSetOf<String>()
         for (transceiver in connection.transceivers) {
             if (transceiver.direction == RtpTransceiver.RtpTransceiverDirection.SEND_ONLY) continue
             val audio = transceiver.receiver.track() as? AudioTrack ?: continue
@@ -240,8 +245,12 @@ internal class NativeSfuMedia(
                 direction == RtpTransceiver.RtpTransceiverDirection.SEND_RECV
             val playable = subscription?.takeIf { transportReady && receiving }
             audio.setEnabled(playable != null)
-            playable?.let { remoteReady(it.track.session) }
+            playable?.let { playableNow.add(it.track.session) }
         }
+        val previous = playableSessions
+        playableSessions = playableNow
+        (previous - playableNow).forEach(remoteLost)
+        (playableNow - previous).forEach(remoteReady)
     }
 
     private suspend fun gatheredDescription(type: String): Row {
