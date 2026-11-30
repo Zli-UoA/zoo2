@@ -65,6 +65,7 @@ struct ConversationDirectory: View {
                     .listRowSeparator(.hidden)
             }
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .overlay {
             if workspace.directoryLoading {
                 ProgressView("読み込み中…")
@@ -131,8 +132,6 @@ struct ConversationDirectory: View {
                                 isExpanded: Binding<Bool>) -> some View {
         let expanded = isExpanded.wrappedValue || !search.isEmpty
         return Section {
-            if expanded { channelRows(channels) }
-        } header: {
             Button {
                 withAnimation(.snappy) { isExpanded.wrappedValue.toggle() }
             } label: {
@@ -150,9 +149,12 @@ struct ConversationDirectory: View {
             }
             .buttonStyle(.plain)
             .disabled(!search.isEmpty)
+            .accessibilityAddTraits(.isHeader)
             .accessibilityValue(expanded ? "展開中" : "折り畳み中")
             .accessibilityIdentifier("channel-section-\(id)")
+            .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+            if expanded { channelRows(channels) }
         }
         .listSectionSeparator(.hidden)
     }
