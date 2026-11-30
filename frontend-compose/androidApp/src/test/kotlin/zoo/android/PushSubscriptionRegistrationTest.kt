@@ -154,6 +154,48 @@ class PushSubscriptionRegistrationTest {
         assertTrue(store.pendingRemovals(base, user).isEmpty())
     }
 
+    @Test fun oldServerRetriesTheLegacySwitchInsteadOfRestoringTheDeletedEndpoint() = runTest {
+        val store = PushBinding(context)
+        val binding = store.bind(base, user)
+        val ordinary = "fcm:token:$binding"
+        val calls = "$ordinary:dm-calls"
+        assertTrue(store.registered(binding, ordinary))
+        store.deferRemoval(base, user, calls)
+        val requests = mutableListOf<Pair<String, String>>()
+        val registration = PushSubscriptionRegistration(store, base, user, binding) { method, endpoint ->
+            requests += method to endpoint
+        }
+
+        registration.refresh("token", supportsDmCalls = true)
+
+        assertEquals(listOf("POST" to calls), requests)
+        assertEquals(calls, store.endpoint(binding))
+        assertTrue(store.pendingRemovals(base, user).isEmpty())
+    }
+
+    @Test fun oldServerLeavesAnUnacknowledgedAtomicSwitchUntouched() = runTest {
+        val store = PushBinding(context)
+        val binding = store.bind(base, user)
+        val ordinary = "fcm:token:$binding"
+        val calls = "$ordinary:dm-calls"
+        assertTrue(store.registered(binding, ordinary))
+        val interrupted = PushSubscriptionRegistration(store, base, user, binding) { _, _ ->
+            throw IOException("lost response")
+        }
+        assertFailsWith<IOException> { interrupted.refresh("token", true, atomicRegistration = true) }
+
+        val reopened = PushBinding(context)
+        val requests = mutableListOf<Pair<String, String>>()
+        val registration = PushSubscriptionRegistration(reopened, base, user, binding) { method, endpoint ->
+            requests += method to endpoint
+        }
+        registration.refresh("token", supportsDmCalls = true)
+        assertTrue(requests.isEmpty())
+        registration.refresh("token", true, atomicRegistration = true)
+        assertEquals(listOf("PUT" to calls), requests)
+        assertTrue(reopened.pendingRemovals(base, user).isEmpty())
+    }
+
     @Test fun rotatingATokenRemovesItsOldRegistrationBeforeTheDeviceLimitCheck() = runTest {
         val store = PushBinding(context)
         val binding = store.bind(base, user)

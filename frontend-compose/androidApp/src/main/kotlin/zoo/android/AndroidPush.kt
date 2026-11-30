@@ -41,9 +41,17 @@ internal class PushBinding(private val context: Context) {
     private fun cleanupEntry(base: String, user: String, endpoint: String) =
         obj("base" to base, "user" to user, "endpoint" to endpoint).toString()
 
-    fun deferRemoval(base: String, user: String, endpoint: String) = synchronized(lock) {
-        val entries = cleanup.getStringSet("pending", emptySet()).orEmpty().toSet()
-        check(cleanup.edit().putStringSet("pending", entries + cleanupEntry(base, user, endpoint)).commit())
+    fun deferRemoval(base: String, user: String, endpoint: String, atomic: Boolean = false) = synchronized(lock) {
+        val entry = cleanupEntry(base, user, endpoint)
+        val entries = cleanup.getStringSet("pending", emptySet()).orEmpty()
+        val edit = cleanup.edit().putStringSet("pending", entries + entry)
+        if (atomic) edit.putStringSet("atomic", cleanup.getStringSet("atomic", emptySet()).orEmpty() + entry)
+        check(edit.commit())
+    }
+
+    fun hasPendingAtomicRegistration(base: String, user: String, endpoints: Set<String>): Boolean = synchronized(lock) {
+        val entries = cleanup.getStringSet("atomic", emptySet()).orEmpty()
+        endpoints.any { cleanupEntry(base, user, it) in entries }
     }
 
     fun pendingRemovals(base: String, user: String): List<String> = synchronized(lock) {
@@ -52,8 +60,10 @@ internal class PushBinding(private val context: Context) {
     }
 
     fun removed(base: String, user: String, endpoint: String) = synchronized(lock) {
-        val entries = cleanup.getStringSet("pending", emptySet()).orEmpty().toSet()
-        check(cleanup.edit().putStringSet("pending", entries - cleanupEntry(base, user, endpoint)).commit())
+        val entry = cleanupEntry(base, user, endpoint)
+        val entries = cleanup.getStringSet("pending", emptySet()).orEmpty()
+        val atomic = cleanup.getStringSet("atomic", emptySet()).orEmpty()
+        check(cleanup.edit().putStringSet("pending", entries - entry).putStringSet("atomic", atomic - entry).commit())
     }
 
     private fun retireCurrent() {
@@ -173,10 +183,12 @@ internal class PushSubscriptionRegistration(
         val calls = "$ordinary:dm-calls"
         val variants = setOf(ordinary, calls)
         val desired = if (supportsDmCalls) calls else ordinary
-        // Older servers cannot switch the capability without losing the existing subscription.
+        // An unacknowledged PUT may have left either endpoint live. Wait for a server that can reconcile it.
+        if (!atomicRegistration && store.hasPendingAtomicRegistration(base, user, variants)) return
         val endpoint = if (atomicRegistration) desired else {
-            store.endpoint(binding)?.takeIf { it in variants }
-                ?: store.pendingRemovals(base, user).firstOrNull { it in variants }
+            // A legacy POST attempt comes after removal of the previous endpoint.
+            store.pendingRemovals(base, user).firstOrNull { it in variants }
+                ?: store.endpoint(binding)?.takeIf { it in variants }
                 ?: desired
         }
         val registration = endpoint to atomicRegistration
@@ -205,11 +217,11 @@ internal class PushSubscriptionRegistration(
         store.endpoint(binding)?.takeIf { it != endpoint && it !in variants }
             ?.let { store.deferRemoval(base, user, it) }
         cleanupExcept(variants + endpoint)
-        store.deferRemoval(base, user, endpoint)
+        store.deferRemoval(base, user, endpoint, atomic)
         var settled = false
         try {
             currentCoroutineContext().ensureActive()
-            // Finish a committed POST even if the Activity is disposed or logout cancels its worker.
+            // Finish a committed registration even if the Activity is disposed or logout cancels its worker.
             withContext(NonCancellable) {
                 withTimeout(10_000) {
                     request(if (atomic) "PUT" else "POST", endpoint)
@@ -224,7 +236,7 @@ internal class PushSubscriptionRegistration(
             }
         } catch (failure: Throwable) {
             // A lost response may follow a successful server commit. Never discard that endpoint.
-            if (!settled) store.deferRemoval(base, user, endpoint)
+            if (!settled) store.deferRemoval(base, user, endpoint, atomic)
             throw failure
         }
     }
