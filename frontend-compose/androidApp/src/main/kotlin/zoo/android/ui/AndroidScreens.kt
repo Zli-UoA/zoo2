@@ -109,7 +109,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal enum class EntryOperation { Edit, Delete, React, Repost, QuoteRenote, Attachment, Link, Media, Quote }
+internal enum class EntryOperation { Edit, Delete, React, Repost, QuoteRenote, Attachment, AttachmentPreview, Link, Media, Quote }
 
 internal data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
@@ -117,6 +117,7 @@ internal data class TimelineItem(
     val reposted: Boolean = false, val reactions: List<TimelineReaction> = emptyList(),
     val attachments: List<Pair<String, String>> = emptyList(), val link: String? = null,
     val entryKey: String = id,
+    val attachmentTypes: Map<String, String> = emptyMap(),
     val attachmentSizes: Map<String, String> = emptyMap(),
     val media: List<TimelineMedia> = emptyList(),
     val quote: TimelineQuote? = null, val repostedBy: String? = null, val reposterAvatar: String? = null,
@@ -1200,7 +1201,7 @@ private fun Timeline(
                     val sending = entry.delivery == EntryDelivery.Sending
                     val awaitingSync = entry.delivery == EntryDelivery.AwaitingSync
                     val sentLabel = "送信済み"
-                    val showAddReaction = confirmed && !posts && !allowThreads && entry.canReact
+                    val showAddReaction = confirmed && !posts && entry.canReact && entry.reactions.isNotEmpty()
                     entry.dateDivider?.let { ConversationDivider(it, colors) }
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
@@ -1213,6 +1214,8 @@ private fun Timeline(
                                 val start = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) 0f
                                     else size.width - accentWidth
                                 val focus = if (entry.id == focusMessage) focusIntensity() else 0f
+                                if (entry.mentionsCurrentUser) drawRoundRect(colors.messageMentionBackground,
+                                    cornerRadius = CornerRadius(8.dp.toPx()))
                                 if (focus > 0f) drawRoundRect(colors.messageTarget.copy(alpha = .16f * focus),
                                     cornerRadius = CornerRadius(8.dp.toPx()))
                                 val stripe = if (entry.mentionsCurrentUser) colors.messageMention else colors.messageTarget.copy(alpha = focus)
@@ -1225,7 +1228,7 @@ private fun Timeline(
                                 open = if (allowThreads) ({ dispatch(AndroidUiAction.OpenThread(entry.id)) }) else null,
                                 menu = { menuId = entry.id },
                                 swipeReply = swipeReply,
-                                keyboardFocusColor = colors.foreground.takeIf { allowThreads },
+                                keyboardFocusColor = colors.foreground,
                             ))
                             .padding(start = 16.dp, end = 16.dp, top = if (continuesGroup) 4.dp else 12.dp,
                                 bottom = if (posts || continuesGroup) 4.dp else 12.dp),
@@ -1283,8 +1286,11 @@ private fun Timeline(
                                 }
                                 EntryBlocks(entry.richContent.blocks, colors, entryTextSize, entry.emoji)
                                 entry.attachments.forEach { (id, name) ->
-                                    Text(name, Modifier.clickable(enabled = confirmed) { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) }
-                                        .heightIn(min = 48.dp).padding(vertical = 12.dp), color = colors.foreground)
+                                    TimelineAttachmentRow(
+                                        name, colors, confirmed,
+                                        preview = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.AttachmentPreview, id)) },
+                                        download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
+                                    )
                                 }
                                 TimelineMediaGroup(entry.media, colors, apub = posts) { media ->
                                     if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, media.key))
@@ -1305,16 +1311,11 @@ private fun Timeline(
                                 entry.postLinks.forEach { (url, id) ->
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
                                 }
+                                RestoreLinkPreview(entry.link)
                                 EntryCards(listOfNotNull(entry.linkCard), colors) { url ->
                                     dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
                                 }
-                                entry.link?.takeIf { entry.linkCard == null }?.let { url ->
-                                    Text(url,
-                                        Modifier.clickable { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url)) }
-                                            .heightIn(min = 48.dp).padding(vertical = 12.dp),
-                                        color = colors.secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                }
-                                if (entry.reactions.isNotEmpty() || showAddReaction) {
+                                if (entry.reactions.isNotEmpty()) {
                                     TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
                                 }
                                 if (posts) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id })
@@ -1387,6 +1388,36 @@ internal fun WithHeaderBringIntoView(headerOverlayHeight: Dp, content: @Composab
         }
     }
     CompositionLocalProvider(LocalBringIntoViewSpec provides bringIntoView) { content(inheritedBringIntoView) }
+}
+
+@Composable
+internal fun TimelineAttachmentRow(
+    name: String,
+    colors: AndroidColors,
+    enabled: Boolean,
+    preview: () -> Unit,
+    download: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp).entryCardSurface(colors),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.weight(1f).heightIn(min = AndroidControlSize.target)
+                .clickable(enabled = enabled, role = Role.Button,
+                    onClickLabel = androidLabel("attachments.preview", "$name をプレビュー", "name" to name),
+                    onClick = preview)
+                .padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            UiGlyph(UiIcon.Attach, colors.secondary, AndroidControlSize.inlineIcon)
+            Text(name, color = colors.foreground, fontSize = entryTextSize,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        UiIconButton(UiIcon.Download, androidLabel("attachments.download", "$name をダウンロード", "name" to name),
+            colors.secondary, download, enabled = enabled)
+    }
 }
 
 @Composable

@@ -122,7 +122,7 @@ internal class ConnectedScreenState(
      * 暗号化した添付を取得して復号し、端末の共有で開く（ハッシュが合わなければ開かない）。平文の添付ならサーバーが
      * 拒否する種類は、取得も保存もしない（Web の `receivedAttachmentView`）。
      */
-    private fun openEncryptedAttachment(raw: String, share: Boolean) {
+    private fun openEncryptedAttachment(raw: String, preview: Boolean) {
         val encryption = platform.messageEncryption ?: return
         val info = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return
         val view = receivedAttachment(info)
@@ -141,7 +141,7 @@ internal class ConnectedScreenState(
                 return@launch
             }
             try {
-                if (share) platform.shareFile(bytes, view.name.ifBlank { "attachment" }, view.mimetype)
+                if (preview) platform.previewFile(bytes, view.name.ifBlank { "attachment" }, attachmentViewerType(view.name, view.mimetype))
                 else platform.saveFile(bytes, view.name.ifBlank { "attachment" }, view.mimetype)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { app.toast = app.t("attachments.downloadError") }
@@ -295,7 +295,7 @@ internal class ConnectedScreenState(
 
     fun entry(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
-        reactions: List<Row> = emptyList(), previewService: String = "", writable: Boolean = false,
+        reactions: List<Row> = emptyList(), writable: Boolean = false,
         allowPreview: Boolean = true,
     ): TimelineItem {
         val post = row.nested("post")
@@ -390,6 +390,7 @@ internal class ConnectedScreenState(
             canQuoteRenote = isPost && (data.flag("apub") || data.flag("remote")) && data.text("visibility") in setOf("public", "unlisted"),
             canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
             reposted = metadata.flag("reposted"), reactions = badges, attachments = files, link = url,
+            attachmentTypes = fileRows.associate { it.text("id") to it.text("content_type") },
             attachmentSizes = fileRows.associate { it.text("id") to it.text("file_size") },
             richContent = richContent, postLinks = links.posts, channelLinks = links.channels.map { it.first },
             needsWorkspaceEmoji = allowPreview && !data.present("ciphertext") && (
@@ -405,7 +406,7 @@ internal class ConnectedScreenState(
                 "avatar" to data["reposter_avatar"]), users[data.text("reposter_actor").removePrefix("local:")]),
             repostedBy = data.text("reposted_by").ifBlank { data.text("reposter_actor") }.ifBlank { null },
             authorId = data.text("user_id"), createdAt = createdAt, edited = !isPost && data.present("updated_at"),
-        ), previewService)
+        ))
     }
 
     private fun postAuthor(post: Row, name: String = post.text("display_name")): Row? =
@@ -418,14 +419,14 @@ internal class ConnectedScreenState(
 
     fun operationStatus(action: AndroidUiAction.ActOnEntry) = operationStates[action.item.id to action.operation]
 
-    fun withLinkCard(entry: TimelineItem, service: String): TimelineItem {
+    fun withLinkCard(entry: TimelineItem): TimelineItem {
         val status = buildMap {
             for (operation in listOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.Delete)) {
                 operationStates[entry.id to operation]?.let { put(operation, it) }
             }
         }
         return entry.copy(operationStatus = status, linkCard = entry.link?.let {
-            summalyCard(service, it, entry.attachedImageUrls)
+            summalyCard(it, entry.attachedImageUrls)
         })
     }
 
@@ -451,8 +452,8 @@ internal class ConnectedScreenState(
         }
     }
 
-    private fun summalyCard(service: String, url: String, attachedImages: Set<String> = emptySet()): EntryCard? {
-        val preview = app.previews.cached(service, url) ?: return null
+    private fun summalyCard(url: String, attachedImages: Set<String> = emptySet()): EntryCard? {
+        val preview = app.previews.cached(url) ?: return null
         val image = publicUrlString(preview.image)?.takeUnless { it in attachedImages }
             ?.let { TimelineMedia(it, "", TimelineMediaKind.Image, url = it) }
         return EntryCard(preview.title, preview.description, url, preview.site, image = image,
@@ -508,6 +509,7 @@ internal class ConnectedScreenState(
                 refreshPost()
             }
             EntryOperation.Attachment -> attachmentAction = action
+            EntryOperation.AttachmentPreview -> openAttachment(action, preview = true)
             EntryOperation.Link -> if (!encrypted && publicUrl(action.value) != null) platform.action("open:${action.value}")
             EntryOperation.Media -> if (!encrypted) {
                 val media = if (action.quotedMedia) action.item.quote?.media.orEmpty() else action.item.media
@@ -525,15 +527,29 @@ internal class ConnectedScreenState(
 
     var attachmentAction by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
 
-    fun exportAttachment(share: Boolean) {
+    fun downloadAttachment() {
         val action = attachmentAction ?: return
         attachmentAction = null
-        action.item.encryptedFiles[action.value]?.let { openEncryptedAttachment(it, share); return }
+        openAttachment(action, preview = false)
+    }
+
+    private fun openAttachment(action: AndroidUiAction.ActOnEntry, preview: Boolean) {
+        action.item.encryptedFiles[action.value]?.let { openEncryptedAttachment(it, preview); return }
         val name = action.item.attachments.firstOrNull { it.first == action.value }?.second ?: return
-        request {
-            val bytes = app.api.getBytes(app.attachmentLinks.get(action.value))
-            val type = attachmentType(name, "") ?: "application/octet-stream"
-            if (share) platform.shareFile(bytes, name, type) else platform.saveFile(bytes, name, type)
+        app.scope.launch {
+            try {
+                val bytes = app.api.getBytes(app.attachmentLinks.get(action.value))
+                val declared = action.item.attachmentTypes[action.value].orEmpty()
+                if (preview) {
+                    platform.previewFile(bytes, name, attachmentViewerType(name, declared))
+                } else {
+                    platform.saveFile(bytes, name, attachmentType(name, declared) ?: "application/octet-stream")
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                app.toast = app.t(if (preview) "attachments.loadError" else "attachments.downloadError")
+            }
         }
     }
 
@@ -845,7 +861,7 @@ internal class ConnectedScreenState(
     }
 
     fun searchScreen(
-        users: Map<String, Row>, channels: List<Row>, members: List<Row>, previewService: String,
+        users: Map<String, Row>, channels: List<Row>, members: List<Row>,
     ): AndroidScreen.Search {
         val search = app.globalSearch
         val channelsById = channels.associateBy { it.text("id") }
@@ -888,7 +904,7 @@ internal class ConnectedScreenState(
                     needsWorkspaceEmoji = !file && hasMissingWorkspaceEmoji(body, emoji),
                     avatar = timelineAvatarUrl(app.config.apiBaseUrl, user, searchAuthor),
                     media = if (file) searchImage(row, channel) else null,
-                    linkCard = link?.let { summalyCard(previewService, it) },
+                    linkCard = link?.let { summalyCard(it) },
                 )
             },
             loading = search.loading, loadingOlder = search.loadingOlder, error = search.error, loaded = search.loaded,
@@ -1781,3 +1797,19 @@ internal class ConnectedScreenState(
         channelFiles.values.forEach { it.close() }
     }
 }
+
+internal fun attachmentViewerType(name: String, declared: String): String {
+    val extension = name.trimEnd { it == '.' || it.isWhitespace() }.substringAfterLast('.', "").lowercase()
+    val inferred = if (extension == "log") "text/plain" else attachmentType(name, "")
+    val unknown = "application/octet-stream"
+    if (inferred != unknown) return inferred ?: unknown
+    val validated = attachmentType(name, declared) ?: return unknown
+    return validated.takeIf { it in extensionlessViewerTypes } ?: unknown
+}
+
+private val extensionlessViewerTypes = setOf(
+    "text/plain", "text/csv", "application/pdf",
+    "image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/avif",
+    "audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/flac",
+    "video/mp4", "video/webm", "video/quicktime",
+)

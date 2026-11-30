@@ -494,15 +494,39 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun threadReplyWithoutReactionsOpensItsMenuFromTheKeyboard() {
+        val reply = entries[1].copy(canReact = true)
+        var picked = false
+        ui.setContent {
+            AndroidScreens(
+                AndroidScreen.Thread("開発", entries.first(), listOf(reply), InputState()),
+                false, true, dispatch = { action ->
+                    if (action is AndroidUiAction.ActOnEntry &&
+                        action.item.id == reply.id && action.operation == EntryOperation.React
+                    ) picked = true
+                },
+            ) { _, _ -> }
+        }
+        val row = ui.onNodeWithTag("timeline-entry-${reply.id}")
+        row.performSemanticsAction(SemanticsActions.RequestFocus)
+        row.performKeyInput { pressKey(Key.Enter) }
+        ui.onNodeWithText("リアクション").performClick()
+        ui.runOnIdle { assertTrue(picked) }
+    }
+
+    @Test
     fun expandingRemovesTheCoveredAttachmentFromKeyboardFocus() {
         val item = entries.first().copy(attachments = listOf("file" to "添付ファイル"))
         var screen by mutableStateOf(channel.copy(entries = listOf(item), input = InputState("下書き")))
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
 
-        val attachment = ui.onNodeWithText("添付ファイル", useUnmergedTree = true)
-        attachment.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))
+        val preview = ui.onNodeWithText("添付ファイル")
+        val download = ui.onNodeWithContentDescription("添付ファイル をダウンロード")
+        preview.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))
+        download.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))
         ui.runOnIdle { screen = screen.copy(input = screen.input.copy(expanded = true)) }
-        attachment.assertDoesNotExist()
+        preview.assertDoesNotExist()
+        download.assertDoesNotExist()
     }
 
     @Test

@@ -1,7 +1,6 @@
 package zoo.android.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,8 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
@@ -20,7 +17,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -56,6 +52,7 @@ internal sealed interface ChannelLinkView {
         val body: ChannelLinkBody?,
         /** 返信なら、そのスレッドの親。 */
         val parentId: String?,
+        val avatar: String? = null,
     ) : ChannelLinkView
 }
 
@@ -80,6 +77,7 @@ internal val LocalChannelLinks = staticCompositionLocalOf<ChannelLinkProvider?> 
 internal fun ChannelLinkCard(url: String, colors: AndroidColors, menu: (() -> Unit)? = null) {
     val links = LocalChannelLinks.current ?: return
     val target = remember(url, links) { links.target(url) } ?: return
+    if (target.linkedMessageId == null) return
     key(target) {
         val view = links.view(target)
         ChannelLinkCardContent(view, colors, menu) {
@@ -93,8 +91,7 @@ internal fun ChannelLinkCard(url: String, colors: AndroidColors, menu: (() -> Un
 internal fun ChannelLinkCardContent(
     view: ChannelLinkView, colors: AndroidColors, menu: (() -> Unit)? = null, open: () -> Unit,
 ) {
-    val surface = Modifier.padding(vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp))
-        .background(colors.inputSurface)
+    val surface = Modifier.padding(vertical = 4.dp).fillMaxWidth().entryCardSurface(colors)
     val pressable = surface.combinedClickable(role = Role.Button, onClick = open, onLongClick = menu)
         .heightIn(min = AndroidControlSize.target).padding(12.dp)
     when (view) {
@@ -102,24 +99,9 @@ internal fun ChannelLinkCardContent(
             // 読み込み中は、行の高さが後から大きく動かないよう、カードの形だけを置く。
             surface.height(84.dp).semantics { contentDescription = view.label },
         )
-        is ChannelLinkView.Notice -> Row(
-            surface.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            UiGlyph(view.icon, colors.secondary, AndroidControlSize.inlineIcon)
-            Text(view.text, color = colors.secondary, fontSize = 14.sp)
-        }
-        is ChannelLinkView.Channel -> Column(pressable, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(view.channel, color = colors.foreground, fontSize = 15.sp, fontWeight = AndroidWeights.emphasis,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            view.note?.let { LinkNote(ChannelLinkBody(it, UiIcon.Lock), colors) }
-            if (view.description.isNotBlank()) {
-                Text(view.description, color = colors.secondary, fontSize = 14.sp, maxLines = 2,
-                    overflow = TextOverflow.Ellipsis)
-            }
-        }
+        is ChannelLinkView.Notice, is ChannelLinkView.Channel -> Unit
         is ChannelLinkView.Message -> Row(pressable, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            UserAvatar(view.author, null, Modifier.size(24.dp), colors.background, colors.secondary, 12.sp)
+            TimelineAvatar(view.author, view.avatar, colors, size = 24.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(view.author, Modifier.weight(1f, fill = false), color = colors.foreground, fontSize = 14.sp,
