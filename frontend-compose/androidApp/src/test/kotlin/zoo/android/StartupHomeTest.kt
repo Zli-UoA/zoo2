@@ -36,11 +36,12 @@ class StartupHomeTest {
     @Test
     fun publicChannelPostReusesTheSignedThumbnailWithoutMakingARequest() = runBlocking {
         val post = obj("id" to "post", "visibility" to "public", "channel_id" to "public-channel",
-            "media" to JsonArray(listOf(obj("media_type" to "image/png", "url" to "/api/activitypub/media/picture"))))
+            "media" to JsonArray(listOf(obj("media_type" to "image/png", "url" to "/api/activitypub/media/picture", "description" to "入口の写真"))))
         val attachment = obj("id" to "attachment-id", "content_type" to "image/png")
         val entry = obj("post" to post, "display" to obj("attachments" to JsonArray(listOf(attachment))))
         val media = startupPostMedia("https://zoo.example", entry).single()
         assertEquals("attachment-id", media.attachmentId)
+        assertEquals("入口の写真", media.description)
 
         val png = ByteArrayOutputStream().also { output ->
             val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)

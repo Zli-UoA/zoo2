@@ -246,11 +246,28 @@ internal fun startupPostMedia(base: String, entry: Row): List<TimelineMedia> {
     val attachments = if (post.text("visibility") == "public" && post.present("channel_id"))
         startupHomeAttachmentRows(entry).filterNot { it.flag("is_sensitive") }
     else emptyList()
-    val postMedia = post.array("media").rows().mapIndexed { index, row ->
-        timelinePostMedia(base, row) ?: TimelineMedia("saved-media:$index", "", TimelineMediaKind.Image,
-            description = row.text("description").ifBlank { null })
+    val remaining = attachments.mapNotNull(::timelineAttachmentMedia).toMutableList()
+    // Home publishes the original images and their channel attachments in upload order.
+    // Match their shared metadata before associating a description with an attachment.
+    val images = post.array("media").rows().mapIndexed { position, row ->
+        val original = timelinePostMedia(base, row) ?: TimelineMedia(
+            "saved-media:$position", row.text("name").ifBlank { "画像" }, TimelineMediaKind.Image,
+            description = row.text("description").ifBlank { null },
+        )
+        val attachmentId = row.text("url").takeIf { it.startsWith("/api/home/images/") }?.substringAfterLast('/')
+        val direct = remaining.indexOfFirst { attachmentId != null && it.attachmentId == attachmentId }
+        val index = if (direct >= 0) direct else remaining.indexOfFirst {
+            it.name == original.name && it.kind == original.kind &&
+                it.imageAspectRatio == original.imageAspectRatio && it.blurhash == original.blurhash
+        }
+        if (index < 0) original else remaining.removeAt(index).copy(
+            description = original.description,
+            url = original.url,
+            previewUrl = original.previewUrl,
+            thumbnailUrl = original.thumbnailUrl,
+        )
     }
-    return selectTimelineMedia(postMedia, attachments.mapNotNull(::timelineAttachmentMedia), attachments.isNotEmpty())
+    return distinctTimelineMedia(images + remaining)
 }
 
 private fun wifiNeedsSignIn(context: Context): Boolean {
