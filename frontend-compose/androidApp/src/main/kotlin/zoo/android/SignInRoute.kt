@@ -133,6 +133,23 @@ internal fun SignInRoute(
     val dictionary = remember(context, language) {
         runCatching { readAndroidDictionary(context, language) }.getOrDefault(zoo.obj())
     }
+    val channelCache = remember(context, startupAccount) {
+        startupAccount?.let { AndroidChannelCache(context, it) }
+    }
+    val cachedChannels by key(channelCache) {
+        produceState<CachedChannelList?>(null) {
+            value = withContext(Dispatchers.IO) { channelCache?.channels() }
+        }
+    }
+    val cachedNotifications by key(channelCache, language) {
+        produceState(emptyList<InboxItem>(), dictionary) {
+            value = withContext(Dispatchers.IO) {
+                channelCache?.notifications(language) { key, args ->
+                    translateDictionary(dictionary, language, key, args)
+                }.orEmpty()
+            }
+        }
+    }
     StartupNavigation(
         page = selectedPage.takeUnless { (editing && !busy) || channelId != null },
         dark = dark, language = language,
@@ -197,24 +214,14 @@ internal fun SignInRoute(
             if (selectedPage == TopPage.Channels) {
                 key(startupAccount) {
                     CachedChannels(
-                        startupAccount, channelId, openChannel, closeChannel,
+                        startupAccount, channelCache, cachedChannels, channelId, openChannel, closeChannel,
                         language = language, colors = colors, loadImage = loadCachedImage,
                         sessionActions = sessionActions,
                     )
                 }
             } else if (selectedPage == TopPage.Notifications) {
-                val items by key(startupAccount, language) {
-                    produceState(emptyList<InboxItem>(), context) {
-                        val account = startupAccount ?: return@produceState
-                        value = withContext(Dispatchers.IO) {
-                            AndroidChannelCache(context, account).notifications(language) { key, args ->
-                                translateDictionary(dictionary, language, key, args)
-                            }
-                        }
-                    }
-                }
                 NotificationPage(
-                    items, foreground = false, colors, nextCursor = null,
+                    cachedNotifications, foreground = false, colors, nextCursor = null,
                     loadAvatar = { url -> loadCachedImage(TimelineMedia(url, "", TimelineMediaKind.Image, url = url)) },
                     loadReactions = { emptyList() }, onViewed = {}, onOpen = {}, loadMore = {},
                     loadFailed = false, retry = {}, respond = { _, _, _ -> }, sessionActions = sessionActions,
@@ -288,6 +295,8 @@ internal fun SignInRoute(
 @Composable
 private fun ColumnScope.CachedChannels(
     account: ShareAccount?,
+    cache: AndroidChannelCache?,
+    saved: CachedChannelList?,
     channelId: String?,
     openChannel: (String) -> Unit,
     closeChannel: () -> Unit,
@@ -296,11 +305,6 @@ private fun ColumnScope.CachedChannels(
     loadImage: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
     sessionActions: (@Composable () -> Unit)?,
 ) {
-    val context = LocalContext.current
-    val cache = remember(context, account) { account?.let { AndroidChannelCache(context, it) } }
-    val saved by produceState<CachedChannelList?>(null, cache) {
-        value = withContext(Dispatchers.IO) { cache?.channels() }
-    }
     val sections = remember(saved, account, language) {
         if (account == null) emptyList() else saved?.sections(account.userId, language).orEmpty()
     }

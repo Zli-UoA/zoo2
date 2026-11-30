@@ -547,19 +547,18 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         check(row.flag("encrypted")) { "e2ee.downgraded" }
     }
 
-    suspend fun start() {
+    fun start() {
         if (isPublicProfilePath(env.path)) return
-        val initialActivityPubRead = CompletableDeferred<Unit>()
         scope.launch {
+            var initialCheck = true
             snapshotFlow { env.online to env.visible }.first { (online, visible) ->
-                if (online && (!initialActivityPubRead.isCompleted || visible)) {
+                if (online && (initialCheck || visible)) {
                     loadActivityPubAvailability()
                 }
-                initialActivityPubRead.complete(Unit)
+                initialCheck = false
                 activityPubAvailable != null
             }
         }
-        withTimeoutOrNull(3_000) { initialActivityPubRead.await() }
         scope.launch {
             repo.channels.rows.collect { rows ->
                 try { encryptedChannels.remember(rows.filter { it.flag("encrypted") }.map { it.text("id") }) }
