@@ -406,10 +406,9 @@ Home・投稿詳細・返信元・公開プロフィールは `HomePostContent` 
 
 ## 添付ファイルのプレビュー
 
-通常の添付とAPub投稿から、PDF・動画・音声・メール・Office文書・ZIP内のファイルをアプリ内で閲覧できます。
-Webと同じ部品をAPKへ同梱します。Androidのビルド前に `pnpm --dir frontend install --frozen-lockfile` を実行してください。
-対応形式、読み込み上限、同梱の手順は [media-previews.md](media-previews.md) を参照してください。
-配布前にはAPI 26・35でPDFのページ送り、動画・音声の操作、EML・MSG、メール内添付の保存、閉じる・画面回転・アカウント切替時の取得終了を確認してください。
+チャットの添付ファイルは「開く」で Android の対応アプリに渡します。暗号化添付は復号と整合性確認を済ませてから渡します。「保存」では保存先を選べます。タイムラインの画像・動画はアプリ内で表示します。
+
+配布前には API 26・35 で通常・暗号化添付を開く操作、対応アプリがない場合のエラー、保存、タイムラインの画像・動画を確認してください。旧ビューアの単独検証は `pnpm --dir frontend test:media-preview-bundle` で実行できます。詳細は [media-previews.md](media-previews.md) を参照してください。
 
 
 ## Android のレイアウト調整

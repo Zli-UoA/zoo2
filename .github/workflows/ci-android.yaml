@@ -18,6 +18,7 @@ on:
       - "frontend/build/**"
       - "frontend/package.json"
       - "frontend/pnpm-lock.yaml"
+      - "frontend/pnpm-workspace.yaml"
       - "frontend/tsconfig.json"
       - "frontend/src/android-phone/**"
       - "frontend/src/lib/sip/**"
@@ -39,7 +40,7 @@ on:
   push:
     branches: [main]
     # Android に関係しない変更 (TUI、backend など) では、検証も main の公開もやり直さない。
-    # pull_request の paths と同じ一覧にする。
+    # 単独ビューアの検証も起動する。APK 公開は test-selection が別に判定する。
     paths:
       - "frontend-compose/**"
       - "frontend/src/components/ui/**"
@@ -55,6 +56,7 @@ on:
       - "frontend/build/**"
       - "frontend/package.json"
       - "frontend/pnpm-lock.yaml"
+      - "frontend/pnpm-workspace.yaml"
       - "frontend/tsconfig.json"
       - "frontend/src/android-phone/**"
       - "frontend/src/lib/sip/**"
@@ -77,9 +79,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  # PR と merge queue は新しい実行で古いものを止める。main は実行中のものを止めない（待機中の古いものは最新に置き換わる）。
-  # 止めると、成功したジョブの最後に保存する Rust などのキャッシュが main に残らず、PR が cold build になる。
-  group: ci-android-${{ github.event.pull_request.number || github.ref }}
+  # main のビューア検証が、待機中の APK 更新を取り消さないようにする。公開の直列化は publish-main が行う。
+  group: ci-android-${{ github.ref == 'refs/heads/main' && github.run_id || github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   test-selection:
@@ -189,8 +190,8 @@ jobs:
             frontend-compose/androidApp/build/reports/tests/
 
   publish-main:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: android
+    if: github.ref == 'refs/heads/main' && fromJSON(needs.test-selection.outputs.plan).androidRelease
+    needs: [android, test-selection]
     # 署名鍵の Secret を移す先。main に限り、必要ならレビュアーを付ける（リポジトリの Settings で設定する）。
     environment: android-release
     runs-on: ubuntu-latest
@@ -307,11 +308,14 @@ jobs:
         run: |
           latest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
           if [ "$latest" != "$GITHUB_SHA" ]; then
-            # push の paths と同じ一覧。Android に関係しない新しいコミット (TUI など) はビルドを起動しないので、
-            # それだけが後から入ったときは、このビルドが最新の Android と同じ内容として公開する。
-            paths=(frontend-compose frontend/src/android-phone frontend/src/lib/sip frontend/src/lib/call frontend/vite.android-phone.config.ts frontend/scripts/android-phone-smoke.mjs frontend/src/components/ui frontend/src/components/i18n frontend/src/lib/documents frontend/src/lib/i18n frontend/src/lib/attachments.ts frontend/src/lib/imageMetadata.ts frontend/src/styles.css frontend/src/media-preview-entry.tsx frontend/media-preview.html frontend/vite.media-preview.config.ts frontend/build frontend/package.json frontend/pnpm-lock.yaml frontend/tsconfig.json frontend/public/icons frontend/public/emojibase-data frontend/public/licenses crates/zoo-crypto crates/zoo-crypto-ffi rust-toolchain.toml .github/workflows/ci-android.yaml '.github/scripts/android-update-manifest*.py')
             git fetch --quiet origin "$latest"
-            if ! git diff --quiet "$GITHUB_SHA" "$latest" -- "${paths[@]}"; then
+            git diff --name-only --no-renames -z "$GITHUB_SHA" "$latest" > "$RUNNER_TEMP/android-main-changes"
+            changed=$(node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import { isAndroidReleaseInput } from "./.github/scripts/android-release-paths.mjs";
+              console.log(readFileSync(0, "utf8").split("\0").some(isAndroidReleaseInput));
+            ' < "$RUNNER_TEMP/android-main-changes")
+            if [ "$changed" = true ]; then
               echo "A newer main commit changes Android; skip this older build."
               exit 0
             fi

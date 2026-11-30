@@ -1,3 +1,4 @@
+import { isAndroidReleaseInput } from './android-release-paths.mjs';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { classifyTranslationChanges, isFrontendLocale, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, validateChangedTranslations, workflowChanges } from './test-selection-diff.mjs';
@@ -191,6 +192,10 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
   selection.androidMedia = !relevant?.length || relevant.some(({ path }) =>
     path === '.github/workflows/ci-android.yaml' ||
     (path.startsWith('frontend/') && !/^(?:frontend\/src\/(?:android-phone|lib\/(?:sip|call))\/|frontend\/vite\.android-phone\.config\.ts$|frontend\/scripts\/android-phone-smoke\.mjs$)/.test(path)));
+  if (workflow === 'ci-android') {
+    selection.androidRelease = eventName === 'workflow_dispatch' ||
+      (eventName === 'push' && Boolean(changes?.some(({ path }) => isAndroidReleaseInput(path))));
+  }
   selection.desktopTauri ??= { check: true, macos: true, windows: true };
   if (eventName === 'pull_request' && relevant?.length &&
       ['ci-frontend-auth-e2e', 'ci-frontend-e2ee-e2e'].includes(workflow)) {
@@ -252,6 +257,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (base) changes = readChanges(base);
   } catch {
     console.log('Test Selection: diff unavailable; running all suites');
+  }
+  if (workflow === 'ci-android' && eventName === 'push' && !changes) {
+    throw new Error('Cannot determine Android release inputs for this push');
   }
   if (eventName === 'pull_request' && changes) {
     validateChangedTranslations(changes);
