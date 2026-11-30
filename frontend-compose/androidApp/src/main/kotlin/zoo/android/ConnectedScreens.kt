@@ -308,6 +308,8 @@ internal fun ConnectedScreens(
     var unreadWindowRequest by remember(messageTable, env.path) { mutableIntStateOf(0) }
     var unreadWindowLoading by remember(messageTable, env.path) { mutableStateOf(false) }
     var openUnreadWhenReady by remember(messageTable, env.path) { mutableStateOf(false) }
+    val unreadCursor = positionForHistory?.cursor
+    var unreadLookupUnavailable by remember(messageTable, unreadCursor) { mutableStateOf(false) }
     val cachedUnreadTarget = cachedUnread?.takeIf { it.first == positionForHistory?.cursor }?.second
     val unreadHistoryIncomplete = unreadHistoryOutsideWindow
     val mainPageReady = mainPage?.loaded == true
@@ -315,7 +317,7 @@ internal fun ConnectedScreens(
     val awaitingInitialRead = env.online && (member || membershipsLoading) && !visitReadVerified
     val unreadPositionPending = env.online && !unreadPositioned && (!mainPageReady || awaitingInitialRead)
     val canLoadUnreadHistory = channel != null && currentThread == null && env.online && env.visible &&
-        focusMessage == null && unreadHistoryOutsideWindow
+        focusMessage == null && unreadHistoryOutsideWindow && !unreadLookupUnavailable
     var historyRetry by remember(messageTable) { mutableIntStateOf(0) }
     var slowInitialHistory by remember(messageTable, generation, env.online, env.visible, historyRetry, mainPageReady) { mutableStateOf(false) }
     LaunchedEffect(messageTable, mainPageReady, env.online, env.visible, generation, historyRetry) {
@@ -713,7 +715,8 @@ internal fun ConnectedScreens(
             unreadPositionPending = unreadPositionPending,
             showPendingHistory = historyAvailable || historyFetchFailed || slowInitialHistory,
             unreadHistoryIncomplete = unreadHistoryIncomplete,
-            unreadJumpOffline = unreadHistoryIncomplete && !env.online && !viewingUnreadWindow && cachedUnreadTarget == null,
+            unreadJumpOffline = unreadHistoryIncomplete && !env.online && !viewingUnreadWindow &&
+                cachedUnreadTarget == null && !unreadLookupUnavailable,
             jumpToUnread = if (!viewingUnreadWindow && ((unreadHistoryIncomplete && cachedUnreadTarget != null) ||
                 (canLoadUnreadHistory && mainPageReady && visitReadVerified))) {
                 {
@@ -751,7 +754,6 @@ internal fun ConnectedScreens(
         screen is AndroidScreen.Thread -> screen.copy(input = screen.input.copy(notices = screen.input.notices + typingLabel))
         else -> screen
     }
-    val unreadCursor = positionForHistory?.cursor
     val canFetchUnread = screen is AndroidScreen.Conversation && canLoadUnreadHistory &&
         mainPageReady && visitReadVerified
     LaunchedEffect(messageTable, canFetchUnread, unreadCursor, unreadWindowRequest) {
@@ -759,12 +761,12 @@ internal fun ConnectedScreens(
         if (cachedUnreadTarget != null) return@LaunchedEffect
         unreadWindowLoading = true
         try {
-            val target = kotlinx.coroutines.withTimeoutOrNull(30_000) {
-                messageTable.unreadWindow(unreadCursor, session.config.userId)?.targetId
-            }
-            if (openUnreadWhenReady) {
-                if (target == null) session.toast = session.t("common.errors.network")
-                else openUnreadWindow(target)
+            when (val result = kotlinx.coroutines.withTimeoutOrNull(30_000) {
+                messageTable.unreadWindow(unreadCursor, session.config.userId)
+            }) {
+                UnreadWindowResult.Unavailable -> unreadLookupUnavailable = true
+                is UnreadHistoryWindow -> if (openUnreadWhenReady) result.targetId?.let(::openUnreadWindow)
+                null -> if (openUnreadWhenReady) session.toast = session.t("common.errors.network")
             }
         } catch (e: CancellationException) {
             throw e

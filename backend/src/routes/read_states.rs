@@ -250,6 +250,7 @@ async fn show(
         .pop()
         .ok_or_else(|| AppError::NotFound("Channel not found".into()))?;
     if query.boundary.as_deref() == Some("1") {
+        state["unread_boundary"] = Value::Null;
         let cursor = state["last_read_at"].as_str().unwrap_or("");
         let sql = unread_boundary_sql();
         let result = toasty::sql::query(sql)

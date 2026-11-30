@@ -131,12 +131,16 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
 const val MESSAGE_PAGE_SIZE = 50
 private const val INITIAL_MESSAGE_PAGE_IDLE_TIMEOUT_MILLIS = 30_000L
 
+sealed interface UnreadWindowResult {
+    data object Unavailable : UnreadWindowResult
+}
+
 data class UnreadHistoryWindow internal constructor(
     val cursor: String?,
     private val readerId: String,
     private val unreadKeys: Set<String>,
     private val records: Map<String, Row>,
-) {
+) : UnreadWindowResult {
     val rows: List<Row> = records.values.toList()
     val targetId: String? = records.entries.firstOrNull { (key, row) ->
         key in unreadKeys && row.text("user_id") != readerId
@@ -458,7 +462,7 @@ class SyncedTable(
     }
 
     /** Locate the first unread message and read its context without publishing it to the main Shape. */
-    suspend fun unreadWindow(cursor: String?, readerId: String): UnreadHistoryWindow? {
+    suspend fun unreadWindow(cursor: String?, readerId: String): UnreadWindowResult? {
         if (!onDemand || !synchronize) return null
         val source = streamReady.await()
         val epoch = refetchEpoch
@@ -472,7 +476,11 @@ class SyncedTable(
         val state = ZooApi(config, platform, http)
             .request("/api/channels/$channel/read-state?boundary=1").jsonObject
         if (state.text("last_read_at").ifEmpty { null } != cursor) return null
-        val target = state["unread_boundary"] as? JsonObject ?: return null
+        val target = when (val boundary = state["unread_boundary"]) {
+            JsonNull -> return UnreadWindowResult.Unavailable
+            is JsonObject -> boundary
+            else -> return null
+        }
         val boundary = target.text("created_at") to target.text("id")
         val pending = MutableStateFlow<List<JsonElement>?>(emptyList())
         val unsubscribe = source.subscribe({ batch ->
@@ -505,9 +513,18 @@ class SyncedTable(
                     in beforeRows -> before
                     else -> return@filter false
                 }
-                val lsn = change.jsonObject["headers"]?.jsonObject?.text("lsn")?.toULongOrNull()
-                val snapshotLsn = snapshot.metadata.database_lsn.toULongOrNull()
-                lsn == null || snapshotLsn == null || lsn > snapshotLsn
+                val txids = change.jsonObject["headers"]?.jsonObject?.get("txids") as? JsonArray
+                val xmax = snapshot.metadata.xmax.toULong()
+                // Electric may transmit 32-bit transaction IDs; normalize against the snapshot epoch.
+                val delta = txids.orEmpty().mapNotNull {
+                    it.jsonPrimitive.content.toULongOrNull()?.let { xid -> (xid - xmax).toUInt().toInt().toLong() }
+                }.maxOrNull()
+                when {
+                    delta == null -> true
+                    delta >= 0L -> true
+                    (-delta).toULong() > xmax -> false
+                    else -> !isVisibleInSnapshot(xmax - (-delta).toULong(), snapshot.metadata)
+                }
             }
             return UnreadHistoryWindow(cursor, readerId, afterRows.keys, beforeRows.toList().asReversed().toMap() + afterRows)
                 .applyChanges(JsonArray(newerChanges)).takeIf { it.targetId != null }?.also { unreadHistory.value = it }

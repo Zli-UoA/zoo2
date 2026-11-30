@@ -803,13 +803,16 @@ class RepositoryTest {
     @Test
     fun unreadWindowUsesBoundedSnapshotsWithoutChangingTheLatestTimeline() = runTest {
         val snapshots = mutableListOf<Map<String, String>>()
+        var boundaryAvailable = true
         val secondSnapshotRequested = CompletableDeferred<Unit>()
         val changesDelivered = CompletableDeferred<Unit>()
         val http = HttpClient(MockEngine { request ->
             val params = request.url.parameters
             when {
                 params["boundary"] == "1" -> respond(
-                    """{"last_read_at":"2026-11-01T00:01:40.123456Z","unread_boundary":{"id":"m101","created_at":"2026-11-01T00:01:41Z"}}""",
+                    if (boundaryAvailable)
+                        """{"last_read_at":"2026-11-01T00:01:40.123456Z","unread_boundary":{"id":"m101","created_at":"2026-11-01T00:01:41Z"}}"""
+                    else """{"last_read_at":"2026-11-01T00:01:40.123456Z","unread_boundary":null}""",
                 )
                 params["subset__where"] != null -> {
                     snapshots += params.entries().associate { it.key to it.value.first() }
@@ -822,14 +825,20 @@ class RepositoryTest {
                         params["subset__where"]!!.contains("created_at <") -> listOf(100, 99)
                         else -> listOf(500)
                     }
-                    respond(snapshot(indices.map(::message)), headers = protocolHeaders())
+                    val payload = snapshot(indices.map(::message))
+                        .replace("\"xmin\":\"1\"", "\"xmin\":\"50\"")
+                        .replace("\"xmax\":\"1\"", "\"xmax\":\"90\"")
+                        .replace("\"xip_list\":[]", "\"xip_list\":[\"60\"]")
+                        .replace("\"database_lsn\":\"1\"", "\"database_lsn\":\"100\"")
+                    respond(payload, headers = protocolHeaders())
                 }
                 params["offset"] == "now" ->
                     respond("""[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders())
                 params["offset"] == "1_0" -> {
                     secondSnapshotRequested.await()
                     respond("""[
-                        {"key":"m99","headers":{"operation":"delete","lsn":"2"}},
+                        {"key":"m99","headers":{"operation":"delete","lsn":"60","txids":[60]}},
+                        {"key":"m100","value":{"content":"older edit"},"headers":{"operation":"update","lsn":"45","txids":[45]}},
                         {"headers":{"control":"up-to-date"}}
                     ]""", headers = protocolHeaders(offset = "2_0", cursor = "2"))
                 }
@@ -844,8 +853,9 @@ class RepositoryTest {
         try {
             val latestRows = table.rows.first { it.isNotEmpty() }
             val latestPage = table.pageStates.first { it[PageScope.Main]?.loaded == true }
-            val window = checkNotNull(table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"))
+            val window = assertIs<UnreadHistoryWindow>(table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"))
             assertEquals("m101", window.targetId)
+            assertEquals("c100", window.rows.first().text("content"))
             assertEquals(listOf("m100", "m101", "m102"), window.rows.map { it.text("id") })
             assertEquals(listOf("25", "25"), snapshots.drop(1).map { it["subset__limit"] })
             assertEquals(listOf("created_at DESC, id DESC", "created_at ASC, id ASC"),
@@ -861,6 +871,12 @@ class RepositoryTest {
             assertEquals("edited", updated.rows.last().text("content"))
             assertEquals(latestRows, table.rows.value)
             assertEquals(latestPage, table.pageStates.value)
+            boundaryAvailable = false
+            assertEquals(
+                UnreadWindowResult.Unavailable,
+                table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"),
+            )
+            assertEquals(3, snapshots.size)
         } finally {
             table.close()
             http.close()
