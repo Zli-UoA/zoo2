@@ -169,7 +169,17 @@ private fun AnnotatedString.Builder.appendBlocks(body: String, format: EntryForm
     val pending = StringBuilder()
     var offset = 0
     var afterBlock = false
-    var codeOwnsBreak = false
+    fun flush(beforeBlock: Boolean) {
+        var text = pending.toString()
+        // ParagraphStyle already inserts a boundary. Consume the separating newline and
+        // one adjacent blank line, but keep any additional blank lines in the post.
+        if (afterBlock) text = text.removePrefix("\n").removePrefix("\n")
+        if (beforeBlock && !(afterBlock && pending.all { it == '\n' })) {
+            text = text.removeSuffix("\n").removeSuffix("\n")
+        }
+        appendMfm(text, format, depth)
+        pending.clear()
+    }
     segments.forEach { (source, candidate) ->
         val start = offset
         offset += source.length
@@ -177,26 +187,21 @@ private fun AnnotatedString.Builder.appendBlocks(body: String, format: EntryForm
             (start == 0 || body[start - 1] == '\n') &&
             (offset == body.length || body[offset] == '\n')
         if (!block) {
-            // MFM consumes an adjacent blank line. Keep the paragraph's separating newline.
-            val content = if (afterBlock && source.startsWith("\n\n")) source.drop(1) else source
-            pending.append(if (codeOwnsBreak) content.removePrefix("\n") else content)
-            afterBlock = false
-            codeOwnsBreak = false
+            pending.append(source)
             return@forEach
         }
-        if (pending.endsWith("\n\n")) pending.setLength(pending.length - 1)
-        appendMfm(pending.toString(), format, depth)
-        pending.clear()
+        flush(beforeBlock = true)
         afterBlock = true
         when {
             source.startsWith("```") -> {
                 pushStringAnnotation(codeBlockTag, "")
-                val code = mfmCodeBlock(source).body
+                val code = mfmCodeBlock(source).body.let {
+                    if (offset == body.length) it else it.removeSuffix("\n")
+                }
                 withStyle(ParagraphStyle(textIndent = TextIndent(.5.em, .5.em))) {
                     withStyle(monospace) { append(code) }
                 }
                 pop()
-                codeOwnsBreak = code.endsWith('\n')
             }
             source.startsWith("\\[") -> withStyle(ParagraphStyle(textAlign = TextAlign.Center)) {
                 appendMath(source.removeSurrounding("\\[", "\\]").trim(), displayMathTag)
@@ -206,13 +211,13 @@ private fun AnnotatedString.Builder.appendBlocks(body: String, format: EntryForm
             }
             else -> withStyle(ParagraphStyle(textIndent = TextIndent(.875.em, .875.em))) {
                 pushStringAnnotation(quoteTag, "")
-                val quote = source.lineSequence().joinToString("\n") { it.removePrefix("> ").removePrefix(">") }
+                val quote = source.lineSequence().joinToString("\n") { it.removePrefix(">").removePrefix(" ") }
                 appendBlocks(quote, format, depth + 1)
                 pop()
             }
         }
     }
-    appendMfm(pending.toString(), format, depth)
+    flush(beforeBlock = false)
 }
 
 private fun isEntryBlock(source: String) =
@@ -224,7 +229,7 @@ private fun AnnotatedString.Builder.appendMath(source: String, tag: String) {
     val id = "$tag:$length"
     pushStringAnnotation(tag, source)
     withStyle(monospace) {
-        appendInlineContent(id, source.replace('\r', ' ').replace('\n', ' '))
+        appendInlineContent(id, source)
     }
     pop()
 }
@@ -474,29 +479,32 @@ internal fun EntryBody(
     val layout = remember(formatted) { mutableStateOf<TextLayoutResult?>(null) }
     val decorations = if (mentions.isEmpty() && quotes.isEmpty() && codeBlocks.isEmpty()) Modifier else Modifier.drawBehind {
         val textLayout = layout.value ?: return@drawBehind
+        if (textLayout.lineCount == 0) return@drawBehind
+        val visibleEnd = textLayout.getLineEnd(textLayout.lineCount - 1, visibleEnd = true)
+        fun visibleLines(start: Int, end: Int): IntRange? {
+            val clippedEnd = minOf(end, visibleEnd)
+            if (start >= clippedEnd) return null
+            return textLayout.getLineForOffset(start)..textLayout.getLineForOffset(clippedEnd - 1)
+        }
         for (code in codeBlocks) {
-            val first = textLayout.getLineForOffset(code.start)
-            if (first >= textLayout.lineCount) continue
-            val last = textLayout.getLineForOffset((code.end - 1).coerceAtLeast(code.start))
-            val top = textLayout.getLineTop(first)
-            val bottom = textLayout.getLineBottom(last)
+            val lines = visibleLines(code.start, code.end) ?: continue
+            val top = textLayout.getLineTop(lines.first)
+            val bottom = textLayout.getLineBottom(lines.last)
             drawRoundRect(
                 mentionColors.inputSurface, Offset(0f, top), Size(size.width, bottom - top), CornerRadius(4.dp.toPx()),
             )
         }
         for (quote in quotes) {
-            val first = textLayout.getLineForOffset(quote.start)
-            val last = textLayout.getLineForOffset((quote.end - 1).coerceAtLeast(quote.start))
-            val top = textLayout.getLineTop(first)
-            val left = textLayout.getLineLeft(first)
+            val lines = visibleLines(quote.start, quote.end) ?: continue
+            val top = textLayout.getLineTop(lines.first)
+            val left = textLayout.getLineLeft(lines.first)
             drawRect(mentionColors.secondary, Offset((left - 12.dp.toPx()).coerceAtLeast(0f), top),
-                Size(2.dp.toPx(), textLayout.getLineBottom(last) - top))
+                Size(2.dp.toPx(), textLayout.getLineBottom(lines.last) - top))
         }
         val radius = CornerRadius(4.dp.toPx())
         for (mention in mentions) {
-            val firstLine = textLayout.getLineForOffset(mention.start)
-            val lastLine = textLayout.getLineForOffset(mention.end - 1)
-            for (line in firstLine..lastLine) {
+            val lines = visibleLines(mention.start, mention.end) ?: continue
+            for (line in lines) {
                 val start = maxOf(mention.start, textLayout.getLineStart(line))
                 val end = minOf(mention.end, textLayout.getLineEnd(line, visibleEnd = true))
                 if (start >= end) continue
@@ -513,16 +521,17 @@ internal fun EntryBody(
     val paragraphModifier = if (codeBlocks.isNotEmpty() ||
         formatted.paragraphStyles.any { it.item.textAlign == TextAlign.Center }
     ) decorations.fillMaxWidth() else decorations
-    val paragraph: @Composable (Map<String, InlineTextContent>) -> Unit = { mathContent ->
-        Text(formatted, modifier = paragraphModifier, color = color, fontSize = fontSize, lineHeight = lineHeight,
+    val paragraph: @Composable (AnnotatedString, Map<String, InlineTextContent>) -> Unit = { text, mathContent ->
+        Text(text, modifier = paragraphModifier, color = color, fontSize = fontSize, lineHeight = lineHeight,
             inlineContent = inline + mentionAvatars + mathContent, maxLines = maxLines, overflow = TextOverflow.Ellipsis,
             onTextLayout = { if (decorations != Modifier) layout.value = it })
     }
-    if (math.isEmpty()) paragraph(emptyMap())
+    if (math.isEmpty()) paragraph(formatted, emptyMap())
     else BoxWithConstraints {
         val density = LocalDensity.current
         val measurer = rememberLatexMeasurer()
         val mathContent = mutableMapOf<String, InlineTextContent>()
+        val placeholders = mutableListOf<AnnotatedString.Range<String>>()
         for (formula in math) {
             val display = formatted.getStringAnnotations(displayMathTag, formula.start, formula.end).any()
             val tag = if (display) displayMathTag else mathTag
@@ -541,9 +550,26 @@ internal fun EntryBody(
                 size = size.value.coerceAtMost(baseSize.value * 8).sp
                 measurer.entryMath(formula.item, size, foreground, display, maxWidth, density)?.let {
                     mathContent[id] = it
+                    if ('\n' in formula.item) placeholders += formula
                 }
             }
         }
-        paragraph(mathContent)
+        paragraph(flattenMathPlaceholders(formatted, placeholders), mathContent)
     }
+}
+
+/** Inline placeholders cannot cross line breaks. Keep every annotation and offset intact. */
+internal fun flattenMathPlaceholders(
+    formatted: AnnotatedString, placeholders: List<AnnotatedString.Range<String>>,
+): AnnotatedString {
+    if (placeholders.isEmpty()) return formatted
+    val text = StringBuilder(formatted.text)
+    for (range in placeholders) {
+        for (index in range.start until range.end) {
+            if (text[index] == '\n') text.setCharAt(index, ' ')
+        }
+    }
+    val annotations = mutableListOf<AnnotatedString.Range<out AnnotatedString.Annotation>>()
+    formatted.mapAnnotations { annotations += it; it }
+    return AnnotatedString(text.toString(), annotations)
 }

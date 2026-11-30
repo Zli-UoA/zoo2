@@ -1284,15 +1284,29 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun truncatedPostDrawsOnlyVisibleDecorations() {
+        val colors = AndroidColors(false)
+        ui.setContent {
+            Column {
+                for (suffix in listOf("> 引用\n> 次の行", "```sh\necho hello\n```", "@haru")) {
+                    EntryBody("1行目\n2行目\n3行目\n4行目\n$suffix",
+                        colors.foreground, entryTextSize, emptyMap(), maxLines = 3, mentionColors = colors)
+                }
+            }
+        }
+        capture("android-mfm-truncated")
+    }
+
+    @Test
     @Config(qualifiers = "ja-rJP-w360dp-h820dp-xhdpi")
     fun capturesNativeMathInAPost() {
         val body = """
             # MFM と数式
-            本文の途中に \(E = mc^2\) を入れられます。
+            本文の途中に \(x^ 2 + y_ i\) を入れられます。
             > **引用**の1行目
             > 2行目も同じ引用に含まれます。
             > 3行目まで一本の線が続きます。
-            \[\frac{1}{2} + \sqrt{\pi} + \binom{n}{k}\]
+            \[\frac{1}{2} + \sqrt[3]{8} + \underline{x} + \mathbb{R}\]
             <center>行列の例</center>
             \[A = \begin{pmatrix}1 & 2 \\ 3 & 4\end{pmatrix}\]
             ```kotlin
