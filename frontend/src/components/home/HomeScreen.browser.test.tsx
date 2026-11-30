@@ -20,7 +20,9 @@ const fixture = vi.hoisted(() => ({
   request: vi.fn(),
   config: { apiBaseUrl: "https://home.test", devUserId: "me" },
   user: "me",
-  live: () => {},
+  live: () => {
+    window.dispatchEvent(new Event("test-home-live"));
+  },
 }));
 vi.mock("../../lib/api/client", () => ({
   ApiError: class extends Error {
@@ -39,11 +41,17 @@ vi.mock("../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => ({ currentUserId: fixture.user }),
 }));
 vi.mock("../../hooks/useRealtime", () => ({ useUsers: () => ({ data: [] }) }));
-vi.mock("../../hooks/useHomeLive", () => ({
-  useHomeLive: (callback: () => void) => {
-    fixture.live = callback;
-  },
-}));
+vi.mock("../../hooks/useHomeLive", async () => {
+  const { useEffect } = await import("react");
+  return {
+    useHomeLive: (callback: () => void) => {
+      useEffect(() => {
+        window.addEventListener("test-home-live", callback);
+        return () => window.removeEventListener("test-home-live", callback);
+      }, [callback]);
+    },
+  };
+});
 // These controls are independent of timeline layout and data loading.
 vi.mock("./HomeComposer", () => ({ HomeComposer: () => null }));
 vi.mock("./HomeReactionPicker", () => ({ HomeReactionPicker: () => null }));
@@ -52,6 +60,7 @@ vi.mock("../chat/messages/MessageAttachments", () => ({ MessageAttachments: () =
 let rows: HomePost[];
 let requests: URL[];
 let failOlder: boolean;
+let failTailProbe: boolean;
 let prefetchDistances: number[];
 let root: HTMLElement;
 function makeRouter(initialEntries = ["/home"]) {
@@ -109,11 +118,16 @@ beforeEach(async () => {
   requests = [];
   prefetchDistances = [];
   failOlder = false;
+  failTailProbe = false;
   failDelete = false;
   fixture.get.mockReset();
   fixture.get.mockImplementation(async (path: string) => {
     if (path.includes("/activitypub/status")) return { enabled: true };
     if (path.includes("/activitypub/follows")) return [];
+    if (path.includes("/activitypub/accounts?")) {
+      const actorId = new URL(path, "https://home.test").searchParams.get("actor");
+      return { id: actorId, user_name: "alice", display_name: "Alice", remote: true, url: actorId };
+    }
     const url = new URL(path, "https://home.test");
     requests.push(url);
     if (url.searchParams.has("entries")) {
@@ -127,10 +141,12 @@ beforeEach(async () => {
     const before = url.searchParams.get("before");
     if (before) {
       prefetchDistances.push(root.scrollHeight - root.scrollTop - root.clientHeight);
-      if (failOlder) throw new Error("offline");
+      if (failOlder || (failTailProbe && url.searchParams.get("limit") === "1")) {
+        throw new Error("offline");
+      }
     }
     const start = before ? rows.findIndex((row) => row.id === before) + 1 : 0;
-    return rows.slice(start, start + 50);
+    return rows.slice(start, start + Number(url.searchParams.get("limit") ?? 50));
   });
   fixture.request.mockReset();
   fixture.request.mockImplementation(
@@ -183,10 +199,18 @@ it("stays on the timeline when dismissing a post media preview", async () => {
   await waitFor(() => expect(router.state.location.pathname).toBe("/home/posts/p-0"));
 });
 
-it.each([390, 1440])(
-  "virtualizes variable height posts and prefetches before the end at width %s",
-  async (width) => {
+it.each([
+  { width: 390, profile: false },
+  { width: 1440, profile: false },
+  { width: 390, profile: true },
+])(
+  "prefetches virtualized posts at width $width (profile: $profile)",
+  async ({ width, profile }) => {
     await page.viewport(width, 900);
+    const actorId = "https://remote.example/users/alice";
+    if (profile) {
+      await router.navigate({ to: "/home/users/$actorId", params: { actorId } });
+    }
     await mount();
     expect(root.querySelectorAll("[data-home-post]").length).toBeLessThan(30);
     for (const count of [1, 2, 3]) {
@@ -195,6 +219,12 @@ it.each([390, 1440])(
       await waitFor(() => expect(screen.queryByRole("button", { name: "読み込み中…" })).toBeNull());
     }
     expect(prefetchDistances.every((distance) => distance > 0)).toBe(true);
+    if (profile) {
+      const olderRequests = requests.filter((url) => url.searchParams.has("before"));
+      expect(olderRequests.map((url) => url.searchParams.get("author"))).toEqual(
+        Array(3).fill(actorId),
+      );
+    }
     expect(root.querySelectorAll("[data-home-post]").length).toBeLessThan(30);
     root.scrollTop = root.scrollHeight;
     fireEvent.scroll(root);
@@ -211,6 +241,67 @@ it.each([390, 1440])(
   15000,
 );
 
+it.each([false, true])(
+  "rediscovers a remote profile's tail after a live update (probe fails: %s)",
+  async (probeFails) => {
+    const actorId = `https://remote.example/users/history-${probeFails}`;
+    await router.navigate({ to: "/home/users/$actorId", params: { actorId } });
+    const imported = rows[60];
+    rows = rows.slice(0, 60);
+    await mount();
+    approachTail();
+    await waitFor(() => expect(prefetchDistances).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "読み込み中…" })).toBeNull());
+    root.scrollTop = root.scrollHeight;
+    fireEvent.scroll(root);
+    await screen.findByText(/^投稿 59/);
+    expect(screen.queryByRole("button", { name: "過去の投稿を読む" })).toBeNull();
+    rows.push(imported);
+    failTailProbe = probeFails;
+    act(() => fixture.live());
+    await waitFor(
+      () =>
+        expect(
+          requests
+            .filter((url) => url.searchParams.get("author") === actorId)
+            .map((url) => [url.searchParams.get("limit"), url.searchParams.get("before")]),
+        ).toContainEqual(["1", "p-59"]),
+      { timeout: 10000 },
+    );
+    if (probeFails) {
+      const retry = await screen.findByRole("button", { name: "過去の投稿を読む" });
+      expect(screen.getByText(/^投稿 59/)).toBeVisible();
+      expect(root.scrollTop).toBeGreaterThan(0);
+      expect(prefetchDistances).toHaveLength(2);
+      fireEvent.click(retry);
+      await waitFor(() => expect(prefetchDistances).toHaveLength(3));
+      expect(root.scrollTop).toBeGreaterThan(0);
+    }
+    root.scrollTop = root.scrollHeight;
+    fireEvent.scroll(root);
+    await screen.findByText(/^投稿 60/);
+  },
+  15000,
+);
+
+it("opens a second page when imports fill a previously short profile", async () => {
+  const actorId = "https://remote.example/users/short-history";
+  await router.navigate({ to: "/home/users/$actorId", params: { actorId } });
+  const imported = rows.slice(30, 60);
+  rows = rows.slice(0, 30);
+  await mount();
+  expect(screen.queryByRole("button", { name: "過去の投稿を読む" })).toBeNull();
+  rows.push(...imported);
+  act(() => fixture.live());
+  await screen.findByRole("button", { name: "過去の投稿を読む" }, { timeout: 10000 });
+  root.scrollTop = root.scrollHeight;
+  fireEvent.scroll(root);
+  await waitFor(() => expect(prefetchDistances).toHaveLength(1));
+  root.scrollTop = root.scrollHeight;
+  fireEvent.scroll(root);
+  await screen.findByText(/^投稿 59/);
+}, 15000);
+
 it("stops automatic retries after a page error and supports an explicit retry", async () => {
   await mount();
   failOlder = true;
@@ -222,6 +313,23 @@ it("stops automatic retries after a page error and supports an explicit retry", 
   await waitFor(() => expect(prefetchDistances).toHaveLength(2));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
+
+it("clears the older page error when the next Home refresh fits in one page", async () => {
+  await mount();
+  failOlder = true;
+  approachTail();
+  await screen.findByRole("alert");
+  rows = rows.slice(0, 30);
+  act(() => fixture.live());
+  await waitFor(
+    () => {
+      expect(screen.queryByRole("button", { name: "過去の投稿を読む" })).toBeNull();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+    { timeout: 10000 },
+  );
+  expect(prefetchDistances).toHaveLength(1);
+}, 15000);
 
 it("refreshes only the head and viewport, applies edits/deletions, and preserves the reading anchor", async () => {
   await mount();

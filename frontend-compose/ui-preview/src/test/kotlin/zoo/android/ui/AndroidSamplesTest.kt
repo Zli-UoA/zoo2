@@ -959,6 +959,50 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun profileAutomaticallyPagesAndOffersRetryAtTheTail() {
+        val posts = (0..21).map { index -> TimelineItem("post-$index", "はる", "投稿 $index", "12:05") }
+        var profile by mutableStateOf(AndroidScreen.Profile("はる", "", posts.take(21), loadOlder = true))
+        var dark by mutableStateOf(false)
+        var olderRequests = 0
+        ui.setContent {
+            AndroidScreens(profile, dark, true, dispatch = { action ->
+                if (action == AndroidUiAction.LoadOlderPosts) {
+                    olderRequests++
+                    profile = if (olderRequests == 1) profile.copy(loadOlder = false, olderError = true)
+                        else profile.copy(posts = posts, olderError = false)
+                }
+            }, language = "ja") { _, _ -> }
+        }
+
+        ui.onNode(hasScrollAction()).performScrollToIndex(21)
+        ui.onNode(hasScrollAction()).performScrollToIndex(22)
+        ui.onNodeWithTag("timeline-entry-post-20").assertIsDisplayed()
+        ui.onNodeWithText("再試行").assertIsDisplayed()
+        ui.runOnIdle { check(olderRequests == 1) }
+        capture("profile-history-retry-light")
+        ui.runOnIdle { dark = true }
+        capture("profile-history-retry-dark")
+        ui.onNodeWithText("再試行").performClick()
+        ui.onNode(hasScrollAction()).performScrollToIndex(22)
+        ui.onNodeWithTag("timeline-entry-post-21").assertIsDisplayed()
+        ui.onNodeWithText("再試行").assertDoesNotExist()
+        ui.runOnIdle { check(olderRequests == 2) }
+    }
+
+    @Test
+    fun profileCanRetryVisiblePostsWithoutRemovingThem() {
+        val post = TimelineItem("checked-post", "はる", "確認中の投稿", "12:05")
+        val actions = mutableListOf<AndroidUiAction>()
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Profile("はる", "", listOf(post), viewportError = true),
+                false, true, dispatch = { actions.add(it) }, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithText("確認中の投稿").assertIsDisplayed()
+        ui.onNodeWithText("再試行").assertIsDisplayed().performClick()
+        ui.runOnIdle { check(actions.count { it == AndroidUiAction.RetryProfileViewport } == 1) }
+    }
+
+    @Test
     fun profileRefreshFailureShowsRetryInsteadOfAnEmptyFeed() {
         val actions = mutableListOf<AndroidUiAction>()
         ui.setContent {

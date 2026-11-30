@@ -470,7 +470,7 @@ internal fun ConnectedScreens(
     }
     LaunchedEffect(state.overlay, state.profile.text("id"), state.postRevision,
         state.feedScreenRevision, state.profileReloadRequest, env.online, env.visible) {
-        if (env.online && env.visible) state.reloadActiveProfile()
+        if (env.online && env.visible) state.refreshActiveProfile()
     }
     LaunchedEffect(route, env.online, env.visible) {
         if (env.online && env.visible) try { state.refreshPins() }
@@ -497,14 +497,19 @@ internal fun ConnectedScreens(
         if (route == "/bubble" && env.online && env.visible) state.bubble.run()
     }
     LaunchedEffect(route, env.visible, env.online) {
-        if (route == "/home" && env.visible) {
-            state.home.restoreSelection()
-            if (env.online && state.home.needsRefresh()) state.home.refresh(retain = true)
-        }
         if (route == "/notifications" && env.online && env.visible) session.activityPubNotifications.ensureLoaded()
     }
-    DisposableEffect(state, route, env.visible) {
-        val unsubscribe = if (route == "/home" && env.visible) session.homeLive.subscribe { state.home.refresh(retain = true) } else null
+    LaunchedEffect(route, state.overlay == null, env.visible, env.online) {
+        if (route == "/home" && state.overlay == null && env.visible) {
+            state.home.restoreSelection()
+            if (env.online) state.resumeHome()
+        }
+    }
+    val homeFeedOpen = route == "/home" || state.overlay == "profile"
+    DisposableEffect(state, homeFeedOpen, env.visible) {
+        val unsubscribe = if (env.visible && homeFeedOpen) {
+            session.homeLive.subscribe(state::homeInvalidated)
+        } else null
         onDispose { unsubscribe?.invoke() }
     }
     val search = session.globalSearch
@@ -600,12 +605,17 @@ internal fun ConnectedScreens(
             state.people.map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) })
         state.overlay == "profile" -> AndroidScreen.Profile(
             author(profile), profile.text("summary"),
-            state.profilePosts.map { state.entry(it, usersById) }, state.followState,
+            state.profileTimeline?.posts.orEmpty().map { state.entry(it, usersById) }, state.followState,
             handle = profile.text("user_name").takeIf { it.isNotBlank() }?.let { name ->
                 if (remoteProfile && profileHost.isNotBlank()) "@$name@$profileHost" else "@$name"
             },
             avatar = profileAvatar, originalAvailable = profileUrl != null, id = profile.text("id"),
-            postsPending = state.profilePostsPending, postsLoadFailed = state.profilePostsLoadFailed, online = env.online,
+            postsPending = state.profileTimeline?.let { it.loading || it.error } == true, online = env.online,
+            postsLoadFailed = state.profileTimeline?.error == true,
+            viewportError = state.profileTimeline?.viewportError == true,
+            loadOlder = env.online && env.visible && state.profileTimeline?.canLoadOlder == true,
+            loadingOlder = state.profileTimeline?.loadingOlder == true,
+            olderError = state.profileTimeline?.olderError == true,
             accountLoadFailed = state.profileAccountLoadFailed, followBusy = state.followBusy,
         )
         state.overlay == "bubble-participants" -> AndroidScreen.Directory("参加者", state.query,
