@@ -290,7 +290,8 @@ pub(super) async fn receive_verified(
                       (id,actor_id,content,published,updated_at,parent_id,emojis,media,superseded,observed_audience)
                     SELECT $1,$2,$5,$6::timestamptz,$3::timestamptz,NULLIF($7,''),$8::jsonb,$9::jsonb,true,$4
                     WHERE NOT EXISTS(SELECT 1 FROM apub_remote_posts p WHERE p.id=$1 AND p.actor_id=$2
-                          AND (p.deleted_at IS NOT NULL OR p.updated_at>$3::timestamptz OR p.origin_narrowed_at>=$3::timestamptz))
+                          AND (p.deleted_at IS NOT NULL OR p.updated_at>$3::timestamptz OR p.origin_narrowed_at>=$3::timestamptz
+                            OR (p.updated_at=$3::timestamptz AND p.visibility='unlisted' AND $4='public')))
                       AND NOT EXISTS(SELECT 1 FROM apub_remote_tombstones WHERE id=$1 AND actor_id=$2)
                       AND (EXISTS(SELECT 1 FROM apub_quote_originals WHERE id=$1 AND actor_id=$2)
                         OR NOT EXISTS(SELECT 1 FROM inbox_match WHERE matches))

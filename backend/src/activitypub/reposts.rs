@@ -342,6 +342,8 @@ async fn store_original(
             WHERE NOT EXISTS(SELECT 1 FROM apub_remote_tombstones WHERE id=$1 AND actor_id=$2)
               AND NOT EXISTS(SELECT 1 FROM apub_quote_originals q WHERE q.id=$1 AND q.actor_id=$2
                 AND (q.updated_at>$6::timestamptz OR (q.updated_at=$6::timestamptz AND q.observed_audience IS NOT NULL
+                  -- A canonical narrowing supersedes an already-accepted public observation.
+                  AND NOT ($4='unlisted' AND q.observed_audience='public' AND q.superseded_by_public)
                   AND (q.observed_audience,q.content,q.published,q.parent_id,q.emojis,q.media)
                     IS DISTINCT FROM ($4,$3,$5::timestamptz,NULLIF($10,''),$7::jsonb,$11::jsonb))))
             ON CONFLICT(id) DO UPDATE SET origin_verified=true,content=EXCLUDED.content,visibility=EXCLUDED.visibility,
@@ -349,6 +351,7 @@ async fn store_original(
               parent_id=EXCLUDED.parent_id,updated_at=EXCLUDED.updated_at
             WHERE apub_remote_posts.actor_id=EXCLUDED.actor_id AND apub_remote_posts.deleted_at IS NULL
               AND apub_remote_posts.updated_at<=EXCLUDED.updated_at
+              AND (apub_remote_posts.updated_at<EXCLUDED.updated_at OR apub_remote_posts.visibility<>'unlisted' OR EXCLUDED.visibility<>'public')
               AND (apub_remote_posts.origin_narrowed_at IS NULL OR apub_remote_posts.origin_narrowed_at<EXCLUDED.updated_at)
             RETURNING '{}'::text
         "#, &[object, &author, &content, visibility, &published, &updated, &emojis, &media_json, &quote, parent, &incoming_media]).await?;

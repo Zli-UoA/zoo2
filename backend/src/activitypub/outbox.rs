@@ -493,8 +493,10 @@ mod tests {
             .bind(user.as_str())
             .exec(&mut db)
             .await?;
+        toasty::sql::statement("INSERT INTO apub_quote_originals(id,actor_id,content,published,updated_at,emojis,media,superseded,superseded_by_public,observed_audience) SELECT id,actor_id,content,published,updated_at,'[]','[]',true,true,'public' FROM apub_remote_posts WHERE id=$1")
+            .bind(id.as_str()).exec(&mut db).await?;
         let state = AppState::new(db.clone(), config);
-        let note = json!({"id":id,"type":"Note","attributedTo":actor,"published":"2026-01-01T00:00:00Z","updated":"2026-01-02T00:00:00Z","cc":[PUBLIC],"content":"unlisted version"});
+        let note = json!({"id":id,"type":"Note","attributedTo":actor,"published":"2026-01-01T00:00:00Z","updated":"2026-01-01T00:00:00Z","cc":[PUBLIC],"content":"unlisted version"});
         observe_note(&state, &user, &actor, &id, &note).await?;
         assert!(cached_public_notes(&state, &actor).await?.is_empty());
         let snapshot = |version: &str, audience: &str| {
@@ -509,6 +511,29 @@ mod tests {
             assert_eq!(row["content"], "unlisted version");
             assert_eq!(row["visibility"], "unlisted");
             assert_eq!(row["hidden"], false);
+        }
+        let mut old_public = snapshot("2026-01-01T00:00:00Z", PUBLIC);
+        old_public["content"] = json!("listed");
+        observe_note(&state, &user, &actor, &id, &old_public).await?;
+        assert!(cached_public_notes(&state, &actor).await?.is_empty());
+        let remote = json!({"id":actor,"followers_url":actor});
+        let old_update = json!({"id":format!("{actor}/updates/old-public"),"type":"Update","actor":actor,"object":old_public});
+        inbox::receive_verified(&state, &user, &remote, &old_update).await?;
+        {
+            let mut tx = db.transaction().await?;
+            one(&mut tx, "SELECT '{}'::text FROM apub_remote_posts WHERE id=$1 AND visibility='unlisted' AND NOT audience_hidden", &[&id]).await?;
+        }
+        let coeval_private = snapshot("2026-01-01T00:00:00Z", &actor);
+        let update = json!({"id":format!("{actor}/updates/coeval"),"type":"Update","actor":actor,"object":coeval_private});
+        inbox::receive_verified(&state, &user, &remote, &update).await?;
+        {
+            let mut tx = db.transaction().await?;
+            one(
+                &mut tx,
+                "SELECT '{}'::text FROM apub_remote_posts WHERE id=$1 AND audience_hidden",
+                &[&id],
+            )
+            .await?;
         }
         let private = snapshot("2026-01-04T00:00:00Z", &actor);
         observe_note(&state, &user, &actor, &id, &private).await?;
