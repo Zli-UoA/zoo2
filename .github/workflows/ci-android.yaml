@@ -167,12 +167,12 @@ jobs:
       - name: Build, test and lint Android
         working-directory: frontend-compose
         run: ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :assembleDebugAndroidTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest
-      - name: Install Chromium for the APK media viewer test
+      - name: Install Chromium for the standalone media viewer test
         if: needs.test-selection.outputs.androidMedia == 'true'
         run: pnpm --dir frontend exec playwright install --with-deps chromium
-      - name: APK media viewer bundle smoke test
+      - name: Standalone media viewer bundle smoke test
         if: needs.test-selection.outputs.androidMedia == 'true'
-        run: node frontend/scripts/media-preview-bundle.test.mjs
+        run: pnpm --dir frontend test:media-preview-bundle
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: zoo-android-debug

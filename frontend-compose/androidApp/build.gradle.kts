@@ -173,7 +173,6 @@ android.sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/i1
 tasks.named("preBuild") { dependsOn(electricLicense, i18nLicenses) }
 
 // Bundle the shared WebRTC engine; SIP and credentials stay on the backend.
-// frontend/build contains media-viewer build tools and is an input of buildMediaPreview.
 // Keep generated phone assets in this module so neither bundler consumes the other output.
 val phoneEngine = layout.buildDirectory.dir("generated/phone-engine")
 val buildAndroidPhone by tasks.registering(Exec::class) {
