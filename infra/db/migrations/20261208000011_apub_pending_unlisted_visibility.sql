@@ -38,7 +38,7 @@ COMMIT;
 -- Each transaction checks at most 128 post IDs. A restart safely resumes
 -- by rechecking earlier batches; the UPDATE only touches stale projections.
 DO $backfill$
-DECLARE after_id text; batch text[]; stripe integer;
+DECLARE after_id text; batch text[]; candidates text[]; stripe integer;
 BEGIN
   LOOP
     IF after_id IS NULL THEN
@@ -49,15 +49,23 @@ BEGIN
       FROM (SELECT id FROM apub_remote_posts WHERE id>after_id ORDER BY id LIMIT 128) page;
     END IF;
     EXIT WHEN batch IS NULL;
-    PERFORM p.id FROM apub_remote_posts p WHERE p.id=ANY(batch) ORDER BY p.id FOR UPDATE;
-    FOR stripe IN SELECT DISTINCT (hashtextextended(p.parent_id,0) & 1023)::integer
-      FROM apub_remote_posts p WHERE p.id=ANY(batch) AND p.parent_id IS NOT NULL ORDER BY 1
-    LOOP
-      PERFORM pg_advisory_xact_lock(20880,stripe);
-    END LOOP;
-    UPDATE apub_remote_posts SET audience_hidden=true
-    WHERE id=ANY(batch) AND origin_verified AND visibility='unlisted' AND NOT audience_hidden AND origin_unlisted_at>updated_at;
     after_id:=batch[array_length(batch,1)];
+    SELECT array_agg(id) INTO candidates
+    FROM (
+      SELECT p.id FROM apub_remote_posts p
+      WHERE p.id=ANY(batch) AND p.origin_verified AND p.visibility='unlisted' AND NOT p.audience_hidden
+        AND p.origin_unlisted_at>p.updated_at
+      ORDER BY p.id FOR UPDATE OF p
+    ) eligible;
+    IF candidates IS NOT NULL THEN
+      FOR stripe IN SELECT DISTINCT (hashtextextended(p.parent_id,0) & 1023)::integer
+        FROM apub_remote_posts p WHERE p.id=ANY(candidates) AND p.parent_id IS NOT NULL ORDER BY 1
+      LOOP
+        PERFORM pg_advisory_xact_lock(20880,stripe);
+      END LOOP;
+      UPDATE apub_remote_posts SET audience_hidden=true
+      WHERE id=ANY(candidates) AND origin_verified AND visibility='unlisted' AND NOT audience_hidden AND origin_unlisted_at>updated_at;
+    END IF;
     COMMIT;
   END LOOP;
 END $backfill$;
