@@ -2195,8 +2195,10 @@
       "formattingTitle": "文字装飾",
       "codeSample": "コード",
       "quoteSample": "引用",
-      "overLimit": "{{count}}文字超過",
-      "remaining": "残り{{count}}文字",
+      "overLimit_one": "{{count}}文字超過",
+      "overLimit_other": "{{count}}文字超過",
+      "remaining_one": "残り{{count}}文字",
+      "remaining_other": "残り{{count}}文字",
       "sendDraftFirst": "編集中の下書きを先に送信してください"
     },
     "call": {
@@ -2375,7 +2377,8 @@
       "clear": "検索をクリア"
     },
     "share": {
-      "imageCount": "画像 {{count}} 件",
+      "imageCount_one": "画像 {{count}} 件",
+      "imageCount_other": "画像 {{count}} 件",
       "imageNumber": "画像 {{number}}",
       "noMatches": "共有先が見つかりません",
       "openDraft": "下書きを開く",
@@ -2383,6 +2386,13 @@
       "scopeDirect": "DM",
       "search": "共有先を検索",
       "title": "共有先"
+    },
+    "notificationChannel": {
+      "mentions": "メンション",
+      "replies": "返信",
+      "directMessages": "ダイレクトメッセージ",
+      "channelMessages": "チャンネルのメッセージ",
+      "reactions": "リアクション"
     }
   }
 }

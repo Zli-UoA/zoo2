@@ -2195,8 +2195,10 @@
       "formattingTitle": "글자 꾸미기",
       "codeSample": "코드",
       "quoteSample": "인용",
-      "overLimit": "{{count}}자 초과",
-      "remaining": "{{count}}자 남음",
+      "overLimit_one": "{{count}}자 초과",
+      "overLimit_other": "{{count}}자 초과",
+      "remaining_one": "{{count}}자 남음",
+      "remaining_other": "{{count}}자 남음",
       "sendDraftFirst": "편집중인 초안을 먼저 보내십시오"
     },
     "call": {
@@ -2375,7 +2377,8 @@
       "clear": "검색 지우기"
     },
     "share": {
-      "imageCount": "화상 {{count}}개",
+      "imageCount_one": "화상 {{count}}개",
+      "imageCount_other": "화상 {{count}}개",
       "imageNumber": "화상 {{number}}",
       "noMatches": "공유할 곳을 찾을수 없습니다",
       "openDraft": "초안 열기",
@@ -2383,6 +2386,13 @@
       "scopeDirect": "직접통보문",
       "search": "공유할 곳 검색",
       "title": "공유할 곳"
+    },
+    "notificationChannel": {
+      "mentions": "언급",
+      "replies": "회답",
+      "directMessages": "직접통보문",
+      "channelMessages": "통로 통보문",
+      "reactions": "반응"
     }
   }
 }

@@ -36,7 +36,8 @@ import zoo.android.ui.androidLabel
 internal fun UpdateSettings(context: Context, dark: Boolean, language: String, back: () -> Unit) {
     val prefs = remember { UpdatePreferences(context) }
     var enabled by remember { mutableStateOf(prefs.enabled) }
-    var status by remember { mutableStateOf(prefs.status) }
+    // 保存した状態は表示言語で文にするので、言語が変わったら読み直す。
+    var status by remember(language) { mutableStateOf(prefs.status) }
     var running by remember { mutableStateOf(Shizuku.pingBinder()) }
     var ready by remember { mutableStateOf(shizukuReady()) }
     var granting by remember { mutableStateOf(false) }

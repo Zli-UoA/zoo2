@@ -30,21 +30,74 @@ internal class UpdatePreferences(context: Context) {
 
     fun installing(release: UpdateRelease) {
         check(values.edit().putLong("installingVersion", release.versionCode)
-            .putString("status", context.appText("android.update.installing", "version" to release.versionName)).commit())
+            .putStatus(UpdateStatus("android.update.installing", mapOf("version" to release.versionName))).commit())
     }
 
     fun confirmInstalledUpdate(version: Long, name: String) {
         val pending = values.getLong("installingVersion", 0)
         if (pending != 0L && version >= pending) {
-            values.edit().remove("installingVersion").putString("status", context.appText("android.update.installed", "version" to name)).apply()
+            values.edit().remove("installingVersion").putStatus(UpdateStatus("android.update.installed", mapOf("version" to name))).apply()
         }
     }
 
-    var status: String
-        get() = values.getString("status", null) ?: context.appText("android.update.notChecked")
-        set(value) {
-            values.edit().putString("status", value).apply()
+    /**
+     * 前回の更新の状態。翻訳キーと引数で保存し、読むときの表示言語で文にする（言語を切り替えても前の言語で残らない）。
+     * 旧版が文のまま保存した `status` は訳し直せないので使わず、「未確認」として扱う（次に状態を書くときに消す）。
+     */
+    val status: String
+        get() = UpdateStatus.decode(values.getString(STATUS, null))?.text(context) ?: context.appText("android.update.notChecked")
+
+    fun status(key: String, vararg args: Pair<String, String>) = setStatus(UpdateStatus(key, args.toMap()))
+
+    fun setStatus(value: UpdateStatus) {
+        values.edit().putStatus(value).apply()
+    }
+
+    private fun android.content.SharedPreferences.Editor.putStatus(value: UpdateStatus) =
+        remove(LEGACY_STATUS).putString(STATUS, value.encode())
+
+    private companion object {
+        const val STATUS = "statusKey"
+        const val LEGACY_STATUS = "status"
+    }
+}
+
+/** 翻訳キーと引数で持つ更新の状態。[nested] の引数は、表示するときに同じ言語で訳してから埋め込む（失敗の理由など）。 */
+internal data class UpdateStatus(
+    val key: String,
+    val args: Map<String, String> = emptyMap(),
+    val nested: Map<String, UpdateStatus> = emptyMap(),
+) {
+    fun text(context: Context): String = context.appText(key,
+        *(args + nested.mapValues { (_, value) -> value.text(context) }).toList().toTypedArray())
+
+    fun encode(): String = toJson().toString()
+
+    private fun toJson(): org.json.JSONObject = org.json.JSONObject()
+        .put("key", key)
+        .put("args", org.json.JSONObject(args))
+        .put("nested", org.json.JSONObject().apply { nested.forEach { (name, value) -> put(name, value.toJson()) } })
+
+    companion object {
+        fun decode(raw: String?): UpdateStatus? = raw?.let { runCatching { fromJson(org.json.JSONObject(it)) }.getOrNull() }
+
+        private fun fromJson(json: org.json.JSONObject): UpdateStatus {
+            val args = json.optJSONObject("args")
+            val nested = json.optJSONObject("nested")
+            return UpdateStatus(
+                json.getString("key"),
+                args?.keys()?.asSequence()?.associateWith { args.getString(it) }.orEmpty(),
+                nested?.keys()?.asSequence()?.associateWith { fromJson(nested.getJSONObject(it)) }.orEmpty(),
+            )
         }
+
+        /** 失敗の状態。理由が翻訳キーなら表示時に訳し、そうでなければ例外のメッセージをそのまま出す。 */
+        fun failed(failure: Throwable): UpdateStatus {
+            val reason = failure as? UpdateFailureText
+            return if (reason != null) UpdateStatus("android.update.failed", nested = mapOf("reason" to UpdateStatus(reason.key, reason.args.toMap())))
+            else UpdateStatus("android.update.failed", mapOf("reason" to failure.message.orEmpty().take(1000)))
+        }
+    }
 }
 
 internal object UpdateScheduler {
@@ -96,12 +149,12 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) :
             val prefs = UpdatePreferences(applicationContext)
             val manual = inputData.getBoolean("manual", false)
             if (BuildConfig.DEBUG) {
-                prefs.status = applicationContext.appText("android.update.releaseOnly")
+                prefs.status("android.update.releaseOnly")
                 return@withLock Result.failure()
             }
             if (!manual && !prefs.enabled) return@withLock Result.success()
             if (!awaitShizukuReady()) {
-                prefs.status = applicationContext.appText("android.update.shizukuRequired")
+                prefs.status("android.update.shizukuRequired")
                 return@withLock Result.failure()
             }
             val directory = File(applicationContext.cacheDir, "updates").apply { mkdirs() }
@@ -115,15 +168,15 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) :
                     }
                 }
             try {
-                prefs.status = applicationContext.appText("android.update.checking")
+                prefs.status("android.update.checking")
                 val release = fetchUpdateRelease(http)
                 val current =
                     applicationContext.packageManager.installed(applicationContext.packageName)
                 if (release.versionCode <= current.version()) {
-                    prefs.status = applicationContext.appText("android.update.upToDate", "version" to BuildConfig.VERSION_NAME)
+                    prefs.status("android.update.upToDate", "version" to BuildConfig.VERSION_NAME)
                     return@withLock Result.success()
                 }
-                prefs.status = applicationContext.appText("android.update.downloading", "version" to release.versionName)
+                prefs.status("android.update.downloading", "version" to release.versionName)
                 val digest = MessageDigest.getInstance("SHA-256")
                 var total = 0L
                 http.prepareGet(release.url).execute { response ->
@@ -173,10 +226,7 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) :
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                prefs.status = applicationContext.appText(
-                    "android.update.failed",
-                    "reason" to applicationContext.updateFailureText(failure).take(1000),
-                )
+                prefs.setStatus(UpdateStatus.failed(failure))
                 if (!manual && runAttemptCount < 3) Result.retry() else Result.failure()
             } finally {
                 http.close()

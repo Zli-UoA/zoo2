@@ -2195,8 +2195,10 @@
       "formattingTitle": "텍스트 서식",
       "codeSample": "코드",
       "quoteSample": "인용",
-      "overLimit": "{{count}}자 초과",
-      "remaining": "{{count}}자 남음",
+      "overLimit_one": "{{count}}자 초과",
+      "overLimit_other": "{{count}}자 초과",
+      "remaining_one": "{{count}}자 남음",
+      "remaining_other": "{{count}}자 남음",
       "sendDraftFirst": "편집 중인 초안을 먼저 보내세요"
     },
     "call": {
@@ -2375,7 +2377,8 @@
       "clear": "검색 지우기"
     },
     "share": {
-      "imageCount": "이미지 {{count}}개",
+      "imageCount_one": "이미지 {{count}}개",
+      "imageCount_other": "이미지 {{count}}개",
       "imageNumber": "이미지 {{number}}",
       "noMatches": "공유할 대상을 찾을 수 없습니다",
       "openDraft": "초안 열기",
@@ -2383,6 +2386,13 @@
       "scopeDirect": "DM",
       "search": "공유 대상 검색",
       "title": "공유 대상"
+    },
+    "notificationChannel": {
+      "mentions": "멘션",
+      "replies": "답글",
+      "directMessages": "다이렉트 메시지",
+      "channelMessages": "채널 메시지",
+      "reactions": "반응"
     }
   }
 }

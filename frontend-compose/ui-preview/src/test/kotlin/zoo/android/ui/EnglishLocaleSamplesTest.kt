@@ -115,6 +115,17 @@ class EnglishLocaleSamplesTest {
         capture("en-share-destinations", dialog = true)
     }
 
+    @Test fun oneImageIsSingular() {
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
+                ShareDestinationSheet("Release notes draft", 1, listOf(ChannelSection("Joined", listOf(ChannelItem("dev", "dev")))),
+                    AndroidColors(false), busy = false, error = null, cancel = {}) {}
+            }
+        }
+        ui.onNodeWithText("1 image").assertExists()
+        capture("en-share-one-image", dialog = true)
+    }
+
     private fun capture(name: String, dialog: Boolean = false) {
         ui.runOnIdle {
             val view = ui.activity.findViewById<View>(android.R.id.content)

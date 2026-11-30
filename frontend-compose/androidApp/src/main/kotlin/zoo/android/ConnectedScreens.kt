@@ -64,10 +64,13 @@ internal fun ConnectedScreens(
 ) {
     val activityContext = androidx.compose.ui.platform.LocalContext.current
     val manager = remember(activityContext) { activityContext.getSystemService(android.app.NotificationManager::class.java) }
-    val notificationOptions = remember(settingsVersion, manager) {
+    // 行は表示言語で訳して持つので、アプリ内で言語を変えたら作り直す。
+    val notificationOptions = remember(settingsVersion, manager, platform.env.locale) {
         listOf(SettingsEntry.Destination("os-notifications", session.t("android.settings.appNotifications"), if (manager.areNotificationsEnabled()) session.t("android.settings.allowed") else session.t("android.settings.stopped"))) +
             manager.notificationChannels.filterNot { it.id == "sample" }.map { channel ->
-                SettingsEntry.Destination("os-channel/" + channel.id, channel.name.toString(),
+                // Android に登録した名前は端末の言語なので、既知の通知チャンネルはアプリの辞書で引く。
+                SettingsEntry.Destination("os-channel/" + channel.id,
+                    notificationChannelLabelKey(channel.id)?.let { session.t(it) } ?: channel.name.toString(),
                     if (channel.importance == android.app.NotificationManager.IMPORTANCE_NONE) session.t("android.settings.stopped") else session.t("android.settings.enabled"))
             }
     }

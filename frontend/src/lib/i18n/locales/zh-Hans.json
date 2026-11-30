@@ -2195,8 +2195,10 @@
       "formattingTitle": "文字格式",
       "codeSample": "代码",
       "quoteSample": "引用",
-      "overLimit": "超出 {{count}} 个字符",
-      "remaining": "还剩 {{count}} 个字符",
+      "overLimit_one": "超出 {{count}} 个字符",
+      "overLimit_other": "超出 {{count}} 个字符",
+      "remaining_one": "还剩 {{count}} 个字符",
+      "remaining_other": "还剩 {{count}} 个字符",
       "sendDraftFirst": "请先发送正在编辑的草稿"
     },
     "call": {
@@ -2375,7 +2377,8 @@
       "clear": "清除搜索"
     },
     "share": {
-      "imageCount": "{{count}} 张图片",
+      "imageCount_one": "{{count}} 张图片",
+      "imageCount_other": "{{count}} 张图片",
       "imageNumber": "图片 {{number}}",
       "noMatches": "找不到分享对象",
       "openDraft": "打开草稿",
@@ -2383,6 +2386,13 @@
       "scopeDirect": "私信",
       "search": "搜索分享对象",
       "title": "分享到"
+    },
+    "notificationChannel": {
+      "mentions": "提及",
+      "replies": "回复",
+      "directMessages": "私信",
+      "channelMessages": "频道消息",
+      "reactions": "表情回应"
     }
   }
 }

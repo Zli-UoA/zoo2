@@ -2195,8 +2195,10 @@
       "formattingTitle": "文字格式",
       "codeSample": "程式碼",
       "quoteSample": "引用",
-      "overLimit": "超出 {{count}} 個字元",
-      "remaining": "還剩 {{count}} 個字元",
+      "overLimit_one": "超出 {{count}} 個字元",
+      "overLimit_other": "超出 {{count}} 個字元",
+      "remaining_one": "還剩 {{count}} 個字元",
+      "remaining_other": "還剩 {{count}} 個字元",
       "sendDraftFirst": "請先送出編輯中的草稿"
     },
     "call": {
@@ -2375,7 +2377,8 @@
       "clear": "清除搜尋"
     },
     "share": {
-      "imageCount": "{{count}} 張圖片",
+      "imageCount_one": "{{count}} 張圖片",
+      "imageCount_other": "{{count}} 張圖片",
       "imageNumber": "圖片 {{number}}",
       "noMatches": "找不到分享對象",
       "openDraft": "開啟草稿",
@@ -2383,6 +2386,13 @@
       "scopeDirect": "私訊",
       "search": "搜尋分享對象",
       "title": "分享到"
+    },
+    "notificationChannel": {
+      "mentions": "提及",
+      "replies": "回覆",
+      "directMessages": "私人訊息",
+      "channelMessages": "頻道訊息",
+      "reactions": "表情回應"
     }
   }
 }

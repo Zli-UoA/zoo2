@@ -2195,8 +2195,10 @@
       "formattingTitle": "Text formatting",
       "codeSample": "code",
       "quoteSample": "quote",
-      "overLimit": "{{count}} characters over",
-      "remaining": "{{count}} characters left",
+      "overLimit_one": "{{count}} character over",
+      "overLimit_other": "{{count}} characters over",
+      "remaining_one": "{{count}} character left",
+      "remaining_other": "{{count}} characters left",
       "sendDraftFirst": "Send the draft you're editing first"
     },
     "call": {
@@ -2375,7 +2377,8 @@
       "clear": "Clear search"
     },
     "share": {
-      "imageCount": "{{count}} images",
+      "imageCount_one": "{{count}} image",
+      "imageCount_other": "{{count}} images",
       "imageNumber": "Image {{number}}",
       "noMatches": "No matching destinations",
       "openDraft": "Open draft",
@@ -2383,6 +2386,13 @@
       "scopeDirect": "DMs",
       "search": "Search destinations",
       "title": "Share to"
+    },
+    "notificationChannel": {
+      "mentions": "Mentions",
+      "replies": "Replies",
+      "directMessages": "Direct messages",
+      "channelMessages": "Channel messages",
+      "reactions": "Reactions"
     }
   }
 }
