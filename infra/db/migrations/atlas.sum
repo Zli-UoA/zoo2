@@ -1,4 +1,4 @@
-h1:xIATC9svrxuKpN+qz3jZ1kOXAhkkplG79c/6UAtNnBM=
+h1:10aWVRM1nRJqn9YuOwXy5c034qH2GUgwi3ISOZrjYVE=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -129,3 +129,5 @@ h1:xIATC9svrxuKpN+qz3jZ1kOXAhkkplG79c/6UAtNnBM=
 20261208000002_user_channel_notification_settings.sql h1:HFHUtSAskX67F/uRi68qhgTimPg4MB/fDGT88GpLvwE=
 20261208000003_home_quote_uri.sql h1:4MTxhne5lQNN2IJuAWrLHin1n0N0GhkvUZag1tVoeEc=
 20261208000004_apub_remote_public_profile_order.sql h1:YYYkLU4Z5B1y5mHdWCIJI7dFmkGSvhr/q0pn9Xg/tII=
+20261208000005_apub_public_history_projection.sql h1:LVA+VPGqkkZzCunC3As1klco4vh263lt9oUZ6uHZ9ug=
+20261208000006_apub_public_history_index.sql h1:6HCkYVj4c2oewBYafrv/uzZ/0CwMs6DD2zp4yRO5kro=

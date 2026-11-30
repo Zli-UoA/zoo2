@@ -25,7 +25,7 @@ pub(super) async fn remote_repost_target(
     let rows = query(tx, r#"
         SELECT json_build_object('author',p.actor_id,'visibility',p.visibility,'local',false)::text
         FROM apub_remote_posts p JOIN apub_actors a ON a.id=p.actor_id
-        WHERE p.id=$1 AND p.deleted_at IS NULL AND NOT a.blocked AND p.visibility IN ('public','unlisted')
+        WHERE p.id=$1 AND p.deleted_at IS NULL AND NOT a.blocked AND NOT p.audience_hidden AND p.visibility IN ('public','unlisted')
           AND (NOT $2::boolean OR p.origin_verified)
           AND NOT EXISTS(SELECT 1 FROM apub_quote_originals q WHERE q.id=p.id AND (
               (q.actor_id<>p.actor_id AND NOT p.origin_verified)
@@ -333,6 +333,7 @@ async fn store_original(
               parent_id=EXCLUDED.parent_id,updated_at=EXCLUDED.updated_at
             WHERE apub_remote_posts.actor_id=EXCLUDED.actor_id AND apub_remote_posts.deleted_at IS NULL
               AND apub_remote_posts.updated_at<=EXCLUDED.updated_at
+              AND (apub_remote_posts.origin_narrowed_at IS NULL OR apub_remote_posts.origin_narrowed_at<EXCLUDED.updated_at)
             RETURNING '{}'::text
         "#, &[object, &author, &content, visibility, &published, &updated, &emojis, &media_json, &quote, parent, &incoming_media]).await?;
         if !saved.is_empty() {

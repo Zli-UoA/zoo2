@@ -9,11 +9,8 @@ pub(crate) mod interactions;
 mod kitchen;
 mod note_identity;
 pub(crate) mod outbox;
-pub(crate) const REMOTE_PUBLIC_CURRENT: &str = include_str!("remote_public_current.sql");
-pub(crate) const REMOTE_PUBLIC_AUDIENCE: &str = concat!(
-    "p.origin_verified AND p.visibility='public' AND ",
-    include_str!("remote_public_current.sql")
-);
+pub(crate) const REMOTE_PUBLIC_AUDIENCE: &str =
+    "p.origin_verified AND p.visibility='public' AND NOT p.audience_hidden";
 mod profile;
 mod public_profile;
 pub(crate) mod quotes;

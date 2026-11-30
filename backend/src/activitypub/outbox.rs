@@ -38,8 +38,10 @@ pub(super) fn schedule(state: AppState, user: String, actor: &str, outbox: Optio
 fn claim(key: String) -> bool {
     let mut recent = RECENT.lock().expect("outbox cooldown lock");
     let now = Instant::now();
-    recent.retain(|_, started| now.duration_since(*started) < COOLDOWN);
-    if recent.contains_key(&key) {
+    if recent
+        .get(&key)
+        .is_some_and(|started| now.duration_since(*started) < COOLDOWN)
+    {
         return false;
     }
     if recent.len() == MAX_COOLDOWN_ENTRIES
@@ -56,10 +58,18 @@ pub(crate) fn schedule_visible_recheck(state: AppState, user: String, rows: &[Va
     let Ok(slot) = ACTIVE.try_acquire() else {
         return;
     };
-    let ids: Vec<_> = rows
-        .iter()
-        .filter(|row| row["remote"] == true && row["visibility"] == "public")
-        .filter_map(|row| row["id"].as_str())
+    let mut candidates: Vec<_> = {
+        let recent = RECENT.lock().expect("outbox cooldown lock");
+        rows.iter()
+            .filter(|row| row["remote"] == true && row["visibility"] == "public")
+            .filter_map(|row| row["id"].as_str())
+            .map(|id| (recent.get(&format!("note:{id}")).copied(), id))
+            .collect()
+    };
+    candidates.sort_by_key(|(last_checked, _)| *last_checked);
+    let ids: Vec<_> = candidates
+        .into_iter()
+        .map(|(_, id)| id)
         .filter(|id| claim(format!("note:{id}")))
         .take(MAX_NOTES)
         .collect();
@@ -77,7 +87,7 @@ pub(crate) fn schedule_visible_recheck(state: AppState, user: String, rows: &[Va
                 FROM jsonb_array_elements_text($1::jsonb) ids(id)
                 CROSS JOIN LATERAL (
                     SELECT * FROM apub_remote_posts p WHERE p.id=ids.id AND p.origin_verified
-                        AND p.visibility='public' AND p.deleted_at IS NULL OFFSET 0
+                        AND p.visibility='public' AND p.deleted_at IS NULL AND NOT p.audience_hidden OFFSET 0
                 ) p
                 JOIN apub_actors a ON a.id=p.actor_id AND NOT a.blocked", &[&ids]).await?;
             tx.commit().await?;
@@ -110,7 +120,12 @@ async fn backfill(
     let mut seen_notes = HashSet::new();
     let versions: HashMap<_, _> = cached
         .iter()
-        .filter_map(|post| Some((post["id"].as_str()?, post["updated_at"].as_str()?)))
+        .filter_map(|post| {
+            Some((
+                post["id"].as_str()?.to_owned(),
+                post["updated_at"].as_str()?.to_owned(),
+            ))
+        })
         .collect();
     let result = crawl(state, user, actor, &outbox, &mut seen_notes, &versions).await;
     // An ID absent from the current outbox may have fallen off its first pages.
@@ -133,7 +148,7 @@ async fn crawl(
     actor: &str,
     outbox: &Value,
     seen_notes: &mut HashSet<String>,
-    versions: &HashMap<&str, &str>,
+    versions: &HashMap<String, String>,
 ) -> Result<(), AppError> {
     let Some(outbox) = link_url(outbox).filter(|url| same_origin(url, actor)) else {
         return Ok(());
@@ -141,6 +156,7 @@ async fn crawl(
     let mut page =
         transport::fetch_json_limit(state, Some(user), outbox, MAX_COLLECTION_BYTES).await?;
     let mut seen_pages = HashSet::from([outbox.to_owned()]);
+    let mut seen_sources = HashSet::new();
     for index in 0..MAX_PAGES {
         // A collection can contain items directly or point to its first page.
         if index == 0
@@ -150,26 +166,33 @@ async fn crawl(
                 .await?
                 .unwrap_or(page);
         }
-        let remaining = MAX_NOTES - seen_notes.len();
+        let remaining = MAX_NOTES - seen_sources.len();
         let notes = page["orderedItems"]
             .as_array()
             .or_else(|| page["items"].as_array())
             .into_iter()
             .flatten()
             .filter_map(|entry| note_id(entry, actor))
-            .filter(|id| seen_notes.insert((*id).to_owned()))
+            .filter(|id| seen_sources.insert((*id).to_owned()))
             .take(remaining)
+            .map(str::to_owned)
             .collect::<Vec<_>>();
-        stream::iter(notes)
-            .for_each_concurrent(4, |id| async move {
-                if let Err(error) =
-                    import_note(state, user, actor, id, versions.get(id).copied()).await
-                {
-                    tracing::debug!(%error, "ActivityPub outbox Note skipped");
+        let fetched: Vec<_> = stream::iter(notes)
+            .map(|id| async move {
+                match import_note(state, user, actor, &id, versions).await {
+                    Ok(id) => id,
+                    Err(error) => {
+                        tracing::debug!(%error, "ActivityPub outbox Note skipped");
+                        None
+                    }
                 }
             })
+            .buffer_unordered(4)
+            .filter_map(std::future::ready)
+            .collect()
             .await;
-        if seen_notes.len() >= MAX_NOTES || index + 1 == MAX_PAGES {
+        seen_notes.extend(fetched);
+        if seen_sources.len() >= MAX_NOTES || index + 1 == MAX_PAGES {
             break;
         }
         let Some(next) =
@@ -225,6 +248,44 @@ async fn import_note(
     user: &str,
     actor: &str,
     id: &str,
+    versions: &HashMap<String, String>,
+) -> Result<Option<String>, AppError> {
+    if !claim(format!("note:{id}")) {
+        return Ok(Some(id.to_owned()));
+    }
+    let response = transport::request(state, Some(user), reqwest::Method::GET, id, None).await?;
+    if response.status() == reqwest::StatusCode::GONE {
+        if let Some(version) = versions.get(id) {
+            retire_cached(state, actor, id, version).await?;
+        }
+        return Ok(Some(id.to_owned()));
+    }
+    let document = transport::read_json(response, 256 * 1024).await?;
+    if document["type"] == "Create" {
+        if let Some(object) = referenced_note(&document, actor, id) {
+            if claim(format!("note:{object}")) {
+                recheck_note(
+                    state,
+                    user,
+                    actor,
+                    object,
+                    versions.get(object).map(String::as_str),
+                )
+                .await?;
+            }
+            return Ok(Some(object.to_owned()));
+        }
+        return Ok(None);
+    }
+    observe_note(state, user, actor, id, &document).await?;
+    Ok(Some(id.to_owned()))
+}
+
+async fn recheck_note(
+    state: &AppState,
+    user: &str,
+    actor: &str,
+    id: &str,
     version: Option<&str>,
 ) -> Result<(), AppError> {
     let response = transport::request(state, Some(user), reqwest::Method::GET, id, None).await?;
@@ -234,16 +295,8 @@ async fn import_note(
         }
         return Ok(());
     }
-    let document = transport::read_json(response, 256 * 1024).await?;
-    if document["type"] == "Create" {
-        if let Some(object) = referenced_note(&document, actor, id) {
-            // Only one additional request. A chain of activities is not a Note.
-            let note = transport::fetch_json(state, Some(user), object).await?;
-            return store_if_public(state, user, actor, object, &note).await;
-        }
-        return Ok(());
-    }
-    store_if_public(state, user, actor, id, &document).await
+    let note = transport::read_json(response, 256 * 1024).await?;
+    observe_note(state, user, actor, id, &note).await
 }
 
 fn referenced_note<'a>(activity: &'a Value, actor: &str, id: &str) -> Option<&'a str> {
@@ -253,19 +306,47 @@ fn referenced_note<'a>(activity: &'a Value, actor: &str, id: &str) -> Option<&'a
         .filter(|object| *object != id)
 }
 
-async fn store_if_public(
+async fn observe_note(
     state: &AppState,
     user: &str,
     actor: &str,
     id: &str,
     note: &Value,
 ) -> Result<(), AppError> {
-    if note["type"] == "Note"
-        && note["attributedTo"] == actor
-        && inbox::audience(note, "to").contains(&PUBLIC)
+    if note["type"] != "Note"
+        || note["id"] != id
+        || note["attributedTo"] != actor
+        || !same_origin(id, actor)
     {
-        reposts::store_public_note(state, user, id, note).await?;
+        return Ok(());
     }
+    if inbox::audience(note, "to").contains(&PUBLIC) {
+        return reposts::store_public_note(state, user, id, note).await;
+    }
+    let published = string(note, "published")?
+        .parse::<jiff::Timestamp>()
+        .map_err(internal)?;
+    let updated = match note.get("updated") {
+        Some(value) if !value.is_null() => value
+            .as_str()
+            .ok_or_else(|| AppError::BadRequest("Invalid Note version".into()))?
+            .parse::<jiff::Timestamp>()
+            .map_err(internal)?,
+        _ => published,
+    };
+    let future = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(300);
+    if published > future || updated > future {
+        return Ok(());
+    }
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    note_identity::lock(&mut tx, id).await?;
+    query(&mut tx, "
+        UPDATE apub_remote_posts SET origin_narrowed_at=$3::timestamptz
+        WHERE id=$1 AND actor_id=$2 AND origin_verified AND visibility='public' AND deleted_at IS NULL
+            AND updated_at<=$3::timestamptz AND (origin_narrowed_at IS NULL OR origin_narrowed_at<$3::timestamptz)
+        RETURNING '{}'::text", &[id,actor,&updated.to_string()]).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -275,7 +356,7 @@ async fn cached_public_notes(state: &AppState, actor: &str) -> Result<Vec<Value>
     let posts = query(
         &mut tx,
         "SELECT json_build_object('id',id,'actor',actor_id,'updated_at',updated_at)::text FROM apub_remote_posts
-         WHERE actor_id=$1 AND origin_verified AND visibility='public' AND deleted_at IS NULL
+         WHERE actor_id=$1 AND origin_verified AND visibility='public' AND deleted_at IS NULL AND NOT audience_hidden
          ORDER BY published DESC,id DESC LIMIT $2::integer",
         &[actor, &MAX_NOTES.to_string()],
     )
@@ -292,16 +373,7 @@ async fn recheck_cached(state: &AppState, user: &str, posts: &[Value]) {
         same_origin(id, actor).then_some((id, actor, version))
     }))
     .for_each_concurrent(4, |(id, actor, version)| async move {
-        let result = async {
-            let response =
-                transport::request(state, Some(user), reqwest::Method::GET, id, None).await?;
-            if response.status() == reqwest::StatusCode::GONE {
-                retire_cached(state, actor, id, version).await?;
-            }
-            Ok::<_, AppError>(())
-        }
-        .await;
-        if let Err(error) = result {
+        if let Err(error) = recheck_note(state, user, actor, id, Some(version)).await {
             tracing::debug!(%error, "ActivityPub cached Note recheck failed");
         }
     })
@@ -364,6 +436,30 @@ mod tests {
             &[&id, &actor],
         )
         .await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a migrated PostgreSQL database"]
+    async fn nonpublic_origin_observation_hides_only_matching_current_note() -> anyhow::Result<()> {
+        let config = crate::config::Config::from_env();
+        let mut db = crate::db::init_db(&config.database_url).await?;
+        let actor = format!("https://{}.test/actor", uuid::Uuid::new_v4());
+        let id = format!("{actor}/posts/1");
+        toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$1,'remote','Remote',$1,'dummy')")
+            .bind(actor.as_str()).exec(&mut db).await?;
+        toasty::sql::statement("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,origin_verified) VALUES($1,$2,'history','public','2026-01-01','2026-01-02',true)")
+            .bind(id.as_str()).bind(actor.as_str()).exec(&mut db).await?;
+        let state = AppState::new(db, config);
+        let mut note = json!({"id":id,"type":"Note","attributedTo":actor,"published":"2026-01-01T00:00:00Z","cc":[PUBLIC]});
+        observe_note(&state, "unused", &actor, &id, &note).await?;
+        note["updated"] = json!("2026-01-02T00:00:00Z");
+        note["id"] = json!(format!("{id}/wrong"));
+        observe_note(&state, "unused", &actor, &id, &note).await?;
+        assert_eq!(cached_public_notes(&state, &actor).await?.len(), 1);
+        note["id"] = json!(id);
+        observe_note(&state, "unused", &actor, &id, &note).await?;
+        assert!(cached_public_notes(&state, &actor).await?.is_empty());
         Ok(())
     }
 

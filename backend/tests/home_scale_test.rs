@@ -64,6 +64,11 @@ async fn timeline_work_is_bounded_by_page_and_followees_not_history() -> anyhow:
     tx.execute("INSERT INTO apub_follows(user_id,actor_id,direction,activity_id,accepted) SELECT $1,$2||'/actors/'||n,'outgoing',$2||'/follow/'||n,true FROM generate_series(0,19)n", &[&user,&prefix]).await?;
     tx.batch_execute(&format!("INSERT INTO home_posts(id,user_id,content,created_at,visibility) SELECT '{user}-'||lpad(n::text,9,'0'),'{user}',repeat('content ',80),now()-n*interval '1 second','public' FROM generate_series(1,{local})n")).await?;
     tx.batch_execute(&format!("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,origin_verified) SELECT '{prefix}/posts/'||lpad(n::text,9,'0'),'{prefix}/actors/'||(n%20),repeat('content ',80),'public',now()-n*interval '1 second',now(),true FROM generate_series(1,{})n",count-local)).await?;
+    let narrowed_actor = format!("{prefix}/actors/2");
+    tx.execute("UPDATE apub_remote_posts SET origin_narrowed_at=updated_at WHERE id IN (
+        SELECT id FROM apub_remote_posts WHERE actor_id=$1 AND origin_verified AND visibility='public'
+            AND deleted_at IS NULL AND NOT audience_hidden ORDER BY published DESC,id DESC LIMIT 1000
+    )", &[&narrowed_actor]).await?;
     tx.execute("INSERT INTO apub_remote_recipients(post_id,user_id) SELECT id,$1 FROM apub_remote_posts WHERE starts_with(id,$2||'/posts/')", &[&user,&prefix]).await?;
     tx.batch_execute("ANALYZE home_posts; ANALYZE apub_remote_posts; ANALYZE apub_remote_recipients; ANALYZE apub_follows; ANALYZE apub_actors").await?;
     tx.batch_execute("SET LOCAL statement_timeout='30s'")
@@ -83,6 +88,14 @@ async fn timeline_work_is_bounded_by_page_and_followees_not_history() -> anyhow:
             &empty,
             "social",
             actor.as_str(),
+            "",
+            50,
+        ),
+        (
+            "public-remote-narrowed",
+            &empty,
+            "social",
+            narrowed_actor.as_str(),
             "",
             50,
         ),
@@ -138,7 +151,7 @@ async fn timeline_work_is_bounded_by_page_and_followees_not_history() -> anyhow:
                         "public history scans more than a page: {n}"
                     );
                 }
-                if n["Index Name"] == "apub_remote_public_profile_order" {
+                if n["Index Name"] == "apub_remote_public_profile_order_visible" {
                     indexed_rows.set(indexed_rows.get() + rows);
                 }
             });

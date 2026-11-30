@@ -13,21 +13,14 @@ CROSS JOIN LATERAL (
   WHERE /* local_audience */
 ) local_replies
 CROSS JOIN LATERAL (
-  SELECT COALESCE(sum(c.n),0)::bigint AS n FROM apub_reply_counts c JOIN apub_actors a ON a.id=c.actor_id
+  SELECT COALESCE(sum(c.n-CASE WHEN $6<>'' OR $7<>'' THEN c.public_n ELSE 0 END),0)::bigint AS n FROM apub_reply_counts c JOIN apub_actors a ON a.id=c.actor_id
   WHERE c.user_id=$1 AND c.parent_id=parent.id AND NOT a.blocked AND (
     c.actor_id IN (SELECT actor_id FROM apub_follows WHERE user_id=$1 AND direction='outgoing' AND accepted)
     OR EXISTS(SELECT 1 FROM home_posts owner WHERE owner.id=parent.id AND owner.user_id=$1 OFFSET 0)
   )
 ) remote_replies
 CROSS JOIN LATERAL (
-  SELECT count(*) AS n FROM (
-    SELECT * FROM apub_remote_posts WHERE parent_id=parent.id
-    LIMIT 24
-  ) p JOIN apub_actors a ON a.id=p.actor_id AND NOT a.blocked
-  WHERE ($6<>'' OR $7<>'') AND p.deleted_at IS NULL AND (/* remote_public_audience */)
-    AND NOT (
-      EXISTS(SELECT 1 FROM apub_remote_recipients r WHERE r.post_id=p.id AND r.user_id=$1 OFFSET 0)
-      AND (p.actor_id IN (SELECT actor_id FROM apub_follows WHERE user_id=$1 AND direction='outgoing' AND accepted)
-        OR EXISTS(SELECT 1 FROM home_posts owner WHERE owner.id=p.parent_id AND owner.user_id=$1 OFFSET 0))
-    )
+  SELECT COALESCE(sum(c.n),0)::bigint AS n
+  FROM apub_public_reply_counts c JOIN apub_actors a ON a.id=c.actor_id AND NOT a.blocked
+  WHERE ($6<>'' OR $7<>'') AND c.parent_id=parent.id
 ) public_replies

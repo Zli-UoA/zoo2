@@ -2741,6 +2741,11 @@ async fn remote_public_history_is_visible_on_the_author_page_and_by_id() -> anyh
     assert_eq!(status, StatusCode::OK);
     assert_eq!(viewport, json!([]));
 
+    toasty::sql::statement("INSERT INTO apub_remote_recipients(post_id,user_id) VALUES($1,$2)")
+        .bind(ids[1].as_str())
+        .bind(user.as_str())
+        .exec(&mut db)
+        .await?;
     toasty::sql::statement("INSERT INTO apub_quote_originals(id,actor_id,content,published,updated_at,observed_audience,emojis,media) SELECT id,actor_id,content,published,updated_at,'followers','[]','[]' FROM apub_remote_posts WHERE id=$1")
         .bind(ids[1].as_str()).exec(&mut db).await?;
     let (status, first) = request(&app, "GET", Some(&user), &profile, None).await?;
@@ -2768,9 +2773,43 @@ async fn remote_public_history_is_visible_on_the_author_page_and_by_id() -> anyh
     let (_, cards) = request(&app, "POST", Some(&user), "/api/home/entries", Some(linked)).await?;
     assert_eq!(cards.as_array().unwrap().len(), 1);
     assert_eq!(cards[0]["id"], ids[0]);
+    toasty::sql::statement("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,parent_id,origin_verified) SELECT $1 || '/reply/' || n,$1,'reply','public','2026-01-01',now(),$2,true FROM generate_series(1,26) n")
+        .bind(actor.as_str()).bind(ids[0].as_str()).exec(&mut db).await?;
+    let (status, thread) = request(&app, "GET", Some(&user), &root, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(thread.as_array().unwrap().len(), 27);
+    assert_eq!(thread[0]["replies"], 26);
     let (status, feed) = request(&app, "GET", Some(&user), "/api/home?timeline=home", None).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(feed, json!([]));
+    toasty::sql::statement("INSERT INTO apub_follows(user_id,actor_id,direction,activity_id,accepted) VALUES($1,$2,'outgoing',$2,true)")
+        .bind(user.as_str()).bind(actor.as_str()).exec(&mut db).await?;
+    toasty::sql::statement(
+        "INSERT INTO apub_remote_recipients(post_id,user_id) VALUES($1,$2),($3,$2)",
+    )
+    .bind(ids[0].as_str())
+    .bind(user.as_str())
+    .bind(format!("{actor}/reply/1"))
+    .exec(&mut db)
+    .await?;
+    let (_, thread) = request(&app, "GET", Some(&user), &root, None).await?;
+    assert_eq!(thread[0]["replies"], 26);
+    let (status, feed) = request(
+        &app,
+        "GET",
+        Some(&user),
+        "/api/home?timeline=home&limit=2",
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(feed.as_array().unwrap().len(), 2);
+    assert!(
+        feed.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != ids[1])
+    );
     toasty::sql::statement("UPDATE apub_actors SET blocked=true WHERE id=$1")
         .bind(actor.as_str())
         .exec(&mut db)
