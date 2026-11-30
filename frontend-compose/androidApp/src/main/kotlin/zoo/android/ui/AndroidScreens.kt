@@ -808,7 +808,6 @@ internal fun ColumnScope.TimelineWithInput(
     input: InputState,
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
-    readOnly: Boolean = false,
     swipeReply: Boolean = false,
     allowThreads: Boolean = false,
     focusMessage: String? = null,
@@ -1203,6 +1202,7 @@ private fun FollowHistoryDuringIme(
 private fun Timeline(
     entries: List<TimelineItem>, colors: AndroidColors, modifier: Modifier,
     dispatch: (AndroidUiAction) -> Unit, posts: Boolean = false,
+    readOnly: Boolean = false,
     swipeReply: Boolean = false,
     allowThreads: Boolean = false,
     loadOlder: (() -> Unit)? = null,
