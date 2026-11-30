@@ -25,6 +25,7 @@ adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
 Android ターゲットは `zoo.android=true` で明示的に有効にします。
+汎用 APK と ABI 別 APK をローカルで生成するには、`./gradlew -Pzoo.android=true -Pzoo.android.abiSplits=true :androidApp:assembleRelease` を実行します。
 日本語は Android のロケール別フォントを使います。標準絵文字は端末のフォントで表示し、
 対応するフォントプロバイダがある端末では Compose の EmojiCompat がダウンロードした絵文字で表示を補います。
 同梱フォントはチェックサムを固定して取得し、翻訳辞書は
@@ -276,13 +277,18 @@ production の `backend.yaml` の `env` にあり、Android の client ID（`129
 自動更新の有効化だけで Shizuku の権限を自動取得することはありません。
 
 - main への push で CI Android が起動する条件は、ワークフローの `push.paths` に定義します。
-  署名済み release APK を GitHub Releases の `android-main` へ配布するのは、その差分が
+  署名済み release APK を GitHub Releases へ配布するのは、その差分が
   [APK の公開対象パス](../.github/scripts/android-release-paths.mjs) に一致し、テストと lint が通った場合です。
   単独ビューアや通話テストだけの変更では CI を実行し、APK の配布はスキップします。
   main の CI Android を `workflow_dispatch` で手動実行して配布することもできます。
-- APK は `zoo-android-main-<commit SHA>.apk`、更新情報は `update.json` です。
-  更新情報には実際のビルドのコミット・バージョン・サイズ・SHA-256 が入ります。
-  `android-main` タグ自体は初回作成時のコミットを指す固定の配布チャンネルです。
+- GitHub Releases にはビルドごとに `android-main-v0000000524` のようなタグで公開します。
+  APK 名も `zoo-android-main-v0000000524.apk` と `zoo-android-main-v0000000524-arm64-v8a.apk` のように
+  ゼロ埋めのバージョンコードを含むため、名前順でビルドの前後関係が分かります。
+  汎用版と `arm64-v8a`・`armeabi-v7a`・`x86_64` の専用版を同じビルドのリリースに置きます。
+- 固定リリース `android-main` の `update.json` は最新のビルドと署名済み APK を指します。
+  端末の優先 ABI に合う専用版があれば選び、なければ汎用版を選びます。
+  旧クライアントは従来の項目から移行用 APK を一度取得し、次回からビルド別リリースを使います。
+  APK をアップロードした後で更新情報を更新します。
 - バージョンコードは main の first-parent コミット数です。完全な Git 履歴を取得して採番し、
   新しい main のコミットに Android に関係する変更が含まれる古い実行結果は配布しません。関係しない
   変更だけが後から入ったときは、同じ内容のビルドとして配布します。過去のバージョンへ自動で戻しません。

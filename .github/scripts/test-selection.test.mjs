@@ -397,6 +397,7 @@ test('Android push runs viewer verification without publishing an unchanged APK'
   assert.equal(plan('push', [viewer]).androidMedia, true);
   assert.equal(plan('push', [viewer]).androidRelease, false);
   assert.equal(plan('push', [viewer, apk]).androidRelease, true);
+  assert.equal(plan('push', [change('frontend-compose/androidApp/proguard-rules.pro')]).androidRelease, true);
   assert.equal(plan('push', [change('frontend/src/lib/i18n/locales/ja.json')]).androidRelease, true);
   assert.equal(plan('push', [change('frontend-compose/androidApp/src/test/kotlin/ExampleTest.kt')]).androidRelease, false);
   assert.equal(plan('pull_request', [apk]).androidRelease, false);

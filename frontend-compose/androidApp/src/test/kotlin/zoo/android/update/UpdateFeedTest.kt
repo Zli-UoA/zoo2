@@ -6,7 +6,7 @@ import kotlinx.serialization.json.*
 class UpdateFeedTest {
     private val commit = "a".repeat(40)
 
-    private fun feed(vararg changes: Pair<String, JsonPrimitive>): String =
+    private fun feed(vararg changes: Pair<String, JsonElement>): String =
         JsonObject(
                 mapOf(
                     "channel" to JsonPrimitive("main"),
@@ -25,6 +25,46 @@ class UpdateFeedTest {
         val release = UpdateRelease.parse(feed())
         assertEquals(42L, release.versionCode)
         assertEquals(100L, release.size)
+    }
+
+    @Test
+    fun selectsVersionedReleaseAndPreservesLegacyCompatibility() {
+        val root = UPDATE_BASE.removeSuffix("android-main/")
+        val tag = "android-main-v0000000043"
+        val stem = "$root$tag/zoo-$tag"
+        val abis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        val variants = JsonObject(abis.associateWith { abi ->
+            buildJsonObject {
+                put("url", "$stem-$abi.apk")
+                put("sha256", "c".repeat(64))
+                put("size", 80)
+            }
+        })
+        val current = buildJsonObject {
+            put("versionCode", 43)
+            put("versionName", "main.43-bbbbbbb")
+            put("url", "$stem.apk")
+            put("sha256", "b".repeat(64))
+            put("size", 100)
+            put("variants", variants)
+        }
+        val manifest = feed("release" to current)
+        assertEquals(43L, UpdateRelease.parse(manifest, "arm64-v8a").versionCode)
+        for (abi in abis) {
+            val release = UpdateRelease.parse(manifest, abi)
+            assertEquals("$stem-$abi.apk", release.url)
+            assertEquals(80L, release.size)
+        }
+        assertEquals("$stem.apk", UpdateRelease.parse(manifest, "x86").url)
+        assertEquals(UpdateRelease.parse(feed()), UpdateRelease.parse(feed(), "arm64-v8a"))
+
+        val wrongTag = JsonObject(variants.getValue("arm64-v8a").jsonObject + ("url" to JsonPrimitive("$stem-arm64-v8a.apk".replace("0043", "0042"))))
+        val wrongVariant = JsonObject(current + ("variants" to buildJsonObject { put("arm64-v8a", wrongTag) }))
+        assertEquals("$stem.apk", UpdateRelease.parse(feed("release" to wrongVariant), "arm64-v8a").url)
+        val wrongRelease = JsonObject(current + ("url" to JsonPrimitive("$stem.apk".replace("0043", "0042"))))
+        assertFailsWith<IllegalArgumentException> {
+            UpdateRelease.parse(feed("release" to wrongRelease), "arm64-v8a")
+        }
     }
 
     @Test
