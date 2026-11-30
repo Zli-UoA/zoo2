@@ -24,7 +24,7 @@
 
 ![チャンネルで入力中の画面](images/android-design/rebuild/conversation-light.png)
 
-古い未読が履歴の範囲外にある場合の、保存済み履歴と「未読へ移動」の表示。[ライト](images/android-design/channel-cached-history-light.png) · [ダーク](images/android-design/channel-cached-history-dark.png) · [末尾へ移動](images/android-design/channel-jump-to-end.png)
+古い未読が履歴の範囲外にある場合の、保存済み履歴と「未読へ移動」の表示。[ライト](images/android-design/channel-cached-history-light.png) · [ダーク](images/android-design/channel-cached-history-dark.png) · [未読付近の表示](images/android-design/channel-unread-window.png)
 
 | 状態 | デザインモック | Compose 実キャプチャ |
 | --- | --- | --- |
