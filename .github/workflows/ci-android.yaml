@@ -164,14 +164,18 @@ jobs:
       - name: Build, test and lint Android
         working-directory: frontend-compose
         run: ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :assembleDebugAndroidTest :androidApp:assembleDebugAndroidTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest
-      - name: Build a test-signed release APK for the WebRTC JNI test
+      - name: Build and sign the APKs for the WebRTC JNI test
         working-directory: frontend-compose
         run: |
-          # AGP generated this key when building the debug instrumentation APK.
-          ZOO_ANDROID_KEYSTORE="$HOME/.android/debug.keystore" \
-          ZOO_ANDROID_STORE_PASSWORD=android ZOO_ANDROID_KEY_ALIAS=androiddebugkey \
-          ZOO_ANDROID_KEY_PASSWORD=android \
-            ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true :androidApp:assembleRelease
+          ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true :androidApp:assembleRelease
+          keystore="$RUNNER_TEMP/zoo-jni-test.p12"
+          keytool -genkeypair -keystore "$keystore" -storetype PKCS12 -storepass android \
+            -alias zoo-jni-test -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Zoo JNI CI"
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          "$signer" sign --ks "$keystore" --ks-pass pass:android \
+            --out "$RUNNER_TEMP/zoo-jni-release.apk" androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk
+          "$signer" sign --ks "$keystore" --ks-pass pass:android \
+            --out "$RUNNER_TEMP/zoo-jni-test.apk" androidApp/build/outputs/apk/androidTest/debug/androidApp-debug-androidTest.apk
       - name: Test WebRTC JNI against the R8-shrunk APK
         working-directory: frontend-compose
         timeout-minutes: 12
@@ -186,8 +190,8 @@ jobs:
           trap 'status=$?; if [ "$status" -ne 0 ]; then tail -100 "$RUNNER_TEMP/zoo-jni-emulator.log"; adb logcat -b crash -d || true; fi; adb emu kill || kill "$emulator_pid" 2>/dev/null || true; exit "$status"' EXIT
           timeout 180 adb wait-for-device
           timeout 180 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 2; done'
-          adb install androidApp/build/outputs/apk/release/androidApp-release.apk
-          adb install androidApp/build/outputs/apk/androidTest/debug/androidApp-debug-androidTest.apk
+          adb install "$RUNNER_TEMP/zoo-jni-release.apk"
+          adb install "$RUNNER_TEMP/zoo-jni-test.apk"
           adb shell am instrument -w -e class zoo.android.phone.WebRtcJniTest \
             works.zli.zoo.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/zoo-jni-test.log"
           grep -Fx 'OK (1 test)' "$RUNNER_TEMP/zoo-jni-test.log"
