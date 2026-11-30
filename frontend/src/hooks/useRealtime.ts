@@ -264,13 +264,20 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
 
 /** 指定チャンネルの参加メンバー（channel_user）を購読する。 */
 export function useChannelMembers(channelId: string | null) {
-  const { channelUsers } = useCollections();
+  const { channelUsers, namespace } = useCollections();
   const query = useLiveQuery((q) =>
     channelId
       ? q.from({ channelUsers }).where(({ channelUsers }) => eq(channelUsers.channel_id, channelId))
       : undefined,
   );
-  return { ...query, isInitialSyncLoading: query.isLoading };
+  // 保存済みの参加行だけでは「未参加」と断定しない。networkTimeoutMs=0 では
+  // 保存済み行から即座に isLoading が落ちるため、参加行の有無を判定する前に
+  // channelUsers の初回ネットワーク同期を待つ（useMyChannelMemberships と同じ）。
+  const networkSynced = useInitialNetworkSync(
+    channelUsers,
+    useMemo(() => collectionDemand(namespace, "channelUsers"), [namespace]),
+  );
+  return { ...query, isInitialSyncLoading: query.isLoading || !networkSynced };
 }
 
 /** チャンネル内のメッセージへのリアクションを購読する。 */

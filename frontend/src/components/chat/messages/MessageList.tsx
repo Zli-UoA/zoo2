@@ -69,6 +69,8 @@ interface MessageListProps {
   channelId?: string;
   messages: FeedMessage[];
   isLoading: boolean;
+  /** 初回ネットワーク同期が未完了か。控えを表示中は未読位置への移動と既読更新を保留する。 */
+  isInitialSyncLoading?: boolean;
   isWritePending?: boolean;
   isError: boolean;
   currentUserId: string | null;
@@ -194,6 +196,7 @@ export function MessageList({
   channelId,
   messages,
   isLoading,
+  isInitialSyncLoading = false,
   isWritePending = false,
   isError,
   currentUserId,
@@ -231,7 +234,13 @@ export function MessageList({
     markRead,
     isLoading: readStateLoading,
     isError: readStateError,
-  } = useMessageReadState(channelId, currentUserId, messages, isLoading || isError, isWritePending);
+  } = useMessageReadState(
+    channelId,
+    currentUserId,
+    messages,
+    isInitialSyncLoading || isLoading || isError,
+    isWritePending,
+  );
   // 古いページを取っている最中や、古いメッセージがないときは、要求しない (同じ要求を重ねない)。
   const loadOlder = useCallback(() => {
     if (hasOlder && !isLoadingOlder) onLoadOlder?.();
@@ -249,6 +258,16 @@ export function MessageList({
     [messages, boundaryId],
   );
   const readBoundary = unreadBoundaryAt ?? lastRead;
+  // 控えを先に出している間は、未読位置への移動と既読更新を両方保留する。
+  const readStatePending =
+    unreadBoundaryId === undefined &&
+    Boolean(channelId && currentUserId) &&
+    (isInitialSyncLoading ||
+      isLoading ||
+      isError ||
+      readStateLoading ||
+      readStateError ||
+      lastRead === null);
   // 暗号化チャンネルで、読み込んだうちで最初の暗号化したメッセージ（#367）。ここに「ここから暗号化されています」の
   // 区切りを出す。これより後ろの暗号文のない行は、正しいサーバーが作れないので警告の印を付ける。
   const firstEncryptedIndex = useMemo(
@@ -351,11 +370,7 @@ export function MessageList({
           items={items}
           firstUnreadId={boundaryId}
           lastRead={readBoundary}
-          readStatePending={
-            unreadBoundaryId === undefined &&
-            Boolean(channelId && currentUserId) &&
-            (isLoading || isError || readStateLoading || readStateError || lastRead === null)
-          }
+          readStatePending={readStatePending}
           markRead={markRead}
           firstEncryptedIndex={firstEncryptedIndex}
           currentUserId={currentUserId}

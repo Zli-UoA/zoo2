@@ -63,8 +63,9 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
   維持するので、既読境界と投稿先はネットワーク同期まで確定しない。控えと保存は同じキーなので、保存に成功したときだけ
   置き換わり、失敗したときは旧控えが残る。削除が同期されて 0 件になったときだけ空を反映して消す。
   初回取得待ちの 0 件では既存の控えを保持する（BASE の `loadedEmpty` 判定）。
-- **_interim_（初回同期ガード）**: `isLoading` は network-first の 2 秒で落ち、保存済み行だけでも ready になる。
-  そのため、キャッシュに無い投稿先を消す判定とキャッチアップの既読境界の確定には `isInitialSyncLoading` を使う。
+- **_interim_（初回同期ガード）**: `networkTimeoutMs: 0` のため、保存済み行が描画可能になると `isLoading` はすぐ落ちるが、
+  ネットワーク同期はまだ完了していない。そのため、キャッシュに無い投稿先を消す判定、キャッチアップの既読境界の確定、
+  控えを表示中の未読位置への移動と既読更新、保存済み参加行だけでの未参加判定には `isInitialSyncLoading` を使う。
   `useInitialNetworkSync` が要求（コレクション＋`parentId`＋`pageSize`）ごとにネットワーク応答を 1 度だけ
   待って記録する。保存済み行や楽観更新は数えない。on-demand では `subset-end` の where / params / limit
   を見て照合するため、通常一覧 50 件の同期でキャッチアップ 150 件まで同期済みにはしない。控えの表示終了と
