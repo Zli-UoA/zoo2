@@ -998,15 +998,14 @@ export function ChannelNotesScreen({
         return;
       }
       if (isUnknownCreateOutcome(error)) {
-        // 一覧の再取得が終わるまでは、同じ下書きの再送を許さない。状態遷移は
-        // loadActive("reset") に任せ、保存のロックはすぐ解放して操作を続けられるようにする。
-        // loadActive は editorRef から確認範囲を決めるため、ref も同期的に更新する。
+        // 作成結果の確認義務は、下書きを破棄しても消えない createBlocked で持つ。
+        // 確認は POST の finally で未確定を片付けた後に 1 回だけ始める。
+        updateCreateBlocked(true);
         const previous = editorRef.current;
         if (previous) {
           setEditorSync({ ...previous, saving: false, unknownCreate: "checking", error: null });
         }
         setNotice({ tone: "error", key: "createUnknownChecking" });
-        void loadActive("reset");
         return;
       }
       setEditor((previous) =>
@@ -1017,12 +1016,14 @@ export function ChannelNotesScreen({
         createAttempt.current = null;
         // 一覧の失効で止めていた場合も、応答が確定した後に始まる全ページ取得で
         // 作成結果を確認する。失敗した場合は手動の再試行まで止めたままにする。
+        // ここで createAttempt を片付けてから始めるため、POST 未確定中の取得で
+        // 誤って解除することはなく、確認取得も 1 回だけになる。
         if (createBlockedRef.current) {
           if (sessionRef.current === attempt.scope) {
             // 失効した表示へ古い本文・下書きを戻さず、一覧の取り直しだけを行う。
             void loadActive("reset");
           } else {
-            // 別スコープへ切り替わった後は、前の pending の後始末をしない。
+            // スコープが終わったら、前のスコープの確認義務も終える。
             updateCreateBlocked(false);
           }
         }

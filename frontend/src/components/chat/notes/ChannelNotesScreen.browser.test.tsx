@@ -1259,6 +1259,84 @@ it("keeps creation blocked when the unknown outcome check loses read access", as
   }
 });
 
+it("keeps the confirmation duty after discarding the draft before a read denial", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  let releaseDeniedPage!: () => void;
+  const deniedPage = new Promise<void>((resolve) => {
+    releaseDeniedPage = resolve;
+  });
+  let releaseSecondPage!: () => void;
+  const secondPage = new Promise<void>((resolve) => {
+    releaseSecondPage = resolve;
+  });
+  const firstPage = Array.from({ length: 50 }, (_, index) => summary(index));
+  let secondPageRequests = 0;
+  let posts = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", async ({ request }) => {
+      if (!new URL(request.url).searchParams.get("after")) return envelope(firstPage);
+      secondPageRequests += 1;
+      // 1 回目は下書きを破棄した後の確認。2 回目は権限回復後の全ページ確認。
+      if (secondPageRequests === 1) {
+        await deniedPage;
+        return new HttpResponse(null, { status: 403 });
+      }
+      await secondPage;
+      return envelope([summary(50, { title: "Runbook", order_token: "token-b" })]);
+    }),
+    http.post("*/api/channels/:channelId/notes", () => {
+      posts += 1;
+      return new HttpResponse(null, { status: 503 });
+    }),
+  );
+
+  renderNotes();
+  try {
+    const newNote = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(newNote).not.toBeDisabled());
+    await userEvent.click(newNote);
+    await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+    await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    // 作成結果の確認が 2 ページ目で止まっている間に、下書きを破棄する。
+    const content = screen.getByRole("region", { name: "ノート本文" });
+    expect(
+      await within(content).findByText(
+        "作成結果を確認できませんでした。一覧でノートを確認しています…",
+      ),
+    ).toBeVisible();
+    await waitFor(() => expect(secondPageRequests).toBe(1));
+    await userEvent.click(screen.getByRole("button", { name: "キャンセル" }));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull();
+
+    // 破棄の後に確認が 403 になっても、作成結果の確認義務は残す。
+    releaseDeniedPage();
+    expect(
+      await screen.findByText(
+        "このチャンネルのノートを閲覧できません。権限が変わった可能性があります。",
+      ),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "新規ノート" })).toBeDisabled();
+
+    // 権限が戻っても先頭 50 件だけで解除せず、51 件目まで確認する。
+    const alert = screen.getByRole("alert");
+    await userEvent.click(within(alert).getByRole("button", { name: "再試行" }));
+    await waitFor(() => expect(secondPageRequests).toBe(2));
+    expect(screen.getByRole("button", { name: "新規ノート" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Runbook" })).toBeNull();
+
+    releaseSecondPage();
+    expect(await screen.findByRole("button", { name: "Runbook" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "新規ノート" })).not.toBeDisabled();
+    expect(posts).toBe(1);
+  } finally {
+    releaseDeniedPage();
+    releaseSecondPage();
+  }
+});
+
 it("keeps save as new disabled while creation is blocked but allows an existing note update", async () => {
   let releaseCreate!: () => void;
   const pendingCreate = new Promise<void>((resolve) => {
