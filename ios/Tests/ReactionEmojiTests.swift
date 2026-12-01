@@ -43,6 +43,41 @@ struct ReactionFlowLayoutTests {
 
 @Suite("Emoji Kitchen のスタンプ")
 struct ReactionEmojiTests {
+    @Test("作成したKitchenを本文用の短縮名に変換し、同じ組み合わせへ戻せる", arguments: [
+        "kitchen:🐱_😀", "kitchen:01F600_1f431", "kitchen:😀_🐱"
+    ])
+    func createdShortcode(_ value: String) {
+        let shortcode = ReactionEmoji.kitchenShortcode(value)
+        #expect(shortcode == ":kitchen_1f431_1f600:")
+        #expect(ReactionEmoji.kitchenReaction(from: shortcode) == ReactionEmoji.key(value))
+    }
+
+    @Test("通常の絵文字・カスタム・アカウントはそのまま挿入する", arguments: ["🎉", ":sakura:", ":@zoo:", "kitchen:"])
+    func unchangedInsertion(_ value: String) {
+        #expect(ReactionEmoji.kitchenShortcode(value) == value)
+    }
+
+    @Test("最初の絵文字から配信済みの合成候補を表示し、正しい画像と挿入値を使う")
+    @MainActor func creationChoices() async throws {
+        let catalog = try #require(await ReactionEmoji.kitchenCatalog())
+        let cat = try #require(catalog.components.first { $0.id == "1f431" })
+        let choices = catalog.choices(combining: cat)
+        let combination = try #require(choices.first { $0.id == "kitchen:1f431_1f600" })
+        #expect(combination.name == "🐱 + 😀")
+        #expect(combination.imageURL?.absoluteString == "https://www.gstatic.com/android/keyboard/emojikitchen/20230301/u1f600/u1f600_u1f431.png")
+        #expect(ReactionEmoji.kitchenShortcode(combination.id) == ":kitchen_1f431_1f600:")
+        #expect(catalog.choices(combining: nil).allSatisfy { $0.imageURL == nil })
+        let laughing = try #require(catalog.components.first { $0.id == "1f602" })
+        #expect(!catalog.choices(combining: laughing).contains { $0.id == "kitchen:1f602_1f94d" })
+    }
+
+    @Test("Kitchenの素材を絵文字・名前・コードで検索する", arguments: ["🐱", "cat", "ＣＡＴ", "1F431", "  cat  "])
+    @MainActor func searchCreationChoices(_ query: String) async throws {
+        let catalog = try #require(await ReactionEmoji.kitchenCatalog())
+        #expect(catalog.components.filter { $0.matches(query) }.contains { $0.id == "1f431" })
+        #expect(!catalog.components.contains { $0.matches("存在しない絵文字") })
+    }
+
     @Test("本文のKitchen短縮名をリアクションと同じ識別値へ変換する", arguments: [
         ":kitchen_1f431_1f600:", ":kitchen_01F600_1f431:"
     ])

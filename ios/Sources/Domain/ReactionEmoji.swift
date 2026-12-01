@@ -22,9 +22,19 @@ enum ReactionEmoji {
         return key(value)
     }
 
-    @MainActor static func kitchenImageURL(_ value: String) async -> URL? {
-        guard let parts = kitchenParts(value), let catalog = await catalogTask.value else { return nil }
+    static func kitchenShortcode(_ value: String) -> String {
+        guard kitchenParts(value) != nil else { return value }
+        return ":kitchen_" + key(value).dropFirst(8) + ":"
+    }
+
+    @MainActor static func kitchenCatalog() async -> KitchenCatalog? {
+        let catalog = await catalogTask.value
         resolvedCatalog = catalog
+        return catalog
+    }
+
+    @MainActor static func kitchenImageURL(_ value: String) async -> URL? {
+        guard let parts = kitchenParts(value), let catalog = await kitchenCatalog() else { return nil }
         return catalog.imageURL(left: parts[0], right: parts[1])
     }
 
@@ -40,7 +50,25 @@ enum ReactionEmoji {
         return try? KitchenCatalog(data: Data(contentsOf: url))
     }
 
-    private struct KitchenCatalog: Sendable {
+    struct KitchenChoice: Identifiable, Sendable {
+        let id: String
+        let emoji: String
+        let name: String
+        let imageURL: URL?
+        let searchText: String
+
+        func matches(_ query: String) -> Bool {
+            func normalize(_ text: String) -> String {
+                text.precomposedStringWithCompatibilityMapping.lowercased()
+                    .replacingOccurrences(of: "_", with: " ")
+                    .replacingOccurrences(of: "\u{FE0F}", with: "")
+            }
+            let text = normalize(searchText)
+            return normalize(query).split(whereSeparator: \.isWhitespace).allSatisfy { text.contains($0) }
+        }
+    }
+
+    struct KitchenCatalog: Sendable {
         struct Metadata: Decodable {
             let emojis: [[String]]
             let dates: [String]
@@ -49,6 +77,7 @@ enum ReactionEmoji {
 
         let metadata: Metadata
         let indices: [String: Int]
+        let components: [KitchenChoice]
 
         init(data: Data) throws {
             metadata = try JSONDecoder().decode(Metadata.self, from: data)
@@ -59,6 +88,21 @@ enum ReactionEmoji {
                 }
             }
             indices = lookup
+            components = metadata.emojis.compactMap { row in
+                guard row.count == 3 else { return nil }
+                return KitchenChoice(id: row[0], emoji: row[1], name: row[2].replacingOccurrences(of: "_", with: " "),
+                                     imageURL: nil, searchText: row.joined(separator: " "))
+            }
+        }
+
+        func choices(combining first: KitchenChoice?) -> [KitchenChoice] {
+            guard let first else { return components }
+            return components.compactMap { second in
+                guard let url = imageURL(left: first.emoji.replacingOccurrences(of: "\u{FE0F}", with: ""),
+                                         right: second.emoji.replacingOccurrences(of: "\u{FE0F}", with: "")) else { return nil }
+                return KitchenChoice(id: ReactionEmoji.key("kitchen:\(first.id)_\(second.id)"), emoji: first.emoji + second.emoji,
+                                     name: first.emoji + " + " + second.emoji, imageURL: url, searchText: second.searchText)
+            }
         }
 
         func imageURL(left: String, right: String) -> URL? {
