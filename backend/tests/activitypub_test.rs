@@ -1370,6 +1370,26 @@ async fn finish_protocol(f: &mut ProtocolFixture) -> anyhow::Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn signed_qualified_reaction_accepts_exact_emoji_tag_without_an_id() -> anyhow::Result<()> {
+    let _serial = PROTOCOL_SERIAL.lock().await;
+    let mut f = protocol_fixture().await?;
+    let post = protocol_post(&f, "public", true).await?;
+    let reaction = ":blobcat@emoji.example:";
+    let mut like = peer_activity(
+        &f,
+        "Like",
+        json!(format!(
+            "https://zoo.example.com/api/activitypub/notes/{post}"
+        )),
+    );
+    like["_misskey_reaction"] = json!(reaction);
+    like["tag"] =
+        json!([{"type":"Emoji","name":reaction,"icon":{"url":"https://cdn.example/blobcat.png"}}]);
+    assert_eq!(receive_peer(&f, &like).await?, StatusCode::ACCEPTED);
+    finish_protocol(&mut f).await
+}
+
+#[tokio::test]
 async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
 -> anyhow::Result<()> {
     let _serial = PROTOCOL_SERIAL.lock().await;

@@ -570,9 +570,11 @@ pub(super) async fn received_reaction(
             .as_ref()
             .and_then(reqwest::Url::host_str)
             .or(sender_host);
-        if !claimed_host
-            .zip(actual_host)
-            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+        let exact_without_id = tag_id.is_none() && tag["name"].as_str() == value;
+        if !exact_without_id
+            && !claimed_host
+                .zip(actual_host)
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
         {
             return Err(AppError::BadRequest(
                 "Reaction emoji instance does not match its tag".into(),

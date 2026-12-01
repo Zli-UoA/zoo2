@@ -115,10 +115,8 @@ pub(super) async fn ensure_reaction_options(state: &AppState, id: &str, author: 
         async move { fetch_and_register(&mut db, &id, &author).await }
     };
     let (cached, mut pending) = state.remote_counts.lookup(id, fetch());
-    if cached.is_some() {
-        return;
-    }
     if pending.is_none()
+        && cached.is_none()
         && let Ok(Ok(permit)) = tokio::time::timeout(WAIT_BUDGET, REQUESTS.acquire()).await
     {
         pending = state
@@ -496,14 +494,13 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
                 == 1;
         let remote_index = remote_groups.len();
         candidates.extend(reactions.iter().enumerate().filter_map(|(index, group)| {
+            if matching_local_reaction
+                && group["local_actor"] == true
+                && emoji::forwarded_reaction_name(&group["emoji"]).as_deref() == Some(name.as_str())
+            {
+                return Some((-1, remote_index, index));
+            }
             if group["reaction"] != name {
-                if matching_local_reaction
-                    && group["local_actor"] == true
-                    && emoji::forwarded_reaction_name(&group["emoji"]).as_deref()
-                        == Some(name.as_str())
-                {
-                    return Some((0, remote_index, index));
-                }
                 let same_image = image_id.is_some_and(|id| group["emoji"]["image_id"] == id);
                 return (qualified.as_deref() == group["reaction"].as_str() && same_image)
                     .then_some((0, remote_index, index));
@@ -543,16 +540,19 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
     candidates.sort_unstable();
     let mut matched = vec![None; remote_groups.len()];
     let mut assigned = vec![false; existing_groups];
-    for (_, remote_index, local_index) in candidates {
+    for (priority, remote_index, local_index) in candidates {
         if matched[remote_index].is_none() && !assigned[local_index] {
-            matched[remote_index] = Some(local_index);
+            matched[remote_index] = Some((priority, local_index));
             assigned[local_index] = true;
         }
     }
     for ((name, image, total), matching_group) in remote_groups.into_iter().zip(matched) {
         let custom = name.starts_with(':');
-        if let Some(index) = matching_group {
+        if let Some((priority, index)) = matching_group {
             let group = &mut reactions[index];
+            if priority == -1 {
+                group["reaction"] = json!(name);
+            }
             group["count"] = json!(total.max(group["count"].as_u64().unwrap_or(0)));
         } else if !custom || image.is_some() {
             let image = image.cloned().map(|mut descriptor| {
@@ -755,6 +755,31 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0]["count"], 3);
         assert_eq!(groups[0]["selected"], false);
+    }
+
+    #[test]
+    fn forwarded_reaction_identity_wins_over_the_original_remote_name() {
+        let url = "https://peer.example/party.png";
+        let image_id = emoji::avatar(&json!({"url":url})).unwrap()["image_id"].clone();
+        let wire_name = format!(":zoo_remote_{}@zoo.example:", image_id.as_str().unwrap());
+        let counts = misskey_counts(&json!({
+            "reactions":{":party@.:":3,(&wire_name):1},
+            "reactionEmojis":{"party@.":url}
+        }));
+        let mut post = json!({
+            "id":"https://peer.example/notes/abc",
+            "reactions":[{"reaction":":party@peer.example:","emoji":{"name":":party@peer.example:","image_id":image_id},
+                "local_actor":true,"count":1,"selected":true}]
+        });
+        merge(&mut post, &counts, Some("zoo.example"));
+        let groups = post["reactions"].as_array().unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0]["reaction"], wire_name);
+        assert_eq!(groups[0]["count"], 1);
+        assert_eq!(groups[0]["selected"], true);
+        assert_eq!(groups[1]["reaction"], ":party@peer.example:");
+        assert_eq!(groups[1]["count"], 3);
+        assert_eq!(groups[1]["selected"], false);
     }
 
     #[test]
