@@ -247,15 +247,26 @@ class ParityTransportTest {
         assertTrue(requests.none { it.first == "/api/messages" })
         // 見つからない（404）ときだけ、元の ID の通常の投稿へ切り替える前に知らせる。
         val fallbacks = mutableListOf<Int>()
-        assertTrue(app.send("c", "/known run", null, messageId = "command-1", onCommandFallback = { fallbacks += requests.size }))
+        // コマンドの API を呼ぶ直前（要求の数がまだ増えていないとき）に知らせる。
+        val commandRequests = mutableListOf<Int>()
+        assertTrue(app.send("c", "/known run", null, messageId = "command-1",
+            onCommandRequest = { commandRequests += requests.size }, onCommandFallback = { fallbacks += requests.size }))
         assertEquals("/api/apps/commands/known", requests.last().first)
+        assertEquals(listOf(requests.size - 1), commandRequests)
         assertEquals(emptyList(), fallbacks)
-        assertTrue(app.send("c", "/unknown ordinary text", null, messageId = "fallback-1", onCommandFallback = { fallbacks += requests.size }))
+        commandRequests.clear()
+        assertTrue(app.send("c", "/unknown ordinary text", null, messageId = "fallback-1",
+            onCommandRequest = { commandRequests += requests.size }, onCommandFallback = { fallbacks += requests.size }))
         assertEquals("/api/messages", requests.last().first)
         assertEquals("/unknown ordinary text", requests.last().second.text("content"))
         assertEquals("fallback-1", requests.last().second.text("id"))
         // 通常の投稿を送る前（コマンドの要求のあと）に呼ばれる。
         assertEquals(listOf(requests.size - 1), fallbacks)
+        assertEquals(listOf(requests.size - 2), commandRequests)
+        // 通常の投稿だけを送るとき（本文がコマンドでない）は、コマンドの要求を知らせない。
+        commandRequests.clear()
+        assertTrue(app.send("c", "plain text", null, onCommandRequest = { commandRequests += requests.size }))
+        assertEquals(emptyList(), commandRequests)
         assertNotNull(slashCommand("  /echo hello\nworld "))
         assertNull(slashCommand("hello /echo"))
         assertTrue(app.send("c", "/echo attached", null, "notes", listOf("attachment-1")))

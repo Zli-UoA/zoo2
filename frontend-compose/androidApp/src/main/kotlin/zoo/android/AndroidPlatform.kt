@@ -193,8 +193,10 @@ internal class AndroidPlatform(
      * 送信待ちの本文（平文チャンネルだけ）。入力欄はすぐ空にするが、サーバーが受け付けるまでは送信 ID ごとに残し、
      * 通信の失敗のあとにアプリを閉じても「下書きに戻す」で戻せるようにする。値は `key`・`text`・`created_at` の JSON。
      */
-    fun writePendingSend(id: String, value: JsonObject) {
-        accountInput.edit().putString(PendingSendPrefix + id, value.toString()).apply()
+    /** `durable` は、書き終えてから戻る（直後に送る要求より先に、端末へ確実に残す）。 */
+    fun writePendingSend(id: String, value: JsonObject, durable: Boolean = false) {
+        val edit = accountInput.edit().putString(PendingSendPrefix + id, value.toString())
+        if (durable) edit.commit() else edit.apply()
     }
 
     fun removePendingSend(id: String) {
