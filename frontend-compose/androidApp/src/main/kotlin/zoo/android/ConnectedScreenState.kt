@@ -1740,6 +1740,11 @@ internal class ConnectedScreenState(
             var serverAccepted = false
             // 登録済みスラッシュコマンドの API を呼んだあと（404 で通常の投稿へ切り替えるまで）。ここで失敗すると、実行されたかが分からない。
             var commandRequested = false
+            // 応答を待つ間に暗号化と分かった（端末の本文を消した）チャンネルには、本文を書き戻さない。
+            fun unmarkCommand() {
+                commandRequested = false
+                if (persisted && !memoryOnlyDraft(key)) platform.writePendingSend(id, pendingRecord)
+            }
             try {
                 lock.withLock {
                     if (homePost) {
@@ -1763,19 +1768,19 @@ internal class ConnectedScreenState(
                         sensitiveAttachmentIds = sent.zip(uploaded).filter { (draft, upload) -> draft.sensitive && upload["encrypted"] == null }
                             .map { (_, upload) -> upload.text("id") },
                         encryptedAttachments = uploaded.mapNotNull { it["encrypted"] as? JsonObject }, messageId = id, onAccepted = { serverAccepted = true },
-                        // 登録済みスラッシュコマンドの API を呼ぶ直前に印を付ける。コマンドの API は元の ID を使わないので、
-                        // 以後に応答を失ったものは、再起動後も元の ID では実行を確かめられない（二度実行させない）。
+                        // 登録済みスラッシュコマンドの要求を始める直前（認証ヘッダーを得たあと）に印を付ける。コマンドの API は元の ID を
+                        // 使わないので、以後に応答を失ったものは、再起動後も元の ID では実行を確かめられない（二度実行させない）。
+                        // 印を端末に書けなければ要求を始めない（送れなかった失敗として、本文を戻せる）。
                         onCommandRequest = {
+                            if (persisted && !memoryOnlyDraft(key) &&
+                                !platform.writePendingSend(id, JsonObject(pendingRecord + ("command" to JsonPrimitive(true))), durable = true))
+                                throw IllegalStateException("Pending command could not be saved")
                             commandRequested = true
-                            if (persisted && !memoryOnlyDraft(key))
-                                platform.writePendingSend(id, JsonObject(pendingRecord + ("command" to JsonPrimitive(true))), durable = true)
                         },
+                        // サーバーが実行する前に断った（4xx）。印を外し、送れなかった送信として本文を戻せるようにする。
+                        onCommandRejected = ::unmarkCommand,
                         // コマンドが無く、通常の投稿として元の ID で送り直す。印を外し、以後は通常の投稿と同じく元の ID で確かめる。
-                        // 応答を待つ間に暗号化と分かった（端末の本文を消した）チャンネルには、本文を書き戻さない。
-                        onCommandFallback = {
-                            commandRequested = false
-                            if (persisted && !memoryOnlyDraft(key)) platform.writePendingSend(id, pendingRecord)
-                        }))
+                        onCommandFallback = ::unmarkCommand))
                 }
                 if (persisted) platform.removePendingSend(id)
                 files?.release(sent)

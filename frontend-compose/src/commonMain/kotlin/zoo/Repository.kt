@@ -40,8 +40,13 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
         body: JsonElement? = null,
         /** 追加のヘッダー（E2EE の直前の再認証の `X-Zoo-Reauth` など）。 */
         extraHeaders: Map<String, String> = emptyMap(),
+        /**
+         * 認証ヘッダーを得たあと、HTTP の要求を始める直前に呼ぶ。ここで投げると要求は送らない（送ったかどうかを呼び出し側が区別するため）。
+         */
+        beforeSend: (() -> Unit)? = null,
     ): JsonElement {
         val auth = platform.headers() + extraHeaders
+        beforeSend?.invoke()
         val (response, raw) =
             try {
                 val result =

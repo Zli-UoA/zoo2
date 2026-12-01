@@ -227,6 +227,8 @@ class ParityTransportTest {
                         json.parseToJsonElement((request.body as TextContent).text).jsonObject
                     requests += path to body
                     if (path == "/api/apps/commands/unknown") respond("{}", HttpStatusCode.NotFound)
+                    else if (path == "/api/apps/commands/conflict") respond("{}", HttpStatusCode.Conflict)
+                    else if (path == "/api/apps/commands/broken") respond("{}", HttpStatusCode.BadGateway)
                     else if (path == "/api/apps/forbidden/invoke")
                         respond("{}", HttpStatusCode.Forbidden)
                     else respond("{}")
@@ -263,6 +265,15 @@ class ParityTransportTest {
         // 通常の投稿を送る前（コマンドの要求のあと）に呼ばれる。
         assertEquals(listOf(requests.size - 1), fallbacks)
         assertEquals(listOf(requests.size - 2), commandRequests)
+        // 実行する前に断った 4xx（同名コマンドの競合の 409 など）だけ知らせる。
+        val rejected = mutableListOf<String>()
+        assertFalse(app.send("c", "/conflict run", null, onCommandRejected = { rejected += "conflict" }))
+        assertFalse(app.send("c", "/broken run", null, onCommandRejected = { rejected += "broken" }))
+        assertEquals(listOf("conflict"), rejected)
+        // 要求を始める直前の呼び出しで投げたら、要求を送らない。
+        val before = requests.size
+        assertFalse(app.send("c", "/known run", null, onCommandRequest = { error("not saved") }))
+        assertEquals(before, requests.size)
         // 通常の投稿だけを送るとき（本文がコマンドでない）は、コマンドの要求を知らせない。
         commandRequests.clear()
         assertTrue(app.send("c", "plain text", null, onCommandRequest = { commandRequests += requests.size }))
@@ -275,6 +286,28 @@ class ParityTransportTest {
             "attachment-1",
             requests.last().second["attachment_ids"]!!.jsonArray.single().jsonPrimitive.content,
         )
+        app.close()
+    }
+
+    /** 認証ヘッダーを得られない（トークンの更新の失敗）ときは、コマンドの要求を始めないので、要求の直前の通知もしない。 */
+    @Test
+    fun aCommandIsNotMarkedRequestedWhenAuthenticationFails() = runTest {
+        var requests = 0
+        val http = HttpClient(MockEngine { request ->
+            if (request.method == HttpMethod.Get) awaitCancellation()
+            requests++
+            respond("{}")
+        })
+        val browser = Browser()
+        val platform = object : Platform by browser {
+            override suspend fun headers(): Map<String, String> = error("Token refresh failed")
+        }
+        val repo = Repository(Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none"), platform, http, backgroundScope)
+        val app = Session(repo, backgroundScope, Environment())
+        val requested = mutableListOf<Unit>()
+        assertFalse(app.send("c", "/known run", null, onCommandRequest = { requested += Unit }))
+        assertEquals(emptyList(), requested)
+        assertEquals(0, requests)
         app.close()
     }
 
