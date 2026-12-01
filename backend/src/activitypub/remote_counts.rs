@@ -4,11 +4,13 @@ use crate::state::AppState;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, HashMap},
+    future::Future,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use tokio::sync::{Semaphore, watch};
 
+const WAIT_BUDGET: Duration = Duration::from_millis(1500);
 const TTL: Duration = Duration::from_secs(300);
 const CACHE_LIMIT: usize = 2048;
 const RESPONSE_LIMIT: usize = 256 * 1024;
@@ -36,9 +38,8 @@ struct Entry {
 impl Cache {
     fn lookup(
         &self,
-        state: &AppState,
         id: &str,
-        author: &str,
+        fetch: impl Future<Output = Option<Option<Counts>>> + Send + 'static,
     ) -> (Option<Arc<Counts>>, Option<ResultReceiver>) {
         let mut entries = self.0.lock().expect("remote counts cache");
         let now = Instant::now();
@@ -71,18 +72,13 @@ impl Cache {
             },
         );
         let cache = self.clone();
-        let mut db = state.db.clone();
         let id = id.to_owned();
-        let author = author.to_owned();
         tokio::spawn(async move {
             let _permit = permit;
-            let counts = tokio::time::timeout(
-                Duration::from_secs(12),
-                fetch_and_register(&mut db, &id, &author),
-            )
-            .await
-            .ok()
-            .flatten();
+            let counts = tokio::time::timeout(Duration::from_secs(12), fetch)
+                .await
+                .ok()
+                .flatten();
             let mut entries = cache.0.lock().expect("remote counts cache");
             if let Some(entry) = entries.get_mut(&id) {
                 if let Some(counts) = counts {
@@ -107,15 +103,20 @@ pub(crate) async fn decorate(state: &AppState, rows: &mut [Value]) {
             continue;
         };
         if same_origin(id, author) {
-            lookups
-                .entry(id.to_owned())
-                .or_insert_with(|| state.remote_counts.lookup(state, id, author));
+            lookups.entry(id.to_owned()).or_insert_with(|| {
+                let mut db = state.db.clone();
+                let post = id.to_owned();
+                let author = author.to_owned();
+                state.remote_counts.lookup(id, async move {
+                    fetch_and_register(&mut db, &post, &author).await
+                })
+            });
         }
     }
     // Cold requests get a short shared budget. Slow federation cannot delay the
     // database, hold a Home query slot, or cancel the refresh for another request.
     let _ = tokio::time::timeout(
-        Duration::from_millis(1500),
+        WAIT_BUDGET,
         futures_util::future::join_all(lookups.values_mut().filter_map(|(stale, flight)| {
             let flight = flight.as_mut().filter(|_| stale.is_none())?;
             Some(async move {
@@ -455,6 +456,50 @@ fn url_host(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn cache_shares_slow_fetches_and_uses_the_completed_result_until_expiry() {
+        let cache = Cache::default();
+        let (finish, response) = tokio::sync::oneshot::channel();
+        let (cached, pending) = cache.lookup("post", async { response.await.unwrap() });
+        assert!(cached.is_none());
+        let mut first = pending.unwrap();
+        let (_, pending) = cache.lookup("post", async { panic!("duplicate fetch") });
+        let mut second = pending.unwrap();
+
+        assert!(
+            tokio::time::timeout(WAIT_BUDGET, first.changed())
+                .await
+                .is_err()
+        );
+        assert!(first.borrow().is_none());
+        finish
+            .send(Some(Some(Counts {
+                reposts: Some(7),
+                ..Counts::default()
+            })))
+            .unwrap();
+        first.changed().await.unwrap();
+        second.changed().await.unwrap();
+        assert_eq!(second.borrow().as_ref().unwrap().reposts, Some(7));
+        let (cached, pending) = cache.lookup("post", async { panic!("cache is still fresh") });
+        assert_eq!(cached.unwrap().reposts, Some(7));
+        assert!(pending.is_none());
+
+        cache.0.lock().unwrap().get_mut("post").unwrap().expires = Instant::now();
+        let (_, retry) = cache.lookup("post", async { None });
+        let mut retry = retry.unwrap();
+        retry.changed().await.unwrap();
+        assert_eq!(retry.borrow().as_ref().unwrap().reposts, Some(7));
+
+        cache.0.lock().unwrap().get_mut("post").unwrap().expires = Instant::now();
+        let (_, deleted) = cache.lookup("post", async { Some(None) });
+        let mut deleted = deleted.unwrap();
+        deleted.changed().await.unwrap();
+        assert!(deleted.borrow().is_none());
+        let (cached, pending) = cache.lookup("post", async { panic!("deletion is cached") });
+        assert!(cached.is_none() && pending.is_none());
+    }
 
     #[test]
     fn origin_totals_keep_local_actions_without_double_counting() {
