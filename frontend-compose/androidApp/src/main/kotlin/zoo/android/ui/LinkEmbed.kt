@@ -11,11 +11,15 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -24,9 +28,12 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -34,6 +41,7 @@ import java.net.URI
 import kotlinx.coroutines.delay
 import zoo.PreviewPlayer
 import zoo.publicUrlString
+import zoo.trustedPlayerUrl
 
 private val tweetHosts = setOf(
     "x.com", "www.x.com", "mobile.x.com",
@@ -48,21 +56,6 @@ internal fun tweetId(url: String): String? {
     val defaultPort = if (parsed.scheme == "https") 443 else 80
     if (parsed.port != -1 && parsed.port != defaultPort) return null
     return tweetPath.matchEntire(parsed.rawPath)?.groupValues?.get(1)
-}
-
-private val youtubePlayerPath = Regex("/embed/[A-Za-z0-9_-]{11}/?")
-private val vimeoPlayerPath = Regex("/video/[0-9]{1,20}/?")
-
-internal fun trustedPlayerUrl(raw: String): String? {
-    val url = publicUrlString(raw) ?: return null
-    val uri = runCatching { URI(url) }.getOrNull() ?: return null
-    if (uri.scheme != "https" || uri.port !in listOf(-1, 443)) return null
-    val path = when (uri.host?.lowercase()) {
-        "www.youtube.com", "www.youtube-nocookie.com" -> youtubePlayerPath
-        "player.vimeo.com" -> vimeoPlayerPath
-        else -> return null
-    }
-    return url.takeIf { path.matches(uri.rawPath) }
 }
 
 private sealed interface EmbedSource {
@@ -112,16 +105,27 @@ internal fun TimelineLinkPreview(
 
         val label = if (requested) androidLabel("common.close", "閉じる")
             else androidLabel("linkEmbed.open", "埋め込みを開く")
-        TextAction(label, colors, style = TextActionStyle.CompactWhite) {
-            if (requested) {
-                requested = false
-                height = null
-            } else {
-                failed = false
-                requested = true
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(AndroidControlSize.compactTextInset),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextAction(label, colors, style = TextActionStyle.CompactWhite) {
+                if (requested) {
+                    requested = false
+                    height = null
+                } else {
+                    failed = false
+                    requested = true
+                }
+            }
+            if (requested && !ready) {
+                val loading = androidLabel("common.loading", "読み込み中…")
+                CircularProgressIndicator(
+                    Modifier.size(AndroidControlSize.inlineIcon).semantics { contentDescription = loading },
+                    color = colors.secondary, strokeWidth = 2.dp,
+                )
             }
         }
-        if (requested && !ready) Text(androidLabel("common.loading", "読み込み中…"), color = colors.secondary)
         if (failed) Text(
             androidLabel("linkEmbed.unavailable", "埋め込みを表示できませんでした。"),
             color = colors.secondary,
@@ -154,6 +158,7 @@ private fun LinkEmbed(
                 WebView(context).apply {
                     setBackgroundColor(android.graphics.Color.TRANSPARENT)
                     settings.javaScriptEnabled = true
+                    settings.domStorageEnabled = source is EmbedSource.Player
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     webViewClient = object : WebViewClient() {
@@ -179,7 +184,7 @@ private fun LinkEmbed(
 
                         private fun isPlayerDocument(request: WebResourceRequest): Boolean =
                             source is EmbedSource.Player &&
-                                trustedPlayerUrl(request.url.toString()) == source.data.url
+                                trustedPlayerUrl(request.url.toString())?.substringBefore('?') == source.data.url.substringBefore('?')
 
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                             if (!request.isForMainFrame && request.url.scheme == "https" &&
@@ -265,6 +270,8 @@ private fun playerHtml(player: PreviewPlayer): String {
     val ratio = if (player.width != null && player.height != null)
         (width.toDouble() / height).takeIf { it in 0.25..4.0 } ?: (16.0 / 9)
         else 16.0 / 9
+    val vimeo = URI(player.url).host == "player.vimeo.com"
+    val sdk = if (vimeo) "https://player.vimeo.com/api/player.js" else "https://www.youtube.com/iframe_api"
     return """
         <!doctype html>
         <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -272,16 +279,37 @@ private fun playerHtml(player: PreviewPlayer): String {
           body { margin: 0; }
           iframe { display: block; border: 0; width: 100%; aspect-ratio: $ratio; }
         </style>
+        <iframe id="player" data-src="${TextUtils.htmlEncode(player.url)}"
+          sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>
         <script>
-          function playerReady(frame) {
+          const frame = document.getElementById("player");
+          const destination = new URL(frame.dataset.src);
+          const vimeo = $vimeo;
+          const failed = () => { document.title = "unavailable"; };
+          const ready = () => {
             const updateHeight = () => {
               document.title = String(Math.ceil(frame.getBoundingClientRect().height));
             };
             new ResizeObserver(updateHeight).observe(frame);
             updateHeight();
+          };
+          if (!vimeo) {
+            destination.searchParams.set("enablejsapi", "1");
+            destination.searchParams.set("origin", location.origin);
+            window.onYouTubeIframeAPIReady = () => {
+              new YT.Player(frame, {events: {onReady: ready, onError: failed}});
+            };
           }
+          frame.src = destination.href;
+          const script = document.createElement("script");
+          script.src = "$sdk";
+          script.onerror = failed;
+          if (vimeo) script.onload = () => {
+            const player = new Vimeo.Player(frame);
+            player.on("error", failed);
+            player.ready().then(ready, failed);
+          };
+          document.head.append(script);
         </script>
-        <iframe src="${TextUtils.htmlEncode(player.url)}" sandbox="allow-scripts allow-same-origin allow-presentation"
-          onload="playerReady(this)" onerror="document.title = 'unavailable'"></iframe>
     """.trimIndent()
 }

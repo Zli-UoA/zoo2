@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.core.view.allViews
 import org.junit.Assert.assertEquals
@@ -46,9 +47,10 @@ class TweetPreviewUiTest {
         val open = ui.onNodeWithText("埋め込みを開く").assertIsDisplayed()
         val openBounds = open.fetchSemanticsNode().boundsInRoot
         open.performClick()
-        ui.onNodeWithText("読み込み中…").assertIsDisplayed()
+        ui.onNodeWithContentDescription("読み込み中…").assertIsDisplayed()
         ui.onNodeWithText("ZliOfficial").assertIsDisplayed()
-        ui.onNodeWithText("閉じる").assertIsDisplayed().assertIsEnabled()
+        val loadingClose = ui.onNodeWithText("閉じる").assertIsDisplayed().assertIsEnabled()
+        assertEquals(openBounds.bottom, loadingClose.fetchSemanticsNode().boundsInRoot.bottom)
 
         val webView = ui.runOnIdle {
             tweetWebView().also {
@@ -82,7 +84,7 @@ class TweetPreviewUiTest {
         val webView = ui.runOnIdle { tweetWebView() }
         ui.onNodeWithText("閉じる").performClick()
         ui.onNodeWithText("ZliOfficial").assertIsDisplayed()
-        ui.onNodeWithText("読み込み中…").assertDoesNotExist()
+        ui.onNodeWithContentDescription("読み込み中…").assertDoesNotExist()
         ui.onNodeWithText("埋め込みを開く").assertIsEnabled()
         ui.runOnIdle {
             assertNull(webView.parent)
@@ -115,7 +117,7 @@ class TweetPreviewUiTest {
             assertTrue(shadowOf(webView).wasDestroyCalled())
         }
         ui.onNodeWithText("埋め込みを開く").performClick()
-        ui.onNodeWithText("読み込み中…").assertIsDisplayed()
+        ui.onNodeWithContentDescription("読み込み中…").assertIsDisplayed()
         ui.onNodeWithText("ZliOfficial").assertIsDisplayed()
     }
 
@@ -138,7 +140,10 @@ class TweetPreviewUiTest {
         ui.onNodeWithText("Example").assertIsDisplayed()
         ui.runOnIdle {
             val view = tweetWebView()
-            assertTrue(shadowOf(view).lastLoadDataWithBaseURL.data.contains(player))
+            val html = shadowOf(view).lastLoadDataWithBaseURL.data
+            assertTrue(html.contains(player))
+            assertTrue(html.contains("onReady: ready"))
+            assertFalse(html.contains("onload=\"playerReady"))
             checkNotNull(view.webChromeClient).onReceivedTitle(view, "160")
         }
         ui.onNodeWithText("YouTube").assertDoesNotExist()

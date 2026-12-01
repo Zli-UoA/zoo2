@@ -93,6 +93,45 @@ class PreviewLoaderTest {
         } finally { app.close(); http.close() }
     }
 
+    @Test fun refreshesLegacyPlayerMetadataWithoutHidingTheOldCard() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val player = "https://www.youtube.com/embed/NMIEAhH_fTU"
+        val url = "https://www.youtube.com/watch?v=NMIEAhH_fTU"
+        val service = "https://summaly.test/url"
+        var requests = 0
+        val platform = PublicPlatform {
+            requests++
+            gate.await()
+            obj("body" to obj("player" to obj("url" to player)).toString()).toString()
+        }
+        platform.writeLinkPreview(url, obj("title" to "Old card").toString())
+        val http = HttpClient(MockEngine { error("Unexpected API request") })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        try {
+            assertEquals("Old card", app.previews.load("", url)?.title)
+            val first = async { app.previews.load(service, url) }
+            val second = async { app.previews.load(service, url) }
+            runCurrent()
+            assertEquals(1, requests)
+            assertEquals("Old card", app.previews.cached(url)?.title)
+            gate.complete(Unit)
+            assertEquals(player, first.await()?.player?.url)
+            assertEquals("Old card", second.await()?.title)
+            assertEquals(player, PreviewLoader(app).load(service, url)?.player?.url)
+            assertEquals(1, requests)
+        } finally { app.close(); http.close() }
+    }
+
+    @Test fun ignoresUnsupportedPlayerMetadata() {
+        val preview = parsePreview(
+            obj("player" to obj("url" to "https://www.youtube.com.example.org/embed/NMIEAhH_fTU")),
+            "https://example.org/",
+        )
+        assertNull(preview.player)
+        assertFalse(preview.hasContentFor(checkNotNull(publicUrl("https://example.org/"))))
+    }
+
     @Test fun metadataWithoutContentDoesNotCreateOrPersistAPreview() = runTest {
         var requests = 0
         val clock = kotlin.time.TestTimeSource()
