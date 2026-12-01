@@ -13,16 +13,17 @@ class HomeTimeline(
     private val scope: CoroutineScope,
     private val postId: String? = null,
     private val actorId: String? = null,
+    startupHome: SavedHome? = null,
 ) {
     private val initialPost = postId?.let { app.homeTimelines.takePost(it) }
-    private val settingsKey = homePreferenceKey(app, "zoo-home-timeline:v1:")
-    var timeline by mutableStateOf("home")
+    private val settingsKey = homePreferenceKey(app, homeTimelinePreferencePrefix)
+    var timeline by mutableStateOf(startupHome?.timeline ?: "home")
         private set
 
-    var posts by mutableStateOf<List<Row>>(listOfNotNull(initialPost))
+    var posts by mutableStateOf(startupHome?.posts ?: listOfNotNull(initialPost))
         private set
 
-    var loading by mutableStateOf(initialPost == null)
+    var loading by mutableStateOf(posts.isEmpty())
         private set
 
     var refreshing by mutableStateOf(false)
@@ -94,24 +95,29 @@ class HomeTimeline(
         app.homeTimelines.save(cacheKey, HomeTimelineSnapshot(posts, hasMore, index, offset, checkedAt))
     }
 
-    var showingSavedHead by mutableStateOf(false)
+    var showingSavedHead by mutableStateOf(startupHome?.posts?.isNotEmpty() == true)
         private set
-    private var attemptedDiskRestore = false
+    private var attemptedDiskRestore = startupHome != null
     private var selectionChanged = false
     suspend fun restoreSelection() {
         val saved = readHomePreference(app, settingsKey)
-        if (!selectionChanged) timeline = saved.takeIf { it in listOf("home", "local", "social") } ?: "home"
-        if (!attemptedDiskRestore && postId == null && actorId == null && app.homeTimelines.limit > 0 && posts.isEmpty()) {
+        if (!selectionChanged) timeline = savedHomeTimeline(saved)
+        if (!attemptedDiskRestore) {
             attemptedDiskRestore = true
-            val selected = timeline
-            val generationAtRead = generation
-            val cached = app.startupTimeline.read(selected)
-            if (generation == generationAtRead && timeline == selected && posts.isEmpty() && cached.isNotEmpty() &&
-                app.homeTimelines.limit > 0) {
-                posts = cached
-                showingSavedHead = true
-                loading = false
-            }
+            restoreDiskWindow()
+        }
+    }
+
+    private suspend fun restoreDiskWindow() {
+        if (postId != null || actorId != null || app.homeTimelines.limit == 0 || posts.isNotEmpty()) return
+        val selected = timeline
+        val generationAtRead = generation
+        val cached = app.homeTimelineDiskCache.read(selected)
+        if (generation == generationAtRead && timeline == selected && posts.isEmpty() && cached.isNotEmpty() &&
+            app.homeTimelines.limit > 0) {
+            posts = cached
+            showingSavedHead = true
+            loading = false
         }
     }
 
@@ -138,7 +144,14 @@ class HomeTimeline(
         visibleIds = emptyList()
         atTop = true
         restore()
-        refresh(retain = posts.isNotEmpty())
+        val selectionGeneration = generation
+        scope.launch {
+            if (generation != selectionGeneration) return@launch
+            restoreDiskWindow()
+            if (generation != selectionGeneration) return@launch
+            if (app.env.online) refresh(retain = posts.isNotEmpty())
+            else loading = false
+        }
     }
 
     fun requestProfileRefresh(includeHead: Boolean) {
@@ -190,17 +203,13 @@ class HomeTimeline(
                             mergeHomeWindow(posts, head, if (complete) posts.map(::key) else if (checkedSuccessfully) check else emptyList(), checked, fetchHead && atTop || complete)
                         else head
                         if (posts.isEmpty()) app.homeTimelines.removeEntry(cacheKey)
-                        if (fetchHead && (!retain || complete || posts.size <= 50)) {
+                        if (fetchHead && (!retain || complete || posts.size <= 50 || showingSavedHead)) {
                             hasMore = !complete && postId == null && head.size == 50
                             if (!hasMore) olderError = false
                         }
                         if (fetchHead && headApplied) {
                             showingSavedHead = false
-                            if (actorId == null && postId == null && app.homeTimelines.limit > 0) {
-                                val selected = timeline
-                                val versionToSave = app.startupTimeline.invalidate()
-                                scope.launch { app.startupTimeline.replace(versionToSave, selected, head) }
-                            }
+                            if (actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, posts)
                             pendingHead = false
                             checkedAt = kotlin.time.Clock.System.now().toEpochMilliseconds()
                             validatedIds = headIds
@@ -243,7 +252,7 @@ class HomeTimeline(
     }
 
     fun reloadAfterAudienceChange() {
-        app.clearStartupTimeline()
+        app.clearHomeTimelineDiskCache()
         showingSavedHead = false
         app.homeTimelines.clear()
         posts = emptyList()
@@ -252,7 +261,7 @@ class HomeTimeline(
     }
 
     fun remove(postId: String) {
-        app.clearStartupTimeline()
+        app.clearHomeTimelineDiskCache()
         generation++
         refreshJob?.cancel()
         refreshJob = null
@@ -284,6 +293,7 @@ class HomeTimeline(
                         val known = posts.map(::key).toSet()
                         val added = page.filterNot { key(it) in known }
                         posts = posts + added
+                        if (added.isNotEmpty() && actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, posts)
                         validatedIds = validatedIds + page.map(::key)
                         hasMore = page.size == 50 && added.isNotEmpty()
                         olderError = false

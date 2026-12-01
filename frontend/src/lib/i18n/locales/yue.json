@@ -89,6 +89,7 @@
     "description": "Electric Shape 訂閱同 REST 寫入嘅測試介面已經搬咗去首頁同頻道畫面。呢度只會顯示連線設定。"
   },
   "auth": {
+    "restoringPage": "登入後就會顯示。",
     "logout": "登出",
     "profile": "編輯個人資料",
     "loggedOut": "你已經登出咗",
@@ -1858,6 +1859,12 @@
     "empty": "冇可用嘅公開頻道。",
     "saved": "已儲存。"
   },
+  "android": {
+    "message": {
+      "deliveryUnknown": "未能確認係咪已經送到",
+      "recheckDelivery": "再確認"
+    }
+  },
   "androidUpdate": {
     "title": "應用程式更新"
   },
@@ -1979,13 +1986,11 @@
   "androidPhone": {
     "description": "透過裝置嘅通話功能使用個人或共用SIP線路同私訊語音通話。",
     "nativeCalls": "裝置通話整合",
-    "nativeHelp": "有來電嗰陣會顯示通話通知。允許通知之後，支援嘅裝置喺背景都可以收到私訊來電。等 SIP 來電，或者喺用唔到 FCM 嘅裝置等私訊來電嗰陣，請保持 Zoo 喺前景。可以用裝置嘅通話控制接聽、掛斷同切換音訊輸出，需要咪高峰權限。",
     "minimizeCall": "最小化",
     "expandCall": "開啟通話",
     "floatCall": "浮動視窗",
     "pipUnavailable": "請喺 Android 設定入面檢查子母畫面。",
     "incomingScreenSettings": "全螢幕來電設定",
-    "receiveDm": "接收私訊同頻道來電",
     "callError": "準備或操作通話失敗，請檢查咪高峰權限、裝置通話支援、網絡同線路設定。",
     "speaker": "揚聲器",
     "waiting": "正在等候來電",

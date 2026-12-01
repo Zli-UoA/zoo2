@@ -36,7 +36,7 @@ internal class AndroidLoginStore(
         if (expected != null) {
             val current = load()
             if (current == null || current.connection != expected.connection ||
-                current.refreshToken != expected.refreshToken
+                current.refreshToken != expected.refreshToken || current.userId != expected.userId
             ) throw LoginFailure("保存した認証情報が変更されました。自動ログインを再試行してください")
         }
         ++generation
@@ -73,6 +73,13 @@ internal class AndroidLoginStore(
             check(preferences.edit().putString("session", Base64.getEncoder().encodeToString(bytes)).commit())
         } catch (_: Exception) {
             throw LoginFailure("認証情報を保存できませんでした。端末の空き容量とロック設定を確認してください")
+        }
+    }
+
+    fun bindAccount(userId: String, owner: Long) = synchronized(lock) {
+        checkOwner(owner)
+        load()?.let { login ->
+            if (login.userId != userId) save(SavedLogin(login.connection, login.refreshToken, userId), owner)
         }
     }
 

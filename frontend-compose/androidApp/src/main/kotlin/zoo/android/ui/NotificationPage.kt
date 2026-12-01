@@ -61,8 +61,10 @@ internal fun NotificationPage(
     appendFailed: Boolean = false,
     retry: () -> Unit,
     respond: (String, String, Boolean) -> Unit,
+    sessionActions: (@Composable () -> Unit)? = null,
 ) {
     PageHeader(androidLabel("notifications.title", "通知"), colors, paintBackground = false)
+    sessionActions?.invoke()
     if (loadFailed) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(androidLabel("notifications.loadError", "通知を取得できませんでした"), Modifier.weight(1f), color = colors.secondary)

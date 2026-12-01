@@ -21,11 +21,16 @@ private fun Row.channelReadPosition() = ChannelReadPosition(
 
 class Session(val repo: Repository, val scope: CoroutineScope, initial: Environment) {
     internal val homeTimelines = HomeTimelineCache()
-    internal val startupTimeline = StartupTimeline(repo.platform)
+    internal val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
 
-    internal fun clearStartupTimeline() {
-        val version = startupTimeline.invalidate()
-        scope.launch { startupTimeline.replace(version, "", emptyList()) }
+    internal fun clearHomeTimelineDiskCache() {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { homeTimelineDiskCache.clear() }
+    }
+
+    internal fun saveHomeTimelineWindow(timeline: String, window: List<Row>) {
+        if (homeTimelines.limit > 0) scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            homeTimelineDiskCache.replace(timeline, window)
+        }
     }
 
     var navigationCacheRevision by mutableIntStateOf(0)
@@ -33,7 +38,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
 
     fun clearNavigationCache() {
         homeTimelines.clear()
-        clearStartupTimeline()
+        clearHomeTimelineDiskCache()
         val limit = repo.navigationCacheLimit
         repo.navigationCacheLimit = 0
         repo.navigationCacheLimit = limit
@@ -41,7 +46,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
     }
 
     fun setNavigationCacheLimit(limit: Int) {
-        if (limit == 0) clearStartupTimeline()
+        if (limit == 0) clearHomeTimelineDiskCache()
         homeTimelines.limit = limit.coerceIn(0, 16)
         repo.navigationCacheLimit = limit
     }
@@ -542,19 +547,18 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         check(row.flag("encrypted")) { "e2ee.downgraded" }
     }
 
-    suspend fun start() {
+    fun start() {
         if (isPublicProfilePath(env.path)) return
-        val initialActivityPubRead = CompletableDeferred<Unit>()
         scope.launch {
+            var initialCheck = true
             snapshotFlow { env.online to env.visible }.first { (online, visible) ->
-                if (online && (!initialActivityPubRead.isCompleted || visible)) {
+                if (online && (initialCheck || visible)) {
                     loadActivityPubAvailability()
                 }
-                initialActivityPubRead.complete(Unit)
+                initialCheck = false
                 activityPubAvailable != null
             }
         }
-        withTimeoutOrNull(3_000) { initialActivityPubRead.await() }
         scope.launch {
             repo.channels.rows.collect { rows ->
                 try { encryptedChannels.remember(rows.filter { it.flag("encrypted") }.map { it.text("id") }) }
@@ -654,6 +658,8 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         encryptedAttachments: List<JsonObject> = emptyList(),
         messageId: String = platform.uuid(),
         onAccepted: (() -> Unit)? = null,
+        /** スラッシュコマンドが見つからず（404）、同じ本文を `messageId` の通常の投稿として送り直す直前に呼ぶ。 */
+        onCommandFallback: (() -> Unit)? = null,
     ): Boolean {
         try { encryptedChannels.remember() }
         catch (failure: CancellationException) { throw failure }
@@ -680,7 +686,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
             }
         }
         if (encryptedAttachments.isNotEmpty()) { toast = t("common.writeError"); return false }
-        val command = Regex("^/([a-zA-Z0-9_-]+)(?:\\s+([\\s\\S]*))?$").matchEntire(content.trim())
+        val command = slashCommand(content)
         if (command != null && attachmentIds.isEmpty()) {
             try {
                 val body = buildJsonObject {
@@ -707,6 +713,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
                     toast = t("apps.actionError")
                     return false
                 }
+                onCommandFallback?.invoke()
             }
         }
         val id = messageId
@@ -851,3 +858,11 @@ internal fun sendFailureKey(parent: String?, failure: Exception, encrypted: Bool
 
 /** 件数に合う複数形のキー (`key_one` / `key_other`) */
 fun pluralKey(key: String, count: Int): String = "${key}_${if (count == 1) "one" else "other"}"
+
+private val slashCommandPattern = Regex("^/([a-zA-Z0-9_-]+)(?:\\s+([\\s\\S]*))?$")
+
+/**
+ * `/name 引数` の形の本文。添付がなければ [Session.send] は登録済みスラッシュコマンドとして送る（`groupValues[1]` が名前、
+ * `groupValues[2]` が引数）。コマンドの API は送信 ID を使わないので、元の ID ではサーバーで実行されたかを確かめられない。
+ */
+fun slashCommand(content: String): MatchResult? = slashCommandPattern.matchEntire(content.trim())

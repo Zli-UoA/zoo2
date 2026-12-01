@@ -76,6 +76,7 @@
 | ホームのリアクション・選択済み | [ライト](images/android-design/rebuild/reaction-home-light-after.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-after.png) |
 | ホームのリアクション・既存 | [ライト](images/android-design/rebuild/reaction-home-light-before.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-before.png) |
 | ホームのリアクション・追加前 | [ライト](images/android-design/rebuild/reaction-home-light-empty.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-empty.png) |
+| セッション復元中のホーム | [ライト](images/android-design/rebuild/startup-home-light.png) | [ダーク](images/android-design/rebuild/startup-home-dark.png) |
 | オフラインのリアクション | [ライト](images/android-design/rebuild/reaction-offline-light.png) | [ダーク](images/android-design/rebuild/reaction-offline-dark.png) |
 | リノート処理中 | [ライト](images/android-design/rebuild/repost-pending-light.png) | [ダーク](images/android-design/rebuild/repost-pending-dark.png) |
 | 検索条件の選択 | [ライト](images/android-design/rebuild/search-filter-sheet-light.png) | [ダーク](images/android-design/rebuild/search-filter-sheet-dark.png) |
@@ -87,6 +88,8 @@
 | 共有先200件 | [一覧](images/android-design/rebuild/share-many-destinations.png) · [末尾](images/android-design/rebuild/share-list-end.png) · [同名のDMを検索](images/android-design/rebuild/share-destination-results.png) | |
 | 共有された投稿へのリンク | [ライト](images/android-design/rebuild/shared-post-link-light.png) | [ダーク](images/android-design/rebuild/shared-post-link-dark.png) |
 | チャンネルの入力中表示 | [ライト](images/android-design/rebuild/typing-channel-light.png) | [ダーク](images/android-design/rebuild/typing-channel-dark.png) |
+
+他のアプリから共有したときは、ログイン復元中も同じ共有先シートで保存済みのチャンネルとDMを選べる。復元したアカウントと共有先を確認できたら、共有内容を下書きに入れる。
 
 [絵文字の完全一致検索](images/android-design/rebuild/emoji-picker-search-exact-first.png) · [会話を開けない場合・拡大文字](images/android-design/rebuild/opening-conversation-error-large.png) · [オフラインでの投稿・拡大文字](images/android-design/rebuild/post-offline-large.png)
 

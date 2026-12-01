@@ -98,37 +98,124 @@ class PushSubscriptionRegistrationTest {
         assertEquals(listOf("other-server"), store.pendingRemovals("https://other.example", user))
     }
 
-    @Test fun restoringThePreviousSettingReregistersAfterTheReplacementFails() = runTest {
+    @Test fun atomicUpgradeKeepsOrdinaryPushOnFailureAndRetriesWithoutUnsubscribing() = runTest {
         val store = PushBinding(context)
         val binding = store.bind(base, user)
         val ordinary = "fcm:token:$binding"
         val calls = "$ordinary:dm-calls"
         val server = mutableSetOf<String>()
-        val posts = mutableListOf<String>()
-        var failCalls = true
+        val requests = mutableListOf<Pair<String, String>>()
+        var failBeforeCommit = true
+        var loseResponse = true
         val registration = PushSubscriptionRegistration(store, base, user, binding) { method, endpoint ->
-            if (method == "DELETE") server.remove(endpoint)
-            else {
-                posts += endpoint
-                if (endpoint == calls && failCalls) throw IOException("unavailable")
-                server.add(endpoint)
+            requests += method to endpoint
+            when (method) {
+                "POST" -> server += endpoint
+                "PUT" -> {
+                    check(endpoint == calls)
+                    if (failBeforeCommit) throw IOException("unavailable")
+                    server -= ordinary
+                    server += calls
+                    if (loseResponse) throw IOException("lost response")
+                }
+                else -> error("Unexpected unsubscribe")
             }
         }
 
-        store.setDmCallsEnabled(user, true)
         registration.refresh("token", supportsDmCalls = false)
+        registration.refresh("token", supportsDmCalls = true) // Older servers retain the ordinary endpoint.
         assertEquals(setOf(ordinary), server)
-        assertFailsWith<IOException> { registration.refresh("token", supportsDmCalls = true) }
-        assertTrue(server.isEmpty())
-        store.setDmCallsEnabled(user, false)
-        registration.refresh("token", supportsDmCalls = true)
+        assertFailsWith<IOException> { registration.refresh("token", true, atomicRegistration = true) }
         assertEquals(setOf(ordinary), server)
-        assertEquals(listOf(ordinary, calls, ordinary), posts)
-
-        failCalls = false
-        store.setDmCallsEnabled(user, true)
-        registration.refresh("token", supportsDmCalls = true)
+        failBeforeCommit = false
+        assertFailsWith<IOException> { registration.refresh("token", true, atomicRegistration = true) }
         assertEquals(setOf(calls), server)
+        loseResponse = false
+        registration.refresh("token", true, atomicRegistration = true)
+        assertEquals(setOf(calls), server)
+        assertEquals(listOf("POST" to ordinary) + List(3) { "PUT" to calls }, requests)
+        assertTrue(store.pendingRemovals(base, user).isEmpty())
+    }
+
+    @Test fun oldServerRetriesTheUnacknowledgedEndpointWithoutRegisteringADuplicate() = runTest {
+        val store = PushBinding(context)
+        val binding = store.bind(base, user)
+        val ordinary = "fcm:token:$binding"
+        store.deferRemoval(base, user, ordinary)
+        val requests = mutableListOf<Pair<String, String>>()
+        val registration = PushSubscriptionRegistration(store, base, user, binding) { method, endpoint ->
+            requests += method to endpoint
+        }
+
+        registration.refresh("token", supportsDmCalls = true)
+
+        assertEquals(listOf("POST" to ordinary), requests)
+        assertEquals(ordinary, store.endpoint(binding))
+        assertTrue(store.pendingRemovals(base, user).isEmpty())
+    }
+
+    @Test fun oldServerRetriesTheLegacySwitchInsteadOfRestoringTheDeletedEndpoint() = runTest {
+        val store = PushBinding(context)
+        val binding = store.bind(base, user)
+        val ordinary = "fcm:token:$binding"
+        val calls = "$ordinary:dm-calls"
+        assertTrue(store.registered(binding, ordinary))
+        store.deferRemoval(base, user, calls)
+        val requests = mutableListOf<Pair<String, String>>()
+        val registration = PushSubscriptionRegistration(store, base, user, binding) { method, endpoint ->
+            requests += method to endpoint
+        }
+
+        registration.refresh("token", supportsDmCalls = true)
+
+        assertEquals(listOf("POST" to calls), requests)
+        assertEquals(calls, store.endpoint(binding))
+        assertTrue(store.pendingRemovals(base, user).isEmpty())
+    }
+
+    @Test fun oldServerCanConfirmTheFirstAtomicRegistrationAfterALostResponse() = runTest {
+        val store = PushBinding(context)
+        val binding = store.bind(base, user)
+        val calls = "fcm:token:$binding:dm-calls"
+        val interrupted = PushSubscriptionRegistration(store, base, user, binding) { _, _ ->
+            throw IOException("request did not reach server")
+        }
+        assertFailsWith<IOException> { interrupted.refresh("token", true, atomicRegistration = true) }
+        assertNull(store.endpoint(binding))
+
+        val reopened = PushBinding(context)
+        val requests = mutableListOf<Pair<String, String>>()
+        val registration = PushSubscriptionRegistration(reopened, base, user, binding) { method, endpoint ->
+            requests += method to endpoint
+        }
+        registration.refresh("token", supportsDmCalls = false)
+
+        assertEquals(listOf("POST" to calls), requests)
+        assertEquals(calls, reopened.endpoint(binding))
+        assertTrue(reopened.pendingRemovals(base, user).isEmpty())
+    }
+
+    @Test fun oldServerLeavesAnUnacknowledgedAtomicSwitchUntouched() = runTest {
+        val store = PushBinding(context)
+        val binding = store.bind(base, user)
+        val ordinary = "fcm:token:$binding"
+        val calls = "$ordinary:dm-calls"
+        assertTrue(store.registered(binding, ordinary))
+        val interrupted = PushSubscriptionRegistration(store, base, user, binding) { _, _ ->
+            throw IOException("lost response")
+        }
+        assertFailsWith<IOException> { interrupted.refresh("token", true, atomicRegistration = true) }
+
+        val reopened = PushBinding(context)
+        val requests = mutableListOf<Pair<String, String>>()
+        val registration = PushSubscriptionRegistration(reopened, base, user, binding) { method, endpoint ->
+            requests += method to endpoint
+        }
+        registration.refresh("token", supportsDmCalls = true)
+        assertTrue(requests.isEmpty())
+        registration.refresh("token", true, atomicRegistration = true)
+        assertEquals(listOf("PUT" to calls), requests)
+        assertTrue(reopened.pendingRemovals(base, user).isEmpty())
     }
 
     @Test fun rotatingATokenRemovesItsOldRegistrationBeforeTheDeviceLimitCheck() = runTest {

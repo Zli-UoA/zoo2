@@ -65,6 +65,7 @@ struct ConversationDirectory: View {
                     .listRowSeparator(.hidden)
             }
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .overlay {
             if workspace.directoryLoading {
                 ProgressView("読み込み中…")
@@ -131,8 +132,6 @@ struct ConversationDirectory: View {
                                 isExpanded: Binding<Bool>) -> some View {
         let expanded = isExpanded.wrappedValue || !search.isEmpty
         return Section {
-            if expanded { channelRows(channels) }
-        } header: {
             Button {
                 withAnimation(.snappy) { isExpanded.wrappedValue.toggle() }
             } label: {
@@ -150,9 +149,12 @@ struct ConversationDirectory: View {
             }
             .buttonStyle(.plain)
             .disabled(!search.isEmpty)
+            .accessibilityAddTraits(.isHeader)
             .accessibilityValue(expanded ? "展開中" : "折り畳み中")
             .accessibilityIdentifier("channel-section-\(id)")
+            .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+            if expanded { channelRows(channels) }
         }
         .listSectionSeparator(.hidden)
     }
@@ -186,6 +188,10 @@ struct ConversationDirectory: View {
             let title = HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(workspace.name(for: channel))
                     .fontWeight(workspace.unread.contains(channel.id) ? .semibold : .regular)
+                    .foregroundStyle(isSidebar && workspace.path.first?.channelID == channel.id
+                                     ? AppDesign.selectionForeground
+                                     : workspace.unread.contains(channel.id)
+                                        ? AppDesign.unreadConversationForeground : AppDesign.readConversationForeground)
                 if directMessages, channel.encrypted == true {
                     Image(systemName: "lock.shield")
                         .font(.caption).foregroundStyle(.secondary)
@@ -209,12 +215,11 @@ struct ConversationDirectory: View {
                 labels
             }
             Spacer(minLength: 4)
-            if workspace.calls.hasActiveCall(in: channel.id) {
-                Image(systemName: "headphones")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.green)
-                    .fixedSize()
+            let participantCount = workspace.calls.participantCount(in: channel.id)
+            if participantCount > 0 {
+                CallCountLabel(count: participantCount)
                     .accessibilityLabel("通話中")
+                    .accessibilityValue("\(participantCount)人が参加中")
                     .accessibilityIdentifier("channel-active-call-\(channel.id)")
             }
             if workspace.unread.contains(channel.id) {

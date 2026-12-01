@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -22,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
+import kotlinx.serialization.json.*
 import zoo.GlobalSearchType
 import zoo.SearchPeriod
 
@@ -214,6 +216,46 @@ class IosParitySamplesTest {
         capture("conversation-restored-send-recheck-light")
         ui.onNodeWithText("確認し直す").performClick()
         ui.runOnIdle { assertEquals(1, rechecks) }
+    }
+
+    /** 英語設定では、届いたかを確かめられなかった状態と「確認し直す」も辞書（`android.message.*`）の英語で出す。 */
+    @Test
+    @Config(qualifiers = "en-rUS-w360dp-h760dp-xhdpi")
+    fun aRestoredSendThatCouldNotBeCheckedIsTranslatedInEnglish() {
+        val dictionary = Json.parseToJsonElement(File("../../frontend/src/lib/i18n/locales/en.json").readText()).jsonObject
+        fun translate(key: String): String =
+            key.split('.').fold<String, JsonElement?>(dictionary) { node, part -> (node as? JsonObject)?.get(part) }
+                ?.jsonPrimitive?.contentOrNull ?: key
+        var rechecks = 0
+        val english = listOf(
+            TimelineItem("m1", "Mizuki", "I put the release notes draft up.", "11:02", dateDivider = "Today"),
+            TimelineItem("p1", "You", "Here are yesterday's meeting notes", "11:10", delivery = EntryDelivery.Sending,
+                retryDelivery = { rechecks++ }),
+        )
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, _ -> translate(key) }) {
+                AndroidScreens(AndroidScreen.Conversation("dev", "Development", "", english, InputState()), false, true,
+                    dispatch = {}, language = "en") { _, _ -> }
+            }
+        }
+        ui.onNodeWithText("Couldn't confirm whether this was delivered").assertExists()
+        capture("conversation-restored-send-recheck-en-light")
+        ui.onNodeWithText("Check again").assertHeightIsAtLeast(48.dp).performClick()
+        ui.runOnIdle { assertEquals(1, rechecks) }
+    }
+
+    /** 実行されたかを確かめられない、前回のスラッシュコマンド。二度実行させないよう「下書きに戻す」も「確認し直す」も出さない。 */
+    @Test
+    fun aRestoredSlashCommandOffersNoResend() {
+        val command = TimelineItem("p1", "あなた", "/deploy production", "11:10", delivery = EntryDelivery.Failed)
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", messages + command, InputState()), false, true,
+                dispatch = {}, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithText("送信を確認できませんでした").assertExists()
+        ui.onNodeWithText("下書きに戻す").assertDoesNotExist()
+        ui.onNodeWithText("確認し直す").assertDoesNotExist()
+        capture("conversation-restored-command-light")
     }
 
     private fun capture(name: String, withSheet: Boolean = false) {

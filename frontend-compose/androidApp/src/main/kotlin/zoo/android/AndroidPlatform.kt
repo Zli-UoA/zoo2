@@ -33,6 +33,25 @@ internal fun accountCacheDirectory(context: android.content.Context, base: Strin
 internal fun accountImageDirectory(context: android.content.Context, base: String, user: String) =
     context.noBackupFilesDir.resolve("image-cache/${AttachmentImageDiskCache.digest("$base:$user")}/images")
 
+internal fun readSavedHomeForAccount(context: android.content.Context, account: ShareAccount): SavedHome {
+    val (base, userId) = account
+    val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
+    val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)
+    val timeline = savedHomeTimeline(prefs.getString("$base:$userId:$preference", "").orEmpty())
+    if (prefs.getInt("navigation-cache-limit", 8) == 0) return SavedHome(timeline, emptyList())
+    val cache = AccountCache(accountCacheDirectory(context, base, userId))
+    return readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
+}
+
+internal fun androidTheme(prefs: android.content.SharedPreferences): String =
+    prefs.getString("theme", "system") ?: "system"
+
+internal fun androidLanguage(prefs: android.content.SharedPreferences): String =
+    prefs.getString("locale", "ja") ?: "ja"
+
+internal fun androidDark(theme: String, systemDark: Boolean): Boolean =
+    theme == "dark" || theme == "system" && systemDark
+
 private fun imageCachePreference(account: String) = "attachment-cache-mib:$account"
 
 internal fun readImageCacheSize(context: android.content.Context, account: String): Int =
@@ -56,6 +75,7 @@ internal class AndroidPlatform(
      */
     private val confirmUnbackedKeys: suspend (count: Int) -> Boolean,
     val saveFile: suspend (ByteArray, String, String) -> Unit,
+    private val history: NavigationHistory = NavigationHistory(),
 ) : Platform {
     /** E2EE の端末（#359）。ログインしたあとに設定する。 */
     override var messageEncryption: zoo.MessageEncryption? = null
@@ -76,15 +96,15 @@ internal class AndroidPlatform(
         navigationCacheLimit = limit
         prefs.edit().putInt("navigation-cache-limit", limit).apply()
     }
-    private val savedTheme = prefs.getString("theme", "system") ?: "system"
+    private val savedTheme = androidTheme(prefs)
     private fun reducedMotion() = android.provider.Settings.Global.getFloat(
         activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
     ) == 0f
 
-    var env by mutableStateOf(Environment(path = "/home", touch = true, oidc = true,
+    var env by mutableStateOf(Environment(path = history.current.path, historyState = history.current.state, touch = true, oidc = true,
         theme = savedTheme,
-        locale = prefs.getString("locale", "ja") ?: "ja",
-        dark = savedTheme == "dark" || savedTheme == "system" && (activity.resources.configuration.uiMode and 48) == 32,
+        locale = androidLanguage(prefs),
+        dark = androidDark(savedTheme, (activity.resources.configuration.uiMode and 48) == 32),
         reducedMotion = reducedMotion(),
         swipeReply = prefs.getBoolean("swipe-reply", true),
         operationHaptics = prefs.getBoolean("operation-haptics", true),
@@ -96,7 +116,6 @@ internal class AndroidPlatform(
     var navigations = 0
         private set
 
-    private val history = NavigationHistory(env.path)
     val navigationRevision: Long get() = history.revision
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private val cacheDirectory = accountCacheDirectory(activity, base, userId)
@@ -142,6 +161,14 @@ internal class AndroidPlatform(
 
     fun writeDraft(key: String, text: String) {
         accountInput.edit().apply { if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text) }.apply()
+    }
+
+    /** チャンネル本体と、その配下の全スレッドの下書き（キーは `channel` または `channel:thread`）。 */
+    fun readChannelDrafts(channelId: String): Map<String, String> {
+        val own = "draft:$channelId"
+        return accountInput.all.mapNotNull { (key, value) ->
+            if ((key == own || key.startsWith("$own:")) && value is String && value.isNotEmpty()) key.removePrefix("draft:") to value else null
+        }.toMap()
     }
 
     /** チャンネル本体と、その配下の全スレッドの下書きと送信待ちの本文を消す（暗号化に切り替わったチャンネル・DM）。 */
@@ -254,6 +281,8 @@ internal class AndroidPlatform(
         applyNavigation(history.navigate(path, state))
     }
 
+    fun applyCurrentNavigation() = applyNavigation(history.current)
+
     private fun applyNavigation(entry: NavigationHistory.Entry) {
         navigations++
         env = env.copy(path = entry.path, historyState = entry.state)
@@ -290,16 +319,7 @@ internal class AndroidPlatform(
     }
 
     override fun translate(key: String, args: Map<String, String>): String {
-        val dictionary =
-            dictionaries.getOrPut(env.locale) {
-                json
-                    .parseToJsonElement(
-                        activity.assets.open("locales/${env.locale}.json").bufferedReader().use {
-                            it.readText()
-                        }
-                    )
-                    .jsonObject
-            }
+        val dictionary = dictionaries.getOrPut(env.locale) { readAndroidDictionary(activity, env.locale) }
         return translateDictionary(dictionary, env.locale, key, args)
     }
 
@@ -351,10 +371,7 @@ internal class AndroidPlatform(
                 env =
                     env.copy(
                         theme = theme,
-                        dark =
-                            theme == "dark" ||
-                                theme == "system" &&
-                                    (activity.resources.configuration.uiMode and 48) == 32,
+                        dark = androidDark(theme, (activity.resources.configuration.uiMode and 48) == 32),
                     )
             }
             name.startsWith("locale:") -> {

@@ -229,6 +229,8 @@ internal data class CachedFeed(val rows: List<Row>, val page: PageState? = null)
     }
 }
 
+fun decodeCachedMessageRows(raw: String): List<Row> = CachedFeed.decode(json.parseToJsonElement(raw)).rows
+
 internal fun cacheFeed(rows: List<Row>, page: PageState): CachedFeed {
     val window = feedCacheRows(rows, MESSAGE_PAGE_SIZE + 1)
     val retained = window.take(MESSAGE_PAGE_SIZE)
@@ -240,6 +242,9 @@ internal fun cacheFeed(rows: List<Row>, page: PageState): CachedFeed {
     } else page.oldest
     return CachedFeed(retained, page.copy(loading = false, hasOlder = page.hasOlder || trimmed, oldest = oldest))
 }
+
+fun shapeCacheKey(config: Config, name: String, params: Map<String, String> = emptyMap(), onDemand: Boolean = false): String =
+    "zoo-compose:${if (onDemand) "v3" else "v2"}:${config.apiBaseUrl}:${config.shapeProxyPath}:${config.shapeMode}:${config.electricShapeUrl}:${config.userId}:$name:${params.entries.sortedBy { it.key }}"
 
 /**
  * One Shape per resource/channel; its owner closes the HTTP stream on navigation or logout.
@@ -294,7 +299,8 @@ class SyncedTable(
     private val connectionSnapshot = MutableStateFlow<List<Row>?>(null)
     /**
      * 今の接続でサーバーに追いついた行（on-demand でない表だけ）。追いつくまでは null。
-     * 再接続（`refresh(reconnect = true)`）を始めたときと同期が失敗したときに null へ戻し、その接続で追いついたら入れる。
+     * 再接続（`refresh(reconnect = true)`）を始めたとき・Shape が取り直し（must-refetch）を求めたとき・同期が失敗したときに
+     * null へ戻し、その接続（取り直しならその世代）で追いついたら入れる。
      * 切断前の行を「今の状態」として使ってはいけない判定（送信待ちの照合など）に使う。
      */
     val connectionRows: StateFlow<List<Row>?> = connectionSnapshot.asStateFlow()
@@ -341,13 +347,10 @@ class SyncedTable(
     private var stream: ShapeStream? = null
     private var refreshJob: Job? = null
     private val subsetRequests = ShapeSubsetRequests()
-    private val cacheKey =
-        "zoo-compose:${if (onDemand) "v3" else "v2"}:${config.apiBaseUrl}:${config.shapeProxyPath}:${config.shapeMode}:${config.electricShapeUrl}:${config.userId}:$name:${params.entries.sortedBy { it.key }}"
+    private val cacheKey = shapeCacheKey(config, name, params, onDemand)
     /** on-demand に移す前の、全件入りの控え（添付・リアクションの別 Shape の分も）。読まずに消す。 */
     private val legacyCacheKeys =
-        listOf(name, "attachments", "message_reactions").map { resource ->
-            "zoo-compose:v2:${config.apiBaseUrl}:${config.shapeProxyPath}:${config.shapeMode}:${config.electricShapeUrl}:${config.userId}:$resource:${params.entries.sortedBy { it.key }}"
-        }
+        listOf(name, "attachments", "message_reactions").map { shapeCacheKey(config, it, params) }
     private val unreadHistory = MutableStateFlow<UnreadHistoryWindow?>(null)
     val unreadHistoryWindow: StateFlow<UnreadHistoryWindow?> = unreadHistory.asStateFlow()
 
@@ -708,6 +711,8 @@ class SyncedTable(
                             } else {
                                 serverRows.value = emptyList()
                                 loading.value = true
+                                // 取り直しが追いつくまで、直前の行を「今の接続で追いついたもの」として使わせない（再接続と同じ）。
+                                connectionSnapshot.value = null
                             }
                         }
                         val txids =
@@ -763,6 +768,8 @@ class SyncedTable(
                                 acceptSnapshot(rows)
                                 acceptTxids()
                             }
+                            // must-refetch で未確定に戻した行を、この世代で追いついた行で確定する。
+                            markConnectionSynced()
                         }
                         return@collect
                     }

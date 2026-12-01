@@ -215,8 +215,16 @@ class IosParityLayoutSamplesTest {
 
     @Test
     @Config(qualifiers = "ja-rJP-w840dp-h900dp-xhdpi")
-    fun restorationHasNoRail() {
-        ui.setContent { RestorationPage(false, "セッションを復元しています", null) }
+    fun startupNavigationRailFollowsTheRestoredTab() {
+        // ログイン復元中のキャッシュ表示でも、会話を開いている間はレールで親のタブを選択中にする。
+        var allowRail by mutableStateOf(true)
+        ui.setContent {
+            StartupNavigation(null, false, "ja", {}, { key, _ -> key }, section = TopPage.Channels, allowRail = allowRail) {}
+        }
+        val rail = hasAnyAncestor(hasTestTag("navigation-rail"))
+        ui.onNode(rail and hasText("チャンネル") and isSelected()).assertExists()
+        // 接続先の設定ではレールを出さない。
+        allowRail = false
         ui.onNodeWithTag("navigation-rail").assertDoesNotExist()
     }
 

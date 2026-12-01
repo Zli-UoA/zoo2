@@ -246,6 +246,65 @@ async fn native_devices_use_the_existing_authenticated_registration_and_owner_on
         );
     }
     if configured {
+        let calls = format!("{endpoint}:dm-calls");
+        let put = |endpoint: &str| {
+            let mut req = request(Some(&users[0]), endpoint);
+            *req.method_mut() = axum::http::Method::PUT;
+            req
+        };
+        // Simulate a conflicting insert after the old endpoint is provisionally removed.
+        assert_eq!(
+            app.clone()
+                .oneshot(request(Some(&users[1]), &calls))
+                .await?
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            app.clone().oneshot(put(&calls)).await?.status(),
+            StatusCode::CONFLICT
+        );
+        assert!(
+            PushSubscription::filter(PushSubscription::fields().endpoint().eq(endpoint.as_str()))
+                .first()
+                .exec(&mut db)
+                .await?
+                .is_some()
+        );
+        PushSubscription::filter(PushSubscription::fields().endpoint().eq(calls.as_str()))
+            .delete()
+            .exec(&mut db)
+            .await?;
+
+        for _ in 0..19 {
+            let other = format!("fcm:test-device-token:{}", Uuid::new_v4());
+            assert_eq!(
+                app.clone()
+                    .oneshot(request(Some(&users[0]), &other))
+                    .await?
+                    .status(),
+                StatusCode::OK
+            );
+        }
+        let (first, retry) = tokio::join!(
+            app.clone().oneshot(put(&calls)),
+            app.clone().oneshot(put(&calls)),
+        );
+        assert_eq!(first?.status(), StatusCode::OK);
+        assert_eq!(retry?.status(), StatusCode::OK);
+        assert_eq!(
+            app.clone().oneshot(put(&endpoint)).await?.status(),
+            StatusCode::OK
+        );
+        assert!(
+            PushSubscription::filter(PushSubscription::fields().endpoint().eq(calls.as_str()))
+                .first()
+                .exec(&mut db)
+                .await?
+                .is_none()
+        );
+    }
+    if configured {
         let saved =
             PushSubscription::filter(PushSubscription::fields().endpoint().eq(endpoint.as_str()))
                 .first()
