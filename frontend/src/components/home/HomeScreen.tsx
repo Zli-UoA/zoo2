@@ -795,6 +795,8 @@ function HomeScreenContent({
             >
               {virtualRows.map((virtualRow) => {
                 const post = posts[virtualRow.index];
+                const repostCount = post.reposts ?? 0;
+                const reactionCount = post.likes ?? 0;
                 return (
                   <li
                     key={post.entry_id ?? post.id}
@@ -1064,7 +1066,7 @@ function HomeScreenContent({
                           <Button
                             variant="ghost"
                             size="sm"
-                            aria-label={`${t(post.reposted ? "home.undoRepost" : "home.repost")} ${post.reposts ?? 0}`}
+                            aria-label={`${t(post.reposted ? "home.undoRepost" : "home.repost")}${repostCount > 0 ? ` ${repostCount}` : ""}`}
                             aria-pressed={post.reposted ?? false}
                             disabled={pendingRepost !== null || post.visibility === "followers"}
                             title={
@@ -1085,16 +1087,16 @@ function HomeScreenContent({
                             }}
                           >
                             <Repeat2Icon />
-                            <span>{post.reposts ?? 0}</span>
+                            {repostCount > 0 && <span>{repostCount}</span>}
                           </Button>
                           <Button
                             variant="ghost"
                             size="sm"
-                            aria-label={`${t("home.react")} ${post.likes ?? 0}`}
+                            aria-label={`${t("home.react")}${reactionCount > 0 ? ` ${reactionCount}` : ""}`}
                             onClick={() => setReactionPost(post)}
                           >
                             <SmilePlusIcon />
-                            <span>{post.likes ?? 0}</span>
+                            {reactionCount > 0 && <span>{reactionCount}</span>}
                           </Button>
                           <DropdownMenu>
                             <DropdownMenuTrigger
