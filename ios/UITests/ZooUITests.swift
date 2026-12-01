@@ -992,6 +992,12 @@ final class ZooUITests: XCTestCase {
         let use = app.buttons["use-kitchen-combination"]
         XCTAssertTrue(use.waitForExistence(timeout: 5))
         if resetFirst {
+            search.tap()
+            search.typeText("1f602")
+            let searched = app.buttons["pick-kitchen-kitchen:1f431_1f602"]
+            XCTAssertTrue(searched.waitForExistence(timeout: 5))
+            XCTAssertFalse(use.exists)
+            searched.tap()
             app.buttons["kitchen-change-combination"].tap()
             search.tap()
             search.typeText("1f600")

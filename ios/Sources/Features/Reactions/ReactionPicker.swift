@@ -226,6 +226,9 @@ private struct KitchenPicker: View {
         .id(combination?.id ?? first?.id)
         .scrollDismissesKeyboard(.interactively)
         .background(AppDesign.background)
+        .onChange(of: search) { _, query in
+            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { combination = nil }
+        }
         .task {
             guard catalog == nil else { return }
             let catalog = await ReactionEmoji.kitchenCatalog()
