@@ -54,6 +54,27 @@
 - `call_invite_end` の TTL は 60 秒。Service Worker は、同じ `tag` の通知を閉じる。
 - Shape の where: `(invitee_id = $me OR inviter_id = $me) AND status = 'pending'` に加え、いま見られるチャンネルに限る。クライアントの where は使わない。
 
+## STUN と TURN
+
+P2P の通話は、端末どうしが直接つながる必要があります。直接つながるかどうかは網によって決まるため、ICE サーバーを 2 種類使います。
+
+- **STUN**：端末に「外から見た自分の IP とポート」を教えるだけで、音声は通しません。既定は Cloudflare の STUN（`stun:stun.cloudflare.com:3478`。無料）。`WEBRTC_ICE_SERVERS_JSON` で変えられます（SIP も同じ値を使います）。
+- **TURN**：直接つながらないとき、音声を中継します。対称 NAT（キャリアの CGNAT など）や、UDP を止める網（会社や学校の Wi-Fi など）でも、TCP や TLS の 443 番でつながります。直接つながる人は、今までどおり直接つながります（WebRTC が自動で選びます）。
+
+TURN には Cloudflare Realtime TURN を使います（k8s にグローバル IP がないため、coturn は立てません）。
+
+| 環境変数 | 必須 | 内容 |
+| --- | --- | --- |
+| `CF_TURN_KEY_ID` | 任意 | Cloudflare の TURN キーの ID |
+| `CF_TURN_API_TOKEN` | 任意 | TURN キーの API トークン（Secret） |
+
+- 2 つとも未設定（空文字を含む）なら、TURN は無効で、STUN だけで動きます。片方だけ設定されていると、起動時にエラーにします。本番の値は、zoo2-infra の Secret に置きます。
+- backend は、Cloudflare の `generate-ice-servers` で期限 24 時間の認証情報を作り、入室した人の `room_state` の `ice_servers` に入れます（STUN と TURN）。入室していなくても読める `GET /api/channels/{id}/call` には入れません。
+- 入室のたびに Cloudflare を呼ばないよう、認証情報はプロセスのメモリーに置いて使い回します。作ってから 12 時間を過ぎたら裏で作り直し、残りが 12 時間未満のものは配りません。期限が切れると、使っている中継は切れるためです（Cloudflare の仕様）。
+- 作るのに失敗したら（1.5 秒を超えたときも）、STUN だけで入室を続け、警告のログを出します。失敗のあと 30 秒は作り直しを試しません。結果はメトリクス `zoo_call_turn_credentials_total{result="ok|error|timeout"}` に出ます。
+- ブラウザが塞ぐポート 53 の URL は、配る前に除きます。
+- 費用：中継した分の転送量（Cloudflare から端末へ）に $0.05/GB かかります。月 1,000 GB までは無料です。STUN は無料です。認証情報は在室した人なら取り出せるので、Cloudflare の請求のアラートを設定しておきます。
+
 ## クライアントごとの範囲
 
 - Web（React）: 着信ダイアログ・呼び出し音・招待の UI・Web Push の応答/拒否ボタン（下の「Web の動き」）。バックエンドの PR で、通知一覧の「不在着信」のカードと、Service Worker の `call_invite_end`（出ている通知を閉じる）を先に入れてある。

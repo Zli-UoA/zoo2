@@ -4,6 +4,7 @@ pub mod apps;
 pub mod auth;
 pub mod call_invites;
 pub mod call_sfu;
+pub mod call_turn;
 pub mod cards;
 pub mod components;
 pub mod config;

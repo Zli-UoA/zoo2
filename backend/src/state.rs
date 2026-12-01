@@ -126,6 +126,8 @@ pub struct AppState {
     pub call_registry: CallRegistry,
     /// 通話の SFU（docs/calls-sfu.md）。`CALL_SFUS_JSON` が未設定なら `None` で、通話は mesh だけ。
     pub call_sfu: Option<crate::call_sfu::CallSfu>,
+    /// 通話の TURN（docs/calls.md）。`CF_TURN_KEY_ID` と `CF_TURN_API_TOKEN` が未設定なら `None` で、STUN だけ。
+    pub call_turn: Option<crate::call_turn::CallTurn>,
     pub shape_streams: crate::routes::shape_limit::ShapeStreamLimiter,
 }
 
@@ -156,6 +158,14 @@ impl AppState {
         }
         call_registry.start_listener(config.database_url.clone());
         call_registry.start_sweeper(db.clone());
+        // 設定の誤りは起動時（main）に止めるので、ここでは読めたものだけを使う。
+        let call_turn = crate::call_turn::CallTurnConfig::from_env()
+            .ok()
+            .flatten()
+            .map(crate::call_turn::CallTurn::new);
+        if let Some(turn) = &call_turn {
+            turn.warm_up();
+        }
 
         Self {
             remote_counts: Default::default(),
@@ -170,6 +180,7 @@ impl AppState {
             user_cache,
             call_registry,
             call_sfu,
+            call_turn,
             shape_streams: Default::default(),
         }
     }
@@ -190,6 +201,7 @@ impl AppState {
             user_cache: UserResolutionCache::new(),
             call_registry: CallRegistry::new(),
             call_sfu: None,
+            call_turn: None,
             shape_streams: Default::default(),
             config,
         }
@@ -243,6 +255,7 @@ impl AppState {
             user_cache,
             call_registry,
             call_sfu: None,
+            call_turn: None,
             shape_streams: Default::default(),
         }
     }
@@ -275,6 +288,7 @@ impl AppState {
             user_cache,
             call_registry,
             call_sfu: None,
+            call_turn: None,
             shape_streams: Default::default(),
         }
     }
@@ -305,6 +319,7 @@ impl AppState {
             user_cache,
             call_registry,
             call_sfu: None,
+            call_turn: None,
             shape_streams: Default::default(),
         }
     }
