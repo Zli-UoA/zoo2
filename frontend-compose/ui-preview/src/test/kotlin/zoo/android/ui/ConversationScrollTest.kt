@@ -902,7 +902,7 @@ class ConversationScrollTest {
         var older = 0
         var newer = 0
         var screen by mutableStateOf(channel.copy(
-            entries = entries.subList(10, 30), focusMessage = "e20", historicalWindow = true,
+            entries = entries.subList(10, 30), focusMessage = "e20", focusRequest = "open-e20", historicalWindow = true,
             loadEarlierHistory = { older++ }, loadLaterHistory = { newer++ },
         ))
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
