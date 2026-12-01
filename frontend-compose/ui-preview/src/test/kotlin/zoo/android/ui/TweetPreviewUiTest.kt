@@ -140,7 +140,9 @@ class TweetPreviewUiTest {
         ui.onNodeWithText("Example").assertIsDisplayed()
         ui.runOnIdle {
             val view = tweetWebView()
-            val html = shadowOf(view).lastLoadDataWithBaseURL.data
+            val document = shadowOf(view).lastLoadDataWithBaseURL
+            assertEquals("https://${view.context.packageName.lowercase()}/", document.baseUrl)
+            val html = document.data
             assertTrue(html.contains(player))
             assertTrue(html.contains("onReady: ready"))
             assertFalse(html.contains("onload=\"playerReady"))
@@ -149,6 +151,23 @@ class TweetPreviewUiTest {
         ui.onNodeWithText("YouTube").assertDoesNotExist()
         ui.onNodeWithText("閉じる").performClick()
         ui.onNodeWithText("YouTube").assertIsDisplayed()
+    }
+
+    @Test
+    fun usesVimeoSdkForAnUppercaseHost() {
+        val url = "https://vimeo.com/76979871"
+        val player = "https://PLAYER.VIMEO.COM/video/76979871"
+        ui.setContent {
+            TimelineLinkPreview(url, EntryCard("Vimeo", "", url, summaly = true,
+                player = PreviewPlayer(player, 1280, 720)), AndroidColors(dark = false)) {}
+        }
+        ui.onNodeWithText("埋め込みを開く").performClick()
+        ui.runOnIdle {
+            val html = shadowOf(tweetWebView()).lastLoadDataWithBaseURL.data
+            assertTrue(html.contains("https://player.vimeo.com/api/player.js"))
+            assertTrue(html.contains("player.ready().then"))
+        }
+        ui.onNodeWithText("Vimeo").assertIsDisplayed()
     }
 
     private fun tweetWebView() = ui.activity.window.decorView.allViews.filterIsInstance<WebView>().single()

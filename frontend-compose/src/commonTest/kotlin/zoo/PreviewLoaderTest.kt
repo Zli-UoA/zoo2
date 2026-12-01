@@ -109,8 +109,9 @@ class PreviewLoaderTest {
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
             platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
         try {
-            assertEquals("Old card", app.previews.load("", url)?.title)
-            val first = async { app.previews.load(service, url) }
+            assertNull(app.previews.restore(service, "https://example.org/uncached"))
+            assertEquals(0, requests)
+            val first = async { app.previews.restore(service, url) }
             val second = async { app.previews.load(service, url) }
             runCurrent()
             assertEquals(1, requests)

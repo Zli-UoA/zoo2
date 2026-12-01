@@ -226,6 +226,11 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
         }.stateIn(app.scope, SharingStarted.WhileSubscribed(0), fallback)
     }
 
+    suspend fun restore(service: String, url: String): PreviewData? {
+        val restored = load("", url) ?: return null
+        return if (service.isBlank()) restored else load(service, url)
+    }
+
     suspend fun load(service: String, url: String): PreviewData? {
         val target = publicUrl(url) ?: return null
         val normalizedUrl = target.toString()

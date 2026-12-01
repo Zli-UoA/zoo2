@@ -60,7 +60,9 @@ internal fun tweetId(url: String): String? {
 
 private sealed interface EmbedSource {
     data class Tweet(val id: String) : EmbedSource
-    data class Player(val data: PreviewPlayer) : EmbedSource
+    data class Player(val data: PreviewPlayer) : EmbedSource {
+        val isVimeo: Boolean = URI(data.url).host.equals("player.vimeo.com", ignoreCase = true)
+    }
 }
 
 @Composable
@@ -204,9 +206,13 @@ private fun LinkEmbed(
                     }
                     val html = when (source) {
                         is EmbedSource.Tweet -> tweetHtml(source.id, dark)
-                        is EmbedSource.Player -> playerHtml(source.data)
+                        is EmbedSource.Player -> playerHtml(source.data, source.isVimeo)
                     }
-                    loadDataWithBaseURL("https://link-embed.invalid/", html, "text/html", "UTF-8", null)
+                    // YouTube identifies Android clients with an HTTPS referrer using the installed app ID.
+                    val baseUrl = if (source is EmbedSource.Player && !source.isVimeo)
+                        "https://${context.packageName.lowercase()}/"
+                    else "https://link-embed.invalid/"
+                    loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
                 }
             },
             update = {
@@ -264,13 +270,12 @@ private fun tweetHtml(id: String, dark: Boolean) = """
 """.trimIndent()
 
 
-private fun playerHtml(player: PreviewPlayer): String {
+private fun playerHtml(player: PreviewPlayer, vimeo: Boolean): String {
     val width = player.width ?: 16
     val height = player.height ?: 9
     val ratio = if (player.width != null && player.height != null)
         (width.toDouble() / height).takeIf { it in 0.25..4.0 } ?: (16.0 / 9)
         else 16.0 / 9
-    val vimeo = URI(player.url).host == "player.vimeo.com"
     val sdk = if (vimeo) "https://player.vimeo.com/api/player.js" else "https://www.youtube.com/iframe_api"
     return """
         <!doctype html>
@@ -279,7 +284,7 @@ private fun playerHtml(player: PreviewPlayer): String {
           body { margin: 0; }
           iframe { display: block; border: 0; width: 100%; aspect-ratio: $ratio; }
         </style>
-        <iframe id="player" data-src="${TextUtils.htmlEncode(player.url)}"
+        <iframe id="player" referrerpolicy="strict-origin-when-cross-origin" data-src="${TextUtils.htmlEncode(player.url)}"
           sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>
         <script>
           const frame = document.getElementById("player");
