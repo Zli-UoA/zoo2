@@ -114,12 +114,39 @@ fun proxyImageUrl(endpoint: String, image: String): String? {
     else builder.buildString()
 }
 
+data class PreviewPlayer(val url: String, val width: Int?, val height: Int?)
+
+enum class PreviewPlayerProvider(internal val path: Regex) {
+    YouTube(Regex("/embed/[A-Za-z0-9_-]{11}/?")),
+    Vimeo(Regex("/video/[0-9]{1,20}/?")),
+}
+
+data class TrustedPreviewPlayerUrl(val url: String, val provider: PreviewPlayerProvider)
+
+fun trustedPlayerUrl(raw: String): TrustedPreviewPlayerUrl? {
+    val url = publicUrl(raw)?.takeIf { it.protocol == URLProtocol.HTTPS && it.port == 443 } ?: return null
+    val provider = when (url.host.lowercase()) {
+        "www.youtube.com", "www.youtube-nocookie.com" -> PreviewPlayerProvider.YouTube
+        "player.vimeo.com" -> PreviewPlayerProvider.Vimeo
+        else -> return null
+    }
+    if (!provider.path.matches(url.encodedPath)) return null
+    return TrustedPreviewPlayerUrl(url.toString(), provider)
+}
+
+private fun Row.previewPlayer(): PreviewPlayer? {
+    val url = trustedPlayerUrl(text("url"))?.url ?: return null
+    fun dimension(key: String) = text(key).toIntOrNull()?.takeIf { it in 1..4096 }
+    return PreviewPlayer(url, dimension("width"), dimension("height"))
+}
+
 data class PreviewData(
     val title: String,
     val description: String,
     val image: String,
     val icon: String,
     val site: String,
+    val player: PreviewPlayer? = null,
 )
 
 fun parsePreview(data: Row, url: String) =
@@ -129,20 +156,28 @@ fun parsePreview(data: Row, url: String) =
         data.text("thumbnail").takeIf { it.length <= 4096 }.orEmpty(),
         data.text("icon").takeIf { it.length <= 4096 }.orEmpty(),
         data.text("sitename").trim().ifEmpty { Url(url).host }.take(300),
+        (data["player"] as? JsonObject)?.previewPlayer(),
     )
 
 class PreviewLoader(private val app: Session, private val clock: TimeSource = TimeSource.Monotonic) {
     private val cache = mutableStateMapOf<String, PreviewData>()
     private val order = linkedSetOf<String>()
+    private val uncheckedPlayers = mutableSetOf<String>()
     private val emptyResults = linkedMapOf<String, TimeMark>()
 
     fun cached(url: String): PreviewData? = cache[url]
 
-    private fun store(url: String, data: PreviewData) {
+    private fun store(url: String, data: PreviewData, playerChecked: Boolean = true) {
         order.remove(url)
         order.add(url)
         cache[url] = data
-        while (order.size > 256) cache.remove(order.first().also { order.remove(it) })
+        if (playerChecked) uncheckedPlayers.remove(url) else uncheckedPlayers.add(url)
+        while (order.size > 256) {
+            val oldest = order.first()
+            order.remove(oldest)
+            cache.remove(oldest)
+            uncheckedPlayers.remove(oldest)
+        }
     }
 
     private data class Work(val request: Deferred<PreviewData?>, var users: Int = 0)
@@ -196,35 +231,45 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
         }.stateIn(app.scope, SharingStarted.WhileSubscribed(0), fallback)
     }
 
+    suspend fun restore(service: String, url: String): PreviewData? {
+        val restored = load("", url) ?: return null
+        return if (service.isBlank()) restored else load(service, url)
+    }
+
     suspend fun load(service: String, url: String): PreviewData? {
         val target = publicUrl(url) ?: return null
         val normalizedUrl = target.toString()
-        cached(normalizedUrl)?.let { return it }
+        val existing = cached(normalizedUrl)
+        if (existing != null && normalizedUrl !in uncheckedPlayers) return existing
         val key = "$service\n$normalizedUrl"
-        if (emptyResults[key]?.elapsedNow()?.let { it < 5.minutes } == true) return null
+        if (emptyResults[key]?.elapsedNow()?.let { it < 5.minutes } == true) return existing
         val work = pending.getOrPut(key) {
             Work(app.scope.async {
-                val cached = try {
-                    app.platform.readLinkPreview(normalizedUrl)?.let {
-                        parsePreview(json.parseToJsonElement(it).jsonObject, normalizedUrl)
-                    }
+                val saved = try {
+                    if (existing == null) app.platform.readLinkPreview(normalizedUrl)?.let {
+                        json.parseToJsonElement(it).jsonObject
+                    } else null
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     null
                 }
-                if (cached != null && cached.hasContentFor(target)) {
-                    store(normalizedUrl, cached)
-                    return@async cached
+                val previous = existing ?: saved?.let { parsePreview(it, normalizedUrl) }
+                    ?.takeIf { it.hasContentFor(target) }
+                if (existing == null && previous != null) {
+                    // A legacy record still supplies the visible card during the metadata refresh.
+                    val playerChecked = saved != null && "player" in saved
+                    if (cached(normalizedUrl) == null) store(normalizedUrl, previous, playerChecked)
+                    if (playerChecked) return@async previous
                 }
-                if (service.isBlank()) return@async null
+                if (service.isBlank() || !app.env.online || !app.env.visible) return@async previous
                 val endpoint = publicUrl(
                     if (service.startsWith('/') && !service.startsWith("//"))
                         endpoint(app.config.assetsBaseUrl, service)
                     else service
-                ) ?: return@async null
+                ) ?: return@async previous
                 if (endpoint.protocol.name != "https" && endpoint.host !in listOf("localhost", "127.0.0.1"))
-                    return@async null
+                    return@async previous
                 val path = URLBuilder(endpoint).apply { parameters["url"] = normalizedUrl }.buildString()
                 repeat(3) { attempt ->
                     try {
@@ -232,8 +277,11 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
                             app.platform.invoke("publicGet", obj("url" to path).toString())
                         ).jsonObject
                         val body = response.text("body")
-                        val preview = parsePreview(json.parseToJsonElement(body).jsonObject, normalizedUrl)
-                        if (!preview.hasContentFor(target)) {
+                        val fresh = parsePreview(json.parseToJsonElement(body).jsonObject, normalizedUrl)
+                        val preview = if (previous != null && !fresh.copy(player = null).hasContentFor(target)) {
+                            previous.copy(player = fresh.player)
+                        } else fresh.takeIf { it.hasContentFor(target) }
+                        if (preview == null) {
                             emptyResults.remove(key)
                             emptyResults[key] = clock.markNow()
                             if (emptyResults.size > 256) emptyResults.remove(emptyResults.keys.first())
@@ -247,6 +295,9 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
                                 obj(
                                     "title" to preview.title, "description" to preview.description,
                                     "thumbnail" to preview.image, "icon" to preview.icon, "sitename" to preview.site,
+                                    "player" to preview.player?.let {
+                                        obj("url" to it.url, "width" to it.width, "height" to it.height)
+                                    },
                                 ).toString(),
                             )
                         } catch (e: CancellationException) {
@@ -261,7 +312,11 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
                         if (attempt < 2) delay(250L * (attempt + 1))
                     }
                 }
-                null
+                if (previous != null) {
+                    emptyResults[key] = clock.markNow()
+                    if (emptyResults.size > 256) emptyResults.remove(emptyResults.keys.first())
+                }
+                previous
             })
         }
         work.users++
@@ -278,6 +333,6 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
 }
 
 internal fun PreviewData.hasContentFor(url: Url): Boolean =
-    description.isNotBlank() || publicUrl(image) != null ||
+    player != null || description.isNotBlank() || publicUrl(image) != null ||
         (title.isNotBlank() && !title.equals(url.host, ignoreCase = true) &&
             publicUrl(title)?.toString() != url.toString())

@@ -929,9 +929,9 @@ internal fun ConnectedScreens(
         is AndroidScreen.Profile -> screen.posts
         else -> emptyList()
     }.mapNotNull { it.link }.distinct().take(20)
-    LaunchedEffect(previewService, previewLinks, env.online, env.visible) {
-        val activeService = previewService.takeIf { env.online && env.visible }.orEmpty()
-        for (url in previewLinks) session.previews.load(activeService, url)
+    val activePreviewService = previewService.takeIf { env.online && env.visible }.orEmpty()
+    LaunchedEffect(activePreviewService, previewLinks) {
+        for (url in previewLinks) session.previews.load(activePreviewService, url)
     }
     val linkedPosts = rememberPostPreviews(session, env.visible && env.online, platform.navigationCacheLimit)
     val compactCall = callScreen?.takeIf { !showFullCall }
@@ -961,8 +961,8 @@ internal fun ConnectedScreens(
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                     LocalChannelLinks provides channelLinks,
                     LocalPostPreviews provides linkedPosts,
-                    LocalRestoreLinkPreview provides remember(session) {
-                        { url: String -> session.previews.load("", url); Unit }
+                    LocalRestoreLinkPreview provides remember(session, activePreviewService) {
+                        { url: String -> session.previews.restore(activePreviewService, url); Unit }
                     },
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,
