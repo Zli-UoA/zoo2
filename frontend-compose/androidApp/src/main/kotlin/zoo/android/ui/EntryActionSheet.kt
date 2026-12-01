@@ -31,21 +31,21 @@ internal fun EntryActionSheet(
             if (open != null) {
                 SheetAction(
                     if (posts) UiIcon.Document else UiIcon.Bubble,
-                    if (posts) "投稿を開く" else "スレッドを開く",
+                    if (posts) androidLabel("android.post.open", "投稿を開く") else androidLabel("threads.open", "スレッドを開く"),
                     colors,
                     click = open,
                 )
             }
             if (entry.editable) {
-                SheetAction(UiIcon.Format, "編集", colors) { action(EntryOperation.Edit, "") }
-                SheetAction(UiIcon.Delete, "削除", colors) { action(EntryOperation.Delete, "") }
+                SheetAction(UiIcon.Format, androidLabel("messages.edit", "編集"), colors) { action(EntryOperation.Edit, "") }
+                SheetAction(UiIcon.Delete, androidLabel("messages.delete", "削除"), colors) { action(EntryOperation.Delete, "") }
             }
-            if (entry.canReact) SheetAction(UiIcon.Emoji, "リアクション", colors, entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending) { action(EntryOperation.React, "") }
-            if (entry.canRepost) SheetAction(UiIcon.Repost, if (entry.reposted) "リノートを取り消す" else "リノート", colors, entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending) {
+            if (entry.canReact) SheetAction(UiIcon.Emoji, androidLabel("home.react", "リアクション"), colors, entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending) { action(EntryOperation.React, "") }
+            if (entry.canRepost) SheetAction(UiIcon.Repost, if (entry.reposted) androidLabel("home.undoRepost", "リノートを取り消す") else androidLabel("home.repost", "リノート"), colors, entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending) {
                 action(EntryOperation.Repost, "")
             }
-            if (entry.canQuoteRenote) SheetAction(UiIcon.QuoteRenote, "引用リノート", colors) { action(EntryOperation.QuoteRenote, "") }
-            SheetAction(UiIcon.Copy, "本文をコピー", colors) {
+            if (entry.canQuoteRenote) SheetAction(UiIcon.QuoteRenote, androidLabel("android.post.quoteRenote", "引用リノート"), colors) { action(EntryOperation.QuoteRenote, "") }
+            SheetAction(UiIcon.Copy, androidLabel("home.copyContent", "本文をコピー"), colors) {
                 scope.launch {
                     clipboard.setClipEntry(ClipEntry(ClipData.newPlainText(null, entry.body)))
                     dismiss()
@@ -66,8 +66,8 @@ private fun SheetAction(icon: UiIcon, title: String, colors: AndroidColors, enab
 internal fun RenoteSheet(entry: TimelineItem, colors: AndroidColors, dismiss: () -> Unit, choose: (EntryOperation) -> Unit) {
     ActionSheet(colors, dismiss) {
         Column(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
-            SheetAction(UiIcon.Repost, if (entry.reposted) "リノートを取り消す" else "リノート", colors) { choose(EntryOperation.Repost) }
-            SheetAction(UiIcon.QuoteRenote, "引用リノート", colors) { choose(EntryOperation.QuoteRenote) }
+            SheetAction(UiIcon.Repost, if (entry.reposted) androidLabel("home.undoRepost", "リノートを取り消す") else androidLabel("home.repost", "リノート"), colors) { choose(EntryOperation.Repost) }
+            SheetAction(UiIcon.QuoteRenote, androidLabel("android.post.quoteRenote", "引用リノート"), colors) { choose(EntryOperation.QuoteRenote) }
         }
     }
 }

@@ -354,7 +354,7 @@ class AndroidSamplesTest {
         val channels = AndroidScreen.Channels(listOf(
             ChannelSection("参加中", listOf(ChannelItem("dev", "開発", true), ChannelItem("chat", "雑談"),
                 ChannelItem("ops", "運営"), ChannelItem("news", "お知らせ"))),
-            ChannelSection("ダイレクトメッセージ", listOf(ChannelItem("dm", "はる", isUserName = true))),
+            ChannelSection("ダイレクトメッセージ", listOf(ChannelItem("dm", "はる", isUserName = true)), dm = true),
         ))
         val inbox = AndroidScreen.Notifications(listOf(
             InboxItem("reply", listOf(InboxActor("haru", "はる", "fixture-avatar")),
@@ -480,7 +480,7 @@ class AndroidSamplesTest {
             "channel-media" to conversation.copy(entries = listOf(illustratedMessage), input = InputState()),
             "channels" to channels,
             "notifications" to inbox,
-            "follow-response" to inbox.copy(items = listOf(inbox.items.last().copy(followResponse = "承認済み"))),
+            "follow-response" to inbox.copy(items = listOf(inbox.items.last().copy(followResponse = FollowResponse.Accepted))),
             "notifications-history-error" to inbox.copy(appendFailed = true),
             "channel-save-error" to AndroidScreen.EditChannel("チャンネルを編集", "開発", "展示の準備", "保存", true,
                 saveError = "保存できませんでした。接続を確認して、もう一度保存してください。"),
@@ -488,7 +488,7 @@ class AndroidSamplesTest {
                 attached = listOf(RecentPhoto("poster", "展示.png", true))),
             "chat-attachment-retry" to conversation.copy(input = InputState("写真を共有します",
                 files = listOf("poster" to "展示.png"), thumbnails = mapOf("poster" to gallery), failedFiles = setOf("poster"))),
-            "profile-follow-pending" to AndroidScreen.Profile("はる", "", emptyList(), "フォロー", followBusy = true),
+            "profile-follow-pending" to AndroidScreen.Profile("はる", "", emptyList(), FollowState.Follow, followBusy = true),
 
             "bubble" to AndroidScreen.Bubble(posts.take(2), InputState(live = true), listOf("はる", "ゆい")),
             "settings" to AndroidScreen.Settings(settings),
@@ -538,7 +538,7 @@ class AndroidSamplesTest {
             "profile" to AndroidScreen.Profile("はる", "Android 版をテストしています。[展示の案内](https://example.com/exhibit)",
                 homePosts.map {
                     it.copy(author = "はる", postHeader = it.postHeader?.copy(handle = "@haru", channel = null, server = "social.example"))
-                }, "フォロー", handle = "@haru@social.example", avatar = avatar, originalAvailable = true),
+                }, FollowState.Follow, handle = "@haru@social.example", avatar = avatar, originalAvailable = true),
             "directory" to AndroidScreen.Directory("チャンネルを探す", "", listOf(SelectionItem("dev", "開発"))),
             "search-prompt" to AndroidScreen.Search(SearchScreenState("", "", GlobalSearchType.All)),
             "search" to searchResults,
@@ -550,7 +550,7 @@ class AndroidSamplesTest {
                 from = listOf("haru", "yui"), inChannels = listOf("dev"), mine = true))),
             "search-error" to AndroidScreen.Search(SearchScreenState("議事録", "議事録", GlobalSearchType.All, error = true)),
             "channel-edit" to AndroidScreen.EditChannel("チャンネルを作成", "開発", "", "作成", true,
-                creates = true, privateChannel = true, sensitive = false, encrypted = true),
+                creating = true, privateChannel = true, sensitive = false, encrypted = true),
             "channel-settings" to channelSettings,
             "channel-members" to AndroidScreen.Directory("メンバー", "", listOf(
                 SelectionItem("haru", "はる", isUserName = true),

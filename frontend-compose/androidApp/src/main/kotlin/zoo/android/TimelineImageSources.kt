@@ -111,15 +111,22 @@ private fun Row.imageAspectRatio(kind: TimelineMediaKind): Float? {
     return width.toFloat() / height
 }
 
-internal fun timelineAttachmentMedia(row: Row): TimelineMedia? {
+internal fun timelineAttachmentMedia(
+    row: Row,
+    fallbackName: (TimelineMediaKind) -> String,
+): TimelineMedia? {
     val id = row.text("id").takeIf(String::isNotBlank) ?: return null
     val kind = timelineMediaKind(row.text("content_type")) ?: return null
-    val name = row.text("file_name").ifBlank { if (kind == TimelineMediaKind.Video) "動画" else "画像" }
+    val name = row.text("file_name").ifBlank { fallbackName(kind) }
     return TimelineMedia(id, name, kind, row.flag("is_sensitive"), attachmentId = id,
         imageAspectRatio = row.imageAspectRatio(kind), blurhash = row.text("blurhash").ifBlank { null })
 }
 
-internal fun timelinePostMedia(base: String, row: Row): TimelineMedia? {
+internal fun timelinePostMedia(
+    base: String,
+    row: Row,
+    fallbackName: (TimelineMediaKind) -> String,
+): TimelineMedia? {
     val raw = row.text("url")
     val local = raw.matches(localMediaPath)
     val id = imageId(row.text("image_id"))
@@ -134,7 +141,7 @@ internal fun timelinePostMedia(base: String, row: Row): TimelineMedia? {
     val url = original ?: preview
     val key = url ?: blurhash?.takeIf { kind == TimelineMediaKind.Image }?.let { "blurhash:$row" } ?: return null
     val thumbnail = url?.takeIf { local && kind == TimelineMediaKind.Image }?.let { "$it?thumbnail=true" }
-    val name = row.text("name").ifBlank { if (kind == TimelineMediaKind.Video) "動画" else "画像" }
+    val name = row.text("name").ifBlank { fallbackName(kind) }
     return TimelineMedia(key, name, kind, row.flag("is_sensitive"), description = row.text("description").ifBlank { null }, url = url, previewUrl = preview, thumbnailUrl = thumbnail, imageAspectRatio = row.imageAspectRatio(kind), blurhash = blurhash)
 }
 

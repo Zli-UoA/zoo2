@@ -117,15 +117,25 @@ internal fun phoneDictionaryLocale(context: Context): String {
     }
 }
 
-internal fun phoneLabel(context: Context, key: String, fallback: String): String {
+internal fun phoneLabel(context: Context, key: String, fallback: String): String =
+    phoneText(context, key, emptyMap()) ?: fallback
+
+/**
+ * 着信の画面（別の Activity）で `LocalAndroidTranslation` に渡す翻訳。応答ボタンと同じ表示言語の辞書を引き、
+ * 辞書を読めないときはキーを返す（`androidLabel` が既定の文言を使う）。
+ */
+internal fun phoneTranslation(context: Context): (String, Array<out Pair<String, String>>) -> String =
+    { key, args -> phoneText(context, key, args.toMap()) ?: key }
+
+private fun phoneText(context: Context, key: String, args: Map<String, String>): String? {
     val dictionaryLocale = phoneDictionaryLocale(context)
     return runCatching {
         val dictionary = phoneDictionaries.getOrPut(dictionaryLocale) {
             context.assets.open("locales/$dictionaryLocale.json")
                 .bufferedReader().use { zoo.json.parseToJsonElement(it.readText()) as zoo.Row }
         }
-        zoo.android.translateDictionary(dictionary, dictionaryLocale, key, emptyMap())
-    }.getOrDefault(fallback)
+        zoo.android.translateDictionary(dictionary, dictionaryLocale, key, args)
+    }.getOrNull()
 }
 
 private val phoneDictionaries = java.util.concurrent.ConcurrentHashMap<String, zoo.Row>()

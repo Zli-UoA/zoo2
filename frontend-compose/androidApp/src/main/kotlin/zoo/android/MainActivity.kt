@@ -31,6 +31,7 @@ import zoo.android.phone.PhonePictureInPictureActivity
 import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.DialogAction
+import zoo.android.ui.LocalAndroidTranslation
 import zoo.android.ui.UiIcon
 import zoo.android.update.UpdatePreferences
 import zoo.android.update.UpdateScheduler
@@ -191,7 +192,11 @@ class MainActivity : ComponentActivity() {
         receiveLaunchIntent(intent)
         // 前回のプロセスが PDF の表示中に終わったときの一時ファイル（復号した内容を含みうる）を消す。
         DocumentPreviewFiles.directory(cacheDir)
-        setContent { AndroidApp() }
+        val translator = AppTranslator(this)
+        // ログイン前の画面や設定画面でも、表示言語の辞書で翻訳する。ログイン後は Session の翻訳に置き換える。
+        setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> translator.t(key, *args) }) { AndroidApp() }
+        }
         // A first draw is queued before any update bookkeeping opens disk-backed stores.
         window.decorView.postOnAnimation {
             window.decorView.post {
@@ -212,7 +217,7 @@ class MainActivity : ComponentActivity() {
     private fun receiveLaunchIntent(intent: Intent) {
         if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
             shared = incomingShare(intent)
-            if (shared == null) android.widget.Toast.makeText(this, "共有内容を開けません", android.widget.Toast.LENGTH_SHORT).show()
+            if (shared == null) android.widget.Toast.makeText(this, appText("android.share.openFailed"), android.widget.Toast.LENGTH_SHORT).show()
         } else notificationIntent = intent
     }
 
@@ -325,7 +330,7 @@ class MainActivity : ComponentActivity() {
                                 homeScroll.clear()
                                 active = null
                                 canRestore = false
-                                restoreError = "認証情報の有効期限が切れました。ログインし直してください。"
+                                restoreError = this@MainActivity.appText("android.login.sessionExpired")
                                 running.notifications.close()
                                 running.push.forget()
                                 running.close(preserveNotifications = false)
@@ -341,7 +346,7 @@ class MainActivity : ComponentActivity() {
                                     running?.logout()
                                     restoreError = ""
                                 } catch (failure: LoginFailure) {
-                                    restoreError = failure.message.orEmpty()
+                                    restoreError = failure.display(this@MainActivity.loginText())
                                 } finally {
                                     startupHome = null
                                     startupAccount = null
@@ -391,9 +396,10 @@ class MainActivity : ComponentActivity() {
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
-                restoreError = if (failure is LoginFailure) failure.message.orEmpty()
-                else loginNetworkMessage(failure, captivePortal = false)
-                    ?: "自動ログインできませんでした。ネットワークを確認して再試行してください。"
+                val text = this@MainActivity.loginText()
+                restoreError = if (failure is LoginFailure) failure.display(text)
+                else loginNetworkText(failure, captivePortal = false, text)
+                    ?: text.t("android.login.autoLoginFailed")
                 restoreDiagnostics = loginDiagnosticLog(stages, failure)
             } finally {
                 canRestore = loginStore.hasSession
@@ -411,21 +417,24 @@ class MainActivity : ComponentActivity() {
         if (current == null) {
             if (restoring && incoming != null) {
                 key(incoming) {
-                    IncomingShareSheet(incoming, cachedDestinations, dark,
-                        busy = pendingDestination?.share === incoming,
-                        error = null,
-                        cancel = {
-                            if (shared === incoming) {
-                                pendingDestination = null
-                                finishShare()
+                    // ログインの復元中は Session がないので、表示言語の辞書を直接渡す。
+                    CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> this@MainActivity.appText(key, *args) }) {
+                        IncomingShareSheet(incoming, cachedDestinations, dark,
+                            busy = pendingDestination?.share === incoming,
+                            error = null,
+                            cancel = {
+                                if (shared === incoming) {
+                                    pendingDestination = null
+                                    finishShare()
+                                }
+                            },
+                            allowCancelWhileBusy = true,
+                            state = shareList,
+                            allowSelection = cachedAccount != null,
+                        ) { channelId ->
+                            if (cachedAccount != null && shared === incoming && pendingDestination?.share !== incoming) {
+                                pendingDestination = PendingShareDestination(incoming, cachedAccount, channelId)
                             }
-                        },
-                        allowCancelWhileBusy = true,
-                        state = shareList,
-                        allowSelection = cachedAccount != null,
-                    ) { channelId ->
-                        if (cachedAccount != null && shared === incoming && pendingDestination?.share !== incoming) {
-                            pendingDestination = PendingShareDestination(incoming, cachedAccount, channelId)
                         }
                     }
                 }
@@ -464,7 +473,7 @@ class MainActivity : ComponentActivity() {
                     connect(connection, null, stage)
                 },
             )
-        } else {
+        } else CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> current.session.t(key, *args) }) {
             val platform = current.platform
             LaunchedEffect(platform.env, systemDark) {
                 platform.systemDark(systemDark)
@@ -626,14 +635,17 @@ class MainActivity : ComponentActivity() {
             }
             if (response.status.value !in 200..299) {
                 if (response.status.value in setOf(401, 403)) auth.forget()
-                throw LoginFailure("Zoo に接続できません (HTTP ${response.status.value})")
+                val status = response.status.value
+                throw LoginFailure("Zoo に接続できません (HTTP $status)") { it.t("android.login.zooApiFailed", "status" to "$status") }
             }
             val me = json.parseToJsonElement(response.bodyAsText()).jsonObject
             val actualUserId = me.text("id")
             require(actualUserId.isNotBlank())
             if (userId.isNotBlank() && userId != actualUserId) {
                 withContext(Dispatchers.IO) { auth.forget() }
-                throw LoginFailure("保存したアカウントと一致しません。ログインし直してください。", requiresLogin = true)
+                throw LoginFailure("保存したアカウントと一致しません。ログインし直してください。", requiresLogin = true) {
+                    it.t("android.login.accountMismatch")
+                }
             }
             if (userId.isBlank()) {
                 userId = actualUserId

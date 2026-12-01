@@ -21,6 +21,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
@@ -33,6 +34,7 @@ import zoo.android.ui.AndroidColors
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.CallPage
+import zoo.android.ui.LocalAndroidTranslation
 
 internal const val INCOMING_CLOSED_ACTION = "zoo.phone.INCOMING_CLOSED"
 
@@ -120,25 +122,29 @@ class IncomingCallActivity : ComponentActivity() {
         val callId = intent.getStringExtra(PHONE_CALL)
         val host = AndroidPhoneHost.current?.takeIf { it.matches(intent.getStringExtra(PHONE_SESSION), callId) }
         val caller = callId?.let { host?.incomingCaller(it) }
+        // MainActivity の翻訳はこの Activity に届かないので、応答ボタンと同じ辞書を渡す（招待文などを表示言語にする）。
+        val translate = phoneTranslation(this)
         setContent {
             val avatar = rememberCallImage(host?.app, caller?.text("avatar_url"))
             val colors = AndroidColors(dark = true)
             val motion = android.provider.Settings.Global.getFloat(
                 contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
             ) != 0f
-            Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) {
-                CallPage(
-                    AndroidScreen.Call(callerName ?: "Zoo", incoming = true, avatar = avatar,
-                        hasUser = callerName != null, status = title,
-                        incomingChannel = intent.getStringExtra("incomingChannel").orEmpty()),
-                    colors, motion, { 0f }, dispatch = { action ->
-                        when (action) {
-                            AndroidUiAction.Answer -> answerWhenUnlocked(answer)
-                            AndroidUiAction.HangUp -> dispatch(dismiss)
-                            else -> Unit
-                        }
-                    }, answerLabel = answerLabel, dismissLabel = dismissLabel,
-                )
+            CompositionLocalProvider(LocalAndroidTranslation provides translate) {
+                Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) {
+                    CallPage(
+                        AndroidScreen.Call(callerName ?: "Zoo", incoming = true, avatar = avatar,
+                            hasUser = callerName != null, status = title,
+                            incomingChannel = intent.getStringExtra("incomingChannel").orEmpty()),
+                        colors, motion, { 0f }, dispatch = { action ->
+                            when (action) {
+                                AndroidUiAction.Answer -> answerWhenUnlocked(answer)
+                                AndroidUiAction.HangUp -> dispatch(dismiss)
+                                else -> Unit
+                            }
+                        }, answerLabel = answerLabel, dismissLabel = dismissLabel,
+                    )
+                }
             }
         }
     }

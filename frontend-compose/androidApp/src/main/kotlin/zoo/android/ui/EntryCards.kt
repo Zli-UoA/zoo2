@@ -197,8 +197,9 @@ private fun SummalyCard(card: EntryCard, colors: AndroidColors, open: ((String) 
     val url = card.url?.let({ zoo.publicUrlString(it) })
     val host = url?.let { android.net.Uri.parse(it).host }.orEmpty()
     val shape = RoundedCornerShape(12.dp)
+    val openArticleLabel = androidLabel("android.post.openArticle", "記事を開く")
     Column(Modifier.fillMaxWidth().clip(shape).background(colors.background).border(1.dp, colors.inputBoundary, shape)
-        .then(if (url != null && open != null) Modifier.clickable(role = Role.Button, onClickLabel = "記事を開く") {
+        .then(if (url != null && open != null) Modifier.clickable(role = Role.Button, onClickLabel = openArticleLabel) {
             open(url)
         } else Modifier)) {
         card.image?.let { media ->

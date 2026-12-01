@@ -17,8 +17,10 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
 import works.zli.zoo.BuildConfig
+import zoo.android.appText
 
 internal class UpdatePreferences(context: Context) {
+    private val context = context.applicationContext
     val values = context.getSharedPreferences("android-updates", Context.MODE_PRIVATE)
     var enabled: Boolean
         get() = values.getBoolean("enabled", false)
@@ -28,21 +30,76 @@ internal class UpdatePreferences(context: Context) {
 
     fun installing(release: UpdateRelease) {
         check(values.edit().putLong("installingVersion", release.versionCode)
-            .putString("status", "${release.versionName} をインストールしています").commit())
+            .putStatus(UpdateStatus("android.update.installing", mapOf("version" to release.versionName))).commit())
     }
 
     fun confirmInstalledUpdate(version: Long, name: String) {
         val pending = values.getLong("installingVersion", 0)
         if (pending != 0L && version >= pending) {
-            values.edit().remove("installingVersion").putString("status", "$name への更新が完了しました").apply()
+            values.edit().remove("installingVersion").putStatus(UpdateStatus("android.update.installed", mapOf("version" to name))).apply()
         }
     }
 
-    var status: String
-        get() = values.getString("status", "更新はまだ確認していません").orEmpty()
-        set(value) {
-            values.edit().putString("status", value).apply()
+    /**
+     * 前回の更新の状態。翻訳キーと引数で保存し、読むときの表示言語で文にする（言語を切り替えても前の言語で残らない）。
+     * 旧版が文のまま保存した `status` は訳し直せないので、文は出さず「以前の確認結果を表示できない」と伝え、
+     * 確認したことがない場合と区別する（次に状態を書くときに消す）。
+     */
+    val status: String
+        get() = UpdateStatus.decode(values.getString(STATUS, null))?.text(context)
+            ?: context.appText(if (values.contains(LEGACY_STATUS)) "android.update.previousUnavailable" else "android.update.notChecked")
+
+    fun status(key: String, vararg args: Pair<String, String>) = setStatus(UpdateStatus(key, args.toMap()))
+
+    fun setStatus(value: UpdateStatus) {
+        values.edit().putStatus(value).apply()
+    }
+
+    private fun android.content.SharedPreferences.Editor.putStatus(value: UpdateStatus) =
+        remove(LEGACY_STATUS).putString(STATUS, value.encode())
+
+    private companion object {
+        const val STATUS = "statusKey"
+        const val LEGACY_STATUS = "status"
+    }
+}
+
+/** 翻訳キーと引数で持つ更新の状態。[nested] の引数は、表示するときに同じ言語で訳してから埋め込む（失敗の理由など）。 */
+internal data class UpdateStatus(
+    val key: String,
+    val args: Map<String, String> = emptyMap(),
+    val nested: Map<String, UpdateStatus> = emptyMap(),
+) {
+    fun text(context: Context): String = context.appText(key,
+        *(args + nested.mapValues { (_, value) -> value.text(context) }).toList().toTypedArray())
+
+    fun encode(): String = toJson().toString()
+
+    private fun toJson(): org.json.JSONObject = org.json.JSONObject()
+        .put("key", key)
+        .put("args", org.json.JSONObject(args))
+        .put("nested", org.json.JSONObject().apply { nested.forEach { (name, value) -> put(name, value.toJson()) } })
+
+    companion object {
+        fun decode(raw: String?): UpdateStatus? = raw?.let { runCatching { fromJson(org.json.JSONObject(it)) }.getOrNull() }
+
+        private fun fromJson(json: org.json.JSONObject): UpdateStatus {
+            val args = json.optJSONObject("args")
+            val nested = json.optJSONObject("nested")
+            return UpdateStatus(
+                json.getString("key"),
+                args?.keys()?.asSequence()?.associateWith { args.getString(it) }.orEmpty(),
+                nested?.keys()?.asSequence()?.associateWith { fromJson(nested.getJSONObject(it)) }.orEmpty(),
+            )
         }
+
+        /** 失敗の状態。理由が翻訳キーなら表示時に訳し、そうでなければ例外のメッセージをそのまま出す。 */
+        fun failed(failure: Throwable): UpdateStatus {
+            val reason = failure as? UpdateFailureText
+            return if (reason != null) UpdateStatus("android.update.failed", nested = mapOf("reason" to UpdateStatus(reason.key, reason.args.toMap())))
+            else UpdateStatus("android.update.failed", mapOf("reason" to failure.message.orEmpty().take(1000)))
+        }
+    }
 }
 
 internal object UpdateScheduler {
@@ -94,12 +151,12 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) :
             val prefs = UpdatePreferences(applicationContext)
             val manual = inputData.getBoolean("manual", false)
             if (BuildConfig.DEBUG) {
-                prefs.status = "自動更新は署名付き release 版で利用できます"
+                prefs.status("android.update.releaseOnly")
                 return@withLock Result.failure()
             }
             if (!manual && !prefs.enabled) return@withLock Result.success()
             if (!awaitShizukuReady()) {
-                prefs.status = "Shizuku を起動し、Zoo に使用を許可してください"
+                prefs.status("android.update.shizukuRequired")
                 return@withLock Result.failure()
             }
             val directory = File(applicationContext.cacheDir, "updates").apply { mkdirs() }
@@ -113,21 +170,19 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) :
                     }
                 }
             try {
-                prefs.status = "main の更新を確認しています"
+                prefs.status("android.update.checking")
                 val release = fetchUpdateRelease(http)
                 val current =
                     applicationContext.packageManager.installed(applicationContext.packageName)
                 if (release.versionCode <= current.version()) {
-                    prefs.status = "最新です (${BuildConfig.VERSION_NAME})"
+                    prefs.status("android.update.upToDate", "version" to BuildConfig.VERSION_NAME)
                     return@withLock Result.success()
                 }
-                prefs.status = "${release.versionName} をダウンロードしています"
+                prefs.status("android.update.downloading", "version" to release.versionName)
                 val digest = MessageDigest.getInstance("SHA-256")
                 var total = 0L
                 http.prepareGet(release.url).execute { response ->
-                    check(response.status.value == 200) {
-                        "APK を取得できません (HTTP ${response.status.value})"
-                    }
+                    checkUpdate(response.status.value == 200, "android.update.apkHttpError", "status" to response.status.value.toString())
                     response.headers["Content-Length"]?.toLongOrNull()?.let {
                         require(it == release.size)
                     }
@@ -140,23 +195,20 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) :
                                 val count = channel.readAvailable(buffer)
                                 if (count < 0) break
                                 total += count
-                                require(total <= release.size && total <= MAX_APK_BYTES) {
-                                    "APK のサイズが一致しません"
-                                }
+                                requireUpdate(total <= release.size && total <= MAX_APK_BYTES, "android.update.apkSizeMismatch")
                                 digest.update(buffer, 0, count)
                                 output.write(buffer, 0, count)
                             }
                         }
                     }
                 }
-                require(
+                requireUpdate(
                     total == release.size &&
-                        digest.digest().joinToString("") { "%02x".format(it) } == release.sha256
-                ) {
-                    "APK のチェックサムが一致しません"
-                }
+                        digest.digest().joinToString("") { "%02x".format(it) } == release.sha256,
+                    "android.update.apkChecksumMismatch",
+                )
                 val archive =
-                    applicationContext.packageManager.archive(apk) ?: error("APK を解析できません")
+                    applicationContext.packageManager.archive(apk) ?: throw UpdateStateException("android.update.apkUnreadable")
                 requireMatchingApk(
                     applicationContext.packageName,
                     current.version(),
@@ -170,13 +222,13 @@ class UpdateWorker(context: Context, parameters: WorkerParameters) :
                 if (!manual && !prefs.enabled) return@withLock Result.success()
                 prefs.installing(release)
                 val result = ShizukuInstaller(applicationContext).install(apk)
-                check(result == "Success") { result }
+                checkUpdate(result == "Success", "android.update.installFailed", "detail" to result.removePrefix(INSTALL_FAILED_PREFIX))
                 prefs.confirmInstalledUpdate(release.versionCode, release.versionName)
                 Result.success()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
-                prefs.status = "更新できませんでした: ${failure.message.orEmpty().take(1000)}"
+                prefs.setStatus(UpdateStatus.failed(failure))
                 if (!manual && runAttemptCount < 3) Result.retry() else Result.failure()
             } finally {
                 http.close()

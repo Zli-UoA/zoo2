@@ -20,8 +20,8 @@ internal data class CachedChannelList(
     val users: Map<String, Row>,
     val memberships: List<Row>,
 ) {
-    fun sections(userId: String, locale: String): List<ChannelSection> =
-        channelSections(channels, users, memberships, userId, locale)
+    fun sections(userId: String, locale: String, translate: (String) -> String): List<ChannelSection> =
+        channelSections(channels, users, memberships, userId, locale, translate = translate)
 }
 
 /** Reads the account's normal Shape snapshots without opening subscriptions. */
@@ -73,6 +73,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         val date: (String) -> String = { androidFormatTimestamp(it, "yyyy/MM/dd", locale) }
         val mapper = TimelineEntryMapper(
             account.server, account.userId, { androidFormatTimestamp(it, "HH:mm", locale) }, date,
+            mediaName = { kind -> translatedTimelineMediaName(kind, translate) },
         )
         val entries = rows.map { row ->
             val decoded = decrypted[row]

@@ -31,6 +31,7 @@ import zoo.android.ui.ShareDestinationListState
 import zoo.*
 import zoo.android.ui.ChannelItem
 import zoo.android.ui.ChannelSection
+import zoo.android.ui.androidLabel
 import zoo.android.ui.ChannelThreadItem
 
 internal class IncomingShare(val text: String, val images: List<Uri>)
@@ -71,12 +72,20 @@ internal data class ShareAccount(val server: String, val userId: String)
 internal data class PendingShareDestination(val share: IncomingShare, val account: ShareAccount, val channelId: String?)
 
 internal fun Context.cachedShareDestinations(account: ShareAccount, locale: String): List<ChannelSection> =
-    AndroidChannelCache(this, account).channels().sections(account.userId, locale)
+    AndroidChannelCache(this, account).channels().sections(account.userId, locale, localeText(locale))
+
+/** 指定した表示言語の辞書で翻訳する（読めなければキーのまま）。 */
+internal fun Context.localeText(locale: String): (String) -> String {
+    val dictionary = runCatching { readAndroidDictionary(this, locale) }.getOrDefault(zoo.obj())
+    return { key -> translateDictionary(dictionary, locale, key, emptyMap()) }
+}
 
 internal fun channelSections(
     channels: List<Row>, users: Map<String, Row>, members: List<Row>, userId: String, locale: String,
     pins: List<String> = emptyList(), hasUnread: (String) -> Boolean = { false },
     threads: (String) -> List<ChannelThreadItem> = { emptyList() },
+    /** 見出しの翻訳（表示言語の辞書）。 */
+    translate: (String) -> String,
 ): List<ChannelSection> {
     val joined = members.filter { it.text("user_id") == userId }.map { it.text("channel_id") }.toSet()
     val active = channels.filter {
@@ -95,9 +104,9 @@ internal fun channelSections(
     val activeById = active.associateBy { it.text("id") }
     val unpinned = active.filterNot { it.text("id") in pins }
     return listOf(
-        ChannelSection("ピン留め", pins.mapNotNull(activeById::get).map(::item)),
-        ChannelSection("参加中", unpinned.filterNot { it.flag("is_dm") }.map(::item)),
-        ChannelSection("ダイレクトメッセージ", unpinned.filter { it.flag("is_dm") }.map(::item)),
+        ChannelSection(translate("channelPins.title"), pins.mapNotNull(activeById::get).map(::item)),
+        ChannelSection(translate("members.joined"), unpinned.filterNot { it.flag("is_dm") }.map(::item)),
+        ChannelSection(translate("dms.title"), unpinned.filter { it.flag("is_dm") }.map(::item), dm = true),
     )
 }
 
@@ -123,7 +132,7 @@ internal fun IncomingShareSheet(
                         catch (_: Exception) { null }
                     }
                 }
-                val label = "画像 ${index + 1}"
+                val label = androidLabel("android.share.imageNumber", "画像 ${index + 1}", "number" to (index + 1).toString())
                 Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) {
                     val bitmap = thumbnail
                     if (bitmap == null) Text(label, color = colors.secondary)

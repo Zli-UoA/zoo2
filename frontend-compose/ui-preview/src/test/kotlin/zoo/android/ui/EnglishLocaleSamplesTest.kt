@@ -1,0 +1,254 @@
+package zoo.android.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import java.io.File
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+
+/** 英語の辞書で描くと、ナビゲーション・入力欄・ボタンなどの固定の文言が英語になること。 */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "en-rUS-w360dp-h760dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class EnglishLocaleSamplesTest {
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    private fun dictionary(locale: String) = generateSequence(File("").absoluteFile) { it.parentFile }
+        .first { File(it, "frontend/src/lib/i18n/locales/$locale.json").isFile }
+        .resolve("frontend/src/lib/i18n/locales/$locale.json").readText().let { Json.parseToJsonElement(it).jsonObject }
+
+    private val english = dictionary("en")
+
+    /** 辞書を引く（アプリの translateDictionary と同じ。count が 1 なら _one、ほかは _other）。 */
+    private fun lookup(key: String, args: Array<out Pair<String, String>>, words: JsonObject = english): String {
+        fun find(path: String): String? {
+            var value: JsonElement? = words
+            path.split('.').forEach { value = (value as? JsonObject)?.get(it) }
+            return (value as? JsonPrimitive)?.content
+        }
+        val count = args.toMap()["count"]?.toDoubleOrNull()
+        var text = (if (count != null) find(key + if (count == 1.0) "_one" else "_other") else null) ?: find(key) ?: key
+        args.forEach { (name, value) -> text = text.replace("{{$name}}", value) }
+        return text
+    }
+
+    private fun show(screen: AndroidScreen) = ui.setContent {
+        CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
+            AndroidScreens(screen, false, true, dispatch = {}, language = "en") { _, _ -> }
+        }
+    }
+
+    @Test fun channelListIsEnglish() {
+        show(AndroidScreen.Channels(listOf(
+            ChannelSection("Pinned", listOf(ChannelItem("ops", "ops"))),
+            ChannelSection("Joined", listOf(ChannelItem("dev", "dev", threads = listOf(ChannelThreadItem("t1", "Release checklist", 12))),
+                ChannelItem("random", "random", unread = true))),
+            ChannelSection("Direct messages", listOf(ChannelItem("dm", "mizuki", isUserName = true)), dm = true),
+        ), moreThreads = true))
+        ui.onAllNodesWithText("Channels").assertCountEquals(2) // 見出しと下のタブ
+        ui.onAllNodesWithText("チャンネル", substring = true).assertCountEquals(0)
+        capture("en-channels")
+    }
+
+    @Test fun conversationIsEnglish() {
+        show(AndroidScreen.Conversation("dev", "dev", "", listOf(
+            TimelineItem("m1", "mizuki", "I put the release notes draft here.", "11:02", dateDivider = "Today"),
+        ), InputState()))
+        ui.onAllNodesWithText("メッセージ", substring = true).assertCountEquals(0)
+        capture("en-conversation")
+    }
+
+    @Test fun restoredSendRecheckIsEnglish() {
+        show(AndroidScreen.Conversation("dev", "dev", "", listOf(
+            TimelineItem("m1", "mizuki", "I put the release notes draft here.", "11:02", dateDivider = "Today"),
+            TimelineItem("p1", "you", "Yesterday's minutes", "11:10", delivery = EntryDelivery.Sending, retryDelivery = {}),
+        ), InputState()))
+        ui.onNodeWithText("Couldn't confirm delivery").assertExists()
+        ui.onNodeWithText("Check again").assertExists()
+        capture("en-restored-send-recheck")
+    }
+
+    /** 前回のアプリから引き継いだスラッシュコマンド（実行を確かめられない）。英語でも「送信を確認できない」と出し、戻す・確かめ直すは出さない。 */
+    @Test fun restoredSlashCommandIsEnglish() {
+        show(AndroidScreen.Conversation("dev", "dev", "", listOf(
+            TimelineItem("m1", "mizuki", "I put the release notes draft here.", "11:02", dateDivider = "Today"),
+            TimelineItem("p1", "you", "/deploy production", "11:10", delivery = EntryDelivery.Failed),
+        ), InputState()))
+        ui.onNodeWithText(lookup("android.message.unconfirmed", emptyArray())).assertExists()
+        ui.onAllNodesWithText("送信", substring = true).assertCountEquals(0)
+        ui.onNodeWithText(lookup("android.message.restoreDraft", emptyArray())).assertDoesNotExist()
+        ui.onNodeWithText("Check again").assertDoesNotExist()
+        capture("en-restored-command")
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w1024dp-h768dp-xhdpi")
+    fun tabletChannelPromptIsEnglish() {
+        val list = AndroidScreen.Channels(listOf(
+            ChannelSection("Joined", listOf(ChannelItem("dev", "dev"), ChannelItem("random", "random"))),
+        ))
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
+                AndroidScreens(list, false, true, dispatch = {}, language = "en", sidebar = list) { _, _ -> }
+            }
+        }
+        ui.onAllNodesWithText("左のリスト", substring = true).assertCountEquals(0)
+        capture("en-tablet-channels")
+    }
+
+    @Test fun profileFollowButtonIsEnglish() {
+        show(AndroidScreen.Profile("haru", "Testing the Android app.", emptyList(), FollowState.Unfollow, handle = "@haru@social.example"))
+        ui.onNodeWithText("Unfollow").assertExists()
+        capture("en-profile")
+    }
+
+    @Test fun shareDestinationsAreEnglish() {
+        val channels = (1..6).map { ChannelItem("c$it", "channel-$it") } + ChannelItem("dm", "mizuki", isUserName = true, direct = true)
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
+                ShareDestinationSheet("Release notes draft", 2, listOf(ChannelSection("Joined", channels)), AndroidColors(false),
+                    busy = false, error = null, cancel = {}) {}
+            }
+        }
+        ui.onNodeWithText("Share to").assertExists()
+        ui.onNodeWithText("2 images").assertExists()
+        ui.onAllNodesWithText("共有", substring = true).assertCountEquals(0)
+        capture("en-share-destinations", dialog = true)
+    }
+
+    @Test fun activeCallIsEnglish() {
+        show(AndroidScreen.Call("haru", false, active = true, hasUser = true, minimize = true, pictureInPicture = true))
+        ui.onAllNodesWithText("通話", substring = true).assertCountEquals(0)
+        capture("en-call-active")
+        // メニューは別のウィンドウに出るのでキャプチャには写らない。項目が英語になることだけ確かめる。
+        ui.onNodeWithContentDescription("More actions").performClick()
+        ui.onNodeWithText("Hide call screen").assertExists()
+        ui.onNodeWithText("Show call in a small window").assertExists()
+    }
+
+    /** ロック画面の着信（IncomingCallActivity と同じ引数）。チャンネルの招待文と応答・閉じるが英語になる。 */
+    @Test fun incomingChannelCallIsEnglish() {
+        val none = emptyArray<Pair<String, String>>()
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
+                CallPage(AndroidScreen.Call("haru", incoming = true, hasUser = true,
+                    status = lookup("sip.status.incoming", none), incomingChannel = "random"),
+                    AndroidColors(dark = true), motion = false, remoteAudioLevel = { 0f }, dispatch = {},
+                    answerLabel = lookup("sip.answer", none), dismissLabel = lookup("common.close", none))
+            }
+        }
+        ui.onNodeWithText("#random\nharu is inviting you to a call").assertIsDisplayed()
+        ui.onNodeWithText("Incoming call").assertIsDisplayed()
+        ui.onNodeWithText("Answer").assertIsDisplayed()
+        ui.onAllNodesWithText("招待", substring = true).assertCountEquals(0)
+        capture("en-channel-call-incoming")
+    }
+
+    @Test fun oneImageIsSingular() {
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
+                ShareDestinationSheet("Release notes draft", 1, listOf(ChannelSection("Joined", listOf(ChannelItem("dev", "dev")))),
+                    AndroidColors(false), busy = false, error = null, cancel = {}) {}
+            }
+        }
+        ui.onNodeWithText("1 image").assertExists()
+        capture("en-share-one-image", dialog = true)
+    }
+
+    /** 名前のないリンク先の投稿の画像は、読み込み中の表示と TalkBack の説明が英語の「Image」になる。 */
+    @Test fun linkedPostPreviewUnnamedImageIsEnglish() {
+        val name = translatedTimelineMediaName(TimelineMediaKind.Image) { lookup(it, emptyArray()) }
+        assertEquals("Image", name)
+        val preview = object : PostPreviewSource {
+            override fun watch(id: String) {}
+            override fun release(id: String) {}
+            override fun retry(id: String) {}
+            override fun read(id: String) = PostPreview.Loaded("nagi", "The venue is five minutes from the north exit.", null, listOf(
+                TimelineMedia("loading", name, TimelineMediaKind.Image, imageAspectRatio = 16f / 9f),
+                TimelineMedia("blurred", name, TimelineMediaKind.Image, imageAspectRatio = 16f / 9f, blurhash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj"),
+            ))
+        }
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }, LocalPostPreviews provides preview) {
+                AndroidScreens(AndroidScreen.Conversation("dev", "dev", "", listOf(
+                    TimelineItem("m1", "mizuki", "Here's yesterday's announcement.", "11:02",
+                        postLinks = listOf("https://zli.chat/home/posts/42" to "42")),
+                ), InputState()), false, true, dispatch = {}, language = "en") { _, _ -> }
+            }
+        }
+        ui.waitUntil(5_000) { ui.onAllNodesWithTag("media-blurhash", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        ui.onAllNodesWithText("Image", useUnmergedTree = true).onFirst().assertExists()
+        ui.onAllNodesWithContentDescription("Image", useUnmergedTree = true).onFirst().assertExists()
+        ui.onAllNodesWithText("画像", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        ui.onAllNodesWithContentDescription("画像", substring = true, useUnmergedTree = true).assertCountEquals(0)
+        capture("en-linked-post-unnamed-image")
+    }
+
+    /** 下のタブの名前も表示言語の localeList を持つ（中国語で日本語の字形にならない）。 */
+    @Test
+    @Config(qualifiers = "zh-rCN-w360dp-h760dp-xhdpi")
+    fun navigationLabelsKeepTheChineseLocale() {
+        val chinese = dictionary("zh-Hans")
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args, chinese) }) {
+                AndroidScreens(AndroidScreen.Channels(listOf(
+                    ChannelSection("已加入", listOf(ChannelItem("dev", "dev"), ChannelItem("random", "random"))),
+                )), false, true, dispatch = {}, language = "zh-Hans") { _, _ -> }
+            }
+        }
+        val label = lookup("notifications.title", emptyArray(), chinese)
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        ui.onNodeWithText(label, useUnmergedTree = true)
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(androidx.compose.ui.text.intl.LocaleList("zh-Hans"), layouts.single().layoutInput.style.localeList)
+        capture("zh-hans-navigation")
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w1024dp-h768dp-xhdpi")
+    fun navigationRailLabelsKeepTheChineseLocale() {
+        val chinese = dictionary("zh-Hans")
+        val list = AndroidScreen.Channels(listOf(
+            ChannelSection("已加入", listOf(ChannelItem("dev", "dev"), ChannelItem("random", "random"))),
+        ))
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args, chinese) }) {
+                AndroidScreens(list, false, true, dispatch = {}, language = "zh-Hans", sidebar = list) { _, _ -> }
+            }
+        }
+        val label = lookup("settings.navTitle", emptyArray(), chinese)
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        ui.onNodeWithText(label, useUnmergedTree = true)
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(androidx.compose.ui.text.intl.LocaleList("zh-Hans"), layouts.single().layoutInput.style.localeList)
+        capture("zh-hans-tablet-navigation-rail")
+    }
+
+    private fun capture(name: String, dialog: Boolean = false) {
+        ui.runOnIdle {
+            val view = ui.activity.findViewById<View>(android.R.id.content)
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            try {
+                view.draw(Canvas(bitmap))
+                if (dialog) org.robolectric.shadows.ShadowDialog.getLatestDialog()?.window?.decorView?.draw(Canvas(bitmap))
+                val out = File("build/reports/android-ui").apply { mkdirs() }
+                out.resolve("$name.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally { bitmap.recycle() }
+        }
+    }
+}

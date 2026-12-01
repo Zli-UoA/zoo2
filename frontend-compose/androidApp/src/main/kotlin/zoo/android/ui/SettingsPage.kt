@@ -35,7 +35,7 @@ internal fun SettingsPage(
     colors: AndroidColors,
     open: (String) -> Unit,
     toggle: (String, Boolean) -> Unit,
-    title: String = "設定",
+    title: String = androidLabel("settings.navTitle", "設定"),
     onBack: (() -> Unit)? = null,
 ) {
     PageHeader(title, colors, onBack = onBack)
@@ -79,7 +79,7 @@ internal fun SettingsPage(
                             .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             UiGlyph(UiIcon.Bubble, colors.secondary, AndroidControlSize.inlineIcon)
-                            Text(if (tried) "返信ジェスチャーを認識しました" else "ここを左にスワイプして試す",
+                            Text(if (tried) androidLabel("android.settings.swipeRecognized", "返信ジェスチャーを認識しました") else androidLabel("android.settings.swipeTry", "ここを左にスワイプして試す"),
                                 color = colors.secondary, fontSize = 14.sp)
                         }
                     }

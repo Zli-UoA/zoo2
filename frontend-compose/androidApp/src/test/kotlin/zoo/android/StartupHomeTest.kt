@@ -41,7 +41,7 @@ class StartupHomeTest {
             "media" to JsonArray(listOf(obj("media_type" to "image/png", "url" to "/api/activitypub/media/picture", "description" to "入口の写真"))))
         val attachment = obj("id" to "attachment-id", "content_type" to "image/png")
         val entry = obj("post" to post, "display" to obj("attachments" to JsonArray(listOf(attachment))))
-        val media = startupPostMedia("https://zoo.example", entry).single()
+        val media = startupPostMedia("https://zoo.example", entry) { "画像" }.single()
         assertEquals("attachment-id", media.attachmentId)
         assertEquals("入口の写真", media.description)
 
