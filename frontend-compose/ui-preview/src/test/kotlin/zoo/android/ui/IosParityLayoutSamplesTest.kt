@@ -87,7 +87,7 @@ class IosParityLayoutSamplesTest {
         }
         ui.waitUntil(5_000) { synchronized(widths) { widths.isNotEmpty() } }
         val viewport = synchronized(widths) { widths.first() }
-        val pageBefore = ui.onNodeWithContentDescription("release-notes.pdf 1 / 3").fetchSemanticsNode().boundsInRoot
+        val pageBefore = ui.onNodeWithContentDescription("release-notes.pdf 1 / 3").fetchSemanticsNode().size
         ui.onNodeWithTag("document-zoom").performTouchInput {
             pinch(center - androidx.compose.ui.geometry.Offset(40f, 0f), centerLeft + androidx.compose.ui.geometry.Offset(10f, 0f),
                 center + androidx.compose.ui.geometry.Offset(40f, 0f), centerRight - androidx.compose.ui.geometry.Offset(10f, 0f))
@@ -96,7 +96,9 @@ class IosParityLayoutSamplesTest {
             assertTrue("scale ${zoom.scale}", zoom.scale > 1.5f)
             assertTrue(zoom.renderScale >= zoom.scale)
         }
-        val pageAfter = ui.onNodeWithContentDescription("release-notes.pdf 1 / 3").fetchSemanticsNode().boundsInRoot
+        // 拡大の中心を保つため縦にもずれるので、見えているページの幅で比べる。
+        val pageAfter = ui.onAllNodesWithContentDescription("release-notes.pdf", substring = true)
+            .fetchSemanticsNodes().first().size
         assertTrue("$pageBefore -> $pageAfter", pageAfter.width > pageBefore.width * 1.4f)
         // 描き直しは、拡大した倍率の段階に合う幅で頼む。
         ui.waitUntil(5_000) { synchronized(widths) { widths.any { it >= viewport * 1.5f } } }

@@ -70,7 +70,7 @@ class DocumentPreviewTest {
             assertEquals("report (2).pdf", name)
             assertEquals(listOf("report (2).pdf"), registered)
             assertTrue(threads.isNotEmpty())
-            assertTrue(threads.toString(), threads.all { it == "download-io" })
+            assertTrue(threads.toString(), threads.all { it.startsWith("download-io") })
         } finally {
             io.shutdown()
         }

@@ -49,6 +49,14 @@ class DocumentPreviewCancelTest {
             state.openedFromNotification()
             assertNull(state.documentPreview)
             assertTrue(third.job!!.isCancelled)
+
+            // 共有先の下書きを開いたときも閉じる（前面に戻ったときに、開いていた PDF が下書きを覆わない）。
+            val fourth = DocumentSource.Decrypting("d.pdf").apply { job = Job() }
+            state.documentPreview = fourth
+            assertNull(state.receiveShare(IncomingShare("共有した本文", emptyList()), null, confirmed = null))
+            assertNull(state.documentPreview)
+            assertTrue(fourth.job!!.isCancelled)
+            assertEquals("new-post", state.overlay)
         } finally {
             state.close()
             phone.close()

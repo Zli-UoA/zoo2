@@ -131,6 +131,13 @@ private fun DocumentPages(
         // 拡大した分だけページを描く幅を広げる（操作中は前の解像度のまま拡大して見せ、指を離してから描き直す）。
         val width = DocumentZoom.renderWidth(viewport, zoom.renderScale)
         val horizontal = rememberScrollState()
+        // 横の位置は、広げた幅で並べ直してから当てる（並べ直す前は、広げる前の幅でスクロールの上限が決まっている）。
+        val pendingX = remember { mutableStateOf<Float?>(null) }
+        LaunchedEffect(zoom.scale) {
+            withFrameNanos { }
+            pendingX.value?.let { horizontal.scrollTo(it.toInt().coerceAtLeast(0)) }
+            pendingX.value = null
+        }
         val density = LocalDensity.current
         val contentWidth = with(density) { (viewport * zoom.scale).toDp() }
         Box(Modifier.fillMaxSize().testTag("document-zoom")
@@ -143,7 +150,7 @@ private fun DocumentPages(
                         val event = awaitPointerEvent(PointerEventPass.Initial)
                         if (event.changes.count { it.pressed } >= 2) {
                             val ratio = zoom.zoomBy(event.calculateZoom())
-                            if (ratio != 1f) keepFocus(ratio, event.calculateCentroid(), list, horizontal)
+                            if (ratio != 1f) keepFocus(ratio, event.calculateCentroid(), list, horizontal, pendingX)
                             event.changes.forEach { it.consume() }
                             zoomed = true
                         }
@@ -154,7 +161,7 @@ private fun DocumentPages(
             .pointerInput(zoom, list, horizontal) {
                 detectTapGestures(onDoubleTap = { point ->
                     val ratio = zoom.zoomBy(if (zoom.scale > 1f) 1f / zoom.scale else 2f)
-                    if (ratio != 1f) keepFocus(ratio, point, list, horizontal)
+                    if (ratio != 1f) keepFocus(ratio, point, list, horizontal, pendingX)
                     zoom.settle()
                 })
             }
@@ -204,10 +211,15 @@ private fun DocumentPages(
  * 拡大・縮小の中心（指の間）が同じ場所に留まるよう、スクロール位置をずらす。縦は先頭に見えているページを基準にする
  * （ページは幅に比例して高くなるので、その上端から中心までの距離も同じ比で伸びる）。
  */
-private fun keepFocus(ratio: Float, focus: androidx.compose.ui.geometry.Offset, list: LazyListState, horizontal: ScrollState) {
-    val x = (horizontal.value + focus.x) * ratio - focus.x
-    horizontal.dispatchRawDelta(x - horizontal.value)
-    list.dispatchRawDelta((list.firstVisibleItemScrollOffset + focus.y) * (ratio - 1f))
+private fun keepFocus(
+    ratio: Float, focus: androidx.compose.ui.geometry.Offset, list: LazyListState, horizontal: ScrollState,
+    pendingX: MutableState<Float?>,
+) {
+    val x = pendingX.value ?: horizontal.value.toFloat()
+    pendingX.value = (x + focus.x) * ratio - focus.x
+    // 新しい大きさで並べ直すときに当てる（並べ直す前にずらすと、まだ伸びていないページを越えて次のページへ進む）。
+    val offset = (list.firstVisibleItemScrollOffset + focus.y) * ratio - focus.y
+    list.requestScrollToItem(list.firstVisibleItemIndex, offset.toInt().coerceAtLeast(0))
 }
 
 private const val A4_RATIO = 1.414f
