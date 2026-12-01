@@ -120,16 +120,107 @@ async fn slow_cloudflare_does_not_block_join() {
         ResponseTemplate::new(201)
             .set_body_json(cloudflare_response())
             .set_delay(Duration::from_secs(3)),
-        1..,
+        1,
     )
     .await;
     let turn = CallTurn::new(turn_config(&server));
     let started = std::time::Instant::now();
     assert_eq!(turn.ice_servers().await, None);
     assert!(started.elapsed() < Duration::from_millis(2500));
-    // 裏で作り終えたら、次の入室からは TURN を配る。
+    // 待つのをやめても、発行は取り消されずに裏で続く。作り終えたら、次の入室からは TURN を配る（expect(1)）。
     tokio::time::sleep(Duration::from_millis(3500)).await;
     assert_eq!(turn.ice_servers().await, Some(expected_servers()));
+}
+
+#[tokio::test]
+async fn concurrent_joins_share_one_request() {
+    let server = MockServer::start().await;
+    mount_generate(
+        &server,
+        ResponseTemplate::new(201)
+            .set_body_json(cloudflare_response())
+            .set_delay(Duration::from_millis(300)),
+        1,
+    )
+    .await;
+    let turn = CallTurn::new(turn_config(&server));
+    let joins: Vec<_> = (0..5)
+        .map(|_| {
+            let turn = turn.clone();
+            tokio::spawn(async move { turn.ice_servers().await })
+        })
+        .collect();
+    for join in joins {
+        assert_eq!(join.await.unwrap(), Some(expected_servers()));
+    }
+}
+
+#[tokio::test]
+async fn concurrent_joins_share_one_failure() {
+    let server = MockServer::start().await;
+    mount_generate(
+        &server,
+        ResponseTemplate::new(500).set_delay(Duration::from_millis(300)),
+        1,
+    )
+    .await;
+    let turn = CallTurn::new(turn_config(&server));
+    let joins: Vec<_> = (0..5)
+        .map(|_| {
+            let turn = turn.clone();
+            tokio::spawn(async move { turn.ice_servers().await })
+        })
+        .collect();
+    for join in joins {
+        assert_eq!(join.await.unwrap(), None);
+    }
+    // 失敗の直後も、待機の間は発行しない（expect(1)）。
+    assert_eq!(turn.ice_servers().await, None);
+}
+
+#[tokio::test]
+async fn refresh_starts_before_credentials_stop_being_handed_out() {
+    let server = MockServer::start().await;
+    mount_generate(
+        &server,
+        ResponseTemplate::new(201).set_body_json(cloudflare_response()),
+        2..,
+    )
+    .await;
+    // 配れるのは作ってから 1 秒まで。作り直しは、その半分（0.5 秒）を過ぎたら裏で始める。
+    let turn = CallTurn::new(turn_config(&server)).with_ttl(
+        Duration::from_secs(86400),
+        Duration::from_secs(86400) - Duration::from_secs(1),
+    );
+    assert!(turn.ice_servers().await.is_some());
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    // 手持ちを待たずに配り、裏で作り直す。
+    let started = std::time::Instant::now();
+    assert!(turn.ice_servers().await.is_some());
+    assert!(started.elapsed() < Duration::from_millis(100));
+    // 初めの認証情報が配れなくなる時刻を過ぎても、作り直したものを待たずに配る。
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let started = std::time::Instant::now();
+    assert!(turn.ice_servers().await.is_some());
+    assert!(started.elapsed() < Duration::from_millis(100));
+}
+
+#[tokio::test]
+async fn turn_without_credentials_is_not_handed_out() {
+    let server = MockServer::start().await;
+    mount_generate(
+        &server,
+        ResponseTemplate::new(201).set_body_json(json!({
+            "iceServers": [
+                {"urls": ["stun:stun.cloudflare.com:3478"]},
+                {"urls": ["turn:turn.cloudflare.com:3478?transport=udp"]}
+            ]
+        })),
+        1,
+    )
+    .await;
+    let turn = CallTurn::new(turn_config(&server));
+    assert_eq!(turn.ice_servers().await, None);
 }
 
 #[tokio::test]
@@ -149,6 +240,25 @@ async fn expiring_credentials_are_not_handed_out() {
     assert!(turn.ice_servers().await.is_some());
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert!(turn.ice_servers().await.is_some());
+}
+
+/// TURN の設定を最初から渡して `AppState` を作り、LISTEN の接続を待つ（`.env` の TURN の設定で、
+/// 本物の Cloudflare に発行を頼まないため）。
+async fn turn_state(
+    db: &toasty::Db,
+    config: Config,
+    server: &MockServer,
+) -> anyhow::Result<AppState> {
+    let state = AppState::with_call_configs(db.clone(), config, None, Some(turn_config(server)));
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !state.call_registry.is_listening() {
+        anyhow::ensure!(
+            std::time::Instant::now() < deadline,
+            "LISTEN connection was not ready"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    Ok(state)
 }
 
 async fn setup() -> anyhow::Result<(Config, toasty::Db)> {
@@ -233,18 +343,18 @@ async fn room_state_carries_turn_only_to_joined_users() -> anyhow::Result<()> {
         1,
     )
     .await;
-    let mut state = AppState::new(db.clone(), config);
-    state.call_turn = Some(CallTurn::new(turn_config(&server)));
-    let app = create_router(state);
+    let app = create_router(turn_state(&db, config, &server).await?);
 
     let user = uuid::Uuid::new_v4().to_string();
     let channel = uuid::Uuid::new_v4().to_string();
     create_channel(&mut db, &user, &channel).await?;
 
-    // 入室した人には TURN を配る。
+    // 入室した人には、設定の ICE に TURN を足して配る。
+    let mut expected = vec![json!({"urls": ["stun:stun.example.com:3478"]})];
+    expected.extend(expected_servers().as_array().unwrap().iter().cloned());
     assert_eq!(
         room_ice_servers(&app, &user, &channel).await?,
-        expected_servers()
+        Value::Array(expected)
     );
     // 入室していなくても読める通話の状態には、TURN を入れない（設定の STUN だけ）。
     assert_eq!(
@@ -259,9 +369,7 @@ async fn room_state_falls_back_to_stun_when_cloudflare_fails() -> anyhow::Result
     let (config, mut db) = setup().await?;
     let server = MockServer::start().await;
     mount_generate(&server, ResponseTemplate::new(401), 1..).await;
-    let mut state = AppState::new(db.clone(), config);
-    state.call_turn = Some(CallTurn::new(turn_config(&server)));
-    let app = create_router(state);
+    let app = create_router(turn_state(&db, config, &server).await?);
 
     let user = uuid::Uuid::new_v4().to_string();
     let channel = uuid::Uuid::new_v4().to_string();

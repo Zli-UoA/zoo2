@@ -145,6 +145,19 @@ impl AppState {
         config: Config,
         call_sfu: Option<crate::call_sfu::CallSfuConfig>,
     ) -> Self {
+        // 設定の誤りは起動時（main）に止めるので、ここでは読めたものだけを使う。
+        let call_turn = crate::call_turn::CallTurnConfig::from_env().ok().flatten();
+        Self::with_call_configs(db, config, call_sfu, call_turn)
+    }
+
+    /// `with_call_sfu_config` と同じだが、通話の TURN の設定も環境変数から読まずに受け取る。テストが、
+    /// 手元の `.env` の TURN の設定で本物の Cloudflare に発行を頼まず、最初から mock を使うため。
+    pub fn with_call_configs(
+        db: toasty::Db,
+        config: Config,
+        call_sfu: Option<crate::call_sfu::CallSfuConfig>,
+        call_turn: Option<crate::call_turn::CallTurnConfig>,
+    ) -> Self {
         let http_client = Self::default_http_client();
         let electric_client = Self::default_electric_client();
         let s3_client = crate::storage::create_s3_client(&config.s3);
@@ -158,11 +171,7 @@ impl AppState {
         }
         call_registry.start_listener(config.database_url.clone());
         call_registry.start_sweeper(db.clone());
-        // 設定の誤りは起動時（main）に止めるので、ここでは読めたものだけを使う。
-        let call_turn = crate::call_turn::CallTurnConfig::from_env()
-            .ok()
-            .flatten()
-            .map(crate::call_turn::CallTurn::new);
+        let call_turn = call_turn.map(crate::call_turn::CallTurn::new);
         if let Some(turn) = &call_turn {
             turn.warm_up();
         }

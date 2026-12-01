@@ -5,8 +5,10 @@
 //! 入室した人の `room_state` の `ice_servers` に入れる。
 //!
 //! - 入室のたびに Cloudflare を呼ぶと入室が遅くなるので、認証情報はプロセスのメモリーに置いて使い回す。
-//!   期限の半分を過ぎたら裏で作り直し、期限が近いもの（[`MIN_REMAINING`] 未満）は配らない。
-//! - 手持ちがなく、作るのにも失敗したら（[`FETCH_TIMEOUT`] を超えたときも）、STUN だけで続ける。
+//!   期限が近いもの（残り [`MIN_REMAINING`] 未満）は配らず、配れる期間の半分を過ぎたら裏で作り直す。
+//! - 作り直しは別のタスクで 1 つだけ進め、同時に入室した人はその結果を共有する。入室の処理は
+//!   [`FETCH_TIMEOUT`] だけ待ち、間に合わなければ TURN なしで続ける（作り直しは裏で続き、次の入室から配る）。
+//! - 作るのに失敗したら、[`RETRY_AFTER_FAILURE`] の間は作り直さず、TURN なしで続ける。
 //! - 期限が切れると、使っている中継は切れる（Cloudflare の仕様）。そのため期限は長めにし（[`CREDENTIAL_TTL`]）、
 //!   配るものは少なくとも [`MIN_REMAINING`] の残りがあるものに限る。
 
@@ -17,7 +19,8 @@ use std::{
 
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::sync::{Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::{RwLock, watch};
 
 /// Cloudflare Realtime TURN の API。
 pub const DEFAULT_CF_TURN_API_BASE: &str = "https://rtc.live.cloudflare.com/v1";
@@ -29,7 +32,7 @@ pub const MIN_REMAINING: Duration = Duration::from_secs(12 * 60 * 60);
 /// 入室の応答を待たせる上限。これを超えたら STUN だけで続ける。
 pub const FETCH_TIMEOUT: Duration = Duration::from_millis(1500);
 /// 失敗したあと、次に作り直しを試すまでの間隔（Cloudflare が落ちているときに、入室のたびに待たせない）。
-const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(30);
+pub const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(30);
 
 /// TURN の設定。`CF_TURN_KEY_ID` と `CF_TURN_API_TOKEN` は、両方そろったときだけ有効。
 #[derive(Clone)]
@@ -140,14 +143,16 @@ struct CacheState {
     last_failure: Option<Instant>,
 }
 
-/// 認証情報を作って使い回す。`Clone` しても、手持ちの認証情報は共有する。
+/// 認証情報を作って使い回す。`Clone` しても、手持ちの認証情報と進行中の作り直しは共有する。
 #[derive(Clone)]
 pub struct CallTurn {
     config: CallTurnConfig,
     http: reqwest::Client,
     state: Arc<RwLock<CacheState>>,
-    /// 作り直しを同時に 1 つだけにする。
-    refreshing: Arc<Mutex<()>>,
+    /// 作り直しを同時に 1 つだけにする（進行中なら、新しく始めずにその結果を待つ）。
+    refreshing: Arc<AtomicBool>,
+    /// 作り直しが終わるたびに増える。入室の処理は、これの変化を上限付きで待つ。
+    refreshed: Arc<watch::Sender<u64>>,
     ttl: Duration,
     min_remaining: Duration,
 }
@@ -156,6 +161,16 @@ pub struct CallTurn {
 struct GenerateResponse {
     #[serde(rename = "iceServers")]
     ice_servers: Vec<Value>,
+}
+
+/// 作り直しのタスクが終わる（panic を含む）ときに、進行中の印を下ろして待っている人に知らせる。
+struct RefreshDone(CallTurn);
+
+impl Drop for RefreshDone {
+    fn drop(&mut self) {
+        self.0.refreshing.store(false, Ordering::Release);
+        self.0.refreshed.send_modify(|n| *n = n.wrapping_add(1));
+    }
 }
 
 impl CallTurn {
@@ -170,7 +185,8 @@ impl CallTurn {
             config,
             http,
             state: Arc::new(RwLock::new(CacheState::default())),
-            refreshing: Arc::new(Mutex::new(())),
+            refreshing: Arc::new(AtomicBool::new(false)),
+            refreshed: Arc::new(watch::Sender::new(0)),
             ttl: CREDENTIAL_TTL,
             min_remaining: MIN_REMAINING,
         }
@@ -184,36 +200,55 @@ impl CallTurn {
         self
     }
 
-    /// 入室した人に配る ICE サーバー（STUN と TURN）。作れないときは `None`（呼び出し側は STUN だけにする）。
-    pub async fn ice_servers(&self) -> Option<Value> {
-        let usable_for = self.ttl.saturating_sub(self.min_remaining);
-        {
-            let state = self.state.read().await;
-            if let Some(cached) = &state.current {
-                let age = cached.created_at.elapsed();
-                if age < usable_for {
-                    // 期限の半分を過ぎたら、手持ちを配りつつ裏で作り直す。
-                    if age >= self.ttl / 2 {
-                        self.spawn_refresh();
-                    }
-                    return Some(cached.ice_servers.clone());
-                }
-            }
-            if state
-                .last_failure
-                .is_some_and(|t| t.elapsed() < RETRY_AFTER_FAILURE)
-            {
-                return None;
-            }
+    /// 配ってよい期間（作ってから）。これを過ぎたものは配らない。
+    fn usable_for(&self) -> Duration {
+        self.ttl.saturating_sub(self.min_remaining)
+    }
+
+    /// 作り直しを始める時刻（作ってから）。配れなくなる前に作り終えるよう、配れる期間の半分にする。
+    fn refresh_after(&self) -> Duration {
+        self.usable_for() / 2
+    }
+
+    /// 配れる手持ち。`refresh` が真なら、作り直しの時刻を過ぎたものについて裏で作り直しを始める。
+    async fn usable_cached(&self, refresh: bool) -> Option<Value> {
+        let state = self.state.read().await;
+        let cached = state.current.as_ref()?;
+        let age = cached.created_at.elapsed();
+        if age >= self.usable_for() {
+            return None;
         }
-        // 配れる手持ちがない。入室を長く待たせないよう、上限を付けて作る。
-        match tokio::time::timeout(FETCH_TIMEOUT, self.refresh()).await {
-            Ok(result) => result,
+        if refresh && age >= self.refresh_after() {
+            self.spawn_refresh();
+        }
+        Some(cached.ice_servers.clone())
+    }
+
+    async fn in_backoff(&self) -> bool {
+        self.state
+            .read()
+            .await
+            .last_failure
+            .is_some_and(|t| t.elapsed() < RETRY_AFTER_FAILURE)
+    }
+
+    /// 入室した人に配る ICE サーバー（STUN と TURN）。作れないときは `None`（呼び出し側は設定の ICE だけにする）。
+    pub async fn ice_servers(&self) -> Option<Value> {
+        if let Some(servers) = self.usable_cached(true).await {
+            return Some(servers);
+        }
+        if self.in_backoff().await {
+            return None;
+        }
+        // 配れる手持ちがない。作り直し（進行中ならそれ）の終わりを、上限を付けて待つ。
+        // 作り直しは別のタスクで進むので、ここで待つのをやめても取り消されない。
+        let mut done = self.refreshed.subscribe();
+        self.spawn_refresh();
+        match tokio::time::timeout(FETCH_TIMEOUT, done.changed()).await {
+            Ok(_) => self.usable_cached(false).await,
             Err(_) => {
-                tracing::warn!("Timed out generating TURN credentials; continuing with STUN only");
+                tracing::warn!("Timed out generating TURN credentials; continuing without TURN");
                 crate::metrics::record_call_turn_credentials("timeout");
-                // 作り直しは裏で続いている（`refresh` は取り消されても次の呼び出しでやり直す）。
-                self.spawn_refresh();
                 None
             }
         }
@@ -224,24 +259,37 @@ impl CallTurn {
         self.spawn_refresh();
     }
 
+    /// 作り直しを裏で始める。すでに進行中なら何もしない。
     fn spawn_refresh(&self) {
+        if self
+            .refreshing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
         let this = self.clone();
         tokio::spawn(async move {
+            let _done = RefreshDone(this.clone());
             this.refresh().await;
         });
     }
 
-    /// 認証情報を作り直す。ほかの作り直しが進んでいれば、その結果を待って使う。
-    async fn refresh(&self) -> Option<Value> {
-        let _guard = self.refreshing.lock().await;
-        let usable_for = self.ttl.saturating_sub(self.min_remaining);
+    /// 認証情報を作り直す。`spawn_refresh` からだけ呼ぶ（同時に 1 つ）。
+    async fn refresh(&self) {
         {
-            // 待っている間に、ほかの作り直しが終わっていれば、それを使う。
+            // 発行の直前に、失敗後の待機中でないか、作り直す必要がまだあるかを確かめる。
             let state = self.state.read().await;
-            if let Some(cached) = &state.current
-                && cached.created_at.elapsed() < (self.ttl / 2).min(usable_for)
+            if state
+                .last_failure
+                .is_some_and(|t| t.elapsed() < RETRY_AFTER_FAILURE)
             {
-                return Some(cached.ice_servers.clone());
+                return;
+            }
+            if let Some(cached) = &state.current
+                && cached.created_at.elapsed() < self.refresh_after()
+            {
+                return;
             }
         }
         let created_at = Instant::now();
@@ -250,23 +298,16 @@ impl CallTurn {
                 crate::metrics::record_call_turn_credentials("ok");
                 let mut state = self.state.write().await;
                 state.current = Some(Cached {
-                    ice_servers: ice_servers.clone(),
+                    ice_servers,
                     created_at,
                 });
                 state.last_failure = None;
-                Some(ice_servers)
             }
             Err(e) => {
-                tracing::warn!(error = %e, "Failed to generate TURN credentials; continuing with STUN only");
+                tracing::warn!(error = %e, "Failed to generate TURN credentials; continuing without TURN");
                 crate::metrics::record_call_turn_credentials("error");
-                let mut state = self.state.write().await;
-                state.last_failure = Some(Instant::now());
                 // 手持ちがまだ配れるなら、それを使い続ける。
-                state
-                    .current
-                    .as_ref()
-                    .filter(|c| c.created_at.elapsed() < usable_for)
-                    .map(|c| c.ice_servers.clone())
+                self.state.write().await.last_failure = Some(Instant::now());
             }
         }
     }
@@ -293,8 +334,8 @@ impl CallTurn {
             .await
             .map_err(|e| format!("invalid response: {}", e.without_url()))?;
         let servers = sanitize_ice_servers(body.ice_servers);
-        if servers.is_empty() {
-            return Err("response has no usable ICE servers".into());
+        if !servers.iter().any(has_turn_url) {
+            return Err("response has no usable TURN servers".into());
         }
         Ok(Value::Array(servers))
     }
@@ -317,9 +358,17 @@ pub fn sanitize_ice_servers(servers: Vec<Value>) -> Vec<Value> {
                     .collect(),
                 _ => return None,
             };
+            // TURN は username と credential が組で要る（欠けた TURN をブラウザに渡すと、
+            // RTCPeerConnection の生成そのものが失敗する）。欠けていれば TURN の URL を捨てる。
+            let has_credentials = ["username", "credential"].iter().all(|k| {
+                obj.get(*k)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| !v.is_empty())
+            });
             let urls: Vec<Value> = urls
                 .into_iter()
                 .filter(|u| is_ice_url(u) && !uses_port_53(u))
+                .filter(|u| has_credentials || !is_turn_url(u))
                 .map(Value::String)
                 .collect();
             if urls.is_empty() {
@@ -335,6 +384,17 @@ pub fn sanitize_ice_servers(servers: Vec<Value>) -> Vec<Value> {
             Some(Value::Object(obj))
         })
         .collect()
+}
+
+fn is_turn_url(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    lower.starts_with("turn:") || lower.starts_with("turns:")
+}
+
+fn has_turn_url(server: &Value) -> bool {
+    server["urls"]
+        .as_array()
+        .is_some_and(|urls| urls.iter().filter_map(Value::as_str).any(is_turn_url))
 }
 
 fn is_ice_url(url: &str) -> bool {
@@ -445,6 +505,8 @@ mod tests {
             },
             {"urls": ["turn:turn.cloudflare.com:53?transport=udp"], "username": "u", "credential": "c"},
             {"urls": ["https://not-ice.example"]},
+            {"urls": ["turn:no-credential.example:3478"], "username": "u"},
+            {"urls": ["stun:mixed.example:3478", "turn:mixed.example:3478"], "credential": "c"},
             "garbage"
         ]);
         let Value::Array(list) = input else {
@@ -462,7 +524,8 @@ mod tests {
                     ],
                     "username": "u",
                     "credential": "c"
-                }
+                },
+                {"urls": ["stun:mixed.example:3478"], "credential": "c"}
             ])
         );
     }
