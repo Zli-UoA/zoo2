@@ -109,7 +109,7 @@ fun ReactionEmoji(
         if (account == null) Text(value, modifier) else Avatar(account, modifier, size)
         return
     }
-    val remote = Regex("^apub:([a-f0-9]{64}):(:[A-Za-z0-9_+-]+:)$").matchEntire(value)
+    val remote = Regex("^apub:([a-f0-9]{64}):(:[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:)$").matchEntire(value)
     if (remote != null) {
         ActivityPubEmoji(LocalJoinedEmojis.current?.find { it.text("reaction_key") == value } ?: obj("image_id" to remote.groupValues[1], "name" to remote.groupValues[2]), size, modifier)
         return

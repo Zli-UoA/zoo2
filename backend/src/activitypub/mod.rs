@@ -1,7 +1,7 @@
 //! Zoo federation: durable delivery, signed inboxes, local channel-linked posts.
 pub(crate) mod channel_reactions;
 pub(crate) mod client_ip;
-mod emoji;
+pub(crate) mod emoji;
 pub(crate) mod emoji_cache;
 mod inbox;
 pub(crate) mod interactions;
@@ -183,28 +183,7 @@ async fn decorate_workspace_posts(
     let options = emoji::workspace_options(tx).await?;
     for post in posts.iter_mut() {
         let content = string(post, "content")?;
-        let mut emojis = vec![];
-        for emoji in &options {
-            if content.contains(string(emoji, "name")?) {
-                emojis.push(emoji.clone());
-            }
-            if let Some(aliases) = emoji["aliases"].as_array() {
-                for alias in aliases.iter().filter_map(Value::as_str) {
-                    if !alias.bytes().all(|c| {
-                        c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-')
-                    }) {
-                        continue;
-                    }
-                    let name = format!(":{alias}:");
-                    if content.contains(&name) {
-                        let mut tag = emoji.clone();
-                        tag["name"] = json!(name);
-                        emojis.push(tag);
-                    }
-                }
-            }
-        }
-        post["emojis"] = json!(emojis);
+        post["emojis"] = json!(emoji::workspace_emojis_in_text(&options, content));
     }
     if posts.iter().any(|post| post["channel_id"].is_string()) {
         crate::routes::home_images::decorate(tx, posts).await?;

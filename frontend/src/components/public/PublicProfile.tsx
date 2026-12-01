@@ -14,6 +14,7 @@ export interface PublicProfileData {
     actor_id: string;
     url: string;
     avatar_url?: string | null;
+    emojis?: import("../home/ActivityPubEmoji").CustomEmoji[];
   };
   posts: {
     id: string;

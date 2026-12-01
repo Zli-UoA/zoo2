@@ -3,8 +3,10 @@ package zoo
 /** Tokens retain their source bodies so nested styles can be rendered in the same paragraph. */
 data class Inline(val value: String, val kind: String = "text", val url: String? = null)
 
+internal const val activityPubShortcodePattern = ":[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:"
+
 private val atoms = Regex(
-    "https?://[^\\s<>]+|:@[A-Za-z0-9._-]+:|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?|#[^\\s#.,!?:;<>]+|:[a-zA-Z0-9_+-]+:"
+    "https?://[^\\s<>]+|:@[A-Za-z0-9._-]+:|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?|#[^\\s#.,!?:;<>]+|$activityPubShortcodePattern"
 )
 private val functionHeader = Regex("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_=,+.\\-]+)?[ \\t\\n]")
 private val formats = listOf(

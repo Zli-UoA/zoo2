@@ -78,7 +78,7 @@ fun ActivityPubText(
     val parts = mutableMapOf<String, Row>()
     val annotated = buildAnnotatedString {
         var cursor = 0
-        Regex(":[A-Za-z0-9_+\\-]+:").findAll(text).forEach { match ->
+        Regex(activityPubShortcodePattern).findAll(text).forEach { match ->
             append(fontText(text.substring(cursor, match.range.first), fonts, style.fontWeight))
             val emoji = emojis.find { it.text("name") == match.value }
             if (

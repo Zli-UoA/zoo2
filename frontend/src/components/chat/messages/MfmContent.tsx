@@ -398,7 +398,7 @@ export function MfmContent({ content, ...options }: MfmContentProps) {
         : undefined,
   };
   const blocks = useMemo(
-    () => messageBlocks(accountEmojiNodes(parse(content, { nestLimit: 20 }))),
+    () => messageBlocks(customEmojiNodes(parse(content, { nestLimit: 20 }))),
     [content],
   );
   return (
@@ -420,11 +420,11 @@ export function MfmContent({ content, ...options }: MfmContentProps) {
   );
 }
 
-/** mfm-js parses :@name: as text + mention + text. Preserve protected subtrees. */
-function accountEmojiNodes(input: MfmNode[]): MfmNode[] {
+/** Recover shortcode forms that mfm-js leaves as text or as a mention. */
+function customEmojiNodes(input: MfmNode[]): MfmNode[] {
   const nodes = input.map((node) => {
     if ("children" in node && !["plain", "link"].includes(node.type))
-      return { ...node, children: accountEmojiNodes(node.children ?? []) } as MfmNode;
+      return { ...node, children: customEmojiNodes(node.children ?? []) } as MfmNode;
     return node;
   });
   const out: MfmNode[] = [];
@@ -443,6 +443,14 @@ function accountEmojiNodes(input: MfmNode[]): MfmNode[] {
       out[out.length - 1] = { type: "text", props: { text: previous.props.text.slice(0, -1) } };
       out.push({ type: "emojiCode", props: { name: `@${node.props.username}` } });
       nodes[i + 1] = { type: "text", props: { text: next.props.text.slice(1) } };
+    } else if (node.type === "text") {
+      const parts = node.props.text.split(/(:[A-Za-z0-9_+-]+@[A-Za-z0-9.-]+:)/g);
+      // Keep the last text node available for the account-emoji boundary check.
+      parts.forEach((part, index) => {
+        out.push(index % 2 === 1
+          ? { type: "emojiCode", props: { name: part.slice(1, -1) } }
+          : { type: "text", props: { text: part } });
+      });
     } else out.push(node);
   }
   return out;

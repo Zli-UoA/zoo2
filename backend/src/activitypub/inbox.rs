@@ -165,7 +165,8 @@ pub(super) async fn receive_verified(
             one(&mut tx,"SELECT '{}'::text FROM home_posts p WHERE p.id=$1 AND p.user_id=$2 AND p.apub AND p.deleted_at IS NULL AND (p.visibility IN ('public','unlisted') OR p.reply_actor=$3 OR EXISTS(SELECT 1 FROM apub_follows WHERE user_id=$2 AND actor_id=$3 AND direction='incoming' AND accepted))", &[post,user,actor_id]).await?;
             let undone=query(&mut tx,"SELECT '{}'::text FROM apub_undone_activities WHERE activity_id=$1 AND actor_id=$2 AND user_id=$3", &[id,actor_id,user]).await?;
             if undone.is_empty() {
-                let (reaction, reaction_emoji) = emoji::reaction(activity)?;
+                let (reaction, reaction_emoji) =
+                    emoji::received_reaction(&mut tx, post, activity).await?;
                 if let Some(e) = &reaction_emoji {
                     emoji::remember(&mut tx, std::slice::from_ref(e)).await?;
                 }

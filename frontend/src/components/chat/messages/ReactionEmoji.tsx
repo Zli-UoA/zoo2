@@ -36,7 +36,7 @@ export function ReactionEmoji({
     );
   const label = kitchenLabel(emoji);
   const kitchen = kitchenParts(emoji);
-  const remote = /^apub:([a-f0-9]{64}):(:[A-Za-z0-9_+-]+:)$/.exec(emoji);
+  const remote = /^apub:([a-f0-9]{64}):(:[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:)$/.exec(emoji);
   if (remote)
     return (
       <span style={{ fontSize: size, height: size }} className="inline-flex shrink-0">

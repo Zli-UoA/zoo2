@@ -308,6 +308,43 @@ fn misskey_tags_keep_shortcodes_and_reject_unsafe_or_invalid_image_metadata() {
 }
 
 #[test]
+fn qualified_emoji_reactions_keep_the_matching_tag() {
+    let name = ":blobcat@emoji.example:";
+    let qualified =
+        json!({"type":"Emoji","name":name,"icon":[{"url":"https://cdn.example/qualified.png"}]});
+    let bare =
+        json!({"type":"Emoji","name":"blobcat","icon":{"url":"https://cdn.example/bare.png"}});
+    let (reaction, descriptor) = emoji::reaction(&json!({
+        "_misskey_reaction":name, "tag":[bare, qualified]
+    }))
+    .unwrap();
+    assert_eq!(reaction, name);
+    let descriptor = descriptor.unwrap();
+    assert_eq!(descriptor["url"], "https://cdn.example/qualified.png");
+    let image_id = descriptor["image_id"].as_str().unwrap();
+    let key = emoji::channel_reaction_key(image_id, &reaction).unwrap();
+    assert_eq!(emoji::channel_reaction_parts(&key), Some((image_id, name)));
+
+    let (reaction, _) = emoji::reaction(&json!({
+        "_misskey_reaction":":blobcat@.:", "tag":bare
+    }))
+    .unwrap();
+    assert_eq!(reaction, ":blobcat:");
+    assert!(
+        emoji::reaction(&json!({
+            "_misskey_reaction":name, "tag": [bare, {
+                "type":"Emoji", "name":":blobcat:", "icon":{"url":"https://cdn.example/another.png"}
+            }]
+        }))
+        .is_err()
+    );
+    assert_eq!(
+        emoji::unqualified_reaction_name(name).as_deref(),
+        Some(":blobcat:")
+    );
+}
+
+#[test]
 fn public_announces_never_trust_third_party_identity_or_private_note_audiences() {
     let object = "https://peer.example/notes/original";
     let valid = json!({"id":object,"type":"Note","attributedTo":"https://peer.example/users/author","content":"Public original","to":[PUBLIC],"published":"2026-01-01T00:00:00Z","updated":"2026-01-02T00:00:00Z"});

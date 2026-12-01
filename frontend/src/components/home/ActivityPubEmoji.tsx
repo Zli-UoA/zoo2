@@ -1,7 +1,7 @@
 import { MfmContent } from "../chat/messages/MfmContent";
 import { useState } from "react";
-import { useCollections } from "../../lib/electric/collections-context";
-import { joinUrl } from "../../lib/config";
+import { useOptionalCollections } from "../../lib/electric/collections-context";
+import { joinUrl, resolvePublicConfig } from "../../lib/config";
 import { emojiImageStyle } from "../../lib/emoji/dimensions";
 export interface CustomEmoji {
   width?: number | null;
@@ -23,16 +23,16 @@ export function ActivityPubEmoji({
   className?: string;
   size?: string | number;
 }) {
-  const { config } = useCollections();
+  const apiBaseUrl = useOptionalCollections()?.config.apiBaseUrl ?? resolvePublicConfig().apiBaseUrl;
   const [failed, setFailed] = useState<string | null>(null);
   const style = { ...emojiImageStyle(emoji, size), maxWidth: "8em" };
   const local = emoji.local && (/^https?:\/\//.test(emoji.url) || /^\/(?!\/)/.test(emoji.url));
   if (!local && !/^[a-f0-9]{64}$/.test(emoji.image_id)) return <span>{emoji.name}</span>;
   const src = local
     ? emoji.url.startsWith("/")
-      ? joinUrl(config.apiBaseUrl, emoji.url)
+      ? joinUrl(apiBaseUrl, emoji.url)
       : emoji.url
-    : joinUrl(config.apiBaseUrl, `/api/activitypub/emoji-images/${emoji.image_id}`);
+    : joinUrl(apiBaseUrl, `/api/activitypub/emoji-images/${emoji.image_id}`);
   return (
     <span
       className={`inline-block ${className}`}
@@ -77,7 +77,7 @@ export function ActivityPubContent({ text, emojis }: { text: string; emojis?: Cu
 export function ActivityPubText({ text, emojis = [] }: { text: string; emojis?: CustomEmoji[] }) {
   return (
     <>
-      {text.split(/(:[A-Za-z0-9_+-]+:)/g).map((part, index) => {
+      {text.split(/(:[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:)/g).map((part, index) => {
         const emoji = emojis.find((e) => e.name === part);
         return emoji ? <ActivityPubEmoji key={`${index}:${emoji.image_id}`} emoji={emoji} /> : part;
       })}

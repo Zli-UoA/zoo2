@@ -133,23 +133,67 @@ fn valid_blurhash(hash: &str) -> bool {
     size <= 80 && bytes.len() == 4 + 2 * (size % 9 + 1) * (size / 9 + 1)
 }
 
+fn shortcode(value: &str) -> Option<(&str, Option<&str>)> {
+    static NAME: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"^:([A-Za-z0-9_+\-]{1,100})(?:@([A-Za-z0-9.\-]{1,253}))?:$").unwrap()
+    });
+    let captures = NAME.captures(value)?;
+    Some((
+        captures.get(1)?.as_str(),
+        captures.get(2).map(|m| m.as_str()),
+    ))
+}
+
+pub(super) fn unqualified_reaction_name(name: &str) -> Option<String> {
+    let (bare, host) = shortcode(name)?;
+    host.map(|_| format!(":{bare}:"))
+}
+
+pub(super) fn channel_reaction_key(image_id: &str, name: &str) -> Option<String> {
+    (shortcode(name).is_some()
+        && image_id.len() == 64
+        && image_id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    .then(|| format!("apub:{image_id}:{name}"))
+}
+
+pub(crate) fn channel_reaction_parts(value: &str) -> Option<(&str, &str)> {
+    let (image_id, name) = value.strip_prefix("apub:")?.split_once(':')?;
+    channel_reaction_key(image_id, name)?;
+    Some((image_id, name))
+}
+
 pub(super) fn tags(value: &Value) -> Vec<Value> {
-    static NAME: std::sync::LazyLock<regex::Regex> =
-        std::sync::LazyLock::new(|| regex::Regex::new(r"^:[A-Za-z0-9_+\-]{1,100}:$").unwrap());
-    let values: Vec<&Value> = match value {
-        Value::Array(v) => v.iter().collect(),
-        Value::Object(_) => vec![value],
-        _ => vec![],
+    let values: &[Value] = match value {
+        Value::Array(v) => v,
+        Value::Object(_) => std::slice::from_ref(value),
+        _ => &[],
     };
-    values.into_iter().take(128).filter_map(|tag|{
-        if tag["type"]!="Emoji"{return None;}
-        let name=tag["name"].as_str()?;
-        if !NAME.is_match(name){return None;}
-        let url=tag["icon"]["url"].as_str()?;
-        if !https(url){return None;}
-        let image_id=openssl::sha::sha256(url.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>();
-        Some(json!({"name":name,"url":url,"id":tag["id"].as_str().filter(|v|https(v)),"image_id":image_id,"width":tag["icon"]["width"].as_u64().filter(|v| *v>0 && *v<=65535),"height":tag["icon"]["height"].as_u64().filter(|v| *v>0 && *v<=65535)}))
-    }).collect()
+    values
+        .iter()
+        .take(128)
+        .filter_map(|tag| {
+            if tag["type"] != "Emoji" {
+                return None;
+            }
+            let name = tag["name"].as_str()?;
+            let name = if name.starts_with(':') || name.ends_with(':') {
+                name.to_owned()
+            } else {
+                format!(":{name}:")
+            };
+            shortcode(&name)?;
+            let mut descriptor = avatar(&tag["icon"])?;
+            descriptor["name"] = json!(name);
+            descriptor["id"] = json!(tag["id"].as_str().filter(|v| https(v)));
+            for key in ["width", "height"] {
+                descriptor[key] =
+                    json!(tag["icon"][key].as_u64().filter(|v| *v > 0 && *v <= 65535));
+            }
+            Some(descriptor)
+        })
+        .collect()
 }
 pub(super) async fn remember(
     tx: &mut toasty::Transaction<'_>,
@@ -188,21 +232,69 @@ pub(super) fn reaction(activity: &Value) -> Result<(String, Option<Value>), AppE
         return Ok(("❤️".into(), None));
     }
     if value.starts_with(':') {
-        let bare = value.trim_matches(':').split('@').next().unwrap_or("");
-        let name = format!(":{bare}:");
-        let tag = tags(&activity["tag"])
-            .into_iter()
-            .find(|e| e["name"] == name)
-            .ok_or_else(|| {
-                AppError::BadRequest("Custom reaction requires a valid Emoji tag".into())
-            })?;
-        Ok((name, Some(tag)))
+        let invalid_tag =
+            || AppError::BadRequest("Custom reaction requires a valid Emoji tag".into());
+        let (bare, host) = shortcode(value).ok_or_else(invalid_tag)?;
+        let tags = tags(&activity["tag"]);
+        let bare_name = format!(":{bare}:");
+        let mut matches = tags.iter().filter(|tag| tag["name"] == bare_name);
+        let tag = tags
+            .iter()
+            .find(|tag| tag["name"] == value)
+            .or_else(|| {
+                host?;
+                let first = matches.next()?;
+                // Misskey can qualify the Like while sending the unqualified name in its tag.
+                matches
+                    .all(|other| other["image_id"] == first["image_id"])
+                    .then_some(first)
+            })
+            .ok_or_else(invalid_tag)?;
+        Ok((string(tag, "name")?.to_owned(), Some(tag.clone())))
     } else if value.chars().count() <= 32 && emojis::get(value).is_some() {
         Ok((emojis::get(value).unwrap().as_str().to_owned(), None))
     } else {
         Err(AppError::BadRequest("Invalid emoji reaction".into()))
     }
 }
+// A relay may send a qualified Like without a tag. Reuse an emoji already
+// received on this post when its ActivityPub ID identifies that same instance.
+pub(super) async fn received_reaction(
+    tx: &mut toasty::Transaction<'_>,
+    post_id: &str,
+    activity: &Value,
+) -> Result<(String, Option<Value>), AppError> {
+    let result = reaction(activity);
+    if result.is_ok() || !matches!(&activity["tag"], Value::Null) && activity["tag"] != json!([]) {
+        return result;
+    }
+    let value = activity["_misskey_reaction"]
+        .as_str()
+        .or_else(|| activity["content"].as_str());
+    let Some((bare, Some(host))) = value
+        .and_then(shortcode)
+        .filter(|(_, host)| *host != Some("."))
+    else {
+        return result;
+    };
+    let bare_name = format!(":{bare}:");
+    let options = received_options(tx, post_id).await?;
+    let mut matches = options.into_iter().filter(|e| {
+        (e["name"] == bare_name || e["name"].as_str() == value)
+            && e["id"]
+                .as_str()
+                .and_then(|id| reqwest::Url::parse(id).ok())
+                .and_then(|id| id.host_str().map(str::to_owned))
+                .is_some_and(|origin| origin.eq_ignore_ascii_case(host))
+    });
+    if let Some(first) = matches.next()
+        && matches.all(|other| other["image_id"] == first["image_id"])
+    {
+        return Ok((string(&first, "name")?.to_owned(), Some(first)));
+    }
+    result
+}
+
 pub(super) fn as_tag(value: &Value) -> Value {
     json!({"id":value["id"],"type":"Emoji","name":value["name"],"icon":{"type":"Image","url":value["url"],"width":value["width"],"height":value["height"]}})
 }
@@ -215,18 +307,16 @@ async fn options(
     user: AuthUser,
     Query(input): Query<Options>,
 ) -> Result<Json<Value>, AppError> {
-    let target = interactions::target(&state, &user, &input.post_id).await?;
+    interactions::target(&state, &user, &input.post_id).await?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let mut values = workspace_options(&mut tx).await?;
-    if target["channel_id"].is_null() {
-        for descriptor in received_options(&mut tx, &input.post_id).await? {
-            if !values
-                .iter()
-                .any(|e| e["image_id"] == descriptor["image_id"] && e["name"] == descriptor["name"])
-            {
-                values.push(descriptor);
-            }
+    for descriptor in received_options(&mut tx, &input.post_id).await? {
+        if !values
+            .iter()
+            .any(|e| e["image_id"] == descriptor["image_id"] && e["name"] == descriptor["name"])
+        {
+            values.push(descriptor);
         }
     }
     Ok(Json(json!({"software":"zoo","emojis":values})))
@@ -238,6 +328,34 @@ pub(super) async fn received_options(
     post_id: &str,
 ) -> Result<Vec<Value>, AppError> {
     query(tx, "SELECT e::text FROM apub_remote_posts p CROSS JOIN LATERAL jsonb_array_elements(p.emojis) e WHERE p.id=$1 UNION SELECT emoji::text FROM apub_reactions WHERE post_id=$1 AND emoji IS NOT NULL", &[post_id]).await
+}
+
+pub(super) fn workspace_emojis_in_text(options: &[Value], text: &str) -> Vec<Value> {
+    let mut emojis = vec![];
+    for emoji in options {
+        if emoji["name"]
+            .as_str()
+            .is_some_and(|name| text.contains(name))
+        {
+            emojis.push(emoji.clone());
+        }
+        if let Some(aliases) = emoji["aliases"].as_array() {
+            for alias in aliases.iter().filter_map(Value::as_str) {
+                if !alias.bytes().all(|c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-')
+                }) {
+                    continue;
+                }
+                let name = format!(":{alias}:");
+                if text.contains(&name) {
+                    let mut tag = emoji.clone();
+                    tag["name"] = json!(name);
+                    emojis.push(tag);
+                }
+            }
+        }
+    }
+    emojis
 }
 
 pub(crate) async fn workspace_options(

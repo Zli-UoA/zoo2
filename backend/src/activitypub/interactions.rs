@@ -106,7 +106,8 @@ async fn like(
 ) -> Result<Json<Value>, AppError> {
     let target = target(&state, &user, &body.post_id).await?;
     if target["channel_id"].is_string() {
-        let reaction = body.reaction.as_deref().unwrap_or("❤️");
+        let mut reaction = body.reaction.as_deref().unwrap_or("❤️").to_owned();
+        let mut remote_emoji = false;
         if reaction.starts_with(':')
             && let Some(image) = &body.emoji_id
         {
@@ -122,19 +123,27 @@ async fn like(
                                 .any(|a| a.as_str() == Some(reaction.trim_matches(':')))
                         }))
             }) {
-                return Err(AppError::BadRequest(
-                    "Unknown or unavailable custom emoji".into(),
-                ));
+                let received = emoji::received_options(&mut tx, &body.post_id).await?;
+                reaction = received
+                    .iter()
+                    .any(|e| e["image_id"] == image.as_str() && e["name"] == reaction)
+                    .then(|| emoji::channel_reaction_key(image, &reaction))
+                    .flatten()
+                    .ok_or_else(|| {
+                        AppError::BadRequest("Unknown or unavailable custom emoji".into())
+                    })?;
+                remote_emoji = true;
             }
         }
-        let _ = crate::routes::messages::add_reaction(
+        let _ = crate::routes::messages::add_reaction_with_validated_remote_emoji(
             State(state),
             user,
             axum::extract::Path(body.post_id),
-            Json(crate::routes::messages::AddReactionRequest {
+            crate::routes::messages::AddReactionRequest {
                 id: None,
-                emoji: reaction.to_owned(),
-            }),
+                emoji: reaction,
+            },
+            remote_emoji,
         )
         .await?;
         return Ok(Json(json!({"ok":true})));
@@ -209,7 +218,13 @@ async fn like(
     };
     let mut activity = json!({"@context":[CONTEXT,{"Emoji":"http://joinmastodon.org/ns#Emoji","_misskey_reaction":"https://misskey-hub.net/ns#_misskey_reaction"}],"id":id,"type":"Like","actor":actor,"object":body.post_id,"content":normalized,"_misskey_reaction":normalized,"to":[target["author"]]});
     if let Some(e) = &selected {
-        activity["tag"] = json!([emoji::as_tag(e)]);
+        let mut tag = emoji::as_tag(e);
+        if let Some(name) = emoji::unqualified_reaction_name(&normalized) {
+            activity["content"] = json!(name);
+            activity["_misskey_reaction"] = json!(name);
+            tag["name"] = json!(name);
+        }
+        activity["tag"] = json!([tag]);
     }
     toasty::sql::statement("INSERT INTO apub_reactions(post_id,actor_id,user_id,activity_id,activity_json,reaction,emoji) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)").bind(body.post_id.as_str()).bind(actor).bind(user.id.as_str()).bind(id.as_str()).bind(activity.to_string()).bind(normalized.as_str()).bind(json!(selected).to_string()).exec(&mut tx).await?;
     if remote {
@@ -251,7 +266,18 @@ async fn unlike(
     .await?;
     if !linked.is_empty() {
         let reactions = if let Some(reaction) = &body.reaction {
-            vec![json!({"emoji":reaction})]
+            let key = if let Some(image_id) = body.emoji_id.as_deref()
+                && let Some(key) = emoji::channel_reaction_key(image_id, reaction)
+                && !emoji::workspace_options(&mut tx)
+                    .await?
+                    .iter()
+                    .any(|e| e["image_id"] == image_id && e["name"] == reaction.as_str())
+            {
+                key
+            } else {
+                reaction.clone()
+            };
+            vec![json!({"emoji":key})]
         } else {
             query(&mut tx,"SELECT json_build_object('emoji',emoji)::text FROM message_reactions WHERE message_id=$1 AND user_id=$2",&[&body.post_id,&user.id]).await?
         };

@@ -57,12 +57,36 @@ pub(crate) async fn decorate(
 ) -> Result<(), AppError> {
     let registered = emoji::workspace_options(tx).await?;
     for post in posts {
-        let linked = !post["channel_id"].is_null();
+        if post["apub"] == true && post["remote"] == false {
+            if let Some(name) = post["display_name"]
+                .as_str()
+                .filter(|name| name.contains(':'))
+            {
+                post["actor_emojis"] = json!(emoji::workspace_emojis_in_text(&registered, name));
+            }
+        }
+
         let Some(reactions) = post["reactions"].as_array_mut() else {
             continue;
         };
+        let remote: Vec<_> = reactions
+            .iter()
+            .filter_map(|r| r["emoji"].is_object().then(|| r["emoji"].clone()))
+            .collect();
         let mut merged: Vec<Value> = vec![];
         for mut reaction in std::mem::take(reactions) {
+            if let Some((image_id, name)) = reaction["reaction"]
+                .as_str()
+                .and_then(emoji::channel_reaction_parts)
+            {
+                let descriptor = remote
+                    .iter()
+                    .find(|e| e["image_id"] == image_id && e["name"] == name)
+                    .cloned()
+                    .unwrap_or_else(|| json!({"name":name,"image_id":image_id,"url":""}));
+                reaction["reaction"] = descriptor["name"].clone();
+                reaction["emoji"] = descriptor;
+            }
             if !reaction["emoji"].is_object()
                 && let Some(emoji) = registered.iter().find(|emoji| {
                     emoji["name"] == reaction["reaction"]
@@ -84,13 +108,6 @@ pub(crate) async fn decorate(
                 reaction["emoji"] = local.clone();
                 reaction["reaction"] = local["name"].clone();
             }
-            reaction["can_react"] = json!(
-                !linked
-                    || !reaction["emoji"].is_object()
-                    || registered
-                        .iter()
-                        .any(|e| e["image_id"] == reaction["emoji"]["image_id"])
-            );
             if let Some(existing) = merged.iter_mut().find(|r| {
                 r["reaction"] == reaction["reaction"]
                     && r["emoji"]["image_id"] == reaction["emoji"]["image_id"]

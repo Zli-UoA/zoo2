@@ -1381,10 +1381,25 @@ pub(crate) async fn add_reaction(
     Path(id): Path<String>,
     Json(payload): Json<AddReactionRequest>,
 ) -> Result<Json<ApiResponse<ReactionResponse>>, AppError> {
+    add_reaction_with_validated_remote_emoji(State(state), auth_user, Path(id), payload, false)
+        .await
+}
+
+pub(crate) async fn add_reaction_with_validated_remote_emoji(
+    State(state): State<AppState>,
+    auth_user: AuthUser,
+    Path(id): Path<String>,
+    payload: AddReactionRequest,
+    allow_remote: bool,
+) -> Result<Json<ApiResponse<ReactionResponse>>, AppError> {
     Uuid::parse_str(&id)
         .map_err(|_| AppError::BadRequest(format!("message id is not a valid UUID: {id}")))?;
 
-    let normalized_emoji = reaction_emoji(&state, &id, &payload.emoji, true).await?;
+    let normalized_emoji = if allow_remote && payload.emoji.starts_with("apub:") {
+        payload.emoji.clone()
+    } else {
+        reaction_emoji(&state, &id, &payload.emoji, true).await?
+    };
 
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
@@ -1669,6 +1684,9 @@ async fn reaction_emoji(
     input: &str,
     require_existing: bool,
 ) -> Result<String, AppError> {
+    if !require_existing && crate::activitypub::emoji::channel_reaction_parts(input).is_some() {
+        return Ok(input.to_owned());
+    }
     if crate::validation::account_shortcode_username(input).is_some() {
         return normalize_and_validate_emoji(input);
     }
