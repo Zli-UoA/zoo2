@@ -43,6 +43,23 @@ struct ReactionFlowLayoutTests {
 
 @Suite("Emoji Kitchen のスタンプ")
 struct ReactionEmojiTests {
+    @Test("本文のKitchen短縮名をリアクションと同じ識別値へ変換する", arguments: [
+        ":kitchen_1f431_1f600:", ":kitchen_01F600_1f431:"
+    ])
+    func bodyShortcode(_ value: String) {
+        #expect(ReactionEmoji.kitchenReaction(from: value) == "kitchen:1f431_1f600")
+    }
+
+    @Test("不正なKitchen短縮名を解決しない", arguments: [
+        ":kitchen_😀_🐱:", ":kitchen_1f600:", ":kitchen_1f600_1f431_extra:",
+        ":kitchen_110000_1f431:", ":kitchen_d800_1f431:", ":kitchen_1f600--fe0f_1f431:",
+        ":kitchen__1f431:", ":kitchen_1f600_1f431", "kitchen:1f600_1f431", ":smile:",
+        ":kitchen_https://example.com_1f431:", ":kitchen_" + String(repeating: "1", count: 256) + "_1f431:"
+    ])
+    func invalidBodyShortcode(_ value: String) {
+        #expect(ReactionEmoji.kitchenReaction(from: value) == nil)
+    }
+
     @Test("順序・表記・絵文字用の異体字セレクタが違っても同じ組み合わせにまとめる", arguments: [
         "kitchen:2764-fe0f_1f600", "kitchen:😀_❤️", "kitchen:002764_01F600"
     ])
