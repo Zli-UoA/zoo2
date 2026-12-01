@@ -74,8 +74,8 @@ TURN には Cloudflare Realtime TURN を使います（k8s にグローバル IP
 ### 配る一覧
 
 - **mesh の入室（`room_state` の `ice_servers`）**：`WEBRTC_ICE_SERVERS_JSON` の一覧をそのまま残し、TURN が有効で認証情報があれば、Cloudflare の STUN と TURN を後ろに足します。設定にすでにある URL は重ねません。TURN が無効なときや、認証情報がないときは、設定の一覧だけです。
-- **`GET /api/channels/{id}/call`**：入室していなくても読めるので、設定の一覧だけを返し、TURN は入れません。
-- **SIP**：`WEBRTC_ICE_SERVERS_JSON` だけを使い、TURN は使いません。
+- **`GET /api/channels/{id}/call`**：`WEBRTC_ICE_SERVERS_JSON` の一覧をそのまま返し、Cloudflare で発行した認証情報は足しません（入室していなくても読めるため）。設定の一覧に認証付きの TURN（SIP 用など）を入れていれば、その `username` と `credential` は、通話の状態を読める人なら入室前でも受け取れます。
+- **SIP**：`WEBRTC_ICE_SERVERS_JSON` の一覧（既定の `SIP_MEDIA_MODE=relay` で要る、設定済みの TURN を含む）だけを使い、Cloudflare で発行した認証情報は足しません（docs/sip.md）。
 
 ### 認証情報の作り方
 
@@ -83,7 +83,7 @@ TURN には Cloudflare Realtime TURN を使います（k8s にグローバル IP
 - 残りが 12 時間未満のものは配りません。期限が切れると、使っている中継は切れるためです（Cloudflare の仕様）。配れる 12 時間の半分（作ってから 6 時間）を過ぎたら、手持ちを配りながら裏で作り直します。
 - 作り直しは、別のタスクで同時に 1 つだけ進めます。同時に入室した人は、その結果を共有します。
 - **時間がかかるとき**：配れる手持ちがないときは、入室の処理は作り直しの終わりを 1.5 秒まで待ちます。間に合わなければ、TURN なしで入室を続けます。作り直しは取り消されずに裏で続き、終われば次の入室から TURN を配ります。
-- **失敗したとき**（Cloudflare がエラーを返す、応答が壊れているなど）：TURN なしで入室を続け、警告のログを出します。その後 30 秒は作り直しを試しません。
+- **失敗したとき**（Cloudflare がエラーを返す、応答が壊れているなど）：警告のログを出し、その後 30 秒は作り直しを試しません。配れる手持ち（残り 12 時間以上）があれば、それを配り続けます。なければ、設定の ICE 一覧だけで入室を続けます。
 - 応答のうち、ブラウザが塞ぐポート 53 の URL と、`username` と `credential` がそろっていない TURN の URL は除きます。TURN が 1 つも残らなければ、失敗として扱います。
 - 結果はメトリクス `zoo_call_turn_credentials_total{result="ok|error|timeout"}` に出ます。
 
