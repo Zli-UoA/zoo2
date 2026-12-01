@@ -185,7 +185,21 @@ internal fun ConnectedScreens(
         it.isNotBlank() && !focusFailed && rows.none { row -> row.text("id") == it && row.present("deleted_at") }
     }
     val focusRequest = focusMessage?.let { env.path.substringAfter('?') }
-    var focusCovered by remember(messageTable, focusRequest) { mutableStateOf(false) }
+    val mainPage = pageStates[PageScope.Main]
+    val cachedMainPage = if (messageTable == null) null else {
+        val cached by messageTable.cachedMainPage.collectAsState()
+        cached
+    }
+    val visiblePage = mainPage?.takeIf { it.loaded } ?: cachedMainPage
+    val cachedFocusCovered = mainPage?.loaded != true && focusMessage != null &&
+        rows.any { it.text("id") == focusMessage && it.text("parent_id").isEmpty() &&
+            pageCovers(cachedMainPage?.oldest, it.text("created_at"), focusMessage) }
+    val liveFocusCovered = focusMessage != null && rows.any { row ->
+        if (row.text("id") != focusMessage) return@any false
+        val parent = row.text("parent_id")
+        val scope = if (parent.isEmpty()) PageScope.Main else PageScope.Replies(parent)
+        pageCovers(pageStates[scope]?.oldest, row.text("created_at"), focusMessage)
+    }
     val history = messageTable?.messageHistory?.collectAsState()?.value
     val unreadWindow = history?.takeIf { it.isUnread }
     var unreadWindowVisit by remember(messageTable, env.path) { mutableStateOf<String?>(null) }
@@ -227,14 +241,27 @@ internal fun ConnectedScreens(
     }
     val threadFromUnreadWindow = unreadWindowVisit != null && session.thread != null
     val missingThreadParent = historicalThreadParent?.takeIf { rows.none { it.text("id") == session.thread } }
+    val historyRows = viewingHistory?.let { window ->
+        val last = window.rows.lastOrNull()
+        if (window.hasNewer || last == null) window.rows else {
+            val parentId = (window.scope as? PageScope.Replies)?.rootId.orEmpty()
+            val lastTime = last.text("created_at")
+            val lastId = last.text("id")
+            window.rows + rows.asSequence().filter { row ->
+                val time = row.text("created_at")
+                row.text("parent_id") == parentId && !row.present("deleted_at") &&
+                    (time > lastTime || (time == lastTime && row.text("id") > lastId))
+            }.sortedWith(compareBy({ it.text("created_at") }, { it.text("id") })).toList()
+        }
+    }.orEmpty()
     val displayedRows = if (viewingHistory != null) {
         when (val scope = viewingHistory.scope) {
-            PageScope.Main -> viewingHistory.rows
-            is PageScope.Replies -> rows.filter { it.text("id") == scope.rootId } + viewingHistory.rows
+            PageScope.Main -> historyRows
+            is PageScope.Replies -> rows.filter { it.text("id") == scope.rootId } + historyRows
         }
     } else if (missingThreadParent != null) {
         rows + missingThreadParent
-    } else if (focusMessage != null && env.online && !focusCovered && session.thread != focusMessage) {
+    } else if (focusMessage != null && env.online && !liveFocusCovered && !cachedFocusCovered && session.thread != focusMessage) {
         rows.filterNot { it.text("id") == focusMessage }
     } else rows
     LaunchedEffect(unreadWindow, viewingUnreadWindow) {
@@ -310,12 +337,6 @@ internal fun ConnectedScreens(
     val route = env.path.substringBefore('?')
     val emptyGeneration = remember { MutableStateFlow(0) }
     val generation by (messageTable?.pageGeneration ?: emptyGeneration).collectAsState()
-    val mainPage = pageStates[PageScope.Main]
-    val cachedMainPage = if (messageTable == null) null else {
-        val cached by messageTable.cachedMainPage.collectAsState()
-        cached
-    }
-    val visiblePage = mainPage?.takeIf { it.loaded } ?: cachedMainPage
     val firstUnreadInWindow = remember(ordered, mainOldest, readBoundary, session.config.userId) {
         if (readBoundary == null) null else ordered.firstOrNull {
             it.text("parent_id").isEmpty() && it.text("user_id") != session.config.userId &&
@@ -405,32 +426,36 @@ internal fun ConnectedScreens(
     }
     // Use the live feed when it already covers the target. Otherwise open a
     // contiguous range there, without fetching the pages between it and the latest.
-    LaunchedEffect(messageTable, focusRequest, env.online, env.visible, generation) {
+    LaunchedEffect(messageTable, focusRequest, env.online, env.visible, generation, cachedFocusCovered) {
         val table = messageTable ?: return@LaunchedEffect
         val target = focusMessage ?: return@LaunchedEffect
-        if (!env.online || !env.visible || focusWindow != null) return@LaunchedEffect
-        focusCovered = false
-        val opened = kotlinx.coroutines.withTimeoutOrNull(30_000) {
-            var found = table.rows.value.any { it.text("id") == target }
-            var tries = 0
-            while (!found && tries < MAX_FOCUS_FAILURES) {
-                found = table.loadAround(target)
-                if (!found && ++tries < MAX_FOCUS_FAILURES) delay(500L * tries)
+        if (!env.online || !env.visible || focusWindow != null || cachedFocusCovered) return@LaunchedEffect
+        val opened = try {
+            kotlinx.coroutines.withTimeoutOrNull(30_000) {
+                var found = table.rows.value.any { it.text("id") == target }
+                var tries = 0
+                while (!found && tries < MAX_FOCUS_FAILURES) {
+                    found = table.loadAround(target)
+                    if (!found && ++tries < MAX_FOCUS_FAILURES) delay(500L * tries)
+                }
+                if (!found) return@withTimeoutOrNull false
+                val row = table.rows.first { page -> page.any { it.text("id") == target } }
+                    .first { it.text("id") == target }
+                if (row.present("deleted_at")) return@withTimeoutOrNull false
+                val range = row.text("parent_id").takeIf { it.isNotEmpty() }?.let(PageScope::Replies) ?: PageScope.Main
+                val page = if (range is PageScope.Replies) {
+                    if (table.pageStates.value[range]?.loaded != true) table.loadOlder(range)
+                    table.pageStates.first { it[range]?.loading != true }[range]
+                } else table.pageStates.first { it[range]?.loaded == true }[range]
+                if (pageCovers(page?.oldest, row.text("created_at"), target)) {
+                    return@withTimeoutOrNull true
+                }
+                table.openMessageHistory(row) != null
             }
-            if (!found) return@withTimeoutOrNull false
-            val row = table.rows.first { page -> page.any { it.text("id") == target } }
-                .first { it.text("id") == target }
-            if (row.present("deleted_at")) return@withTimeoutOrNull false
-            val range = row.text("parent_id").takeIf { it.isNotEmpty() }?.let(PageScope::Replies) ?: PageScope.Main
-            val page = if (range is PageScope.Replies) {
-                if (table.pageStates.value[range]?.loaded != true) table.loadOlder(range)
-                table.pageStates.first { it[range]?.loading != true }[range]
-            } else table.pageStates.first { it[range]?.loaded == true }[range]
-            if (pageCovers(page?.oldest, row.text("created_at"), target)) {
-                focusCovered = true
-                return@withTimeoutOrNull true
-            }
-            table.openMessageHistory(row) != null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
         }
         if (opened != true) {
             focusFailed = true
