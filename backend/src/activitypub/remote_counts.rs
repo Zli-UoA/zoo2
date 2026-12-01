@@ -459,6 +459,13 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
         let remote_index = remote_groups.len();
         candidates.extend(reactions.iter().enumerate().filter_map(|(index, group)| {
             if group["reaction"] != name {
+                if matching_local_reaction
+                    && group["local_actor"] == true
+                    && emoji::forwarded_reaction_name(&group["emoji"]).as_deref()
+                        == Some(name.as_str())
+                {
+                    return Some((0, remote_index, index));
+                }
                 let same_image = image_id.is_some_and(|id| group["emoji"]["image_id"] == id);
                 return (qualified.as_deref() == group["reaction"].as_str() && same_image)
                     .then_some((0, remote_index, index));

@@ -232,7 +232,7 @@ async fn like(
     let mut activity = json!({"@context":[CONTEXT,{"Emoji":"http://joinmastodon.org/ns#Emoji","_misskey_reaction":"https://misskey-hub.net/ns#_misskey_reaction"}],"id":id,"type":"Like","actor":actor,"object":body.post_id,"content":normalized,"_misskey_reaction":normalized,"to":[target["author"]]});
     if let Some(e) = &selected {
         let mut tag = emoji::as_tag(e);
-        if let Some(name) = emoji::unqualified_reaction_name(&normalized) {
+        if remote && let Some(name) = emoji::forwarded_reaction_name(e) {
             activity["content"] = json!(name);
             activity["_misskey_reaction"] = json!(name);
             tag["name"] = json!(name);

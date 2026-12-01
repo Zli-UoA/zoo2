@@ -1411,6 +1411,17 @@ async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
         .0,
         StatusCode::OK
     );
+    let mut tx = f.db.transaction().await?;
+    let delivered = backend::apps::query(
+        &mut tx,
+        "SELECT payload FROM apub_deliveries WHERE user_id=$1 ORDER BY sequence DESC LIMIT 1",
+        &[&f.user],
+    )
+    .await?;
+    drop(tx);
+    let expected_wire_name = format!(":zoo_remote_{image_id}:");
+    assert_eq!(delivered[0]["_misskey_reaction"], expected_wire_name);
+    assert_eq!(delivered[0]["tag"][0]["name"], expected_wire_name);
     finish_protocol(&mut f).await
 }
 

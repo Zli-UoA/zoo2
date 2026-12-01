@@ -170,7 +170,7 @@ pub(super) async fn receive_verified(
             let undone=query(&mut tx,"SELECT '{}'::text FROM apub_undone_activities WHERE activity_id=$1 AND actor_id=$2 AND user_id=$3", &[id,actor_id,user]).await?;
             if undone.is_empty() {
                 let (reaction, reaction_emoji) =
-                    emoji::received_reaction(&mut tx, post, activity).await?;
+                    emoji::received_reaction(&mut tx, post, activity, actor_id).await?;
                 if let Some(e) = &reaction_emoji {
                     emoji::remember(&mut tx, std::slice::from_ref(e)).await?;
                 }

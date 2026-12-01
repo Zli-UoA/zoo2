@@ -339,8 +339,8 @@ fn qualified_emoji_reactions_keep_the_matching_tag() {
         .is_err()
     );
     assert_eq!(
-        emoji::unqualified_reaction_name(name).as_deref(),
-        Some(":blobcat:")
+        emoji::forwarded_reaction_name(&descriptor).as_deref(),
+        Some(format!(":zoo_remote_{image_id}:").as_str())
     );
 }
 

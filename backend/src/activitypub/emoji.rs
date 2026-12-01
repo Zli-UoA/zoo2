@@ -419,18 +419,23 @@ fn shortcode(value: &str) -> Option<(&str, Option<&str>)> {
     ))
 }
 
-pub(super) fn unqualified_reaction_name(name: &str) -> Option<String> {
-    let (bare, host) = shortcode(name)?;
-    host.map(|_| format!(":{bare}:"))
+// Misskey imports reaction Emoji tags into the sender's namespace. Reserve a
+// name longer than the workspace's 64-character limit for forwarded images.
+pub(super) fn forwarded_reaction_name(value: &Value) -> Option<String> {
+    let image_id = value["image_id"].as_str()?;
+    (value["local"] != true && valid_image_id(image_id)).then(|| format!(":zoo_remote_{image_id}:"))
+}
+
+fn valid_image_id(image_id: &str) -> bool {
+    image_id.len() == 64
+        && image_id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub(super) fn channel_reaction_key(image_id: &str, name: &str) -> Option<String> {
-    (shortcode(name).is_some()
-        && image_id.len() == 64
-        && image_id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    .then(|| format!("apub:{image_id}:{name}"))
+    (shortcode(name).is_some() && valid_image_id(image_id))
+        .then(|| format!("apub:{image_id}:{name}"))
 }
 
 pub(crate) fn channel_reaction_parts(value: &str) -> Option<(&str, &str)> {
@@ -546,14 +551,37 @@ pub(super) async fn received_reaction(
     tx: &mut toasty::Transaction<'_>,
     post_id: &str,
     activity: &Value,
+    sender: &str,
 ) -> Result<(String, Option<Value>), AppError> {
-    let result = reaction(activity);
-    if result.is_ok() || !matches!(&activity["tag"], Value::Null) && activity["tag"] != json!([]) {
-        return result;
-    }
     let value = activity["_misskey_reaction"]
         .as_str()
         .or_else(|| activity["content"].as_str());
+    let result = reaction(activity);
+    if let Ok((_, Some(tag))) = &result
+        && let Some((_, Some(host))) = value.and_then(shortcode)
+    {
+        let sender = reqwest::Url::parse(sender).ok();
+        let tag_id = tag["id"]
+            .as_str()
+            .and_then(|id| reqwest::Url::parse(id).ok());
+        let sender_host = sender.as_ref().and_then(reqwest::Url::host_str);
+        let claimed_host = if host == "." { sender_host } else { Some(host) };
+        let actual_host = tag_id
+            .as_ref()
+            .and_then(reqwest::Url::host_str)
+            .or(sender_host);
+        if !claimed_host
+            .zip(actual_host)
+            .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+        {
+            return Err(AppError::BadRequest(
+                "Reaction emoji instance does not match its tag".into(),
+            ));
+        }
+    }
+    if result.is_ok() || !matches!(&activity["tag"], Value::Null) && activity["tag"] != json!([]) {
+        return result;
+    }
     let Some((bare, Some(host))) = value
         .and_then(shortcode)
         .filter(|(_, host)| *host != Some("."))
