@@ -715,13 +715,17 @@ internal fun ConnectedScreens(
     VerificationHost(session, platform)
     if (call == null && state.overlay == "app-update") {
         pageState.SaveableStateProvider("app-update") {
-            zoo.android.update.UpdateSettings(androidx.compose.ui.platform.LocalContext.current, env.dark, env.locale, ::back,
-                state::navigateTab)
+            SessionTranslation(session) {
+                zoo.android.update.UpdateSettings(androidx.compose.ui.platform.LocalContext.current, env.dark, env.locale, ::back,
+                    state::navigateTab)
+            }
         }
         return
     }
     if (call == null && state.overlay == "encryption" && platform.e2ee != null) {
-        pageState.SaveableStateProvider("encryption") { EncryptionRoute(session, platform, ::back, state::navigateTab) }
+        pageState.SaveableStateProvider("encryption") {
+            SessionTranslation(session) { EncryptionRoute(session, platform, ::back, state::navigateTab) }
+        }
         return
     }
     val profile = state.profile
@@ -1126,7 +1130,9 @@ internal fun ConnectedScreens(
         }
         Box(Modifier.weight(1f)) {
             if (!showFullCall && (state.overlay == "sip" || (state.overlay == null && sipRoute))) {
-                pageState.SaveableStateProvider("sip") { SipRoute(session, phone, users, ::back, state::navigateTab) }
+                pageState.SaveableStateProvider("sip") {
+                    SessionTranslation(session) { SipRoute(session, phone, users, ::back, state::navigateTab) }
+                }
             } else {
                 CompositionLocalProvider(
                     LocalTimelineImage provides remember(session) { { media -> timelineImage(session, media) } },
@@ -1412,4 +1418,13 @@ internal fun postParentTab(route: String, searching: Boolean, inChannel: Boolean
     route == "/home" -> TopPage.Home
     inChannel || route == "/" || route.startsWith("/channels") -> TopPage.Channels
     else -> TopPage.Home
+}
+
+/**
+ * 表示言語の辞書を、共通部品（ナビゲーションレールのタブ名など）へ渡す。設定の子画面（SIP・暗号化・アプリの更新）は
+ * 会話などを包む `CompositionLocalProvider` の外で描くので、これで同じ翻訳を渡す。
+ */
+@Composable
+internal fun SessionTranslation(session: Session, content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }, content = content)
 }

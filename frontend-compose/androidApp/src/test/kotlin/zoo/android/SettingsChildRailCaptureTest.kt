@@ -104,6 +104,46 @@ class SettingsChildRailCaptureTest {
         }
     }
 
+    /** 英語の表示でも、レールのタブ名を表示言語にする（会話などを包む翻訳の外で描く子画面にも渡す）。 */
+    @Test
+    @Config(qualifiers = "en-w840dp-h900dp-xhdpi")
+    fun settingsChildPagesTranslateTheRailLabels() {
+        val http = HttpClient(MockEngine { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) })
+        val scope = CoroutineScope(SupervisorJob())
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE).edit().putString("locale", "en").commit()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
+            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        platform.online(false)
+        assertEquals("en", platform.env.locale)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        try {
+            fun assertEnglishRail(nodes: List<SemanticsNode>) {
+                assertEquals(true, railItem(nodes, "Settings")?.config?.getOrNull(SemanticsProperties.Selected))
+                assertNotNull(railItem(nodes, "Home"))
+                assertNull(railItem(nodes, "ホーム"))
+                assertNull(railItem(nodes, "設定"))
+            }
+            assertEnglishRail(render("settings-sip-tablet-rail-en-light") {
+                SessionTranslation(session) { SipRoute(session, phone.controller, emptyList(), {}) {} }
+            })
+            assertEnglishRail(render("settings-app-update-tablet-rail-en-light") {
+                SessionTranslation(session) {
+                    zoo.android.update.UpdateSettings(androidx.compose.ui.platform.LocalContext.current, false, "en", {}) {}
+                }
+            })
+        } finally {
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
     @Test fun appUpdateKeepsTheRailWithSettingsSelected() {
         val navigated = mutableListOf<TopPage>()
         val nodes = render("settings-app-update-tablet-rail-light") {

@@ -277,6 +277,12 @@ class MainActivity : ComponentActivity() {
                 enableNotifications()
             }
         }
+        // 着信の通知で「応答」したときは、通話がつながってから会話へ移る。そのときも通知から移ったものとして扱う。
+        LaunchedEffect(current) {
+            val navigations = current?.phone?.notificationNavigations ?: return@LaunchedEffect
+            var seen = navigations.value
+            navigations.collect { if (it != seen) { seen = it; notificationNavigation++ } }
+        }
         LaunchedEffect(current, notificationIntent) {
             if (current != null) {
                 notificationIntent?.let { intent ->
