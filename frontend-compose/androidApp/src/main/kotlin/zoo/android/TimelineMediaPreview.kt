@@ -108,7 +108,6 @@ internal suspend fun timelineImage(
     if (publicUrl != null || thumbnailUrl != null) {
         if (media.useThumbnail) thumbnailUrl?.let { load(it) }?.let { return it }
         val original = publicUrl?.let { load(it) }
-            ?: media.url?.takeUnless { it == publicUrl }?.let { load(it) }
         if (original == null && onCached != null && !media.useThumbnail) {
             thumbnailUrl?.let { load(it) }?.let(onCached)
         }
