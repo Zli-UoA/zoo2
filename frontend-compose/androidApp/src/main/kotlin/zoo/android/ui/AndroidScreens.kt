@@ -25,6 +25,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -350,6 +351,7 @@ internal fun AndroidScreens(
     loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji> = { emptyList() },
     pageState: SaveableStateHolder = rememberSaveableStateHolder(),
     homeScroll: Pair<String, LazyListState>? = null,
+    homeHeader: CollapsingHeaderState? = null,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -383,7 +385,7 @@ internal fun AndroidScreens(
             pageState.SaveableStateProvider(visibleScreen.routeKey()) {
                 RenderAndroidScreen(visibleScreen, dark, foreground && visibleScreen == screen,
                     dispatch, language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
-                    showLoadingDetail && visibleScreen.routeKey() == waitingRoute, homeScroll, photo)
+                    showLoadingDetail && visibleScreen.routeKey() == waitingRoute, homeScroll, homeHeader, photo)
             }
         }
         if (interaction.reducedMotion) render(screen) else AnimatedContent(
@@ -446,6 +448,7 @@ private fun RenderAndroidScreen(
     loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji>,
     showLoadingDetail: Boolean,
     homeScroll: Pair<String, LazyListState>?,
+    homeHeader: CollapsingHeaderState?,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val top = when (screen) {
@@ -463,7 +466,7 @@ private fun RenderAndroidScreen(
     AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language,
         tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call) { colors ->
         when (screen) {
-            is AndroidScreen.Home -> HomePage(screen, colors, dispatch, scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState())
+            is AndroidScreen.Home -> HomePage(screen, colors, dispatch, scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(), headerState = homeHeader)
             is AndroidScreen.Channels -> ChannelPage(screen, colors, dispatch)
             is AndroidScreen.Notifications -> NotificationPage(screen.items, foreground, colors,
                 nextCursor = screen.nextCursor, loadAvatar = loadNotificationAvatar, loadReactions = loadNotificationReactions,
@@ -593,6 +596,17 @@ private fun RenderAndroidScreen(
 }
 
 @Composable
+internal fun LoginRequiredPage(colors: AndroidColors, actions: @Composable () -> Unit) {
+    PageHeader(androidLabel("common.login", "ログイン"), colors)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
+            verticalArrangement = Arrangement.Center) {
+            actions()
+        }
+    }
+}
+
+@Composable
 internal fun HomePage(
     screen: AndroidScreen.Home,
     colors: AndroidColors,
@@ -600,8 +614,9 @@ internal fun HomePage(
     readOnly: Boolean = false,
     sessionActions: (@Composable () -> Unit)? = null,
     scroll: LazyListState = rememberLazyListState(),
+    headerState: CollapsingHeaderState? = null,
 ) {
-    CollapsingHeader(forceVisible = screen.posts.isEmpty(), header = {
+    CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
         Column(Modifier.background(colors.background)) {
             PageHeader(androidLabel("home.title", "ホーム"), colors) {
                 if (!readOnly) UiIconButton(UiIcon.Search, "ユーザーを検索", colors.foreground,

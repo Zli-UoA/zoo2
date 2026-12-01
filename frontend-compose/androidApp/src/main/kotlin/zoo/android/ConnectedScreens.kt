@@ -992,6 +992,7 @@ internal fun ConnectedScreens(
                         },
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState,
                         homeScroll = homeTimeline to homeListScroll,
+                        homeHeader = homeScroll.header(homeAccountKey, homeTimeline),
                         remoteAudioLevel = { phone.remoteAudioLevel },
                         loadNotificationReactions = state.inbox::loadReactions,
                         loadNotificationAvatar = { url ->

@@ -29,6 +29,7 @@ import zoo.array
 import zoo.rows
 import zoo.startupHomeAttachmentRows
 import zoo.Row
+import zoo.DecodedImageCache
 import zoo.SavedHome
 import zoo.nested
 import zoo.text
@@ -49,16 +50,23 @@ internal fun SignInRoute(
     error: String,
     homeScroll: HomeScrollState,
     startupAccount: ShareAccount?,
+    restoredImages: DecodedImageCache?,
     retry: (() -> Unit)?,
     restoreDiagnostics: String,
     connect: suspend (LoginConnection, (LoginStage) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("connection", Context.MODE_PRIVATE) }
-    var server by rememberSaveable { mutableStateOf(preferences.getString("base", "https://zli.chat").orEmpty()) }
-    var issuer by rememberSaveable { mutableStateOf(preferences.getString("issuer", "https://account.zli.works/api/auth").orEmpty()) }
-    var client by rememberSaveable { mutableStateOf(preferences.getString("client", "").orEmpty()) }
-    var resource by rememberSaveable { mutableStateOf(preferences.getString("resource", "https://zli.chat/api").orEmpty()) }
+    val default = LoginConnection.Default
+    var server by rememberSaveable { mutableStateOf(preferences.getString("base", default.base).orEmpty()) }
+    var issuer by rememberSaveable { mutableStateOf(preferences.getString("issuer", default.issuer).orEmpty()) }
+    var resource by rememberSaveable { mutableStateOf(preferences.getString("resource", default.resource).orEmpty()) }
+    var client by rememberSaveable {
+        val storedClient = preferences.getString("client", "").orEmpty()
+        val usesDefaultConnection = server.trim().trimEnd('/') == default.base &&
+            issuer.trim().trimEnd('/') == default.issuer && resource.trim() == default.resource
+        mutableStateOf(storedClient.ifBlank { default.client.takeIf { usesDefaultConnection }.orEmpty() })
+    }
     var editing by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var signInError by rememberSaveable { mutableStateOf("") }
@@ -113,10 +121,10 @@ internal fun SignInRoute(
         }
     }
     DisposableEffect(images) { onDispose { images?.close() } }
-    val loadCachedImage = remember(images, startupAccount) {
+    val loadCachedImage = remember(images, startupAccount, restoredImages) {
         val load: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap? = { media ->
             if (images == null || startupAccount == null) null
-            else cachedHomeImage(startupAccount.server, images, media)
+            else cachedHomeImage(startupAccount.server, images, media, restoredImages)
         }
         load
     }
@@ -140,12 +148,46 @@ internal fun SignInRoute(
             }
         }
     }
+    val loginRequired = !restoring && retry == null
     StartupNavigation(
-        page = selectedPage.takeUnless { (editing && !busy) || channelId != null },
+        page = selectedPage.takeUnless { loginRequired || (editing && !busy) || channelId != null },
         dark = dark, language = language,
         onSelect = selectPage,
         label = { key, args -> translateDictionary(dictionary, language, key, args.toMap()) },
     ) { colors ->
+        val sessionActions: (@Composable () -> Unit)? = if (restoring) null else {
+            {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                    horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
+                    if (busy) {
+                        TextAction("キャンセル", colors, icon = UiIcon.Close, style = TextActionStyle.Plain) { loginJob?.cancel() }
+                    } else {
+                        (signInError.ifBlank { error }).takeIf(String::isNotEmpty)?.let {
+                            Text(it, color = colors.foreground)
+                        }
+                        retry?.let { retryRestore ->
+                            TextAction("再試行", colors, icon = UiIcon.Refresh) {
+                                signInError = ""
+                                signInDiagnostics = ""
+                                showDiagnostics = false
+                                retryRestore()
+                            }
+                        }
+                        TextAction(
+                            if (client.isBlank()) "接続先を設定" else if (signInError == wifiSignInMessage) "それでも試す" else "ログイン",
+                            colors, icon = if (client.isBlank()) UiIcon.Settings else UiIcon.SignIn,
+                            style = if (retry == null) TextActionStyle.Primary else TextActionStyle.Plain,
+                        ) { if (client.isBlank()) editing = true else submit() }
+                        if (client.isNotBlank()) {
+                            TextAction("接続先の設定", colors, icon = UiIcon.Settings, style = TextActionStyle.Plain) { editing = true }
+                        }
+                        if (diagnostics.isNotBlank()) {
+                            TextAction("診断ログを見る", colors, icon = UiIcon.Document, style = TextActionStyle.Plain) { showDiagnostics = true }
+                        }
+                    }
+                }
+            }
+        }
         if (editing && !busy) {
             PageHeader("接続先の設定", colors, onBack = { editing = false })
             Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -159,40 +201,9 @@ internal fun SignInRoute(
                     style = TextActionStyle.Plain) { showDiagnostics = true }
                 TextAction(if (signInError == wifiSignInMessage) "それでも試す" else "ログイン", colors, icon = UiIcon.SignIn, enabled = client.isNotBlank() && !restoring, click = submit)
             }
+        } else if (loginRequired) {
+            LoginRequiredPage(colors) { sessionActions?.invoke() }
         } else {
-            val sessionActions: (@Composable () -> Unit)? = if (restoring) null else {
-                {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-                        if (busy) {
-                            TextAction("キャンセル", colors, icon = UiIcon.Close, style = TextActionStyle.Plain) { loginJob?.cancel() }
-                        } else {
-                            (signInError.ifBlank { error }).takeIf(String::isNotEmpty)?.let {
-                                Text(it, color = colors.foreground)
-                            }
-                            retry?.let { retryRestore ->
-                                TextAction("再試行", colors, icon = UiIcon.Refresh) {
-                                    signInError = ""
-                                    signInDiagnostics = ""
-                                    showDiagnostics = false
-                                    retryRestore()
-                                }
-                            }
-                            TextAction(
-                                if (client.isBlank()) "接続先を設定" else if (signInError == wifiSignInMessage) "それでも試す" else "ログイン",
-                                colors, icon = if (client.isBlank()) UiIcon.Settings else UiIcon.SignIn,
-                                style = if (retry == null) TextActionStyle.Primary else TextActionStyle.Plain,
-                            ) { if (client.isBlank()) editing = true else submit() }
-                            if (client.isNotBlank()) {
-                                TextAction("接続先の設定", colors, icon = UiIcon.Settings, style = TextActionStyle.Plain) { editing = true }
-                            }
-                            if (diagnostics.isNotBlank()) {
-                                TextAction("診断ログを見る", colors, icon = UiIcon.Document, style = TextActionStyle.Plain) { showDiagnostics = true }
-                            }
-                        }
-                    }
-                }
-            }
             if (selectedPage == TopPage.Channels) {
                 key(startupAccount) {
                     CachedChannels(
@@ -247,6 +258,9 @@ internal fun SignInRoute(
                         dispatch = {},
                         readOnly = true,
                         scroll = scroll ?: rememberLazyListState(),
+                        headerState = if (accountKey != null && startupTimeline != null) {
+                            homeScroll.header(accountKey, startupTimeline)
+                        } else null,
                         sessionActions = sessionActions,
                     )
                 }

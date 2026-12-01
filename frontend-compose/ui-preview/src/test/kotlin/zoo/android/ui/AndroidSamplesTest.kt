@@ -52,6 +52,22 @@ class AndroidSamplesTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun startupWithoutSavedLoginShowsConnectionSetupWithoutTabs() {
+        var opened = false
+        ui.setContent {
+            StartupNavigation(null, false, "ja", onSelect = {}, label = { key, _ -> key }) { colors ->
+                LoginRequiredPage(colors) {
+                    TextAction("接続先を設定", colors, icon = UiIcon.Settings) { opened = true }
+                }
+            }
+        }
+        ui.onNodeWithText("ログイン").assertIsDisplayed()
+        ui.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)).assertDoesNotExist()
+        ui.onNodeWithText("接続先を設定").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(true, opened) }
+    }
+
+    @Test
     fun startupNavigationDoesNotBlockTabsDuringRestoration() {
         var page by mutableStateOf(TopPage.Home)
         ui.setContent {
@@ -152,12 +168,13 @@ class AndroidSamplesTest {
                 ) else emptyList())
         }
         val scroll = LazyListState()
+        val header = CollapsingHeaderState()
         var restoring by mutableStateOf(true)
         ui.setContent {
             key(restoring) {
                 AndroidShell(null, false, {}) { colors ->
                     HomePage(AndroidScreen.Home(posts, "home"),
-                        colors, dispatch = {}, readOnly = restoring, scroll = scroll)
+                        colors, dispatch = {}, readOnly = restoring, scroll = scroll, headerState = header)
                 }
             }
         }
@@ -168,11 +185,16 @@ class AndroidSamplesTest {
         assertEquals(top.left, bottom.left)
         check(bottom.top > top.top)
         ui.onNodeWithContentDescription("展示の写真").assertIsDisplayed().assertHasNoClickAction()
-        ui.runOnIdle { scroll.requestScrollToItem(6, 8) }
+        ui.runOnIdle {
+            header.visible = false
+            scroll.requestScrollToItem(6, 8)
+        }
         ui.waitForIdle()
         val anchor = ui.runOnIdle { scroll.layoutInfo.visibleItemsInfo.first { it.index == scroll.firstVisibleItemIndex }.key }
         val offset = ui.runOnIdle { scroll.firstVisibleItemScrollOffset }
+        ui.onNodeWithText("ローカル").assertDoesNotExist()
         ui.runOnIdle { restoring = false }
+        ui.onNodeWithText("ローカル").assertDoesNotExist()
         ui.runOnIdle {
             assertEquals(anchor, scroll.layoutInfo.visibleItemsInfo.first { it.index == scroll.firstVisibleItemIndex }.key)
             assertEquals(offset, scroll.firstVisibleItemScrollOffset)
