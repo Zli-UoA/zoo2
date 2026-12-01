@@ -23,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import zoo.PreviewPlayer
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "ja-rJP-w360dp-h900dp-xhdpi")
@@ -42,7 +43,7 @@ class TweetPreviewUiTest {
             }
         }
         ui.onNodeWithText("ZliOfficial").assertIsDisplayed()
-        val open = ui.onNodeWithText("ツイートを開く").assertIsDisplayed()
+        val open = ui.onNodeWithText("埋め込みを開く").assertIsDisplayed()
         val openBounds = open.fetchSemanticsNode().boundsInRoot
         open.performClick()
         ui.onNodeWithText("読み込み中…").assertIsDisplayed()
@@ -77,12 +78,12 @@ class TweetPreviewUiTest {
         ui.setContent {
             TimelineLinkPreview(tweet, EntryCard("ZliOfficial", "Zoo !", tweet, summaly = true), AndroidColors(dark = false)) {}
         }
-        ui.onNodeWithText("ツイートを開く").performClick()
+        ui.onNodeWithText("埋め込みを開く").performClick()
         val webView = ui.runOnIdle { tweetWebView() }
         ui.onNodeWithText("閉じる").performClick()
         ui.onNodeWithText("ZliOfficial").assertIsDisplayed()
         ui.onNodeWithText("読み込み中…").assertDoesNotExist()
-        ui.onNodeWithText("ツイートを開く").assertIsEnabled()
+        ui.onNodeWithText("埋め込みを開く").assertIsEnabled()
         ui.runOnIdle {
             assertNull(webView.parent)
             assertTrue(shadowOf(webView).wasDestroyCalled())
@@ -96,7 +97,7 @@ class TweetPreviewUiTest {
             val colors = AndroidColors(dark = false)
             TimelineLinkPreview(tweet, EntryCard("ZliOfficial", "Zoo !", tweet, summaly = true), colors) {}
         }
-        ui.onNodeWithText("ツイートを開く").performClick()
+        ui.onNodeWithText("埋め込みを開く").performClick()
         ui.onNodeWithText("ZliOfficial").assertIsDisplayed()
         val webView = ui.runOnIdle {
             val view = tweetWebView()
@@ -108,14 +109,41 @@ class TweetPreviewUiTest {
             view
         }
         ui.onNodeWithText("ZliOfficial").assertIsDisplayed()
-        ui.onNodeWithText("ツイートの埋め込みを表示できませんでした。").assertIsDisplayed()
+        ui.onNodeWithText("埋め込みを表示できませんでした。").assertIsDisplayed()
         ui.runOnIdle {
             assertNull(webView.parent)
             assertTrue(shadowOf(webView).wasDestroyCalled())
         }
-        ui.onNodeWithText("ツイートを開く").performClick()
+        ui.onNodeWithText("埋め込みを開く").performClick()
         ui.onNodeWithText("読み込み中…").assertIsDisplayed()
         ui.onNodeWithText("ZliOfficial").assertIsDisplayed()
+    }
+
+    @Test
+    fun summalyPlayerUsesTheSamePreviewAndRejectsUntrustedPlayers() {
+        val url = "https://www.youtube.com/watch?v=NMIEAhH_fTU"
+        val player = "https://www.youtube.com/embed/NMIEAhH_fTU"
+        val untrusted = "https://example.org/article"
+        ui.setContent {
+            val colors = AndroidColors(dark = false)
+            Column {
+                TimelineLinkPreview(url, EntryCard("YouTube", "", url, summaly = true,
+                    player = PreviewPlayer(player, 1280, 720)), colors) {}
+                TimelineLinkPreview(untrusted, EntryCard("Example", "", untrusted, summaly = true,
+                    player = PreviewPlayer("https://www.youtube.com.example.org/embed/NMIEAhH_fTU", 1280, 720)), colors) {}
+            }
+        }
+        ui.onNodeWithText("埋め込みを開く").performClick()
+        ui.onNodeWithText("YouTube").assertIsDisplayed()
+        ui.onNodeWithText("Example").assertIsDisplayed()
+        ui.runOnIdle {
+            val view = tweetWebView()
+            assertTrue(shadowOf(view).lastLoadDataWithBaseURL.data.contains(player))
+            checkNotNull(view.webChromeClient).onReceivedTitle(view, "160")
+        }
+        ui.onNodeWithText("YouTube").assertDoesNotExist()
+        ui.onNodeWithText("閉じる").performClick()
+        ui.onNodeWithText("YouTube").assertIsDisplayed()
     }
 
     private fun tweetWebView() = ui.activity.window.decorView.allViews.filterIsInstance<WebView>().single()

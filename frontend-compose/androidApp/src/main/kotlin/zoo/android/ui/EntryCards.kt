@@ -61,6 +61,7 @@ internal data class EntryCard(
     val author: String = "",
     val badge: String = "",
     val accent: Color? = null,
+    val player: zoo.PreviewPlayer? = null,
 ) : EntryContentBlock
 
 internal data class EntryRichContent(

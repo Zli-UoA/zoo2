@@ -531,7 +531,7 @@ internal class ConnectedScreenState(
         val image = publicUrlString(preview.image)?.takeUnless { it in attachedImages }
             ?.let { TimelineMedia(it, "", TimelineMediaKind.Image, url = it) }
         return EntryCard(preview.title, preview.description, url, preview.site, image = image,
-            formatted = false, summaly = true)
+            formatted = false, summaly = true, player = preview.player)
     }
 
     private fun displayEmoji(

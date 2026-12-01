@@ -68,10 +68,14 @@ class PreviewLoaderTest {
         } finally { app.close(); http.close() }
     }
     @Test fun savedPreviewIsReusedWithoutAnEndpointOrNetwork() = runTest {
+        val playerUrl = "https://www.youtube.com/embed/NMIEAhH_fTU"
         var requests = 0
         val platform = PublicPlatform {
             requests++
-            obj("body" to obj("title" to "Saved preview").toString()).toString()
+            obj("body" to obj(
+                "title" to "Saved preview",
+                "player" to obj("url" to playerUrl, "width" to 1280, "height" to 720),
+            ).toString()).toString()
         }
         val http = HttpClient(MockEngine { error("Unexpected API request") })
         val repo = Repository(Config("https://zoo.test", "/shapes", "alice", false),
@@ -82,7 +86,9 @@ class PreviewLoaderTest {
             assertEquals("Saved preview", app.previews.load("https://summaly.test/url", url)?.title)
             advanceTimeBy(30L * 24 * 60 * 60 * 1000)
             assertEquals("Saved preview", app.previews.load("https://different.test/url", url)?.title)
-            assertEquals("Saved preview", PreviewLoader(app).load("", url)?.title)
+            val restored = PreviewLoader(app).load("", url)
+            assertEquals("Saved preview", restored?.title)
+            assertEquals(PreviewPlayer(playerUrl, 1280, 720), restored?.player)
             assertEquals(1, requests)
         } finally { app.close(); http.close() }
     }

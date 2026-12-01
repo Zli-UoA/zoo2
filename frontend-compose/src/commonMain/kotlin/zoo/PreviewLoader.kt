@@ -114,12 +114,22 @@ fun proxyImageUrl(endpoint: String, image: String): String? {
     else builder.buildString()
 }
 
+data class PreviewPlayer(val url: String, val width: Int?, val height: Int?)
+
+private fun Row.previewPlayer(): PreviewPlayer? {
+    val url = publicUrl(text("url"))?.takeIf { it.protocol == URLProtocol.HTTPS && it.port == 443 }
+        ?: return null
+    fun dimension(key: String) = text(key).toIntOrNull()?.takeIf { it in 1..4096 }
+    return PreviewPlayer(url.toString(), dimension("width"), dimension("height"))
+}
+
 data class PreviewData(
     val title: String,
     val description: String,
     val image: String,
     val icon: String,
     val site: String,
+    val player: PreviewPlayer? = null,
 )
 
 fun parsePreview(data: Row, url: String) =
@@ -129,6 +139,7 @@ fun parsePreview(data: Row, url: String) =
         data.text("thumbnail").takeIf { it.length <= 4096 }.orEmpty(),
         data.text("icon").takeIf { it.length <= 4096 }.orEmpty(),
         data.text("sitename").trim().ifEmpty { Url(url).host }.take(300),
+        (data["player"] as? JsonObject)?.previewPlayer(),
     )
 
 class PreviewLoader(private val app: Session, private val clock: TimeSource = TimeSource.Monotonic) {
@@ -247,6 +258,9 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
                                 obj(
                                     "title" to preview.title, "description" to preview.description,
                                     "thumbnail" to preview.image, "icon" to preview.icon, "sitename" to preview.site,
+                                    "player" to preview.player?.let {
+                                        obj("url" to it.url, "width" to it.width, "height" to it.height)
+                                    },
                                 ).toString(),
                             )
                         } catch (e: CancellationException) {
@@ -278,6 +292,6 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
 }
 
 internal fun PreviewData.hasContentFor(url: Url): Boolean =
-    description.isNotBlank() || publicUrl(image) != null ||
+    player != null || description.isNotBlank() || publicUrl(image) != null ||
         (title.isNotBlank() && !title.equals(url.host, ignoreCase = true) &&
             publicUrl(title)?.toString() != url.toString())

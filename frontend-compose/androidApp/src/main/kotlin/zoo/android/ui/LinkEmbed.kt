@@ -1,11 +1,14 @@
 package zoo.android.ui
 
 import android.annotation.SuppressLint
+import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Box
@@ -29,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import java.net.URI
 import kotlinx.coroutines.delay
+import zoo.PreviewPlayer
 import zoo.publicUrlString
 
 private val tweetHosts = setOf(
@@ -46,6 +50,26 @@ internal fun tweetId(url: String): String? {
     return tweetPath.matchEntire(parsed.rawPath)?.groupValues?.get(1)
 }
 
+private val youtubePlayerPath = Regex("/embed/[A-Za-z0-9_-]{11}/?")
+private val vimeoPlayerPath = Regex("/video/[0-9]{1,20}/?")
+
+internal fun trustedPlayerUrl(raw: String): String? {
+    val url = publicUrlString(raw) ?: return null
+    val uri = runCatching { URI(url) }.getOrNull() ?: return null
+    if (uri.scheme != "https" || uri.port !in listOf(-1, 443)) return null
+    val path = when (uri.host?.lowercase()) {
+        "www.youtube.com", "www.youtube-nocookie.com" -> youtubePlayerPath
+        "player.vimeo.com" -> vimeoPlayerPath
+        else -> return null
+    }
+    return url.takeIf { path.matches(uri.rawPath) }
+}
+
+private sealed interface EmbedSource {
+    data class Tweet(val id: String) : EmbedSource
+    data class Player(val data: PreviewPlayer) : EmbedSource
+}
+
 @Composable
 internal fun TimelineLinkPreview(
     url: String?,
@@ -53,16 +77,20 @@ internal fun TimelineLinkPreview(
     colors: AndroidColors,
     open: (String) -> Unit,
 ) {
-    val id = remember(url) { url?.let(::tweetId) }
-    if (id == null) {
+    val source = remember(url, card?.player) {
+        card?.player?.let { player ->
+            trustedPlayerUrl(player.url)?.let { EmbedSource.Player(player.copy(url = it)) }
+        } ?: url?.let(::tweetId)?.let { EmbedSource.Tweet(it) }
+    }
+    if (source == null) {
         if (card != null) EntryCards(listOf(card), colors, open)
         return
     }
 
     val dark = colors.background == Color.Black
-    var requested by remember(url) { mutableStateOf(false) }
-    var failed by remember(url) { mutableStateOf(false) }
-    var height by remember(url, dark) { mutableStateOf<Int?>(null) }
+    var requested by remember(url, source) { mutableStateOf(false) }
+    var failed by remember(url, source) { mutableStateOf(false) }
+    var height by remember(url, source, dark) { mutableStateOf<Int?>(null) }
     val ready = requested && height != null
     Column(Modifier.fillMaxWidth()) {
         Box(Modifier.fillMaxWidth()) {
@@ -73,7 +101,7 @@ internal fun TimelineLinkPreview(
                 } else {
                     Modifier.matchParentSize().alpha(0f).clearAndSetSemantics {}
                 }
-                TweetEmbed(id, dark, ready, embedModifier, open, onHeight = { height = it }) {
+                LinkEmbed(source, dark, ready, embedModifier, open, onHeight = { height = it }) {
                     failed = true
                     requested = false
                     height = null
@@ -83,7 +111,7 @@ internal fun TimelineLinkPreview(
         }
 
         val label = if (requested) androidLabel("common.close", "閉じる")
-            else androidLabel("tweetEmbed.open", "ツイートを開く")
+            else androidLabel("linkEmbed.open", "埋め込みを開く")
         TextAction(label, colors, style = TextActionStyle.CompactWhite) {
             if (requested) {
                 requested = false
@@ -95,7 +123,7 @@ internal fun TimelineLinkPreview(
         }
         if (requested && !ready) Text(androidLabel("common.loading", "読み込み中…"), color = colors.secondary)
         if (failed) Text(
-            androidLabel("tweetEmbed.unavailable", "ツイートの埋め込みを表示できませんでした。"),
+            androidLabel("linkEmbed.unavailable", "埋め込みを表示できませんでした。"),
             color = colors.secondary,
         )
     }
@@ -103,8 +131,8 @@ internal fun TimelineLinkPreview(
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun TweetEmbed(
-    id: String,
+private fun LinkEmbed(
+    source: EmbedSource,
     dark: Boolean,
     ready: Boolean,
     modifier: Modifier,
@@ -112,13 +140,13 @@ private fun TweetEmbed(
     onHeight: (Int) -> Unit,
     onFailure: () -> Unit,
 ) {
-    LaunchedEffect(id, dark, ready) {
+    LaunchedEffect(source, dark, ready) {
         if (!ready) {
             delay(15_000)
             onFailure()
         }
     }
-    key(id, dark) {
+    key(source, dark) {
         var rendererGone by remember { mutableStateOf(false) }
         AndroidView(
             modifier = modifier,
@@ -137,8 +165,26 @@ private fun TweetEmbed(
                             return true
                         }
 
+                        override fun onReceivedError(
+                            view: WebView, request: WebResourceRequest, error: WebResourceError,
+                        ) {
+                            if (request.isForMainFrame || isPlayerDocument(request)) onFailure()
+                        }
+
+                        override fun onReceivedHttpError(
+                            view: WebView, request: WebResourceRequest, response: WebResourceResponse,
+                        ) {
+                            if (request.isForMainFrame || isPlayerDocument(request)) onFailure()
+                        }
+
+                        private fun isPlayerDocument(request: WebResourceRequest): Boolean =
+                            source is EmbedSource.Player &&
+                                trustedPlayerUrl(request.url.toString()) == source.data.url
+
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                            if (!request.isForMainFrame && request.url.scheme == "https") return false
+                            if (!request.isForMainFrame && request.url.scheme == "https" &&
+                                (source is EmbedSource.Tweet || trustedPlayerUrl(request.url.toString()) != null)
+                            ) return false
                             if (request.hasGesture() && request.url.scheme == "https") {
                                 open(request.url.toString())
                             }
@@ -148,10 +194,14 @@ private fun TweetEmbed(
                     webChromeClient = object : WebChromeClient() {
                         override fun onReceivedTitle(view: WebView, title: String) {
                             if (title == "unavailable") onFailure()
-                            title.toIntOrNull()?.takeIf { it > 0 }?.let(onHeight)
+                            title.toIntOrNull()?.takeIf { it in 1..4096 }?.let(onHeight)
                         }
                     }
-                    loadDataWithBaseURL("https://tweet-embed.invalid/", tweetHtml(id, dark), "text/html", "UTF-8", null)
+                    val html = when (source) {
+                        is EmbedSource.Tweet -> tweetHtml(source.id, dark)
+                        is EmbedSource.Player -> playerHtml(source.data)
+                    }
+                    loadDataWithBaseURL("https://link-embed.invalid/", html, "text/html", "UTF-8", null)
                 }
             },
             update = {
@@ -207,3 +257,31 @@ private fun tweetHtml(id: String, dark: Boolean) = """
     <script async src="https://platform.twitter.com/widgets.js"
       onerror="document.title = 'unavailable'"></script>
 """.trimIndent()
+
+
+private fun playerHtml(player: PreviewPlayer): String {
+    val width = player.width ?: 16
+    val height = player.height ?: 9
+    val ratio = if (player.width != null && player.height != null)
+        (width.toDouble() / height).takeIf { it in 0.25..4.0 } ?: (16.0 / 9)
+        else 16.0 / 9
+    return """
+        <!doctype html>
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <style>
+          body { margin: 0; }
+          iframe { display: block; border: 0; width: 100%; aspect-ratio: $ratio; }
+        </style>
+        <script>
+          function playerReady(frame) {
+            const updateHeight = () => {
+              document.title = String(Math.ceil(frame.getBoundingClientRect().height));
+            };
+            new ResizeObserver(updateHeight).observe(frame);
+            updateHeight();
+          }
+        </script>
+        <iframe src="${TextUtils.htmlEncode(player.url)}" sandbox="allow-scripts allow-same-origin allow-presentation"
+          onload="playerReady(this)" onerror="document.title = 'unavailable'"></iframe>
+    """.trimIndent()
+}
