@@ -157,6 +157,8 @@ private struct KitchenPicker: View {
     @State private var catalog: ReactionEmoji.KitchenCatalog?
     @State private var loaded = false
     @State private var first: ReactionEmoji.KitchenChoice?
+    @State private var choices: [ReactionEmoji.KitchenChoice] = []
+    @State private var combination: ReactionEmoji.KitchenChoice?
 
     var body: some View {
         ScrollView {
@@ -164,6 +166,8 @@ private struct KitchenPicker: View {
                 if let first {
                     Button {
                         self.first = nil
+                        combination = nil
+                        choices = catalog?.components ?? []
                         search = ""
                     } label: {
                         Label("\(first.emoji) 組み合わせを選ぶ", systemImage: "chevron.backward")
@@ -175,23 +179,34 @@ private struct KitchenPicker: View {
                     Text("最初の絵文字を選ぶ").foregroundStyle(.secondary)
                 }
                 Text("合成画像はGoogleから読み込みます。").font(.footnote).foregroundStyle(.secondary)
-                if let catalog {
-                    let choices = catalog.choices(combining: first).filter { $0.matches(search) }
-                    if choices.isEmpty {
+                if let combination {
+                    CachedRemoteImage(url: combination.imageURL, policy: .stored) { image in
+                        if let image { image.resizable().scaledToFit() }
+                        else { Text(combination.emoji).font(.largeTitle).minimumScaleFactor(0.5).lineLimit(1) }
+                    }
+                    .frame(maxWidth: .infinity).frame(height: 128)
+                    .accessibilityLabel(combination.name)
+                    .accessibilityIdentifier("kitchen-combination-preview")
+                    Button("この組み合わせを使う") { select(combination.id) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("use-kitchen-combination")
+                    Button("組み合わせを選び直す") { self.combination = nil }
+                        .accessibilityIdentifier("kitchen-change-combination")
+                } else if let catalog {
+                    let filtered = choices.filter { $0.matches(search) }
+                    if filtered.isEmpty {
                         ContentUnavailableView.search(text: search)
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 4)], spacing: 4) {
-                            ForEach(choices) { choice in
+                            ForEach(filtered) { choice in
                                 Button {
                                     if first == nil {
                                         first = choice
-                                        search = ""
-                                    } else { select(choice.id) }
+                                        choices = catalog.choices(combining: choice)
+                                    } else { combination = choice }
+                                    search = ""
                                 } label: {
-                                    CachedRemoteImage(url: choice.imageURL, policy: .stored) { image in
-                                        if let image { image.resizable().scaledToFit().frame(width: 32, height: 32) }
-                                        else { Text(choice.emoji).font(.title2).lineLimit(1).minimumScaleFactor(0.5) }
-                                    }
+                                    Text(choice.emoji).font(.title2).lineLimit(1).minimumScaleFactor(0.5)
                                     .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
@@ -208,13 +223,15 @@ private struct KitchenPicker: View {
             }
             .padding(.horizontal, AppDesign.horizontalInset).padding(.vertical, AppDesign.spacing)
         }
-        .id(first?.id)
+        .id(combination?.id ?? first?.id)
         .scrollDismissesKeyboard(.interactively)
         .background(AppDesign.background)
         .task {
+            guard catalog == nil else { return }
             let catalog = await ReactionEmoji.kitchenCatalog()
             guard !Task.isCancelled else { return }
             self.catalog = catalog
+            choices = catalog?.components ?? []
             loaded = true
         }
     }

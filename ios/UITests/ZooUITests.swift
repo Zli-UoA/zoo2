@@ -989,6 +989,17 @@ final class ZooUITests: XCTestCase {
         XCTAssertTrue(combination.waitForExistence(timeout: 5))
         capture(app, name: "Kitchenの合成候補を選択")
         combination.tap()
+        let use = app.buttons["use-kitchen-combination"]
+        XCTAssertTrue(use.waitForExistence(timeout: 5))
+        if resetFirst {
+            app.buttons["kitchen-change-combination"].tap()
+            search.tap()
+            search.typeText("1f600")
+            XCTAssertTrue(combination.waitForExistence(timeout: 5))
+            combination.tap()
+        }
+        capture(app, name: "選んだKitchenの合成画像だけを確認")
+        use.tap()
     }
 
     @MainActor
