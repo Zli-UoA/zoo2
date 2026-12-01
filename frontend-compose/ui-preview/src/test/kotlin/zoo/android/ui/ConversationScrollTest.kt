@@ -898,6 +898,28 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun focusedHistoryRequestsPagesAtBothEdges() {
+        var older = 0
+        var newer = 0
+        var screen by mutableStateOf(channel.copy(
+            entries = entries.subList(10, 30), focusMessage = "e20", focusRequest = "open-e20", historicalWindow = true,
+            loadEarlierHistory = { older++ }, loadLaterHistory = { newer++ },
+        ))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+
+        val list = ui.onNodeWithTag("conversation-timeline")
+        ui.onNodeWithTag("timeline-entry-e20").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(0 to 0, older to newer) }
+        list.performScrollToIndex(0)
+        ui.runOnIdle {
+            assertEquals(1 to 0, older to newer)
+            screen = screen.copy(entries = entries.take(30), loadEarlierHistory = null)
+        }
+        list.performScrollToIndex(screen.entries.size)
+        ui.runOnIdle { assertEquals(1 to 1, older to newer) }
+    }
+
+    @Test
     fun aRequestedMessageTakesPriorityOverAnUnseenSend() {
         var screen by mutableStateOf<AndroidScreen>(channel)
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }

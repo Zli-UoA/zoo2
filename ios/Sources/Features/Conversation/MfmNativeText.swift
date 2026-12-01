@@ -3,7 +3,7 @@ import SwiftMath
 import UIKit
 
 struct MfmRenderKey: Equatable {
-    struct Emoji: Equatable { let code: String; let image: ObjectIdentifier?; var registered = false }
+    struct Emoji: Equatable { let code: String; let image: ObjectIdentifier?; var registered = false; var label: String? = nil }
     let fontSize: CGFloat
     let width: CGFloat
     let dark: Bool
@@ -41,7 +41,7 @@ final class MfmNativeState {
     @ObservationIgnored private var blocks: [MfmTextBlock] = []
     @ObservationIgnored private var imageCache: [String: (URL, UIImage)] = [:]
 
-    init(content: String) { document = MfmDocument(content) }
+    init(content: String, knownEmojiCodes: Set<String> = []) { document = MfmDocument(content, knownEmojiCodes: knownEmojiCodes) }
 
     func retainImages(urls: [String: URL], available: [String: UIImage]) -> [String: UIImage] {
         imageCache = imageCache.filter { urls[$0.key] == $0.value.0 }
@@ -210,14 +210,14 @@ private final class MfmTextBuilder {
     }
 
     private func symbols(_ value: String, style: Style) -> Text {
-        let parts = MessageContent.parse(value, mention: { _ in nil }) { code in
+        let parts = MessageContent.parse(value, mention: { _ in nil }, detectsLinks: false) { code in
             (images[code] == nil && !key.emojis.contains { $0.code == code && $0.registered }) ? nil : URL(string: "zoo-emoji://image/" + code.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)
         }
         let runs = parts.map { part -> Text in
             switch part {
             case .emoji(let name, _):
                 if let image = images[name] { return emoji(image, name: name, style: style) }
-                return literal(name, style: style)
+                return literal(emojiLabel(name), style: style)
             case .text(let text), .mention(let text, _): return literal(text, style: style)
             case .link(let text, let url):
                 var linked = style
@@ -236,12 +236,16 @@ private final class MfmTextBuilder {
         else if abs(ratio - 1) < 0.01 { output = image }
         else {
             let size = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
-            guard reserveImage(size) else { return literal(name, style: style) }
+            guard reserveImage(size) else { return literal(emojiLabel(name), style: style) }
             let format = UIGraphicsImageRendererFormat(); format.scale = min(3, max(1, key.displayScale))
             output = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
             imageVariants[variant] = output
         }
-        return imageText(output, label: name, style: style, offset: -style.size / 4)
+        return imageText(output, label: emojiLabel(name), style: style, offset: -style.size / 4)
+    }
+
+    private func emojiLabel(_ name: String) -> String {
+        key.emojis.first { $0.code == name }?.label ?? name
     }
 
     private func imageText(_ image: UIImage, label: String, style: Style, offset: CGFloat, regions: [MfmInteractionMap.Region] = [], actions: [MfmImageLink] = []) -> Text {
@@ -289,7 +293,8 @@ private final class MfmTextBuilder {
         case .plain: return literal(node.value, style: style)
         case .emoji:
             if let image = images[node.value] { return emoji(image, name: node.value, style: style) }
-            return literal(node.value, style: style)
+            if MessageContent.isStandardEmoji(node.value) { return symbols(node.value, style: style) }
+            return literal(emojiLabel(node.value), style: style)
         case .bold: style.bold = true
         case .italic: style.italic = true
         case .strike: style.strike = true

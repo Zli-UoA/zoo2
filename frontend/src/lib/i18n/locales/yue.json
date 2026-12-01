@@ -1,7 +1,7 @@
 {
-  "tweetEmbed": {
-    "open": "打開推文",
-    "unavailable": "顯示唔到嵌入嘅推文。"
+  "linkEmbed": {
+    "open": "開啟嵌入內容",
+    "unavailable": "顯示唔到嵌入內容。"
   },
   "a11y": {
     "skipToContent": "跳去主要內容"

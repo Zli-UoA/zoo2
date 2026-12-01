@@ -5,6 +5,8 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -68,33 +70,23 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             CryptoStoreFiles.android(context, account.server, account.userId), account.userId,
             rows.filter { it.present("ciphertext") },
         )
-        val time = DateTimeFormatter.ofPattern("HH:mm", Locale.forLanguageTag(locale)).withZone(ZoneId.systemDefault())
-        val day = DateTimeFormatter.ofPattern("yyyy/MM/dd").withZone(ZoneId.systemDefault())
-        fun format(value: String, formatter: DateTimeFormatter) =
-            timestampMillis(value)?.let { formatter.format(Instant.ofEpochMilli(it)) } ?: value
+        val date: (String) -> String = { androidFormatTimestamp(it, "yyyy/MM/dd", locale) }
+        val mapper = TimelineEntryMapper(
+            account.server, account.userId, { androidFormatTimestamp(it, "HH:mm", locale) }, date,
+        )
         val entries = rows.map { row ->
-            val userId = row.text("user_id")
-            val user = users[userId]
-            val ciphertext = row.present("ciphertext")
-            val showPlaintext = !ciphertext && (!encrypted || isPlaintextBeforeEncryption(row))
-            val richContent = if (showPlaintext) messageRichContent(row) else EntryRichContent()
-            val files = if (ciphertext || encrypted) emptyList() else displayAttachments(row)
-            val media = files.mapNotNull(::timelineAttachmentMedia)
-            val imageIds = media.mapNotNull(TimelineMedia::attachmentId).toSet()
-            val createdAt = row.text("created_at")
-            val item = TimelineItem(
-                row.text("id"), row.text("display_name").ifBlank { user?.let(::author) ?: userId },
-                row.text("content").takeIf { showPlaintext && !richContent.hidesBody }.orEmpty(), format(createdAt, time),
-                attachments = files.filterNot { it.text("id") in imageIds }.map { it.text("id") to it.text("file_name") },
-                media = media, richContent = richContent, avatar = timelineAvatarUrl(account.server, row, user),
-                authorId = userId, createdAt = createdAt, edited = row.present("updated_at"),
-            )
-            encryptedEntry(item, row, decrypted[row], encrypted, translate).copy(
-                allowedMentions = decrypted[row]?.mentions?.let { allowedMentionNames(it, users) },
+            val decoded = decrypted[row]
+            val data = if (decoded == null) row else JsonObject(row + ("content" to JsonPrimitive(decoded.body.orEmpty())))
+            val item = mapper.entry(data, users,
+                attachments = if (decoded == null) displayAttachments(row) else emptyList(),
+                reactions = displayReactions(row), allowPreview = !encrypted)
+            val display = encryptedEntry(item, row, decoded, encrypted, translate)
+            display.copy(
+                richContent = if (display.notice == null) display.richContent else EntryRichContent(),
+                allowedMentions = decoded?.mentions?.let { allowedMentionNames(it, users) },
             )
         }
         val withBoundary = withEncryptionBoundary(entries, rows.associateBy { it.text("id") }, encrypted, translate)
-        val date: (String) -> String = { format(it, day) }
         return AndroidScreen.Conversation(
             id, title, channel.text("description"), withConversationDividers(withBoundary, null, date, date, ""),
             InputState(),

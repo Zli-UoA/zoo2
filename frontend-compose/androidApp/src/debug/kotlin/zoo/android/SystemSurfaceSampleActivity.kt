@@ -40,7 +40,7 @@ class SystemSurfaceSampleActivity : ComponentActivity() {
                 canReact = true, canRepost = true,
                 postHeader = PostHeaderData("@haru", "11/28 10:00", PostAudience.Public, null, "zli.chat"))
             setContent {
-                AndroidScreens(AndroidScreen.Home(listOf(post), timeline = "home", showingSavedHead = true),
+                AndroidScreens(AndroidScreen.Home(listOf(post), timeline = "home"),
                     dark, true, dispatch = {}, language = "ja") { _, _ -> }
             }
             return
@@ -55,7 +55,7 @@ class SystemSurfaceSampleActivity : ComponentActivity() {
                     canReact = true, canRepost = true, postHeader = PostHeaderData("@haru", "11/28 10:00", PostAudience.Public, null, "zli.chat"))
             }
             setContent {
-                AndroidScreens(AndroidScreen.Home(entries, timeline = "home", showingSavedHead = true), dark, true,
+                AndroidScreens(AndroidScreen.Home(entries, timeline = "home"), dark, true,
                     dispatch = {}, language = "ja") { _, _ -> }
             }
             return

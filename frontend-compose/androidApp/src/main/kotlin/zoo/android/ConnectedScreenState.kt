@@ -43,7 +43,7 @@ internal class ConnectedScreenState(
     private val phone: PhoneController,
     startupHome: SavedHome? = null,
 ) {
-    val home = HomeTimeline(app, app.scope, startupHome = startupHome)
+    val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
     private var homeNeedsLiveRefresh = false
 
     fun homeInvalidated() {
@@ -443,122 +443,13 @@ internal class ConnectedScreenState(
         reactions: List<Row> = emptyList(), writable: Boolean = false,
         allowPreview: Boolean = true,
     ): TimelineItem {
-        val post = row.nested("post")
-        val data = post.takeIf { it.isNotEmpty() } ?: row
-        val display = row.nested("display")
-        val isPost = post.isNotEmpty() || data.present("visibility")
-        val id = data.text("id").ifBlank { data.text("user_id") }
-        val name = data.text("display_name").ifBlank {
-            users[data.text("user_id")]?.let(::author) ?: data.text("user_name").ifBlank { data.text("user_id") }
-        }
-        val quoteRow = data.nested("quote")
-        val original = quoteRow.nested("post")
-        val quoteUri = publicUrl(quoteRow.text("uri"))?.toString()
-        val quote = quoteUri?.let { uri ->
-            TimelineQuote(
-                uri, original.text("id").takeIf { it.isNotBlank() && !original.flag("remote") },
-                original.text("display_name").ifBlank { original.text("user_name") },
-                original.text("content"), distinctTimelineMedia(original.array("media").rows().mapNotNull(::postMedia)),
-                displayEmoji(original, original, original.text("content"), isPost = true),
-                avatar = timelineAvatarUrl(app.config.apiBaseUrl, original, users[original.text("user_id")]),
-                postAuthor = postAuthor(original),
-                local = quoteRow.flag("local"),
-                handle = quoteHandle(original.text("user_name"), if (original.flag("remote")) original.text("user_id") else uri),
-                remotePostAvailable = original.flag("remote") && original.text("id").isNotBlank(),
-            )
-        }
-        val body = data.text("content").let { content ->
-            val rawQuoteUrl = quoteRow.text("uri")
-            if (quote == null || !data.flag("remote")) content
-            else content.trimEnd().removeSuffix("\n\nRE: <$rawQuoteUrl>").removeSuffix("<$rawQuoteUrl>").removeSuffix(rawQuoteUrl).trimEnd()
-        }
-        val richContent = if (!isPost && !data.present("ciphertext")) messageRichContent(data) else EntryRichContent()
-        val metadata = display.ifEmpty { data }
-        val emojiBodies = richContent.blocks.asSequence().flatMap { it.displayedText() }.toList()
-        val visibleBody = if (richContent.hidesBody) "" else body
-        val emoji = if (allowPreview && !data.present("ciphertext")) displayEmoji(data, metadata, visibleBody, isPost, emojiBodies) else emptyMap()
-        val reactionEmoji = if (allowPreview && !data.present("ciphertext")) {
-            val values = if (isPost) metadata.array("reactions").rows().map { it.text("reaction") }
-            else reactions.map { it.text("emoji") }
-            values.associateWith { emoji[it]?.url ?: workspaceEmojiIndex[it] }
-        } else emptyMap()
-        val badges = if (isPost) metadata.array("reactions").rows().map {
-            val value = it.text("reaction")
-            val icon = it.nested("emoji")
-            val (label, fallback) = timelineReactionEmoji(app.config.apiBaseUrl, value, reactionEmoji)
-            TimelineReaction(value, label, it.text("count"), it.flag("selected"),
-                timelineEmojiUrl(app.config.apiBaseUrl, icon) ?: fallback, imageId(icon.text("image_id")),
-                canToggle = timelineReactionCanToggle(value, it.flag("selected"), it.text("can_react") != "false", post = true))
-        } else reactions.groupBy { it.text("emoji") }.map { (value, rows) ->
-            val (label, image) = timelineReactionEmoji(app.config.apiBaseUrl, value, reactionEmoji)
-            val accountName = accountEmojiName(value)
-            val reactionImage = if (accountName == null) image else {
-                val account = users.values.firstOrNull { it.text("user_name") == accountName }
-                account?.let { timelineAvatarUrl(app.config.apiBaseUrl, it) }
-            }
-            TimelineReaction(value, label, rows.size.toString(), rows.any { it.text("user_id") == app.config.userId },
-                reactionImage, canToggle = timelineReactionCanToggle(value, selected = false, canReact = true, post = false))
-        }
-        val fileRows = (attachments + metadata.array("attachments").rows()).distinctBy { it.text("id") }
-        val attachmentMedia = if (allowPreview && !data.present("ciphertext")) fileRows.mapNotNull(::timelineAttachmentMedia)
-        else emptyList()
-        val previewIds = attachmentMedia.mapNotNull { it.attachmentId }.toSet()
-        val files = fileRows.filterNot { it.text("id") in previewIds }.map { it.text("id") to it.text("file_name") }
-        val postMedia = data.array("media").rows().mapNotNull(::postMedia)
-        // A channel-linked post exposes its attachments through both representations.
-        val media = selectTimelineMedia(postMedia, attachmentMedia, isPost && fileRows.isNotEmpty())
-        val mediaUrls = timelineImageIdentities(postMedia + quote?.media.orEmpty())
-        // このアプリのリンクは自分のデータから埋め込み、外へ送らないので、暗号化チャンネルでも出す。
-        // 外部の URL のカードだけを Summaly で取得する。添付として出す画像の URL は、カードにしない。
-        val links = if (!richContent.hidesBody) messageLinks(body, app.config.apiBaseUrl, quoteUri, mediaUrls)
-            else MessageLinks(emptyList(), null)
-        val url = links.external.takeIf { allowPreview && !data.present("ciphertext") }
-        if (!isPost) searchPreviewLinks.remember(data, url.takeUnless { data.present("deleted_at") })
-
-        val createdAt = data.text("created_at")
-        val time = platform.time(createdAt)
-        val postHeader = if (isPost) {
-            val username = data.text("user_name").ifBlank { users[data.text("user_id")]?.text("user_name").orEmpty() }
-            val handle = username.trimStart('@').substringBefore('@').takeIf { it.isNotBlank() }?.let { "@$it" }
-            val channelName = data.text("channel_name").trimStart('#').ifBlank { null }
-            val remote = data.flag("remote")
-            val server = if (remote) {
-                publicUrl(data.text("user_id"))?.host ?: publicUrl(data.text("url"))?.host
-            } else publicUrl(app.config.apiBaseUrl)?.host
-            PostHeaderData(handle, listOf(platform.day(createdAt).substringAfter('/'), time).filter { it.isNotBlank() }.joinToString(" "),
-                PostAudience.fromApi(data.text("visibility")), channelName, server,
-                remoteServer = remote, serverRgb = if (remote && server != null) instanceColors[server] else null)
-        } else null
-        return withLinkCard(TimelineItem(id, name, body, time,
-            editable = (writable || isPost) && data.text("user_id") == app.config.userId && !data.flag("remote"),
-            canReact = writable || isPost,
-            canQuoteRenote = isPost && (data.flag("apub") || data.flag("remote")) && data.text("visibility") in setOf("public", "unlisted"),
-            canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
-            reposted = metadata.flag("reposted"), reactions = badges, attachments = files, link = url,
-            attachmentTypes = fileRows.associate { it.text("id") to it.text("content_type") },
-            attachmentSizes = fileRows.associate { it.text("id") to it.text("file_size") },
-            richContent = richContent, postLinks = links.posts, channelLinks = links.channels.map { it.first },
-            needsWorkspaceEmoji = allowPreview && !data.present("ciphertext") && (
-                ((!isPost || !data.flag("remote")) && (
-                    hasMissingWorkspaceEmoji(visibleBody, emoji) || emojiBodies.any { hasMissingWorkspaceEmoji(it, emoji) } ||
-                        badges.any { it.image == null && isWorkspaceEmojiCandidate(it.value) }
-                )) || (quote != null && !original.flag("remote") && hasMissingWorkspaceEmoji(quote.body, quote.emoji))
-            ),
-            emoji = emoji, attachedImageUrls = mediaUrls, avatar = timelineAvatarUrl(app.config.apiBaseUrl, data, users[data.text("user_id")]),
-            entryKey = HomeTimeline.key(row).ifBlank { id }, media = media, postHeader = postHeader, quote = quote,
-            postAuthor = if (isPost) postAuthor(data, name) else null,
-            reposterAvatar = timelineAvatarUrl(app.config.apiBaseUrl, obj("avatar_url" to data["reposter_avatar_url"],
-                "avatar" to data["reposter_avatar"]), users[data.text("reposter_actor").removePrefix("local:")]),
-            repostedBy = data.text("reposted_by").ifBlank { data.text("reposter_actor") }.ifBlank { null },
-            authorId = data.text("user_id"), createdAt = createdAt, edited = !isPost && data.present("updated_at"),
-        ))
+        val mapper = TimelineEntryMapper(
+            app.config.apiBaseUrl, app.config.userId, platform::time, platform::day, workspaceEmojiIndex, instanceColors,
+        )
+        val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview)
+        if (entry.postHeader == null) searchPreviewLinks.remember(row, entry.link.takeUnless { row.present("deleted_at") })
+        return withLinkCard(entry)
     }
-
-    private fun postAuthor(post: Row, name: String = post.text("display_name")): Row? =
-        post.text("user_id").takeIf { it.isNotBlank() }?.let { id ->
-            obj("id" to id, "display_name" to name, "user_name" to post.text("user_name"),
-                "remote" to post.flag("remote"), "avatar" to post["avatar"], "avatar_url" to post["avatar_url"])
-        }
 
     private val operationStates = mutableStateMapOf<Pair<String, EntryOperation>, EntryOperationStatus>()
 
@@ -602,15 +493,13 @@ internal class ConnectedScreenState(
         val image = publicUrlString(preview.image)?.takeUnless { it in attachedImages }
             ?.let { TimelineMedia(it, "", TimelineMediaKind.Image, url = it) }
         return EntryCard(preview.title, preview.description, url, preview.site, image = image,
-            formatted = false, summaly = true)
+            formatted = false, summaly = true, player = preview.player)
     }
 
     private fun displayEmoji(
         data: Row, metadata: Row, body: String, isPost: Boolean, displayedBlocks: List<String> = emptyList(),
     ): Map<String, TimelineMedia> =
         timelineBodyEmojis(app.config.apiBaseUrl, data, metadata, body, isPost, workspaceEmojiIndex, displayedBlocks)
-
-    private fun postMedia(row: Row): TimelineMedia? = timelinePostMedia(app.config.apiBaseUrl, row)
 
     private fun runEntryAction(action: AndroidUiAction.ActOnEntry, post: Boolean, encrypted: Boolean) {
         val id = action.item.id.encodeURLParameter()
@@ -1346,6 +1235,8 @@ internal class ConnectedScreenState(
             AndroidUiAction.RetryProfile -> profileReloadRequest++
             AndroidUiAction.RetryProfileViewport -> refreshActiveProfile(includeHead = false)
             AndroidUiAction.RetryProfileAccount -> profileAccountRetry++
+            AndroidUiAction.ShowNewNotes -> home.showNewNotes()
+            AndroidUiAction.ScrollToNewNotes -> home.scrollToNewNotes()
             AndroidUiAction.RetryTimeline -> if (home.olderError) home.older()
                 else home.refresh(retain = home.posts.isNotEmpty())
             is AndroidUiAction.OpenProfile -> openProfile(action.author)

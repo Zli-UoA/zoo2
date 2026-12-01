@@ -1,7 +1,7 @@
 {
-  "tweetEmbed": {
-    "open": "트위트 열기",
-    "unavailable": "트위트를 불러올수 없습니다."
+  "linkEmbed": {
+    "open": "미리보기 펼치기",
+    "unavailable": "내용을 불러올수 없습니다."
   },
   "a11y": {
     "skipToContent": "본문으로 건너뛰기"
