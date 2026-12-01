@@ -325,7 +325,7 @@ class HomeRefreshStateTest {
         fun rows(start: Int, end: Int) = (start downTo end).map { obj("id" to it.toString()) }
         val visible = rows(100, 51)
         val head = rows(200, 152)
-        val withdrawn = obj("id" to "gone", "entry_id" to "repost:gone")
+        val deleted = obj("id" to "gone")
         val missing = rows(151, 102)
         val cursors = mutableListOf<String>()
         var failFirstPage = true
@@ -335,15 +335,15 @@ class HomeRefreshStateTest {
                 addHandler { request ->
                     val cursor = request.url.parameters["before"].orEmpty()
                     cursors += cursor
-                    if (cursor == "repost:gone" && failFirstPage) {
+                    if (cursor == "gone" && failFirstPage) {
                         failFirstPage = false
                         return@addHandler respond("", HttpStatusCode.ServiceUnavailable)
                     }
                     val page = when (cursor) {
-                        "repost:gone" -> emptyList()
+                        "gone" -> emptyList()
                         "152" -> missing
                         "102" -> rows(101, 52)
-                        else -> head + withdrawn
+                        else -> head + deleted
                     }
                     respond(JsonArray(page).toString())
                 }
@@ -364,7 +364,7 @@ class HomeRefreshStateTest {
             assertFalse(feed.newNotesError)
             assertEquals(head + missing + rows(101, 101) + visible, feed.posts)
             assertEquals(0, feed.newNoteCount)
-            assertEquals(listOf("", "repost:gone", "repost:gone", "152", "102"), cursors)
+            assertEquals(listOf("", "gone", "gone", "152", "102"), cursors)
         } finally { feed.close(); app.close(); http.close() }
     }
 

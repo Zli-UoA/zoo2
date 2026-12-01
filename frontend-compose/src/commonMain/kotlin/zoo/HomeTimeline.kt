@@ -139,9 +139,10 @@ class HomeTimeline(
             while (true) {
                 if (nextWindow !== pending) return@loadOlderPage
                 if (page.isEmpty()) {
-                    // A withdrawn repost is no longer a valid `before` cursor.
-                    val previous = pending.posts.dropLast(1).lastOrNull { !key(it).startsWith("repost:") }?.let(::key)
-                    if (requestedCursor.startsWith("repost:") && previous != null && attempts < MAX_NEW_NOTE_PAGE_REQUESTS) {
+                    // Deletion can invalidate an otherwise valid `before` cursor.
+                    val index = pending.posts.indexOfLast { key(it) == requestedCursor }
+                    val previous = pending.posts.getOrNull(index - 1)?.let(::key)
+                    if (previous != null && attempts < MAX_NEW_NOTE_PAGE_REQUESTS) {
                         requestedCursor = previous
                         attempts++
                         page = app.api.request(path(50, requestedCursor)).rows()

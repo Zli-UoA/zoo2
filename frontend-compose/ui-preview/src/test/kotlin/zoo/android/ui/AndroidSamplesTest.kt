@@ -145,11 +145,15 @@ class AndroidSamplesTest {
         ui.onRoot().performTouchInput { swipeDown(startY = height * .35f, endY = height * .75f) }
         ui.runOnIdle {
             assertEquals(1, events)
+            scroll.requestScrollToItem(6, 8)
+        }
+        ui.runOnIdle {
             posts = List(150) { TimelineItem("new-$it", "みずき", "新着 $it", "") } + previous
             count = 0
         }
         ui.runOnIdle {
-            assertEquals("old-0", scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.index == scroll.firstVisibleItemIndex }?.key)
+            assertEquals("old-6", scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.index == scroll.firstVisibleItemIndex }?.key)
+            assertEquals(8, scroll.firstVisibleItemScrollOffset)
         }
     }
 

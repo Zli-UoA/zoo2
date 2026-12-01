@@ -623,13 +623,15 @@ internal fun HomePage(
     headerState: CollapsingHeaderState? = null,
 ) {
     var newNotesAnchor by remember(scroll, screen.timeline) { mutableStateOf<Pair<Any, Int>?>(null) }
+    var previousPostKeys by remember(scroll, screen.timeline) { mutableStateOf<Set<String>>(emptySet()) }
     val canScrollToNewNotes by rememberUpdatedState(!readOnly && screen.newNoteCount > 0 && !screen.loadingNewNotes)
     val entries by rememberUpdatedState(screen.posts)
+    fun visibleAnchor(keys: Set<String>): Pair<Any, Int>? =
+        scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key in keys }?.let { it.key to -it.offset }
+
     fun requestNewNotes() {
-        val visible = scroll.layoutInfo.visibleItemsInfo.firstOrNull { info ->
-            entries.any { it.entryKey == info.key }
-        }
-        newNotesAnchor = visible?.let { it.key to -it.offset }
+        previousPostKeys = entries.map(TimelineItem::entryKey).toSet()
+        newNotesAnchor = visibleAnchor(previousPostKeys)
         dispatch(AndroidUiAction.ScrollToNewNotes)
     }
     val requestLatestNewNotes by rememberUpdatedState(::requestNewNotes)
@@ -655,10 +657,13 @@ internal fun HomePage(
     val showError = screen.posts.isNotEmpty() && screen.loadFailed && screen.online
     val hasListHeader = sessionActions != null || showError
     SideEffect {
-        val anchor = newNotesAnchor
-        if (anchor != null && screen.newNoteCount == 0) {
-            val index = screen.posts.indexOfFirst { it.entryKey == anchor.first }
-            if (index >= 0) scroll.requestScrollToItem(index + if (hasListHeader) 1 else 0, anchor.second)
+        if (previousPostKeys.isNotEmpty() && screen.newNoteCount == 0) {
+            val anchor = visibleAnchor(previousPostKeys) ?: newNotesAnchor
+            if (anchor != null) {
+                val index = screen.posts.indexOfFirst { it.entryKey == anchor.first }
+                if (index >= 0) scroll.requestScrollToItem(index + if (hasListHeader) 1 else 0, anchor.second)
+            }
+            previousPostKeys = emptySet()
             newNotesAnchor = null
         }
     }
@@ -706,6 +711,7 @@ internal fun HomePage(
                     }
                     ConversationJumpButton(androidLabel("home.newPosts", "新しい投稿を見る（${screen.newNoteCount}件）",
                         "count" to screen.newNoteCount.toString()), colors) {
+                        previousPostKeys = emptySet()
                         newNotesAnchor = null
                         dispatch(AndroidUiAction.ShowNewNotes)
                         scroll.requestScrollToItem(0)
