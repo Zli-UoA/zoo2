@@ -199,6 +199,9 @@ internal sealed interface AndroidScreen {
         val unreadJumpOffline: Boolean = false,
         val unreadJumpLoading: Boolean = false,
         val historicalWindow: Boolean = false,
+        val hideComposer: Boolean = historicalWindow,
+        val loadEarlierHistory: (() -> Unit)? = null,
+        val loadLaterHistory: (() -> Unit)? = null,
         val onUnreadPositioned: (() -> Unit)? = null,
         val onReadThrough: ((String?) -> Unit)? = null,
     ) : AndroidScreen
@@ -209,6 +212,9 @@ internal sealed interface AndroidScreen {
         val focusRequest: String? = focusMessage,
         val loadOlder: Boolean = false,
         val historyReady: Boolean = true,
+        val historicalWindow: Boolean = false,
+        val loadEarlierHistory: (() -> Unit)? = null,
+        val loadLaterHistory: (() -> Unit)? = null,
     ) : AndroidScreen
     data class OpeningConversation(
         val key: String, val title: String, val online: Boolean, val failed: Boolean = false,
@@ -505,7 +511,9 @@ private fun RenderAndroidScreen(
                     color = colors.secondary, fontSize = 13.sp)
                 TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
                     focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
-                    loadEarlier = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null)
+                    historicalWindow = screen.historicalWindow,
+                    loadEarlier = screen.loadEarlierHistory ?: if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null,
+                    loadLater = screen.loadLaterHistory)
             }
             is AndroidScreen.OpeningConversation -> {
                 PageHeader(screen.title, colors, onBack = back)
@@ -824,13 +832,15 @@ internal fun ColumnScope.ConversationPage(
             unreadJumpOffline = screen.unreadJumpOffline,
             unreadJumpLoading = screen.unreadJumpLoading,
             historicalWindow = screen.historicalWindow,
+            hideComposer = screen.hideComposer,
             onUnreadPositioned = screen.onUnreadPositioned,
             onReadThrough = screen.onReadThrough.takeIf { foreground && !screen.unreadHistoryIncomplete },
             headerMeasured = headerHeight > 0.dp,
             readOnly = readOnly,
             topContentPadding = if (hasStatusAboveHistory) 0.dp else headerHeight,
             headerOverlayHeight = if (hasStatusAboveHistory) 0.dp else visibleHeaderHeight,
-            loadEarlier = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null)
+            loadEarlier = screen.loadEarlierHistory ?: if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null,
+            loadLater = screen.loadLaterHistory)
     }
 }
 
@@ -914,6 +924,32 @@ private fun ConversationJumpButton(
     }
 }
 
+/** Reaching an edge requests its next page; unchanged edges can be retried by scrolling again. */
+@Composable
+private fun TimelinePageTrigger(
+    atEdge: Boolean,
+    positioned: Boolean,
+    gestures: Int,
+    edgeKey: String?,
+    load: (() -> Unit)?,
+    requireGesture: Boolean = false,
+) {
+    val request by rememberUpdatedState(load)
+    var servedGesture by remember { mutableIntStateOf(0) }
+    var servedEdge by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(atEdge, positioned, gestures, edgeKey, load != null) {
+        if (!atEdge || edgeKey == null || request == null) return@LaunchedEffect
+        if (requireGesture) {
+            if (gestures <= servedGesture) return@LaunchedEffect
+        } else if (!positioned || (gestures <= servedGesture && edgeKey == servedEdge)) {
+            return@LaunchedEffect
+        }
+        servedGesture = gestures
+        servedEdge = edgeKey
+        request?.invoke()
+    }
+}
+
 @Composable
 internal fun ColumnScope.TimelineWithInput(
     entries: List<TimelineItem>,
@@ -929,6 +965,7 @@ internal fun ColumnScope.TimelineWithInput(
     canResize: Boolean = true,
     historyReady: Boolean = true,
     loadEarlier: (() -> Unit)? = null,
+    loadLater: (() -> Unit)? = null,
     headerMeasured: Boolean = true,
     topContentPadding: Dp = 0.dp,
     headerOverlayHeight: Dp = 0.dp,
@@ -939,6 +976,7 @@ internal fun ColumnScope.TimelineWithInput(
     unreadJumpOffline: Boolean = false,
     unreadJumpLoading: Boolean = false,
     historicalWindow: Boolean = false,
+    hideComposer: Boolean = false,
     onUnreadPositioned: (() -> Unit)? = null,
     onReadThrough: ((String?) -> Unit)? = null,
     reducedMotion: Boolean = false,
@@ -960,27 +998,15 @@ internal fun ColumnScope.TimelineWithInput(
     LaunchedEffect(scroll) {
         snapshotFlow { scroll.isScrollInProgress }.collect { if (it) drags++ }
     }
-    var servedDrags by remember { mutableIntStateOf(0) }
-    // 最後に要求したときの行数。行数が変わらないまま Effect が再起動したとき（取得の失敗で loadEarlier が
-    // 偽から真に戻ったとき）は、利用者がもう一度スクロールするまで、同じページを要求しない。
-    var requestedAtSize by remember { mutableIntStateOf(-1) }
-    val atTop by remember { derivedStateOf { scroll.firstVisibleItemIndex == 0 } }
-    val requestEarlier by rememberUpdatedState(loadEarlier)
-    // 先頭に来たら、古い 1 ページを取る。末尾へ初期位置を合わせる前に呼ぶと、開いた直後に全履歴を読んでしまう。
-    // チャンネルは、ページが増える（行数が変わる）か、新しくドラッグしたときだけ要求する。成功すると行数が増え、
-    // まだ先頭にいれば続けて取る。失敗では行数が変わらないので、ドラッグを待つ。
-    // スレッドは、親が先頭に残るので、ページが増えても先頭のまま。スクロール 1 回につき 1 ページだけ取る。
-    LaunchedEffect(atTop, positioned, drags, loadEarlier != null, entries.size.takeIf { allowThreads }) {
-        if (!atTop || requestEarlier == null) return@LaunchedEffect
-        val newDrag = drags > servedDrags
-        if (allowThreads) {
-            if (!positioned || !(newDrag || entries.size != requestedAtSize)) return@LaunchedEffect
-            requestedAtSize = entries.size
-        } else if (!newDrag) return@LaunchedEffect
-        servedDrags = drags
-        requestEarlier?.invoke()
-    }
     var openedTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    val readyToPage = positioned && (focusRequest == null || openedTarget == focusRequest)
+    val atTop by remember(historicalWindow) {
+        derivedStateOf { if (historicalWindow) !scroll.canScrollBackward else scroll.firstVisibleItemIndex == 0 }
+    }
+    val atEnd by remember { derivedStateOf { !scroll.canScrollForward } }
+    TimelinePageTrigger(atTop, readyToPage, drags, entries.firstOrNull()?.entryKey, loadEarlier,
+        requireGesture = !allowThreads && !historicalWindow)
+    TimelinePageTrigger(atEnd, readyToPage, drags, entries.lastOrNull()?.entryKey, loadLater)
     var jumpRequest by remember { mutableStateOf<String?>(null) }
     var jumpIntensity by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(jumpRequest, focusRequest, reducedMotion) {
@@ -1142,7 +1168,8 @@ internal fun ColumnScope.TimelineWithInput(
             report(null)
         }
     }
-    val canFollowEnd by rememberUpdatedState(!unreadPositionPending && !seekUnread)
+    val canFollowEnd by rememberUpdatedState(!historicalWindow && !unreadPositionPending && !seekUnread)
+    val showingHistoricalWindow by rememberUpdatedState(historicalWindow)
     val waitingWithCachedHistory by rememberUpdatedState(unreadPositionPending && showPendingHistory)
     FollowHistoryDuringIme(scroll, entries, imeInsets, input.expanded, followEnd && canFollowEnd, focusRequest,
         focusRequest != null && openedTarget != focusRequest)
@@ -1160,7 +1187,7 @@ internal fun ColumnScope.TimelineWithInput(
                     if (waitingWithCachedHistory) positioned = true
                 } else {
                     if (wasScrolling) {
-                        followEnd = !scroll.canScrollForward
+                        followEnd = !showingHistoricalWindow && !scroll.canScrollForward
                         wasScrolling = false
                     }
                     if (layout.viewportSize.height > 0 && layout.totalItemsCount > 0) {
@@ -1222,7 +1249,7 @@ internal fun ColumnScope.TimelineWithInput(
                 }
             }
         }
-        if (historicalWindow || readOnly) Spacer(Modifier.height(0.dp))
+        if (hideComposer || readOnly) Spacer(Modifier.height(0.dp))
         else Box(Modifier.onSizeChanged { if (!overlayInput) compactInputHeight = it.height }
             .then(if (input.expanded) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier)) {
             ConversationInput(input, colors, { dispatch(AndroidUiAction.TextChanged(it)) },
