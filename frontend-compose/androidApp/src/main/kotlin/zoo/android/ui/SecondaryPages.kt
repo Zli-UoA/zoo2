@@ -272,13 +272,29 @@ internal fun ChannelEditorPage(
 ) {
     PageHeader(screen.title, colors, onBack = { dispatch(AndroidUiAction.Back) })
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        LabeledField("チャンネル名", screen.name, colors, singleLine = true) {
-            dispatch(AndroidUiAction.ChannelNameChanged(it))
-        }
-        LabeledField("説明", screen.description, colors, singleLine = false) {
-            dispatch(AndroidUiAction.ChannelDescriptionChanged(it))
+        screen.description2?.let { Text(it, color = colors.secondary, fontSize = 14.sp) }
+        if (screen.offline) {
+            Text(androidLabel("offline.bannerTitle", "オフラインです"), Modifier.testTag("editor-offline"), color = colors.secondary, fontSize = 14.sp)
+        } else if (screen.loading) {
+            androidx.compose.material3.CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally), color = colors.accent)
+        } else if (screen.loadFailed) {
+            Row(Modifier.fillMaxWidth().testTag("editor-load-failed"), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(androidLabel("activitypubSettings.loadError", "プロフィールを読み込めませんでした"), Modifier.weight(1f), color = colors.secondary, fontSize = 14.sp)
+                TextAction(androidLabel("offline.retry", "再試行"), colors, icon = UiIcon.Refresh) {
+                    dispatch(AndroidUiAction.RetryPublicProfile)
+                }
+            }
+        } else {
+            LabeledField(screen.nameLabel, screen.name, colors, singleLine = true, hint = screen.nameHint) {
+                dispatch(AndroidUiAction.ChannelNameChanged(it))
+            }
+            LabeledField(screen.descriptionLabel, screen.description, colors, singleLine = false) {
+                dispatch(AndroidUiAction.ChannelDescriptionChanged(it))
+            }
         }
         screen.saveError?.let { Text(it, color = colors.unread, fontSize = 14.sp) }
+        screen.notice?.let { Text(it, Modifier.testTag("editor-notice"), color = colors.secondary, fontSize = 13.sp) }
         val options = listOf(
             Triple("channel-private", "非公開", screen.privateChannel),
             Triple("channel-encrypted", "エンドツーエンド暗号化", screen.encrypted),
@@ -293,7 +309,7 @@ internal fun ChannelEditorPage(
                 Text(label, Modifier.weight(1f), color = colors.foreground)
                 androidx.compose.material3.Switch(selection, onCheckedChange = null)
             }
-            if (id == "channel-encrypted" && screen.privateChannel != null && screen.submitLabel == "作成") {
+            if (id == "channel-encrypted" && screen.privateChannel != null && screen.creates) {
                 Text(if (selection == true) "公開に切り替えると暗号化は解除されます。" else "暗号化を利用するにはチャンネルを非公開にします。",
                     color = colors.secondary, fontSize = 13.sp)
             }
@@ -301,7 +317,7 @@ internal fun ChannelEditorPage(
         Spacer(Modifier.weight(1f))
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             TextAction(screen.submitLabel, colors, screen.canSubmit,
-                icon = if (screen.submitLabel == "保存") UiIcon.Save else UiIcon.Add) { dispatch(AndroidUiAction.SubmitChannel) }
+                icon = if (screen.creates) UiIcon.Add else UiIcon.Save) { dispatch(AndroidUiAction.SubmitChannel) }
         }
     }
 }

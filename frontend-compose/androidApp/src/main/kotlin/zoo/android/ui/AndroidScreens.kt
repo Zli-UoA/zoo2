@@ -49,6 +49,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -93,6 +94,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -121,6 +123,8 @@ internal data class TimelineItem(
     val repostCount: Long? = null, val reactionCount: Long? = null,
     val reposted: Boolean = false, val reactions: List<TimelineReaction> = emptyList(),
     val attachments: List<Pair<String, String>> = emptyList(), val link: String? = null,
+    /** `content_type` が PDF の添付の ID（名前に拡張子がなくてもアプリ内で開く）。 */
+    val pdfAttachments: Set<String> = emptySet(),
     val entryKey: String = id,
     val attachmentTypes: Map<String, String> = emptyMap(),
     val attachmentSizes: Map<String, String> = emptyMap(),
@@ -184,6 +188,8 @@ internal sealed interface AndroidScreen {
     ) : AndroidScreen
     data class Channels(
         val sections: List<ChannelSection>, val moreThreads: Boolean = false,
+        /** 横に並べた会話で開いているチャンネル・スレッド（一覧で選択中にする）。 */
+        val selected: String? = null,
         /** 参加中のスレッドの取得に失敗した（直前の一覧は残す）。 */
         val threadsFailed: Boolean = false,
         /** 参加中のスレッドを取得中（「再試行」「さらに表示」を押せなくする）。 */
@@ -232,30 +238,52 @@ internal sealed interface AndroidScreen {
         val loadingDetail: String? = null,
         val retry: (() -> Unit)? = null,
     ) : AndroidScreen
-    data class PostLoading(val online: Boolean, val failed: Boolean) : AndroidScreen
+    /** [parent] はレールで選択中にするタブ（投稿を開いた元の画面のタブ）。 */
+    data class PostLoading(val online: Boolean, val failed: Boolean, val parent: TopPage = TopPage.Home) : AndroidScreen
+    /** [parent] はレールで選択中にするタブ（会話の投稿リンクから開いたらチャンネル）。 */
     data class Post(
         val root: TimelineItem, val replies: List<TimelineItem>, val input: InputState,
         val loadFailed: Boolean = false, val online: Boolean = true, val loading: Boolean = false,
+        val parent: TopPage = TopPage.Home,
     ) : AndroidScreen
     data class ChannelSettings(val channel: String, val groups: List<SettingsGroup>, val id: String = channel) : AndroidScreen
-    data class SettingsDetail(val title: String, val groups: List<SettingsGroup>) : AndroidScreen
+    /** [parent] はレールで選択中にするタブ（スレッド設定はチャンネルから開く）。 */
+    data class SettingsDetail(val title: String, val groups: List<SettingsGroup>, val parent: TopPage = TopPage.Settings) : AndroidScreen
     data class EditChannel(
         val title: String,
         val name: String,
         val description: String,
         val submitLabel: String,
         val canSubmit: Boolean,
+        /** 新しく作る画面か（送信ボタンのアイコンと案内を、翻訳した文言によらず決める）。 */
+        val creates: Boolean = false,
         val privateChannel: Boolean? = null,
         val saveError: String? = null,
         val sensitive: Boolean? = null,
         val encrypted: Boolean? = null,
+        /** 同じ形の編集画面（自分の公開プロフィール）で使う、欄の名前と説明。 */
+        val nameLabel: String = "チャンネル名",
+        val descriptionLabel: String = "説明",
+        val nameHint: String? = null,
+        val description2: String? = null,
+        val loading: Boolean = false,
+        /** 既存の値を読めなかった（編集欄の代わりに、取得エラーと再試行を出す）。 */
+        val loadFailed: Boolean = false,
+        /** 既存の値をまだ読めておらず、オフラインのため取得を始めていない。 */
+        val offline: Boolean = false,
+        val notice: String? = null,
+        /** レールで選ぶ親のタブ。公開プロフィールの編集は設定から開くので [TopPage.Settings]。 */
+        val parent: TopPage = TopPage.Channels,
     ) : AndroidScreen
     data class Directory(
         val title: String, val query: String, val results: List<SelectionItem>,
         val submit: String? = null, val canSubmit: Boolean = false, val encryption: Boolean? = null,
         val scopeId: String? = null,
+        /** レールで選択中にするタブ。ホームの「ユーザーを検索」や Bubble の参加者のように、開いた元のタブを渡す。 */
+        val parent: TopPage = TopPage.Channels,
     ) : AndroidScreen
-    data class EditEntry(val input: InputState, val original: String? = null) : AndroidScreen
+    /** [parent] はレールで選択中にするタブ（投稿の編集はホーム、メッセージの編集はチャンネル）。 */
+    data class EditEntry(val input: InputState, val original: String? = null, val parent: TopPage = TopPage.Channels) : AndroidScreen
     data class Search(val state: SearchScreenState) : AndroidScreen
     data class Profile(
         val name: String, val bio: String, val posts: List<TimelineItem>, val follow: String? = null,
@@ -266,6 +294,8 @@ internal sealed interface AndroidScreen {
         val accountLoadFailed: Boolean = false, val followBusy: Boolean = false,
         val loadOlder: Boolean = false, val loadingOlder: Boolean = false, val olderError: Boolean = false,
         val viewportError: Boolean = false,
+        /** レールで選択中にするタブ（重ねて開いた下の画面のタブ。チャンネルの投稿の詳細から開いたらチャンネル）。 */
+        val parent: TopPage = TopPage.Home,
     ) : AndroidScreen
     data class NewPost(val input: InputState, val recent: List<RecentPhoto>, val showPhotos: Boolean,
         val visibility: String? = null, val attached: List<RecentPhoto> = emptyList(), val federate: Boolean? = null, val quoting: TimelineItem? = null,
@@ -294,6 +324,7 @@ internal sealed interface AndroidUiAction {
     data class OpenChannelThread(val channelId: String, val threadId: String) : AndroidUiAction
     data object LoadMoreThreads : AndroidUiAction
     data object RetryThreads : AndroidUiAction
+    data object RetryPublicProfile : AndroidUiAction
     /** The period of the search, as days (`YYYY-MM-DD`): [after] included, [before] not. */
     data class SelectSearchPeriod(val after: String?, val before: String?) : AndroidUiAction
     data object ResetSearchFilters : AndroidUiAction
@@ -380,6 +411,10 @@ internal fun AndroidScreens(
     loadNotificationAvatar: suspend (String) -> ImageBitmap? = { null },
     loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji> = { emptyList() },
     pageState: SaveableStateHolder = rememberSaveableStateHolder(),
+    /** 幅の広い画面で、会話の横に並べるチャンネル一覧。 */
+    sidebar: AndroidScreen.Channels? = null,
+    /** チャンネル一覧のスクロール位置。会話ごとの保存状態の外（呼び出し側）で持つ。 */
+    channelListState: LazyListState = rememberLazyListState(),
     homeScroll: Pair<String, LazyListState>? = null,
     homeHeader: CollapsingHeaderState? = null,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
@@ -410,12 +445,15 @@ internal fun AndroidScreens(
             recentRoutes = ArrayList(retained)
         }
     }
-    CompositionLocalProvider(LocalHapticFeedback provides if (interaction.haptics) systemHaptics else SilentHaptics) {
+    CompositionLocalProvider(
+        LocalHapticFeedback provides if (interaction.haptics) systemHaptics else SilentHaptics,
+        LocalChannelListState provides channelListState,
+    ) {
         val render: @Composable (AndroidScreen) -> Unit = { visibleScreen ->
             pageState.SaveableStateProvider(visibleScreen.routeKey()) {
                 RenderAndroidScreen(visibleScreen, dark, foreground && visibleScreen == screen,
                     dispatch, language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
-                    showLoadingDetail && visibleScreen.routeKey() == waitingRoute, homeScroll, homeHeader, photo)
+                    showLoadingDetail && visibleScreen.routeKey() == waitingRoute, homeScroll, homeHeader, photo, sidebar)
             }
         }
         if (interaction.reducedMotion) render(screen) else AnimatedContent(
@@ -480,6 +518,7 @@ private fun RenderAndroidScreen(
     homeScroll: Pair<String, LazyListState>?,
     homeHeader: CollapsingHeaderState?,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
+    sidebar: AndroidScreen.Channels? = null,
 ) {
     val top = when (screen) {
         is AndroidScreen.Home -> TopPage.Home
@@ -493,8 +532,28 @@ private fun RenderAndroidScreen(
     val back = { dispatch(AndroidUiAction.Back) }
     val openSetting = { id: String -> dispatch(AndroidUiAction.OpenSetting(id)) }
     val toggle = { id: String, value: Boolean -> dispatch(AndroidUiAction.Toggle(id, value)) }
-    AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language,
+    val section = top ?: when (screen) {
+        is AndroidScreen.Conversation, is AndroidScreen.Thread, is AndroidScreen.OpeningConversation,
+        is AndroidScreen.ChannelSettings -> TopPage.Channels
+        is AndroidScreen.Directory -> screen.parent
+        is AndroidScreen.EditChannel -> screen.parent
+        is AndroidScreen.Post -> screen.parent
+        is AndroidScreen.PostLoading -> screen.parent
+        is AndroidScreen.Profile -> screen.parent
+        is AndroidScreen.NewPost -> TopPage.Home
+        is AndroidScreen.SettingsDetail -> screen.parent
+        is AndroidScreen.EditEntry -> screen.parent
+        else -> null
+    }
+    // 会話・スレッドを開いているとき（と、チャンネル一覧そのもの）だけ、一覧を横に並べる。
+    val list = sidebar?.takeIf {
+        screen is AndroidScreen.Channels || screen is AndroidScreen.Conversation || screen is AndroidScreen.Thread ||
+            screen is AndroidScreen.OpeningConversation
+    }
+    AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language, section = section,
+        allowRail = screen !is AndroidScreen.Call && screen !is AndroidScreen.SignIn,
         tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call) { colors ->
+      ListDetail(list, screen is AndroidScreen.Channels, colors, dispatch) {
         when (screen) {
             is AndroidScreen.Home -> HomePage(screen, colors, dispatch, scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(), headerState = homeHeader)
             is AndroidScreen.Channels -> ChannelPage(screen, colors, dispatch)
@@ -623,6 +682,36 @@ private fun RenderAndroidScreen(
             }
             is AndroidScreen.Call -> CallPage(screen, colors, foreground && !interaction.reducedMotion,
                 remoteAudioLevel, dispatch)
+        }
+      }
+    }
+}
+
+/**
+ * 幅の広い画面では、チャンネル一覧を左に、開いている会話を右に並べる（iPad の分割表示と同じ）。
+ * 一覧そのもの（[listOnly]）を開いているときは、右に案内を出す。狭い画面では [content] だけを出す。
+ */
+@Composable
+private fun ColumnScope.ListDetail(
+    list: AndroidScreen.Channels?, listOnly: Boolean, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    if (list == null) { content(); return }
+    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        if (maxWidth < AndroidLayout.listDetailMinWidth) {
+            Column(Modifier.fillMaxSize()) { content() }
+            return@BoxWithConstraints
+        }
+        Row(Modifier.fillMaxSize()) {
+            Column(Modifier.width(AndroidLayout.listPaneWidth).fillMaxHeight().testTag("channel-list-pane")) {
+                ChannelPage(list, colors, dispatch)
+            }
+            Box(Modifier.width(1.dp).fillMaxHeight().background(colors.inputBoundary))
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+                if (listOnly) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(androidLabel("welcome.description", "左のリストからチャンネルを選択すると、メッセージのやり取りを表示します。"), color = colors.secondary)
+                } else content()
+            }
         }
     }
 }
@@ -818,6 +907,8 @@ private fun ChannelMenuButton(colors: AndroidColors, dispatch: (AndroidUiAction)
     }
 }
 
+private val LocalChannelListState = staticCompositionLocalOf<LazyListState?> { null }
+
 @Composable
 internal fun ColumnScope.ConversationPage(
     screen: AndroidScreen.Conversation,
@@ -873,7 +964,7 @@ internal fun ColumnScope.ChannelPage(
     PageHeader(androidLabel("channels.title", "チャンネル"), colors) {
         if (!readOnly) ChannelMenuButton(colors, dispatch)
     }
-    val scroll = rememberLazyListState()
+    val scroll = LocalChannelListState.current ?: rememberLazyListState()
     val visibleScroll = if (screen.sections.any { it.channels.isNotEmpty() }) scroll else rememberLazyListState()
     LazyColumn(Modifier.weight(1f), state = visibleScroll, contentPadding = PaddingValues(vertical = 8.dp)) {
         screen.sections.filter { !readOnly || it.channels.isNotEmpty() }.forEach { section ->
@@ -890,10 +981,15 @@ internal fun ColumnScope.ChannelPage(
                 }
             }
             section.channels.forEach { channel -> item(key = channel.id) {
+                val current = channel.id == screen.selected
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+                        .then(if (current) Modifier.background(colors.headerLight, RoundedCornerShape(10.dp)) else Modifier)
                         .clickable(role = Role.Button) { dispatch(AndroidUiAction.OpenChannel(channel.id)) }
-                        .semantics { if (channel.unread) stateDescription = "未読" }.padding(horizontal = 16.dp),
+                        .semantics {
+                            if (channel.unread) stateDescription = "未読"
+                            selected = current
+                        }.padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -913,12 +1009,12 @@ internal fun ColumnScope.ChannelPage(
                 }
             }
             items(channel.threads, key = { "thread:${it.id}" }) { thread ->
-                ChannelThreadRow(channel.id, thread, colors, dispatch)
+                ChannelThreadRow(channel.id, thread, colors, dispatch, current = thread.id == screen.selected)
             }
             }
         }
         if (screen.threadsFailed) item(key = "threads:error") {
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp).testTag("threads-error"),
+            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp).testTag("threads-error"),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(androidLabel("threads.indexError", "スレッド一覧を取得できませんでした。"), Modifier.weight(1f),
                     color = colors.secondary, fontSize = 13.sp)
@@ -927,7 +1023,7 @@ internal fun ColumnScope.ChannelPage(
             }
         }
         if (screen.moreThreads && !screen.threadsFailed) item(key = "threads:more") {
-            Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), contentAlignment = Alignment.CenterStart) {
                 TextAction(androidLabel("threads.more", "さらに表示"), colors, enabled = !screen.threadsLoading,
                     style = TextActionStyle.Plain, icon = UiIcon.Refresh) { dispatch(AndroidUiAction.LoadMoreThreads) }
             }
@@ -938,14 +1034,17 @@ internal fun ColumnScope.ChannelPage(
 
 /** チャンネルの下に字下げして並べる、参加中のスレッド（Web のサイドバーと iOS のチャンネル一覧と同じ）。 */
 @Composable
-private fun ChannelThreadRow(channelId: String, thread: ChannelThreadItem, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
+private fun ChannelThreadRow(
+    channelId: String, thread: ChannelThreadItem, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit, current: Boolean = false,
+) {
     val label = androidLabel("threads.sidebarOpen", "スレッドを開く: ${thread.title}（${thread.replies} 件の返信）",
         "title" to thread.title, "count" to thread.replies.toString())
     Row(
         Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+            .then(if (current) Modifier.background(colors.headerLight, RoundedCornerShape(10.dp)) else Modifier)
             .clickable(role = Role.Button) { dispatch(AndroidUiAction.OpenChannelThread(channelId, thread.id)) }
-            .semantics(mergeDescendants = true) { contentDescription = label }
-            .padding(start = AndroidControlSize.inlineIcon + 10.dp),
+            .semantics(mergeDescendants = true) { contentDescription = label; selected = current }
+            .padding(start = 16.dp + AndroidControlSize.inlineIcon + 10.dp, end = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -320,6 +320,7 @@
     "open": "開啟{{name}}",
     "download": "下載{{name}}",
     "downloadShort": "下載",
+    "share": "分享",
     "downloadError": "下載唔到檔案。",
     "previewSaveUnsupported": "呢個檔案唔可以由 app 儲存入。開連結喺新分頁再存。",
     "downloadSaved": "已存成 {{name}}。",
@@ -1058,7 +1059,8 @@
     "bio": "自我介紹",
     "editProfile": "編輯個人檔案",
     "originalProfile": "原本嘅個人檔案",
-    "post": "帖文"
+    "post": "帖文",
+    "loadError": "載入唔到個人檔案"
   },
   "slackImport": {
     "tab": "Slack 匯入",
@@ -1861,6 +1863,10 @@
     "message": {
       "deliveryUnknown": "未能確認係咪已經送到",
       "recheckDelivery": "再確認"
+    },
+    "settings": {
+      "editNameIcon": "編輯名同頭像",
+      "viewPublicPage": "睇公開頁面"
     }
   },
   "androidUpdate": {

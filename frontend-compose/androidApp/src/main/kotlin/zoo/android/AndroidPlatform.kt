@@ -123,6 +123,9 @@ internal class AndroidPlatform(
         private set
 
     var onNavigation: ((Environment) -> Unit)? = null
+    /** 画面を移した回数。通知を開いたときに移動が起きたかを比べる。 */
+    var navigations = 0
+        private set
 
     val navigationRevision: Long get() = history.revision
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
@@ -297,6 +300,7 @@ internal class AndroidPlatform(
     fun applyCurrentNavigation() = applyNavigation(history.current)
 
     private fun applyNavigation(entry: NavigationHistory.Entry) {
+        navigations++
         env = env.copy(path = entry.path, historyState = entry.state)
         onNavigation?.invoke(env)
     }
@@ -496,7 +500,8 @@ internal class AndroidPlatform(
                 "{}"
             }
             "attachmentDownload" -> {
-                open(json.parseToJsonElement(payload).jsonObject.text("url"))
+                val data = json.parseToJsonElement(payload).jsonObject
+                downloadAttachment(data.text("url"), data.text("name"))
                 "{}"
             }
             "recentPhotos" -> recentPhotos.list()
@@ -525,11 +530,96 @@ internal class AndroidPlatform(
         }
 
     /**
+     * 添付を端末の「ダウンロード」に保存する（iOS の「ファイルに保存」に当たる）。Android 10 以降は DownloadManager が
+     * 保存先の権限なしで書き込み、完了を通知する。それより前は保存先に権限が要るので、従来どおりブラウザーで開く。
+     */
+    private suspend fun downloadAttachment(url: String, name: String) {
+        val absolute = if (url.startsWith('/')) endpoint(base, url) else url
+        // ブラウザーに渡す経路は open() の検証（HTTP・HTTPS）に任せる。開発用の HTTP のストレージもここで開ける。
+        // DownloadManager には HTTPS だけを渡す。開発用の HTTP のストレージは、Android 10 以降でもブラウザーで保存する。
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q || Url(absolute).protocol != URLProtocol.HTTPS) {
+            open(absolute); return
+        }
+        val manager = activity.getSystemService(android.app.DownloadManager::class.java)
+        @Suppress("DEPRECATION")
+        val directory = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+        // DownloadManager は同じ名前のファイルを上書きしないので、既にある名前なら「report (1).pdf」のように変える。
+        // 名前の確認（DownloadManager の問い合わせとファイルの有無）と登録は、メインスレッドを止めないよう IO で行う。
+        val fileName = reserveDownloadName(downloadFileName(name), Dispatchers.IO,
+            inFlight = { inFlightDownloadTitles(manager) },
+            exists = { java.io.File(directory, it).exists() },
+        ) { fileName ->
+            manager.enqueue(android.app.DownloadManager.Request(Uri.parse(absolute))
+                .setTitle(fileName)
+                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, fileName))
+        }
+        toast("${translate("attachments.downloading", emptyMap())}: $fileName")
+    }
+
+    /** 復号した添付などを、端末の「ダウンロード」に書き込む。Android 10 より前は共有から保存先を選ぶ。 */
+    suspend fun saveToDownloads(bytes: ByteArray, name: String, type: String) {
+        require(bytes.size <= 64 * 1024 * 1024)
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { shareFile(bytes, name, type); return }
+        val fileName = downloadFileName(name)
+        withContext(Dispatchers.IO) {
+            val resolver = activity.contentResolver
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(android.provider.MediaStore.Downloads.MIME_TYPE, type.ifEmpty { "application/octet-stream" })
+                put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = checkNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+            try {
+                checkNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) }
+                resolver.update(uri, android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                }, null, null)
+            } catch (failure: Exception) {
+                resolver.delete(uri, null, null)
+                throw failure
+            }
+            // 同じ名前があると MediaStore が「report (1).pdf」のように付け直すので、確定した名前を読む。
+            resolver.query(uri, arrayOf(android.provider.MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { row ->
+                if (row.moveToFirst()) row.getString(0) else null
+            } ?: fileName
+        }.let { savedName ->
+            withContext(Dispatchers.Main) { toast(translate("attachments.downloadSaved", mapOf("name" to savedName))) }
+        }
+    }
+
+    /**
+     * このアプリが DownloadManager に頼み、まだファイルになっていない（待機・取得中・一時停止の）保存の名前。
+     * 終わったものはファイルの有無で確かめるので、履歴全体は読まない。
+     */
+    private fun inFlightDownloadTitles(manager: android.app.DownloadManager): Set<String> = buildSet {
+        val query = android.app.DownloadManager.Query().setFilterByStatus(
+            android.app.DownloadManager.STATUS_PENDING or android.app.DownloadManager.STATUS_RUNNING or
+                android.app.DownloadManager.STATUS_PAUSED,
+        )
+        manager.query(query)?.use { rows ->
+            val title = rows.getColumnIndex(android.app.DownloadManager.COLUMN_TITLE)
+            while (title >= 0 && rows.moveToNext()) rows.getString(title)?.let(::add)
+        }
+    }
+
+    private fun toast(text: String) = android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_SHORT).show()
+
+    private fun downloadFileName(name: String): String =
+        sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))
+            .ifBlank { "attachment" }
+
+    /**
      * 端末の非公開キャッシュにファイルを書き、共有の画面で開く（プレビューの保存と、復号した暗号化の添付。
      * 暗号化の添付は平文を文字列にしないで、そのまま書く）。キャッシュは 64 MiB と 1 日までに保つ。
      */
     private suspend fun stageFile(bytes: ByteArray, name: String): Uri {
         require(bytes.size <= 64 * 1024 * 1024)
+        return stageInto(bytes.size.toLong(), name) { it.writeBytes(bytes) }
+    }
+
+    /** [write] で共有用の場所に書き、FileProvider の URI を返す。古いものから消して 64 MiB と 1 日までに保つ。 */
+    private suspend fun stageInto(size: Long, name: String, write: (java.io.File) -> Unit): Uri {
         val target = withContext(Dispatchers.IO) {
             previewLock.withLock {
                 check(!previewsClosed)
@@ -538,11 +628,13 @@ internal class AndroidPlatform(
                 // Share only user-selected files, retaining at most 64 MiB in the private cache.
                 val existing = directory.listFiles().orEmpty().sortedBy { it.lastModified() }.toMutableList()
                 var total = existing.sumOf { it.length() }
-                while (existing.isNotEmpty() && (total + bytes.size > 64 * 1024 * 1024 || existing.first().lastModified() < System.currentTimeMillis() - 86_400_000)) {
+                while (existing.isNotEmpty() && (total + size > 64 * 1024 * 1024 || existing.first().lastModified() < System.currentTimeMillis() - 86_400_000)) {
                     val old = existing.removeAt(0); total -= old.length(); old.delete()
                 }
                 val safeName = sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))
-                java.io.File(directory, "${UUID.randomUUID()}-$safeName").apply { writeBytes(bytes) }
+                java.io.File(directory, "${UUID.randomUUID()}-$safeName").also { file ->
+                    try { write(file) } catch (failure: Throwable) { file.delete(); throw failure }
+                }
             }
         }
         return androidx.core.content.FileProvider.getUriForFile(
@@ -550,8 +642,16 @@ internal class AndroidPlatform(
         )
     }
 
-    suspend fun shareFile(bytes: ByteArray, name: String, type: String) {
-        val uri = stageFile(bytes, name)
+    suspend fun shareFile(bytes: ByteArray, name: String, type: String) = openShare(stageFile(bytes, name), name, type)
+
+    /** 端末にあるファイルを共有する。中身をヒープに読まず、共有用の場所へストリームで写す（大きな PDF でもメモリを使わない）。 */
+    suspend fun shareFile(source: java.io.File, name: String, type: String) {
+        val size = withContext(Dispatchers.IO) { source.length() }
+        require(size <= 64 * 1024 * 1024)
+        openShare(stageInto(size, name) { target -> source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } } }, name, type)
+    }
+
+    private suspend fun openShare(uri: Uri, name: String, type: String) {
         withContext(Dispatchers.Main) {
             val share = fileShareIntent(activity.contentResolver, uri, name, type)
             activity.startActivity(Intent.createChooser(share, name))
@@ -621,6 +721,38 @@ internal class AndroidPlatform(
                 output.toByteArray()
             }
         }
+}
+
+/** 保存の名前を選んでから DownloadManager に登録するまでを、保存ごとに順に行う（同時に押しても同じ名前を選ばない）。 */
+private val downloadNameLock = kotlinx.coroutines.sync.Mutex()
+
+/**
+ * 「ダウンロード」で使われていない名前を選び、[register] で保存を頼む。名前の確認と登録は [io] で続けて行う
+ * （DownloadManager の問い合わせとファイルの有無の確認を、メインスレッドで行わない）。[lock] で保存ごとに順に行い、
+ * 次の保存は先の登録（取得中の名前）を見て別の名前を選ぶ。
+ */
+internal suspend fun reserveDownloadName(
+    name: String,
+    io: kotlin.coroutines.CoroutineContext,
+    inFlight: () -> Set<String>,
+    exists: (String) -> Boolean,
+    lock: kotlinx.coroutines.sync.Mutex = downloadNameLock,
+    register: (String) -> Unit,
+): String = withContext(io) {
+    lock.withLock {
+        val queued = inFlight()
+        uniqueFileName(name) { it in queued || exists(it) }.also(register)
+    }
+}
+
+/** 使われていない名前にする。拡張子の前に「 (1)」「 (2)」…を足す（Android の「ダウンロード」と同じ付け方）。 */
+internal fun uniqueFileName(name: String, taken: (String) -> Boolean): String {
+    if (!taken(name)) return name
+    val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+    val stem = name.substring(0, dot)
+    val extension = name.substring(dot)
+    return (1..999).asSequence().map { "$stem ($it)$extension" }.firstOrNull { !taken(it) }
+        ?: "$stem (${System.currentTimeMillis()})$extension"
 }
 
 /**

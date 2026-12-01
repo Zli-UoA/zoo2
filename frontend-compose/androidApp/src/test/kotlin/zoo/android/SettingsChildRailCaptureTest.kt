@@ -1,0 +1,204 @@
+package zoo.android
+
+import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.*
+import io.ktor.http.*
+import java.io.File
+import kotlin.test.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import zoo.*
+import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.TopPage
+
+/**
+ * 幅の広い画面で、設定から開く子画面（SIP・アプリの更新）にもナビゲーションレールを出し、「設定」を選択中にする
+ * （`docs/android.md` の「画面と操作」）。キャプチャを `build/reports/ui` に残す（PR の確認用。画像の差分判定はしない）。
+ * 「暗号化」の画面も同じ指定だが、E2EE の初期化が要るのでここでは描かない。
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "ja-rJP-w840dp-h900dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class SettingsChildRailCaptureTest {
+    private fun render(name: String, content: @Composable () -> Unit): List<SemanticsNode> {
+        val controller = Robolectric.buildActivity(ComponentActivity::class.java)
+        controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
+        val activity = controller.setup().get()
+        activity.setContent { content() }
+        shadowOf(Looper.getMainLooper()).idle()
+        val root = activity.window.decorView
+        val width = activity.resources.displayMetrics.widthPixels
+        val height = activity.resources.displayMetrics.heightPixels
+        root.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, width, height)
+        shadowOf(Looper.getMainLooper()).idle()
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        root.draw(Canvas(bitmap))
+        val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
+        val file = File(directory, "$name.png")
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        assertTrue(file.length() > 0)
+        fun find(view: View): ViewRootForTest? = view as? ViewRootForTest
+            ?: (view as? ViewGroup)?.let { group -> (0 until group.childCount).firstNotNullOfOrNull { find(group.getChildAt(it)) } }
+        return checkNotNull(find(root)).semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+    }
+
+    private fun railItem(nodes: List<SemanticsNode>, label: String): SemanticsNode? = nodes.firstOrNull { node ->
+        node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true &&
+            generateSequence(node.parent) { it.parent }.any { it.config.getOrNull(SemanticsProperties.TestTag) == "navigation-rail" }
+    }
+
+    private fun assertSettingsSelected(nodes: List<SemanticsNode>, navigated: List<TopPage>) {
+        assertEquals(true, railItem(nodes, "設定")?.config?.getOrNull(SemanticsProperties.Selected))
+        assertEquals(false, railItem(nodes, "ホーム")?.config?.getOrNull(SemanticsProperties.Selected))
+        // レールのタブから、ほかのトップへ移れる。
+        railItem(nodes, "ホーム")!!.config[SemanticsActions.OnClick].action!!.invoke()
+        assertEquals(listOf(TopPage.Home), navigated)
+    }
+
+    @Test fun sipKeepsTheRailWithSettingsSelected() {
+        val http = HttpClient(MockEngine { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) })
+        val scope = CoroutineScope(SupervisorJob())
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
+            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        platform.online(false)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        try {
+            val navigated = mutableListOf<TopPage>()
+            val nodes = render("settings-sip-tablet-rail-light") {
+                SipRoute(session, phone.controller, emptyList(), {}) { navigated += it }
+            }
+            assertSettingsSelected(nodes, navigated)
+        } finally {
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    /** 英語の表示でも、レールのタブ名を表示言語にする（会話などを包む翻訳の外で描く子画面にも渡す）。 */
+    @Test
+    @Config(qualifiers = "en-w840dp-h900dp-xhdpi")
+    fun settingsChildPagesTranslateTheRailLabels() {
+        val http = HttpClient(MockEngine { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) })
+        val scope = CoroutineScope(SupervisorJob())
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE).edit().putString("locale", "en").commit()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
+            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        platform.online(false)
+        assertEquals("en", platform.env.locale)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        try {
+            fun assertEnglishRail(nodes: List<SemanticsNode>) {
+                assertEquals(true, railItem(nodes, "Settings")?.config?.getOrNull(SemanticsProperties.Selected))
+                assertNotNull(railItem(nodes, "Home"))
+                assertNull(railItem(nodes, "ホーム"))
+                assertNull(railItem(nodes, "設定"))
+            }
+            assertEnglishRail(render("settings-sip-tablet-rail-en-light") {
+                SessionTranslation(session) { SipRoute(session, phone.controller, emptyList(), {}) {} }
+            })
+            assertEnglishRail(render("settings-app-update-tablet-rail-en-light") {
+                SessionTranslation(session) {
+                    zoo.android.update.UpdateSettings(androidx.compose.ui.platform.LocalContext.current, false, "en", {}) {}
+                }
+            })
+        } finally {
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    /** 英語の表示で、設定のプロフィールの項目と、公開プロフィールの編集の保存ボタンを英語にする。 */
+    @Test
+    @Config(qualifiers = "en-w840dp-h900dp-xhdpi")
+    fun profileRowsAndSaveAreEnglish() {
+        val http = HttpClient(MockEngine { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) })
+        val scope = CoroutineScope(SupervisorJob())
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE).edit().putString("locale", "en").commit()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
+            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        platform.online(false)
+        platform.issuer = "https://account.zoo.test/api/auth"
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try {
+            val groups = state.settings(platform.env, null)
+            val profile = groups.first().entries.map { it.title }
+            assertEquals(listOf("Edit profile", "Edit name and icon", "View public page"), profile)
+            val nodes = render("settings-profile-rows-en-light") {
+                SessionTranslation(session) {
+                    zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.Settings(groups), false, true,
+                        dispatch = {}, language = "en") { _, _ -> }
+                }
+            }
+            assertTrue(nodes.none { node -> node.config.getOrNull(SemanticsProperties.Text)?.any {
+                it.text == "名前・アイコンを編集" || it.text == "公開ページを見る" } == true })
+            val editor = render("public-profile-edit-en-light") {
+                SessionTranslation(session) {
+                    zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.EditChannel(session.t("activitypubSettings.editProfile"),
+                        "Haru", "Building Zoo.", session.t("common.save"), true, parent = TopPage.Settings,
+                        nameLabel = session.t("activitypubSettings.displayName"),
+                        descriptionLabel = session.t("activitypubSettings.bio")), false, true,
+                        dispatch = {}, language = "en") { _, _ -> }
+                }
+            }
+            assertTrue(editor.any { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Save" } == true })
+            assertTrue(editor.none { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "保存" } == true })
+        } finally {
+            state.close()
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test fun appUpdateKeepsTheRailWithSettingsSelected() {
+        val navigated = mutableListOf<TopPage>()
+        val nodes = render("settings-app-update-tablet-rail-light") {
+            zoo.android.update.UpdateSettings(androidx.compose.ui.platform.LocalContext.current, false, "ja", {}) { navigated += it }
+        }
+        assertSettingsSelected(nodes, navigated)
+    }
+}

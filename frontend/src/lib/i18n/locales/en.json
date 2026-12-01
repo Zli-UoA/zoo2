@@ -320,6 +320,7 @@
     "open": "Open {{name}}",
     "download": "Download {{name}}",
     "downloadShort": "Download",
+    "share": "Share",
     "downloadError": "Could not download the file.",
     "previewSaveUnsupported": "This file cannot be saved by the app. Open the link in a new tab to save it.",
     "downloadSaved": "Saved as {{name}}.",
@@ -1058,7 +1059,8 @@
     "bio": "Bio",
     "editProfile": "Edit profile",
     "originalProfile": "Original profile",
-    "post": "Post"
+    "post": "Post",
+    "loadError": "Couldn't load your profile"
   },
   "slackImport": {
     "tab": "Slack import",
@@ -1861,6 +1863,10 @@
     "message": {
       "deliveryUnknown": "Couldn't confirm whether this was delivered",
       "recheckDelivery": "Check again"
+    },
+    "settings": {
+      "editNameIcon": "Edit name and icon",
+      "viewPublicPage": "View public page"
     }
   },
   "androidUpdate": {

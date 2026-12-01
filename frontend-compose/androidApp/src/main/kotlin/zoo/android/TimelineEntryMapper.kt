@@ -77,6 +77,8 @@ internal class TimelineEntryMapper(
         else emptyList()
         val previewIds = attachmentMedia.mapNotNull { it.attachmentId }.toSet()
         val files = fileRows.filterNot { it.text("id") in previewIds }.map { it.text("id") to it.text("file_name") }
+        val pdfFiles = fileRows.filter { it.text("content_type").substringBefore(';').trim().equals("application/pdf", true) }
+            .mapTo(mutableSetOf()) { it.text("id") }
         val postMedia = data.array("media").rows().mapNotNull(::postMedia)
         // A channel-linked post exposes its attachments through both representations.
         val media = selectTimelineMedia(postMedia, attachmentMedia, isPost && fileRows.isNotEmpty())
@@ -109,7 +111,7 @@ internal class TimelineEntryMapper(
             reposted = metadata.flag("reposted"),
             repostCount = metadata.text("reposts").toLongOrNull()?.takeIf { it >= 0 },
             reactionCount = metadata.text("likes").toLongOrNull()?.takeIf { it >= 0 },
-            reactions = badges, attachments = files, link = url,
+            reactions = badges, attachments = files, pdfAttachments = pdfFiles, link = url,
             attachmentTypes = fileRows.associate { it.text("id") to it.text("content_type") },
             attachmentSizes = fileRows.associate { it.text("id") to it.text("file_size") },
             richContent = richContent, postLinks = links.posts, channelLinks = links.channels.map { it.first },

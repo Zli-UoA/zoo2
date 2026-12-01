@@ -320,6 +320,7 @@
     "open": "{{name}} 열기",
     "download": "{{name}} 다운로드",
     "downloadShort": "다운로드",
+    "share": "공유",
     "downloadError": "다운로드하지 못했습니다.",
     "previewSaveUnsupported": "이 파일은 앱에서 저장할 수 없습니다. 링크를 새 탭에서 열어 저장해 주세요.",
     "downloadSaved": "{{name}}(으)로 저장했습니다.",
@@ -1058,7 +1059,8 @@
     "bio": "자기소개",
     "editProfile": "프로필 편집",
     "originalProfile": "원본 프로필",
-    "post": "게시"
+    "post": "게시",
+    "loadError": "프로필을 불러오지 못했습니다"
   },
   "slackImport": {
     "tab": "Slack 가져오기",
@@ -1861,6 +1863,10 @@
     "message": {
       "deliveryUnknown": "전달되었는지 확인하지 못했습니다",
       "recheckDelivery": "다시 확인"
+    },
+    "settings": {
+      "editNameIcon": "이름·아이콘 편집",
+      "viewPublicPage": "공개 페이지 보기"
     }
   },
   "androidUpdate": {

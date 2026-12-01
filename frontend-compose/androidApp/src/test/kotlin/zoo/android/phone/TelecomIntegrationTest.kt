@@ -326,10 +326,13 @@ class TelecomIntegrationTest {
             runCurrent()
             assertNull(it.shadow.nextStartedService)
             assertTrue(it.routes.isEmpty())
+            assertEquals(0, it.host.notificationNavigations.value)
 
             it.ring(id)
             runCurrent()
             assertEquals(listOf("/channels/target-dm"), it.routes)
+            // 接続を待ってから移ったものも、通知から移ったものとして知らせる（開いていた PDF を閉じる）。
+            assertEquals(1, it.host.notificationNavigations.value)
             assertNotNull(it.shadow.nextStartedService)
         }
     }
