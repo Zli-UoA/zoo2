@@ -132,11 +132,17 @@ class SettingsChildRailCaptureTest {
             assertEnglishRail(render("settings-sip-tablet-rail-en-light") {
                 SessionTranslation(session) { SipRoute(session, phone.controller, emptyList(), {}) {} }
             })
-            assertEnglishRail(render("settings-app-update-tablet-rail-en-light") {
+            // 旧版が文のまま保存した更新結果は、確認したことがない場合と区別して「表示できない」と伝える。
+            zoo.android.update.UpdatePreferences(activity).values.edit().clear().putString("status", "最新です (1.0.0)").commit()
+            val update = render("settings-app-update-tablet-rail-en-light") {
                 SessionTranslation(session) {
                     zoo.android.update.UpdateSettings(androidx.compose.ui.platform.LocalContext.current, false, "en", {}) {}
                 }
-            })
+            }
+            assertEnglishRail(update)
+            val texts = update.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+            assertTrue("The previous check result can't be shown. Check for updates again." in texts, texts.toString())
+            assertFalse(texts.any { "最新です" in it }, texts.toString())
         } finally {
             phone.close()
             scope.cancel()

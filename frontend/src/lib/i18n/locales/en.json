@@ -2319,6 +2319,7 @@
       "installing": "Installing {{version}}",
       "installed": "Updated to {{version}}",
       "notChecked": "Updates haven't been checked yet",
+      "previousUnavailable": "The previous check result can't be shown. Check for updates again.",
       "releaseOnly": "Automatic updates are available in signed release builds",
       "shizukuRequired": "Start Shizuku and allow Zoo to use it",
       "checking": "Checking for main updates",

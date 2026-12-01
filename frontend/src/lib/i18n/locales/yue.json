@@ -2319,6 +2319,7 @@
       "installing": "做緊 {{version}} 嘅安裝",
       "installed": "已經更新到 {{version}}",
       "notChecked": "未檢查過更新",
+      "previousUnavailable": "顯示唔到之前嘅檢查結果，請再檢查一次。",
       "releaseOnly": "自動更新只可以喺有簽署嘅 release 版用",
       "shizukuRequired": "請開咗 Shizuku，再俾 Zoo 用",
       "checking": "檢查緊 main 嘅更新",

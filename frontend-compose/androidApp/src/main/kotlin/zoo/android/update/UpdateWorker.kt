@@ -42,10 +42,12 @@ internal class UpdatePreferences(context: Context) {
 
     /**
      * 前回の更新の状態。翻訳キーと引数で保存し、読むときの表示言語で文にする（言語を切り替えても前の言語で残らない）。
-     * 旧版が文のまま保存した `status` は訳し直せないので使わず、「未確認」として扱う（次に状態を書くときに消す）。
+     * 旧版が文のまま保存した `status` は訳し直せないので、文は出さず「以前の確認結果を表示できない」と伝え、
+     * 確認したことがない場合と区別する（次に状態を書くときに消す）。
      */
     val status: String
-        get() = UpdateStatus.decode(values.getString(STATUS, null))?.text(context) ?: context.appText("android.update.notChecked")
+        get() = UpdateStatus.decode(values.getString(STATUS, null))?.text(context)
+            ?: context.appText(if (values.contains(LEGACY_STATUS)) "android.update.previousUnavailable" else "android.update.notChecked")
 
     fun status(key: String, vararg args: Pair<String, String>) = setStatus(UpdateStatus(key, args.toMap()))
 

@@ -30,11 +30,13 @@ class UpdateStatusTest {
         assertEquals("更新できませんでした: disk full", prefs.status)
     }
 
-    /** 旧版が文のまま保存した状態は訳し直せないので、「未確認」として扱い、次の書き込みで消す。 */
+    /** 旧版が文のまま保存した状態は訳し直せないので、文は出さずに「表示できない」と伝え、次の書き込みで消す。 */
     @Test fun legacyTranslatedStatusIsNotShown() {
         language("en")
-        prefs().values.edit().clear().putString("status", "最新です (1.0.0)").commit()
+        prefs().values.edit().clear().commit()
         assertEquals("Updates haven't been checked yet", prefs().status)
+        prefs().values.edit().putString("status", "最新です (1.0.0)").commit()
+        assertEquals("The previous check result can't be shown. Check for updates again.", prefs().status)
         prefs().status("android.update.checking")
         assertNull(prefs().values.getString("status", null))
     }
