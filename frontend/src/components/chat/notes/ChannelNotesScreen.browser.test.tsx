@@ -423,6 +423,140 @@ it("keeps the draft when create reaches the 500-note limit", async () => {
   expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Draft body");
 });
 
+it("fails closed and drops the cached list and draft when a stale create returns 404", async () => {
+  let listRequests = 0;
+  let posts = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => {
+      listRequests += 1;
+      return envelope([summary(0)]);
+    }),
+    http.post("*/api/channels/:channelId/notes", () => {
+      posts += 1;
+      return new HttpResponse(null, { status: 404 });
+    }),
+  );
+
+  renderNotes();
+  const newNote = await screen.findByRole("button", { name: "新規ノート" });
+  await waitFor(() => expect(newNote).not.toBeDisabled());
+  await userEvent.click(newNote);
+  await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+  await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  // props の参加状態が古くても、作成の 404 は閲覧不能として既存の境界で失効させる。
+  expect(
+    await screen.findByText(
+      "このチャンネルのノートを閲覧できません。権限が変わった可能性があります。",
+    ),
+  ).toBeVisible();
+  expect(screen.queryByRole("textbox", { name: "タイトル" })).toBeNull();
+  expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Note 0" })).toBeNull();
+  expect(screen.queryByText("保存できませんでした。下書きは残っています。")).toBeNull();
+  // 確定した失敗を未確定の作成として扱い、一覧の全ページ確認を始めない。
+  expect(listRequests).toBe(1);
+  expect(posts).toBe(1);
+});
+
+it("keeps a copyable create draft when a stale create is denied but the list is readable", async () => {
+  let listRequests = 0;
+  let posts = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => {
+      listRequests += 1;
+      return envelope([summary(0)]);
+    }),
+    http.post("*/api/channels/:channelId/notes", async ({ request }) => {
+      posts += 1;
+      if (posts === 1) return new HttpResponse(null, { status: 403 });
+      const body = (await request.json()) as { title: string; content: string };
+      return envelope(noteBody("created", body.content, { title: body.title }));
+    }),
+  );
+
+  const view = renderNotes();
+  const newNote = await screen.findByRole("button", { name: "新規ノート" });
+  await waitFor(() => expect(newNote).not.toBeDisabled());
+  await userEvent.click(newNote);
+  await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+  await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  // 公開チャンネルでは書き込みだけを失うことがあるため、有効一覧を確認する。
+  expect(
+    await screen.findByText("書き込み権限がなくなりました。下書きはこの画面に残っています。"),
+  ).toBeVisible();
+  await waitFor(() => expect(listRequests).toBe(2));
+  expect(await screen.findByRole("button", { name: "Note 0" })).toBeVisible();
+  const title = screen.getByRole("textbox", { name: "タイトル" }) as HTMLInputElement;
+  const content = screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement;
+  expect(title).toHaveValue("Runbook");
+  expect(content).toHaveValue("Draft body");
+  expect(title.readOnly).toBe(true);
+  expect(content.readOnly).toBe(true);
+  // 権限の props が追いつく前に、保存・再送・新規として保存を見せない。
+  expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "重複を承知で再送" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "新規ノートとして保存" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "下書きをコピー" }));
+  expect(clipboard.writeText).toHaveBeenCalledWith("Runbook\n\nDraft body");
+  expect(posts).toBe(1);
+
+  // 権限の props が同期して戻ったら、同じ下書きの保存を再開できる。
+  updateProps(view, { canWrite: false });
+  await waitFor(() =>
+    expect((screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement).readOnly).toBe(
+      true,
+    ),
+  );
+  updateProps(view, { canWrite: true });
+  const save = await screen.findByRole("button", { name: "保存" });
+  await waitFor(() => expect(save).not.toBeDisabled());
+  await userEvent.click(save);
+  await expectSavedBody("Draft body");
+  expect(posts).toBe(2);
+});
+
+it.each([403, 404] as const)(
+  "fails closed when a create 403 cannot recheck the list (%s)",
+  async (listStatus) => {
+    let listRequests = 0;
+    mockServer.use(
+      http.get("*/api/channels/:channelId/notes", () => {
+        listRequests += 1;
+        return listRequests === 1
+          ? envelope([summary(0)])
+          : new HttpResponse(null, { status: listStatus });
+      }),
+      http.post("*/api/channels/:channelId/notes", () => new HttpResponse(null, { status: 403 })),
+    );
+
+    renderNotes();
+    const newNote = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(newNote).not.toBeDisabled());
+    await userEvent.click(newNote);
+    await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+    await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    expect(
+      await screen.findByText(
+        "このチャンネルのノートを閲覧できません。権限が変わった可能性があります。",
+      ),
+    ).toBeVisible();
+    expect(listRequests).toBe(2);
+    expect(screen.queryByRole("textbox", { name: "タイトル" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Note 0" })).toBeNull();
+    expect(
+      screen.queryByText("書き込み権限がなくなりました。下書きはこの画面に残っています。"),
+    ).toBeNull();
+    expect(screen.queryByText("保存できませんでした。下書きは残っています。")).toBeNull();
+  },
+);
+
 it("keeps a draft after an unknown create result and only resends on request", async () => {
   let posts = 0;
   let lists = 0;
@@ -460,6 +594,42 @@ it("keeps a draft after an unknown create result and only resends on request", a
   await userEvent.click(screen.getByRole("button", { name: "重複を承知で再送" }));
   await waitFor(() => expect(posts).toBe(2));
   await expectSavedBody("Draft body");
+});
+
+it("keeps a draft copyable and cancelable when a manual create resend is forbidden", async () => {
+  let posts = 0;
+  let lists = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => {
+      lists += 1;
+      return envelope([summary(lists)]);
+    }),
+    http.post("*/api/channels/:channelId/notes", () => {
+      posts += 1;
+      return new HttpResponse(null, { status: posts === 1 ? 503 : 403 });
+    }),
+  );
+
+  renderNotes();
+  const newNote = await screen.findByRole("button", { name: "新規ノート" });
+  await waitFor(() => expect(newNote).toBeEnabled());
+  await userEvent.click(newNote);
+  await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+  await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  const resend = await screen.findByRole("button", { name: "重複を承知で再送" });
+  await waitFor(() => expect(resend).toBeEnabled());
+  expect(posts).toBe(1);
+  await userEvent.click(resend);
+
+  expect(await screen.findByRole("button", { name: "Note 3" })).toBeVisible();
+  const cancel = screen.getByRole("button", { name: "キャンセル" });
+  expect(cancel).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", { name: "下書きをコピー" }));
+  expect(clipboard.writeText).toHaveBeenCalledWith("Runbook\n\nDraft body");
+  expect(screen.queryByRole("button", { name: "重複を承知で再送" })).toBeNull();
+  expect(posts).toBe(2);
 });
 
 it("drops the deleted list and a delayed deleted body when membership is lost", async () => {
@@ -596,7 +766,7 @@ it("keeps a conflicted draft and overwrites only after explicit confirmation", a
     }),
   );
 
-  renderNotes();
+  const view = renderNotes();
   await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
   await userEvent.click(await screen.findByRole("button", { name: "編集" }));
   const textarea = screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement;
@@ -611,7 +781,14 @@ it("keeps a conflicted draft and overwrites only after explicit confirmation", a
   expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Draft body");
   expect(patches).toHaveLength(1);
 
-  await userEvent.click(screen.getByRole("button", { name: "この下書きで上書き保存" }));
+  const overwrite = screen.getByRole("button", { name: "この下書きで上書き保存" });
+  updateProps(view, { canWrite: false });
+  expect(overwrite).toBeDisabled();
+  expect(patches).toHaveLength(1);
+
+  updateProps(view, { canWrite: true });
+  expect(overwrite).toBeEnabled();
+  await userEvent.click(overwrite);
   await expectSavedBody("Draft body");
   expect(patches).toHaveLength(2);
   expect(patches[1]).toEqual({ title: "Note 0", content: "Draft body", version: 2 });

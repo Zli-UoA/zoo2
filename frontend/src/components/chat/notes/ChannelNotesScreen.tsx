@@ -457,13 +457,14 @@ export function ChannelNotesScreen({
 
   /**
    * 一覧取得の 403/404 は、どの経路でも loadActive と同じ境界で表示・本文・下書きを
-   * 失効させる。作成結果の確認義務は resetSession に引き継ぐ。
+   * 失効させる。作成結果の確認義務は resetSession に引き継ぐが、作成 POST 自体が
+   * 確定で拒否された場合は未確定の作成ではないため引き継がない。
    */
   const resetForListDenial = useCallback(
-    (error: unknown): boolean => {
+    (error: unknown, keepCreateGuard = true): boolean => {
       const status = apiStatus(error);
       if (status !== 403 && status !== 404) return false;
-      resetSession(null, listErrorKey(error, false), true);
+      resetSession(null, listErrorKey(error, false), keepCreateGuard);
       return true;
     },
     [resetSession],
@@ -1005,10 +1006,29 @@ export function ChannelNotesScreen({
       finishMutation(saved);
     } catch (error) {
       if (!isCurrent(epoch)) return;
-      if (apiStatus(error) === 409) {
+      const status = apiStatus(error);
+      if (status === 409) {
         setEditor((previous) =>
           previous ? { ...previous, saving: false, error: "limit" } : previous,
         );
+        return;
+      }
+      if (status === 404) {
+        // props の参加状態が古いままでも、作成の 404 はチャンネルを閲覧できない
+        // 状態として扱う。POST は確定で失敗しているため未確定の作成にはせず、
+        // 一覧の拒否と同じ境界で一覧・本文・下書きを失効させる。
+        resetForListDenial(error, false);
+        return;
+      }
+      if (status === 403) {
+        // 公開チャンネルでは閲覧を残したまま書き込みだけを失うことがある。
+        // 有効一覧を取り直し、読める間は下書きを読み取り専用で保持する。
+        // props の権限同期より前に再送できるように見せない。
+        const previous = editorRef.current;
+        if (previous) {
+          setEditorSync({ ...previous, saving: false, error: null, writeLost: true });
+        }
+        void loadActive("reset");
         return;
       }
       if (isUnknownCreateOutcome(error)) {
@@ -2306,7 +2326,7 @@ function NoteEditor({
             <Button variant="outline" size="sm" onClick={onUseLatest} disabled={editor.saving}>
               {t("notes.useLatest")}
             </Button>
-            <Button size="sm" onClick={onOverwriteLatest} disabled={editor.saving}>
+            <Button size="sm" onClick={onOverwriteLatest} disabled={editor.saving || !canWrite}>
               <SaveIcon />
               {t("notes.overwriteLatest")}
             </Button>

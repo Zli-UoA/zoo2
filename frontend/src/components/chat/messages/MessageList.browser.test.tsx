@@ -964,6 +964,280 @@ it("preserves the reading anchor when a normal history page arrives while visibl
   });
 });
 
+it.each([
+  { scenario: "restores the reading anchor", targetMessageId: undefined },
+  { scenario: "prioritizes the linked message on reveal", targetMessageId: "hidden-anchor-10" },
+  { scenario: "announces a new message while restoring the reading anchor", appendOnReveal: true },
+  { scenario: "follows an own message received while hidden", ownAppendWhileHidden: true },
+  { scenario: "announces an append when opening a link from the bottom", targetFromBottom: true },
+  {
+    scenario: "announces an earlier hidden append when a link overrides bottom following",
+    ownAppendWhileHidden: true,
+    targetOnReveal: "hidden-anchor-10",
+    appendBeforeReveal: true,
+  },
+  {
+    scenario: "uses the edited text of a deferred notification",
+    ownAppendWhileHidden: true,
+    targetOnReveal: "hidden-anchor-10",
+    appendBeforeReveal: true,
+    pendingChange: "edit",
+  },
+  {
+    scenario: "omits notifications for deleted deferred messages",
+    ownAppendWhileHidden: true,
+    targetOnReveal: "hidden-anchor-10",
+    appendBeforeReveal: true,
+    pendingChange: "delete",
+  },
+  {
+    scenario: "announces a replacement at the tail",
+    ownAppendWhileHidden: true,
+    targetOnReveal: "hidden-anchor-10",
+    appendBeforeReveal: true,
+    pendingChange: "replaceLatest",
+  },
+  {
+    scenario: "announces a surviving deferred message",
+    ownAppendWhileHidden: true,
+    targetOnReveal: "hidden-anchor-10",
+    appendBeforeReveal: true,
+    pendingChange: "deleteLatest",
+    separateAppends: true,
+  },
+  {
+    scenario: "announces a surviving batched message",
+    ownAppendWhileHidden: true,
+    targetOnReveal: "hidden-anchor-10",
+    appendBeforeReveal: true,
+    pendingChange: "deleteLatest",
+  },
+  {
+    scenario: "announces a new message when a link overrides deferred bottom following",
+    ownAppendWhileHidden: true,
+    targetOnReveal: "hidden-anchor-10",
+  },
+])(
+  "$scenario when history arrives during the notes view",
+  async ({
+    targetMessageId,
+    appendOnReveal,
+    ownAppendWhileHidden,
+    targetOnReveal,
+    targetFromBottom,
+    appendBeforeReveal,
+    pendingChange,
+    separateAppends,
+  }) => {
+    const noop = () => {};
+    const message = (index: number): FeedMessage => ({
+      id: `hidden-anchor-${index}`,
+      user_id: "other",
+      display_name: "Alice",
+      parent_id: null,
+      created_at: `2026-01-02 00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(
+        index % 60,
+      ).padStart(2, "0")}.000`,
+      content: `Message ${index}\nLine one\nLine two`,
+    });
+    const firstPage = Array.from({ length: 50 }, (_, index) => message(index + 30));
+    const olderPageOne = Array.from({ length: 65 }, (_, index) => message(index + 15));
+    const olderPageTwo = Array.from({ length: 80 }, (_, index) => message(index));
+    const list = (isActive: boolean, messages: FeedMessage[], target?: string) => (
+      <LocaleProvider>
+        <div
+          style={{
+            display: isActive ? "flex" : "none",
+            flexDirection: "column",
+            height: 400,
+            width: 360,
+          }}
+        >
+          <MessageList
+            messages={messages}
+            targetMessageId={target}
+            isActive={isActive}
+            isLoading={false}
+            isError={false}
+            currentUserId="me"
+            editingId={null}
+            editingText=""
+            onEditingTextChange={noop}
+            onStartEdit={noop}
+            onCancelEdit={noop}
+            onSaveEdit={noop}
+            onRequestDelete={noop}
+            reactions={new Map()}
+            kitchenCatalog={null}
+            canReact={false}
+            onReaction={noop}
+            onPickReaction={noop}
+            onOpenThread={noop}
+            hasOlder={false}
+          />
+        </div>
+      </LocaleProvider>
+    );
+
+    const view = render(list(true, firstPage));
+    const scroller = screen.getByTestId("message-scroll");
+    await waitFor(() =>
+      expect(
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+      ).toBeLessThanOrEqual(1),
+    );
+    await nextFrame();
+    await nextFrame();
+
+    if (targetFromBottom) {
+      view.rerender(list(true, [...firstPage, message(80)], "hidden-anchor-45"));
+      await waitFor(() => {
+        expect(
+          scroller.querySelector(
+            '[data-message-id="hidden-anchor-45"] [data-message-target-highlight]',
+          ),
+        ).toBeTruthy();
+        expect(screen.getByRole("button", { name: "新着メッセージ" })).toBeVisible();
+        expect(
+          screen.getByText(/Message 80/, { selector: '[role="status"][aria-live="polite"]' }),
+        ).toBeInTheDocument();
+      });
+      return;
+    }
+
+    // 最下部から離れ、画面内に完全に収まっている行を読んでいる位置として記録する。
+    scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+    fireEvent.scroll(scroller);
+    await waitFor(() => {
+      const viewport = scroller.getBoundingClientRect();
+      expect(
+        Array.from(scroller.querySelectorAll<HTMLElement>("[data-message-id]")).some((row) => {
+          const bounds = row.getBoundingClientRect();
+          return bounds.top >= viewport.top + 24 && bounds.bottom <= viewport.bottom - 24;
+        }),
+      ).toBe(true);
+    });
+    const anchor = Array.from(scroller.querySelectorAll<HTMLElement>("[data-message-id]")).find(
+      (row) => {
+        const bounds = row.getBoundingClientRect();
+        const viewport = scroller.getBoundingClientRect();
+        return bounds.top >= viewport.top + 24 && bounds.bottom <= viewport.bottom - 24;
+      },
+    )!;
+    const anchorId = anchor.dataset.messageId!;
+    const before = anchor.getBoundingClientRect().top;
+
+    // ノート表示中に、通常の過去履歴ページが 2 回に分けて届く。
+    view.rerender(list(false, olderPageOne));
+    await nextFrame();
+    if (targetMessageId) {
+      // 表示復帰・過去ログの追加・リンク先の変更を同じ描画で反映する。
+      view.rerender(list(true, olderPageTwo, targetMessageId));
+      for (let frame = 0; frame < 8; frame++) await nextFrame();
+      await waitFor(() => {
+        const target = scroller.querySelector<HTMLElement>(
+          `[data-message-id="${targetMessageId}"]`,
+        );
+        expect(target?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+        const viewport = scroller.getBoundingClientRect();
+        const bounds = target!.getBoundingClientRect();
+        expect(bounds.top).toBeGreaterThanOrEqual(viewport.top);
+        expect(bounds.bottom).toBeLessThanOrEqual(viewport.bottom);
+      });
+      return;
+    }
+    view.rerender(list(false, olderPageTwo));
+    await nextFrame();
+    await nextFrame();
+    expect(scroller.clientHeight).toBe(0);
+
+    if (ownAppendWhileHidden) {
+      const received = [...olderPageTwo, { ...message(80), user_id: "me" }];
+      view.rerender(list(false, received));
+      await nextFrame();
+      if (targetOnReveal) {
+        const firstAppend = [...received, message(81)];
+        const latest =
+          pendingChange === "deleteLatest" ? [...firstAppend, message(82)] : firstAppend;
+        if (separateAppends) {
+          view.rerender(list(false, firstAppend));
+          await nextFrame();
+        }
+        if (appendBeforeReveal) {
+          view.rerender(list(false, latest));
+          await nextFrame();
+        }
+        const replaced = [...received, message(82)];
+        if (pendingChange === "replaceLatest") {
+          view.rerender(list(false, replaced));
+          await nextFrame();
+        }
+        const revealed =
+          pendingChange === "delete"
+            ? received
+            : pendingChange === "edit"
+              ? [...received, { ...message(81), content: "Edited newest message" }]
+              : pendingChange === "deleteLatest"
+                ? firstAppend
+                : pendingChange === "replaceLatest"
+                  ? replaced
+                  : latest;
+        view.rerender(list(true, revealed, targetOnReveal));
+        await waitFor(() => {
+          const target = scroller.querySelector<HTMLElement>(
+            `[data-message-id="${targetOnReveal}"]`,
+          );
+          expect(target?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+          const viewport = scroller.getBoundingClientRect();
+          const bounds = target!.getBoundingClientRect();
+          expect(bounds.top).toBeGreaterThanOrEqual(viewport.top);
+          expect(bounds.bottom).toBeLessThanOrEqual(viewport.bottom);
+        });
+        const liveStatus = '[role="status"][aria-live="polite"]';
+        if (pendingChange === "delete") {
+          expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull();
+          expect(screen.queryByText(/Message 81/, { selector: liveStatus })).toBeNull();
+        } else {
+          expect(screen.getByRole("button", { name: "新着メッセージ" })).toBeVisible();
+          expect(
+            screen.getByText(
+              pendingChange === "edit"
+                ? /Edited newest message/
+                : pendingChange === "replaceLatest"
+                  ? /Message 82/
+                  : /Message 81/,
+              { selector: liveStatus },
+            ),
+          ).toBeInTheDocument();
+        }
+        return;
+      }
+      view.rerender(list(true, received));
+      await waitFor(() => {
+        expect(
+          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+        ).toBeLessThanOrEqual(2);
+        expect(scroller.querySelector('[data-message-id="hidden-anchor-80"]')).toBeTruthy();
+      });
+      return;
+    }
+
+    // 表示に戻したとき、記録した行が同じ画面座標に戻る。
+    view.rerender(list(true, appendOnReveal ? [...olderPageTwo, message(80)] : olderPageTwo));
+    await waitFor(() => {
+      const restored = scroller.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
+      expect(restored).toBeTruthy();
+      expect(Math.abs(restored!.getBoundingClientRect().top - before)).toBeLessThanOrEqual(2);
+    });
+    if (appendOnReveal) {
+      expect(screen.getByRole("button", { name: "新着メッセージ" })).toBeVisible();
+      expect(
+        screen.getByText(/Message 80/, { selector: '[role="status"][aria-live="polite"]' }),
+      ).toBeInTheDocument();
+    }
+  },
+);
+
 it("moves and highlights a target row that arrives during the notes view", async () => {
   await startMockServer();
   mockServer.use(

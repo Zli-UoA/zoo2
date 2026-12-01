@@ -44,7 +44,7 @@ import {
   saveChannelMeasurementCache,
   shouldStickToBottom,
   snapshot,
-  type ScrollSnapshot,
+  type ScrollAnchor,
 } from "./messageScroll";
 import {
   decideUnreadLoad,
@@ -586,8 +586,12 @@ function MessageScrollViewport({
     if (editingId !== null) atBottomRef.current = false;
   }, [editingId]);
   const [hasNewBelow, setHasNewBelow] = useState(false);
-  const snapshotRef = useRef<ScrollSnapshot>({ firstId: null, lastId: null });
-  const scrollAnchorRef = useRef<{ id: string; offset: number } | null>(null);
+  const previousIdsRef = useRef<string[]>([]);
+  const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
+  // メッセージ一覧を隠している間は、表示後に適用するスクロール先だけを記録する。
+  const deferredScrollRef = useRef<
+    ScrollAnchor | { bottom: true; newMessageIds: Set<string> } | null
+  >(null);
   const restoringAnchorRef = useRef(false);
   const captureScrollAnchor = useCallback(() => {
     const element = scrollRef.current;
@@ -1085,24 +1089,35 @@ function MessageScrollViewport({
     }
     const ids = items.map((item) => item.message.id);
     const next = snapshot(ids);
-    const change = classifyScrollChange(snapshotRef.current, next, new Set(ids));
+    const nextIds = new Set(ids);
+    const previousIds = previousIdsRef.current;
+    const previous = snapshot(previousIds);
+    const change = classifyScrollChange(previous, next, nextIds);
+
+    const hasTargetInItems = Boolean(
+      targetMessageId && items.some((item) => item.message.id === targetMessageId),
+    );
+    const hidden = !isActive || element.clientHeight === 0;
+    const targetJumpPending = hasTargetInItems && scrolledTarget.current !== targetMessageId;
+    // リンク先に移動する間は、行高補正による末尾追従も止める。
+    if (!hidden && targetJumpPending) atBottomRef.current = false;
 
     // 件数の上限で、新着の分だけ最古の行が外れたとき (先頭が変わる append)。最下部にいなければ、
     // 読んでいる行の位置を保つ。
     const lastItem = items[items.length - 1];
-    const slid =
-      change === "append" &&
-      snapshotRef.current.firstId !== next.firstId &&
-      // 自分の送信は、上にスクロールしていても最下部へ追従する (下の append の処理)。
-      lastItem?.message.user_id !== currentUserId;
+    const appended = change === "append" ? lastItem : undefined;
+    // 自分の送信は、上にスクロールしていても最下部へ追従する。
+    const followAppend =
+      appended !== undefined &&
+      (hidden || !targetJumpPending) &&
+      (shouldStickToBottom(change, atBottomRef.current) ||
+        appended.message.user_id === currentUserId);
+    const slid = appended !== undefined && previous.firstId !== next.firstId && !followAppend;
     let stopRestoring: (() => void) | undefined;
     // 未読ジャンプを予約した直後のコミットでも、アンカー復元で位置を戻さない。
     // 未読効果が保留を解除して rAF を予約した場合も、未読待ちとして扱う。
     const awaitingUnread =
       (pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null) && change === "prepend";
-    const hasTargetInItems = Boolean(
-      targetMessageId && items.some((item) => item.message.id === targetMessageId),
-    );
     const preserveReadingOnReplace =
       change === "replace" &&
       !atBottomRef.current &&
@@ -1110,14 +1125,65 @@ function MessageScrollViewport({
       !hasTargetInItems &&
       !pendingUnreadJumpRef.current &&
       unreadJumpFrameRef.current === null;
+    const shouldPreserveAnchor =
+      !awaitingUnread && (change === "prepend" || slid || preserveReadingOnReplace);
+    // ノート表示などで隠れている間は、行の実寸もスクロール位置も取れない。
+    // ここでアンカー復元を始めると空の DOM のまま rAF を繰り返し、復帰時の
+    // 再試行も失うため、読んでいた行と位置だけを保持して表示後に復元する。
+    const unreadJumpPending = pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null;
+    const deferredScroll = deferredScrollRef.current;
+    const deferredBottom = deferredScroll && "bottom" in deferredScroll ? deferredScroll : null;
+    let appendedFrom = items.length;
+    if (appended && previous.lastId !== null) {
+      appendedFrom = ids.indexOf(previous.lastId) + 1;
+    } else if (deferredBottom && previous.lastId !== null && !nextIds.has(previous.lastId)) {
+      // 末尾の削除と追加が同時に反映されたら、最後に残った行を境に新着を判定する。
+      for (let index = previousIds.length - 2; index >= 0; index--) {
+        const id = previousIds[index]!;
+        if (nextIds.has(id)) {
+          appendedFrom = ids.indexOf(id) + 1;
+          break;
+        }
+      }
+    }
+    const resumeBottom =
+      !hidden && deferredBottom !== null && !targetJumpPending && !unreadJumpPending;
+    const resumeAnchor =
+      !hidden &&
+      !targetJumpPending &&
+      !unreadJumpPending &&
+      !followAppend &&
+      deferredScroll &&
+      !("bottom" in deferredScroll)
+        ? deferredScroll
+        : null;
+    if (!hidden) {
+      deferredScrollRef.current = null;
+    } else if (followAppend || deferredBottom) {
+      const newMessageIds = deferredBottom?.newMessageIds ?? new Set<string>();
+      for (const id of newMessageIds) {
+        if (!nextIds.has(id)) newMessageIds.delete(id);
+      }
+      for (const { message } of items.slice(appendedFrom)) {
+        if (message.user_id !== currentUserId) newMessageIds.add(message.id);
+      }
+      deferredScrollRef.current = { bottom: true, newMessageIds };
+    } else if (shouldPreserveAnchor && deferredScroll === null) {
+      deferredScrollRef.current = scrollAnchorRef.current;
+    }
+
     if (change === "initial") {
       // 初回表示の位置合わせはマウント直後の useLayoutEffect が担当する。
+    } else if (resumeBottom) {
+      scrollToBottom();
     } else if (
-      !awaitingUnread &&
-      (change === "prepend" || (slid && !atBottomRef.current) || preserveReadingOnReplace)
+      !hidden &&
+      !targetJumpPending &&
+      !followAppend &&
+      (shouldPreserveAnchor || resumeAnchor !== null)
     ) {
       // Estimates for unmounted rows must not decide which message the reader sees.
-      const anchor = scrollAnchorRef.current;
+      const anchor = resumeAnchor ?? scrollAnchorRef.current;
       const index = anchor ? items.findIndex((item) => item.message.id === anchor.id) : -1;
       // アンカーが押し出された (index < 0) 場合は、消えた行の実測高さが取れないので
       // scrollTop を推測で動かさない。描画後の captureScrollAnchor() が次の位置を記録する。
@@ -1181,10 +1247,6 @@ function MessageScrollViewport({
         };
         restore();
       }
-      if (slid) {
-        setHasNewBelow(true);
-        if (lastItem) onLiveAnnouncementChange(newMessageAnnouncement(lastItem.message, t));
-      }
     } else if (change === "replace" && hasTargetInItems && targetMessageId) {
       cancelUnreadJump();
       atBottomRef.current = false;
@@ -1210,21 +1272,26 @@ function MessageScrollViewport({
       }
     } else if (awaitingUnread) {
       // 読み足しの途中: 位置は動かさない (終わったら、下で未読の先頭へ合わせる)。
-    } else if (shouldStickToBottom(change, atBottomRef.current)) {
-      if (change === "replace") {
-        if (atBottomRef.current) scrollToBottom("auto");
-      } else {
-        requestAnimationFrame(() => scrollToBottom());
-      }
-    } else if (change === "append") {
-      // 自分の送信は、上にスクロールしていても最下部へ追従する。
-      const appended = items[items.length - 1];
-      if (appended && appended.message.user_id === currentUserId) {
-        requestAnimationFrame(() => scrollToBottom());
-      } else {
-        setHasNewBelow(true);
-        if (appended) {
-          onLiveAnnouncementChange(newMessageAnnouncement(appended.message, t));
+    } else if (!hidden && change === "replace" && atBottomRef.current) {
+      scrollToBottom();
+    } else if (!hidden && followAppend) {
+      requestAnimationFrame(() => scrollToBottom());
+    }
+
+    // 末尾に移動するなら通知は不要。リンク先などが優先されたときは、保留していた新着も通知する。
+    const willFollowBottom = followAppend || (hidden ? deferredBottom !== null : resumeBottom);
+    const deferredMessageIds = hidden ? undefined : deferredBottom?.newMessageIds;
+    if (!willFollowBottom && (appendedFrom < items.length || deferredMessageIds?.size)) {
+      // 一覧に残る新着のうち、最新の本文を使う。
+      for (let index = items.length - 1; index >= 0; index--) {
+        const { message } = items[index]!;
+        if (
+          message.user_id !== currentUserId &&
+          (index >= appendedFrom || deferredMessageIds?.has(message.id))
+        ) {
+          setHasNewBelow(true);
+          onLiveAnnouncementChange(newMessageAnnouncement(message, t));
+          break;
         }
       }
     }
@@ -1248,7 +1315,7 @@ function MessageScrollViewport({
       }
     }
 
-    snapshotRef.current = next;
+    previousIdsRef.current = ids;
     return () => stopRestoring?.();
   }, [
     items,
