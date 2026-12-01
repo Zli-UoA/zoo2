@@ -1527,28 +1527,26 @@ private fun PostActions(
             dispatch(AndroidUiAction.ActOnEntry(entry, operation))
         }
     }
-    val actionWidth = Modifier.width(AndroidControlSize.postToolbarHeight)
     Row(
         Modifier.fillMaxWidth().height(AndroidControlSize.postToolbarHeight),
-        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         UiIconButton(UiIcon.Reply, "返信", colors.secondary,
             { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = enabled && entry.delivery == null && entry.postHeader?.audience != null,
-            iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
+            iconSize = AndroidControlSize.postToolbarIcon, modifier = Modifier.weight(1f))
         UiIconButton(UiIcon.Repost, if (entry.reposted) "リノートを取り消す" else "リノート",
             if (entry.reposted) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),
             { if (entry.canQuoteRenote) choosingRenote = true else dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Repost)) },
             enabled = enabled && entry.canRepost && entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending,
-            iconSize = AndroidControlSize.postToolbarIcon, modifier = if (entry.repostCount == null) actionWidth else Modifier.weight(1f),
+            iconSize = AndroidControlSize.postToolbarIcon, modifier = Modifier.weight(1f),
             count = entry.repostCount)
         UiIconButton(UiIcon.AddReaction, "リアクションを追加",
             colors.secondary.copy(alpha = if (entry.canReact) 1f else .38f),
             { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React)) },
             enabled = enabled && entry.canReact && entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending,
-            iconSize = AndroidControlSize.postToolbarIcon, modifier = if (entry.reactionCount == null) actionWidth else Modifier.weight(1f),
+            iconSize = AndroidControlSize.postToolbarIcon, modifier = Modifier.weight(1f),
             count = entry.reactionCount)
         UiIconButton(UiIcon.More, "その他の投稿操作", colors.secondary, onMore, enabled = enabled && entry.delivery == null,
-            iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
+            iconSize = AndroidControlSize.postToolbarIcon, modifier = Modifier.weight(1f))
     }
 }
 

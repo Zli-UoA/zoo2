@@ -405,23 +405,28 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
         };
         let image = counts.reaction_emojis.get(key);
         let image_id = image.and_then(|emoji| emoji["image_id"].as_str());
-        let matching_group = reactions[..existing_groups].iter().position(|group| {
-            if group["reaction"] != name {
-                return false;
-            }
-            if !custom {
-                return true;
-            }
-            let emoji = &group["emoji"];
-            if let Some(authority) = emoji_authority(emoji, local_host) {
-                return host == Some(authority.as_str());
-            }
-            if let Some(id) = image_id {
-                return emoji["image_id"] == id;
-            }
-            emoji["url"].as_str().and_then(url_host).as_deref() == host
-        });
-        if let Some(index) = matching_group {
+        let matching_group = reactions[..existing_groups]
+            .iter()
+            .enumerate()
+            .filter_map(|(index, group)| {
+                if group["reaction"] != name {
+                    return None;
+                }
+                if !custom {
+                    return Some((index, 0));
+                }
+                let emoji = &group["emoji"];
+                if let Some(authority) = emoji_authority(emoji, local_host) {
+                    return (host == Some(authority.as_str())).then_some((index, 0));
+                }
+                if image_id.is_some_and(|id| emoji["image_id"] == id) {
+                    return Some((index, 1));
+                }
+                let image_host = emoji["url"].as_str().and_then(url_host);
+                (host.is_some() && image_host.as_deref() == host).then_some((index, 2))
+            })
+            .min_by_key(|(_, rank)| *rank);
+        if let Some((index, _)) = matching_group {
             let group = &mut reactions[index];
             group["count"] = json!((*total).max(group["count"].as_u64().unwrap_or(0)));
         } else if !custom || image.is_some() {
@@ -591,6 +596,24 @@ mod tests {
         assert_eq!(post["reactions"][0]["count"], 1);
         assert_eq!(post["reactions"][1]["reaction"], ":cat@b.example:");
         assert_eq!(post["reactions"][1]["count"], 3);
+    }
+
+    #[test]
+    fn same_origin_emoji_stays_grouped_when_its_image_url_changes() {
+        let counts = misskey_counts(&json!({
+            "reactions":{":cat@.:":3},
+            "reactionEmojis":{"cat@.":"https://example.com/cat-v2.png"}
+        }));
+        let mut post = json!({
+            "id":"https://example.com/notes/abc",
+            "reactions":[{"reaction":":cat:","emoji":{"url":"https://example.com/cat-v1.png"},
+                "count":1,"selected":true}]
+        });
+        merge(&mut post, &counts, None);
+        let groups = post["reactions"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["count"], 3);
+        assert_eq!(groups[0]["selected"], true);
     }
 
     #[test]
