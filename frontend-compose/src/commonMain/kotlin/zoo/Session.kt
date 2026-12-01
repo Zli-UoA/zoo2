@@ -77,10 +77,15 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
     var activityPubAvailable by mutableStateOf<Boolean?>(null)
         private set
 
+    internal var activityPubActor by mutableStateOf<String?>(null)
+        private set
+
     private suspend fun loadActivityPubAvailability() {
         if (!env.online || activityPubAvailable != null) return
         activityPubAvailable = try {
-            (api.request("/api/activitypub/status") as Row).flag("enabled")
+            val status = api.request("/api/activitypub/status") as Row
+            activityPubActor = status.text("actor").takeIf { it.isNotBlank() }
+            status.flag("enabled")
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

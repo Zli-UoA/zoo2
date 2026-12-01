@@ -8,8 +8,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Account-owned navigation cache. Bounded like the Web timeline cache; never shared across sessions. */
+internal data class HomeTimelineWindow(val posts: List<Row>, val hasMore: Boolean)
+
 internal data class HomeTimelineSnapshot(
     val posts: List<Row>, val hasMore: Boolean, val index: Int, val offset: Int, val checkedAt: Long,
+    val newNotes: HomeTimelineWindow? = null,
 )
 internal class HomeTimelineCache {
     private val entries = linkedMapOf<String, HomeTimelineSnapshot>()
@@ -26,7 +29,9 @@ internal class HomeTimelineCache {
     fun get(key: String): HomeTimelineSnapshot? = entries.remove(key)?.also { entries[key] = it }
     fun save(key: String, value: HomeTimelineSnapshot) {
         entries.remove(key)
-        if (limit == 0 || value.posts.size > 1000 || value.posts.sumOf { it.toString().length.toLong() * 2 } > 4 * 1024 * 1024) return
+        val visible = value.posts.toSet()
+        val rows = value.posts + value.newNotes?.posts.orEmpty().filterNot { it in visible }
+        if (limit == 0 || rows.size > 1000 || rows.sumOf { it.toString().length.toLong() * 2 } > 4 * 1024 * 1024) return
         entries[key] = value
         trim()
     }
@@ -39,7 +44,7 @@ internal class HomeTimelineCache {
     fun takePost(postId: String): Row? = entries.remove("post:$postId")?.posts?.singleOrNull()
     fun remove(postId: String) {
         entries.entries.removeAll { (_, snapshot) ->
-            snapshot.posts.any { it.withoutUnavailableHomePost(postId) !== it }
+            (snapshot.posts + snapshot.newNotes?.posts.orEmpty()).any { it.withoutUnavailableHomePost(postId) !== it }
         }
     }
     fun removeEntry(key: String) { entries.remove(key) }

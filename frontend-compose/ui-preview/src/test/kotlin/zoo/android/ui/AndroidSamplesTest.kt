@@ -52,31 +52,27 @@ class AndroidSamplesTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun startupNavigationDoesNotBlockTabsWhileRestorationCanBeCancelled() {
+    fun startupNavigationDoesNotBlockTabsDuringRestoration() {
         var page by mutableStateOf(TopPage.Home)
-        var cancellations = 0
         ui.setContent {
             StartupNavigation(page, false, "ja", onSelect = { page = it }, label = { key, _ -> key }) { colors ->
                 if (page == TopPage.Home) HomePage(
                     AndroidScreen.Home(listOf(TimelineItem("cached", "みずき", "前回の投稿", ""))),
                     colors, dispatch = {}, readOnly = true,
-                    sessionActions = { TextAction("自動ログインを中止", colors) { cancellations++ } },
                 )
             }
         }
         val tab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
         ui.onNodeWithText("前回の投稿").assertIsDisplayed()
-        ui.onNodeWithText("自動ログインを中止").assertIsDisplayed()
         ui.onNode(tab and hasText("チャンネル")).performClick().assertIsSelected()
         ui.onNodeWithText("自動ログインを中止").assertDoesNotExist()
         ui.onNode(tab and hasText("通知")).performClick().assertIsSelected()
         ui.onNode(tab and hasText("ホーム")).performClick().assertIsSelected()
         ui.onNodeWithText("前回の投稿").assertIsDisplayed()
-        ui.runOnIdle { assertEquals(0, cancellations) }
     }
 
     @Test
-    fun startupHomeShowsCachedPostsWithoutProgressOrPostActions() {
+    fun startupHomeShowsCachedPostsWithoutProgressOrEnabledPostActions() {
         var posts by mutableStateOf(emptyList<TimelineItem>())
         var dark by mutableStateOf(false)
         var retry by mutableStateOf(false)
@@ -84,7 +80,7 @@ class AndroidSamplesTest {
         ui.setContent {
             StartupNavigation(TopPage.Home, dark, "ja", onSelect = {}, label = { key, _ -> key }) { colors ->
                 HomePage(
-                    AndroidScreen.Home(posts, timeline = "home", showingSavedHead = posts.isNotEmpty()),
+                    AndroidScreen.Home(posts, timeline = "home"),
                     colors,
                     dispatch = { error("Startup home must be read-only") },
                     readOnly = true,
@@ -112,6 +108,36 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun newNotesButtonLeavesTheHomeScrollPositionUntilPressed() {
+        val posts = List(20) { index -> TimelineItem("post-$index", "みずき", "投稿 $index", "") }
+        val scroll = LazyListState()
+        var count by mutableStateOf(0)
+        var opened = false
+        ui.setContent {
+            AndroidShell(null, false, {}) { colors ->
+                HomePage(AndroidScreen.Home(posts, "home", newNoteCount = count), colors, scroll = scroll, dispatch = {
+                    if (it == AndroidUiAction.ShowNewNotes) {
+                        opened = true
+                        count = 0
+                    }
+                })
+            }
+        }
+        ui.runOnIdle { scroll.requestScrollToItem(6) }
+        ui.runOnIdle { count = 2 }
+        ui.onNodeWithText("新しい投稿を見る（2件）").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(6, scroll.firstVisibleItemIndex)
+            assertEquals(false, opened)
+        }
+        ui.onNodeWithText("新しい投稿を見る（2件）").performClick()
+        ui.runOnIdle {
+            assertEquals(true, opened)
+            assertEquals(0, scroll.firstVisibleItemIndex)
+        }
+    }
+
+    @Test
     fun startupHomeShowsImageOnlyPostsAndKeepsItsAnchorAfterSignIn() {
         val bitmap = ImageBitmap(8, 8)
         val media = TimelineMedia("photo", "写真", TimelineMediaKind.Image,
@@ -130,14 +156,13 @@ class AndroidSamplesTest {
         ui.setContent {
             key(restoring) {
                 AndroidShell(null, false, {}) { colors ->
-                    HomePage(AndroidScreen.Home(posts, "home", showingSavedHead = restoring),
+                    HomePage(AndroidScreen.Home(posts, "home"),
                         colors, dispatch = {}, readOnly = restoring, scroll = scroll)
                 }
             }
         }
-        ui.onNodeWithText("添付メディア 4件").assertIsDisplayed()
         ui.onNodeWithTag("apub-image-grid").assertIsDisplayed()
-        ui.onNodeWithText("入口").assertIsDisplayed()
+        ui.onNodeWithText("端末にない写真").assertIsDisplayed()
         val top = ui.onNodeWithContentDescription("展示の写真").getUnclippedBoundsInRoot()
         val bottom = ui.onNodeWithContentDescription("会場").getUnclippedBoundsInRoot()
         assertEquals(top.left, bottom.left)
@@ -1592,7 +1617,7 @@ class AndroidSamplesTest {
             canReact = true, canRepost = true,
             postHeader = PostHeaderData("@haru", "11/28 10:00", PostAudience.Public, null, "zli.chat"))
         ui.setContent {
-            AndroidScreens(AndroidScreen.Home(listOf(entry), timeline = "home", showingSavedHead = true),
+            AndroidScreens(AndroidScreen.Home(listOf(entry), timeline = "home"),
                 false, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
         }
         // Syntax highlighting runs off the main thread. Wait for the actual keyword color

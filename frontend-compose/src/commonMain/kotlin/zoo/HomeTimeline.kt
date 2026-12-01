@@ -14,6 +14,7 @@ class HomeTimeline(
     private val postId: String? = null,
     private val actorId: String? = null,
     startupHome: SavedHome? = null,
+    private val deferNewNotes: Boolean = false,
 ) {
     private val initialPost = postId?.let { app.homeTimelines.takePost(it) }
     private val settingsKey = homePreferenceKey(app, homeTimelinePreferencePrefix)
@@ -68,6 +69,40 @@ class HomeTimeline(
     private var visibleIds = emptyList<String>()
     private var atTop = true
     private var checkedAt = 0L
+    private var nextWindow by mutableStateOf<HomeTimelineWindow?>(null)
+    val newNoteCount: Int get() {
+        val window = nextWindow ?: return 0
+        val visible = posts.map(::key).toSet()
+        return window.posts.takeWhile { key(it) !in visible }.size
+    }
+
+    private val repostIdentityUpdates = if (deferNewNotes) scope.launch {
+        snapshotFlow {
+            app.activityPubActor != null && nextWindow?.posts.orEmpty().take(newNoteCount).any(::isOwnEntry)
+        }.collect { containsOwnPost -> if (containsOwnPost) showNewNotes() }
+    } else null
+
+    private fun isOwnEntry(row: Row): Boolean {
+        val post = row.nested("post").ifEmpty { row }
+        val reposter = post.text("reposter_actor")
+        return when {
+            reposter.isNotBlank() -> reposter == "local:${app.config.userId}" || reposter == app.activityPubActor
+            key(row).startsWith("repost:") -> false
+            else -> post.text("user_id") == app.config.userId
+        }
+    }
+
+    fun showNewNotes() {
+        val window = nextWindow ?: return
+        olderJob?.cancel()
+        loadingOlder = false
+        posts = window.posts
+        hasMore = window.hasMore
+        olderError = false
+        nextWindow = null
+        save()
+    }
+
     private var pendingHead = false
     var olderError by mutableStateOf(false)
         private set
@@ -84,6 +119,7 @@ class HomeTimeline(
     internal fun restore(): HomeTimelineSnapshot? {
         if (initialPost != null) return null
         return app.homeTimelines.get(cacheKey)?.also {
+            nextWindow = it.newNotes
             posts = it.posts; hasMore = it.hasMore; loading = false; checkedAt = it.checkedAt
             validatedIds = it.posts.take(50).map(::key).toSet()
         }
@@ -92,7 +128,7 @@ class HomeTimeline(
 
     fun needsRefresh(): Boolean = posts.isEmpty() || kotlin.time.Clock.System.now().toEpochMilliseconds() - checkedAt >= 30_000
     private fun save(index: Int = 0, offset: Int = 0) {
-        app.homeTimelines.save(cacheKey, HomeTimelineSnapshot(posts, hasMore, index, offset, checkedAt))
+        app.homeTimelines.save(cacheKey, HomeTimelineSnapshot(posts, hasMore, index, offset, checkedAt, nextWindow))
     }
 
     var showingSavedHead by mutableStateOf(startupHome?.posts?.isNotEmpty() == true)
@@ -123,7 +159,7 @@ class HomeTimeline(
 
     fun select(value: String) {
         if (timeline == value) return
-        if (posts.isNotEmpty()) save()
+        if (posts.isNotEmpty() || nextWindow != null) save()
         timeline = value
         selectionChanged = true
         showingSavedHead = false
@@ -136,6 +172,7 @@ class HomeTimeline(
         checkedAt = 0L
         validatedIds = emptySet()
         pendingHead = false
+        nextWindow = null
         hasMore = false
         viewportError = false
         loading = true
@@ -199,17 +236,43 @@ class HomeTimeline(
                     }
                     if (version == generation) {
                         val headApplied = !retain || postId != null || complete || atTop || posts.any { key(it) in headIds }
-                        posts = if (retain && postId == null)
+                        val merged = if (retain && postId == null)
                             mergeHomeWindow(posts, head, if (complete) posts.map(::key) else if (checkedSuccessfully) check else emptyList(), checked, fetchHead && atTop || complete)
                         else head
-                        if (posts.isEmpty()) app.homeTimelines.removeEntry(cacheKey)
-                        if (fetchHead && (!retain || complete || posts.size <= 50 || showingSavedHead)) {
-                            hasMore = !complete && postId == null && head.size == 50
-                            if (!hasMore) olderError = false
+                        val visibleKeys = posts.map(::key).toSet()
+                        val newHead = head.takeWhile { key(it) !in visibleKeys }
+                        val containsOwnPost = newHead.any(::isOwnEntry)
+                        val holdNewNotes = deferNewNotes && retain && actorId == null && postId == null &&
+                            posts.isNotEmpty() && newHead.isNotEmpty() && !containsOwnPost
+                        val nextHasMore = !complete && postId == null && head.size == 50
+                        if (holdNewNotes) {
+                            val fetched = (head + checked).associateBy(::key)
+                            val previous = posts
+                            val overlap = previous.indexOfLast { key(it) in headIds }
+                            val covered = if (complete) previous else previous.take(overlap + 1)
+                            val removed = (covered.map(::key).toSet() - headIds) +
+                                (if (checkedSuccessfully) check.toSet() - fetched.keys else emptySet())
+                            posts = previous.mapNotNull { row ->
+                                val id = key(row)
+                                if (id in removed) null else fetched[id] ?: row
+                            }
+                            val window = mergeHomeWindow(previous, head, removed.toList(), checked, atTop = true)
+                            val sharedTail = window.lastOrNull()?.let(::key) == previous.lastOrNull()?.let(::key)
+                            nextWindow = HomeTimelineWindow(window, nextHasMore && (!sharedTail || hasMore || showingSavedHead))
+                            if (complete) hasMore = false
+                            else if (showingSavedHead) hasMore = true
+                        } else {
+                            posts = merged
+                            if (fetchHead) nextWindow = null
+                            if (fetchHead && (!retain || complete || posts.size <= 50 || showingSavedHead)) {
+                                hasMore = nextHasMore
+                                if (!hasMore) olderError = false
+                            }
                         }
-                        if (fetchHead && headApplied) {
+                        if (posts.isEmpty() && nextWindow == null) app.homeTimelines.removeEntry(cacheKey)
+                        if (fetchHead && (headApplied || holdNewNotes)) {
                             showingSavedHead = false
-                            if (actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, posts)
+                            if (actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, nextWindow?.posts ?: posts)
                             pendingHead = false
                             checkedAt = kotlin.time.Clock.System.now().toEpochMilliseconds()
                             validatedIds = headIds
@@ -254,6 +317,7 @@ class HomeTimeline(
     fun reloadAfterAudienceChange() {
         app.clearHomeTimelineDiskCache()
         showingSavedHead = false
+        nextWindow = null
         app.homeTimelines.clear()
         posts = emptyList()
         hasMore = false
@@ -276,6 +340,9 @@ class HomeTimeline(
         checkedAt = 0
         app.homeTimelines.remove(postId)
         posts = posts.mapNotNull { it.withoutUnavailableHomePost(postId) }
+        nextWindow = nextWindow?.let { window ->
+            window.copy(posts = window.posts.mapNotNull { it.withoutUnavailableHomePost(postId) })
+        }
     }
 
     suspend fun awaitUpdate() { refreshJob?.join() }
@@ -283,17 +350,22 @@ class HomeTimeline(
     fun older() {
         if (loading || loadingOlder || updating || (!hasMore && !olderError) || posts.isEmpty()) return
         val version = generation
+        val cursor = key(posts.last())
         loadingOlder = true
         error = false
         olderJob =
             scope.launch {
                 try {
-                    val page = app.api.request(path(50, key(posts.last()))).rows()
-                    if (version == generation) {
+                    val page = app.api.request(path(50, cursor)).rows()
+                    if (version == generation && posts.lastOrNull()?.let(::key) == cursor) {
                         val known = posts.map(::key).toSet()
                         val added = page.filterNot { key(it) in known }
                         posts = posts + added
-                        if (added.isNotEmpty() && actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, posts)
+                        nextWindow = nextWindow?.let { window ->
+                            if (window.posts.lastOrNull()?.let(::key) != cursor) window
+                            else window.copy(posts = (window.posts + added).distinctBy(::key), hasMore = page.size == 50)
+                        }
+                        if (added.isNotEmpty() && actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, nextWindow?.posts ?: posts)
                         validatedIds = validatedIds + page.map(::key)
                         hasMore = page.size == 50 && added.isNotEmpty()
                         olderError = false
@@ -316,13 +388,15 @@ class HomeTimeline(
     fun discardWindow() {
         app.homeTimelines.removeEntry(cacheKey)
         postId?.let(app.homeTimelines::remove)
+        nextWindow = null
         posts = emptyList()
         hasMore = false
     }
 
     fun close(index: Int = 0, offset: Int = 0) {
+        repostIdentityUpdates?.cancel()
         profileUpdates?.close()
-        if (posts.isNotEmpty()) save(index, offset)
+        if (posts.isNotEmpty() || nextWindow != null) save(index, offset)
         generation++
         updating = false
         refreshJob?.cancel()

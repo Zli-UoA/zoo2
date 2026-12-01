@@ -169,7 +169,7 @@ internal data class ChannelSection(val label: String, val channels: List<Channel
 internal sealed interface AndroidScreen {
     data class Home(
         val posts: List<TimelineItem>, val timeline: String? = null, val loadOlder: Boolean = false,
-        val loadFailed: Boolean = false, val online: Boolean = true, val showingSavedHead: Boolean = false,
+        val loadFailed: Boolean = false, val online: Boolean = true, val newNoteCount: Int = 0,
     ) : AndroidScreen
     data class Channels(val sections: List<ChannelSection>) : AndroidScreen
     data class Notifications(val items: List<InboxItem>, val nextCursor: String? = null, val loadFailed: Boolean = false, val appendFailed: Boolean = false) : AndroidScreen
@@ -277,6 +277,7 @@ internal sealed interface AndroidUiAction {
     data object RetryProfile : AndroidUiAction
     data object RetryProfileViewport : AndroidUiAction
     data object RetryProfileAccount : AndroidUiAction
+    data object ShowNewNotes : AndroidUiAction
     data object RetryTimeline : AndroidUiAction
     data class OpenProfile(val author: zoo.Row) : AndroidUiAction
     data class ReplyToPost(val id: String) : AndroidUiAction
@@ -626,12 +627,19 @@ internal fun HomePage(
                         sessionActions?.invoke()
                         if (screen.posts.isNotEmpty() && screen.loadFailed && screen.online) {
                             TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
-                        } else if (screen.showingSavedHead) {
-                            Text("前回の表示", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.secondary, fontSize = 12.sp)
                         }
                     }
                 },
             )
+            if (screen.newNoteCount > 0) {
+                Box(Modifier.align(Alignment.TopCenter).padding(top = if (headerVisible) headerHeight else 0.dp)) {
+                    ConversationJumpButton(androidLabel("home.newPosts", "新しい投稿を見る（${screen.newNoteCount}件）",
+                        "count" to screen.newNoteCount.toString()), colors) {
+                        dispatch(AndroidUiAction.ShowNewNotes)
+                        scroll.requestScrollToItem(0)
+                    }
+                }
+            }
             if (!readOnly && screen.posts.isEmpty()) {
                 Column(Modifier.align(Alignment.Center).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     when {
@@ -1276,7 +1284,7 @@ private fun Timeline(
                     val sending = entry.delivery == EntryDelivery.Sending
                     val awaitingSync = entry.delivery == EntryDelivery.AwaitingSync
                     val sentLabel = "送信済み"
-                    val showAddReaction = confirmed && !posts && entry.canReact && entry.reactions.isNotEmpty()
+                    val showAddReaction = !readOnly && confirmed && !posts && entry.canReact && entry.reactions.isNotEmpty()
                     entry.dateDivider?.let { ConversationDivider(it, colors) }
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
@@ -1310,7 +1318,7 @@ private fun Timeline(
                     ) {
                         entry.divider?.let { EncryptionDivider(it, colors) }
                         entry.repostedBy?.let { RepostAttribution(it, entry.reposterAvatar, colors) }
-                        val openProfile = entry.postAuthor.takeIf { posts }?.let { author ->
+                        val openProfile = entry.postAuthor.takeIf { posts && !readOnly }?.let { author ->
                             { dispatch(AndroidUiAction.OpenProfile(author)) }
                         }
                         Row(
@@ -1324,10 +1332,14 @@ private fun Timeline(
                                     drawIntoCanvas { canvas -> canvas.withSaveLayer(bounds, paint) { drawContent() } }
                                 }
                             },
-                            horizontalArrangement = Arrangement.spacedBy(if (openProfile == null) 12.dp else 0.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (entry.postAuthor != null && posts) 0.dp else 12.dp),
                         ) {
                             if (continuesGroup) Spacer(Modifier.width(AndroidControlSize.timelineAvatar))
-                            else TimelineAvatar(entry.author, entry.avatar, colors, openProfile = openProfile)
+                            else if (readOnly && posts && entry.postAuthor != null) {
+                                Box(Modifier.size(AndroidControlSize.target), contentAlignment = Alignment.TopStart) {
+                                    TimelineAvatar(entry.author, entry.avatar, colors)
+                                }
+                            } else TimelineAvatar(entry.author, entry.avatar, colors, openProfile = openProfile)
                             Column(Modifier.weight(1f)) {
                                 if (posts && entry.postHeader != null) {
                                     PostHeader(entry.author, entry.postHeader, colors, openProfile)
@@ -1367,15 +1379,14 @@ private fun Timeline(
                                         download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
                                     )
                                 }
-                                if (readOnly && posts && entry.media.isNotEmpty()) {
-                                    CachedPostMedia(entry.media, colors)
-                                } else if (readOnly) {
-                                    TimelineMediaGroup(entry.media, colors, apub = false, open = null)
+                                if (readOnly) {
+                                    TimelineMediaGroup(entry.media, colors, apub = posts, open = null)
                                 } else TimelineMediaGroup(entry.media, colors, apub = posts) { media ->
                                     if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, media.key))
                                 }
                                 entry.quote?.let { quote ->
                                     TimelineQuoteCard(quote, colors,
+                                        readOnly = readOnly,
                                         open = { if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote)) },
                                         openProfile = quote.postAuthor.takeIf { posts }?.let { author ->
                                             { dispatch(AndroidUiAction.OpenProfile(author)) }
@@ -1395,9 +1406,9 @@ private fun Timeline(
                                     dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
                                 }
                                 if (entry.reactions.isNotEmpty()) {
-                                    TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
+                                    TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch, enabled = !readOnly)
                                 }
-                                if (posts && !readOnly) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id })
+                                if (posts) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id }, enabled = !readOnly)
                                 entry.operationStatus.forEach { (operation, status) ->
                                     val name = when (operation) {
                                         EntryOperation.React -> "リアクション"
@@ -1506,6 +1517,7 @@ private fun PostActions(
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
     onMore: () -> Unit,
+    enabled: Boolean = true,
 ) {
     var choosingRenote by remember(entry.id) { mutableStateOf(false) }
     if (choosingRenote) {
@@ -1520,17 +1532,17 @@ private fun PostActions(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         UiIconButton(UiIcon.Reply, "返信", colors.secondary,
-            { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = entry.delivery == null && entry.postHeader?.audience != null,
+            { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = enabled && entry.delivery == null && entry.postHeader?.audience != null,
             iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
         UiIconButton(UiIcon.Repost, if (entry.reposted) "リノートを取り消す" else "リノート",
             if (entry.reposted) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),
             { if (entry.canQuoteRenote) choosingRenote = true else dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Repost)) },
-            enabled = entry.canRepost && entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending, iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
+            enabled = enabled && entry.canRepost && entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending, iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
         UiIconButton(UiIcon.AddReaction, "リアクションを追加",
             colors.secondary.copy(alpha = if (entry.canReact) 1f else .38f),
             { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React)) },
-            enabled = entry.canReact && entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending, iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
-        UiIconButton(UiIcon.More, "その他の投稿操作", colors.secondary, onMore, enabled = entry.delivery == null,
+            enabled = enabled && entry.canReact && entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending, iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
+        UiIconButton(UiIcon.More, "その他の投稿操作", colors.secondary, onMore, enabled = enabled && entry.delivery == null,
             iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
     }
 }
