@@ -14,7 +14,7 @@
 -dontwarn java.awt.HeadlessException
 -dontwarn java.awt.Window
 
-# WebRTC resolves Java classes, callbacks and methods by name from libjingle.
-# The upstream AAR does not ship consumer rules for its JNI bindings.
--keep class org.webrtc.** { *; }
--keep class org.jni_zero.** { *; }
+# The packaged phone engine calls this bridge through WebView.
+-keepclassmembers class zoo.android.phone.PhoneJavascriptBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}

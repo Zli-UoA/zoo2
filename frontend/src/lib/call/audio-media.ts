@@ -35,6 +35,10 @@ export class AudioCallMedia {
     private acquire = async () => (await acquireCallMicrophone()).stream,
     private relay = false,
     private prepareAudio: (audio: HTMLAudioElement) => Promise<void> = async () => {},
+    private options: {
+      keepRoomOpen?: boolean;
+      onPeerState?: (id: string, state: RTCPeerConnectionState) => void;
+    } = {},
   ) {}
   async start() {
     const stream = await this.acquire();
@@ -144,7 +148,8 @@ export class AudioCallMedia {
         .catch(() => {});
     };
     pc.onconnectionstatechange = () => {
-      if (this.closed) return;
+      if (this.closed || this.peers.get(id) !== peer) return;
+      this.options.onPeerState?.(id, pc.connectionState);
       if (pc.connectionState === "connected") {
         if (sender && peer.bitrateTimer === undefined) this.adaptAudioBitrate(peer, sender);
         if (!this.connected) {
@@ -152,7 +157,7 @@ export class AudioCallMedia {
           this.emit("connected");
         }
       }
-      if (pc.connectionState === "failed") this.emit("failed");
+      if (pc.connectionState === "failed" && !this.options.keepRoomOpen) this.emit("failed");
     };
     return peer;
   }
@@ -162,8 +167,9 @@ export class AudioCallMedia {
   /** Read decoded, inbound audio levels without opening a second audio stream. */
   async remoteAudioLevel(userId?: string): Promise<number> {
     const levels = await Promise.all(
-      Array.from(this.peers, async ([id, { pc }]) => {
+      Array.from(this.peers, async ([id, { pc, audio }]) => {
         if (
+          audio.muted ||
           pc.connectionState !== "connected" ||
           (userId && this.participantUsers.get(id) !== userId)
         )
@@ -223,7 +229,7 @@ export class AudioCallMedia {
         this.peers.delete(id);
       }
       this.early.delete(id);
-      if (this.hadRemote && !this.members.size) this.emit("ended");
+      if (!this.options.keepRoomOpen && this.hadRemote && !this.members.size) this.emit("ended");
     } else if (event === "signal") {
       const id = data.from_session_id as string;
       if (!id || id === this.session || this.left.has(id)) return;
@@ -252,6 +258,18 @@ export class AudioCallMedia {
         }
       }
     }
+  }
+  setPeerPlayback(id: string, enabled: boolean) {
+    const peer = this.peers.get(id);
+    if (!peer) return false;
+    peer.audio.muted = !enabled;
+    return true;
+  }
+  retirePeer(id: string) {
+    const peer = this.peers.get(id);
+    if (!peer) return;
+    this.peers.delete(id);
+    this.closePeer(peer);
   }
   /** 送信中のマイク（SFU に移るときに複製して使う。docs/calls-sfu.md）。 */
   micTrack(): MediaStreamTrack | null {

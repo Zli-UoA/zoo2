@@ -493,6 +493,18 @@ class TelecomIntegrationTest {
         call.onAnswer(); call.onReject(); call.onDisconnect(); call.onPlayDtmfTone('1')
         assertEquals(4, actions.calls.size)
     }
+    @Test fun phoneWebViewOnlyLoadsPackagedAudioEngineAssets() {
+        val origin = PHONE_ORIGIN
+        assertEquals("index.html", phoneAsset(origin, "$origin/__zoo_phone__/index.html"))
+        assertEquals("engine.js", phoneAsset(origin, "$origin/__zoo_phone__/engine.js"))
+        for (url in listOf(
+            "https://zoo-phone.invalid.example/__zoo_phone__/engine.js",
+            "$origin/api/users/me",
+            "$origin/__zoo_phone__/engine.js?secret=x",
+            "file:///engine.js",
+        )) assertNull(phoneAsset(origin, url))
+    }
+
     @Suppress("DEPRECATION")
     @Test fun nativeSpeakerAndMuteChangesAreForwarded() {
         val actions = Actions(); val call = ZooConnection(actions, "call", false)

@@ -411,14 +411,16 @@ test('Only Android call implementation changes trigger an APK update', () => {
     'frontend/src/lib/call/audio-media.browser.test.ts',
     'frontend/src/lib/sip/driver.browser.test.ts',
     'frontend/src/lib/call/sfu/sfu.test.ts',
-    'frontend-compose/androidApp/src/test/kotlin/zoo/android/phone/NativePhoneMediaTest.kt',
-    'frontend/src/lib/call/rtc-audio.ts',
+    'frontend-compose/androidApp/src/test/kotlin/zoo/android/phone/TelecomIntegrationTest.kt',
+    'frontend/scripts/android-phone-smoke.mjs',
   ]) {
     assert.equal(plan(path).androidRelease, false, path);
   }
 
   for (const path of [
-    'frontend-compose/androidApp/src/main/kotlin/zoo/android/phone/NativePhoneMedia.kt',
+    'frontend-compose/androidApp/src/main/kotlin/zoo/android/phone/PhoneWebView.kt',
+    'frontend/src/android-phone/engine.ts',
+    'frontend/src/lib/call/rtc-audio.ts',
   ]) {
     assert.equal(plan(path).androidRelease, true, path);
   }

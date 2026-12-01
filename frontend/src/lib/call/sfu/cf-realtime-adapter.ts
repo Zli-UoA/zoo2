@@ -109,7 +109,7 @@ export class CfRealtimeAdapter implements SfuAdapter {
     private readonly api: CfRealtimeApi,
     private readonly callbacks: SfuAdapterCallbacks,
     initial: { tracks: SfuTrackInfo[]; version: number },
-    options: { muted?: boolean } = {},
+    private readonly options: { muted?: boolean; maxPullTracks?: number } = {},
   ) {
     this.muted = options.muted ?? false;
     this.pc = new RTCPeerConnection({ iceServers: CF_ICE_SERVERS, bundlePolicy: "max-bundle" });
@@ -320,52 +320,56 @@ export class CfRealtimeAdapter implements SfuAdapter {
       }
       if (released) this.scheduleRetry();
     };
-    void this.enqueue(async () => {
-      // キューで待っているあいだに一覧から消えたもの・登録し直されたものは pull しない。
-      const ids = toPull.filter(isMine);
-      if (ids.length === 0) return;
-      let res: CfTracksResponse;
-      try {
-        res = await this.api.pull(ids);
-      } catch (err) {
-        if (isPullRejectedBeforeApply(err)) {
-          // Cloudflare に届く前に断られた。同じセッションで pull し直してよい。
-          release(ids);
-        } else {
-          // 結果が分からない（Cloudflare は購読と offer を作ったが、応答だけ失われたかもしれない）。同じセッションで
-          // tracks/new を送り直すと購読が重なりうるので、接続ごと作り直してもらう（sfu-bridge の b.fail と同じ）。
-          this.fail("cloudflare_pull_failed", err);
-        }
-        throw err;
-      }
-      if (this.closed) return;
-      // Cloudflare はトラックごとに失敗を返せる。成功したものは残し、失敗したもの・結果のないものだけ戻す。
-      const succeeded = new Set<string>();
-      for (const t of res.tracks ?? []) {
-        if (t.mid && t.trackName && !t.errorCode) {
-          this.midSpeaker.set(t.mid, speakerOfTrackName(t.trackName));
-          succeeded.add(t.trackName);
-        }
-      }
-      const failed = ids.filter((id) => !succeeded.has(this.pulled.get(id)?.trackName ?? ""));
-      if (failed.length === 0) this.retryAttempt = 0;
-      release(failed);
-      if (res.requiresImmediateRenegotiation && res.sessionDescription) {
+    const batchSize = this.options.maxPullTracks ?? toPull.length;
+    for (let offset = 0; offset < toPull.length; offset += batchSize) {
+      const batch = toPull.slice(offset, offset + batchSize);
+      void this.enqueue(async () => {
+        // キューで待っているあいだに一覧から消えたもの・登録し直されたものは pull しない。
+        const ids = batch.filter(isMine);
+        if (ids.length === 0) return;
+        let res: CfTracksResponse;
         try {
-          await this.pc.setRemoteDescription(res.sessionDescription as RTCSessionDescriptionInit);
-          const answer = await this.pc.createAnswer();
-          await this.pc.setLocalDescription(answer);
-          // answer も、候補を集め終えてから送る。
-          const sdp = await this.gatheredLocalSdp();
-          if (this.closed) return;
-          await this.api.answer({ type: "answer", sdp });
+          res = await this.api.pull(ids);
         } catch (err) {
-          // answer を返せないと Cloudflare のセッションが先へ進めないので、接続の失敗として扱う。
-          this.fail("cloudflare_renegotiation_failed", err);
+          if (isPullRejectedBeforeApply(err)) {
+            // Cloudflare に届く前に断られた。同じセッションで pull し直してよい。
+            release(ids);
+          } else {
+            // 結果が分からない（Cloudflare は購読と offer を作ったが、応答だけ失われたかもしれない）。同じセッションで
+            // tracks/new を送り直すと購読が重なりうるので、接続ごと作り直してもらう（sfu-bridge の b.fail と同じ）。
+            this.fail("cloudflare_pull_failed", err);
+          }
           throw err;
         }
-      }
-    });
+        if (this.closed) return;
+        // Cloudflare はトラックごとに失敗を返せる。成功したものは残し、失敗したもの・結果のないものだけ戻す。
+        const succeeded = new Set<string>();
+        for (const t of res.tracks ?? []) {
+          if (t.mid && t.trackName && !t.errorCode) {
+            this.midSpeaker.set(t.mid, speakerOfTrackName(t.trackName));
+            succeeded.add(t.trackName);
+          }
+        }
+        const failed = ids.filter((id) => !succeeded.has(this.pulled.get(id)?.trackName ?? ""));
+        if (failed.length === 0) this.retryAttempt = 0;
+        release(failed);
+        if (res.requiresImmediateRenegotiation && res.sessionDescription) {
+          try {
+            await this.pc.setRemoteDescription(res.sessionDescription as RTCSessionDescriptionInit);
+            const answer = await this.pc.createAnswer();
+            await this.pc.setLocalDescription(answer);
+            // answer も、候補を集め終えてから送る。
+            const sdp = await this.gatheredLocalSdp();
+            if (this.closed) return;
+            await this.api.answer({ type: "answer", sdp });
+          } catch (err) {
+            // answer を返せないと Cloudflare のセッションが先へ進めないので、接続の失敗として扱う。
+            this.fail("cloudflare_renegotiation_failed", err);
+            throw err;
+          }
+        }
+      });
+    }
   }
 
   async replaceMicTrack(track: MediaStreamTrack): Promise<void> {
