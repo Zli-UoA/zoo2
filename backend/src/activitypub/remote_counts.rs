@@ -394,6 +394,8 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
         .and_then(|id| reqwest::Url::parse(id).ok());
     let mut reactions = row["reactions"].as_array().cloned().unwrap_or_default();
     let existing_groups = reactions.len();
+    let mut candidates = Vec::new();
+    let mut remote_groups = Vec::new();
     for (key, total) in &counts.reactions {
         let custom = key.starts_with(':');
         let (name, host) = if custom {
@@ -420,45 +422,57 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
                 .take(2)
                 .count()
                 == 1;
-        let matching_group = reactions[..existing_groups]
-            .iter()
-            .enumerate()
-            .filter_map(|(index, group)| {
-                if group["reaction"] != name {
-                    return None;
-                }
-                if !custom {
-                    return Some((index, 0));
-                }
-                let emoji = &group["emoji"];
-                let authority = emoji_authority(emoji, local_host);
-                if authority
-                    .as_deref()
-                    .is_some_and(|authority| host == Some(authority))
-                {
-                    return Some((index, 0));
-                }
-                let same_image = image_id.is_some_and(|id| emoji["image_id"] == id);
-                if matching_local_reaction && is_local_candidate(group) {
-                    return if same_image {
-                        Some((index, 1))
-                    } else {
-                        unique_local_candidate.then_some((index, 2))
-                    };
-                }
-                if authority.is_some() {
-                    return None;
-                }
-                if same_image {
-                    return Some((index, 1));
-                }
-                let image_host = emoji["url"].as_str().and_then(url_host);
-                (host.is_some() && image_host.as_deref() == host).then_some((index, 3))
-            })
-            .min_by_key(|(_, rank)| *rank);
-        if let Some((index, _)) = matching_group {
+        let remote_index = remote_groups.len();
+        candidates.extend(reactions.iter().enumerate().filter_map(|(index, group)| {
+            if group["reaction"] != name {
+                return None;
+            }
+            if !custom {
+                return Some((0, remote_index, index));
+            }
+            let emoji = &group["emoji"];
+            let authority = emoji_authority(emoji, local_host);
+            if authority
+                .as_deref()
+                .is_some_and(|authority| host == Some(authority))
+            {
+                return Some((0, remote_index, index));
+            }
+            let same_image = image_id.is_some_and(|id| emoji["image_id"] == id);
+            if matching_local_reaction && is_local_candidate(group) {
+                return if same_image {
+                    Some((1, remote_index, index))
+                } else {
+                    unique_local_candidate.then_some((2, remote_index, index))
+                };
+            }
+            if authority.is_some() {
+                return None;
+            }
+            if same_image {
+                return Some((1, remote_index, index));
+            }
+            let image_host = emoji["url"].as_str().and_then(url_host);
+            (host.is_some() && image_host.as_deref() == host).then_some((3, remote_index, index))
+        }));
+        remote_groups.push((name, host, image, *total));
+    }
+    // Assign exact matches first, and keep each local group available to only
+    // one remote reaction key. A fallback cannot consume an exact match.
+    candidates.sort_unstable();
+    let mut matched = vec![None; remote_groups.len()];
+    let mut assigned = vec![false; existing_groups];
+    for (_, remote_index, local_index) in candidates {
+        if matched[remote_index].is_none() && !assigned[local_index] {
+            matched[remote_index] = Some(local_index);
+            assigned[local_index] = true;
+        }
+    }
+    for ((name, host, image, total), matching_group) in remote_groups.into_iter().zip(matched) {
+        let custom = name.starts_with(':');
+        if let Some(index) = matching_group {
             let group = &mut reactions[index];
-            group["count"] = json!((*total).max(group["count"].as_u64().unwrap_or(0)));
+            group["count"] = json!(total.max(group["count"].as_u64().unwrap_or(0)));
         } else if !custom || image.is_some() {
             let reaction = if let Some(host) = host {
                 format!(":{}@{host}:", name.trim_matches(':'))
@@ -662,6 +676,29 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0]["count"], 3);
         assert_eq!(groups[0]["selected"], false);
+    }
+
+    #[test]
+    fn exact_authority_keeps_its_group_when_zoo_uses_the_same_shortcode() {
+        let counts = misskey_counts(&json!({
+            "reactions":{":cat@.:":3,":cat@zoo.example:":2},
+            "reactionEmojis":{
+                "cat@.":"https://example.com/cat.png",
+                "cat@zoo.example":"https://cdn.example.com/cat.png"
+            }
+        }));
+        let mut post = json!({
+            "id":"https://example.com/notes/abc",
+            "reactions":[{"reaction":":cat:","emoji":{"id":"https://example.com/emojis/cat"},
+                "local_actor":true,"count":1,"selected":true}]
+        });
+        merge(&mut post, &counts, Some("zoo.example"));
+        let groups = post["reactions"].as_array().unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0]["count"], 3);
+        assert_eq!(groups[0]["selected"], true);
+        assert_eq!(groups[1]["reaction"], ":cat@zoo.example:");
+        assert_eq!(groups[1]["count"], 2);
     }
 
     #[test]
