@@ -1554,7 +1554,12 @@ private fun PostActions(
         val edgeWidth = AndroidControlSize.postToolbarHeight.roundToPx().coerceAtMost(width / 4)
         val spacing = (width - edgeWidth).toFloat() / buttons.lastIndex
         val placeables = buttons.mapIndexed { index, button ->
-            val buttonWidth = if (index == 0 || index == buttons.lastIndex) edgeWidth else spacing.toInt()
+            val hasCount = when (index) {
+                1 -> entry.repostCount != null
+                2 -> entry.reactionCount != null
+                else -> false
+            }
+            val buttonWidth = if (hasCount) spacing.toInt() else edgeWidth
             button.measure(Constraints.fixed(buttonWidth, height))
         }
         layout(width, height) {
