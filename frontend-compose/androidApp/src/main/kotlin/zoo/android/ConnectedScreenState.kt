@@ -113,10 +113,20 @@ internal class ConnectedScreenState(
             if (channel == null || !shareChannelAvailable(channel, members.orEmpty(), app.config.userId)) {
                 return "この共有先は利用できません"
             }
+            return receiveShare(share, channelId, channel)
+        }
+        return receiveShare(share, channelId, confirmed = null)
+    }
+
+    /** [confirmed] は、同期し終えた一覧で確かめた共有先の行（確かめていなければ null）。 */
+    internal suspend fun receiveShare(share: IncomingShare, channelId: String?, confirmed: Row?): String? {
+        if (channelId != null && confirmed != null) {
+            // 確かめた共有先が DM・暗号化チャンネルなら、一覧の反映を待たずに、共有した本文を最初からメモリにだけ持つ。
+            purgeEncryptedDrafts(listOf(confirmed))
             if (share.images.isNotEmpty()) {
                 val records = app.encryptionRecords().first { it != EncryptionRecords.Loading }
                 if (records != EncryptionRecords.Loaded) return app.t("common.writeError")
-                if (channel.flag("encrypted")) app.rememberEncryptedChannel(channelId)
+                if (confirmed.flag("encrypted")) app.rememberEncryptedChannel(channelId)
             }
         }
         val files = if (share.images.isEmpty()) null else platform.registerFiles(share.images)
@@ -1832,8 +1842,6 @@ internal class ConnectedScreenState(
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()
         // 平文チャンネルの本文は、サーバーが受け付けるまで送信 ID ごとに端末へ残す（失敗のあとにアプリを閉じても戻せる）。
         val persisted = !homePost && text.isNotBlank() && !memoryOnlyDraft(key)
-        // 登録済みスラッシュコマンドとして送るもの（`Session.send` と同じ条件）。元の ID では実行を確かめられないので、印を付けて残す。
-        val command = !homePost && sent.isEmpty() && slashCommand(text) != null
         val pendingRecord = obj("key" to key, "text" to text, "created_at" to row.text("created_at"))
         val pending = Outgoing(destination, entry)
         outgoing.add(pending)
@@ -1847,11 +1855,14 @@ internal class ConnectedScreenState(
         } else if (persisted) {
             // 下書きを消すのと送信待ちの本文を残すのは 1 回で書く（途中で終了しても本文を失わず、両方にも残らない）。
             putDraft(key, InputState(lastSend = id), persist = false)
-            platform.moveDraftToPendingSend(key, id, if (command) JsonObject(pendingRecord + ("command" to JsonPrimitive(true))) else pendingRecord)
+            // 送信の順番を待つ間は、まだ何も送っていないので、通常の送信待ちとして残す（終了しても下書きに戻せる）。
+            platform.moveDraftToPendingSend(key, id, pendingRecord)
         } else putDraft(key, InputState(lastSend = id))
         val lock = sendLocks.getOrPut(destination) { Mutex() }
         app.scope.launch {
             var serverAccepted = false
+            // 登録済みスラッシュコマンドの API を呼んだあと（404 で通常の投稿へ切り替えるまで）。ここで失敗すると、実行されたかが分からない。
+            var commandRequested = false
             try {
                 lock.withLock {
                     if (homePost) {
@@ -1875,8 +1886,19 @@ internal class ConnectedScreenState(
                         sensitiveAttachmentIds = sent.zip(uploaded).filter { (draft, upload) -> draft.sensitive && upload["encrypted"] == null }
                             .map { (_, upload) -> upload.text("id") },
                         encryptedAttachments = uploaded.mapNotNull { it["encrypted"] as? JsonObject }, messageId = id, onAccepted = { serverAccepted = true },
-                        // コマンドが無く、通常の投稿として元の ID で送り直す。以後は通常の投稿と同じく元の ID で確かめられる。
-                        onCommandFallback = { if (persisted && command) platform.writePendingSend(id, pendingRecord) }))
+                        // 登録済みスラッシュコマンドの API を呼ぶ直前に印を付ける。コマンドの API は元の ID を使わないので、
+                        // 以後に応答を失ったものは、再起動後も元の ID では実行を確かめられない（二度実行させない）。
+                        onCommandRequest = {
+                            commandRequested = true
+                            if (persisted && !memoryOnlyDraft(key))
+                                platform.writePendingSend(id, JsonObject(pendingRecord + ("command" to JsonPrimitive(true))), durable = true)
+                        },
+                        // コマンドが無く、通常の投稿として元の ID で送り直す。印を外し、以後は通常の投稿と同じく元の ID で確かめる。
+                        // 応答を待つ間に暗号化と分かった（端末の本文を消した）チャンネルには、本文を書き戻さない。
+                        onCommandFallback = {
+                            commandRequested = false
+                            if (persisted && !memoryOnlyDraft(key)) platform.writePendingSend(id, pendingRecord)
+                        }))
                 }
                 if (persisted) platform.removePendingSend(id)
                 files?.release(sent)
@@ -1887,6 +1909,12 @@ internal class ConnectedScreenState(
             catch (_: Exception) {
                 val index = outgoing.indexOf(pending)
                 if (index < 0) files?.release(sent)
+                // 実行されたかを確かめられないコマンド。二度実行させないよう、前回のアプリから戻したときと同じく本文は戻さない。
+                else if (commandRequested) {
+                    if (persisted) platform.removePendingSend(id)
+                    outgoing[index] = pending.copy(onConfirmed = { files?.release(sent) },
+                        entry = entry.copy(delivery = EntryDelivery.Failed, recoverDraft = null))
+                }
                 else outgoing[index] = pending.copy(onConfirmed = { files?.release(sent) }, entry = entry.copy(delivery = EntryDelivery.Failed,
                     recoverDraft = {
                         val current = if (homePost) postDraft else draft(key).text

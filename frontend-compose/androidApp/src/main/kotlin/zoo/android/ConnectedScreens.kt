@@ -699,7 +699,7 @@ internal fun ConnectedScreens(
             state.collapseInput(channelId, currentThread) -> Unit
             currentThread != null -> {
                 // A notification for a reply has no target in the channel's timeline.
-                if (focusParent == currentThread) platform.replace(route)
+                if (closingThreadLeavesRoute(env.path, currentThread, focusParent)) platform.replace(route)
                 session.thread = null
             }
             viewingUnreadWindow -> unreadWindowVisit = null
@@ -1388,6 +1388,12 @@ private const val MAX_RECENT_EMOJIS = 24
 
 /** チャンネル一覧と会話を並べる画面の幅（AndroidLayout の基準とレールの幅の和）。 */
 private val ListDetailWindowWidth = AndroidLayout.listDetailMinWidth + AndroidLayout.railWidth
+/**
+ * スレッドを閉じるとき、履歴の現在位置をチャンネル本体に置き換えるか。返信の通知（`message` の親がスレッド）や、
+ * 一覧・リンクから開いたスレッド（`?thread=`）が経路に残っていると、別の画面から戻ったときに閉じたスレッドが開き直す。
+ */
+internal fun closingThreadLeavesRoute(path: String, thread: String, focusParent: String?): Boolean =
+    focusParent == thread || linkedThread(path) == thread
 
 private fun currentConversationDay(): Pair<ZoneId, LocalDate> {
     val zone = ZoneId.systemDefault()

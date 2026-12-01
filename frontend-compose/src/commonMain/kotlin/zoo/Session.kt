@@ -668,6 +668,8 @@ class Session(
         encryptedAttachments: List<JsonObject> = emptyList(),
         messageId: String = platform.uuid(),
         onAccepted: (() -> Unit)? = null,
+        /** 登録済みスラッシュコマンドの API を呼ぶ直前に呼ぶ。以後に応答を失うと、コマンドが実行されたかは分からない。 */
+        onCommandRequest: (() -> Unit)? = null,
         /** スラッシュコマンドが見つからず（404）、同じ本文を `messageId` の通常の投稿として送り直す直前に呼ぶ。 */
         onCommandFallback: (() -> Unit)? = null,
     ): Boolean {
@@ -708,6 +710,7 @@ class Session(
                         put("values", obj("text" to command.groupValues[2]))
                     }
                 }
+                onCommandRequest?.invoke()
                 api.request(
                     if (commandAppId == null) "/api/apps/commands/${command.groupValues[1]}"
                     else "/api/apps/${commandAppId.encodeURLParameter()}/invoke",

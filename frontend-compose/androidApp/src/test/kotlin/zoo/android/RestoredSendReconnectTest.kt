@@ -121,6 +121,145 @@ class RestoredSendReconnectTest {
         }
     }
 
+    /**
+     * 開いたまま送った登録済みスラッシュコマンドも、コマンドの API を呼んだあとに失敗すれば実行されたかが分からないので、本文を戻させない。
+     * コマンドが無く（404）通常の投稿へ切り替えたあとの失敗は、通常の投稿と同じく「下書きに戻す」を出し、端末にも本文を残す。
+     */
+    @Test fun aLiveSlashCommandFailureIsNotOfferedForResend() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (request.url.encodedPath) {
+                    "/api/apps/commands/deploy" -> respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                    "/api/apps/commands/unknown" -> respond("{}", HttpStatusCode.NotFound, json)
+                    "/api/messages" -> respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                    else -> respond("[]", headers = json)
+                }
+            }
+        })
+        withState(engine) { platform, state ->
+            val failures = sendAll(state, "/deploy production", "/unknown ordinary text")
+            val command = failures.getValue("/deploy production")
+            assertEquals(EntryDelivery.Failed, command.delivery)
+            assertNull(command.recoverDraft)
+            val message = failures.getValue("/unknown ordinary text")
+            assertEquals(EntryDelivery.Failed, message.delivery)
+            assertNotNull(message.recoverDraft)
+            // 端末に残すのは通常の投稿に切り替えた分だけ（コマンドの印は付けない）。
+            val saved = platform.readPendingSends()
+            assertEquals(setOf(message.id), saved.keys)
+            assertNull(saved.getValue(message.id)["command"])
+        }
+    }
+
+    /** コマンドの応答を待つ間に暗号化（DM）と分かったチャンネルでは、404 で通常の投稿へ切り替えても、本文を端末へ書き戻さない。 */
+    @Test fun aCommandFallbackDoesNotPersistTextOnceTheChannelTurnsOutEncrypted() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (request.url.encodedPath) {
+                    "/api/apps/commands/unknown" -> { gate.await(); respond("{}", HttpStatusCode.NotFound, json) }
+                    "/api/messages" -> respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                    else -> respond("[]", headers = json)
+                }
+            }
+        })
+        withState(engine) { platform, state ->
+            send(state, "/unknown ordinary text")
+            runCurrent()
+            assertEquals(1, platform.readPendingSends().size)
+            state.purgeEncryptedDrafts(listOf(obj("id" to "room", "is_dm" to true)))
+            assertTrue(platform.readPendingSends().isEmpty())
+            gate.complete(Unit)
+            runCurrent()
+            assertTrue(platform.readPendingSends().isEmpty())
+            val failed = state.withOutgoing("room", emptyList()).single()
+            assertEquals(EntryDelivery.Failed, failed.delivery)
+            // 本文はメモリ上の下書きへ戻せる（端末には残さない）。
+            requireNotNull(failed.recoverDraft).invoke()
+            assertEquals("/unknown ordinary text", state.draftText("room"))
+            assertEquals("", platform.readDraft("room"))
+            assertTrue(platform.readPendingSends().isEmpty())
+        }
+    }
+
+    /**
+     * 同じチャンネルの前の送信を待つ間のコマンドは、まだ送っていないので通常の送信待ちとして残す（終了しても下書きに戻せる）。
+     * コマンドの API を呼ぶ直前に印を付け、呼んだあとに失敗したら本文を戻させずに記録も消す。
+     */
+    @Test fun aQueuedSlashCommandIsMarkedOnlyWhenItsRequestStarts() = runTest {
+        val message = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val command = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (request.url.encodedPath) {
+                    "/api/messages" -> { message.await(); respond("{}", HttpStatusCode.ServiceUnavailable, json) }
+                    "/api/apps/commands/deploy" -> { command.await(); respond("{}", HttpStatusCode.ServiceUnavailable, json) }
+                    else -> respond("[]", headers = json)
+                }
+            }
+        })
+        withState(engine) { platform, state ->
+            send(state, "ゆっくり届く本文")
+            runCurrent()
+            send(state, "/deploy production")
+            runCurrent()
+            val commandId = state.withOutgoing("room", emptyList()).single { it.body == "/deploy production" }.id
+            // 前の送信を待っている間は印を付けない（再起動後は通常の送信待ちとして確かめ、届いていなければ戻せる）。
+            assertNull(platform.readPendingSends().getValue(commandId)["command"])
+
+            message.complete(Unit)
+            runCurrent()
+            // コマンドの API を呼んだ時点で印を付ける。
+            assertEquals(kotlinx.serialization.json.JsonPrimitive(true), platform.readPendingSends().getValue(commandId)["command"])
+
+            command.complete(Unit)
+            runCurrent()
+            val failed = state.withOutgoing("room", emptyList()).single { it.id == commandId }
+            assertEquals(EntryDelivery.Failed, failed.delivery)
+            assertNull(failed.recoverDraft)
+            assertFalse(commandId in platform.readPendingSends())
+        }
+    }
+
+    /** アプリが起動していないときに共有し、同期し終えた一覧で確かめた先が DM なら、共有した本文を端末に書かない。 */
+    @Test fun sharedTextIntoAConfirmedDmIsNotPersisted() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
+        })
+        withState(engine) { platform, state ->
+            assertNull(state.receiveShare(IncomingShare("共有した本文", emptyList()), "dm", obj("id" to "dm", "is_dm" to true)))
+            assertEquals("共有した本文", state.draftText("dm"))
+            assertEquals("", platform.readDraft("dm"))
+            // 平文のチャンネルは、これまでどおり端末にも残す。
+            assertNull(state.receiveShare(IncomingShare("共有した本文", emptyList()), "room", room))
+            assertEquals("共有した本文", platform.readDraft("room"))
+        }
+    }
+
+    private val room = obj("id" to "room", "name" to "room")
+    private val conversation = AndroidScreen.Conversation("room", "room", "", emptyList(), InputState())
+
+    private fun send(state: ConnectedScreenState, text: String) {
+        state.dispatch(AndroidUiAction.TextChanged(text), conversation, room, emptyList(), null, null) {}
+        state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+    }
+
+    /** 1 件ずつ送って失敗させ、本文ごとの失敗した送信を返す。 */
+    private fun TestScope.sendAll(state: ConnectedScreenState, vararg texts: String): Map<String, TimelineItem> {
+        texts.forEach { text ->
+            send(state, text)
+            runCurrent()
+        }
+        return state.withOutgoing("room", emptyList()).associateBy { it.body }
+    }
+
     /** 端末から戻した未編集の下書きは、チャンネルが暗号化（または DM）と分かって端末の保存値を消したあとも、入力欄に残す。 */
     @Test fun aRestoredDraftSurvivesTheChannelTurningOutEncrypted() = runTest {
         val engine = MockEngine(MockEngineConfig().apply {
