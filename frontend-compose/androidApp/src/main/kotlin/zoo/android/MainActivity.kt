@@ -242,6 +242,9 @@ class MainActivity : ComponentActivity() {
         var restoreDiagnostics by remember { mutableStateOf("") }
         var startupHome by remember { mutableStateOf<SavedHome?>(null) }
         var startupAccount by remember { mutableStateOf<ShareAccount?>(null) }
+        var restoredImages by remember { mutableStateOf<DecodedImageCache?>(null) }
+        val imageCache = restoredImages
+        DisposableEffect(imageCache) { onDispose { imageCache?.close() } }
         val homeScroll = rememberSaveable(saver = HomeScrollState.Saver) { HomeScrollState() }
         var pendingDestination by remember { mutableStateOf<PendingShareDestination?>(null) }
         val incoming = shared
@@ -285,59 +288,76 @@ class MainActivity : ComponentActivity() {
         }
         DisposableEffect(Unit) { onDispose { active?.close() } }
 
-        suspend fun connect(connection: LoginConnection, saved: SavedLogin?, stage: (LoginStage) -> Unit) {
-            active = openSession(
-                connection, loginStore, systemDark, saved, navigation, stage,
-                onExpired = { expiredAuth ->
-                    scope.launch {
-                        val running = active
-                        if (running == null && !loginStore.hasSession) PushBinding(this@MainActivity).forgetAll()
-                        if (running != null && running.auth === expiredAuth) {
-                            startupHome = null
-                            startupAccount = null
-                            navigation.reset(topPage(navigation.current.path).path())
-                            homeScroll.clear()
-                            active = null
-                            canRestore = false
-                            restoreError = "認証情報の有効期限が切れました。ログインし直してください。"
-                            running.notifications.close()
-                            running.push.forget()
-                            running.close(preserveNotifications = false)
-                        }
-                    }
-                },
-                logout = {
-                    if (!loggingOut) {
-                        loggingOut = true
+        suspend fun connect(connection: LoginConnection, saved: SavedLogin?, stage: (LoginStage) -> Unit) = coroutineScope {
+            val account = startupAccount
+            val bitmaps = restoredImages
+            val readHome = launch {
+                if (account == null || startupHome != null) return@launch
+                val cached = withContext(Dispatchers.IO) {
+                    runCatching { readSavedHomeForAccount(this@MainActivity, account) }.getOrNull()
+                }
+                if (startupAccount == account) startupHome = cached
+            }
+            val running = try {
+                openSession(
+                    connection, loginStore, systemDark, saved, navigation, stage, bitmaps,
+                    onExpired = { expiredAuth ->
                         scope.launch {
                             val running = active
-                            try {
-                                running?.logout()
-                                restoreError = ""
-                            } catch (failure: LoginFailure) {
-                                restoreError = failure.message.orEmpty()
-                            } finally {
+                            if (running == null && !loginStore.hasSession) PushBinding(this@MainActivity).forgetAll()
+                            if (running != null && running.auth === expiredAuth) {
                                 startupHome = null
                                 startupAccount = null
+                                restoredImages = null
                                 navigation.reset(topPage(navigation.current.path).path())
                                 homeScroll.clear()
                                 active = null
                                 canRestore = false
-                                loggingOut = false
+                                restoreError = "認証情報の有効期限が切れました。ログインし直してください。"
+                                running.notifications.close()
+                                running.push.forget()
+                                running.close(preserveNotifications = false)
                             }
                         }
-                    }
-                },
-            ).also { it.platform.applyCurrentNavigation() }
-        }
-
-        val cachedHomeAccount = startupAccount
-        LaunchedEffect(cachedHomeAccount, current == null) {
-            if (cachedHomeAccount == null || active != null || startupHome != null) return@LaunchedEffect
-            val cached = withContext(Dispatchers.IO) {
-                runCatching { readSavedHomeForAccount(this@MainActivity, cachedHomeAccount) }.getOrNull()
+                    },
+                    logout = {
+                        if (!loggingOut) {
+                            loggingOut = true
+                            scope.launch {
+                                val running = active
+                                try {
+                                    running?.logout()
+                                    restoreError = ""
+                                } catch (failure: LoginFailure) {
+                                    restoreError = failure.message.orEmpty()
+                                } finally {
+                                    startupHome = null
+                                    startupAccount = null
+                                    restoredImages = null
+                                    navigation.reset(topPage(navigation.current.path).path())
+                                    homeScroll.clear()
+                                    active = null
+                                    canRestore = false
+                                    loggingOut = false
+                                }
+                            }
+                        }
+                    },
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                readHome.join()
+                throw failure
             }
-            if (active == null && startupAccount == cachedHomeAccount) startupHome = cached
+            try {
+                readHome.join()
+                running.platform.applyCurrentNavigation()
+                active = running
+            } catch (failure: Throwable) {
+                running.close()
+                throw failure
+            }
         }
 
         LaunchedEffect(restoreAttempt) {
@@ -349,6 +369,7 @@ class MainActivity : ComponentActivity() {
                 val saved = withContext(Dispatchers.IO) { loginStore.load() }
                 val account = saved?.let { login -> login.userId.takeIf(String::isNotBlank)?.let { ShareAccount(login.connection.base, it) } }
                 if (startupAccount != account) {
+                    restoredImages = account?.let { DecodedImageCache(scope) }
                     startupHome = null
                     if (startupAccount != null) navigation.reset(topPage(navigation.current.path).path())
                 }
@@ -367,6 +388,7 @@ class MainActivity : ComponentActivity() {
                 if (!canRestore) {
                     startupHome = null
                     startupAccount = null
+                    restoredImages = null
                     navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
                 }
@@ -407,6 +429,7 @@ class MainActivity : ComponentActivity() {
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupAccount = startupAccount,
+                restoredImages = restoredImages,
                 retry = if (canRestore && !restoring) ({
                     if (!restoring) {
                         restoring = true
@@ -419,6 +442,7 @@ class MainActivity : ComponentActivity() {
                     restoreDiagnostics = ""
                     startupHome = null
                     startupAccount = null
+                    restoredImages = null
                     navigation.reset(topPage(navigation.current.path).path())
                     homeScroll.clear()
                     pendingDestination = null
@@ -538,6 +562,7 @@ class MainActivity : ComponentActivity() {
         saved: SavedLogin?,
         navigation: NavigationHistory,
         stage: (LoginStage) -> Unit,
+        restoredImages: DecodedImageCache?,
         onExpired: (DeviceAuth) -> Unit,
         logout: () -> Unit,
     ): RunningSession {
@@ -614,7 +639,8 @@ class MainActivity : ComponentActivity() {
                 assetsBaseUrl = connection.base,
             )
             val networkRevisionAtStart = networkLifecycle.reconnectRevision
-            val session = Session(Repository(config, platform, http, lifetime), lifetime, platform.env)
+            val session = Session(Repository(config, platform, http, lifetime), lifetime, platform.env,
+                restoredImages)
             session.setNavigationCacheLimit(platform.navigationCacheLimit)
             lifetime.launch {
                 if (!platform.enforceAttachmentCacheSize()) session.toast = session.t("offline.deleteFailed")

@@ -7,6 +7,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import kotlin.test.assertSame
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import okhttp3.mockwebserver.MockResponse
@@ -15,6 +16,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import zoo.DecodedImageCache
 import zoo.obj
 
 @RunWith(RobolectricTestRunner::class)
@@ -54,8 +56,16 @@ class StartupHomeTest {
         AndroidImageCacheTest.Fixture().use { fixture ->
             fixture.server.enqueue(MockResponse().setBody(Buffer().write(png)))
             fixture.cache().use { cache -> cache.signedImage(fixture.url, "attachment-id:thumbnail") }
-            fixture.cache().use { cache ->
-                assertNotNull(cachedHomeImage("https://zoo.example", cache, media))
+            val decoded = DecodedImageCache(this)
+            try {
+                val restored = fixture.cache().use { cache ->
+                    assertNotNull(cachedHomeImage("https://zoo.example", cache, media, decoded))
+                }
+                val previewKey = DecodedImageCache.attachmentKey(0, "attachment-id:thumbnail")
+                assertSame(restored, decoded.getPreviewIfPresent(previewKey))
+                assertEquals(null, decoded.getPreviewIfPresent(DecodedImageCache.attachmentKey(1, "attachment-id:thumbnail")))
+            } finally {
+                decoded.close()
             }
             assertEquals(1, fixture.server.requestCount)
         }

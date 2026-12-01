@@ -34,6 +34,8 @@ import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import zoo.ApiException
 import zoo.AttachmentImageLinks
+import zoo.DecodedImageCache
+import zoo.endpoint
 import zoo.Session
 import zoo.android.ui.*
 
@@ -44,7 +46,8 @@ internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageB
     val thumbnail = media.thumbnailUrl.takeIf { media.useThumbnail }
     thumbnail?.let { session.cachedImageBitmap(it) }?.let { return it }
     val publicUrl = media.previewUrl ?: media.url
-    if (publicUrl != null) return session.cachedImageBitmap(publicUrl)
+    publicUrl?.let { session.cachedImageBitmap(it) }?.let { return it }
+    media.url?.takeUnless { it == publicUrl }?.let { session.cachedImageBitmap(it) }?.let { return it }
     val id = media.attachmentId ?: return null
     if (session.attachmentLinks.isDenied(id)) return null
     if (media.useThumbnail) {
@@ -53,25 +56,38 @@ internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageB
     return session.cachedImageBitmap("", signedAttachment = true, cacheKey = "$id:original")
 }
 
-internal suspend fun cachedHomeImage(base: String, cache: AndroidImageCache, media: TimelineMedia): ImageBitmap? =
-    withContext(Dispatchers.IO) {
-        fun decode(bytes: ByteArray) = runCatching {
-            decodeOrientedBitmap(bytes, maxEdge = 1024).asImageBitmap()
-        }.getOrNull()
-        media.attachmentId?.let { id ->
-            for (variant in listOf("thumbnail", "original")) {
-                cache.cachedAttachmentPreview("$id:$variant")?.let(::decode)?.let { return@withContext it }
-            }
+internal suspend fun cachedHomeImage(
+    base: String, cache: AndroidImageCache, media: TimelineMedia, decoded: DecodedImageCache? = null,
+): ImageBitmap? = withContext(Dispatchers.IO) {
+    suspend fun read(key: String, bytes: suspend () -> ByteArray?): ImageBitmap? {
+        suspend fun decode(): ImageBitmap = withContext(Dispatchers.IO) {
+            val image = bytes() ?: throw IOException("Image is not cached")
+            decodeOrientedBitmap(image, maxEdge = 1024).asImageBitmap()
         }
-        val urls = listOfNotNull(media.thumbnailUrl, media.previewUrl ?: media.url)
-        for (url in urls) {
-            val source = normalizedImageSource(base, url)?.toString() ?: continue
-            val bytes = cache.cachedPublicImage(source, limit = 20 * 1024 * 1024) ?: continue
-            val bitmap = decode(bytes)
-            if (bitmap != null) return@withContext bitmap
+        return try {
+            if (decoded == null) decode() else decoded.preview(key) { decode() }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
-        null
     }
+    media.attachmentId?.let { id ->
+        val variants = if (media.useThumbnail) listOf("thumbnail", "original") else listOf("original", "thumbnail")
+        for (variant in variants) {
+            val key = "$id:$variant"
+            // The signed-in cache verifies access against a per-attachment version before using this preview.
+            read(DecodedImageCache.attachmentKey(0, key)) { cache.cachedAttachmentPreview(key) }?.let { return@withContext it }
+        }
+    }
+    val urls = listOfNotNull(media.thumbnailUrl.takeIf { media.useThumbnail }, media.previewUrl, media.url, media.thumbnailUrl).distinct()
+    for (url in urls) {
+        val source = normalizedImageSource(base, url)?.toString() ?: continue
+        val key = if (url.startsWith('/')) endpoint(base, url) else url
+        read(key) { cache.cachedPublicImage(source, limit = 20 * 1024 * 1024) }?.let { return@withContext it }
+    }
+    null
+}
 
 internal suspend fun timelineImage(
     session: Session,
@@ -92,6 +108,7 @@ internal suspend fun timelineImage(
     if (publicUrl != null || thumbnailUrl != null) {
         if (media.useThumbnail) thumbnailUrl?.let { load(it) }?.let { return it }
         val original = publicUrl?.let { load(it) }
+            ?: media.url?.takeUnless { it == publicUrl }?.let { load(it) }
         if (original == null && onCached != null && !media.useThumbnail) {
             thumbnailUrl?.let { load(it) }?.let(onCached)
         }

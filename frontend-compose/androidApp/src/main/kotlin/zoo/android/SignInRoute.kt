@@ -29,6 +29,7 @@ import zoo.array
 import zoo.rows
 import zoo.startupHomeAttachmentRows
 import zoo.Row
+import zoo.DecodedImageCache
 import zoo.SavedHome
 import zoo.nested
 import zoo.text
@@ -49,6 +50,7 @@ internal fun SignInRoute(
     error: String,
     homeScroll: HomeScrollState,
     startupAccount: ShareAccount?,
+    restoredImages: DecodedImageCache?,
     retry: (() -> Unit)?,
     restoreDiagnostics: String,
     connect: suspend (LoginConnection, (LoginStage) -> Unit) -> Unit,
@@ -113,10 +115,10 @@ internal fun SignInRoute(
         }
     }
     DisposableEffect(images) { onDispose { images?.close() } }
-    val loadCachedImage = remember(images, startupAccount) {
+    val loadCachedImage = remember(images, startupAccount, restoredImages) {
         val load: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap? = { media ->
             if (images == null || startupAccount == null) null
-            else cachedHomeImage(startupAccount.server, images, media)
+            else cachedHomeImage(startupAccount.server, images, media, restoredImages)
         }
         load
     }
@@ -247,6 +249,9 @@ internal fun SignInRoute(
                         dispatch = {},
                         readOnly = true,
                         scroll = scroll ?: rememberLazyListState(),
+                        headerState = if (accountKey != null && startupTimeline != null) {
+                            homeScroll.header(accountKey, startupTimeline)
+                        } else null,
                         sessionActions = sessionActions,
                     )
                 }

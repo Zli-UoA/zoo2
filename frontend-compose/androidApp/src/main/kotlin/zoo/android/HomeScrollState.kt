@@ -2,23 +2,31 @@ package zoo.android
 
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.saveable.listSaver
+import zoo.android.ui.CollapsingHeaderState
 
 /** Retain the account's viewport for each Home timeline across Activity recreation. */
 internal class HomeScrollState {
     private var account = ""
+    private val headers = mutableMapOf<String, CollapsingHeaderState>()
     private val viewports = mutableMapOf<String, LazyListState>()
 
     fun open(account: String, timeline: String): LazyListState {
         if (this.account != account) {
-            viewports.clear()
+            clear()
             this.account = account
         }
         return viewports.getOrPut(timeline) { LazyListState() }
     }
 
+    fun header(account: String, timeline: String): CollapsingHeaderState {
+        open(account, timeline)
+        return headers.getOrPut(timeline) { CollapsingHeaderState() }
+    }
+
     fun clear() {
         account = ""
         viewports.clear()
+        headers.clear()
     }
 
     companion object {

@@ -77,3 +77,26 @@ internal class ImageCache(scope: CoroutineScope, maxBytes: Int = 32 * 1024 * 102
     suspend fun remove(url: String) = cache.remove(url)
     fun close() = cache.close()
 }
+
+
+/** Decoded images for one account, shared by its restored and signed-in screens. */
+class DecodedImageCache(scope: CoroutineScope) {
+    private val cache = AssetCache<androidx.compose.ui.graphics.ImageBitmap>(scope, maxBytes = 64 * 1024 * 1024) {
+        (it.width.toLong() * it.height * 4).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    fun getIfPresent(key: String) = cache.getIfPresent(key)
+
+    suspend fun get(key: String, load: suspend () -> androidx.compose.ui.graphics.ImageBitmap) = cache.get(key, load)
+
+    fun getPreviewIfPresent(key: String) = cache.getIfPresent("preview:$key")
+
+    suspend fun preview(key: String, load: suspend () -> androidx.compose.ui.graphics.ImageBitmap) =
+        cache.get("preview:$key", load)
+
+    fun close() = cache.close()
+
+    companion object {
+        fun attachmentKey(version: Long, variantKey: String) = "attachment:$version:$variantKey"
+    }
+}
