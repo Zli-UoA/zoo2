@@ -114,6 +114,7 @@ internal enum class EntryOperation { Edit, Delete, React, Repost, QuoteRenote, A
 internal data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
     val editable: Boolean = false, val canReact: Boolean = false, val canRepost: Boolean = false,
+    val repostCount: Long? = null, val reactionCount: Long? = null,
     val reposted: Boolean = false, val reactions: List<TimelineReaction> = emptyList(),
     val attachments: List<Pair<String, String>> = emptyList(), val link: String? = null,
     val entryKey: String = id,
@@ -1537,11 +1538,15 @@ private fun PostActions(
         UiIconButton(UiIcon.Repost, if (entry.reposted) "リノートを取り消す" else "リノート",
             if (entry.reposted) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),
             { if (entry.canQuoteRenote) choosingRenote = true else dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Repost)) },
-            enabled = enabled && entry.canRepost && entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending, iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
+            enabled = enabled && entry.canRepost && entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending,
+            iconSize = AndroidControlSize.postToolbarIcon, modifier = if (entry.repostCount == null) actionWidth else Modifier.widthIn(min = AndroidControlSize.postToolbarHeight),
+            count = entry.repostCount)
         UiIconButton(UiIcon.AddReaction, "リアクションを追加",
             colors.secondary.copy(alpha = if (entry.canReact) 1f else .38f),
             { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React)) },
-            enabled = enabled && entry.canReact && entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending, iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
+            enabled = enabled && entry.canReact && entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending,
+            iconSize = AndroidControlSize.postToolbarIcon, modifier = if (entry.reactionCount == null) actionWidth else Modifier.widthIn(min = AndroidControlSize.postToolbarHeight),
+            count = entry.reactionCount)
         UiIconButton(UiIcon.More, "その他の投稿操作", colors.secondary, onMore, enabled = enabled && entry.delivery == null,
             iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
     }

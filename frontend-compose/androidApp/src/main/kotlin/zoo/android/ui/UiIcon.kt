@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -22,6 +23,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 internal object AndroidControlSize {
     val target = 48.dp
@@ -32,6 +34,8 @@ internal object AndroidControlSize {
     val postActionInset = 8.dp
     val postToolbarHeight = 36.dp
     val postToolbarIcon = 20.dp
+    val postToolbarCountGap = 4.dp
+    val postToolbarCountText = 12.sp
     val icon = 24.dp
     val inlineIcon = 16.dp
     val metadataIcon = 12.dp
@@ -119,14 +123,25 @@ internal fun UiIconButton(
     fill: Color = Color.Transparent,
     iconSize: Dp = AndroidControlSize.icon,
     modifier: Modifier = Modifier,
+    count: Long? = null,
 ) {
+    val buttonSize = if (count == null) Modifier.size(AndroidControlSize.target)
+        else Modifier.height(AndroidControlSize.postToolbarHeight)
     Box(
-        modifier.size(AndroidControlSize.target).clip(CircleShape).background(fill)
+        modifier.then(buttonSize).clip(CircleShape).background(fill)
             .clickable(enabled = enabled, role = Role.Button, onClick = action)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
-        UiGlyph(icon, color, iconSize = iconSize)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AndroidControlSize.postToolbarCountGap),
+        ) {
+            UiGlyph(icon, color, iconSize = iconSize)
+            if (count != null) {
+                Text(count.toString(), color = color, fontSize = AndroidControlSize.postToolbarCountText, maxLines = 1)
+            }
+        }
     }
 }
 
