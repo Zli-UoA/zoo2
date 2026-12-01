@@ -147,10 +147,20 @@ afterEach(() => {
 it.each(["back", "push"] as const)(
   "preserves or discards a note draft on browser %s navigation",
   async (action) => {
+    let releaseSave!: () => void;
+    const pendingSave = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    const saveStarted = vi.fn();
     mockServer.use(
       http.get("*/api/channels/:channelId/notes", () =>
         HttpResponse.json({ data: [], txid: null }),
       ),
+      http.post("*/api/channels/:channelId/notes", async () => {
+        saveStarted();
+        await pendingSave;
+        return new HttpResponse(null, { status: 429 });
+      }),
     );
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const originalUrl = window.location.href;
@@ -219,9 +229,28 @@ it.each(["back", "push"] as const)(
       if (action === "back") expect(unloadBlocked()).toBe(false);
 
       await userEvent.click(create);
+      await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Unsaved title");
       await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Unsaved text");
       if (action === "back") expect(unloadBlocked()).toBe(true);
 
+      await userEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(saveStarted).toHaveBeenCalledTimes(1));
+      confirm.mockReturnValue(true);
+      const popstate =
+        action === "back"
+          ? new Promise<void>((resolve) =>
+              window.addEventListener("popstate", () => resolve(), { once: true }),
+            )
+          : undefined;
+      await userEvent.click(screen.getByRole("button", { name: "Change channel" }));
+      await popstate;
+      expect(confirm).not.toHaveBeenCalled();
+      expect(router.state.location.pathname).toBe("/notes");
+      expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Unsaved text");
+
+      releaseSave();
+      await waitFor(() => expect(screen.getByRole("button", { name: "保存" })).toBeEnabled());
+      confirm.mockReturnValue(false);
       await userEvent.click(screen.getByRole("button", { name: "Change channel" }));
       await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
       expect(router.state.location.pathname).toBe("/notes");
@@ -237,6 +266,7 @@ it.each(["back", "push"] as const)(
       expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull();
       if (action === "back") expect(unloadBlocked()).toBe(false);
     } finally {
+      releaseSave();
       view.unmount();
       history.destroy();
       if (action === "back") {

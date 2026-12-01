@@ -447,11 +447,6 @@ export function ChannelNotesScreen({
     onBusyChange?.(Boolean(editor?.saving || reorder?.saving || reorder?.reloading));
   }, [editor, onBusyChange, reorder]);
 
-  useBlocker({
-    shouldBlockFn: () => navigationGuardRef.current && !window.confirm(t("notes.leaveUnsaved")),
-    enableBeforeUnload: () => navigationGuardRef.current,
-  });
-
   useEffect(() => {
     return () => {
       abortRequests();
@@ -862,6 +857,11 @@ export function ChannelNotesScreen({
     if (!isDirty(editorRef.current) && !reorderHasChanges(reorderRef.current)) return true;
     return window.confirm(t("notes.leaveUnsaved"));
   }, [t]);
+
+  useBlocker({
+    shouldBlockFn: () => !confirmDiscard(),
+    enableBeforeUnload: () => navigationGuardRef.current,
+  });
 
   function selectActive(note: ChannelNoteSummary) {
     if (reorderStartInFlight.current || !confirmDiscard()) return;
