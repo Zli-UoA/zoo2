@@ -52,6 +52,22 @@ class AndroidSamplesTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
 
     @Test
+    fun startupWithoutSavedLoginShowsConnectionSetupWithoutTabs() {
+        var opened = false
+        ui.setContent {
+            StartupNavigation(null, false, "ja", onSelect = {}, label = { key, _ -> key }) { colors ->
+                LoginRequiredPage(colors) {
+                    TextAction("接続先を設定", colors, icon = UiIcon.Settings) { opened = true }
+                }
+            }
+        }
+        ui.onNodeWithText("ログイン").assertIsDisplayed()
+        ui.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)).assertDoesNotExist()
+        ui.onNodeWithText("接続先を設定").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(true, opened) }
+    }
+
+    @Test
     fun startupNavigationDoesNotBlockTabsDuringRestoration() {
         var page by mutableStateOf(TopPage.Home)
         ui.setContent {
