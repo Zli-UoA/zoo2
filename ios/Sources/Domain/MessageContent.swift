@@ -28,9 +28,13 @@ enum MessageContent {
     }
 
     static func emojiCandidates(in text: String) -> [String] {
-        codes.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
-            Range($0.range(at: 1), in: text).map { String(text[$0]) }
+        emojiRanges(in: text).compactMap {
+            Range($0, in: text).map { String(text[$0]) }
         }
+    }
+
+    static func emojiRanges(in text: String, range: NSRange? = nil) -> [NSRange] {
+        codes.matches(in: text, range: range ?? NSRange(text.startIndex..., in: text)).map { $0.range(at: 1) }
     }
 
     static func linkMatches(in text: String) -> [NSTextCheckingResult] {

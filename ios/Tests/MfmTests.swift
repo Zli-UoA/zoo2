@@ -53,12 +53,14 @@ struct MfmTests {
     }
 
     @Test("登録済みのスタンプ名とアカウント名を斜体の内側で分割しない", arguments: [
-        ("_:party_parrot:_", ":party_parrot:"), ("_:@a_b:_", ":@a_b:"), ("_前:草_猫:後_", ":草_猫:")
+        ("_:party_parrot:_", ":party_parrot:"), ("_:@a_b:_", ":@a_b:"), ("_前:草_猫:後_", ":草_猫:"),
+        ("_:草_猫_犬:_", ":草_猫_犬:")
     ])
     func knownShortcodeInItalic(_ content: String, _ code: String) {
         let document = MfmDocument(content, knownEmojiCodes: [code])
         #expect(document.nodes.first?.kind == .italic)
         #expect(document.emojiCodes == [code])
+        #expect(kinds(document.nodes).contains(.emoji))
     }
 
     @Test("スタンプ一覧の更新後は解析し直し、同じ登録状態なら描画状態を保持する")
@@ -71,29 +73,72 @@ struct MfmTests {
         #expect(row.mfm(content: "_:party_parrot:_", knownEmojiCodes: [":party_parrot:"]) === registered)
     }
 
-    @Test("URL内の有効文字や日本語でリンクを途切れさせず、短縮名を拾わない", arguments: [
-        "https://example.com/a;b/:kitchen_1f431_1f600:/photo",
-        "https://example.com/O'Reilly/:kitchen_1f431_1f600:/photo",
-        "https://example.com/a*b/:kitchen_1f431_1f600:/photo",
-        "https://example.com/日本語/:kitchen_1f431_1f600:/photo"
+    @Test("MFMのリンク境界を保ち、URL全体からKitchenを除外する", arguments: [
+        ("https://example.com/a;b/:kitchen_1f431_1f600:/photo", "https://example.com/a"),
+        ("https://example.com/O'Reilly/:kitchen_1f431_1f600:/photo", "https://example.com/O"),
+        ("https://example.com/a*b/:kitchen_1f431_1f600:/photo", "https://example.com/a"),
+        ("https://example.com/日本語/:kitchen_1f431_1f600:/photo", "https://example.com/")
     ])
-    func fullURL(_ url: String) {
+    func fullURL(_ url: String, _ expected: String) {
         let document = MfmDocument(url)
         #expect(document.emojiCodes.isEmpty)
         #expect(document.nodes.first?.kind == .link)
-        #expect(document.nodes.first?.argument == url)
+        #expect(document.nodes.first?.argument == expected)
     }
 
-    @Test("スキームを省略したリンクでもKitchenを画像候補にしない", arguments: [
-        ("www.example.com/:kitchen_1f431_1f600:/photo", "http://www.example.com/:kitchen_1f431_1f600:/photo"),
-        ("example.com/:kitchen_1f431_1f600:/photo", "http://example.com/:kitchen_1f431_1f600:/photo")
+    @Test("スキームを省略したURLはMFMリンクにせず、Kitchenも画像候補にしない", arguments: [
+        "www.example.com/:kitchen_1f431_1f600:/photo", "example.com/:kitchen_1f431_1f600:/photo"
     ])
-    func implicitURL(_ source: String, _ expected: String) {
+    func implicitURL(_ source: String) {
         let document = MfmDocument(source)
         #expect(document.emojiCodes.isEmpty)
-        #expect(document.nodes.first?.kind == .link)
+        #expect(document.nodes.first?.kind == .plain)
         #expect(document.nodes.first?.value == source)
-        #expect(document.nodes.first?.argument == expected)
+        #expect(document.nodes.first?.argument == "")
+    }
+
+    @Test("HTTPリンク内のアンダースコアで斜体を閉じず、Kitchenを取得しない")
+    func decoratedURL() {
+        let url = "https://example.com/a_b/:kitchen_1f431_1f600:/photo"
+        let document = MfmDocument("_参照 " + url + " を確認_")
+        #expect(document.nodes.first?.kind == .italic)
+        #expect(document.emojiCodes.isEmpty)
+        #expect(document.nodes.first?.children.first { $0.kind == .link }?.argument == url)
+    }
+
+    @Test("スキームのないURL内の下線を外側の斜体終端にせず、MFMの原文を保つ")
+    func undecoratedBareURL() {
+        let content = "_参照 www.example.com/a_b/:kitchen_1f431_1f600:/photo を確認_"
+        let document = MfmDocument(content)
+        #expect(!kinds(document.nodes).contains(.italic))
+        #expect(document.nodes.map(\.plainText).joined() == content)
+        #expect(document.emojiCodes.isEmpty)
+    }
+
+    @Test("URLを装飾する末尾の記号をURLへ取り込まない", arguments: [
+        ("_https://example.com/a_b_", MfmNode.Kind.italic), ("**https://example.com/a_b**", .bold)
+    ])
+    func decoratedURLBoundary(_ content: String, _ kind: MfmNode.Kind) {
+        let document = MfmDocument(content)
+        #expect(document.nodes.first?.kind == kind)
+        #expect(document.nodes.first?.children.first?.argument == "https://example.com/a_b")
+    }
+
+    @Test("MFMリンク直後の太字終端を後続の本文へ広げない")
+    func urlBeforeBoldEnd() {
+        let document = MfmDocument("**https://example.com/**後**")
+        #expect(document.nodes.first?.kind == .bold)
+        #expect(document.nodes.first?.children.count == 1)
+        #expect(document.nodes.first?.children.first?.argument == "https://example.com/")
+        #expect(document.nodes.last?.value == "後**")
+    }
+
+    @Test("スキームのないURL直後の太字終端も残す")
+    func bareURLBeforeBoldEnd() {
+        let document = MfmDocument("**www.example.com/**後**")
+        #expect(document.nodes.first?.kind == .bold)
+        #expect(document.nodes.first?.children.first?.value == "www.example.com/")
+        #expect(document.nodes.last?.value == "後**")
     }
 
     @Test("コロン直後の装飾終端を短縮名の一部にしない", arguments: [
@@ -133,7 +178,7 @@ struct MfmTests {
     @Test("コード・plain・数式・URL・未知関数の内側をスタンプの取得対象にしない")
     func symbols() {
         let document = MfmDocument("https://example.com/**:草:** [確認 :ラベル:](https://example.com/:url:) <plain>:plain:</plain> `:code:` \\( :math: \\) $[unknown :unknown:] :smile: :@you:")
-        #expect(document.emojiCodes == [":ラベル:", ":smile:", ":@you:"])
+        #expect(document.emojiCodes == [":草:", ":ラベル:", ":smile:", ":@you:"])
     }
 
     @Test("入れ子の関数はコード・plain・リンク内の閉じ括弧で終わらない")

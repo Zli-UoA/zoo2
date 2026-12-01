@@ -293,7 +293,8 @@ private final class MfmTextBuilder {
         case .plain: return literal(node.value, style: style)
         case .emoji:
             if let image = images[node.value] { return emoji(image, name: node.value, style: style) }
-            return literal(node.value, style: style)
+            if MessageContent.isStandardEmoji(node.value) { return symbols(node.value, style: style) }
+            return literal(emojiLabel(node.value), style: style)
         case .bold: style.bold = true
         case .italic: style.italic = true
         case .strike: style.strike = true
