@@ -1163,9 +1163,7 @@ export const EmojiFallback: Story = {
               emojis: [e],
               actor_emojis: [e],
               channel_id: "00000000-0000-4000-8000-000000000001",
-              reactions: [
-                { reaction: e.name, emoji: e, count: 2, selected: false },
-              ],
+              reactions: [{ reaction: e.name, emoji: e, count: 2, selected: false }],
             },
           ]);
         }),

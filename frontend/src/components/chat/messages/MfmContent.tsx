@@ -447,9 +447,11 @@ function customEmojiNodes(input: MfmNode[]): MfmNode[] {
       const parts = node.props.text.split(/(:[A-Za-z0-9_+-]+@[A-Za-z0-9.-]+:)/g);
       // Keep the last text node available for the account-emoji boundary check.
       parts.forEach((part, index) => {
-        out.push(index % 2 === 1
-          ? { type: "emojiCode", props: { name: part.slice(1, -1) } }
-          : { type: "text", props: { text: part } });
+        out.push(
+          index % 2 === 1
+            ? { type: "emojiCode", props: { name: part.slice(1, -1) } }
+            : { type: "text", props: { text: part } },
+        );
       });
     } else out.push(node);
   }

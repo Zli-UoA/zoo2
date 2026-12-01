@@ -23,7 +23,8 @@ export function ActivityPubEmoji({
   className?: string;
   size?: string | number;
 }) {
-  const apiBaseUrl = useOptionalCollections()?.config.apiBaseUrl ?? resolvePublicConfig().apiBaseUrl;
+  const apiBaseUrl =
+    useOptionalCollections()?.config.apiBaseUrl ?? resolvePublicConfig().apiBaseUrl;
   const [failed, setFailed] = useState<string | null>(null);
   const style = { ...emojiImageStyle(emoji, size), maxWidth: "8em" };
   const local = emoji.local && (/^https?:\/\//.test(emoji.url) || /^\/(?!\/)/.test(emoji.url));
