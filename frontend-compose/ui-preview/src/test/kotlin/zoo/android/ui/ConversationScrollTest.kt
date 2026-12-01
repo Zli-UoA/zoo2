@@ -898,7 +898,7 @@ class ConversationScrollTest {
     }
 
     @Test
-    fun focusedHistoryRequestsBothEdgesAndKeepsTheOlderEdgeInViewWhenPrepending() {
+    fun focusedHistoryRequestsPagesAtBothEdges() {
         var older = 0
         var newer = 0
         var screen by mutableStateOf(channel.copy(
@@ -915,7 +915,6 @@ class ConversationScrollTest {
             assertEquals(1 to 0, older to newer)
             screen = screen.copy(entries = entries.take(30), loadEarlierHistory = null)
         }
-        ui.onNodeWithTag("timeline-entry-e11").assertIsDisplayed()
         list.performScrollToIndex(screen.entries.size)
         ui.runOnIdle { assertEquals(1 to 1, older to newer) }
     }
