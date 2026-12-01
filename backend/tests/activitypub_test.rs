@@ -1386,6 +1386,11 @@ async fn signed_qualified_reaction_accepts_exact_emoji_tag_without_an_id() -> an
     like["tag"] =
         json!([{"type":"Emoji","name":reaction,"icon":{"url":"https://cdn.example/blobcat.png"}}]);
     assert_eq!(receive_peer(&f, &like).await?, StatusCode::ACCEPTED);
+    let mut relayed = peer_activity(&f, "Like", like["object"].clone());
+    relayed["_misskey_reaction"] = json!(reaction);
+    relayed["tag"] = json!([{"type":"Emoji","name":":blobcat:","id":"https://emoji.example/emojis/blobcat",
+        "icon":{"url":"https://cdn.example/blobcat.png"}}]);
+    assert_eq!(receive_peer(&f, &relayed).await?, StatusCode::ACCEPTED);
     finish_protocol(&mut f).await
 }
 

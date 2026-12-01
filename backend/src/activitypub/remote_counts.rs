@@ -41,7 +41,8 @@ impl Cache {
         id: &str,
         fetch: impl Future<Output = Option<Option<Counts>>> + Send + 'static,
     ) -> (Option<Arc<Counts>>, Option<ResultReceiver>) {
-        self.lookup_with_permit(id, fetch, None)
+        let (cached, pending, _) = self.lookup_with_permit(id, fetch, None);
+        (cached, pending)
     }
 
     fn lookup_with_permit(
@@ -49,17 +50,17 @@ impl Cache {
         id: &str,
         fetch: impl Future<Output = Option<Option<Counts>>> + Send + 'static,
         permit: Option<SemaphorePermit<'static>>,
-    ) -> (Option<Arc<Counts>>, Option<ResultReceiver>) {
+    ) -> (Option<Arc<Counts>>, Option<ResultReceiver>, bool) {
         let mut entries = self.0.lock().expect("remote counts cache");
         let now = Instant::now();
         if let Some(entry) = entries.get(id)
             && (entry.pending.is_some() || entry.expires > now)
         {
-            return (entry.counts.clone(), entry.pending.clone());
+            return (entry.counts.clone(), entry.pending.clone(), false);
         }
         let stale = entries.get(id).and_then(|entry| entry.counts.clone());
         let Some(permit) = permit.or_else(|| REQUESTS.try_acquire().ok()) else {
-            return (stale, None);
+            return (stale, None, true);
         };
         if !entries.contains_key(id)
             && entries.len() >= CACHE_LIMIT
@@ -98,7 +99,7 @@ impl Cache {
                 sender.send_replace(entry.counts.clone());
             }
         });
-        (stale, Some(receiver))
+        (stale, Some(receiver), false)
     }
 }
 
@@ -114,10 +115,8 @@ pub(super) async fn ensure_reaction_options(state: &AppState, id: &str, author: 
         let author = author.to_owned();
         async move { fetch_and_register(&mut db, &id, &author).await }
     };
-    let (cached, mut pending) = state.remote_counts.lookup(id, fetch());
-    if pending.is_none()
-        && cached.is_none()
-        && let Ok(Ok(permit)) = tokio::time::timeout(WAIT_BUDGET, REQUESTS.acquire()).await
+    let (_, mut pending, saturated) = state.remote_counts.lookup_with_permit(id, fetch(), None);
+    if saturated && let Ok(Ok(permit)) = tokio::time::timeout(WAIT_BUDGET, REQUESTS.acquire()).await
     {
         pending = state
             .remote_counts
@@ -755,6 +754,31 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0]["count"], 3);
         assert_eq!(groups[0]["selected"], false);
+    }
+
+    #[tokio::test]
+    async fn the_picker_distinguishes_a_fresh_result_from_a_refresh_skipped_at_capacity() {
+        let _slots = REQUESTS.acquire_many(12).await.unwrap();
+        let cache = Cache::default();
+        let id = "https://peer.example/notes/stale";
+        cache.0.lock().unwrap().insert(
+            id.into(),
+            Entry {
+                expires: Instant::now() - TTL,
+                counts: Some(Arc::new(Counts::default())),
+                pending: None,
+            },
+        );
+        let (cached, pending, saturated) =
+            cache.lookup_with_permit(id, std::future::pending(), None);
+        assert!(cached.is_some());
+        assert!(pending.is_none());
+        assert!(saturated);
+
+        cache.0.lock().unwrap().get_mut(id).unwrap().expires = Instant::now() + TTL;
+        let (_, pending, saturated) = cache.lookup_with_permit(id, std::future::pending(), None);
+        assert!(pending.is_none());
+        assert!(!saturated);
     }
 
     #[test]

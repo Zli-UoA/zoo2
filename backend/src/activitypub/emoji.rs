@@ -570,9 +570,12 @@ pub(super) async fn received_reaction(
         let id_host = tag_id.as_ref().and_then(reqwest::Url::host_str);
         let matches_host =
             |actual: &str| claimed_host.is_some_and(|host| host.eq_ignore_ascii_case(actual));
-        // The signed activity attests to an exact attached name. A bare tag
-        // may infer a namespace only from the authenticated sender.
-        if !(id_host.is_none_or(matches_host) && (exact || sender_host.is_some_and(matches_host))) {
+        // Exact attached names can omit the ID. A bare tag without an ID
+        // can only infer its namespace from the authenticated sender.
+        if !id_host
+            .map(matches_host)
+            .unwrap_or_else(|| exact || sender_host.is_some_and(matches_host))
+        {
             return Err(AppError::BadRequest(
                 "Reaction emoji instance does not match its tag".into(),
             ));
