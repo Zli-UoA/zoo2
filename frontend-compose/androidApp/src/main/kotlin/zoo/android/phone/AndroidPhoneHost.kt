@@ -30,6 +30,7 @@ internal class AndroidPhoneHost(
     private val manager = context.getSystemService(TelecomManager::class.java)
     private val handle = PhoneAccountHandle(ComponentName(context, ZooConnectionService::class.java), "zoo.calls")
     private var available = false
+    val telecomAvailable: Boolean get() = available
     private var connection: ZooConnection? = null
     private var connectionReady: CompletableDeferred<Unit>? = null
     private var inviteTable: SyncedTable? = null
@@ -40,6 +41,12 @@ internal class AndroidPhoneHost(
     private val inviteEvaluation = MutableStateFlow(0L)
     private data class PushedInvite(val invite: DmCallPushAnswer, val answer: Boolean)
     private val pushedInvite = MutableStateFlow<PushedInvite?>(null)
+
+    /**
+     * 通知（DM の着信の「応答」）から、接続を待ってあとで会話へ移った回数。`open` の直後には移らないので、
+     * 呼び出し側は通知から移ったとき（開いていた PDF を閉じるなど）の扱いをこの値の変化でも行う。
+     */
+    val notificationNavigations = MutableStateFlow(0)
     private var pushedInviteExpiry: Job? = null
     private var audioReady: CompletableDeferred<Unit>? = null
     private var audioCallId: String? = null
@@ -81,13 +88,18 @@ internal class AndroidPhoneHost(
                 service?.refresh()
             }
         }
-        if (available && pushBinding.dmCallsEnabled(app.config.userId)) controller.restoreDmWaiting()
+        if (available) controller.startDmWaiting()
     }
     private fun mayCapture(kind: String) =
         service != null && audioCallId == controller.call?.id && controller.call?.kind == kind &&
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     override fun valid(id: String) = matches(token, id)
-    override fun answer(id: String) { if (valid(id)) controller.answer() }
+    override fun answer(id: String) {
+        if (!valid(id)) return
+        // The notification can open the Activity to request permission while the invite is ringing.
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        controller.answer()
+    }
     override fun end(id: String) { if (valid(id)) controller.hangup() }
     override fun tone(id: String, tone: String) { if (valid(id)) controller.dtmf(tone) }
     override fun incomingUi(id: String) = showIncoming(id)
@@ -179,7 +191,6 @@ internal class AndroidPhoneHost(
         })
     }
     private fun waiting(enabled: Boolean) {
-        if (current === this) pushBinding.setDmCallsEnabled(app.config.userId, enabled)
         if (!enabled) {
             clearPushedInvite()
             currentInviteRows = emptyList()
@@ -310,6 +321,7 @@ internal class AndroidPhoneHost(
         if (controller.ringingInviteId != selection.invite.id || connection?.id != call.id) return
         clearPushedInvite()
         app.navigate("/channels/${call.target.encodeURLPathPart()}")
+        notificationNavigations.value++
         controller.answer()
     }
 
@@ -318,7 +330,7 @@ internal class AndroidPhoneHost(
             val invite = DmCallPushAnswer.fromIntent(intent) ?: return true
             val remaining = invite.remainingMillis()
             if (available && pushBinding.matches(invite.binding, app.config.userId) &&
-                pushBinding.dmCallsEnabled(app.config.userId) && !pushBinding.dmInviteEnded(invite.id) &&
+                !pushBinding.dmInviteEnded(invite.id) &&
                 remaining > 0
             ) {
                 pushedInviteExpiry?.cancel()
@@ -329,7 +341,6 @@ internal class AndroidPhoneHost(
                     pushedInviteExpiry = null
                 }
                 present()
-                controller.restoreDmWaiting()
                 openPushedInviteIfReady()
             }
             return true

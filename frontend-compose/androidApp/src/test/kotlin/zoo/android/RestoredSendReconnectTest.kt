@@ -88,4 +88,77 @@ class RestoredSendReconnectTest {
             http.close()
         }
     }
+
+    /**
+     * 登録済みスラッシュコマンドは元の ID を使わずに実行されるので、`unavailable` でも「下書きに戻す」を出さない（二度実行させない）。
+     * 通常の投稿（コマンドが無く通常の投稿に切り替えたものを含む）は、これまでどおり本文を戻せる。
+     */
+    @Test fun aRestoredSlashCommandIsNotOfferedForResend() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath != "/api/messages/forwards/resolve") return@addHandler respond("[]", headers = json)
+                respond("""{"data":{"items":{"command-1":{"status":"unavailable"},"message-1":{"status":"unavailable"}}}}""", headers = json)
+            }
+        })
+        withState(engine) { platform, state ->
+            platform.writePendingSend("command-1", obj("key" to "room", "text" to "/deploy production", "created_at" to "2026-11-30T00:00:00Z", "command" to true))
+            platform.writePendingSend("message-1", obj("key" to "room", "text" to "/unknown ordinary text", "created_at" to "2026-11-30T00:00:01Z"))
+
+            state.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+
+            val entries = state.withOutgoing("room", emptyList()).associateBy { it.id }
+            val command = entries.getValue("command-1")
+            assertEquals(EntryDelivery.Failed, command.delivery)
+            assertNull(command.recoverDraft)
+            assertNull(command.retryDelivery)
+            val message = entries.getValue("message-1")
+            assertEquals(EntryDelivery.Failed, message.delivery)
+            assertNotNull(message.recoverDraft)
+            assertEquals(setOf("message-1"), platform.readPendingSends().keys)
+        }
+    }
+
+    /** 端末から戻した未編集の下書きは、チャンネルが暗号化（または DM）と分かって端末の保存値を消したあとも、入力欄に残す。 */
+    @Test fun aRestoredDraftSurvivesTheChannelTurningOutEncrypted() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
+        })
+        withState(engine) { platform, state ->
+            platform.writeDraft("dm", "保存した本文")
+            platform.writeDraft("dm:thread", "開いていないスレッドの本文")
+            assertEquals("保存した本文", state.draftText("dm"))
+
+            state.purgeEncryptedDrafts(listOf(obj("id" to "dm", "is_dm" to true)))
+
+            assertEquals("", platform.readDraft("dm"))
+            assertEquals("", platform.readDraft("dm:thread"))
+            assertEquals("保存した本文", state.draftText("dm"))
+            assertEquals("開いていないスレッドの本文", state.draftText("dm:thread"))
+        }
+    }
+
+    private suspend fun TestScope.withState(engine: MockEngine, block: suspend (AndroidPlatform, ConnectedScreenState) -> Unit) {
+        val scope = backgroundScope
+        val http = HttpClient(engine)
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
+            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try { block(platform, state) }
+        finally {
+            state.close()
+            phone.close()
+            http.close()
+        }
+    }
 }

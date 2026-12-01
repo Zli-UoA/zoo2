@@ -100,6 +100,7 @@ struct SearchFilterBar: View {
         } label: {
             chipLabel(search.kind.title, active: search.kind != .all, symbol: search.kind == .files ? "doc" : "text.bubble")
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("検索する種類")
         .accessibilityValue(search.kind.title)
         .accessibilityIdentifier("global-search-kind")
@@ -124,6 +125,7 @@ struct SearchFilterBar: View {
         } label: {
             chipLabel(filters.period == .anytime ? "期間" : "期間: \(filters.period.title)", active: filters.period != .anytime, symbol: "calendar")
         }
+        .buttonStyle(.plain)
         .accessibilityIdentifier("global-search-filter-period")
     }
 

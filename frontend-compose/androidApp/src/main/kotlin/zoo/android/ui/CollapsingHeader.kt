@@ -22,18 +22,27 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
+internal class CollapsingHeaderState {
+    var height by mutableIntStateOf(0)
+    var visible by mutableStateOf(true)
+}
+
 @Composable
 internal fun CollapsingHeader(
     header: @Composable () -> Unit,
     forceVisible: Boolean = false,
+    sharedState: CollapsingHeaderState? = null,
     content: @Composable ColumnScope.(Dp, Boolean) -> Unit,
 ) {
     val density = LocalDensity.current
     val threshold = with(density) { 20.dp.toPx() }
-    var headerHeight by rememberSaveable { mutableIntStateOf(0) }
-    var visible by rememberSaveable { mutableStateOf(true) }
-    LaunchedEffect(forceVisible) { if (forceVisible) visible = true }
-    val scroll = remember(threshold) {
+    val heightState = rememberSaveable { mutableIntStateOf(0) }
+    val visibleState = rememberSaveable { mutableStateOf(true) }
+    fun setVisible(value: Boolean) {
+        if (sharedState == null) visibleState.value = value else sharedState.visible = value
+    }
+    LaunchedEffect(forceVisible) { if (forceVisible) setVisible(true) }
+    val scroll = remember(threshold, sharedState) {
         object : NestedScrollConnection {
             private var distance = 0f
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
@@ -43,7 +52,7 @@ internal fun CollapsingHeader(
                         if (distance * delta < 0) distance = 0f
                         distance += delta
                         if (distance <= -threshold || distance >= threshold) {
-                            visible = distance > 0
+                            setVisible(distance > 0)
                             distance = 0f
                         }
                     }
@@ -52,19 +61,21 @@ internal fun CollapsingHeader(
             }
         }
     }
-    val shown = visible || forceVisible
+    val shown = (sharedState?.visible ?: visibleState.value) || forceVisible
     val reportHeader = LocalHeaderVisibility.current
     SideEffect { reportHeader(shown) }
     Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(scroll)) {
         Column(Modifier.fillMaxSize()) {
-            content(with(density) { headerHeight.toDp() }, shown)
+            content(with(density) { (sharedState?.height ?: heightState.intValue).toDp() }, shown)
         }
         AnimatedVisibility(
             visible = shown,
             enter = slideInVertically { -it },
             exit = slideOutVertically { -it },
         ) {
-            Box(Modifier.onSizeChanged { headerHeight = it.height }
+            Box(Modifier.onSizeChanged {
+                if (sharedState == null) heightState.intValue = it.height else sharedState.height = it.height
+            }
                 .pointerInput(Unit) { detectTapGestures {} }) { header() }
         }
     }

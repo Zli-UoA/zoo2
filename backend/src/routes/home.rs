@@ -543,9 +543,11 @@ async fn list(
     activitypub::remember_display_emojis(&mut tx, &parents).await?;
     activitypub::remember_display_emojis(&mut tx, &rows).await?;
     tx.commit().await?;
+    drop(_read_slot);
     if page.post_id.is_some() || (seek_page && page.author.is_some()) {
-        activitypub::outbox::schedule_visible_recheck(state, user.id, &rows);
+        activitypub::outbox::schedule_visible_recheck(state.clone(), user.id, &rows);
     }
+    activitypub::remote_counts::decorate(&state, &mut rows).await;
     Ok(Json(rows))
 }
 fn valid_entry_id(id: &str) -> bool {

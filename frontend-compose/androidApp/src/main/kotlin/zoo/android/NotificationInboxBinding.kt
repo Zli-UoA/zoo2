@@ -3,6 +3,7 @@ package zoo.android
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import zoo.NotificationDisplay
 import zoo.NotificationInbox
 import zoo.Session
 import zoo.NotificationReactionContext
@@ -22,11 +23,7 @@ internal class NotificationInboxBinding(private val app: Session) {
         val notifications by app.repo.notifications.rows.collectAsState()
         val users by app.repo.users.rows.collectAsState()
         return AndroidScreen.Notifications(
-            inbox.snapshot(notifications, users).map { InboxItem(it.id, it.actors.map { actor -> InboxActor(actor.id, actor.name, actor.avatar) },
-                it.summary, it.snippet, it.time, it.unread, it.target,
-                it.followActor, it.followActivity, it.kind, it.unreadIds, it.destination,
-                it.reactions.map { reaction -> InboxReactionEmoji(reaction.emoji, reaction.image) },
-                it.reactionContext?.let { context -> InboxReactionContext(context.id, context.actorIds) }, followResponse = responses[it.followActivity]) },
+            inbox.snapshot(notifications, users).map { it.inboxItem(responses[it.followActivity]) },
             nextCursor = inbox.nextCursor,
             loadFailed = inbox.loadFailed,
             appendFailed = app.activityPubNotifications.appendError,
@@ -41,3 +38,10 @@ internal class NotificationInboxBinding(private val app: Session) {
         inbox.viewed(action.id)
     }
 }
+
+
+internal fun NotificationDisplay.inboxItem(response: FollowResponse? = null): InboxItem =
+    InboxItem(id, actors.map { actor -> InboxActor(actor.id, actor.name, actor.avatar) },
+        summary, snippet, time, unread, target, followActor, followActivity, kind, unreadIds, destination,
+        reactions.map { reaction -> InboxReactionEmoji(reaction.emoji, reaction.image) },
+        reactionContext?.let { context -> InboxReactionContext(context.id, context.actorIds) }, followResponse = response)

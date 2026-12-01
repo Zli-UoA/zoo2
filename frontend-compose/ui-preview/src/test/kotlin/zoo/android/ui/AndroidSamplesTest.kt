@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
@@ -49,6 +50,190 @@ import zoo.GlobalSearchType
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AndroidSamplesTest {
     @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun startupWithoutSavedLoginShowsConnectionSetupWithoutTabs() {
+        var opened = false
+        ui.setContent {
+            StartupNavigation(null, false, "ja", onSelect = {}, label = { key, _ -> key }) { colors ->
+                LoginRequiredPage(colors) {
+                    TextAction("接続先を設定", colors, icon = UiIcon.Settings) { opened = true }
+                }
+            }
+        }
+        ui.onNodeWithText("ログイン").assertIsDisplayed()
+        ui.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)).assertDoesNotExist()
+        ui.onNodeWithText("接続先を設定").assertIsDisplayed().performClick()
+        ui.runOnIdle { assertEquals(true, opened) }
+    }
+
+    @Test
+    fun startupNavigationDoesNotBlockTabsDuringRestoration() {
+        var page by mutableStateOf(TopPage.Home)
+        ui.setContent {
+            StartupNavigation(page, false, "ja", onSelect = { page = it }, label = { key, _ -> key }) { colors ->
+                if (page == TopPage.Home) HomePage(
+                    AndroidScreen.Home(listOf(TimelineItem("cached", "みずき", "前回の投稿", ""))),
+                    colors, dispatch = {}, readOnly = true,
+                )
+            }
+        }
+        val tab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+        ui.onNodeWithText("前回の投稿").assertIsDisplayed()
+        ui.onNode(tab and hasText("チャンネル")).performClick().assertIsSelected()
+        ui.onNodeWithText("自動ログインを中止").assertDoesNotExist()
+        ui.onNode(tab and hasText("通知")).performClick().assertIsSelected()
+        ui.onNode(tab and hasText("ホーム")).performClick().assertIsSelected()
+        ui.onNodeWithText("前回の投稿").assertIsDisplayed()
+    }
+
+    @Test
+    fun startupHomeShowsCachedPostsWithoutProgressOrEnabledPostActions() {
+        var posts by mutableStateOf(emptyList<TimelineItem>())
+        var dark by mutableStateOf(false)
+        var retry by mutableStateOf(false)
+        var retries = 0
+        ui.setContent {
+            StartupNavigation(TopPage.Home, dark, "ja", onSelect = {}, label = { key, _ -> key }) { colors ->
+                HomePage(
+                    AndroidScreen.Home(posts, timeline = "home"),
+                    colors,
+                    dispatch = { error("Startup home must be read-only") },
+                    readOnly = true,
+                    sessionActions = if (retry) {
+                        { TextAction("再試行", colors, icon = UiIcon.Refresh) { retries++ } }
+                    } else null,
+                )
+            }
+        }
+        val progress = SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo)
+        ui.onAllNodesWithText("ホーム").onFirst().assertExists()
+        ui.onNode(progress).assertDoesNotExist()
+        ui.runOnIdle {
+            posts = listOf(TimelineItem("saved", "みずき", "前回の公開投稿", ""))
+        }
+        ui.onNodeWithTag("timeline-entry-saved").assertIsDisplayed().assertHasNoClickAction()
+        ui.onNodeWithContentDescription("新しい投稿").assertDoesNotExist()
+        ui.onNode(progress).assertDoesNotExist()
+        capture("android-startup-home-light")
+        ui.runOnIdle { dark = true }
+        capture("android-startup-home-dark")
+        ui.runOnIdle { retry = true }
+        ui.onNodeWithText("再試行").performClick()
+        ui.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test
+    fun scrollingPastTheHomeTopRevealsNewNotesWithoutTheButton() {
+        val previous = List(20) { index -> TimelineItem("old-$index", "みずき", "投稿 $index", "") }
+        val scroll = LazyListState()
+        var posts by mutableStateOf(previous)
+        var count by mutableStateOf(150)
+        var events = 0
+        ui.setContent {
+            AndroidShell(null, false, {}) { colors ->
+                HomePage(AndroidScreen.Home(posts, "home", newNoteCount = count), colors, scroll = scroll,
+                    dispatch = { action ->
+                        if (action == AndroidUiAction.ScrollToNewNotes) {
+                            events++
+                        }
+                    })
+            }
+        }
+        ui.onNodeWithText("新しい投稿を見る（150件）").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(0, events) }
+        ui.onRoot().performTouchInput { swipeDown(startY = height * .35f, endY = height * .75f) }
+        ui.runOnIdle {
+            assertEquals(1, events)
+            scroll.requestScrollToItem(6, 8)
+        }
+        ui.runOnIdle {
+            posts = List(150) { TimelineItem("new-$it", "みずき", "新着 $it", "") } + previous
+            count = 0
+        }
+        ui.runOnIdle {
+            assertEquals("old-6", scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.index == scroll.firstVisibleItemIndex }?.key)
+            assertEquals(8, scroll.firstVisibleItemScrollOffset)
+        }
+    }
+
+    @Test
+    fun newNotesButtonLeavesTheHomeScrollPositionUntilPressed() {
+        val posts = List(20) { index -> TimelineItem("post-$index", "みずき", "投稿 $index", "") }
+        val scroll = LazyListState()
+        var count by mutableStateOf(0)
+        var opened = false
+        ui.setContent {
+            AndroidShell(null, false, {}) { colors ->
+                HomePage(AndroidScreen.Home(posts, "home", newNoteCount = count), colors, scroll = scroll, dispatch = {
+                    if (it == AndroidUiAction.ShowNewNotes) {
+                        opened = true
+                        count = 0
+                    }
+                })
+            }
+        }
+        ui.runOnIdle { scroll.requestScrollToItem(6) }
+        ui.runOnIdle { count = 2 }
+        ui.onNodeWithText("新しい投稿を見る（2件）").assertIsDisplayed()
+        ui.runOnIdle {
+            assertEquals(6, scroll.firstVisibleItemIndex)
+            assertEquals(false, opened)
+        }
+        ui.onNodeWithText("新しい投稿を見る（2件）").performClick()
+        ui.runOnIdle {
+            assertEquals(true, opened)
+            assertEquals(0, scroll.firstVisibleItemIndex)
+        }
+    }
+
+    @Test
+    fun startupHomeShowsImageOnlyPostsAndKeepsItsAnchorAfterSignIn() {
+        val bitmap = ImageBitmap(8, 8)
+        val media = TimelineMedia("photo", "写真", TimelineMediaKind.Image,
+            description = "展示の写真", localImage = bitmap)
+        val posts = List(12) { index ->
+            TimelineItem("post-$index", "みずき", if (index == 0) "" else "投稿 $index\n".repeat(6).trimEnd(), "",
+                media = if (index == 0) listOf(
+                    media,
+                    media.copy(key = "missing-photo", name = "端末にない写真", description = "入口", localImage = null),
+                    media.copy(key = "photo-three", description = "会場"),
+                    media.copy(key = "photo-four", description = "作品"),
+                ) else emptyList())
+        }
+        val scroll = LazyListState()
+        val header = CollapsingHeaderState()
+        var restoring by mutableStateOf(true)
+        ui.setContent {
+            key(restoring) {
+                AndroidShell(null, false, {}) { colors ->
+                    HomePage(AndroidScreen.Home(posts, "home"),
+                        colors, dispatch = {}, readOnly = restoring, scroll = scroll, headerState = header)
+                }
+            }
+        }
+        ui.onNodeWithTag("apub-image-grid").assertIsDisplayed()
+        ui.onNodeWithText("端末にない写真").assertIsDisplayed()
+        val top = ui.onNodeWithContentDescription("展示の写真").getUnclippedBoundsInRoot()
+        val bottom = ui.onNodeWithContentDescription("会場").getUnclippedBoundsInRoot()
+        assertEquals(top.left, bottom.left)
+        check(bottom.top > top.top)
+        ui.onNodeWithContentDescription("展示の写真").assertIsDisplayed().assertHasNoClickAction()
+        ui.runOnIdle {
+            header.visible = false
+            scroll.requestScrollToItem(6, 8)
+        }
+        ui.waitForIdle()
+        val anchor = ui.runOnIdle { scroll.layoutInfo.visibleItemsInfo.first { it.index == scroll.firstVisibleItemIndex }.key }
+        val offset = ui.runOnIdle { scroll.firstVisibleItemScrollOffset }
+        ui.onNodeWithText("ローカル").assertDoesNotExist()
+        ui.runOnIdle { restoring = false }
+        ui.onNodeWithText("ローカル").assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(anchor, scroll.layoutInfo.visibleItemsInfo.first { it.index == scroll.firstVisibleItemIndex }.key)
+            assertEquals(offset, scroll.firstVisibleItemScrollOffset)
+        }
+    }
 
     @Test
     fun sensitiveVideoRevealsThePlayActionWithoutStartingPlayback() {
@@ -163,7 +348,7 @@ class AndroidSamplesTest {
                 SettingsEntry.Destination("notifications", "通知"),
                 SettingsEntry.Destination("navigation-cache", "画面遷移キャッシュ", "8 件"),
                 SettingsEntry.Destination("update", "アプリの更新"))),
-            SettingsGroup("通話", listOf(SettingsEntry.Toggle("dm-calls", "DMの着信を受ける", true),
+            SettingsGroup("通話", listOf(SettingsEntry.Destination("sip", "電話（SIP）"),
                 SettingsEntry.Destination("incoming-screen", "着信時の全画面表示を設定"))),
         )
         val channels = AndroidScreen.Channels(listOf(
@@ -999,6 +1184,12 @@ class AndroidSamplesTest {
             AndroidScreens(AndroidScreen.Profile("はる", "", listOf(post), viewportError = true),
                 false, true, dispatch = { actions.add(it) }, language = "ja") { _, _ -> }
         }
+        ui.mainClock.advanceTimeBy(300)
+        ui.runOnIdle {
+            val viewports = actions.filterIsInstance<AndroidUiAction.ProfileViewport>()
+            check(viewports.isNotEmpty())
+            check(viewports.all { it.ids == listOf("checked-post") })
+        }
         ui.onNodeWithText("確認中の投稿").assertIsDisplayed()
         ui.onNodeWithText("再試行").assertIsDisplayed().performClick()
         ui.runOnIdle { check(actions.count { it == AndroidUiAction.RetryProfileViewport } == 1) }
@@ -1482,7 +1673,7 @@ class AndroidSamplesTest {
             canReact = true, canRepost = true,
             postHeader = PostHeaderData("@haru", "11/28 10:00", PostAudience.Public, null, "zli.chat"))
         ui.setContent {
-            AndroidScreens(AndroidScreen.Home(listOf(entry), timeline = "home", showingSavedHead = true),
+            AndroidScreens(AndroidScreen.Home(listOf(entry), timeline = "home"),
                 false, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
         }
         // Syntax highlighting runs off the main thread. Wait for the actual keyword color
@@ -1637,6 +1828,68 @@ class AndroidSamplesTest {
         capture("share-destination-dark", bottomDialog = true)
         ui.onNodeWithText("開発").performClick()
         ui.runOnIdle { assertEquals("dev", destination) }
+    }
+
+    @Test
+    fun cachedShareDestinationCanBeSelectedAndCanceledDuringRestoration() {
+        var choice by mutableStateOf<String?>(null)
+        var canceled by mutableStateOf(false)
+        ui.setContent {
+            AndroidShell(null, false, {}) { colors ->
+                HomePage(AndroidScreen.Home(emptyList()), colors, dispatch = {}, readOnly = true)
+            }
+            if (!canceled) {
+                ShareDestinationSheet(
+                    "展示会場はこちらです。", 0,
+                    listOf(ChannelSection("参加中", listOf(ChannelItem("gallery", "展示準備")))),
+                    AndroidColors(false), busy = choice != null, error = null, cancel = { canceled = true },
+                    allowCancelWhileBusy = true,
+                    select = { choice = it },
+                )
+            }
+        }
+        ui.onNodeWithText("展示準備").performClick()
+        ui.runOnIdle { assertEquals("gallery", choice) }
+        ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.onNodeWithTag("share-targets").assertDoesNotExist()
+    }
+
+    @Test
+    fun shareSearchSurvivesConnectingWithTheSameAccount() {
+        var connected by mutableStateOf(false)
+        val sections = listOf(
+            ChannelSection("参加中", listOf(ChannelItem("gallery", "展示準備"))),
+            ChannelSection("ダイレクトメッセージ", (1..12).map {
+                ChannelItem("dm$it", "はる $it", direct = true, handle = "@haru$it")
+            }),
+        )
+        ui.setContent {
+            val state = remember { ShareDestinationListState() }
+            key(connected) {
+                ShareDestinationSheet("展示会場はこちらです。", 0, sections, AndroidColors(false),
+                    false, null, {}, state = state, select = {})
+            }
+        }
+        ui.onNodeWithText("DM").performClick()
+        ui.onNodeWithTag("share-search").performTextInput("@haru1")
+        ui.onNodeWithText("@haru12").assertIsDisplayed()
+        ui.runOnIdle { connected = true }
+        ui.onNodeWithText("@haru12").assertIsDisplayed()
+        ui.onNodeWithText("展示準備").assertDoesNotExist()
+    }
+
+    @Test
+    fun shareWithoutAnAccountCanBeCanceled() {
+        var canceled by mutableStateOf(false)
+        ui.setContent {
+            if (!canceled) {
+                ShareDestinationSheet("展示会場はこちらです。", 0, emptyList(), AndroidColors(false),
+                    false, null, { canceled = true }, allowSelection = false, select = { error("No account") })
+            }
+        }
+        ui.onNodeWithText("ホーム").assertDoesNotExist()
+        ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.onNodeWithTag("share-targets").assertDoesNotExist()
     }
 
     @Test

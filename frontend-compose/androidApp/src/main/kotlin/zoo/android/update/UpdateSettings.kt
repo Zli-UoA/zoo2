@@ -29,11 +29,13 @@ import zoo.android.ui.AndroidShell
 import zoo.android.ui.PageHeader
 import zoo.android.ui.TextAction
 import zoo.android.ui.TextActionStyle
+import zoo.android.ui.TopPage
 import zoo.android.ui.UiIcon
 import zoo.android.ui.androidLabel
 
 @Composable
-internal fun UpdateSettings(context: Context, dark: Boolean, language: String, back: () -> Unit) {
+internal fun UpdateSettings(context: Context, dark: Boolean, language: String, back: () -> Unit,
+    navigate: (TopPage) -> Unit) {
     val prefs = remember { UpdatePreferences(context) }
     var enabled by remember { mutableStateOf(prefs.enabled) }
     // 保存した状態は表示言語で文にするので、言語が変わったら読み直す。
@@ -76,7 +78,8 @@ internal fun UpdateSettings(context: Context, dark: Boolean, language: String, b
             Shizuku.removeRequestPermissionResultListener(permission)
         }
     }
-    AndroidShell(null, dark, {}, language, allowRail = false) { colors ->
+    // 幅の広い画面では、ほかの設定の子画面と同じくレールを出し、設定を選択中にする。
+    AndroidShell(null, dark, navigate, language, section = TopPage.Settings) { colors ->
         PageHeader(androidLabel("androidUpdate.title", "アプリの更新"), colors, onBack = back)
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),

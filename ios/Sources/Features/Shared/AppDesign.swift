@@ -15,6 +15,8 @@ enum AppDesign {
     static let surface = adaptiveColor(light: .secondarySystemBackground, dark: 0x242427)
     static let selectionBackground = adaptiveColor(light: 0xFFF6CC, dark: 0x36363A)
     static let selectionForeground = adaptiveColor(light: 0x000000, dark: 0xE5E5E5)
+    static let unreadConversationForeground = adaptiveColor(light: .label, dark: 0xFFFFFF)
+    static let readConversationForeground = adaptiveColor(light: .secondaryLabel, dark: 0x909095)
     static let accentBackground = adaptiveColor(light: 0xFFFBE8, dark: 0x303034)
     static let horizontalInset: CGFloat = 12
     static let spacing: CGFloat = 8

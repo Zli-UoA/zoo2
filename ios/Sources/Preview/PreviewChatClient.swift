@@ -273,7 +273,11 @@ final class PreviewChatClient: ChatClient {
         }
     }
     func activeCalls() async throws -> [ActiveCallSummary] {
-        ProcessInfo.processInfo.arguments.contains("--uitesting-active-calls")
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-unjoined-active-call") {
+            return [ActiveCallSummary(channel_id: Self.channelID, participant_count: 2),
+                    ActiveCallSummary(channel_id: discoverableID, participant_count: 3)]
+        }
+        return ProcessInfo.processInfo.arguments.contains("--uitesting-active-calls")
             ? [ActiveCallSummary(channel_id: Self.channelID, participant_count: 2)] : []
     }
     func observeCall(channelID: String, sessionID: String, receive: @MainActor (CallEvent) async throws -> Void) async throws {

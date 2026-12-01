@@ -7,6 +7,16 @@ Zoo はホーム画面へのインストールと Web Push に対応する。左
 - iOS / iPadOS 16.4 以降では Safari の共有メニューから「ホーム画面に追加」し、追加した Zoo を開いて通知を許可する。
 - オフラインでも app shell を起動し、保存済みのチャンネルとメッセージを表示する。送信と最新への同期には接続が必要（`docs/offline-windowed-messages.md`）。
 
+## 起動時の配色
+
+Android の Chrome でインストール済みの PWA を開いた直後に出る OS のスプラッシュ画面は、`public/manifest.webmanifest` の `background_color` で決まる。Zoo は `#000000` に固定している。Android の Chrome はスプラッシュに `prefers-color-scheme` を反映せず、Web 側から起動ごとに色を変える方法もないため、ライトモードの端末でも一瞬だけ黒くなる。白いスプラッシュは夜に眩しいため、暗い色を選ぶ。iOS / iPadOS のホーム画面アプリでは `background_color` だけでは起動画面の色を保証できないため、ここで説明する黒いスプラッシュは Android の Chrome の話である。
+
+スプラッシュの背景は OS の配色設定に従わず、常に manifest の `background_color`（黒）になる。一方、起動後のステータスバーは `<meta name="theme-color">` が OS の明深色に合わせて黄色／黒を切り替える。OS ダークでは変更前の黄色から黒に変わる。どちらもアプリ内のテーマ設定（`zoo-theme`）には従わないため、OS がダークでアプリ内がライトの場合はステータスバーが黒、画面がライトになる。
+
+`public/sw.js` は `/manifest.webmanifest` をキャッシュ対象から外し、Service Worker を通さずサーバーから取得する。旧 Service Worker がキャッシュした manifest を返す経路も、sw.js の更新時に install が走ることで解消される。`/offline.html` は取得できたときだけ保存し、失敗したときは保存済みの案内を返す。新版の install で案内を取得できなかった場合は、同じ CSP ポリシー（同じ `POLICY_PREFIX`）の旧キャッシュから保存済みの案内をコピーする。旧ポリシーの案内は持ち越さず、有効な案内が見つかったのにコピーできなければ install を失敗させて旧キャッシュを残す。OS がスプラッシュの配色自体をキャッシュしている場合は、端末側の更新または再インストールが必要になることがある。
+
+オフライン用の `public/offline.html` も OS のダーク設定に合わせて背景を黒にする。アプリ本体のスケルトンは既存の dark テーマの `--background` に従う。
+
 ## Web の通知一覧
 
 同じメッセージへのリアクションは1件にまとめ、反応した人のアバターと絵文字別の件数を表示する。メンション・返信は個別に表示する。元のメッセージは最大3行・280文字の引用として表示し、引用をクリックすると該当メッセージを開く。
@@ -78,7 +88,7 @@ Service Worker は静的 app shell（`/index.html`、ビルド済みの `/assets
 
 全て既存の API と同じ認証が必要。
 
-- `GET /api/push/config` は Web Push の `publicKey`（未設定時は `null`）、Android向けの `fcmProjectId`（未設定時は `null`）、DM着信のFCM配送の可否を示す `fcmDmCalls` を返します。Androidは `fcmDmCalls` が `true` で端末のDM着信が有効なら、FCMの購読endpointに `:dm-calls` を付けます。DM着信と取り消しはこの購読にだけ配送されます。
+- `GET /api/push/config` は Web Push の `publicKey`（未設定時は `null`）、Android向けの `fcmProjectId`（未設定時は `null`）、DM着信のFCM配送の可否を示す `fcmDmCalls` を返します。Androidは `fcmDmCalls` が `true` で、端末のTelecom登録に成功した場合に、FCMの購読endpointに `:dm-calls` を付けます。DM着信と取り消しはこの購読にだけ配送されます。`fcmAtomicRegistration` が `true` のときは同じAPIに `PUT` し、同じトークン・端末識別子に対応する旧購読の削除と新購読の登録を1つのトランザクションで行います。以前のサーバーでは同じトークンの既存購読を使います。
 - `POST /api/push/subscriptions`: `{ "endpoint": "https://...", "keys": { "p256dh": "...", "auth": "..." } }`。同じユーザー・endpoint の再登録では暗号化鍵を更新する。別ユーザーの既存登録は引き継がず、画面の初期化時に端末側の登録を解除して再度の有効化を求める。
 - `DELETE /api/push/subscriptions`: `{ "endpoint": "https://..." }`。自分の登録だけを削除する。
 

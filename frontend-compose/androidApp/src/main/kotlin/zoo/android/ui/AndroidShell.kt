@@ -93,6 +93,27 @@ internal object AndroidWeights {
 }
 
 @Composable
+internal fun StartupNavigation(
+    page: TopPage?,
+    dark: Boolean,
+    language: String,
+    onSelect: (TopPage) -> Unit,
+    label: (String, Array<out Pair<String, String>>) -> String,
+    /** 幅の広い画面のナビゲーションレールで選択中にする項目。 */
+    section: TopPage? = page,
+    /** 幅の広い画面でナビゲーションレールを出すか（接続先の設定では出さない）。 */
+    allowRail: Boolean = true,
+    content: @Composable ColumnScope.(AndroidColors) -> Unit,
+) {
+    CompositionLocalProvider(LocalAndroidTranslation provides label) {
+        AndroidShell(page, dark, onSelect, language, section = section, allowRail = allowRail) { colors ->
+            if (page != null && page !in setOf(TopPage.Home, TopPage.Channels, TopPage.Notifications)) PageHeader(androidLabel(page.translationKey, page.title), colors)
+            content(colors)
+        }
+    }
+}
+
+@Composable
 internal fun AndroidShell(
     selected: TopPage?,
     dark: Boolean,

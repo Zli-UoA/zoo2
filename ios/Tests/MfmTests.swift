@@ -6,6 +6,204 @@ import UIKit
 
 @MainActor @Suite("ネイティブMFM")
 struct MfmTests {
+    @Test("Kitchen本文を文字列ではなく行内画像として描画する")
+    func kitchenInlineImage() async throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let state = MfmNativeState(content: ":kitchen_1f431_1f600:")
+        await workspace.loadKitchenEmojis(state.document.emojiCodes)
+        let url = try #require(workspace.emojiImageURL(for: ":kitchen_1f431_1f600:", message: nil))
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24)).image { context in
+            UIColor.systemGreen.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 24, height: 24))
+        }
+        let images = state.retainImages(urls: [":kitchen_1f431_1f600:": url], available: [":kitchen_1f431_1f600:": image])
+        var value = key()
+        value = MfmRenderKey(fontSize: value.fontSize, width: value.width, dark: value.dark,
+                             emojis: [.init(code: ":kitchen_1f431_1f600:", image: ObjectIdentifier(image), registered: true,
+                                            label: workspace.emojiLabel(for: ":kitchen_1f431_1f600:", message: nil))],
+                             mentions: value.mentions, channels: value.channels, restrictedMentions: false,
+                             revealed: [], locale: value.locale, timeZone: value.timeZone)
+        let block = try #require(state.prepare(key: value, images: images).first)
+        #expect(block.accessibilityLabel == "🐱 + 😀")
+        let rendered = try #require(ImageRenderer(content: block.text).uiImage)
+        #expect(rendered.size.width <= 32 && rendered.size.height > 0)
+    }
+
+    @Test("Kitchen画像の取得中・失敗時も元の絵文字を表示する")
+    func kitchenFallback() {
+        let state = MfmNativeState(content: ":kitchen_1f431_1f600:")
+        let original = key()
+        let value = MfmRenderKey(fontSize: original.fontSize, width: original.width, dark: original.dark,
+                                emojis: [.init(code: ":kitchen_1f431_1f600:", image: nil, registered: true, label: "🐱 + 😀")],
+                                mentions: original.mentions, channels: original.channels, restrictedMentions: false,
+                                revealed: [], locale: original.locale, timeZone: original.timeZone)
+        #expect(state.prepare(key: value, images: [:]).first?.accessibilityLabel == "🐱 + 😀")
+    }
+
+    @Test("斜体を閉じるときは短縮名の内部のアンダースコアを飛ばす", arguments: [
+        ("_:kitchen_1f431_1f600:_", ":kitchen_1f431_1f600:"),
+        ("_:kitchen_1f1ef-1f1f5_1f469-200d-1f4bb:_", ":kitchen_1f1ef-1f1f5_1f469-200d-1f4bb:")
+    ])
+    func italicShortcode(_ content: String, _ code: String) {
+        let document = MfmDocument(content)
+        #expect(document.nodes.first?.kind == .italic)
+        #expect(document.emojiCodes == [code])
+    }
+
+    @Test("登録済みのスタンプ名とアカウント名を斜体の内側で分割しない", arguments: [
+        ("_:party_parrot:_", ":party_parrot:"), ("_:@a_b:_", ":@a_b:"), ("_前:草_猫:後_", ":草_猫:"),
+        ("_:草_猫_犬:_", ":草_猫_犬:")
+    ])
+    func knownShortcodeInItalic(_ content: String, _ code: String) {
+        let document = MfmDocument(content, knownEmojiCodes: [code])
+        #expect(document.nodes.first?.kind == .italic)
+        #expect(document.emojiCodes == [code])
+        #expect(kinds(document.nodes).contains(.emoji))
+    }
+
+    @Test("スタンプ一覧の更新後は解析し直し、同じ登録状態なら描画状態を保持する")
+    func knownShortcodeCache() {
+        let row = MessageRenderState()
+        let original = row.mfm(content: "_:party_parrot:_")
+        let registered = row.mfm(content: "_:party_parrot:_", knownEmojiCodes: [":party_parrot:"])
+        #expect(original !== registered)
+        #expect(registered.document.emojiCodes == [":party_parrot:"])
+        #expect(row.mfm(content: "_:party_parrot:_", knownEmojiCodes: [":party_parrot:"]) === registered)
+    }
+
+    @Test("MFMのリンク境界を保ち、URL全体からKitchenを除外する", arguments: [
+        ("https://example.com/a;b/:kitchen_1f431_1f600:/photo", "https://example.com/a"),
+        ("https://example.com/O'Reilly/:kitchen_1f431_1f600:/photo", "https://example.com/O"),
+        ("https://example.com/a*b/:kitchen_1f431_1f600:/photo", "https://example.com/a"),
+        ("https://example.com/日本語/:kitchen_1f431_1f600:/photo", "https://example.com/")
+    ])
+    func fullURL(_ url: String, _ expected: String) {
+        let document = MfmDocument(url)
+        #expect(document.emojiCodes.isEmpty)
+        #expect(document.nodes.first?.kind == .link)
+        #expect(document.nodes.first?.argument == expected)
+    }
+
+    @Test("スキームを省略したURLはMFMリンクにせず、Kitchenも画像候補にしない", arguments: [
+        "www.example.com/:kitchen_1f431_1f600:/photo", "example.com/:kitchen_1f431_1f600:/photo"
+    ])
+    func implicitURL(_ source: String) {
+        let document = MfmDocument(source)
+        #expect(document.emojiCodes.isEmpty)
+        #expect(document.nodes.first?.kind == .plain)
+        #expect(document.nodes.first?.value == source)
+        #expect(document.nodes.first?.argument == "")
+    }
+
+    @Test("HTTPリンク内のアンダースコアで斜体を閉じず、Kitchenを取得しない")
+    func decoratedURL() {
+        let url = "https://example.com/a_b/:kitchen_1f431_1f600:/photo"
+        let document = MfmDocument("_参照 " + url + " を確認_")
+        #expect(document.nodes.first?.kind == .italic)
+        #expect(document.emojiCodes.isEmpty)
+        #expect(document.nodes.first?.children.first { $0.kind == .link }?.argument == url)
+    }
+
+    @Test("URLの連続下線・拡張子・後続パスを装飾の終端と区別する", arguments: [
+        "https://example.com/pkg/__init__.py", "https://example.com/a_/b", "https://example.com/a_?q=b"
+    ], [("_", MfmNode.Kind.italic), ("__", .bold), ("~~", .strike)])
+    func decoratedURLPath(_ url: String, _ format: (String, MfmNode.Kind)) {
+        let document = MfmDocument(format.0 + "参照 " + url + " を確認" + format.0)
+        #expect(document.nodes.first?.kind == format.1)
+        #expect(document.nodes.first?.children.first { $0.kind == .link }?.argument == url)
+        #expect(document.nodes.first?.children.last?.value == " を確認")
+    }
+
+    @Test("URLを囲む装飾の後ろの句読記号をリンク先に含めない", arguments: [
+        ": 廃止済み", "! 終了", "? 確認", ". 完了", ", 次"
+    ], [("_", MfmNode.Kind.italic), ("__", .bold), ("~~", .strike)])
+    func punctuationAfterDecoratedURL(_ suffix: String, _ format: (String, MfmNode.Kind)) {
+        let url = "https://example.com/v1"
+        let document = MfmDocument(format.0 + "旧URL " + url + format.0 + suffix)
+        #expect(document.nodes.first?.kind == format.1)
+        #expect(document.nodes.first?.children.first { $0.kind == .link }?.argument == url)
+        #expect(document.nodes.last?.value == suffix)
+    }
+
+    @Test("スキームのないURL内の下線を外側の斜体終端にせず、MFMの原文を保つ")
+    func undecoratedBareURL() {
+        let content = "_参照 www.example.com/a_b/:kitchen_1f431_1f600:/photo を確認_"
+        let document = MfmDocument(content)
+        #expect(!kinds(document.nodes).contains(.italic))
+        #expect(document.nodes.map(\.plainText).joined() == content)
+        #expect(document.emojiCodes.isEmpty)
+    }
+
+    @Test("URLを装飾する末尾の記号をURLへ取り込まない", arguments: [
+        ("_https://example.com/a_b_", MfmNode.Kind.italic), ("**https://example.com/a_b**", .bold)
+    ])
+    func decoratedURLBoundary(_ content: String, _ kind: MfmNode.Kind) {
+        let document = MfmDocument(content)
+        #expect(document.nodes.first?.kind == kind)
+        #expect(document.nodes.first?.children.first?.argument == "https://example.com/a_b")
+    }
+
+    @Test("MFMリンク直後の太字終端を後続の本文へ広げない")
+    func urlBeforeBoldEnd() {
+        let document = MfmDocument("**https://example.com/**後**")
+        #expect(document.nodes.first?.kind == .bold)
+        #expect(document.nodes.first?.children.count == 1)
+        #expect(document.nodes.first?.children.first?.argument == "https://example.com/")
+        #expect(document.nodes.last?.value == "後**")
+    }
+
+    @Test("スキームのないURL直後の太字終端も残す")
+    func bareURLBeforeBoldEnd() {
+        let document = MfmDocument("**www.example.com/**後**")
+        #expect(document.nodes.first?.kind == .bold)
+        #expect(document.nodes.first?.children.first?.value == "www.example.com/")
+        #expect(document.nodes.last?.value == "後**")
+    }
+
+    @Test("MFMリンク後の文字列を再リンク化せず、表示とプレビューの取得先を揃える")
+    func noRelinkingSuffix() throws {
+        let state = MfmNativeState(content: "https://example.com/a;example.org/b")
+        let block = try #require(state.prepare(key: key(), images: [:]).first)
+        #expect(block.imageLinks.map { $0.url.absoluteString } == ["https://example.com/a"])
+        #expect(MessageLinks.urls(in: state.document).map(\.absoluteString) == ["https://example.com/a"])
+    }
+
+    @Test("URL直後に句読記号が続いても既存の装飾終端を保つ", arguments: [
+        ("~~旧URL https://example.com/v1~~!", MfmNode.Kind.strike, "https://example.com/v1"),
+        ("~~https://example.com/a~~b~~!", .strike, "https://example.com/a~~b"),
+        ("_https://example.com/a_b_!", .italic, "https://example.com/a_b"),
+        ("__https://example.com/a_b__!", .bold, "https://example.com/a_b"),
+        ("_https://example.com/a__!", .italic, "https://example.com/a_"),
+        ("__https://example.com/pkg/__init____!", .bold, "https://example.com/pkg/__init__")
+    ])
+    func urlBeforePunctuation(_ source: String, _ kind: MfmNode.Kind, _ expected: String) {
+        let document = MfmDocument(source)
+        #expect(document.nodes.first?.kind == kind)
+        #expect(document.nodes.first?.children.first { $0.kind == .link }?.argument == expected)
+        #expect(document.nodes.last?.value == "!")
+    }
+
+    @Test("コロン直後の装飾終端を短縮名の一部にしない", arguments: [
+        ("**注意:重要**:草:", MfmNode.Kind.bold), ("*注意:重要*:草:", .italic), ("~~注意:重要~~:草:", .strike),
+        ("_注意:重要_:草:", .italic), ("__注意:重要__:草:", .bold)
+    ])
+    func punctuationBeforeFormatEnd(_ content: String, _ kind: MfmNode.Kind) {
+        let document = MfmDocument(content)
+        #expect(document.nodes.first?.kind == kind)
+        #expect(document.nodes.first?.children.first?.value == "注意:重要")
+        #expect(document.emojiCodes == [":草:"])
+    }
+
+    @Test("通常文のコロンと装飾終端から未登録の短縮名を作らない")
+    func colonInItalicText() {
+        let document = MfmDocument("_開始:12_終了:13")
+        #expect(document.nodes.first?.kind == .italic)
+        #expect(document.nodes.first?.children.first?.value == "開始:12")
+        #expect(document.nodes.last?.value == "終了:13")
+    }
+
     private func key(width: CGFloat = 320, dark: Bool = false, size: CGFloat = 17, revealed: Set<Int> = []) -> MfmRenderKey {
         MfmRenderKey(fontSize: size, width: width, dark: dark, emojis: [], mentions: ["you": true], channels: [:],
                      restrictedMentions: false, revealed: revealed, locale: "ja_JP", timeZone: "Asia/Tokyo")

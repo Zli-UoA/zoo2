@@ -1,7 +1,7 @@
 {
-  "tweetEmbed": {
-    "open": "開啟推文",
-    "unavailable": "無法顯示嵌入的推文。"
+  "linkEmbed": {
+    "open": "開啟嵌入內容",
+    "unavailable": "無法顯示嵌入內容。"
   },
   "a11y": {
     "skipToContent": "跳至主要內容"
@@ -90,6 +90,7 @@
     "description": "Electric Shape 訂閱與 REST 寫入的測試介面已移至首頁和頻道畫面。此處僅顯示連線設定。"
   },
   "auth": {
+    "restoringPage": "登入後顯示。",
     "logout": "登出",
     "profile": "編輯個人資料",
     "loggedOut": "您已登出",
@@ -1981,13 +1982,11 @@
   "androidPhone": {
     "description": "透過裝置的通話功能使用個人或共用SIP線路及私訊語音通話。",
     "nativeCalls": "裝置通話整合",
-    "nativeHelp": "有來電時會顯示通話通知。允許通知後，支援的裝置可在背景接收私訊來電。等待 SIP 來電，或在無法使用 FCM 的裝置上等待私訊來電時，請將 Zoo 保持在前景。可透過裝置的通話控制接聽、掛斷和切換音訊輸出，需要麥克風權限。",
     "minimizeCall": "最小化",
     "expandCall": "展開通話",
     "floatCall": "子母畫面",
     "pipUnavailable": "請在 Android 設定中檢查子母畫面。",
     "incomingScreenSettings": "全螢幕來電設定",
-    "receiveDm": "接收私訊和頻道來電",
     "callError": "無法準備或操作通話，請檢查麥克風權限、裝置通話支援、網路和線路設定。",
     "speaker": "揚聲器",
     "waiting": "正在等候來電",
@@ -2294,7 +2293,8 @@
         "savedSession": "載入已儲存的工作階段",
         "session": "初始化應用程式工作階段",
         "zooApi": "連線至 Zoo API"
-      }
+      },
+      "accountMismatch": "與已儲存的帳戶不一致。請重新登入。"
     },
     "encryption": {
       "preparing": "正在準備此裝置的加密",
@@ -2398,7 +2398,9 @@
       "openFailed": "無法開啟分享的內容",
       "scopeDirect": "私訊",
       "search": "搜尋分享對象",
-      "title": "分享到"
+      "title": "分享到",
+      "destinationUnverified": "無法確認分享目標。請重試",
+      "destinationUnavailable": "無法使用此分享目標"
     },
     "notificationChannel": {
       "mentions": "提及",

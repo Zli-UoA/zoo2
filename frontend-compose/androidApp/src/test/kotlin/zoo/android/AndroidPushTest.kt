@@ -151,17 +151,13 @@ class AndroidPushTest {
         assertTrue(manager.activeNotifications.isEmpty())
     }
 
-    @Test fun optedInDmCallPushRingsOnColdStartAndAnEndPreventsReorderedDelivery() {
+    @Test fun dmCallPushRingsOnColdStartAndAnEndPreventsReorderedDelivery() {
         val store = PushBinding(context)
-        val binding = store.bind("https://zoo.example", user)
+        val binding = store.bind("https://zoo.example", user, telecomAvailable = true)
         val payload = data(binding) + mapOf(
             "notificationType" to "call_invite", "inviteId" to id, "title" to "山田 葵",
             "expiresAt" to (System.currentTimeMillis() / 1000L + 25).toString(),
         )
-        showPushNotification(context, payload)
-        assertTrue(manager.activeNotifications.isEmpty())
-
-        store.setDmCallsEnabled(user, true)
         repeat(2) { showPushNotification(context, payload) }
         val notification = manager.activeNotifications.single().notification
         assertEquals(Notification.CATEGORY_CALL, notification.category)
@@ -189,10 +185,45 @@ class AndroidPushTest {
         assertTrue(manager.activeNotifications.isEmpty())
     }
 
-    @Test fun disablingDmCallingClearsRingingNotificationAndRejectsNewOrStaleBinding() {
+    @Test fun existingCallOptInSurvivesAnUpdateBeforeTheFirstLaunch() {
         val store = PushBinding(context)
         val binding = store.bind("https://zoo.example", user)
-        store.setDmCallsEnabled(user, true)
+        val prefs = context.getSharedPreferences("push-binding", Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().remove("telecomAvailable").putBoolean("dmCalls", true).commit())
+        val payload = data(binding) + mapOf(
+            "notificationType" to "call_invite", "inviteId" to id,
+            "expiresAt" to (System.currentTimeMillis() / 1000L + 25).toString(),
+        )
+
+        showPushNotification(context, payload)
+        assertEquals(1, manager.activeNotifications.size)
+        assertEquals(binding, store.bind("https://zoo.example", user, telecomAvailable = false))
+        assertFalse(prefs.contains("dmCalls"))
+        showPushNotification(context, payload)
+        assertTrue(manager.activeNotifications.isEmpty())
+    }
+
+    @Test fun deviceWithoutTelecomStillReceivesOrdinaryNotifications() {
+        val store = PushBinding(context)
+        val binding = store.bind("https://zoo.example", user, telecomAvailable = true)
+        val payload = data(binding)
+        val invite = payload + mapOf(
+            "notificationType" to "call_invite", "inviteId" to id,
+            "expiresAt" to (System.currentTimeMillis() / 1000L + 25).toString(),
+        )
+        showPushNotification(context, invite)
+        assertEquals(1, manager.activeNotifications.size)
+        assertEquals(binding, store.bind("https://zoo.example", user, telecomAvailable = false))
+        assertTrue(manager.activeNotifications.isEmpty())
+        showPushNotification(context, invite)
+        assertTrue(manager.activeNotifications.isEmpty())
+        showPushNotification(context, payload)
+        assertEquals(1, manager.activeNotifications.size)
+    }
+
+    @Test fun changingBindingsClearsRingingNotificationAndRejectsStalePush() {
+        val store = PushBinding(context)
+        val binding = store.bind("https://zoo.example", user, telecomAvailable = true)
         val payload = data(binding) + mapOf(
             "notificationType" to "call_invite", "inviteId" to id,
             "expiresAt" to (System.currentTimeMillis() / 1000L + 25).toString(),
@@ -201,7 +232,7 @@ class AndroidPushTest {
         assertTrue(manager.activeNotifications.isEmpty())
         showPushNotification(context, payload)
         assertEquals(1, manager.activeNotifications.size)
-        store.setDmCallsEnabled(user, false)
+        store.bind("https://zoo.example", "other-user")
         assertTrue(manager.activeNotifications.isEmpty())
         showPushNotification(context, payload)
         assertTrue(manager.activeNotifications.isEmpty())

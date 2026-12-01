@@ -229,7 +229,9 @@ internal fun DocumentPreview(
         ratio = { index -> document?.let { runCatching { it.ratio(index) }.getOrNull() } },
         // 描けなかったページは null を返し、ビューアーがそのページに「再試行」を出す。
         page = { index, width -> document?.let { runCatching { it.render(index, width).asImageBitmap() }.getOrNull() } },
-        save = save, retry = { attempt++ }, dismiss = dismiss, share = share, canShare = canShare, list = list,
+        save = save, retry = { attempt++ }, dismiss = dismiss, share = share, canShare = canShare,
+        // 復号が終わるまでは保存するものがないので、押せないようにする。
+        canSave = source !is DocumentSource.Decrypting, list = list,
     )
 }
 
