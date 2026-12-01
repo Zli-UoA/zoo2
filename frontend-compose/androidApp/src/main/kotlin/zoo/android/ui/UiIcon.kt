@@ -1,10 +1,13 @@
 package zoo.android.ui
 
+import android.icu.text.CompactDecimalFormat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -17,11 +20,16 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
 
 internal object AndroidControlSize {
     val target = 48.dp
@@ -32,6 +40,8 @@ internal object AndroidControlSize {
     val postActionInset = 8.dp
     val postToolbarHeight = 36.dp
     val postToolbarIcon = 20.dp
+    val postToolbarCountGap = 4.dp
+    val postToolbarCountText = 12.sp
     val icon = 24.dp
     val inlineIcon = 16.dp
     val metadataIcon = 12.dp
@@ -119,14 +129,32 @@ internal fun UiIconButton(
     fill: Color = Color.Transparent,
     iconSize: Dp = AndroidControlSize.icon,
     modifier: Modifier = Modifier,
+    count: Long? = null,
 ) {
+    val buttonSize = if (count == null) Modifier.size(AndroidControlSize.target)
+        else Modifier.height(AndroidControlSize.postToolbarHeight)
     Box(
-        modifier.size(AndroidControlSize.target).clip(CircleShape).background(fill)
+        modifier.then(buttonSize).clip(CircleShape).background(fill)
             .clickable(enabled = enabled, role = Role.Button, onClick = action)
-            .semantics { contentDescription = label },
+            .semantics { contentDescription = if (count == null) label else "$label $count" },
         contentAlignment = Alignment.Center,
     ) {
-        UiGlyph(icon, color, iconSize = iconSize)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(AndroidControlSize.postToolbarCountGap),
+        ) {
+            UiGlyph(icon, color, iconSize = iconSize)
+            if (count != null) {
+                val locales = LocalTextStyle.current.localeList
+                val locale = if (locales == null || locales.isEmpty()) LocalConfiguration.current.locales[0]
+                    else Locale.forLanguageTag(locales[0].toLanguageTag())
+                val text = remember(count, locale) {
+                    CompactDecimalFormat.getInstance(locale, CompactDecimalFormat.CompactStyle.SHORT).format(count)
+                }
+                Text(text, modifier = Modifier.clearAndSetSemantics { }, color = color,
+                    fontSize = AndroidControlSize.postToolbarCountText, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
     }
 }
 

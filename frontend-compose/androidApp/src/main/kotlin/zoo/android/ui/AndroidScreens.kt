@@ -115,6 +115,7 @@ internal enum class EntryOperation { Edit, Delete, React, Repost, QuoteRenote, A
 internal data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
     val editable: Boolean = false, val canReact: Boolean = false, val canRepost: Boolean = false,
+    val repostCount: Long? = null, val reactionCount: Long? = null,
     val reposted: Boolean = false, val reactions: List<TimelineReaction> = emptyList(),
     val attachments: List<Pair<String, String>> = emptyList(), val link: String? = null,
     val entryKey: String = id,
@@ -1541,24 +1542,47 @@ private fun PostActions(
             dispatch(AndroidUiAction.ActOnEntry(entry, operation))
         }
     }
-    val actionWidth = Modifier.width(AndroidControlSize.postToolbarHeight)
-    Row(
-        Modifier.fillMaxWidth().height(AndroidControlSize.postToolbarHeight),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        UiIconButton(UiIcon.Reply, "返信", colors.secondary,
-            { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = enabled && entry.delivery == null && entry.postHeader?.audience != null,
-            iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
-        UiIconButton(UiIcon.Repost, if (entry.reposted) "リノートを取り消す" else "リノート",
-            if (entry.reposted) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),
-            { if (entry.canQuoteRenote) choosingRenote = true else dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Repost)) },
-            enabled = enabled && entry.canRepost && entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending, iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
-        UiIconButton(UiIcon.AddReaction, "リアクションを追加",
-            colors.secondary.copy(alpha = if (entry.canReact) 1f else .38f),
-            { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React)) },
-            enabled = enabled && entry.canReact && entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending, iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
-        UiIconButton(UiIcon.More, "その他の投稿操作", colors.secondary, onMore, enabled = enabled && entry.delivery == null,
-            iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
+    Layout(
+        modifier = Modifier.fillMaxWidth().height(AndroidControlSize.postToolbarHeight),
+        content = {
+            UiIconButton(UiIcon.Reply, "返信", colors.secondary,
+                { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = enabled && entry.delivery == null && entry.postHeader?.audience != null,
+                iconSize = AndroidControlSize.postToolbarIcon)
+            UiIconButton(UiIcon.Repost, if (entry.reposted) "リノートを取り消す" else "リノート",
+                if (entry.reposted) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),
+                { if (entry.canQuoteRenote) choosingRenote = true else dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Repost)) },
+                enabled = enabled && entry.canRepost && entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending,
+                iconSize = AndroidControlSize.postToolbarIcon,
+                count = entry.repostCount)
+            UiIconButton(UiIcon.AddReaction, "リアクションを追加",
+                colors.secondary.copy(alpha = if (entry.canReact) 1f else .38f),
+                { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React)) },
+                enabled = enabled && entry.canReact && entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending,
+                iconSize = AndroidControlSize.postToolbarIcon,
+                count = entry.reactionCount)
+            UiIconButton(UiIcon.More, "その他の投稿操作", colors.secondary, onMore, enabled = enabled && entry.delivery == null,
+                iconSize = AndroidControlSize.postToolbarIcon)
+        },
+    ) { buttons, constraints ->
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val edgeWidth = AndroidControlSize.postToolbarHeight.roundToPx().coerceAtMost(width / 4)
+        val spacing = (width - edgeWidth).toFloat() / buttons.lastIndex
+        val placeables = buttons.mapIndexed { index, button ->
+            val hasCount = when (index) {
+                1 -> entry.repostCount != null
+                2 -> entry.reactionCount != null
+                else -> false
+            }
+            val buttonWidth = if (hasCount) spacing.toInt() else edgeWidth
+            button.measure(Constraints.fixed(buttonWidth, height))
+        }
+        layout(width, height) {
+            placeables.forEachIndexed { index, button ->
+                val center = edgeWidth / 2f + spacing * index
+                button.placeRelative((center - button.width / 2f).roundToInt(), 0)
+            }
+        }
     }
 }
 
