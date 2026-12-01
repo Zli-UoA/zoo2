@@ -227,7 +227,13 @@ class HomeTimeline(
                         val newHead = head.takeWhile { key(it) !in visibleKeys }
                         val containsOwnPost = newHead.any { row ->
                             val post = row.nested("post").ifEmpty { row }
-                            post.text("user_id") == app.config.userId
+                            val reposter = post.text("reposter_actor")
+                            when {
+                                reposter.isNotBlank() -> reposter == "local:${app.config.userId}" ||
+                                    reposter == endpoint(app.config.apiBaseUrl, "/api/activitypub/users/${app.config.userId.encodeURLParameter()}")
+                                key(row).startsWith("repost:") -> false
+                                else -> post.text("user_id") == app.config.userId
+                            }
                         }
                         val holdNewNotes = deferNewNotes && retain && actorId == null && postId == null &&
                             posts.isNotEmpty() && newHead.isNotEmpty() && !containsOwnPost

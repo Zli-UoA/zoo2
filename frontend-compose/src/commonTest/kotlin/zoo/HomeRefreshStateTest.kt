@@ -241,6 +241,33 @@ class HomeRefreshStateTest {
     }
 
     @Test
+    fun theReposterDeterminesWhetherANewEntryIsOwn() = runTest {
+        val saved = obj("id" to "saved", "user_id" to "alice")
+        val repost = obj("post" to obj("id" to "saved", "user_id" to "alice", "reposter_actor" to "local:bob"),
+            "display" to obj("entry_id" to "repost:another"))
+        val mine = obj("post" to obj("id" to "other", "user_id" to "bob",
+            "reposter_actor" to "https://zoo.test/api/activitypub/users/alice"),
+            "display" to obj("entry_id" to "repost:mine"))
+        var head = listOf(repost, saved)
+        val http = HttpClient(MockEngine { respond(JsonArray(head).toString()) })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", listOf(saved)), deferNewNotes = true)
+        try {
+            feed.refresh(retain = true)
+            feed.awaitUpdate()
+            assertEquals(listOf(saved), feed.posts)
+            assertEquals(1, feed.newNoteCount)
+
+            head = listOf(mine, repost, saved)
+            feed.refresh(retain = true)
+            feed.awaitUpdate()
+            assertEquals(head, feed.posts)
+            assertEquals(0, feed.newNoteCount)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
     fun pendingNotesDoNotKeepRemovedOrPreviouslyAuthorizedPostsVisible() = runTest {
         val cached = (50 downTo 1).map { obj("id" to it.toString()) }
         val removed = cached[1]

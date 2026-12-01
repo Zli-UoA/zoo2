@@ -224,12 +224,12 @@ internal fun SignInRoute(
                         )
                         startupHome?.posts.orEmpty().map { row ->
                             val entry = mapper.entry(row, cachedChannels?.users.orEmpty())
-                            val fallbacks = startupPostMedia(account.server, row).associateBy(TimelineMedia::key)
-                            val media = entry.media.map { fallbacks[it.key] ?: it }
-                            val represented = media.map(TimelineMedia::key).toSet()
-                            entry.copy(media = media + fallbacks.values.filter {
-                                it.key.startsWith("saved-media:") && it.key !in represented
-                            })
+                            val normal = entry.media.associateBy(TimelineMedia::key)
+                            val restored = startupPostMedia(account.server, row).filter {
+                                it.key in normal || it.key.startsWith("saved-media:")
+                            }
+                            val restoredKeys = restored.map(TimelineMedia::key).toSet()
+                            entry.copy(media = restored + entry.media.filterNot { it.key in restoredKeys })
                         }.distinctBy(TimelineItem::entryKey)
                     }
                 }
