@@ -10,7 +10,8 @@ class TranslationKeysTest {
     private val locales = File(root, "frontend/src/lib/i18n/locales").listFiles { f -> f.extension == "json" }!!.associate {
         it.nameWithoutExtension to Json.parseToJsonElement(it.readText()).jsonObject
     }
-    private val call = Regex("""(?:androidLabel|\.t|\bt|appText|phoneLabel\(\s*\w+\s*,)\(\s*"([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)"""")
+    /** `t("a.b")` などは最初の引数、`phoneLabel(context, "a.b", …)` は 2 番目の引数がキー。 */
+    private val call = Regex("""(?:(?:androidLabel|\.t|\bt|appText)\(|phoneLabel\(\s*[\w@.]+\s*,)\s*"([A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z0-9_]+)+)"""")
 
     private fun has(dictionary: JsonObject, key: String): Boolean {
         fun lookup(path: String): JsonElement? {
@@ -19,6 +20,17 @@ class TranslationKeysTest {
             return value
         }
         return lookup(key) is JsonPrimitive || lookup("${key}_other") is JsonPrimitive
+    }
+
+    @Test fun keyPatternFindsEveryCallForm() {
+        val source = """
+            androidLabel("a.one", "x"); session.t("a.two"); t( "a.three" ); context.appText("a.four")
+            phoneLabel(context, "a.five", "Answer"); phoneLabel(this@MainActivity, "a.six", "Close")
+            phoneLabel(context, "sip.answer", "Answer")
+        """
+        assertEquals(listOf("a.one", "a.two", "a.three", "a.four", "a.five", "a.six", "sip.answer"),
+            call.findAll(source).map { it.groupValues[1] }.toList())
+        assertEquals(emptyList(), call.findAll("""format("a.b"); phoneLabel(context, fallback = "a.c")""").map { it.value }.toList())
     }
 
     @Test fun everyUsedKeyExistsInEveryLanguage() {

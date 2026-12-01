@@ -141,6 +141,24 @@ class EnglishLocaleSamplesTest {
         ui.onNodeWithText("Show call in a small window").assertExists()
     }
 
+    /** ロック画面の着信（IncomingCallActivity と同じ引数）。チャンネルの招待文と応答・閉じるが英語になる。 */
+    @Test fun incomingChannelCallIsEnglish() {
+        val none = emptyArray<Pair<String, String>>()
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
+                CallPage(AndroidScreen.Call("haru", incoming = true, hasUser = true,
+                    status = lookup("sip.status.incoming", none), incomingChannel = "random"),
+                    AndroidColors(dark = true), motion = false, remoteAudioLevel = { 0f }, dispatch = {},
+                    answerLabel = lookup("sip.answer", none), dismissLabel = lookup("common.close", none))
+            }
+        }
+        ui.onNodeWithText("#random\nharu is inviting you to a call").assertIsDisplayed()
+        ui.onNodeWithText("Incoming call").assertIsDisplayed()
+        ui.onNodeWithText("Answer").assertIsDisplayed()
+        ui.onAllNodesWithText("招待", substring = true).assertCountEquals(0)
+        capture("en-channel-call-incoming")
+    }
+
     @Test fun oneImageIsSingular() {
         ui.setContent {
             CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {

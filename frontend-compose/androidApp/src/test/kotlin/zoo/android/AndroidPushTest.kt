@@ -22,6 +22,8 @@ import zoo.android.phone.DmCallPushAnswer
 import zoo.android.phone.IncomingCallActivity
 import zoo.android.phone.incomingCallerInitials
 import zoo.android.phone.phoneDictionaryLocale
+import zoo.android.phone.phoneLabel
+import zoo.android.phone.phoneTranslation
 import zoo.obj
 
 @RunWith(RobolectricTestRunner::class)
@@ -248,6 +250,18 @@ class AndroidPushTest {
         store.setPhoneLocale("stale-binding", "en")
         assertEquals("ja", PushBinding(context).phoneLocale())
         assertEquals("ja", phoneDictionaryLocale(context))
+    }
+
+    /** ロック画面の着信（IncomingCallActivity）に渡す翻訳。表示言語が英語なら、チャンネルの招待文も英語になる。 */
+    @Test fun incomingCallTranslationUsesTheSavedLocaleWithArguments() {
+        val store = PushBinding(context)
+        store.setPhoneLocale(store.bind("https://zoo.example", user), "en")
+        val translate = phoneTranslation(context)
+        assertEquals("Alice is inviting you to a call", translate("call.incomingChannel", arrayOf("name" to "Alice")))
+        assertEquals(phoneLabel(context, "sip.answer", "応答"), translate("sip.answer", emptyArray()))
+        assertEquals("Answer", translate("sip.answer", emptyArray()))
+        // 辞書にないキーはキーのまま返し、androidLabel の既定の文言に任せる。
+        assertEquals("missing.key", translate("missing.key", emptyArray()))
     }
 
     @Test fun initialsPreserveWholeEmoji() {
