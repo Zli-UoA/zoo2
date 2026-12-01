@@ -37,6 +37,16 @@ class TimelineImageSourcesTest {
     }
 
     @Test
+    fun displayNameUsesBareAndQualifiedActorEmojiDescriptors() {
+        val names = listOf(":party:", ":party@remote.example:")
+        val descriptors = names.map { obj("name" to it, "image_id" to imageId) }
+        val proxy = "$base/api/activitypub/emoji-images/$imageId"
+
+        assertEquals(names.associateWith { proxy }, timelineActorEmojis(base, descriptors).mapValues { it.value.url })
+        assertEquals(names.last() to proxy, timelineReactionEmoji(base, "apub:$imageId:${names.last()}", emptyMap()))
+    }
+
+    @Test
     fun bodyUsesJoinedMetadataBeforeWorkspaceNamesAndAliases() {
         val workspace = workspaceEmojiImages(base, listOf(
             obj("name" to "party", "url" to "/api/emoji-images/party",
