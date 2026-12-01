@@ -368,7 +368,7 @@ internal fun ConnectedScreens(
             val newest = window.rows.lastOrNull()
             val oldest = window.rows.firstOrNull()?.text("created_at")?.let(::timestampMillis)
             val readAt = currentReadPosition?.timestamp
-            newest != null && oldest != null && readAt != null && readAt >= oldest &&
+            newest != null && readAt != null && (!window.hasOlder || oldest != null && readAt >= oldest) &&
                 pageCovers(mainPage.oldest, newest.text("created_at"), newest.text("id"))
         }
     } == true
