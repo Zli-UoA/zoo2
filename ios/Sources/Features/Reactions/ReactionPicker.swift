@@ -11,6 +11,7 @@ struct ReactionPicker: View {
         case standard = "絵文字"
         case custom = "カスタム"
         case accounts = "アカウント"
+        case kitchen = "Kitchen"
     }
 
     private static let standard = [
@@ -52,90 +53,169 @@ struct ReactionPicker: View {
         let custom = custom
         let accounts = accounts
         NavigationStack {
-            AppList {
-                if query.isEmpty {
+            VStack(spacing: 0) {
+                if query.isEmpty || category == .kitchen {
                     Picker("スタンプの種類", selection: $category) {
                         ForEach(Category.allCases, id: \.self) { category in
                             Text(category.rawValue).tag(category)
                         }
                     }.pickerStyle(.segmented)
-                        .listRowInsets(AppDesign.rowInsets).listRowBackground(Color.clear)
+                        .accessibilityIdentifier("reaction-category")
+                        .padding(.horizontal, AppDesign.horizontalInset).padding(.vertical, AppDesign.spacing)
                 }
-                if !standard.isEmpty {
-                    Section("絵文字") {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 4)], spacing: 4) {
-                            ForEach(standard, id: \.0) { emoji, name in
-                                Button { select(emoji) } label: {
-                                    Text(emoji).font(.title2)
-                                        .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain).accessibilityLabel(name)
-                                .accessibilityIdentifier("pick-reaction-\(emoji)")
-                            }
-                        }
-                    }
-                }
-                if !custom.isEmpty {
-                    Section("ワークスペースのスタンプ") {
-                        ForEach(custom) { emoji in
-                            Button { select(":\(emoji.name):") } label: {
-                                HStack(spacing: AppDesign.spacing) {
-                                    CachedRemoteImage(url: emoji.imageURL, policy: .stored) { image in
-                                        if let image { image.resizable().scaledToFit() }
-                                        else { Image(systemName: "face.smiling").foregroundStyle(.secondary) }
-                                    }
-                                    .frame(width: 36, height: 32).accessibilityHidden(true)
-                                    Text(":\(emoji.name):").foregroundStyle(.primary)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                            }
-                            .accessibilityIdentifier("pick-reaction-:\(emoji.name):")
-                        }
-                    }
-                }
-                if !accounts.isEmpty {
-                    Section("アカウントのスタンプ") {
-                        ForEach(accounts) { account in
-                            Button { select(":@\(account.username):") } label: {
-                                HStack(spacing: AppDesign.spacing) {
-                                    AccountStamp(account: account, username: account.username, size: 32)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        if !account.display_name.isEmpty { Text(account.display_name).foregroundStyle(.primary) }
-                                        Text("@\(account.username)").font(.caption).foregroundStyle(.secondary)
+                if category == .kitchen {
+                    KitchenPicker(search: $search, select: select)
+                } else {
+                    AppList {
+                        if !standard.isEmpty {
+                            Section("絵文字") {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 4)], spacing: 4) {
+                                    ForEach(standard, id: \.0) { emoji, name in
+                                        Button { select(emoji) } label: {
+                                            Text(emoji).font(.title2)
+                                                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain).accessibilityLabel(name)
+                                        .accessibilityIdentifier("pick-reaction-\(emoji)")
                                     }
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                             }
-                            .accessibilityIdentifier("pick-reaction-:@\(account.username):")
                         }
-                    }
-                }
-                if let error = workspace.emojiError, category == .custom || !query.isEmpty {
-                    Section {
-                        Text(error).font(.callout)
-                        Button("スタンプ一覧を再読み込み") { Task { await workspace.loadEmojis() } }
-                    }
-                }
-                if let error = workspace.emojiAccountError, category == .accounts || !query.isEmpty {
-                    Section {
-                        Text(error).font(.callout)
-                        Button("アカウント一覧を再読み込み") { Task { await workspace.loadEmojiAccounts() } }
-                    }
-                }
-                if standard.isEmpty && custom.isEmpty && accounts.isEmpty {
-                    if !query.isEmpty { ContentUnavailableView.search(text: query) }
-                    else if category == .custom, workspace.emojiError == nil {
-                        Text("ワークスペースのスタンプはありません。").foregroundStyle(.secondary)
-                    } else if category == .accounts, workspace.emojiAccountError == nil {
-                        Text("アカウントのスタンプはありません。").foregroundStyle(.secondary)
+                        if !custom.isEmpty {
+                            Section("ワークスペースのスタンプ") {
+                                ForEach(custom) { emoji in
+                                    Button { select(":\(emoji.name):") } label: {
+                                        HStack(spacing: AppDesign.spacing) {
+                                            CachedRemoteImage(url: emoji.imageURL, policy: .stored) { image in
+                                                if let image { image.resizable().scaledToFit() }
+                                                else { Image(systemName: "face.smiling").foregroundStyle(.secondary) }
+                                            }
+                                            .frame(width: 36, height: 32).accessibilityHidden(true)
+                                            Text(":\(emoji.name):").foregroundStyle(.primary)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                    }
+                                    .accessibilityIdentifier("pick-reaction-:\(emoji.name):")
+                                }
+                            }
+                        }
+                        if !accounts.isEmpty {
+                            Section("アカウントのスタンプ") {
+                                ForEach(accounts) { account in
+                                    Button { select(":@\(account.username):") } label: {
+                                        HStack(spacing: AppDesign.spacing) {
+                                            AccountStamp(account: account, username: account.username, size: 32)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                if !account.display_name.isEmpty { Text(account.display_name).foregroundStyle(.primary) }
+                                                Text("@\(account.username)").font(.caption).foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                    }
+                                    .accessibilityIdentifier("pick-reaction-:@\(account.username):")
+                                }
+                            }
+                        }
+                        if let error = workspace.emojiError, category == .custom || !query.isEmpty {
+                            Section {
+                                Text(error).font(.callout)
+                                Button("スタンプ一覧を再読み込み") { Task { await workspace.loadEmojis() } }
+                            }
+                        }
+                        if let error = workspace.emojiAccountError, category == .accounts || !query.isEmpty {
+                            Section {
+                                Text(error).font(.callout)
+                                Button("アカウント一覧を再読み込み") { Task { await workspace.loadEmojiAccounts() } }
+                            }
+                        }
+                        if standard.isEmpty && custom.isEmpty && accounts.isEmpty {
+                            if !query.isEmpty { ContentUnavailableView.search(text: query) }
+                            else if category == .custom, workspace.emojiError == nil {
+                                Text("ワークスペースのスタンプはありません。").foregroundStyle(.secondary)
+                            } else if category == .accounts, workspace.emojiAccountError == nil {
+                                Text("アカウントのスタンプはありません。").foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
             }
             .navigationTitle("スタンプを追加").navigationBarTitleDisplayMode(.inline)
             .appSearch(text: $search, prompt: "絵文字を入力、または名前で検索", identifier: "reaction")
             .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } } }
+            .onChange(of: category) { old, new in
+                if old == .kitchen || new == .kitchen { search = "" }
+            }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+}
+
+private struct KitchenPicker: View {
+    @Binding var search: String
+    let select: (String) -> Void
+    @State private var catalog: ReactionEmoji.KitchenCatalog?
+    @State private var loaded = false
+    @State private var first: ReactionEmoji.KitchenChoice?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: AppDesign.spacing) {
+                if let first {
+                    Button {
+                        self.first = nil
+                        search = ""
+                    } label: {
+                        Label("\(first.emoji) 組み合わせを選ぶ", systemImage: "chevron.backward")
+                    }
+                    .accessibilityLabel("\(first.emoji) 最初の絵文字を選び直す")
+                    .accessibilityIdentifier("kitchen-reset")
+                    .frame(minHeight: AppDesign.minimumControlSize)
+                } else {
+                    Text("最初の絵文字を選ぶ").foregroundStyle(.secondary)
+                }
+                Text("合成画像はGoogleから読み込みます。").font(.footnote).foregroundStyle(.secondary)
+                if let catalog {
+                    let choices = catalog.choices(combining: first).filter { $0.matches(search) }
+                    if choices.isEmpty {
+                        ContentUnavailableView.search(text: search)
+                    } else {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 4)], spacing: 4) {
+                            ForEach(choices) { choice in
+                                Button {
+                                    if first == nil {
+                                        first = choice
+                                        search = ""
+                                    } else { select(choice.id) }
+                                } label: {
+                                    CachedRemoteImage(url: choice.imageURL, policy: .stored) { image in
+                                        if let image { image.resizable().scaledToFit().frame(width: 32, height: 32) }
+                                        else { Text(choice.emoji).font(.title2).lineLimit(1).minimumScaleFactor(0.5) }
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(choice.name)
+                                .accessibilityIdentifier("pick-kitchen-\(choice.id)")
+                            }
+                        }
+                    }
+                } else if loaded {
+                    Text("Emoji Kitchenの一覧を読み込めませんでした。").foregroundStyle(.secondary)
+                } else {
+                    ProgressView("絵文字を読み込み中…")
+                }
+            }
+            .padding(.horizontal, AppDesign.horizontalInset).padding(.vertical, AppDesign.spacing)
+        }
+        .id(first?.id)
+        .scrollDismissesKeyboard(.interactively)
+        .background(AppDesign.background)
+        .task {
+            let catalog = await ReactionEmoji.kitchenCatalog()
+            guard !Task.isCancelled else { return }
+            self.catalog = catalog
+            loaded = true
+        }
     }
 }

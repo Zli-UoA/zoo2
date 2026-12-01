@@ -119,7 +119,7 @@ struct ComposerView: View {
         }
         .sheet(isPresented: $showingEmoji, onDismiss: { focused = true }) {
             ReactionPicker(workspace: workspace) { value in
-                insert(value, replacing: draft.wrappedValue == emojiInsertionText ? emojiInsertionRange : nil)
+                insert(ReactionEmoji.kitchenShortcode(value), replacing: draft.wrappedValue == emojiInsertionText ? emojiInsertionRange : nil)
                 showingEmoji = false
             }
         }
