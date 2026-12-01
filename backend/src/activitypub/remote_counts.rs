@@ -406,9 +406,11 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
                 && (!custom || emoji_host(&group["emoji"], local_host).as_deref() == host)
         }) {
             group["count"] = json!((*total).max(group["count"].as_u64().unwrap_or(0)));
-        } else if !custom {
-            reactions
-                .push(json!({"reaction": key, "emoji": null, "count": total, "selected": false}));
+        } else if !custom || counts.reaction_emojis.contains_key(key) {
+            reactions.push(json!({
+                "reaction": name, "emoji": counts.reaction_emojis.get(key), "count": total,
+                "selected": false, "can_react": !custom
+            }));
         }
     }
     if let Some(likes) = counts.likes {
