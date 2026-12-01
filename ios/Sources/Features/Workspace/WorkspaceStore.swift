@@ -90,6 +90,7 @@ final class WorkspaceStore {
     private(set) var emojis: [WorkspaceEmoji] = []
     private(set) var emojiError: String?
     private var emojisByKey: [String: WorkspaceEmoji] = [:]
+    private var kitchenImages: [String: URL] = [:]
     private var emojiGeneration = UUID()
     private(set) var emojiAccounts: [EmojiAccount] = []
     private(set) var emojiAccountError: String?
@@ -628,16 +629,48 @@ final class WorkspaceStore {
 
     func emoji(for key: String) -> WorkspaceEmoji? { emojisByKey[key] }
 
+    func loadKitchenEmojis(_ codes: Set<String>) async {
+        for code in codes.sorted() {
+            guard active, !Task.isCancelled else { return }
+            guard kitchenImages[code] == nil, let reaction = ReactionEmoji.kitchenReaction(from: code),
+                  let url = await ReactionEmoji.kitchenImageURL(reaction) else { continue }
+            guard active, !Task.isCancelled else { return }
+            kitchenImages[code] = url
+        }
+    }
+
     func emojiImageURL(for key: String, message: Message?) -> URL? {
+        emojiPresentation(for: key, message: message)?.url
+    }
+
+    func emojiLabel(for key: String, message: Message?) -> String {
+        emojiPresentation(for: key, message: message)?.label ?? key
+    }
+
+    func knownEmojiCodes(in message: Message) -> Set<String> {
+        Set(MessageContent.emojiCandidates(in: message.content).filter { code in
+            guard ReactionEmoji.kitchenReaction(from: code) == nil else { return false }
+            if emoji(for: code) != nil || emojiImageURL(for: code, message: message) != nil { return true }
+            guard code.hasPrefix(":@"), code.hasSuffix(":") else { return false }
+            return emojiAccount(named: String(code.dropFirst(2).dropLast())) != nil
+        })
+    }
+
+    private func emojiPresentation(for key: String, message: Message?) -> (url: URL, label: String)? {
         guard key.hasPrefix(":"), key.hasSuffix(":"), key.count > 2 else { return nil }
         let name = String(key.dropFirst().dropLast())
-        if name.hasPrefix("@") { return emojiAccount(named: String(name.dropFirst()))?.avatarURL }
+        if name.hasPrefix("@") {
+            guard let url = emojiAccount(named: String(name.dropFirst()))?.avatarURL else { return nil }
+            return (url, key)
+        }
         let custom = emoji(for: key)
         let spellings = [name] + (custom.map { [$0.name] + $0.aliases } ?? [])
         for spelling in spellings {
-            if let url = message?.display_data?.emojis[spelling]?.imageURL(relativeTo: client.serverURL) { return url }
+            if let url = message?.display_data?.emojis[spelling]?.imageURL(relativeTo: client.serverURL) { return (url, key) }
         }
-        return custom?.imageURL
+        if let url = custom?.imageURL { return (url, key) }
+        guard let url = kitchenImages[key] else { return nil }
+        return (url, MessageContent.emojiLabel(key))
     }
 
     func emojiAccount(named username: String) -> EmojiAccount? { accountsByName[username] }

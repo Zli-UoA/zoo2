@@ -82,7 +82,7 @@ WITH RECURSIVE request_entries AS MATERIALIZED (
     ), /* reaction_counts */, page_reactions AS MATERIALIZED (
       SELECT id,sum(n)::bigint AS likes,bool_or(selected) AS liked,
         (array_agg(reaction ORDER BY first_at) FILTER (WHERE selected))[1] AS my_reaction,
-        jsonb_agg(jsonb_build_object('reaction',reaction,'emoji',emoji,'count',n,'selected',COALESCE(selected,false)) ORDER BY first_at) AS reactions
+        jsonb_agg(jsonb_build_object('reaction',reaction,'emoji',emoji,'count',n,'selected',COALESCE(selected,false),'local_actor',local_actor) ORDER BY first_at) AS reactions
       FROM reaction_groups GROUP BY id
     ), page_reposts AS MATERIALIZED (
 /* repost_counts */

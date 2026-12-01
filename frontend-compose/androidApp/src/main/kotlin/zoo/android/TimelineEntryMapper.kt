@@ -1,0 +1,146 @@
+package zoo.android
+
+import zoo.*
+import zoo.android.ui.*
+
+internal class TimelineEntryMapper(
+    private val base: String,
+    private val userId: String,
+    private val timeLabel: (String) -> String,
+    private val dayLabel: (String) -> String,
+    private val workspaceEmojiIndex: Map<String, String> = emptyMap(),
+    private val instanceColors: Map<String, Int?> = emptyMap(),
+) {
+    fun entry(
+        row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
+        reactions: List<Row> = emptyList(), writable: Boolean = false,
+        allowPreview: Boolean = true,
+    ): TimelineItem {
+        val post = row.nested("post")
+        val data = post.takeIf { it.isNotEmpty() } ?: row
+        val display = row.nested("display")
+        val isPost = post.isNotEmpty() || data.present("visibility")
+        val id = data.text("id").ifBlank { data.text("user_id") }
+        val name = data.text("display_name").ifBlank {
+            users[data.text("user_id")]?.let(::author) ?: data.text("user_name").ifBlank { data.text("user_id") }
+        }
+        val quoteRow = data.nested("quote")
+        val original = quoteRow.nested("post")
+        val quoteUri = publicUrl(quoteRow.text("uri"))?.toString()
+        val quote = quoteUri?.let { uri ->
+            TimelineQuote(
+                uri, original.text("id").takeIf { it.isNotBlank() && !original.flag("remote") },
+                original.text("display_name").ifBlank { original.text("user_name") },
+                original.text("content"), distinctTimelineMedia(original.array("media").rows().mapNotNull(::postMedia)),
+                displayEmoji(original, original, original.text("content"), isPost = true),
+                avatar = timelineAvatarUrl(base, original, users[original.text("user_id")]),
+                postAuthor = postAuthor(original),
+                local = quoteRow.flag("local"),
+                handle = quoteHandle(original.text("user_name"), if (original.flag("remote")) original.text("user_id") else uri),
+                remotePostAvailable = original.flag("remote") && original.text("id").isNotBlank(),
+            )
+        }
+        val body = data.text("content").let { content ->
+            val rawQuoteUrl = quoteRow.text("uri")
+            if (quote == null || !data.flag("remote")) content
+            else content.trimEnd().removeSuffix("\n\nRE: <$rawQuoteUrl>").removeSuffix("<$rawQuoteUrl>").removeSuffix(rawQuoteUrl).trimEnd()
+        }
+        val richContent = if (!isPost && !data.present("ciphertext")) messageRichContent(data) else EntryRichContent()
+        val metadata = display.ifEmpty { data }
+        val emojiBodies = richContent.blocks.asSequence().flatMap { it.displayedText() }.toList()
+        val visibleBody = if (richContent.hidesBody) "" else body
+        val emoji = if (allowPreview && !data.present("ciphertext")) displayEmoji(data, metadata, visibleBody, isPost, emojiBodies) else emptyMap()
+        val reactionEmoji = if (allowPreview && !data.present("ciphertext")) {
+            val values = if (isPost) metadata.array("reactions").rows().map { it.text("reaction") }
+            else reactions.map { it.text("emoji") }
+            values.associateWith { emoji[it]?.url ?: workspaceEmojiIndex[it] }
+        } else emptyMap()
+        val badges = if (isPost) metadata.array("reactions").rows().map {
+            val value = it.text("reaction")
+            val icon = it.nested("emoji")
+            val (label, fallback) = timelineReactionEmoji(base, value, reactionEmoji)
+            TimelineReaction(value, label, it.text("count"), it.flag("selected"),
+                timelineEmojiUrl(base, icon) ?: fallback, imageId(icon.text("image_id")),
+                canToggle = timelineReactionCanToggle(value, it.flag("selected"), it.text("can_react") != "false", post = true))
+        } else reactions.groupBy { it.text("emoji") }.map { (value, rows) ->
+            val (label, image) = timelineReactionEmoji(base, value, reactionEmoji)
+            val accountName = accountEmojiName(value)
+            val reactionImage = if (accountName == null) image else {
+                val account = users.values.firstOrNull { it.text("user_name") == accountName }
+                account?.let { timelineAvatarUrl(base, it) }
+            }
+            TimelineReaction(value, label, rows.size.toString(), rows.any { it.text("user_id") == userId },
+                reactionImage, canToggle = timelineReactionCanToggle(value, selected = false, canReact = true, post = false))
+        }
+        val fileRows = (attachments + metadata.array("attachments").rows()).distinctBy { it.text("id") }
+        val attachmentMedia = if (allowPreview && !data.present("ciphertext")) fileRows.mapNotNull(::timelineAttachmentMedia)
+        else emptyList()
+        val previewIds = attachmentMedia.mapNotNull { it.attachmentId }.toSet()
+        val files = fileRows.filterNot { it.text("id") in previewIds }.map { it.text("id") to it.text("file_name") }
+        val pdfFiles = fileRows.filter { it.text("content_type").substringBefore(';').trim().equals("application/pdf", true) }
+            .mapTo(mutableSetOf()) { it.text("id") }
+        val postMedia = data.array("media").rows().mapNotNull(::postMedia)
+        // A channel-linked post exposes its attachments through both representations.
+        val media = selectTimelineMedia(postMedia, attachmentMedia, isPost && fileRows.isNotEmpty())
+        val mediaUrls = timelineImageIdentities(postMedia + quote?.media.orEmpty())
+        // このアプリのリンクは自分のデータから埋め込み、外へ送らないので、暗号化チャンネルでも出す。
+        // 外部の URL のカードだけを Summaly で取得する。添付として出す画像の URL は、カードにしない。
+        val links = if (!richContent.hidesBody) messageLinks(body, base, quoteUri, mediaUrls)
+            else MessageLinks(emptyList(), null)
+        val url = links.external.takeIf { allowPreview && !data.present("ciphertext") }
+
+        val createdAt = data.text("created_at")
+        val time = timeLabel(createdAt)
+        val postHeader = if (isPost) {
+            val username = data.text("user_name").ifBlank { users[data.text("user_id")]?.text("user_name").orEmpty() }
+            val handle = username.trimStart('@').substringBefore('@').takeIf { it.isNotBlank() }?.let { "@$it" }
+            val channelName = data.text("channel_name").trimStart('#').ifBlank { null }
+            val remote = data.flag("remote")
+            val server = if (remote) {
+                publicUrl(data.text("user_id"))?.host ?: publicUrl(data.text("url"))?.host
+            } else publicUrl(base)?.host
+            PostHeaderData(handle, listOf(dayLabel(createdAt).substringAfter('/'), time).filter { it.isNotBlank() }.joinToString(" "),
+                PostAudience.fromApi(data.text("visibility")), channelName, server,
+                remoteServer = remote, serverRgb = if (remote && server != null) instanceColors[server] else null)
+        } else null
+        return TimelineItem(id, name, body, time,
+            editable = (writable || isPost) && data.text("user_id") == userId && !data.flag("remote"),
+            canReact = writable || isPost,
+            canQuoteRenote = isPost && (data.flag("apub") || data.flag("remote")) && data.text("visibility") in setOf("public", "unlisted"),
+            canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
+            reposted = metadata.flag("reposted"),
+            repostCount = metadata.text("reposts").toLongOrNull()?.takeIf { it >= 0 },
+            reactionCount = metadata.text("likes").toLongOrNull()?.takeIf { it >= 0 },
+            reactions = badges, attachments = files, pdfAttachments = pdfFiles, link = url,
+            attachmentTypes = fileRows.associate { it.text("id") to it.text("content_type") },
+            attachmentSizes = fileRows.associate { it.text("id") to it.text("file_size") },
+            richContent = richContent, postLinks = links.posts, channelLinks = links.channels.map { it.first },
+            needsWorkspaceEmoji = allowPreview && !data.present("ciphertext") && (
+                ((!isPost || !data.flag("remote")) && (
+                    hasMissingWorkspaceEmoji(visibleBody, emoji) || emojiBodies.any { hasMissingWorkspaceEmoji(it, emoji) } ||
+                        badges.any { it.image == null && isWorkspaceEmojiCandidate(it.value) }
+                )) || (quote != null && !original.flag("remote") && hasMissingWorkspaceEmoji(quote.body, quote.emoji))
+            ),
+            emoji = emoji, attachedImageUrls = mediaUrls, avatar = timelineAvatarUrl(base, data, users[data.text("user_id")]),
+            entryKey = HomeTimeline.key(row).ifBlank { id }, media = media, postHeader = postHeader, quote = quote,
+            postAuthor = if (isPost) postAuthor(data, name) else null,
+            reposterAvatar = timelineAvatarUrl(base, obj("avatar_url" to data["reposter_avatar_url"],
+                "avatar" to data["reposter_avatar"]), users[data.text("reposter_actor").removePrefix("local:")]),
+            repostedBy = data.text("reposted_by").ifBlank { data.text("reposter_actor") }.ifBlank { null },
+            authorId = data.text("user_id"), createdAt = createdAt, edited = !isPost && data.present("updated_at"),
+        )
+    }
+
+    private fun postAuthor(post: Row, name: String = post.text("display_name")): Row? =
+        post.text("user_id").takeIf { it.isNotBlank() }?.let { id ->
+            obj("id" to id, "display_name" to name, "user_name" to post.text("user_name"),
+                "remote" to post.flag("remote"), "avatar" to post["avatar"], "avatar_url" to post["avatar_url"])
+        }
+
+    private fun displayEmoji(
+        data: Row, metadata: Row, body: String, isPost: Boolean, displayedBlocks: List<String> = emptyList(),
+    ): Map<String, TimelineMedia> =
+        timelineBodyEmojis(base, data, metadata, body, isPost, workspaceEmojiIndex, displayedBlocks)
+
+    private fun postMedia(row: Row): TimelineMedia? = timelinePostMedia(base, row)
+}

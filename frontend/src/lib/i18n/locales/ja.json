@@ -1,7 +1,7 @@
 {
-  "tweetEmbed": {
-    "open": "ツイートを開く",
-    "unavailable": "ツイートの埋め込みを表示できませんでした。"
+  "linkEmbed": {
+    "open": "埋め込みを開く",
+    "unavailable": "埋め込みを表示できませんでした。"
   },
   "a11y": {
     "skipToContent": "本文へスキップ"

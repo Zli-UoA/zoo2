@@ -1,7 +1,7 @@
 {
-  "tweetEmbed": {
-    "open": "Open tweet",
-    "unavailable": "Could not display the embedded tweet."
+  "linkEmbed": {
+    "open": "Open embed",
+    "unavailable": "Could not display the embed."
   },
   "a11y": {
     "skipToContent": "Skip to content"

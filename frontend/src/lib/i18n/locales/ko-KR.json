@@ -1,7 +1,7 @@
 {
-  "tweetEmbed": {
-    "open": "트윗 열기",
-    "unavailable": "삽입된 트윗을 표시할 수 없습니다."
+  "linkEmbed": {
+    "open": "임베드 열기",
+    "unavailable": "임베드를 표시할 수 없습니다."
   },
   "a11y": {
     "skipToContent": "본문으로 건너뛰기"

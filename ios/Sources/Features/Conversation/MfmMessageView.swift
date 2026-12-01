@@ -33,7 +33,10 @@ struct MfmMessageView: View {
             .reduce(into: [String: String]()) { result, channel in
                 result[channel.channel_name] = workspace.client.serverURL + "/channels/" + channel.id
             }
-        let imageKeys = state.document.emojiCodes.sorted().map { code in MfmRenderKey.Emoji(code: code, image: images[code].map(ObjectIdentifier.init), registered: urlsByCode[code] != nil) }
+        let imageKeys = state.document.emojiCodes.sorted().map { code in
+            MfmRenderKey.Emoji(code: code, image: images[code].map(ObjectIdentifier.init), registered: urlsByCode[code] != nil,
+                               label: workspace.emojiLabel(for: code, message: message))
+        }
         let key = MfmRenderKey(fontSize: fontSize, width: state.width, dark: colorScheme == .dark,
                                emojis: imageKeys, mentions: mentions, channels: channels,
                                restrictedMentions: message.e2eeMentions != nil || message.ciphertext != nil,
