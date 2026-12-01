@@ -1105,27 +1105,24 @@ it.each([
       return;
     }
 
-    // 最下部から離れ、画面内に完全に収まっている行を読んでいる位置として記録する。
+    // ユーザーがスクロールを始めると、初回表示の位置補正が終わる。
+    fireEvent.wheel(scroller);
     scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
     fireEvent.scroll(scroller);
-    await waitFor(() => {
-      const viewport = scroller.getBoundingClientRect();
-      expect(
-        Array.from(scroller.querySelectorAll<HTMLElement>("[data-message-id]")).some((row) => {
-          const bounds = row.getBoundingClientRect();
-          return bounds.top >= viewport.top + 24 && bounds.bottom <= viewport.bottom - 24;
-        }),
-      ).toBe(true);
-    });
+    await nextFrame();
+
+    // 一部だけ見えている行も含め、先頭の可視行と表示領域上端からの距離を記録する。
+    const viewport = scroller.getBoundingClientRect();
     const anchor = Array.from(scroller.querySelectorAll<HTMLElement>("[data-message-id]")).find(
       (row) => {
         const bounds = row.getBoundingClientRect();
-        const viewport = scroller.getBoundingClientRect();
-        return bounds.top >= viewport.top + 24 && bounds.bottom <= viewport.bottom - 24;
+        return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
       },
-    )!;
-    const anchorId = anchor.dataset.messageId!;
-    const before = anchor.getBoundingClientRect().top;
+    );
+    expect(anchor).toBeDefined();
+    const anchorId = anchor!.dataset.messageId!;
+    const before = anchor!.getBoundingClientRect().top - viewport.top;
+    fireEvent.scroll(scroller);
 
     // ノート表示中に、通常の過去履歴ページが 2 回に分けて届く。
     view.rerender(list(false, olderPageOne));
@@ -1227,7 +1224,8 @@ it.each([
     await waitFor(() => {
       const restored = scroller.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
       expect(restored).toBeTruthy();
-      expect(Math.abs(restored!.getBoundingClientRect().top - before)).toBeLessThanOrEqual(2);
+      const offset = restored!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      expect(Math.abs(offset - before)).toBeLessThanOrEqual(2);
     });
     if (appendOnReveal) {
       expect(screen.getByRole("button", { name: "新着メッセージ" })).toBeVisible();
