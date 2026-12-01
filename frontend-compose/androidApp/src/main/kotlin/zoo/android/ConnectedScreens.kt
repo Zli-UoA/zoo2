@@ -193,7 +193,7 @@ internal fun ConnectedScreens(
     val visiblePage = mainPage?.takeIf { it.loaded } ?: cachedMainPage
     val cachedFocusCovered = mainPage?.loaded != true && focusMessage != null &&
         rows.any { it.text("id") == focusMessage && it.text("parent_id").isEmpty() &&
-            pageCovers(cachedMainPage?.oldest, it.text("created_at"), focusMessage) }
+            (cachedMainPage == null || pageCovers(cachedMainPage.oldest, it.text("created_at"), focusMessage)) }
     val liveFocusCovered = focusMessage != null && rows.any { row ->
         if (row.text("id") != focusMessage) return@any false
         val parent = row.text("parent_id")
@@ -361,6 +361,17 @@ internal fun ConnectedScreens(
     val unreadCursor = positionForHistory?.cursor
     var unreadLookupUnavailable by remember(messageTable, unreadCursor) { mutableStateOf(false) }
     val cachedUnreadTarget = unreadWindow?.takeIf { it.cursor == unreadCursor }?.targetId
+    val historyReadContinuous = viewingHistory?.let { window ->
+        if (window.isUnread || window.scope != PageScope.Main || window.hasNewer || mainPage?.loaded != true) {
+            false
+        } else {
+            val newest = window.rows.lastOrNull()
+            val oldest = window.rows.firstOrNull()?.text("created_at")?.let(::timestampMillis)
+            val readAt = currentReadPosition?.timestamp
+            newest != null && oldest != null && readAt != null && readAt >= oldest &&
+                pageCovers(mainPage.oldest, newest.text("created_at"), newest.text("id"))
+        }
+    } == true
     val unreadHistoryIncomplete = unreadHistoryOutsideWindow
     val mainPageReady = mainPage?.loaded == true
     val historyAvailable = visiblePage?.loaded == true || ordered.isNotEmpty()
@@ -852,9 +863,9 @@ internal fun ConnectedScreens(
             loadOlder = viewingHistory == null && !viewingUnreadWindow && pageStates[PageScope.Main]?.let { it.hasOlder && !it.loading } == true,
             historyReady = !env.online || mainPageReady || historyAvailable,
             loadingDetail = loadingDetail,
-            unreadPositionPending = unreadPositionPending,
+            unreadPositionPending = unreadPositionPending && !historyReadContinuous,
             showPendingHistory = historyAvailable || historyFetchFailed || slowInitialHistory,
-            unreadHistoryIncomplete = unreadHistoryIncomplete,
+            unreadHistoryIncomplete = unreadHistoryIncomplete && !historyReadContinuous,
             unreadJumpOffline = unreadHistoryIncomplete && !env.online && !viewingUnreadWindow &&
                 cachedUnreadTarget == null && !unreadLookupUnavailable,
             jumpToUnread = if (!viewingUnreadWindow && ((unreadHistoryIncomplete && cachedUnreadTarget != null) ||
@@ -868,7 +879,9 @@ internal fun ConnectedScreens(
                 }
             } else null,
             onUnreadPositioned = onUnreadPositioned.takeIf { viewingHistory == null && !viewingUnreadWindow && env.online && shouldSettleUnread && currentReadPosition != null },
-            onReadThrough = onReadThrough.takeIf { viewingHistory == null && !viewingUnreadWindow && unreadPositioned },
+            onReadThrough = onReadThrough.takeIf {
+                !viewingUnreadWindow && (historyReadContinuous || viewingHistory == null && unreadPositioned)
+            },
             retrySync = if (dmSyncDelayed && env.online) {
                 { session.repo.channels.refresh(); session.repo.members.refresh(); dmSyncRetry++ }
             } else if (env.online && shouldRetryHistory) {
@@ -928,9 +941,10 @@ internal fun ConnectedScreens(
             openUnreadWhenReady = false
         }
     }
-    val readEnabled = screen is AndroidScreen.Conversation && viewingHistory == null && !viewingUnreadWindow && member && env.online &&
-        env.visible && env.focused && readPositionsVerified && currentReadPosition != null && unreadPositioned &&
-        !unreadPositionPending && !unreadHistoryOutsideWindow && mainPageReady
+    val readEnabled = screen is AndroidScreen.Conversation && !viewingUnreadWindow && member && env.online &&
+        env.visible && env.focused && readPositionsVerified && currentReadPosition != null && mainPageReady &&
+        (historyReadContinuous || viewingHistory == null && unreadPositioned &&
+            !unreadPositionPending && !unreadHistoryOutsideWindow)
     LaunchedEffect(session, channelId, messageTable, readEnabled) {
         if (!readEnabled || channelId == null || messageTable == null) return@LaunchedEffect
         snapshotFlow { visibleReadThrough }
