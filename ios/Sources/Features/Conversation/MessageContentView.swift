@@ -140,8 +140,11 @@ struct MessageContentView: View {
         })).sorted { $0.absoluteString < $1.absoluteString }
         let states = Dictionary(uniqueKeysWithValues: urls.map { ($0, workspace.images.state(for: $0)) })
         let images = states.compactMapValues { $0.inlineImage(height: emojiHeight) }
+        let labels = parts.reduce(into: [String: String]()) { labels, part in
+            if case .emoji(let name, _) = part { labels[name] = workspace.emojiLabel(for: name, message: message) }
+        }
         MessageContentText.render(parts, images: images, emojiHeight: emojiHeight,
-                                  linkLabels: workspace.linkLabels(in: renderState.links(content: message.content)))
+                                  linkLabels: workspace.linkLabels(in: renderState.links(content: message.content)), emojiLabels: labels)
         .tint(AppDesign.externalLink)
         .task(id: ImageLoadKey(stateID: renderState.id, urls: urls, active: scenePhase == .active)) {
             guard scenePhase == .active, !urls.isEmpty else { return }
@@ -153,7 +156,7 @@ struct MessageContentView: View {
 @MainActor
 enum MessageContentText {
     static func render(_ parts: [MessageContent.Part], images: [URL: UIImage], emojiHeight: CGFloat,
-                       linkLabels: [String: String] = [:]) -> Text {
+                       linkLabels: [String: String] = [:], emojiLabels: [String: String] = [:]) -> Text {
         var runs: [Text] = []
         var text = AttributedString()
         func flush() {
@@ -176,8 +179,8 @@ enum MessageContentText {
                 if let image = images[url] {
                     flush()
                     runs.append(Text(Image(uiImage: image)).baselineOffset(-emojiHeight / 6)
-                        .accessibilityLabel(Text(verbatim: name)))
-                } else { text.append(AttributedString(name)) }
+                        .accessibilityLabel(Text(verbatim: emojiLabels[name] ?? name)))
+                } else { text.append(AttributedString(emojiLabels[name] ?? name)) }
             }
         }
         flush()

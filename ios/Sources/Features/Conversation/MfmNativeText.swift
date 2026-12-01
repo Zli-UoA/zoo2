@@ -3,7 +3,7 @@ import SwiftMath
 import UIKit
 
 struct MfmRenderKey: Equatable {
-    struct Emoji: Equatable { let code: String; let image: ObjectIdentifier?; var registered = false }
+    struct Emoji: Equatable { let code: String; let image: ObjectIdentifier?; var registered = false; var label: String? = nil }
     let fontSize: CGFloat
     let width: CGFloat
     let dark: Bool
@@ -217,7 +217,7 @@ private final class MfmTextBuilder {
             switch part {
             case .emoji(let name, _):
                 if let image = images[name] { return emoji(image, name: name, style: style) }
-                return literal(name, style: style)
+                return literal(emojiLabel(name), style: style)
             case .text(let text), .mention(let text, _): return literal(text, style: style)
             case .link(let text, let url):
                 var linked = style
@@ -236,12 +236,16 @@ private final class MfmTextBuilder {
         else if abs(ratio - 1) < 0.01 { output = image }
         else {
             let size = CGSize(width: image.size.width * ratio, height: image.size.height * ratio)
-            guard reserveImage(size) else { return literal(name, style: style) }
+            guard reserveImage(size) else { return literal(emojiLabel(name), style: style) }
             let format = UIGraphicsImageRendererFormat(); format.scale = min(3, max(1, key.displayScale))
             output = UIGraphicsImageRenderer(size: size, format: format).image { _ in image.draw(in: CGRect(origin: .zero, size: size)) }
             imageVariants[variant] = output
         }
-        return imageText(output, label: name, style: style, offset: -style.size / 4)
+        return imageText(output, label: emojiLabel(name), style: style, offset: -style.size / 4)
+    }
+
+    private func emojiLabel(_ name: String) -> String {
+        key.emojis.first { $0.code == name }?.label ?? name
     }
 
     private func imageText(_ image: UIImage, label: String, style: Style, offset: CGFloat, regions: [MfmInteractionMap.Region] = [], actions: [MfmImageLink] = []) -> Text {

@@ -21,12 +21,55 @@ struct MfmTests {
         let images = state.retainImages(urls: [":kitchen_1f431_1f600:": url], available: [":kitchen_1f431_1f600:": image])
         var value = key()
         value = MfmRenderKey(fontSize: value.fontSize, width: value.width, dark: value.dark,
-                             emojis: [.init(code: ":kitchen_1f431_1f600:", image: ObjectIdentifier(image), registered: true)],
+                             emojis: [.init(code: ":kitchen_1f431_1f600:", image: ObjectIdentifier(image), registered: true,
+                                            label: workspace.emojiLabel(for: ":kitchen_1f431_1f600:", message: nil))],
                              mentions: value.mentions, channels: value.channels, restrictedMentions: false,
                              revealed: [], locale: value.locale, timeZone: value.timeZone)
         let block = try #require(state.prepare(key: value, images: images).first)
+        #expect(block.accessibilityLabel == "🐱 + 😀")
         let rendered = try #require(ImageRenderer(content: block.text).uiImage)
         #expect(rendered.size.width <= 32 && rendered.size.height > 0)
+    }
+
+    @Test("Kitchen画像の取得中・失敗時も元の絵文字を表示する")
+    func kitchenFallback() {
+        let state = MfmNativeState(content: ":kitchen_1f431_1f600:")
+        let original = key()
+        let value = MfmRenderKey(fontSize: original.fontSize, width: original.width, dark: original.dark,
+                                emojis: [.init(code: ":kitchen_1f431_1f600:", image: nil, registered: true, label: "🐱 + 😀")],
+                                mentions: original.mentions, channels: original.channels, restrictedMentions: false,
+                                revealed: [], locale: original.locale, timeZone: original.timeZone)
+        #expect(state.prepare(key: value, images: [:]).first?.accessibilityLabel == "🐱 + 😀")
+    }
+
+    @Test("斜体を閉じるときは短縮名の内部のアンダースコアを飛ばす", arguments: [
+        ("_:kitchen_1f431_1f600:_", ":kitchen_1f431_1f600:"),
+        ("_:party_parrot:_", ":party_parrot:"), ("_:@a_b:_", ":@a_b:")
+    ])
+    func italicShortcode(_ content: String, _ code: String) {
+        let document = MfmDocument(content)
+        #expect(document.nodes.first?.kind == .italic)
+        #expect(document.emojiCodes == [code])
+    }
+
+    @Test("セミコロンを含むURLのパスから短縮名を拾わない")
+    func semicolonURL() {
+        let url = "https://example.com/a;b/:kitchen_1f431_1f600:/photo"
+        let document = MfmDocument(url)
+        #expect(document.emojiCodes.isEmpty)
+        #expect(document.nodes.first?.kind == .link)
+        #expect(document.nodes.first?.argument == url)
+    }
+
+    @Test("コロン直後の装飾終端を短縮名の一部にしない", arguments: [
+        ("**注意:重要**:草:", MfmNode.Kind.bold), ("*注意:重要*:草:", .italic), ("~~注意:重要~~:草:", .strike),
+        ("_注意:重要_:草:", .italic), ("__注意:重要__:草:", .bold)
+    ])
+    func punctuationBeforeFormatEnd(_ content: String, _ kind: MfmNode.Kind) {
+        let document = MfmDocument(content)
+        #expect(document.nodes.first?.kind == kind)
+        #expect(document.nodes.first?.children.first?.value == "注意:重要")
+        #expect(document.emojiCodes == [":草:"])
     }
 
     private func key(width: CGFloat = 320, dark: Bool = false, size: CGFloat = 17, revealed: Set<Int> = []) -> MfmRenderKey {

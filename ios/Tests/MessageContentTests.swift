@@ -131,6 +131,12 @@ struct MessageContentTests {
         #expect(MessageContent.parse(":smile:") { _ in url } == [.emoji(":smile:", url)])
     }
 
+    @Test("Kitchenの代替表示と読み上げには元の絵文字の組み合わせを使う")
+    func kitchenLabel() {
+        #expect(MessageContent.emojiLabel(":kitchen_1f431_1f600:") == "🐱 + 😀")
+        #expect(MessageContent.emojiLabel(":草:") == ":草:")
+    }
+
     @Test("時刻や句読点のコロンが後続スタンプの開始位置を奪わない", arguments: [
         ("時刻12:30、:smile:", "時刻12:30、"), ("注意:（:smile:", "注意:（"),
         (":unknown:smile:", ":unknown")
@@ -165,7 +171,8 @@ struct MessageContentTests {
 @Suite("本文とリアクションの画像解決")
 struct MessageEmojiImageTests {
     @Test("本文のKitchenを同梱カタログから解決し、表示を共有する", arguments: [
-        ":kitchen_1f431_1f600:", "**:kitchen_1f431_1f600:**", "$[flip.h :kitchen_1f431_1f600:]"
+        ":kitchen_1f431_1f600:", "**:kitchen_1f431_1f600:**", "$[flip.h :kitchen_1f431_1f600:]",
+        "_:kitchen_1f431_1f600:_"
     ])
     func kitchenBody(_ content: String) async throws {
         let client = PreviewChatClient()
@@ -176,6 +183,7 @@ struct MessageEmojiImageTests {
         await workspace.loadKitchenEmojis(document.emojiCodes)
         let url = try #require(workspace.emojiImageURL(for: ":kitchen_1f431_1f600:", message: nil))
         #expect(url.absoluteString == "https://www.gstatic.com/android/keyboard/emojikitchen/20230301/u1f600/u1f600_u1f431.png")
+        #expect(workspace.emojiLabel(for: ":kitchen_1f431_1f600:", message: nil) == "🐱 + 😀")
         #expect(MessageContent.parse(":kitchen_1f431_1f600:") { workspace.emojiImageURL(for: $0, message: nil) } ==
                 [.emoji(":kitchen_1f431_1f600:", url)])
         #expect(workspace.recentEmojis.values.isEmpty)
@@ -183,7 +191,8 @@ struct MessageEmojiImageTests {
 
     @Test("コード・plain・リンク先のKitchenを画像取得の候補にしない", arguments: [
         "`:kitchen_1f431_1f600:`", "```\n:kitchen_1f431_1f600:\n```", "<plain>:kitchen_1f431_1f600:</plain>",
-        "https://example.com/:kitchen_1f431_1f600:", "[リンク](https://example.com/:kitchen_1f431_1f600:)"
+        "https://example.com/:kitchen_1f431_1f600:", "[リンク](https://example.com/:kitchen_1f431_1f600:)",
+        "https://example.com/a;b/:kitchen_1f431_1f600:/photo"
     ])
     func literalKitchen(_ content: String) async {
         let client = PreviewChatClient()
@@ -204,6 +213,7 @@ struct MessageEmojiImageTests {
         defer { workspace.shutdown() }
         await workspace.loadKitchenEmojis(MfmDocument(content).emojiCodes)
         #expect(workspace.emojiImageURL(for: content, message: nil) == nil)
+        #expect(workspace.emojiLabel(for: content, message: nil) == content)
         #expect(MessageContent.parse(content) { workspace.emojiImageURL(for: $0, message: nil) } == [.text(content)])
     }
 
@@ -216,6 +226,7 @@ struct MessageEmojiImageTests {
         let message = Message(id: "m", user_id: "u", channel_id: "c", content: ":kitchen_1f431_1f600:", created_at: "",
                               display_data: MessageDisplayData(emojis: ["kitchen_1f431_1f600": DisplayEmoji(url: "/custom.png")]))
         #expect(workspace.emojiImageURL(for: ":kitchen_1f431_1f600:", message: message)?.absoluteString == "https://ui.test.invalid/custom.png")
+        #expect(workspace.emojiLabel(for: ":kitchen_1f431_1f600:", message: message) == ":kitchen_1f431_1f600:")
     }
 
     @Test("上限近い本文でも短縮名や画像の多さで描画が落ちない", arguments: [false, true])

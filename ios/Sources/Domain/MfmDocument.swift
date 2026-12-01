@@ -110,6 +110,10 @@ private final class MfmScanner {
         while at < end && step() {
             if has("$[", at: at, end: end), let stop = functionEnd(at: at, end: end, depth: depth + 1) { at = stop + 1; continue }
             if close == "*", has("**", at: at, end: end), let stop = closing("**", from: at + 2, end: end, depth: depth + 1) { at = stop + 2; continue }
+            if units[at] == 58, let shortcode = match(#":(?:@[A-Za-z0-9._-]+|[\p{L}\p{N}_+\-]+):"#, at: at, end: min(end, at + 256)),
+               !string(at, NSMaxRange(shortcode.range)).hasSuffix(close + ":") {
+                at = NSMaxRange(shortcode.range); continue
+            }
             if has(close, at: at, end: end) {
                 nesting -= 1
                 if nesting == 0 { return at }
@@ -289,7 +293,7 @@ private final class MfmScanner {
             else if unit == 41 || unit == 93 {
                 guard brackets.last?.1 == unit else { break }
                 brackets.removeLast()
-            } else if !((48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || "._,/:%#@$&?!~=+-".utf16.contains(unit)) { break }
+            } else if !((48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || "._,/:%#@$&?!~=+-;".utf16.contains(unit)) { break }
             at += 1
         }
         at = brackets.first?.0 ?? at

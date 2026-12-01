@@ -33,6 +33,11 @@ enum MessageContent {
         }
     }
 
+    static func emojiLabel(_ name: String) -> String {
+        guard let reaction = ReactionEmoji.kitchenReaction(from: name) else { return name }
+        return ReactionEmoji.kitchenLabel(reaction) ?? name
+    }
+
     static func mfmMentions(in text: String, resolve: (String) -> Bool?) -> [String: Bool] {
         let pattern = try! NSRegularExpression(pattern: #"@([A-Za-z0-9._-]+)"#)
         var result: [String: Bool] = [:]

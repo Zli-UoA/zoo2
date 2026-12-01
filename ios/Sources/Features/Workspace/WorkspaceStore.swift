@@ -651,6 +651,11 @@ final class WorkspaceStore {
         return custom?.imageURL ?? kitchenImages[key]
     }
 
+    func emojiLabel(for key: String, message: Message?) -> String {
+        guard let kitchen = kitchenImages[key], emojiImageURL(for: key, message: message) == kitchen else { return key }
+        return MessageContent.emojiLabel(key)
+    }
+
     func emojiAccount(named username: String) -> EmojiAccount? { accountsByName[username] }
 
     func loadEmojiAccounts() async {
