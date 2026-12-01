@@ -2134,6 +2134,7 @@
     "writePermissionLost": "你已經冇寫入權限。草稿仍然喺呢個畫面。",
     "reorderWritePermissionLost": "你已經冇寫入權限，已經結束排序。",
     "copyDraft": "複製草稿",
+    "resumeWriting": "繼續寫入",
     "copied": "已經複製草稿。",
     "copyFailed": "複製唔到草稿。",
     "reorder": "排序",

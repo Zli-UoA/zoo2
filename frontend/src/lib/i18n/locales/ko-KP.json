@@ -2134,6 +2134,7 @@
     "writePermissionLost": "쓰기 권한이 없어졌습니다. 초안은 이 화면에 남아 있습니다.",
     "reorderWritePermissionLost": "쓰기 권한이 없어져 순서 변경을 종료했습니다.",
     "copyDraft": "초안 복사",
+    "resumeWriting": "쓰기 다시 시작",
     "copied": "초안을 복사했습니다.",
     "copyFailed": "초안을 복사하지 못했습니다.",
     "reorder": "순서 변경",

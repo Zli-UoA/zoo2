@@ -64,6 +64,20 @@ const MAX_SETTLE_FRAMES = 5;
 /** バックグラウンドタブ等で rAF が止まった場合のフォールバック表示時間。 */
 const SETTLE_FALLBACK_TIMEOUT_MS = 300;
 
+/**
+ * 直前の一覧との差分から、末尾側に新しく現れた範囲の開始位置を求める。
+ * 消えた末尾の手前に残っている行を境にするので、件数上限で古い行が外れた追加や、
+ * 末尾の削除と追加が同じ更新で届いた場合も、新着だけを切り出せる。
+ */
+function findAppendedFrom(previousIds: readonly string[], ids: readonly string[]): number {
+  const indexById = new Map(ids.map((id, index) => [id, index]));
+  for (let index = previousIds.length - 1; index >= 0; index -= 1) {
+    const currentIndex = indexById.get(previousIds[index]!);
+    if (currentIndex !== undefined) return currentIndex + 1;
+  }
+  return ids.length;
+}
+
 interface MessageListProps {
   targetMessageId?: string;
   channelId?: string;
@@ -589,9 +603,10 @@ function MessageScrollViewport({
   const previousIdsRef = useRef<string[]>([]);
   const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
   // メッセージ一覧を隠している間は、表示後に適用するスクロール先だけを記録する。
-  const deferredScrollRef = useRef<
-    ScrollAnchor | { bottom: true; newMessageIds: Set<string> } | null
-  >(null);
+  const deferredScrollRef = useRef<ScrollAnchor | { bottom: true } | null>(null);
+  // 非表示中に届いた他者の新着 ID。スクロール予約とは独立して保持し、復帰時に
+  // 現在の一覧に残る行から通知を組み立てる（削除・編集を反映するため本文は持たない）。
+  const hiddenArrivalIdsRef = useRef(new Set<string>());
   const restoringAnchorRef = useRef(false);
   const captureScrollAnchor = useCallback(() => {
     const element = scrollRef.current;
@@ -1133,19 +1148,7 @@ function MessageScrollViewport({
     const unreadJumpPending = pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null;
     const deferredScroll = deferredScrollRef.current;
     const deferredBottom = deferredScroll && "bottom" in deferredScroll ? deferredScroll : null;
-    let appendedFrom = items.length;
-    if (appended && previous.lastId !== null) {
-      appendedFrom = ids.indexOf(previous.lastId) + 1;
-    } else if (deferredBottom && previous.lastId !== null && !nextIds.has(previous.lastId)) {
-      // 末尾の削除と追加が同時に反映されたら、最後に残った行を境に新着を判定する。
-      for (let index = previousIds.length - 2; index >= 0; index--) {
-        const id = previousIds[index]!;
-        if (nextIds.has(id)) {
-          appendedFrom = ids.indexOf(id) + 1;
-          break;
-        }
-      }
-    }
+    const appendedFrom = findAppendedFrom(previousIds, ids);
     const resumeBottom =
       !hidden && deferredBottom !== null && !targetJumpPending && !unreadJumpPending;
     const resumeAnchor =
@@ -1157,19 +1160,26 @@ function MessageScrollViewport({
       !("bottom" in deferredScroll)
         ? deferredScroll
         : null;
-    if (!hidden) {
-      deferredScrollRef.current = null;
-    } else if (followAppend || deferredBottom) {
-      const newMessageIds = deferredBottom?.newMessageIds ?? new Set<string>();
-      for (const id of newMessageIds) {
-        if (!nextIds.has(id)) newMessageIds.delete(id);
+    // 非表示中の新着 ID はスクロール予約の有無にかかわらず保持する。編集は同じ ID の
+    // まま残し、削除された ID だけを落とす。本文は保持せず、復帰時の items から作る。
+    let hiddenArrivals: Set<string> | null = null;
+    if (hidden) {
+      for (const id of hiddenArrivalIdsRef.current) {
+        if (!nextIds.has(id)) hiddenArrivalIdsRef.current.delete(id);
       }
       for (const { message } of items.slice(appendedFrom)) {
-        if (message.user_id !== currentUserId) newMessageIds.add(message.id);
+        if (message.user_id !== currentUserId) hiddenArrivalIdsRef.current.add(message.id);
       }
-      deferredScrollRef.current = { bottom: true, newMessageIds };
-    } else if (shouldPreserveAnchor && deferredScroll === null) {
-      deferredScrollRef.current = scrollAnchorRef.current;
+      if (followAppend) {
+        // 自分の投稿や最下部での新着は、復帰時に末尾へ追従する。
+        deferredScrollRef.current = { bottom: true };
+      } else if (shouldPreserveAnchor && deferredScroll === null) {
+        deferredScrollRef.current = scrollAnchorRef.current;
+      }
+    } else {
+      hiddenArrivals = hiddenArrivalIdsRef.current;
+      hiddenArrivalIdsRef.current = new Set();
+      deferredScrollRef.current = null;
     }
 
     if (change === "initial") {
@@ -1278,16 +1288,17 @@ function MessageScrollViewport({
       requestAnimationFrame(() => scrollToBottom());
     }
 
-    // 末尾に移動するなら通知は不要。リンク先などが優先されたときは、保留していた新着も通知する。
-    const willFollowBottom = followAppend || (hidden ? deferredBottom !== null : resumeBottom);
-    const deferredMessageIds = hidden ? undefined : deferredBottom?.newMessageIds;
-    if (!willFollowBottom && (appendedFrom < items.length || deferredMessageIds?.size)) {
-      // 一覧に残る新着のうち、最新の本文を使う。
+    // 末尾に移動するなら通知は不要。非表示中の新着は、復帰時に現在の一覧に残る
+    // 最新の行から本文を作り、すべて削除されていれば通知しない。
+    const willFollowBottom =
+      followAppend || resumeBottom || (!hidden && change === "replace" && atBottomRef.current);
+    const hasHiddenArrivals = hiddenArrivals !== null && hiddenArrivals.size > 0;
+    if (!hidden && !willFollowBottom && (appendedFrom < items.length || hasHiddenArrivals)) {
       for (let index = items.length - 1; index >= 0; index--) {
         const { message } = items[index]!;
         if (
           message.user_id !== currentUserId &&
-          (index >= appendedFrom || deferredMessageIds?.has(message.id))
+          (index >= appendedFrom || hiddenArrivals?.has(message.id))
         ) {
           setHasNewBelow(true);
           onLiveAnnouncementChange(newMessageAnnouncement(message, t));

@@ -2134,6 +2134,7 @@
     "writePermissionLost": "You no longer have write permission. Your draft is still on this screen.",
     "reorderWritePermissionLost": "Write permission was lost, so reordering was closed.",
     "copyDraft": "Copy draft",
+    "resumeWriting": "Resume writing",
     "copied": "Draft copied.",
     "copyFailed": "Couldn't copy the draft.",
     "reorder": "Reorder",

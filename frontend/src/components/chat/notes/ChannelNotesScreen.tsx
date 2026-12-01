@@ -142,6 +142,11 @@ interface EditorState {
   /** 編集中に削除されたと確認できたノート。新規ノートとして保存できる。 */
   deletedSource: ChannelNote | null;
   writeLost: boolean;
+  /**
+   * 書き込み拒否の後に一覧の再確認へ成功したか。一覧を読めても書き込めるとは
+   * 限らないため、これだけで writeLost は解除せず、利用者の明示操作の前提にする。
+   */
+  writeRecoveryReady: boolean;
 }
 
 interface Notice {
@@ -344,6 +349,16 @@ export function ChannelNotesScreen({
     setEditor(next);
   }, []);
 
+  /**
+   * 書き込み拒否の後に一覧を取得できたことだけを記録する。閲覧の成功は書き込み
+   * 権限の根拠にしないため、writeLost は解除せず、利用者の明示操作を待つ。
+   */
+  const markWriteRecoveryReady = useCallback(() => {
+    const current = editorRef.current;
+    if (!current?.writeLost || current.writeRecoveryReady) return;
+    setEditorSync({ ...current, writeRecoveryReady: true });
+  }, [setEditorSync]);
+
   /** 作成の再開可否はイベント内の同期的な判定にも使うため、ref と state を揃える。 */
   const updateCreateBlocked = useCallback((blocked: boolean) => {
     createBlockedRef.current = blocked;
@@ -489,9 +504,16 @@ export function ChannelNotesScreen({
       // この取得を始めた時点で POST が未確定なら、成功しても解除しない。
       // POST の完了後に始まった全ページ取得が成功したときだけ解除する。
       const createSettledAtStart = createAttempt.current === null;
-      if (confirmingUnknownCreate && currentEditor?.unknownCreate === "ready") {
-        // 全ページの確認が終わるまで、同じ下書きの再送を止める。
-        setEditorSync({ ...currentEditor, unknownCreate: "checking" });
+      if (mode === "reset" && currentEditor) {
+        const checkingAgain = currentEditor.unknownCreate === "ready";
+        if (checkingAgain || currentEditor.writeRecoveryReady) {
+          // 最新の一覧確認が終わるまで、再送と書き込みの再開を止める。
+          setEditorSync({
+            ...currentEditor,
+            unknownCreate: checkingAgain ? "checking" : currentEditor.unknownCreate,
+            writeRecoveryReady: false,
+          });
+        }
       }
       const epoch = sessionEpoch.current;
       const request = ++activeRequest.current;
@@ -543,6 +565,7 @@ export function ChannelNotesScreen({
           if (confirmingCreateBlocked && createSettledAtStart) {
             updateCreateBlocked(false);
           }
+          markWriteRecoveryReady();
           const previous = editorRef.current;
           if (previous?.unknownCreate) {
             setEditorSync({ ...previous, unknownCreate: "ready" });
@@ -566,6 +589,9 @@ export function ChannelNotesScreen({
           loadingMore: false,
           loadingMoreError: null,
         }));
+        if (mode === "reset") {
+          markWriteRecoveryReady();
+        }
         if (onReadyNotice) {
           // 先頭からの取り直しが成功してから、元の操作の案内を出す。
           setNotice({ tone: "info", key: onReadyNotice });
@@ -617,7 +643,14 @@ export function ChannelNotesScreen({
         return;
       }
     },
-    [api, channelId, resetForListDenial, setEditorSync, updateCreateBlocked],
+    [
+      api,
+      channelId,
+      markWriteRecoveryReady,
+      resetForListDenial,
+      setEditorSync,
+      updateCreateBlocked,
+    ],
   );
 
   const loadDeleted = useCallback(
@@ -824,7 +857,7 @@ export function ChannelNotesScreen({
     if (!canWrite) {
       const previousEditor = editorRef.current;
       if (previousEditor && isDirty(previousEditor)) {
-        setEditorSync({ ...previousEditor, writeLost: true });
+        setEditorSync({ ...previousEditor, writeLost: true, writeRecoveryReady: false });
       }
       // 並べ替えの準備中や競合後の再取得中でも、古い応答が閉じた画面を開き直さない
       // ように要求番号を進める。開いていた場合だけ案内を出す。
@@ -838,7 +871,12 @@ export function ChannelNotesScreen({
     } else {
       const previousEditor = editorRef.current;
       if (previousEditor?.writeLost) {
-        setEditorSync({ ...previousEditor, writeLost: false, error: null });
+        setEditorSync({
+          ...previousEditor,
+          writeLost: false,
+          writeRecoveryReady: false,
+          error: null,
+        });
       }
     }
   }, [canRead, canWrite, closeReorder, resetSession, setEditorSync]);
@@ -908,6 +946,7 @@ export function ChannelNotesScreen({
       conflictLatest: null,
       deletedSource: null,
       writeLost: false,
+      writeRecoveryReady: false,
     });
   }
 
@@ -931,6 +970,7 @@ export function ChannelNotesScreen({
       conflictLatest: null,
       deletedSource: null,
       writeLost: false,
+      writeRecoveryReady: false,
     });
   }
 
@@ -1026,7 +1066,13 @@ export function ChannelNotesScreen({
         // props の権限同期より前に再送できるように見せない。
         const previous = editorRef.current;
         if (previous) {
-          setEditorSync({ ...previous, saving: false, error: null, writeLost: true });
+          setEditorSync({
+            ...previous,
+            saving: false,
+            error: null,
+            writeLost: true,
+            writeRecoveryReady: false,
+          });
         }
         void loadActive("reset");
         return;
@@ -1073,6 +1119,32 @@ export function ChannelNotesScreen({
     setEditorSync({ ...current, saving: false, unknownCreate: "checking", error: null });
     setNotice({ tone: "error", key: "createUnknownChecking" });
     void loadActive("reset");
+  }
+
+  /**
+   * 書き込み拒否の後に一覧の再確認が済み、現在の canWrite も true のときだけ、
+   * 利用者の明示操作で通常の保存・再送・新規として保存を再開する。ここでは
+   * POST/PATCH を送らず、一覧の閲覧成功を書き込み権限の根拠にもしない。
+   */
+  function resumeWriteAfterLoss() {
+    const current = editorRef.current;
+    if (
+      !current?.writeLost ||
+      !current.writeRecoveryReady ||
+      !canWriteRef.current ||
+      current.saving ||
+      saveInFlight.current ||
+      current.unknownCreate === "checking" ||
+      current.unknownCreate === "error"
+    ) {
+      return;
+    }
+    setEditorSync({
+      ...current,
+      writeLost: false,
+      writeRecoveryReady: false,
+      error: null,
+    });
   }
 
   async function submitUpdate(editorState: EditorState, version: number) {
@@ -1137,6 +1209,7 @@ export function ChannelNotesScreen({
                 saving: false,
                 error: canWriteRef.current ? "error.forbidden" : "writePermissionLost",
                 writeLost: !canWriteRef.current,
+                writeRecoveryReady: false,
               }
             : previous,
         );
@@ -1164,6 +1237,7 @@ export function ChannelNotesScreen({
               saving: false,
               error: canWriteRef.current ? "notFoundUnconfirmed" : null,
               writeLost: !canWriteRef.current,
+              writeRecoveryReady: false,
             }
           : previous,
       );
@@ -1184,6 +1258,7 @@ export function ChannelNotesScreen({
                 saving: false,
                 error: !isMemberRef.current && canWriteRef.current ? "notFoundUnconfirmed" : null,
                 writeLost: !canWriteRef.current,
+                writeRecoveryReady: false,
               }
             : previous,
         );
@@ -1200,6 +1275,7 @@ export function ChannelNotesScreen({
               error: null,
               deletedSource: deletedNote,
               writeLost: !canWriteRef.current,
+              writeRecoveryReady: false,
             }
           : previous,
       );
@@ -1214,6 +1290,7 @@ export function ChannelNotesScreen({
                 saving: false,
                 error: !isMemberRef.current && canWriteRef.current ? "notFoundUnconfirmed" : null,
                 writeLost: !canWriteRef.current,
+                writeRecoveryReady: false,
               }
             : previous,
         );
@@ -1236,6 +1313,7 @@ export function ChannelNotesScreen({
                     : "saveFailed",
               // 削除確認の失敗理由ではなく、現在の権限でコピー可否を決める。
               writeLost: !canWriteRef.current,
+              writeRecoveryReady: false,
             }
           : previous,
       );
@@ -1814,6 +1892,13 @@ export function ChannelNotesScreen({
           <NoteEditor
             editor={editor}
             canWrite={canWrite && !editor.writeLost}
+            canResumeWrite={
+              canWrite &&
+              editor.writeLost &&
+              editor.writeRecoveryReady &&
+              editor.unknownCreate !== "checking" &&
+              editor.unknownCreate !== "error"
+            }
             createBlocked={createBlocked}
             wide={wide}
             onChange={(patch) =>
@@ -1825,6 +1910,12 @@ export function ChannelNotesScreen({
             onOverwriteLatest={() => void overwriteLatest()}
             onUseLatest={useLatest}
             onCopy={() => void copyDraft()}
+            onResumeWrite={resumeWriteAfterLoss}
+            onRetryWriteRecovery={
+              !wide && editor.writeLost && !editor.unknownCreate && active.status === "error"
+                ? () => void loadActive("reset")
+                : undefined
+            }
             onRetryUnknownCreateList={retryUnknownCreateList}
             onCheckListWithDraft={() => setCheckingListWithDraft(true)}
           />
@@ -2181,6 +2272,7 @@ function NoteDetailView({
 function NoteEditor({
   editor,
   canWrite,
+  canResumeWrite,
   createBlocked,
   wide,
   onChange,
@@ -2190,11 +2282,15 @@ function NoteEditor({
   onOverwriteLatest,
   onUseLatest,
   onCopy,
+  onResumeWrite,
+  onRetryWriteRecovery,
   onRetryUnknownCreateList,
   onCheckListWithDraft,
 }: {
   editor: EditorState;
   canWrite: boolean;
+  /** 一覧の再確認後、現在も書き込み権限がある場合だけ true。 */
+  canResumeWrite: boolean;
   /** 一覧の失効後に作成 POST の完了を待っている間は、作成になる操作だけを止める。 */
   createBlocked: boolean;
   wide: boolean;
@@ -2205,6 +2301,8 @@ function NoteEditor({
   onOverwriteLatest: () => void;
   onUseLatest: () => void;
   onCopy: () => void;
+  onResumeWrite: () => void;
+  onRetryWriteRecovery?: () => void;
   onRetryUnknownCreateList: () => void;
   onCheckListWithDraft: () => void;
 }) {
@@ -2225,10 +2323,22 @@ function NoteEditor({
           className="flex flex-col gap-2 rounded border border-destructive/40 p-3 text-sm"
         >
           <p className="text-destructive">{t("notes.writePermissionLost")}</p>
-          <Button variant="outline" size="sm" className="self-start" onClick={onCopy}>
-            <CopyIcon />
-            {t("notes.copyDraft")}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" onClick={onCopy}>
+              <CopyIcon />
+              {t("notes.copyDraft")}
+            </Button>
+            {onRetryWriteRecovery ? (
+              <Button variant="outline" size="sm" onClick={onRetryWriteRecovery}>
+                {t("notes.retry")}
+              </Button>
+            ) : canResumeWrite ? (
+              <Button variant="outline" size="sm" onClick={onResumeWrite}>
+                <PencilIcon />
+                {t("notes.resumeWriting")}
+              </Button>
+            ) : null}
+          </div>
         </div>
       ) : null}
       {editor.unknownCreate ? (

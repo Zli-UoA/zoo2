@@ -519,6 +519,157 @@ it("keeps a copyable create draft when a stale create is denied but the list is 
   expect(posts).toBe(2);
 });
 
+it.each([
+  { scenario: "recovers after a successful recheck", retryOnMobile: false },
+  { scenario: "checks again after returning to the tab", recheckOnVisibility: true },
+  { scenario: "retries a failed recheck on mobile with the draft open", retryOnMobile: true },
+])(
+  "$scenario before explicitly resuming a create draft after 403",
+  async ({ retryOnMobile, recheckOnVisibility }) => {
+    if (retryOnMobile) await page.viewport(390, 844);
+    let listRequests = 0;
+    let posts = 0;
+    let releaseRecheck!: () => void;
+    const recheck = new Promise<void>((resolve) => {
+      releaseRecheck = resolve;
+    });
+    let releaseVisibilityRecheck!: () => void;
+    const visibilityRecheck = new Promise<void>((resolve) => {
+      releaseVisibilityRecheck = resolve;
+    });
+    mockServer.use(
+      http.get("*/api/channels/:channelId/notes", async () => {
+        listRequests += 1;
+        if (listRequests === 2) {
+          await recheck;
+          if (retryOnMobile) return new HttpResponse(null, { status: 503 });
+        }
+        if (recheckOnVisibility && listRequests === 3) {
+          await visibilityRecheck;
+          return new HttpResponse(null, { status: 503 });
+        }
+        return envelope([summary(0)]);
+      }),
+      http.post("*/api/channels/:channelId/notes", async ({ request }) => {
+        posts += 1;
+        if (posts === 1) return new HttpResponse(null, { status: 403 });
+        const body = (await request.json()) as { title: string; content: string };
+        return envelope(noteBody("created", body.content, { title: body.title }));
+      }),
+    );
+
+    // canWrite の props は true のまま変えない。POST の 403 だけが書き込み喪失を伝える。
+    renderNotes();
+    const newNote = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(newNote).not.toBeDisabled());
+    await userEvent.click(newNote);
+    await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+    await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    try {
+      expect(
+        await screen.findByText("書き込み権限がなくなりました。下書きはこの画面に残っています。"),
+      ).toBeVisible();
+      await waitFor(() => expect(listRequests).toBe(2));
+      // 一覧の再確認が終わるまでは、書き込みを再開する操作も出さない。
+      expect(screen.queryByRole("button", { name: "書き込みを再開" })).toBeNull();
+      // 通常の保存・新規として保存は自動で戻さない。
+      expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "新規ノートとして保存" })).toBeNull();
+      const content = screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement;
+      expect(content).toHaveValue("Draft body");
+      expect(content.readOnly).toBe(true);
+      expect(posts).toBe(1);
+
+      releaseRecheck();
+      if (retryOnMobile) {
+        await userEvent.click(await screen.findByRole("button", { name: "再試行" }));
+        expect(content).toHaveValue("Draft body");
+        expect(content.readOnly).toBe(true);
+      }
+      let resume = await screen.findByRole("button", { name: "書き込みを再開" });
+      if (recheckOnVisibility) {
+        const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+        try {
+          await act(() => document.dispatchEvent(new Event("visibilitychange")));
+          await waitFor(() => expect(listRequests).toBe(3));
+          expect(screen.queryByRole("button", { name: "書き込みを再開" })).toBeNull();
+          releaseVisibilityRecheck();
+          const retry = await screen.findByRole("button", { name: "再試行" });
+          expect(screen.queryByRole("button", { name: "書き込みを再開" })).toBeNull();
+          expect(content).toHaveValue("Draft body");
+          await userEvent.click(retry);
+          resume = await screen.findByRole("button", { name: "書き込みを再開" });
+        } finally {
+          visibility.mockRestore();
+          releaseVisibilityRecheck();
+        }
+      }
+      // 一覧を取得できただけでは保存を再開せず、POST も自動では送らない。
+      expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+      expect(posts).toBe(1);
+      await waitFor(() => expect(resume).toBeEnabled());
+      await userEvent.click(resume);
+
+      const save = await screen.findByRole("button", { name: "保存" });
+      await waitFor(() => expect(save).not.toBeDisabled());
+      expect(content.readOnly).toBe(false);
+      expect(posts).toBe(1);
+      await userEvent.click(save);
+      await expectSavedBody("Draft body");
+      expect(posts).toBe(2);
+    } finally {
+      releaseRecheck();
+    }
+  },
+);
+
+it("keeps a create draft and offers the explicit resume again after a repeated 403", async () => {
+  let posts = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
+    http.post("*/api/channels/:channelId/notes", async ({ request }) => {
+      posts += 1;
+      if (posts <= 2) return new HttpResponse(null, { status: 403 });
+      const body = (await request.json()) as { title: string; content: string };
+      return envelope(noteBody("created", body.content, { title: body.title }));
+    }),
+  );
+
+  renderNotes();
+  const newNote = await screen.findByRole("button", { name: "新規ノート" });
+  await waitFor(() => expect(newNote).not.toBeDisabled());
+  await userEvent.click(newNote);
+  await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+  await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  expect(
+    await screen.findByText("書き込み権限がなくなりました。下書きはこの画面に残っています。"),
+  ).toBeVisible();
+  await userEvent.click(await screen.findByRole("button", { name: "書き込みを再開" }));
+  await userEvent.click(await screen.findByRole("button", { name: "保存" }));
+
+  // 再試行も 403 なら下書きを保ち、一覧の再確認後にもう一度だけ明示操作を出す。
+  await waitFor(() => expect(posts).toBe(2));
+  expect(
+    await screen.findByText("書き込み権限がなくなりました。下書きはこの画面に残っています。"),
+  ).toBeVisible();
+  expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+  const content = screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement;
+  expect(content).toHaveValue("Draft body");
+  const retry = await screen.findByRole("button", { name: "書き込みを再開" });
+  await waitFor(() => expect(retry).toBeEnabled());
+  await userEvent.click(retry);
+  const save = await screen.findByRole("button", { name: "保存" });
+  await waitFor(() => expect(save).not.toBeDisabled());
+  await userEvent.click(save);
+
+  await expectSavedBody("Draft body");
+  expect(posts).toBe(3);
+});
+
 it.each([403, 404] as const)(
   "fails closed when a create 403 cannot recheck the list (%s)",
   async (listStatus) => {
@@ -629,6 +780,13 @@ it("keeps a draft copyable and cancelable when a manual create resend is forbidd
   await userEvent.click(screen.getByRole("button", { name: "下書きをコピー" }));
   expect(clipboard.writeText).toHaveBeenCalledWith("Runbook\n\nDraft body");
   expect(screen.queryByRole("button", { name: "重複を承知で再送" })).toBeNull();
+  expect(posts).toBe(2);
+
+  // 一覧を確認できても通常の再送は自動で戻さず、明示的な再開操作を挟む。
+  const resume = await screen.findByRole("button", { name: "書き込みを再開" });
+  expect(posts).toBe(2);
+  await userEvent.click(resume);
+  expect(await screen.findByRole("button", { name: "重複を承知で再送" })).toBeEnabled();
   expect(posts).toBe(2);
 });
 

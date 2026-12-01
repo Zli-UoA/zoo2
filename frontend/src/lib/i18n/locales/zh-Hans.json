@@ -2134,6 +2134,7 @@
     "writePermissionLost": "你已失去写入权限。草稿仍保留在此屏幕上。",
     "reorderWritePermissionLost": "你已失去写入权限，已退出排序。",
     "copyDraft": "复制草稿",
+    "resumeWriting": "继续写入",
     "copied": "已复制草稿。",
     "copyFailed": "无法复制草稿。",
     "reorder": "排序",

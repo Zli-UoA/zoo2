@@ -1236,6 +1236,147 @@ it.each([
   },
 );
 
+it.each([
+  { scenario: "uses the edited body", pendingChange: "edit" },
+  { scenario: "drops a deleted arrival", pendingChange: "delete" },
+  { scenario: "uses the latest surviving arrival", pendingChange: "deleteLatest" },
+  { scenario: "drops an arrival deleted with its batch", pendingChange: "deleteBatch" },
+  { scenario: "uses a replacement at the tail", pendingChange: "replaceLatest" },
+  { scenario: "uses the latest arrival in a batch", pendingChange: "batch" },
+] as const)(
+  "keeps new messages after returning from the notes view ($scenario)",
+  async ({ pendingChange }) => {
+    const noop = () => {};
+    const message = (
+      index: number,
+      content = `Message ${index}\nLine one\nLine two`,
+    ): FeedMessage => ({
+      id: `hidden-arrival-${index}`,
+      user_id: "other",
+      display_name: "Alice",
+      parent_id: null,
+      created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+      content,
+    });
+    const firstPage = Array.from({ length: 50 }, (_, index) => message(index));
+    const list = (isActive: boolean, messages: FeedMessage[]) => (
+      <LocaleProvider>
+        <div
+          style={{
+            display: isActive ? "flex" : "none",
+            flexDirection: "column",
+            height: 400,
+            width: 360,
+          }}
+        >
+          <MessageList
+            messages={messages}
+            isActive={isActive}
+            isLoading={false}
+            isError={false}
+            currentUserId="me"
+            editingId={null}
+            editingText=""
+            onEditingTextChange={noop}
+            onStartEdit={noop}
+            onCancelEdit={noop}
+            onSaveEdit={noop}
+            onRequestDelete={noop}
+            reactions={new Map()}
+            kitchenCatalog={null}
+            canReact={false}
+            onReaction={noop}
+            onPickReaction={noop}
+            onOpenThread={noop}
+            hasOlder={false}
+          />
+        </div>
+      </LocaleProvider>
+    );
+
+    const view = render(list(true, firstPage));
+    const scroller = screen.getByTestId("message-scroll");
+    await waitFor(() =>
+      expect(
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+      ).toBeLessThanOrEqual(1),
+    );
+    await nextFrame();
+    await nextFrame();
+
+    // 履歴の途中を読んでいる状態でノートを開く。末尾追従の予約はない。
+    fireEvent.wheel(scroller);
+    scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+    fireEvent.scroll(scroller);
+    await nextFrame();
+    expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(48);
+
+    view.rerender(list(false, firstPage));
+    await nextFrame();
+
+    let hiddenMessages: FeedMessage[];
+    if (pendingChange === "batch") {
+      hiddenMessages = [...firstPage, message(50), message(51)];
+    } else {
+      hiddenMessages = [...firstPage, message(50)];
+      view.rerender(list(false, hiddenMessages));
+      await nextFrame();
+      if (pendingChange === "edit") {
+        hiddenMessages = [...firstPage, message(50, "Edited after the notes view opened")];
+      } else if (pendingChange === "delete") {
+        hiddenMessages = firstPage;
+      } else if (pendingChange === "deleteLatest") {
+        hiddenMessages = [...firstPage, message(50), message(51)];
+        view.rerender(list(false, hiddenMessages));
+        await nextFrame();
+        hiddenMessages = [...firstPage, message(50)];
+      } else if (pendingChange === "deleteBatch") {
+        hiddenMessages = [...firstPage, message(50), message(51)];
+        view.rerender(list(false, hiddenMessages));
+        await nextFrame();
+        hiddenMessages = firstPage;
+      } else if (pendingChange === "replaceLatest") {
+        hiddenMessages = [...firstPage, message(52)];
+      }
+    }
+    view.rerender(list(false, hiddenMessages));
+    await nextFrame();
+    expect(scroller.clientHeight).toBe(0);
+    const liveStatus = '[role="status"][aria-live="polite"]';
+    // 非表示中に届いた本文は、その場で通知に確定しない。
+    expect(screen.queryByText(/Message 50|Message 51/, { selector: liveStatus })).toBeNull();
+
+    view.rerender(list(true, hiddenMessages));
+    if (pendingChange === "delete" || pendingChange === "deleteBatch") {
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull(),
+      );
+      expect(screen.queryByText(/Message 50|Message 51/, { selector: liveStatus })).toBeNull();
+    } else {
+      const expected =
+        pendingChange === "edit"
+          ? /Edited after the notes view opened/
+          : pendingChange === "replaceLatest"
+            ? /Message 52/
+            : pendingChange === "batch"
+              ? /Message 51/
+              : /Message 50/;
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "新着メッセージ" })).toBeVisible();
+        expect(screen.getByText(expected, { selector: liveStatus })).toBeInTheDocument();
+      });
+      if (pendingChange === "edit" || pendingChange === "replaceLatest") {
+        expect(screen.queryByText(/Message 50/, { selector: liveStatus })).not.toBeInTheDocument();
+      }
+      if (pendingChange !== "batch") {
+        expect(screen.queryByText(/Message 51/, { selector: liveStatus })).not.toBeInTheDocument();
+      }
+    }
+    // 通知のために末尾へ移動していない。
+    expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(48);
+  },
+);
+
 it("moves and highlights a target row that arrives during the notes view", async () => {
   await startMockServer();
   mockServer.use(
