@@ -1203,7 +1203,7 @@ async fn home_image_limits_discard_and_gc_preserve_live_references() -> anyhow::
     );
     let rows = backend::apps::query(
         &mut db.transaction().await?,
-        "SELECT json_build_object('id',id)::text FROM home_image_deletions WHERE id=$1",
+        "SELECT json_build_object('id',id)::text FROM home_image_deletion_queue WHERE id=$1",
         &[draft_id],
     )
     .await?;
@@ -1211,7 +1211,7 @@ async fn home_image_limits_discard_and_gc_preserve_live_references() -> anyhow::
     backend::routes::home_images::collect_garbage(&state).await?;
     let remaining = backend::apps::query(
         &mut db.transaction().await?,
-        "SELECT json_build_object('id',id)::text FROM home_image_deletions WHERE id=$1",
+        "SELECT json_build_object('id',id)::text FROM home_image_deletion_queue WHERE id=$1",
         &[draft_id],
     )
     .await?;
@@ -1495,11 +1495,17 @@ async fn home_image_upload_failure_and_interruption_leave_durable_cleanup() -> a
     let _gc_test = HOME_IMAGE_GC_TESTS.lock().await;
     let storage = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::method("PUT"))
+        .and(wiremock::matchers::header("if-none-match", "*"))
         .respond_with(wiremock::ResponseTemplate::new(403))
         .mount(&storage)
         .await;
     wiremock::Mock::given(wiremock::matchers::method("DELETE"))
         .respond_with(wiremock::ResponseTemplate::new(204))
+        .mount(&storage)
+        .await;
+    wiremock::Mock::given(wiremock::matchers::method("PUT"))
+        .and(wiremock::matchers::body_bytes(Vec::new()))
+        .respond_with(wiremock::ResponseTemplate::new(200))
         .mount(&storage)
         .await;
     let mut config = Config::from_env();
@@ -1531,15 +1537,37 @@ async fn home_image_upload_failure_and_interruption_leave_durable_cleanup() -> a
     );
     let queued = backend::apps::query(
         &mut db.transaction().await?,
-        "SELECT json_build_object('id',id)::text FROM home_image_deletions WHERE uploader_id=$1",
+        "SELECT json_build_object('id',id,'pending',original_write_pending,'file_size',file_size)::text FROM home_image_deletion_queue WHERE uploader_id=$1",
         &[&owner],
     )
     .await?;
     assert_eq!(queued.len(), 1, "even a failed PUT must be durably queued");
+    assert_eq!(queued[0]["pending"], true);
+    let legacy_quota = backend::apps::query(
+        &mut db.transaction().await?,
+        "SELECT json_build_object('bytes',(SELECT COALESCE(sum(file_size),0) FROM home_images WHERE uploader_id=$1)+(SELECT COALESCE(sum(file_size),0) FROM home_image_deletions WHERE uploader_id=$1))::text",
+        &[&owner],
+    )
+    .await?;
+    assert_eq!(legacy_quota[0]["bytes"], queued[0]["file_size"]);
+    let mut old_worker = db.transaction().await?;
+    let old_candidates = backend::apps::query(
+        &mut old_worker,
+        "SELECT json_build_object('id',id)::text FROM home_image_deletions ORDER BY created_at LIMIT 100 FOR UPDATE SKIP LOCKED",
+        &[],
+    )
+    .await?;
+    assert!(
+        !old_candidates
+            .iter()
+            .any(|row| row["id"] == queued[0]["id"])
+    );
+    old_worker.commit().await?;
+    let failed_id = queued[0]["id"].as_str().unwrap().to_owned();
     backend::routes::home_images::collect_garbage(&state).await?;
     let queued = backend::apps::query(
         &mut db.transaction().await?,
-        "SELECT json_build_object('id',id)::text FROM home_image_deletions WHERE uploader_id=$1",
+        "SELECT json_build_object('id',id)::text FROM home_image_deletion_queue WHERE uploader_id=$1",
         &[&owner],
     )
     .await?;
@@ -1599,13 +1627,24 @@ async fn home_image_upload_failure_and_interruption_leave_durable_cleanup() -> a
     .await?;
     backend::routes::home_images::collect_garbage(&state).await?;
     let requests = storage.received_requests().await.unwrap();
+    reserved.push(failed_id);
     for id in reserved {
         assert!(
             requests
                 .iter()
-                .any(|r| r.method == "DELETE" && r.url.path().ends_with(&id))
+                .any(|r| r.method == "PUT" && r.body.is_empty() && r.url.path().ends_with(&id))
         );
     }
+    let remaining = backend::apps::query(
+        &mut db.transaction().await?,
+        "SELECT json_build_object('id',id)::text FROM home_image_deletion_queue WHERE uploader_id=$1",
+        &[&owner],
+    )
+    .await?;
+    assert!(
+        remaining.is_empty(),
+        "successful fencing must clear the queue"
+    );
     Ok(())
 }
 
@@ -2053,7 +2092,7 @@ async fn individual_image_labels_are_preserved_and_nsfw_channels_override_them()
         )
         .await?;
         assert_eq!(status, StatusCode::OK);
-        let (status, post) = request(&app, "POST", Some(&owner), "/api/home", Some(json!({"content":"mixed images","image_ids":images,"sensitive_image_ids":[images[1]],"channel_id":channel,"apub":true,"visibility":"public"}))).await?;
+        let (status, post) = request(&app, "POST", Some(&owner), "/api/home", Some(json!({"content":"mixed images","image_ids":images,"sensitive_image_ids":[images[1]],"image_descriptions":{(images[1].clone()):"北口の地図"},"channel_id":channel,"apub":true,"visibility":"public"}))).await?;
         assert_eq!(status, StatusCode::CREATED);
         let id = post["id"].as_str().unwrap();
         let (_, detail) =
@@ -2070,6 +2109,10 @@ async fn individual_image_labels_are_preserved_and_nsfw_channels_override_them()
             None,
         )
         .await?;
+        assert_eq!(detail["media"][1]["name"], "photo.png");
+        assert_eq!(detail["media"][1]["description"], "北口の地図");
+        assert_eq!(note["attachment"][0]["name"], "photo.png");
+        assert_eq!(note["attachment"][1]["name"], "北口の地図");
         assert_eq!(note["sensitive"], true);
         assert_eq!(note["attachment"][0]["sensitive"], nsfw);
         assert_eq!(note["attachment"][1]["sensitive"], true);
@@ -2392,5 +2435,398 @@ async fn remote_thread_scope_preserves_audiences_previews_and_cycles() -> anyhow
     let (status, cycle) = request(&app, "GET", Some(&user), &path(5, "/thread"), None).await?;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(cycle.as_array().unwrap().len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn quote_renote_roundtrips_home_and_federated_note() -> anyhow::Result<()> {
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let mut db = init_db(&config.database_url).await?;
+    let app = create_router(AppState::new(db.clone(), config));
+    let user = uuid::Uuid::new_v4().to_string();
+    toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$1,$1)")
+        .bind(user.as_str())
+        .exec(&mut db)
+        .await?;
+    let publish = |content: &str, visibility: &str| json!({"content":content,"apub":true,"visibility":visibility});
+    let (status, original) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home",
+        Some(publish("展示のお知らせ", "public")),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let mut body = publish("行きます！", "public");
+    body["quote_post_id"] = original["id"].clone();
+    let (status, quoted) =
+        request(&app, "POST", Some(&user), "/api/home", Some(body.clone())).await?;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, timeline) = request(&app, "GET", Some(&user), "/api/home?timeline=home", None).await?;
+    let post = timeline
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == quoted["id"])
+        .unwrap();
+    assert_eq!(post["quote"]["post"]["id"], original["id"]);
+    let (_, note) = request(
+        &app,
+        "GET",
+        None,
+        &format!("/api/activitypub/notes/{}", quoted["id"].as_str().unwrap()),
+        None,
+    )
+    .await?;
+    assert_eq!(note["quoteUrl"], post["quote"]["uri"]);
+    assert_eq!(note["_misskey_quote"], note["quoteUrl"]);
+    let uri = post["quote"]["uri"].as_str().unwrap();
+    assert!(
+        note["content"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("href=\"{uri}\""))
+    );
+    assert_eq!(
+        note["source"]["content"],
+        format!("行きます！\n\nRE: <{uri}>")
+    );
+    let (status, profile) = request(
+        &app,
+        "GET",
+        None,
+        &format!("/api/activitypub/users/{user}/profile"),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let public_quote = profile["posts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == quoted["id"])
+        .unwrap();
+    assert_eq!(public_quote["content"], note["source"]["content"]);
+    let (status, _) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home",
+        Some(json!({"content":"コメント","apub":true,"visibility":"public","quote_post_id":""})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let quoted_id = quoted["id"].as_str().unwrap();
+    let (status, _) = request(
+        &app,
+        "PATCH",
+        Some(&user),
+        &format!("/api/home/{quoted_id}"),
+        Some(json!({"content":"編集したコメント"})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, edited) = request(
+        &app,
+        "GET",
+        Some(&user),
+        &format!("/api/home/{quoted_id}"),
+        None,
+    )
+    .await?;
+    assert_eq!(edited["quote"]["post"]["id"], original["id"]);
+    assert_eq!(edited["content"], "編集したコメント");
+    let (_, literal) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home",
+        Some(publish(
+            &format!("RE: <{}>", note["quoteUrl"].as_str().unwrap()),
+            "public",
+        )),
+    )
+    .await?;
+    let (_, literal_note) = request(
+        &app,
+        "GET",
+        None,
+        &format!("/api/activitypub/notes/{}", literal["id"].as_str().unwrap()),
+        None,
+    )
+    .await?;
+    assert!(literal_note.get("quoteUrl").is_none());
+    let (_, unlisted) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home",
+        Some(publish("未収載", "unlisted")),
+    )
+    .await?;
+    let other = uuid::Uuid::new_v4().to_string();
+    toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$1,$1)")
+        .bind(other.as_str())
+        .exec(&mut db)
+        .await?;
+    let (status, linked) = request(
+        &app,
+        "POST",
+        Some(&other),
+        "/api/home/entries",
+        Some(json!({"entries":[unlisted["id"]],"timeline":"social","linked_posts":true})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(linked[0]["id"], unlisted["id"]);
+    let quote = |visibility| json!({"content":"引用","quote_post_id":unlisted["id"],"visibility":visibility,"apub":visibility!="local"});
+    for visibility in ["local", "public"] {
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                Some(&other),
+                "/api/home",
+                Some(quote(visibility))
+            )
+            .await?
+            .0,
+            StatusCode::FORBIDDEN
+        );
+    }
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            Some(&other),
+            "/api/home",
+            Some(quote("unlisted"))
+        )
+        .await?
+        .0,
+        StatusCode::CREATED
+    );
+    // Guests cannot read this author's original by ID, even inside an otherwise visible card.
+    toasty::sql::statement("UPDATE users SET is_guest=true WHERE id=$1")
+        .bind(other.as_str())
+        .exec(&mut db)
+        .await?;
+    toasty::sql::statement("UPDATE home_posts SET reply_user_id=$1 WHERE id=$2")
+        .bind(other.as_str())
+        .bind(quoted_id)
+        .exec(&mut db)
+        .await?;
+    let (status, card) = request(
+        &app,
+        "GET",
+        Some(&other),
+        &format!("/api/home/{quoted_id}"),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(card["quote"]["uri"], note["quoteUrl"]);
+    assert!(card["quote"]["post"].is_null());
+    let (_, private) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home",
+        Some(publish("限定", "followers")),
+    )
+    .await?;
+    body["quote_post_id"] = private["id"].clone();
+    assert_eq!(
+        request(&app, "POST", Some(&user), "/api/home", Some(body))
+            .await?
+            .0,
+        StatusCode::FORBIDDEN
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn remote_public_history_is_visible_on_the_author_page_and_by_id() -> anyhow::Result<()> {
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let mut db = init_db(&config.database_url).await?;
+    let app = create_router(AppState::new(db.clone(), config));
+    let user = uuid::Uuid::new_v4().to_string();
+    let actor = format!("https://{}.test/actor", uuid::Uuid::new_v4());
+    toasty::sql::statement("INSERT INTO users(id,user_name,display_name) VALUES($1,$1,$1)")
+        .bind(user.as_str())
+        .exec(&mut db)
+        .await?;
+    toasty::sql::statement("INSERT INTO apub_actors(id,inbox,followers_url,user_name,display_name,key_id,public_key) VALUES($1,$1,$1,'remote','Remote',$1,'dummy')")
+        .bind(actor.as_str()).exec(&mut db).await?;
+    let ids: Vec<_> = (0..6).map(|n| format!("{actor}/posts/{n}")).collect();
+    for (n, visibility, verified, deleted) in [
+        (0, "public", true, false),
+        (1, "public", true, false),
+        (2, "public", false, false),
+        (3, "followers", true, false),
+        (4, "unlisted", true, false),
+        (5, "public", true, true),
+    ] {
+        toasty::sql::statement("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,origin_verified,deleted_at) VALUES($1,$2,'history',$3,'2026-01-01',now(),$4::boolean,CASE WHEN $5::boolean THEN now() END)")
+            .bind(ids[n].as_str()).bind(actor.as_str()).bind(visibility)
+            .bind(verified.to_string()).bind(deleted.to_string()).exec(&mut db).await?;
+    }
+    let encode = |id: &str| {
+        percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC).to_string()
+    };
+    let profile = format!(
+        "/api/home?timeline=social&limit=1&author={}",
+        encode(&actor)
+    );
+    let (status, first) = request(&app, "GET", Some(&user), &profile, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first[0]["id"], ids[1]);
+    let second = format!("{profile}&before={}", encode(&ids[1]));
+    let (status, next) = request(&app, "GET", Some(&user), &second, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(next[0]["id"], ids[0]);
+    let end = format!("{profile}&before={}", encode(&ids[0]));
+    let (status, next) = request(&app, "GET", Some(&user), &end, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(next, json!([]));
+    for (n, id) in ids.iter().enumerate() {
+        let path = format!("/api/home/{}/thread", encode(id));
+        let (status, _) = request(&app, "GET", Some(&user), &path, None).await?;
+        assert_eq!(
+            status,
+            if n < 2 {
+                StatusCode::OK
+            } else {
+                StatusCode::NOT_FOUND
+            }
+        );
+    }
+    toasty::sql::statement("UPDATE apub_remote_posts SET parent_id=$2 WHERE id=$1")
+        .bind(ids[1].as_str())
+        .bind(ids[0].as_str())
+        .exec(&mut db)
+        .await?;
+    let root = format!("/api/home/{}/thread", encode(&ids[0]));
+    let child = format!("/api/home/{}/thread", encode(&ids[1]));
+    for path in [&root, &child] {
+        let (status, thread) = request(&app, "GET", Some(&user), path, None).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(thread[0]["id"], ids[0]);
+        assert_eq!(thread[0]["replies"], 1);
+        assert_eq!(thread[1]["id"], ids[1]);
+        assert_eq!(thread[1]["parent"]["id"], ids[0]);
+    }
+    let linked = json!({"entries":ids,"linked_posts":true});
+    let (status, cards) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home/entries",
+        Some(linked.clone()),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cards.as_array().unwrap().len(), 2);
+    let (status, viewport) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home/entries",
+        Some(json!({"entries":ids})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(viewport, json!([]));
+
+    toasty::sql::statement("INSERT INTO apub_remote_recipients(post_id,user_id) VALUES($1,$2)")
+        .bind(ids[1].as_str())
+        .bind(user.as_str())
+        .exec(&mut db)
+        .await?;
+    toasty::sql::statement("INSERT INTO apub_quote_originals(id,actor_id,content,published,updated_at,observed_audience,emojis,media) SELECT id,actor_id,content,published,updated_at,'followers','[]','[]' FROM apub_remote_posts WHERE id=$1")
+        .bind(ids[1].as_str()).exec(&mut db).await?;
+    let (status, first) = request(&app, "GET", Some(&user), &profile, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(first[0]["id"], ids[0]);
+    assert_eq!(
+        request(&app, "GET", Some(&user), &child, None).await?.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            Some(&user),
+            "/api/activitypub/reactions",
+            Some(json!({"post_id":ids[1]})),
+        )
+        .await?
+        .0,
+        StatusCode::NOT_FOUND,
+    );
+    let (_, thread) = request(&app, "GET", Some(&user), &root, None).await?;
+    assert_eq!(thread.as_array().unwrap().len(), 1);
+    assert_eq!(thread[0]["replies"], 0);
+    let (_, cards) = request(&app, "POST", Some(&user), "/api/home/entries", Some(linked)).await?;
+    assert_eq!(cards.as_array().unwrap().len(), 1);
+    assert_eq!(cards[0]["id"], ids[0]);
+    toasty::sql::statement("INSERT INTO apub_remote_posts(id,actor_id,content,visibility,published,updated_at,parent_id,origin_verified) SELECT $1 || '/reply/' || n,$1,'reply','public','2026-01-01',now(),$2,true FROM generate_series(1,26) n")
+        .bind(actor.as_str()).bind(ids[0].as_str()).exec(&mut db).await?;
+    let (status, thread) = request(&app, "GET", Some(&user), &root, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(thread.as_array().unwrap().len(), 27);
+    assert_eq!(thread[0]["replies"], 26);
+    let (status, linked_preview) = request(
+        &app,
+        "POST",
+        Some(&user),
+        "/api/home/entries",
+        Some(json!({"entries":[ids[0]],"linked_posts":true})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(linked_preview[0]["replies"], 26);
+
+    let (status, feed) = request(&app, "GET", Some(&user), "/api/home?timeline=home", None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(feed, json!([]));
+    toasty::sql::statement("INSERT INTO apub_follows(user_id,actor_id,direction,activity_id,accepted) VALUES($1,$2,'outgoing',$2,true)")
+        .bind(user.as_str()).bind(actor.as_str()).exec(&mut db).await?;
+    toasty::sql::statement(
+        "INSERT INTO apub_remote_recipients(post_id,user_id) VALUES($1,$2),($3,$2)",
+    )
+    .bind(ids[0].as_str())
+    .bind(user.as_str())
+    .bind(format!("{actor}/reply/1"))
+    .exec(&mut db)
+    .await?;
+    let (_, thread) = request(&app, "GET", Some(&user), &root, None).await?;
+    assert_eq!(thread[0]["replies"], 26);
+    let (status, feed) = request(
+        &app,
+        "GET",
+        Some(&user),
+        "/api/home?timeline=home&limit=2",
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(feed.as_array().unwrap().len(), 2);
+    assert!(
+        feed.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != ids[1])
+    );
+    toasty::sql::statement("UPDATE apub_actors SET blocked=true WHERE id=$1")
+        .bind(actor.as_str())
+        .exec(&mut db)
+        .await?;
+    let (status, blocked) = request(&app, "GET", Some(&user), &profile, None).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(blocked, json!([]));
     Ok(())
 }

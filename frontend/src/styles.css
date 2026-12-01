@@ -31,6 +31,25 @@ body {
   margin: 0;
 }
 
+/*
+ * OS の「視差効果を減らす」設定を尊重する。CSS のアニメーション／トランジションを
+ * 実質的に停止し、CSS 由来のスクロールも即時にする。JS の smooth スクロールは
+ * MessageList 側で matchMedia を見て切り替える。
+ *
+ * 下の .animate-bubble-fade-out / .animate-bubble-pop の 0.3s は class セレクタの方が
+ * 詳細度が高いため維持される（短時間の気づき用フェードは残す既存の方針）。
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 @theme inline {
   --font-heading: var(--font-sans);
   --font-sans: "Geist Variable", sans-serif;
@@ -71,6 +90,21 @@ body {
   --color-brand-foreground: var(--brand-foreground);
   --color-brand-muted: var(--brand-muted);
   --color-brand-muted-foreground: var(--brand-muted-foreground);
+  --color-highlight: var(--highlight);
+  --color-highlight-foreground: var(--highlight-foreground);
+  --color-mention: var(--mention);
+  --color-message-target: var(--message-target);
+  --color-success: var(--success);
+  --color-success-hover: var(--success-hover);
+  --color-success-solid: var(--success-solid);
+  --color-success-solid-hover: var(--success-solid-hover);
+  --color-success-solid-foreground: var(--success-solid-foreground);
+  --color-warning: var(--warning);
+  --color-warning-strong: var(--warning-strong);
+  --color-destructive-foreground: #ffffff;
+  --text-3xs: 0.5625rem;
+  --text-2xs: 0.625rem;
+  --text-micro: 0.6875rem;
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -104,9 +138,26 @@ body {
   --brand-foreground: #ffffff;
   --brand-muted: #fff6cc;
   --brand-muted-foreground: #000000;
+  /* 検索語の強調（<mark>）。メンションの brand-muted より濃く、本文の文字と 4.5:1 以上。 */
+  --highlight: #ffe680;
+  --highlight-foreground: #000000;
+  /* メンションを含むメッセージ行の背景と左端のアクセント。 */
+  --mention: #f0b232;
+  /* メッセージリンクなどで開いた行の強調（背景と左端のアクセント）。 */
+  --message-target: #3b82f6;
+  /* 通話状態・検証状態など、成功と警告を表す状態色。 */
+  --success: #059669;
+  --success-hover: #047857;
+  /* 白文字でも 4.5:1 以上になる塗り用の背景と前景。 */
+  --success-solid: #047857;
+  --success-solid-hover: #065f46;
+  --success-solid-foreground: #ffffff;
+  --warning: #d97706;
+  --warning-strong: #92400e;
   --border: #e5e5e5;
   --input: #d4d4d4;
-  --ring: #737373;
+  /* focus-visible:ring-ring/50 で 50% 透過されるため、白背景でも 3:1 を超えるよう暗くする。 */
+  --ring: #1f1f1f;
   --chart-1: #ffd600;
   --chart-2: #d9d9d9;
   --chart-3: #a3a3a3;
@@ -145,6 +196,18 @@ body {
   --brand-foreground: #000000;
   --brand-muted: #303030;
   --brand-muted-foreground: #e5e5e5;
+  --highlight: #5c4a00;
+  --highlight-foreground: #ffffff;
+  --mention: #f0b232;
+  --message-target: #6ea8ff;
+  --success: #34d399;
+  --success-hover: #10b981;
+  /* 明るい背景には濃い前景を組み合わせる（コントラスト 7.6:1）。 */
+  --success-solid: #34d399;
+  --success-solid-hover: #10b981;
+  --success-solid-foreground: #052e2b;
+  --warning: #fbbf24;
+  --warning-strong: #fcd34d;
   --border: #454545;
   --input: #575757;
   --ring: #bdbdbd;
@@ -312,13 +375,16 @@ body {
 .mfm-blur:focus {
   filter: none;
 }
-.mfm-custom-emoji {
-  display: inline-block;
-  height: 1.5em;
-  width: auto;
-  max-width: 8em;
-  object-fit: contain;
-  vertical-align: middle;
+@layer components {
+  /* 呼び出し側のユーティリティ（幅・高さのカスタムプロパティ）が効くように components 層に置く。 */
+  .mfm-custom-emoji {
+    display: inline-block;
+    height: 1.5em;
+    width: auto;
+    max-width: 8em;
+    object-fit: contain;
+    vertical-align: middle;
+  }
 }
 .mfm-math-block {
   display: block;
@@ -491,6 +557,74 @@ body {
   .animate-bubble-fade-out,
   .animate-bubble-pop {
     animation-duration: 0.3s !important;
+  }
+}
+
+/*
+ * メッセージリンクなどで開いた行の強調。全体で 2.5 秒。
+ *   0〜0.5 秒   : 3 回点滅する（点灯 83ms・消灯 83ms を 3 回）
+ *   0.5〜2.0 秒 : 点灯を保つ（1.5 秒）
+ *   2.0〜2.5 秒 : フェードアウトする（0.5 秒）
+ * 2.5 秒は messageTarget.ts の MESSAGE_TARGET_FLASH_MS と同じ値にする。
+ */
+@keyframes message-target-flash {
+  0%,
+  3.33% {
+    opacity: 1;
+  }
+  3.34%,
+  6.66% {
+    opacity: 0;
+  }
+  6.67%,
+  10% {
+    opacity: 1;
+  }
+  10.01%,
+  13.32% {
+    opacity: 0;
+  }
+  13.33%,
+  16.66% {
+    opacity: 1;
+  }
+  16.67%,
+  19.99% {
+    opacity: 0;
+  }
+  20%,
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* 視覚効果を減らす設定では点滅しない。2.0 秒点灯して、0.5 秒でフェードアウトする。 */
+@keyframes message-target-steady {
+  0%,
+  80% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.animate-message-target {
+  animation: message-target-flash 2500ms linear forwards;
+  pointer-events: none;
+}
+
+/*
+ * 上の `prefers-reduced-motion` の全体設定は、アニメーションをほぼ 0 秒にして強調を見えなくする。
+ * `!important` どうしでは詳細度の高いクラスが勝つので、ここで点滅だけを外して時間を保つ。
+ */
+@media (prefers-reduced-motion: reduce) {
+  .animate-message-target {
+    animation-name: message-target-steady !important;
+    animation-duration: 2500ms !important;
   }
 }
 

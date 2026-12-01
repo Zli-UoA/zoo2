@@ -4,13 +4,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
+fun encryptedChannelHistoryKey(config: Config): String =
+    "zoo-e2ee:encrypted-channels:v1:${config.apiBaseUrl}:${config.userId}"
+
 /** サーバーが暗号化設定を格下げしても、作成時の指定と観測済みの設定をアカウントごとに保持する。 */
 internal class EncryptedChannelHistory(private val platform: Platform, config: Config) {
-    private val key = "zoo-e2ee:encrypted-channels:v1:${config.apiBaseUrl}:${config.userId}"
+    private val key = encryptedChannelHistoryKey(config)
     private val mutex = Mutex()
     private val known = mutableSetOf<String>()
     private var persisted = emptySet<String>()
-    private var loaded = false
+    /** 保存した記録を読み終えたか。 */
+    var loaded = false
+        private set
 
     fun observe(id: String) { known += id }
     fun contains(id: String): Boolean = id in known

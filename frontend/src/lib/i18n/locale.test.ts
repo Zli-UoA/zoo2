@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { LOCALES, localeInitScript, matchLocale, readBrowserLocale, resolveLocale } from "./locale";
 import { createI18n, resources } from "./index";
+import { englishCopyKeys, koKpPolicyViolations, translationVariables } from "./translation-policy";
 
 function flatten(value: object, prefix = ""): Record<string, string> {
   return Object.fromEntries(
@@ -65,38 +66,65 @@ describe("translations", () => {
     expect(Object.keys(target).sort()).toEqual(Object.keys(source).sort());
     for (const [key, value] of Object.entries(target)) {
       expect(value.trim(), key).not.toBe("");
-      expect(value.match(/{{\w+}}/g) ?? [], key).toEqual(source[key].match(/{{\w+}}/g) ?? []);
+      const variables = translationVariables(value);
+      expect(variables, key).not.toBeNull();
+      expect(variables, key).toEqual(translationVariables(source[key]));
     }
   });
-
-  const languageIndependentKeys = new Set([
-    "onboarding.progress", // The step counter is an interpolation-only numeric layout.
-    "channels.descriptionCounter",
-    "auth.errorWithCode",
-    "reactions.chip",
-    "reactions.kitchen",
-    "bubbleChat.title",
-    "home.title", // The navigation name is explicitly Home in Japanese too.
-    "reactions.tabKitchen",
-    "webhooks.url",
-    "dms.moreNames",
-    "appConsole.events.websocket", // Protocol and Slack field names stay untranslated.
-    "appConsole.events.requestUrl",
-    "messages.typingSeparator", // Korean also separates names with a comma and a space.
-    "e2ee.deviceName.withOs", // Korean also writes the OS in half-width parentheses.
-  ]);
 
   it.each(LOCALES.filter((locale) => locale !== "en"))(
     "does not leave English UI copy in %s translations",
     (locale) => {
       const english = flatten(resources.en.translation);
-      const copiedKeys = Object.entries(flatten(resources[locale].translation))
-        // Product names and interpolation-only layouts intentionally stay the same.
-        .filter(([key, value]) => value === english[key] && !languageIndependentKeys.has(key))
-        .map(([key]) => key);
+      const copiedKeys = englishCopyKeys(english, flatten(resources[locale].translation));
       expect(copiedKeys).toEqual([]);
     },
   );
+
+  it("enforces North Korean Munhwaŏ orthography, IT terminology, and particles in ko-KP", () => {
+    expect(koKpPolicyViolations(flatten(resources["ko-KP"].translation))).toEqual([]);
+    expect(
+      koKpPolicyViolations({
+        leakTerm: "서버에서 파일을 삭제하세요",
+        compoundLeak: "알림연동 로봇",
+        badParticle: "암호화된 통로과 통보문는 통로이 통보문가 마이크을 씁니다",
+        spacedSu: "폐기가 되었을 수 있습니다",
+        openAbilitySu: "화면을 열 수 없습니다",
+        leaveAbilitySu: "통로를 떠날 수 있습니다",
+        particleSu: "문제일 수도 있으므로 확인하십시오",
+        okCount: "미리보기의 크기, 첨부화일 수 제한",
+        okColumnCount: "열 수 설정",
+        okDayCount: "날 수 계산",
+        okReverse: "알파벳 역순 (Z → A)",
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('leakTerm: "서버"'),
+        expect.stringContaining('leakTerm: "파일"'),
+        expect.stringContaining('leakTerm: "하세요"'),
+        expect.stringContaining('compoundLeak: "연동"'),
+        expect.stringContaining('compoundLeak: "로봇"'),
+        expect.stringContaining('badParticle: wrong particle "통로과"'),
+        expect.stringContaining('badParticle: wrong particle "통보문는"'),
+        expect.stringContaining('badParticle: wrong particle "통로이"'),
+        expect.stringContaining('badParticle: wrong particle "통보문가"'),
+        expect.stringContaining('badParticle: "마이크"'),
+        expect.stringContaining('spacedSu: "폐"'),
+        expect.stringContaining('spacedSu: "되었을 수"'),
+        expect.stringContaining('openAbilitySu: "열 수"'),
+        expect.stringContaining('leaveAbilitySu: "떠날 수"'),
+        expect.stringContaining('particleSu: "문제일 수도"'),
+      ]),
+    );
+    expect(
+      koKpPolicyViolations({
+        okCount: "미리보기의 크기, 화일 수 및 첨부화일 수 제한",
+        okPublicPostCount: "공개글 수 제한",
+        okColumnCount: "열 수 설정과 줄 수 표시, 날 수 계산",
+        okReverse: "알파벳 역순 (Z → A)",
+      }),
+    ).toEqual([]);
+  });
 
   it("handles English plurals and interpolation", () => {
     const t = createI18n("en").t;

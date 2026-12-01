@@ -1,0 +1,338 @@
+package zoo
+
+import io.ktor.http.*
+import androidx.compose.runtime.mutableStateMapOf
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlin.time.Duration.Companion.minutes
+
+fun publicUrl(raw: String): Url? =
+    try {
+        Url(raw)
+            .takeIf { raw.startsWith("http://", true) || raw.startsWith("https://", true) }
+            ?.takeIf {
+                raw.length <= 4096 &&
+                    it.protocol.name in listOf("http", "https") &&
+                    it.host.isNotEmpty() &&
+                    it.user == null &&
+                    it.password == null
+            }
+            ?.let { url ->
+                if (url.encodedPath.isEmpty()) URLBuilder(url).apply { encodedPath = "/" }.build()
+                else url
+            }
+    } catch (_: Exception) {
+        null
+    }
+
+fun publicUrlString(raw: String): String? = publicUrl(raw)?.toString()
+
+/** [publicUrl] が受け付ける長さ。これより長い行き先は調べない。 */
+private const val LINK_DESTINATION_LIMIT = 4096
+
+/**
+ * 本文の URL を、書いた順に返す。`[文字](URL)` は行き先だけ（文字に書いた URL は行き先ではない）で、行き先は
+ * 本文のリンクと同じ規則（[linkDestinationEnd]）で切る。`?[文字](URL)` の URL は含めない。文字には、対になった
+ * 角括弧を含められる（装飾の `$[…]` など）。
+ */
+private fun writtenUrls(text: String): List<String> {
+    val urls = mutableListOf<String>()
+    fun addBare(part: String) {
+        var from = 0
+        while (true) {
+            val at = part.indexOf("http", from).takeIf { it >= 0 } ?: break
+            val url = leadingUrl(part, at)
+            if (url != null) urls.add(url)
+            // URL の中に書いた URL は数えない。
+            from = at + (url?.length ?: "http".length)
+        }
+    }
+    val open = mutableListOf<Int>()
+    var copied = 0
+    var at = 0
+    while (at < text.length) {
+        when (text[at]) {
+            '[' -> open.add(at)
+            '\n' -> open.clear()
+            ']' -> {
+                val start = if (open.isEmpty()) null else open.removeAt(open.lastIndex)
+                if (start != null && text.startsWith("](", at)) {
+                    var left = LINK_DESTINATION_LIMIT
+                    val end = linkDestinationEnd(text, at + 2) { left-- > 0 }
+                    if (end != null) {
+                        val silent = start > copied && text[start - 1] == '?'
+                        addBare(text.substring(copied, if (silent) start - 1 else start))
+                        if (!silent) urls.add(text.substring(at + 2, end))
+                        copied = end + 1
+                        at = end
+                        open.clear()
+                    }
+                }
+            }
+        }
+        at++
+    }
+    addBare(text.substring(copied))
+    return urls
+}
+
+/** Only visible links create cards: code, plain and MFM silent links stay private. */
+fun previewUrls(content: String, excludeUrl: String? = null): List<String> {
+    val visible =
+        content.replace(
+            Regex(
+                "```[\\s\\S]*?```|`[^`\\n]*`|<plain>[\\s\\S]*?</plain>|\\?\\[[^]\\n]*]\\([^\\s)]+\\)"
+            ),
+            " ",
+        )
+    return writtenUrls(visible)
+        .asSequence()
+        .mapNotNull { publicUrl(it)?.toString() }
+        .distinct()
+        .filter { it != publicUrl(excludeUrl.orEmpty())?.toString() }
+        .take(3)
+        .toList()
+}
+
+fun proxyImageUrl(endpoint: String, image: String): String? {
+    if (publicUrl(image) == null) return null
+    val relative = endpoint.startsWith('/') && !endpoint.startsWith("//")
+    val target =
+        publicUrl(if (relative) "https://same-origin.invalid$endpoint" else endpoint) ?: return null
+    if (target.protocol.name != "https" && target.host !in listOf("localhost", "127.0.0.1"))
+        return null
+    val builder =
+        URLBuilder(target).apply {
+            parameters["url"] = image
+            parameters.remove("preview")
+            parameters.remove("static")
+        }
+    return if (relative) builder.buildString().removePrefix("https://same-origin.invalid")
+    else builder.buildString()
+}
+
+data class PreviewPlayer(val url: String, val width: Int?, val height: Int?)
+
+enum class PreviewPlayerProvider(internal val path: Regex) {
+    YouTube(Regex("/embed/[A-Za-z0-9_-]{11}/?")),
+    Vimeo(Regex("/video/[0-9]{1,20}/?")),
+}
+
+data class TrustedPreviewPlayerUrl(val url: String, val provider: PreviewPlayerProvider)
+
+fun trustedPlayerUrl(raw: String): TrustedPreviewPlayerUrl? {
+    val url = publicUrl(raw)?.takeIf { it.protocol == URLProtocol.HTTPS && it.port == 443 } ?: return null
+    val provider = when (url.host.lowercase()) {
+        "www.youtube.com", "www.youtube-nocookie.com" -> PreviewPlayerProvider.YouTube
+        "player.vimeo.com" -> PreviewPlayerProvider.Vimeo
+        else -> return null
+    }
+    if (!provider.path.matches(url.encodedPath)) return null
+    return TrustedPreviewPlayerUrl(url.toString(), provider)
+}
+
+private fun Row.previewPlayer(): PreviewPlayer? {
+    val url = trustedPlayerUrl(text("url"))?.url ?: return null
+    fun dimension(key: String) = text(key).toIntOrNull()?.takeIf { it in 1..4096 }
+    return PreviewPlayer(url, dimension("width"), dimension("height"))
+}
+
+data class PreviewData(
+    val title: String,
+    val description: String,
+    val image: String,
+    val icon: String,
+    val site: String,
+    val player: PreviewPlayer? = null,
+)
+
+fun parsePreview(data: Row, url: String) =
+    PreviewData(
+        data.text("title").trim().ifEmpty { Url(url).host }.take(300),
+        data.text("description").take(1000),
+        data.text("thumbnail").takeIf { it.length <= 4096 }.orEmpty(),
+        data.text("icon").takeIf { it.length <= 4096 }.orEmpty(),
+        data.text("sitename").trim().ifEmpty { Url(url).host }.take(300),
+        (data["player"] as? JsonObject)?.previewPlayer(),
+    )
+
+class PreviewLoader(private val app: Session, private val clock: TimeSource = TimeSource.Monotonic) {
+    private val cache = mutableStateMapOf<String, PreviewData>()
+    private val order = linkedSetOf<String>()
+    private val uncheckedPlayers = mutableSetOf<String>()
+    private val emptyResults = linkedMapOf<String, TimeMark>()
+
+    fun cached(url: String): PreviewData? = cache[url]
+
+    private fun store(url: String, data: PreviewData, playerChecked: Boolean = true) {
+        order.remove(url)
+        order.add(url)
+        cache[url] = data
+        if (playerChecked) uncheckedPlayers.remove(url) else uncheckedPlayers.add(url)
+        while (order.size > 256) {
+            val oldest = order.first()
+            order.remove(oldest)
+            cache.remove(oldest)
+            uncheckedPlayers.remove(oldest)
+        }
+    }
+
+    private data class Work(val request: Deferred<PreviewData?>, var users: Int = 0)
+
+    private val pending = mutableMapOf<String, Work>()
+    val summalyEndpoint = runtimeEndpoint("/summaly-endpoint", app.config.summalyUrl)
+    val mediaProxyEndpoint = runtimeEndpoint("/media-proxy-endpoint", app.config.mediaProxyUrl)
+    val endpoints =
+        summalyEndpoint.combine(mediaProxyEndpoint) { summaly, media -> summaly to media }
+            .stateIn(
+                app.scope,
+                SharingStarted.WhileSubscribed(0),
+                app.config.summalyUrl to app.config.mediaProxyUrl,
+            )
+
+    private fun runtimeEndpoint(path: String, fallback: String): StateFlow<String> {
+        var resolved: String? = null
+        return flow {
+            resolved?.let {
+                emit(it)
+                return@flow
+            }
+            var wait = 2000L
+            while (currentCoroutineContext().isActive) {
+                if (!app.env.online || !app.env.visible) {
+                    delay(wait)
+                    continue
+                }
+                val configured = try {
+                    val value = json.parseToJsonElement(
+                        app.platform.invoke(
+                            "publicGet",
+                            obj("url" to endpoint(app.config.assetsBaseUrl, path)).toString(),
+                        )
+                    ).jsonObject
+                    if (value.text("contentType").startsWith("text/plain"))
+                        value.text("body").trim()
+                    else ""
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    delay(wait)
+                    wait = (wait * 2).coerceAtMost(30000)
+                    continue
+                }
+                val value = configured.ifEmpty { fallback }
+                resolved = value
+                emit(value)
+                break
+            }
+        }.stateIn(app.scope, SharingStarted.WhileSubscribed(0), fallback)
+    }
+
+    suspend fun restore(service: String, url: String): PreviewData? {
+        val restored = load("", url) ?: return null
+        return if (service.isBlank()) restored else load(service, url)
+    }
+
+    suspend fun load(service: String, url: String): PreviewData? {
+        val target = publicUrl(url) ?: return null
+        val normalizedUrl = target.toString()
+        val existing = cached(normalizedUrl)
+        if (existing != null && normalizedUrl !in uncheckedPlayers) return existing
+        val key = "$service\n$normalizedUrl"
+        if (emptyResults[key]?.elapsedNow()?.let { it < 5.minutes } == true) return existing
+        val work = pending.getOrPut(key) {
+            Work(app.scope.async {
+                val saved = try {
+                    if (existing == null) app.platform.readLinkPreview(normalizedUrl)?.let {
+                        json.parseToJsonElement(it).jsonObject
+                    } else null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                val previous = existing ?: saved?.let { parsePreview(it, normalizedUrl) }
+                    ?.takeIf { it.hasContentFor(target) }
+                if (existing == null && previous != null) {
+                    // A legacy record still supplies the visible card during the metadata refresh.
+                    val playerChecked = saved != null && "player" in saved
+                    if (cached(normalizedUrl) == null) store(normalizedUrl, previous, playerChecked)
+                    if (playerChecked) return@async previous
+                }
+                if (service.isBlank() || !app.env.online || !app.env.visible) return@async previous
+                val endpoint = publicUrl(
+                    if (service.startsWith('/') && !service.startsWith("//"))
+                        endpoint(app.config.assetsBaseUrl, service)
+                    else service
+                ) ?: return@async previous
+                if (endpoint.protocol.name != "https" && endpoint.host !in listOf("localhost", "127.0.0.1"))
+                    return@async previous
+                val path = URLBuilder(endpoint).apply { parameters["url"] = normalizedUrl }.buildString()
+                repeat(3) { attempt ->
+                    try {
+                        val response = json.parseToJsonElement(
+                            app.platform.invoke("publicGet", obj("url" to path).toString())
+                        ).jsonObject
+                        val body = response.text("body")
+                        val fresh = parsePreview(json.parseToJsonElement(body).jsonObject, normalizedUrl)
+                        val preview = if (previous != null && !fresh.copy(player = null).hasContentFor(target)) {
+                            previous.copy(player = fresh.player)
+                        } else fresh.takeIf { it.hasContentFor(target) }
+                        if (preview == null) {
+                            emptyResults.remove(key)
+                            emptyResults[key] = clock.markNow()
+                            if (emptyResults.size > 256) emptyResults.remove(emptyResults.keys.first())
+                            return@async null
+                        }
+                        emptyResults.remove(key)
+                        store(normalizedUrl, preview)
+                        try {
+                            app.platform.writeLinkPreview(
+                                normalizedUrl,
+                                obj(
+                                    "title" to preview.title, "description" to preview.description,
+                                    "thumbnail" to preview.image, "icon" to preview.icon, "sitename" to preview.site,
+                                    "player" to preview.player?.let {
+                                        obj("url" to it.url, "width" to it.width, "height" to it.height)
+                                    },
+                                ).toString(),
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            // Keep the in-memory preview if the device cannot write it.
+                        }
+                        return@async preview
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        if (attempt < 2) delay(250L * (attempt + 1))
+                    }
+                }
+                if (previous != null) {
+                    emptyResults[key] = clock.markNow()
+                    if (emptyResults.size > 256) emptyResults.remove(emptyResults.keys.first())
+                }
+                previous
+            })
+        }
+        work.users++
+        return try {
+            work.request.await()
+        } finally {
+            work.users--
+            if (work.users == 0) {
+                if (!work.request.isCompleted) work.request.cancel()
+                if (pending[key] === work) pending.remove(key)
+            }
+        }
+    }
+}
+
+internal fun PreviewData.hasContentFor(url: Url): Boolean =
+    player != null || description.isNotBlank() || publicUrl(image) != null ||
+        (title.isNotBlank() && !title.equals(url.host, ignoreCase = true) &&
+            publicUrl(title)?.toString() != url.toString())

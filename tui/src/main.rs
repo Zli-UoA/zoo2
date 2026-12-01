@@ -70,7 +70,7 @@ async fn default_channels() -> Result<()> {
         bail!("使い方: zoo2-tui default-channels [--set [ID ...]]");
     }
     let config = Config::load()?;
-    let http = reqwest::Client::new();
+    let http = zoo2_client_core::http::client();
     let credentials = credentials(&config, &http).await?;
     let api = ApiClient::new(http, &config.api_base_url, credentials);
     let settings = if args.is_empty() {
@@ -103,7 +103,7 @@ async fn credentials(config: &Config, http: &reqwest::Client) -> Result<Credenti
 
 async fn run() -> Result<()> {
     let config = Config::load()?;
-    let http = reqwest::Client::new();
+    let http = zoo2_client_core::http::client();
     let credentials = match &config.auth {
         AuthConfig::Dev { user_id } => Credentials::Dev(user_id.clone()),
         AuthConfig::Oidc(oidc) => {
@@ -141,7 +141,7 @@ async fn run() -> Result<()> {
         )
     });
     let (crypto_task, e2ee) = match crypto {
-        Some((task, stores)) => {
+        Some((task, stores, events)) => {
             // 初回設定と解錠の再認証（#360）。dev モードではサーバーも再認証を確かめない。
             let oidc = match &config.auth {
                 AuthConfig::Oidc(oidc) => Some(oidc.clone()),
@@ -153,6 +153,7 @@ async fn run() -> Result<()> {
                     oidc,
                     stores,
                     crypto_root,
+                    events: Some(events),
                 }),
             )
         }
@@ -175,7 +176,7 @@ async fn run() -> Result<()> {
 async fn login() -> Result<()> {
     let config = Config::load()?;
     let oidc = oidc_config(&config)?;
-    let http = reqwest::Client::new();
+    let http = zoo2_client_core::http::client();
     let discovery = auth::discover(&http, &oidc.issuer).await?;
     let authorization = device::start(&http, &discovery, oidc).await?;
 
@@ -211,14 +212,15 @@ async fn login() -> Result<()> {
         .context("ログインはできましたが、zoo2 がトークンを受け付けませんでした")?;
     println!(
         "{} (@{}) としてログインしました。",
-        me.display_name, me.user_name
+        zoo2_client_core::text::sanitize_display(&me.display_name),
+        zoo2_client_core::text::sanitize_display(&me.user_name)
     );
     Ok(())
 }
 
 async fn logout() -> Result<()> {
     let config = Config::load()?;
-    let http = reqwest::Client::new();
+    let http = zoo2_client_core::http::client();
     // dev モードでも、run で作った暗号ストアと端末は消す。トークンの失効はない。
     if let AuthConfig::Dev { user_id } = &config.auth {
         let credentials = Credentials::Dev(user_id.clone());
@@ -270,6 +272,20 @@ async fn clear_encryption(
     let targets = e2ee::manager::open_for_logout(&root)?;
     if targets.is_empty() {
         return Ok(true);
+    }
+    // 終わっていない失効があれば、ログアウトの前に警告する（ログアウトすると進み具合が消える。#362）。
+    if targets.iter().any(|target| target.pending_revocation) {
+        println!("失効が終わっていません。");
+        println!(
+            "ログアウトすると、この端末に残した失効の進み具合が消えます。別の端末で SSSS を開け直して、失効をやり直す必要があります。"
+        );
+        print!("ログアウトしますか？ [y/N] ");
+        std::io::Write::flush(&mut std::io::stdout())?;
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            return Ok(false);
+        }
     }
     let pending: usize = targets.iter().map(|target| target.pending_backup).sum();
     if pending > 0 {

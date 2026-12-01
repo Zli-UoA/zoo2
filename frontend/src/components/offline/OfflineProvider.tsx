@@ -23,7 +23,9 @@ import {
   resolveOfflineNamespace,
 } from "../../lib/offline/identity";
 import { useOnlineStatus } from "../../lib/offline/online";
+// 最新ページの控えをログアウト時に書き直さないよう、名前空間の有効・無効を伝える。
 import { blockFeedCache, enableFeedCache } from "../../lib/offline/feedCache";
+import { clearChannelMeasurementCache } from "../chat/messages/messageScroll";
 import {
   OfflineContext,
   type OfflineContextValue,
@@ -128,6 +130,7 @@ export function OfflineProvider({
       ? "anonymous"
       : resolveOfflineNamespace({ devUserId: config.devUserId, currentUserId });
   const key = `${namespace}:${retryToken}`;
+
   useEffect(() => {
     enableFeedCache(namespace);
   }, [namespace]);
@@ -179,6 +182,7 @@ export function OfflineProvider({
     markOfflineDeletionPending(namespace);
     // 画面が残っていても、予約済みの控えの保存が、消した DB を作り直さないようにする。
     blockFeedCache(namespace);
+    clearChannelMeasurementCache();
     await removeOfflineDatabase(namespace);
     clearPendingOfflineDeletion();
   }, [config.devUserId, currentUserId, namespace]);

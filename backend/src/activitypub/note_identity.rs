@@ -7,7 +7,8 @@ pub(super) struct Proof {
 }
 impl Proof {
     pub(super) fn from_note(note: &Value, id: &str) -> Result<Self, AppError> {
-        let actor = string(note, "attributedTo")?;
+        let actor = inbox::object_id(&note["attributedTo"])
+            .ok_or_else(|| AppError::BadRequest("Missing or invalid attributedTo".into()))?;
         if note["id"] != id || note["type"] != "Note" || !same_origin(id, actor) {
             return Err(AppError::BadGateway(
                 "Canonical Note identity mismatch".into(),
@@ -48,7 +49,9 @@ where
     }
     let id = string(&activity["object"], "id")?;
     let actor = string(activity, "actor")?;
-    if !same_origin(id, actor) || activity["object"]["attributedTo"] != actor {
+    if !same_origin(id, actor)
+        || inbox::object_id(&activity["object"]["attributedTo"]) != Some(actor)
+    {
         return Err(AppError::BadRequest("Invalid note attribution".into()));
     }
     let mut db = state.db.clone();
@@ -91,15 +94,7 @@ pub(super) async fn reconcile(
         return Ok(verified);
     };
     if row["actor_id"] == actor {
-        if verified {
-            toasty::sql::statement(
-                "UPDATE apub_remote_posts SET origin_verified=true WHERE id=$1 AND actor_id=$2",
-            )
-            .bind(id)
-            .bind(actor)
-            .exec(tx)
-            .await?;
-        }
+        // The caller marks the version verified only when it saves the authenticated payload.
         return Ok(verified || row["origin_verified"] == true);
     }
     if row["origin_verified"] == true {

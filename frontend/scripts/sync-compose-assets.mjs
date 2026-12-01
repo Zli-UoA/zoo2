@@ -1,6 +1,15 @@
 import { readFile, writeFile, mkdir, cp } from "node:fs/promises";
 const names = [
+  "bold",
+  "italic",
+  "strikethrough",
+  "code",
+  "case-sensitive",
+  "mic",
+  "mic-off",
+  "volume-2",
   "square-pen",
+  "phone",
   "globe",
   "lock-keyhole",
   "network",
@@ -113,14 +122,4 @@ await cp(
   new URL("../node_modules/lucide-react/LICENSE", import.meta.url),
   new URL("Lucide-LICENSE.txt", dest),
 );
-await cp(
-  new URL("../src/lib/emoji/shortcodes.json", import.meta.url),
-  new URL("shortcodes.json", dest),
-);
-
-await cp(
-  new URL("../src/lib/emoji/emoji-kitchen.json", import.meta.url),
-  new URL("emoji-kitchen.json", dest),
-);
-
 await import("./sync-compose-brand.mjs");

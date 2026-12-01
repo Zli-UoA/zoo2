@@ -47,7 +47,45 @@ describe("formatClock", () => {
 
 describe("formatTime", () => {
   it("renders a HH:mm clock for a naive UTC timestamp", () => {
-    expect(formatTime("2026-01-02 03:04:05.000")).toMatch(/^\d{2}:\d{2}$/);
+    expect(formatTime("2026-01-02 03:04:05.000", "ja", new Date("2026-01-02T03:04:05Z"))).toMatch(
+      /^\d{2}:\d{2}$/,
+    );
+  });
+
+  it("shows the month and day across a local midnight in the same year", () => {
+    const value = new Date(2026, 9, 19, 23, 59).toISOString();
+    expect(formatTime(value, "ja", new Date(2026, 9, 20, 0, 1))).toBe("10/19 23:59");
+  });
+
+  it.each([new Date(2026, 2, 8), new Date(2026, 10, 1)])(
+    "compares calendar days across DST transitions on %s",
+    (now) => {
+      const late = new Date(now);
+      late.setHours(23, 30);
+      expect(formatTime(late.toISOString(), "en", now)).toBe("23:30");
+      const tomorrow = new Date(now);
+      tomorrow.setDate(now.getDate() + 1);
+      expect(formatTime(late.toISOString(), "en", tomorrow)).toBe(
+        now.getMonth() === 2 ? "03/08 23:30" : "11/01 23:30",
+      );
+    },
+  );
+
+  it("pads a three-digit local year", () => {
+    const post = new Date(999, 9, 19, 19, 18);
+    expect(formatTime(post.toISOString(), "ja", new Date(2026, 9, 19))).toBe("0999/10/19 19:18");
+  });
+
+  it("keeps an invalid timestamp readable", () => {
+    expect(formatTime("invalid")).toBe("invalid");
+  });
+
+  it("uses the local year boundary for past and future messages", () => {
+    const endOfYear = new Date(2026, 11, 31, 23, 59);
+    const newYear = new Date(2027, 0, 1, 0, 1);
+    expect(formatTime(endOfYear.toISOString(), "ja", newYear)).toBe("2026/12/31 23:59");
+    expect(formatTime(newYear.toISOString(), "en", endOfYear)).toBe("2027/01/01 00:01");
+    expect(formatTime(new Date(2027, 0, 2, 3, 4).toISOString(), "en", newYear)).toBe("01/02 03:04");
   });
 });
 

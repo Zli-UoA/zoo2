@@ -1,0 +1,111 @@
+package zoo.android
+
+import android.content.ClipData
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import kotlin.test.*
+import kotlinx.serialization.json.JsonArray
+import zoo.obj
+import zoo.shapeCacheKey
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [26, 28, 35])
+class IncomingShareTest {
+    private val app: Context get() = RuntimeEnvironment.getApplication()
+    private val readable = Uri.parse("content://photos.example/photo/1")
+    private val second = Uri.parse("content://photos.example/photo/2")
+    private val recipient get() = object : ContextWrapper(app) {
+        override fun checkUriPermission(uri: Uri, pid: Int, uid: Int, modeFlags: Int): Int =
+            if (uri == readable || uri == second) PackageManager.PERMISSION_GRANTED else PackageManager.PERMISSION_DENIED
+    }
+
+    @Test fun acceptsTextAndKeepsClipOrderWithoutRepeatingImages() {
+        val text = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_TEXT, "集合は北口です")
+        val incoming = assertNotNull(recipient.incomingShare(text))
+        assertEquals("集合は北口です", incoming.text)
+        assertTrue(incoming.images.isEmpty())
+        val clip = ClipData.newRawUri("写真", second).apply {
+            addItem(ClipData.Item(readable))
+            addItem(ClipData.Item(second))
+        }
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply { clipData = clip }
+        assertEquals(listOf(second, readable), recipient.incomingShare(intent)?.images)
+    }
+
+    @Test fun refusesUnreadableAndPrivateContent() {
+        for (uri in listOf(Uri.parse("file:///private.jpg"), Uri.parse("content://photos.example/unreadable"),
+            Uri.parse("content://${app.packageName}.files/private"))) {
+            assertNull(recipient.incomingShare(Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uri)))
+        }
+    }
+
+    @Test fun readsShareDestinationsOnlyFromTheSavedAccountCache() {
+        val account = ShareAccount("https://zoo.example", "me")
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val cache = AccountCache(accountCacheDirectory(app, account.server, account.userId))
+        fun channel(id: String, name: String, dm: Boolean = false) =
+            obj("id" to id, "channel_name" to name, "is_dm" to dm)
+        fun member(channelId: String, userId: String = account.userId) =
+            obj("channel_id" to channelId, "user_id" to userId)
+        fun save(name: String, vararg rows: zoo.Row) =
+            cache.write(shapeCacheKey(config, name), JsonArray(rows.toList()).toString())
+
+        save("channels", channel("dev", "開発"), channel("dm", "DM", dm = true), channel("unjoined", "未参加"),
+            obj("id" to "archived", "channel_name" to "アーカイブ済み", "archive_at" to "2026-11-01"))
+        save("channel_users", member("dev"), member("dm"), member("dm", "peer"), member("archived"))
+        save("users", obj("id" to "peer", "display_name" to "はる", "user_name" to "haru"))
+
+        val destinations = app.cachedShareDestinations(account, "ja").flatMap { it.channels }
+        assertEquals(listOf("dev", "dm"), destinations.map { it.id })
+        assertEquals("@haru", destinations.last().handle)
+        assertTrue(destinations.last().direct)
+        assertTrue(app.cachedShareDestinations(account.copy(userId = "other"), "ja").all { it.channels.isEmpty() })
+        assertTrue(app.cachedShareDestinations(account.copy(server = "https://other.example"), "ja").all { it.channels.isEmpty() })
+        cache.clear()
+        assertTrue(app.cachedShareDestinations(account, "ja").all { it.channels.isEmpty() })
+    }
+
+    @Config(sdk = [26])
+    @Test fun shareDestinationsRecoverFromAnInterruptedCacheWrite() {
+        val account = ShareAccount("https://zoo.example", "me")
+        val config = zoo.Config(account.server, "/api/shapes", account.userId, false)
+        val directory = accountCacheDirectory(app, account.server, account.userId)
+        val cache = AccountCache(directory)
+        cache.write(shapeCacheKey(config, "channels"), JsonArray(listOf(
+            obj("id" to "dev", "channel_name" to "開発"),
+        )).toString())
+        val channelFile = directory.listFiles()!!.single()
+        assertTrue(channelFile.renameTo(java.io.File(channelFile.path + ".bak")))
+        channelFile.writeText("[")
+        cache.write(shapeCacheKey(config, "channel_users"), JsonArray(listOf(
+            obj("channel_id" to "dev", "user_id" to account.userId),
+        )).toString())
+
+        assertEquals(listOf("dev"), app.cachedShareDestinations(account, "ja").flatMap { it.channels }.map { it.id })
+    }
+
+    @Config(sdk = [26, 28])
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun olderAndroidDecodesASharedPreviewWithinTheThumbnailBudget() {
+        val file = java.io.File.createTempFile("share", ".png", app.cacheDir)
+        try {
+            val image = Bitmap.createBitmap(512, 128, Bitmap.Config.ARGB_8888)
+            file.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            image.recycle()
+            val preview = assertNotNull(app.contentResolver.shareThumbnail(Uri.fromFile(file)))
+            assertTrue(preview.width in 1..144)
+            assertEquals(preview.width / 4, preview.height)
+            preview.recycle()
+        } finally { file.delete() }
+    }
+}

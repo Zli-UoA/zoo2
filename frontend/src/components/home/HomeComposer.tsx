@@ -1,3 +1,4 @@
+import { ComposerEmojiButton } from "../chat/messages/ComposerEmojiButton";
 import {
   loadHomePostSettings,
   saveHomePostSettings,
@@ -6,7 +7,15 @@ import {
 } from "../../lib/homePreferences";
 import { ActivityPubText, ActivityPubContent, type CustomEmoji } from "./ActivityPubEmoji";
 import { flushSync } from "react-dom";
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { cn } from "cn";
+import {
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type CSSProperties,
+  type Ref,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   ImagePlusIcon,
@@ -21,6 +30,9 @@ import {
   LoaderCircleIcon,
   XIcon,
 } from "lucide-react";
+import { canPostInChannel } from "../../hooks/channelPermissions";
+import { useCurrentUser } from "../../hooks/useCurrentUser";
+import { useMunhwaoInputFilter } from "../../hooks/useMunhwaoInputFilter";
 import { useActiveChannels, useMyChannelMemberships } from "../../hooks/useRealtime";
 import { useVisualViewport } from "../layout/useVisualViewport";
 import { useMediaQuery } from "../layout/useMediaQuery";
@@ -39,10 +51,22 @@ import {
 
 import { attachmentFilesFromClipboard, resolveAttachmentContentType } from "../../lib/attachments";
 import { useCollections } from "../../lib/electric/collections-context";
-import { createConfiguredApiClient } from "../../lib/api/client";
+import { ApiError, createConfiguredApiClient } from "../../lib/api/client";
+
+// バックエンドの `apps::events::posting` が、投稿権限のないチャンネルへ返す 403 の `code` と本文。
+// `code` を優先し、`code` のない応答（コードを返す前のサーバー）だけ、本文で判定する。
+const POSTING_RESTRICTED_CODE = "POSTING_RESTRICTED";
+const POSTING_FORBIDDEN_MESSAGE = "Only channel managers may post here";
+
+function isPostingForbidden(body: unknown): boolean {
+  const { code, error } = (body ?? {}) as { code?: unknown; error?: unknown };
+  if (typeof code === "string") return code === POSTING_RESTRICTED_CODE;
+  return typeof error === "string" && error.includes(POSTING_FORBIDDEN_MESSAGE);
+}
 
 export interface HomePostInput {
   image_ids?: string[];
+  image_descriptions?: Record<string, string>;
   sensitive?: boolean;
   sensitive_image_ids?: string[];
   content: string;
@@ -86,7 +110,7 @@ export function HomeComposer({
       .catch(() => {});
   };
   const [images, setImages] = useState<
-    { file: File; preview: string; id?: string; is_sensitive?: boolean }[]
+    { file: File; preview: string; id?: string; description?: string; is_sensitive?: boolean }[]
   >([]);
   const imagesRef = useRef(images);
   imagesRef.current = images;
@@ -189,6 +213,25 @@ export function HomeComposer({
     visibility !== "followers" && availableChannels.some((channel) => channel.id === channelId)
       ? channelId
       : "";
+  // 投稿権限のないチャンネル（`posting_policy=managers`）には、閲覧はできても書き込めない。
+  // 返信は返信先のチャンネル、新規投稿は選んだチャンネルが対象。
+  const { currentUserId, isAdmin, isLoading: currentUserLoading } = useCurrentUser();
+  const targetChannelId = replyTo ? (replyTo.channel_id ?? null) : selectedChannelId || null;
+  const targetChannel = targetChannelId
+    ? (channelsQuery.data ?? []).find((channel) => channel.id === targetChannelId)
+    : undefined;
+  // 現在のユーザー（管理者か）が確定するまでは止めない。チャンネルに参加していない人の返信は、
+  // サーバーが Home だけの返信として受け付ける（チャンネルの投稿権限は通らない）ので、止めない。
+  // 新規投稿の送り先は、参加中のチャンネルから選ぶ。
+  const postingForbidden =
+    !currentUserLoading &&
+    !!targetChannel &&
+    joinedChannelIds.has(targetChannel.id) &&
+    !canPostInChannel({
+      postingPolicy: targetChannel.posting_policy,
+      isAdmin,
+      isCreator: !!currentUserId && targetChannel.created_user_id === currentUserId,
+    });
   const channelSelectionPending =
     channelId !== "" &&
     visibility !== "followers" &&
@@ -203,9 +246,22 @@ export function HomeComposer({
     setChannelId("");
   }, [channelId, visibility, selectedChannelId, channelSelectionPending, settingsKey]);
   const [sending, setSending] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<false | "send" | "forbidden">(false);
   const inFlight = useRef(false);
+  const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const { filterInput, finalizeText, resetBypassed } = useMunhwaoInputFilter(inputRef, {
+    maxLength: 1000,
+    onRestore: setContent,
+  });
+  const updateContent = (element: HTMLTextAreaElement, isComposing: boolean, finalize = false) => {
+    if (isComposing) {
+      setContent(element.value);
+      return;
+    }
+    const filtered = filterInput(element.value, element.selectionStart, { finalize });
+    setContent(filtered.value);
+  };
   const federated = federationEnabled && replyTo?.apub !== false && federatePreference;
   const length = Array.from(content).length;
   const AudienceIcon =
@@ -221,12 +277,18 @@ export function HomeComposer({
   const submit = async () => {
     if (
       channelSelectionPending ||
+      postingForbidden ||
       inFlight.current ||
       uploadLock.current ||
       (!content.trim() && !images.length) ||
       length > 1000
     )
       return;
+    const finalizedContent = finalizeText(content);
+    if (finalizedContent !== content && Array.from(finalizedContent).length > 1000) {
+      setContent(finalizedContent);
+      return;
+    }
     inFlight.current = true;
     setSending(true);
     setFailed(false);
@@ -237,10 +299,15 @@ export function HomeComposer({
         channel_id: selectedChannelId || null,
       };
       await onPost({
-        content,
+        content: finalizedContent,
         ...(images.length
           ? {
               image_ids: images.map((image) => image.id!),
+              image_descriptions: Object.fromEntries(
+                images.flatMap((image) =>
+                  image.description?.trim() ? [[image.id!, image.description]] : [],
+                ),
+              ),
               sensitive_image_ids: images
                 .filter((image) => image.is_sensitive)
                 .map((image) => image.id!),
@@ -254,13 +321,20 @@ export function HomeComposer({
       setChannelId(settings.channel_id ?? "");
       setReplyTo(null);
       setContent("");
+      resetBypassed();
       images.forEach((image) => URL.revokeObjectURL(image.preview));
       setImages([]);
       imagesRef.current = [];
       setImageError(false);
       setOpen(false);
-    } catch {
-      setFailed(true);
+    } catch (error) {
+      // チャンネルの投稿権限による 403 だけ専用の文言にする（返信は参加を要求せず、返信と同時に参加する）。
+      // 認証・アカウント停止など、ほかの 403 は汎用の送信エラーにする。
+      setFailed(
+        error instanceof ApiError && error.status === 403 && isPostingForbidden(error.body)
+          ? "forbidden"
+          : "send",
+      );
     } finally {
       inFlight.current = false;
       setSending(false);
@@ -274,6 +348,7 @@ export function HomeComposer({
         if (inFlight.current) return;
         const show = () => {
           setReplyTo(post);
+          setFailed(false);
           setChannelId("");
           setVisibility((current) => replyVisibility(current, post.visibility, !!post.channel_id));
           setOpen(true);
@@ -299,40 +374,31 @@ export function HomeComposer({
         } else setOpen(next);
       }}
     >
-      <DialogTrigger
-        render={
-          <Button
-            size="icon-lg"
-            className="absolute right-5 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-20 size-14 rounded-full shadow-lg transition-transform hover:-translate-y-0.5 md:right-8 md:bottom-8"
-            aria-label={t("home.openComposer")}
-            title={t("home.openComposer")}
-          />
-        }
-      >
-        <SquarePenIcon className="size-6" aria-hidden="true" />
-      </DialogTrigger>
+      <div className="absolute right-5 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-20 inline-flex rounded-full shadow-lg transition-transform hover:-translate-y-0.5 md:right-8 md:bottom-8">
+        <DialogTrigger
+          render={
+            <Button
+              size="icon-lg"
+              shape="circle"
+              className="size-14 hover:-translate-y-0.5"
+              aria-label={t("home.openComposer")}
+              title={t("home.openComposer")}
+            />
+          }
+        >
+          <SquarePenIcon className="size-6" aria-hidden="true" />
+        </DialogTrigger>
+      </div>
       {open ? (
         <DialogContent
           ref={viewportRef}
           showCloseButton={false}
           initialFocus={isDesktop ? inputRef : false}
-          className="flex flex-col gap-0 overflow-hidden p-0 max-md:top-0 max-md:h-dvh max-md:animate-none sm:max-w-xl"
-          style={
-            isDesktop
-              ? undefined
-              : {
-                  top: 0,
-                  left: 0,
-                  translate: "none",
-                  transform: "none",
-                  width: "100%",
-                  maxWidth: "none",
-                  height: "100dvh",
-                  maxHeight: "none",
-                  borderRadius: 0,
-                  animation: "none",
-                }
-          }
+          className={cn(
+            "flex flex-col gap-0 overflow-hidden p-0 max-md:top-0 max-md:h-dvh max-md:animate-none md:max-w-xl",
+            !isDesktop &&
+              "top-0 left-0 w-full h-dvh max-h-none max-w-none sm:max-w-none translate-none transform-none rounded-none animate-none",
+          )}
         >
           <form
             className="flex h-full min-h-0 flex-col"
@@ -341,7 +407,12 @@ export function HomeComposer({
               void submit();
             }}
           >
-            <header className="flex shrink-0 items-center gap-2 border-b px-3 py-2 pt-[max(.5rem,env(safe-area-inset-top))]">
+            <header
+              className="flex shrink-0 items-center gap-2 border-b px-3 py-2 pt-(--composer-safe-top)"
+              style={
+                { "--composer-safe-top": "max(.5rem, env(safe-area-inset-top))" } as CSSProperties
+              }
+            >
               <Button
                 type="button"
                 variant="ghost"
@@ -451,6 +522,7 @@ export function HomeComposer({
                     sending ||
                     uploading ||
                     channelSelectionPending ||
+                    postingForbidden ||
                     (!content.trim() && !images.length) ||
                     length > 1000
                   }
@@ -465,7 +537,14 @@ export function HomeComposer({
                 </Button>
               </div>
             </header>
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+            <div
+              className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 pb-(--composer-safe-bottom)"
+              style={
+                {
+                  "--composer-safe-bottom": "max(1rem, env(safe-area-inset-bottom))",
+                } as CSSProperties
+              }
+            >
               {replyTo ? (
                 <div className="flex items-start gap-2 rounded-lg bg-muted p-3 text-xs">
                   <div className="min-w-0 flex-1">
@@ -485,7 +564,10 @@ export function HomeComposer({
                     size="icon-sm"
                     disabled={sending}
                     aria-label={t("home.cancelReply")}
-                    onClick={() => setReplyTo(null)}
+                    onClick={() => {
+                      setReplyTo(null);
+                      setFailed(false);
+                    }}
                   >
                     <XIcon />
                   </Button>
@@ -493,8 +575,23 @@ export function HomeComposer({
               ) : null}
               <Textarea
                 ref={inputRef}
+                onCompositionStart={() => {
+                  composingRef.current = true;
+                }}
+                onCompositionEnd={(e) => {
+                  composingRef.current = false;
+                  updateContent(e.currentTarget, false);
+                }}
                 value={content}
-                onChange={(e) => setContent(e.target.value)}
+                onChange={(e) => {
+                  const native = e.nativeEvent as Partial<InputEvent>;
+                  const isComposing = composingRef.current || Boolean(native.isComposing);
+                  updateContent(
+                    e.currentTarget,
+                    isComposing,
+                    native.inputType === "insertFromPaste",
+                  );
+                }}
                 onPaste={(event) => {
                   const files = attachmentFilesFromClipboard(event.clipboardData).filter((file) =>
                     resolveAttachmentContentType(file)?.startsWith("image/"),
@@ -511,37 +608,61 @@ export function HomeComposer({
                 placeholder={t("home.placeholder")}
                 className="min-h-40 flex-1 resize-none border-0 p-0 shadow-none focus-visible:ring-0 md:min-h-48"
               />
-              <input
-                ref={fileInput}
-                type="file"
-                accept="image/png,image/jpeg,image/gif,image/webp"
-                multiple
-                hidden
-                onChange={(event) => {
-                  void addImages(Array.from(event.target.files ?? []));
-                  event.target.value = "";
-                }}
-              />
-              <Button
-                type="button"
-                variant="ghost"
-                disabled={sending || uploading || images.length >= 10}
-                onClick={() => fileInput.current?.click()}
-                aria-label={t("attachments.add")}
-              >
-                <ImagePlusIcon aria-hidden="true" />
-                {t("attachments.add")}
-              </Button>
+              <div className="flex items-center gap-1">
+                <ComposerEmojiButton
+                  textareaRef={inputRef}
+                  value={content}
+                  onChange={setContent}
+                  disabled={sending}
+                  isComposing={() => composingRef.current}
+                />
+                <input
+                  ref={fileInput}
+                  type="file"
+                  accept="image/png,image/jpeg,image/gif,image/webp"
+                  multiple
+                  hidden
+                  onChange={(event) => {
+                    void addImages(Array.from(event.target.files ?? []));
+                    event.target.value = "";
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={sending || uploading || images.length >= 10}
+                  onClick={() => fileInput.current?.click()}
+                  aria-label={t("attachments.add")}
+                >
+                  <ImagePlusIcon aria-hidden="true" />
+                  {t("attachments.add")}
+                </Button>
+              </div>
               {images.length ? (
                 <ul aria-label={t("attachments.selected")} className="flex flex-wrap gap-2">
                   {images.map((image) => (
                     <li key={image.preview} className="relative flex w-24 flex-col gap-1">
                       <img
                         src={image.preview}
-                        alt={image.file.name}
+                        alt={image.description || image.file.name}
                         className="size-24 rounded object-cover"
                       />
-                      <label className="flex items-center gap-1 text-[11px]">
+                      <Input
+                        aria-label={`${image.file.name}: ${t("attachments.altText")}`}
+                        placeholder={t("attachments.altText")}
+                        value={image.description ?? ""}
+                        disabled={sending}
+                        onChange={(event) => {
+                          const description = event.target.value;
+                          if (Array.from(description).length <= 1000)
+                            setImages((current) =>
+                              current.map((item) =>
+                                item.preview === image.preview ? { ...item, description } : item,
+                              ),
+                            );
+                        }}
+                      />
+                      <label className="flex items-center gap-1 text-micro">
                         <Input
                           type="checkbox"
                           checked={image.is_sensitive ?? false}
@@ -611,9 +732,14 @@ export function HomeComposer({
                   {length} / 1000
                 </span>
               </div>
+              {postingForbidden ? (
+                <p role="status" className="text-sm text-muted-foreground">
+                  {t("channels.postingManagersOnly")}
+                </p>
+              ) : null}
               {failed ? (
                 <p role="alert" className="text-sm text-destructive">
-                  {t("home.sendError")}
+                  {failed === "forbidden" ? t("home.postForbidden") : t("home.sendError")}
                 </p>
               ) : null}
             </div>

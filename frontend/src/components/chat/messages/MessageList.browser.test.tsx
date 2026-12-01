@@ -22,6 +22,62 @@ vi.mock("../../../lib/electric/collections-context", async (importOriginal) => (
 
 afterEach(() => api.get.mockReset());
 
+it("shows a loading indicator without shifting messages while older messages are fetched", () => {
+  const noop = () => {};
+  const messages = [
+    {
+      id: "1",
+      user_id: "other",
+      display_name: "Alice",
+      parent_id: null,
+      created_at: "2026-01-02 00:00:00.000",
+      content: "Message 1",
+    },
+  ];
+  const pane = (isLoadingOlder: boolean) => (
+    <LocaleProvider>
+      <div className="flex h-[400px] w-[360px] flex-col">
+        <MessageList
+          messages={messages}
+          isLoading={false}
+          isError={false}
+          isLoadingOlder={isLoadingOlder}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+        />
+      </div>
+    </LocaleProvider>
+  );
+  const { rerender } = render(pane(true));
+  expect(screen.getByTestId("loading-older-status")).toHaveTextContent(
+    "古いメッセージを読み込み中…",
+  );
+  const before = screen
+    .getByText("Message 1")
+    .closest<HTMLElement>("[data-message-id]")!
+    .getBoundingClientRect().top;
+
+  // スピナーを消しても行の位置は変わらない (フローに高さを持たせない)。
+  rerender(pane(false));
+  expect(screen.getByTestId("loading-older-status")).toBeEmptyDOMElement();
+  expect(
+    screen.getByText("Message 1").closest<HTMLElement>("[data-message-id]")!.getBoundingClientRect()
+      .top,
+  ).toBe(before);
+});
+
 const nextFrame = () =>
   new Promise<void>((resolve) =>
     requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
@@ -233,6 +289,78 @@ it("keeps an initial unread boundary without marking later messages read when th
     });
     await nextFrame();
     expect(writes).toEqual([]);
+  } finally {
+    focus.mockRestore();
+    visibility.mockRestore();
+  }
+});
+
+it("does not send a read update while cached rows await the initial network sync", async () => {
+  await startMockServer();
+  const writes: unknown[] = [];
+  const cursor = {
+    channel_id: "cached-sync",
+    last_read_at: "2026-01-02T00:00:01Z",
+    has_unread: false,
+  };
+  mockServer.use(
+    http.get("*/api/channels/cached-sync/read-state", () => HttpResponse.json(cursor)),
+    http.post("*/api/channels/cached-sync/read-state", async ({ request }) => {
+      writes.push(await request.json());
+      return HttpResponse.json({
+        data: { ...cursor, last_read_at: "2026-01-02T00:00:30Z" },
+        txid: "1",
+      });
+    }),
+  );
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const noop = () => {};
+  const messages: FeedMessage[] = ["1", "2"].map((id) => ({
+    id,
+    // 2 は自分の投稿なので未読区切りが入らず、既読更新だけを検証できる。
+    user_id: id === "2" ? "me" : "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:0${id}.000`,
+    content: `Message ${id}`,
+  }));
+  const list = (isInitialSyncLoading: boolean) => (
+    <LocaleProvider>
+      <div className="flex h-[400px] w-[360px] flex-col">
+        <MessageList
+          channelId="cached-sync"
+          messages={messages}
+          isLoading={false}
+          isInitialSyncLoading={isInitialSyncLoading}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+        />
+      </div>
+    </LocaleProvider>
+  );
+  try {
+    const view = render(list(true));
+    await screen.findByText("Message 2");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(writes).toEqual([]);
+
+    view.rerender(list(false));
+    fireEvent.scroll(screen.getByTestId("message-scroll"));
+    await waitFor(() => expect(writes).toHaveLength(1));
   } finally {
     focus.mockRestore();
     visibility.mockRestore();

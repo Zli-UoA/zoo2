@@ -2,11 +2,11 @@ import { ChannelWebhooksDialog } from "./ChannelWebhooksDialog";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useNavigate } from "@tanstack/react-router";
-import { cn } from "cn";
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   ArrowLeftIcon,
+  BellIcon,
   HashIcon,
   HeadphonesIcon,
   LockIcon,
@@ -22,15 +22,21 @@ import {
   UsersIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { eq, useLiveQuery } from "@tanstack/react-db";
 
 import { useChannelAdmin } from "../../hooks/useChannelAdmin";
 import { usePinnedChannels } from "../../hooks/usePinnedChannels";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
+import { useWriteRunner } from "../../hooks/useWriteRunner";
+import { useMyChannelMemberships } from "../../hooks/useRealtime";
 import { useCall } from "../../lib/call/call-context";
 import { useCollections } from "../../lib/electric/collections-context";
-import type { ChannelRow } from "../../lib/electric/types";
+import type { ChannelNotificationLevel, ChannelRow } from "../../lib/electric/types";
 import { parseUtcTimestamp } from "../../lib/timestamps";
-import type { ChannelUserWriteMetadata } from "../../lib/electric/writes";
+import type {
+  ChannelNotificationSettingsWriteMetadata,
+  ChannelUserWriteMetadata,
+} from "../../lib/electric/writes";
 import { localizeApiError } from "../../lib/i18n/apiError";
 import { useShell } from "../layout/shell-context";
 import {
@@ -44,7 +50,7 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { SettingRow, SettingsSection } from "../ui/control-panel";
-import { Button, buttonVariants } from "../ui/button";
+import { Button } from "../ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../ui/dialog";
 import {
   DropdownMenu,
@@ -57,6 +63,19 @@ import { RenameChannelDialog } from "./RenameChannelDialog";
 import { EncryptChannelDialog } from "./EncryptChannelDialog";
 import { isGroupDm } from "./dm";
 import { PaneHeader } from "../layout/PaneHeader";
+
+const NOTIFICATION_LEVELS = ["all", "mentions", "mute"] as const;
+// x18n の動的キーは静的な前方一致が必要（docs/i18n.md）。
+const LEVEL_LABEL_SUFFIXES = {
+  all: "All",
+  mentions: "Mentions",
+  mute: "Mute",
+} as const;
+const LEVEL_HELP_SUFFIXES = {
+  all: "AllHelp",
+  mentions: "MentionsHelp",
+  mute: "MuteHelp",
+} as const;
 
 /** チャンネルヘッダ。名前・説明・メンバー数と管理メニュー、狭幅の戻る。 */
 export function ChannelHeader({
@@ -86,6 +105,7 @@ export function ChannelHeader({
   const [renameOpen, setRenameOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [encryptOpen, setEncryptOpen] = useState(false);
+  const [notificationOpen, setNotificationOpen] = useState(false);
   // 既存の非公開チャンネルは、管理できる人が暗号化に切り替えられる（#367）。
   const canEncrypt = canManage && channel.is_private && !channel.encrypted && !isArchived;
 
@@ -186,7 +206,7 @@ export function ChannelHeader({
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-2">
-          <h2 className="truncate text-sm font-semibold">{displayTitle}</h2>
+          <h1 className="truncate text-sm font-semibold">{displayTitle}</h1>
           {channel.encrypted ? (
             // 見た目の印は左のアイコン（DM は鍵を重ねたアイコン）だけにし、印の文字はチャンネル設定に出す。読み上げでは、
             // 送信の前に暗号化されているかを確かめられるよう、見出しの隣で伝える。
@@ -196,7 +216,7 @@ export function ChannelHeader({
             <span className="shrink-0 text-xs text-muted-foreground">NSFW</span>
           ) : null}
           {isArchived && !isDm ? (
-            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[0.65rem] text-muted-foreground">
+            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
               {t("moderation.archived")}
             </span>
           ) : null}
@@ -206,7 +226,7 @@ export function ChannelHeader({
       <div ref={headerActionsRef} className="flex shrink-0 items-center gap-1">
         {!isArchived ? (
           <Button
-            variant={isInThisCall ? "secondary" : hasActiveCall ? "outline" : "ghost"}
+            variant={isInThisCall ? "success-solid" : hasActiveCall ? "outline" : "ghost"}
             size="sm"
             onClick={() => void handleCallClick()}
             disabled={call.connectionState === "connecting"}
@@ -224,22 +244,13 @@ export function ChannelHeader({
                   ? `${t("call.join")} (${activeCallCount})`
                   : t("call.start")
             }
-            className={
-              isInThisCall
-                ? "bg-emerald-500/15 text-emerald-600 hover:bg-emerald-500/25 dark:text-emerald-400"
-                : hasActiveCall
-                  ? "border-emerald-500/40 text-emerald-600 hover:bg-emerald-500/10 dark:text-emerald-400"
-                  : ""
-            }
           >
             <HeadphonesIcon aria-hidden="true" />
             <span className="hidden sm:inline">
               {isInThisCall ? t("call.inCall") : hasActiveCall ? t("call.join") : t("call.start")}
             </span>
             {hasActiveCall && !isInThisCall ? (
-              <span className="tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
-                {activeCallCount}
-              </span>
+              <span className="tabular-nums font-semibold text-success">{activeCallCount}</span>
             ) : null}
           </Button>
         ) : null}
@@ -247,8 +258,11 @@ export function ChannelHeader({
           <Button
             variant="outline"
             size="sm"
-            onClick={shell.toggleMembers}
-            aria-expanded={shell.membersOpen}
+            // sm 未満ではラベルが非表示になりアイコンだけになるため、タッチ時は縦横とも 44px 以上にする。
+            className="[@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11"
+            // スレッドの人数ボタンと同じく、画面中央のダイアログを開く。
+            onClick={() => shell.setMembersOpen(true)}
+            aria-haspopup="dialog"
             aria-label={
               memberCount === undefined || memberCount === null
                 ? t("members.title")
@@ -265,29 +279,44 @@ export function ChannelHeader({
           </Button>
         ) : null}
         {showPinButton ? (
+          <span className={pinPending ? "inline-flex opacity-50" : "inline-flex"}>
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="size-11 md:size-8"
+              aria-label={t(pinned ? "channelPins.unpin" : "channelPins.pin")}
+              title={t(pinned ? "channelPins.unpin" : "channelPins.pin")}
+              aria-pressed={pinned}
+              aria-disabled={pinPending}
+              onFocus={() => {
+                pinButtonFocused.current = true;
+              }}
+              onClick={() => {
+                // `aria-disabled` では押下自体は届くため、保留中は何もしない。
+                if (pinPending) {
+                  return;
+                }
+                void (pinned ? pins.unpinChannel(channel.id) : pins.pinChannel(channel.id));
+              }}
+            >
+              {pinned ? <PinOffIcon /> : <PinIcon />}
+            </Button>
+          </span>
+        ) : null}
+        {isDm ? (
+          <DmHeaderMenu channel={channel} />
+        ) : (
           <Button
             variant="ghost"
             size="icon-sm"
-            className="size-11 aria-disabled:opacity-50 md:size-8"
-            aria-label={t(pinned ? "channelPins.unpin" : "channelPins.pin")}
-            title={t(pinned ? "channelPins.unpin" : "channelPins.pin")}
-            aria-pressed={pinned}
-            aria-disabled={pinPending}
-            onFocus={() => {
-              pinButtonFocused.current = true;
-            }}
-            onClick={() => {
-              // `aria-disabled` では押下自体は届くため、保留中は何もしない。
-              if (pinPending) {
-                return;
-              }
-              void (pinned ? pins.unpinChannel(channel.id) : pins.pinChannel(channel.id));
-            }}
+            className="size-11 md:size-8"
+            aria-label={t("notifications.settings")}
+            title={t("notifications.settings")}
+            onClick={() => setNotificationOpen(true)}
           >
-            {pinned ? <PinOffIcon /> : <PinIcon />}
+            <BellIcon />
           </Button>
-        ) : null}
-        {isDm ? <DmHeaderMenu channel={channel} /> : null}
+        )}
         {canManage ? (
           <Button
             variant="ghost"
@@ -301,6 +330,15 @@ export function ChannelHeader({
           </Button>
         ) : null}
       </div>
+
+      {!isDm ? (
+        <ChannelNotificationDialog
+          key={channel.id}
+          channel={channel}
+          open={notificationOpen}
+          onOpenChange={setNotificationOpen}
+        />
+      ) : null}
 
       {webhooksOpen && canManage ? (
         <ChannelWebhooksDialog key={channel.id} channel={channel} onOpenChange={setWebhooksOpen} />
@@ -361,13 +399,13 @@ export function ChannelHeader({
             {channel.encrypted || channel.imported_from_slack ? (
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 {channel.encrypted ? (
-                  <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[0.65rem] text-muted-foreground">
+                  <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
                     <LockKeyholeIcon className="size-3" aria-hidden="true" />
                     {t("e2ee.badge")}
                   </span>
                 ) : null}
                 {channel.imported_from_slack ? (
-                  <span className="rounded bg-muted px-1.5 py-0.5 text-[0.65rem] text-muted-foreground">
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
                     {slackImportBadge(channel, t, i18n.language)}
                   </span>
                 ) : null}
@@ -452,6 +490,7 @@ function DmHeaderMenu({ channel }: { channel: ChannelRow }) {
   const pinPending = pins.pending.has(channel.id);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [encryptOpen, setEncryptOpen] = useState(false);
+  const [notificationOpen, setNotificationOpen] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -486,9 +525,16 @@ function DmHeaderMenu({ channel }: { channel: ChannelRow }) {
     <>
       <DropdownMenu>
         <DropdownMenuTrigger
-          aria-label={t("dms.menu")}
-          title={t("dms.menu")}
-          className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }), "size-11 md:size-7")}
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="size-11 md:size-7"
+              aria-label={t("dms.menu")}
+              title={t("dms.menu")}
+            />
+          }
         >
           <MoreHorizontalIcon />
         </DropdownMenuTrigger>
@@ -505,6 +551,10 @@ function DmHeaderMenu({ channel }: { channel: ChannelRow }) {
               {t(pinned ? "channelPins.unpin" : "channelPins.pin")}
             </DropdownMenuItem>
           ) : null}
+          <DropdownMenuItem className="min-h-11" onClick={() => setNotificationOpen(true)}>
+            <BellIcon />
+            {t("notifications.settings")}
+          </DropdownMenuItem>
           {!channel.encrypted ? (
             // 既存の DM も、参加者なら暗号化に切り替えられる（#367）。
             <DropdownMenuItem className="min-h-11" onClick={() => setEncryptOpen(true)}>
@@ -526,6 +576,13 @@ function DmHeaderMenu({ channel }: { channel: ChannelRow }) {
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <ChannelNotificationDialog
+        key={channel.id}
+        channel={channel}
+        open={notificationOpen}
+        onOpenChange={setNotificationOpen}
+      />
 
       {!channel.encrypted ? (
         <EncryptChannelDialog channel={channel} open={encryptOpen} onOpenChange={setEncryptOpen} />
@@ -556,6 +613,126 @@ function DmHeaderMenu({ channel }: { channel: ChannelRow }) {
         </AlertDialogContent>
       </AlertDialog>
     </>
+  );
+}
+
+/**
+ * チャンネルごとの通知レベル。管理者設定 (`canManage`) とは独立して、参加メンバーなら
+ * 誰でも開ける。現在値は本人の行だけが届く channelNotificationSettings コレクションから
+ * 読み、書き込みもその行の楽観更新として扱う（個別の GET は画面ごとにはしない）。
+ */
+function ChannelNotificationDialog({
+  channel,
+  open,
+  onOpenChange,
+}: {
+  channel: ChannelRow;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const { channelNotificationSettings } = useCollections();
+  const { currentUserId } = useCurrentUser();
+  const { memberships } = useMyChannelMemberships();
+  const write = useWriteRunner();
+  const membership = memberships.find((row) => row.channel_id === channel.id);
+  const settings = currentUserId ? channelNotificationSettings(currentUserId) : null;
+  const settingsQuery = useLiveQuery((q) =>
+    settings
+      ? q.from({ settings }).where(({ settings }) => eq(settings.channel_id, channel.id))
+      : undefined,
+  );
+  const setting = settingsQuery.data?.[0];
+
+  async function select(next: ChannelNotificationLevel) {
+    // Shape の行が届く前は現在値が分からない。「メンション」既定として扱うと、同期前に
+    // 同じ値を選んでも no-op になり、届いた実際の値（例: all）と表示が食い違う。
+    if (
+      !currentUserId ||
+      !membership ||
+      !setting ||
+      next === setting.notification_level ||
+      write.isPending
+    ) {
+      return;
+    }
+    await write.run(() =>
+      channelNotificationSettings(currentUserId).update(
+        `${currentUserId}:${channel.id}`,
+        {
+          metadata: {
+            action: "notificationLevel",
+          } satisfies ChannelNotificationSettingsWriteMetadata,
+        },
+        (draft) => {
+          draft.notification_level = next;
+        },
+      ),
+    );
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md">
+        <DialogHeader>
+          <DialogTitle>{t("notifications.channelSettings")}</DialogTitle>
+          <DialogDescription>{channel.channel_name}</DialogDescription>
+        </DialogHeader>
+        {membership ? (
+          <>
+            {setting ? null : (
+              <p role="status" className="text-sm text-muted-foreground">
+                {t("notifications.levelLoading")}
+              </p>
+            )}
+            <fieldset
+              role="radiogroup"
+              aria-label={t("notifications.levelTitle")}
+              className="space-y-2"
+              // 同期前は現在値を確定できないため、楽観更新中と同じく操作を止める。
+              disabled={!setting || write.isPending}
+            >
+              <legend className="text-sm font-medium">{t("notifications.levelTitle")}</legend>
+              {NOTIFICATION_LEVELS.map((value) => (
+                <label
+                  key={value}
+                  className="flex cursor-pointer items-start gap-3 rounded-lg border p-3 has-[:checked]:border-primary has-[:checked]:bg-primary/5"
+                >
+                  <input
+                    type="radio"
+                    name={`notification-level-${channel.id}`}
+                    value={value}
+                    checked={setting?.notification_level === value}
+                    onChange={() => void select(value)}
+                    className="mt-0.5 size-4 shrink-0 accent-primary"
+                  />
+                  <span className="min-w-0">
+                    <span className="block text-sm font-medium">
+                      {t(`notifications.level${LEVEL_LABEL_SUFFIXES[value]}`)}
+                    </span>
+                    <span className="mt-0.5 block text-xs text-muted-foreground">
+                      {t(`notifications.level${LEVEL_HELP_SUFFIXES[value]}`)}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          </>
+        ) : (
+          <p role="status" className="text-sm text-muted-foreground">
+            {t("notifications.notMember")}
+          </p>
+        )}
+        {membership && channel.encrypted ? (
+          <p className="text-xs text-muted-foreground">{t("notifications.levelEncryptedHint")}</p>
+        ) : null}
+        {write.error ? (
+          <p role="alert" className="text-xs text-destructive">
+            {t("notifications.levelError")} {localizeApiError(write.errorCause ?? write.error, t)}
+          </p>
+        ) : null}
+      </DialogContent>
+    </Dialog>
   );
 }
 

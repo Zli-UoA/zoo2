@@ -12,6 +12,15 @@ internal data class LoginConnection(
     val client: String,
     val resource: String,
 ) {
+    companion object {
+        val Default = LoginConnection(
+            base = "https://zli.chat",
+            issuer = "https://account.zli.works/api/auth",
+            client = "129d96c7c57d46729fe5ee31ff95e7fc",
+            resource = "https://zli.chat/api",
+        )
+    }
+
     fun validate() {
         val server = Url(base)
         require(
@@ -31,11 +40,11 @@ internal data class LoginConnection(
 }
 
 /** The encrypted record binds the refresh token to the original API and OIDC settings. */
-internal class SavedLogin(val connection: LoginConnection, val refreshToken: String) {
+internal class SavedLogin(val connection: LoginConnection, val refreshToken: String, val userId: String = "") {
     fun encode(): String = obj(
         "base" to connection.base, "issuer" to connection.issuer,
         "client" to connection.client, "resource" to connection.resource,
-        "refreshToken" to refreshToken,
+        "refreshToken" to refreshToken, "userId" to userId,
     ).toString()
 
     companion object {
@@ -44,7 +53,7 @@ internal class SavedLogin(val connection: LoginConnection, val refreshToken: Str
             val connection = LoginConnection(row.text("base"), row.text("issuer"), row.text("client"), row.text("resource"))
             connection.validate()
             require(row.text("refreshToken").isNotBlank())
-            return SavedLogin(connection, row.text("refreshToken"))
+            return SavedLogin(connection, row.text("refreshToken"), row.text("userId"))
         }
     }
 }

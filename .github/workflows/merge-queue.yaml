@@ -25,6 +25,7 @@ jobs:
       ci-home-query-budget: ${{ steps.match.outputs.ci-home-query-budget }}
       ci-read-state-worker-budget: ${{ steps.match.outputs.ci-read-state-worker-budget }}
       ci-phone-query-budget: ${{ steps.match.outputs.ci-phone-query-budget }}
+      ci-search-query-budget: ${{ steps.match.outputs.ci-search-query-budget }}
       ci-components-query-budget: ${{ steps.match.outputs.ci-components-query-budget }}
       ci-frontend: ${{ steps.match.outputs.ci-frontend }}
       ci-frontend-auth-e2e: ${{ steps.match.outputs.ci-frontend-auth-e2e }}
@@ -32,6 +33,7 @@ jobs:
       ci-tui: ${{ steps.match.outputs.ci-tui }}
       ci-desktop-tauri: ${{ steps.match.outputs.ci-desktop-tauri }}
       ci-crypto: ${{ steps.match.outputs.ci-crypto }}
+      ci-ios: ${{ steps.match.outputs.ci-ios }}
       ci-github-bot: ${{ steps.match.outputs.ci-github-bot }}
       ci-flux-status: ${{ steps.match.outputs.ci-flux-status }}
       ci-db-erd: ${{ steps.match.outputs.ci-db-erd }}
@@ -66,6 +68,11 @@ jobs:
     needs: changes
     if: needs.changes.outputs.ci-phone-query-budget == 'true'
     uses: ./.github/workflows/ci-phone-query-budget.yaml
+
+  ci-search-query-budget:
+    needs: changes
+    if: needs.changes.outputs.ci-search-query-budget == 'true'
+    uses: ./.github/workflows/ci-search-query-budget.yaml
 
   ci-components-query-budget:
     needs: changes
@@ -117,6 +124,11 @@ jobs:
       contents: read
       packages: write
 
+  ci-ios:
+    needs: changes
+    if: needs.changes.outputs.ci-ios == 'true'
+    uses: ./.github/workflows/ci-ios.yaml
+
   ci-flux-status:
     needs: changes
     if: needs.changes.outputs.ci-flux-status == 'true'
@@ -151,6 +163,7 @@ jobs:
       - ci-home-query-budget
       - ci-read-state-worker-budget
       - ci-phone-query-budget
+      - ci-search-query-budget
       - ci-components-query-budget
       - ci-frontend
       - ci-frontend-auth-e2e
@@ -158,6 +171,7 @@ jobs:
       - ci-tui
       - ci-desktop-tauri
       - ci-crypto
+      - ci-ios
       - ci-github-bot
       - ci-flux-status
       - ci-db-erd

@@ -1,5 +1,6 @@
+import { splitEmojiShortcodes } from "../../lib/emoji/shortcodes";
 import { MfmContent } from "../chat/messages/MfmContent";
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { useOptionalCollections } from "../../lib/electric/collections-context";
 import { joinUrl, resolvePublicConfig } from "../../lib/config";
 import { emojiImageStyle } from "../../lib/emoji/dimensions";
@@ -26,7 +27,15 @@ export function ActivityPubEmoji({
   const apiBaseUrl =
     useOptionalCollections()?.config.apiBaseUrl ?? resolvePublicConfig().apiBaseUrl;
   const [failed, setFailed] = useState<string | null>(null);
-  const style = { ...emojiImageStyle(emoji, size), maxWidth: "8em" };
+  const dimensions = emojiImageStyle(emoji, size);
+  // カスタムプロパティは React が数値に px を付けないので、ここで文字列に直す。
+  const px = (value: string | number | undefined) =>
+    typeof value === "number" ? `${value}px` : value;
+  const style = {
+    "--emoji-height": px(dimensions.height),
+    "--emoji-width": px(dimensions.width),
+    "--emoji-max-width": px(dimensions.maxWidth),
+  } as CSSProperties;
   const local = emoji.local && (/^https?:\/\//.test(emoji.url) || /^\/(?!\/)/.test(emoji.url));
   if (!local && !/^[a-f0-9]{64}$/.test(emoji.image_id)) return <span>{emoji.name}</span>;
   const src = local
@@ -36,8 +45,8 @@ export function ActivityPubEmoji({
     : joinUrl(apiBaseUrl, `/api/activitypub/emoji-images/${emoji.image_id}`);
   return (
     <span
-      className={`inline-block ${className}`}
-      style={{ ...style, overflow: "hidden", whiteSpace: "nowrap" }}
+      className={`inline-block ${className} h-(--emoji-height) w-(--emoji-width) max-w-(--emoji-max-width) overflow-hidden whitespace-nowrap`}
+      style={style}
       title={emoji.name}
     >
       {failed === emoji.image_id ? (
@@ -46,7 +55,7 @@ export function ActivityPubEmoji({
         <img
           src={src}
           alt={emoji.name}
-          style={{ display: "block", width: "100%", height: "100%", objectFit: "contain" }}
+          className="block h-full w-full object-contain"
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
@@ -78,7 +87,7 @@ export function ActivityPubContent({ text, emojis }: { text: string; emojis?: Cu
 export function ActivityPubText({ text, emojis = [] }: { text: string; emojis?: CustomEmoji[] }) {
   return (
     <>
-      {text.split(/(:[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:)/g).map((part, index) => {
+      {splitEmojiShortcodes(text).map((part, index) => {
         const emoji = emojis.find((e) => e.name === part);
         return emoji ? <ActivityPubEmoji key={`${index}:${emoji.image_id}`} emoji={emoji} /> : part;
       })}

@@ -6,7 +6,7 @@
 
 ## ローカルでの生成
 
-開発シェル（`nix develop`）のNode.js 22とnpm、およびDockerを使用します。PostgreSQL 16の一時コンテナへスキーマを適用し、`pg_dump --schema-only` の結果をLiamへ渡します。参照先の列を省略した複合外部キーも、この段階で解決します。コンテナと一時SQLは終了時に削除します。
+開発シェル（`nix develop`）のNode.js 24とnpm、およびDockerを使用します。PostgreSQL 16の一時コンテナへスキーマを適用し、`pg_dump --schema-only` の結果をLiamへ渡します。参照先の列を省略した複合外部キーも、この段階で解決します。コンテナと一時SQLは終了時に削除します。ER図のCI（`.github/workflows/cd-db-erd.yaml`）はNode.js 22を使うため、CIと同じ版でローカルの生成を再現したい場合はNode.js 22を用意してください。
 
 ```sh
 cd docs/erd

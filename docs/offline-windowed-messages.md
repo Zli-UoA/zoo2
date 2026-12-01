@@ -3,7 +3,8 @@
 ## 目的
 
 - チャンネルを開いたとき、新しい方から 50 件だけを初期表示し、上スクロールで古い方へ 1 ページずつ広げる。
-- **端末に同期するのは、いま見ている範囲だけ**にする（全件を同期しない）。Slack から取り込んだ数万件の履歴があるチャンネルでも、初回の同期は 1 ページ（約 30 KB）で済む。
+- **メッセージ本体は、いま見ている範囲だけ**を端末に同期する（全件を同期しない）。Slack から取り込んだ数万件の履歴があるチャンネルでも、メッセージの初回の同期は 1 ページ（約 30 KB）で済む。
+  ただし `message_reactions` はチャンネル全件を eager に同期し（`useChannelReactions`）、添付も `display_data` を持たない行があれば購読する。メッセージ本体と同じ範囲にはなっていない。
 - 一度同期したチャンネル・メッセージを端末（OPFS）に保存し、オフラインでも表示する。メッセージは、各チャンネルの最新ページの控え（IndexedDB）で表示する（下の「永続化」を参照）。
 - Service Worker で静的 app shell を配信し、オフラインでリロードしてもアプリを起動する。
 
@@ -45,25 +46,67 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
 - 永続化するコレクション: `channels` / `users` / `channel_user` / `notifications` / `messages`（チャンネル単位）。
   リアクションは今回永続化しない（オフラインでは非表示）。
 - `schemaVersion` は `OFFLINE_SCHEMA_VERSION`（`lib/offline/schema.ts`）。スキーマ不一致は `sync-present-reset` で古いキャッシュを破棄し、Electric から取り直す。
-- `channels` / `users` / `channel_user` / `notifications` は eager の同期で、`initialRender: { strategy: "network-first", networkTimeoutMs: 2000 }` により、
-  ネットワークより先に復元済みの行を描画できる。**`messages` は on-demand の同期で、`initialRender` は使えない**
-  （永続化の設定がエラーにする）。on-demand では、永続化した行は「未認定」として隔離され、新しい subset snapshot でしか
-  使われない（`@tanstack/electric-db-collection` の仕様）。そのため、**オフラインで再読み込みしても、永続化した `messages` は表示に使えない**。
-- 代わりに、**チャンネルの最新ページ（最大 50 件）の控え**を、ユーザーの名前空間ごとの IndexedDB（`<OPFS の DB 名>.feed`、
-  `lib/offline/feedCache.ts`）に持つ。オンラインでメインの一覧を読み込めたら、1 秒間引いて控える。オフラインのとき、
-  およびオンラインでもライブの行が届くまで（読み込み中・失敗。`navigator.onLine` は、サーバーに届かない状態でも真になる）、
-  ライブの行がまだ空なら（`useMessageFeed`）、控えを表示する。控えには古いページがないので `hasOlder` は偽で、
-  オンラインに戻ると、ライブの行に切り替わる。スレッドの返信は、控えの対象外（オフラインでは出ない）。
-  ログアウト時は、OPFS の DB と一緒に消す（`removeOfflineDatabase`）。
-- OPFS 非対応・初期化失敗・quota 超過時はメモリのみにフォールバックし、アプリは動かす。
-- ログアウト時は該当ユーザーの DB（`-journal` / `-wal` を含む）を削除する。削除に失敗しても
-  ログアウトは続行する（DB はユーザー単位で分離済み）。
+- すべての永続化コレクションに `initialRender: { strategy: "network-first", networkTimeoutMs: 0 }` を付ける。
+  RC では eager と on-demand の両方が `initialRender` をサポートし、status が復元済み行からの描画を表すため、
+  アプリ側で専用の persisted フラグや控えを持たない（`isPersistedReady` / `persistedStatus` は廃止）。
+  締め切りを 2 秒にすると、保存済み行が見えている間も `isLoading` が落ちず、送信欄と既読境界が
+  遅れるため、coverage が有効な要求は保存済み行から即座に settle させる。ネットワーク取得は裏で続く。
+- on-demand の `messages` は要求（filter / order / limit）ごとの coverage を持つが、coverage は load が
+  settle した時点の行のキー集合なので、live で新着・削除が届いて窓が変わると失われる。**ライブラリ単独で
+  オフラインを賄うのは諦め、BASE と同じ `feedCache.ts` の最新ページ控えを interim として維持する。**
+  #2456（settle-local）が来たら置き換える。
+- **_interim_（RC 移行用・#2456 到着まで）**: `useMessageFeed` が、通常一覧（`parentId=null`,
+  `MESSAGE_PAGE_SIZE`）の確定済み最新ページを IndexedDB へ控え直す。保存対象は元の messages
+  コレクションの `base` にあり、`$hasPendingWrites` が偽の行だけ（未送信の投稿は除外）。
+  オフライン・取得失敗・オンラインでの応答待ちのときに控えをすぐ表示し、この要求のネットワーク応答が
+  届いたらライブの行（正常な 0 件を含む）へ切り替える。控えを出している間も `isInitialSyncLoading` は
+  維持するので、既読境界と投稿先はネットワーク同期まで確定しない。控えと保存は同じキーなので、保存に成功したときだけ
+  置き換わり、失敗したときは旧控えが残る。削除が同期されて 0 件になったときだけ空を反映して消す。
+  初回取得待ちの 0 件では既存の控えを保持する（BASE の `loadedEmpty` 判定）。
+- **_interim_（初回同期ガード）**: `networkTimeoutMs: 0` のため、保存済み行が描画可能になると `isLoading` はすぐ落ちるが、
+  ネットワーク同期はまだ完了していない。そのため、キャッシュに無い投稿先を消す判定、キャッチアップの既読境界の確定、
+  控えを表示中の未読位置への移動と既読更新、保存済み参加行だけでの未参加判定には `isInitialSyncLoading` を使う。
+  `useInitialNetworkSync` が要求（コレクション＋`parentId`＋`pageSize`）ごとにネットワーク応答を 1 度だけ
+  待って記録する。保存済み行や楽観更新は数えない。on-demand では `subset-end` の where / params / limit
+  を見て照合するため、通常一覧 50 件の同期でキャッチアップ 150 件まで同期済みにはしない。控えの表示終了と
+  既読境界の確定には現在の要求の `demandSynced` を使い、取得失敗はエラー表示に回して同期待ちの解除には
+  使わない。**RC に demand 単位の同期完了フラグが追加されたら `useInitialNetworkSync` を削除する。**
+- ログアウト時は `removeOfflineDatabase` が控え（IndexedDB）と OPFS の両方の削除を試みる。予約済みの保存が
+  消した DB を作り直さないよう、削除の前に `blockFeedCache` で拒否し、名前空間が有効になったら
+  `enableFeedCache` で再開する。どちらかの削除が失敗したら削除待ちの印を残す。
+- ログアウト時は、そのユーザーの OPFS DB（`-journal` / `-wal` を含む）を削除する（`removeOfflineDatabase`）。
+  削除に失敗してもログアウトは続行し、次回起動で再試行する。
+- OPFS 非対応・初期化失敗・quota 超過時はメモリのみにフォールバックし、アプリは動く。その場合は保存行からの復元はできない。
+
+## Android（Compose）
+
+Android も、メッセージを on-demand の subset snapshot で取る。以前は `channel_id = $1` だけの Shape で全件を購読し、全行をメモリと
+同期キャッシュ（全行を 1 本の JSON 文字列）に載せていたため、メッセージの多いチャンネルを開くとクラッシュしていた。
+
+- `SyncedTable`（`frontend-compose/.../Repository.kt`）の `onDemand` 表は `log=changes_only` で購読する。最初の up-to-date は空なので、行は反映しない。
+  Electric4k の `ShapeStream.requestSnapshot`（GET の `subset__where` / `subset__order_by` / `subset__limit`）で 1 ページ（`MESSAGE_PAGE_SIZE = 50`）ずつ取る。
+  バックエンドのプロキシは `subset__*` と `log` をそのまま転送するので、変更はない。
+- 並びは `created_at DESC, id DESC`。次のページは `created_at < $1 OR (created_at = $1 AND id < $2)` で、同じ時刻の行を取りこぼさない。
+  メイン一覧は `parent_id IS NULL AND deleted_at IS NULL`、スレッドは `parent_id = $1`。`hasOlder` と読み込み中は範囲ごとに持つ（`PageState`）。
+  直前のページが満杯でなければ、それより古い行はない。
+- 古いページは、画面の先頭に来たときに 1 ページだけ取る（`TimelineWithInput` の先頭トリガー）。チャンネルは末尾への初期位置合わせが済むまで、
+  スレッドは利用者がドラッグするまで呼ばない。既存の `Timeline.loadOlder` は末尾で呼ぶ Home 用で、チャンネルには使わない。
+- 既読位置が最新ページより古い場合は、チャンネルの既読状態APIで他の利用者の最初の未読を特定し、
+  同じ Shape の独立した subset snapshot でその前後を最大25件ずつ先読みする。先読みの途中と完了後に届く変更は、未読付近の一覧に反映する。「未読へ移動」で先読みした範囲を表示し、
+  戻る操作で元の一覧を復元する。先読み結果が残っていればオフラインでも表示できる。
+  履歴に欠けがある間は既読位置を進めない。
+- 通知・リンク・検索の対象と、スレッドの親は `id = $1` の subset で 1 行だけ取り、対象を含むまで 1 ページずつ古い方へ広げる（最大 20 ページ）。
+- 添付・リアクションは別 Shape をやめ、メッセージ行の `display_data` から出す。ActivityPub のリアクション（`apub:` で始まる `emoji`）は表示しない。
+- 新着・編集・削除は、取得済みの行について live で届く。窓の外の行への更新は無視される。送信の確認（txid）は、live で届いたもののほか、
+  取得した snapshot に含まれて捨てられた変更も、確認済みとして扱う。送信は最初のページが反映されるまで待つ。
+- オフライン用の控えは、メイン一覧の最新 50 件だけ（キー `v3`）。最初のページが届くまでは控えを残し、空の結果で上書きしない。
+  旧キー（`v2`。messages / attachments / message_reactions）は起動時に消す。暗号化チャンネルは、これまでどおり復号後の本文を保存しない。
 
 ## Service Worker
 
 `public/sw.js` を v2 に更新した。
 
-- install で `/`、`/index.html`、`/offline.html`、manifest、アイコンを precache する。
+- install で `/`、`/index.html`、`/offline.html`、アイコンを precache する。manifest はキャッシュせず、`/offline.html` はオンラインで取得できたときだけ更新して失敗時は保存済みの案内を返す（`docs/pwa-and-push.md` の「起動時の配色」を参照）。
 - 通常のSPAルートへのナビゲーションでは、保存済みの app shell を即座に返し、ネットワークでの更新は裏で行う。
   明示的な再読み込み（`no-cache` / `reload`）はネットワークを優先し、デプロイ後のチャンク取得エラーから復旧できるようにする。
   ライセンスなどの静的ファイルへの直接遷移もネットワークを優先する。
@@ -98,8 +141,11 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
 ## オフライン UX
 
 - `OfflineBanner` が画面全体にオフライン状態を出す。オンラインに戻ると消える。
-- メッセージ取得が失敗しても、保存済みの行があれば表示を続け、「保存済みの内容を表示しています」と出す。
+- メッセージ取得が失敗しても、保存済みの行があれば表示を続け、`offline.cached`（「保存済みの内容を表示しています」）を出す。
+  RC では ready 後の同期問題は行を隠さず `isSyncError` / `health` に出るため、初回読み込みの失敗 (`isLoadingError`) と
+  ローカル保存の失敗 (`isCrashed`) を分けて表示する。`isError` は使わない。
 - まだ既読位置が取れていない・取得に失敗した場合も、保存済みメッセージは隠さない（未読区切りだけ省略）。
+  キャッシュに無いからといって存在しないとは言わず、covered でない要求は loading のままにする。
 - OIDC でトークンが無い状態のオフライン起動では、IdP にリダイレクトせずアプリを起動して
   保存済みデータを表示する。接続が戻ったら通常のログインへ戻す。
 - composer はオフライン時に無効化し、プレースホルダーで送信不可を伝える。
@@ -134,7 +180,12 @@ INSERT の一意制約違反になり、既存メッセージを成功として�
 
 ## 確認
 
-オフラインのリロードは、ビルド済み app shell を Service Worker が配信する必要があるため、
+`src/lib/electric/collections.on-demand-offline.browser.test.tsx` が、オンラインで読んだ最新ページがオフライン再読み込みで
+控えから復元されること、控えには楽観更新中の行は含めず、Electric の snapshot で確定した行を保存すること、
+オフラインでは `hasOlder` が false で古いページを要求しないことを確認する。通常一覧 50 件の同期でキャッチアップ
+150 件まで同期済みにならないことも、同じファイルのブラウザテストで確認する。
+
+実際のオフラインのリロードは、ビルド済み app shell を Service Worker が配信する必要があるため、
 専用の Playwright 設定で preview を起動して確認する。
 
 ```sh

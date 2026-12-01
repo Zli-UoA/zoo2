@@ -5,12 +5,12 @@ import {
   type PersistedCollectionPersistence,
 } from "@tanstack/browser-db-sqlite-persistence";
 
-import { deleteFeedCache } from "./feedCache";
 import {
   clearPendingOfflineDeletion,
   offlineDatabaseName,
   readPendingOfflineDeletion,
 } from "./identity";
+import { feedCacheDatabaseName } from "./feedCache";
 
 export class OfflinePersistenceUnavailableError extends Error {
   constructor(message: string) {
@@ -99,10 +99,24 @@ export async function retryPendingOfflineDeletion(): Promise<void> {
   }
 }
 
-/** ログアウト時に、そのユーザーの DB と関連ファイルを削除する。 */
-export async function removeOfflineDatabase(namespace: string): Promise<void> {
-  // 最新ページの控え (IndexedDB) も、同じ名前空間で消す。
-  await deleteFeedCache(namespace);
+/**
+ * チャンネル最新ページの控え (IndexedDB) を消す。
+ *
+ * `feedCache.deleteFeedCache` はブロック時に成功扱いにして待たないが、ログアウト時は
+ * 削除できたかどうかを呼び出し側へ返す必要がある。ここを成功扱いにすると OPFS 側の
+ * 削除だけが成功して削除待ちの印が外れ、本文が端末に残ったまま再試行されなくなる。
+ */
+async function deleteFeedCacheDatabase(namespace: string): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  await new Promise<void>((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(feedCacheDatabaseName(namespace));
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error ?? new Error("failed to delete feed cache"));
+    request.onblocked = () => reject(new Error("feed cache deletion is blocked"));
+  });
+}
+
+async function removeOpfsDatabase(namespace: string): Promise<void> {
   const databaseName = offlineDatabaseName(namespace);
   const opening = handles.get(databaseName);
   handles.delete(databaseName);
@@ -126,4 +140,20 @@ export async function removeOfflineDatabase(namespace: string): Promise<void> {
       }
     }
   }
+}
+
+/**
+ * ログアウト時に、そのユーザーの DB と関連ファイルを削除する。
+ * 控え (IndexedDB) と OPFS のどちらかが失敗しても、もう一方の削除は試みたうえで失敗を返す。
+ * 呼び出し側（OfflineProvider）は削除待ちの印を残し、次回起動時に再試行する。
+ */
+export async function removeOfflineDatabase(namespace: string): Promise<void> {
+  const [cache, opfs] = await Promise.allSettled([
+    deleteFeedCacheDatabase(namespace),
+    removeOpfsDatabase(namespace),
+  ]);
+  const failure = [cache, opfs].find(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  );
+  if (failure) throw failure.reason;
 }

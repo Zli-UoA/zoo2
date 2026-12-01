@@ -25,24 +25,13 @@ test("editing, saving and cancelling preserve measured row positions", async ({
   await expectNoOverlap(page);
   const edit = async () => {
     if (isMobile) {
-      const body = row.locator(".mfm-body");
-      const box = await body.boundingBox();
-      expect(box).not.toBeNull();
-      const session = await page.context().newCDPSession(page);
-      try {
-        await session.send("Input.dispatchTouchEvent", {
-          type: "touchStart",
-          touchPoints: [{ x: box!.x + 10, y: box!.y + 10 }],
-        });
-        await expect(page.getByRole("menuitem", { name: "Edit", exact: true })).toBeVisible();
-        await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-      } finally {
-        await session.detach();
-      }
-      await page.getByRole("menuitem", { name: "Edit", exact: true }).click();
+      await row.locator(".mfm-body").tap();
+      const sheet = page.getByRole("dialog", { name: "Message actions" });
+      await expect(sheet).toBeVisible();
+      await sheet.getByRole("button", { name: "Edit message", exact: true }).click();
     } else {
       await row.hover();
-      await row.getByRole("button", { name: "Edit", exact: true }).click();
+      await row.getByRole("button", { name: "Edit message", exact: true }).click();
     }
   };
   await edit();
@@ -225,48 +214,66 @@ test("App actions open from the upper-right menu", async ({ page, isMobile }) =>
   const more = row.getByRole("button", { name: "More actions" });
   await expect(row.locator("[data-message-toolbar]")).toHaveCSS("opacity", "0");
   if (isMobile) {
-    const box = await row.locator(".mfm-body").boundingBox();
-    expect(box).not.toBeNull();
-    const session = await page.context().newCDPSession(page);
-    try {
-      await session.send("Input.dispatchTouchEvent", {
-        type: "touchStart",
-        touchPoints: [{ x: box!.x + 10, y: box!.y + 10 }],
-      });
-      await expect(page.getByRole("menuitem", { name: "Message app actions" })).toBeVisible();
-      await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    } finally {
-      await session.detach();
-    }
+    await row.locator(".mfm-body").tap();
+    const sheet = page.getByRole("dialog", { name: "Message actions" });
+    await expect(sheet).toBeVisible();
+    await sheet.getByRole("button", { name: "Message app actions" }).click();
   } else {
     await row.hover();
     await expect(row.locator("[data-message-toolbar]")).toHaveCSS("opacity", "1");
     await more.click();
+    await page.getByRole("menuitem", { name: "Message app actions" }).click();
   }
-  await page.getByRole("menuitem", { name: "Message app actions" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-app-message-id", /.+/);
 });
 
-test("hover preserves a short grouped row and centers its timestamp", async ({
-  page,
-  isMobile,
-}) => {
-  test.skip(isMobile, "Hover layout applies to pointer devices");
-  await page.goto("/e2e/fixtures/layout.html");
-  const row = page.locator('[data-index="39"]');
-  await expect(row).toBeVisible();
-  const before = await row.boundingBox();
-  await row.hover();
-  await expect(row.locator("time")).toHaveCSS("opacity", "1");
-  const after = await row.boundingBox();
-  expect(after!.height).toBeCloseTo(before!.height, 1);
-  expect(after!.y).toBeCloseTo(before!.y, 1);
-  const time = await row.locator("time").boundingBox();
-  const body = await row.locator(".mfm-body").boundingBox();
-  expect(Math.abs(time!.y + time!.height / 2 - body!.y - body!.height / 2)).toBeLessThan(1);
-  const toolbar = row.locator("[data-message-toolbar]");
-  await expect(toolbar.getByRole("button", { name: "More actions" })).toBeVisible();
-  await expect(toolbar.getByRole("button", { name: "Edit", exact: true })).toBeVisible();
+test.describe("grouped timestamps", () => {
+  test.use({ timezoneId: "Asia/Tokyo" });
+  test("hover preserves a short grouped row and centers its timestamp", async ({
+    page,
+    isMobile,
+  }) => {
+    test.skip(isMobile, "Hover layout applies to pointer devices");
+    await page.clock.setFixedTime(new Date("2026-01-02T00:00:00Z"));
+    await page.goto("/e2e/fixtures/layout.html");
+    const row = page.locator('[data-index="39"]');
+    await expect(row).toBeVisible();
+    const before = await row.boundingBox();
+    await expect(row.locator("time")).toHaveText("09:00");
+    await expect(row.locator("time")).toHaveCSS("opacity", "0");
+    await row.hover();
+    await expect(row.locator("time")).toHaveCSS("opacity", "1");
+    const after = await row.boundingBox();
+    expect(after!.height).toBeCloseTo(before!.height, 1);
+    expect(after!.y).toBeCloseTo(before!.y, 1);
+    const time = await row.locator("time").boundingBox();
+    const body = await row.locator(".mfm-body").boundingBox();
+    expect(Math.abs(time!.y + time!.height / 2 - body!.y - body!.height / 2)).toBeLessThan(1);
+    const toolbar = row.locator("[data-message-toolbar]");
+    await expect(toolbar.getByRole("button", { name: "More actions" })).toBeVisible();
+    await expect(toolbar.getByRole("button", { name: "Edit message", exact: true })).toBeVisible();
+  });
+
+  test("older grouped rows show their date above the body when a tab regains focus", async ({
+    page,
+  }) => {
+    await page.clock.setFixedTime(new Date("2026-01-02T00:00:00Z"));
+    await page.goto("/e2e/fixtures/layout.html");
+    const row = page.locator('[data-index="39"]');
+    const stamp = row.locator("time");
+    await expect(stamp).toHaveText("09:00");
+    await page.clock.setFixedTime(new Date("2027-01-02T00:00:00Z"));
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(stamp).toHaveText("2026/01/02 09:00");
+    await expect(stamp).toHaveCSS("opacity", "1");
+    // スクロール位置の復元をまたがないよう、同じフレームで両方の位置を測る。
+    const gap = await row.evaluate((element) => {
+      const time = element.querySelector("time")!.getBoundingClientRect();
+      const body = element.querySelector(".mfm-body")!.getBoundingClientRect();
+      return body.top - time.bottom;
+    });
+    expect(gap).toBeGreaterThanOrEqual(0);
+  });
 });
 
 test("copies the original text from the upper-right message menu", async ({ page, context }) => {

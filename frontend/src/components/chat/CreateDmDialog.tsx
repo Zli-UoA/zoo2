@@ -14,7 +14,7 @@ import {
 } from "react";
 
 import { useCurrentUser } from "../../hooks/useCurrentUser";
-import { useUsers } from "../../hooks/useRealtime";
+import { useAllUsers } from "../../hooks/useRealtime";
 import { localizeApiError } from "../../lib/i18n/apiError";
 import { createOrGetDm } from "../../lib/api/dms";
 import { createConfiguredApiClient } from "../../lib/api/client";
@@ -32,7 +32,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "../ui/dialog";
-import { inputClassName } from "../ui/input-styles";
 import { ScrollArea } from "../ui/scroll-area";
 import { DM_MAX_MEMBERS, DM_MAX_TARGETS, filterDmCandidates, waitForDmAvailability } from "./dm";
 import { sortUsersByLabel, userLabel } from "./memberCandidates";
@@ -58,7 +57,7 @@ export function CreateDmDialog({
   const navigate = useNavigate();
   const collections = useCollections();
   const client = useMemo(() => createConfiguredApiClient(collections.config), [collections]);
-  const usersQuery = useUsers();
+  const usersQuery = useAllUsers(open);
   const { currentUserId, isLoading: currentUserLoading } = useCurrentUser();
   const [query, setQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -234,10 +233,7 @@ export function CreateDmDialog({
             />
             <Input
               type="search"
-              className={cn(
-                inputClassName(),
-                "w-full pr-8 pl-8 [&::-webkit-search-cancel-button]:appearance-none",
-              )}
+              className="w-full pr-8 pl-8 [&::-webkit-search-cancel-button]:appearance-none"
               placeholder={t("dms.search")}
               aria-label={t("dms.search")}
               value={query}
@@ -330,7 +326,7 @@ export function CreateDmDialog({
               <p className="flex h-full items-center justify-center px-2 text-center text-sm text-muted-foreground">
                 {t("dms.usersLoading")}
               </p>
-            ) : usersQuery.isError ? (
+            ) : usersQuery.isLoadingError || usersQuery.isCrashed ? (
               <p className="flex h-full items-center justify-center px-2 text-center text-sm text-destructive">
                 {t("dms.usersError")}
               </p>

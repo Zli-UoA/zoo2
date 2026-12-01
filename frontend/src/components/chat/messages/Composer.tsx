@@ -1,7 +1,7 @@
+import { ComposerEmojiButton } from "./ComposerEmojiButton";
 import { Input } from "../../ui/input";
 import { Textarea } from "../../ui/textarea";
-import { ComposerField, composerTextareaClassName } from "./ComposerField";
-import { useAutosizeTextarea } from "../../../hooks/useAutosizeTextarea";
+import { ComposerField } from "./ComposerField";
 import { useTranslation } from "react-i18next";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent } from "react";
 import { PaperclipIcon, SendIcon, XIcon } from "lucide-react";
@@ -18,6 +18,7 @@ import {
   resolveAttachmentContentType,
 } from "../../../lib/attachments";
 import type { UploadedAttachment } from "../../../lib/api/attachments";
+import { useMunhwaoInputFilter } from "../../../hooks/useMunhwaoInputFilter";
 import { useLocale } from "../../i18n/LocaleProvider";
 import { useMediaQuery } from "../../layout/useMediaQuery";
 import { Button } from "../../ui/button";
@@ -30,8 +31,6 @@ import type { UserRow } from "../../../lib/electric/types";
 
 import { useMfmChannels } from "./MfmChannels";
 import { composerQuery, insertSuggestion, type CommandSuggestion } from "./composerSuggestions";
-
-const MAX_COMPOSER_HEIGHT = 200;
 
 export type ComposerPlatform = "mac" | "windows" | "linux" | "unknown";
 
@@ -163,6 +162,8 @@ export function Composer({
   const resolvedPlaceholder = placeholder ?? t("messages.compose");
   const resolvedAriaLabel = ariaLabel ?? t("messages.compose");
   const [value, setValue] = useState("");
+  const valueRef = useRef(value);
+  valueRef.current = value;
   const [caret, setCaret] = useState(0);
   const [activeOption, setActiveOption] = useState(0);
   const [dismissed, setDismissed] = useState(false);
@@ -240,6 +241,15 @@ export function Composer({
   // タッチ端末には Ctrl / Cmd が無いため、キーボードショートカットを案内しない。
   const isTouch = useMediaQuery("(hover: none)");
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const { filterInput, finalizeText, snapshotBypassed, restoreBypassed, resetBypassed } =
+    useMunhwaoInputFilter(textareaRef, {
+      maxLength: 40000,
+      onRestore: (restored) => {
+        draftVersion.current++;
+        setValue(restored);
+        onTyping?.(restored.trim().length > 0);
+      },
+    });
   const listRef = useRef<HTMLUListElement>(null);
   // Apply the suggestion caret during commit, before another input event can
   // arrive. A deferred animation frame can move it into newly typed text.
@@ -254,21 +264,28 @@ export function Composer({
     listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
   }, [selectedOption, options.length]);
 
-  useAutosizeTextarea(textareaRef, value, MAX_COMPOSER_HEIGHT);
-
-  function updateDraft(element: HTMLTextAreaElement, isComposing = composingRef.current) {
-    setCaret(isComposing ? element.selectionEnd : element.selectionStart);
+  function updateDraft(
+    element: HTMLTextAreaElement,
+    isComposing = composingRef.current,
+    finalize = false,
+  ) {
+    const rawCaret = isComposing ? element.selectionEnd : element.selectionStart;
+    const filtered = isComposing
+      ? { value: element.value, caret: rawCaret }
+      : filterInput(element.value, rawCaret, { finalize });
+    const nextValue = filtered.value;
+    setCaret(filtered.caret);
     setActiveOption(0);
     setDismissed(false);
     draftVersion.current++;
     if (
       selectedCommand &&
-      element.value !== `/${selectedCommand.name}` &&
-      !element.value.startsWith(`/${selectedCommand.name} `)
+      nextValue !== `/${selectedCommand.name}` &&
+      !nextValue.startsWith(`/${selectedCommand.name} `)
     )
       setSelectedCommand(null);
-    setValue(element.value);
-    onTyping?.(element.value.trim().length > 0);
+    setValue(nextValue);
+    onTyping?.(nextValue.trim().length > 0);
   }
 
   function updateDrafts(next: ComposerAttachmentDraft[]) {
@@ -393,7 +410,6 @@ export function Composer({
   }
 
   async function submit() {
-    const content = value.trim();
     const ready = draftsRef.current.filter(
       (draft) => draft.status === "ready" && draft.attachment_id,
     );
@@ -401,6 +417,7 @@ export function Composer({
     if (composingRef.current || !canSubmitComposer(value, disabled, ready.length, uploading)) {
       return;
     }
+    const content = finalizeText(value).trim();
     const version = draftVersion.current;
     const restoreDrafts = draftsRef.current;
     const sensitiveAttachmentIds = ready
@@ -412,9 +429,11 @@ export function Composer({
       (content === `/${selectedCommand.name}` || content.startsWith(`/${selectedCommand.name} `))
         ? selectedCommand.app_id
         : undefined;
+    const restoreBypassedSources = snapshotBypassed();
     setAttachmentError(null);
     setSelectedCommand(null);
     setValue("");
+    resetBypassed();
     onTyping?.(false);
     updateDrafts([]);
     let sent = false;
@@ -431,9 +450,14 @@ export function Composer({
       sent = false;
     }
     if (!sent) {
-      if (draftVersion.current === version) setSelectedCommand(selectedCommand);
+      if (draftVersion.current === version) {
+        setSelectedCommand(selectedCommand);
+      }
       // 失敗時は下書きを戻す。ただし待っている間に次の入力を始めていたら邪魔しない。
-      setValue((current) => (current.length > 0 ? current : content));
+      if (valueRef.current.length === 0) {
+        restoreBypassed(restoreBypassedSources);
+        setValue(content);
+      }
       updateDrafts([...draftsRef.current, ...restoreDrafts]);
       return;
     }
@@ -488,7 +512,7 @@ export function Composer({
                     />
                     <div className="min-w-0">
                       <p className="truncate text-xs font-medium">{draft.file_name}</p>
-                      <p className="text-[11px] text-muted-foreground">
+                      <p className="text-micro text-muted-foreground">
                         {formatAttachmentSize(draft.file_size, locale)}
                       </p>
                     </div>
@@ -550,7 +574,9 @@ export function Composer({
               ? "composer.commands"
               : kind === "channelSuggestions"
                 ? "composer.channels"
-                : `${kind}.suggestions`,
+                : kind === "mfm"
+                  ? "mfm.suggestions"
+                  : "mentions.suggestions",
           )}
           className="mb-2 max-h-48 overflow-y-auto rounded-lg border bg-popover p-1"
         >
@@ -586,6 +612,19 @@ export function Composer({
         </ul>
       ) : null}
       <ComposerField>
+        <ComposerEmojiButton
+          className="md:mt-1"
+          textareaRef={textareaRef}
+          value={value}
+          disabled={disabled}
+          isComposing={() => composingRef.current}
+          onChange={(next) => {
+            draftVersion.current++;
+            setValue(next);
+            setDismissed(true);
+            onTyping?.(true);
+          }}
+        />
         {onUploadAttachment ? (
           <>
             <input
@@ -603,7 +642,7 @@ export function Composer({
               type="button"
               variant="ghost"
               size="icon-lg"
-              className="mb-1 size-11! shrink-0 md:size-9!"
+              className="size-11! shrink-0 md:mt-1 md:size-9!"
               aria-label={t("attachments.add")}
               title={t("attachments.add")}
               disabled={disabled || drafts.length >= MAX_ATTACHMENTS_PER_MESSAGE}
@@ -620,7 +659,11 @@ export function Composer({
           disabled={disabled}
           placeholder={resolvedPlaceholder}
           aria-label={resolvedAriaLabel}
-          className={`${composerTextareaClassName} min-h-11 px-2 py-2.5`}
+          className={`min-w-0 flex-1 resize-none rounded-none border-0 text-base leading-6 shadow-none focus-visible:ring-0 md:text-sm max-h-[200px] min-h-11 px-2 py-2.5 ${
+            value.length === 0
+              ? "field-sizing-fixed overflow-y-hidden"
+              : "field-sizing-content overflow-y-auto"
+          }`}
           aria-autocomplete="list"
           aria-controls={options.length ? listId : undefined}
           aria-activedescendant={options.length ? `${listId}-${selectedOption}` : undefined}
@@ -645,7 +688,11 @@ export function Composer({
                 : -1,
             )
           }
-          onChange={(event) => updateDraft(event.currentTarget)}
+          onChange={(event) => {
+            const native = event.nativeEvent as Partial<InputEvent>;
+            const isComposing = composingRef.current || Boolean(native.isComposing);
+            updateDraft(event.currentTarget, isComposing, native.inputType === "insertFromPaste");
+          }}
           onBlur={() => {
             setDismissed(true);
             onTyping?.(false);
@@ -698,7 +745,7 @@ export function Composer({
         <Button
           type="submit"
           size="icon-lg"
-          className="mb-1 size-11! md:size-9!"
+          className="size-11! md:mt-1 md:size-9!"
           disabled={!canSubmitComposer(value, disabled, readyAttachmentCount, isUploading)}
           aria-label={t("messages.send")}
           title={t("messages.send")}
@@ -707,7 +754,7 @@ export function Composer({
         </Button>
       </ComposerField>
       {!isTouch ? (
-        <p className="mt-1.5 px-1 text-[11px] text-muted-foreground">
+        <p className="mt-1.5 px-1 text-micro text-muted-foreground">
           {composerSendHint(platform, t, isTouch)}
         </p>
       ) : null}

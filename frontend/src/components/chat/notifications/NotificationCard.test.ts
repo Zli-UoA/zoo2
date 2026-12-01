@@ -30,6 +30,8 @@ vi.mock("./useNotificationContext", () => ({
   }),
 }));
 vi.mock("@tanstack/react-router", () => ({
+  // ルーターの外で描くのと同じ。本文中のリンクは外部リンクのまま出る。
+  useRouter: () => null,
   Link: ({
     params,
     search,
@@ -154,6 +156,18 @@ it("uses a machine-readable datetime for the notification timestamp", () => {
   const html = render([{ ...rows[0], created_at: "2026-01-02 09:00:00.000" }]);
   expect(html).toMatch(/datetime="2026-01-02T09:00:00\.000Z"/i);
   expect(html).not.toMatch(/datetime="2026-01-02 09:00:00\.000"/i);
+});
+
+it("renders a past notification with the same local date and time as its post", () => {
+  const now = new Date(2026, 9, 20, 0, 1);
+  const posted = new Date(2026, 9, 19, 23, 59).toISOString();
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(now);
+    expect(render([{ ...rows[0], created_at: posted }])).toMatch(/>10\/19 23:59<\/time>/);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("labels ordinary direct messages independently from replies", () => {

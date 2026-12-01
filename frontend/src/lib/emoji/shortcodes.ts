@@ -45,3 +45,8 @@ export function useShortcodes(enabled = true): Readonly<Record<string, string>> 
   }, [config, enabled]);
   return values.get(config) ?? value;
 }
+
+/** Keep the shortcode itself between the surrounding literal text segments. */
+export function splitEmojiShortcodes(text: string): string[] {
+  return text.split(/(:[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:)/g);
+}

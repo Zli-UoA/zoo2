@@ -20,7 +20,6 @@ const SHELL = [
   "/",
   "/index.html",
   "/offline.html",
-  "/manifest.webmanifest",
   "/favicon.ico",
   "/icons/zoo.svg",
   "/icons/favicon-32.png",
@@ -48,10 +47,23 @@ function isPrivatePath(pathname) {
   );
 }
 
+async function isOfflinePage(response) {
+  try {
+    const text = await response.clone().text();
+    // マーカー導入前の案内ページも有効として扱う。
+    return (
+      text.includes('name="zoo-offline"') || /<title>\s*Zoo — Offline\s*<\/title\s*>/.test(text)
+    );
+  } catch {
+    return false;
+  }
+}
+
+// manifest はここから外して素通しにする。旧 SW がキャッシュを返す経路も
+// SHELL からの削除と sw.js の更新（install）で解消される。
 function isCacheableAsset(url) {
   return (
     CACHEABLE_PREFIXES.some((prefix) => url.pathname.startsWith(prefix)) ||
-    url.pathname === "/manifest.webmanifest" ||
     url.pathname === "/favicon.ico"
   );
 }
@@ -239,12 +251,36 @@ async function precacheShell() {
     SHELL.filter((path) => path !== "/" && path !== "/index.html").map(async (path) => {
       try {
         const response = await fetch(path, { cache: "reload" });
-        if (response.ok) await cacheResponse(cache, path, response);
+        if (response.ok && (path !== "/offline.html" || (await isOfflinePage(response))))
+          await cacheResponse(cache, path, response);
       } catch {
         /* Offline installs fall back to the runtime cache. */
       }
     }),
   );
+  // 新版から案内を取得できなかった場合は、activate で旧キャッシュが消える前に引き継ぐ。
+  // 旧 CSP ポリシーの応答は持ち越さない。
+  if (!(await cache.match("/offline.html"))) {
+    const sources = (await caches.keys()).filter(
+      (source) => source !== name && source.startsWith(POLICY_PREFIX),
+    );
+    let found = false;
+    let carriedOver = false;
+    for (const source of sources) {
+      try {
+        const saved = await (await caches.open(source)).match("/offline.html");
+        if (!saved || !(await isOfflinePage(saved))) continue;
+        found = true;
+        await cache.put("/offline.html", saved.clone());
+        carriedOver = true;
+        break;
+      } catch {
+        /* Try the next cache. */
+      }
+    }
+    // 有効なコピーを見つけたのに保存できなければ、旧キャッシュを残すため install を失敗させる。
+    if (found && !carriedOver) throw new Error("Cannot carry over the cached offline page");
+  }
   // Write the marker last so a partially precached cache is not selected.
   await cache.put(META_PATH, new Response(String(Date.now())));
 }
@@ -283,7 +319,7 @@ async function handleNavigation(request, event) {
   const spaRoute =
     url.pathname === "/" ||
     url.pathname === "/index.html" ||
-    /^\/(?:channels|home|settings|notifications|bubble|apps|apps-authorize|realtime|public\/users)(?:\/|$)/.test(
+    /^\/(?:channels|home|settings|notifications|catch-up|bubble|apps|apps-authorize|realtime|public\/users)(?:\/|$)/.test(
       url.pathname,
     );
   const cache = await caches.open(await findActiveShellCache());
@@ -514,6 +550,28 @@ self.addEventListener("message", (event) => {
   );
 });
 
+// 案内ページは取得できたときだけ更新し、オフラインでは保存済みの版を返す。
+async function handleOfflinePage(request) {
+  const cache = await caches.open(await findActiveShellCache());
+  let response;
+  try {
+    response = await fetch(request, { cache: "reload" });
+  } catch {
+    return (await cache.match("/offline.html")) || Response.error();
+  }
+  // try_files で index.html が返るなど、案内として読めない応答は保存済みの版を優先する。
+  if (!response.ok || !(await isOfflinePage(response))) {
+    const saved = await cache.match("/offline.html");
+    return saved || response;
+  }
+  try {
+    await cacheResponse(cache, "/offline.html", response.clone());
+  } catch {
+    /* 保存できなくても、取得した応答は返す。 */
+  }
+  return response;
+}
+
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET") return;
@@ -529,6 +587,10 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (isPrivatePath(url.pathname) || url.pathname === "/sw.js") return;
 
+  if (url.pathname === "/offline.html") {
+    event.respondWith(handleOfflinePage(event.request));
+    return;
+  }
   if (event.request.mode === "navigate") {
     event.respondWith(handleNavigation(event.request, event));
   } else if (isCacheableAsset(url)) {

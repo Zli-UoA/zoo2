@@ -1,6 +1,8 @@
 //! 画面の描画。左にチャンネル一覧、中央にタイムライン、右にスレッド (開いたときだけ)、
 //! 下に入力欄と状態表示を置く。
 
+use std::{collections::HashMap, time::Instant};
+
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -13,16 +15,26 @@ use super::{
     app::{App, Focus, Mode, SidebarItem, Target},
     e2ee_chat::{self, ChannelEncryption, CreateForm, CreateKind},
     encryption::Screen,
-    timeline::{self, Context},
+    global_search,
+    links::DrawCache,
+    timeline::{self, Context, Timeline},
 };
+use crate::api::SearchKind;
 use crate::e2ee::reauth;
 use crate::e2ee::setup::{E2eeStatus, LockReason};
 use crate::electric::ShapeId;
+use zoo2_client_core::text::sanitize_display;
+use zoo2_client_core::{electric::LinkedKey, links::LinkTarget};
 
 const ACCENT: Color = Color::Cyan;
 const DIM: Style = Style::new().fg(Color::DarkGray);
+/// 全文検索の結果で、検索語に当たった部分。
+const HIGHLIGHT: Style = Style::new().fg(Color::Black).bg(Color::Yellow);
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    // 画面の近くに出ているリンク先は、描くたびに集め直す。
+    app.links.visible.clear();
+    app.parsed_links.next_frame();
     let composer_height = (app.composer.lines().len() as u16).clamp(1, 6) + 2;
     // 長い表示（増えた配布先、配れない相手）は、タイムラインと同じ折り返し（表示幅で切る）で自分で
     // 折り返し、その行数を高さにする（画面の半分まで）。`Paragraph` の語ごとの折り返しでは、行数が
@@ -75,12 +87,47 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             ],
         ),
         Mode::Encryption => draw_encryption(frame, app),
+        Mode::Devices => super::devices_view::draw(frame, app),
         Mode::Create(form) => draw_create(frame, form),
         Mode::Recipients { scroll } => {
             let scroll = *scroll;
             draw_recipients(frame, app, scroll);
         }
+        Mode::GlobalSearch => draw_global_search(frame, app),
+        Mode::Links { targets, index } => {
+            // 一覧に出した行き先は取得する（本文ごとの取得の上限を超えたリンクも分かるように）。
+            let shown = draw_links(frame, app, targets, *index);
+            app.links.visible.extend(shown);
+        }
         _ => {}
+    }
+    // 他のユーザーの検証は、どの画面にいても前面に出す。
+    if app.devices.has_open_verification() {
+        super::devices_view::draw_verification(frame, app);
+    }
+    scrub_buffer(frame.buffer_mut());
+}
+
+/// 描画したセルから制御文字を取り除く。
+///
+/// ratatui の `Paragraph` などは、ESC や BEL をセルにそのまま残し、バックエンドはセルの
+/// 中身をそのまま端末へ出力する。サーバーから届いた文字列（本文、表示名、チャンネル名、
+/// 説明など）が、端末の制御シーケンスとして解釈されないよう、出力の直前に置き換える。
+pub(super) fn scrub_buffer(buffer: &mut ratatui::buffer::Buffer) {
+    let area = buffer.area;
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buffer[(x, y)];
+            if cell.symbol().chars().any(char::is_control) {
+                // セルの占有幅を変えないよう、1 文字（幅 1）に置き換える。幅が変わると、
+                // `Buffer::diff` が後続のセルを読み飛ばして、表示が崩れる。
+                cell.set_symbol(if cell.symbol() == "\t" {
+                    " "
+                } else {
+                    "\u{FFFD}"
+                });
+            }
+        }
     }
 }
 
@@ -254,6 +301,249 @@ fn draw_recipients(frame: &mut Frame, app: &App, scroll: usize) {
     draw_popup_sized(frame, "配布先の詳細", visible, 72);
 }
 
+/// 全文検索の画面（docs/search.md）。結果は 2 行ずつ（行き先・投稿者・日付と、抜粋）。
+fn draw_global_search(frame: &mut Frame, app: &App) {
+    const WIDTH: u16 = 84;
+    let search = &app.global_search;
+    let accent = Style::new().fg(ACCENT);
+    let inner = usize::from(WIDTH.min(frame.area().width).saturating_sub(2));
+    let kind = |value: SearchKind, label: &'static str| {
+        if search.kind == value {
+            Span::styled(format!("[{label}]"), accent.add_modifier(Modifier::BOLD))
+        } else {
+            Span::styled(format!(" {label} "), DIM)
+        }
+    };
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("検索: ", accent),
+            // 検索語は残したまま、入力欄は 1 行にする。長ければ末尾（入力位置）が見えるよう先頭を省く。
+            Span::raw(tail_width(&search.query, inner.saturating_sub(7))),
+            Span::styled("▏", accent),
+        ]),
+        Line::from(vec![
+            kind(SearchKind::All, "すべて"),
+            Span::raw(" "),
+            kind(SearchKind::Messages, "メッセージ"),
+            Span::raw(" "),
+            kind(SearchKind::Files, "ファイル"),
+            Span::styled(
+                "   絞り込み: from:@名前 in:#チャンネル after:/before:YYYY-MM-DD with:me -is:bot",
+                DIM,
+            ),
+        ]),
+        Line::from(""),
+    ];
+    let status = if search.loading {
+        Line::styled("検索中…", DIM)
+    } else if let Some(error) = &search.error {
+        Line::styled(
+            format!("検索できませんでした: {error}  Enter で再試行します。"),
+            Style::new().fg(Color::Red),
+        )
+    } else if search.searched.is_none() {
+        Line::styled(
+            "語を入れて Enter。空白で区切ると、すべての語を含むものを探します。",
+            DIM,
+        )
+    } else {
+        match (
+            &search.next_cursor,
+            &search.searched_until,
+            search.items.is_empty(),
+        ) {
+            (Some(_), Some(month), true) => Line::styled(
+                format!("{month} までに見つかりませんでした。↓ でさらに古い期間を検索します。"),
+                DIM,
+            ),
+            (Some(_), Some(month), false) => Line::styled(
+                format!(
+                    "{month} まで検索しました。末尾で ↓ を押すと、さらに古い結果を検索します。"
+                ),
+                DIM,
+            ),
+            // 最後まで見終わったときも、どこまで見たかは出す。
+            (None, Some(month), true) => Line::styled(
+                format!("{month} まで検索しました。見つかりませんでした。"),
+                DIM,
+            ),
+            (None, Some(month), false) => Line::styled(
+                format!("{} 件（{month} まで検索しました）", search.items.len()),
+                DIM,
+            ),
+            (_, _, true) => Line::styled("見つかりませんでした。", DIM),
+            _ => Line::styled(format!("{} 件", search.items.len()), DIM),
+        }
+    };
+    let footer = vec![
+        Line::from(""),
+        status,
+        Line::styled("暗号化されたチャンネルは検索の対象外です。", DIM),
+        Line::styled("Enter: 検索 / 開く  ↑↓: 選ぶ  Tab: 種類  Esc: 閉じる", DIM),
+    ];
+    // 結果は 1 件 2 行（見出しと抜粋はどちらも 1 行に切り詰める）。見出しと末尾の案内が折り返した後の
+    // 行数と枠の 2 行を先に取り、残りの高さに入る件数だけ、選択が見える範囲を出す。
+    let width = WIDTH.min(frame.area().width);
+    let fixed = popup_rows(&lines, width) + popup_rows(&footer, width) + 2;
+    let room = (usize::from(frame.area().height).saturating_sub(fixed) / 2).max(1);
+    let first = search.selected.saturating_sub(room.saturating_sub(1));
+    let terms = global_search::highlight_terms(search);
+    let now = jiff::Zoned::now();
+    for (index, item) in search.items.iter().enumerate().skip(first).take(room) {
+        let selected = index == search.selected;
+        let place = match app.store.channel(&item.channel_id) {
+            Some(channel) if channel.is_dm => app.store.channel_label(channel, &app.me.id),
+            _ => format!("#{}", item.channel_name),
+        };
+        let marker = Span::styled(if selected { "▶ " } else { "  " }, accent);
+        let time = global_search::result_time(&item.created_at, &now);
+        let metadata = search_result_metadata(
+            &time,
+            item.parent_id.is_some(),
+            inner,
+            marker.width(),
+            &place,
+        );
+        let mut head = vec![
+            marker,
+            Span::styled(place, if selected { accent } else { Style::new() }),
+        ];
+        if let Some(author) = &item.author {
+            head.push(Span::styled(format!("  {author}"), DIM));
+        }
+        let reserved = metadata.as_ref().map_or(0, Span::width);
+        head = truncate_spans(head, inner.saturating_sub(reserved));
+        head.extend(metadata);
+        lines.push(Line::from(head));
+        let text = item.file_name.as_deref().unwrap_or(&item.snippet);
+        let text: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        // 検索語に当たった部分を強調する（Web の `<mark>` と同じ）。
+        let base = if selected {
+            Style::new().add_modifier(Modifier::BOLD)
+        } else {
+            Style::new()
+        };
+        // 一致箇所が後ろにあっても見えるよう、その前を省いてから末尾を切り詰める。
+        let body = global_search::focus_first_hit(
+            global_search::highlight_segments(&text, &terms),
+            inner.saturating_sub(4),
+        )
+        .into_iter()
+        .map(|(piece, hit)| Span::styled(piece, if hit { base.patch(HIGHLIGHT) } else { base }))
+        .collect();
+        let mut row = vec![Span::raw("    ")];
+        row.extend(truncate_spans(body, inner.saturating_sub(4)));
+        lines.push(Line::from(row));
+    }
+    lines.extend(footer);
+    draw_popup_sized(frame, "全文検索", lines, WIDTH);
+}
+
+/// 選択マークと行き先の先頭を残し、残り幅に収まる日時・返信ラベルを選ぶ。
+fn search_result_metadata(
+    time: &str,
+    reply: bool,
+    width: usize,
+    marker_width: usize,
+    place: &str,
+) -> Option<Span<'static>> {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    let (prefix_width, name) = place.strip_prefix('#').map_or((0, place), |name| (1, name));
+    let first = name.graphemes(true).next().unwrap_or("");
+    let place_width = place.width();
+    let destination_width = marker_width + place_width;
+    let minimum_place = place_width.min(prefix_width + first.width() + "…".width());
+    let available = width.saturating_sub(marker_width + minimum_place);
+    let date = time.split_once(' ').map(|(date, _)| date);
+    let labels: &[&str] = if reply {
+        &[" スレッドの返信", " 返信"]
+    } else {
+        &[""]
+    };
+    for stamp in std::iter::once(time).chain(date) {
+        for &label in labels {
+            let budget = if label == " スレッドの返信" {
+                width.saturating_sub(destination_width)
+            } else {
+                available
+            };
+            if stamp.width() + label.width() < budget {
+                return Some(Span::styled(format!(" {stamp}{label}"), DIM));
+            }
+        }
+    }
+    let compact = date.unwrap_or(time);
+    if reply && !compact.is_empty() && compact.width() < available {
+        return Some(Span::styled(format!(" {compact}"), DIM));
+    }
+    if reply && " 返信".width() <= available {
+        return Some(Span::styled(" 返信", DIM));
+    }
+    None
+}
+
+/// 表示幅で切り詰める（全角は 2）。切ったら末尾を `…` にする。
+/// 幅 `width` に収まるよう末尾を残し、先頭を省いたら `…` を付ける（全角は 2）。
+fn tail_width(text: &str, width: usize) -> String {
+    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+    if text.width() <= width {
+        return text.to_string();
+    }
+    let mut kept = Vec::new();
+    let mut used = 1; // `…`
+    for ch in text.chars().rev() {
+        let w = ch.width().unwrap_or(0);
+        if used + w > width {
+            break;
+        }
+        used += w;
+        kept.push(ch);
+    }
+    std::iter::once('…').chain(kept.into_iter().rev()).collect()
+}
+
+/// 幅 `width` に収まるよう、はみ出す span を `…` で切り、その後ろを捨てる。
+fn truncate_spans(spans: Vec<Span<'_>>, width: usize) -> Vec<Span<'_>> {
+    use unicode_width::UnicodeWidthStr;
+    let mut out = Vec::new();
+    let mut used = 0;
+    for span in spans {
+        if used >= width {
+            break;
+        }
+        let w = span.content.width();
+        if used + w <= width {
+            used += w;
+            out.push(span);
+            continue;
+        }
+        out.push(Span::styled(
+            truncate_width(&span.content, width - used),
+            span.style,
+        ));
+        break;
+    }
+    out
+}
+
+fn truncate_width(text: &str, width: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    let mut out = String::new();
+    let mut used = 0;
+    for cluster in text.graphemes(true) {
+        let w = cluster.width();
+        if used + w > width.saturating_sub(1) {
+            out.push('…');
+            break;
+        }
+        used += w;
+        out.push_str(cluster);
+    }
+    out
+}
+
 /// チャンネルか DM の作成の入力欄（#361）。
 fn draw_create(frame: &mut Frame, form: &CreateForm) {
     let accent = Style::new().fg(ACCENT);
@@ -323,7 +613,7 @@ fn draw_sidebar(frame: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .enumerate()
         .filter_map(|(index, item)| {
-            if let SidebarItem::Thread { id, channel_id } = item {
+            if let SidebarItem::Thread { id, channel_id, .. } = item {
                 let thread = app.threads().find(|thread| thread.id == *id);
                 let archived = app.thread_is_archived(channel_id, id);
                 let content = app.thread_content(channel_id, id)?;
@@ -474,7 +764,10 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         .and_then(|c| c.description.as_deref())
         .filter(|d| !d.is_empty())
     {
-        title.push(Span::styled(format!(" — {description}"), DIM));
+        title.push(Span::styled(
+            format!(" — {}", sanitize_display(description)),
+            DIM,
+        ));
     }
     title.push(Span::raw(" "));
     let block = pane(Line::from(title), app.focus == Focus::Messages);
@@ -500,6 +793,9 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         .store
         .reaction_groups_by_message(&channel_id, &app.me.id);
     let encrypted = app.channel_encryption(&channel_id).treat_as_encrypted();
+    let now = Instant::now();
+    let cache = DrawCache::default();
+    let body_links = |body: &str| app.body_links(body, now, &cache);
     let ctx = Context {
         store: &app.store,
         me_name: &app.me.user_name,
@@ -511,6 +807,7 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         selected: app.selected.as_deref(),
         reply_counts: Some(&counts),
         reactions: &reactions,
+        links: Some(&body_links),
     };
     let built = timeline::build(&messages, &ctx, inner.width);
     let height = usize::from(inner.height);
@@ -519,15 +816,93 @@ fn draw_messages(frame: &mut Frame, app: &mut App, area: Rect) {
         // 未選択なら最新を表示し続ける。
         None => (built.lines.len().saturating_sub(height), 0),
     };
+    let near = near_links(app, &built, scroll, height);
+    app.links.visible.extend(near);
     app.scroll = scroll;
     app.inner_scroll = inner_scroll;
-    app.newest_shown = built
-        .ranges
-        .iter()
-        .rfind(|(_, range)| range.start < scroll + height)
-        .map(|(id, _)| (channel_id.clone(), id.clone()));
+    // 全文検索の画面、端末と検証の画面、検証のダイアログ、リンクを選ぶ画面が覆っている間は、背後の
+    // タイムラインを読んだことにしない（既読を進めない）。
+    if app.mode != Mode::GlobalSearch
+        && app.mode != Mode::Devices
+        && !matches!(app.mode, Mode::Links { .. })
+        && !app.devices.has_open_verification()
+    {
+        app.newest_shown = built
+            .ranges
+            .iter()
+            .rfind(|(_, range)| range.start < scroll + height)
+            .map(|(id, _)| (channel_id.clone(), id.clone()));
+    }
     let visible: Vec<Line> = built.lines.into_iter().skip(scroll).take(height).collect();
     frame.render_widget(Paragraph::new(visible), inner);
+}
+
+/// 表示範囲と、その前後の半画面にあるメッセージの、取得が要るリンク先。
+fn near_links(app: &App, built: &Timeline, scroll: usize, height: usize) -> Vec<LinkedKey> {
+    let near = scroll.saturating_sub(height / 2)..scroll + height + height / 2;
+    let ranges: HashMap<&str, &std::ops::Range<usize>> = built
+        .ranges
+        .iter()
+        .map(|(id, range)| (id.as_str(), range))
+        .collect();
+    built
+        .links
+        .iter()
+        .filter(|(id, _)| {
+            ranges
+                .get(id.as_str())
+                .is_some_and(|range| range.start < near.end && range.end > near.start)
+        })
+        .flat_map(|(_, targets)| targets)
+        .filter_map(|target| app.link_key(target))
+        .collect()
+}
+
+/// 選択中のメッセージにリンクがいくつもあるとき、開くものを選ぶ。返すのは、出した候補の取得が要る
+/// リンク先。
+fn draw_links(
+    frame: &mut Frame,
+    app: &App,
+    targets: &[LinkTarget],
+    index: usize,
+) -> Vec<LinkedKey> {
+    let now = Instant::now();
+    let cache = DrawCache::default();
+    // 画面に収まらないときは、選んでいる候補が見える範囲だけを出す（枠と操作の案内の分を空ける）。
+    // 候補は 1 行にする。
+    let room = usize::from(frame.area().height).saturating_sub(4).max(1);
+    let width = usize::from(frame.area().width.min(POPUP_WIDTH).saturating_sub(2));
+    let first = index.saturating_sub(room - 1);
+    let mut lines: Vec<Line<'static>> = targets
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(room)
+        .map(|(i, target)| {
+            let view = app.link_view(target, now, &cache);
+            let label = view
+                .inline
+                .or_else(|| view.header.first().map(|line| line.to_string()))
+                .unwrap_or_default();
+            let marker = if i == index { "▶ " } else { "  " };
+            let style = if i == index {
+                Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
+            let line = Line::styled(format!("{marker}{}. {label}", i + 1), style);
+            timeline::wrap(line, width).swap_remove(0)
+        })
+        .collect();
+    lines.push(Line::from(""));
+    lines.push(Line::styled("j k: 選ぶ / Enter: 開く / Esc: 閉じる", DIM));
+    draw_popup(frame, "リンクを開く", lines);
+    targets
+        .iter()
+        .skip(first)
+        .take(room)
+        .filter_map(|target| app.link_key(target))
+        .collect()
 }
 
 fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -544,22 +919,41 @@ fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let Some(root) = app.store.message(&channel_id, &thread.root_id) else {
-        frame.render_widget(
-            Paragraph::new(Line::styled(
-                if app.store.is_synced(&ShapeId::Messages(channel_id.clone())) {
+    let replies = app.store.replies(&channel_id, &thread.root_id);
+    let mut inner = inner;
+    let mut messages = Vec::new();
+    match app.store.message(&channel_id, &thread.root_id) {
+        Some(root) => messages.push(root),
+        None => {
+            let synced = app.store.is_synced(&ShapeId::Messages(channel_id.clone()));
+            let notice = Paragraph::new(Line::styled(
+                if synced {
                     "元のメッセージは削除されました"
                 } else {
                     "読み込み中…"
                 },
                 DIM,
-            )),
-            inner,
-        );
-        return;
-    };
-    let mut messages = vec![root];
-    messages.extend(app.store.replies(&channel_id, &thread.root_id));
+            ));
+            // 親が削除されても返信は残る（全文検索から開くこともある）。返信があれば、知らせの下に描く。
+            if !synced || replies.is_empty() {
+                frame.render_widget(notice, inner);
+                return;
+            }
+            frame.render_widget(
+                notice,
+                Rect {
+                    height: 1.min(inner.height),
+                    ..inner
+                },
+            );
+            inner = Rect {
+                y: inner.y + 1.min(inner.height),
+                height: inner.height.saturating_sub(1),
+                ..inner
+            };
+        }
+    }
+    messages.extend(replies);
     let reactions = app
         .store
         .reaction_groups_by_message(&channel_id, &app.me.id);
@@ -578,6 +972,9 @@ fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
         .flatten();
     let mut reply_counts = app.store.reply_counts(&channel_id);
     reply_counts.remove(&thread.root_id);
+    let now = Instant::now();
+    let cache = DrawCache::default();
+    let body_links = |body: &str| app.body_links(body, now, &cache);
     let ctx = Context {
         store: &app.store,
         me_name: &app.me.user_name,
@@ -588,6 +985,7 @@ fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
         selected: thread.selected.as_deref(),
         reply_counts: Some(&reply_counts),
         reactions: &reactions,
+        links: Some(&body_links),
     };
     let built = timeline::build(&messages, &ctx, inner.width);
     let height = usize::from(inner.height);
@@ -596,6 +994,8 @@ fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
         Some(range) => timeline::scroll_to(thread.scroll, range, height, thread.inner_scroll),
         None => (built.lines.len().saturating_sub(height), 0),
     };
+    let near = near_links(app, &built, scroll, height);
+    app.links.visible.extend(near);
     if let Some(thread) = app.thread.as_mut() {
         thread.scroll = scroll;
         thread.inner_scroll = inner_scroll;
@@ -643,9 +1043,9 @@ fn typing_line(app: &App) -> Option<String> {
         _ => None,
     };
     let users = app.typing.get(&scope).filter(|users| !users.is_empty())?;
-    let names: Vec<&str> = users
+    let names: Vec<_> = users
         .iter()
-        .map(|user| user.display_name.as_str())
+        .map(|user| sanitize_display(&user.display_name))
         .collect();
     Some(match names.as_slice() {
         [one] => format!(" {one} が入力中… "),
@@ -673,10 +1073,17 @@ fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
             Span::styled("  Enter: 開く / Esc: やめる", DIM),
         ])
     } else if let Some((notice, _)) = &app.notice {
-        Line::styled(format!(" {notice}"), Style::new().fg(Color::Yellow))
+        Line::styled(
+            format!(" {}", sanitize_display(notice)),
+            Style::new().fg(Color::Yellow),
+        )
     } else {
         let mut spans = vec![Span::styled(
-            format!(" {} (@{})", app.me.display_name, app.me.user_name),
+            format!(
+                " {} (@{})",
+                sanitize_display(&app.me.display_name),
+                sanitize_display(&app.me.user_name)
+            ),
             DIM,
         )];
         if app.store.invalid_rows > 0 {
@@ -715,6 +1122,7 @@ const HELP: &[(&str, &str)] = &[
     ("Ctrl+D / Ctrl+U", "長いメッセージの中を下 / 上へ"),
     ("Enter", "チャンネルを開く / スレッドを開く"),
     ("Esc", "選択を外す / スレッドを閉じる"),
+    ("o", "選択中のメッセージのリンクを開く"),
     ("i", "書く (スレッドでは返信)"),
     ("e", "自分のメッセージを編集"),
     ("d", "自分のメッセージを削除"),
@@ -722,12 +1130,15 @@ const HELP: &[(&str, &str)] = &[
     ("p", "ピン留め / 解除"),
     ("[ / ] / Alt+↑↓", "ピン留めを上 / 下へ (ピン留め選択中)"),
     ("J / L", "チャンネル・スレッドに参加 / 退出"),
+    ("N", "通知レベルを変更 (すべて / メンション / ミュート)"),
     ("/", "チャンネル・スレッドを検索"),
+    ("S / Ctrl+F", "メッセージ・ファイルを全文検索"),
     ("u", "選択中のスレッドを再開"),
     ("c / m", "チャンネル / DM を作る (Tab で暗号化)"),
     ("V", "暗号化チャンネルの配布先の詳細"),
     ("R", "送れなかった本文を入力欄に戻す"),
     ("E", "暗号化（初回設定・解錠）"),
+    ("D", "端末と検証（失効・再検証・絵文字の検証）"),
     ("q / Ctrl+C", "終了"),
 ];
 
@@ -961,8 +1372,10 @@ fn popup_rows(lines: &[Line<'_>], width: u16) -> usize {
         .sum()
 }
 
+const POPUP_WIDTH: u16 = 56;
+
 fn draw_popup(frame: &mut Frame, title: &str, lines: Vec<Line<'static>>) {
-    draw_popup_sized(frame, title, lines, 56);
+    draw_popup_sized(frame, title, lines, POPUP_WIDTH);
 }
 
 fn draw_popup_sized(frame: &mut Frame, title: &str, lines: Vec<Line<'static>>, width: u16) {
@@ -997,10 +1410,15 @@ mod tests {
     use super::*;
     use crate::{
         api::{ApiClient, Me, ReadState, ThreadSummary, TypingUser},
-        electric::{Batch, Change, ShapeEvent},
+        electric::{Batch, Change, LinkedEvent, ShapeEvent},
         http::Credentials,
-        ui::{app::AppEvent, encryption::EncryptionEvent},
+        ui::{
+            app::{AppEvent, REPLY_DRAFT_KEEPS_PLACE},
+            encryption::EncryptionEvent,
+        },
     };
+    use zoo2_client_core::electric::LOAD_TIMEOUT;
+    use zoo2_client_core::links::LinkState;
 
     fn batch(rows: Vec<(&str, Value)>) -> Batch {
         Batch {
@@ -1123,6 +1541,897 @@ mod tests {
         app.on_terminal_event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
     }
 
+    /// c1 を開き、`content` のメッセージ `l1` を足して選ぶ。接続先は [`app`] の `http://127.0.0.1:9`。
+    fn app_with_link(content: &str) -> App {
+        let mut app = app();
+        app.open_channel("c1".into());
+        // 開き直しで消えた行を入れ直す。
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Messages("c1".into()),
+            batch(vec![
+                (
+                    "m1",
+                    json!({ "id": "m1", "user_id": "u2", "channel_id": "c1",
+                            "content": "親の本文", "created_at": "2026-11-01 03:00:00" }),
+                ),
+                (
+                    "r1",
+                    json!({ "id": "r1", "user_id": "u1", "channel_id": "c1", "content": "返信です",
+                            "created_at": "2026-11-01 03:01:00", "parent_id": "m1" }),
+                ),
+                (
+                    "l1",
+                    json!({ "id": "l1", "user_id": "u1", "channel_id": "c1", "content": content,
+                            "created_at": "2026-11-01 03:05:00" }),
+                ),
+            ]),
+        ));
+        app.focus = Focus::Messages;
+        app.selected = Some("l1".into());
+        app
+    }
+
+    fn linked_row(app: &mut App, content: &str, extra: Value) {
+        let mut row = json!({ "id": "s1", "user_id": "u2", "channel_id": "c2", "content": content,
+                              "created_at": "2026-11-01 02:00:00" });
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        deliver(
+            app,
+            LinkedEvent::Rows {
+                channel_id: "c2".into(),
+                rows: vec![("s1".into(), Some(row.as_object().unwrap().clone()))],
+            },
+        );
+    }
+
+    /// リンク先の取得の結果を、そのチャンネルの購読から届ける。購読がなければ始める。
+    fn deliver(app: &mut App, event: LinkedEvent) {
+        let channel_id = event.channel_id().to_owned();
+        if app.links.generation(&channel_id).is_none() {
+            app.links.visible = vec![(channel_id.clone(), "start".into())];
+            app.sync_links();
+        }
+        let generation = app.links.generation(&channel_id).expect("購読を始める");
+        app.on_app_event(AppEvent::Linked(generation, event));
+    }
+
+    const SECRET_LINK: &str = "http://127.0.0.1:9/channels/c2?message=s1";
+
+    #[tokio::test]
+    async fn links_to_other_channels_are_fetched_shortened_and_embedded() {
+        let mut app = app_with_link(&format!("見て {SECRET_LINK}"));
+        let screen = render(&mut app);
+        assert!(screen.contains("┃ リンク先を読み込み中…"), "{screen}");
+        assert!(screen.contains(SECRET_LINK), "{screen}");
+        // 画面に出ているリンク先だけを取得する。
+        assert_eq!(app.links.visible, [("c2".to_owned(), "s1".to_owned())]);
+        app.sync_links();
+
+        linked_row(&mut app, "**秘密**の話", json!({}));
+        let screen = render(&mut app);
+        assert!(screen.contains("見て 💬 Bobさん: #secret"), "{screen}");
+        assert!(!screen.contains(SECRET_LINK), "{screen}");
+        assert!(screen.contains("┃ #secret"), "{screen}");
+        assert!(screen.contains("┃ 秘密の話"), "{screen}");
+
+        // 開くと、そのチャンネルのメッセージを選ぶ。
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.current.as_deref(), Some("c2"));
+        assert_eq!(app.selected.as_deref(), Some("s1"));
+        assert!(app.thread.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_link_after_a_plain_block_is_shortened() {
+        let plain = "http://127.0.0.1:9/channels/c2?message=literal";
+        let mut app = app_with_link(&format!("<plain>\n```\n{plain}\n</plain>\n{SECRET_LINK}"));
+        linked_row(&mut app, "秘密の話", json!({}));
+        let screen = render(&mut app);
+        assert!(screen.contains("💬 Bobさん: #secret"), "{screen}");
+        assert!(!screen.contains(SECRET_LINK), "{screen}");
+        // `<plain>` の中は文字のまま出し、リンクにしない。
+        assert!(screen.contains(plain), "{screen}");
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.mode, Mode::Normal, "開けるリンクは 1 つ");
+        assert_eq!(app.selected.as_deref(), Some("s1"));
+    }
+
+    #[tokio::test]
+    async fn encrypted_and_app_messages_do_not_show_content() {
+        let mut app = app_with_link(SECRET_LINK);
+        linked_row(&mut app, "平文の差し込み", json!({ "ciphertext": "{}" }));
+        let screen = render(&mut app);
+        assert!(
+            screen.contains("このメッセージは暗号化されています"),
+            "{screen}"
+        );
+        assert!(!screen.contains("平文の差し込み"), "{screen}");
+
+        let mut app = app_with_link(SECRET_LINK);
+        linked_row(
+            &mut app,
+            "通知の本文",
+            json!({ "card": r#"{"title":"通知"}"# }),
+        );
+        let screen = render(&mut app);
+        assert!(screen.contains("┃ Appのメッセージ"), "{screen}");
+        assert!(!screen.contains("通知の本文"), "{screen}");
+    }
+
+    #[tokio::test]
+    async fn unlisted_destinations_are_not_revealed_or_opened() {
+        let link = "http://127.0.0.1:9/channels/hidden?message=s1";
+        let mut app = app_with_link(link);
+        let screen = render(&mut app);
+        assert!(screen.contains("┃ メッセージを表示できません"), "{screen}");
+        assert!(screen.contains(link), "{screen}");
+        assert!(app.links.visible.is_empty());
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.current.as_deref(), Some("c1"));
+        assert!(screen.contains(link));
+        assert_eq!(
+            app.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some("メッセージを表示できません")
+        );
+    }
+
+    #[tokio::test]
+    async fn links_in_the_open_channel_use_its_rows_and_open_threads() {
+        let reply = "http://127.0.0.1:9/channels/c1?thread=m1&message=r1";
+        let mut app = app_with_link(reply);
+        let screen = render(&mut app);
+        assert!(screen.contains("💬 Aliceさん: #general"), "{screen}");
+        assert!(screen.contains("┃ #general 内のスレッド"), "{screen}");
+        assert!(app.links.visible.is_empty(), "同期済みの行は取り直さない");
+        press(&mut app, KeyCode::Char('o'));
+        let thread = app.thread.as_ref().expect("スレッドを開く");
+        assert_eq!(thread.root_id, "m1");
+        assert_eq!(thread.selected.as_deref(), Some("r1"));
+        assert_eq!(app.focus, Focus::Thread);
+    }
+
+    #[tokio::test]
+    async fn a_message_with_several_links_asks_which_to_open() {
+        let mut app = app_with_link(&format!(
+            "http://127.0.0.1:9/channels/c1?message=m1 [秘密](http://127.0.0.1:9/channels/c2) と {SECRET_LINK}"
+        ));
+        press(&mut app, KeyCode::Char('o'));
+        let screen = render(&mut app);
+        assert!(screen.contains("リンクを開く"), "{screen}");
+        assert!(screen.contains("2. #secret"), "{screen}");
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.current.as_deref(), Some("c2"));
+    }
+
+    #[tokio::test]
+    async fn missing_messages_are_not_opened() {
+        let mut app = app_with_link(SECRET_LINK);
+        deliver(
+            &mut app,
+            LinkedEvent::Rows {
+                channel_id: "c2".into(),
+                rows: vec![("s1".into(), None)],
+            },
+        );
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.current.as_deref(), Some("c1"));
+        assert_eq!(app.selected.as_deref(), Some("l1"));
+        assert_eq!(
+            app.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some("メッセージを表示できません")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pending_link_does_not_replace_where_the_user_went_next() {
+        let rows = || {
+            batch(vec![
+                (
+                    "m2",
+                    json!({ "id": "m2", "user_id": "u2", "channel_id": "c2", "content": "親",
+                            "created_at": "2026-11-01 01:00:00" }),
+                ),
+                (
+                    "s1",
+                    json!({ "id": "s1", "user_id": "u2", "channel_id": "c2", "content": "返信",
+                            "created_at": "2026-11-01 02:00:00", "parent_id": "m2" }),
+                ),
+            ])
+        };
+        let arrive =
+            |app: &mut App| app.on_shape(ShapeEvent::Batch(ShapeId::Messages("c2".into()), rows()));
+        // 返信と分からないうちに開くと、行が届いた時点でスレッドを開く。
+        let mut app = app_with_link(SECRET_LINK);
+        press(&mut app, KeyCode::Char('o'));
+        arrive(&mut app);
+        assert_eq!(app.thread.as_ref().unwrap().root_id, "m2");
+
+        // その前に自分でスレッドを開いて閉じたら、移動しない。
+        let mut app = app_with_link(SECRET_LINK);
+        press(&mut app, KeyCode::Char('o'));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Esc);
+        arrive(&mut app);
+        assert!(app.thread.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_link_chooser_scrolls_to_the_selection() {
+        let content: String = (1..=24)
+            .map(|n| format!("http://127.0.0.1:9/channels/c2?message=n{n} "))
+            .collect();
+        let mut app = app_with_link(&content);
+        press(&mut app, KeyCode::Char('o'));
+        assert!(render(&mut app).contains("▶ 1. "));
+        for _ in 0..22 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        let screen = render(&mut app);
+        assert!(screen.contains("▶ 23. "), "{screen}");
+        assert!(screen.contains("Esc: 閉じる"), "{screen}");
+    }
+
+    #[tokio::test]
+    async fn the_chooser_fetches_links_beyond_the_per_message_limit() {
+        let content: String = (1..=5)
+            .map(|n| format!("http://127.0.0.1:9/channels/c2?message=n{n} "))
+            .collect();
+        let mut app = app_with_link(&content);
+        render(&mut app);
+        assert_eq!(app.links.visible.len(), 3);
+        press(&mut app, KeyCode::Char('o'));
+        render(&mut app);
+        assert_eq!(app.links.visible.len(), 3 + 5);
+        deliver(
+            &mut app,
+            LinkedEvent::Rows {
+                channel_id: "c2".into(),
+                rows: vec![("n5".into(), None)],
+            },
+        );
+        for _ in 0..4 {
+            press(&mut app, KeyCode::Char('j'));
+        }
+        assert!(render(&mut app).contains("5. メッセージを表示できません"));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.current.as_deref(), Some("c1"));
+        assert_eq!(
+            app.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some("メッセージを表示できません")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_chooser_fetches_every_row_it_shows() {
+        let content: String = (1..=30)
+            .map(|n| format!("http://127.0.0.1:9/channels/c2?message=n{n} "))
+            .collect();
+        let mut app = app_with_link(&content);
+        press(&mut app, KeyCode::Char('o'));
+        let screen = render_sized(&mut app, 100, 50);
+        assert!(screen.contains("30. "), "{screen}");
+        assert_eq!(app.links.visible.len(), 3 + 30);
+    }
+
+    #[tokio::test]
+    async fn a_missing_reply_is_reported_in_the_thread() {
+        let mut app = app_with_link("http://127.0.0.1:9/channels/c2?thread=m2&message=gone");
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(
+            app.thread.as_ref().unwrap().selected.as_deref(),
+            Some("gone")
+        );
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Messages("c2".into()),
+            batch(vec![(
+                "m2",
+                json!({ "id": "m2", "user_id": "u2", "channel_id": "c2", "content": "親",
+                        "created_at": "2026-11-01 01:00:00" }),
+            )]),
+        ));
+        assert_eq!(app.thread.as_ref().unwrap().selected, None);
+        assert_eq!(
+            app.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some("メッセージを表示できません")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reply_opens_its_real_thread_once_known() {
+        // `?thread=` が実際の親と違っていても、行が届いたら実際の親のスレッドを開く。
+        let mut app = app_with_link("http://127.0.0.1:9/channels/c2?thread=other&message=s1");
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.thread.as_ref().unwrap().root_id, "other");
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Messages("c2".into()),
+            batch(vec![
+                (
+                    "m2",
+                    json!({ "id": "m2", "user_id": "u2", "channel_id": "c2", "content": "親",
+                            "created_at": "2026-11-01 01:00:00" }),
+                ),
+                (
+                    "s1",
+                    json!({ "id": "s1", "user_id": "u2", "channel_id": "c2", "content": "返信",
+                            "created_at": "2026-11-01 02:00:00", "parent_id": "m2" }),
+                ),
+            ]),
+        ));
+        let thread = app.thread.as_ref().unwrap();
+        assert_eq!(thread.root_id, "m2");
+        assert_eq!(thread.selected.as_deref(), Some("s1"));
+    }
+
+    /// c2 の `s1`（`m2` への返信）と、ルート投稿の `m2`・`other` を届ける。
+    fn arrive_in_c2(app: &mut App) {
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Messages("c2".into()),
+            batch(vec![
+                (
+                    "m2",
+                    json!({ "id": "m2", "user_id": "u2", "channel_id": "c2", "content": "親",
+                            "created_at": "2026-11-01 01:00:00" }),
+                ),
+                (
+                    "other",
+                    json!({ "id": "other", "user_id": "u2", "channel_id": "c2", "content": "別の親",
+                            "created_at": "2026-11-01 01:30:00" }),
+                ),
+                (
+                    "s1",
+                    json!({ "id": "s1", "user_id": "u2", "channel_id": "c2", "content": "返信",
+                            "created_at": "2026-11-01 02:00:00", "parent_id": "m2" }),
+                ),
+            ]),
+        ));
+    }
+
+    const WRONG_THREAD_LINK: &str = "http://127.0.0.1:9/channels/c2?thread=other&message=s1";
+
+    fn notice(app: &App) -> Option<&str> {
+        app.notice.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    #[tokio::test]
+    async fn replies_wait_until_the_linked_thread_is_confirmed() {
+        let mut app = app_with_link(WRONG_THREAD_LINK);
+        press(&mut app, KeyCode::Char('o'));
+        // 実際の親が分かるまでは、返信を書き始めない。
+        press(&mut app, KeyCode::Char('i'));
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(
+            notice(&app),
+            Some("リンク先を確認しています。少し待ってから返信してください")
+        );
+        arrive_in_c2(&mut app);
+        press(&mut app, KeyCode::Char('i'));
+        assert_eq!(app.mode, Mode::Insert);
+        assert_eq!(app.target, Target::Reply("m2".into()));
+    }
+
+    #[tokio::test]
+    async fn a_reply_being_written_keeps_its_thread() {
+        let mut app = app_with_link(WRONG_THREAD_LINK);
+        press(&mut app, KeyCode::Char('o'));
+        // 書きかけの返信（送れずに戻したものなど）の送り先は、あとから分かった行き先に切り替えない。
+        app.target = Target::Reply("other".into());
+        app.mode = Mode::Insert;
+        arrive_in_c2(&mut app);
+        assert_eq!(app.thread.as_ref().unwrap().root_id, "other");
+        assert_eq!(app.target, Target::Reply("other".into()));
+        assert_eq!(
+            notice(&app),
+            Some("入力中の本文があるため、リンク先へは切り替えていません")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_root_message_link_ignores_the_thread_parameter() {
+        let link = "http://127.0.0.1:9/channels/c2?thread=other&message=m2";
+        // 行が分かる前は `?thread=` のスレッドを開き、ルート投稿と分かったらタイムラインで選ぶ。
+        let mut app = app_with_link(link);
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.thread.as_ref().unwrap().root_id, "other");
+        arrive_in_c2(&mut app);
+        assert!(app.thread.is_none());
+        assert_eq!(app.selected.as_deref(), Some("m2"));
+        assert_eq!(app.focus, Focus::Messages);
+        // 行が分かっていれば、はじめからタイムラインで選ぶ。
+        let mut app = app_with_link(link);
+        deliver(
+            &mut app,
+            LinkedEvent::Rows {
+                channel_id: "c2".into(),
+                rows: vec![(
+                    "m2".into(),
+                    json!({ "id": "m2", "user_id": "u2", "channel_id": "c2", "content": "親",
+                            "created_at": "2026-11-01 01:00:00" })
+                    .as_object()
+                    .cloned(),
+                )],
+            },
+        );
+        press(&mut app, KeyCode::Char('o'));
+        assert!(app.thread.is_none());
+        assert_eq!(app.selected.as_deref(), Some("m2"));
+    }
+
+    #[tokio::test]
+    async fn a_remembered_row_is_checked_again_after_opening() {
+        let mut app = app_with_link(SECRET_LINK);
+        linked_row(&mut app, "覚えている本文", json!({}));
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.selected.as_deref(), Some("s1"));
+        // 覚えている間に削除されていたら、行がそろった時点で知らせる。
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Messages("c2".into()),
+            batch(Vec::new()),
+        ));
+        assert_eq!(app.selected, None);
+        assert_eq!(notice(&app), Some("メッセージを表示できません"));
+    }
+
+    #[tokio::test]
+    async fn a_link_is_checked_again_when_the_channel_is_resubscribed() {
+        let mut app = app_with_link("http://127.0.0.1:9/channels/c1?message=m1");
+        // c1 の購読が止まっていて、開くと取り直す。
+        let stopped = tokio::spawn(async {});
+        while !stopped.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        app.subscriptions
+            .insert(ShapeId::Messages("c1".into()), stopped);
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.selected.as_deref(), Some("m1"));
+        // 取り直したら、削除されていた。
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Messages("c1".into()),
+            batch(Vec::new()),
+        ));
+        assert_eq!(app.selected, None);
+        assert_eq!(notice(&app), Some("メッセージを表示できません"));
+    }
+
+    #[tokio::test]
+    async fn the_link_chooser_does_not_mark_the_timeline_as_read() {
+        let mut app = app_with_link(&format!(
+            "http://127.0.0.1:9/channels/c1?message=m1 {SECRET_LINK}"
+        ));
+        press(&mut app, KeyCode::Char('o'));
+        assert!(matches!(app.mode, Mode::Links { .. }));
+        app.newest_shown = None;
+        render(&mut app);
+        assert_eq!(app.newest_shown, None, "the popup covers the timeline");
+        press(&mut app, KeyCode::Esc);
+        render(&mut app);
+        assert!(app.newest_shown.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_link_that_turns_out_to_be_missing_is_reported() {
+        let mut app = app_with_link(SECRET_LINK);
+        // 取得の前に開き、行がそろってから、ないと分かる。
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.selected.as_deref(), Some("s1"));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Messages("c2".into()),
+            batch(Vec::new()),
+        ));
+        assert_eq!(app.selected, None);
+        assert_eq!(
+            app.notice.as_ref().map(|(text, _)| text.as_str()),
+            Some("メッセージを表示できません")
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_thread_is_not_written_to_wherever_the_cursor_is() {
+        let mut app = app_with_link(WRONG_THREAD_LINK);
+        press(&mut app, KeyCode::Char('o'));
+        // 行が届く前にカーソルを動かすと、選択はなくなる。
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.thread.as_ref().unwrap().selected, None);
+        press(&mut app, KeyCode::Char('i'));
+        assert_eq!(app.mode, Mode::Normal);
+        // 参加・退出・再開も、仮の親には要求しない。
+        for key in ['J', 'L', 'u'] {
+            app.notice = None;
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(
+                notice(&app),
+                Some("リンク先を確認しています。少し待ってから操作してください"),
+                "{key}"
+            );
+        }
+        // 同じチャンネルをサイドバーから選び直しても、確かめるまでは書き込まない。
+        app.sidebar_index = app
+            .sidebar_items()
+            .iter()
+            .position(|item| *item == SidebarItem::Channel("c2".into()))
+            .unwrap();
+        app.focus = Focus::Sidebar;
+        press(&mut app, KeyCode::Enter);
+        app.focus = Focus::Thread;
+        press(&mut app, KeyCode::Char('i'));
+        assert_eq!(app.mode, Mode::Normal);
+        // 戻した下書きも、仮のスレッドには送らない。
+        app.target = Target::Reply("other".into());
+        app.mode = Mode::Insert;
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.composer.lines(), ["x"]);
+        press(&mut app, KeyCode::Esc);
+        app.composer = Default::default();
+        // 実際の親が分かれば、そのスレッドに切り替えて返信できる。
+        arrive_in_c2(&mut app);
+        let thread = app.thread.as_ref().unwrap();
+        assert_eq!(thread.root_id, "m2");
+        assert_eq!(thread.selected.as_deref(), Some("s1"));
+        press(&mut app, KeyCode::Char('i'));
+        assert_eq!(app.target, Target::Reply("m2".into()));
+        assert_eq!(app.mode, Mode::Insert);
+    }
+
+    #[tokio::test]
+    async fn a_reply_draft_is_not_moved_by_following_a_link() {
+        let links = [
+            "http://127.0.0.1:9/channels/c1?message=m1",
+            "http://127.0.0.1:9/channels/c1?thread=l1",
+            "http://127.0.0.1:9/channels/c1",
+            "http://127.0.0.1:9/channels/c2",
+            SECRET_LINK,
+        ];
+        for link in links {
+            let mut app = app_with_link(link);
+            // `m1` のスレッドで返信を書きかけて、リンクを開く。
+            app.selected = Some("m1".into());
+            press(&mut app, KeyCode::Enter);
+            press(&mut app, KeyCode::Char('i'));
+            press(&mut app, KeyCode::Char('x'));
+            press(&mut app, KeyCode::Esc);
+            app.focus = Focus::Messages;
+            app.selected = Some("l1".into());
+            press(&mut app, KeyCode::Char('o'));
+            assert_eq!(app.current.as_deref(), Some("c1"), "{link}");
+            assert_eq!(app.thread.as_ref().unwrap().root_id, "m1", "{link}");
+            assert_eq!(app.target, Target::Reply("m1".into()), "{link}");
+            assert_eq!(notice(&app), Some(REPLY_DRAFT_KEEPS_PLACE), "{link}");
+            assert_eq!(app.focus, Focus::Messages, "{link}");
+        }
+        // 同じスレッドの返信へは移れる。
+        let mut app = app_with_link("http://127.0.0.1:9/channels/c1?thread=m1&message=r1");
+        app.selected = Some("m1".into());
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('i'));
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Esc);
+        app.focus = Focus::Messages;
+        app.selected = Some("l1".into());
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.thread.as_ref().unwrap().selected.as_deref(), Some("r1"));
+        assert_eq!(app.target, Target::Reply("m1".into()));
+    }
+
+    #[tokio::test]
+    async fn a_stopped_sync_releases_the_unconfirmed_thread() {
+        let mut app = app_with_link(WRONG_THREAD_LINK);
+        press(&mut app, KeyCode::Char('o'));
+        app.on_shape(ShapeEvent::Failed(
+            ShapeId::Messages("c2".into()),
+            "403".into(),
+        ));
+        assert!(app.thread.is_none());
+        assert_eq!(app.focus, Focus::Messages);
+        assert!(
+            notice(&app).is_some_and(|text| text.ends_with("開き直してください")),
+            "{:?}",
+            notice(&app)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_thread_that_does_not_exist_is_closed_even_while_writing() {
+        let mut app = app_with_link("http://127.0.0.1:9/channels/c2?thread=nothing&message=s1");
+        press(&mut app, KeyCode::Char('o'));
+        // チャンネルへの投稿を書いている間に、行がそろう。
+        app.focus = Focus::Messages;
+        press(&mut app, KeyCode::Char('i'));
+        arrive_in_c2(&mut app);
+        assert!(app.thread.is_none());
+        assert_eq!(app.mode, Mode::Insert);
+        assert_eq!(app.target, Target::Channel);
+    }
+
+    #[tokio::test]
+    async fn closing_a_bogus_thread_does_not_move_another_reply() {
+        let mut app = app_with_link("http://127.0.0.1:9/channels/c2?thread=nothing&message=s1");
+        press(&mut app, KeyCode::Char('o'));
+        // 別のスレッドへの返信の書きかけがあれば、閉じて送り先を変えない。
+        app.target = Target::Reply("other".into());
+        app.composer.insert_str("書きかけ");
+        arrive_in_c2(&mut app);
+        assert_eq!(app.thread.as_ref().unwrap().root_id, "nothing");
+        assert_eq!(app.target, Target::Reply("other".into()));
+    }
+
+    #[tokio::test]
+    async fn links_waiting_for_the_main_sync_time_out_and_stop() {
+        let mut app = app();
+        app.open_channel("c2".into());
+        let shape = ShapeId::Messages("c2".into());
+        let rows = |up_to_date: bool, reset: bool| {
+            let mut rows = batch(vec![(
+                "m2",
+                json!({ "id": "m2", "user_id": "u2", "channel_id": "c2",
+                        "content": "http://127.0.0.1:9/channels/c2?message=later",
+                        "created_at": "2026-11-01 01:00:00" }),
+            )]);
+            rows.up_to_date = up_to_date;
+            rows.reset = reset;
+            rows
+        };
+        let target = LinkTarget {
+            channel_id: "c2".into(),
+            message_id: Some("later".into()),
+            thread_id: None,
+        };
+        let state = |app: &App, after: std::time::Duration| match app.link_state(
+            &target,
+            std::time::Instant::now() + after,
+            &DrawCache::default(),
+        ) {
+            LinkState::Loading => "loading",
+            LinkState::Failed => "failed",
+            LinkState::Unavailable { .. } => "unavailable",
+            _ => "shown",
+        };
+        let now = std::time::Duration::ZERO;
+        // リンク元の投稿だけが届いて、同期がそろわない。
+        app.on_shape(ShapeEvent::Batch(shape.clone(), rows(false, false)));
+        assert_eq!(state(&app, now), "loading");
+        assert_eq!(state(&app, LOAD_TIMEOUT), "failed");
+        assert!(app.links.visible.is_empty(), "追加の取得はしない");
+        // そろったあとの取り直しは、そこから待ち直す。
+        app.on_shape(ShapeEvent::Batch(shape.clone(), rows(true, false)));
+        assert_eq!(state(&app, now), "unavailable");
+        let gap = std::time::Duration::from_millis(200);
+        std::thread::sleep(gap);
+        app.on_shape(ShapeEvent::Batch(shape.clone(), rows(false, true)));
+        assert_eq!(state(&app, LOAD_TIMEOUT - gap / 2), "loading");
+        assert_eq!(state(&app, LOAD_TIMEOUT), "failed");
+        // 同期が停止したら、すぐに読み込めなかったものとする。
+        app.on_shape(ShapeEvent::Failed(shape, "403".into()));
+        assert_eq!(state(&app, now), "failed");
+    }
+
+    #[tokio::test]
+    async fn a_stopped_main_sync_hides_the_rows_it_delivered() {
+        let mut app = app_with_link("http://127.0.0.1:9/channels/c1?message=m1");
+        assert!(render(&mut app).contains("┃ 親の本文"));
+        let shape = ShapeId::Messages("c1".into());
+        app.on_shape(ShapeEvent::Failed(shape.clone(), "403".into()));
+        let screen = render(&mut app);
+        assert!(
+            screen.contains("┃ リンク先を読み込めませんでした"),
+            "{screen}"
+        );
+        assert!(!screen.contains("┃ 親の本文"), "{screen}");
+        assert!(!screen.contains("💬 Bobさん"), "{screen}");
+        // 届いていない行も、見られないとは決めない。
+        let missing = LinkTarget {
+            channel_id: "c1".into(),
+            message_id: Some("none".into()),
+            thread_id: None,
+        };
+        assert_eq!(
+            app.link_state(&missing, std::time::Instant::now(), &DrawCache::default()),
+            LinkState::Failed
+        );
+        // 開き直した購読の行が届けば、また出す。
+        app.on_shape(ShapeEvent::Batch(shape, batch(Vec::new())));
+        assert!(render(&mut app).contains("┃ 親の本文"));
+    }
+
+    #[tokio::test]
+    async fn ciphertext_seen_by_a_link_subscription_hides_and_blocks_plaintext() {
+        let mut app = app_with_link(SECRET_LINK);
+        linked_row(&mut app, "平文の差し込み", json!({}));
+        assert!(render(&mut app).contains("┃ 平文の差し込み"));
+        // 同じチャンネルの、ほかの行に暗号文が届いた。
+        deliver(
+            &mut app,
+            LinkedEvent::Ciphertext {
+                channel_id: "c2".into(),
+            },
+        );
+        let screen = render(&mut app);
+        assert!(!screen.contains("平文の差し込み"), "{screen}");
+        assert!(
+            screen.contains("このメッセージは暗号化されています"),
+            "{screen}"
+        );
+        // 開いて、本同期に暗号文が届く前でも、平文では送らない。
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.current.as_deref(), Some("c2"));
+        arrive_in_c2(&mut app);
+        assert_eq!(app.channel_encryption("c2"), ChannelEncryption::Downgraded);
+        press(&mut app, KeyCode::Char('i'));
+        press(&mut app, KeyCode::Char('x'));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.composer.lines(), ["x"]);
+        assert_eq!(notice(&app), Some(e2ee_chat::DOWNGRADED));
+    }
+
+    #[tokio::test]
+    async fn opening_a_channel_hands_its_links_over_to_the_main_sync() {
+        let mut app = app_with_link(SECRET_LINK);
+        linked_row(&mut app, "覚えている本文", json!({}));
+        press(&mut app, KeyCode::Char('o'));
+        assert_eq!(app.links.generation("c2"), None, "購読を閉じる");
+        arrive_in_c2(&mut app);
+        // 本同期がそろったら覚えた結果は使わず、離れたあとは取り直す。
+        app.open_channel("c1".into());
+        assert_eq!(
+            app.links
+                .fetch(&("c2".into(), "s1".into()), std::time::Instant::now()),
+            zoo2_client_core::links::LinkedFetch::Loading { stalled: false }
+        );
+    }
+
+    fn sas_view(phase: zoo_crypto::SasPhase) -> crate::e2ee::verification::SasView {
+        crate::e2ee::verification::SasView {
+            transaction_id: "txn-1".into(),
+            their_user_id: "u2".into(),
+            their_device_id: Some("D2".into()),
+            we_requested: false,
+            started_at_ms: 0,
+            phase,
+            emoji: None,
+            cancellation: None,
+            method: None,
+            qr_code: None,
+            can_start_sas: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_incoming_verification_comes_to_the_front_without_stealing_typing() {
+        use crate::e2ee::verification::VerificationEvent;
+        let mut app = app();
+        let (_tx, stores) = tokio::sync::watch::channel(None);
+        app.attach_encryption(crate::ui::encryption::E2eeContext {
+            oidc: None,
+            stores,
+            crypto_root: None,
+            events: None,
+        });
+        // 入力の途中では、キー操作を奪わずに知らせる。
+        app.mode = Mode::Insert;
+        app.on_app_event(AppEvent::Verification(VerificationEvent::View(sas_view(
+            zoo_crypto::SasPhase::Incoming,
+        ))));
+        assert!(!app.devices.has_open_verification());
+        assert!(render(&mut app).contains("検証の要求が届いています（D で開く）"));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Normal);
+        // `D` で開くと、前面に出す。
+        press(&mut app, KeyCode::Char('D'));
+        assert_eq!(app.mode, Mode::Devices);
+        assert!(app.devices.has_open_verification());
+        let screen = render_sized(&mut app, 100, 30);
+        assert!(screen.contains("さんが検証を求めています"), "{screen}");
+        assert!(screen.contains("受け入れる"), "{screen}");
+
+        // 通常の画面では、届いたらすぐに前面に出す。
+        let mut app = self::app();
+        let (_tx, stores) = tokio::sync::watch::channel(None);
+        app.attach_encryption(crate::ui::encryption::E2eeContext {
+            oidc: None,
+            stores,
+            crypto_root: None,
+            events: None,
+        });
+        app.on_app_event(AppEvent::Verification(VerificationEvent::View(sas_view(
+            zoo_crypto::SasPhase::Cancelled,
+        ))));
+        assert!(
+            !app.devices.has_open_verification(),
+            "終わった検証は出さない"
+        );
+        let mut view = sas_view(zoo_crypto::SasPhase::Incoming);
+        view.transaction_id = "txn-2".into();
+        app.on_app_event(AppEvent::Verification(VerificationEvent::View(view)));
+        assert!(app.devices.has_open_verification());
+        assert!(render_sized(&mut app, 100, 30).contains("さんが検証を求めています"));
+    }
+
+    #[tokio::test]
+    async fn the_devices_screen_opens_with_d_and_closes_with_esc() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('D'));
+        assert_eq!(app.mode, Mode::Devices);
+        assert!(render_sized(&mut app, 100, 30).contains("端末と検証"));
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, Mode::Normal);
+    }
+
+    #[tokio::test]
+    async fn control_characters_from_the_server_never_reach_the_screen() {
+        let mut app = app();
+        app.current = Some("c1".into());
+        let esc = "\u{1b}]52;c;QUFB\u{7}\u{1b}c\u{1b}[2J\u{9b}31m";
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Channels,
+            batch(vec![(
+                "c1",
+                json!({ "id": "c1", "channel_name": format!("gen{esc}eral"), "is_private": "f",
+                           "description": format!("desc{esc}") }),
+            )]),
+        ));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Users,
+            batch(vec![(
+                "u2",
+                json!({ "id": "u2", "user_name": "bob", "display_name": format!("Bob{esc}") }),
+            )]),
+        ));
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Messages("c1".into()),
+            batch(vec![(
+                "m1",
+                json!({ "id": "m1", "user_id": "u2", "channel_id": "c1",
+                           "content": format!("```\n{esc}\n```\n本文{esc}\ttab"),
+                           "created_at": "2026-11-01 03:00:00" }),
+            )]),
+        ));
+        let screen = render(&mut app);
+        assert!(screen.contains("本文"));
+        assert!(
+            !screen.chars().any(|c| c.is_control() && c != '\n'),
+            "control character in screen: {screen:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn tabs_and_crlf_in_server_strings_do_not_break_the_layout() {
+        let mut app = app();
+        app.current = Some("c1".into());
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Channels,
+            batch(vec![(
+                "c1",
+                json!({ "id": "c1", "channel_name": "1234567890ab\t", "is_private": "f",
+                           "description": "a\r\nb\tc" }),
+            )]),
+        ));
+        let screen = render(&mut app);
+        assert!(!screen.chars().any(|c| c.is_control() && c != '\n'));
+        // サイドバー (幅 25) の右の枠線が、タブで広がったセルに消されない。
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let sidebar_width = (100u16 / 4).clamp(18, 32);
+        assert_eq!(buffer[(sidebar_width - 1, 0)].symbol(), "╮");
+        assert_eq!(buffer[(sidebar_width - 1, 1)].symbol(), "│");
+    }
+
+    #[test]
+    fn scrub_buffer_replaces_control_characters_in_cells() {
+        let mut buffer = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 4, 1));
+        buffer[(0, 0)].set_symbol("\u{1b}");
+        buffer[(1, 0)].set_symbol("a");
+        buffer[(2, 0)].set_symbol("\u{7}");
+        scrub_buffer(&mut buffer);
+        let symbols: Vec<_> = (0..4)
+            .map(|x| buffer[(x, 0)].symbol().to_string())
+            .collect();
+        assert_eq!(symbols, ["\u{FFFD}", "a", "\u{FFFD}", " "]);
+    }
+
     #[tokio::test]
     async fn archives_open_from_replies_without_appearing_in_the_tree() {
         let mut app = app();
@@ -1146,6 +2455,7 @@ mod tests {
         let selected = SidebarItem::Thread {
             channel_id: "c1".into(),
             id: "r1".into(),
+            pinned: false,
         };
         assert!(!app.sidebar_items().contains(&selected));
         press(&mut app, KeyCode::Esc);
@@ -1172,6 +2482,7 @@ mod tests {
         let row = SidebarItem::Thread {
             channel_id: "c1".into(),
             id: "empty".into(),
+            pinned: false,
         };
         assert!(app.thread.is_some());
         assert!(!app.sidebar_items().contains(&row));
@@ -1202,6 +2513,7 @@ mod tests {
         let row = SidebarItem::Thread {
             channel_id: "c1".into(),
             id: "r1".into(),
+            pinned: false,
         };
         assert!(!app.sidebar_items().contains(&row));
         app.current = Some("c1".into());
@@ -1244,6 +2556,7 @@ mod tests {
         let row = SidebarItem::Thread {
             channel_id: "c1".into(),
             id: "r1".into(),
+            pinned: false,
         };
         assert!(!app.sidebar_items().contains(&row));
         app.current = Some("c1".into());
@@ -1321,6 +2634,484 @@ mod tests {
         assert_eq!(items[1], SidebarItem::Pinned("c1".into()));
         assert_eq!(items[2], SidebarItem::Channel("c1".into()));
         assert!(render(&mut app).contains("★"));
+    }
+
+    fn pin_c1(app: &mut App) {
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::UserPinnedChannels,
+            batch(vec![(
+                "p1",
+                json!({
+                    "user_id": "u1", "channel_id": "c1", "position": "0",
+                    "created_at": "2026-11-11 00:00:00",
+                    "updated_at": "2026-11-11 00:00:00"
+                }),
+            )]),
+        ));
+        app.active_threads.push(ThreadSummary {
+            id: "m1".into(),
+            channel_id: "c1".into(),
+            content: "hello".into(),
+            thread_archive_at: None,
+            reply_count: 1,
+        });
+    }
+
+    #[tokio::test]
+    async fn pinned_channels_show_their_threads_like_the_channel_list() {
+        let mut app = app();
+        pin_c1(&mut app);
+        let thread = |pinned| SidebarItem::Thread {
+            channel_id: "c1".into(),
+            id: "m1".into(),
+            pinned,
+        };
+        let items = app.sidebar_items();
+        // ピン留めの行の下にも、通常の一覧と同じスレッドを出す。通常の一覧のスレッドも残る。
+        assert_eq!(items[0], SidebarItem::Pinned("c1".into()));
+        assert_eq!(items[1], thread(true));
+        assert_eq!(items[2], SidebarItem::Channel("c1".into()));
+        assert_eq!(items[3], thread(false));
+        // 閲覧中のスレッドは、どちらの行の下にも残る。
+        app.current = Some("c1".into());
+        app.thread = Some(crate::ui::app::ThreadView {
+            root_id: "m1".into(),
+            selected: None,
+            scroll: 0,
+            inner_scroll: 0,
+        });
+        let items = app.sidebar_items();
+        assert_eq!(
+            items.iter().filter(|item| **item == thread(true)).count(),
+            1
+        );
+        assert_eq!(
+            items.iter().filter(|item| **item == thread(false)).count(),
+            1
+        );
+        assert_eq!(render(&mut app).matches("hello (1)").count(), 2);
+    }
+
+    #[tokio::test]
+    async fn opening_a_pinned_thread_keeps_the_cursor_on_the_pinned_row() {
+        for pinned in [true, false] {
+            let mut app = app();
+            pin_c1(&mut app);
+            let row = SidebarItem::Thread {
+                channel_id: "c1".into(),
+                id: "m1".into(),
+                pinned,
+            };
+            app.focus = Focus::Sidebar;
+            app.sidebar_index = app
+                .sidebar_items()
+                .iter()
+                .position(|item| *item == row)
+                .unwrap();
+            press(&mut app, KeyCode::Enter);
+            assert_eq!(app.focus, Focus::Thread);
+            assert_eq!(
+                app.thread.as_ref().map(|thread| thread.root_id.as_str()),
+                Some("m1")
+            );
+            // 開いたあとも、カーソルは押した行（ピン留めの下か通常の一覧か）にある。
+            assert_eq!(app.sidebar_items()[app.sidebar_index], row, "{pinned}");
+        }
+    }
+
+    /// 別チャンネル (c2) の、一覧にないスレッド (r1) の一時の行。ピン留めの下にも、通常の一覧の下にも出る。
+    fn temporary_row(pinned: bool) -> SidebarItem {
+        SidebarItem::Thread {
+            channel_id: "c2".into(),
+            id: "r1".into(),
+            pinned,
+        }
+    }
+
+    /// c2（参加済み）に、返信のあるスレッド r1 がある。一覧 (`active_threads`) には載せない。
+    /// `viewing` なら c2 を開いて r1 を閲覧中にして、c2 の下に一時の行を出す。
+    fn app_with_unlisted_c2_thread(pin_c2: bool, viewing: bool) -> App {
+        let mut app = app();
+        let feed =
+            |app: &mut App, id: ShapeId, rows| app.on_shape(ShapeEvent::Batch(id, batch(rows)));
+        feed(
+            &mut app,
+            ShapeId::ChannelUsers,
+            vec![("m2", json!({ "user_id": "u1", "channel_id": "c2" }))],
+        );
+        feed(
+            &mut app,
+            ShapeId::Messages("c2".into()),
+            vec![
+                (
+                    "r1",
+                    json!({ "id": "r1", "user_id": "u2", "channel_id": "c2",
+                               "content": "root", "created_at": "2026-11-01 03:00:00" }),
+                ),
+                (
+                    "r2",
+                    json!({ "id": "r2", "user_id": "u1", "channel_id": "c2", "content": "reply",
+                               "created_at": "2026-11-01 03:01:00", "parent_id": "r1" }),
+                ),
+            ],
+        );
+        if pin_c2 {
+            feed(
+                &mut app,
+                ShapeId::UserPinnedChannels,
+                vec![(
+                    "p2",
+                    json!({
+                        "user_id": "u1", "channel_id": "c2", "position": "0",
+                        "created_at": "2026-11-11 00:00:00",
+                        "updated_at": "2026-11-11 00:00:00"
+                    }),
+                )],
+            );
+        }
+        app.current = Some("c2".into());
+        if viewing {
+            app.thread = Some(crate::ui::app::ThreadView {
+                root_id: "r1".into(),
+                selected: None,
+                scroll: 0,
+                inner_scroll: 0,
+            });
+        }
+        app
+    }
+
+    fn put_cursor_on(app: &mut App, row: &SidebarItem) {
+        app.sidebar_index = app
+            .sidebar_items()
+            .iter()
+            .position(|item| item == row)
+            .unwrap();
+    }
+
+    fn cursor_row(app: &App) -> SidebarItem {
+        app.sidebar_items()[app.sidebar_index].clone()
+    }
+
+    // 一時のスレッドの行が増減しても、カーソルは同じ行に残る。
+    // ピン留めの下の行は c1 より前にあるので、増減すると、c1 の添字がずれる。
+
+    #[tokio::test]
+    async fn opening_a_channel_keeps_the_cursor_when_a_temporary_thread_row_disappears() {
+        for pin_c2 in [true, false] {
+            let mut app = app_with_unlisted_c2_thread(pin_c2, true);
+            let before = app.sidebar_items();
+            assert!(before.contains(&temporary_row(false)), "{pin_c2}");
+            assert_eq!(before.contains(&temporary_row(true)), pin_c2, "{pin_c2}");
+
+            let target = SidebarItem::Channel("c1".into());
+            app.focus = Focus::Sidebar;
+            put_cursor_on(&mut app, &target);
+            press(&mut app, KeyCode::Enter);
+
+            assert_eq!(app.current.as_deref(), Some("c1"));
+            assert!(app.thread.is_none());
+            assert_eq!(app.focus, Focus::Messages);
+            let after = app.sidebar_items();
+            assert!(
+                !after.contains(&temporary_row(false)) && !after.contains(&temporary_row(true))
+            );
+            assert_eq!(cursor_row(&app), target, "{pin_c2}");
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_a_thread_keeps_the_cursor_when_a_temporary_thread_row_disappears() {
+        for pin_c2 in [true, false] {
+            let mut app = app_with_unlisted_c2_thread(pin_c2, true);
+            // c1 の行にカーソルを置いたまま、スレッドへ戻って Esc で閉じる。
+            let target = SidebarItem::Channel("c1".into());
+            put_cursor_on(&mut app, &target);
+            app.focus = Focus::Thread;
+            press(&mut app, KeyCode::Esc);
+
+            assert!(app.thread.is_none());
+            assert_eq!(app.focus, Focus::Messages);
+            assert!(!app.sidebar_items().contains(&temporary_row(true)));
+            assert_eq!(cursor_row(&app), target, "{pin_c2}");
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_a_thread_keeps_the_cursor_when_a_temporary_thread_row_appears() {
+        for pin_c2 in [true, false] {
+            let mut app = app_with_unlisted_c2_thread(pin_c2, false);
+            assert!(!app.sidebar_items().contains(&temporary_row(true)));
+            let target = SidebarItem::Channel("c1".into());
+            put_cursor_on(&mut app, &target);
+            // メッセージ欄で、返信のあるメッセージを選んで Enter でスレッドを開く。
+            app.focus = Focus::Messages;
+            app.selected = Some("r1".into());
+            press(&mut app, KeyCode::Enter);
+
+            assert_eq!(app.focus, Focus::Thread);
+            assert_eq!(
+                app.thread.as_ref().map(|thread| thread.root_id.as_str()),
+                Some("r1")
+            );
+            assert_eq!(
+                app.sidebar_items().contains(&temporary_row(true)),
+                pin_c2,
+                "{pin_c2}"
+            );
+            assert_eq!(cursor_row(&app), target, "{pin_c2}");
+        }
+    }
+
+    #[tokio::test]
+    async fn restoring_a_failed_draft_keeps_the_cursor_when_a_temporary_thread_row_disappears() {
+        let mut app = app_with_unlisted_c2_thread(true, true);
+        let target = SidebarItem::Channel("c1".into());
+        put_cursor_on(&mut app, &target);
+        app.focus = Focus::Sidebar;
+        // 別のチャンネル (c1) の送れなかった本文を戻すと、c1 を開き、c2 のスレッドは閉じる。
+        app.on_app_event(AppEvent::RestoreDraft {
+            channel_id: "c1".into(),
+            target: Target::Channel,
+            content: "戻す本文".into(),
+            edit_base: None,
+        });
+        press(&mut app, KeyCode::Char('R'));
+
+        assert_eq!(app.current.as_deref(), Some("c1"));
+        assert_eq!(app.composer.lines(), ["戻す本文"]);
+        assert!(!app.sidebar_items().contains(&temporary_row(true)));
+        assert_eq!(cursor_row(&app), target);
+    }
+
+    #[tokio::test]
+    async fn leaving_a_thread_keeps_the_cursor_when_thread_rows_disappear() {
+        for pinned in [true, false] {
+            let mut app = app();
+            if pinned {
+                pin_c1(&mut app);
+            } else {
+                app.active_threads.push(ThreadSummary {
+                    id: "m1".into(),
+                    channel_id: "c1".into(),
+                    content: "hello".into(),
+                    thread_archive_at: None,
+                    reply_count: 1,
+                });
+            }
+            let target = SidebarItem::Channel("c1".into());
+            put_cursor_on(&mut app, &target);
+            let before = app.sidebar_items().len();
+            // 退出の応答を待つあいだに動かしたカーソルは、スレッドの行が消えても、同じ行に残る。
+            // ピン留めの下の行は c1 より前にあるので、消えると c1 の添字がずれる。
+            app.on_app_event(AppEvent::ThreadLeft("m1".into()));
+
+            assert!(app.sidebar_items().len() < before, "{pinned}");
+            assert!(
+                app.sidebar_items()
+                    .iter()
+                    .all(|item| !matches!(item, SidebarItem::Thread { .. }))
+            );
+            assert_eq!(cursor_row(&app), target, "{pinned}");
+        }
+    }
+
+    #[tokio::test]
+    async fn reopening_a_thread_keeps_the_cursor_when_a_thread_row_appears() {
+        for pinned in [true, false] {
+            let mut app = app();
+            if pinned {
+                pin_c1(&mut app);
+            } else {
+                app.active_threads.push(ThreadSummary {
+                    id: "m1".into(),
+                    channel_id: "c1".into(),
+                    content: "hello".into(),
+                    thread_archive_at: None,
+                    reply_count: 1,
+                });
+            }
+            // m1 はアーカイブ済みで、一覧には出ていない。
+            let mut archived = app.active_threads.remove(0);
+            archived.thread_archive_at = Some("2026-11-10T00:00:00".into());
+            app.archived_threads.push(archived);
+            assert!(
+                app.sidebar_items()
+                    .iter()
+                    .all(|item| !matches!(item, SidebarItem::Thread { .. }))
+            );
+            let target = SidebarItem::Channel("c2".into());
+            put_cursor_on(&mut app, &target);
+
+            // 再Openすると、c1 の下に行が増える。c2 の添字がずれても、カーソルは c2 に残る。
+            app.on_app_event(AppEvent::ThreadsChanged {
+                reopened: Some("m1".into()),
+            });
+
+            assert!(
+                app.sidebar_items()
+                    .iter()
+                    .any(|item| matches!(item, SidebarItem::Thread { .. })),
+                "{pinned}"
+            );
+            assert_eq!(cursor_row(&app), target, "{pinned}");
+        }
+    }
+
+    #[tokio::test]
+    async fn redirecting_a_thread_keeps_the_cursor_when_a_temporary_thread_row_disappears() {
+        for pin_c2 in [true, false] {
+            let mut app = app_with_unlisted_c2_thread(pin_c2, true);
+            // 返信先は、一覧にあるスレッド r0。閲覧中の r1 は一覧になく、一時の行が出ている。
+            app.active_threads.push(ThreadSummary {
+                id: "r0".into(),
+                channel_id: "c2".into(),
+                content: "listed".into(),
+                thread_archive_at: None,
+                reply_count: 1,
+            });
+            let temporary = |pinned| SidebarItem::Thread {
+                channel_id: "c2".into(),
+                id: "r1".into(),
+                pinned,
+            };
+            assert!(app.sidebar_items().contains(&temporary(false)), "{pin_c2}");
+            let target = SidebarItem::Channel("c1".into());
+            put_cursor_on(&mut app, &target);
+
+            // 返信すると、バックエンドは返信先を親 r0 に正規化する。r1 の行は消え、r0 の行が代わりになる。
+            app.on_app_event(AppEvent::ThreadRedirected {
+                from: "r1".into(),
+                to: "r0".into(),
+            });
+
+            assert_eq!(
+                app.thread.as_ref().map(|thread| thread.root_id.as_str()),
+                Some("r0")
+            );
+            let after = app.sidebar_items();
+            assert!(!after.contains(&temporary(false)) && !after.contains(&temporary(true)));
+            assert_eq!(cursor_row(&app), target, "{pin_c2}");
+        }
+    }
+
+    #[tokio::test]
+    async fn pinned_dms_and_archived_threads_have_no_thread_rows() {
+        let mut app = app();
+        pin_c1(&mut app);
+        app.archived_threads.push(ThreadSummary {
+            id: "m1".into(),
+            channel_id: "c1".into(),
+            content: "hello".into(),
+            thread_archive_at: Some("2026-11-10T00:00:00".into()),
+            reply_count: 1,
+        });
+        // アーカイブ済みは、ピン留めの下にも出さない。
+        app.active_threads.clear();
+        assert!(
+            app.sidebar_items()
+                .iter()
+                .all(|item| !matches!(item, SidebarItem::Thread { .. }))
+        );
+        // 参加していないチャンネルは、ピン留めしても、スレッドを出さない（通常の一覧と同じ）。
+        app.active_threads.push(ThreadSummary {
+            id: "m2".into(),
+            channel_id: "c2".into(),
+            content: "secret".into(),
+            thread_archive_at: None,
+            reply_count: 1,
+        });
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::UserPinnedChannels,
+            batch(vec![(
+                "p2",
+                json!({
+                    "user_id": "u1", "channel_id": "c2", "position": "1",
+                    "created_at": "2026-11-11 00:00:00",
+                    "updated_at": "2026-11-11 00:00:00"
+                }),
+            )]),
+        ));
+        assert!(
+            app.sidebar_items()
+                .iter()
+                .all(|item| !matches!(item, SidebarItem::Thread { .. }))
+        );
+
+        // 参加済みの DM をピン留めして、その DM で、返信のあるスレッドを閲覧中にしても、ピン留めの下にスレッドの行を
+        // 出さない。DM の除外は、未参加による除外とは別の条件なので、参加済みの DM で確かめる
+        // （通常の一覧の DM の下には、閲覧中のスレッドが出る。ピン留めの下には出さない）
+        let feed =
+            |app: &mut App, id: ShapeId, rows| app.on_shape(ShapeEvent::Batch(id, batch(rows)));
+        feed(
+            &mut app,
+            ShapeId::Channels,
+            vec![(
+                "d1",
+                json!({ "id": "d1", "channel_name": "dm:u1:u2", "is_private": "t", "is_dm": "t" }),
+            )],
+        );
+        feed(
+            &mut app,
+            ShapeId::ChannelUsers,
+            vec![("dm-m", json!({ "user_id": "u1", "channel_id": "d1" }))],
+        );
+        feed(
+            &mut app,
+            ShapeId::Messages("d1".into()),
+            vec![
+                (
+                    "dr1",
+                    json!({ "id": "dr1", "user_id": "u2", "channel_id": "d1",
+                               "content": "dm root", "created_at": "2026-11-01 03:00:00" }),
+                ),
+                (
+                    "dr2",
+                    json!({ "id": "dr2", "user_id": "u1", "channel_id": "d1", "content": "dm reply",
+                               "created_at": "2026-11-01 03:01:00", "parent_id": "dr1" }),
+                ),
+            ],
+        );
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::UserPinnedChannels,
+            batch(vec![(
+                "p3",
+                json!({
+                    "user_id": "u1", "channel_id": "d1", "position": "2",
+                    "created_at": "2026-11-11 00:00:00",
+                    "updated_at": "2026-11-11 00:00:00"
+                }),
+            )]),
+        ));
+        app.active_threads.push(ThreadSummary {
+            id: "dr1".into(),
+            channel_id: "d1".into(),
+            content: "dm root".into(),
+            thread_archive_at: None,
+            reply_count: 1,
+        });
+        app.current = Some("d1".into());
+        app.thread = Some(crate::ui::app::ThreadView {
+            root_id: "dr1".into(),
+            selected: None,
+            scroll: 0,
+            inner_scroll: 0,
+        });
+        let items = app.sidebar_items();
+        assert!(items.contains(&SidebarItem::Pinned("d1".into())));
+        // 設定が、閲覧中のスレッドの行を出す経路に届いていることの確認（通常の一覧の DM の下には出る）
+        assert!(items.contains(&SidebarItem::Thread {
+            channel_id: "d1".into(),
+            id: "dr1".into(),
+            pinned: false,
+        }));
+        assert!(
+            !items.iter().any(|item| matches!(
+                item,
+                SidebarItem::Thread { channel_id, pinned: true, .. } if channel_id == "d1"
+            )),
+            "{items:?}"
+        );
     }
 
     #[tokio::test]
@@ -1431,6 +3222,7 @@ mod tests {
         let row = SidebarItem::Thread {
             channel_id: "c1".into(),
             id: "m1".into(),
+            pinned: false,
         };
         assert!(!app.sidebar_items().contains(&row));
         app.on_app_event(AppEvent::Threads {
@@ -1490,6 +3282,7 @@ mod tests {
                 let row = SidebarItem::Thread {
                     channel_id: "c1".into(),
                     id: "m1".into(),
+                    pinned: false,
                 };
                 assert!(app.sidebar_items().contains(&row));
                 let mut snapshot = batch(vec![(
@@ -1565,6 +3358,7 @@ mod tests {
             let row = SidebarItem::Thread {
                 channel_id: "c1".into(),
                 id: "m1".into(),
+                pinned: false,
             };
             app.focus = Focus::Messages;
             app.selected = Some("m1".into());
@@ -1659,6 +3453,7 @@ mod tests {
             let row = SidebarItem::Thread {
                 channel_id: "c1".into(),
                 id: "m1".into(),
+                pinned: false,
             };
             assert!(app.sidebar_items().contains(&row));
             if root_exists {
@@ -1820,6 +3615,7 @@ mod tests {
             let row = SidebarItem::Thread {
                 channel_id: "c1".into(),
                 id: "m1".into(),
+                pinned: false,
             };
             assert!(app.sidebar_items().contains(&row));
             if archived {
@@ -1976,6 +3772,7 @@ mod tests {
         let row = SidebarItem::Thread {
             channel_id: "c1".into(),
             id: "m1".into(),
+            pinned: false,
         };
         assert!(app.thread.is_none());
         assert!(!app.sidebar_items().contains(&row));
@@ -2026,6 +3823,7 @@ mod tests {
         let row = SidebarItem::Thread {
             channel_id: "c1".into(),
             id: "m1".into(),
+            pinned: false,
         };
         assert!(!app.sidebar_items().contains(&row));
         assert!(!app.thread_is_archived("c1", "m1"));
@@ -2085,6 +3883,191 @@ mod tests {
                 .collect();
             assert_eq!(ids, expected);
         }
+    }
+
+    #[test]
+    fn truncate_spans_keeps_the_heading_on_one_line() {
+        use unicode_width::UnicodeWidthStr;
+        let spans = vec![
+            Span::raw("▶ "),
+            Span::raw("#とても長いチャンネル名"),
+            Span::raw("  投稿者"),
+        ];
+        let out = truncate_spans(spans, 16);
+        let text: String = out.iter().map(|s| s.content.as_ref()).collect();
+        assert!(text.width() <= 16, "{text}");
+        assert!(text.ends_with('…'), "{text}");
+        assert_eq!(truncate_width("👩‍💻abcdef", 5), "👩‍💻ab…");
+        let short = truncate_spans(vec![Span::raw("ab"), Span::raw("cd")], 16);
+        assert_eq!(short.len(), 2);
+        // 前の span が幅を使い切ったら、`…` も足さずに止める。
+        let full = truncate_spans(vec![Span::raw("ab"), Span::raw("c")], 2);
+        let text: String = full.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "ab");
+    }
+
+    #[tokio::test]
+    async fn thread_with_deleted_root_still_shows_its_replies() {
+        let mut app = app();
+        app.on_shape(ShapeEvent::Batch(
+            ShapeId::Messages("c1".into()),
+            batch(vec![
+                (
+                    "r2",
+                    json!({ "id": "r2", "user_id": "u1", "channel_id": "c1", "content": "親なしの返信",
+                               "created_at": "2026-11-01 03:05:00", "parent_id": "gone" }),
+                ),
+                (
+                    "r3",
+                    json!({ "id": "r3", "user_id": "u1", "channel_id": "c1", "content": "次の返信",
+                               "created_at": "2026-11-01 03:06:00", "parent_id": "gone" }),
+                ),
+            ]),
+        ));
+        app.open_channel("c1".into());
+        app.focus = Focus::Thread;
+        app.thread = Some(crate::ui::app::ThreadView {
+            root_id: "gone".into(),
+            selected: Some("r2".into()),
+            scroll: 0,
+            inner_scroll: 0,
+        });
+        let screen = render(&mut app);
+        assert!(
+            screen.contains("元のメッセージは削除されました"),
+            "{screen}"
+        );
+        assert!(screen.contains("親なしの返信"), "{screen}");
+        // 描かれていない親は選べない。先頭は最初の返信。
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.thread.as_ref().unwrap().selected.as_deref(), Some("r2"));
+        press(&mut app, KeyCode::Char('j'));
+        press(&mut app, KeyCode::Char('g'));
+        assert_eq!(app.thread.as_ref().unwrap().selected.as_deref(), Some("r2"));
+    }
+
+    #[test]
+    fn tail_width_keeps_the_end_of_a_long_query() {
+        use unicode_width::UnicodeWidthStr;
+        let text = tail_width(&"a".repeat(1000), 20);
+        assert_eq!(text.width(), 20);
+        assert!(text.starts_with('…') && text.ends_with('a'));
+        assert_eq!(tail_width("会議", 20), "会議");
+        assert_eq!(tail_width("あいうえお", 5), "…えお");
+    }
+
+    #[test]
+    fn compact_search_dates_only_omit_the_year_for_this_year() {
+        for (width, year, same_year) in [
+            (15, " 2025/11/21", " 11/21"),
+            (16, " 2025/11/21", " 11/21 09:00"),
+        ] {
+            for (stamp, expected) in [("2025/11/21 09:00", year), ("11/21 09:00", same_year)] {
+                assert_eq!(
+                    search_result_metadata(stamp, false, width, 2, "#a")
+                        .unwrap()
+                        .content,
+                    expected
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn global_search_keeps_the_help_line_on_a_small_terminal() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('S'));
+        app.global_search.searched = Some(("会議".into(), SearchKind::All));
+        // 長い検索語を貼り付けても、入力欄は 1 行で、末尾の案内は残る。
+        app.global_search.query = "x".repeat(1000);
+        app.global_search.items = (0..6)
+            .map(|i| {
+                serde_json::from_value(json!({
+                    "id": format!("m{i}"), "channel_id": "c1", "channel_name": "general",
+                    "author": {"display_name": "Long author name 👩‍💻"}, "snippet": "会議の資料", "created_at": "2001-11-21T00:00:00.000"
+                }))
+                .unwrap()
+            })
+            .collect();
+        let screen = render_sized(&mut app, 40, 24);
+        let timestamp =
+            global_search::result_time(&app.global_search.items[0].created_at, &jiff::Zoned::now());
+        let selected = screen
+            .lines()
+            .find(|line| line.contains("▶ #general"))
+            .unwrap();
+        assert!(
+            selected.contains("Long") && selected.contains(&timestamp),
+            "{screen}"
+        );
+        app.global_search.items[0].parent_id = Some("parent".into());
+        let reply_screen = render_sized(&mut app, 40, 36);
+        let reply = reply_screen
+            .lines()
+            .find(|line| line.contains("▶ #"))
+            .unwrap();
+        assert!(
+            reply.contains("#general") && reply.contains(&timestamp) && reply.contains("返信"),
+            "{reply_screen}"
+        );
+        let narrow = render_sized(&mut app, 20, 40);
+        let selected = narrow.lines().find(|line| line.contains("▶ #g")).unwrap();
+        assert!(
+            selected.contains(&timestamp[..10]) && !selected.contains("返信"),
+            "{narrow}"
+        );
+        app.global_search.items[0].channel_name = "a".into();
+        app.global_search.items[0].author = None;
+        let date_only = render_sized(&mut app, 20, 40);
+        assert!(
+            date_only.contains(&format!("▶ #a {}", &timestamp[..10])),
+            "{date_only}"
+        );
+        let label_only = render_sized(&mut app, 16, 40);
+        assert!(label_only.contains("▶ #a 返信"), "{label_only}");
+        let dated_reply = render_sized(&mut app, 22, 40);
+        assert!(
+            dated_reply.contains(&format!("▶ #a {} 返信", &timestamp[..10])),
+            "{dated_reply}"
+        );
+        app.global_search.items[0].parent_id = None;
+        let exact = render_sized(&mut app, 23, 40);
+        assert!(exact.contains(&format!("▶ #a {timestamp}")), "{exact}");
+        app.global_search.items[0].channel_name = "開発".into();
+        let wide_name = render_sized(&mut app, 24, 40);
+        let heading = wide_name.lines().find(|line| line.contains("▶ #")).unwrap();
+        assert!(
+            heading.contains("#開") && heading.contains(&timestamp[..10]),
+            "{wide_name}"
+        );
+        assert!(screen.contains("Esc"), "{screen}");
+    }
+
+    #[tokio::test]
+    async fn global_search_shows_the_searched_month_after_the_last_page() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('S'));
+        app.global_search.searched = Some(("会議".into(), SearchKind::All));
+        app.global_search.searched_until = Some("2025-12".into());
+        app.global_search.next_cursor = None;
+        assert!(render(&mut app).contains("2025-12 まで検索しました。見つかりませんでした。"));
+    }
+
+    #[tokio::test]
+    async fn global_search_takes_pastes_and_does_not_mark_the_timeline_read() {
+        let mut app = app();
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Char('S'));
+        assert_eq!(app.mode, Mode::GlobalSearch);
+        app.on_terminal_event(Event::Paste("会議\n資料".into()));
+        assert_eq!(app.global_search.query, "会議資料");
+        assert!(app.composer.is_empty());
+        app.newest_shown = None;
+        render(&mut app);
+        assert_eq!(app.newest_shown, None, "the popup covers the timeline");
+        press(&mut app, KeyCode::Esc);
+        render(&mut app);
+        assert!(app.newest_shown.is_some());
     }
 
     #[tokio::test]
@@ -2216,7 +4199,8 @@ mod tests {
             app.sidebar_items()[app.sidebar_index],
             SidebarItem::Thread {
                 channel_id: "c1".into(),
-                id: "older".into()
+                id: "older".into(),
+                pinned: false,
             }
         );
         assert!(render(&mut app).contains("Older thread"));
@@ -2291,6 +4275,9 @@ mod tests {
             channel_id: "c2".into(),
             has_unread: true,
             last_read_at: None,
+            unread_count: 1,
+            unread_count_truncated: false,
+            first_unread_at: None,
         }]));
         assert!(render(&mut app).contains("● #secret"));
 
@@ -2322,6 +4309,9 @@ mod tests {
             channel_id: "c1".into(),
             has_unread: true,
             last_read_at: None,
+            unread_count: 1,
+            unread_count_truncated: false,
+            first_unread_at: None,
         }]));
         press(&mut app, KeyCode::Enter);
         // まだ描画していないので、最新を見たとは言えない。
@@ -2338,6 +4328,9 @@ mod tests {
             channel_id: "c1".into(),
             has_unread: true,
             last_read_at: None,
+            unread_count: 1,
+            unread_count_truncated: false,
+            first_unread_at: None,
         }]));
         assert!(app.unread.contains("c1"));
     }
@@ -2399,8 +4392,9 @@ mod tests {
             app.subscriptions
                 .contains_key(&ShapeId::Messages("c2".into()))
         );
-        // Channels / Users / ChannelUsers / UserPinnedChannels / 開いているチャンネルの Messages。
-        assert_eq!(app.subscriptions.len(), 5);
+        // Channels / Users / ChannelUsers / ChannelNotificationSettings / UserPinnedChannels /
+        // 開いているチャンネルの Messages。
+        assert_eq!(app.subscriptions.len(), 6);
         app.on_terminal_event(Event::FocusLost);
         assert!(app.typing.is_empty());
         app.on_tick();
@@ -2656,6 +4650,7 @@ mod tests {
             oidc: None,
             stores,
             crypto_root: None,
+            events: None,
         });
         press(&mut app, KeyCode::Char('E'));
         encryption_event(&mut app, |generation| EncryptionEvent::Status {
@@ -2999,6 +4994,7 @@ mod tests {
             oidc: None,
             stores,
             crypto_root: Some(dir.path().to_owned()),
+            events: None,
         });
         // 暗号ストアがまだ開いていなくても、`encrypted = true` を見たらその場で記録する。
         app.on_shape(ShapeEvent::Batch(
@@ -3027,6 +5023,7 @@ mod tests {
             oidc: None,
             stores,
             crypto_root: Some(dir.path().to_owned()),
+            events: None,
         });
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Char('i'));
@@ -3180,5 +5177,74 @@ mod tests {
             app.channel_encryption("c2"),
             crate::ui::e2ee_chat::ChannelEncryption::Downgraded
         );
+    }
+
+    #[tokio::test]
+    async fn global_search_lists_results_and_opens_a_thread_reply() {
+        let mut app = app();
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('S'),
+            KeyModifiers::SHIFT,
+        )));
+        assert_eq!(app.mode, Mode::GlobalSearch);
+        for ch in "会議".chars() {
+            press(&mut app, KeyCode::Char(ch));
+        }
+        // 取得はつながらない宛先へ出るが、結果は直接入れる。
+        let (generation, ..) = app.global_search.start(false).unwrap();
+        let page: crate::api::SearchPage = serde_json::from_value(json!({
+            "items": [
+                {"id":"m1","channel_id":"c1","channel_name":"general","parent_id":null,
+                 "author":{"display_name":"Bob"},"snippet":"…ああああああああああああああああああああああああああああああああああああああああ明日の会議の資料","created_at":"2026-11-20T09:00:00.000"},
+                {"id":"m2","channel_id":"c2","channel_name":"random","parent_id":"root",
+                 "author":{"display_name":"Carol"},"snippet":"会議は中止","created_at":"2026-11-19T09:00:00.000"}
+            ],
+            "next_cursor":"{\"m\":24322}","searched_until":"2025-12"
+        }))
+        .unwrap();
+        app.on_app_event(AppEvent::SearchResults {
+            generation,
+            append: false,
+            page,
+        });
+        let screen = render_sized(&mut app, 100, 30);
+        assert!(screen.contains("全文検索"), "{screen}");
+        assert!(
+            screen.contains("#general") && screen.contains("Bob"),
+            "{screen}"
+        );
+        // 一致箇所の前に全角 40 文字があっても、検索語は欄の中に見える。
+        assert!(screen.contains("明日の会議の資料"), "{screen}");
+        assert!(screen.contains("スレッドの返信"), "{screen}");
+        // 検索語の「会議」だけを強調する。
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let highlighted: String = (0..buffer.area.height)
+            .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+            .filter(|&p| buffer[p].bg == Color::Yellow)
+            .map(|p| buffer[p].symbol().to_string())
+            .collect();
+        assert_eq!(highlighted, "会議会議", "{screen}");
+        assert!(screen.contains("2025-12 まで検索しました"), "{screen}");
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, Mode::Normal);
+        assert_eq!(app.current.as_deref(), Some("c2"));
+        let thread = app.thread.as_ref().expect("thread opens");
+        assert_eq!(
+            (thread.root_id.as_str(), thread.selected.as_deref()),
+            ("root", Some("m2"))
+        );
+        // 長いメッセージを読み進めた後でも、トップレベルの結果は先頭から表示する。
+        app.inner_scroll = 7;
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('S'),
+            KeyModifiers::SHIFT,
+        )));
+        press(&mut app, KeyCode::Up);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.selected.as_deref(), Some("m1"));
+        assert_eq!(app.inner_scroll, 0);
     }
 }
