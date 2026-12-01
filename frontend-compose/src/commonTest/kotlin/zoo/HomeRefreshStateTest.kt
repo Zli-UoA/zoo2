@@ -206,6 +206,35 @@ class HomeRefreshStateTest {
     }
 
     @Test
+    fun newNotesAreSavedWithoutReplacingTheVisibleWindowUntilRequested() = runTest {
+        val disk = mutableMapOf<String, String>()
+        val platform = object : Platform by TestPlatform() {
+            override suspend fun readCache(key: String) = disk[key]
+            override suspend fun writeCache(key: String, value: String) { disk[key] = value }
+        }
+        val saved = obj("id" to "saved", "content" to "before")
+        val edited = obj("id" to "saved", "content" to "updated")
+        val fresh = obj("id" to "fresh", "content" to "new note")
+        val http = HttpClient(MockEngine {
+            respond(JsonArray(listOf(fresh, edited)).toString())
+        })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", listOf(saved)),
+            deferNewNotes = true)
+        try {
+            feed.refresh(retain = true)
+            feed.awaitUpdate()
+            assertEquals(listOf(edited), feed.posts)
+            assertEquals(1, feed.newNoteCount)
+            assertEquals(listOf(fresh, edited), app.homeTimelineDiskCache.read("home"))
+            feed.showNewNotes()
+            assertEquals(listOf(fresh, edited), feed.posts)
+            assertEquals(0, feed.newNoteCount)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
     fun theSameSavedWindowIncludesRepostsAndAttachmentsRegardlessOfAge() {
         val post = obj("post" to obj("id" to "public", "visibility" to "public", "reposted_by" to "Alice"),
             "display" to obj("entry_id" to "repost:public", "attachments" to JsonArray(listOf(obj("id" to "image")))))

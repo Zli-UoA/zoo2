@@ -25,12 +25,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
 import zoo.array
 import zoo.rows
 import zoo.startupHomeAttachmentRows
 import zoo.Row
-import zoo.HomeTimeline
 import zoo.SavedHome
 import zoo.nested
 import zoo.text
@@ -50,19 +48,10 @@ internal fun SignInRoute(
     error: String,
     homeScroll: HomeScrollState,
     startupAccount: ShareAccount?,
-    cancellingRestore: Boolean,
-    cancelRestore: () -> Unit,
     retry: (() -> Unit)?,
     restoreDiagnostics: String,
     connect: suspend (LoginConnection, (LoginStage) -> Unit) -> Unit,
 ) {
-    var showCancelRestore by remember(restoring) { mutableStateOf(false) }
-    LaunchedEffect(restoring) {
-        if (restoring) {
-            delay(400)
-            showCancelRestore = true
-        }
-    }
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("connection", Context.MODE_PRIVATE) }
     var server by rememberSaveable { mutableStateOf(preferences.getString("base", "https://zli.chat").orEmpty()) }
@@ -156,11 +145,6 @@ internal fun SignInRoute(
         onSelect = selectPage,
         label = { key, args -> translateDictionary(dictionary, language, key, args.toMap()) },
     ) { colors ->
-        val restoreAction: @Composable () -> Unit = {
-            if (cancellingRestore) Text("認証情報の保存が終わるまでお待ちください", color = colors.secondary)
-            else if (showCancelRestore || editing) TextAction("自動ログインを中止", colors, icon = UiIcon.Close,
-                style = TextActionStyle.Plain, click = cancelRestore)
-        }
         if (editing && !busy) {
             PageHeader("接続先の設定", colors, onBack = { editing = false })
             Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -173,16 +157,13 @@ internal fun SignInRoute(
                 if (diagnostics.isNotBlank()) TextAction("診断ログを見る", colors, icon = UiIcon.Document,
                     style = TextActionStyle.Plain) { showDiagnostics = true }
                 TextAction(if (signInError == wifiSignInMessage) "それでも試す" else "ログイン", colors, icon = UiIcon.SignIn, enabled = client.isNotBlank() && !restoring, click = submit)
-                if (restoring) restoreAction()
             }
         } else {
-            val sessionActions: (@Composable () -> Unit)? = if (restoring && !showCancelRestore && !cancellingRestore) null else {
+            val sessionActions: (@Composable () -> Unit)? = if (restoring) null else {
                 {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                         horizontalAlignment = androidx.compose.ui.Alignment.CenterHorizontally) {
-                        if (restoring) {
-                            restoreAction()
-                        } else if (busy) {
+                        if (busy) {
                             TextAction("キャンセル", colors, icon = UiIcon.Close, style = TextActionStyle.Plain) { loginJob?.cancel() }
                         } else {
                             (signInError.ifBlank { error }).takeIf(String::isNotEmpty)?.let {
@@ -232,20 +213,20 @@ internal fun SignInRoute(
                     else Text(androidLabel("auth.restoringPage", "ログイン後に表示されます"), Modifier.padding(16.dp), color = colors.secondary)
                 }
             } else {
-                val posts = remember(startupHome, startupAccount) {
-                    startupHome?.posts.orEmpty().map { entry ->
-                        val post = entry.nested("post").ifEmpty { entry }
-                        val id = post.text("id")
-                        TimelineItem(
-                            id = id,
-                            author = post.text("display_name").ifBlank { post.text("user_name") },
-                            body = post.text("content"),
-                            time = "",
-                            entryKey = HomeTimeline.key(entry).ifBlank { id },
-                            media = startupPostMedia(startupAccount?.server.orEmpty(), entry),
-                        repostedBy = post.text("reposted_by").ifBlank { post.text("reposter_actor") }.ifBlank { null },
-                            )
-                    }.distinctBy(TimelineItem::entryKey)
+                val posts = remember(startupHome, startupAccount, cachedChannels, language) {
+                    val account = startupAccount
+                    if (account == null) emptyList() else {
+                        val mapper = TimelineEntryMapper(
+                            account.server, account.userId,
+                            { androidFormatTimestamp(it, "HH:mm", language) },
+                            { androidFormatTimestamp(it, "yyyy/MM/dd", language) },
+                        )
+                        startupHome?.posts.orEmpty().map { row ->
+                            val entry = mapper.entry(row, cachedChannels?.users.orEmpty())
+                            val fallbacks = startupPostMedia(account.server, row).associateBy(TimelineMedia::key)
+                            entry.copy(media = entry.media.map { media -> fallbacks[media.key] ?: media })
+                        }.distinctBy(TimelineItem::entryKey)
+                    }
                 }
                 val startupTimeline = startupHome?.timeline
                 val accountKey = startupAccount?.let { (base, userId) -> accountCacheDirectory(context, base, userId).name }
@@ -256,7 +237,7 @@ internal fun SignInRoute(
                     LocalTimelineImage provides loadCachedImage,
                 ) {
                     HomePage(
-                        AndroidScreen.Home(posts, startupHome?.timeline, showingSavedHead = posts.isNotEmpty()),
+                        AndroidScreen.Home(posts, startupHome?.timeline),
                         colors,
                         dispatch = {},
                         readOnly = true,

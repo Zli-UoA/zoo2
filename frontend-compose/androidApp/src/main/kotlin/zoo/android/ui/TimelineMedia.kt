@@ -234,16 +234,6 @@ private val TimelineMedia.aspect: Float
     get() = imageAspectRatio?.takeIf { it.isFinite() && it > 0f } ?: 4f / 3f
 
 @Composable
-internal fun CachedPostMedia(media: List<TimelineMedia>, colors: AndroidColors) {
-    Text("添付メディア ${media.size}件", color = colors.secondary, fontSize = metadataTextSize)
-    val images = media.filter { it.kind == TimelineMediaKind.Image }
-    if (images.isNotEmpty()) ApubImageGrid(images, colors, open = null)
-    media.filterNot(TimelineMedia::sensitive).mapNotNull { it.description?.takeIf(String::isNotBlank) }.forEach {
-        Text(it, color = colors.secondary, fontSize = metadataTextSize)
-    }
-}
-
-@Composable
 internal fun TimelineMediaGroup(
     media: List<TimelineMedia>, colors: AndroidColors, apub: Boolean,
     showSensitiveToggle: Boolean = true, open: ((TimelineMedia) -> Unit)?,
@@ -273,16 +263,14 @@ internal fun TimelineMediaGroup(
 @Composable
 private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, open: ((TimelineMedia) -> Unit)?) {
     val single = images.singleOrNull()
-    var decodedRatio by remember(single) { mutableStateOf<Float?>(null) }
     val ratio = if (single == null) 16f / 9f
-        else (single.imageAspectRatio ?: decodedRatio ?: single.aspect).coerceIn(3f / 4f, 16f / 9f)
+        else single.aspect.coerceIn(3f / 4f, 16f / 9f)
     val gap = 2.dp
     Box(Modifier.padding(top = 6.dp).fillMaxWidth().aspectRatio(ratio)
         .clip(RoundedCornerShape(8.dp)).testTag("apub-image-grid")) {
         if (single != null) {
             MediaFrame(single, colors, Modifier.matchParentSize(),
                 contentScale = if (single.sensitive && single.imageAspectRatio == null) ContentScale.Fit else ContentScale.Crop,
-                onImageRatio = if (open != null && single.imageAspectRatio == null && !single.sensitive) ({ decodedRatio = it }) else null,
                 open = open?.let { { it(single) } })
         } else {
             Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -471,7 +459,10 @@ internal fun TimelineAvatar(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun TimelineReactions(entry: TimelineItem, colors: AndroidColors, showAdd: Boolean, dispatch: (AndroidUiAction) -> Unit) {
+internal fun TimelineReactions(
+    entry: TimelineItem, colors: AndroidColors, showAdd: Boolean, dispatch: (AndroidUiAction) -> Unit,
+    enabled: Boolean = true,
+) {
     val sending = entry.operationStatus[EntryOperation.React] == EntryOperationStatus.Sending
     FlowRow(
         Modifier.fillMaxWidth().padding(top = 6.dp),
@@ -479,7 +470,7 @@ internal fun TimelineReactions(entry: TimelineItem, colors: AndroidColors, showA
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         entry.reactions.forEach { reaction ->
-            TimelineReactionChip(reaction.copy(canToggle = entry.canReact && !sending && reaction.canToggle), colors) {
+            TimelineReactionChip(reaction.copy(canToggle = enabled && entry.canReact && !sending && reaction.canToggle), colors) {
                 dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React, reaction.value, reaction.imageId))
             }
         }

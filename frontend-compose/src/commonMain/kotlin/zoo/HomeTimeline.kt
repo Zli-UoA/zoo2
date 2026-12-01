@@ -14,6 +14,7 @@ class HomeTimeline(
     private val postId: String? = null,
     private val actorId: String? = null,
     startupHome: SavedHome? = null,
+    private val deferNewNotes: Boolean = false,
 ) {
     private val initialPost = postId?.let { app.homeTimelines.takePost(it) }
     private val settingsKey = homePreferenceKey(app, homeTimelinePreferencePrefix)
@@ -68,6 +69,19 @@ class HomeTimeline(
     private var visibleIds = emptyList<String>()
     private var atTop = true
     private var checkedAt = 0L
+    private var nextWindow by mutableStateOf<List<Row>?>(null)
+    val newNoteCount: Int get() {
+        val window = nextWindow ?: return 0
+        val visible = posts.map(::key).toSet()
+        return window.takeWhile { key(it) !in visible }.size
+    }
+
+    fun showNewNotes() {
+        posts = nextWindow ?: return
+        nextWindow = null
+        save()
+    }
+
     private var pendingHead = false
     var olderError by mutableStateOf(false)
         private set
@@ -136,6 +150,7 @@ class HomeTimeline(
         checkedAt = 0L
         validatedIds = emptySet()
         pendingHead = false
+        nextWindow = null
         hasMore = false
         viewportError = false
         loading = true
@@ -199,17 +214,35 @@ class HomeTimeline(
                     }
                     if (version == generation) {
                         val headApplied = !retain || postId != null || complete || atTop || posts.any { key(it) in headIds }
-                        posts = if (retain && postId == null)
+                        val merged = if (retain && postId == null)
                             mergeHomeWindow(posts, head, if (complete) posts.map(::key) else if (checkedSuccessfully) check else emptyList(), checked, fetchHead && atTop || complete)
                         else head
+                        val holdNewNotes = deferNewNotes && retain && actorId == null && postId == null && fetchHead &&
+                            posts.isNotEmpty() && head.firstOrNull()?.let { newest ->
+                                posts.none { key(it) == key(newest) }
+                            } == true
+                        if (holdNewNotes) {
+                            val fetched = (head + checked).associateBy(::key)
+                            val removed = if (complete) posts.map(::key).toSet() - headIds
+                                else if (checkedSuccessfully) check.toSet() - fetched.keys else emptySet()
+                            val previous = posts
+                            posts = previous.mapNotNull { row ->
+                                val id = key(row)
+                                if (id in removed) null else fetched[id] ?: row
+                            }
+                            nextWindow = mergeHomeWindow(previous, head, removed.toList(), checked, atTop = true)
+                        } else {
+                            posts = merged
+                            if (fetchHead) nextWindow = null
+                        }
                         if (posts.isEmpty()) app.homeTimelines.removeEntry(cacheKey)
                         if (fetchHead && (!retain || complete || posts.size <= 50 || showingSavedHead)) {
                             hasMore = !complete && postId == null && head.size == 50
                             if (!hasMore) olderError = false
                         }
-                        if (fetchHead && headApplied) {
+                        if (fetchHead && (headApplied || holdNewNotes)) {
                             showingSavedHead = false
-                            if (actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, posts)
+                            if (actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, nextWindow ?: posts)
                             pendingHead = false
                             checkedAt = kotlin.time.Clock.System.now().toEpochMilliseconds()
                             validatedIds = headIds
@@ -276,6 +309,7 @@ class HomeTimeline(
         checkedAt = 0
         app.homeTimelines.remove(postId)
         posts = posts.mapNotNull { it.withoutUnavailableHomePost(postId) }
+        nextWindow = nextWindow?.mapNotNull { it.withoutUnavailableHomePost(postId) }
     }
 
     suspend fun awaitUpdate() { refreshJob?.join() }
@@ -293,7 +327,8 @@ class HomeTimeline(
                         val known = posts.map(::key).toSet()
                         val added = page.filterNot { key(it) in known }
                         posts = posts + added
-                        if (added.isNotEmpty() && actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, posts)
+                        nextWindow = nextWindow?.let { (it + added).distinctBy(::key) }
+                        if (added.isNotEmpty() && actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, nextWindow ?: posts)
                         validatedIds = validatedIds + page.map(::key)
                         hasMore = page.size == 50 && added.isNotEmpty()
                         olderError = false

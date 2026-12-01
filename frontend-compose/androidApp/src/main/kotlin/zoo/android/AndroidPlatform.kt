@@ -27,6 +27,17 @@ internal val attachmentCacheSizesMiB = listOf(0, 128, 256, 512, 1024, 2048)
 private const val DefaultAttachmentCacheMiB = 512
 internal const val BytesPerMiB = 1024L * 1024
 
+internal fun androidFormatTimestamp(timestamp: String, pattern: String, locale: String): String =
+    try {
+        val instant =
+            Instant.ofEpochMilli(timestampMillis(timestamp) ?: throw IllegalArgumentException())
+        DateTimeFormatter.ofPattern(pattern, java.util.Locale.forLanguageTag(locale))
+            .withZone(ZoneId.systemDefault())
+            .format(instant)
+    } catch (_: Exception) {
+        timestamp
+    }
+
 internal fun accountCacheDirectory(context: android.content.Context, base: String, user: String) =
     context.cacheDir.resolve("accounts/${AttachmentImageDiskCache.digest("$base:$user")}")
 
@@ -253,16 +264,7 @@ internal class AndroidPlatform(
         return translateDictionary(dictionary, env.locale, key, args)
     }
 
-    private fun format(timestamp: String, pattern: String): String =
-        try {
-            val instant =
-                Instant.ofEpochMilli(timestampMillis(timestamp) ?: throw IllegalArgumentException())
-            DateTimeFormatter.ofPattern(pattern, java.util.Locale.forLanguageTag(env.locale))
-                .withZone(ZoneId.systemDefault())
-                .format(instant)
-        } catch (_: Exception) {
-            timestamp
-        }
+    private fun format(timestamp: String, pattern: String) = androidFormatTimestamp(timestamp, pattern, env.locale)
 
     override fun time(timestamp: String) = format(timestamp, "HH:mm")
 

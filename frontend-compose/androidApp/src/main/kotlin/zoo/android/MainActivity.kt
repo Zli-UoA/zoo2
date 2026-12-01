@@ -236,8 +236,6 @@ class MainActivity : ComponentActivity() {
         val loginStore = remember { AndroidLoginStore(this) }
         val scope = rememberCoroutineScope()
         var restoring by remember { mutableStateOf(true) }
-        var restoreJob by remember { mutableStateOf<Job?>(null) }
-        var cancellingRestore by remember { mutableStateOf(false) }
         var restoreAttempt by remember { mutableIntStateOf(0) }
         var canRestore by remember { mutableStateOf(false) }
         var restoreError by remember { mutableStateOf("") }
@@ -343,9 +341,7 @@ class MainActivity : ComponentActivity() {
         }
 
         LaunchedEffect(restoreAttempt) {
-            restoreJob = currentCoroutineContext()[Job]
             restoring = true
-            cancellingRestore = false
             restoreError = ""
             restoreDiagnostics = ""
             val stages = mutableListOf(LoginStage.SavedSession)
@@ -375,8 +371,6 @@ class MainActivity : ComponentActivity() {
                     homeScroll.clear()
                 }
                 if (active == null) pendingDestination = null
-                restoreJob = null
-                cancellingRestore = false
                 restoring = false
             }
         }
@@ -413,13 +407,6 @@ class MainActivity : ComponentActivity() {
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupAccount = startupAccount,
-                cancellingRestore = cancellingRestore,
-                cancelRestore = {
-                    restoreJob?.let {
-                        cancellingRestore = true
-                        it.cancel()
-                    }
-                },
                 retry = if (canRestore && !restoring) ({
                     if (!restoring) {
                         restoring = true
