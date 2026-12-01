@@ -255,6 +255,8 @@ internal sealed interface AndroidScreen {
         val description: String,
         val submitLabel: String,
         val canSubmit: Boolean,
+        /** 新しく作る画面か（送信ボタンのアイコンと案内を、翻訳した文言によらず決める）。 */
+        val creates: Boolean = false,
         val privateChannel: Boolean? = null,
         val saveError: String? = null,
         val sensitive: Boolean? = null,

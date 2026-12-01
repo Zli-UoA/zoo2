@@ -723,26 +723,29 @@ internal class AndroidPlatform(
         }
 }
 
-/**
- * 共有のために書くファイルの名前（UUID とハイフンの 37 バイトを足して、ファイル名の上限 255 バイトに収める）。
- * 短い名前はそのまま使い、長い名前は文字の途中で切らずに縮め、拡張子は残す。
- */
-/** 使われていない名前にする。拡張子の前に「 (1)」「 (2)」…を足す（Android の「ダウンロード」と同じ付け方）。 */
+/** 保存の名前を選んでから DownloadManager に登録するまでを、保存ごとに順に行う（同時に押しても同じ名前を選ばない）。 */
+private val downloadNameLock = kotlinx.coroutines.sync.Mutex()
+
 /**
  * 「ダウンロード」で使われていない名前を選び、[register] で保存を頼む。名前の確認と登録は [io] で続けて行う
- * （DownloadManager の問い合わせとファイルの有無の確認を、メインスレッドで行わない）。
+ * （DownloadManager の問い合わせとファイルの有無の確認を、メインスレッドで行わない）。[lock] で保存ごとに順に行い、
+ * 次の保存は先の登録（取得中の名前）を見て別の名前を選ぶ。
  */
 internal suspend fun reserveDownloadName(
     name: String,
     io: kotlin.coroutines.CoroutineContext,
     inFlight: () -> Set<String>,
     exists: (String) -> Boolean,
+    lock: kotlinx.coroutines.sync.Mutex = downloadNameLock,
     register: (String) -> Unit,
 ): String = withContext(io) {
-    val queued = inFlight()
-    uniqueFileName(name) { it in queued || exists(it) }.also(register)
+    lock.withLock {
+        val queued = inFlight()
+        uniqueFileName(name) { it in queued || exists(it) }.also(register)
+    }
 }
 
+/** 使われていない名前にする。拡張子の前に「 (1)」「 (2)」…を足す（Android の「ダウンロード」と同じ付け方）。 */
 internal fun uniqueFileName(name: String, taken: (String) -> Boolean): String {
     if (!taken(name)) return name
     val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
@@ -752,6 +755,10 @@ internal fun uniqueFileName(name: String, taken: (String) -> Boolean): String {
         ?: "$stem (${System.currentTimeMillis()})$extension"
 }
 
+/**
+ * 共有のために書くファイルの名前（UUID とハイフンの 37 バイトを足して、ファイル名の上限 255 バイトに収める）。
+ * 短い名前はそのまま使い、長い名前は文字の途中で切らずに縮め、拡張子は残す。
+ */
 internal fun sharedFileName(name: String, maxBytes: Int = 255 - 37): String {
     fun bytes(value: String) = value.toByteArray(Charsets.UTF_8).size
     val clean = name.ifEmpty { "attachment" }

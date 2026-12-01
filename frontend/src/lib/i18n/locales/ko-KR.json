@@ -1863,6 +1863,10 @@
     "message": {
       "deliveryUnknown": "전달되었는지 확인하지 못했습니다",
       "recheckDelivery": "다시 확인"
+    },
+    "settings": {
+      "editNameIcon": "이름·아이콘 편집",
+      "viewPublicPage": "공개 페이지 보기"
     }
   },
   "androidUpdate": {

@@ -1863,6 +1863,10 @@
     "message": {
       "deliveryUnknown": "無法確認是否已送達",
       "recheckDelivery": "重新確認"
+    },
+    "settings": {
+      "editNameIcon": "編輯名稱和頭像",
+      "viewPublicPage": "查看公開頁面"
     }
   },
   "androidUpdate": {

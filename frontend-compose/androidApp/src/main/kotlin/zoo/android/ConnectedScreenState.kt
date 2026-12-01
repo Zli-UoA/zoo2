@@ -1170,8 +1170,8 @@ internal class ConnectedScreenState(
         // 自分のプロフィール（iOS のプロフィールタブ）。名前とアイコンは認証基盤の設定で変える。
         SettingsGroup("プロフィール", buildList {
             add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile")))
-            if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", "名前・アイコンを編集"))
-            add(SettingsEntry.Destination("public-page", "公開ページを見る"))
+            if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
+            add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
         }),
         SettingsGroup("外観", listOf(SettingsEntry.Destination("theme", "テーマ", env.theme),
             SettingsEntry.Destination("language", "言語", env.locale))),

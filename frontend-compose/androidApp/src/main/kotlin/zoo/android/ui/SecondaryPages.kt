@@ -309,7 +309,7 @@ internal fun ChannelEditorPage(
                 Text(label, Modifier.weight(1f), color = colors.foreground)
                 androidx.compose.material3.Switch(selection, onCheckedChange = null)
             }
-            if (id == "channel-encrypted" && screen.privateChannel != null && screen.submitLabel == "作成") {
+            if (id == "channel-encrypted" && screen.privateChannel != null && screen.creates) {
                 Text(if (selection == true) "公開に切り替えると暗号化は解除されます。" else "暗号化を利用するにはチャンネルを非公開にします。",
                     color = colors.secondary, fontSize = 13.sp)
             }
@@ -317,7 +317,7 @@ internal fun ChannelEditorPage(
         Spacer(Modifier.weight(1f))
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             TextAction(screen.submitLabel, colors, screen.canSubmit,
-                icon = if (screen.submitLabel == "保存") UiIcon.Save else UiIcon.Add) { dispatch(AndroidUiAction.SubmitChannel) }
+                icon = if (screen.creates) UiIcon.Add else UiIcon.Save) { dispatch(AndroidUiAction.SubmitChannel) }
         }
     }
 }

@@ -6,6 +6,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -76,6 +78,25 @@ class DocumentPreviewTest {
         }
     }
 
+    /** 続けて押した同じ名前の保存は、先の登録（取得中の名前）を見てから名前を選ぶ（同じ保存先を指定しない）。 */
+    @Test fun concurrentDownloadsOfTheSameNameGetDifferentNames() = runBlocking {
+        val registered = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        val lock = kotlinx.coroutines.sync.Mutex()
+        val names = (1..4).map {
+            async(kotlinx.coroutines.Dispatchers.IO) {
+                reserveDownloadName("report.pdf", kotlinx.coroutines.Dispatchers.IO,
+                    inFlight = { synchronized(registered) { registered.toSet() } },
+                    exists = { false }, lock = lock,
+                ) { name ->
+                    // DownloadManager への登録に時間がかかっても、次の保存はこの登録を待ってから一覧を読む。
+                    Thread.sleep(50)
+                    registered += name
+                }
+            }
+        }.awaitAll()
+        assertEquals(setOf("report.pdf", "report (1).pdf", "report (2).pdf", "report (3).pdf"), names.toSet())
+    }
+
     @Test fun accountSettingsOpenOnTheIssuerOrigin() {
         assertEquals("https://zoo.example/settings/profile", accountProfileUrl("https://zoo.example/api/auth"))
         assertEquals("http://localhost:8080/settings/profile", accountProfileUrl("http://localhost:8080/api/auth/"))
@@ -83,21 +104,36 @@ class DocumentPreviewTest {
         assertNull(accountProfileUrl("javascript:alert(1)"))
     }
 
-    @Test fun sharingFallbackStreamsToAFileWithinTheLimit() = runBlocking {
+    @Test fun pdfDownloadsStreamToAFileWithinTheLimit() = runBlocking {
         val directory = Files.createTempDirectory("zoo-share").toFile()
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("%PDF-1.7 small"))
             server.enqueue(MockResponse().setBody(Buffer().write(ByteArray(64))).removeHeader("Content-Length")
                 .setChunkedBody(Buffer().write(ByteArray(64)), 8))
-            server.enqueue(MockResponse().setBody("%PDF-1.7"))
-            // 共有の代替経路は、プレビューでは拒む HTTP・内部のアドレスにも届く。
-            val file = downloadPreviewFile(server.url("/a.pdf").toString(), directory, ".pdf", 32, { true }, publicOnly = false)
+            server.enqueue(MockResponse().setBody("<html>error</html>"))
+            // （テスト用のサーバーは HTTP なので、接続先の検証を外して本体の扱いだけを確かめる。）
+            val file = downloadPreviewFile(server.url("/a.pdf").toString(), directory, ".pdf", 32, ::isPdfHeader, publicOnly = false)
             assertEquals("%PDF-1.7 small", file.readText())
             // 長さを先に送らない応答も、受信中に上限を超えたら止め、途中のファイルを残さない。
-            assertTrue(runCatching { downloadPreviewFile(server.url("/b.pdf").toString(), directory, ".pdf", 32, { true }, publicOnly = false) }.isFailure)
+            assertTrue(runCatching { downloadPreviewFile(server.url("/b.pdf").toString(), directory, ".pdf", 32, ::isPdfHeader, publicOnly = false) }.isFailure)
+            // 200 で返った HTML のエラーページは、PDF として受け付けない（共有にも渡さない）。
+            assertTrue(runCatching { downloadPreviewFile(server.url("/c.pdf").toString(), directory, ".pdf", 32, ::isPdfHeader, publicOnly = false) }.isFailure)
             assertEquals(listOf(file), directory.listFiles().orEmpty().toList())
-            // プレビューの経路は、従来どおり HTTP を拒む。
-            assertTrue(runCatching { downloadPreviewFile(server.url("/c.pdf").toString(), directory, ".pdf", 32, { true }) }.isFailure)
+        }
+        directory.deleteRecursively()
+        Unit
+    }
+
+    /** プレビューと共有の取り直しは同じ経路（[downloadPdf]）で、HTTP・内部のアドレスには接続しない。 */
+    @Test fun pdfDownloadsRefusePrivateDestinations() = runBlocking {
+        val directory = Files.createTempDirectory("zoo-share").toFile()
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("%PDF-1.7"))
+            assertTrue(runCatching { downloadPdf(server.url("/a.pdf").toString(), directory) }.isFailure)
+            assertTrue(runCatching { downloadPdf("https://127.0.0.1/a.pdf", directory) }.isFailure)
+            assertTrue(runCatching { downloadPdf("https://[::1]/a.pdf", directory) }.isFailure)
+            assertEquals(0, server.requestCount)
+            assertTrue(directory.listFiles().orEmpty().isEmpty())
         }
         directory.deleteRecursively()
         Unit

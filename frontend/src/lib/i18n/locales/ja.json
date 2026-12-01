@@ -1863,6 +1863,10 @@
     "message": {
       "deliveryUnknown": "届いたかを確認できませんでした",
       "recheckDelivery": "確認し直す"
+    },
+    "settings": {
+      "editNameIcon": "名前・アイコンを編集",
+      "viewPublicPage": "公開ページを見る"
     }
   },
   "androidUpdate": {

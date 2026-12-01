@@ -91,8 +91,10 @@ internal fun DocumentViewer(
     canSave: Boolean = true,
     /** 閲覧位置。呼び出し側が持てば、ビューアーを一度外しても同じページから続けられる。 */
     list: LazyListState = rememberLazyListState(),
-    /** 拡大率。2 本指で拡大・縮小し、ダブルタップで 2 倍と等倍を切り替える。 */
+    /** 拡大率。2 本指で拡大・縮小し、ダブルタップで 2 倍と等倍を切り替える。閲覧位置と同じく、呼び出し側が持てば復帰後も保つ。 */
     zoom: DocumentZoom = remember { DocumentZoom() },
+    /** 拡大中の横の閲覧位置。 */
+    horizontal: ScrollState = rememberScrollState(),
 ) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         AndroidShell(null, dark, {}, allowRail = false) { colors ->
@@ -113,7 +115,7 @@ internal fun DocumentViewer(
                         TextAction(androidLabel("attachments.retry", "再試行"), colors, icon = UiIcon.Refresh, click = retry)
                     }
                     DocumentViewerState.Loading -> CircularProgressIndicator(color = colors.accent)
-                    is DocumentViewerState.Ready -> DocumentPages(name, state.pages, ratio, page, colors, list, zoom)
+                    is DocumentViewerState.Ready -> DocumentPages(name, state.pages, ratio, page, colors, list, zoom, horizontal)
                 }
             }
         }
@@ -125,12 +127,12 @@ private fun DocumentPages(
     name: String, count: Int, ratio: suspend (Int) -> Float?, page: suspend (Int, Int) -> ImageBitmap?, colors: AndroidColors,
     list: LazyListState,
     zoom: DocumentZoom,
+    horizontal: ScrollState,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val viewport = constraints.maxWidth
         // 拡大した分だけページを描く幅を広げる（操作中は前の解像度のまま拡大して見せ、指を離してから描き直す）。
         val width = DocumentZoom.renderWidth(viewport, zoom.renderScale)
-        val horizontal = rememberScrollState()
         // 横の位置は、広げた幅で並べ直してから当てる（並べ直す前は、広げる前の幅でスクロールの上限が決まっている）。
         val pendingX = remember { mutableStateOf<Float?>(null) }
         LaunchedEffect(zoom.scale) {

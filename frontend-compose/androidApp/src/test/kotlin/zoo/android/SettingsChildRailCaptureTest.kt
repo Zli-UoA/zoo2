@@ -144,6 +144,56 @@ class SettingsChildRailCaptureTest {
         }
     }
 
+    /** 英語の表示で、設定のプロフィールの項目と、公開プロフィールの編集の保存ボタンを英語にする。 */
+    @Test
+    @Config(qualifiers = "en-w840dp-h900dp-xhdpi")
+    fun profileRowsAndSaveAreEnglish() {
+        val http = HttpClient(MockEngine { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) })
+        val scope = CoroutineScope(SupervisorJob())
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE).edit().putString("locale", "en").commit()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
+            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        platform.online(false)
+        platform.issuer = "https://account.zoo.test/api/auth"
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try {
+            val groups = state.settings(platform.env, null)
+            val profile = groups.first().entries.map { it.title }
+            assertEquals(listOf("Edit profile", "Edit name and icon", "View public page"), profile)
+            val nodes = render("settings-profile-rows-en-light") {
+                SessionTranslation(session) {
+                    zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.Settings(groups), false, true,
+                        dispatch = {}, language = "en") { _, _ -> }
+                }
+            }
+            assertTrue(nodes.none { node -> node.config.getOrNull(SemanticsProperties.Text)?.any {
+                it.text == "名前・アイコンを編集" || it.text == "公開ページを見る" } == true })
+            val editor = render("public-profile-edit-en-light") {
+                SessionTranslation(session) {
+                    zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.EditChannel(session.t("activitypubSettings.editProfile"),
+                        "Haru", "Building Zoo.", session.t("common.save"), true, parent = TopPage.Settings,
+                        nameLabel = session.t("activitypubSettings.displayName"),
+                        descriptionLabel = session.t("activitypubSettings.bio")), false, true,
+                        dispatch = {}, language = "en") { _, _ -> }
+                }
+            }
+            assertTrue(editor.any { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Save" } == true })
+            assertTrue(editor.none { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "保存" } == true })
+        } finally {
+            state.close()
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
     @Test fun appUpdateKeepsTheRailWithSettingsSelected() {
         val navigated = mutableListOf<TopPage>()
         val nodes = render("settings-app-update-tablet-rail-light") {

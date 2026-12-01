@@ -805,7 +805,7 @@ internal fun ConnectedScreens(
             users.filter { u -> channelMembers.any { it.text("user_id") == u.text("id") } && author(u).contains(state.query, true) }
                 .map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) }, scopeId = channelId)
         state.overlay == "public-profile" -> AndroidScreen.EditChannel(
-            session.t("activitypubSettings.editProfile"), state.channelName, state.channelDescription, "保存",
+            session.t("activitypubSettings.editProfile"), state.channelName, state.channelDescription, session.t("common.save"),
             env.online && state.publicProfile != null && !state.saving && state.publicProfileValid(),
             nameLabel = session.t("activitypubSettings.displayName"),
             descriptionLabel = session.t("activitypubSettings.bio"),
@@ -826,6 +826,7 @@ internal fun ConnectedScreens(
             if (state.overlay == "create") "チャンネルを作成" else "チャンネルを編集",
             state.channelName, state.channelDescription, if (state.overlay == "create") "作成" else "保存",
             env.online && state.channelName.isNotBlank() && !state.saving,
+            creates = state.overlay == "create",
             privateChannel = state.channelPrivate.takeUnless { state.overlay == "rename" && encrypted },
             saveError = state.channelSaveError,
             sensitive = state.channelSensitive,

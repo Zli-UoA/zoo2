@@ -1863,6 +1863,10 @@
     "message": {
       "deliveryUnknown": "Couldn't confirm whether this was delivered",
       "recheckDelivery": "Check again"
+    },
+    "settings": {
+      "editNameIcon": "Edit name and icon",
+      "viewPublicPage": "View public page"
     }
   },
   "androidUpdate": {
