@@ -227,6 +227,8 @@ class ParityTransportTest {
                         json.parseToJsonElement((request.body as TextContent).text).jsonObject
                     requests += path to body
                     if (path == "/api/apps/commands/unknown") respond("{}", HttpStatusCode.NotFound)
+                    else if (path == "/api/apps/commands/conflict") respond("{}", HttpStatusCode.Conflict)
+                    else if (path == "/api/apps/commands/broken") respond("{}", HttpStatusCode.BadGateway)
                     else if (path == "/api/apps/forbidden/invoke")
                         respond("{}", HttpStatusCode.Forbidden)
                     else respond("{}")
@@ -247,15 +249,35 @@ class ParityTransportTest {
         assertTrue(requests.none { it.first == "/api/messages" })
         // 見つからない（404）ときだけ、元の ID の通常の投稿へ切り替える前に知らせる。
         val fallbacks = mutableListOf<Int>()
-        assertTrue(app.send("c", "/known run", null, messageId = "command-1", onCommandFallback = { fallbacks += requests.size }))
+        // コマンドの API を呼ぶ直前（要求の数がまだ増えていないとき）に知らせる。
+        val commandRequests = mutableListOf<Int>()
+        assertTrue(app.send("c", "/known run", null, messageId = "command-1",
+            onCommandRequest = { commandRequests += requests.size }, onCommandFallback = { fallbacks += requests.size }))
         assertEquals("/api/apps/commands/known", requests.last().first)
+        assertEquals(listOf(requests.size - 1), commandRequests)
         assertEquals(emptyList(), fallbacks)
-        assertTrue(app.send("c", "/unknown ordinary text", null, messageId = "fallback-1", onCommandFallback = { fallbacks += requests.size }))
+        commandRequests.clear()
+        assertTrue(app.send("c", "/unknown ordinary text", null, messageId = "fallback-1",
+            onCommandRequest = { commandRequests += requests.size }, onCommandFallback = { fallbacks += requests.size }))
         assertEquals("/api/messages", requests.last().first)
         assertEquals("/unknown ordinary text", requests.last().second.text("content"))
         assertEquals("fallback-1", requests.last().second.text("id"))
         // 通常の投稿を送る前（コマンドの要求のあと）に呼ばれる。
         assertEquals(listOf(requests.size - 1), fallbacks)
+        assertEquals(listOf(requests.size - 2), commandRequests)
+        // 実行する前に断った 4xx（同名コマンドの競合の 409 など）だけ知らせる。
+        val rejected = mutableListOf<String>()
+        assertFalse(app.send("c", "/conflict run", null, onCommandRejected = { rejected += "conflict" }))
+        assertFalse(app.send("c", "/broken run", null, onCommandRejected = { rejected += "broken" }))
+        assertEquals(listOf("conflict"), rejected)
+        // 要求を始める直前の呼び出しで投げたら、要求を送らない。
+        val before = requests.size
+        assertFalse(app.send("c", "/known run", null, onCommandRequest = { error("not saved") }))
+        assertEquals(before, requests.size)
+        // 通常の投稿だけを送るとき（本文がコマンドでない）は、コマンドの要求を知らせない。
+        commandRequests.clear()
+        assertTrue(app.send("c", "plain text", null, onCommandRequest = { commandRequests += requests.size }))
+        assertEquals(emptyList(), commandRequests)
         assertNotNull(slashCommand("  /echo hello\nworld "))
         assertNull(slashCommand("hello /echo"))
         assertTrue(app.send("c", "/echo attached", null, "notes", listOf("attachment-1")))
@@ -264,6 +286,28 @@ class ParityTransportTest {
             "attachment-1",
             requests.last().second["attachment_ids"]!!.jsonArray.single().jsonPrimitive.content,
         )
+        app.close()
+    }
+
+    /** 認証ヘッダーを得られない（トークンの更新の失敗）ときは、コマンドの要求を始めないので、要求の直前の通知もしない。 */
+    @Test
+    fun aCommandIsNotMarkedRequestedWhenAuthenticationFails() = runTest {
+        var requests = 0
+        val http = HttpClient(MockEngine { request ->
+            if (request.method == HttpMethod.Get) awaitCancellation()
+            requests++
+            respond("{}")
+        })
+        val browser = Browser()
+        val platform = object : Platform by browser {
+            override suspend fun headers(): Map<String, String> = error("Token refresh failed")
+        }
+        val repo = Repository(Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none"), platform, http, backgroundScope)
+        val app = Session(repo, backgroundScope, Environment())
+        val requested = mutableListOf<Unit>()
+        assertFalse(app.send("c", "/known run", null, onCommandRequest = { requested += Unit }))
+        assertEquals(emptyList(), requested)
+        assertEquals(0, requests)
         app.close()
     }
 

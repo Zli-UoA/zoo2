@@ -105,12 +105,14 @@ internal class PdfPages(file: File) : AutoCloseable {
 
     companion object {
         const val MAX_CACHED_PAGES = 6
-        const val MAX_PAGE_WIDTH = 2048
-        /** 1 ページの画素数の上限（ARGB_8888 で 16 MiB）。縦長のページは幅を縮めて収める。 */
-        const val MAX_PAGE_PIXELS = 4L * 1024 * 1024
+        /** 拡大したときの描画幅の上限（等倍の表示幅ではこれより小さい）。 */
+        const val MAX_PAGE_WIDTH = 3072
+        /** 1 ページの画素数の上限（ARGB_8888 で 32 MiB。拡大したときだけ届く）。縦長のページは幅を縮めて収める。 */
+        const val MAX_PAGE_PIXELS = 8L * 1024 * 1024
         /** ビットマップの一辺の上限。端末のテクスチャの上限（多くは 4096 以上）を超えると表示できない。 */
         const val MAX_PAGE_SIDE = 4096
-        const val MAX_CACHED_BYTES = 48L * 1024 * 1024
+        /** 拡大して描いた大きいページは 2 枚ほどしか残さない（古いものから捨てる）。 */
+        const val MAX_CACHED_BYTES = 64L * 1024 * 1024
 
         /** 表示幅に合わせた描画の大きさ。縦横比を保ち、幅は [MAX_PAGE_WIDTH]、各辺は [MAX_PAGE_SIDE]、画素数は [MAX_PAGE_PIXELS] までにする。 */
         fun pageSize(pageWidth: Int, pageHeight: Int, width: Int): Pair<Int, Int> {

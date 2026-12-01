@@ -704,7 +704,7 @@ internal fun ConnectedScreens(
             state.collapseInput(channelId, currentThread) -> Unit
             currentThread != null -> {
                 // A notification for a reply has no target in the channel's timeline.
-                if (focusParent == currentThread) platform.replace(route)
+                if (closingThreadLeavesRoute(env.path, currentThread, focusParent)) platform.replace(route)
                 session.thread = null
             }
             viewingUnreadWindow -> unreadWindowVisit = null
@@ -775,6 +775,7 @@ internal fun ConnectedScreens(
             loadingOlder = state.profileTimeline?.loadingOlder == true,
             olderError = state.profileTimeline?.olderError == true,
             accountLoadFailed = state.profileAccountLoadFailed, followBusy = state.followBusy,
+            parent = postParent,
         )
         state.overlay == "bubble-participants" -> AndroidScreen.Directory(session.t("bubbleChat.participants"), state.query,
             bubbleParticipants.filter { it.title.contains(state.query, true) }, parent = TopPage.Bubble)
@@ -865,7 +866,8 @@ internal fun ConnectedScreens(
         state.overlay == "edit-entry" -> AndroidScreen.EditEntry(
             InputState(state.editDraft, expanded = true, canSend = env.online && !state.saving && state.editDraft.isNotBlank(),
                 selection = state.editSelection, characterLimit = 40_000), original = state.editing?.item?.body,
-            parent = if (state.editingPost) TopPage.Home else TopPage.Channels)
+            // 投稿の編集は、開いた下の画面のタブ（チャンネルの投稿の詳細からならチャンネル）を選択中にする。
+            parent = if (state.editingPost) postParent else TopPage.Channels)
         state.overlay == "post" && state.postDetail.isNotEmpty() -> {
             val entries = state.postDetail.map { state.entry(it, usersById) }
             val root = entries.firstOrNull { it.id == state.openedPostId } ?: entries.first()
@@ -1392,6 +1394,12 @@ private const val MAX_RECENT_EMOJIS = 24
 
 /** チャンネル一覧と会話を並べる画面の幅（AndroidLayout の基準とレールの幅の和）。 */
 private val ListDetailWindowWidth = AndroidLayout.listDetailMinWidth + AndroidLayout.railWidth
+/**
+ * スレッドを閉じるとき、履歴の現在位置をチャンネル本体に置き換えるか。返信の通知（`message` の親がスレッド）や、
+ * 一覧・リンクから開いたスレッド（`?thread=`）が経路に残っていると、別の画面から戻ったときに閉じたスレッドが開き直す。
+ */
+internal fun closingThreadLeavesRoute(path: String, thread: String, focusParent: String?): Boolean =
+    focusParent == thread || linkedThread(path) == thread
 
 private fun currentConversationDay(): Pair<ZoneId, LocalDate> {
     val zone = ZoneId.systemDefault()

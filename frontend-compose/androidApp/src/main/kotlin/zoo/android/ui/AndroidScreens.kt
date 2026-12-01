@@ -302,6 +302,8 @@ internal sealed interface AndroidScreen {
         val accountLoadFailed: Boolean = false, val followBusy: Boolean = false,
         val loadOlder: Boolean = false, val loadingOlder: Boolean = false, val olderError: Boolean = false,
         val viewportError: Boolean = false,
+        /** レールで選択中にするタブ（重ねて開いた下の画面のタブ。チャンネルの投稿の詳細から開いたらチャンネル）。 */
+        val parent: TopPage = TopPage.Home,
     ) : AndroidScreen
     data class NewPost(val input: InputState, val recent: List<RecentPhoto>, val showPhotos: Boolean,
         val visibility: String? = null, val attached: List<RecentPhoto> = emptyList(), val federate: Boolean? = null, val quoting: TimelineItem? = null,
@@ -545,7 +547,8 @@ private fun RenderAndroidScreen(
         is AndroidScreen.EditChannel -> screen.parent
         is AndroidScreen.Post -> screen.parent
         is AndroidScreen.PostLoading -> screen.parent
-        is AndroidScreen.Profile, is AndroidScreen.NewPost -> TopPage.Home
+        is AndroidScreen.Profile -> screen.parent
+        is AndroidScreen.NewPost -> TopPage.Home
         is AndroidScreen.SettingsDetail -> screen.parent
         is AndroidScreen.EditEntry -> screen.parent
         else -> null

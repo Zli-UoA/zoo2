@@ -6,6 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.file.Files
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -51,6 +52,28 @@ class DocumentPreviewTest {
         assertEquals("report (2).pdf", uniqueFileName("report.pdf") { it in taken })
         assertEquals("README (1)", uniqueFileName("README") { it in taken })
         assertEquals(".env (1)", uniqueFileName(".env") { it == ".env" })
+    }
+
+    /** 名前の確認（DownloadManager とファイル）と登録は、呼び出し元（メインスレッド）ではなく IO で行う。 */
+    @Test fun downloadNamesAreReservedOffTheCallingThread() {
+        val io = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "download-io") }
+        try {
+            val threads = mutableListOf<String>()
+            fun record() { synchronized(threads) { threads += Thread.currentThread().name } }
+            val registered = mutableListOf<String>()
+            val name = runBlocking {
+                reserveDownloadName("report.pdf", io.asCoroutineDispatcher(),
+                    inFlight = { record(); setOf("report.pdf") },
+                    exists = { record(); it == "report (1).pdf" },
+                ) { record(); registered += it }
+            }
+            assertEquals("report (2).pdf", name)
+            assertEquals(listOf("report (2).pdf"), registered)
+            assertTrue(threads.isNotEmpty())
+            assertTrue(threads.toString(), threads.all { it.startsWith("download-io") })
+        } finally {
+            io.shutdown()
+        }
     }
 
     @Test fun accountSettingsOpenOnTheIssuerOrigin() {

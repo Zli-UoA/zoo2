@@ -258,6 +258,19 @@ class IosParitySamplesTest {
         capture("conversation-restored-command-light")
     }
 
+    /** 開いたまま送ったスラッシュコマンドが、コマンドの API を呼んだあとに失敗したとき。前回のアプリの分と同じく本文を戻させない。 */
+    @Test
+    fun aLiveSlashCommandFailureOffersNoResend() {
+        val command = TimelineItem("p1", "あなた", "/deploy production", "11:12", delivery = EntryDelivery.Failed)
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", messages + command, InputState()), false, true,
+                dispatch = {}, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithText("送信を確認できませんでした").assertExists()
+        ui.onNodeWithText("下書きに戻す").assertDoesNotExist()
+        capture("conversation-live-command-failed-light")
+    }
+
     private fun capture(name: String, withSheet: Boolean = false) {
         ui.runOnIdle {
             val view = ui.activity.findViewById<View>(android.R.id.content)

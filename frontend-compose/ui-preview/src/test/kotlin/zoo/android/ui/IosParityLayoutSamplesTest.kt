@@ -75,6 +75,53 @@ class IosParityLayoutSamplesTest {
         ui.runOnIdle { assertEquals(1, saved) }
     }
 
+    /** 2 本指で拡大すると、ページを拡大して見せ、指を離したらその倍率に合う解像度で描き直す（iOS の PDFView と同じ）。 */
+    @Test
+    fun pdfPagesZoomWithAPinchAndRerenderSharper() {
+        val widths = mutableListOf<Int>()
+        val zoom = DocumentZoom()
+        ui.setContent {
+            DocumentViewer("release-notes.pdf", false, DocumentViewerState.Ready(3), ratio = { 1.414f },
+                page = { index, width -> synchronized(widths) { widths += width }; fakePage(index, width).asImageBitmap() },
+                save = {}, retry = {}, dismiss = {}, zoom = zoom)
+        }
+        ui.waitUntil(5_000) { synchronized(widths) { widths.isNotEmpty() } }
+        val viewport = synchronized(widths) { widths.first() }
+        val pageBefore = ui.onNodeWithContentDescription("release-notes.pdf 1 / 3").fetchSemanticsNode().size
+        ui.onNodeWithTag("document-zoom").performTouchInput {
+            pinch(center - androidx.compose.ui.geometry.Offset(40f, 0f), centerLeft + androidx.compose.ui.geometry.Offset(10f, 0f),
+                center + androidx.compose.ui.geometry.Offset(40f, 0f), centerRight - androidx.compose.ui.geometry.Offset(10f, 0f))
+        }
+        ui.runOnIdle {
+            assertTrue("scale ${zoom.scale}", zoom.scale > 1.5f)
+            assertTrue(zoom.renderScale >= zoom.scale)
+        }
+        // 拡大の中心を保つため縦にもずれるので、見えているページの幅で比べる。
+        val pageAfter = ui.onAllNodesWithContentDescription("release-notes.pdf", substring = true)
+            .fetchSemanticsNodes().first().size
+        assertTrue("$pageBefore -> $pageAfter", pageAfter.width > pageBefore.width * 1.4f)
+        // 描き直しは、拡大した倍率の段階に合う幅で頼む。
+        ui.waitUntil(5_000) { synchronized(widths) { widths.any { it >= viewport * 1.5f } } }
+        capture("document-pdf-zoomed-light", dialog = true)
+        // ダブルタップで等倍に戻す。
+        ui.onNodeWithTag("document-zoom").performTouchInput { doubleClick() }
+        ui.runOnIdle { assertEquals(1f, zoom.scale) }
+    }
+
+    @Test
+    fun zoomRendersInStepsAndStaysWithinTheLimit() {
+        assertEquals(1f, DocumentZoom.renderStep(1f))
+        assertEquals(1.5f, DocumentZoom.renderStep(1.2f))
+        assertEquals(3f, DocumentZoom.renderStep(2.4f))
+        assertEquals(4f, DocumentZoom.renderStep(9f))
+        val zoom = DocumentZoom()
+        zoom.zoomBy(10f)
+        assertEquals(DocumentZoom.MAX_ZOOM, zoom.scale)
+        zoom.zoomBy(0.01f)
+        assertEquals(1f, zoom.scale)
+        assertEquals(2160, DocumentZoom.renderWidth(1080, 2f))
+    }
+
     @Test
     fun pdfFailureOffersRetry() {
         var retried = false
@@ -190,6 +237,24 @@ class IosParityLayoutSamplesTest {
         val rail = hasAnyAncestor(hasTestTag("navigation-rail"))
         ui.onNode(rail and hasText("設定") and isSelected(), useUnmergedTree = false).assertExists()
         ui.onNode(rail and hasText("チャンネル") and isSelected()).assertDoesNotExist()
+    }
+
+    /** チャンネルの投稿の詳細から開いたプロフィールと投稿の編集は、レールでチャンネルを選択中のままにする。 */
+    @Test
+    @Config(qualifiers = "ja-rJP-w840dp-h900dp-xhdpi")
+    fun profileAndEditFromAChannelPostKeepChannelsSelected() {
+        var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Profile("はる", "Zoo の開発をしています。", emptyList(),
+            handle = "@haru", parent = TopPage.Channels))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}, language = "ja") { _, _ -> } }
+        val rail = hasAnyAncestor(hasTestTag("navigation-rail"))
+        ui.onNode(rail and hasText("チャンネル") and isSelected()).assertExists()
+        ui.onNode(rail and hasText("ホーム") and isSelected()).assertDoesNotExist()
+        capture("profile-from-channel-post-rail-light")
+        screen = AndroidScreen.EditEntry(InputState("編集中", expanded = true), parent = TopPage.Channels)
+        ui.onNode(rail and hasText("チャンネル") and isSelected()).assertExists()
+        // ホームから開いたプロフィールは、これまでどおりホームを選択中にする。
+        screen = AndroidScreen.Profile("はる", "", emptyList(), handle = "@haru")
+        ui.onNode(rail and hasText("ホーム") and isSelected()).assertExists()
     }
 
     @Test
