@@ -146,6 +146,7 @@ data class MessageHistoryWindow internal constructor(
     internal val newerCursor: Pair<String, String>?,
     internal val records: Map<String, Row>,
     private val unreadKeys: Set<String> = emptySet(),
+    internal val snapshots: Map<String, SnapshotMetadata> = emptyMap(),
 ) : UnreadWindowResult {
     val rows: List<Row> = records.values.toList()
     val isUnread: Boolean get() = readerId != null
@@ -155,12 +156,16 @@ data class MessageHistoryWindow internal constructor(
         key in unreadKeys && row.text("user_id") != readerId
     }?.value?.text("id")
 
-    internal fun append(records: Map<String, Row>, next: Pair<String, String>?): MessageHistoryWindow =
-        copy(records = this.records + records, newerCursor = next,
+    internal fun append(records: Map<String, Row>, next: Pair<String, String>?, metadata: SnapshotMetadata): MessageHistoryWindow =
+        copy(records = this.records + records, newerCursor = next, snapshots = snapshots + records.keys.associateWith { metadata },
             unreadKeys = if (isUnread) unreadKeys + records.keys else unreadKeys)
 
     internal fun applyChanges(batch: JsonArray): MessageHistoryWindow {
-        val amended = applyHistoryChanges(records, batch)
+        val edits = batch.filter { change ->
+            val metadata = snapshots[change.jsonObject.text("key")] ?: return@filter true
+            !historyChangeInSnapshot(change, metadata)
+        }
+        val amended = applyHistoryChanges(records, JsonArray(edits))
         return if (amended === records) this else copy(records = amended)
     }
 }
@@ -524,7 +529,9 @@ class SyncedTable(
         return openHistory(target, scope)
     }
 
-    private data class HistoryPage(val records: Map<String, Row>, val next: Pair<String, String>?)
+    private data class HistoryPage(val records: Map<String, Row>, val next: Pair<String, String>?, val metadata: SnapshotMetadata) {
+        val snapshots get() = records.keys.associateWith { metadata }
+    }
 
     /**
      * Keep these pages separate from the latest feed. Replay edits received while fetching
@@ -556,7 +563,7 @@ class SyncedTable(
                 val relevantChanges = changes.filter { change ->
                     change.jsonObject.text("key") in records && !historyChangeInSnapshot(change, snapshot.metadata)
                 }
-                HistoryPage(applyHistoryChanges(records, JsonArray(relevantChanges)), next)
+                HistoryPage(applyHistoryChanges(records, JsonArray(relevantChanges)), next, snapshot.metadata)
             }
         } finally {
             unsubscribe()
@@ -570,7 +577,8 @@ class SyncedTable(
         readerId: String? = null,
     ): MessageHistoryWindow? {
         val anchor = target.text("created_at") to target.text("id")
-        if (anchor.first.isEmpty() || anchor.second.isEmpty() || !historyPage.tryLock()) return null
+        if (anchor.first.isEmpty() || anchor.second.isEmpty()) return null
+        historyPage.lock()
         try {
             val (older, newer) = fetchHistory(listOf(
                 pageSubset(scope, anchor, newer = false, limit = MESSAGE_PAGE_SIZE / 2),
@@ -580,10 +588,11 @@ class SyncedTable(
                 cursor, scope, anchor, readerId, older.next, newer.next,
                 older.records.toList().asReversed().toMap() + newer.records,
                 if (readerId != null) newer.records.keys else emptySet(),
+                older.snapshots + newer.snapshots,
             )
             if (window.targetId == null || window.rows.none { it.text("id") == window.targetId }) return null
             history.value = window
-            return window
+            return history.value
         } finally {
             historyPage.unlock()
         }
@@ -591,7 +600,8 @@ class SyncedTable(
 
     suspend fun loadMessageHistoryPage(window: MessageHistoryWindow, newer: Boolean) {
         val cursor = (if (newer) window.newerCursor else window.olderCursor) ?: return
-        if (!synchronize || !historyPage.tryLock()) return
+        if (!synchronize) return
+        historyPage.lock()
         try {
             val current = history.value ?: return
             if (current.anchor !== window.anchor ||
@@ -601,10 +611,11 @@ class SyncedTable(
                 ?.single() ?: return
             history.update { current ->
                 if (current == null || current.anchor !== window.anchor) current
-                else if (newer) current.append(page.records, page.next)
+                else if (newer) current.append(page.records, page.next, page.metadata)
                 else current.copy(
                     records = page.records.toList().asReversed().toMap() + current.records,
                     olderCursor = page.next,
+                    snapshots = page.snapshots + current.snapshots,
                 )
             }
         } finally {

@@ -867,6 +867,10 @@ class RepositoryTest {
             assertEquals(listOf("25", "25"), snapshots.drop(1).map { it["subset__limit"] })
             assertEquals(listOf("created_at DESC, id DESC", "created_at ASC, id ASC"),
                 snapshots.drop(1).map { it["subset__order_by"] })
+            val delayed = json.parseToJsonElement("""[
+                {"key":"m100","value":{"content":"stale"},"headers":{"operation":"update","txids":[45]}}
+            ]""").jsonArray
+            assertEquals("c100", window.applyChanges(delayed).rows.first().text("content"))
             val changes = json.parseToJsonElement("""[
                 {"key":"m101","headers":{"operation":"delete"}},
                 {"key":"m102","value":{"content":"edited"},"headers":{"operation":"update"}},
@@ -900,12 +904,16 @@ class RepositoryTest {
             when {
                 where != null && where.startsWith("parent_id =") -> {
                     requests += params.entries().associate { it.key to it.value.first() }
-                    val indices = when {
-                        params["subset__limit"] == "25" && "created_at <" in where -> (99 downTo 75).toList()
-                        params["subset__limit"] == "25" -> (100..124).toList()
-                        "created_at <" in where -> listOf(74, 73)
-                        else -> listOf(125, 126)
-                    }
+                    val cursor = json.parseToJsonElement(params["subset__params"]!!).jsonObject
+                        .text("3").removePrefix("m").toInt()
+                    val indices = (23..126).filter { index ->
+                        when {
+                            "id >= " in where -> index >= cursor
+                            "id > " in where -> index > cursor
+                            else -> index < cursor
+                        }
+                    }.let { if (params["subset__order_by"] == "created_at ASC, id ASC") it else it.asReversed() }
+                        .take(params["subset__limit"]!!.toInt())
                     // Every reply has the same timestamp so only the ID distinguishes the page boundaries.
                     val rows = indices.map { index ->
                         val record = json.parseToJsonElement(message(index)).jsonObject
@@ -931,20 +939,24 @@ class RepositoryTest {
             assertEquals("m100", window.targetId)
             assertTrue(window.hasOlder && window.hasNewer)
 
-            table.loadMessageHistoryPage(window, newer = false)
-            table.loadMessageHistoryPage(window, newer = false) // An already served cursor is ignored.
-            table.loadMessageHistoryPage(window, newer = true)
+            val reopened = assertNotNull(table.openMessageHistory(target))
+            table.loadMessageHistoryPage(reopened, newer = false)
+            table.loadMessageHistoryPage(reopened, newer = false) // The old cursor was served, though more rows remain.
+            val withOlderPage = assertNotNull(table.messageHistory.value)
+            assertTrue(withOlderPage.hasOlder)
+            table.loadMessageHistoryPage(withOlderPage, newer = false)
+            table.loadMessageHistoryPage(reopened, newer = true)
             val expanded = assertNotNull(table.messageHistory.value)
-            assertEquals((73..126).map { "m" + it.toString().padStart(3, '0') }, expanded.rows.map { it.text("id") })
+            assertEquals((23..126).map { "m" + it.toString().padStart(3, '0') }, expanded.rows.map { it.text("id") })
             assertFalse(expanded.hasOlder || expanded.hasNewer)
             assertEquals(latest, table.rows.value)
 
-            assertEquals(listOf("25", "25", "50", "50"), requests.map { it["subset__limit"] })
-            assertEquals(listOf("m100", "m100", "m075", "m124"), requests.map {
+            assertEquals(listOf("25", "25", "25", "25", "50", "50", "50"), requests.map { it["subset__limit"] })
+            assertEquals(listOf("m100", "m100", "m100", "m100", "m075", "m025", "m124"), requests.map {
                 json.parseToJsonElement(it.getValue("subset__params")).jsonObject.text("3")
             })
             assertTrue("id >= " in requests[1].getValue("subset__where"))
-            assertTrue("id > " in requests[3].getValue("subset__where"))
+            assertTrue("id > " in requests.last().getValue("subset__where"))
         } finally {
             table.close()
             http.close()

@@ -1091,6 +1091,7 @@ internal fun ColumnScope.TimelineWithInput(
         }
     }
     val canFollowEnd by rememberUpdatedState(!historicalWindow && !unreadPositionPending && !seekUnread)
+    val showingHistoricalWindow by rememberUpdatedState(historicalWindow)
     val waitingWithCachedHistory by rememberUpdatedState(unreadPositionPending && showPendingHistory)
     FollowHistoryDuringIme(scroll, entries, imeInsets, input.expanded, followEnd && canFollowEnd, focusRequest,
         focusRequest != null && openedTarget != focusRequest)
@@ -1108,7 +1109,7 @@ internal fun ColumnScope.TimelineWithInput(
                     if (waitingWithCachedHistory) positioned = true
                 } else {
                     if (wasScrolling) {
-                        followEnd = !historicalWindow && !scroll.canScrollForward
+                        followEnd = !showingHistoricalWindow && !scroll.canScrollForward
                         wasScrolling = false
                     }
                     if (layout.viewportSize.height > 0 && layout.totalItemsCount > 0) {

@@ -226,13 +226,14 @@ internal fun ConnectedScreens(
         channelHistory?.rows?.firstOrNull { it.text("id") == id }
     }
     val threadFromUnreadWindow = unreadWindowVisit != null && session.thread != null
+    val missingThreadParent = historicalThreadParent?.takeIf { rows.none { it.text("id") == session.thread } }
     val displayedRows = if (viewingHistory != null) {
         when (val scope = viewingHistory.scope) {
             PageScope.Main -> viewingHistory.rows
             is PageScope.Replies -> rows.filter { it.text("id") == scope.rootId } + viewingHistory.rows
         }
-    } else if (historicalThreadParent != null && rows.none { it.text("id") == session.thread }) {
-        rows + historicalThreadParent
+    } else if (missingThreadParent != null) {
+        rows + missingThreadParent
     } else if (focusMessage != null && env.online && !focusCovered && session.thread != focusMessage) {
         rows.filterNot { it.text("id") == focusMessage }
     } else rows
@@ -242,7 +243,11 @@ internal fun ConnectedScreens(
     val ordered = remember(rows) {
         rows.filterNot { it.present("deleted_at") }.sortedWith(compareBy({ it.text("created_at") }, { it.text("id") }))
     }
-    val displayedOrder = if (displayedRows === rows) ordered else displayedRows.filterNot { it.present("deleted_at") }
+    val displayedOrder = if (viewingHistory != null) displayedRows.filterNot { it.present("deleted_at") }
+        else if (displayedRows === rows) ordered
+        else if (missingThreadParent != null) {
+            ordered + listOf(missingThreadParent).filterNot { it.present("deleted_at") }
+        } else ordered.filterNot { it.text("id") == focusMessage }
     val decryptedEntries by key(session, channelId) {
         produceState(emptyMap<Row, DecryptedBody>(), displayedOrder, encryption, cryptoChanges) {
             value = displayedOrder.filter { it.present("ciphertext") }.associateWith { row ->
@@ -417,7 +422,10 @@ internal fun ConnectedScreens(
                 .first { it.text("id") == target }
             if (row.present("deleted_at")) return@withTimeoutOrNull false
             val range = row.text("parent_id").takeIf { it.isNotEmpty() }?.let(PageScope::Replies) ?: PageScope.Main
-            val page = table.pageStates.first { it[range]?.loaded == true }[range]
+            val page = if (range is PageScope.Replies) {
+                if (table.pageStates.value[range]?.loaded != true) table.loadOlder(range)
+                table.pageStates.first { it[range]?.loading != true }[range]
+            } else table.pageStates.first { it[range]?.loaded == true }[range]
             if (pageCovers(page?.oldest, row.text("created_at"), target)) {
                 focusCovered = true
                 return@withTimeoutOrNull true
@@ -430,8 +438,8 @@ internal fun ConnectedScreens(
         }
     }
 
-    var historyPageRequest by remember(messageTable, env.path, session.thread) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(messageTable, env.path, session.thread, env.online, env.visible, historyPageRequest) {
+    var historyPageRequest by remember(messageTable, env.path, session.thread, unreadWindowVisit) { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(messageTable, env.path, session.thread, unreadWindowVisit, env.online, env.visible, historyPageRequest) {
         val newer = historyPageRequest ?: return@LaunchedEffect
         try {
             val window = viewingHistory ?: return@LaunchedEffect
@@ -810,7 +818,7 @@ internal fun ConnectedScreens(
             canCall = !channel.present("archive_at") && env.online && call == null && !encrypted &&
                 (!channel.flag("is_dm") || member),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
-            focusRequest = if (viewingUnreadWindow) "unread:$unreadWindowVisit" else focusRequest,
+            focusRequest = if (viewingUnreadWindow) unreadWindow?.targetId?.let { "unread:$unreadWindowVisit" } else focusRequest,
             historicalWindow = viewingHistory != null || viewingUnreadWindow,
             hideComposer = viewingUnreadWindow,
             loadEarlierHistory = loadEarlierHistory,
