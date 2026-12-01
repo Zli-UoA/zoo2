@@ -215,10 +215,10 @@ async fn fetch_and_register(db: &mut toasty::Db, id: &str, author: &str) -> Opti
         Ok::<_, crate::error::AppError>(())
     }
     .await;
-    if saved.is_err() {
-        if let Some(counts) = &mut counts {
-            counts.reaction_emojis.clear();
-        }
+    if saved.is_err()
+        && let Some(counts) = &mut counts
+    {
+        counts.reaction_emojis.clear();
     }
     Some(counts)
 }
@@ -551,7 +551,7 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
         if let Some((priority, index)) = matching_group {
             let group = &mut reactions[index];
             if priority == -1 {
-                group["reaction"] = json!(name);
+                group["wire_reaction"] = json!(name);
             }
             group["count"] = json!(total.max(group["count"].as_u64().unwrap_or(0)));
         } else if !custom || image.is_some() {
@@ -774,7 +774,8 @@ mod tests {
         merge(&mut post, &counts, Some("zoo.example"));
         let groups = post["reactions"].as_array().unwrap();
         assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0]["reaction"], wire_name);
+        assert_eq!(groups[0]["reaction"], ":party@peer.example:");
+        assert_eq!(groups[0]["wire_reaction"], wire_name);
         assert_eq!(groups[0]["count"], 1);
         assert_eq!(groups[0]["selected"], true);
         assert_eq!(groups[1]["reaction"], ":party@peer.example:");

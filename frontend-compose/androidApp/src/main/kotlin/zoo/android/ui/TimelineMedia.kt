@@ -479,7 +479,7 @@ internal fun TimelineReactions(
     ) {
         entry.reactions.forEach { reaction ->
             TimelineReactionChip(reaction.copy(canToggle = enabled && entry.canReact && !sending && reaction.canToggle), colors) {
-                dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React, reaction.value, reaction.imageId))
+                dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React, reaction.value, reaction.imageId, removeReaction = reaction.selected))
             }
         }
         if (showAdd && entry.canReact) {

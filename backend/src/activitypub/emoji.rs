@@ -566,16 +566,13 @@ pub(super) async fn received_reaction(
             .and_then(|id| reqwest::Url::parse(id).ok());
         let sender_host = sender.as_ref().and_then(reqwest::Url::host_str);
         let claimed_host = if host == "." { sender_host } else { Some(host) };
-        let actual_host = tag_id
-            .as_ref()
-            .and_then(reqwest::Url::host_str)
-            .or(sender_host);
-        let exact_without_id = tag_id.is_none() && tag["name"].as_str() == value;
-        if !exact_without_id
-            && !claimed_host
-                .zip(actual_host)
-                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
-        {
+        let exact = tag["name"].as_str() == value;
+        let id_host = tag_id.as_ref().and_then(reqwest::Url::host_str);
+        let matches_host =
+            |actual: &str| claimed_host.is_some_and(|host| host.eq_ignore_ascii_case(actual));
+        // The signed activity attests to an exact attached name. A bare tag
+        // may infer a namespace only from the authenticated sender.
+        if !(id_host.is_none_or(matches_host) && (exact || sender_host.is_some_and(matches_host))) {
             return Err(AppError::BadRequest(
                 "Reaction emoji instance does not match its tag".into(),
             ));

@@ -57,13 +57,13 @@ pub(crate) async fn decorate(
 ) -> Result<(), AppError> {
     let registered = emoji::workspace_options(tx).await?;
     for post in posts {
-        if post["apub"] == true && post["remote"] == false {
-            if let Some(name) = post["display_name"]
+        if post["apub"] == true
+            && post["remote"] == false
+            && let Some(name) = post["display_name"]
                 .as_str()
                 .filter(|name| name.contains(':'))
-            {
-                post["actor_emojis"] = json!(emoji::workspace_emojis_in_text(&registered, name));
-            }
+        {
+            post["actor_emojis"] = json!(emoji::workspace_emojis_in_text(&registered, name));
         }
 
         let Some(reactions) = post["reactions"].as_array_mut() else {
@@ -71,7 +71,8 @@ pub(crate) async fn decorate(
         };
         let remote: Vec<_> = reactions
             .iter()
-            .filter_map(|r| r["emoji"].is_object().then(|| r["emoji"].clone()))
+            .filter(|r| r["emoji"].is_object())
+            .map(|r| r["emoji"].clone())
             .collect();
         let mut merged: Vec<Value> = vec![];
         for mut reaction in std::mem::take(reactions) {
