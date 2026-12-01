@@ -145,6 +145,8 @@ class TweetPreviewUiTest {
             val html = document.data
             assertTrue(html.contains(player))
             assertTrue(html.contains("onReady: ready"))
+            assertTrue(html.contains("min-height: 200px"))
+            assertTrue(html.contains("width < minimumSize"))
             assertFalse(html.contains("onload=\"playerReady"))
             checkNotNull(view.webChromeClient).onReceivedTitle(view, "160")
         }

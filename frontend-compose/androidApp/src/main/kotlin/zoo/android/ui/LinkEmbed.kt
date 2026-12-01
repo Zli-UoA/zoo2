@@ -278,44 +278,55 @@ private fun playerHtml(player: PreviewPlayer, provider: PreviewPlayerProvider): 
         (width.toDouble() / height).takeIf { it in 0.25..4.0 } ?: (16.0 / 9)
         else 16.0 / 9
     val sdk = if (vimeo) "https://player.vimeo.com/api/player.js" else "https://www.youtube.com/iframe_api"
+    val minimumSize = if (vimeo) 0 else 200
     return """
         <!doctype html>
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <style>
           body { margin: 0; }
-          iframe { display: block; border: 0; width: 100%; aspect-ratio: $ratio; }
+          iframe { display: block; border: 0; width: 100%; min-height: ${minimumSize}px; aspect-ratio: $ratio; }
         </style>
         <iframe id="player" referrerpolicy="strict-origin-when-cross-origin" data-src="${TextUtils.htmlEncode(player.url)}"
           sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>
         <script>
           const frame = document.getElementById("player");
-          const destination = new URL(frame.dataset.src);
-          const vimeo = $vimeo;
+          const minimumSize = $minimumSize;
           const failed = () => { document.title = "unavailable"; };
-          const ready = () => {
-            const updateHeight = () => {
-              document.title = String(Math.ceil(frame.getBoundingClientRect().height));
+          function startPlayer() {
+            if (frame.getBoundingClientRect().width < minimumSize) {
+              failed();
+              return;
+            }
+            const destination = new URL(frame.dataset.src);
+            const vimeo = $vimeo;
+            const ready = () => {
+              const updateHeight = () => {
+                const dimensions = frame.getBoundingClientRect();
+                if (dimensions.width < minimumSize) failed();
+                else document.title = String(Math.ceil(dimensions.height));
+              };
+              new ResizeObserver(updateHeight).observe(frame);
+              updateHeight();
             };
-            new ResizeObserver(updateHeight).observe(frame);
-            updateHeight();
-          };
-          if (!vimeo) {
-            destination.searchParams.set("enablejsapi", "1");
-            destination.searchParams.set("origin", location.origin);
-            window.onYouTubeIframeAPIReady = () => {
-              new YT.Player(frame, {events: {onReady: ready, onError: failed}});
+            if (!vimeo) {
+              destination.searchParams.set("enablejsapi", "1");
+              destination.searchParams.set("origin", location.origin);
+              window.onYouTubeIframeAPIReady = () => {
+                new YT.Player(frame, {events: {onReady: ready, onError: failed}});
+              };
+            }
+            frame.src = destination.href;
+            const script = document.createElement("script");
+            script.src = "$sdk";
+            script.onerror = failed;
+            if (vimeo) script.onload = () => {
+              const player = new Vimeo.Player(frame);
+              player.on("error", failed);
+              player.ready().then(ready, failed);
             };
+            document.head.append(script);
           }
-          frame.src = destination.href;
-          const script = document.createElement("script");
-          script.src = "$sdk";
-          script.onerror = failed;
-          if (vimeo) script.onload = () => {
-            const player = new Vimeo.Player(frame);
-            player.on("error", failed);
-            player.ready().then(ready, failed);
-          };
-          document.head.append(script);
+          requestAnimationFrame(startPlayer);
         </script>
     """.trimIndent()
 }
