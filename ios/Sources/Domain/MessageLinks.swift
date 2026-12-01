@@ -25,11 +25,7 @@ enum MessageLinks {
                 switch node.kind {
                 case .link:
                     if !previewsOnly || !node.source.hasPrefix("?[") { add(node.argument) }
-                case .text:
-                    for part in MessageContent.parse(node.value, emojiURL: { _ in nil }) {
-                        if case .link(_, let url) = part { add(url.absoluteString) }
-                    }
-                case .plain, .code, .codeBlock, .math, .mathBlock: break
+                case .text, .plain, .code, .codeBlock, .math, .mathBlock: break
                 default: visit(node.children)
                 }
             }

@@ -210,7 +210,7 @@ private final class MfmTextBuilder {
     }
 
     private func symbols(_ value: String, style: Style) -> Text {
-        let parts = MessageContent.parse(value, mention: { _ in nil }) { code in
+        let parts = MessageContent.parse(value, mention: { _ in nil }, detectsLinks: false) { code in
             (images[code] == nil && !key.emojis.contains { $0.code == code && $0.registered }) ? nil : URL(string: "zoo-emoji://image/" + code.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)
         }
         let runs = parts.map { part -> Text in

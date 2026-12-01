@@ -66,14 +66,15 @@ enum MessageContent {
         return result
     }
 
-    static func parse(_ text: String, mention: (String) -> Bool? = { _ in nil }, emojiURL: (String) -> URL?) -> [Part] {
+    static func parse(_ text: String, mention: (String) -> Bool? = { _ in nil }, detectsLinks: Bool = true, emojiURL: (String) -> URL?) -> [Part] {
         let full = NSRange(text.startIndex..., in: text)
         var protected = literalCode.matches(in: text, range: full).map(\.range)
         var replacements: [(NSRange, Part)] = []
         func overlaps(_ range: NSRange) -> Bool {
             protected.contains { NSIntersectionRange($0, range).length > 0 }
         }
-        for match in linkMatches(in: text) where !overlaps(match.range) {
+        let detectedLinks = detectsLinks ? linkMatches(in: text) : []
+        for match in detectedLinks where !overlaps(match.range) {
             guard let range = Range(match.range, in: text) else { continue }
             // URL 内の :名前: はリンク先の一部なので、スタンプへ置き換えない。
             protected.append(match.range)

@@ -131,9 +131,9 @@ private final class MfmScanner {
             if has("$[", at: at, end: end), let stop = functionEnd(at: at, end: end, depth: depth + 1) { at = stop + 1; continue }
             if close == "*", has("**", at: at, end: end), let stop = closing("**", from: at + 2, end: end, depth: depth + 1) { at = stop + 2; continue }
             if let emoji = emojiCode(at: at, end: end) { at = emoji.end; continue }
-            if let link = links[at] {
-                let isHTTP = match(#"(?i:https?)://"#, at: at, end: end) != nil
-                var stop = isHTTP ? urlEnd(from: at, end: end) : min(end, NSMaxRange(link.range))
+            let isHTTP = (units[at] == 104 || units[at] == 72) && match(#"(?i:https?)://"#, at: at, end: end) != nil
+            if isHTTP || links[at] != nil {
+                var stop = isHTTP ? urlEnd(from: at, end: end, before: close) : min(end, NSMaxRange(links[at]!.range))
                 let length = close.utf16.count
                 if stop - at >= length, has(close, at: stop - length, end: stop) { stop -= length }
                 if isHTTP, stop > at { at = stop; continue }
@@ -291,9 +291,9 @@ private final class MfmScanner {
                 appendText(until: at); let stop = NSMaxRange(account.range)
                 append(node(.emoji, string(at, stop), start: at, end: stop), stop: stop); textStart = at; continue
             }
-            if let link = links[at] {
-                let isHTTP = match(#"(?i:https?)://"#, at: at, end: end) != nil
-                let stop = isHTTP ? urlEnd(from: at, end: end) : min(end, NSMaxRange(link.range))
+            let isHTTP = (units[at] == 104 || units[at] == 72) && match(#"(?i:https?)://"#, at: at, end: end) != nil
+            if isHTTP || links[at] != nil {
+                let stop = isHTTP ? urlEnd(from: at, end: end) : min(end, NSMaxRange(links[at]!.range))
                 if stop > at {
                     appendText(until: at)
                     let value = string(at, stop)
@@ -317,7 +317,7 @@ private final class MfmScanner {
         return result
     }
     private func isWord(_ unit: UInt16) -> Bool { (48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || unit == 95 || unit == 47 || unit == 64 }
-    private func urlEnd(from: Int, end: Int) -> Int {
+    private func urlEnd(from: Int, end: Int, before close: String? = nil) -> Int {
         var at = from
         var brackets: [(Int, UInt16)] = []
         while at < end && step() {
@@ -332,6 +332,17 @@ private final class MfmScanner {
         }
         at = brackets.first?.0 ?? at
         while at > from && [UInt16(46), 44].contains(units[at - 1]) { at -= 1 }
+        guard let close, ["_", "__", "~~"].contains(close) else { return at }
+        let length = close.utf16.count
+        var cursor = from
+        while cursor + length <= at && step() {
+            if has(close, at: cursor, end: at) {
+                let next = cursor + length
+                let followedByWord = next < at && ((48...57).contains(units[next]) || (65...90).contains(units[next]) || (97...122).contains(units[next]))
+                if close == "~~" || !followedByWord { return cursor }
+            }
+            cursor += 1
+        }
         return at
     }
     private func renumber(_ nodes: [MfmNode]) -> [MfmNode] {

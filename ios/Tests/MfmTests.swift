@@ -141,6 +141,26 @@ struct MfmTests {
         #expect(document.nodes.last?.value == "後**")
     }
 
+    @Test("MFMリンク後の文字列を再リンク化せず、表示とプレビューの取得先を揃える")
+    func noRelinkingSuffix() throws {
+        let state = MfmNativeState(content: "https://example.com/a;example.org/b")
+        let block = try #require(state.prepare(key: key(), images: [:]).first)
+        #expect(block.imageLinks.map { $0.url.absoluteString } == ["https://example.com/a"])
+        #expect(MessageLinks.urls(in: state.document).map(\.absoluteString) == ["https://example.com/a"])
+    }
+
+    @Test("URL直後に句読記号が続いても既存の装飾終端を保つ", arguments: [
+        ("~~旧URL https://example.com/v1~~!", MfmNode.Kind.strike, "https://example.com/v1"),
+        ("_https://example.com/a_b_!", .italic, "https://example.com/a_b"),
+        ("__https://example.com/a_b__!", .bold, "https://example.com/a_b")
+    ])
+    func urlBeforePunctuation(_ source: String, _ kind: MfmNode.Kind, _ expected: String) {
+        let document = MfmDocument(source)
+        #expect(document.nodes.first?.kind == kind)
+        #expect(document.nodes.first?.children.first { $0.kind == .link }?.argument == expected)
+        #expect(document.nodes.last?.value == "!")
+    }
+
     @Test("コロン直後の装飾終端を短縮名の一部にしない", arguments: [
         ("**注意:重要**:草:", MfmNode.Kind.bold), ("*注意:重要*:草:", .italic), ("~~注意:重要~~:草:", .strike),
         ("_注意:重要_:草:", .italic), ("__注意:重要__:草:", .bold)
