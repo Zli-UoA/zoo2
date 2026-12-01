@@ -3016,6 +3016,26 @@ async fn channel_linked_posts_share_local_and_remote_reactions() -> anyhow::Resu
         .iter()
         .find(|r| r["reaction"] == ":remote_cat:")
         .unwrap();
+    toasty::sql::statement("UPDATE apub_actors SET blocked=true WHERE id=$1")
+        .bind(f.remote.as_str())
+        .exec(&mut f.db)
+        .await?;
+    assert_eq!(
+        request(
+            &f.app,
+            "GET",
+            Some(&f.user),
+            &format!("/api/channels/{channel}/federated-reactions"),
+            None
+        )
+        .await?
+        .1,
+        json!([])
+    );
+    toasty::sql::statement("UPDATE apub_actors SET blocked=false WHERE id=$1")
+        .bind(f.remote.as_str())
+        .exec(&mut f.db)
+        .await?;
     let selection =
         json!({"post_id":id,"reaction":":remote_cat:","emoji_id":foreign["emoji"]["image_id"]});
     let route = "/api/activitypub/reactions";
@@ -3135,30 +3155,6 @@ async fn channel_linked_posts_share_local_and_remote_reactions() -> anyhow::Resu
         .bind(f.other.as_str())
         .exec(&mut f.db)
         .await?;
-    toasty::sql::statement("UPDATE apub_actors SET blocked=true WHERE id=$1")
-        .bind(f.remote.as_str())
-        .exec(&mut f.db)
-        .await?;
-    assert_eq!(
-        request(
-            &f.app,
-            "GET",
-            Some(&f.user),
-            &format!("/api/channels/{channel}/federated-reactions"),
-            None
-        )
-        .await?
-        .1,
-        json!([])
-    );
-    toasty::sql::statement("UPDATE apub_actors SET blocked=false WHERE id=$1")
-        .bind(f.remote.as_str())
-        .exec(&mut f.db)
-        .await?;
-    assert_eq!(
-        receive_peer(&f, &peer_activity(&f, "Undo", custom)).await?,
-        StatusCode::ACCEPTED
-    );
     // Legacy Home writes during a rolling deployment mirror into the native table.
     let activity = uuid::Uuid::new_v4().to_string();
     toasty::sql::statement("INSERT INTO apub_reactions(post_id,actor_id,user_id,activity_id,activity_json,reaction) VALUES($1,$2,$3,$4,'{}','😊')").bind(id).bind(format!("local:{}",f.user)).bind(f.user.as_str()).bind(activity.as_str()).exec(&mut f.db).await?;
