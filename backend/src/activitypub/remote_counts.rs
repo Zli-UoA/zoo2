@@ -36,22 +36,6 @@ struct Entry {
 }
 
 impl Cache {
-    pub(super) fn reaction_options(&self, post_id: &str) -> Vec<Value> {
-        let entries = self.0.lock().expect("remote counts cache");
-        let Some(counts) = entries.get(post_id).and_then(|entry| entry.counts.as_ref()) else {
-            return vec![];
-        };
-        counts
-            .reaction_emojis
-            .iter()
-            .map(|(name, emoji)| {
-                let mut descriptor = emoji.clone();
-                descriptor["name"] = json!(qualified_reaction_name(name, post_id));
-                descriptor
-            })
-            .collect()
-    }
-
     fn lookup(
         &self,
         id: &str,
@@ -107,6 +91,34 @@ impl Cache {
         });
         (stale, Some(receiver))
     }
+}
+
+pub(super) async fn reaction_options(state: &AppState, post_id: &str, author: &str) -> Vec<Value> {
+    if !same_origin(post_id, author) {
+        return vec![];
+    }
+    let mut db = state.db.clone();
+    let id = post_id.to_owned();
+    let author = author.to_owned();
+    let (cached, pending) = state.remote_counts.lookup(post_id, async move {
+        fetch_and_register(&mut db, &id, &author).await
+    });
+    let counts = match (cached, pending) {
+        (None, Some(mut pending)) => {
+            let _ = tokio::time::timeout(Duration::from_secs(12), pending.changed()).await;
+            pending.borrow().clone()
+        }
+        (cached, _) => cached,
+    };
+    counts
+        .iter()
+        .flat_map(|counts| &counts.reaction_emojis)
+        .map(|(name, emoji)| {
+            let mut descriptor = emoji.clone();
+            descriptor["name"] = json!(qualified_reaction_name(name, post_id));
+            descriptor
+        })
+        .collect()
 }
 
 pub(crate) async fn decorate(state: &AppState, rows: &mut [Value]) {

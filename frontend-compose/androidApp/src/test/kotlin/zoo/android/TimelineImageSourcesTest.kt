@@ -22,7 +22,7 @@ class TimelineImageSourcesTest {
     @Test fun retainsRemovalOfSelectedPostReactionsButDisablesUnsupportedReactions() {
         assertFalse(timelineReactionCanToggle(":star:", selected = false, canReact = false, post = true))
         assertTrue(timelineReactionCanToggle(":star:", selected = true, canReact = false, post = true))
-        assertFalse(timelineReactionCanToggle("apub:$imageId::star:", selected = true, canReact = true, post = false))
+        assertFalse(timelineReactionCanToggle("apub:$imageId::star:", selected = false, canReact = true, post = false))
     }
 
     @Test

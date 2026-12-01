@@ -70,7 +70,7 @@ internal class TimelineEntryMapper(
                 account?.let { timelineAvatarUrl(base, it) }
             }
             TimelineReaction(value, label, rows.size.toString(), rows.any { it.text("user_id") == userId },
-                reactionImage, canToggle = timelineReactionCanToggle(value, selected = false, canReact = true, post = false))
+                reactionImage, canToggle = timelineReactionCanToggle(value, selected = rows.any { it.text("user_id") == userId }, canReact = true, post = false))
         }
         val fileRows = (attachments + metadata.array("attachments").rows()).distinctBy { it.text("id") }
         val attachmentMedia = if (allowPreview && !data.present("ciphertext")) fileRows.mapNotNull(::timelineAttachmentMedia)

@@ -15,6 +15,25 @@ export interface CustomEmoji {
   category?: string;
   aliases?: string[];
 }
+function findEmoji(emojis: CustomEmoji[], code: string): CustomEmoji | undefined {
+  const exact = emojis.find((emoji) => emoji.name === code);
+  if (exact) return exact;
+  const qualified = /^:([A-Za-z0-9_+-]+)@([A-Za-z0-9.-]+):$/.exec(code);
+  if (!qualified) return undefined;
+  const [, name, host] = qualified;
+  const matches = emojis.filter((emoji) => {
+    if (emoji.name !== `:${name}:` || !emoji.id) return false;
+    try {
+      return new URL(emoji.id).hostname === host?.toLowerCase();
+    } catch {
+      return false;
+    }
+  });
+  const first = matches[0];
+  return first && matches.every((emoji) => emoji.image_id === first.image_id)
+    ? { ...first, name: code }
+    : undefined;
+}
 export function ActivityPubEmoji({
   emoji,
   className = "inline-block size-[1.3em] align-middle",
@@ -76,7 +95,7 @@ export function ActivityPubContent({ text, emojis }: { text: string; emojis?: Cu
           : Object.fromEntries(emojis.map((emoji) => [emoji.name.replace(/^:|:$/g, ""), emoji]))
       }
       renderEmoji={(name) => {
-        const emoji = emojis?.find((value) => value.name === `:${name}:`);
+        const emoji = findEmoji(emojis ?? [], `:${name}:`);
         return emoji ? (
           <ActivityPubEmoji emoji={emoji} className="mfm-custom-emoji" size="1.5em" />
         ) : undefined;
@@ -88,7 +107,7 @@ export function ActivityPubText({ text, emojis = [] }: { text: string; emojis?: 
   return (
     <>
       {splitEmojiShortcodes(text).map((part, index) => {
-        const emoji = emojis.find((e) => e.name === part);
+        const emoji = findEmoji(emojis, part);
         return emoji ? <ActivityPubEmoji key={`${index}:${emoji.image_id}`} emoji={emoji} /> : part;
       })}
     </>

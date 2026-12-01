@@ -28,21 +28,23 @@ fn https(value: &str) -> bool {
 }
 // Actor icons share the bounded, DNS-pinned image proxy/cache used by custom emoji.
 pub(super) fn avatar(value: &Value) -> Option<Value> {
+    let image = first_image(value)?;
+    let url = image["url"].as_str()?;
+    let image_id = openssl::sha::sha256(url.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    Some(json!({"url":url,"image_id":image_id}))
+}
+fn first_image(value: &Value) -> Option<&Value> {
     let values = value
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_else(|| std::slice::from_ref(value));
-    values.iter().take(8).find_map(|image| {
-        let url = image["url"].as_str()?;
-        if !https(url) {
-            return None;
-        }
-        let image_id = openssl::sha::sha256(url.as_bytes())
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>();
-        Some(json!({"url":url,"image_id":image_id}))
-    })
+    values
+        .iter()
+        .take(8)
+        .find(|image| image["url"].as_str().is_some_and(https))
 }
 pub(super) fn note_media(note: &Value) -> Vec<Value> {
     let mut images = media(&note["attachment"]);
@@ -457,12 +459,12 @@ pub(super) fn tags(value: &Value) -> Vec<Value> {
                 format!(":{name}:")
             };
             shortcode(&name)?;
-            let mut descriptor = avatar(&tag["icon"])?;
+            let icon = first_image(&tag["icon"])?;
+            let mut descriptor = avatar(icon)?;
             descriptor["name"] = json!(name);
             descriptor["id"] = json!(tag["id"].as_str().filter(|v| https(v)));
             for key in ["width", "height"] {
-                descriptor[key] =
-                    json!(tag["icon"][key].as_u64().filter(|v| *v > 0 && *v <= 65535));
+                descriptor[key] = json!(icon[key].as_u64().filter(|v| *v > 0 && *v <= 65535));
             }
             Some(descriptor)
         })
@@ -593,8 +595,16 @@ async fn options(
     let mut tx = db.transaction().await?;
     let mut values = workspace_options(&mut tx).await?;
     let mut received = received_options(&mut tx, &input.post_id).await?;
+    drop(tx);
     if target["remote"] == true && target["visibility"] == "public" {
-        received.extend(state.remote_counts.reaction_options(&input.post_id));
+        received.extend(
+            super::remote_counts::reaction_options(
+                &state,
+                &input.post_id,
+                string(&target, "author")?,
+            )
+            .await,
+        );
     }
     for descriptor in received {
         if !values
@@ -612,7 +622,12 @@ pub(super) async fn received_options(
     tx: &mut toasty::Transaction<'_>,
     post_id: &str,
 ) -> Result<Vec<Value>, AppError> {
-    query(tx, "SELECT e::text FROM apub_remote_posts p CROSS JOIN LATERAL jsonb_array_elements(p.emojis) e WHERE p.id=$1 UNION SELECT emoji::text FROM apub_reactions WHERE post_id=$1 AND emoji IS NOT NULL", &[post_id]).await
+    query(tx, "SELECT e::text FROM apub_remote_posts p CROSS JOIN LATERAL jsonb_array_elements(p.emojis) e WHERE p.id=$1 AND jsonb_typeof(e)='object'
+        UNION SELECT r.emoji::text FROM apub_reactions r WHERE r.post_id=$1 AND jsonb_typeof(r.emoji)='object'
+          AND NOT EXISTS (SELECT 1 FROM apub_actors a WHERE a.id=r.actor_id AND a.blocked)
+        UNION SELECT jsonb_build_object('name',substring(t.reaction FROM 71),'url',i.url,'image_id',i.id)::text
+          FROM home_reaction_totals t JOIN apub_emoji_images i ON i.id=substring(t.reaction FROM 6 FOR 64)
+          WHERE t.post_id=$1 AND t.source_kind=2 AND t.n>0 AND t.reaction LIKE 'apub:%'", &[post_id]).await
 }
 
 pub(super) fn workspace_emojis_in_text(options: &[Value], text: &str) -> Vec<Value> {
@@ -643,6 +658,36 @@ pub(super) fn workspace_emojis_in_text(options: &[Value], text: &str) -> Vec<Val
     emojis
 }
 
+pub(super) async fn workspace_name_emojis(
+    tx: &mut toasty::Transaction<'_>,
+    text: &str,
+) -> Result<Vec<Value>, AppError> {
+    static CODE: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r":[a-z0-9_-]+:").unwrap());
+    let names: std::collections::BTreeSet<_> = CODE
+        .find_iter(text)
+        .take(128)
+        .map(|m| m.as_str().trim_matches(':'))
+        .collect();
+    if names.is_empty() {
+        return Ok(vec![]);
+    }
+    let rows = query(
+        tx,
+        "WITH names AS MATERIALIZED (SELECT jsonb_array_elements_text($1::jsonb) AS name),
+        candidates AS MATERIALIZED (
+          SELECT * FROM display_workspace_emojis e
+          WHERE e.name IN (SELECT name FROM names) OR e.aliases ?| ARRAY(SELECT name FROM names)
+        )
+        SELECT DISTINCT ON (code.name) (to_jsonb(e)||jsonb_build_object('name',code.name))::text
+        FROM names code JOIN candidates e ON e.name=code.name OR e.aliases ? code.name
+        ORDER BY code.name,(e.name=code.name) DESC,e.name",
+        &[&json!(names).to_string()],
+    )
+    .await?;
+    rows.iter().map(workspace_descriptor).collect()
+}
+
 pub(crate) async fn workspace_options(
     tx: &mut toasty::Transaction<'_>,
 ) -> Result<Vec<Value>, AppError> {
@@ -653,12 +698,23 @@ pub(crate) async fn workspace_options(
     )
     .await?;
 
-    rows.into_iter().map(|e| {
-        let url = string(&e, "url")?;
-        let url = if url.starts_with('/') { format!("{}{url}", base_url().unwrap_or_default()) } else { url.to_owned() };
-        let image_id = openssl::sha::sha256(url.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
-        Ok(json!({"name":format!(":{}:",string(&e,"name")?),"url":url,"id":url,"image_id":image_id,"local":true,"category":e["category"],"aliases":e["aliases"],"width":e["width"],"height":e["height"]}))
-    }).collect()
+    rows.iter().map(workspace_descriptor).collect()
+}
+
+fn workspace_descriptor(e: &Value) -> Result<Value, AppError> {
+    let url = string(e, "url")?;
+    let url = if url.starts_with('/') {
+        format!("{}{url}", base_url().unwrap_or_default())
+    } else {
+        url.to_owned()
+    };
+    let image_id = openssl::sha::sha256(url.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<String>();
+    Ok(
+        json!({"name":format!(":{}:",string(e,"name")?),"url":url,"id":url,"image_id":image_id,"local":true,"category":e["category"],"aliases":e["aliases"],"width":e["width"],"height":e["height"]}),
+    )
 }
 
 async fn image(

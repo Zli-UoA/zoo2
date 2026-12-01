@@ -91,3 +91,20 @@ it.each([":blobcat:", ":blobcat@emoji.example:"])(
     expect(screen.getByText(name).tagName).toBe("CODE");
   },
 );
+
+it("matches the instance in a shortcode against the ID of a bare Emoji tag", () => {
+  const code = ":blobcat@emoji.example:";
+  const emoji = {
+    image_id: "a".repeat(64),
+    name: ":blobcat:",
+    id: "https://emoji.example/emojis/blobcat",
+    url: "https://cdn.example/blobcat.png",
+  };
+  render(
+    <>
+      <ActivityPubText text={code} emojis={[emoji]} />
+      <ActivityPubContent text={code} emojis={[emoji]} />
+    </>,
+  );
+  expect(screen.getAllByRole("img", { name: code })).toHaveLength(2);
+});

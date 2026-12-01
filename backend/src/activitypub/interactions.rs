@@ -124,15 +124,22 @@ async fn like(
                         }))
             }) {
                 let received = emoji::received_options(&mut tx, &body.post_id).await?;
-                reaction = received
+                if !received
                     .iter()
                     .any(|e| e["image_id"] == image.as_str() && e["name"] == reaction)
-                    .then(|| emoji::channel_reaction_key(image, &reaction))
-                    .flatten()
-                    .ok_or_else(|| {
+                {
+                    return Err(AppError::BadRequest(
+                        "Unknown or unavailable custom emoji".into(),
+                    ));
+                }
+                if let Some(local) = registered.iter().find(|e| e["image_id"] == image.as_str()) {
+                    reaction = string(local, "name")?.to_owned();
+                } else {
+                    reaction = emoji::channel_reaction_key(image, &reaction).ok_or_else(|| {
                         AppError::BadRequest("Unknown or unavailable custom emoji".into())
                     })?;
-                remote_emoji = true;
+                    remote_emoji = true;
+                }
             }
         }
         let _ = crate::routes::messages::add_reaction_with_validated_remote_emoji(
@@ -157,7 +164,6 @@ async fn like(
     };
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    query(&mut tx,"SELECT '{}'::text FROM (SELECT pg_advisory_xact_lock(hashtextextended($1||':'||$2,0))) locked",&[&user.id,&body.post_id]).await?;
     let requested = body.reaction.as_deref().unwrap_or("❤️");
     // An explicit image ID identifies a custom/received image even when its
     // name happens to match a Kitchen shortcode.
@@ -190,11 +196,16 @@ async fn like(
                 .into_iter()
                 .find(|e| e["name"] == requested && e["image_id"] == image_id.as_str());
             if selected.is_none() && remote && target["visibility"] == "public" {
-                selected = state
-                    .remote_counts
-                    .reaction_options(&body.post_id)
-                    .into_iter()
-                    .find(|e| e["name"] == requested && e["image_id"] == image_id.as_str());
+                drop(tx);
+                selected = super::remote_counts::reaction_options(
+                    &state,
+                    &body.post_id,
+                    string(&target, "author")?,
+                )
+                .await
+                .into_iter()
+                .find(|e| e["name"] == requested && e["image_id"] == image_id.as_str());
+                tx = db.transaction().await?;
             }
         }
         if selected.is_none() {
@@ -212,6 +223,7 @@ async fn like(
             .as_str()
             .to_owned()
     };
+    query(&mut tx,"SELECT '{}'::text FROM (SELECT pg_advisory_xact_lock(hashtextextended($1||':'||$2,0))) locked",&[&user.id,&body.post_id]).await?;
     let old=query(&mut tx,"SELECT row_to_json(r)::text FROM apub_reactions r WHERE post_id=$1 AND user_id=$2 FOR UPDATE",&[&body.post_id,&user.id]).await?;
     if let Some(old) = old.first() {
         if old["reaction"] == normalized && old["emoji"] == json!(selected) {

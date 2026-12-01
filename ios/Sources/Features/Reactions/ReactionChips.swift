@@ -46,7 +46,7 @@ struct ReactionChips: View {
     }
 
     private func toggle(_ emoji: String) {
-        guard store.canReact(to: message.id), !emoji.hasPrefix("apub:"), !store.isReactionPending(messageID: message.id, emoji: emoji) else { return }
+        guard store.canReact(to: message.id), !store.isReactionPending(messageID: message.id, emoji: emoji) else { return }
         Task { await store.toggleReaction(messageID: message.id, emoji: emoji) }
     }
 }

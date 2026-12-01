@@ -33,11 +33,21 @@ internal fun timelineEmojiUrl(base: String, emoji: Row): String? =
     else imageId(emoji.text("image_id"))?.let { timelineImageUrl(base, "/api/activitypub/emoji-images/$it") }
 
 internal fun timelineActorEmojis(base: String, emojis: List<Row>): Map<String, TimelineMedia> =
-    emojis.take(128).mapNotNull { emoji ->
-        val name = emoji.text("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
-        val url = timelineEmojiUrl(base, emoji) ?: return@mapNotNull null
-        name to inlineEmoji(name, url)
-    }.toMap()
+    buildMap {
+        val aliases = mutableMapOf<String, MutableSet<String>>()
+        for (emoji in emojis.take(128)) {
+            val name = emoji.text("name").takeIf { it.isNotBlank() } ?: continue
+            val url = timelineEmojiUrl(base, emoji) ?: continue
+            putIfAbsent(name, inlineEmoji(name, url))
+            if ('@' !in name && !emoji.flag("local")) {
+                val host = publicUrl(emoji.text("id"))?.host?.lowercase() ?: continue
+                aliases.getOrPut(":${name.trim(':')}@$host:") { mutableSetOf() }.add(url)
+            }
+        }
+        for ((alias, urls) in aliases) {
+            urls.singleOrNull()?.let { putIfAbsent(alias, inlineEmoji(alias, it)) }
+        }
+    }
 
 internal fun timelineAvatarUrl(base: String, row: Row, user: Row? = null): String? =
     timelineImageUrl(base, row.text("avatar_url"))
@@ -47,7 +57,7 @@ internal fun timelineAvatarUrl(base: String, row: Row, user: Row? = null): Strin
         ?: user?.let { timelineImageUrl(base, it.text("avatar_url")) }
 
 internal fun timelineReactionCanToggle(value: String, selected: Boolean, canReact: Boolean, post: Boolean): Boolean =
-    if (post) selected || canReact else !value.startsWith("apub:")
+    if (post) selected || canReact else selected || !value.startsWith("apub:")
 
 internal fun timelineReactionEmoji(base: String, value: String, known: Map<String, String?>): Pair<String, String?> {
     val remote = remoteReactionPattern.matchEntire(value)
@@ -91,6 +101,8 @@ internal fun timelineBodyEmojis(
                 .map { it.trim(':') }.filter { it.isNotBlank() }
                 .forEach { put(":$it:", media) }
         }
+        if (isPost) timelineActorEmojis(base, attached.map { it.second })
+            .forEach { (name, media) -> putIfAbsent(name, media) }
         // A missing remote emoji must retain its shortcode rather than borrow a local image.
         if (workspace.isNotEmpty() && (!isPost || !data.flag("remote"))) {
             for (code in (sequenceOf(body) + displayedBlocks.asSequence()).flatMap(::findCustomEmojiShortcodes)) {

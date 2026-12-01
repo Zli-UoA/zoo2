@@ -67,16 +67,24 @@ pub(super) async fn local_user_in(
     tx: &mut toasty::Transaction<'_>,
     id: &str,
 ) -> Result<Value, AppError> {
-    let mut user = one(tx,"SELECT json_build_object('id',u.id,'user_name',u.user_name,'display_name',COALESCE(p.display_name,u.display_name),'summary',COALESCE(p.summary,''),'avatar_url',u.avatar_url)::text FROM users u LEFT JOIN apub_profiles p ON p.user_id=u.id WHERE u.id=$1 AND NOT u.is_bot",&[id]).await?;
-    let name = string(&user, "display_name")?;
-    if name.contains(':') {
-        let options = emoji::workspace_options(tx).await?;
-        user["emojis"] = json!(emoji::workspace_emojis_in_text(&options, name));
-    } else {
-        user["emojis"] = json!([]);
-    }
-    Ok(user)
+    one(tx,"SELECT json_build_object('id',u.id,'user_name',u.user_name,'display_name',COALESCE(p.display_name,u.display_name),'summary',COALESCE(p.summary,''),'avatar_url',u.avatar_url)::text FROM users u LEFT JOIN apub_profiles p ON p.user_id=u.id WHERE u.id=$1 AND NOT u.is_bot",&[id]).await
 }
+pub(super) async fn add_name_emojis(
+    tx: &mut toasty::Transaction<'_>,
+    account: &mut Value,
+    include_summary: bool,
+) -> Result<(), AppError> {
+    let name = string(account, "display_name")?;
+    let text = if include_summary {
+        format!("{name}\n{}", string(account, "summary")?)
+    } else {
+        name.to_owned()
+    };
+    let emojis = emoji::workspace_name_emojis(tx, &text).await?;
+    account["emojis"] = json!(emojis);
+    Ok(())
+}
+
 async fn actor(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -84,7 +92,7 @@ async fn actor(
     Query(page): Query<Page>,
 ) -> Result<Response, AppError> {
     let base = base_url()?;
-    let user = local_user(&state, &id).await?;
+    let mut user = local_user(&state, &id).await?;
     if public_profile::prefers_html(&headers) {
         let mut url = public_profile::page_url(&base, &id);
         if let Some(before) = page.before.as_deref() {
@@ -102,6 +110,10 @@ async fn actor(
         )
             .into_response());
     }
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    add_name_emojis(&mut tx, &mut user, false).await?;
+    drop(tx);
     let key = keys(&state, &id).await?;
     let actor = actor_id(&id)?;
     let mut result = response(actor_value(&user, &key, &actor));

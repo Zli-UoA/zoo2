@@ -3016,8 +3016,98 @@ async fn channel_linked_posts_share_local_and_remote_reactions() -> anyhow::Resu
         .iter()
         .find(|r| r["reaction"] == ":remote_cat:")
         .unwrap();
-    assert_eq!(foreign["can_react"], false);
-    assert_eq!(request(&f.app,"POST",Some(&f.user),"/api/activitypub/reactions",Some(json!({"post_id":id,"reaction":":remote_cat:","emoji_id":foreign["emoji"]["image_id"]}))).await?.0,StatusCode::BAD_REQUEST);
+    let selection =
+        json!({"post_id":id,"reaction":":remote_cat:","emoji_id":foreign["emoji"]["image_id"]});
+    let route = "/api/activitypub/reactions";
+    let (_, options) = request(
+        &f.app,
+        "GET",
+        Some(&f.user),
+        &format!("/api/activitypub/reaction-options?post_id={id}"),
+        None,
+    )
+    .await?;
+    assert!(
+        options["emojis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(Value::is_object)
+    );
+    assert_eq!(
+        request(
+            &f.app,
+            "POST",
+            Some(&f.user),
+            route,
+            Some(selection.clone())
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let undo = peer_activity(&f, "Undo", custom);
+    assert_eq!(receive_peer(&f, &undo).await?, StatusCode::ACCEPTED);
+    assert_eq!(
+        request(
+            &f.app,
+            "POST",
+            Some(&f.other),
+            route,
+            Some(selection.clone())
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (_, feed) = request(&f.app, "GET", Some(&f.user), "/api/home", None).await?;
+    let group = feed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .unwrap()["reactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["reaction"] == ":remote_cat:")
+        .unwrap();
+    assert_eq!(group["count"], 2);
+    assert_eq!(group["selected"], true);
+    assert_eq!(
+        request(
+            &f.app,
+            "DELETE",
+            Some(&f.user),
+            route,
+            Some(selection.clone())
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (_, feed) = request(&f.app, "GET", Some(&f.user), "/api/home", None).await?;
+    let group = feed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .unwrap()["reactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["reaction"] == ":remote_cat:")
+        .unwrap();
+    assert_eq!(group["count"], 1);
+    assert_eq!(group["selected"], false);
+    let mut unavailable = selection;
+    unavailable["emoji_id"] = json!("f".repeat(64));
+    assert_eq!(
+        request(&f.app, "POST", Some(&f.user), route, Some(unavailable))
+            .await?
+            .0,
+        StatusCode::BAD_REQUEST
+    );
 
     assert!(
         overlay[0]["emoji"]

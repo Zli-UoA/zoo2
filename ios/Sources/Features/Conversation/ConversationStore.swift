@@ -845,7 +845,7 @@ extension ConversationStore {
     }
 
     func toggleReaction(messageID: String, emoji: String) async {
-        guard canReact(to: messageID), !emoji.isEmpty, !emoji.hasPrefix("apub:"),
+        guard canReact(to: messageID), !emoji.isEmpty,
               !isReactionPending(messageID: messageID, emoji: emoji) else { return }
         let epoch = accessGeneration
         let target = ReactionTarget(messageID: messageID, emoji: emoji)
@@ -860,6 +860,7 @@ extension ConversationStore {
                 try await client.removeReaction(messageID: messageID, emoji: own.emoji)
                 write = ReactionWrite(row: own, isRemoval: true, sawRemoteRow: seen)
             } else {
+                guard !emoji.hasPrefix("apub:") else { return }
                 let row = try await client.addReaction(messageID: messageID, emoji: matching.first?.emoji ?? emoji)
                 guard row.message_id == messageID, row.user_id == userID else { throw ZooError.invalidResponse }
                 write = ReactionWrite(row: row, isRemoval: false)
