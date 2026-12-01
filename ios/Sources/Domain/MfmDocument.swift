@@ -58,6 +58,9 @@ private final class MfmScanner {
     private var nextID = 0
     private var tokens: [String: [UInt16]] = [:]
     private var patterns: [String: NSRegularExpression] = [:]
+    private lazy var linkEnds: [Int: Int] = MessageContent.linkRanges(in: source).reduce(into: [:]) {
+        $0[$1.location] = NSMaxRange($1)
+    }
     private let initialDepth: Int
     private let headings: Bool
     private let formats: [(String, String, MfmNode.Kind)] = [
@@ -110,8 +113,8 @@ private final class MfmScanner {
         while at < end && step() {
             if has("$[", at: at, end: end), let stop = functionEnd(at: at, end: end, depth: depth + 1) { at = stop + 1; continue }
             if close == "*", has("**", at: at, end: end), let stop = closing("**", from: at + 2, end: end, depth: depth + 1) { at = stop + 2; continue }
-            if units[at] == 58, let shortcode = match(#":(?:@[A-Za-z0-9._-]+|[\p{L}\p{N}_+\-]+):"#, at: at, end: min(end, at + 256)),
-               !string(at, NSMaxRange(shortcode.range)).hasSuffix(close + ":") {
+            if units[at] == 58, let shortcode = match(#":kitchen_[a-fA-F0-9-]+_[a-fA-F0-9-]+:"#, at: at, end: min(end, at + 256)),
+               ReactionEmoji.kitchenReaction(from: string(at, NSMaxRange(shortcode.range))) != nil {
                 at = NSMaxRange(shortcode.range); continue
             }
             if has(close, at: at, end: end) {
@@ -260,7 +263,7 @@ private final class MfmScanner {
                 append(node(.emoji, string(at, stop), start: at, end: stop), stop: stop); textStart = at; continue
             }
             if (units[at] == 104 || units[at] == 72), match(#"(?i:https?)://"#, at: at, end: end) != nil {
-                let stop = urlEnd(from: at, end: end)
+                let stop = min(end, linkEnds[at] ?? at)
                 if stop > at {
                     appendText(until: at)
                     let value = string(at, stop)
@@ -283,23 +286,6 @@ private final class MfmScanner {
         return result
     }
     private func isWord(_ unit: UInt16) -> Bool { (48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || unit == 95 || unit == 47 || unit == 64 }
-    private func urlEnd(from: Int, end: Int) -> Int {
-        var at = from
-        var brackets: [(Int, UInt16)] = []
-        while at < end && step() {
-            let unit = units[at]
-            if let first = brackets.first, at - first.0 > 1024 { break }
-            if unit == 40 || unit == 91 { brackets.append((at, unit == 40 ? 41 : 93)) }
-            else if unit == 41 || unit == 93 {
-                guard brackets.last?.1 == unit else { break }
-                brackets.removeLast()
-            } else if !((48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || "._,/:%#@$&?!~=+-;".utf16.contains(unit)) { break }
-            at += 1
-        }
-        at = brackets.first?.0 ?? at
-        while at > from && [UInt16(46), 44].contains(units[at - 1]) { at -= 1 }
-        return at
-    }
     private func renumber(_ nodes: [MfmNode]) -> [MfmNode] {
         nodes.map { value in
             let children = renumber(value.children)

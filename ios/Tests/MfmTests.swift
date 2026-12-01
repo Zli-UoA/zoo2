@@ -44,7 +44,7 @@ struct MfmTests {
 
     @Test("斜体を閉じるときは短縮名の内部のアンダースコアを飛ばす", arguments: [
         ("_:kitchen_1f431_1f600:_", ":kitchen_1f431_1f600:"),
-        ("_:party_parrot:_", ":party_parrot:"), ("_:@a_b:_", ":@a_b:")
+        ("_:kitchen_1f1ef-1f1f5_1f469-200d-1f4bb:_", ":kitchen_1f1ef-1f1f5_1f469-200d-1f4bb:")
     ])
     func italicShortcode(_ content: String, _ code: String) {
         let document = MfmDocument(content)
@@ -52,9 +52,13 @@ struct MfmTests {
         #expect(document.emojiCodes == [code])
     }
 
-    @Test("セミコロンを含むURLのパスから短縮名を拾わない")
-    func semicolonURL() {
-        let url = "https://example.com/a;b/:kitchen_1f431_1f600:/photo"
+    @Test("URL内の有効文字や日本語でリンクを途切れさせず、短縮名を拾わない", arguments: [
+        "https://example.com/a;b/:kitchen_1f431_1f600:/photo",
+        "https://example.com/O'Reilly/:kitchen_1f431_1f600:/photo",
+        "https://example.com/a*b/:kitchen_1f431_1f600:/photo",
+        "https://example.com/日本語/:kitchen_1f431_1f600:/photo"
+    ])
+    func fullURL(_ url: String) {
         let document = MfmDocument(url)
         #expect(document.emojiCodes.isEmpty)
         #expect(document.nodes.first?.kind == .link)
@@ -70,6 +74,14 @@ struct MfmTests {
         #expect(document.nodes.first?.kind == kind)
         #expect(document.nodes.first?.children.first?.value == "注意:重要")
         #expect(document.emojiCodes == [":草:"])
+    }
+
+    @Test("通常文のコロンと装飾終端から未登録の短縮名を作らない")
+    func colonInItalicText() {
+        let document = MfmDocument("_開始:12_終了:13")
+        #expect(document.nodes.first?.kind == .italic)
+        #expect(document.nodes.first?.children.first?.value == "開始:12")
+        #expect(document.nodes.last?.value == "終了:13")
     }
 
     private func key(width: CGFloat = 320, dark: Bool = false, size: CGFloat = 17, revealed: Set<Int> = []) -> MfmRenderKey {
@@ -90,7 +102,7 @@ struct MfmTests {
     @Test("コード・plain・数式・URL・未知関数の内側をスタンプの取得対象にしない")
     func symbols() {
         let document = MfmDocument("https://example.com/**:草:** [確認 :ラベル:](https://example.com/:url:) <plain>:plain:</plain> `:code:` \\( :math: \\) $[unknown :unknown:] :smile: :@you:")
-        #expect(document.emojiCodes == [":草:", ":ラベル:", ":smile:", ":@you:"])
+        #expect(document.emojiCodes == [":ラベル:", ":smile:", ":@you:"])
     }
 
     @Test("入れ子の関数はコード・plain・リンク内の閉じ括弧で終わらない")

@@ -640,20 +640,28 @@ final class WorkspaceStore {
     }
 
     func emojiImageURL(for key: String, message: Message?) -> URL? {
-        guard key.hasPrefix(":"), key.hasSuffix(":"), key.count > 2 else { return nil }
-        let name = String(key.dropFirst().dropLast())
-        if name.hasPrefix("@") { return emojiAccount(named: String(name.dropFirst()))?.avatarURL }
-        let custom = emoji(for: key)
-        let spellings = [name] + (custom.map { [$0.name] + $0.aliases } ?? [])
-        for spelling in spellings {
-            if let url = message?.display_data?.emojis[spelling]?.imageURL(relativeTo: client.serverURL) { return url }
-        }
-        return custom?.imageURL ?? kitchenImages[key]
+        emojiPresentation(for: key, message: message)?.url
     }
 
     func emojiLabel(for key: String, message: Message?) -> String {
-        guard let kitchen = kitchenImages[key], emojiImageURL(for: key, message: message) == kitchen else { return key }
-        return MessageContent.emojiLabel(key)
+        emojiPresentation(for: key, message: message)?.label ?? key
+    }
+
+    private func emojiPresentation(for key: String, message: Message?) -> (url: URL, label: String)? {
+        guard key.hasPrefix(":"), key.hasSuffix(":"), key.count > 2 else { return nil }
+        let name = String(key.dropFirst().dropLast())
+        if name.hasPrefix("@") {
+            guard let url = emojiAccount(named: String(name.dropFirst()))?.avatarURL else { return nil }
+            return (url, key)
+        }
+        let custom = emoji(for: key)
+        let spellings = [name] + (custom.map { [$0.name] + $0.aliases } ?? [])
+        for spelling in spellings {
+            if let url = message?.display_data?.emojis[spelling]?.imageURL(relativeTo: client.serverURL) { return (url, key) }
+        }
+        if let url = custom?.imageURL { return (url, key) }
+        guard let url = kitchenImages[key] else { return nil }
+        return (url, MessageContent.emojiLabel(key))
     }
 
     func emojiAccount(named username: String) -> EmojiAccount? { accountsByName[username] }

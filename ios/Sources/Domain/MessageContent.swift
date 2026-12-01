@@ -33,6 +33,10 @@ enum MessageContent {
         }
     }
 
+    static func linkRanges(in text: String) -> [NSRange] {
+        links.matches(in: text, range: NSRange(text.startIndex..., in: text)).map(\.range)
+    }
+
     static func emojiLabel(_ name: String) -> String {
         guard let reaction = ReactionEmoji.kitchenReaction(from: name) else { return name }
         return ReactionEmoji.kitchenLabel(reaction) ?? name

@@ -192,7 +192,10 @@ struct MessageEmojiImageTests {
     @Test("コード・plain・リンク先のKitchenを画像取得の候補にしない", arguments: [
         "`:kitchen_1f431_1f600:`", "```\n:kitchen_1f431_1f600:\n```", "<plain>:kitchen_1f431_1f600:</plain>",
         "https://example.com/:kitchen_1f431_1f600:", "[リンク](https://example.com/:kitchen_1f431_1f600:)",
-        "https://example.com/a;b/:kitchen_1f431_1f600:/photo"
+        "https://example.com/a;b/:kitchen_1f431_1f600:/photo",
+        "https://example.com/O'Reilly/:kitchen_1f431_1f600:/photo",
+        "https://example.com/a*b/:kitchen_1f431_1f600:/photo",
+        "https://example.com/日本語/:kitchen_1f431_1f600:/photo"
     ])
     func literalKitchen(_ content: String) async {
         let client = PreviewChatClient()
@@ -217,15 +220,19 @@ struct MessageEmojiImageTests {
         #expect(MessageContent.parse(content) { workspace.emojiImageURL(for: $0, message: nil) } == [.text(content)])
     }
 
-    @Test("本文に付随する同名の画像をKitchenカタログより優先する")
-    func attachedKitchenImage() async throws {
+    @Test("本文に付随する同名の画像と名前をKitchenカタログより優先する", arguments: [
+        ("/custom.png", "https://ui.test.invalid/custom.png"),
+        ("https://www.gstatic.com/android/keyboard/emojikitchen/20230301/u1f600/u1f600_u1f431.png",
+         "https://www.gstatic.com/android/keyboard/emojikitchen/20230301/u1f600/u1f600_u1f431.png")
+    ])
+    func attachedKitchenImage(_ source: String, _ expected: String) async throws {
         let client = PreviewChatClient()
         let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
         defer { workspace.shutdown() }
         await workspace.loadKitchenEmojis([":kitchen_1f431_1f600:"])
         let message = Message(id: "m", user_id: "u", channel_id: "c", content: ":kitchen_1f431_1f600:", created_at: "",
-                              display_data: MessageDisplayData(emojis: ["kitchen_1f431_1f600": DisplayEmoji(url: "/custom.png")]))
-        #expect(workspace.emojiImageURL(for: ":kitchen_1f431_1f600:", message: message)?.absoluteString == "https://ui.test.invalid/custom.png")
+                              display_data: MessageDisplayData(emojis: ["kitchen_1f431_1f600": DisplayEmoji(url: source)]))
+        #expect(workspace.emojiImageURL(for: ":kitchen_1f431_1f600:", message: message)?.absoluteString == expected)
         #expect(workspace.emojiLabel(for: ":kitchen_1f431_1f600:", message: message) == ":kitchen_1f431_1f600:")
     }
 
