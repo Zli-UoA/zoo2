@@ -435,7 +435,8 @@ pub(super) async fn remember(
     .exec(tx)
     .await?;
     Ok(())
-}pub(super) async fn register_images(
+}
+pub(super) async fn register_images(
     tx: &mut toasty::Transaction<'_>,
     emojis: &[Value],
 ) -> Result<(), AppError> {
