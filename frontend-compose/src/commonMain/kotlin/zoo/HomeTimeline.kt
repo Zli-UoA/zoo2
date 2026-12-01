@@ -128,7 +128,7 @@ class HomeTimeline(
             return
         }
         if (!app.env.online) return
-        val cursor = window.posts.lastOrNull()?.let(::key) ?: return
+        val cursor = window.retryBefore ?: window.posts.lastOrNull()?.let(::key) ?: return
         loadingNewNotes = true
         newNotesError = false
         loadOlderPage(cursor, onFailure = { newNotesError = true }) { firstPage ->
@@ -142,11 +142,15 @@ class HomeTimeline(
                     // Deletion can invalidate an otherwise valid `before` cursor.
                     val index = pending.posts.indexOfLast { key(it) == requestedCursor }
                     val previous = pending.posts.getOrNull(index - 1)?.let(::key)
-                    if (previous != null && attempts < MAX_NEW_NOTE_PAGE_REQUESTS) {
-                        requestedCursor = previous
-                        attempts++
-                        page = app.api.request(path(50, requestedCursor)).rows()
-                        continue
+                    if (previous != null) {
+                        pending = pending.copy(retryBefore = previous)
+                        nextWindow = pending
+                        if (attempts < MAX_NEW_NOTE_PAGE_REQUESTS) {
+                            requestedCursor = previous
+                            attempts++
+                            page = app.api.request(path(50, requestedCursor)).rows()
+                            continue
+                        }
                     }
                     newNotesError = true
                     return@loadOlderPage
@@ -166,7 +170,8 @@ class HomeTimeline(
                     mergeHomeWindow(posts, head, emptyList(), emptyList(), atTop = true)
                 } else head
                 val canPage = !exhausted && (!joinsVisiblePosts || hasMore || merged.size == head.size)
-                pending = pending.copy(posts = merged, hasMore = canPage, pendingLimit = pending.pendingLimit + added.size)
+                pending = pending.copy(posts = merged, hasMore = canPage,
+                    pendingLimit = pending.pendingLimit + added.size, retryBefore = null)
                 nextWindow = pending
                 app.saveHomeTimelineWindow(timeline, merged)
                 if (joinsVisiblePosts || exhausted) {
@@ -351,7 +356,10 @@ class HomeTimeline(
                             val sharedTail = window.lastOrNull()?.let(::key) == previous.lastOrNull()?.let(::key)
                             val pendingHasMore = trimmed || nextHasMore &&
                                 (if (sharedTail) hasMore || showingSavedHead else retainedHead?.hasMore ?: true)
-                            nextWindow = HomeTimelineWindow(window, pendingHasMore, head.size, pendingLimit)
+                            val retryBefore = retainedHead?.takeIf { pending ->
+                                window.lastOrNull()?.let(::key) == pending.posts.lastOrNull()?.let(::key)
+                            }?.retryBefore?.takeIf { cursor -> window.any { key(it) == cursor } }
+                            nextWindow = HomeTimelineWindow(window, pendingHasMore, head.size, pendingLimit, retryBefore)
                             if (complete) hasMore = false
                             else if (showingSavedHead) hasMore = true
                         } else {

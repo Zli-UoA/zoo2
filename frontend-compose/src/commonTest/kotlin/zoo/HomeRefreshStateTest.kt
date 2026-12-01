@@ -324,9 +324,9 @@ class HomeRefreshStateTest {
     fun scrollingToNewNotesConnectsMissingPagesBeforeReplacingTheVisibleWindow() = runTest {
         fun rows(start: Int, end: Int) = (start downTo end).map { obj("id" to it.toString()) }
         val visible = rows(100, 51)
-        val head = rows(200, 152)
-        val deleted = obj("id" to "gone")
-        val missing = rows(151, 102)
+        val head = rows(200, 154)
+        val deleted = listOf("gone3", "gone2", "gone1").map { obj("id" to it) }
+        val missing = rows(153, 101)
         val cursors = mutableListOf<String>()
         var failFirstPage = true
         val http = HttpClient(MockEngine) {
@@ -335,14 +335,14 @@ class HomeRefreshStateTest {
                 addHandler { request ->
                     val cursor = request.url.parameters["before"].orEmpty()
                     cursors += cursor
-                    if (cursor == "gone" && failFirstPage) {
+                    if (cursor == "gone1" && failFirstPage) {
                         failFirstPage = false
                         return@addHandler respond("", HttpStatusCode.ServiceUnavailable)
                     }
                     val page = when (cursor) {
-                        "gone" -> emptyList()
-                        "152" -> missing
-                        "102" -> rows(101, 52)
+                        "gone1", "gone2", "gone3" -> emptyList()
+                        "154" -> rows(153, 104)
+                        "104" -> rows(103, 54)
                         else -> head + deleted
                     }
                     respond(JsonArray(page).toString())
@@ -361,10 +361,15 @@ class HomeRefreshStateTest {
             assertEquals(visible, feed.posts)
             feed.scrollToNewNotes()
             runCurrent()
+            assertTrue(feed.newNotesError)
+            assertEquals(visible, feed.posts)
+            assertEquals(listOf("", "gone1", "gone1", "gone2", "gone3"), cursors)
+            feed.scrollToNewNotes()
+            runCurrent()
             assertFalse(feed.newNotesError)
-            assertEquals(head + missing + rows(101, 101) + visible, feed.posts)
+            assertEquals(head + missing + visible, feed.posts)
             assertEquals(0, feed.newNoteCount)
-            assertEquals(listOf("", "gone", "gone", "152", "102"), cursors)
+            assertEquals(listOf("", "gone1", "gone1", "gone2", "gone3", "154", "104"), cursors)
         } finally { feed.close(); app.close(); http.close() }
     }
 

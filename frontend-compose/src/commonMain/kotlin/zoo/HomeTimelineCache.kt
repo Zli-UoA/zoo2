@@ -12,6 +12,7 @@ internal data class HomeTimelineWindow(
     val posts: List<Row>, val hasMore: Boolean,
     val liveHeadSize: Int = 0,
     val pendingLimit: Int = 50,
+    val retryBefore: String? = null,
 )
 
 internal data class HomeTimelineSnapshot(
