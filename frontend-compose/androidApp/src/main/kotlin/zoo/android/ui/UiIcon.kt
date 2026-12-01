@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -145,7 +146,7 @@ internal fun UiIconButton(
             UiGlyph(icon, color, iconSize = iconSize)
             if (count != null) {
                 val locales = LocalTextStyle.current.localeList
-                val locale = if (locales == null || locales.isEmpty()) Locale.getDefault()
+                val locale = if (locales == null || locales.isEmpty()) LocalConfiguration.current.locales[0]
                     else Locale.forLanguageTag(locales[0].toLanguageTag())
                 val text = remember(count, locale) {
                     CompactDecimalFormat.getInstance(locale, CompactDecimalFormat.CompactStyle.SHORT).format(count)
