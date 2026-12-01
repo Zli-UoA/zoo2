@@ -44,16 +44,16 @@ internal suspend fun timelineMediaUrl(session: Session, media: TimelineMedia): S
 
 internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageBitmap? {
     val thumbnail = media.thumbnailUrl.takeIf { media.useThumbnail }
-    thumbnail?.let { session.cachedImageBitmap(it) }?.let { return it }
+    thumbnail?.let { session.cachedImageBitmap(it, includeRestoredPreview = media.useThumbnail) }?.let { return it }
     val publicUrl = media.previewUrl ?: media.url
-    publicUrl?.let { session.cachedImageBitmap(it) }?.let { return it }
-    media.url?.takeUnless { it == publicUrl }?.let { session.cachedImageBitmap(it) }?.let { return it }
+    publicUrl?.let { session.cachedImageBitmap(it, includeRestoredPreview = media.useThumbnail) }?.let { return it }
+    media.url?.takeUnless { it == publicUrl }?.let { session.cachedImageBitmap(it, includeRestoredPreview = media.useThumbnail) }?.let { return it }
     val id = media.attachmentId ?: return null
     if (session.attachmentLinks.isDenied(id)) return null
     if (media.useThumbnail) {
         session.cachedImageBitmap("", signedAttachment = true, cacheKey = "$id:thumbnail")?.let { return it }
     }
-    return session.cachedImageBitmap("", signedAttachment = true, cacheKey = "$id:original")
+    return session.cachedImageBitmap("", signedAttachment = true, cacheKey = "$id:original", includeRestoredPreview = media.useThumbnail)
 }
 
 internal suspend fun cachedHomeImage(
@@ -65,7 +65,7 @@ internal suspend fun cachedHomeImage(
             decodeOrientedBitmap(image, maxEdge = 1024).asImageBitmap()
         }
         return try {
-            if (decoded == null) decode() else decoded.preview(key) { decode() }
+            if (decoded == null) decode() else decoded.restoredPreview(key) { decode() }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

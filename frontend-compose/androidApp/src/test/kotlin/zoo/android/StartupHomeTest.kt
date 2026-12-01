@@ -62,8 +62,10 @@ class StartupHomeTest {
                     assertNotNull(cachedHomeImage("https://zoo.example", cache, media, decoded))
                 }
                 val previewKey = DecodedImageCache.attachmentKey(0, "attachment-id:thumbnail")
-                assertSame(restored, decoded.getPreviewIfPresent(previewKey))
-                assertEquals(null, decoded.getPreviewIfPresent(DecodedImageCache.attachmentKey(1, "attachment-id:thumbnail")))
+                assertSame(restored, decoded.getRestoredPreviewIfPresent(previewKey))
+                assertEquals(null, decoded.getIfPresent(previewKey))
+                assertEquals(null, decoded.getPreviewIfPresent(previewKey))
+                assertEquals(null, decoded.getRestoredPreviewIfPresent(DecodedImageCache.attachmentKey(1, "attachment-id:thumbnail")))
             } finally {
                 decoded.close()
             }

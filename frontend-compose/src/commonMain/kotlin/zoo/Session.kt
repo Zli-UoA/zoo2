@@ -397,17 +397,20 @@ class Session(
         return bytes
     }
 
-    fun cachedImageBitmap(url: String, signedAttachment: Boolean = false, cacheKey: String? = null): androidx.compose.ui.graphics.ImageBitmap? {
+    fun cachedImageBitmap(
+        url: String, signedAttachment: Boolean = false, cacheKey: String? = null, includeRestoredPreview: Boolean = true,
+    ): androidx.compose.ui.graphics.ImageBitmap? {
         if (signedAttachment && cacheKey != null && attachmentLinks.isDenied(cacheKey.substringBeforeLast(':'))) return null
         val key = imageCacheKey(url, signedAttachment, cacheKey)
         return bitmapCache.getIfPresent(key)
             ?: bitmapCache.getPreviewIfPresent(key)
+            ?: if (includeRestoredPreview) bitmapCache.getRestoredPreviewIfPresent(key) else null
     }
 
     private class AttachmentPreviewMiss : Exception()
 
     suspend fun cachedAttachmentBitmap(cacheKey: String): androidx.compose.ui.graphics.ImageBitmap? {
-        cachedImageBitmap("", signedAttachment = true, cacheKey = cacheKey)?.let { return it }
+        cachedImageBitmap("", signedAttachment = true, cacheKey = cacheKey, includeRestoredPreview = false)?.let { return it }
         val key = imageCacheKey("", true, cacheKey)
         return try {
             val bitmap = bitmapCache.preview(key) {

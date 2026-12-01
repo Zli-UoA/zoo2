@@ -30,22 +30,33 @@ internal class HomeScrollState {
     }
 
     companion object {
+        private const val HEADER_STATE_VERSION = 2
+
         val Saver = listSaver<HomeScrollState, Any>(
             save = { state ->
                 buildList {
                     add(state.account)
+                    add(HEADER_STATE_VERSION)
                     for ((timeline, scroll) in state.viewports) {
                         add(timeline)
                         add(scroll.firstVisibleItemIndex)
                         add(scroll.firstVisibleItemScrollOffset)
+                        add(state.headers[timeline]?.height ?: 0)
+                        add(state.headers[timeline]?.visible ?: true)
                     }
                 }
             },
             restore = { saved ->
                 HomeScrollState().apply {
                     account = saved.first() as String
-                    for ((timeline, index, offset) in saved.drop(1).chunked(3)) {
+                    val includesHeader = saved.getOrNull(1) == HEADER_STATE_VERSION
+                    for (entry in saved.drop(if (includesHeader) 2 else 1).chunked(if (includesHeader) 5 else 3)) {
+                        val (timeline, index, offset) = entry
                         viewports[timeline as String] = LazyListState(index as Int, offset as Int)
+                        if (includesHeader) headers[timeline] = CollapsingHeaderState().apply {
+                            height = entry[3] as Int
+                            visible = entry[4] as Boolean
+                        }
                     }
                 }
             },

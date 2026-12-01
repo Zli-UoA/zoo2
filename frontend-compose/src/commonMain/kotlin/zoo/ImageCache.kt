@@ -94,6 +94,11 @@ class DecodedImageCache(scope: CoroutineScope) {
     suspend fun preview(key: String, load: suspend () -> androidx.compose.ui.graphics.ImageBitmap) =
         cache.get("preview:$key", load)
 
+    fun getRestoredPreviewIfPresent(key: String) = cache.getIfPresent("restored-preview:$key")
+
+    suspend fun restoredPreview(key: String, load: suspend () -> androidx.compose.ui.graphics.ImageBitmap) =
+        cache.get("restored-preview:$key", load)
+
     fun close() = cache.close()
 
     companion object {
