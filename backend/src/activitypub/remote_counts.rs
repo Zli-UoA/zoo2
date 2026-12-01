@@ -401,14 +401,26 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
         } else {
             (key.clone(), None)
         };
-        if let Some(group) = reactions.iter_mut().find(|group| {
-            group["reaction"] == name
-                && (!custom || emoji_host(&group["emoji"], local_host).as_deref() == host)
-        }) {
+        let image = counts.reaction_emojis.get(key);
+        let image_id = image.and_then(|emoji| emoji["image_id"].as_str());
+        let matching_group = image_id
+            .and_then(|id| {
+                reactions
+                    .iter()
+                    .position(|group| group["reaction"] == name && group["emoji"]["image_id"] == id)
+            })
+            .or_else(|| {
+                reactions.iter().position(|group| {
+                    group["reaction"] == name
+                        && (!custom || emoji_host(&group["emoji"], local_host).as_deref() == host)
+                })
+            });
+        if let Some(index) = matching_group {
+            let group = &mut reactions[index];
             group["count"] = json!((*total).max(group["count"].as_u64().unwrap_or(0)));
-        } else if !custom || counts.reaction_emojis.contains_key(key) {
+        } else if !custom || image.is_some() {
             reactions.push(json!({
-                "reaction": name, "emoji": counts.reaction_emojis.get(key), "count": total,
+                "reaction": name, "emoji": image, "count": total,
                 "selected": false, "can_react": !custom
             }));
         }
@@ -485,6 +497,24 @@ mod tests {
         assert_eq!(groups[0]["can_react"], false);
         assert_eq!(groups[0]["emoji"]["image_id"].as_str().unwrap().len(), 64);
         assert_eq!(post["likes"], 5);
+    }
+
+    #[test]
+    fn advertised_image_id_matches_existing_emoji_hosted_on_a_cdn() {
+        let counts = misskey_counts(&json!({
+            "reactions":{":cat@.:":3},
+            "reactionEmojis":{"cat@.":"https://cdn.example.com/cat.png"}
+        }));
+        let mut post = json!({
+            "id":"https://example.com/notes/abc",
+            "reactions":[{"reaction":":cat:","emoji":counts.reaction_emojis[":cat:"],
+                "count":1,"selected":true}]
+        });
+        merge(&mut post, &counts, None);
+        let groups = post["reactions"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["count"], 3);
+        assert_eq!(groups[0]["selected"], true);
     }
 
     #[test]
