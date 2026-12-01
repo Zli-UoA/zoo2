@@ -249,12 +249,16 @@ class HomeRefreshStateTest {
             "reposter_actor" to "https://public.example/api/activitypub/users/alice"),
             "display" to obj("entry_id" to "repost:mine"))
         var head = listOf(repost, saved)
+        val statusResponse = CompletableDeferred<Unit>()
         val http = HttpClient(MockEngine) {
             engine {
                 dispatcher = StandardTestDispatcher(testScheduler)
                 addHandler { request ->
                     when (request.url.encodedPath) {
-                        "/api/activitypub/status" -> respond("""{"enabled":true,"actor":"https://public.example/api/activitypub/users/alice"}""")
+                        "/api/activitypub/status" -> {
+                            statusResponse.await()
+                            respond("""{"enabled":true,"actor":"https://public.example/api/activitypub/users/alice"}""")
+                        }
                         "/api/home" -> respond(JsonArray(head).toString())
                         else -> respond("{}", HttpStatusCode.NotFound)
                     }
@@ -275,6 +279,13 @@ class HomeRefreshStateTest {
             runCurrent()
             feed.refresh(retain = true)
             feed.awaitUpdate()
+            assertEquals(listOf(saved), feed.posts)
+            assertEquals(2, feed.newNoteCount)
+
+            statusResponse.complete(Unit)
+            runCurrent()
+            Snapshot.sendApplyNotifications()
+            runCurrent()
             assertEquals(head, feed.posts)
             assertEquals(0, feed.newNoteCount)
         } finally { feed.close(); app.close(); http.close() }

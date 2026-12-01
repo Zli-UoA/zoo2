@@ -76,6 +76,22 @@ class HomeTimeline(
         return window.posts.takeWhile { key(it) !in visible }.size
     }
 
+    private val repostIdentityUpdates = if (deferNewNotes) scope.launch {
+        snapshotFlow {
+            app.activityPubActor != null && nextWindow?.posts.orEmpty().take(newNoteCount).any(::isOwnEntry)
+        }.collect { containsOwnPost -> if (containsOwnPost) showNewNotes() }
+    } else null
+
+    private fun isOwnEntry(row: Row): Boolean {
+        val post = row.nested("post").ifEmpty { row }
+        val reposter = post.text("reposter_actor")
+        return when {
+            reposter.isNotBlank() -> reposter == "local:${app.config.userId}" || reposter == app.activityPubActor
+            key(row).startsWith("repost:") -> false
+            else -> post.text("user_id") == app.config.userId
+        }
+    }
+
     fun showNewNotes() {
         val window = nextWindow ?: return
         olderJob?.cancel()
@@ -225,16 +241,7 @@ class HomeTimeline(
                         else head
                         val visibleKeys = posts.map(::key).toSet()
                         val newHead = head.takeWhile { key(it) !in visibleKeys }
-                        val containsOwnPost = newHead.any { row ->
-                            val post = row.nested("post").ifEmpty { row }
-                            val reposter = post.text("reposter_actor")
-                            when {
-                                reposter.isNotBlank() -> reposter == "local:${app.config.userId}" ||
-                                    reposter == app.activityPubActor
-                                key(row).startsWith("repost:") -> false
-                                else -> post.text("user_id") == app.config.userId
-                            }
-                        }
+                        val containsOwnPost = newHead.any(::isOwnEntry)
                         val holdNewNotes = deferNewNotes && retain && actorId == null && postId == null &&
                             posts.isNotEmpty() && newHead.isNotEmpty() && !containsOwnPost
                         val nextHasMore = !complete && postId == null && head.size == 50
@@ -387,6 +394,7 @@ class HomeTimeline(
     }
 
     fun close(index: Int = 0, offset: Int = 0) {
+        repostIdentityUpdates?.cancel()
         profileUpdates?.close()
         if (posts.isNotEmpty() || nextWindow != null) save(index, offset)
         generation++
