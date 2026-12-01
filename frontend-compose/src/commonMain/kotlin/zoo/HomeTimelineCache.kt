@@ -8,7 +8,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Account-owned navigation cache. Bounded like the Web timeline cache; never shared across sessions. */
-internal data class HomeTimelineWindow(val posts: List<Row>, val hasMore: Boolean)
+internal data class HomeTimelineWindow(
+    val posts: List<Row>, val hasMore: Boolean,
+    val liveHeadSize: Int = 0,
+    val pendingLimit: Int = 50,
+    val retryBefore: String? = null,
+)
 
 internal data class HomeTimelineSnapshot(
     val posts: List<Row>, val hasMore: Boolean, val index: Int, val offset: Int, val checkedAt: Long,

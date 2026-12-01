@@ -66,6 +66,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
@@ -172,6 +175,7 @@ internal sealed interface AndroidScreen {
     data class Home(
         val posts: List<TimelineItem>, val timeline: String? = null, val loadOlder: Boolean = false,
         val loadFailed: Boolean = false, val online: Boolean = true, val newNoteCount: Int = 0,
+        val loadingNewNotes: Boolean = false, val newNotesError: Boolean = false,
     ) : AndroidScreen
     data class Channels(val sections: List<ChannelSection>) : AndroidScreen
     data class Notifications(val items: List<InboxItem>, val nextCursor: String? = null, val loadFailed: Boolean = false, val appendFailed: Boolean = false) : AndroidScreen
@@ -280,6 +284,7 @@ internal sealed interface AndroidUiAction {
     data object RetryProfileViewport : AndroidUiAction
     data object RetryProfileAccount : AndroidUiAction
     data object ShowNewNotes : AndroidUiAction
+    data object ScrollToNewNotes : AndroidUiAction
     data object RetryTimeline : AndroidUiAction
     data class OpenProfile(val author: zoo.Row) : AndroidUiAction
     data class ReplyToPost(val id: String) : AndroidUiAction
@@ -617,6 +622,51 @@ internal fun HomePage(
     scroll: LazyListState = rememberLazyListState(),
     headerState: CollapsingHeaderState? = null,
 ) {
+    var newNotesAnchor by remember(scroll, screen.timeline) { mutableStateOf<Pair<Any, Int>?>(null) }
+    var previousPostKeys by remember(scroll, screen.timeline) { mutableStateOf<Set<String>>(emptySet()) }
+    val canScrollToNewNotes by rememberUpdatedState(!readOnly && screen.newNoteCount > 0 && !screen.loadingNewNotes)
+    val entries by rememberUpdatedState(screen.posts)
+    fun visibleAnchor(keys: Set<String>): Pair<Any, Int>? =
+        scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key in keys }?.let { it.key to -it.offset }
+
+    fun requestNewNotes() {
+        previousPostKeys = entries.map(TimelineItem::entryKey).toSet()
+        newNotesAnchor = visibleAnchor(previousPostKeys)
+        dispatch(AndroidUiAction.ScrollToNewNotes)
+    }
+    val requestLatestNewNotes by rememberUpdatedState(::requestNewNotes)
+    var requestedNewNotes by remember(scroll, screen.timeline) { mutableStateOf(false) }
+    LaunchedEffect(scroll, screen.timeline) {
+        snapshotFlow { scroll.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) requestedNewNotes = false
+        }
+    }
+    val newerScroll = remember(scroll, screen.timeline) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && consumed.y + available.y > 0f &&
+                    !scroll.canScrollBackward && canScrollToNewNotes && !requestedNewNotes
+                ) {
+                    requestedNewNotes = true
+                    requestLatestNewNotes()
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    val showError = screen.posts.isNotEmpty() && screen.loadFailed && screen.online
+    val hasListHeader = sessionActions != null || showError
+    SideEffect {
+        if (previousPostKeys.isNotEmpty() && screen.newNoteCount == 0) {
+            val anchor = visibleAnchor(previousPostKeys) ?: newNotesAnchor
+            if (anchor != null) {
+                val index = screen.posts.indexOfFirst { it.entryKey == anchor.first }
+                if (index >= 0) scroll.requestScrollToItem(index + if (hasListHeader) 1 else 0, anchor.second)
+            }
+            previousPostKeys = emptySet()
+            newNotesAnchor = null
+        }
+    }
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
         Column(Modifier.background(colors.background)) {
             PageHeader(androidLabel("home.title", "ホーム"), colors) {
@@ -630,7 +680,7 @@ internal fun HomePage(
             }
         }
     }) { headerHeight, headerVisible ->
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().nestedScroll(newerScroll)) {
             Timeline(
                 screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true,
                 topContentPadding = headerHeight,
@@ -638,19 +688,31 @@ internal fun HomePage(
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
                 readOnly = readOnly,
                 scroll = if (screen.posts.isEmpty()) rememberLazyListState() else scroll,
-                header = {
+                header = if (!hasListHeader) null else ({
                     Column {
                         sessionActions?.invoke()
-                        if (screen.posts.isNotEmpty() && screen.loadFailed && screen.online) {
+                        if (showError) {
                             TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
                         }
                     }
-                },
+                }),
             )
             if (screen.newNoteCount > 0) {
-                Box(Modifier.align(Alignment.TopCenter).padding(top = if (headerVisible) headerHeight else 0.dp)) {
+                Column(Modifier.align(Alignment.TopCenter).padding(top = if (headerVisible) headerHeight else 0.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (screen.loadingNewNotes) {
+                        Text(androidLabel("common.loading", "読み込み中"), color = colors.secondary,
+                            modifier = Modifier.background(colors.background).padding(8.dp))
+                    }
+                    if (screen.newNotesError) {
+                        Column(Modifier.background(colors.background)) {
+                            TimelineLoadError(colors, ::requestNewNotes)
+                        }
+                    }
                     ConversationJumpButton(androidLabel("home.newPosts", "新しい投稿を見る（${screen.newNoteCount}件）",
                         "count" to screen.newNoteCount.toString()), colors) {
+                        previousPostKeys = emptySet()
+                        newNotesAnchor = null
                         dispatch(AndroidUiAction.ShowNewNotes)
                         scroll.requestScrollToItem(0)
                     }
