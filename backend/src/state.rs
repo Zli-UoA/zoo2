@@ -113,6 +113,7 @@ impl UserResolutionCache {
 
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) remote_counts: crate::activitypub::remote_counts::Cache,
     pub home_live: crate::routes::home_live::HomeLive,
     pub db: toasty::Db,
     pub config: Config,
@@ -157,6 +158,7 @@ impl AppState {
         call_registry.start_sweeper(db.clone());
 
         Self {
+            remote_counts: Default::default(),
             home_live: Default::default(),
             db,
             config,
@@ -177,6 +179,7 @@ impl AppState {
     pub fn new_for_worker(db: toasty::Db, config: Config) -> Self {
         let http_client = Self::default_http_client();
         Self {
+            remote_counts: Default::default(),
             home_live: Default::default(),
             db,
             http_client: http_client.clone(),
@@ -228,6 +231,7 @@ impl AppState {
         call_registry.start_listener(config.database_url.clone());
         call_registry.start_sweeper(db.clone());
         Self {
+            remote_counts: Default::default(),
             home_live: Default::default(),
             db,
             config,
@@ -259,6 +263,7 @@ impl AppState {
         call_registry.start_listener(config.database_url.clone());
         call_registry.start_sweeper(db.clone());
         Self {
+            remote_counts: Default::default(),
             home_live: Default::default(),
             db,
             config,
@@ -288,6 +293,7 @@ impl AppState {
         call_registry.start_listener(config.database_url.clone());
         call_registry.start_sweeper(db.clone());
         Self {
+            remote_counts: Default::default(),
             home_live: Default::default(),
             db,
             config,

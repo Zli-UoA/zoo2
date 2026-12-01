@@ -14,6 +14,7 @@ pub(crate) const REMOTE_PUBLIC_AUDIENCE: &str =
 mod profile;
 mod public_profile;
 pub(crate) mod quotes;
+pub(crate) mod remote_counts;
 mod reposts;
 mod routes;
 mod transport;

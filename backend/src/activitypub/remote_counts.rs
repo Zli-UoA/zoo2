@@ -1,0 +1,411 @@
+//! Public origin totals supplement activities received by this server.
+use super::{PUBLIC, same_origin, transport};
+use crate::state::AppState;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::{Semaphore, watch};
+
+const TTL: Duration = Duration::from_secs(300);
+const CACHE_LIMIT: usize = 2048;
+const RESPONSE_LIMIT: usize = 256 * 1024;
+static REQUESTS: Semaphore = Semaphore::const_new(12);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Counts {
+    reposts: Option<u64>,
+    likes: Option<u64>,
+    reactions: BTreeMap<String, u64>,
+}
+
+type ResultReceiver = watch::Receiver<Option<Arc<Counts>>>;
+
+#[derive(Clone, Default)]
+pub(crate) struct Cache(Arc<Mutex<HashMap<String, Entry>>>);
+
+struct Entry {
+    expires: Instant,
+    counts: Option<Arc<Counts>>,
+    pending: Option<ResultReceiver>,
+}
+
+impl Cache {
+    fn lookup(&self, id: &str, author: &str) -> (Option<Arc<Counts>>, Option<ResultReceiver>) {
+        let mut entries = self.0.lock().expect("remote counts cache");
+        let now = Instant::now();
+        if let Some(entry) = entries.get(id)
+            && (entry.pending.is_some() || entry.expires > now)
+        {
+            return (entry.counts.clone(), entry.pending.clone());
+        }
+        let stale = entries.get(id).and_then(|entry| entry.counts.clone());
+        let Ok(permit) = REQUESTS.try_acquire() else {
+            return (stale, None);
+        };
+        if !entries.contains_key(id)
+            && entries.len() >= CACHE_LIMIT
+            && let Some(oldest) = entries
+                .iter()
+                .filter(|(_, entry)| entry.pending.is_none())
+                .min_by_key(|(_, entry)| entry.expires)
+                .map(|(id, _)| id.clone())
+        {
+            entries.remove(&oldest);
+        }
+        let (sender, receiver) = watch::channel(None);
+        entries.insert(
+            id.to_owned(),
+            Entry {
+                expires: now,
+                counts: stale.clone(),
+                pending: Some(receiver.clone()),
+            },
+        );
+        let cache = self.clone();
+        let id = id.to_owned();
+        let author = author.to_owned();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let counts = tokio::time::timeout(Duration::from_secs(12), fetch(&id, &author))
+                .await
+                .ok()
+                .flatten()
+                .map(Arc::new);
+            let mut entries = cache.0.lock().expect("remote counts cache");
+            if let Some(entry) = entries.get_mut(&id) {
+                entry.counts = counts.or_else(|| entry.counts.clone());
+                entry.expires = Instant::now() + TTL;
+                entry.pending = None;
+                sender.send_replace(entry.counts.clone());
+            }
+        });
+        (stale, Some(receiver))
+    }
+}
+
+pub(crate) async fn decorate(state: &AppState, rows: &mut [Value]) {
+    let mut lookups = HashMap::new();
+    for row in rows.iter() {
+        if row["remote"] != true || row["visibility"] != "public" {
+            continue;
+        }
+        let (Some(id), Some(author)) = (row["id"].as_str(), row["user_id"].as_str()) else {
+            continue;
+        };
+        if same_origin(id, author) {
+            lookups
+                .entry(id.to_owned())
+                .or_insert_with(|| state.remote_counts.lookup(id, author));
+        }
+    }
+    // Cold requests get a short shared budget. Slow federation cannot delay the
+    // database, hold a Home query slot, or cancel the refresh for another request.
+    let _ = tokio::time::timeout(
+        Duration::from_millis(1500),
+        futures_util::future::join_all(lookups.values_mut().filter_map(|(stale, flight)| {
+            let flight = flight.as_mut().filter(|_| stale.is_none())?;
+            Some(async move {
+                let _ = flight.changed().await;
+            })
+        })),
+    )
+    .await;
+    for row in rows {
+        if row["remote"] != true || row["visibility"] != "public" {
+            continue;
+        }
+        if let Some((stale, flight)) = row["id"].as_str().and_then(|id| lookups.get(id)) {
+            let counts = flight
+                .as_ref()
+                .and_then(|flight| flight.borrow().clone())
+                .or_else(|| stale.clone());
+            if let Some(counts) = counts {
+                merge(row, &counts);
+            }
+        }
+    }
+}
+
+async fn fetch(id: &str, author: &str) -> Option<Counts> {
+    let url = reqwest::Url::parse(id).ok()?;
+    let client = transport::safe_client(&url).await.ok()?;
+    if let Some(note_id) = misskey_note_id(&url) {
+        let endpoint = url.join("/api/notes/show").ok()?;
+        if let Ok(response) = client
+            .post(endpoint)
+            .json(&json!({"noteId": note_id}))
+            .send()
+            .await
+            && let Ok(note) = transport::read_json(response, RESPONSE_LIMIT).await
+            && let Some(counts) = misskey_counts(&note, note_id, id)
+        {
+            return Some(counts);
+        }
+    }
+    if let Some(status_id) = mastodon_status_id(&url) {
+        let endpoint = url.join(&format!("/api/v1/statuses/{status_id}")).ok()?;
+        if let Some(status) = get_json(&client, endpoint, "application/json").await
+            && let Some(counts) = mastodon_counts(&status, status_id, id)
+        {
+            return Some(counts);
+        }
+    }
+    let note = get(&client, url.clone()).await?;
+    if note["type"] != "Note"
+        || note["id"] != id
+        || note["attributedTo"] != author
+        || !(note["to"] == PUBLIC
+            || note["to"]
+                .as_array()
+                .is_some_and(|values| values.iter().any(|v| v == PUBLIC)))
+    {
+        return None;
+    }
+    let (reposts, likes) = tokio::join!(
+        collection_total(&client, &url, &note["shares"]),
+        collection_total(&client, &url, &note["likes"]),
+    );
+    Some(Counts {
+        reposts,
+        likes,
+        ..Counts::default()
+    })
+}
+
+fn misskey_note_id(url: &reqwest::Url) -> Option<&str> {
+    let id = url.path().strip_prefix("/notes/")?;
+    (url.query().is_none()
+        && !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+    .then_some(id)
+}
+
+fn misskey_counts(note: &Value, note_id: &str, uri: &str) -> Option<Counts> {
+    if note["id"] != note_id
+        || note["visibility"] != "public"
+        || !note["user"].is_object()
+        || !note["user"]["host"].is_null()
+        || (!note["uri"].is_null() && note["uri"] != uri)
+    {
+        return None;
+    }
+    let mut counts = Counts {
+        reposts: count(&note["renoteCount"]),
+        likes: count(&note["reactionCount"]),
+        ..Counts::default()
+    };
+    if let Some(reactions) = note["reactions"].as_object() {
+        for (reaction, value) in reactions.iter().take(128) {
+            if let Some(n) = count(value).filter(|n| *n > 0)
+                && let Some(reaction) = reaction_key(reaction)
+            {
+                let total = counts.reactions.entry(reaction).or_default();
+                *total = (*total).max(n);
+            }
+        }
+    }
+    Some(counts)
+}
+
+fn mastodon_status_id(url: &reqwest::Url) -> Option<&str> {
+    let mut segments = url.path_segments()?;
+    if url.query().is_some()
+        || segments.next()? != "users"
+        || segments.next()?.is_empty()
+        || segments.next()? != "statuses"
+    {
+        return None;
+    }
+    let id = segments.next()?;
+    (segments.next().is_none()
+        && !id.is_empty()
+        && id.len() <= 32
+        && id.bytes().all(|b| b.is_ascii_digit()))
+    .then_some(id)
+}
+
+fn mastodon_counts(status: &Value, status_id: &str, uri: &str) -> Option<Counts> {
+    if status["id"] != status_id || status["uri"] != uri || status["visibility"] != "public" {
+        return None;
+    }
+    Some(Counts {
+        reposts: count(&status["reblogs_count"]),
+        likes: count(&status["favourites_count"]),
+        ..Counts::default()
+    })
+}
+
+async fn get(client: &reqwest::Client, url: reqwest::Url) -> Option<Value> {
+    get_json(client, url, super::CONTENT_TYPE).await
+}
+
+async fn get_json(client: &reqwest::Client, url: reqwest::Url, accept: &str) -> Option<Value> {
+    let response = client.get(url).header("Accept", accept).send().await.ok()?;
+    transport::read_json(response, RESPONSE_LIMIT).await.ok()
+}
+
+async fn collection_total(
+    client: &reqwest::Client,
+    note: &reqwest::Url,
+    collection: &Value,
+) -> Option<u64> {
+    if let Some(total) = count(&collection["totalItems"]) {
+        return Some(total);
+    }
+    let link =
+        reqwest::Url::parse(collection.as_str().or_else(|| collection["id"].as_str())?).ok()?;
+    if link.origin() != note.origin()
+        || !link.username().is_empty()
+        || link.password().is_some()
+        || link.fragment().is_some()
+        || &link == note
+    {
+        return None;
+    }
+    let collection = get(client, link).await?;
+    count(&collection["totalItems"])
+}
+
+fn count(value: &Value) -> Option<u64> {
+    value.as_u64().filter(|n| *n <= i32::MAX as u64)
+}
+
+fn reaction_key(reaction: &str) -> Option<String> {
+    if reaction.len() > 200 {
+        return None;
+    }
+    if let Some(name) = reaction
+        .strip_prefix(':')
+        .and_then(|name| name.strip_suffix(':'))
+    {
+        // Misskey suffixes emoji local to the note origin with @..
+        let name = name.strip_suffix("@.").unwrap_or(name);
+        if !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'@' | b'.'))
+        {
+            return Some(format!(":{name}:"));
+        }
+        return None;
+    }
+    emojis::get(reaction).map(|emoji| emoji.as_str().to_owned())
+}
+
+fn merge(row: &mut Value, counts: &Counts) {
+    if counts == &Counts::default() {
+        return;
+    }
+    if let Some(reposts) = counts.reposts {
+        row["reposts"] = json!(reposts.max(row["reposts"].as_u64().unwrap_or(0)));
+    }
+    let origin = row["id"]
+        .as_str()
+        .and_then(|id| reqwest::Url::parse(id).ok());
+    let mut reactions = row["reactions"].as_array().cloned().unwrap_or_default();
+    for (key, total) in &counts.reactions {
+        let custom = key.starts_with(':');
+        let (name, host) = if custom {
+            let bare = key.trim_matches(':');
+            let (name, domain) = bare
+                .split_once('@')
+                .map_or((bare, None), |(name, domain)| (name, Some(domain)));
+            (
+                format!(":{name}:"),
+                domain.or_else(|| origin.as_ref().and_then(reqwest::Url::host_str)),
+            )
+        } else {
+            (key.clone(), None)
+        };
+        if let Some(group) = reactions.iter_mut().find(|group| {
+            group["reaction"] == name && (!custom || emoji_host(&group["emoji"]).as_deref() == host)
+        }) {
+            group["count"] = json!((*total).max(group["count"].as_u64().unwrap_or(0)));
+        } else {
+            let emoji = custom.then(|| json!({"name": key, "url": "", "image_id": ""}));
+            reactions.push(json!({
+                "reaction": key, "emoji": emoji, "count": total,
+                "selected": false, "can_react": !custom
+            }));
+        }
+    }
+    let sum = reactions
+        .iter()
+        .filter_map(|group| group["count"].as_u64())
+        .fold(0_u64, u64::saturating_add);
+    row["likes"] = json!(
+        sum.max(counts.likes.unwrap_or(0))
+            .max(row["likes"].as_u64().unwrap_or(0))
+    );
+    row["reactions"] = json!(reactions);
+}
+
+fn emoji_host(emoji: &Value) -> Option<String> {
+    if emoji["local"] == true {
+        return None;
+    }
+    let url = emoji["id"].as_str().or_else(|| emoji["url"].as_str())?;
+    reqwest::Url::parse(url).ok()?.host_str().map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn origin_totals_keep_local_actions_without_double_counting() {
+        let mut post = json!({"id":"https://example.com/notes/abc", "reposts": 2, "reposted": true, "likes": 4, "reactions": [
+            {"reaction":"👍","count":3,"selected":true},
+            {"reaction":":cat:","count":1,"selected":false,"emoji":{"id":"https://example.com/emoji/cat"}},
+            {"reaction":":cat:","count":1,"selected":false,"emoji":{"id":"https://elsewhere.example/emoji/cat"}}
+        ]});
+        let counts = misskey_counts(
+            &json!({
+                "id":"abc","user":{"host":null},"visibility":"public","renoteCount":8,
+                "reactions":{"👍":5,":cat@.:":2,":dog@.:":3,"❤️":4}
+            }),
+            "abc",
+            "https://example.com/notes/abc",
+        )
+        .unwrap();
+        merge(&mut post, &counts);
+        assert_eq!(post["reposts"], 8);
+        assert_eq!(post["reposted"], true);
+        assert_eq!(post["reactions"][0]["count"], 5);
+        assert_eq!(post["reactions"][0]["selected"], true);
+        assert_eq!(post["reactions"][1]["count"], 2);
+        assert_eq!(post["reactions"][2]["count"], 1);
+        assert_eq!(post["reactions"][3]["reaction"], ":dog:");
+        assert_eq!(post["reactions"][3]["can_react"], false);
+        assert_eq!(post["likes"], 15);
+    }
+
+    #[test]
+    fn mastodon_totals_require_the_original_public_status() {
+        let uri = "https://example.com/users/alice/statuses/123";
+        let url = reqwest::Url::parse(uri).unwrap();
+        assert_eq!(mastodon_status_id(&url), Some("123"));
+        let mut status = json!({
+            "id":"123","uri":uri,"visibility":"public","reblogs_count":7,"favourites_count":12
+        });
+        let counts = mastodon_counts(&status, "123", uri).unwrap();
+        assert_eq!(counts.reposts, Some(7));
+        assert_eq!(counts.likes, Some(12));
+        status["uri"] = json!("https://other.example/users/alice/statuses/123");
+        assert!(mastodon_counts(&status, "123", uri).is_none());
+    }
+
+    #[test]
+    fn misskey_mirrors_and_nonpublic_notes_do_not_supply_counts() {
+        let mut note = json!({"id":"abc","user":{"host":"mirror.example"},"visibility":"public","renoteCount":8});
+        let uri = "https://example.com/notes/abc";
+        assert!(misskey_counts(&note, "abc", uri).is_none());
+        note["user"]["host"] = Value::Null;
+        note["visibility"] = json!("followers");
+        assert!(misskey_counts(&note, "abc", uri).is_none());
+    }
+}
