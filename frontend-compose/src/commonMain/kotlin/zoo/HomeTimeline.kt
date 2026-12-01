@@ -6,6 +6,8 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 
+private const val MAX_NEW_NOTE_PAGE_REQUESTS = 3
+
 /** Owns the retained paging window; live refreshes wait for an outstanding older page. */
 @Stable
 class HomeTimeline(
@@ -70,6 +72,11 @@ class HomeTimeline(
     private var atTop = true
     private var checkedAt = 0L
     private var nextWindow by mutableStateOf<HomeTimelineWindow?>(null)
+    var loadingNewNotes by mutableStateOf(false)
+        private set
+    var newNotesError by mutableStateOf(false)
+        private set
+
     val newNoteCount: Int get() {
         val window = nextWindow ?: return 0
         val visible = posts.map(::key).toSet()
@@ -78,7 +85,9 @@ class HomeTimeline(
 
     private val repostIdentityUpdates = if (deferNewNotes) scope.launch {
         snapshotFlow {
-            app.activityPubActor != null && nextWindow?.posts.orEmpty().take(newNoteCount).any(::isOwnEntry)
+            val window = nextWindow
+            app.activityPubActor != null && window != null &&
+                window.posts.take(minOf(newNoteCount, window.liveHeadSize)).any(::isOwnEntry)
         }.collect { containsOwnPost -> if (containsOwnPost) showNewNotes() }
     } else null
 
@@ -104,6 +113,8 @@ class HomeTimeline(
         posts = window.posts
         hasMore = window.hasMore
         olderError = false
+        loadingNewNotes = false
+        newNotesError = false
         nextWindow = null
         save()
     }
@@ -118,18 +129,54 @@ class HomeTimeline(
         }
         if (!app.env.online) return
         val cursor = window.posts.lastOrNull()?.let(::key) ?: return
-        loadOlderPage(cursor) { page ->
-            if (nextWindow !== window) return@loadOlderPage
-            val head = (window.posts + page).distinctBy(::key)
-            val exhausted = page.size < 50 || head.size == window.posts.size
-            val joinsVisiblePosts = page.any { key(it) in visibleKeys }
-            val merged = if (joinsVisiblePosts && !exhausted) {
-                mergeHomeWindow(posts, head, emptyList(), emptyList(), atTop = true)
-            } else head
-            val canPage = !exhausted && (!joinsVisiblePosts || hasMore || merged.size == head.size)
-            nextWindow = HomeTimelineWindow(merged, canPage)
-            app.saveHomeTimelineWindow(timeline, merged)
-            if (joinsVisiblePosts || exhausted) applyNewNotes()
+        loadingNewNotes = true
+        newNotesError = false
+        loadOlderPage(cursor, onFailure = { newNotesError = true }) { firstPage ->
+            var page = firstPage
+            var pending = window
+            var requestedCursor = cursor
+            var attempts = 1
+            while (true) {
+                if (nextWindow !== pending) return@loadOlderPage
+                if (page.isEmpty()) {
+                    // A withdrawn repost is no longer a valid `before` cursor.
+                    val previous = pending.posts.dropLast(1).lastOrNull { !key(it).startsWith("repost:") }?.let(::key)
+                    if (requestedCursor.startsWith("repost:") && previous != null && attempts < MAX_NEW_NOTE_PAGE_REQUESTS) {
+                        requestedCursor = previous
+                        attempts++
+                        page = app.api.request(path(50, requestedCursor)).rows()
+                        continue
+                    }
+                    newNotesError = true
+                    return@loadOlderPage
+                }
+                val originalKeys = pending.posts.map(::key).toSet()
+                val added = page.filterNot { key(it) in originalKeys }
+                if (added.isEmpty()) {
+                    newNotesError = true
+                    return@loadOlderPage
+                }
+                val fallbackIndex = pending.posts.indexOfLast { key(it) == requestedCursor }
+                val retained = if (fallbackIndex >= 0) pending.posts.take(fallbackIndex + 1) else pending.posts
+                val head = (retained + page).distinctBy(::key)
+                val exhausted = page.size < 50
+                val joinsVisiblePosts = page.any { key(it) in visibleKeys }
+                val merged = if (joinsVisiblePosts && !exhausted) {
+                    mergeHomeWindow(posts, head, emptyList(), emptyList(), atTop = true)
+                } else head
+                val canPage = !exhausted && (!joinsVisiblePosts || hasMore || merged.size == head.size)
+                pending = pending.copy(posts = merged, hasMore = canPage, pendingLimit = pending.pendingLimit + added.size)
+                nextWindow = pending
+                app.saveHomeTimelineWindow(timeline, merged)
+                if (joinsVisiblePosts || exhausted) {
+                    applyNewNotes()
+                    return@loadOlderPage
+                }
+                if (attempts >= MAX_NEW_NOTE_PAGE_REQUESTS) return@loadOlderPage
+                requestedCursor = key(merged.last())
+                attempts++
+                page = app.api.request(path(50, requestedCursor)).rows()
+            }
         }
     }
 
@@ -207,6 +254,8 @@ class HomeTimeline(
         viewportError = false
         loading = true
         loadingOlder = false
+        loadingNewNotes = false
+        newNotesError = false
         olderError = false
         visibleIds = emptyList()
         atTop = true
@@ -239,6 +288,8 @@ class HomeTimeline(
         if (!retain) {
             olderJob?.cancel()
             loadingOlder = false
+            loadingNewNotes = false
+            newNotesError = false
         }
         if (!retain) olderError = false
         refreshing = !retain
@@ -292,14 +343,22 @@ class HomeTimeline(
                             val connectedHead = retainedHead?.let {
                                 mergeHomeWindow(it.posts, head, removed.toList(), checked, atTop = true)
                             } ?: head
-                            val window = mergeHomeWindow(previous, connectedHead, removed.toList(), checked, atTop = true)
+                            val mergedWindow = mergeHomeWindow(previous, connectedHead, removed.toList(), checked, atTop = true)
+                            val pendingLimit = retainedHead?.pendingLimit ?: 50
+                            val trimmed = mergedWindow.takeWhile { key(it) !in visibleKeys }.size > pendingLimit
+                            val window = if (trimmed) mergedWindow.take(pendingLimit) else mergedWindow
                             val sharedTail = window.lastOrNull()?.let(::key) == previous.lastOrNull()?.let(::key)
-                            nextWindow = HomeTimelineWindow(window, nextHasMore && (if (sharedTail) hasMore || showingSavedHead else retainedHead?.hasMore ?: true))
+                            val pendingHasMore = trimmed || nextHasMore &&
+                                (if (sharedTail) hasMore || showingSavedHead else retainedHead?.hasMore ?: true)
+                            nextWindow = HomeTimelineWindow(window, pendingHasMore, head.size, pendingLimit)
                             if (complete) hasMore = false
                             else if (showingSavedHead) hasMore = true
                         } else {
                             posts = merged
-                            if (fetchHead) nextWindow = null
+                            if (fetchHead) {
+                                nextWindow = null
+                                newNotesError = false
+                            }
                             if (fetchHead && (!retain || complete || posts.size <= 50 || showingSavedHead)) {
                                 hasMore = nextHasMore
                                 if (!hasMore) olderError = false
@@ -369,6 +428,8 @@ class HomeTimeline(
         olderJob = null
         loading = false
         loadingOlder = false
+        loadingNewNotes = false
+        newNotesError = false
         updating = false
         refreshing = false
         deferred = false
@@ -403,7 +464,7 @@ class HomeTimeline(
         }
     }
 
-    private fun loadOlderPage(cursor: String, onFailure: () -> Unit = {}, accept: (List<Row>) -> Unit) {
+    private fun loadOlderPage(cursor: String, onFailure: () -> Unit = {}, accept: suspend (List<Row>) -> Unit) {
         val version = generation
         loadingOlder = true
         olderJob = scope.launch {
@@ -417,6 +478,7 @@ class HomeTimeline(
             } finally {
                 if (version == generation) {
                     loadingOlder = false
+                    loadingNewNotes = false
                     if (deferred) refresh(true, deferredHead)
                 }
             }
