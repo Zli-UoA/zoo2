@@ -157,7 +157,10 @@ internal fun DocumentPreview(
     var pages by remember(source) { mutableStateOf<PdfPages?>(null) }
     var failed by remember(source) { mutableStateOf(false) }
     var attempt by remember(source) { mutableIntStateOf(0) }
+    // 閲覧位置（縦・拡大率・横）は文書ごとに持つ。裏に回ってビューアーを外しても、戻ったら読んでいた所から続ける。
     val list = remember(source) { androidx.compose.foundation.lazy.LazyListState() }
+    val zoom = remember(source) { DocumentZoom() }
+    val horizontal = remember(source) { androidx.compose.foundation.ScrollState(0) }
     DisposableEffect(source) { onDispose { pages?.close(); file?.delete() } }
     LaunchedEffect(source, attempt) {
         failed = false
@@ -167,8 +170,8 @@ internal fun DocumentPreview(
         try {
             // 取得済みのファイルがあれば（描画だけ失敗した）、同じファイルで開き直す。取得に失敗したときだけ取り直す。
             val downloaded = file ?: when (source) {
-                is DocumentSource.Signed -> downloadPreviewFile(session.attachmentLinks.get(source.attachmentId),
-                    DocumentPreviewFiles.directory(context.cacheDir), ".pdf", MaxDocumentBytes, ::isPdfHeader)
+                is DocumentSource.Signed -> downloadPdf(session.attachmentLinks.get(source.attachmentId),
+                    DocumentPreviewFiles.directory(context.cacheDir))
                 is DocumentSource.Decrypted -> {
                     require(isPdfHeader(source.bytes.copyOf(minOf(source.bytes.size, 8))))
                     val temporary = File.createTempFile("zoo-preview-", ".pdf", DocumentPreviewFiles.directory(context.cacheDir))
@@ -199,8 +202,9 @@ internal fun DocumentPreview(
         }
     }
     // 平文の PDF は取得が終わるまで共有できない（取得したファイルから写す）。復号した PDF は手元の内容から共有する。
-    // プレビューの接続条件（HTTPS・公開アドレス）を満たさず取得できなかったときは、接続条件を外して一時ファイルへ取り直して渡す
-    // （受信中も 64 MiB を超えたら止める。本体をヒープに読み込まない）。
+    // 取得に失敗したとき（通信の途中で切れたなど）は、共有のときにプレビューと同じ条件（HTTPS・公開アドレス・先頭が %PDF-）で
+    // 一時ファイルへ取り直して渡す。条件を満たさない接続先や、PDF でない応答（HTML のエラーページなど）は共有しない。
+    // 取得と検証は済んで描画だけ失敗した PDF（パスワード付きなど）は、手元のファイルをそのまま共有する。
     val downloaded = file
     val canShare = downloaded != null || source is DocumentSource.Decrypted || (failed && source is DocumentSource.Signed)
     val share: () -> Unit = {
@@ -210,8 +214,8 @@ internal fun DocumentPreview(
                     downloaded != null -> platform.shareFile(downloaded, source.name, "application/pdf")
                     source is DocumentSource.Decrypted -> platform.shareFile(source.bytes, source.name, "application/pdf")
                     source is DocumentSource.Signed -> {
-                        val fetched = downloadPreviewFile(session.attachmentLinks.get(source.attachmentId),
-                            DocumentPreviewFiles.directory(context.cacheDir), ".pdf", MaxDocumentBytes, accept = { true }, publicOnly = false)
+                        val fetched = downloadPdf(session.attachmentLinks.get(source.attachmentId),
+                            DocumentPreviewFiles.directory(context.cacheDir))
                         try { platform.shareFile(fetched, source.name, "application/pdf") } finally { fetched.delete() }
                     }
                 }
@@ -233,8 +237,12 @@ internal fun DocumentPreview(
         page = { index, width -> document?.let { runCatching { it.render(index, width).asImageBitmap() }.getOrNull() } },
         save = save, retry = { attempt++ }, dismiss = dismiss, share = share, canShare = canShare,
         // 復号が終わるまでは保存するものがないので、押せないようにする。
-        canSave = source !is DocumentSource.Decrypting, list = list,
+        canSave = source !is DocumentSource.Decrypting, list = list, zoom = zoom, horizontal = horizontal,
     )
 }
 
 private const val MaxDocumentBytes = 64L * 1024 * 1024
+
+/** 平文の PDF を取得する（プレビューと共有で共通）。HTTPS の公開アドレスだけに接続し、先頭が `%PDF-` のものだけを受け付ける。 */
+internal suspend fun downloadPdf(url: String, directory: File): File =
+    downloadPreviewFile(url, directory, ".pdf", MaxDocumentBytes, ::isPdfHeader)

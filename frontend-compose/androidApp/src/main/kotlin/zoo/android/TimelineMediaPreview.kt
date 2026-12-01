@@ -243,7 +243,7 @@ internal fun TimelineVideoPreview(
 
 private const val MaxVideoBytes = 64L * 1024 * 1024
 /**
- * プレビューの接続条件を外して、添付の本体をファイルへ取る（共有の代替経路。従来の `getBytes` と同じ接続先に届く）。
+ * 接続先の条件を外して取る（テストで手元の HTTP のサーバーから取るときだけ使う。アプリの経路は [previewVideoClient]）。
  * リダイレクトは [downloadPreviewFile] で 1 回ずつ確かめるので、ここでは追わない。
  */
 private val attachmentFileClient = OkHttpClient.Builder()
@@ -279,6 +279,7 @@ private fun isPublicVideoAddress(address: InetAddress): Boolean {
 /**
  * Download to an app-private bounded file so the platform player (or PDF renderer) never follows a remote redirect.
  * [accept] checks the first 12 bytes, so only the expected kind of file is opened.
+ * [publicOnly] = false skips the HTTPS / public-host check; only tests use it (against a local HTTP server).
  */
 internal suspend fun downloadPreviewFile(
     rawUrl: String, cacheDir: File, suffix: String, maxBytes: Long, accept: (ByteArray) -> Boolean,

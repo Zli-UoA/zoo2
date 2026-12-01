@@ -108,6 +108,33 @@ class IosParityLayoutSamplesTest {
         ui.runOnIdle { assertEquals(1f, zoom.scale) }
     }
 
+    /** 裏に回ってビューアーを外しても、呼び出し側が持つ拡大率と横の位置で、戻ったときに読んでいた所から続ける。 */
+    @Test
+    fun pdfZoomAndHorizontalPositionSurviveLeavingTheScreen() {
+        val zoom = DocumentZoom(2f)
+        val horizontal = androidx.compose.foundation.ScrollState(0)
+        var shown by mutableStateOf(true)
+        ui.setContent {
+            if (shown) DocumentViewer("release-notes.pdf", false, DocumentViewerState.Ready(3), ratio = { 1.414f },
+                page = { index, width -> fakePage(index, width).asImageBitmap() }, save = {}, retry = {}, dismiss = {},
+                zoom = zoom, horizontal = horizontal)
+        }
+        ui.waitForIdle()
+        ui.runOnIdle { horizontal.dispatchRawDelta(horizontal.maxValue / 2f) }
+        ui.waitForIdle()
+        val position = horizontal.value
+        assertTrue(position > 0)
+        ui.runOnIdle { shown = false }
+        ui.waitForIdle()
+        ui.runOnIdle { shown = true }
+        ui.waitForIdle()
+        ui.runOnIdle {
+            assertEquals(2f, zoom.scale)
+            assertEquals(position, horizontal.value)
+        }
+        capture("document-pdf-zoom-restored-light", dialog = true)
+    }
+
     @Test
     fun zoomRendersInStepsAndStaysWithinTheLimit() {
         assertEquals(1f, DocumentZoom.renderStep(1f))

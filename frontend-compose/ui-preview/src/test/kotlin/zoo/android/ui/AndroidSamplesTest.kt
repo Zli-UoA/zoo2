@@ -550,7 +550,7 @@ class AndroidSamplesTest {
                 from = listOf("haru", "yui"), inChannels = listOf("dev"), mine = true))),
             "search-error" to AndroidScreen.Search(SearchScreenState("議事録", "議事録", GlobalSearchType.All, error = true)),
             "channel-edit" to AndroidScreen.EditChannel("チャンネルを作成", "開発", "", "作成", true,
-                privateChannel = true, sensitive = false, encrypted = true),
+                creating = true, privateChannel = true, sensitive = false, encrypted = true),
             "channel-settings" to channelSettings,
             "channel-members" to AndroidScreen.Directory("メンバー", "", listOf(
                 SelectionItem("haru", "はる", isUserName = true),
