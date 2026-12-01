@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
 const WAIT_BUDGET: Duration = Duration::from_millis(1500);
 const TTL: Duration = Duration::from_secs(300);
@@ -41,6 +41,15 @@ impl Cache {
         id: &str,
         fetch: impl Future<Output = Option<Option<Counts>>> + Send + 'static,
     ) -> (Option<Arc<Counts>>, Option<ResultReceiver>) {
+        self.lookup_with_permit(id, fetch, None)
+    }
+
+    fn lookup_with_permit(
+        &self,
+        id: &str,
+        fetch: impl Future<Output = Option<Option<Counts>>> + Send + 'static,
+        permit: Option<SemaphorePermit<'static>>,
+    ) -> (Option<Arc<Counts>>, Option<ResultReceiver>) {
         let mut entries = self.0.lock().expect("remote counts cache");
         let now = Instant::now();
         if let Some(entry) = entries.get(id)
@@ -49,7 +58,7 @@ impl Cache {
             return (entry.counts.clone(), entry.pending.clone());
         }
         let stale = entries.get(id).and_then(|entry| entry.counts.clone());
-        let Ok(permit) = REQUESTS.try_acquire() else {
+        let Some(permit) = permit.or_else(|| REQUESTS.try_acquire().ok()) else {
             return (stale, None);
         };
         if !entries.contains_key(id)
@@ -90,6 +99,35 @@ impl Cache {
             }
         });
         (stale, Some(receiver))
+    }
+}
+
+// An explicit picker request can hydrate a note skipped by Home's nonblocking
+// budget. Publishing still commits the descriptors before they can be selected.
+pub(super) async fn ensure_reaction_options(state: &AppState, id: &str, author: &str) {
+    if !same_origin(id, author) {
+        return;
+    }
+    let fetch = || {
+        let mut db = state.db.clone();
+        let id = id.to_owned();
+        let author = author.to_owned();
+        async move { fetch_and_register(&mut db, &id, &author).await }
+    };
+    let (cached, mut pending) = state.remote_counts.lookup(id, fetch());
+    if cached.is_some() {
+        return;
+    }
+    if pending.is_none()
+        && let Ok(Ok(permit)) = tokio::time::timeout(WAIT_BUDGET, REQUESTS.acquire()).await
+    {
+        pending = state
+            .remote_counts
+            .lookup_with_permit(id, fetch(), Some(permit))
+            .1;
+    }
+    if let Some(mut pending) = pending {
+        let _ = tokio::time::timeout(Duration::from_secs(12), pending.changed()).await;
     }
 }
 

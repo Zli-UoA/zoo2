@@ -618,11 +618,34 @@ async fn options(
     user: AuthUser,
     Query(input): Query<Options>,
 ) -> Result<Json<Value>, AppError> {
-    interactions::target(&state, &user, &input.post_id).await?;
+    let target = interactions::target(&state, &user, &input.post_id).await?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
+    if target["remote"] == true
+        && target["visibility"] == "public"
+        && query(
+            &mut tx,
+            "SELECT '{}'::text FROM apub_post_reaction_emojis WHERE post_id=$1",
+            &[&input.post_id],
+        )
+        .await?
+        .is_empty()
+    {
+        drop(tx);
+        super::remote_counts::ensure_reaction_options(
+            &state,
+            &input.post_id,
+            string(&target, "author")?,
+        )
+        .await;
+        tx = db.transaction().await?;
+    }
     let mut values = workspace_options(&mut tx).await?;
     let received = received_options(&mut tx, &input.post_id).await?;
+    if !received.is_empty() {
+        register_images(&mut tx, &received).await?;
+    }
+    tx.commit().await?;
     for descriptor in received {
         if !values
             .iter()

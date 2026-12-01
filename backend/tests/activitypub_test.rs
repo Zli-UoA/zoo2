@@ -1398,6 +1398,29 @@ async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
     .bind(emojis.to_string())
     .exec(&mut f.db)
     .await?;
+    let encoded = percent_encoding::utf8_percent_encode(&post, percent_encoding::NON_ALPHANUMERIC);
+    let (_, options) = request(
+        &f.app,
+        "GET",
+        Some(&f.user),
+        &format!("/api/activitypub/reaction-options?post_id={encoded}"),
+        None,
+    )
+    .await?;
+    assert!(
+        options["emojis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|emoji| emoji["name"] == name)
+    );
+    let proxied = value(
+        &mut f.db,
+        "SELECT to_json(url)::text FROM apub_emoji_images WHERE id=$1",
+        &[&image_id],
+    )
+    .await?;
+    assert_eq!(proxied, "https://cdn.remote.example/party.png");
     let selection = json!({"post_id":post,"reaction":name,"emoji_id":image_id});
     assert_eq!(
         request(
