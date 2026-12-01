@@ -106,14 +106,25 @@ struct MfmTests {
         #expect(document.nodes.first?.children.first { $0.kind == .link }?.argument == url)
     }
 
-    @Test("URLの連続下線・拡張子・後続パスを斜体の終端と区別する", arguments: [
+    @Test("URLの連続下線・拡張子・後続パスを装飾の終端と区別する", arguments: [
         "https://example.com/pkg/__init__.py", "https://example.com/a_/b", "https://example.com/a_?q=b"
-    ])
-    func decoratedURLPath(_ url: String) {
-        let document = MfmDocument("_参照 " + url + " を確認_")
-        #expect(document.nodes.first?.kind == .italic)
+    ], [("_", MfmNode.Kind.italic), ("__", .bold), ("~~", .strike)])
+    func decoratedURLPath(_ url: String, _ format: (String, MfmNode.Kind)) {
+        let document = MfmDocument(format.0 + "参照 " + url + " を確認" + format.0)
+        #expect(document.nodes.first?.kind == format.1)
         #expect(document.nodes.first?.children.first { $0.kind == .link }?.argument == url)
         #expect(document.nodes.first?.children.last?.value == " を確認")
+    }
+
+    @Test("URLを囲む装飾の後ろの句読記号をリンク先に含めない", arguments: [
+        ": 廃止済み", "! 終了", "? 確認", ". 完了", ", 次"
+    ], [("_", MfmNode.Kind.italic), ("__", .bold), ("~~", .strike)])
+    func punctuationAfterDecoratedURL(_ suffix: String, _ format: (String, MfmNode.Kind)) {
+        let url = "https://example.com/v1"
+        let document = MfmDocument(format.0 + "旧URL " + url + format.0 + suffix)
+        #expect(document.nodes.first?.kind == format.1)
+        #expect(document.nodes.first?.children.first { $0.kind == .link }?.argument == url)
+        #expect(document.nodes.last?.value == suffix)
     }
 
     @Test("スキームのないURL内の下線を外側の斜体終端にせず、MFMの原文を保つ")

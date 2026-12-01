@@ -338,7 +338,7 @@ private final class MfmScanner {
         while cursor + length <= at && step() {
             if has(close, at: cursor, end: at) {
                 let next = cursor + length
-                let trailingPunctuation = units[next..<at].allSatisfy { "!?.,".utf16.contains($0) }
+                let trailingPunctuation = units[next..<at].allSatisfy { "!?.,:".utf16.contains($0) }
                 if trailingPunctuation { return cursor }
             }
             cursor += 1
