@@ -165,6 +165,7 @@ internal fun RepostAttribution(actor: String, avatar: String?, colors: AndroidCo
 internal fun TimelineQuoteCard(
     quote: TimelineQuote, colors: AndroidColors, open: () -> Unit, openMedia: (TimelineMedia) -> Unit,
     openProfile: (() -> Unit)? = null,
+    readOnly: Boolean = false,
 ) {
     var showOriginal by remember(quote.uri, quote.remotePostAvailable) { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
@@ -174,12 +175,14 @@ internal fun TimelineQuoteCard(
             Text(androidLabel("home.embeddedPostUnavailable", "この投稿は表示できません"), color = colors.secondary)
             return@Column
         }
-        val quoteLink = Modifier.heightIn(min = AndroidControlSize.target)
-            .clickable(role = Role.Button) { if (quote.remotePostAvailable) showOriginal = true else open() }
+        val quoteFrame = Modifier.heightIn(min = AndroidControlSize.target)
+        val quoteLink = if (readOnly) quoteFrame else quoteFrame.clickable(role = Role.Button) {
+            if (quote.remotePostAvailable) showOriginal = true else open()
+        }
         Column(Modifier.fillMaxWidth().then(quoteLink), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val nameWidth = if (quote.handle == null) maxWidth else maxWidth * .46f
-                val profileAction = if (openProfile == null) Modifier else Modifier
+                val profileAction = if (readOnly || openProfile == null) Modifier else Modifier
                     .clickable(role = Role.Button, onClick = openProfile)
                     .semantics { contentDescription = "「${quote.author}」のプロフィールを開く" }
                 Row(Modifier.fillMaxWidth().then(profileAction).heightIn(min = 28.dp),
@@ -199,9 +202,9 @@ internal fun TimelineQuoteCard(
                     }
                 }
             }
-            if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, mentionColors = colors, maxLines = 4)
+            if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, links = !readOnly, mentionColors = colors, maxLines = 4)
         }
-        TimelineMediaGroup(quote.media, colors, apub = true, open = openMedia)
+        TimelineMediaGroup(quote.media, colors, apub = true, open = openMedia.takeUnless { readOnly })
     }
     if (showOriginal) {
         AlertDialog(
@@ -263,14 +266,19 @@ internal fun TimelineMediaGroup(
 @Composable
 private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, open: ((TimelineMedia) -> Unit)?) {
     val single = images.singleOrNull()
-    val ratio = if (single == null) 16f / 9f
-        else single.aspect.coerceIn(3f / 4f, 16f / 9f)
+    val cachedImage = LocalCachedTimelineImage.current
+    val knownRatio = remember(single, cachedImage) {
+        single?.imageAspectRatio ?: single?.takeUnless { it.sensitive }?.let { media ->
+            (media.localImage ?: cachedImage(media))?.let { it.width.toFloat() / it.height }
+        }
+    }
+    val ratio = if (single == null) 16f / 9f else (knownRatio ?: single.aspect).coerceIn(3f / 4f, 16f / 9f)
     val gap = 2.dp
     Box(Modifier.padding(top = 6.dp).fillMaxWidth().aspectRatio(ratio)
         .clip(RoundedCornerShape(8.dp)).testTag("apub-image-grid")) {
         if (single != null) {
             MediaFrame(single, colors, Modifier.matchParentSize(),
-                contentScale = if (single.sensitive && single.imageAspectRatio == null) ContentScale.Fit else ContentScale.Crop,
+                contentScale = if (knownRatio == null) ContentScale.Fit else ContentScale.Crop,
                 open = open?.let { { it(single) } })
         } else {
             Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {

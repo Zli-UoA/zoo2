@@ -32,6 +32,7 @@ import zoo.Row
 import zoo.SavedHome
 import zoo.nested
 import zoo.text
+import zoo.flag
 import zoo.android.ui.*
 
 @Composable
@@ -224,7 +225,11 @@ internal fun SignInRoute(
                         startupHome?.posts.orEmpty().map { row ->
                             val entry = mapper.entry(row, cachedChannels?.users.orEmpty())
                             val fallbacks = startupPostMedia(account.server, row).associateBy(TimelineMedia::key)
-                            entry.copy(media = entry.media.map { media -> fallbacks[media.key] ?: media })
+                            val media = entry.media.map { fallbacks[it.key] ?: it }
+                            val represented = media.map(TimelineMedia::key).toSet()
+                            entry.copy(media = media + fallbacks.values.filter {
+                                it.key.startsWith("saved-media:") && it.key !in represented
+                            })
                         }.distinctBy(TimelineItem::entryKey)
                     }
                 }
@@ -325,7 +330,7 @@ internal fun startupPostMedia(base: String, entry: Row): List<TimelineMedia> {
     val images = post.array("media").rows().mapIndexed { position, row ->
         val original = timelinePostMedia(base, row) ?: TimelineMedia(
             "saved-media:$position", row.text("name").ifBlank { "画像" }, TimelineMediaKind.Image,
-            description = row.text("description").ifBlank { null },
+            sensitive = row.flag("is_sensitive"), description = row.text("description").ifBlank { null },
         )
         val attachmentId = row.text("url").takeIf { it.startsWith("/api/home/images/") }?.substringAfterLast('/')
         val direct = remaining.indexOfFirst { attachmentId != null && it.attachmentId == attachmentId }
