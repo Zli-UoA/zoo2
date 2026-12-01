@@ -1134,6 +1134,7 @@ internal class ConnectedScreenState(
             AndroidUiAction.RetryProfileViewport -> refreshActiveProfile(includeHead = false)
             AndroidUiAction.RetryProfileAccount -> profileAccountRetry++
             AndroidUiAction.ShowNewNotes -> home.showNewNotes()
+            AndroidUiAction.ScrollToNewNotes -> home.scrollToNewNotes()
             AndroidUiAction.RetryTimeline -> if (home.olderError) home.older()
                 else home.refresh(retain = home.posts.isNotEmpty())
             is AndroidUiAction.OpenProfile -> openProfile(action.author)

@@ -321,6 +321,46 @@ class HomeRefreshStateTest {
     }
 
     @Test
+    fun scrollingToNewNotesConnectsMissingPagesBeforeReplacingTheVisibleWindow() = runTest {
+        fun rows(start: Int, end: Int) = (start downTo end).map { obj("id" to it.toString()) }
+        val visible = rows(100, 51)
+        val head = rows(200, 151)
+        val missing = rows(150, 101)
+        val cursors = mutableListOf<String>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val cursor = request.url.parameters["before"].orEmpty()
+                    cursors += cursor
+                    val page = when (cursor) {
+                        "151" -> missing
+                        "101" -> visible
+                        else -> head
+                    }
+                    respond(JsonArray(page).toString())
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", visible), deferNewNotes = true)
+        try {
+            feed.refresh(retain = true)
+            feed.awaitUpdate()
+            feed.scrollToNewNotes()
+            runCurrent()
+            assertEquals(visible, feed.posts)
+            assertEquals(100, feed.newNoteCount)
+            feed.scrollToNewNotes()
+            runCurrent()
+            assertEquals(head + missing + visible, feed.posts)
+            assertEquals(0, feed.newNoteCount)
+            assertEquals(listOf("", "151", "101"), cursors)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
     fun earlierPagesDoNotJoinADisjointNewHead() = runTest {
         fun rows(start: Int, end: Int) = (start downTo end).map { obj("id" to it.toString()) }
         val cached = rows(100, 51)

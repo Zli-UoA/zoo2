@@ -124,6 +124,22 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun scrollingPastTheHomeTopRevealsNewNotesWithoutTheButton() {
+        val posts = List(20) { index -> TimelineItem("old-$index", "みずき", "投稿 $index", "") }
+        var events = 0
+        ui.setContent {
+            AndroidShell(null, false, {}) { colors ->
+                HomePage(AndroidScreen.Home(posts, "home", newNoteCount = 2), colors,
+                    dispatch = { if (it == AndroidUiAction.ScrollToNewNotes) events++ })
+            }
+        }
+        ui.onNodeWithText("新しい投稿を見る（2件）").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(0, events) }
+        ui.onRoot().performTouchInput { swipeDown(startY = height * .35f, endY = height * .75f) }
+        ui.runOnIdle { assertEquals(1, events) }
+    }
+
+    @Test
     fun newNotesButtonLeavesTheHomeScrollPositionUntilPressed() {
         val posts = List(20) { index -> TimelineItem("post-$index", "みずき", "投稿 $index", "") }
         val scroll = LazyListState()

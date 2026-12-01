@@ -66,6 +66,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
@@ -280,6 +283,7 @@ internal sealed interface AndroidUiAction {
     data object RetryProfileViewport : AndroidUiAction
     data object RetryProfileAccount : AndroidUiAction
     data object ShowNewNotes : AndroidUiAction
+    data object ScrollToNewNotes : AndroidUiAction
     data object RetryTimeline : AndroidUiAction
     data class OpenProfile(val author: zoo.Row) : AndroidUiAction
     data class ReplyToPost(val id: String) : AndroidUiAction
@@ -617,6 +621,28 @@ internal fun HomePage(
     scroll: LazyListState = rememberLazyListState(),
     headerState: CollapsingHeaderState? = null,
 ) {
+    val canScrollToNewNotes by rememberUpdatedState(!readOnly && screen.newNoteCount > 0)
+    val currentDispatch by rememberUpdatedState(dispatch)
+    var requestedNewNotes by remember(scroll, screen.timeline) { mutableStateOf(false) }
+    LaunchedEffect(scroll, screen.timeline) {
+        snapshotFlow { scroll.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) requestedNewNotes = false
+        }
+    }
+    val newerScroll = remember(scroll, screen.timeline) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && consumed.y + available.y > 0f &&
+                    !scroll.canScrollBackward && canScrollToNewNotes && !requestedNewNotes
+                ) {
+                    requestedNewNotes = true
+                    currentDispatch(AndroidUiAction.ScrollToNewNotes)
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    val showError = screen.posts.isNotEmpty() && screen.loadFailed && screen.online
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
         Column(Modifier.background(colors.background)) {
             PageHeader(androidLabel("home.title", "ホーム"), colors) {
@@ -630,7 +656,7 @@ internal fun HomePage(
             }
         }
     }) { headerHeight, headerVisible ->
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().nestedScroll(newerScroll)) {
             Timeline(
                 screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true,
                 topContentPadding = headerHeight,
@@ -638,14 +664,14 @@ internal fun HomePage(
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
                 readOnly = readOnly,
                 scroll = if (screen.posts.isEmpty()) rememberLazyListState() else scroll,
-                header = {
+                header = if (sessionActions == null && !showError) null else ({
                     Column {
                         sessionActions?.invoke()
-                        if (screen.posts.isNotEmpty() && screen.loadFailed && screen.online) {
+                        if (showError) {
                             TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
                         }
                     }
-                },
+                }),
             )
             if (screen.newNoteCount > 0) {
                 Box(Modifier.align(Alignment.TopCenter).padding(top = if (headerVisible) headerHeight else 0.dp)) {
