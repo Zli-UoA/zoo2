@@ -246,10 +246,21 @@ class HomeRefreshStateTest {
         val repost = obj("post" to obj("id" to "saved", "user_id" to "alice", "reposter_actor" to "local:bob"),
             "display" to obj("entry_id" to "repost:another"))
         val mine = obj("post" to obj("id" to "other", "user_id" to "bob",
-            "reposter_actor" to "https://zoo.test/api/activitypub/users/alice"),
+            "reposter_actor" to "https://public.example/api/activitypub/users/alice"),
             "display" to obj("entry_id" to "repost:mine"))
         var head = listOf(repost, saved)
-        val http = HttpClient(MockEngine { respond(JsonArray(head).toString()) })
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    when (request.url.encodedPath) {
+                        "/api/activitypub/status" -> respond("""{"enabled":true,"actor":"https://public.example/api/activitypub/users/alice"}""")
+                        "/api/home" -> respond(JsonArray(head).toString())
+                        else -> respond("{}", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
             TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
         val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", listOf(saved)), deferNewNotes = true)
@@ -260,6 +271,8 @@ class HomeRefreshStateTest {
             assertEquals(1, feed.newNoteCount)
 
             head = listOf(mine, repost, saved)
+            app.start()
+            runCurrent()
             feed.refresh(retain = true)
             feed.awaitUpdate()
             assertEquals(head, feed.posts)

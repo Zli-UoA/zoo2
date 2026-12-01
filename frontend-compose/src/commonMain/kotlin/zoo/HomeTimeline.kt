@@ -230,7 +230,7 @@ class HomeTimeline(
                             val reposter = post.text("reposter_actor")
                             when {
                                 reposter.isNotBlank() -> reposter == "local:${app.config.userId}" ||
-                                    reposter == endpoint(app.config.apiBaseUrl, "/api/activitypub/users/${app.config.userId.encodeURLParameter()}")
+                                    reposter == app.activityPubActor
                                 key(row).startsWith("repost:") -> false
                                 else -> post.text("user_id") == app.config.userId
                             }
