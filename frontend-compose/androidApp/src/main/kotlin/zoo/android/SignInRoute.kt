@@ -57,10 +57,16 @@ internal fun SignInRoute(
 ) {
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("connection", Context.MODE_PRIVATE) }
-    var server by rememberSaveable { mutableStateOf(preferences.getString("base", "https://zli.chat").orEmpty()) }
-    var issuer by rememberSaveable { mutableStateOf(preferences.getString("issuer", "https://account.zli.works/api/auth").orEmpty()) }
-    var client by rememberSaveable { mutableStateOf(preferences.getString("client", "").orEmpty()) }
-    var resource by rememberSaveable { mutableStateOf(preferences.getString("resource", "https://zli.chat/api").orEmpty()) }
+    val default = LoginConnection.Default
+    var server by rememberSaveable { mutableStateOf(preferences.getString("base", default.base).orEmpty()) }
+    var issuer by rememberSaveable { mutableStateOf(preferences.getString("issuer", default.issuer).orEmpty()) }
+    var resource by rememberSaveable { mutableStateOf(preferences.getString("resource", default.resource).orEmpty()) }
+    var client by rememberSaveable {
+        val storedClient = preferences.getString("client", "").orEmpty()
+        val usesDefaultConnection = server.trim().trimEnd('/') == default.base &&
+            issuer.trim().trimEnd('/') == default.issuer && resource.trim() == default.resource
+        mutableStateOf(storedClient.ifBlank { default.client.takeIf { usesDefaultConnection }.orEmpty() })
+    }
     var editing by rememberSaveable { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var signInError by rememberSaveable { mutableStateOf("") }
