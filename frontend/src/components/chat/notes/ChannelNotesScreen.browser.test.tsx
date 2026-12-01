@@ -3164,6 +3164,8 @@ it("clears the selection and pending detail fetch when delete returns 404", asyn
     await waitFor(() => expect(detailCalls()).toHaveLength(2));
     const staleDetail = detailCalls()[1]!;
 
+    // タブ復帰による一覧取得を DELETE 後の再取得と区別する。
+    await waitFor(() => expect(activeLists).toBeGreaterThanOrEqual(2));
     await userEvent.click(screen.getByRole("button", { name: "削除" }));
     await userEvent.click(
       within(await screen.findByRole("alertdialog")).getByRole("button", { name: "削除" }),
