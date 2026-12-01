@@ -116,21 +116,26 @@ fun proxyImageUrl(endpoint: String, image: String): String? {
 
 data class PreviewPlayer(val url: String, val width: Int?, val height: Int?)
 
-private val youtubePlayerPath = Regex("/embed/[A-Za-z0-9_-]{11}/?")
-private val vimeoPlayerPath = Regex("/video/[0-9]{1,20}/?")
+enum class PreviewPlayerProvider(internal val path: Regex) {
+    YouTube(Regex("/embed/[A-Za-z0-9_-]{11}/?")),
+    Vimeo(Regex("/video/[0-9]{1,20}/?")),
+}
 
-fun trustedPlayerUrl(raw: String): String? {
+data class TrustedPreviewPlayerUrl(val url: String, val provider: PreviewPlayerProvider)
+
+fun trustedPlayerUrl(raw: String): TrustedPreviewPlayerUrl? {
     val url = publicUrl(raw)?.takeIf { it.protocol == URLProtocol.HTTPS && it.port == 443 } ?: return null
-    val path = when (url.host.lowercase()) {
-        "www.youtube.com", "www.youtube-nocookie.com" -> youtubePlayerPath
-        "player.vimeo.com" -> vimeoPlayerPath
+    val provider = when (url.host.lowercase()) {
+        "www.youtube.com", "www.youtube-nocookie.com" -> PreviewPlayerProvider.YouTube
+        "player.vimeo.com" -> PreviewPlayerProvider.Vimeo
         else -> return null
     }
-    return url.toString().takeIf { path.matches(url.encodedPath) }
+    if (!provider.path.matches(url.encodedPath)) return null
+    return TrustedPreviewPlayerUrl(url.toString(), provider)
 }
 
 private fun Row.previewPlayer(): PreviewPlayer? {
-    val url = trustedPlayerUrl(text("url")) ?: return null
+    val url = trustedPlayerUrl(text("url"))?.url ?: return null
     fun dimension(key: String) = text(key).toIntOrNull()?.takeIf { it in 1..4096 }
     return PreviewPlayer(url, dimension("width"), dimension("height"))
 }

@@ -124,7 +124,7 @@ class TweetPreviewUiTest {
     @Test
     fun summalyPlayerUsesTheSamePreviewAndRejectsUntrustedPlayers() {
         val url = "https://www.youtube.com/watch?v=NMIEAhH_fTU"
-        val player = "https://www.youtube.com/embed/NMIEAhH_fTU"
+        val player = "https://www.youtube.com/embed/NMIEAhH_fTU?a=|"
         val untrusted = "https://example.org/article"
         ui.setContent {
             val colors = AndroidColors(dark = false)
@@ -154,9 +154,9 @@ class TweetPreviewUiTest {
     }
 
     @Test
-    fun usesVimeoSdkForAnUppercaseHost() {
+    fun usesVimeoSdkForAnUppercaseHostWithAFragment() {
         val url = "https://vimeo.com/76979871"
-        val player = "https://PLAYER.VIMEO.COM/video/76979871"
+        val player = "https://PLAYER.VIMEO.COM/video/76979871#part 1"
         ui.setContent {
             TimelineLinkPreview(url, EntryCard("Vimeo", "", url, summaly = true,
                 player = PreviewPlayer(player, 1280, 720)), AndroidColors(dark = false)) {}

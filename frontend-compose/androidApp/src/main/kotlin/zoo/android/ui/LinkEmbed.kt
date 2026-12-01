@@ -40,6 +40,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import java.net.URI
 import kotlinx.coroutines.delay
 import zoo.PreviewPlayer
+import zoo.PreviewPlayerProvider
 import zoo.publicUrlString
 import zoo.trustedPlayerUrl
 
@@ -60,9 +61,7 @@ internal fun tweetId(url: String): String? {
 
 private sealed interface EmbedSource {
     data class Tweet(val id: String) : EmbedSource
-    data class Player(val data: PreviewPlayer) : EmbedSource {
-        val isVimeo: Boolean = URI(data.url).host.equals("player.vimeo.com", ignoreCase = true)
-    }
+    data class Player(val data: PreviewPlayer, val provider: PreviewPlayerProvider) : EmbedSource
 }
 
 @Composable
@@ -74,7 +73,7 @@ internal fun TimelineLinkPreview(
 ) {
     val source = remember(url, card?.player) {
         card?.player?.let { player ->
-            trustedPlayerUrl(player.url)?.let { EmbedSource.Player(player.copy(url = it)) }
+            trustedPlayerUrl(player.url)?.let { EmbedSource.Player(player.copy(url = it.url), it.provider) }
         } ?: url?.let(::tweetId)?.let { EmbedSource.Tweet(it) }
     }
     if (source == null) {
@@ -186,7 +185,8 @@ private fun LinkEmbed(
 
                         private fun isPlayerDocument(request: WebResourceRequest): Boolean =
                             source is EmbedSource.Player &&
-                                trustedPlayerUrl(request.url.toString())?.substringBefore('?') == source.data.url.substringBefore('?')
+                                trustedPlayerUrl(request.url.toString())?.url?.substringBefore('?')?.substringBefore('#') ==
+                                    source.data.url.substringBefore('?').substringBefore('#')
 
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                             if (!request.isForMainFrame && request.url.scheme == "https" &&
@@ -206,10 +206,10 @@ private fun LinkEmbed(
                     }
                     val html = when (source) {
                         is EmbedSource.Tweet -> tweetHtml(source.id, dark)
-                        is EmbedSource.Player -> playerHtml(source.data, source.isVimeo)
+                        is EmbedSource.Player -> playerHtml(source.data, source.provider)
                     }
                     // YouTube identifies Android clients with an HTTPS referrer using the installed app ID.
-                    val baseUrl = if (source is EmbedSource.Player && !source.isVimeo)
+                    val baseUrl = if (source is EmbedSource.Player && source.provider == PreviewPlayerProvider.YouTube)
                         "https://${context.packageName.lowercase()}/"
                     else "https://link-embed.invalid/"
                     loadDataWithBaseURL(baseUrl, html, "text/html", "UTF-8", null)
@@ -270,7 +270,8 @@ private fun tweetHtml(id: String, dark: Boolean) = """
 """.trimIndent()
 
 
-private fun playerHtml(player: PreviewPlayer, vimeo: Boolean): String {
+private fun playerHtml(player: PreviewPlayer, provider: PreviewPlayerProvider): String {
+    val vimeo = provider == PreviewPlayerProvider.Vimeo
     val width = player.width ?: 16
     val height = player.height ?: 9
     val ratio = if (player.width != null && player.height != null)
