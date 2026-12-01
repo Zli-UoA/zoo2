@@ -130,15 +130,20 @@ pub(crate) async fn decorate(state: &AppState, rows: &mut [Value]) {
         .and_then(|url| reqwest::Url::parse(&url).ok());
     let local_host = local_origin.as_ref().and_then(reqwest::Url::host_str);
     for row in rows {
-        if row["remote"] != true || row["visibility"] != "public" {
-            continue;
-        }
-        if let Some((stale, flight)) = row["id"].as_str().and_then(|id| lookups.get(id)) {
+        if row["remote"] == true
+            && row["visibility"] == "public"
+            && let Some((stale, flight)) = row["id"].as_str().and_then(|id| lookups.get(id))
+        {
             let counts = flight
                 .as_ref()
                 .map_or_else(|| stale.clone(), |flight| flight.borrow().clone());
             if let Some(counts) = counts {
                 merge(row, &counts, local_host);
+            }
+        }
+        if let Some(reactions) = row.get_mut("reactions").and_then(Value::as_array_mut) {
+            for group in reactions.iter_mut().filter_map(Value::as_object_mut) {
+                group.remove("local_actor");
             }
         }
     }
@@ -405,6 +410,16 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
         };
         let image = counts.reaction_emojis.get(key);
         let image_id = image.and_then(|emoji| emoji["image_id"].as_str());
+        let matching_local_reaction = custom && host.is_some() && host == local_host;
+        let is_local_candidate =
+            |group: &Value| group["reaction"] == name && group["local_actor"] == true;
+        let unique_local_candidate = matching_local_reaction
+            && reactions[..existing_groups]
+                .iter()
+                .filter(|group| is_local_candidate(group))
+                .take(2)
+                .count()
+                == 1;
         let matching_group = reactions[..existing_groups]
             .iter()
             .enumerate()
@@ -416,14 +431,29 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
                     return Some((index, 0));
                 }
                 let emoji = &group["emoji"];
-                if let Some(authority) = emoji_authority(emoji, local_host) {
-                    return (host == Some(authority.as_str())).then_some((index, 0));
+                let authority = emoji_authority(emoji, local_host);
+                if authority
+                    .as_deref()
+                    .is_some_and(|authority| host == Some(authority))
+                {
+                    return Some((index, 0));
                 }
-                if image_id.is_some_and(|id| emoji["image_id"] == id) {
+                let same_image = image_id.is_some_and(|id| emoji["image_id"] == id);
+                if matching_local_reaction && is_local_candidate(group) {
+                    return if same_image {
+                        Some((index, 1))
+                    } else {
+                        unique_local_candidate.then_some((index, 2))
+                    };
+                }
+                if authority.is_some() {
+                    return None;
+                }
+                if same_image {
                     return Some((index, 1));
                 }
                 let image_host = emoji["url"].as_str().and_then(url_host);
-                (host.is_some() && image_host.as_deref() == host).then_some((index, 2))
+                (host.is_some() && image_host.as_deref() == host).then_some((index, 3))
             })
             .min_by_key(|(_, rank)| *rank);
         if let Some((index, _)) = matching_group {
@@ -614,6 +644,24 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0]["count"], 3);
         assert_eq!(groups[0]["selected"], true);
+    }
+
+    #[test]
+    fn zoo_reactions_using_received_emoji_match_the_zoo_origin() {
+        let counts = misskey_counts(&json!({
+            "reactions":{":cat@zoo.example:":3},
+            "reactionEmojis":{"cat@zoo.example":"https://cdn.example.com/cat.png"}
+        }));
+        let mut post = json!({
+            "id":"https://example.com/notes/abc",
+            "reactions":[{"reaction":":cat:","emoji":{"id":"https://example.com/emojis/cat"},
+                "local_actor":true,"count":1,"selected":false}]
+        });
+        merge(&mut post, &counts, Some("zoo.example"));
+        let groups = post["reactions"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["count"], 3);
+        assert_eq!(groups[0]["selected"], false);
     }
 
     #[test]
