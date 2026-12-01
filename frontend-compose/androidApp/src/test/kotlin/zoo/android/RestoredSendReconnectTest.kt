@@ -280,7 +280,8 @@ class RestoredSendReconnectTest {
             authFails = false
             assertRestorable("/auth run")
 
-            platform.commitPendingSend = { false }
+            // SharedPreferences は端末への書き込みに失敗しても、メモリ上の値は書き換える。
+            platform.commitPendingSend = { it.apply(); false }
             send(state, "/unsaved run")
             runCurrent()
             assertRestorable("/unsaved run")

@@ -1900,8 +1900,11 @@ internal class ConnectedScreenState(
                         // 印を端末に書けなければ要求を始めない（送れなかった失敗として、本文を戻せる）。
                         onCommandRequest = {
                             if (persisted && !memoryOnlyDraft(key) &&
-                                !platform.writePendingSend(id, JsonObject(pendingRecord + ("command" to JsonPrimitive(true))), durable = true))
+                                !platform.writePendingSend(id, JsonObject(pendingRecord + ("command" to JsonPrimitive(true))), durable = true)) {
+                                // 書き込みに失敗しても、メモリ上の値には印が入っている。印のない記録に戻してから、要求を始めずに終える。
+                                unmarkCommand()
                                 throw IllegalStateException("Pending command could not be saved")
+                            }
                             commandRequested = true
                         },
                         // サーバーが実行する前に断った（4xx）。印を外し、送れなかった送信として本文を戻せるようにする。
