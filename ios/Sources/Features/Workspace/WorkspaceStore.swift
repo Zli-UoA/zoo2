@@ -647,6 +647,15 @@ final class WorkspaceStore {
         emojiPresentation(for: key, message: message)?.label ?? key
     }
 
+    func knownEmojiCodes(in message: Message) -> Set<String> {
+        Set(MessageContent.emojiCandidates(in: message.content).filter { code in
+            guard ReactionEmoji.kitchenReaction(from: code) == nil else { return false }
+            if emoji(for: code) != nil || emojiImageURL(for: code, message: message) != nil { return true }
+            guard code.hasPrefix(":@"), code.hasSuffix(":") else { return false }
+            return emojiAccount(named: String(code.dropFirst(2).dropLast())) != nil
+        })
+    }
+
     private func emojiPresentation(for key: String, message: Message?) -> (url: URL, label: String)? {
         guard key.hasPrefix(":"), key.hasSuffix(":"), key.count > 2 else { return nil }
         let name = String(key.dropFirst().dropLast())

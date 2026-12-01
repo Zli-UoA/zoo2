@@ -195,7 +195,8 @@ struct MessageEmojiImageTests {
         "https://example.com/a;b/:kitchen_1f431_1f600:/photo",
         "https://example.com/O'Reilly/:kitchen_1f431_1f600:/photo",
         "https://example.com/a*b/:kitchen_1f431_1f600:/photo",
-        "https://example.com/日本語/:kitchen_1f431_1f600:/photo"
+        "https://example.com/日本語/:kitchen_1f431_1f600:/photo",
+        "www.example.com/:kitchen_1f431_1f600:/photo", "example.com/:kitchen_1f431_1f600:/photo"
     ])
     func literalKitchen(_ content: String) async {
         let client = PreviewChatClient()
@@ -234,6 +235,18 @@ struct MessageEmojiImageTests {
                               display_data: MessageDisplayData(emojis: ["kitchen_1f431_1f600": DisplayEmoji(url: source)]))
         #expect(workspace.emojiImageURL(for: ":kitchen_1f431_1f600:", message: message)?.absoluteString == expected)
         #expect(workspace.emojiLabel(for: ":kitchen_1f431_1f600:", message: message) == ":kitchen_1f431_1f600:")
+    }
+
+    @Test("表示データにある登録済みスタンプ名を本文解析へ渡す")
+    func knownAttachedShortcode() {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let message = Message(id: "m", user_id: "u", channel_id: "c", content: "_:party_parrot:_", created_at: "",
+                              display_data: MessageDisplayData(emojis: ["party_parrot": DisplayEmoji(url: "/parrot.png")]))
+        let known = workspace.knownEmojiCodes(in: message)
+        #expect(known == [":party_parrot:"])
+        #expect(MfmDocument(message.content, knownEmojiCodes: known).emojiCodes == [":party_parrot:"])
     }
 
     @Test("上限近い本文でも短縮名や画像の多さで描画が落ちない", arguments: [false, true])

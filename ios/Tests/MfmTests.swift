@@ -52,6 +52,25 @@ struct MfmTests {
         #expect(document.emojiCodes == [code])
     }
 
+    @Test("登録済みのスタンプ名とアカウント名を斜体の内側で分割しない", arguments: [
+        ("_:party_parrot:_", ":party_parrot:"), ("_:@a_b:_", ":@a_b:"), ("_前:草_猫:後_", ":草_猫:")
+    ])
+    func knownShortcodeInItalic(_ content: String, _ code: String) {
+        let document = MfmDocument(content, knownEmojiCodes: [code])
+        #expect(document.nodes.first?.kind == .italic)
+        #expect(document.emojiCodes == [code])
+    }
+
+    @Test("スタンプ一覧の更新後は解析し直し、同じ登録状態なら描画状態を保持する")
+    func knownShortcodeCache() {
+        let row = MessageRenderState()
+        let original = row.mfm(content: "_:party_parrot:_")
+        let registered = row.mfm(content: "_:party_parrot:_", knownEmojiCodes: [":party_parrot:"])
+        #expect(original !== registered)
+        #expect(registered.document.emojiCodes == [":party_parrot:"])
+        #expect(row.mfm(content: "_:party_parrot:_", knownEmojiCodes: [":party_parrot:"]) === registered)
+    }
+
     @Test("URL内の有効文字や日本語でリンクを途切れさせず、短縮名を拾わない", arguments: [
         "https://example.com/a;b/:kitchen_1f431_1f600:/photo",
         "https://example.com/O'Reilly/:kitchen_1f431_1f600:/photo",
@@ -63,6 +82,18 @@ struct MfmTests {
         #expect(document.emojiCodes.isEmpty)
         #expect(document.nodes.first?.kind == .link)
         #expect(document.nodes.first?.argument == url)
+    }
+
+    @Test("スキームを省略したリンクでもKitchenを画像候補にしない", arguments: [
+        ("www.example.com/:kitchen_1f431_1f600:/photo", "http://www.example.com/:kitchen_1f431_1f600:/photo"),
+        ("example.com/:kitchen_1f431_1f600:/photo", "http://example.com/:kitchen_1f431_1f600:/photo")
+    ])
+    func implicitURL(_ source: String, _ expected: String) {
+        let document = MfmDocument(source)
+        #expect(document.emojiCodes.isEmpty)
+        #expect(document.nodes.first?.kind == .link)
+        #expect(document.nodes.first?.value == source)
+        #expect(document.nodes.first?.argument == expected)
     }
 
     @Test("コロン直後の装飾終端を短縮名の一部にしない", arguments: [

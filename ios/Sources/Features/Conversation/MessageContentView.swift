@@ -57,17 +57,17 @@ final class MessageRenderState {
         return document
     }
 
-    func mfm(content: String, scope: String = "") -> MfmNativeState {
-        if let mfmState, mfmScope == scope, mfmState.document.source == content { return mfmState }
-        let state = MfmNativeState(content: content)
+    func mfm(content: String, scope: String = "", knownEmojiCodes: Set<String> = []) -> MfmNativeState {
+        if let mfmState, mfmScope == scope, mfmState.document.source == content, mfmState.document.knownEmojiCodes == knownEmojiCodes { return mfmState }
+        let state = MfmNativeState(content: content, knownEmojiCodes: knownEmojiCodes)
         mfmState = state
         mfmScope = scope
         return state
     }
 
-    func mfmIfNeeded(content: String, scope: String = "") -> MfmNativeState? {
+    func mfmIfNeeded(content: String, scope: String = "", knownEmojiCodes: Set<String> = []) -> MfmNativeState? {
         guard MessageContent.requiresMfm(content) else { mfmState = nil; return nil }
-        return mfm(content: content, scope: scope)
+        return mfm(content: content, scope: scope, knownEmojiCodes: knownEmojiCodes)
     }
 
     func attachment(_ attachment: MessageAttachment) -> AttachmentRenderState {
@@ -106,7 +106,8 @@ struct MessageContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Group {
-                if let mfm = renderState.mfmIfNeeded(content: message.content, scope: workspace.client.serverURL + "|" + workspace.user.id) {
+                if let mfm = renderState.mfmIfNeeded(content: message.content, scope: workspace.client.serverURL + "|" + workspace.user.id,
+                                                   knownEmojiCodes: workspace.knownEmojiCodes(in: message)) {
                     MfmMessageView(message: message, workspace: workspace, isVisible: isVisible,
                                    state: mfm)
                 } else {

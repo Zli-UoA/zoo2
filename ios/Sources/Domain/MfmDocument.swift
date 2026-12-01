@@ -19,13 +19,16 @@ struct MfmNode: Equatable {
 
 struct MfmDocument {
     let source: String
+    let knownEmojiCodes: Set<String>
     let nodes: [MfmNode]
     let emojiCodes: Set<String>
     let animated: Bool
 
-    init(_ source: String) {
+    init(_ source: String, knownEmojiCodes: Set<String> = []) {
         self.source = source
-        let scanner = MfmScanner(source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n"))
+        self.knownEmojiCodes = knownEmojiCodes
+        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let scanner = MfmScanner(normalized, knownEmojiCodes: knownEmojiCodes)
         nodes = scanner.parse()
         var codes: Set<String> = []
         var animated = false
@@ -58,9 +61,10 @@ private final class MfmScanner {
     private var nextID = 0
     private var tokens: [String: [UInt16]] = [:]
     private var patterns: [String: NSRegularExpression] = [:]
-    private lazy var linkEnds: [Int: Int] = MessageContent.linkRanges(in: source).reduce(into: [:]) {
-        $0[$1.location] = NSMaxRange($1)
+    private lazy var links: [Int: NSTextCheckingResult] = MessageContent.linkMatches(in: source).reduce(into: [:]) {
+        $0[$1.range.location] = $1
     }
+    private let knownEmojiCodes: Set<String>
     private let initialDepth: Int
     private let headings: Bool
     private let formats: [(String, String, MfmNode.Kind)] = [
@@ -69,10 +73,11 @@ private final class MfmScanner {
         ("__", "__", .bold), ("~~", "~~", .strike), ("*", "*", .italic), ("_", "_", .italic),
     ]
 
-    init(_ source: String, initialDepth: Int = 0, headings: Bool = true, budget: Budget? = nil) {
+    init(_ source: String, initialDepth: Int = 0, headings: Bool = true, budget: Budget? = nil, knownEmojiCodes: Set<String> = []) {
         self.source = source
         self.initialDepth = initialDepth
         self.headings = headings
+        self.knownEmojiCodes = knownEmojiCodes
         units = Array(source.utf16)
         self.budget = budget ?? Budget(min(1_000_000, max(4096, units.count * 64)))
     }
@@ -113,9 +118,11 @@ private final class MfmScanner {
         while at < end && step() {
             if has("$[", at: at, end: end), let stop = functionEnd(at: at, end: end, depth: depth + 1) { at = stop + 1; continue }
             if close == "*", has("**", at: at, end: end), let stop = closing("**", from: at + 2, end: end, depth: depth + 1) { at = stop + 2; continue }
-            if units[at] == 58, let shortcode = match(#":kitchen_[a-fA-F0-9-]+_[a-fA-F0-9-]+:"#, at: at, end: min(end, at + 256)),
-               ReactionEmoji.kitchenReaction(from: string(at, NSMaxRange(shortcode.range))) != nil {
-                at = NSMaxRange(shortcode.range); continue
+            if units[at] == 58, let shortcode = match(#":[^\s:]+:"#, at: at, end: min(end, at + 256)) {
+                let code = string(at, NSMaxRange(shortcode.range))
+                if knownEmojiCodes.contains(code) || MessageContent.isStandardEmoji(code) || ReactionEmoji.kitchenReaction(from: code) != nil {
+                    at = NSMaxRange(shortcode.range); continue
+                }
             }
             if has(close, at: at, end: end) {
                 nesting -= 1
@@ -213,7 +220,7 @@ private final class MfmScanner {
                     let body = string(at, stop).components(separatedBy: "\n").map { line -> String in
                         var value = String(line.dropFirst()); if value.hasPrefix(" ") { value.removeFirst() }; return value
                     }.joined(separator: "\n")
-                    let nested = MfmScanner(body, initialDepth: depth + 1, headings: false, budget: budget).parse()
+                    let nested = MfmScanner(body, initialDepth: depth + 1, headings: false, budget: budget, knownEmojiCodes: knownEmojiCodes).parse()
                     append(node(.quote, "", children: renumber(nested), start: at, end: stop), stop: stop)
                     textStart = at; continue
                 }
@@ -262,12 +269,18 @@ private final class MfmScanner {
                 appendText(until: at); let stop = NSMaxRange(account.range)
                 append(node(.emoji, string(at, stop), start: at, end: stop), stop: stop); textStart = at; continue
             }
-            if (units[at] == 104 || units[at] == 72), match(#"(?i:https?)://"#, at: at, end: end) != nil {
-                let stop = min(end, linkEnds[at] ?? at)
+            if let link = links[at], let url = link.url {
+                let stop = min(end, NSMaxRange(link.range))
                 if stop > at {
                     appendText(until: at)
                     let value = string(at, stop)
-                    append(node(.link, value, argument: value, start: at, end: stop), stop: stop); textStart = at; continue
+                    if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+                        let target = value.range(of: #"(?i)^https?://"#, options: .regularExpression) != nil ? value : (url.scheme ?? "https") + "://" + value
+                        append(node(.link, value, argument: target, start: at, end: stop), stop: stop)
+                    } else {
+                        append(node(.plain, value, start: at, end: stop), stop: stop)
+                    }
+                    textStart = at; continue
                 }
             }
             if let mention = match(#"@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.:-]+)?"#, at: at, end: end), at == from || !isWord(units[at - 1]) {

@@ -41,7 +41,7 @@ final class MfmNativeState {
     @ObservationIgnored private var blocks: [MfmTextBlock] = []
     @ObservationIgnored private var imageCache: [String: (URL, UIImage)] = [:]
 
-    init(content: String) { document = MfmDocument(content) }
+    init(content: String, knownEmojiCodes: Set<String> = []) { document = MfmDocument(content, knownEmojiCodes: knownEmojiCodes) }
 
     func retainImages(urls: [String: URL], available: [String: UIImage]) -> [String: UIImage] {
         imageCache = imageCache.filter { urls[$0.key] == $0.value.0 }

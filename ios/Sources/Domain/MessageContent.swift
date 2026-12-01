@@ -33,8 +33,12 @@ enum MessageContent {
         }
     }
 
-    static func linkRanges(in text: String) -> [NSRange] {
-        links.matches(in: text, range: NSRange(text.startIndex..., in: text)).map(\.range)
+    static func linkMatches(in text: String) -> [NSTextCheckingResult] {
+        links.matches(in: text, range: NSRange(text.startIndex..., in: text))
+    }
+
+    static func isStandardEmoji(_ code: String) -> Bool {
+        code.hasPrefix(":") && code.hasSuffix(":") && shortcodes[String(code.dropFirst().dropLast())] != nil
     }
 
     static func emojiLabel(_ name: String) -> String {
@@ -65,7 +69,7 @@ enum MessageContent {
         func overlaps(_ range: NSRange) -> Bool {
             protected.contains { NSIntersectionRange($0, range).length > 0 }
         }
-        for match in links.matches(in: text, range: full) where !overlaps(match.range) {
+        for match in linkMatches(in: text) where !overlaps(match.range) {
             guard let range = Range(match.range, in: text) else { continue }
             // URL 内の :名前: はリンク先の一部なので、スタンプへ置き換えない。
             protected.append(match.range)
