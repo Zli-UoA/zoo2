@@ -135,7 +135,7 @@ private final class MfmScanner {
             if isHTTP || links[at] != nil {
                 var stop = isHTTP ? urlEnd(from: at, end: end, before: close) : min(end, NSMaxRange(links[at]!.range))
                 let length = close.utf16.count
-                if stop - at >= length, has(close, at: stop - length, end: stop) { stop -= length }
+                if !isHTTP, stop - at >= length, has(close, at: stop - length, end: stop) { stop -= length }
                 if isHTTP, stop > at { at = stop; continue }
                 unlinkedURLStop = stop
             }
@@ -338,8 +338,8 @@ private final class MfmScanner {
         while cursor + length <= at && step() {
             if has(close, at: cursor, end: at) {
                 let next = cursor + length
-                let followedByWord = next < at && ((48...57).contains(units[next]) || (65...90).contains(units[next]) || (97...122).contains(units[next]))
-                if close == "~~" || !followedByWord { return cursor }
+                let trailingPunctuation = units[next..<at].allSatisfy { "!?.,".utf16.contains($0) }
+                if trailingPunctuation { return cursor }
             }
             cursor += 1
         }

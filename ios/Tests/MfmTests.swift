@@ -106,6 +106,16 @@ struct MfmTests {
         #expect(document.nodes.first?.children.first { $0.kind == .link }?.argument == url)
     }
 
+    @Test("URLの連続下線・拡張子・後続パスを斜体の終端と区別する", arguments: [
+        "https://example.com/pkg/__init__.py", "https://example.com/a_/b", "https://example.com/a_?q=b"
+    ])
+    func decoratedURLPath(_ url: String) {
+        let document = MfmDocument("_参照 " + url + " を確認_")
+        #expect(document.nodes.first?.kind == .italic)
+        #expect(document.nodes.first?.children.first { $0.kind == .link }?.argument == url)
+        #expect(document.nodes.first?.children.last?.value == " を確認")
+    }
+
     @Test("スキームのないURL内の下線を外側の斜体終端にせず、MFMの原文を保つ")
     func undecoratedBareURL() {
         let content = "_参照 www.example.com/a_b/:kitchen_1f431_1f600:/photo を確認_"
@@ -151,8 +161,11 @@ struct MfmTests {
 
     @Test("URL直後に句読記号が続いても既存の装飾終端を保つ", arguments: [
         ("~~旧URL https://example.com/v1~~!", MfmNode.Kind.strike, "https://example.com/v1"),
+        ("~~https://example.com/a~~b~~!", .strike, "https://example.com/a~~b"),
         ("_https://example.com/a_b_!", .italic, "https://example.com/a_b"),
-        ("__https://example.com/a_b__!", .bold, "https://example.com/a_b")
+        ("__https://example.com/a_b__!", .bold, "https://example.com/a_b"),
+        ("_https://example.com/a__!", .italic, "https://example.com/a_"),
+        ("__https://example.com/pkg/__init____!", .bold, "https://example.com/pkg/__init__")
     ])
     func urlBeforePunctuation(_ source: String, _ kind: MfmNode.Kind, _ expected: String) {
         let document = MfmDocument(source)
