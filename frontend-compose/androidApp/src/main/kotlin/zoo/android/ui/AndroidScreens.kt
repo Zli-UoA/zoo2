@@ -922,7 +922,9 @@ internal fun ColumnScope.TimelineWithInput(
     }
     var openedTarget by rememberSaveable { mutableStateOf<String?>(null) }
     val readyToPage = positioned && (focusRequest == null || openedTarget == focusRequest)
-    val atTop by remember { derivedStateOf { scroll.firstVisibleItemIndex == 0 } }
+    val atTop by remember(historicalWindow) {
+        derivedStateOf { if (historicalWindow) !scroll.canScrollBackward else scroll.firstVisibleItemIndex == 0 }
+    }
     val atEnd by remember { derivedStateOf { !scroll.canScrollForward } }
     TimelinePageTrigger(atTop, readyToPage, drags, entries.firstOrNull()?.entryKey, loadEarlier,
         requireGesture = !allowThreads && !historicalWindow)

@@ -913,7 +913,7 @@ class ConversationScrollTest {
         list.performScrollToIndex(0)
         ui.runOnIdle {
             assertEquals(1 to 0, older to newer)
-            screen = screen.copy(entries = entries.take(30))
+            screen = screen.copy(entries = entries.take(30), loadEarlierHistory = null)
         }
         ui.onNodeWithTag("timeline-entry-e11").assertIsDisplayed()
         list.performScrollToIndex(screen.entries.size)
