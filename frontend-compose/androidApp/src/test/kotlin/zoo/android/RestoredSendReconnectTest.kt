@@ -243,6 +243,52 @@ class RestoredSendReconnectTest {
         }
     }
 
+    /**
+     * コマンドの要求を始めていない失敗（認証の更新の失敗、印を端末に書けない）と、サーバーが実行する前に断った応答（同名コマンドの
+     * 競合の 409 など 4xx）は、送れなかった送信として「下書きに戻す」を出し、端末の記録にもコマンドの印を残さない。
+     */
+    @Test fun aSlashCommandRejectedBeforeRunningCanBeRestored() = runTest {
+        val commands = mutableListOf<String>()
+        var authFails = false
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                val path = request.url.encodedPath
+                if (path.startsWith("/api/apps/commands/")) commands += path
+                when (path) {
+                    "/api/apps/commands/conflict" -> respond("{}", HttpStatusCode.Conflict, json)
+                    else -> respond("[]", headers = json)
+                }
+            }
+        })
+        withState(engine, headers = { if (authFails) error("Token refresh failed") else emptyMap() }) { platform, state ->
+            fun assertRestorable(text: String) {
+                val failed = state.withOutgoing("room", emptyList()).single { it.body == text }
+                assertEquals(EntryDelivery.Failed, failed.delivery)
+                assertNotNull(failed.recoverDraft)
+                assertNull(platform.readPendingSends().getValue(failed.id)["command"])
+            }
+            send(state, "/conflict run")
+            runCurrent()
+            assertEquals(listOf("/api/apps/commands/conflict"), commands)
+            assertRestorable("/conflict run")
+
+            authFails = true
+            send(state, "/auth run")
+            runCurrent()
+            authFails = false
+            assertRestorable("/auth run")
+
+            platform.commitPendingSend = { false }
+            send(state, "/unsaved run")
+            runCurrent()
+            assertRestorable("/unsaved run")
+            // 要求を始めなかったものは、サーバーへ送っていない。
+            assertEquals(listOf("/api/apps/commands/conflict"), commands)
+        }
+    }
+
     private val room = obj("id" to "room", "name" to "room")
     private val conversation = AndroidScreen.Conversation("room", "room", "", emptyList(), InputState())
 
@@ -280,7 +326,11 @@ class RestoredSendReconnectTest {
         }
     }
 
-    private suspend fun TestScope.withState(engine: MockEngine, block: suspend (AndroidPlatform, ConnectedScreenState) -> Unit) {
+    private suspend fun TestScope.withState(
+        engine: MockEngine,
+        headers: suspend () -> Map<String, String> = { emptyMap() },
+        block: suspend (AndroidPlatform, ConnectedScreenState) -> Unit,
+    ) {
         val scope = backgroundScope
         val http = HttpClient(engine)
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
@@ -288,7 +338,7 @@ class RestoredSendReconnectTest {
         val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
             {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
         val transport = object : Platform by platform {
-            override suspend fun headers() = emptyMap<String, String>()
+            override suspend fun headers() = headers()
         }
         val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
