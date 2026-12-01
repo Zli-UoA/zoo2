@@ -1,5 +1,5 @@
 //! Public origin totals supplement activities received by this server.
-use super::{PUBLIC, inbox::object_id, same_origin, transport};
+use super::{PUBLIC, emoji, inbox::object_id, same_origin, transport};
 use crate::state::AppState;
 use serde_json::{Value, json};
 use std::{
@@ -19,6 +19,7 @@ struct Counts {
     reposts: Option<u64>,
     likes: Option<u64>,
     reactions: BTreeMap<String, u64>,
+    reaction_emojis: BTreeMap<String, Value>,
 }
 
 type ResultReceiver = watch::Receiver<Option<Arc<Counts>>>;
@@ -33,7 +34,12 @@ struct Entry {
 }
 
 impl Cache {
-    fn lookup(&self, id: &str, author: &str) -> (Option<Arc<Counts>>, Option<ResultReceiver>) {
+    fn lookup(
+        &self,
+        state: &AppState,
+        id: &str,
+        author: &str,
+    ) -> (Option<Arc<Counts>>, Option<ResultReceiver>) {
         let mut entries = self.0.lock().expect("remote counts cache");
         let now = Instant::now();
         if let Some(entry) = entries.get(id)
@@ -65,14 +71,18 @@ impl Cache {
             },
         );
         let cache = self.clone();
+        let mut db = state.db.clone();
         let id = id.to_owned();
         let author = author.to_owned();
         tokio::spawn(async move {
             let _permit = permit;
-            let counts = tokio::time::timeout(Duration::from_secs(12), fetch(&id, &author))
-                .await
-                .ok()
-                .flatten();
+            let counts = tokio::time::timeout(
+                Duration::from_secs(12),
+                fetch_and_register(&mut db, &id, &author),
+            )
+            .await
+            .ok()
+            .flatten();
             let mut entries = cache.0.lock().expect("remote counts cache");
             if let Some(entry) = entries.get_mut(&id) {
                 if let Some(counts) = counts {
@@ -99,7 +109,7 @@ pub(crate) async fn decorate(state: &AppState, rows: &mut [Value]) {
         if same_origin(id, author) {
             lookups
                 .entry(id.to_owned())
-                .or_insert_with(|| state.remote_counts.lookup(id, author));
+                .or_insert_with(|| state.remote_counts.lookup(state, id, author));
         }
     }
     // Cold requests get a short shared budget. Slow federation cannot delay the
@@ -131,6 +141,27 @@ pub(crate) async fn decorate(state: &AppState, rows: &mut [Value]) {
             }
         }
     }
+}
+
+async fn fetch_and_register(db: &mut toasty::Db, id: &str, author: &str) -> Option<Option<Counts>> {
+    let Some(mut counts) = fetch(id, author).await? else {
+        return Some(None);
+    };
+    if !counts.reaction_emojis.is_empty() {
+        // One insert, with up to 128 keys checked against the image registry primary key.
+        let images: Vec<_> = counts.reaction_emojis.values().cloned().collect();
+        let registered = async {
+            let mut tx = db.transaction().await?;
+            emoji::register_images(&mut tx, &images).await?;
+            tx.commit().await?;
+            Ok::<_, crate::error::AppError>(())
+        }
+        .await;
+        if registered.is_err() {
+            counts.reaction_emojis.clear();
+        }
+    }
+    Some(Some(counts))
 }
 
 // Outer None is a failed observation. Inner None confirms the origin no longer lists the post publicly.
@@ -165,10 +196,16 @@ async fn fetch(id: &str, author: &str) -> Option<Option<Counts>> {
         .send()
         .await
         .ok()?;
-    if response.status() == reqwest::StatusCode::GONE {
+    if matches!(
+        response.status(),
+        reqwest::StatusCode::GONE | reqwest::StatusCode::NOT_FOUND
+    ) {
         return Some(None);
     }
     let note = transport::read_json(response, RESPONSE_LIMIT).await.ok()?;
+    if note["type"] == "Tombstone" && note["id"] == id {
+        return Some(None);
+    }
     if note["type"] != "Note"
         || note["id"] != id
         || object_id(&note["attributedTo"]) != Some(author)
@@ -223,12 +260,35 @@ fn misskey_counts(note: &Value) -> Counts {
             if let Some(n) = count(value).filter(|n| *n > 0)
                 && let Some(reaction) = reaction_key(reaction)
             {
+                if let Some(image) = misskey_reaction_emoji(note, &reaction) {
+                    counts.reaction_emojis.insert(reaction.clone(), image);
+                }
                 let total = counts.reactions.entry(reaction).or_default();
                 *total = (*total).max(n);
             }
         }
     }
     counts
+}
+
+fn misskey_reaction_emoji(note: &Value, reaction: &str) -> Option<Value> {
+    let key = reaction.strip_prefix(':')?.strip_suffix(':')?;
+    let name = key.split_once('@').map_or(key, |(name, _)| name);
+    let urls = &note["reactionEmojis"];
+    let url = urls[key]
+        .as_str()
+        .or_else(|| urls[reaction].as_str())
+        .or_else(|| {
+            if key.contains('@') {
+                None
+            } else {
+                urls[format!("{name}@.")]
+                    .as_str()
+                    .or_else(|| urls[format!(":{name}@.:")].as_str())
+                    .or_else(|| note["emojis"][name].as_str())
+            }
+        })?;
+    emoji::tags(&json!({"type":"Emoji","name":format!(":{name}:"),"icon":{"url":url}})).pop()
 }
 
 fn mastodon_status_id(url: &reqwest::Url) -> Option<&str> {
@@ -406,6 +466,23 @@ mod tests {
         assert_eq!(counts.likes, Some(12));
         status["uri"] = json!("https://other.example/users/alice/statuses/123");
         assert!(mastodon_counts(&status, "123", uri).is_none());
+    }
+
+    #[test]
+    fn custom_reactions_with_advertised_images_are_read_only() {
+        let counts = misskey_counts(&json!({
+            "reactions":{":cat@.:":3,":invalid@.:":2},
+            "reactionEmojis":{"cat@.":"https://example.com/cat.png","invalid":"http://example.com/invalid.png"}
+        }));
+        let mut post = json!({"id":"https://example.com/notes/abc"});
+        merge(&mut post, &counts, None);
+        let groups = post["reactions"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["reaction"], ":cat:");
+        assert_eq!(groups[0]["count"], 3);
+        assert_eq!(groups[0]["can_react"], false);
+        assert_eq!(groups[0]["emoji"]["image_id"].as_str().unwrap().len(), 64);
+        assert_eq!(post["likes"], 5);
     }
 
     #[test]
