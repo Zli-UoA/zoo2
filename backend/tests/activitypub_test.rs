@@ -1370,6 +1370,51 @@ async fn finish_protocol(f: &mut ProtocolFixture) -> anyhow::Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
+-> anyhow::Result<()> {
+    let _serial = PROTOCOL_SERIAL.lock().await;
+    let mut f = protocol_fixture().await?;
+    follow_peer(&mut f).await?;
+    let post = format!("{}/notes/advertised", f.remote);
+    let create = peer_activity(
+        &f,
+        "Create",
+        json!({
+            "id":post,"type":"Note","attributedTo":f.remote,"content":"Reaction example",
+            "published":"2026-01-01T00:00:00Z","to":["https://www.w3.org/ns/activitystreams#Public"]
+        }),
+    );
+    assert_eq!(receive_peer(&f, &create).await?, StatusCode::ACCEPTED);
+
+    // Simulate the observation already committed by a different Home worker.
+    let image_id = "a".repeat(64);
+    let name = ":party@remote.example:";
+    let emojis =
+        json!([{"name":name,"url":"https://cdn.remote.example/party.png","image_id":image_id}]);
+    toasty::sql::statement(
+        "INSERT INTO apub_post_reaction_emojis(post_id,emojis) VALUES($1,$2::jsonb)",
+    )
+    .bind(post.as_str())
+    .bind(emojis.to_string())
+    .exec(&mut f.db)
+    .await?;
+    let selection = json!({"post_id":post,"reaction":name,"emoji_id":image_id});
+    assert_eq!(
+        request(
+            &f.app,
+            "POST",
+            Some(&f.user),
+            "/api/activitypub/reactions",
+            Some(selection)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    finish_protocol(&mut f).await
+}
+
+#[tokio::test]
 async fn misskey_custom_reactions_preserve_tags_replace_with_undo_and_proxy_only_known_images()
 -> anyhow::Result<()> {
     let _serial = PROTOCOL_SERIAL.lock().await;
@@ -2976,6 +3021,21 @@ async fn channel_linked_posts_share_local_and_remote_reactions() -> anyhow::Resu
     )
     .await?;
     assert_eq!(likes["totalItems"], 3);
+    let (_, options) = request(
+        &f.app,
+        "GET",
+        Some(&f.user),
+        &format!("/api/activitypub/reaction-options?post_id={id}"),
+        None,
+    )
+    .await?;
+    assert!(
+        options["emojis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(Value::is_object)
+    );
     let undo = peer_activity(&f, "Undo", incoming);
     assert_eq!(receive_peer(&f, &undo).await?, StatusCode::ACCEPTED);
     assert_eq!(
@@ -3120,6 +3180,18 @@ async fn channel_linked_posts_share_local_and_remote_reactions() -> anyhow::Resu
         .unwrap();
     assert_eq!(group["count"], 1);
     assert_eq!(group["selected"], false);
+    assert_eq!(
+        request(
+            &f.app,
+            "DELETE",
+            Some(&f.other),
+            route,
+            Some(selection.clone())
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
     let mut unavailable = selection;
     unavailable["emoji_id"] = json!("f".repeat(64));
     assert_eq!(

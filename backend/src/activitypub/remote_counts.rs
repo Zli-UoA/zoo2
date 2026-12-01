@@ -93,34 +93,6 @@ impl Cache {
     }
 }
 
-pub(super) async fn reaction_options(state: &AppState, post_id: &str, author: &str) -> Vec<Value> {
-    if !same_origin(post_id, author) {
-        return vec![];
-    }
-    let mut db = state.db.clone();
-    let id = post_id.to_owned();
-    let author = author.to_owned();
-    let (cached, pending) = state.remote_counts.lookup(post_id, async move {
-        fetch_and_register(&mut db, &id, &author).await
-    });
-    let counts = match (cached, pending) {
-        (None, Some(mut pending)) => {
-            let _ = tokio::time::timeout(Duration::from_secs(12), pending.changed()).await;
-            pending.borrow().clone()
-        }
-        (cached, _) => cached,
-    };
-    counts
-        .iter()
-        .flat_map(|counts| &counts.reaction_emojis)
-        .map(|(name, emoji)| {
-            let mut descriptor = emoji.clone();
-            descriptor["name"] = json!(qualified_reaction_name(name, post_id));
-            descriptor
-        })
-        .collect()
-}
-
 pub(crate) async fn decorate(state: &AppState, rows: &mut [Value]) {
     let mut lookups = HashMap::new();
     for row in rows.iter() {
@@ -178,24 +150,41 @@ pub(crate) async fn decorate(state: &AppState, rows: &mut [Value]) {
 }
 
 async fn fetch_and_register(db: &mut toasty::Db, id: &str, author: &str) -> Option<Option<Counts>> {
-    let Some(mut counts) = fetch(id, author).await? else {
-        return Some(None);
-    };
-    if !counts.reaction_emojis.is_empty() {
-        // One insert, with up to 128 keys checked against the image registry primary key.
-        let images: Vec<_> = counts.reaction_emojis.values().cloned().collect();
-        let registered = async {
-            let mut tx = db.transaction().await?;
+    let mut counts = fetch(id, author).await?;
+    let images: Vec<_> = counts
+        .iter()
+        .flat_map(|counts| &counts.reaction_emojis)
+        .map(|(key, emoji)| advertised_descriptor(key, id, emoji))
+        .collect();
+    let saved = async {
+        let mut tx = db.transaction().await?;
+        if images.is_empty() {
+            toasty::sql::statement("DELETE FROM apub_post_reaction_emojis WHERE post_id=$1")
+                .bind(id)
+                .exec(&mut tx)
+                .await?;
+        } else {
             emoji::register_images(&mut tx, &images).await?;
-            tx.commit().await?;
-            Ok::<_, crate::error::AppError>(())
+            toasty::sql::statement(
+                "INSERT INTO apub_post_reaction_emojis(post_id,emojis) VALUES($1,$2::jsonb)
+                ON CONFLICT(post_id) DO UPDATE SET emojis=EXCLUDED.emojis
+                WHERE apub_post_reaction_emojis.emojis IS DISTINCT FROM EXCLUDED.emojis",
+            )
+            .bind(id)
+            .bind(json!(images).to_string())
+            .exec(&mut tx)
+            .await?;
         }
-        .await;
-        if registered.is_err() {
+        tx.commit().await?;
+        Ok::<_, crate::error::AppError>(())
+    }
+    .await;
+    if saved.is_err() {
+        if let Some(counts) = &mut counts {
             counts.reaction_emojis.clear();
         }
     }
-    Some(Some(counts))
+    Some(counts)
 }
 
 // Outer None is a failed observation. Inner None confirms the origin no longer lists the post publicly.
@@ -419,6 +408,12 @@ fn qualified_reaction_name(key: &str, post_id: &str) -> String {
     } else {
         key.to_owned()
     }
+}
+
+fn advertised_descriptor(key: &str, post_id: &str, emoji: &Value) -> Value {
+    let mut descriptor = emoji.clone();
+    descriptor["name"] = json!(qualified_reaction_name(key, post_id));
+    descriptor
 }
 
 fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {

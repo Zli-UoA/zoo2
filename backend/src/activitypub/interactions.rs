@@ -195,18 +195,6 @@ async fn like(
                 .await?
                 .into_iter()
                 .find(|e| e["name"] == requested && e["image_id"] == image_id.as_str());
-            if selected.is_none() && remote && target["visibility"] == "public" {
-                drop(tx);
-                selected = super::remote_counts::reaction_options(
-                    &state,
-                    &body.post_id,
-                    string(&target, "author")?,
-                )
-                .await
-                .into_iter()
-                .find(|e| e["name"] == requested && e["image_id"] == image_id.as_str());
-                tx = db.transaction().await?;
-            }
         }
         if selected.is_none() {
             return Err(AppError::BadRequest(

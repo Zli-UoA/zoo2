@@ -590,22 +590,11 @@ async fn options(
     user: AuthUser,
     Query(input): Query<Options>,
 ) -> Result<Json<Value>, AppError> {
-    let target = interactions::target(&state, &user, &input.post_id).await?;
+    interactions::target(&state, &user, &input.post_id).await?;
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let mut values = workspace_options(&mut tx).await?;
-    let mut received = received_options(&mut tx, &input.post_id).await?;
-    drop(tx);
-    if target["remote"] == true && target["visibility"] == "public" {
-        received.extend(
-            super::remote_counts::reaction_options(
-                &state,
-                &input.post_id,
-                string(&target, "author")?,
-            )
-            .await,
-        );
-    }
+    let received = received_options(&mut tx, &input.post_id).await?;
     for descriptor in received {
         if !values
             .iter()
@@ -623,6 +612,8 @@ pub(super) async fn received_options(
     post_id: &str,
 ) -> Result<Vec<Value>, AppError> {
     query(tx, "SELECT e::text FROM apub_remote_posts p CROSS JOIN LATERAL jsonb_array_elements(p.emojis) e WHERE p.id=$1 AND jsonb_typeof(e)='object'
+        UNION SELECT e::text FROM apub_post_reaction_emojis c JOIN apub_remote_posts p ON p.id=c.post_id AND p.visibility='public'
+          CROSS JOIN LATERAL jsonb_array_elements(c.emojis) e WHERE c.post_id=$1
         UNION SELECT r.emoji::text FROM apub_reactions r WHERE r.post_id=$1 AND jsonb_typeof(r.emoji)='object'
           AND NOT EXISTS (SELECT 1 FROM apub_actors a WHERE a.id=r.actor_id AND a.blocked)
         UNION SELECT jsonb_build_object('name',substring(t.reaction FROM 71),'url',i.url,'image_id',i.id)::text
