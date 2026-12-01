@@ -69,6 +69,22 @@ export function speakerOfTrackName(trackName: string): string {
   return trackName.endsWith("-bridge") ? trackName.slice(0, -"-bridge".length) : trackName;
 }
 
+export class CloudflareStartFailure extends Error {
+  constructor(
+    readonly reason: string,
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
+interface RemoteSubscription {
+  id: string;
+  speaker: string;
+  ready: boolean;
+  stream?: MediaStream;
+}
+
 export class CfRealtimeAdapter implements SfuAdapter {
   readonly kind = "cloudflare" as const;
   private pc: RTCPeerConnection;
@@ -83,10 +99,10 @@ export class CfRealtimeAdapter implements SfuAdapter {
   /** 最新の一覧。pull の失敗後のやり直しで使う。 */
   private latestTracks: SfuTrackInfo[] = [];
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
-  private retryAttempt = 0;
+  private retries = new Map<string, { rev: string; attempts: number; nextAt: number }>();
   private generation = 0;
   /** m-line（mid）→ 話者。 */
-  private midSpeaker = new Map<string, string>();
+  private remoteSubscriptions = new Map<string, RemoteSubscription>();
   private closed = false;
   /**
    * このセッションでは交渉を続けられない（pull の結果が分からない・answer を返せない）。以後の pull はしない。
@@ -115,16 +131,28 @@ export class CfRealtimeAdapter implements SfuAdapter {
     this.pc = new RTCPeerConnection({ iceServers: CF_ICE_SERVERS, bundlePolicy: "max-bundle" });
     this.pc.addEventListener("track", (event) => {
       const mid = event.transceiver.mid;
-      const speaker = mid ? this.midSpeaker.get(mid) : undefined;
-      if (!speaker) return;
-      const stream = event.streams[0] ?? new MediaStream([event.track]);
-      this.callbacks.onRemoteAudio(speaker, stream);
+      const subscription = mid ? this.remoteSubscriptions.get(mid) : undefined;
+      if (!subscription || this.closed || this.failed) return;
+      subscription.stream = event.streams[0] ?? new MediaStream([event.track]);
+      this.deliverRemoteAudio();
     });
     this.pc.addEventListener("connectionstatechange", () => {
+      this.deliverRemoteAudio();
       if (this.closed || !this.connected) return;
       if (this.pc.connectionState === "failed") this.callbacks.onFailed("cloudflare_failed");
     });
     this.pendingInitial = initial;
+  }
+
+  private deliverRemoteAudio() {
+    if (this.closed || this.failed || !this.connected || this.pc.connectionState !== "connected")
+      return;
+    for (const subscription of this.remoteSubscriptions.values()) {
+      if (!subscription.ready || !subscription.stream) continue;
+      const stream = subscription.stream;
+      subscription.stream = undefined;
+      this.callbacks.onRemoteAudio(subscription.speaker, stream);
+    }
   }
 
   private enqueue(task: () => Promise<void>): Promise<void> {
@@ -227,35 +255,35 @@ export class CfRealtimeAdapter implements SfuAdapter {
     if (initial) this.updateTracks(initial.tracks, initial.version);
     await run;
     if (this.closed) throw new Error("Closed");
+    if (this.startFailure) throw this.startFailure;
     await this.waitForConnected();
     if (this.startFailure) throw this.startFailure;
     this.connected = true;
+    this.deliverRemoteAudio();
   }
 
   updateTracks(tracks: SfuTrackInfo[], version: number): void {
     if (version < this.version) return;
     this.version = version;
     this.latestTracks = tracks;
-    // 新しい一覧で pull し直すので、やり直しの回数は数え直す。
-    this.retryAttempt = 0;
     this.reconcile();
   }
 
-  /** pull に失敗したトラックを、上限の回数まで間隔を空けて pull し直す（一覧の更新を待たない）。 */
   private scheduleRetry(): void {
-    if (
-      this.closed ||
-      this.failed ||
-      this.retryTimer ||
-      this.retryAttempt >= CF_PULL_RETRY_MAX_ATTEMPTS
-    )
-      return;
-    const delay = CF_PULL_RETRY_BASE_MS * 2 ** this.retryAttempt;
-    this.retryAttempt++;
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    if (this.closed || this.failed) return;
+    const now = Date.now();
+    const next = Math.min(
+      ...Array.from(this.retries.values(), (entry) =>
+        entry.nextAt > now ? entry.nextAt : Infinity,
+      ),
+    );
+    if (!Number.isFinite(next)) return;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      if (!this.closed) this.reconcile();
-    }, delay);
+      this.reconcile();
+    }, next - now);
   }
 
   /**
@@ -271,7 +299,7 @@ export class CfRealtimeAdapter implements SfuAdapter {
       this.callbacks.onFailed(reason);
       return;
     }
-    const error = err instanceof Error ? err : new Error(String(err));
+    const error = new CloudflareStartFailure(reason, err);
     this.startFailure ??= error;
     // start() がつながるのを待っていれば、待たずに失敗させる。
     for (const finish of this.waiters) finish(error);
@@ -292,10 +320,21 @@ export class CfRealtimeAdapter implements SfuAdapter {
       // rev が変わったものは、下で新しい世代を pull する。
       if (!want || (want.rev ?? "") !== entry.rev) {
         this.pulled.delete(id);
+        for (const [mid, subscription] of this.remoteSubscriptions) {
+          if (subscription.id === id) this.remoteSubscriptions.delete(mid);
+        }
         this.callbacks.onRemoteGone(entry.speaker);
       }
     }
-    const toPull = [...wanted.keys()].filter((id) => !this.pulled.has(id));
+    for (const [id, retry] of this.retries) {
+      const track = wanted.get(id);
+      if (!track || (track.rev ?? "") !== retry.rev) this.retries.delete(id);
+    }
+    this.scheduleRetry();
+    const now = Date.now();
+    const toPull = [...wanted.keys()].filter(
+      (id) => !this.pulled.has(id) && (this.retries.get(id)?.nextAt ?? 0) <= now,
+    );
     if (toPull.length === 0) return;
     // 登録ごとに世代を付ける。古い pull の失敗が、あとで同じ id に付けた登録を消さないようにする。
     const generation = ++this.generation;
@@ -313,10 +352,16 @@ export class CfRealtimeAdapter implements SfuAdapter {
     const release = (ids: string[]) => {
       let released = false;
       for (const id of ids) {
-        if (isMine(id)) {
-          this.pulled.delete(id);
-          released = true;
-        }
+        const entry = this.pulled.get(id);
+        if (entry?.generation !== generation) continue;
+        this.pulled.delete(id);
+        const attempts = (this.retries.get(id)?.attempts ?? 0) + 1;
+        const nextAt =
+          attempts > CF_PULL_RETRY_MAX_ATTEMPTS
+            ? Infinity
+            : Date.now() + CF_PULL_RETRY_BASE_MS * 2 ** (attempts - 1);
+        this.retries.set(id, { rev: entry.rev, attempts, nextAt });
+        released = true;
       }
       if (released) this.scheduleRetry();
     };
@@ -343,18 +388,20 @@ export class CfRealtimeAdapter implements SfuAdapter {
         }
         if (this.closed) return;
         // Cloudflare はトラックごとに失敗を返せる。成功したものは残し、失敗したもの・結果のないものだけ戻す。
-        const succeeded = new Set<string>();
-        for (const t of res.tracks ?? []) {
-          if (t.mid && t.trackName && !t.errorCode) {
-            this.midSpeaker.set(t.mid, speakerOfTrackName(t.trackName));
-            succeeded.add(t.trackName);
+        const subscriptions = new Map<string, RemoteSubscription>();
+        const requested = new Map(ids.map((id) => [this.pulled.get(id)?.trackName, id]));
+        for (const track of res.tracks ?? []) {
+          const id = track.trackName ? requested.get(track.trackName) : undefined;
+          if (id && isMine(id) && track.mid && track.trackName && !track.errorCode) {
+            const subscription = { id, speaker: speakerOfTrackName(track.trackName), ready: false };
+            this.remoteSubscriptions.set(track.mid, subscription);
+            subscriptions.set(id, subscription);
           }
         }
-        const failed = ids.filter((id) => !succeeded.has(this.pulled.get(id)?.trackName ?? ""));
-        if (failed.length === 0) this.retryAttempt = 0;
-        release(failed);
-        if (res.requiresImmediateRenegotiation && res.sessionDescription) {
+        release(ids.filter((id) => !subscriptions.has(id)));
+        if (res.requiresImmediateRenegotiation) {
           try {
+            if (!res.sessionDescription) throw new Error("Cloudflare returned no offer");
             await this.pc.setRemoteDescription(res.sessionDescription as RTCSessionDescriptionInit);
             const answer = await this.pc.createAnswer();
             await this.pc.setLocalDescription(answer);
@@ -368,6 +415,12 @@ export class CfRealtimeAdapter implements SfuAdapter {
             throw err;
           }
         }
+        for (const [id, subscription] of subscriptions) {
+          if (!isMine(id)) continue;
+          this.retries.delete(id);
+          subscription.ready = true;
+        }
+        this.deliverRemoteAudio();
       });
     }
   }
@@ -402,6 +455,8 @@ export class CfRealtimeAdapter implements SfuAdapter {
     for (const entry of this.pulled.values()) speakers.add(entry.speaker);
     for (const speaker of speakers) this.callbacks.onRemoteGone(speaker);
     this.pulled.clear();
+    this.retries.clear();
+    this.remoteSubscriptions.clear();
     this.pc.close();
   }
 }

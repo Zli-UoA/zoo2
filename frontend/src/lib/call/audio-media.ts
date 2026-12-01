@@ -233,8 +233,9 @@ export class AudioCallMedia {
     } else if (event === "signal") {
       const id = data.from_session_id as string;
       if (!id || id === this.session || this.left.has(id)) return;
-      const s = data.signal as { type: string; sdp?: string; candidate?: RTCIceCandidateInit };
-      if (s.type === "offer" && s.sdp) {
+      if (!data.signal || typeof data.signal !== "object" || Array.isArray(data.signal)) return;
+      const s = data.signal as { type?: unknown; sdp?: unknown; candidate?: RTCIceCandidateInit };
+      if (s.type === "offer" && typeof s.sdp === "string" && s.sdp) {
         const p = this.peer(id);
         if (p.answer?.offer === s.sdp) {
           this.signal(id, { type: "answer", sdp: p.answer.sdp });
@@ -243,11 +244,16 @@ export class AudioCallMedia {
         const answer = await answerAudioOffer(p.pc, s.sdp, p.candidates);
         p.answer = { offer: s.sdp, sdp: answer.sdp! };
         this.signal(id, { type: "answer", sdp: answer.sdp });
-      } else if (s.type === "answer" && s.sdp) {
+      } else if (s.type === "answer" && typeof s.sdp === "string" && s.sdp) {
         const p = this.peers.get(id);
         if (p?.pc.signalingState !== "have-local-offer") return;
         await applyAudioAnswer(p.pc, s.sdp, p.candidates);
-      } else if (s.type === "candidate" && s.candidate) {
+      } else if (
+        s.type === "candidate" &&
+        s.candidate &&
+        typeof s.candidate === "object" &&
+        !Array.isArray(s.candidate)
+      ) {
         const p = this.peers.get(id);
         if (p?.pc.remoteDescription) await p.pc.addIceCandidate(s.candidate);
         else {

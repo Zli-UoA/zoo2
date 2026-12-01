@@ -173,6 +173,8 @@ jobs:
       - name: Check zoo-crypto-ffi (fmt, clippy, test)
         working-directory: crates/zoo-crypto-ffi
         run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+      - name: Type-check and lint the Android WebView phone engine
+        run: pnpm --dir frontend exec vp check src/android-phone
       - name: Build, test and lint Android
         working-directory: frontend-compose
         run: ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :assembleDebugAndroidTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest

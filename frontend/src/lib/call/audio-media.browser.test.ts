@@ -163,6 +163,9 @@ it("keeps channel rooms open and retires a peer after SFU handoff", async () => 
   try {
     await driver.start();
     await driver.event("room_state", { participants: [{ session_id: "b" }] });
+    for (const signal of [null, "bad", [], { type: "offer", sdp: 123 }])
+      await driver.event("signal", { from_session_id: "b", signal });
+    expect(events).not.toHaveBeenCalledWith("failed");
     expect(driver.setPeerPlayback("b", false)).toBe(true);
     expect(pc.signalingState).not.toBe("closed");
     driver.retirePeer("b");

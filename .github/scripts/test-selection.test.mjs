@@ -411,6 +411,8 @@ test('Only Android call implementation changes trigger an APK update', () => {
     'frontend/src/lib/call/audio-media.browser.test.ts',
     'frontend/src/lib/sip/driver.browser.test.ts',
     'frontend/src/lib/call/sfu/sfu.test.ts',
+    'frontend/src/lib/call/sfu/livekit-adapter.ts',
+    'frontend/src/lib/call/call-context.tsx',
     'frontend-compose/androidApp/src/test/kotlin/zoo/android/phone/TelecomIntegrationTest.kt',
     'frontend/scripts/android-phone-smoke.mjs',
   ]) {

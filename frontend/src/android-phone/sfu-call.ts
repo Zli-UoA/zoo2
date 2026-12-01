@@ -4,7 +4,11 @@
  * WebView は外へ接続できない（CSP の connect-src 'none'）ので、LiveKit は使わず Cloudflare Realtime だけを使う。
  * backend の API は Kotlin が代わりに呼ぶ（`sfu_request` を出し、`rtc.sfu.reply` で結果を受け取る）。
  */
-import { CfRealtimeAdapter, type CfTracksResponse } from "../lib/call/sfu/cf-realtime-adapter";
+import {
+  CfRealtimeAdapter,
+  CloudflareStartFailure,
+  type CfTracksResponse,
+} from "../lib/call/sfu/cf-realtime-adapter";
 import { isSfuJoinResponse, isSfuTrackInfo, type SfuTrackInfo } from "../lib/call/sfu/types";
 
 type Emit = (event: string, payload?: unknown) => void;
@@ -83,15 +87,7 @@ export class AndroidSfuCall {
           this.remoteLost(sid);
         },
         onFailed: (reason) => {
-          if (this.closed) return;
-          if (reason !== "cloudflare_pull_failed" || this.reconnected) {
-            this.emit("failed");
-            return;
-          }
-          this.reconnected = true;
-          this.adapter?.close();
-          this.adapter = null;
-          void this.start().catch(() => {
+          void this.recover(reason).catch(() => {
             if (!this.closed) this.emit("failed");
           });
         },
@@ -101,8 +97,23 @@ export class AndroidSfuCall {
       { muted: !this.mic.enabled, maxPullTracks: 64 },
     );
     // start() は Cloudflare と ICE・DTLS までつながってから終わる（つながらなければ reject）。
-    await this.adapter.start();
+    try {
+      await this.adapter.start();
+    } catch (failure) {
+      if (!(failure instanceof CloudflareStartFailure)) throw failure;
+      await this.recover(failure.reason);
+      return;
+    }
     if (!this.closed) this.emit("connected");
+  }
+
+  private async recover(reason: string) {
+    if (this.closed) return;
+    if (reason !== "cloudflare_pull_failed" || this.reconnected) throw new Error(reason);
+    this.reconnected = true;
+    this.adapter?.close();
+    this.adapter = null;
+    await this.start();
   }
 
   private attach(sid: string, stream: MediaStream) {
