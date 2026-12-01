@@ -387,6 +387,7 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
         .as_str()
         .and_then(|id| reqwest::Url::parse(id).ok());
     let mut reactions = row["reactions"].as_array().cloned().unwrap_or_default();
+    let existing_groups = reactions.len();
     for (key, total) in &counts.reactions {
         let custom = key.starts_with(':');
         let (name, host) = if custom {
@@ -403,24 +404,33 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
         };
         let image = counts.reaction_emojis.get(key);
         let image_id = image.and_then(|emoji| emoji["image_id"].as_str());
-        let matching_group = image_id
-            .and_then(|id| {
-                reactions
-                    .iter()
-                    .position(|group| group["reaction"] == name && group["emoji"]["image_id"] == id)
-            })
-            .or_else(|| {
-                reactions.iter().position(|group| {
-                    group["reaction"] == name
-                        && (!custom || emoji_host(&group["emoji"], local_host).as_deref() == host)
-                })
-            });
+        let matching_group = reactions[..existing_groups].iter().position(|group| {
+            if group["reaction"] != name {
+                return false;
+            }
+            if !custom {
+                return true;
+            }
+            let emoji = &group["emoji"];
+            if let Some(authority) = emoji_authority(emoji, local_host) {
+                return host == Some(authority.as_str());
+            }
+            if let Some(id) = image_id {
+                return emoji["image_id"] == id;
+            }
+            emoji["url"].as_str().and_then(url_host).as_deref() == host
+        });
         if let Some(index) = matching_group {
             let group = &mut reactions[index];
             group["count"] = json!((*total).max(group["count"].as_u64().unwrap_or(0)));
         } else if !custom || image.is_some() {
+            let reaction = if let Some(host) = host {
+                format!(":{}@{host}:", name.trim_matches(':'))
+            } else {
+                name
+            };
             reactions.push(json!({
-                "reaction": name, "emoji": image, "count": total,
+                "reaction": reaction, "emoji": image, "count": total,
                 "selected": false, "can_react": !custom
             }));
         }
@@ -431,11 +441,14 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
     row["reactions"] = json!(reactions);
 }
 
-fn emoji_host(emoji: &Value, local_host: Option<&str>) -> Option<String> {
+fn emoji_authority(emoji: &Value, local_host: Option<&str>) -> Option<String> {
     if emoji["local"] == true {
         return local_host.map(str::to_owned);
     }
-    let url = emoji["id"].as_str().or_else(|| emoji["url"].as_str())?;
+    emoji["id"].as_str().and_then(url_host)
+}
+
+fn url_host(url: &str) -> Option<String> {
     reqwest::Url::parse(url).ok()?.host_str().map(str::to_owned)
 }
 
@@ -492,7 +505,7 @@ mod tests {
         merge(&mut post, &counts, None);
         let groups = post["reactions"].as_array().unwrap();
         assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0]["reaction"], ":cat:");
+        assert_eq!(groups[0]["reaction"], ":cat@example.com:");
         assert_eq!(groups[0]["count"], 3);
         assert_eq!(groups[0]["can_react"], false);
         assert_eq!(groups[0]["emoji"]["image_id"].as_str().unwrap().len(), 64);
@@ -515,6 +528,24 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0]["count"], 3);
         assert_eq!(groups[0]["selected"], true);
+    }
+
+    #[test]
+    fn different_emoji_authorities_can_share_an_image() {
+        let counts = misskey_counts(&json!({
+            "reactions":{":cat@b.example:":3},
+            "reactionEmojis":{"cat@b.example":"https://cdn.example.com/cat.png"}
+        }));
+        let mut known = counts.reaction_emojis[":cat@b.example:"].clone();
+        known["id"] = json!("https://a.example/emoji/cat");
+        let mut post = json!({
+            "id":"https://example.com/notes/abc",
+            "reactions":[{"reaction":":cat:","emoji":known,"count":1,"selected":true}]
+        });
+        merge(&mut post, &counts, None);
+        assert_eq!(post["reactions"][0]["count"], 1);
+        assert_eq!(post["reactions"][1]["reaction"], ":cat@b.example:");
+        assert_eq!(post["reactions"][1]["count"], 3);
     }
 
     #[test]
