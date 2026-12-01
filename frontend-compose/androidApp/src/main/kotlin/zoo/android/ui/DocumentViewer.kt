@@ -2,6 +2,14 @@ package zoo.android.ui
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -14,6 +22,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -27,6 +38,37 @@ internal sealed interface DocumentViewerState {
     data object Loading : DocumentViewerState
     data object Failed : DocumentViewerState
     data class Ready(val pages: Int) : DocumentViewerState
+}
+
+/**
+ * PDF のビューアーの拡大率（iOS の `PDFView` のピンチ拡大）。[scale] は操作中も変わる表示の倍率、
+ * [renderScale] は描き直す倍率（操作が終わってから、段階に丸めて決める）。
+ */
+@Stable
+internal class DocumentZoom(initial: Float = 1f) {
+    var scale by mutableFloatStateOf(initial.coerceIn(1f, MAX_ZOOM))
+        private set
+    var renderScale by mutableFloatStateOf(renderStep(scale))
+        private set
+
+    /** 拡大率を [factor] 倍にし（1〜[MAX_ZOOM] 倍）、実際に変わった比を返す。 */
+    fun zoomBy(factor: Float): Float {
+        val previous = scale
+        scale = (scale * factor).coerceIn(1f, MAX_ZOOM)
+        return scale / previous
+    }
+
+    /** 指を離したら、今の倍率に合う解像度で描き直す。 */
+    fun settle() { renderScale = renderStep(scale) }
+
+    companion object {
+        const val MAX_ZOOM = 4f
+        /** 描き直す倍率の段階。拡大のたびに細かく描き直さないよう、今の倍率以上で最も小さい段階を使う。 */
+        val RENDER_STEPS = listOf(1f, 1.5f, 2f, 3f, 4f)
+        fun renderStep(scale: Float): Float = RENDER_STEPS.firstOrNull { it >= scale - 0.01f } ?: RENDER_STEPS.last()
+        /** ページを描く幅（画素）。上限は描画側（`PdfPages.pageSize`）で抑える。 */
+        fun renderWidth(viewport: Int, renderScale: Float): Int = (viewport * renderScale).toInt().coerceAtLeast(1)
+    }
 }
 
 /**
@@ -49,6 +91,8 @@ internal fun DocumentViewer(
     canSave: Boolean = true,
     /** 閲覧位置。呼び出し側が持てば、ビューアーを一度外しても同じページから続けられる。 */
     list: LazyListState = rememberLazyListState(),
+    /** 拡大率。2 本指で拡大・縮小し、ダブルタップで 2 倍と等倍を切り替える。 */
+    zoom: DocumentZoom = remember { DocumentZoom() },
 ) {
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         AndroidShell(null, dark, {}, allowRail = false) { colors ->
@@ -69,7 +113,7 @@ internal fun DocumentViewer(
                         TextAction(androidLabel("attachments.retry", "再試行"), colors, icon = UiIcon.Refresh, click = retry)
                     }
                     DocumentViewerState.Loading -> CircularProgressIndicator(color = colors.accent)
-                    is DocumentViewerState.Ready -> DocumentPages(name, state.pages, ratio, page, colors, list)
+                    is DocumentViewerState.Ready -> DocumentPages(name, state.pages, ratio, page, colors, list, zoom)
                 }
             }
         }
@@ -80,10 +124,43 @@ internal fun DocumentViewer(
 private fun DocumentPages(
     name: String, count: Int, ratio: suspend (Int) -> Float?, page: suspend (Int, Int) -> ImageBitmap?, colors: AndroidColors,
     list: LazyListState,
+    zoom: DocumentZoom,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val width = constraints.maxWidth
-        LazyColumn(Modifier.fillMaxSize().testTag("document-pages"), state = list,
+        val viewport = constraints.maxWidth
+        // 拡大した分だけページを描く幅を広げる（操作中は前の解像度のまま拡大して見せ、指を離してから描き直す）。
+        val width = DocumentZoom.renderWidth(viewport, zoom.renderScale)
+        val horizontal = rememberScrollState()
+        val density = LocalDensity.current
+        val contentWidth = with(density) { (viewport * zoom.scale).toDp() }
+        Box(Modifier.fillMaxSize().testTag("document-zoom")
+            // 2 本指のピンチは先に受け取り、縦のスクロールには渡さない。1 本指は縦・横のスクロールに任せる。
+            .pointerInput(zoom, list, horizontal) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var zoomed = false
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        if (event.changes.count { it.pressed } >= 2) {
+                            val ratio = zoom.zoomBy(event.calculateZoom())
+                            if (ratio != 1f) keepFocus(ratio, event.calculateCentroid(), list, horizontal)
+                            event.changes.forEach { it.consume() }
+                            zoomed = true
+                        }
+                    } while (event.changes.any { it.pressed })
+                    if (zoomed) zoom.settle()
+                }
+            }
+            .pointerInput(zoom, list, horizontal) {
+                detectTapGestures(onDoubleTap = { point ->
+                    val ratio = zoom.zoomBy(if (zoom.scale > 1f) 1f / zoom.scale else 2f)
+                    if (ratio != 1f) keepFocus(ratio, point, list, horizontal)
+                    zoom.settle()
+                })
+            }
+            .horizontalScroll(horizontal, enabled = zoom.scale > 1f),
+        ) {
+        LazyColumn(Modifier.width(contentWidth).fillMaxHeight().testTag("document-pages"), state = list,
             contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(count) { index ->
                 // 表示枠の縦横比にも上限を設ける（極端に縦長・横長のページで、枠の高さが Compose の上限を超えたり、
@@ -102,7 +179,8 @@ private fun DocumentPages(
                 Box(Modifier.fillMaxWidth().then(frame).background(Color.White)
                     .semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
                     when (val current = image) {
-                        is PageImage.Ready -> Image(current.bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        is PageImage.Ready -> Image(current.bitmap, null, Modifier.fillMaxSize().testTag("document-page-image"),
+                            contentScale = ContentScale.Fit)
                         PageImage.Loading -> CircularProgressIndicator(color = colors.accent, modifier = Modifier.size(24.dp))
                         PageImage.Failed -> Column(Modifier.testTag("document-page-failed"),
                             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -113,12 +191,23 @@ private fun DocumentPages(
                 }
             }
         }
+        }
         Text("${list.firstVisibleItemIndex + 1} / $count",
             Modifier.align(Alignment.BottomCenter).padding(16.dp)
                 .background(colors.foreground.copy(alpha = 0.8f), CircleShape)
                 .padding(horizontal = 12.dp, vertical = 4.dp).testTag("document-page-number"),
             color = colors.background, fontSize = 13.sp)
     }
+}
+
+/**
+ * 拡大・縮小の中心（指の間）が同じ場所に留まるよう、スクロール位置をずらす。縦は先頭に見えているページを基準にする
+ * （ページは幅に比例して高くなるので、その上端から中心までの距離も同じ比で伸びる）。
+ */
+private fun keepFocus(ratio: Float, focus: androidx.compose.ui.geometry.Offset, list: LazyListState, horizontal: ScrollState) {
+    val x = (horizontal.value + focus.x) * ratio - focus.x
+    horizontal.dispatchRawDelta(x - horizontal.value)
+    list.dispatchRawDelta((list.firstVisibleItemScrollOffset + focus.y) * (ratio - 1f))
 }
 
 private const val A4_RATIO = 1.414f

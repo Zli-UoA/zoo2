@@ -125,6 +125,8 @@ internal class ConnectedScreenState(
             attachments.addShare(files)?.let { return it }
         }
         fun append(original: String) = listOf(original, share.text).filter { it.isNotBlank() }.joinToString("\n")
+        // 共有先の下書きを開く。開いていた PDF は閉じる（前面に戻ったときに下書きを覆わないように。取得中なら取り消す）。
+        documentPreview = null
         if (channelId == null) {
             postDraft = append(postDraft)
             postSelection = TextRange(postDraft.length)

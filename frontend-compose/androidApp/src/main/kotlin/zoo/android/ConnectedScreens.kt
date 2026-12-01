@@ -770,6 +770,7 @@ internal fun ConnectedScreens(
             loadingOlder = state.profileTimeline?.loadingOlder == true,
             olderError = state.profileTimeline?.olderError == true,
             accountLoadFailed = state.profileAccountLoadFailed, followBusy = state.followBusy,
+            parent = postParent,
         )
         state.overlay == "bubble-participants" -> AndroidScreen.Directory("参加者", state.query,
             bubbleParticipants.filter { it.title.contains(state.query, true) }, parent = TopPage.Bubble)
@@ -859,7 +860,8 @@ internal fun ConnectedScreens(
         state.overlay == "edit-entry" -> AndroidScreen.EditEntry(
             InputState(state.editDraft, expanded = true, canSend = env.online && !state.saving && state.editDraft.isNotBlank(),
                 selection = state.editSelection, characterLimit = 40_000), original = state.editing?.item?.body,
-            parent = if (state.editingPost) TopPage.Home else TopPage.Channels)
+            // 投稿の編集は、開いた下の画面のタブ（チャンネルの投稿の詳細からならチャンネル）を選択中にする。
+            parent = if (state.editingPost) postParent else TopPage.Channels)
         state.overlay == "post" && state.postDetail.isNotEmpty() -> {
             val entries = state.postDetail.map { state.entry(it, usersById) }
             val root = entries.firstOrNull { it.id == state.openedPostId } ?: entries.first()

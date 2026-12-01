@@ -528,7 +528,7 @@ internal class AndroidPlatform(
      * 添付を端末の「ダウンロード」に保存する（iOS の「ファイルに保存」に当たる）。Android 10 以降は DownloadManager が
      * 保存先の権限なしで書き込み、完了を通知する。それより前は保存先に権限が要るので、従来どおりブラウザーで開く。
      */
-    private fun downloadAttachment(url: String, name: String) {
+    private suspend fun downloadAttachment(url: String, name: String) {
         val absolute = if (url.startsWith('/')) endpoint(base, url) else url
         // ブラウザーに渡す経路は open() の検証（HTTP・HTTPS）に任せる。開発用の HTTP のストレージもここで開ける。
         // DownloadManager には HTTPS だけを渡す。開発用の HTTP のストレージは、Android 10 以降でもブラウザーで保存する。
@@ -536,13 +536,19 @@ internal class AndroidPlatform(
             open(absolute); return
         }
         val manager = activity.getSystemService(android.app.DownloadManager::class.java)
+        @Suppress("DEPRECATION")
+        val directory = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
         // DownloadManager は同じ名前のファイルを上書きしないので、既にある名前なら「report (1).pdf」のように変える。
-        val fileName = uniqueFileName(downloadFileName(name), downloadNameTaken(manager))
-        val request = android.app.DownloadManager.Request(Uri.parse(absolute))
-            .setTitle(fileName)
-            .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, fileName)
-        manager.enqueue(request)
+        // 名前の確認（DownloadManager の問い合わせとファイルの有無）と登録は、メインスレッドを止めないよう IO で行う。
+        val fileName = reserveDownloadName(downloadFileName(name), Dispatchers.IO,
+            inFlight = { inFlightDownloadTitles(manager) },
+            exists = { java.io.File(directory, it).exists() },
+        ) { fileName ->
+            manager.enqueue(android.app.DownloadManager.Request(Uri.parse(absolute))
+                .setTitle(fileName)
+                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, fileName))
+        }
         toast("${translate("attachments.downloading", emptyMap())}: $fileName")
     }
 
@@ -577,17 +583,19 @@ internal class AndroidPlatform(
         }
     }
 
-    /** 「ダウンロード」にある名前と、このアプリが DownloadManager に頼んだ名前（取得中のものも含む）。 */
-    private fun downloadNameTaken(manager: android.app.DownloadManager): (String) -> Boolean {
-        val queued = buildSet {
-            manager.query(android.app.DownloadManager.Query())?.use { rows ->
-                val title = rows.getColumnIndex(android.app.DownloadManager.COLUMN_TITLE)
-                while (title >= 0 && rows.moveToNext()) rows.getString(title)?.let(::add)
-            }
+    /**
+     * このアプリが DownloadManager に頼み、まだファイルになっていない（待機・取得中・一時停止の）保存の名前。
+     * 終わったものはファイルの有無で確かめるので、履歴全体は読まない。
+     */
+    private fun inFlightDownloadTitles(manager: android.app.DownloadManager): Set<String> = buildSet {
+        val query = android.app.DownloadManager.Query().setFilterByStatus(
+            android.app.DownloadManager.STATUS_PENDING or android.app.DownloadManager.STATUS_RUNNING or
+                android.app.DownloadManager.STATUS_PAUSED,
+        )
+        manager.query(query)?.use { rows ->
+            val title = rows.getColumnIndex(android.app.DownloadManager.COLUMN_TITLE)
+            while (title >= 0 && rows.moveToNext()) rows.getString(title)?.let(::add)
         }
-        @Suppress("DEPRECATION")
-        val directory = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
-        return { candidate -> candidate in queued || java.io.File(directory, candidate).exists() }
     }
 
     private fun toast(text: String) = android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_SHORT).show()
@@ -715,6 +723,21 @@ internal class AndroidPlatform(
  * 短い名前はそのまま使い、長い名前は文字の途中で切らずに縮め、拡張子は残す。
  */
 /** 使われていない名前にする。拡張子の前に「 (1)」「 (2)」…を足す（Android の「ダウンロード」と同じ付け方）。 */
+/**
+ * 「ダウンロード」で使われていない名前を選び、[register] で保存を頼む。名前の確認と登録は [io] で続けて行う
+ * （DownloadManager の問い合わせとファイルの有無の確認を、メインスレッドで行わない）。
+ */
+internal suspend fun reserveDownloadName(
+    name: String,
+    io: kotlin.coroutines.CoroutineContext,
+    inFlight: () -> Set<String>,
+    exists: (String) -> Boolean,
+    register: (String) -> Unit,
+): String = withContext(io) {
+    val queued = inFlight()
+    uniqueFileName(name) { it in queued || exists(it) }.also(register)
+}
+
 internal fun uniqueFileName(name: String, taken: (String) -> Boolean): String {
     if (!taken(name)) return name
     val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
