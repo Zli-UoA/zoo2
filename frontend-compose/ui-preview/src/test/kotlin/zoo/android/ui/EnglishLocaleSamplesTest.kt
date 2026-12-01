@@ -83,6 +83,19 @@ class EnglishLocaleSamplesTest {
         capture("en-restored-send-recheck")
     }
 
+    /** 前回のアプリから引き継いだスラッシュコマンド（実行を確かめられない）。英語でも「送信を確認できない」と出し、戻す・確かめ直すは出さない。 */
+    @Test fun restoredSlashCommandIsEnglish() {
+        show(AndroidScreen.Conversation("dev", "dev", "", listOf(
+            TimelineItem("m1", "mizuki", "I put the release notes draft here.", "11:02", dateDivider = "Today"),
+            TimelineItem("p1", "you", "/deploy production", "11:10", delivery = EntryDelivery.Failed),
+        ), InputState()))
+        ui.onNodeWithText(lookup("android.message.unconfirmed", emptyArray())).assertExists()
+        ui.onAllNodesWithText("送信", substring = true).assertCountEquals(0)
+        ui.onNodeWithText(lookup("android.message.restoreDraft", emptyArray())).assertDoesNotExist()
+        ui.onNodeWithText("Check again").assertDoesNotExist()
+        capture("en-restored-command")
+    }
+
     @Test
     @Config(qualifiers = "en-rUS-w1024dp-h768dp-xhdpi")
     fun tabletChannelPromptIsEnglish() {

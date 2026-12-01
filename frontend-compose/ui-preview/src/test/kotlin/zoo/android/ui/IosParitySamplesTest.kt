@@ -238,7 +238,7 @@ class IosParitySamplesTest {
                     dispatch = {}, language = "en") { _, _ -> }
             }
         }
-        ui.onNodeWithText("Couldn't confirm whether this was delivered").assertExists()
+        ui.onNodeWithText("Couldn't confirm delivery").assertExists()
         capture("conversation-restored-send-recheck-en-light")
         ui.onNodeWithText("Check again").assertHeightIsAtLeast(48.dp).performClick()
         ui.runOnIdle { assertEquals(1, rechecks) }
