@@ -14,8 +14,10 @@ final class RemoteImageState {
     fileprivate(set) var image: UIImage?
     @ObservationIgnored fileprivate var digest: Data?
     @ObservationIgnored fileprivate var refreshAfter: TimeInterval = 0
-    @ObservationIgnored fileprivate var retryAfter: TimeInterval?
+    fileprivate var retryAfter: TimeInterval?
     @ObservationIgnored fileprivate var inlineThumbnail: (height: CGFloat, image: UIImage)?
+
+    var lastLoadFailed: Bool { retryAfter != nil }
 
     func inlineImage(height: CGFloat) -> UIImage? {
         guard let image, image.size.height > 0, image.size.width > 0 else { return image }
