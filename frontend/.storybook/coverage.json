@@ -36,6 +36,7 @@
         "DirectMessage",
         "ChannelInvite",
         "InviterWithoutUserRow",
+        "InviterWithoutUserRowDecline",
         "LongNames",
         "Busy",
         "Ended"
@@ -1177,7 +1178,7 @@
       "file": "src/components/call/IncomingCallDialog.tsx",
       "story": "src/components/call/IncomingCallCard.stories.tsx",
       "composed": true,
-      "reason": "InviterWithoutUserRow で既存の通話一覧から発信者名を表示する。招待の絞り込み・期限・API・起動パラメーターは call-invites.test.ts、着信音は call-sounds.test.ts で検証する。",
+      "reason": "InviterWithoutUserRow で既存の通話一覧から発信者名を表示し、InviterWithoutUserRowDecline で拒否後に着信カードが閉じることを検証する。招待の絞り込み・期限・API・起動パラメーターは call-invites.test.ts、着信音は call-sounds.test.ts で検証する。",
       "checks": ["src/lib/call/call-invites.test.ts", "src/lib/call/call-sounds.test.ts"]
     },
     {

@@ -1,6 +1,6 @@
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, fn, screen, userEvent, waitFor } from "storybook/test";
+import { expect, fn, screen, userEvent, waitFor, within } from "storybook/test";
 import { http, HttpResponse } from "msw";
 
 import { storyCollections } from "../../../.storybook/fixtures";
@@ -124,8 +124,15 @@ export const InviterWithoutUserRow: Story = {
   render: () => <ActiveCallInvite />,
   play: playForImplementation(async () => {
     await expect(await screen.findByRole("alertdialog", { name: /Bob/ })).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "拒否" }));
-    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+  }),
+};
+
+export const InviterWithoutUserRowDecline: Story = {
+  ...InviterWithoutUserRow,
+  play: playForImplementation(async () => {
+    const dialog = await screen.findByRole("alertdialog", { name: /Bob/ });
+    await userEvent.click(within(dialog).getByRole("button", { name: "拒否" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
   }),
 };
 
