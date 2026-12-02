@@ -1,3 +1,4 @@
+import { createCollection, localOnlyCollectionOptions } from "@tanstack/react-db";
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -7,6 +8,9 @@ import {
   getChannelMeasurementCache,
   saveChannelMeasurementCache,
 } from "../chat/messages/messageScroll";
+import { createStoryCollections, storyChannels } from "../../../.storybook/fixtures";
+import { useActiveChannels } from "../../hooks/useRealtime";
+import type { CollectionsBundle, CollectionsOptions } from "../../lib/electric/collections";
 import type { AppConfig } from "../../lib/config";
 import type { CurrentUserState } from "../../lib/currentUser";
 import { useOfflineStatus } from "../../lib/offline/offline-context";
@@ -307,11 +311,32 @@ it("shows static chrome during the Service Worker update and SQLite open", async
   expect(screen.queryByRole("navigation")).toBeNull();
 });
 
-it("keeps the same user's form mounted while storage is retried", async () => {
+it("switches channel subscriptions after storage is restored without losing the draft", async () => {
+  const config = { devUserId: "dev", oidc: null } as AppConfig;
+  const fixture = createStoryCollections();
+  const factory = (config = fixture.config, options?: CollectionsOptions): CollectionsBundle => {
+    const channels = createCollection(
+      localOnlyCollectionOptions({
+        id: "channels",
+        getKey: (row) => row.id,
+        initialData: [
+          {
+            ...storyChannels[0]!,
+            channel_name: options?.persistence ? "Restored channel" : "Memory channel",
+          },
+        ],
+      }),
+    );
+    return { ...fixture, config, channels: channels as unknown as CollectionsBundle["channels"] };
+  };
   function Form() {
     const { retryPersistence } = useOfflineStatus();
+    const channels = useActiveChannels();
     return (
       <>
+        {channels.data.map((channel) => (
+          <p key={channel.id}>{channel.channel_name}</p>
+        ))}
         <input aria-label="Draft" defaultValue="initial" />
         <button onClick={retryPersistence}>Retry storage</button>
       </>
@@ -326,16 +351,19 @@ it("keeps the same user's form mounted while storage is retried", async () => {
     }),
   );
   render(
-    <OfflineProvider config={{ devUserId: "dev", oidc: null } as AppConfig}>
+    <OfflineProvider config={config} collectionFactory={factory}>
       <Form />
     </OfflineProvider>,
   );
   const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "Draft" });
+  await screen.findByText("Memory channel");
   input.value = "unsent";
   await act(async () => screen.getByRole("button", { name: "Retry storage" }).click());
   expect(screen.getByRole("textbox")).toBe(input);
   await act(async () => finishOpen({ persistence: {} }));
   expect(screen.getByRole("textbox")).toBe(input);
+  await screen.findByText("Restored channel");
+  expect(screen.queryByText("Memory channel")).toBeNull();
   expect(input).toHaveValue("unsent");
 });
 

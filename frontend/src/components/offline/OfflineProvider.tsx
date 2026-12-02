@@ -1,3 +1,4 @@
+import { DbClient, DbProvider } from "@tanstack/react-db";
 import {
   useCallback,
   useEffect,
@@ -220,6 +221,11 @@ export function OfflineProvider({
     [active, clearUserData, isOnline, namespace, retryPersistence],
   );
 
+  // A restored OPFS bundle has new source objects with the same persistent
+  // IDs. Scope query bindings to the bundle so they rebuild without remounting
+  // the composer or changing the SQLite collection IDs.
+  const queryClient = useMemo(() => new DbClient(), [active?.bundle]);
+
   if (userUnavailable) {
     if (renderStatus)
       return renderStatus("error", () => {
@@ -240,7 +246,9 @@ export function OfflineProvider({
   return (
     <OfflineContext.Provider key={namespace} value={value}>
       {active.bundle ? (
-        <CollectionsProvider value={active.bundle}>{children}</CollectionsProvider>
+        <DbProvider client={queryClient}>
+          <CollectionsProvider value={active.bundle}>{children}</CollectionsProvider>
+        </DbProvider>
       ) : (
         children
       )}
