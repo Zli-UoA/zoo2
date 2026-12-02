@@ -8,6 +8,7 @@ struct LinkPreviewData: Codable, Sendable {
     var icon: String?
     var sitename: String?
     var hasImage: Bool { thumbnail != nil || icon != nil }
+    var hasContent: Bool { [title, description, thumbnail, icon, sitename].contains { $0?.isEmpty == false } }
 }
 
 struct CachedLinkPreview: Codable, Sendable {
@@ -22,6 +23,7 @@ final class LinkPreviewState {
     var mediaEndpoint: URL?
     var cachedMediaEndpoint: URL?
     @ObservationIgnored var lastAttemptAt: Date?
+    @ObservationIgnored var didRestore = false
 }
 
 @MainActor
@@ -31,6 +33,7 @@ final class LinkPreviewStore {
     private let sync: SyncSession?
     private var states: [URL: LinkPreviewState] = [:]
     private var requests: [URL: Task<Void, Never>] = [:]
+    private var restorations: [URL: Task<Void, Never>] = [:]
     private var requestVersions: [URL: UUID] = [:]
     private var readers: [URL: Int] = [:]
     private var persistentReaders: [URL: Int] = [:]
@@ -100,6 +103,10 @@ final class LinkPreviewStore {
             state.mediaEndpoint = mediaSource.0
             state.cachedMediaEndpoint = nil
         }
+        if persist, let sync, state.data == nil, !state.didRestore {
+            await restore(url, state: state, sync: sync)
+        }
+        guard active, !Task.isCancelled else { return }
         if !persistent || (state.data?.hasImage == true && !mediaSource.1) { startConfiguration() }
         if requests[url] == nil && needsRefresh(state) {
             let version = UUID()
@@ -108,17 +115,6 @@ final class LinkPreviewStore {
                 guard let self else { return }
                 defer {
                     if requestVersions[url] == version { requests[url] = nil; requestVersions[url] = nil }
-                }
-                if persistent, state.data == nil, let sync,
-                   let cached = try? await sync.cache.loadLinkPreview(url, lease: sync.lease) {
-                    guard active, sync.active, !Task.isCancelled else { return }
-                    state.data = cached.data
-                    state.lastAttemptAt = cached.checkedAt
-                    if !mediaSource.1 { state.cachedMediaEndpoint = cached.mediaEndpoint }
-                    if !needsRefresh(state) {
-                        if cached.data.hasImage, !mediaSource.1 { startConfiguration() }
-                        return
-                    }
                 }
                 guard active, !Task.isCancelled else { return }
                 startConfiguration()
@@ -131,6 +127,28 @@ final class LinkPreviewStore {
         }
         let idle = AsyncStream<Void> { _ in }
         for await _ in idle { }
+    }
+
+    private func restore(_ url: URL, state: LinkPreviewState, sync: SyncSession) async {
+        if let restoration = restorations[url] {
+            await restoration.value
+            return
+        }
+        // DMなどで通信を試した時刻は残し、保存済みカードの復元だけを先に行う。
+        let restoration = Task { [weak self] in
+            let cached: CachedLinkPreview?
+            do { cached = try await sync.cache.loadLinkPreview(url, lease: sync.lease) }
+            catch { return }
+            guard let self, active, sync.active, !Task.isCancelled else { return }
+            state.didRestore = true
+            guard let cached, state.data == nil else { return }
+            state.data = cached.data
+            state.lastAttemptAt = state.lastAttemptAt ?? cached.checkedAt
+            if !mediaSource.1 { state.cachedMediaEndpoint = cached.mediaEndpoint }
+        }
+        restorations[url] = restoration
+        await restoration.value
+        restorations[url] = nil
     }
 
     private func needsRefresh(_ state: LinkPreviewState) -> Bool {
@@ -188,7 +206,7 @@ final class LinkPreviewStore {
                 let preview = try JSONDecoder().decode(LinkPreviewData.self, from: data)
                 guard active, !Task.isCancelled else { return }
                 let checkedAt = now()
-                if let sync, sync.active, persistentReaders[source] != nil {
+                if let sync, sync.active, persistentReaders[source] != nil || !preview.hasContent {
                     let cached = CachedLinkPreview(data: preview, checkedAt: checkedAt, mediaEndpoint: mediaSource.0)
                     try? await sync.cache.storeLinkPreview(cached, for: source, lease: sync.lease)
                 }
@@ -269,6 +287,8 @@ final class LinkPreviewStore {
     func close() {
         active = false
         requests.values.forEach { $0.cancel() }
+        restorations.values.forEach { $0.cancel() }
+        restorations.removeAll()
         configurationVersion = nil
         configurationTask?.cancel(); configurationTask = nil
         endpoints?.cancel()

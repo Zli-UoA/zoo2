@@ -245,15 +245,19 @@ actor SyncCache {
 
     func storeLinkPreview(_ entry: CachedLinkPreview, for url: URL, lease: SyncLease) throws {
         try check(lease)
-        let data = entry.data
-        guard [data.title, data.description, data.thumbnail, data.icon, data.sitename].contains(where: { $0?.isEmpty == false }),
-              try JSONEncoder().encode(entry).count <= 16 * 1024 else { return }
         let (resource, key) = linkPreviewLocation(url)
         var entries = try linkPreviews(resource, lease: lease)
-        if entries[key] == nil, entries.count >= 32,
-           let oldest = entries.min(by: { $0.value.checkedAt < $1.value.checkedAt }) { entries[oldest.key] = nil }
-        entries[key] = entry
-        try store(JSONEncoder().encode(entries), resource: resource, lease: lease)
+        if entry.data.hasContent {
+            guard try JSONEncoder().encode(entry).count <= 16 * 1024 else { return }
+            if entries[key] == nil, entries.count >= 32,
+               let oldest = entries.min(by: { $0.value.checkedAt < $1.value.checkedAt }) { entries[oldest.key] = nil }
+            entries[key] = entry
+        } else {
+            // 空の正常応答を受けたあと、以前のカードを再起動で復元しない。
+            guard entries.removeValue(forKey: key) != nil else { return }
+        }
+        if entries.isEmpty { try remove(resource, lease: lease) }
+        else { try store(JSONEncoder().encode(entries), resource: resource, lease: lease) }
     }
 
     private func linkPreviews(_ resource: String, lease: SyncLease) throws -> [String: CachedLinkPreview] {

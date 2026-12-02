@@ -14,6 +14,7 @@ final class SyncSession {
         let channelID: String
         let version: UUID
         let attachmentID: String
+        let encrypted: Bool
         let reload: Bool
     }
     private struct AttachmentDownload {
@@ -72,7 +73,8 @@ final class SyncSession {
     func shareAttachment(_ attachment: MessageAttachment, channelID: String, version: UUID, reload: Bool,
                          fetch: @escaping @MainActor () async throws -> Data) async throws -> Data {
         try check(channelID: channelID, channelVersion: version)
-        let key = AttachmentRequest(channelID: channelID, version: version, attachmentID: attachment.id.lowercased(), reload: reload)
+        let key = AttachmentRequest(channelID: channelID, version: version, attachmentID: attachment.id.lowercased(),
+                                    encrypted: attachment.encryptedFileID != nil, reload: reload)
         let reader = UUID()
         let ongoing = attachmentDownloads[key]
         var download = ongoing ?? AttachmentDownload(task: Task { try await fetch() })

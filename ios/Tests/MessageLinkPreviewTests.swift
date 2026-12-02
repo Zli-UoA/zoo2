@@ -164,6 +164,48 @@ struct MessageLinkPreviewTests {
         #expect(counts.withLock { $0["/summaly"] } == 1)
     }
 
+    @Test("DMで取得に失敗しても公開カードを復元し、空の正常応答なら保存を消す", arguments: [400, 200])
+    func storedPreviewAfterPrivateResponse(status: Int) async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let cache = try await SyncCache.open(inMemory: true)
+        let user = Person(id: "利用者", user_name: "sakura", display_name: "さくら")
+        let lease = try await cache.activate(connection: "connection", user: user)
+        let url = URL(string: "https://example.test/doc")!
+        let now = Date(timeIntervalSince1970: 1000)
+        try await cache.storeLinkPreview(CachedLinkPreview(data: LinkPreviewData(title: "資料"),
+            checkedAt: now.addingTimeInterval(301), mediaEndpoint: nil), for: url, lease: lease)
+
+        let requests = Mutex(0)
+        harness.stub { request in
+            if request.url?.path.hasSuffix("-endpoint") == true {
+                return (200, ["Content-Type": "text/plain"], Data("https://api.test.invalid/summaly".utf8))
+            }
+            requests.withLock { $0 += 1 }
+            return (status, [:], Data("{}".utf8))
+        }
+        let sync = SyncSession(cache: cache, lease: lease)
+        let store = LinkPreviewStore(server: harness.client.serverURL, transport: harness.api.transport, sync: sync, now: { now })
+        defer { store.close() }
+        let privateWatch = Task { await store.watch(url) }
+        defer { privateWatch.cancel() }
+        let state = store.state(for: url)
+        try await wait { state.lastAttemptAt == now }
+        #expect(state.data?.title == nil)
+        privateWatch.cancel()
+        await privateWatch.value
+
+        let publicWatch = Task { await store.watch(url, persist: true) }
+        defer { publicWatch.cancel() }
+        if status == 400 {
+            try await wait { state.data?.title == "資料" }
+            #expect(state.lastAttemptAt == now)
+        } else {
+            #expect(try await cache.loadLinkPreview(url, lease: lease) == nil)
+        }
+        #expect(requests.withLock { $0 } == 1)
+    }
+
     @Test("外部カードを端末から復元し、保存対象外のカードとログアウト済みのカードは復元しない")
     func persistsExternalPreviews() async throws {
         let harness = try ChatHarness()

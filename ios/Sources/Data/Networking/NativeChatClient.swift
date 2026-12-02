@@ -231,10 +231,14 @@ struct NativeChatClient: ChatClient {
             // 暗号化した添付：暗号文を取り、ハッシュを確かめて復号する。平文はキャッシュに書かない。
             let version = channelID.flatMap { sync?.channelVersion($0) }
             try sync?.check()
-            if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
-            let url = try await attachmentURL(id: attachment.id)
-            try Task.checkCancellation()
-            let ciphertext = try await attachmentData(from: url)
+            let ciphertext: Data
+            if let sync, let channelID, let version {
+                ciphertext = try await sync.shareAttachment(attachment, channelID: channelID, version: version, reload: false) {
+                    try await downloadAttachment(id: attachment.id)
+                }
+            } else {
+                ciphertext = try await downloadAttachment(id: attachment.id)
+            }
             try sync?.check()
             if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
             guard let data = EncryptedAttachmentFiles.shared.decrypt(ciphertext, id: fileID) else {
@@ -245,9 +249,7 @@ struct NativeChatClient: ChatClient {
         guard let sync, let channelID, attachment.isImage || attachment.isPDF else {
             let version = channelID.flatMap { sync?.channelVersion($0) }
             if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
-            let url = try await attachmentURL(id: attachment.id)
-            try Task.checkCancellation()
-            let data = try await attachmentData(from: url)
+            let data = try await downloadAttachment(id: attachment.id)
             if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
             return data
         }
@@ -257,6 +259,12 @@ struct NativeChatClient: ChatClient {
         return try await sync.shareAttachment(attachment, channelID: channelID, version: version, reload: reload) {
             try await cachedAttachmentData(attachment, channelID: channelID, sync: sync, version: version, reload: reload)
         }
+    }
+
+    private func downloadAttachment(id: String) async throws -> Data {
+        let url = try await attachmentURL(id: id)
+        try Task.checkCancellation()
+        return try await attachmentData(from: url)
     }
 
     private func cachedAttachmentData(_ attachment: MessageAttachment, channelID: String, sync: SyncSession,
