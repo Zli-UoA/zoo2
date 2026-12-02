@@ -1,9 +1,14 @@
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, fn, screen, userEvent } from "storybook/test";
+import { http, HttpResponse } from "msw";
 
+import { storyCollections } from "../../../.storybook/fixtures";
 import { StoryShell } from "../../../.storybook/shell";
+import { CallProvider } from "../../lib/call/call-context";
+import { useCollections } from "../../lib/electric/collections-context";
 import { IncomingCallCard } from "./IncomingCallCard";
+import { IncomingCallDialog } from "./IncomingCallDialog";
 
 const meta = {
   title: "Features/Calls/IncomingCall",
@@ -45,6 +50,61 @@ export const DirectMessage: Story = {
 /** チャンネルの招待。チャンネル名を出す。 */
 export const ChannelInvite: Story = {
   args: { inviterName: "Alice", channelLabel: "#general", isDm: false },
+};
+
+function ActiveCallInvite() {
+  const { config } = useCollections();
+  return (
+    <CallProvider config={config}>
+      <IncomingCallDialog />
+    </CallProvider>
+  );
+}
+
+export const InviterWithoutUserRow: Story = {
+  parameters: {
+    collections: {
+      ...storyCollections,
+      users: [],
+      channelUsers: [],
+      callInvites: [
+        {
+          id: "story-invite",
+          channel_id: storyCollections.channels[0].id,
+          inviter_id: "user-bob",
+          invitee_id: storyCollections.currentUserId,
+          status: "pending",
+          created_at: "2026-01-02T09:00:00Z",
+          expires_at: "2026-01-02T09:00:30Z",
+        },
+      ],
+    },
+    msw: {
+      handlers: [
+        http.get("*/api/calls/active", () =>
+          HttpResponse.json([
+            {
+              channel_id: storyCollections.channels[0].id,
+              participant_count: 1,
+              participants: [
+                {
+                  user_id: "user-bob",
+                  user_name: "bob",
+                  display_name: "Bob",
+                  is_muted: false,
+                  joined_at: "2026-01-02T09:00:00Z",
+                },
+              ],
+            },
+          ]),
+        ),
+      ],
+    },
+  },
+  render: () => <ActiveCallInvite />,
+  play: playForImplementation(async () => {
+    await expect(await screen.findByRole("alertdialog", { name: /Bob/ })).toBeVisible();
+  }),
 };
 
 export const LongNames: Story = {

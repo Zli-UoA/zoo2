@@ -5,6 +5,7 @@ import { delay, http, HttpResponse } from "msw";
 import { useRef, type ComponentProps } from "react";
 
 import { StoryShell } from "../../../../.storybook/shell";
+import { avatarUsers, userAvatarHandler } from "../../../../.storybook/avatar-fixtures";
 import {
   storyChannels,
   storyNotifications,
@@ -135,6 +136,42 @@ export const DirectMessage: Story = {
     );
   }),
 };
+
+export const ActorWithoutUserRow: Story = {
+  parameters: { msw: { handlers: [userAvatarHandler] } },
+  args: {
+    users: new Map(),
+    group: (() => {
+      const channel = storyDmChannels[0];
+      const base = storyDmNotifications[0];
+      const notification = {
+        ...base,
+        display_data: {
+          actor: { ...avatarUsers.find((user) => user.id === base.actor_id)!, is_bot: true },
+          channel,
+          message: { id: base.message_id!, user_id: base.actor_id, content: "DM の本文" },
+          reactions: [],
+        },
+      };
+      return {
+        key: notification.id,
+        latest: notification,
+        notifications: [notification],
+        actorIds: [notification.actor_id],
+      };
+    })(),
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    await expect(await screen.findByText("DM の本文")).toBeVisible();
+    await expect(screen.getByText("Bob", { selector: "p > span" })).toBeVisible();
+    await expect(screen.getByText("APP")).toBeVisible();
+    await waitFor(async () => {
+      const image = canvasElement.querySelector<HTMLImageElement>('[title="Bob"] img');
+      await expect(image?.naturalWidth).toBeGreaterThan(0);
+    });
+  }),
+};
+
 export const GroupDirectMessage: Story = {
   args: {
     channel: storyDmChannels[1],
