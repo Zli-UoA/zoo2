@@ -11,7 +11,11 @@ export default defineConfig({
     browser: {
       enabled: true,
       headless: true,
-      provider: playwright({ launchOptions: { channel: "chromium" } }),
+      provider: playwright({
+        launchOptions: process.env.CHROME_BIN
+          ? { executablePath: process.env.CHROME_BIN }
+          : { channel: "chromium" },
+      }),
       instances: [{ browser: "chromium" }],
     },
   },
