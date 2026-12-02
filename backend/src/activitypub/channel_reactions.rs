@@ -51,6 +51,31 @@ async fn list(
     Ok(Json(json!(rows)))
 }
 
+pub(super) fn workspace_name_matches(emoji: &Value, reaction: &str) -> bool {
+    emoji["name"] == reaction
+        || emoji["aliases"].as_array().is_some_and(|aliases| {
+            aliases.iter().any(|alias| {
+                alias
+                    .as_str()
+                    .is_some_and(|alias| reaction == format!(":{alias}:"))
+            })
+        })
+}
+
+pub(super) fn workspace_reaction<'a>(registered: &'a [Value], reaction: &str) -> Option<&'a Value> {
+    registered
+        .iter()
+        .find(|emoji| workspace_name_matches(emoji, reaction))
+}
+
+pub(super) fn stored_reaction_image<'a>(registered: &'a [Value], key: &'a str) -> Option<&'a str> {
+    emoji::channel_reaction_parts(key)
+        .map(|(image_id, _)| image_id)
+        .or_else(|| {
+            workspace_reaction(registered, key).and_then(|emoji| emoji["image_id"].as_str())
+        })
+}
+
 pub(crate) async fn decorate(
     tx: &mut toasty::Transaction<'_>,
     posts: &mut [Value],
@@ -89,15 +114,9 @@ pub(crate) async fn decorate(
                 reaction["emoji"] = descriptor;
             }
             if !reaction["emoji"].is_object()
-                && let Some(emoji) = registered.iter().find(|emoji| {
-                    emoji["name"] == reaction["reaction"]
-                        || emoji["aliases"].as_array().is_some_and(|aliases| {
-                            aliases.iter().any(|a| {
-                                a.as_str()
-                                    .is_some_and(|a| reaction["reaction"] == format!(":{a}:"))
-                            })
-                        })
-                })
+                && let Some(emoji) = reaction["reaction"]
+                    .as_str()
+                    .and_then(|name| workspace_reaction(&registered, name))
             {
                 reaction["emoji"] = emoji.clone();
             }

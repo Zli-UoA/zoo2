@@ -261,12 +261,7 @@ async fn like(
 }
 fn workspace_reaction_matches(emoji: &Value, image_id: &str, reaction: &str) -> bool {
     emoji["image_id"] == image_id
-        && (emoji["name"] == reaction
-            || emoji["aliases"].as_array().is_some_and(|aliases| {
-                aliases
-                    .iter()
-                    .any(|alias| alias.as_str() == Some(reaction.trim_matches(':')))
-            }))
+        && super::channel_reactions::workspace_name_matches(emoji, reaction)
 }
 
 async fn owned_channel_reactions(
@@ -300,42 +295,44 @@ async fn unlike(
     )
     .await?;
     if !linked.is_empty() {
-        let reactions = if let Some(reaction) = &body.reaction {
+        let (reactions, stored_keys) = if let Some(reaction) = &body.reaction {
             if let Some(image_id) = body.emoji_id.as_deref()
                 && let Some(key) = emoji::channel_reaction_key(image_id, reaction)
             {
                 let registered = emoji::workspace_options(&mut tx).await?;
-                if let Some(local) = registered
+                if registered
                     .iter()
-                    .find(|e| workspace_reaction_matches(e, image_id, reaction))
+                    .any(|e| workspace_reaction_matches(e, image_id, reaction))
                 {
-                    // Home merges remote keys into this workspace chip when the
-                    // image is registered. Use the owned keys as stored.
+                    // Home groups by image even across multiple registered
+                    // names and older remote keys. Delete the stored keys.
                     let mut keys =
                         owned_channel_reactions(&mut tx, &body.post_id, &user.id).await?;
                     keys.retain(|key| {
-                        emoji::channel_reaction_parts(key).is_some_and(|(id, _)| id == image_id)
+                        super::channel_reactions::stored_reaction_image(&registered, key)
+                            == Some(image_id)
                     });
-                    keys.push(string(local, "name")?.to_owned());
-                    keys
+                    (keys, true)
                 } else {
-                    vec![key]
+                    (vec![key], true)
                 }
             } else {
-                vec![reaction.clone()]
+                (vec![reaction.clone()], false)
             }
         } else {
-            owned_channel_reactions(&mut tx, &body.post_id, &user.id).await?
+            (
+                owned_channel_reactions(&mut tx, &body.post_id, &user.id).await?,
+                true,
+            )
         };
         drop(tx);
         for reaction in reactions {
-            let result = crate::routes::messages::delete_reaction(
-                State(state.clone()),
+            let result = crate::routes::messages::delete_channel_reaction(
+                state.clone(),
                 user.clone(),
-                axum::extract::Path(body.post_id.clone()),
-                axum::extract::Query(crate::routes::messages::DeleteReactionQuery {
-                    emoji: reaction,
-                }),
+                body.post_id.clone(),
+                reaction,
+                stored_keys,
             )
             .await;
             if let Err(e) = result

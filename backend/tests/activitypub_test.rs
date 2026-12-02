@@ -3291,6 +3291,61 @@ async fn channel_linked_posts_share_local_and_remote_reactions() -> anyhow::Resu
     );
     let canonical_count = value(&mut f.db, "SELECT to_json(count(*))::text FROM message_reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3", &[id,&f.user,&format!(":{name}:")]).await?;
     assert_eq!(canonical_count, 0);
+    let variant = format!("variant_cat_{suffix}");
+    toasty::sql::statement("INSERT INTO workspace_emojis(name,url,created_by) VALUES($1,$2,$3)")
+        .bind(variant.as_str())
+        .bind("https://cdn.remote.example/cat.png")
+        .bind(f.user.as_str())
+        .exec(&mut f.db)
+        .await?;
+    let variant_code = format!(":{variant}:");
+    let variant_selection =
+        json!({"post_id":id,"reaction":variant_code,"emoji_id":selection["emoji_id"]});
+    assert_eq!(
+        request(
+            &f.app,
+            "POST",
+            Some(&f.user),
+            route,
+            Some(variant_selection)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let canonical_code = format!(":{name}:");
+    let (_, home) = request(
+        &f.app,
+        "GET",
+        Some(&f.user),
+        &format!("/api/home/{id}"),
+        None,
+    )
+    .await?;
+    assert!(
+        home["reactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["reaction"] == canonical_code && r["selected"] == true)
+    );
+    let canonical_selection =
+        json!({"post_id":id,"reaction":canonical_code,"emoji_id":selection["emoji_id"]});
+    assert_eq!(
+        request(
+            &f.app,
+            "DELETE",
+            Some(&f.user),
+            route,
+            Some(canonical_selection)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let variant_count = value(&mut f.db, "SELECT to_json(count(*))::text FROM message_reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3",
+        &[id, &f.user, &variant_code]).await?;
+    assert_eq!(variant_count, 0);
     let mut unavailable = selection;
     unavailable["emoji_id"] = json!("f".repeat(64));
     assert_eq!(

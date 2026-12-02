@@ -1860,10 +1860,24 @@ pub(crate) async fn delete_reaction(
     Path(id): Path<String>,
     Query(query): Query<DeleteReactionQuery>,
 ) -> Result<Json<ApiResponse<ReactionResponse>>, AppError> {
+    delete_channel_reaction(state, auth_user, id, query.emoji, false).await
+}
+
+pub(crate) async fn delete_channel_reaction(
+    state: AppState,
+    auth_user: AuthUser,
+    id: String,
+    emoji: String,
+    stored_key: bool,
+) -> Result<Json<ApiResponse<ReactionResponse>>, AppError> {
     Uuid::parse_str(&id)
         .map_err(|_| AppError::BadRequest(format!("message id is not a valid UUID: {id}")))?;
 
-    let normalized_emoji = reaction_emoji(&state, &id, &query.emoji, false).await?;
+    let normalized_emoji = if stored_key {
+        emoji.clone()
+    } else {
+        reaction_emoji(&state, &id, &emoji, false).await?
+    };
 
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
@@ -1934,13 +1948,13 @@ pub(crate) async fn delete_reaction(
                 MessageReaction::fields()
                     .emoji()
                     .eq(normalized_emoji.as_str())
-                    .or(MessageReaction::fields().emoji().eq(query.emoji.trim())),
+                    .or(MessageReaction::fields().emoji().eq(emoji.trim())),
             ),
     )
     .first()
     .exec(&mut tx)
     .await?
-    .ok_or_else(|| AppError::NotFound(format!("Reaction not found: {}", query.emoji)))?;
+    .ok_or_else(|| AppError::NotFound(format!("Reaction not found: {emoji}")))?;
 
     MessageReaction::filter(MessageReaction::fields().id().eq(reaction.id.as_str()))
         .delete()
