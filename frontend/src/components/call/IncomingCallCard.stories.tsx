@@ -1,11 +1,11 @@
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, fn, screen, userEvent } from "storybook/test";
+import { expect, fn, screen, userEvent, waitFor } from "storybook/test";
 import { http, HttpResponse } from "msw";
 
 import { storyCollections } from "../../../.storybook/fixtures";
 import { StoryShell } from "../../../.storybook/shell";
-import { CallProvider } from "../../lib/call/call-context";
+import { CallContext, CallProvider, useCall } from "../../lib/call/call-context";
 import { useCollections } from "../../lib/electric/collections-context";
 import { IncomingCallCard } from "./IncomingCallCard";
 import { IncomingCallDialog } from "./IncomingCallDialog";
@@ -52,11 +52,24 @@ export const ChannelInvite: Story = {
   args: { inviterName: "Alice", channelLabel: "#general", isDm: false },
 };
 
+const inviteId = "story-invite";
+const inviteChannelId = storyCollections.channels[0].id;
+
+function StoryIncomingCallDialog() {
+  const call = useCall();
+  // Review the invite without requesting microphone access or joining a real call.
+  return (
+    <CallContext.Provider value={{ ...call, joinCall: async () => {} }}>
+      <IncomingCallDialog />
+    </CallContext.Provider>
+  );
+}
+
 function ActiveCallInvite() {
   const { config } = useCollections();
   return (
     <CallProvider config={config}>
-      <IncomingCallDialog />
+      <StoryIncomingCallDialog />
     </CallProvider>
   );
 }
@@ -69,8 +82,8 @@ export const InviterWithoutUserRow: Story = {
       channelUsers: [],
       callInvites: [
         {
-          id: "story-invite",
-          channel_id: storyCollections.channels[0].id,
+          id: inviteId,
+          channel_id: inviteChannelId,
           inviter_id: "user-bob",
           invitee_id: storyCollections.currentUserId,
           status: "pending",
@@ -81,10 +94,17 @@ export const InviterWithoutUserRow: Story = {
     },
     msw: {
       handlers: [
+        http.post(`*/api/call-invites/${inviteId}/accept`, () =>
+          HttpResponse.json({ ok: true, channel_id: inviteChannelId }),
+        ),
+        http.post(
+          `*/api/call-invites/${inviteId}/decline`,
+          () => new HttpResponse(null, { status: 204 }),
+        ),
         http.get("*/api/calls/active", () =>
           HttpResponse.json([
             {
-              channel_id: storyCollections.channels[0].id,
+              channel_id: inviteChannelId,
               participant_count: 1,
               participants: [
                 {
@@ -104,6 +124,8 @@ export const InviterWithoutUserRow: Story = {
   render: () => <ActiveCallInvite />,
   play: playForImplementation(async () => {
     await expect(await screen.findByRole("alertdialog", { name: /Bob/ })).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "拒否" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   }),
 };
 
