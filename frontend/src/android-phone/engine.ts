@@ -9,7 +9,7 @@ declare global {
 }
 let token = "";
 let media: AudioCallMedia | null = null;
-// SFU モード（docs/calls-sfu.md）。切り替えたら、mesh の media にはイベントを渡さない。
+// SFU 移行中も、既存メッシュのネゴシエーションは完了させる。
 let sfu: AndroidSfuCall | null = null;
 let sfuMode = false;
 let session = "";
@@ -92,6 +92,7 @@ async function switchToSfu() {
       // Closing the SFU during teardown must not emit events for a finished call.
       if (sfu === next) emit("peer_state", { session_id: id, state: "disconnected" });
     },
+    () => remoteSfuReady.clear(),
   );
   sfu = next;
   if (latestSfuTracks) next.event("sfu_tracks", latestSfuTracks);
@@ -130,6 +131,12 @@ async function dispatch(event: string, data: Record<string, unknown>) {
   }
   sfu?.event(event, data);
   if (event === "participant_left") await media?.event(event, data);
+  if (event === "signal") {
+    const id = data.from_session_id;
+    const type = (data.signal as { type?: unknown } | undefined)?.type;
+    if (typeof id === "string" && (type === "answer" || type === "candidate"))
+      await media?.signalExistingPeer(id, data);
+  }
 }
 window.ZooPhone = {
   execute(id, nextToken, method, payload) {
@@ -156,7 +163,7 @@ window.ZooPhone = {
           value.session_id as string,
           value.ice_servers as RTCIceServer[],
           (event, payload) => {
-            if (media === next && !sfuMode) emitMedia(event, payload);
+            if (media === next && (!sfuMode || event === "signal")) emitMedia(event, payload);
           },
           undefined,
           value.relay === true,

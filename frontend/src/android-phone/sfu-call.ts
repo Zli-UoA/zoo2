@@ -38,6 +38,7 @@ export class AndroidSfuCall {
     private readonly keepRoomOpen: boolean,
     private readonly remoteReady: (sid: string) => void,
     private readonly remoteLost: (sid: string) => void,
+    private readonly restarting: () => void = () => {},
   ) {
     for (const p of participants) if (p.session_id !== session) this.others.add(p.session_id);
     this.hadRemote = this.others.size > 0;
@@ -111,6 +112,7 @@ export class AndroidSfuCall {
     if (this.closed) return;
     if (reason !== "cloudflare_pull_failed" || this.reconnected) throw new Error(reason);
     this.reconnected = true;
+    this.restarting();
     this.adapter?.close();
     this.adapter = null;
     await this.start();
@@ -189,6 +191,7 @@ export class AndroidSfuCall {
     } catch {
       return 0;
     }
+    if (this.adapter?.peerConnections()[0] !== pc || pc.connectionState !== "connected") return 0;
     return Math.min(1, level);
   }
 

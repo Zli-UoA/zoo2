@@ -280,15 +280,16 @@ export class CfRealtimeAdapter implements SfuAdapter {
     if (this.closed || this.failed) return;
     const now = Date.now();
     const next = Math.min(
-      ...Array.from(this.retries.values(), (entry) =>
-        entry.nextAt > now ? entry.nextAt : Infinity,
-      ),
+      ...Array.from(this.retries, ([id, entry]) => (this.pulled.has(id) ? Infinity : entry.nextAt)),
     );
     if (!Number.isFinite(next)) return;
-    this.retryTimer = setTimeout(() => {
-      this.retryTimer = null;
-      this.reconcile();
-    }, next - now);
+    this.retryTimer = setTimeout(
+      () => {
+        this.retryTimer = null;
+        this.reconcile();
+      },
+      Math.max(0, next - now),
+    );
   }
 
   /**
@@ -335,12 +336,14 @@ export class CfRealtimeAdapter implements SfuAdapter {
       const track = wanted.get(id);
       if (!track || (track.rev ?? "") !== retry.rev) this.retries.delete(id);
     }
-    this.scheduleRetry();
     const now = Date.now();
     const toPull = [...wanted.keys()].filter(
       (id) => !this.pulled.has(id) && (this.retries.get(id)?.nextAt ?? 0) <= now,
     );
-    if (toPull.length === 0) return;
+    if (toPull.length === 0) {
+      this.scheduleRetry();
+      return;
+    }
     // 登録ごとに世代を付ける。古い pull の失敗が、あとで同じ id に付けた登録を消さないようにする。
     const generation = ++this.generation;
     for (const id of toPull) {
@@ -352,6 +355,7 @@ export class CfRealtimeAdapter implements SfuAdapter {
         generation,
       });
     }
+    this.scheduleRetry();
     const isMine = (id: string) => this.pulled.get(id)?.generation === generation;
     // 失敗した id を、やり直し（scheduleRetry）か次の一覧の更新で pull し直せるようにする（自分の世代の登録だけ）。
     const release = (ids: string[]) => {

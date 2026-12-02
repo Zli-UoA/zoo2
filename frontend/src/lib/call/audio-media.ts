@@ -4,6 +4,7 @@ import {
   createAudioOffer,
   answerAudioOffer,
   applyAudioAnswer,
+  addAudioCandidate,
 } from "./rtc-audio";
 const REDUCED_AUDIO_BITRATE = 2 ** 14;
 const QUALITY_SAMPLE_INTERVAL_MS = 3_000;
@@ -48,9 +49,12 @@ export class AudioCallMedia {
     }
     this.stream = stream;
   }
-  event(event: string, data: Record<string, unknown>) {
+  event(event: string, data: Record<string, unknown>, existingPeerId?: string) {
     this.queue = this.queue
-      .then(() => this.handle(event, data))
+      .then(() => {
+        if (existingPeerId === undefined || this.peers.has(existingPeerId))
+          return this.handle(event, data);
+      })
       .catch(() => {
         if (!this.closed) this.emit("failed");
       });
@@ -184,7 +188,8 @@ export class AudioCallMedia {
             )
               level = Math.max(level, report.audioLevel);
           });
-          return this.closed || this.peers.get(id)?.pc !== pc ? 0 : Math.min(1, level);
+          if (this.closed || audio.muted || this.peers.get(id)?.pc !== pc) return 0;
+          return Math.min(1, level);
         } catch {
           return 0;
         }
@@ -260,7 +265,7 @@ export class AudioCallMedia {
             s.candidate.sdpMLineIndex >= 0))
       ) {
         const p = this.peers.get(id);
-        if (p?.pc.remoteDescription) await p.pc.addIceCandidate(s.candidate);
+        if (p?.pc.remoteDescription) await addAudioCandidate(p.pc, s.candidate);
         else {
           const pending = p?.candidates ?? this.early.get(id) ?? [];
           if (pending.length >= 128 || this.early.size >= 6) return;
@@ -269,6 +274,9 @@ export class AudioCallMedia {
         }
       }
     }
+  }
+  signalExistingPeer(id: string, data: Record<string, unknown>) {
+    return this.event("signal", data, id);
   }
   setPeerPlayback(id: string, enabled: boolean) {
     const peer = this.peers.get(id);
