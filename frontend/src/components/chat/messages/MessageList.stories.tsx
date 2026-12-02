@@ -148,16 +148,19 @@ export const Error: Story = {
   },
 };
 
+const unreadSeparatorChannelId = "00000000-0000-4000-8000-000000000099";
+
 export const UnreadSeparator: Story = {
   args: {
-    channelId: "00000000-0000-4000-8000-000000000001",
+    channelId: unreadSeparatorChannelId,
+    isWritePending: true,
   },
   parameters: {
     msw: {
       handlers: [
-        http.get("*/api/channels/:channelId/read-state", ({ params }) =>
+        http.get(`*/api/channels/${unreadSeparatorChannelId}/read-state`, () =>
           HttpResponse.json({
-            channel_id: String(params.channelId),
+            channel_id: unreadSeparatorChannelId,
             last_read_at: "2026-01-02 09:00:01.000",
             has_unread: true,
           }),

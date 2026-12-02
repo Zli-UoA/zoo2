@@ -182,7 +182,8 @@ export function CatchUpScreen() {
     }
     setIsWriting(true);
     setWriteError(false);
-    const cacheGeneration = getReadPositionsGeneration();
+    const namespace = currentUserId ? readPositionsNamespace(config, currentUserId) : null;
+    const cacheGeneration = namespace ? getReadPositionsGeneration(namespace) : null;
     const authGeneration = getAuthSessionGeneration();
     try {
       const saved = await client.post<ChannelReadState>(
@@ -190,13 +191,13 @@ export function CatchUpScreen() {
         { message_id: messageId },
       );
       if (
-        currentUserId &&
+        namespace &&
         saved.data.last_read_at &&
-        cacheGeneration === getReadPositionsGeneration() &&
+        cacheGeneration === getReadPositionsGeneration(namespace) &&
         authGeneration === getAuthSessionGeneration()
       ) {
         saveReadPosition(
-          readPositionsNamespace(config, currentUserId),
+          namespace,
           current.channel_id,
           parseUtcTimestamp(saved.data.last_read_at).getTime(),
         );

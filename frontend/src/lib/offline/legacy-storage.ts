@@ -1,8 +1,5 @@
-import { clearAllReadPositions } from "./readPositions";
-
-/** Remove saved read positions and private data left by the retired Compose Web client. */
+/** Remove private data left by the retired Compose Web client. */
 export function clearLegacyFrontendStorage(userId: string | null): void {
-  clearAllReadPositions();
   if (!userId) return;
   const prefix = `zoo-compose:${userId}:`;
   try {

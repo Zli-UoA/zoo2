@@ -3,7 +3,7 @@ import { hashedDatabaseName, resolveOfflineNamespace } from "./identity";
 export const READ_POSITIONS_TTL_MS = 30_000;
 const KEY_PREFIX = "zoo.read-positions.v1.";
 const MAX_CHANNELS = 200;
-let storageGeneration = 0;
+const storageGenerations = new Map<string, number>();
 
 interface ReadPosition {
   lastReadAt: number;
@@ -69,17 +69,15 @@ export function saveReadPosition(namespace: string, channelId: string, lastReadA
   }
 }
 
-export function getReadPositionsGeneration(): number {
-  return storageGeneration;
+export function getReadPositionsGeneration(namespace: string): number {
+  return storageGenerations.get(namespace) ?? 0;
 }
 
-export function clearAllReadPositions(): void {
-  // Responses already in flight must not repopulate storage during logout.
-  storageGeneration += 1;
+export function clearReadPositions(namespace: string): void {
+  // Responses already in flight must not repopulate the signed-out account.
+  storageGenerations.set(namespace, getReadPositionsGeneration(namespace) + 1);
   try {
-    for (const key of Object.keys(window.localStorage)) {
-      if (key.startsWith(KEY_PREFIX)) window.localStorage.removeItem(key);
-    }
+    window.localStorage.removeItem(storageKey(namespace));
   } catch {
     // Blocked storage is inaccessible.
   }

@@ -1,8 +1,8 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { DEFAULT_CONFIG } from "../../../lib/config";
-import { clearLegacyFrontendStorage } from "../../../lib/offline/legacy-storage";
 import {
+  clearReadPositions,
   loadReadPosition,
   READ_POSITIONS_TTL_MS,
   readPositionsNamespace,
@@ -21,6 +21,8 @@ vi.mock("../../../lib/electric/collections", async () => {
 const channel = "read-position-test";
 const user = "account-a";
 const scope = readPositionsNamespace(DEFAULT_CONFIG, user);
+const otherUser = "account-b";
+const otherScope = readPositionsNamespace(DEFAULT_CONFIG, otherUser);
 const first = "2026-10-23T00:00:01Z";
 const last = "2026-10-23T00:00:02Z";
 const messages = [
@@ -51,6 +53,8 @@ function openConversation() {
 }
 
 beforeEach(() => {
+  clearReadPositions(scope);
+  clearReadPositions(otherScope);
   requests.get.mockReset().mockResolvedValue(cursor(first));
   requests.post.mockReset();
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -80,7 +84,9 @@ it("uses the saved boundary on a fresh switch and revalidates once on an expired
   const response = deferred<ReturnType<typeof cursor>>();
   requests.get.mockReturnValueOnce(response.promise);
   rerender({ channelId: channel, userId: user });
-  expect(result.current.firstUnreadId).toBe("last");
+  expect(result.current.lastRead).toBeNull();
+  expect(result.current.firstUnreadId).toBeNull();
+  expect(result.current.isLoading).toBe(true);
   await waitFor(() => expect(requests.get).toHaveBeenCalledTimes(3));
   await act(async () => {
     window.dispatchEvent(new Event("focus"));
@@ -166,21 +172,60 @@ it("isolates account switches and discards both GET and POST responses that arri
   act(() => result.current.markRead());
   expect(requests.post).toHaveBeenCalledTimes(1);
 
-  const otherUser = "account-b";
   const reading = deferred<ReturnType<typeof cursor>>();
   requests.get.mockReturnValueOnce(reading.promise);
   rerender({ channelId: channel, userId: otherUser });
   expect(result.current.lastRead).toBeNull();
   await waitFor(() => expect(requests.get).toHaveBeenCalledTimes(2));
 
-  clearLegacyFrontendStorage(otherUser);
+  clearReadPositions(scope);
+  clearReadPositions(otherScope);
   await act(async () => {
     posting.resolve({ data: cursor(last) });
     reading.resolve(cursor(last));
   });
   expect(loadReadPosition(scope, channel)).toBeNull();
-  expect(loadReadPosition(readPositionsNamespace(DEFAULT_CONFIG, otherUser), channel)).toBeNull();
+  expect(loadReadPosition(otherScope, channel)).toBeNull();
   rerender({ channelId: undefined, userId: null });
   expect(result.current.lastRead).toBeNull();
   expect(result.current.isLoading).toBe(false);
+});
+
+it("falls back to an expired cursor if the online request fails", async () => {
+  saveReadPosition(scope, channel, Date.parse(first));
+  const now = Date.now();
+  vi.spyOn(Date, "now").mockReturnValue(now + READ_POSITIONS_TTL_MS);
+  requests.get.mockRejectedValueOnce(new Error("network unavailable"));
+  const { result } = openConversation();
+  expect(result.current.firstUnreadId).toBeNull();
+  await waitFor(() => expect(result.current.firstUnreadId).toBe("last"));
+});
+
+it("can verify and advance after a different tab changed the saved cursor", async () => {
+  const response = deferred<ReturnType<typeof cursor>>();
+  requests.get.mockReturnValueOnce(response.promise);
+  const { result } = openConversation();
+  await waitFor(() => expect(requests.get).toHaveBeenCalledTimes(1));
+  // localStorage can change independently of the requests tracked by this tab.
+  saveReadPosition(scope, channel, Date.parse(first));
+  await act(async () => response.resolve(cursor(null)));
+  expect(result.current.firstUnreadId).toBe("last");
+  await act(async () => result.current.markRead());
+  expect(requests.get).toHaveBeenCalledTimes(2);
+  requests.post.mockResolvedValueOnce({ data: cursor(last) });
+  await act(async () => result.current.markRead());
+  expect(requests.post).toHaveBeenCalledOnce();
+  expect(loadReadPosition(scope, channel)?.lastReadAt).toBe(Date.parse(last));
+});
+
+it("keeps the visit boundary when reconnect confirms its own automatic write", async () => {
+  const { result } = openConversation();
+  await waitFor(() => expect(result.current.firstUnreadId).toBe("last"));
+  requests.post.mockResolvedValueOnce({ data: cursor(last) });
+  await act(async () => result.current.markRead());
+  expect(requests.post).toHaveBeenCalledOnce();
+  requests.get.mockResolvedValueOnce(cursor(last));
+  await act(async () => window.dispatchEvent(new Event("online")));
+  expect(requests.get).toHaveBeenCalledTimes(2);
+  expect(result.current.firstUnreadId).toBe("last");
 });

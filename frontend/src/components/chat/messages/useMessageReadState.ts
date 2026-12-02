@@ -14,6 +14,7 @@ import {
   readPositionsNamespace,
   saveReadPosition,
 } from "../../../lib/offline/readPositions";
+import { useOnlineStatus } from "../../../lib/offline/online";
 import { parseUtcTimestamp } from "../../../lib/timestamps";
 import type { FeedMessage } from "./messageFormat";
 import { apiPath } from "../../../lib/api/path";
@@ -64,6 +65,7 @@ export function useMessageReadState(
   writePending = false,
 ) {
   const { t } = useTranslation();
+  const isOnline = useOnlineStatus();
   const enabled = !!channelId && !!userId;
   const injected = useOptionalCollections();
   const config = injected?.config ?? (enabled ? getCollections().config : null);
@@ -74,11 +76,13 @@ export function useMessageReadState(
   const visit = useMemo(() => {
     if (!client || !config || !channelId || !userId) return null;
     const namespace = readPositionsNamespace(config, userId);
+    const cached = loadReadPosition(namespace, channelId);
     return {
       namespace,
       channelId,
       path: apiPath`/api/channels/${channelId}/read-state`,
-      cached: loadReadPosition(namespace, channelId),
+      cached,
+      fresh: isFreshReadPosition(cached),
     };
   }, [channelId, client, config, userId]);
   const [result, setResult] = useState<{
@@ -86,9 +90,12 @@ export function useMessageReadState(
     lastRead: number | null;
     isError: boolean;
     saved: number | null;
+    verifyBeforeWrite?: boolean;
   } | null>(null);
   const current = result?.visit === visit ? result : null;
-  const lastRead = current?.lastRead ?? visit?.cached?.lastReadAt ?? null;
+  // An expired cursor must not drive online positioning or history paging.
+  const fallback = visit && (visit.fresh || !isOnline) ? visit.cached?.lastReadAt : null;
+  const lastRead = current ? current.lastRead : (fallback ?? null);
   const isError = current?.isError ?? false;
   const controls = useRef<{
     visit: typeof visit;
@@ -99,7 +106,7 @@ export function useMessageReadState(
   useEffect(() => {
     if (!client || !visit) return;
     const controller = new AbortController();
-    const cacheGeneration = getReadPositionsGeneration();
+    const cacheGeneration = getReadPositionsGeneration(visit.namespace);
     const authGeneration = getAuthSessionGeneration();
     const requestKey = JSON.stringify([
       visit.namespace,
@@ -108,14 +115,15 @@ export function useMessageReadState(
       authGeneration,
     ]);
     const sameSession = () =>
-      cacheGeneration === getReadPositionsGeneration() &&
+      cacheGeneration === getReadPositionsGeneration(visit.namespace) &&
       authGeneration === getAuthSessionGeneration();
     const isActive = () => !controller.signal.aborted && sameSession();
     let loading = false;
     let confirmed = false;
     let saved: number | null = null;
     let resetObserved = false;
-    let needsVerification = !isFreshReadPosition(visit.cached);
+    let needsVerification = !visit.fresh;
+    let lastAutomaticWrite: number | null = null;
 
     const verify = async () => {
       needsVerification = true;
@@ -142,7 +150,13 @@ export function useMessageReadState(
         // Keep a newer POST even when an already issued GET returns after it.
         const newerPosition = localWrite?.timestamp ?? changedOnDisk;
         if (newerPosition !== undefined) {
-          setResult({ visit, lastRead: newerPosition, isError: false, saved: null });
+          setResult({
+            visit,
+            lastRead: newerPosition,
+            isError: false,
+            saved: null,
+            verifyBeforeWrite: true,
+          });
           return;
         }
         confirmed = true;
@@ -155,7 +169,15 @@ export function useMessageReadState(
         resetObserved ||= timestamp < baseline;
         saved = resetObserved ? null : timestamp;
         saveReadPosition(visit.namespace, visit.channelId, timestamp);
-        setResult({ visit, lastRead: timestamp, isError: false, saved });
+        setResult((previous) => ({
+          visit,
+          lastRead:
+            timestamp === lastAutomaticWrite && previous?.visit === visit
+              ? previous.lastRead
+              : timestamp,
+          isError: false,
+          saved,
+        }));
       } catch {
         if (!isActive()) return;
         const cached = loadReadPosition(visit.namespace, visit.channelId) ?? visit.cached;
@@ -191,6 +213,7 @@ export function useMessageReadState(
               : timestamp;
             if (!Number.isFinite(response)) throw new Error("Invalid read position");
             saved = response;
+            lastAutomaticWrite = response;
             requests.lastWrite = { timestamp: response };
             saveReadPosition(visit.namespace, visit.channelId, response);
             window.dispatchEvent(new Event(READ_STATE_CHANGED));
@@ -246,8 +269,8 @@ export function useMessageReadState(
       activeControls.write(latest.id, timestamp, () =>
         toast.error(t("common.writeError"), { id: "read-state-write-error" }),
       );
-    } else if (!current && timestamp > lastRead) {
-      // A fresh cache hit skips GET until there is a write to verify.
+    } else if ((!current || current.verifyBeforeWrite) && timestamp > lastRead) {
+      // A cache hit or a concurrent write can leave a cursor to verify.
       activeControls.verify();
     }
   }, [visit, current, messages, pending, writePending, lastRead, t]);

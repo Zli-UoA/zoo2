@@ -38,6 +38,7 @@ import {
   retryPendingOfflineDeletion,
 } from "../../lib/offline/persistence";
 import { prepareOfflineWorker, reloadIfShellUpdated } from "../../lib/pwa/worker-registration";
+import { clearReadPositions, readPositionsNamespace } from "../../lib/offline/readPositions";
 import { clearLegacyFrontendStorage } from "../../lib/offline/legacy-storage";
 import { startAssetCaching } from "../../lib/pwa/cache-assets";
 import { Button } from "../ui/button";
@@ -177,7 +178,9 @@ export function OfflineProvider({
   const clearUserData = useCallback(async () => {
     // 削除に失敗しても、次のオフライン起動が前のユーザーの DB を選ばないよう
     // 先に lastUser を消す。未完了の削除は次の起動で再試行する。
-    clearLegacyFrontendStorage(config.devUserId || currentUserId || readLastOfflineUserId());
+    const userId = config.devUserId || currentUserId || readLastOfflineUserId();
+    if (userId) clearReadPositions(readPositionsNamespace(config, userId));
+    clearLegacyFrontendStorage(userId);
     forgetOfflineUserId(currentUserId);
     markOfflineDeletionPending(namespace);
     // 画面が残っていても、予約済みの控えの保存が、消した DB を作り直さないようにする。
@@ -185,7 +188,7 @@ export function OfflineProvider({
     clearChannelMeasurementCache();
     await removeOfflineDatabase(namespace);
     clearPendingOfflineDeletion();
-  }, [config.devUserId, currentUserId, namespace]);
+  }, [config, currentUserId, namespace]);
 
   const value = useMemo<OfflineContextValue>(
     () => ({
