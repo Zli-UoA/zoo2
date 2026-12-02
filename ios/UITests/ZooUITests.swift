@@ -979,6 +979,14 @@ final class ZooUITests: XCTestCase {
         capture(app, name: "Kitchenの最初の絵文字を検索")
         cat.tap()
         if resetFirst {
+            let grid = app.scrollViews["kitchen-choices"]
+            let topChoice = grid.buttons["pick-kitchen-kitchen:1f431_1f600"]
+            XCTAssertTrue(topChoice.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            for _ in 0..<3 where topChoice.isHittable { grid.swipeUp() }
+            XCTAssertFalse(topChoice.isHittable)
+            capture(app, name: "スクロール後のKitchenの合成候補")
+            for _ in 0..<3 where !topChoice.isHittable { grid.swipeDown() }
+            XCTAssertTrue(topChoice.isHittable)
             app.buttons["kitchen-reset"].tap()
             search.tap()
             search.typeText("cat")

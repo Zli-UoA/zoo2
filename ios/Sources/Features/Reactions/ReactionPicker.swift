@@ -205,6 +205,7 @@ private struct KitchenPicker: View {
                 }
             }
             .frame(maxWidth: .infinity)
+            .accessibilityIdentifier("kitchen-choices")
             .id([first?.id ?? "", search])
             .scrollDismissesKeyboard(.interactively)
         }
@@ -230,10 +231,14 @@ struct KitchenChoiceButton: View {
             let glyph = Text(choice.emoji).font(.title2).lineLimit(1).minimumScaleFactor(0.5)
             Group {
                 if let url = choice.imageURL {
-                    CachedRemoteImage(url: url, policy: .stored) { image in
-                        if let image {
-                            image.resizable().scaledToFit().frame(width: 32, height: 32)
-                        } else { glyph }
+                    CachedRemoteImage(stateFor: url, policy: .stored) { state in
+                        if let image = state?.image {
+                            Image(uiImage: image).resizable().scaledToFit().frame(width: 32, height: 32)
+                        } else if state?.lastLoadFailed == true {
+                            glyph
+                        } else {
+                            Circle().fill(.quaternary).frame(width: 32, height: 32)
+                        }
                     }
                 } else { glyph }
             }

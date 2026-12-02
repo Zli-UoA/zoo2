@@ -19,28 +19,35 @@ struct RemoteImageTests {
         func advance(_ seconds: TimeInterval) { value.addTimeInterval(seconds); uptime += seconds }
     }
 
-    @Test("合成候補のセルは取得前の絵文字を、取得したスタンプ画像に置き換える")
+    @Test("合成候補は読み込み中に素材を表示せず、取得に失敗したときだけペアを表示する")
     func kitchenChoiceImage() async throws {
         let folder = try folder()
         defer { withExtendedLifetime(folder) {} }
         let harness = try ChatHarness()
         defer { harness.close() }
+        let clock = Clock()
         let store = RemoteImageStore(namespace: "候補画像", disk: RemoteImageDiskCache(directory: folder.url),
-                                     session: harness.api.transport.session)
+                                     session: harness.api.transport.session, uptime: { clock.uptime })
         defer { store.close() }
         let bytes = try #require(PreviewImage.data(for: "/stamp.png"))
-        harness.stub { _ in (200, [:], bytes) }
         let choice = ReactionEmoji.KitchenChoice(id: "kitchen:1f431_1f600", emoji: "🐱😀", name: "🐱 + 😀",
                                                  imageURL: url, searchText: "grinning")
         let cell = KitchenChoiceButton(choice: choice, select: {}).environment(\.remoteImages, store)
         func snapshot(_ view: some View) throws -> Data {
             try #require(ImageRenderer(content: view.frame(width: 48, height: 48)).uiImage?.pngData())
         }
-        let fallback = try snapshot(cell)
+        let placeholder = try snapshot(Circle().fill(.quaternary).frame(width: 32, height: 32))
+        #expect(try snapshot(cell) == placeholder)
+        harness.stub { _ in throw URLError(.notConnectedToInternet) }
+        await store.load(url, policy: .stored)
+        let pair = Text(choice.emoji).font(.title2).lineLimit(1).minimumScaleFactor(0.5)
+        #expect(try snapshot(cell) == snapshot(pair))
+
+        clock.advance(30)
+        harness.stub { _ in (200, [:], bytes) }
         await store.load(url, policy: .stored)
         let image = try #require(UIImage(data: bytes))
         let expected = try snapshot(Image(uiImage: image).resizable().scaledToFit().frame(width: 32, height: 32))
-        #expect(fallback != expected)
         #expect(try snapshot(cell) == expected)
     }
 
