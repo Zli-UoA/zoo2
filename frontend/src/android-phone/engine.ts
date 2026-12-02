@@ -163,7 +163,10 @@ window.ZooPhone = {
           value.session_id as string,
           value.ice_servers as RTCIceServer[],
           (event, payload) => {
-            if (media === next && (!sfuMode || event === "signal")) emitMedia(event, payload);
+            if (media !== next) return;
+            if (!sfuMode) emitMedia(event, payload);
+            else if (event === "signal")
+              emit("signal", { ...(payload as Record<string, unknown>), advisory: true });
           },
           undefined,
           value.relay === true,
