@@ -1118,6 +1118,8 @@ function MessageScrollViewport({
     );
     const hidden = !isActive || element.clientHeight === 0;
     const targetJumpPending = hasTargetInItems && scrolledTarget.current !== targetMessageId;
+    // 未読移動を予約済みなら、履歴と新着が同時に届いてもスクロール位置を上書きしない。
+    const unreadJumpPending = pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null;
     // リンク先に移動する間は、行高補正による末尾追従も止める。
     if (!hidden && targetJumpPending) atBottomRef.current = false;
 
@@ -1128,28 +1130,22 @@ function MessageScrollViewport({
     // 自分の送信は、上にスクロールしていても最下部へ追従する。
     const followAppend =
       appended !== undefined &&
+      !unreadJumpPending &&
       (hidden || !targetJumpPending) &&
       (shouldStickToBottom(change, atBottomRef.current) ||
         appended.message.user_id === currentUserId);
     const slid = appended !== undefined && previous.firstId !== next.firstId && !followAppend;
     let stopRestoring: (() => void) | undefined;
-    // 未読ジャンプを予約した直後のコミットでも、アンカー復元で位置を戻さない。
-    // 未読効果が保留を解除して rAF を予約した場合も、未読待ちとして扱う。
-    const awaitingUnread =
-      (pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null) && change === "prepend";
     const preserveReadingOnReplace =
       change === "replace" &&
       !atBottomRef.current &&
       initialUnreadResolvedRef.current &&
-      !hasTargetInItems &&
-      !pendingUnreadJumpRef.current &&
-      unreadJumpFrameRef.current === null;
+      !hasTargetInItems;
     const shouldPreserveAnchor =
-      !awaitingUnread && (change === "prepend" || slid || preserveReadingOnReplace);
+      !unreadJumpPending && (change === "prepend" || slid || preserveReadingOnReplace);
     // ノート表示などで隠れている間は、行の実寸もスクロール位置も取れない。
     // ここでアンカー復元を始めると空の DOM のまま rAF を繰り返し、復帰時の
     // 再試行も失うため、読んでいた行と位置だけを保持して表示後に復元する。
-    const unreadJumpPending = pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null;
     const deferredScroll = deferredScrollRef.current;
     const deferredBottom = deferredScroll && "bottom" in deferredScroll ? deferredScroll : null;
     const resumeBottom =
@@ -1265,10 +1261,7 @@ function MessageScrollViewport({
       atBottomRef.current = false;
       scrolledTarget.current = undefined;
       pendingUnreadJumpRef.current = false;
-    } else if (
-      change === "replace" &&
-      (pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null)
-    ) {
+    } else if (unreadJumpPending) {
       // 保留中・予約済みの未読ジャンプが完了するまで末尾追従しない。
     } else if (
       change === "replace" &&
@@ -1283,8 +1276,6 @@ function MessageScrollViewport({
         pendingUnreadJumpRef.current = !unreadCovered;
         alignIndexSync(index, "start");
       }
-    } else if (awaitingUnread) {
-      // 読み足しの途中: 位置は動かさない (終わったら、下で未読の先頭へ合わせる)。
     } else if (!hidden && change === "replace" && atBottomRef.current) {
       scrollToBottom();
     } else if (!hidden && followAppend) {

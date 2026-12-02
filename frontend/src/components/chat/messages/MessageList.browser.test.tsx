@@ -804,7 +804,10 @@ it("keeps a pending unread jump while older history arrives during the notes vie
   }
 });
 
-it("keeps the unread boundary when the covering history page arrives with the pending jump", async () => {
+it.each([
+  { update: "history only", withNewMessage: false },
+  { update: "history and a new message", withNewMessage: true },
+])("keeps the pending unread jump when receiving $update", async ({ withNewMessage }) => {
   await startMockServer();
   mockServer.use(
     http.get("*/api/channels/prepend-unread/read-state", () =>
@@ -834,7 +837,7 @@ it("keeps the unread boundary when the covering history page arrives with the pe
   });
   // 最初のページは既読位置 (10 秒) より新しく、未読の先頭を含まない。
   const firstPage = Array.from({ length: 30 }, (_, index) => message(index + 15));
-  const fullPage = Array.from({ length: 45 }, (_, index) => message(index));
+  const fullPage = Array.from({ length: withNewMessage ? 46 : 45 }, (_, index) => message(index));
   const onLoadOlder = vi.fn();
   const list = (messages: FeedMessage[]) => (
     <LocaleProvider>
@@ -876,8 +879,7 @@ it("keeps the unread boundary when the covering history page arrives with the pe
     // 未読の先頭を含むページが届くと、同じコミットで保留中の未読移動が再開する。
     // ここで以前のアンカー復元を始めると、遅れて戻す復元が未読位置を上書きする。
     view.rerender(list(fullPage));
-    await nextFrame();
-    await nextFrame();
+    for (let frame = 0; frame < 8; frame++) await nextFrame();
 
     await waitFor(() => {
       const scroller = screen.getByTestId("message-scroll");
