@@ -41,8 +41,8 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
   `createBrowserWASQLitePersistence` をコレクションで共有する。
 - DB はユーザー名前空間ごとに分ける（`zoo-offline-<hash>.sqlite`）。wa-sqlite の OPFS VFS が長いファイル名を受け付けないため、
   ユーザー ID は固定長ハッシュにしてファイル名を短く保つ。
-  OIDC では解決済みの現在ユーザー、解決前・オフラインでは最後に使ったユーザー、未解決なら `anonymous`。
-  別ユーザーの DB は物理的に別ファイルなので、同じ端末でも前のユーザーのメッセージは読めない。
+  OIDC のオンライン起動は現在ユーザーの解決を待ってから対象を選ぶ。オフラインでは最後に確認した
+  ユーザーの名前空間を使う。OIDC でユーザーが分からない場合、匿名用の DB は開かない。
 - 永続化するコレクション: `channels` / `users` / `channel_user` / `notifications` / `messages`（チャンネル単位）。
   リアクションは今回永続化しない（オフラインでは非表示）。
 - `schemaVersion` は `OFFLINE_SCHEMA_VERSION`（`lib/offline/schema.ts`）。スキーマ不一致は `sync-present-reset` で古いキャッシュを破棄し、Electric から取り直す。
@@ -122,7 +122,9 @@ Android も、メッセージを on-demand の subset snapshot で取る。以�
 - Service Worker更新で画面と保存済みentryが食い違う場合は、OPFSを開く前に新しい画面へ再読み込みする。
   同じentryの不一致による再読み込みはセッション内で1回に制限し、キャッシュの保存失敗が続いてもループさせない。
   静的HTMLはアプリ用の `/index.html` を更新しない。保存済み画面がある場合は、明示的な再読み込みでも全アセットを保存してからHTMLを更新する。
-- 起動時のService Worker準備はユーザー確認と並行して進める。OPFSを開く前には準備完了を待ち、CSP更新の順序を維持する。
+- 起動時は左レールとヘッダーの枠を先に描画し、会話一覧や本文にはプレースホルダーを表示する。
+  Service Worker の準備はユーザー確認と並行し、現在の文書と Service Worker の entry を照合してから
+  OPFS を開く。データの画面と投稿フォームは、対象ユーザーのコレクションを準備してからマウントする。
 - キャッシュ名はビルドごとの entry hash を含む `zoo-shell-<build>`。install 時に index.html から
   決定し、activate で古い `zoo-shell-*` / `zoo-offline-*` キャッシュを削除する。
   Service Worker は数十秒で停止され再起動すると global 変数を失うため、名前は変数に保持せず、

@@ -552,6 +552,8 @@
     {
       "file": "src/components/layout/AppShell.stories.tsx",
       "states": [
+        "Startup",
+        "MobileStartup",
         "Welcome",
         "Channel",
         "MobileChannel",
@@ -1501,6 +1503,18 @@
       "story": "src/components/layout/AppShell.stories.tsx",
       "composed": true,
       "reason": "Notifications・BubbleChat・Channelとモバイルの各Storyで、共通ヘッダーのアイコン・見出し・説明・操作と左レールの境界線の一致を確認する。"
+    },
+    {
+      "file": "src/components/layout/RailNavigation.tsx",
+      "story": "src/components/layout/LeftRail.stories.tsx",
+      "composed": true,
+      "reason": "通常のレールは LeftRail、起動時のリンクは Pages/Shell の Startup と MobileStartup で確認する。"
+    },
+    {
+      "file": "src/components/layout/StartupShell.tsx",
+      "story": "src/components/layout/AppShell.stories.tsx",
+      "composed": true,
+      "reason": "Startup と MobileStartup でデータの準備中に使えるナビゲーションを確認する。"
     },
     {
       "file": "src/components/layout/ShellSkeleton.tsx",
