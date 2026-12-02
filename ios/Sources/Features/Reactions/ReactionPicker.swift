@@ -137,10 +137,10 @@ struct ReactionPicker: View {
                             }
                         }
                     }
+                    .appSearch(text: $search, prompt: "絵文字を入力、または名前で検索", identifier: "reaction")
                 }
             }
             .navigationTitle("スタンプを追加").navigationBarTitleDisplayMode(.inline)
-            .appSearch(text: $search, prompt: "絵文字を入力、または名前で検索", identifier: "reaction")
             .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } } }
             .onChange(of: category) { old, new in
                 if old == .kitchen || new == .kitchen { search = "" }
@@ -158,60 +158,43 @@ private struct KitchenPicker: View {
     @State private var loaded = false
     @State private var first: ReactionEmoji.KitchenChoice?
     @State private var choices: [ReactionEmoji.KitchenChoice] = []
-    @State private var combination: ReactionEmoji.KitchenChoice?
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: AppDesign.spacing) {
-                if let first {
-                    Button {
-                        self.first = nil
-                        combination = nil
-                        choices = catalog?.components ?? []
-                        search = ""
-                    } label: {
-                        Label("\(first.emoji) 組み合わせを選ぶ", systemImage: "chevron.backward")
-                    }
-                    .accessibilityLabel("\(first.emoji) 最初の絵文字を選び直す")
-                    .accessibilityIdentifier("kitchen-reset")
-                    .frame(minHeight: AppDesign.minimumControlSize)
-                } else {
-                    Text("最初の絵文字を選ぶ").foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: AppDesign.spacing) {
+            AppSearchField(text: $search, prompt: "絵文字を検索", identifier: "reaction", focused: $searchFocused)
+            if let first {
+                Button {
+                    self.first = nil
+                    choices = catalog?.components ?? []
+                    search = ""
+                } label: {
+                    Label("\(first.emoji) 組み合わせを選ぶ", systemImage: "chevron.backward")
                 }
-                Text("合成画像はGoogleから読み込みます。").font(.footnote).foregroundStyle(.secondary)
-                if let combination {
-                    CachedRemoteImage(url: combination.imageURL, policy: .stored) { image in
-                        if let image { image.resizable().scaledToFit() }
-                        else { Text(combination.emoji).font(.largeTitle).minimumScaleFactor(0.5).lineLimit(1) }
-                    }
-                    .frame(maxWidth: .infinity).frame(height: 128)
-                    .accessibilityLabel(combination.name)
-                    .accessibilityIdentifier("kitchen-combination-preview")
-                    Button("この組み合わせを使う") { select(combination.id) }
-                        .buttonStyle(.borderedProminent)
-                        .accessibilityIdentifier("use-kitchen-combination")
-                    Button("組み合わせを選び直す") { self.combination = nil }
-                        .accessibilityIdentifier("kitchen-change-combination")
-                } else if let catalog {
+                .accessibilityLabel("\(first.emoji) 最初の絵文字を選び直す")
+                .accessibilityIdentifier("kitchen-reset")
+                .frame(minHeight: AppDesign.minimumControlSize)
+            } else {
+                Text("最初の絵文字を選ぶ").foregroundStyle(.secondary)
+            }
+            Text("合成画像はGoogleから読み込みます。").font(.footnote).foregroundStyle(.secondary)
+            ScrollView {
+                if let catalog {
                     let filtered = choices.filter { $0.matches(search) }
                     if filtered.isEmpty {
                         ContentUnavailableView.search(text: search)
                     } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 4)], spacing: 4) {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 48), spacing: 4)], spacing: 4) {
                             ForEach(filtered) { choice in
-                                Button {
+                                KitchenChoiceButton(choice: choice) {
                                     if first == nil {
                                         first = choice
                                         choices = catalog.choices(combining: choice)
-                                    } else { combination = choice }
-                                    search = ""
-                                } label: {
-                                    Text(choice.emoji).font(.title2).lineLimit(1).minimumScaleFactor(0.5)
-                                    .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                                        search = ""
+                                    } else {
+                                        select(choice.id)
+                                    }
                                 }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel(choice.name)
-                                .accessibilityIdentifier("pick-kitchen-\(choice.id)")
                             }
                         }
                     }
@@ -221,14 +204,12 @@ private struct KitchenPicker: View {
                     ProgressView("絵文字を読み込み中…")
                 }
             }
-            .padding(.horizontal, AppDesign.horizontalInset).padding(.vertical, AppDesign.spacing)
+            .frame(maxWidth: .infinity)
+            .id([first?.id ?? "", search])
+            .scrollDismissesKeyboard(.interactively)
         }
-        .id(combination?.id ?? first?.id)
-        .scrollDismissesKeyboard(.interactively)
+        .padding(.horizontal, AppDesign.horizontalInset).padding(.vertical, AppDesign.spacing)
         .background(AppDesign.background)
-        .onChange(of: search) { _, query in
-            if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { combination = nil }
-        }
         .task {
             guard catalog == nil else { return }
             let catalog = await ReactionEmoji.kitchenCatalog()
@@ -237,5 +218,29 @@ private struct KitchenPicker: View {
             choices = catalog?.components ?? []
             loaded = true
         }
+    }
+}
+
+struct KitchenChoiceButton: View {
+    let choice: ReactionEmoji.KitchenChoice
+    let select: () -> Void
+
+    var body: some View {
+        Button(action: select) {
+            let glyph = Text(choice.emoji).font(.title2).lineLimit(1).minimumScaleFactor(0.5)
+            Group {
+                if let url = choice.imageURL {
+                    CachedRemoteImage(url: url, policy: .stored) { image in
+                        if let image {
+                            image.resizable().scaledToFit().frame(width: 32, height: 32)
+                        } else { glyph }
+                    }
+                } else { glyph }
+            }
+            .frame(maxWidth: .infinity, minHeight: 48).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(choice.name)
+        .accessibilityIdentifier("pick-kitchen-\(choice.id)")
     }
 }

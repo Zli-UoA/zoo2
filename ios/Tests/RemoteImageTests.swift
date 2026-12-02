@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Synchronization
 import Testing
 @testable import Zoo
@@ -16,6 +17,31 @@ struct RemoteImageTests {
         var value = Date()
         var uptime: TimeInterval = 0
         func advance(_ seconds: TimeInterval) { value.addTimeInterval(seconds); uptime += seconds }
+    }
+
+    @Test("合成候補のセルは取得前の絵文字を、取得したスタンプ画像に置き換える")
+    func kitchenChoiceImage() async throws {
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let store = RemoteImageStore(namespace: "候補画像", disk: RemoteImageDiskCache(directory: folder.url),
+                                     session: harness.api.transport.session)
+        defer { store.close() }
+        let bytes = try #require(PreviewImage.data(for: "/stamp.png"))
+        harness.stub { _ in (200, [:], bytes) }
+        let choice = ReactionEmoji.KitchenChoice(id: "kitchen:1f431_1f600", emoji: "🐱😀", name: "🐱 + 😀",
+                                                 imageURL: url, searchText: "grinning")
+        let cell = KitchenChoiceButton(choice: choice, select: {}).environment(\.remoteImages, store)
+        func snapshot(_ view: some View) throws -> Data {
+            try #require(ImageRenderer(content: view.frame(width: 48, height: 48)).uiImage?.pngData())
+        }
+        let fallback = try snapshot(cell)
+        await store.load(url, policy: .stored)
+        let image = try #require(UIImage(data: bytes))
+        let expected = try snapshot(Image(uiImage: image).resizable().scaledToFit().frame(width: 32, height: 32))
+        #expect(fallback != expected)
+        #expect(try snapshot(cell) == expected)
     }
 
     @Test("端末時計を戻しても更新間隔と再試行間隔は延びない")

@@ -947,7 +947,9 @@ final class ZooUITests: XCTestCase {
         chooseKitchenCombination(in: app, resetFirst: true)
         XCTAssertTrue(app.buttons["send-message"].wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertEqual(field.value as? String, "合成 :kitchen_1f431_1f600:")
-        capture(app, name: "Kitchenの合成絵文字を挿入した本文")
+        app.buttons["send-message"].tap()
+        XCTAssertTrue(app.staticTexts["合成 🐱 + 😀"].waitForExistence(timeout: 8))
+        capture(app, name: "Kitchenの合成絵文字を送信した本文")
     }
 
     @MainActor
@@ -968,9 +970,9 @@ final class ZooUITests: XCTestCase {
         let kitchen = app.segmentedControls["reaction-category"].buttons["Kitchen"]
         XCTAssertTrue(kitchen.waitForExistence(timeout: 5))
         kitchen.tap()
-        app.buttons["search-reaction"].tap()
         let search = app.textFields["reaction-search-input"]
         XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
         search.typeText("1f431")
         let cat = app.buttons["pick-kitchen-1f431"]
         XCTAssertTrue(cat.waitForExistence(timeout: 5))
@@ -980,32 +982,21 @@ final class ZooUITests: XCTestCase {
             app.buttons["kitchen-reset"].tap()
             search.tap()
             search.typeText("cat")
-            XCTAssertTrue(cat.waitForExistence(timeout: 5))
+            XCTAssertTrue(cat.wait(for: \.isHittable, toEqual: true, timeout: 5))
             cat.tap()
         }
+        XCTAssertTrue(app.buttons["kitchen-reset"].waitForExistence(timeout: 5))
         search.tap()
-        search.typeText("1f600")
+        search.typeText("1f60")
         let combination = app.buttons["pick-kitchen-kitchen:1f431_1f600"]
+        let other = app.buttons["pick-kitchen-kitchen:1f431_1f602"]
         XCTAssertTrue(combination.waitForExistence(timeout: 5))
-        capture(app, name: "Kitchenの合成候補を選択")
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        capture(app, name: "Kitchenの合成画像を一覧から選ぶ")
+        search.typeText("0")
+        XCTAssertTrue(other.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(combination.label, "🐱 + 😀")
         combination.tap()
-        let use = app.buttons["use-kitchen-combination"]
-        XCTAssertTrue(use.waitForExistence(timeout: 5))
-        if resetFirst {
-            search.tap()
-            search.typeText("1f602")
-            let searched = app.buttons["pick-kitchen-kitchen:1f431_1f602"]
-            XCTAssertTrue(searched.waitForExistence(timeout: 5))
-            XCTAssertFalse(use.exists)
-            searched.tap()
-            app.buttons["kitchen-change-combination"].tap()
-            search.tap()
-            search.typeText("1f600")
-            XCTAssertTrue(combination.waitForExistence(timeout: 5))
-            combination.tap()
-        }
-        capture(app, name: "選んだKitchenの合成画像だけを確認")
-        use.tap()
     }
 
     @MainActor
