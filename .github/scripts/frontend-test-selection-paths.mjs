@@ -1,5 +1,6 @@
 const androidOnly = new Set([
   'frontend/vite.android-phone.config.ts',
+  'frontend/vite.android-phone.test.config.ts',
   'frontend/scripts/android-phone-smoke.mjs',
   'frontend/src/media-preview-entry.tsx',
   'frontend/media-preview.html',

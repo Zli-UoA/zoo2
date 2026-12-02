@@ -10,6 +10,7 @@ on:
       - "!frontend/src/lib/call/**/*.test.*"
       - "!frontend/src/lib/call/**/*.spec.*"
       - "frontend/vite.android-phone.config.ts"
+      - "frontend/vite.android-phone.test.config.ts"
       - "frontend/scripts/android-phone-smoke.mjs"
       - "frontend/src/components/ui/**"
       - "frontend/src/components/i18n/**"
@@ -52,6 +53,7 @@ on:
       - "!frontend/src/lib/call/**/*.test.*"
       - "!frontend/src/lib/call/**/*.spec.*"
       - "frontend/vite.android-phone.config.ts"
+      - "frontend/vite.android-phone.test.config.ts"
       - "frontend/scripts/android-phone-smoke.mjs"
       - "frontend/src/components/ui/**"
       - "frontend/src/components/i18n/**"
@@ -174,7 +176,7 @@ jobs:
         working-directory: crates/zoo-crypto-ffi
         run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
       - name: Type-check and lint the Android WebView phone engine
-        run: pnpm --dir frontend exec vp check src/android-phone
+        run: pnpm --dir frontend exec vp check vite.android-phone.test.config.ts src/android-phone
       - name: Build, test and lint Android
         working-directory: frontend-compose
         run: ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :assembleDebugAndroidTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest
@@ -192,7 +194,7 @@ jobs:
       - name: Test WebView phone transport
         run: |
           pnpm --dir frontend test --run src/lib/call/sfu/sfu.test.ts
-          pnpm --dir frontend test:browser --run src/android-phone/mesh.browser.test.ts
+          pnpm --dir frontend exec vp test --config vite.android-phone.test.config.ts --run
       - name: Standalone media viewer bundle smoke test
         if: needs.test-selection.outputs.androidMedia == 'true'
         run: pnpm --dir frontend test:media-preview-bundle
