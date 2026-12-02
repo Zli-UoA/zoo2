@@ -724,6 +724,7 @@ internal fun ConnectedScreens(
         state.overlay == "profile" -> AndroidScreen.Profile(
             author(profile), profile.text("summary"),
             state.profileTimeline?.posts.orEmpty().map { state.entry(it, usersById) }, state.followState,
+            nameEmojis = timelineActorEmojis(session.config.apiBaseUrl, profile.array("emojis").rows()),
             handle = profile.text("user_name").takeIf { it.isNotBlank() }?.let { name ->
                 if (remoteProfile && profileHost.isNotBlank()) "@$name@$profileHost" else "@$name"
             },

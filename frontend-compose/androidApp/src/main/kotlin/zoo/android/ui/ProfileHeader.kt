@@ -10,7 +10,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -30,8 +29,8 @@ internal fun ProfileHeader(profile: AndroidScreen.Profile, colors: AndroidColors
             }
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp).padding(top = 5.dp)) {
-            Text(profile.name, color = colors.foreground, fontSize = 25.sp, lineHeight = 30.sp,
-                fontWeight = AndroidWeights.emphasis, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            DisplayName(profile.name, profile.nameEmojis, Modifier, colors.foreground, 25.sp,
+                AndroidWeights.emphasis, maxLines = 2, lineHeight = 30.sp)
             profile.handle?.let { handle ->
                 Text(handle, color = colors.secondary, fontSize = 14.sp)
             }

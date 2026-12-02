@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
 const WAIT_BUDGET: Duration = Duration::from_millis(1500);
 const TTL: Duration = Duration::from_secs(300);
@@ -41,16 +41,26 @@ impl Cache {
         id: &str,
         fetch: impl Future<Output = Option<Option<Counts>>> + Send + 'static,
     ) -> (Option<Arc<Counts>>, Option<ResultReceiver>) {
+        let (cached, pending, _) = self.lookup_with_permit(id, fetch, None);
+        (cached, pending)
+    }
+
+    fn lookup_with_permit(
+        &self,
+        id: &str,
+        fetch: impl Future<Output = Option<Option<Counts>>> + Send + 'static,
+        permit: Option<SemaphorePermit<'static>>,
+    ) -> (Option<Arc<Counts>>, Option<ResultReceiver>, bool) {
         let mut entries = self.0.lock().expect("remote counts cache");
         let now = Instant::now();
         if let Some(entry) = entries.get(id)
             && (entry.pending.is_some() || entry.expires > now)
         {
-            return (entry.counts.clone(), entry.pending.clone());
+            return (entry.counts.clone(), entry.pending.clone(), false);
         }
         let stale = entries.get(id).and_then(|entry| entry.counts.clone());
-        let Ok(permit) = REQUESTS.try_acquire() else {
-            return (stale, None);
+        let Some(permit) = permit.or_else(|| REQUESTS.try_acquire().ok()) else {
+            return (stale, None, true);
         };
         if !entries.contains_key(id)
             && entries.len() >= CACHE_LIMIT
@@ -89,7 +99,32 @@ impl Cache {
                 sender.send_replace(entry.counts.clone());
             }
         });
-        (stale, Some(receiver))
+        (stale, Some(receiver), false)
+    }
+}
+
+// An explicit picker request can hydrate a note skipped by Home's nonblocking
+// budget. Publishing still commits the descriptors before they can be selected.
+pub(super) async fn ensure_reaction_options(state: &AppState, id: &str, author: &str) {
+    if !same_origin(id, author) {
+        return;
+    }
+    let fetch = || {
+        let mut db = state.db.clone();
+        let id = id.to_owned();
+        let author = author.to_owned();
+        async move { fetch_and_register(&mut db, &id, &author).await }
+    };
+    let (_, mut pending, saturated) = state.remote_counts.lookup_with_permit(id, fetch(), None);
+    if saturated && let Ok(Ok(permit)) = tokio::time::timeout(WAIT_BUDGET, REQUESTS.acquire()).await
+    {
+        pending = state
+            .remote_counts
+            .lookup_with_permit(id, fetch(), Some(permit))
+            .1;
+    }
+    if let Some(mut pending) = pending {
+        let _ = tokio::time::timeout(Duration::from_secs(12), pending.changed()).await;
     }
 }
 
@@ -150,24 +185,41 @@ pub(crate) async fn decorate(state: &AppState, rows: &mut [Value]) {
 }
 
 async fn fetch_and_register(db: &mut toasty::Db, id: &str, author: &str) -> Option<Option<Counts>> {
-    let Some(mut counts) = fetch(id, author).await? else {
-        return Some(None);
-    };
-    if !counts.reaction_emojis.is_empty() {
-        // One insert, with up to 128 keys checked against the image registry primary key.
-        let images: Vec<_> = counts.reaction_emojis.values().cloned().collect();
-        let registered = async {
-            let mut tx = db.transaction().await?;
+    let mut counts = fetch(id, author).await?;
+    let images: Vec<_> = counts
+        .iter()
+        .flat_map(|counts| &counts.reaction_emojis)
+        .map(|(key, emoji)| advertised_descriptor(key, id, emoji))
+        .collect();
+    let saved = async {
+        let mut tx = db.transaction().await?;
+        if images.is_empty() {
+            toasty::sql::statement("DELETE FROM apub_post_reaction_emojis WHERE post_id=$1")
+                .bind(id)
+                .exec(&mut tx)
+                .await?;
+        } else {
             emoji::register_images(&mut tx, &images).await?;
-            tx.commit().await?;
-            Ok::<_, crate::error::AppError>(())
+            toasty::sql::statement(
+                "INSERT INTO apub_post_reaction_emojis(post_id,emojis) VALUES($1,$2::jsonb)
+                ON CONFLICT(post_id) DO UPDATE SET emojis=EXCLUDED.emojis
+                WHERE apub_post_reaction_emojis.emojis IS DISTINCT FROM EXCLUDED.emojis",
+            )
+            .bind(id)
+            .bind(json!(images).to_string())
+            .exec(&mut tx)
+            .await?;
         }
-        .await;
-        if registered.is_err() {
-            counts.reaction_emojis.clear();
-        }
+        tx.commit().await?;
+        Ok::<_, crate::error::AppError>(())
     }
-    Some(Some(counts))
+    .await;
+    if saved.is_err()
+        && let Some(counts) = &mut counts
+    {
+        counts.reaction_emojis.clear();
+    }
+    Some(counts)
 }
 
 // Outer None is a failed observation. Inner None confirms the origin no longer lists the post publicly.
@@ -382,6 +434,23 @@ fn reaction_key(reaction: &str) -> Option<String> {
     emojis::get(reaction).map(|emoji| emoji.as_str().to_owned())
 }
 
+fn qualified_reaction_name(key: &str, post_id: &str) -> String {
+    let bare = key.trim_matches(':');
+    if bare.contains('@') {
+        key.to_owned()
+    } else if let Some(host) = url_host(post_id) {
+        format!(":{bare}@{host}:")
+    } else {
+        key.to_owned()
+    }
+}
+
+fn advertised_descriptor(key: &str, post_id: &str, emoji: &Value) -> Value {
+    let mut descriptor = emoji.clone();
+    descriptor["name"] = json!(qualified_reaction_name(key, post_id));
+    descriptor
+}
+
 fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
     if counts == &Counts::default() {
         return;
@@ -389,9 +458,8 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
     if let Some(reposts) = counts.reposts {
         row["reposts"] = json!(reposts.max(row["reposts"].as_u64().unwrap_or(0)));
     }
-    let origin = row["id"]
-        .as_str()
-        .and_then(|id| reqwest::Url::parse(id).ok());
+    let post_id = row["id"].as_str().unwrap_or_default();
+    let origin = reqwest::Url::parse(post_id).ok();
     let mut reactions = row["reactions"].as_array().cloned().unwrap_or_default();
     let existing_groups = reactions.len();
     let mut candidates = Vec::new();
@@ -410,6 +478,7 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
         } else {
             (key.clone(), None)
         };
+        let qualified = custom.then(|| qualified_reaction_name(key, post_id));
         let image = counts.reaction_emojis.get(key);
         let image_id = image.and_then(|emoji| emoji["image_id"].as_str());
         let matching_local_reaction = custom && host.is_some() && host == local_host;
@@ -424,8 +493,16 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
                 == 1;
         let remote_index = remote_groups.len();
         candidates.extend(reactions.iter().enumerate().filter_map(|(index, group)| {
+            if matching_local_reaction
+                && group["local_actor"] == true
+                && emoji::forwarded_reaction_name(&group["emoji"]).as_deref() == Some(name.as_str())
+            {
+                return Some((-1, remote_index, index));
+            }
             if group["reaction"] != name {
-                return None;
+                let same_image = image_id.is_some_and(|id| group["emoji"]["image_id"] == id);
+                return (qualified.as_deref() == group["reaction"].as_str() && same_image)
+                    .then_some((0, remote_index, index));
             }
             if !custom {
                 return Some((0, remote_index, index));
@@ -455,33 +532,34 @@ fn merge(row: &mut Value, counts: &Counts, local_host: Option<&str>) {
             let image_host = emoji["url"].as_str().and_then(url_host);
             (host.is_some() && image_host.as_deref() == host).then_some((3, remote_index, index))
         }));
-        remote_groups.push((name, host, image, *total));
+        remote_groups.push((qualified.unwrap_or(name), image, *total));
     }
     // Assign exact matches first, and keep each local group available to only
     // one remote reaction key. A fallback cannot consume an exact match.
     candidates.sort_unstable();
     let mut matched = vec![None; remote_groups.len()];
     let mut assigned = vec![false; existing_groups];
-    for (_, remote_index, local_index) in candidates {
+    for (priority, remote_index, local_index) in candidates {
         if matched[remote_index].is_none() && !assigned[local_index] {
-            matched[remote_index] = Some(local_index);
+            matched[remote_index] = Some((priority, local_index));
             assigned[local_index] = true;
         }
     }
-    for ((name, host, image, total), matching_group) in remote_groups.into_iter().zip(matched) {
+    for ((name, image, total), matching_group) in remote_groups.into_iter().zip(matched) {
         let custom = name.starts_with(':');
-        if let Some(index) = matching_group {
+        if let Some((priority, index)) = matching_group {
             let group = &mut reactions[index];
+            if priority == -1 {
+                group["wire_reaction"] = json!(name);
+            }
             group["count"] = json!(total.max(group["count"].as_u64().unwrap_or(0)));
         } else if !custom || image.is_some() {
-            let reaction = if let Some(host) = host {
-                format!(":{}@{host}:", name.trim_matches(':'))
-            } else {
-                name
-            };
+            let image = image.cloned().map(|mut descriptor| {
+                descriptor["name"] = json!(name);
+                descriptor
+            });
             reactions.push(json!({
-                "reaction": reaction, "emoji": image, "count": total,
-                "selected": false, "can_react": !custom
+                "reaction": name, "emoji": image, "count": total, "selected": false
             }));
         }
     }
@@ -506,8 +584,11 @@ fn url_host(url: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    static REQUEST_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test(start_paused = true)]
     async fn cache_shares_slow_fetches_and_uses_the_completed_result_until_expiry() {
+        let _lock = REQUEST_TEST_LOCK.lock().await;
         let cache = Cache::default();
         let (finish, response) = tokio::sync::oneshot::channel();
         let (cached, pending) = cache.lookup("post", async { response.await.unwrap() });
@@ -590,7 +671,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_reactions_with_advertised_images_are_read_only() {
+    fn custom_reactions_with_advertised_images_can_be_reused() {
         let counts = misskey_counts(&json!({
             "reactions":{":cat@.:":3,":invalid@.:":2},
             "reactionEmojis":{"cat@.":"https://example.com/cat.png","invalid":"http://example.com/invalid.png"}
@@ -601,7 +682,7 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0]["reaction"], ":cat@example.com:");
         assert_eq!(groups[0]["count"], 3);
-        assert_eq!(groups[0]["can_react"], false);
+        assert_eq!(groups[0]["emoji"]["name"], ":cat@example.com:");
         assert_eq!(groups[0]["emoji"]["image_id"].as_str().unwrap().len(), 64);
         assert_eq!(post["likes"], 5);
     }
@@ -676,6 +757,58 @@ mod tests {
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0]["count"], 3);
         assert_eq!(groups[0]["selected"], false);
+    }
+
+    #[tokio::test]
+    async fn the_picker_distinguishes_a_fresh_result_from_a_refresh_skipped_at_capacity() {
+        let _lock = REQUEST_TEST_LOCK.lock().await;
+        let _slots = REQUESTS.acquire_many(12).await.unwrap();
+        let cache = Cache::default();
+        let id = "https://peer.example/notes/stale";
+        cache.0.lock().unwrap().insert(
+            id.into(),
+            Entry {
+                expires: Instant::now() - TTL,
+                counts: Some(Arc::new(Counts::default())),
+                pending: None,
+            },
+        );
+        let (cached, pending, saturated) =
+            cache.lookup_with_permit(id, std::future::pending(), None);
+        assert!(cached.is_some());
+        assert!(pending.is_none());
+        assert!(saturated);
+
+        cache.0.lock().unwrap().get_mut(id).unwrap().expires = Instant::now() + TTL;
+        let (_, pending, saturated) = cache.lookup_with_permit(id, std::future::pending(), None);
+        assert!(pending.is_none());
+        assert!(!saturated);
+    }
+
+    #[test]
+    fn forwarded_reaction_identity_wins_over_the_original_remote_name() {
+        let url = "https://peer.example/party.png";
+        let image_id = emoji::avatar(&json!({"url":url})).unwrap()["image_id"].clone();
+        let wire_name = format!(":zoo_remote_{}@zoo.example:", image_id.as_str().unwrap());
+        let counts = misskey_counts(&json!({
+            "reactions":{":party@.:":3,(&wire_name):1},
+            "reactionEmojis":{"party@.":url}
+        }));
+        let mut post = json!({
+            "id":"https://peer.example/notes/abc",
+            "reactions":[{"reaction":":party@peer.example:","emoji":{"name":":party@peer.example:","image_id":image_id},
+                "local_actor":true,"count":1,"selected":true}]
+        });
+        merge(&mut post, &counts, Some("zoo.example"));
+        let groups = post["reactions"].as_array().unwrap();
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0]["reaction"], ":party@peer.example:");
+        assert_eq!(groups[0]["wire_reaction"], wire_name);
+        assert_eq!(groups[0]["count"], 1);
+        assert_eq!(groups[0]["selected"], true);
+        assert_eq!(groups[1]["reaction"], ":party@peer.example:");
+        assert_eq!(groups[1]["count"], 3);
+        assert_eq!(groups[1]["selected"], false);
     }
 
     #[test]

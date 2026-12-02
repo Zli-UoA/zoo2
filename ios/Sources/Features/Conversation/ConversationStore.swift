@@ -845,17 +845,19 @@ extension ConversationStore {
     }
 
     func toggleReaction(messageID: String, emoji: String) async {
-        guard canReact(to: messageID), !emoji.isEmpty, !emoji.hasPrefix("apub:"),
+        guard canReact(to: messageID), !emoji.isEmpty,
               !isReactionPending(messageID: messageID, emoji: emoji) else { return }
+        let matching = visibleReactions(for: messageID).filter { canonicalEmoji($0.emoji) == canonicalEmoji(emoji) }
+        let own = matching.first { $0.user_id == userID }
+        guard own != nil || !emoji.hasPrefix("apub:") else { return }
         let epoch = accessGeneration
         let target = ReactionTarget(messageID: messageID, emoji: emoji)
         pendingReactions.insert(target)
         reactionErrors[messageID] = nil
         defer { if accessGeneration == epoch { pendingReactions.remove(target) } }
-        let matching = visibleReactions(for: messageID).filter { canonicalEmoji($0.emoji) == canonicalEmoji(emoji) }
         do {
             let write: ReactionWrite
-            if let own = matching.first(where: { $0.user_id == userID }) {
+            if let own {
                 let seen = syncedReactions(for: messageID)?.contains { $0.id == own.id } == true
                 try await client.removeReaction(messageID: messageID, emoji: own.emoji)
                 write = ReactionWrite(row: own, isRemoval: true, sawRemoteRow: seen)
