@@ -10,6 +10,11 @@ import {
 import type { AppConfig } from "../../lib/config";
 import type { CurrentUserState } from "../../lib/currentUser";
 import { useOfflineStatus } from "../../lib/offline/offline-context";
+import {
+  loadReadPosition,
+  readPositionsNamespace,
+  saveReadPosition,
+} from "../../lib/offline/readPositions";
 import { OfflineProvider } from "./OfflineProvider";
 
 const mocks = vi.hoisted(() => ({
@@ -251,6 +256,12 @@ it.each([false, true])(
     };
     localStorage.setItem("zoo-compose:user-a:draft:private:", "private draft");
     localStorage.setItem("zoo-compose:user-ab:draft:private:", "other user's draft");
+    const config = { apiBaseUrl: location.origin, devUserId: null, oidc: {} } as AppConfig;
+    const readPositionScope = readPositionsNamespace(config, "user-a");
+    const otherScope = readPositionsNamespace(config, "user-ab");
+    saveReadPosition(otherScope, "ch-logout", 2);
+    saveReadPosition(readPositionScope, "ch-logout", 1);
+    expect(loadReadPosition(readPositionScope, "ch-logout")?.lastReadAt).toBe(1);
     const scrollCacheKey = buildChannelScrollKey("ch-logout", "user-a");
     saveChannelMeasurementCache({
       key: scrollCacheKey,
@@ -262,7 +273,7 @@ it.each([false, true])(
     expect(getChannelMeasurementCache(scrollCacheKey)).toBeDefined();
     if (fails) mocks.remove.mockRejectedValueOnce(new Error("OPFS unavailable"));
     render(
-      <OfflineProvider config={{ devUserId: null, oidc: {} } as AppConfig}>
+      <OfflineProvider config={config}>
         <ClearUserData />
       </OfflineProvider>,
     );
@@ -272,6 +283,8 @@ it.each([false, true])(
     expect(localStorage.getItem("zoo-compose:user-a:draft:private:")).toBeNull();
     expect(localStorage.getItem("zoo-compose:user-ab:draft:private:")).toBe("other user's draft");
     expect(getChannelMeasurementCache(scrollCacheKey)).toBeUndefined();
+    expect(loadReadPosition(readPositionScope, "ch-logout")).toBeNull();
+    expect(loadReadPosition(otherScope, "ch-logout")?.lastReadAt).toBe(2);
     // 削除に失敗したら印を残し、次回起動の再試行と利用者への通知が働く。
     expect(localStorage.getItem("zoo.offline.pendingDelete")).toBe(fails ? "user-user-a" : null);
   },

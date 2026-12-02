@@ -10,6 +10,9 @@
  * 型と名前は `client-types/src/ipc.rs` と同じ。互換を崩すときは両方の PROTOCOL_VERSION を上げる。
  */
 
+import { resolvePublicConfig } from "./config";
+import { clearReadPositions, readPositionsNamespace } from "./offline/readPositions";
+
 export const DESKTOP_PROTOCOL_VERSION = 1;
 
 type InvokeOptions = { headers?: Record<string, string> };
@@ -23,7 +26,7 @@ type DesktopSessionInfo = {
   protocol: number;
   ui: "leptos" | "remote";
   api_base_url: string;
-  state: { state: string };
+  state: { state: string; me?: { id: string } };
 };
 
 type DesktopAccessToken = { access_token: string; expires_at: number };
@@ -54,6 +57,7 @@ export function hasDesktopBridge(): boolean {
 
 let detected: Promise<boolean> | null = null;
 let isDesktop = false;
+let desktopUserId: string | null = null;
 /** 直前の `detectDesktop` が失敗した理由。成功したか、まだ確かめていなければ null。 */
 let detectFailure: unknown = null;
 
@@ -74,6 +78,8 @@ export function detectDesktop(): Promise<boolean> {
       )) as DesktopSessionInfo;
       detectFailure = null;
       isDesktop = info.protocol === DESKTOP_PROTOCOL_VERSION && info.ui === "remote";
+      desktopUserId =
+        isDesktop && info.state?.state === "ready" ? (info.state.me?.id ?? null) : null;
     } catch (error) {
       detectFailure = error;
       detected = null;
@@ -139,6 +145,9 @@ function errorMessage(error: unknown): string {
 
 /** Rust 側でトークンを消す。Rust 側がウィンドウを同梱のログイン画面へ戻す。 */
 export async function desktopLogout(): Promise<void> {
+  if (desktopUserId) {
+    clearReadPositions(readPositionsNamespace(resolvePublicConfig(), desktopUserId));
+  }
   cachedToken = null;
   await invoke("zoo_logout");
 }
@@ -440,6 +449,7 @@ export async function desktopListen<T>(
 
 /** テスト用。判定の結果とトークンのキャッシュを捨てる。 */
 export function resetDesktopForTest(): void {
+  desktopUserId = null;
   badgeInFlight = false;
   badgePending = null;
   detected = null;
