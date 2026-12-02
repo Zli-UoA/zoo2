@@ -165,6 +165,21 @@ it("keeps channel rooms open and retires a peer after SFU handoff", async () => 
     await driver.event("room_state", { participants: [{ session_id: "b" }] });
     for (const signal of [null, "bad", [], { type: "offer", sdp: 123 }])
       await driver.event("signal", { from_session_id: "b", signal });
+    const addIce = vi.spyOn(pc, "addIceCandidate").mockResolvedValue(undefined);
+    vi.spyOn(pc, "remoteDescription", "get").mockReturnValue({
+      type: "answer",
+    } as RTCSessionDescription);
+    await driver.event("signal", {
+      from_session_id: "b",
+      signal: { type: "candidate", candidate: { candidate: "candidate:incomplete" } },
+    });
+    expect(addIce).not.toHaveBeenCalled();
+    const candidate = { candidate: "candidate:valid", sdpMLineIndex: 0 };
+    await driver.event("signal", {
+      from_session_id: "b",
+      signal: { type: "candidate", candidate },
+    });
+    expect(addIce).toHaveBeenCalledWith(candidate);
     expect(events).not.toHaveBeenCalledWith("failed");
     expect(driver.setPeerPlayback("b", false)).toBe(true);
     expect(pc.signalingState).not.toBe("closed");

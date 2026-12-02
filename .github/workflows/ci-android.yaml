@@ -187,9 +187,12 @@ jobs:
             echo "Unexpected native WebRTC library" >&2
             exit 1
           fi
-      - name: Install Chromium for the standalone media viewer test
-        if: needs.test-selection.outputs.androidMedia == 'true'
+      - name: Install Chromium for WebView and media tests
         run: pnpm --dir frontend exec playwright install --with-deps chromium
+      - name: Test WebView phone transport
+        run: |
+          pnpm --dir frontend test --run src/lib/call/sfu/sfu.test.ts
+          pnpm --dir frontend test:browser --run src/lib/call/audio-media.browser.test.ts
       - name: Standalone media viewer bundle smoke test
         if: needs.test-selection.outputs.androidMedia == 'true'
         run: pnpm --dir frontend test:media-preview-bundle

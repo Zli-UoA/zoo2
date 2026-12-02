@@ -252,7 +252,12 @@ export class AudioCallMedia {
         s.type === "candidate" &&
         s.candidate &&
         typeof s.candidate === "object" &&
-        !Array.isArray(s.candidate)
+        !Array.isArray(s.candidate) &&
+        typeof s.candidate.candidate === "string" &&
+        (typeof s.candidate.sdpMid === "string" ||
+          (typeof s.candidate.sdpMLineIndex === "number" &&
+            Number.isInteger(s.candidate.sdpMLineIndex) &&
+            s.candidate.sdpMLineIndex >= 0))
       ) {
         const p = this.peers.get(id);
         if (p?.pc.remoteDescription) await p.pc.addIceCandidate(s.candidate);

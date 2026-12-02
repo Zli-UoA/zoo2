@@ -512,6 +512,13 @@ describe("CfRealtimeAdapter", () => {
       CF_PULL_RETRY_BASE_MS * 2 ** (CF_PULL_RETRY_MAX_ATTEMPTS + 2),
     );
     expect(pull).toHaveBeenCalledTimes(CF_PULL_RETRY_MAX_ATTEMPTS + 1);
+    const tracks = [{ id: "bob:direct", session_id: "bob", source: "direct" as const }];
+    adapter.updateTracks(tracks, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pull).toHaveBeenCalledTimes(CF_PULL_RETRY_MAX_ATTEMPTS + 1);
+    adapter.updateTracks(tracks, 2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pull).toHaveBeenCalledTimes(CF_PULL_RETRY_MAX_ATTEMPTS + 2);
     adapter.close();
   });
 

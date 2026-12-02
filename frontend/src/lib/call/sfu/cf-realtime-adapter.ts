@@ -264,6 +264,11 @@ export class CfRealtimeAdapter implements SfuAdapter {
 
   updateTracks(tracks: SfuTrackInfo[], version: number): void {
     if (version < this.version) return;
+    if (version > this.version) {
+      for (const [id, retry] of this.retries) {
+        if (retry.nextAt === Infinity) this.retries.delete(id);
+      }
+    }
     this.version = version;
     this.latestTracks = tracks;
     this.reconcile();
