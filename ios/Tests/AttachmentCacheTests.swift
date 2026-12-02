@@ -50,6 +50,39 @@ struct AttachmentCacheTests {
         }
     }
 
+    @Test("同じ添付の同時取得を共有し、片方を閉じても残りの取得を続ける")
+    func sharesConcurrentDownloads() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let cache = try await SyncCache.open(inMemory: true)
+        let sync = try await session(cache, harness: harness)
+        let client = NativeChatClient(api: harness.api, sync: sync)
+        let counts = Mutex<[String: Int]>([:])
+        let response = AsyncStream<Void>.makeStream()
+        let joined = AsyncStream<Void>.makeStream()
+        defer { response.continuation.finish(); joined.continuation.finish() }
+        sync.onAttachmentDownloadJoined = { joined.continuation.yield(()) }
+        harness.stub { request in
+            let host = try #require(request.url?.host)
+            counts.withLock { $0[host, default: 0] += 1 }
+            if host == "api.test.invalid" {
+                return (200, [:], Data(#"{"data":{"download_url":"https://storage.test.invalid/file"}}"#.utf8))
+            }
+            for await _ in response.stream { break }
+            return (200, [:], PreviewPDF.data)
+        }
+        let row = Task { try await client.attachmentData(pdf, channelID: channelID) }
+        let detail = Task { try await client.attachmentData(pdf, channelID: channelID) }
+        defer { row.cancel(); detail.cancel() }
+        var joinedReaders = joined.stream.makeAsyncIterator()
+        _ = await joinedReaders.next()
+        row.cancel()
+        response.continuation.finish()
+        await #expect(throws: CancellationError.self) { _ = try await row.value }
+        #expect(try await detail.value == PreviewPDF.data)
+        #expect(counts.withLock { $0 } == ["api.test.invalid": 1, "storage.test.invalid": 1])
+    }
+
     @Test("一覧・拡大・保存で元データを再利用し、再起動後もオフラインで開く", arguments: [false, true])
     func reusesAndReopens(image: Bool) async throws {
         let folder = try directory()

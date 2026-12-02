@@ -254,7 +254,13 @@ struct NativeChatClient: ChatClient {
         _ = try segment(attachment.id)
         _ = try segment(channelID)
         let version = sync.channelVersion(channelID)
-        try sync.check(channelID: channelID, channelVersion: version)
+        return try await sync.shareAttachment(attachment, channelID: channelID, version: version, reload: reload) {
+            try await cachedAttachmentData(attachment, channelID: channelID, sync: sync, version: version, reload: reload)
+        }
+    }
+
+    private func cachedAttachmentData(_ attachment: MessageAttachment, channelID: String, sync: SyncSession,
+                                      version: UUID, reload: Bool) async throws -> Data {
         let cached = try await sync.loadAttachment(attachment, channelID: channelID, version: version, reload: reload)
         try sync.check(channelID: channelID, channelVersion: version)
         if let cached { return cached }
