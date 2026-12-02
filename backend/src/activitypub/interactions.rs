@@ -114,15 +114,10 @@ async fn like(
             let mut db = state.db.clone();
             let mut tx = db.transaction().await?;
             let registered = emoji::workspace_options(&mut tx).await?;
-            if !registered.iter().any(|e| {
-                e["image_id"] == image.as_str()
-                    && (e["name"] == reaction
-                        || e["aliases"].as_array().is_some_and(|aliases| {
-                            aliases
-                                .iter()
-                                .any(|a| a.as_str() == Some(reaction.trim_matches(':')))
-                        }))
-            }) {
+            if !registered
+                .iter()
+                .any(|e| workspace_reaction_matches(e, image, &reaction))
+            {
                 let received = emoji::received_options(&mut tx, &body.post_id).await?;
                 if !received
                     .iter()
@@ -264,6 +259,33 @@ async fn like(
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
+fn workspace_reaction_matches(emoji: &Value, image_id: &str, reaction: &str) -> bool {
+    emoji["image_id"] == image_id
+        && (emoji["name"] == reaction
+            || emoji["aliases"].as_array().is_some_and(|aliases| {
+                aliases
+                    .iter()
+                    .any(|alias| alias.as_str() == Some(reaction.trim_matches(':')))
+            }))
+}
+
+async fn owned_channel_reactions(
+    tx: &mut toasty::Transaction<'_>,
+    post_id: &str,
+    user_id: &str,
+) -> Result<Vec<String>, AppError> {
+    let rows = query(
+        tx,
+        "SELECT to_json(emoji)::text FROM message_reactions WHERE message_id=$1 AND user_id=$2",
+        &[post_id, user_id],
+    )
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| row.as_str().map(str::to_owned))
+        .collect())
+}
+
 async fn unlike(
     State(state): State<AppState>,
     user: AuthUser,
@@ -279,20 +301,31 @@ async fn unlike(
     .await?;
     if !linked.is_empty() {
         let reactions = if let Some(reaction) = &body.reaction {
-            let key = if let Some(image_id) = body.emoji_id.as_deref()
+            if let Some(image_id) = body.emoji_id.as_deref()
                 && let Some(key) = emoji::channel_reaction_key(image_id, reaction)
-                && !emoji::workspace_options(&mut tx)
-                    .await?
-                    .iter()
-                    .any(|e| e["image_id"] == image_id && e["name"] == reaction.as_str())
             {
-                key
+                let registered = emoji::workspace_options(&mut tx).await?;
+                if let Some(local) = registered
+                    .iter()
+                    .find(|e| workspace_reaction_matches(e, image_id, reaction))
+                {
+                    // Home merges remote keys into this workspace chip when the
+                    // image is registered. Use the owned keys as stored.
+                    let mut keys =
+                        owned_channel_reactions(&mut tx, &body.post_id, &user.id).await?;
+                    keys.retain(|key| {
+                        emoji::channel_reaction_parts(key).is_some_and(|(id, _)| id == image_id)
+                    });
+                    keys.push(string(local, "name")?.to_owned());
+                    keys
+                } else {
+                    vec![key]
+                }
             } else {
-                reaction.clone()
-            };
-            vec![json!({"emoji":key})]
+                vec![reaction.clone()]
+            }
         } else {
-            query(&mut tx,"SELECT json_build_object('emoji',emoji)::text FROM message_reactions WHERE message_id=$1 AND user_id=$2",&[&body.post_id,&user.id]).await?
+            owned_channel_reactions(&mut tx, &body.post_id, &user.id).await?
         };
         drop(tx);
         for reaction in reactions {
@@ -301,7 +334,7 @@ async fn unlike(
                 user.clone(),
                 axum::extract::Path(body.post_id.clone()),
                 axum::extract::Query(crate::routes::messages::DeleteReactionQuery {
-                    emoji: string(&reaction, "emoji")?.to_owned(),
+                    emoji: reaction,
                 }),
             )
             .await;
