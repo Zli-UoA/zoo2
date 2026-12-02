@@ -192,7 +192,7 @@ jobs:
       - name: Test WebView phone transport
         run: |
           pnpm --dir frontend test --run src/lib/call/sfu/sfu.test.ts
-          pnpm --dir frontend test:browser --run src/lib/call/audio-media.browser.test.ts
+          pnpm --dir frontend test:browser --run src/android-phone/mesh.browser.test.ts
       - name: Standalone media viewer bundle smoke test
         if: needs.test-selection.outputs.androidMedia == 'true'
         run: pnpm --dir frontend test:media-preview-bundle
