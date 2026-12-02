@@ -965,6 +965,8 @@ it("preserves the reading anchor when a normal history page arrives while visibl
 });
 
 it.each([
+  { scenario: "keeps a tail replacement silent at the bottom", visibleReplacement: "bottom" },
+  { scenario: "announces a tail replacement from history", visibleReplacement: "history" },
   { scenario: "restores the reading anchor", targetMessageId: undefined },
   { scenario: "prioritizes the linked message on reveal", targetMessageId: "hidden-anchor-10" },
   { scenario: "announces a new message while restoring the reading anchor", appendOnReveal: true },
@@ -1020,6 +1022,7 @@ it.each([
 ])(
   "$scenario when history arrives during the notes view",
   async ({
+    visibleReplacement,
     targetMessageId,
     appendOnReveal,
     ownAppendWhileHidden,
@@ -1088,6 +1091,32 @@ it.each([
     );
     await nextFrame();
     await nextFrame();
+
+    if (visibleReplacement) {
+      fireEvent.wheel(scroller);
+      if (visibleReplacement === "history") {
+        scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+        fireEvent.scroll(scroller);
+        await nextFrame();
+      }
+      const replacement = [...firstPage.slice(0, -1), message(80)];
+      view.rerender(list(true, replacement));
+      const liveStatus = '[role="status"][aria-live="polite"]';
+      if (visibleReplacement === "history") {
+        expect(await screen.findByRole("button", { name: "新着メッセージ" })).toBeVisible();
+        expect(screen.getByText(/Message 80/, { selector: liveStatus })).toBeInTheDocument();
+      } else {
+        await waitFor(() => {
+          expect(scroller.querySelector('[data-message-id="hidden-anchor-80"]')).toBeTruthy();
+          expect(
+            scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+          ).toBeLessThanOrEqual(2);
+          expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull();
+          expect(screen.queryByText(/Message 80/, { selector: liveStatus })).toBeNull();
+        });
+      }
+      return;
+    }
 
     if (targetFromBottom) {
       view.rerender(list(true, [...firstPage, message(80)], "hidden-anchor-45"));

@@ -1107,7 +1107,11 @@ function MessageScrollViewport({
     const nextIds = new Set(ids);
     const previousIds = previousIdsRef.current;
     const previous = snapshot(previousIds);
-    const change = classifyScrollChange(previous, next, nextIds);
+    const appendedFrom = findAppendedFrom(previousIds, ids);
+    const classifiedChange = classifyScrollChange(previous, next, nextIds);
+    // 末尾だけの入れ替えを追加として扱い、履歴範囲が切り替わった場合の位置合わせは維持する。
+    const change =
+      classifiedChange === "none" && appendedFrom < items.length ? "append" : classifiedChange;
 
     const hasTargetInItems = Boolean(
       targetMessageId && items.some((item) => item.message.id === targetMessageId),
@@ -1148,7 +1152,6 @@ function MessageScrollViewport({
     const unreadJumpPending = pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null;
     const deferredScroll = deferredScrollRef.current;
     const deferredBottom = deferredScroll && "bottom" in deferredScroll ? deferredScroll : null;
-    const appendedFrom = findAppendedFrom(previousIds, ids);
     const resumeBottom =
       !hidden && deferredBottom !== null && !targetJumpPending && !unreadJumpPending;
     const resumeAnchor =
