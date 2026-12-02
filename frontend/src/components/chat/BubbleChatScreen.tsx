@@ -56,7 +56,7 @@ export function shouldClearBubbleChatFromKey(input: BubbleChatKeyInput): boolean
 export function BubbleChatScreen() {
   const { t } = useTranslation();
   const { entries, content, isSharing, setContent, clearContent } = useBubbleChat(true);
-  const { currentUserId } = useCurrentUser();
+  const { currentUserId, me: myProfile } = useCurrentUser();
   const usersQuery = useAllUsers();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
@@ -70,7 +70,7 @@ export function BubbleChatScreen() {
     () => new Map((usersQuery.data ?? []).map((user) => [user.id, user])),
     [usersQuery.data],
   );
-  const me = usersById.get(currentUserId ?? "");
+  const me = usersById.get(currentUserId ?? "") ?? myProfile;
   const meLabel = me ? me.display_name || me.user_name : (currentUserId ?? "?");
 
   const otherEntries = useMemo(
@@ -247,7 +247,7 @@ export function BubbleChatScreen() {
             className="size-8 shrink-0"
             title={p.displayName}
             label={p.displayName}
-            src={usersById.get(p.id)?.avatar_url}
+            src={p.isSelf ? me?.avatar_url : usersById.get(p.id)?.avatar_url}
           />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">

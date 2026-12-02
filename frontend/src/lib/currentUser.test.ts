@@ -412,6 +412,7 @@ it.each(["network", "server"])(
       currentUserId: "user-1",
       isAdmin: false,
       isLoading: false,
+      me: { id: "user-1" },
     });
     expect(store.getState().error).toContain(failure === "network" ? "Network unavailable" : "503");
   },
@@ -426,7 +427,7 @@ it("clears the resolved identity when a background refresh is unauthorized", asy
   const store = createCurrentUserStore(OIDC_CONFIG, { fetch: fetchMock });
   await store.ensureLoaded();
   await store.refresh();
-  expect(store.getState()).toMatchObject({ currentUserId: null, isAdmin: false });
+  expect(store.getState()).toMatchObject({ currentUserId: null, isAdmin: false, me: null });
 });
 
 it("isolates overlapping user refreshes across authentication sessions", async () => {
