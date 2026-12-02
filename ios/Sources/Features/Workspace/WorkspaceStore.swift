@@ -166,9 +166,10 @@ final class WorkspaceStore {
     @ObservationIgnored private var readListRevision = UUID()
     @ObservationIgnored private var channelReadRevisions: [String: UUID] = [:]
 
-    init(client: any ChatClient, user: Person, recentEmojiDefaults: UserDefaults? = .standard, calls: CallStore? = nil) {
+    init(client: any ChatClient, user: Person, recentEmojiDefaults: UserDefaults? = .standard, calls: CallStore? = nil,
+         linkPreviewSync: SyncSession? = nil) {
         self.client = client
-        self.linkPreviews = LinkPreviewStore(server: client.serverURL)
+        self.linkPreviews = LinkPreviewStore(server: client.serverURL, sync: linkPreviewSync)
         self.linkedMessages = LinkedMessages(client: client)
         self.user = user
         images = RemoteImageStore(namespace: client.serverURL + "|" + user.id)

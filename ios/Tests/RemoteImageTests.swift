@@ -6,6 +6,70 @@ import Testing
 
 @MainActor @Suite("アイコンとスタンプの共有キャッシュ", .timeLimit(.minutes(1)))
 struct RemoteImageTests {
+    @Test("画像の更新確認に保存したETagとLast-Modifiedを使い、別の配信先へは渡さない", arguments: [false, true])
+    func conditionalRefresh(redirectChanged: Bool) async throws {
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let disk = RemoteImageDiskCache(directory: folder.url)
+        let clock = Clock()
+        let firstImage = try #require(PreviewImage.data(for: "/tall.png"))
+        let nextImage = try #require(PreviewImage.data(for: "/wide.png"))
+        let requests = Mutex<[String]>([])
+        let refreshing = Mutex(false)
+        let date = "Wed, 21 Oct 2015 07:28:00 GMT"
+        let url = URL(string: "https://image.test/icon")!
+        harness.stub { request in
+            let path = try #require(request.url?.path)
+            requests.withLock { $0.append(path) }
+            let revisit = refreshing.withLock { $0 }
+            let conditional = revisit && !redirectChanged && path == "/first"
+            #expect(request.value(forHTTPHeaderField: "If-None-Match") == (conditional ? #""v1""# : nil))
+            #expect(request.value(forHTTPHeaderField: "If-Modified-Since") == (conditional ? date : nil))
+            if path == "/icon" { return (302, ["Location": revisit && redirectChanged ? "/second" : "/first"], Data()) }
+            if conditional { return (304, [:], Data()) }
+            return (200, ["ETag": #""v1""#, "Last-Modified": date], path == "/first" ? firstImage : nextImage)
+        }
+        let first = RemoteImageStore(namespace: "account", disk: disk, session: harness.api.transport.session,
+                                     now: { clock.value }, uptime: { clock.uptime })
+        await first.load(url)
+        #expect(first.state(for: url).image != nil)
+        first.close()
+        clock.advance(301)
+        refreshing.withLock { $0 = true }
+        let reopened = RemoteImageStore(namespace: "account", disk: disk, session: harness.api.transport.session,
+                                        now: { clock.value }, uptime: { clock.uptime })
+        defer { reopened.close() }
+        await reopened.load(url)
+        await reopened.load(url)
+        #expect(reopened.state(for: url).image != nil)
+        #expect(requests.withLock { $0 } == ["/icon", "/first", "/icon", redirectChanged ? "/second" : "/first"])
+        let saved = await disk.load(url, namespace: "account")
+        #expect(saved?.bytes == (redirectChanged ? nextImage : firstImage))
+        #expect(saved?.checkedAt == clock.value)
+    }
+
+    @Test("保存済み画像だけを使う表示ではキャッシュミスでも通信しない")
+    func cachedOnlyImages() async throws {
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        harness.stub { _ in Issue.record("端末内の表示で画像取得が発生しました"); throw URLError(.notConnectedToInternet) }
+        let disk = RemoteImageDiskCache(directory: folder.url)
+        let bytes = try #require(PreviewImage.data(for: "/stamp.png"))
+        try await disk.store(RemoteImageData(bytes: bytes, checkedAt: .distantPast), for: url, namespace: "account")
+        let store = RemoteImageStore(namespace: "account", disk: disk, session: harness.api.transport.session)
+        defer { store.close() }
+        let missing = URL(string: "https://images.test.invalid/missing.png")!
+        let savedState = store.state(for: url)
+        let missingState = store.state(for: missing)
+        await store.watch([url: savedState, missing: missingState], policy: .cachedOnly)
+        #expect(savedState.image != nil)
+        #expect(missingState.image == nil)
+    }
+
     private let url = URL(string: "https://images.test.invalid/avatar.png")!
     private func folder() throws -> AttachmentFile {
         let result = AttachmentFile(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))

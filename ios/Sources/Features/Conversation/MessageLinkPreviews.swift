@@ -67,7 +67,7 @@ extension WorkspaceStore {
         }
     }
 
-    func watchMessageLinks(_ document: MfmDocument, external: Bool) async {
+    func watchMessageLinks(_ document: MfmDocument, external: Bool, persistExternal: Bool = false) async {
         await withTaskGroup(of: Void.self) { group in
             for target in MessageLinks.fetchedTargets(in: document, serverURL: client.serverURL) {
                 guard channels.contains(where: { $0.id == target.channelID && $0.deleted_at == nil }),
@@ -77,7 +77,7 @@ extension WorkspaceStore {
             }
             if external {
                 for url in MessageLinks.urls(in: document) where MessageLink.target(url, serverURL: client.serverURL) == nil {
-                    group.addTask { await self.linkPreviews.watch(url) }
+                    group.addTask { await self.linkPreviews.watch(url, persist: persistExternal) }
                 }
             }
         }
@@ -98,9 +98,14 @@ struct MessageLinkPreviews: View {
         workspace.channels.first(where: { $0.id == message.channel_id }).map { workspace.linkChannelEncrypted($0) } == true
     }
     private var externalAllowed: Bool { !manual || allowedContent == message.content }
+    private var persistExternal: Bool {
+        guard !manual, let channel = workspace.channels.first(where: { $0.id == message.channel_id }) else { return false }
+        return !channel.is_private && !channel.is_dm && channel.deleted_at == nil
+    }
     private struct WatchKey: Equatable {
         let content: String
         let external: Bool
+        let persistExternal: Bool
         let active: Bool
         let channels: [Channel]
         let loadedMessageIDs: [String]
@@ -121,14 +126,14 @@ struct MessageLinkPreviews: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
-        .task(id: WatchKey(content: message.content, external: externalAllowed,
+        .task(id: WatchKey(content: message.content, external: externalAllowed, persistExternal: persistExternal,
                            active: isVisible && scenePhase == .active, channels: workspace.channels,
                            loadedMessageIDs: MessageLinks.urls(in: document, previewsOnly: false).compactMap { url in
                                guard let target = MessageLink.target(url, serverURL: workspace.client.serverURL), let id = target.messageID ?? target.threadID else { return nil }
                                return workspace.loadedLinkedMessage(channelID: target.channelID, messageID: id)?.id
                            })) {
             guard isVisible, scenePhase == .active else { return }
-            await workspace.watchMessageLinks(document, external: externalAllowed)
+            await workspace.watchMessageLinks(document, external: externalAllowed, persistExternal: persistExternal)
         }
     }
 
@@ -183,8 +188,11 @@ struct MessageLinkPreviews: View {
     private func externalCard(_ url: URL) -> some View {
         let state = workspace.linkPreviews.state(for: url)
         let data = state.data
-        let image = LinkPreviewStore.proxyURL(endpoint: state.mediaEndpoint, source: data?.thumbnail.flatMap(MessageLinks.safeURL))
-        let icon = LinkPreviewStore.proxyURL(endpoint: state.mediaEndpoint, source: data?.icon.flatMap(MessageLinks.safeURL))
+        // 現在の設定が届くまでは、以前のプロクシを保存済み画像の検索にだけ使う。
+        let endpoint = state.mediaEndpoint ?? state.cachedMediaEndpoint
+        let policy: RemoteImagePolicy = state.mediaEndpoint == nil ? .cachedOnly : .refreshing
+        let image = LinkPreviewStore.proxyURL(endpoint: endpoint, source: data?.thumbnail.flatMap(MessageLinks.safeURL))
+        let icon = LinkPreviewStore.proxyURL(endpoint: endpoint, source: data?.icon.flatMap(MessageLinks.safeURL))
         return Button { openURL(url) } label: {
             HStack(alignment: .top, spacing: 10) {
                 Color.clear.frame(width: 84).accessibilityHidden(true)
@@ -195,7 +203,7 @@ struct MessageLinkPreviews: View {
                         Text(String(description.prefix(1000))).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                     HStack(spacing: 4) {
-                        CachedRemoteImage(url: isVisible && scenePhase == .active ? icon : nil) { image in
+                        CachedRemoteImage(url: isVisible && scenePhase == .active ? icon : nil, policy: policy) { image in
                             if let image { image.resizable().scaledToFit() }
                         }.frame(width: 14, height: 14).accessibilityHidden(true)
                         Text(String((data?.sitename ?? url.host ?? "").prefix(300))).lineLimit(1)
@@ -204,7 +212,7 @@ struct MessageLinkPreviews: View {
             }.foregroundStyle(.primary)
                 .background(alignment: .leading) {
                     GeometryReader { geometry in
-                        CachedRemoteImage(url: isVisible && scenePhase == .active ? image : nil) { image in
+                        CachedRemoteImage(url: isVisible && scenePhase == .active ? image : nil, policy: policy) { image in
                             if let image { image.resizable().scaledToFill() }
                             else { Rectangle().fill(AppDesign.surface) }
                         }.frame(width: 84, height: geometry.size.height).clipped()
