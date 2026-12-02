@@ -584,8 +584,11 @@ fn url_host(url: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    static REQUEST_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test(start_paused = true)]
     async fn cache_shares_slow_fetches_and_uses_the_completed_result_until_expiry() {
+        let _lock = REQUEST_TEST_LOCK.lock().await;
         let cache = Cache::default();
         let (finish, response) = tokio::sync::oneshot::channel();
         let (cached, pending) = cache.lookup("post", async { response.await.unwrap() });
@@ -758,6 +761,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_picker_distinguishes_a_fresh_result_from_a_refresh_skipped_at_capacity() {
+        let _lock = REQUEST_TEST_LOCK.lock().await;
         let _slots = REQUESTS.acquire_many(12).await.unwrap();
         let cache = Cache::default();
         let id = "https://peer.example/notes/stale";
