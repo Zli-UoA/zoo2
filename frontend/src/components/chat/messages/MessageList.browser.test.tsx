@@ -10,6 +10,7 @@ import { mockServer, startMockServer } from "../../../test/browser-setup";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
 import { MessageDecryptionsProvider } from "../../../lib/e2ee/messageDecryption";
 import { MessageList } from "./MessageList";
+import { clearChannelMeasurementCache } from "./messageScroll";
 import type { FeedMessage } from "./messageFormat";
 
 const config = { ...DEFAULT_CONFIG, summalyUrl: "https://scroll.example/summaly" };
@@ -580,6 +581,9 @@ it("does not write read state while the channel notes view is active", async () 
 
   const view = render(list(false));
   await waitFor(() => expect(readStateGets).toBe(1));
+  // GET の応答が一覧へ反映され、未読区切りが出るまで待つ。読取カーソルが
+  // 未反映のままだと、非アクティブ側のガードがなくても POST されない。
+  await screen.findByRole("separator", { name: "新着メッセージ" });
   const scroller = screen.getByTestId("message-scroll");
   fireEvent.scroll(scroller);
   window.dispatchEvent(new Event("focus"));
@@ -963,6 +967,373 @@ it("preserves the reading anchor when a normal history page arrives while visibl
     const anchor = scroller.querySelector<HTMLElement>('[data-message-id="anchor-10"]');
     expect(anchor).toBeTruthy();
     expect(Math.abs(anchor!.getBoundingClientRect().top - before)).toBeLessThanOrEqual(2);
+  });
+});
+
+it.each([
+  { scenario: "follows an own message when the old tail is deleted", ownTail: true },
+  { scenario: "keeps the reading anchor when no own message arrives", ownTail: false },
+  { scenario: "follows an own message before another arrival", ownTail: true, mixedArrivals: true },
+  {
+    scenario: "follows an own message after a completed link jump",
+    ownTail: true,
+    completedLink: true,
+  },
+  {
+    scenario: "prioritizes a linked message over an own message",
+    ownTail: true,
+    targetId: "replace-tail-20",
+  },
+])(
+  "$scenario with a prepared message list",
+  async ({ ownTail, targetId, mixedArrivals, completedLink }) => {
+    const noop = () => {};
+    const message = (index: number, userId = "other"): FeedMessage => ({
+      id: `replace-tail-${index}`,
+      user_id: userId,
+      display_name: userId === "me" ? "Me" : "Alice",
+      parent_id: null,
+      created_at: "2026-01-02 00:00:00.000",
+      content: `Message ${index}\nLine one\nLine two`,
+    });
+    const firstPage = Array.from({ length: 50 }, (_, index) => message(index));
+    // 古い履歴を先頭に足し、旧末尾を消し、末尾に新着を足す。先頭と末尾が
+    // 同時に変わるため、位置復元では replace と分類される。
+    const replacement = [
+      message(-1),
+      ...firstPage.slice(0, -1),
+      ownTail ? message(50, "me") : message(50),
+      ...(mixedArrivals ? [message(51)] : []),
+    ];
+    const list = (isActive: boolean, messages: FeedMessage[], target?: string) => (
+      <LocaleProvider>
+        <div
+          style={{
+            display: isActive ? "flex" : "none",
+            flexDirection: "column",
+            height: 400,
+            width: 360,
+          }}
+        >
+          <MessageList
+            messages={messages}
+            targetMessageId={target}
+            isActive={isActive}
+            isLoading={false}
+            isError={false}
+            currentUserId="me"
+            editingId={null}
+            editingText=""
+            onEditingTextChange={noop}
+            onStartEdit={noop}
+            onCancelEdit={noop}
+            onSaveEdit={noop}
+            onRequestDelete={noop}
+            reactions={new Map()}
+            kitchenCatalog={null}
+            canReact={false}
+            onReaction={noop}
+            onPickReaction={noop}
+            onOpenThread={noop}
+            hasOlder={false}
+          />
+        </div>
+      </LocaleProvider>
+    );
+
+    const completedTarget = completedLink ? "replace-tail-20" : undefined;
+    const view = render(list(true, firstPage, completedTarget));
+    const scroller = screen.getByTestId("message-scroll");
+    if (completedTarget) {
+      await waitFor(() =>
+        expect(
+          scroller.querySelector(
+            '[data-message-id="replace-tail-20"] [data-message-target-highlight]',
+          ),
+        ).toBeTruthy(),
+      );
+      view.rerender(list(true, [...firstPage, message(50, "me")], completedTarget));
+      await waitFor(() => {
+        expect(scroller.querySelector('[data-message-id="replace-tail-50"]')).toBeTruthy();
+        expect(
+          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+        ).toBeLessThanOrEqual(2);
+      });
+      return;
+    }
+    await waitFor(() =>
+      expect(
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+      ).toBeLessThanOrEqual(1),
+    );
+    await nextFrame();
+    await nextFrame();
+
+    fireEvent.wheel(scroller);
+    scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+    fireEvent.scroll(scroller);
+    await nextFrame();
+
+    const viewport = scroller.getBoundingClientRect();
+    const anchor = Array.from(scroller.querySelectorAll<HTMLElement>("[data-message-id]")).find(
+      (row) => {
+        const bounds = row.getBoundingClientRect();
+        return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+      },
+    );
+    expect(anchor).toBeDefined();
+    const anchorId = anchor!.dataset.messageId!;
+    const before = anchor!.getBoundingClientRect().top - viewport.top;
+
+    view.rerender(list(false, firstPage));
+    await nextFrame();
+    view.rerender(list(false, replacement));
+    await nextFrame();
+    await nextFrame();
+    expect(scroller.clientHeight).toBe(0);
+
+    view.rerender(list(true, replacement, targetId));
+    if (targetId) {
+      await waitFor(() => {
+        const target = scroller.querySelector<HTMLElement>(`[data-message-id="${targetId}"]`);
+        expect(target?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+        const bounds = target!.getBoundingClientRect();
+        const visibleViewport = scroller.getBoundingClientRect();
+        const viewportMid = (visibleViewport.top + visibleViewport.bottom) / 2;
+        const targetMid = (bounds.top + bounds.bottom) / 2;
+        expect(Math.abs(targetMid - viewportMid)).toBeLessThan(visibleViewport.height * 0.35);
+      });
+      return;
+    }
+    if (ownTail) {
+      // 共有する行より後ろの自分の新着へ、表示復帰時に末尾追従する。
+      await waitFor(() => {
+        expect(scroller.querySelector('[data-message-id="replace-tail-50"]')).toBeTruthy();
+        expect(
+          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+        ).toBeLessThanOrEqual(2);
+      });
+      expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull();
+      return;
+    }
+    // 自分の新着がなければ、置換前の読書位置を復元し、新着を通知する。
+    await waitFor(() => {
+      const restored = scroller.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
+      expect(restored).toBeTruthy();
+      const offset = restored!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      expect(Math.abs(offset - before)).toBeLessThanOrEqual(2);
+    });
+    expect(await screen.findByRole("button", { name: "新着メッセージ" })).toBeVisible();
+  },
+);
+
+it("defers following an own message when the notes view opens before the frame", async () => {
+  const noop = () => {};
+  const message = (index: number, userId = "other"): FeedMessage => ({
+    id: `deferred-frame-${index}`,
+    user_id: userId,
+    display_name: userId === "me" ? "Me" : "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+    content: `Message ${index}\nLine one\nLine two`,
+  });
+  const firstPage = Array.from({ length: 50 }, (_, index) => message(index));
+  const withOwnMessage = [...firstPage, message(50, "me")];
+  const list = (isActive: boolean, messages: FeedMessage[]) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          height: 400,
+          width: 360,
+        }}
+      >
+        <MessageList
+          messages={messages}
+          isActive={isActive}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder={false}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(list(true, firstPage));
+  const scroller = screen.getByTestId("message-scroll");
+  await waitFor(() =>
+    expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeLessThanOrEqual(
+      1,
+    ),
+  );
+  await nextFrame();
+  await nextFrame();
+
+  // 履歴の途中を読んでいる状態で自分の新着が届き、そのフレームより先にノートへ移る。
+  fireEvent.wheel(scroller);
+  scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+  fireEvent.scroll(scroller);
+  await nextFrame();
+  view.rerender(list(true, withOwnMessage));
+  view.rerender(list(false, withOwnMessage));
+  await nextFrame();
+  await nextFrame();
+  expect(scroller.clientHeight).toBe(0);
+
+  // 予約済みの末尾移動を非表示中に実行せず、表示復帰時に一度だけ追従する。
+  view.rerender(list(true, withOwnMessage));
+  await waitFor(() => {
+    expect(scroller.querySelector('[data-message-id="deferred-frame-50"]')).toBeTruthy();
+    expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeLessThanOrEqual(
+      2,
+    );
+  });
+  expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull();
+});
+
+it("applies a target link when an active viewport recovers from zero height", async () => {
+  const noop = () => {};
+  const message = (index: number): FeedMessage => ({
+    id: `height-target-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+    content: `Message ${index}\nLine one\nLine two`,
+  });
+  const messages = Array.from({ length: 60 }, (_, index) => message(index));
+  const list = (isActive: boolean, isVisible: boolean) => (
+    <LocaleProvider>
+      <div
+        className="flex w-[360px] flex-col"
+        style={{ display: isVisible ? "flex" : "none", height: 400 }}
+      >
+        <MessageList
+          messages={messages}
+          targetMessageId="height-target-30"
+          isActive={isActive}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder={false}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(list(false, false));
+  const scroller = screen.getByTestId("message-scroll");
+  expect(scroller.clientHeight).toBe(0);
+
+  // 表示に戻ったコミットではまだ高さ0。その後に高さだけが回復する。
+  view.rerender(list(true, false));
+  await nextFrame();
+  expect(scroller.clientHeight).toBe(0);
+
+  view.rerender(list(true, true));
+  await waitFor(() => {
+    const target = scroller.querySelector<HTMLElement>('[data-message-id="height-target-30"]');
+    expect(target?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+    const viewport = scroller.getBoundingClientRect();
+    const bounds = target!.getBoundingClientRect();
+    const viewportMid = (viewport.top + viewport.bottom) / 2;
+    const targetMid = (bounds.top + bounds.bottom) / 2;
+    expect(Math.abs(targetMid - viewportMid)).toBeLessThan(viewport.height * 0.35);
+  });
+});
+
+it("does not align an initial target while the notes view is hidden", async () => {
+  clearChannelMeasurementCache();
+  const noop = () => {};
+  const message = (index: number): FeedMessage => ({
+    id: `inactive-target-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+    content: `Message ${index}\nLine one\nLine two`,
+  });
+  const messages = Array.from({ length: 60 }, (_, index) => message(index));
+  const list = (isActive: boolean) => (
+    <LocaleProvider>
+      <div className="flex h-[400px] w-[360px] flex-col">
+        <MessageList
+          messages={messages}
+          targetMessageId="inactive-target-30"
+          isActive={isActive}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder={false}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(list(false));
+  const scroller = screen.getByTestId("message-scroll");
+  await nextFrame();
+  await nextFrame();
+  const target = scroller.querySelector<HTMLElement>('[data-message-id="inactive-target-30"]');
+  expect(target).toBeTruthy();
+  const inactiveViewport = scroller.getBoundingClientRect();
+  const inactiveTarget = target!.getBoundingClientRect();
+  // 非表示のまま中央寄せしない。推定位置のまま待ち、表示復帰時の効果で移動する。
+  expect(
+    (inactiveTarget.top + inactiveTarget.bottom) / 2 -
+      (inactiveViewport.top + inactiveViewport.bottom) / 2,
+  ).toBeGreaterThan(40);
+
+  view.rerender(list(true));
+  await waitFor(() => {
+    const visible = scroller.querySelector<HTMLElement>('[data-message-id="inactive-target-30"]');
+    expect(visible?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+    const viewport = scroller.getBoundingClientRect();
+    const bounds = visible!.getBoundingClientRect();
+    const viewportMid = (viewport.top + viewport.bottom) / 2;
+    const targetMid = (bounds.top + bounds.bottom) / 2;
+    expect(Math.abs(targetMid - viewportMid)).toBeLessThan(viewport.height * 0.35);
   });
 });
 

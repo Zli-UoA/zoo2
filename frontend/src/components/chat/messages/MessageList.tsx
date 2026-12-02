@@ -42,7 +42,6 @@ import {
   recordLastViewportRect,
   resolveScrollBehavior,
   saveChannelMeasurementCache,
-  shouldStickToBottom,
   snapshot,
   type ScrollAnchor,
 } from "./messageScroll";
@@ -500,6 +499,10 @@ function MessageScrollViewport({
   const settlingRef = useRef(true);
   const settledOnceRef = useRef(false);
   const latestMetricsRef = useRef({ width: 0, height: 0 });
+  // 高さ0で隠れていた領域が再び見えるたびに増やす。isActive が変わらない復帰でも、
+  // 可視寸法を前提にする効果（対象行の移動など）をやり直すため。
+  const activeZeroHeightRef = useRef(false);
+  const [viewportEpoch, setViewportEpoch] = useState(0);
   const activeEstimateRef = useRef<{
     sizes: ReadonlyMap<string, number> | undefined;
     rowHeight: number;
@@ -663,6 +666,7 @@ function MessageScrollViewport({
 
   const pendingUnreadJumpRef = useRef(false);
   const unreadJumpFrameRef = useRef<number | null>(null);
+  const bottomFollowFrameRef = useRef<number | null>(null);
   const scrolledTarget = useRef<string | undefined>(undefined);
   const initialUnreadResolvedRef = useRef(!readStatePending);
   const userInteractedRef = useRef(false);
@@ -676,6 +680,15 @@ function MessageScrollViewport({
   }, []);
 
   useEffect(() => cancelUnreadJump, [cancelUnreadJump]);
+
+  const cancelBottomFollow = useCallback(() => {
+    if (bottomFollowFrameRef.current !== null) {
+      cancelAnimationFrame(bottomFollowFrameRef.current);
+      bottomFollowFrameRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cancelBottomFollow, [cancelBottomFollow]);
 
   const handleScroll = useCallback(() => {
     const element = scrollRef.current;
@@ -747,6 +760,14 @@ function MessageScrollViewport({
     };
   });
 
+  // isActive が true のまま高さ0で描画された場合も、あとで高さが戻ったときに
+  // 可視寸法を前提とする効果をやり直せるよう記録しておく。
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    activeZeroHeightRef.current = isActive && element.clientHeight === 0;
+  }, [isActive]);
+
   const scheduleUnreadJump = useCallback(
     (index: number) => {
       cancelUnreadJump();
@@ -817,7 +838,14 @@ function MessageScrollViewport({
     const observer = new ResizeObserver(() => {
       const width = element.clientWidth;
       const height = element.clientHeight;
-      if (width <= 0 || height <= 0) return;
+      if (width <= 0 || height <= 0) {
+        // 表示中 (isActive) のまま高さだけ失った場合に、回復時の再実行を予約する。
+        // 非表示への切替は isActive の効果が扱うので、ここでは予約しない。
+        activeZeroHeightRef.current = latestMountDepsRef.current.isActive;
+        return;
+      }
+      const wasActiveZeroHeight = activeZeroHeightRef.current;
+      activeZeroHeightRef.current = false;
       latestMetricsRef.current = { width, height };
       recordLastViewportRect(width, height);
       if (measuredWidthRef.current === null) {
@@ -825,6 +853,7 @@ function MessageScrollViewport({
       } else if (Math.abs(width - measuredWidthRef.current) > 2) {
         invalidateWidthGeneration(width, false);
       }
+      if (wasActiveZeroHeight) setViewportEpoch((epoch) => epoch + 1);
     });
     observer.observe(element);
     return () => observer.disconnect();
@@ -841,7 +870,6 @@ function MessageScrollViewport({
       height: element.clientHeight,
     };
     recordLastViewportRect(element.clientWidth, element.clientHeight);
-
     if (
       latestMountDepsRef.current.initialPlan.cachedWidth !== undefined &&
       element.clientWidth > 0 &&
@@ -898,7 +926,8 @@ function MessageScrollViewport({
           return {
             mode: "target" as const,
             targetId: deps.targetMessageId,
-            expectedTop: deps.alignIndexSync(idx, "center"),
+            // 非表示中は位置を確定せず、表示に戻ったときの対象行の効果に任せる。
+            expectedTop: canAlign ? deps.alignIndexSync(idx, "center") : null,
           };
         }
       }
@@ -1079,6 +1108,7 @@ function MessageScrollViewport({
     scheduleUnreadJump(index);
   }, [
     isActive,
+    viewportEpoch,
     isLoadingOlder,
     readStatePending,
     firstUnreadId,
@@ -1103,16 +1133,17 @@ function MessageScrollViewport({
     const previousIds = previousIdsRef.current;
     const previous = snapshot(previousIds);
     const appendedFrom = findAppendedFrom(previousIds, ids);
+    const hasAppendedRange = appendedFrom < items.length;
     const classifiedChange = classifyScrollChange(previous, next, nextIds);
     // 末尾だけの入れ替えを追加として扱い、履歴範囲が切り替わった場合の位置合わせは維持する。
-    const change =
-      classifiedChange === "none" && appendedFrom < items.length ? "append" : classifiedChange;
+    const change = classifiedChange === "none" && hasAppendedRange ? "append" : classifiedChange;
 
     const hasTargetInItems = Boolean(
       targetMessageId && items.some((item) => item.message.id === targetMessageId),
     );
     const hidden = !isActive || element.clientHeight === 0;
-    const targetJumpPending = hasTargetInItems && scrolledTarget.current !== targetMessageId;
+    const targetJumpPending =
+      hasTargetInItems && (change === "replace" || scrolledTarget.current !== targetMessageId);
     // 未読移動を予約済みなら、履歴と新着が同時に届いてもスクロール位置を上書きしない。
     const unreadJumpPending = pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null;
     // リンク先に移動する間は、行高補正による末尾追従も止める。
@@ -1122,13 +1153,19 @@ function MessageScrollViewport({
     // 読んでいる行の位置を保つ。
     const lastItem = items[items.length - 1];
     const appended = change === "append" ? lastItem : undefined;
-    // 自分の送信は、上にスクロールしていても最下部へ追従する。
+    // 履歴範囲の置換でも、共有する行より後ろに増えた行があれば末尾追従の候補にする。
+    // 位置復元の分類 (replace) はそのまま残し、リンク先と未読の移動を先に評価する。
+    const tailAppend = change === "replace" && hasAppendedRange ? lastItem : appended;
+    // 自分の送信は、上にスクロールしていても最下部へ追従する。リンク先があるときは
+    // そちらを優先し、未読ジャンプを保留している間も追従しない。
     const followAppend =
-      appended !== undefined &&
+      tailAppend !== undefined &&
       !unreadJumpPending &&
-      (hidden || !targetJumpPending) &&
-      (shouldStickToBottom(change, atBottomRef.current) ||
-        appended.message.user_id === currentUserId);
+      !targetJumpPending &&
+      (atBottomRef.current ||
+        (change === "replace"
+          ? items.slice(appendedFrom).some(({ message }) => message.user_id === currentUserId)
+          : tailAppend.message.user_id === currentUserId));
     const slid = appended !== undefined && previous.firstId !== next.firstId && !followAppend;
     let stopRestoring: (() => void) | undefined;
     const preserveReadingOnReplace =
@@ -1274,7 +1311,25 @@ function MessageScrollViewport({
     } else if (!hidden && change === "replace" && atBottomRef.current) {
       scrollToBottom();
     } else if (!hidden && followAppend) {
-      requestAnimationFrame(() => scrollToBottom());
+      cancelBottomFollow();
+      bottomFollowFrameRef.current = requestAnimationFrame(() => {
+        bottomFollowFrameRef.current = null;
+        const deps = latestMountDepsRef.current;
+        const current = scrollRef.current;
+        const targetPending =
+          deps.targetMessageId !== scrolledTarget.current &&
+          deps.items.some((item) => item.message.id === deps.targetMessageId);
+        // リンク先や未読ジャンプが待っている間は、末尾追従の予約よりそちらを優先する。
+        if (targetPending || pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null) {
+          return;
+        }
+        if (!deps.isActive || !current || current.clientHeight === 0) {
+          // フレーム実行までに隠れた場合は、末尾状態を変えず復帰時の効果へ保留する。
+          deferredScrollRef.current = { bottom: true };
+          return;
+        }
+        deps.scrollToBottom();
+      });
     }
 
     // 末尾に移動するなら通知は不要。非表示中の新着は、復帰時に現在の一覧に残る
@@ -1321,6 +1376,7 @@ function MessageScrollViewport({
     items,
     messages,
     isActive,
+    viewportEpoch,
     unreadCovered,
     hasOlder,
     isLoadingOlder,
@@ -1460,6 +1516,7 @@ function MessageScrollViewport({
   }, [
     targetMessageId,
     isActive,
+    viewportEpoch,
     items,
     virtualizer,
     alignIndexSync,
