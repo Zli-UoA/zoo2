@@ -218,14 +218,19 @@ it("can verify and advance after a different tab changed the saved cursor", asyn
   expect(loadReadPosition(scope, channel)?.lastReadAt).toBe(Date.parse(last));
 });
 
-it("keeps the visit boundary when reconnect confirms its own automatic write", async () => {
+it("keeps the visit boundary across a failed reconnect and retry after its own write", async () => {
   const { result } = openConversation();
   await waitFor(() => expect(result.current.firstUnreadId).toBe("last"));
   requests.post.mockResolvedValueOnce({ data: cursor(last) });
   await act(async () => result.current.markRead());
   expect(requests.post).toHaveBeenCalledOnce();
-  requests.get.mockResolvedValueOnce(cursor(last));
+  requests.get.mockRejectedValueOnce(new Error("network still unavailable"));
   await act(async () => window.dispatchEvent(new Event("online")));
   expect(requests.get).toHaveBeenCalledTimes(2);
+  expect(result.current.firstUnreadId).toBe("last");
+
+  requests.get.mockResolvedValueOnce(cursor(last));
+  await act(async () => window.dispatchEvent(new Event("focus")));
+  expect(requests.get).toHaveBeenCalledTimes(3);
   expect(result.current.firstUnreadId).toBe("last");
 });

@@ -181,7 +181,11 @@ export function useMessageReadState(
       } catch {
         if (!isActive()) return;
         const cached = loadReadPosition(visit.namespace, visit.channelId) ?? visit.cached;
-        setResult({ visit, lastRead: cached?.lastReadAt ?? null, isError: !cached, saved: null });
+        setResult((previous) => {
+          const visitBoundary = previous?.visit === visit ? previous.lastRead : null;
+          const lastRead = visitBoundary ?? cached?.lastReadAt ?? null;
+          return { visit, lastRead, isError: lastRead === null, saved: null };
+        });
       } finally {
         loading = false;
         requests.reads -= 1;
