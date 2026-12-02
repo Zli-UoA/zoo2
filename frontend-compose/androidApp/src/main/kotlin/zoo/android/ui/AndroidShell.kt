@@ -90,6 +90,23 @@ internal object AndroidWeights {
 }
 
 @Composable
+internal fun StartupNavigation(
+    page: TopPage?,
+    dark: Boolean,
+    language: String,
+    onSelect: (TopPage) -> Unit,
+    label: (String, Array<out Pair<String, String>>) -> String,
+    content: @Composable ColumnScope.(AndroidColors) -> Unit,
+) {
+    CompositionLocalProvider(LocalAndroidTranslation provides label) {
+        AndroidShell(page, dark, onSelect, language) { colors ->
+            if (page != null && page !in setOf(TopPage.Home, TopPage.Channels, TopPage.Notifications)) PageHeader(androidLabel(page.translationKey, page.title), colors)
+            content(colors)
+        }
+    }
+}
+
+@Composable
 internal fun AndroidShell(
     selected: TopPage?,
     dark: Boolean,

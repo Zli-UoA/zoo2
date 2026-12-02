@@ -176,6 +176,7 @@ export function createCurrentUserStore(
               // A transient role refresh failure does not invalidate the signed-in identity.
               // resolveCurrentUser returns error=null for 401, so that path still clears it.
               currentUserId: resolved.error !== null ? state.currentUserId : resolved.currentUserId,
+              me: resolved.error !== null ? state.me : resolved.me,
               isLoading: false,
             });
           })

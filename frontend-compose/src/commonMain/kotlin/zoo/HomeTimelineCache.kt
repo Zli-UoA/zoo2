@@ -2,12 +2,22 @@ package zoo
 
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Account-owned navigation cache. Bounded like the Web timeline cache; never shared across sessions. */
+internal data class HomeTimelineWindow(
+    val posts: List<Row>, val hasMore: Boolean,
+    val liveHeadSize: Int = 0,
+    val pendingLimit: Int = 50,
+    val retryBefore: String? = null,
+)
+
 internal data class HomeTimelineSnapshot(
     val posts: List<Row>, val hasMore: Boolean, val index: Int, val offset: Int, val checkedAt: Long,
+    val newNotes: HomeTimelineWindow? = null,
 )
 internal class HomeTimelineCache {
     private val entries = linkedMapOf<String, HomeTimelineSnapshot>()
@@ -24,7 +34,9 @@ internal class HomeTimelineCache {
     fun get(key: String): HomeTimelineSnapshot? = entries.remove(key)?.also { entries[key] = it }
     fun save(key: String, value: HomeTimelineSnapshot) {
         entries.remove(key)
-        if (limit == 0 || value.posts.size > 1000 || value.posts.sumOf { it.toString().length.toLong() * 2 } > 4 * 1024 * 1024) return
+        val visible = value.posts.toSet()
+        val rows = value.posts + value.newNotes?.posts.orEmpty().filterNot { it in visible }
+        if (limit == 0 || rows.size > 1000 || rows.sumOf { it.toString().length.toLong() * 2 } > 4 * 1024 * 1024) return
         entries[key] = value
         trim()
     }
@@ -37,7 +49,7 @@ internal class HomeTimelineCache {
     fun takePost(postId: String): Row? = entries.remove("post:$postId")?.posts?.singleOrNull()
     fun remove(postId: String) {
         entries.entries.removeAll { (_, snapshot) ->
-            snapshot.posts.any { it.withoutUnavailableHomePost(postId) !== it }
+            (snapshot.posts + snapshot.newNotes?.posts.orEmpty()).any { it.withoutUnavailableHomePost(postId) !== it }
         }
     }
     fun removeEntry(key: String) { entries.remove(key) }
@@ -85,59 +97,64 @@ internal fun mergeHomeWindow(current: List<Row>, head: List<Row>, checkedIds: Li
     }
 }
 
-const val startupHomeCacheKey = "home-startup-v1"
+const val legacyStartupHomeCacheKey = "home-startup-v1"
 
-data class StartupHome(val timeline: String, val posts: List<Row>)
+private val persistedHomeTimelines = setOf("home", "local", "social")
+
+fun homeTimelineCacheKey(timeline: String): String = "home-timeline:$timeline"
+
+data class SavedHome(val timeline: String, val posts: List<Row>)
 
 fun startupHomeAttachmentRows(entry: Row): List<Row> {
     val post = entry.nested("post").ifEmpty { entry }
     return entry.nested("display").ifEmpty { post }.array("attachments").rows()
 }
 
-private fun cacheableStartupHomeEntry(entry: Row): Boolean {
-    val post = entry.nested("post").ifEmpty { entry }
-    val display = entry.nested("display")
-    return post.text("visibility") == "public" && !post.flag("sensitive") &&
-        !post.present("parent_id") && post.nested("parent").isEmpty() && display.nested("parent").isEmpty() &&
-        !post.present("quote") && post.nested("quote").isEmpty() && !post.present("ciphertext") &&
-        post.array("media").rows().none { it.flag("is_sensitive") } &&
-        startupHomeAttachmentRows(entry).none { it.flag("is_sensitive") }
+fun readSavedHome(timeline: String, raw: String?): SavedHome {
+    val record = raw?.let { runCatching { json.parseToJsonElement(it).objectOrEmpty() }.getOrNull() }
+    val posts = record?.takeIf { it.text("timeline") == timeline }?.array("posts")?.rows().orEmpty()
+    return SavedHome(timeline, posts)
 }
 
-fun readStartupHome(timeline: String, raw: String?): StartupHome {
-    val posts = if (raw == null || raw.length > 96_000) emptyList() else {
-        val record = runCatching { json.parseToJsonElement(raw).objectOrEmpty() }.getOrNull()
-        val savedAt = record?.text("time")?.toLongOrNull()
-        val age = savedAt?.let { kotlin.time.Clock.System.now().toEpochMilliseconds() - it }
-        if (record != null && record.text("timeline") == timeline && age != null && age in 0..300_000)
-            record.array("posts").rows().take(12).takeWhile(::cacheableStartupHomeEntry)
-        else emptyList()
-    }
-    return StartupHome(timeline, posts)
-}
-
-/** AccountCache supplies account isolation and atomic writes. Keep one recent head for cold startup. */
-internal class StartupTimeline(private val platform: Platform) {
+/** AccountCache supplies account isolation and atomic writes for each timeline window. */
+internal class HomeTimelineDiskCache(private val platform: Platform) {
     private val lock = Mutex()
-    private var revision = 0
 
     suspend fun read(timeline: String): List<Row> = lock.withLock {
-        val raw = try { platform.readCache(startupHomeCacheKey) } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { null }
-        readStartupHome(timeline, raw).posts
+        val raw = try {
+            platform.readCache(homeTimelineCacheKey(timeline)) ?: platform.readCache(legacyStartupHomeCacheKey)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        withContext(Dispatchers.Default) { readSavedHome(timeline, raw).posts }
     }
 
-    fun invalidate(): Int = ++revision
-    suspend fun replace(version: Int, timeline: String, head: List<Row>) = lock.withLock {
-        if (version != revision) return@withLock
-        // Only keep openly visible, non-sensitive standalone posts. Private embedded content
-        // and URLs belonging to quotes or parent posts must never enter this startup cache.
-        val rows = head.take(12).takeWhile(::cacheableStartupHomeEntry)
-        val value = obj("timeline" to timeline, "time" to kotlin.time.Clock.System.now().toEpochMilliseconds(),
-            "posts" to JsonArray(rows)).toString()
+    suspend fun clear() = lock.withLock {
+        for (key in persistedHomeTimelines.map(::homeTimelineCacheKey) + legacyStartupHomeCacheKey) {
+            try {
+                platform.removeCache(key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Continue clearing the other timelines if one file cannot be removed.
+            }
+        }
+    }
+
+    suspend fun replace(timeline: String, window: List<Row>) = lock.withLock {
+        if (timeline !in persistedHomeTimelines) return@withLock
+        val encoded = withContext(Dispatchers.Default) {
+            obj("timeline" to timeline, "posts" to JsonArray(window.distinctBy(HomeTimeline::key))).toString()
+        }
         try {
-            if (rows.isEmpty() || value.length > 96_000) platform.removeCache(startupHomeCacheKey) else platform.writeCache(startupHomeCacheKey, value)
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { /* Rendering the fetched head does not depend on disk space. */ }
+            // Keep an explicit empty snapshot so a legacy window cannot reappear after an empty response.
+            platform.writeCache(homeTimelineCacheKey(timeline), encoded)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Rendering the fetched window does not depend on disk space.
+        }
     }
 }

@@ -935,6 +935,79 @@ final class ZooUITests: XCTestCase {
     }
 
     @MainActor
+    func testComposerCreatesKitchenCombination() {
+        let app = launchWorkspace(dark: true)
+        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let field = composer(app)
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("合成 ")
+        app.buttons["composer-additions"].tap()
+        app.buttons["スタンプを挿入"].tap()
+        chooseKitchenCombination(in: app, resetFirst: true)
+        XCTAssertTrue(app.buttons["send-message"].wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertEqual(field.value as? String, "合成 :kitchen_1f431_1f600:")
+        app.buttons["send-message"].tap()
+        XCTAssertTrue(app.staticTexts["合成 🐱 + 😀"].waitForExistence(timeout: 8))
+        capture(app, name: "Kitchenの合成絵文字を送信した本文")
+    }
+
+    @MainActor
+    func testKitchenCombinationCanBeUsedAsReaction() {
+        let app = launchWorkspace(largeText: true)
+        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        openActions(for: app.staticTexts["こんにちは！ Zoo の iOS 版へようこそ。"], in: app)
+        app.buttons["message-action-more-reactions"].tap()
+        chooseKitchenCombination(in: app)
+        let reaction = app.buttons["reaction-22222222-2222-4222-8222-222222222222-kitchen:1f431_1f600"]
+        XCTAssertTrue(reaction.waitForExistence(timeout: 5))
+        XCTAssertEqual(reaction.label, "🐱 + 😀")
+        capture(app, name: "Kitchenの合成絵文字をリアクションに使用")
+    }
+
+    @MainActor
+    private func chooseKitchenCombination(in app: XCUIApplication, resetFirst: Bool = false) {
+        let kitchen = app.segmentedControls["reaction-category"].buttons["Kitchen"]
+        XCTAssertTrue(kitchen.waitForExistence(timeout: 5))
+        kitchen.tap()
+        let search = app.textFields["reaction-search-input"]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("1f431")
+        let cat = app.buttons["pick-kitchen-1f431"]
+        XCTAssertTrue(cat.waitForExistence(timeout: 5))
+        capture(app, name: "Kitchenの最初の絵文字を検索")
+        cat.tap()
+        if resetFirst {
+            let grid = app.scrollViews["kitchen-choices"]
+            let topChoice = grid.buttons["pick-kitchen-kitchen:1f431_1f600"]
+            XCTAssertTrue(topChoice.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            for _ in 0..<3 where topChoice.isHittable { grid.swipeUp() }
+            XCTAssertFalse(topChoice.isHittable)
+            capture(app, name: "スクロール後のKitchenの合成候補")
+            for _ in 0..<3 where !topChoice.isHittable { grid.swipeDown() }
+            XCTAssertTrue(topChoice.isHittable)
+            app.buttons["kitchen-reset"].tap()
+            search.tap()
+            search.typeText("cat")
+            XCTAssertTrue(cat.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            cat.tap()
+        }
+        XCTAssertTrue(app.buttons["kitchen-reset"].waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText("1f60")
+        let combination = app.buttons["pick-kitchen-kitchen:1f431_1f600"]
+        let other = app.buttons["pick-kitchen-kitchen:1f431_1f602"]
+        XCTAssertTrue(combination.waitForExistence(timeout: 5))
+        XCTAssertTrue(other.waitForExistence(timeout: 5))
+        capture(app, name: "Kitchenの合成画像を一覧から選ぶ")
+        search.typeText("0")
+        XCTAssertTrue(other.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(combination.label, "🐱 + 😀")
+        combination.tap()
+    }
+
+    @MainActor
     func testComposerMenuInsertsMentionAndEmoji() {
         let app = launchWorkspace(dark: true)
         app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()

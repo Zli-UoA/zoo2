@@ -10,6 +10,7 @@ import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.*
 
 class ApiException(val status: Int, val body: JsonObject? = null) : Exception("HTTP $status")
@@ -135,37 +136,70 @@ sealed interface UnreadWindowResult {
     data object Unavailable : UnreadWindowResult
 }
 
-data class UnreadHistoryWindow internal constructor(
+/** A contiguous history range opened at a message or at the first unread boundary. */
+data class MessageHistoryWindow internal constructor(
     val cursor: String?,
-    private val readerId: String,
-    private val unreadKeys: Set<String>,
-    private val records: Map<String, Row>,
+    val scope: PageScope,
+    internal val anchor: Pair<String, String>,
+    internal val readerId: String?,
+    internal val olderCursor: Pair<String, String>?,
+    internal val newerCursor: Pair<String, String>?,
+    internal val records: Map<String, Row>,
+    private val unreadKeys: Set<String> = emptySet(),
+    internal val snapshots: Map<String, SnapshotMetadata> = emptyMap(),
 ) : UnreadWindowResult {
     val rows: List<Row> = records.values.toList()
-    val targetId: String? = records.entries.firstOrNull { (key, row) ->
+    val isUnread: Boolean get() = readerId != null
+    val hasOlder: Boolean get() = olderCursor != null
+    val hasNewer: Boolean get() = newerCursor != null
+    val targetId: String? = if (readerId == null) anchor.second else records.entries.firstOrNull { (key, row) ->
         key in unreadKeys && row.text("user_id") != readerId
     }?.value?.text("id")
 
-    internal fun applyChanges(batch: JsonArray): UnreadHistoryWindow {
-        var amended: MutableMap<String, Row>? = null
-        for (message in batch) {
-            val change = message.jsonObject
-            val key = change.text("key")
-            val row = (amended ?: records)[key] ?: continue
-            val operation = change["headers"]?.jsonObject?.text("operation")
-            val changed = when (operation) {
-                "delete" -> null
-                "insert", "update" -> {
-                    val value = change["value"] as? JsonObject ?: continue
-                    JsonObject(row + value).takeUnless { it.present("deleted_at") }
-                }
-                else -> continue
-            }
-            val target = amended ?: records.toMutableMap().also { amended = it }
-            if (changed == null) target.remove(key) else target[key] = changed
+    internal fun append(records: Map<String, Row>, next: Pair<String, String>?, metadata: SnapshotMetadata): MessageHistoryWindow =
+        copy(records = this.records + records, newerCursor = next, snapshots = snapshots + records.keys.associateWith { metadata },
+            unreadKeys = if (isUnread) unreadKeys + records.keys else unreadKeys)
+
+    internal fun applyChanges(batch: JsonArray): MessageHistoryWindow {
+        val edits = batch.filter { change ->
+            val metadata = snapshots[change.jsonObject.text("key")] ?: return@filter true
+            !historyChangeInSnapshot(change, metadata)
         }
-        return amended?.let { copy(records = it) } ?: this
+        val amended = applyHistoryChanges(records, JsonArray(edits))
+        return if (amended === records) this else copy(records = amended)
     }
+}
+
+private fun applyHistoryChanges(records: Map<String, Row>, batch: JsonArray): Map<String, Row> {
+    var amended: MutableMap<String, Row>? = null
+    for (message in batch) {
+        val change = message.jsonObject
+        val key = change.text("key")
+        val row = (amended ?: records)[key] ?: continue
+        val operation = change["headers"]?.jsonObject?.text("operation")
+        val changed = when (operation) {
+            "delete" -> null
+            "insert", "update" -> {
+                val value = change["value"] as? JsonObject ?: continue
+                JsonObject(row + value).takeUnless { it.present("deleted_at") }
+            }
+            else -> continue
+        }
+        val target = amended ?: records.toMutableMap().also { amended = it }
+        if (changed == null) target.remove(key) else target[key] = changed
+    }
+    return amended ?: records
+}
+
+private fun historyChangeInSnapshot(change: JsonElement, metadata: SnapshotMetadata): Boolean {
+    val txids = change.jsonObject["headers"]?.jsonObject?.get("txids") as? JsonArray
+    val xmax = metadata.xmax.toULong()
+    // Electric may transmit 32-bit transaction IDs. Normalize against the snapshot epoch.
+    val delta = txids.orEmpty().mapNotNull {
+        it.jsonPrimitive.content.toULongOrNull()?.let { xid -> (xid - xmax).toUInt().toInt().toLong() }
+    }.maxOrNull() ?: return false
+    if (delta >= 0L) return false
+    return (-delta).toULong() > xmax || isVisibleInSnapshot(xmax - (-delta).toULong(), metadata)
 }
 
 /** on-demand の messages で、1 ページずつ読む範囲。 */
@@ -228,6 +262,8 @@ internal data class CachedFeed(val rows: List<Row>, val page: PageState? = null)
         }
     }
 }
+
+fun decodeCachedMessageRows(raw: String): List<Row> = CachedFeed.decode(json.parseToJsonElement(raw)).rows
 
 internal fun cacheFeed(rows: List<Row>, page: PageState): CachedFeed {
     val window = feedCacheRows(rows, MESSAGE_PAGE_SIZE + 1)
@@ -341,12 +377,19 @@ class SyncedTable(
     /** on-demand に移す前の、全件入りの控え（添付・リアクションの別 Shape の分も）。読まずに消す。 */
     private val legacyCacheKeys =
         listOf(name, "attachments", "message_reactions").map { shapeCacheKey(config, it, params) }
-    private val unreadHistory = MutableStateFlow<UnreadHistoryWindow?>(null)
-    val unreadHistoryWindow: StateFlow<UnreadHistoryWindow?> = unreadHistory.asStateFlow()
+    private val history = MutableStateFlow<MessageHistoryWindow?>(null)
+    val messageHistory: StateFlow<MessageHistoryWindow?> = history.asStateFlow()
+    private val historyPage = Mutex()
 
     private var worker = startSync(readCache = true)
 
-    private fun pageSubset(scope: PageScope, before: Pair<String, String>?): SubsetParams {
+    private fun pageSubset(
+        scope: PageScope,
+        anchor: Pair<String, String>?,
+        newer: Boolean = false,
+        limit: Int = MESSAGE_PAGE_SIZE,
+        includeAnchor: Boolean = false,
+    ): SubsetParams {
         val conditions = mutableListOf<String>()
         val values = linkedMapOf<String, JsonPrimitive>()
         when (scope) {
@@ -357,18 +400,21 @@ class SyncedTable(
             }
         }
         conditions += "deleted_at IS NULL"
-        if (before != null) {
+        if (anchor != null) {
+            val timeOrder = if (newer) ">" else "<"
+            val idOrder = if (includeAnchor) ">=" else timeOrder
             val a = values.size + 1
             val b = a + 1
-            values["$a"] = JsonPrimitive(before.first)
-            values["$b"] = JsonPrimitive(before.second)
-            conditions += "(created_at < \$$a OR (created_at = \$$a AND id < \$$b))"
+            values["$a"] = JsonPrimitive(anchor.first)
+            values["$b"] = JsonPrimitive(anchor.second)
+            conditions += "(created_at $timeOrder \$$a OR (created_at = \$$a AND id $idOrder \$$b))"
         }
+        val order = if (newer) "ASC" else "DESC"
         return SubsetParams(
             where = conditions.joinToString(" AND "),
             params = values,
-            limit = MESSAGE_PAGE_SIZE,
-            orderBy = "created_at DESC, id DESC",
+            limit = limit,
+            orderBy = "created_at $order, id $order",
         )
     }
 
@@ -461,27 +507,39 @@ class SyncedTable(
         return fetchAround(id).getOrDefault(false)
     }
 
-    /** Locate the first unread message and read its context without publishing it to the main Shape. */
+    /** Unread uses the server's verified cursor, then the same history window as a message link. */
     suspend fun unreadWindow(cursor: String?, readerId: String): UnreadWindowResult? {
         if (!onDemand || !synchronize) return null
-        val source = streamReady.await()
         val epoch = refetchEpoch
-        val where = "parent_id IS NULL AND deleted_at IS NULL"
-        suspend fun fetch(filter: String, params: Map<String, JsonPrimitive>, limit: Int, orderBy: String) =
-            source.fetchSnapshot(SubsetParams(where = "$where AND $filter", params = params, limit = limit, orderBy = orderBy))
-        fun SubsetSnapshot.records(): Map<String, Row> =
-            data.associate { it.jsonObject.text("key") to it.jsonObject.getValue("value").jsonObject }
-
         val channel = params.getValue("channel_id").encodeURLPathPart()
         val state = ZooApi(config, platform, http)
             .request("/api/channels/$channel/read-state?boundary=1").jsonObject
-        if (state.text("last_read_at").ifEmpty { null } != cursor) return null
+        if (epoch != refetchEpoch || state.text("last_read_at").ifEmpty { null } != cursor) return null
         val target = when (val boundary = state["unread_boundary"]) {
             JsonNull -> return UnreadWindowResult.Unavailable
             is JsonObject -> boundary
             else -> return null
         }
-        val boundary = target.text("created_at") to target.text("id")
+        return openHistory(target, PageScope.Main, cursor, readerId)
+    }
+
+    suspend fun openMessageHistory(target: Row): MessageHistoryWindow? {
+        if (!onDemand || !synchronize || target.present("deleted_at")) return null
+        val scope = target.text("parent_id").takeIf { it.isNotEmpty() }?.let(PageScope::Replies) ?: PageScope.Main
+        return openHistory(target, scope)
+    }
+
+    private data class HistoryPage(val records: Map<String, Row>, val next: Pair<String, String>?, val metadata: SnapshotMetadata) {
+        val snapshots get() = records.keys.associateWith { metadata }
+    }
+
+    /**
+     * Keep these pages separate from the latest feed. Replay edits received while fetching
+     * only if they are newer than the snapshot that supplied the affected row.
+     */
+    private suspend fun fetchHistory(subsets: List<SubsetParams>): List<HistoryPage>? {
+        val epoch = refetchEpoch
+        val source = streamReady.await()
         val pending = MutableStateFlow<List<JsonElement>?>(emptyList())
         val unsubscribe = source.subscribe({ batch ->
             val edits = batch.filter {
@@ -493,48 +551,80 @@ class SyncedTable(
             }
         }, {})
         try {
-            val params = mapOf("1" to JsonPrimitive(boundary.first), "2" to JsonPrimitive(boundary.second))
-            val before = fetch(
-                "(created_at < \$1 OR (created_at = \$1 AND id < \$2))", params,
-                MESSAGE_PAGE_SIZE / 2, "created_at DESC, id DESC",
-            )
-            val after = fetch(
-                "(created_at > \$1 OR (created_at = \$1 AND id >= \$2))", params,
-                MESSAGE_PAGE_SIZE / 2, "created_at ASC, id ASC",
-            )
+            val snapshots = subsets.map { source.fetchSnapshot(it) }
             if (epoch != refetchEpoch) return null
             val changes = pending.value ?: return null
-            val beforeRows = before.records()
-            val afterRows = after.records()
-            val newerChanges = changes.filter { change ->
-                val key = change.jsonObject.text("key")
-                val snapshot = when (key) {
-                    in afterRows -> after
-                    in beforeRows -> before
-                    else -> return@filter false
+            return snapshots.zip(subsets).map { (snapshot, subset) ->
+                val records = snapshot.data.associate {
+                    it.jsonObject.text("key") to it.jsonObject.getValue("value").jsonObject
                 }
-                val txids = change.jsonObject["headers"]?.jsonObject?.get("txids") as? JsonArray
-                val xmax = snapshot.metadata.xmax.toULong()
-                // Electric may transmit 32-bit transaction IDs; normalize against the snapshot epoch.
-                val delta = txids.orEmpty().mapNotNull {
-                    it.jsonPrimitive.content.toULongOrNull()?.let { xid -> (xid - xmax).toUInt().toInt().toLong() }
-                }.maxOrNull()
-                when {
-                    delta == null -> true
-                    delta >= 0L -> true
-                    (-delta).toULong() > xmax -> false
-                    else -> !isVisibleInSnapshot(xmax - (-delta).toULong(), snapshot.metadata)
+                val next = records.values.lastOrNull()?.takeIf { records.size >= (subset.limit ?: MESSAGE_PAGE_SIZE) }
+                    ?.let { it.text("created_at") to it.text("id") }
+                val relevantChanges = changes.filter { change ->
+                    change.jsonObject.text("key") in records && !historyChangeInSnapshot(change, snapshot.metadata)
                 }
+                HistoryPage(applyHistoryChanges(records, JsonArray(relevantChanges)), next, snapshot.metadata)
             }
-            return UnreadHistoryWindow(cursor, readerId, afterRows.keys, beforeRows.toList().asReversed().toMap() + afterRows)
-                .applyChanges(JsonArray(newerChanges)).takeIf { it.targetId != null }?.also { unreadHistory.value = it }
         } finally {
             unsubscribe()
         }
     }
 
+    private suspend fun openHistory(
+        target: Row,
+        scope: PageScope,
+        cursor: String? = null,
+        readerId: String? = null,
+    ): MessageHistoryWindow? {
+        val anchor = target.text("created_at") to target.text("id")
+        if (anchor.first.isEmpty() || anchor.second.isEmpty()) return null
+        historyPage.lock()
+        try {
+            val (older, newer) = fetchHistory(listOf(
+                pageSubset(scope, anchor, newer = false, limit = MESSAGE_PAGE_SIZE / 2),
+                pageSubset(scope, anchor, newer = true, limit = MESSAGE_PAGE_SIZE / 2, includeAnchor = true),
+            )) ?: return null
+            val window = MessageHistoryWindow(
+                cursor, scope, anchor, readerId, older.next, newer.next,
+                older.records.toList().asReversed().toMap() + newer.records,
+                if (readerId != null) newer.records.keys else emptySet(),
+                older.snapshots + newer.snapshots,
+            )
+            if (window.targetId == null || window.rows.none { it.text("id") == window.targetId }) return null
+            history.value = window
+            return history.value
+        } finally {
+            historyPage.unlock()
+        }
+    }
+
+    suspend fun loadMessageHistoryPage(window: MessageHistoryWindow, newer: Boolean) {
+        val cursor = (if (newer) window.newerCursor else window.olderCursor) ?: return
+        if (!synchronize) return
+        historyPage.lock()
+        try {
+            val current = history.value ?: return
+            if (current.anchor !== window.anchor ||
+                (if (newer) current.newerCursor else current.olderCursor) != cursor
+            ) return
+            val page = fetchHistory(listOf(pageSubset(window.scope, cursor, newer, MESSAGE_PAGE_SIZE)))
+                ?.single() ?: return
+            history.update { current ->
+                if (current == null || current.anchor !== window.anchor) current
+                else if (newer) current.append(page.records, page.next, page.metadata)
+                else current.copy(
+                    records = page.records.toList().asReversed().toMap() + current.records,
+                    olderCursor = page.next,
+                    snapshots = page.snapshots + current.snapshots,
+                )
+            }
+        } finally {
+            historyPage.unlock()
+        }
+    }
+
     private fun startSync(readCache: Boolean): Job {
-        unreadHistory.value = null
+        history.value = null
         initialSyncCompleted.value = false
         initialPageFailure.value = false
         streamReady = CompletableDeferred()
@@ -678,7 +768,7 @@ class SyncedTable(
                         val changed =
                             batch.any { it.jsonObject["headers"]?.jsonObject?.containsKey("operation") == true }
                         if (batch.any { control(it) == "must-refetch" }) {
-                            unreadHistory.value = null
+                            history.value = null
                             pendingTxids.clear()
                             refetchEpoch++
                             refetchPending = true
@@ -709,7 +799,7 @@ class SyncedTable(
                             }
                         pendingTxids.addAll(txids)
                         if (onDemand) {
-                            if (changed) unreadHistory.update { it?.applyChanges(batch) }
+                            if (changed) history.update { it?.applyChanges(batch) }
                             if (accepting.value && (changed || upToDate)) acceptSnapshot(materialized.currentRows)
                             if (upToDate || (accepting.value && changed)) acceptTxids()
                         } else if (materialized.isUpToDate) {

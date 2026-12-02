@@ -190,6 +190,8 @@ class TelecomIntegrationTest {
             assertNull(it.shadow.nextStartedService)
             val incoming = it.notifications.activeNotifications.single().notification
             assertEquals(2, incoming.actions.size)
+            assertEquals(0, incoming.flags and Notification.FLAG_ONLY_ALERT_ONCE)
+            assertTrue(incoming.flags and Notification.FLAG_INSISTENT != 0)
             var presented = 0
             assertTrue(it.host.open(Intent("zoo.phone.OPEN")) { presented++ })
             assertEquals(0, presented)
@@ -523,6 +525,7 @@ class TelecomIntegrationTest {
         val answer=android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?,"Answer",intent).build()
         val end=android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?,"End",intent).build()
         val builder=android.app.Notification.Builder(context,"calls").setSmallIcon(android.R.drawable.ic_menu_call)
+            .setOnlyAlertOnce(true)
         if (android.os.Build.VERSION.SDK_INT>=31) builder.setStyle(android.app.Notification.CallStyle.forIncomingCall(android.app.Person.Builder().setName("Caller").build(),intent,intent))
         else builder.setActions(answer,end)
         val posted=mutableListOf<android.app.Notification>(); var attempts=0
@@ -533,6 +536,7 @@ class TelecomIntegrationTest {
         }
         assertEquals(if (android.os.Build.VERSION.SDK_INT>=31) 2 else 1,attempts)
         assertEquals(listOf("Answer","End"),posted.single().actions.map {it.title.toString()})
+        assertEquals(0, posted.single().flags and Notification.FLAG_ONLY_ALERT_ONCE)
         assertTrue(posted.single().flags and android.app.Notification.FLAG_INSISTENT != 0)
     }
 

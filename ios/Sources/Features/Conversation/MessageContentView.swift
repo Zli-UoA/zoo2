@@ -57,17 +57,17 @@ final class MessageRenderState {
         return document
     }
 
-    func mfm(content: String, scope: String = "") -> MfmNativeState {
-        if let mfmState, mfmScope == scope, mfmState.document.source == content { return mfmState }
-        let state = MfmNativeState(content: content)
+    func mfm(content: String, scope: String = "", knownEmojiCodes: Set<String> = []) -> MfmNativeState {
+        if let mfmState, mfmScope == scope, mfmState.document.source == content, mfmState.document.knownEmojiCodes == knownEmojiCodes { return mfmState }
+        let state = MfmNativeState(content: content, knownEmojiCodes: knownEmojiCodes)
         mfmState = state
         mfmScope = scope
         return state
     }
 
-    func mfmIfNeeded(content: String, scope: String = "") -> MfmNativeState? {
+    func mfmIfNeeded(content: String, scope: String = "", knownEmojiCodes: Set<String> = []) -> MfmNativeState? {
         guard MessageContent.requiresMfm(content) else { mfmState = nil; return nil }
-        return mfm(content: content, scope: scope)
+        return mfm(content: content, scope: scope, knownEmojiCodes: knownEmojiCodes)
     }
 
     func attachment(_ attachment: MessageAttachment) -> AttachmentRenderState {
@@ -106,7 +106,8 @@ struct MessageContentView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Group {
-                if let mfm = renderState.mfmIfNeeded(content: message.content, scope: workspace.client.serverURL + "|" + workspace.user.id) {
+                if let mfm = renderState.mfmIfNeeded(content: message.content, scope: workspace.client.serverURL + "|" + workspace.user.id,
+                                                   knownEmojiCodes: workspace.knownEmojiCodes(in: message)) {
                     MfmMessageView(message: message, workspace: workspace, isVisible: isVisible,
                                    state: mfm)
                 } else {
@@ -124,6 +125,10 @@ struct MessageContentView: View {
             openURL(url)
             return .handled
         })
+        .task(id: isVisible && scenePhase == .active ? message.content : nil) {
+            guard isVisible, scenePhase == .active else { return }
+            await workspace.loadKitchenEmojis(renderState.links(content: message.content).emojiCodes)
+        }
     }
 
     @ViewBuilder private var plainBody: some View {
@@ -136,8 +141,11 @@ struct MessageContentView: View {
         })).sorted { $0.absoluteString < $1.absoluteString }
         let states = Dictionary(uniqueKeysWithValues: urls.map { ($0, workspace.images.state(for: $0)) })
         let images = states.compactMapValues { $0.inlineImage(height: emojiHeight) }
+        let labels = parts.reduce(into: [String: String]()) { labels, part in
+            if case .emoji(let name, _) = part { labels[name] = workspace.emojiLabel(for: name, message: message) }
+        }
         MessageContentText.render(parts, images: images, emojiHeight: emojiHeight,
-                                  linkLabels: workspace.linkLabels(in: renderState.links(content: message.content)))
+                                  linkLabels: workspace.linkLabels(in: renderState.links(content: message.content)), emojiLabels: labels)
         .tint(AppDesign.externalLink)
         .task(id: ImageLoadKey(stateID: renderState.id, urls: urls, active: scenePhase == .active)) {
             guard scenePhase == .active, !urls.isEmpty else { return }
@@ -149,7 +157,7 @@ struct MessageContentView: View {
 @MainActor
 enum MessageContentText {
     static func render(_ parts: [MessageContent.Part], images: [URL: UIImage], emojiHeight: CGFloat,
-                       linkLabels: [String: String] = [:]) -> Text {
+                       linkLabels: [String: String] = [:], emojiLabels: [String: String] = [:]) -> Text {
         var runs: [Text] = []
         var text = AttributedString()
         func flush() {
@@ -172,8 +180,8 @@ enum MessageContentText {
                 if let image = images[url] {
                     flush()
                     runs.append(Text(Image(uiImage: image)).baselineOffset(-emojiHeight / 6)
-                        .accessibilityLabel(Text(verbatim: name)))
-                } else { text.append(AttributedString(name)) }
+                        .accessibilityLabel(Text(verbatim: emojiLabels[name] ?? name)))
+                } else { text.append(AttributedString(emojiLabels[name] ?? name)) }
             }
         }
         flush()

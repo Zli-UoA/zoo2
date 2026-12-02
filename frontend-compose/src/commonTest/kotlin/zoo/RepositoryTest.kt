@@ -133,6 +133,7 @@ class RepositoryTest {
         var requests = 0
         val cases = listOf(true to 0L, false to 0L, true to 4_000L)
         for ((expected, responseDelay) in cases) {
+            var notificationRequests = 0
             val http = HttpClient(MockEngine) {
                 engine {
                     dispatcher = StandardTestDispatcher(testScheduler)
@@ -142,6 +143,10 @@ class RepositoryTest {
                                 requests++
                                 delay(responseDelay)
                                 respond("""{"enabled":$expected}""")
+                            }
+                            "/api/activitypub/notifications" -> {
+                                notificationRequests++
+                                respond("""{"items":[]}""")
                             }
                             else -> respond("{}", HttpStatusCode.NotFound)
                         }
@@ -155,10 +160,12 @@ class RepositoryTest {
                 assertNull(app.activityPubAvailable)
                 val startedAt = currentTime
                 app.start()
+                assertEquals(startedAt, currentTime)
+                runCurrent()
+                assertEquals(1, notificationRequests)
                 if (responseDelay > 0) {
-                    assertEquals(3_000L, currentTime - startedAt)
                     assertNull(app.activityPubAvailable)
-                    advanceTimeBy(responseDelay - 3_000L)
+                    advanceTimeBy(responseDelay)
                     runCurrent()
                 }
                 assertEquals(expected, app.activityPubAvailable)
@@ -853,13 +860,17 @@ class RepositoryTest {
         try {
             val latestRows = table.rows.first { it.isNotEmpty() }
             val latestPage = table.pageStates.first { it[PageScope.Main]?.loaded == true }
-            val window = assertIs<UnreadHistoryWindow>(table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"))
+            val window = assertIs<MessageHistoryWindow>(table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"))
             assertEquals("m101", window.targetId)
             assertEquals("c100", window.rows.first().text("content"))
             assertEquals(listOf("m100", "m101", "m102"), window.rows.map { it.text("id") })
             assertEquals(listOf("25", "25"), snapshots.drop(1).map { it["subset__limit"] })
             assertEquals(listOf("created_at DESC, id DESC", "created_at ASC, id ASC"),
                 snapshots.drop(1).map { it["subset__order_by"] })
+            val delayed = json.parseToJsonElement("""[
+                {"key":"m100","value":{"content":"stale"},"headers":{"operation":"update","txids":[45]}}
+            ]""").jsonArray
+            assertEquals("c100", window.applyChanges(delayed).rows.first().text("content"))
             val changes = json.parseToJsonElement("""[
                 {"key":"m101","headers":{"operation":"delete"}},
                 {"key":"m102","value":{"content":"edited"},"headers":{"operation":"update"}},
@@ -877,6 +888,75 @@ class RepositoryTest {
                 table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"),
             )
             assertEquals(3, snapshots.size)
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun focusedHistoryPagesBothWaysWithAnIndependentCursor() = runTest {
+        val requests = mutableListOf<Map<String, String>>()
+        val timestamp = "2026-11-01T00:01:40Z"
+        val http = HttpClient(MockEngine { request ->
+            val params = request.url.parameters
+            val where = params["subset__where"]
+            when {
+                where != null && where.startsWith("parent_id =") -> {
+                    requests += params.entries().associate { it.key to it.value.first() }
+                    val cursor = json.parseToJsonElement(params["subset__params"]!!).jsonObject
+                        .text("3").removePrefix("m").toInt()
+                    val indices = (23..126).filter { index ->
+                        when {
+                            "id >= " in where -> index >= cursor
+                            "id > " in where -> index > cursor
+                            else -> index < cursor
+                        }
+                    }.let { if (params["subset__order_by"] == "created_at ASC, id ASC") it else it.asReversed() }
+                        .take(params["subset__limit"]!!.toInt())
+                    // Every reply has the same timestamp so only the ID distinguishes the page boundaries.
+                    val rows = indices.map { index ->
+                        val record = json.parseToJsonElement(message(index)).jsonObject
+                        val value = JsonObject(record.getValue("value").jsonObject +
+                            ("created_at" to JsonPrimitive(timestamp)) + ("parent_id" to JsonPrimitive("root")))
+                        JsonObject(record + ("value" to value)).toString()
+                    }
+                    respond(snapshot(rows), headers = protocolHeaders())
+                }
+                where != null -> respond(snapshot(listOf(message(500))), headers = protocolHeaders())
+                params["offset"] == "now" -> respond(
+                    """[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders(),
+                )
+                else -> awaitCancellation()
+            }
+        })
+        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+            mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
+        try {
+            val latest = table.rows.first { it.isNotEmpty() }
+            val target = obj("id" to "m100", "created_at" to timestamp, "parent_id" to "root")
+            val window = assertNotNull(table.openMessageHistory(target))
+            assertEquals("m100", window.targetId)
+            assertTrue(window.hasOlder && window.hasNewer)
+
+            val reopened = assertNotNull(table.openMessageHistory(target))
+            table.loadMessageHistoryPage(reopened, newer = false)
+            table.loadMessageHistoryPage(reopened, newer = false) // The old cursor was served, though more rows remain.
+            val withOlderPage = assertNotNull(table.messageHistory.value)
+            assertTrue(withOlderPage.hasOlder)
+            table.loadMessageHistoryPage(withOlderPage, newer = false)
+            table.loadMessageHistoryPage(reopened, newer = true)
+            val expanded = assertNotNull(table.messageHistory.value)
+            assertEquals((23..126).map { "m" + it.toString().padStart(3, '0') }, expanded.rows.map { it.text("id") })
+            assertFalse(expanded.hasOlder || expanded.hasNewer)
+            assertEquals(latest, table.rows.value)
+
+            assertEquals(listOf("25", "25", "25", "25", "50", "50", "50"), requests.map { it["subset__limit"] })
+            assertEquals(listOf("m100", "m100", "m100", "m100", "m075", "m025", "m124"), requests.map {
+                json.parseToJsonElement(it.getValue("subset__params")).jsonObject.text("3")
+            })
+            assertTrue("id >= " in requests[1].getValue("subset__where"))
+            assertTrue("id > " in requests.last().getValue("subset__where"))
         } finally {
             table.close()
             http.close()

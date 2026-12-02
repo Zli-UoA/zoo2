@@ -1,7 +1,7 @@
 {
-  "tweetEmbed": {
-    "open": "트윗 열기",
-    "unavailable": "삽입된 트윗을 표시할 수 없습니다."
+  "linkEmbed": {
+    "open": "임베드 열기",
+    "unavailable": "임베드를 표시할 수 없습니다."
   },
   "a11y": {
     "skipToContent": "본문으로 건너뛰기"
@@ -89,6 +89,7 @@
     "description": "Electric Shape 구독과 REST 쓰기 검증 UI는 홈과 채널 화면으로 옮겨졌습니다. 여기에서는 연결 설정만 표시합니다."
   },
   "auth": {
+    "restoringPage": "로그인한 후에 표시됩니다.",
     "logout": "로그아웃",
     "profile": "프로필 편집",
     "loggedOut": "로그아웃했습니다",

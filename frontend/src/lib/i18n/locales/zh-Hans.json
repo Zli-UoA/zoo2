@@ -1,7 +1,7 @@
 {
-  "tweetEmbed": {
-    "open": "打开推文",
-    "unavailable": "无法显示嵌入的推文。"
+  "linkEmbed": {
+    "open": "打开嵌入内容",
+    "unavailable": "无法显示嵌入内容。"
   },
   "a11y": {
     "skipToContent": "跳到主要内容"
@@ -89,6 +89,7 @@
     "description": "Electric Shape 订阅与 REST 写入的测试界面已移至首页和频道页面。此处仅显示连接设置。"
   },
   "auth": {
+    "restoringPage": "登录后显示。",
     "logout": "退出登录",
     "profile": "编辑个人资料",
     "loggedOut": "您已退出登录",

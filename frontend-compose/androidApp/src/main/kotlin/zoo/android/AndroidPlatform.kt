@@ -27,21 +27,31 @@ internal val attachmentCacheSizesMiB = listOf(0, 128, 256, 512, 1024, 2048)
 private const val DefaultAttachmentCacheMiB = 512
 internal const val BytesPerMiB = 1024L * 1024
 
+internal fun androidFormatTimestamp(timestamp: String, pattern: String, locale: String): String =
+    try {
+        val instant =
+            Instant.ofEpochMilli(timestampMillis(timestamp) ?: throw IllegalArgumentException())
+        DateTimeFormatter.ofPattern(pattern, java.util.Locale.forLanguageTag(locale))
+            .withZone(ZoneId.systemDefault())
+            .format(instant)
+    } catch (_: Exception) {
+        timestamp
+    }
+
 internal fun accountCacheDirectory(context: android.content.Context, base: String, user: String) =
     context.cacheDir.resolve("accounts/${AttachmentImageDiskCache.digest("$base:$user")}")
 
 internal fun accountImageDirectory(context: android.content.Context, base: String, user: String) =
     context.noBackupFilesDir.resolve("image-cache/${AttachmentImageDiskCache.digest("$base:$user")}/images")
 
-internal fun readSavedHome(context: android.content.Context, login: SavedLogin): StartupHome? {
-    val userId = login.userId.takeIf(String::isNotBlank) ?: return null
-    val base = login.connection.base
+internal fun readSavedHomeForAccount(context: android.content.Context, account: ShareAccount): SavedHome {
+    val (base, userId) = account
     val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
     val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)
     val timeline = savedHomeTimeline(prefs.getString("$base:$userId:$preference", "").orEmpty())
-    if (prefs.getInt("navigation-cache-limit", 8) == 0) return StartupHome(timeline, emptyList())
+    if (prefs.getInt("navigation-cache-limit", 8) == 0) return SavedHome(timeline, emptyList())
     val cache = AccountCache(accountCacheDirectory(context, base, userId))
-    return readStartupHome(timeline, cache.read(startupHomeCacheKey))
+    return readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
 }
 
 internal fun androidTheme(prefs: android.content.SharedPreferences): String =
@@ -76,6 +86,7 @@ internal class AndroidPlatform(
      */
     private val confirmUnbackedKeys: suspend (count: Int) -> Boolean,
     val saveFile: suspend (ByteArray, String, String) -> Unit,
+    private val history: NavigationHistory = NavigationHistory(),
 ) : Platform {
     /** E2EE の端末（#359）。ログインしたあとに設定する。 */
     override var messageEncryption: zoo.MessageEncryption? = null
@@ -101,7 +112,7 @@ internal class AndroidPlatform(
         activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
     ) == 0f
 
-    var env by mutableStateOf(Environment(path = "/home", touch = true, oidc = true,
+    var env by mutableStateOf(Environment(path = history.current.path, historyState = history.current.state, touch = true, oidc = true,
         theme = savedTheme,
         locale = androidLanguage(prefs),
         dark = androidDark(savedTheme, (activity.resources.configuration.uiMode and 48) == 32),
@@ -113,7 +124,6 @@ internal class AndroidPlatform(
 
     var onNavigation: ((Environment) -> Unit)? = null
 
-    private val history = NavigationHistory(env.path)
     val navigationRevision: Long get() = history.revision
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
     private val cacheDirectory = accountCacheDirectory(activity, base, userId)
@@ -213,6 +223,8 @@ internal class AndroidPlatform(
         applyNavigation(history.navigate(path, state))
     }
 
+    fun applyCurrentNavigation() = applyNavigation(history.current)
+
     private fun applyNavigation(entry: NavigationHistory.Entry) {
         env = env.copy(path = entry.path, historyState = entry.state)
         onNavigation?.invoke(env)
@@ -252,16 +264,7 @@ internal class AndroidPlatform(
         return translateDictionary(dictionary, env.locale, key, args)
     }
 
-    private fun format(timestamp: String, pattern: String): String =
-        try {
-            val instant =
-                Instant.ofEpochMilli(timestampMillis(timestamp) ?: throw IllegalArgumentException())
-            DateTimeFormatter.ofPattern(pattern, java.util.Locale.forLanguageTag(env.locale))
-                .withZone(ZoneId.systemDefault())
-                .format(instant)
-        } catch (_: Exception) {
-            timestamp
-        }
+    private fun format(timestamp: String, pattern: String) = androidFormatTimestamp(timestamp, pattern, env.locale)
 
     override fun time(timestamp: String) = format(timestamp, "HH:mm")
 

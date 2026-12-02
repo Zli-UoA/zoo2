@@ -149,7 +149,7 @@ PRの単体テストに加えて、配布前に次を端末で確認します。
 
 初回ログインと暗号化の再認証には OIDC 認可コードフローと S256 PKCE を使います。対応ブラウザーでは Auth Tab を開き、Digital Asset Links で検証された HTTPS リダイレクトをブラウザーの結果として受け取ります。Auth Tab 非対応時は Custom Tabs と検証済み App Links を使います。コールバックの `state` とIDトークンの `nonce` を照合してからセッションを作ります。初回ログインは `offline_access` を要求し、暗号化の再認証は `max_age=0` を指定します。
 
-「接続先の設定」でZooサーバーのHTTPS origin、OIDC issuer、Android用public client ID、resourceを設定できます。既定のサーバーは `https://zli.chat`、issuerは `https://account.zli.works/api/auth`、resourceは `https://zli.chat/api` です。初回にclient IDを設定してください。
+「接続先の設定」でZooサーバーのHTTPS origin、OIDC issuer、Android用public client ID、resourceを設定できます。既定のサーバーは `https://zli.chat`、issuerは `https://account.zli.works/api/auth`、resourceは `https://zli.chat/api` です。既定の接続先にはAndroid用のpublic client IDが設定されています。別の接続先を使う場合は、その環境のclient IDを設定してください。
 
 認証サービスにはAndroid用public clientの認可コードグラントと、本番の戻り先 `https://zli.chat/android/reauth-callback` を登録します。別のビルドでは設定された App Links ホストを使います。`openid profile offline_access` と対象APIへのアクセスを許可します。
 
@@ -174,8 +174,8 @@ private preferences に保存します。平文のトークンは保存せず、
 AuthZ は使用済み token の再利用を検知すると同じ client・ユーザーの refresh token をすべて失効させるため、
 送信後の失敗を単純に再試行することはできません。
 
-復元の待機中はホームの「自動ログインを中止」で中止を要求できます。交換中の場合は、HTTPタイムアウトを上限に
-交換と保存が終わるまで待ってからホーム内のログイン操作を有効にします。後から始めた別のログインの保存情報を、
+復元中も保存済みの画面を閲覧できます。保存済みのログイン情報がない場合はログイン画面を表示します。
+再試行できる復元エラーの場合はホーム内のログイン操作を有効にします。後から始めた別のログインの保存情報を、
 古い処理が上書き・削除することも防ぎます。接続設定を変更して手動ログインを始めると、
 以前の保存情報を削除します。ログアウトは保存した認証情報・暗号化鍵・ローカルセッション・
 アカウント別の同期キャッシュを削除します。ログアウト後に遅れて届いた更新応答は保存しません。

@@ -22,7 +22,7 @@ import { Button } from "../../ui/button";
 import { Skeleton } from "../../ui/skeleton";
 import { newMessageAnnouncement, type FeedMessage } from "./messageFormat";
 import { useMessageJumpRequest, useMessageTargetFlash } from "./messageTarget";
-import { buildMessageItems } from "./messageGrouping";
+import { useMessageItems, type MessageItem } from "./messageGrouping";
 import { MessageRow } from "./MessageRow";
 import {
   isPlaintextBeforeEncryption,
@@ -164,8 +164,6 @@ function MessageState({
   );
 }
 
-type MessageItem = ReturnType<typeof buildMessageItems>[number];
-
 interface MessageScrollViewportProps {
   channelId?: string;
   targetMessageId?: string;
@@ -272,10 +270,7 @@ export function MessageList({
     readStateLoading,
     readStateError,
   );
-  const items = useMemo(
-    () => buildMessageItems(messages, undefined, boundaryId),
-    [messages, boundaryId],
-  );
+  const items = useMessageItems(messages, boundaryId);
   const readBoundary = unreadBoundaryAt ?? lastRead;
   // 控えを先に出している間は、未読位置への移動と既読更新を両方保留する。
   const readStatePending =

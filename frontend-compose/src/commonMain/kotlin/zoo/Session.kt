@@ -19,13 +19,23 @@ private fun Row.channelReadPosition() = ChannelReadPosition(
     text("last_read_at").ifEmpty { null },
 )
 
-class Session(val repo: Repository, val scope: CoroutineScope, initial: Environment) {
+class Session(
+    val repo: Repository,
+    val scope: CoroutineScope,
+    initial: Environment,
+    private val restoredBitmaps: DecodedImageCache? = null,
+) {
     internal val homeTimelines = HomeTimelineCache()
-    internal val startupTimeline = StartupTimeline(repo.platform)
+    internal val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
 
-    internal fun clearStartupTimeline() {
-        val version = startupTimeline.invalidate()
-        scope.launch { startupTimeline.replace(version, "", emptyList()) }
+    internal fun clearHomeTimelineDiskCache() {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { homeTimelineDiskCache.clear() }
+    }
+
+    internal fun saveHomeTimelineWindow(timeline: String, window: List<Row>) {
+        if (homeTimelines.limit > 0) scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            homeTimelineDiskCache.replace(timeline, window)
+        }
     }
 
     var navigationCacheRevision by mutableIntStateOf(0)
@@ -33,7 +43,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
 
     fun clearNavigationCache() {
         homeTimelines.clear()
-        clearStartupTimeline()
+        clearHomeTimelineDiskCache()
         val limit = repo.navigationCacheLimit
         repo.navigationCacheLimit = 0
         repo.navigationCacheLimit = limit
@@ -41,7 +51,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
     }
 
     fun setNavigationCacheLimit(limit: Int) {
-        if (limit == 0) clearStartupTimeline()
+        if (limit == 0) clearHomeTimelineDiskCache()
         homeTimelines.limit = limit.coerceIn(0, 16)
         repo.navigationCacheLimit = limit
     }
@@ -72,10 +82,15 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
     var activityPubAvailable by mutableStateOf<Boolean?>(null)
         private set
 
+    internal var activityPubActor by mutableStateOf<String?>(null)
+        private set
+
     private suspend fun loadActivityPubAvailability() {
         if (!env.online || activityPubAvailable != null) return
         activityPubAvailable = try {
-            (api.request("/api/activitypub/status") as Row).flag("enabled")
+            val status = api.request("/api/activitypub/status") as Row
+            activityPubActor = status.text("actor").takeIf { it.isNotBlank() }
+            status.flag("enabled")
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -367,10 +382,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
                 .also { assets[path] = it }
 
     private val imageCache = ImageCache(scope)
-    private val bitmapCache = AssetCache<androidx.compose.ui.graphics.ImageBitmap>(scope, maxBytes = 64 * 1024 * 1024) {
-        (it.width.toLong() * it.height * 4).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    }
-
+    private val bitmapCache = restoredBitmaps ?: DecodedImageCache(scope)
     suspend fun image(url: String, signedAttachment: Boolean = false, cacheKey: String? = null): ByteArray {
         val resolved = if (url.startsWith("/")) endpoint(config.assetsBaseUrl, url) else url
         val key = imageCacheKey(url, signedAttachment, cacheKey)
@@ -385,20 +397,23 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         return bytes
     }
 
-    fun cachedImageBitmap(url: String, signedAttachment: Boolean = false, cacheKey: String? = null): androidx.compose.ui.graphics.ImageBitmap? {
+    fun cachedImageBitmap(
+        url: String, signedAttachment: Boolean = false, cacheKey: String? = null, includeRestoredPreview: Boolean = true,
+    ): androidx.compose.ui.graphics.ImageBitmap? {
         if (signedAttachment && cacheKey != null && attachmentLinks.isDenied(cacheKey.substringBeforeLast(':'))) return null
         val key = imageCacheKey(url, signedAttachment, cacheKey)
         return bitmapCache.getIfPresent(key)
-            ?: cacheKey?.takeIf { signedAttachment }?.let { bitmapCache.getIfPresent("preview:$key") }
+            ?: bitmapCache.getPreviewIfPresent(key)
+            ?: if (includeRestoredPreview) bitmapCache.getRestoredPreviewIfPresent(key) else null
     }
 
     private class AttachmentPreviewMiss : Exception()
 
     suspend fun cachedAttachmentBitmap(cacheKey: String): androidx.compose.ui.graphics.ImageBitmap? {
-        cachedImageBitmap("", signedAttachment = true, cacheKey = cacheKey)?.let { return it }
+        cachedImageBitmap("", signedAttachment = true, cacheKey = cacheKey, includeRestoredPreview = false)?.let { return it }
         val key = imageCacheKey("", true, cacheKey)
         return try {
-            val bitmap = bitmapCache.get("preview:$key") {
+            val bitmap = bitmapCache.preview(key) {
                 requireCurrentImageAccess("", true, cacheKey, key)
                 val bytes = platform.cachedAttachmentPreview(cacheKey) ?: throw AttachmentPreviewMiss()
                 decodeImage("", cacheKey, bytes)
@@ -424,7 +439,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         val resolved = if (url.startsWith("/")) endpoint(config.assetsBaseUrl, url) else url
         if (!signedAttachment) return resolved
         val version = cacheKey?.let { attachmentLinks.accessVersion(it.substringBeforeLast(':')) } ?: 0L
-        return if (cacheKey == null) "attachment:$resolved" else "attachment:$version:$cacheKey"
+        return if (cacheKey == null) "attachment:$resolved" else DecodedImageCache.attachmentKey(version, cacheKey)
     }
 
     private fun requireCurrentImageAccess(url: String, signedAttachment: Boolean, cacheKey: String?, key: String) {
@@ -542,19 +557,18 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         check(row.flag("encrypted")) { "e2ee.downgraded" }
     }
 
-    suspend fun start() {
+    fun start() {
         if (isPublicProfilePath(env.path)) return
-        val initialActivityPubRead = CompletableDeferred<Unit>()
         scope.launch {
+            var initialCheck = true
             snapshotFlow { env.online to env.visible }.first { (online, visible) ->
-                if (online && (!initialActivityPubRead.isCompleted || visible)) {
+                if (online && (initialCheck || visible)) {
                     loadActivityPubAvailability()
                 }
-                initialActivityPubRead.complete(Unit)
+                initialCheck = false
                 activityPubAvailable != null
             }
         }
-        withTimeoutOrNull(3_000) { initialActivityPubRead.await() }
         scope.launch {
             repo.channels.rows.collect { rows ->
                 try { encryptedChannels.remember(rows.filter { it.flag("encrypted") }.map { it.text("id") }) }
@@ -819,7 +833,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         homeTimelines.clear()
         notificationContexts.clear()
         accountDetails.clear()
-        bitmapCache.close()
+        if (restoredBitmaps == null) bitmapCache.close()
         imageCache.close()
         assetClient.close()
         repo.close()

@@ -1,3 +1,4 @@
+import { createCollection, localOnlyCollectionOptions } from "@tanstack/react-db";
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -7,9 +8,17 @@ import {
   getChannelMeasurementCache,
   saveChannelMeasurementCache,
 } from "../chat/messages/messageScroll";
+import { createStoryCollections, storyChannels } from "../../../.storybook/fixtures";
+import { useActiveChannels } from "../../hooks/useRealtime";
+import type { CollectionsBundle, CollectionsOptions } from "../../lib/electric/collections";
 import type { AppConfig } from "../../lib/config";
 import type { CurrentUserState } from "../../lib/currentUser";
 import { useOfflineStatus } from "../../lib/offline/offline-context";
+import {
+  loadReadPosition,
+  readPositionsNamespace,
+  saveReadPosition,
+} from "../../lib/offline/readPositions";
 import { OfflineProvider } from "./OfflineProvider";
 
 const mocks = vi.hoisted(() => ({
@@ -55,11 +64,13 @@ vi.mock("../layout/ShellSkeleton", () => ({ ShellSkeleton: () => <p>Loading</p> 
 beforeEach(() => {
   clearChannelMeasurementCache();
   localStorage.removeItem("zoo.offline.pendingDelete");
+  localStorage.removeItem("zoo.offline.lastUser");
   mocks.state = { currentUserId: null, isLoading: true, isAdmin: false, me: null, error: null };
   mocks.online = true;
   mocks.ensureLoaded.mockReset();
   mocks.ensureLoaded.mockResolvedValue(undefined);
-  mocks.open.mockClear();
+  mocks.open.mockReset();
+  mocks.open.mockResolvedValue({ persistence: {} });
   mocks.remove.mockReset();
   mocks.remove.mockResolvedValue(undefined);
   mocks.prepare.mockReset();
@@ -90,8 +101,9 @@ it("does not reload after a background deployment when retrying or changing name
     const { retryPersistence } = useOfflineStatus();
     return <button onClick={retryPersistence}>Retry storage</button>;
   }
+  const firstConfig = { devUserId: "first", oidc: null } as AppConfig;
   const { rerender } = render(
-    <OfflineProvider config={{ devUserId: "first", oidc: null } as AppConfig}>
+    <OfflineProvider config={firstConfig}>
       <Retry />
     </OfflineProvider>,
   );
@@ -107,6 +119,7 @@ it("does not reload after a background deployment when retrying or changing name
       <Retry />
     </OfflineProvider>,
   );
+  expect(screen.queryByRole("button", { name: "Retry storage" })).toBeNull();
   await screen.findByRole("button", { name: "Retry storage" });
   expect(mocks.open).toHaveBeenCalledTimes(3);
   expect(mocks.reload).toHaveBeenCalledOnce();
@@ -177,18 +190,67 @@ it("waits for user resolution before opening storage and mounting interactive ch
   expect(mocks.open).toHaveBeenCalledExactlyOnceWith("user-user-a");
 });
 
-it.each([
-  { online: false, oidc: {} },
-  { online: true, oidc: null },
-])("does not block cached or dev startup: %j", async ({ online, oidc }) => {
-  mocks.online = online;
+it("does not show the offline account if its SQLite open finishes after an online account switch", async () => {
+  function CurrentNamespace() {
+    return <p>{useOfflineStatus().namespace}</p>;
+  }
+
+  localStorage.setItem("zoo.offline.lastUser", "user-a");
+  mocks.online = false;
+  let finishOldOpen!: (handle: { persistence: object }) => void;
+  mocks.open.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishOldOpen = resolve;
+    }),
+  );
+  const config = { devUserId: null, oidc: {} } as AppConfig;
+  const view = (
+    <OfflineProvider config={config}>
+      <CurrentNamespace />
+    </OfflineProvider>
+  );
+  const { rerender } = render(view);
+  await act(async () => {});
+  expect(mocks.open).toHaveBeenCalledExactlyOnceWith("user-user-a");
+
+  mocks.online = true;
+  rerender(
+    <OfflineProvider config={config}>
+      <CurrentNamespace />
+    </OfflineProvider>,
+  );
+  await act(async () => finishOldOpen({ persistence: {} }));
+  expect(screen.queryByText("user-user-a")).toBeNull();
+  expect(mocks.open).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    mocks.state = { ...mocks.state, currentUserId: "user-b", isLoading: false };
+    for (const listener of mocks.listeners) listener();
+  });
+  await screen.findByText("user-user-b");
+  expect(mocks.open).toHaveBeenLastCalledWith("user-user-b");
+});
+
+it("allows anonymous development startup", async () => {
   render(
-    <OfflineProvider config={{ devUserId: null, oidc } as AppConfig}>
+    <OfflineProvider config={{ devUserId: null, oidc: null } as AppConfig}>
       <button>Cached channel</button>
     </OfflineProvider>,
   );
   expect(await screen.findByRole("button", { name: "Cached channel" })).toBeTruthy();
   expect(mocks.open).toHaveBeenCalledExactlyOnceWith("anonymous");
+});
+
+it("does not open anonymous storage for offline OIDC without a known user", async () => {
+  mocks.online = false;
+  render(
+    <OfflineProvider config={{ devUserId: null, oidc: {} } as AppConfig}>
+      <button>Cached channel</button>
+    </OfflineProvider>,
+  );
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("button", { name: "Cached channel" })).toBeNull();
+  expect(mocks.open).not.toHaveBeenCalled();
 });
 
 it("does not open the previous user's cache after online user resolution fails", async () => {
@@ -215,24 +277,99 @@ it("keeps the last-user cache available when offline", async () => {
   expect(mocks.open).toHaveBeenCalledExactlyOnceWith("user-previous-user");
 });
 
-it("waits for the controlling Service Worker update before opening SQLite", async () => {
+it("shows static chrome during the Service Worker update and SQLite open", async () => {
   let complete!: () => void;
   mocks.prepare.mockReturnValueOnce(
     new Promise<void>((resolve) => {
       complete = resolve;
     }),
   );
+  let finishOpen!: (handle: { persistence: object }) => void;
+  mocks.open.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishOpen = resolve;
+    }),
+  );
   render(
-    <OfflineProvider config={{ devUserId: "dev", oidc: null } as AppConfig}>
+    <OfflineProvider
+      config={{ devUserId: "dev", oidc: null } as AppConfig}
+      loadingFallback={
+        <nav aria-label="Startup navigation">
+          <a href="/home">Home</a>
+        </nav>
+      }
+    >
       <button>Ready</button>
     </OfflineProvider>,
   );
-  await act(async () => {});
+  expect(screen.getByRole("navigation", { name: "Startup navigation" })).toBeVisible();
   expect(mocks.prepare).toHaveBeenCalledTimes(1);
   expect(mocks.open).not.toHaveBeenCalled();
   await act(async () => complete());
-  await screen.findByRole("button", { name: "Ready" });
+  expect(mocks.reload).toHaveBeenCalledBefore(mocks.open);
   expect(mocks.open).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("navigation")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "Ready" })).toBeNull();
+
+  await act(async () => finishOpen({ persistence: {} }));
+  await screen.findByRole("button", { name: "Ready" });
+  expect(screen.queryByRole("navigation")).toBeNull();
+});
+
+it("switches channel subscriptions after storage is restored without losing the draft", async () => {
+  const config = { devUserId: "dev", oidc: null } as AppConfig;
+  const fixture = createStoryCollections();
+  const factory = (config = fixture.config, options?: CollectionsOptions): CollectionsBundle => {
+    const channels = createCollection(
+      localOnlyCollectionOptions({
+        id: "channels",
+        getKey: (row) => row.id,
+        initialData: [
+          {
+            ...storyChannels[0]!,
+            channel_name: options?.persistence ? "Restored channel" : "Memory channel",
+          },
+        ],
+      }),
+    );
+    return { ...fixture, config, channels: channels as unknown as CollectionsBundle["channels"] };
+  };
+  function Form() {
+    const { retryPersistence } = useOfflineStatus();
+    const channels = useActiveChannels();
+    return (
+      <>
+        {channels.data.map((channel) => (
+          <p key={channel.id}>{channel.channel_name}</p>
+        ))}
+        <input aria-label="Draft" defaultValue="initial" />
+        <button onClick={retryPersistence}>Retry storage</button>
+      </>
+    );
+  }
+
+  mocks.open.mockRejectedValueOnce(new Error("OPFS unavailable"));
+  let finishOpen!: (handle: { persistence: object }) => void;
+  mocks.open.mockReturnValueOnce(
+    new Promise((resolve) => {
+      finishOpen = resolve;
+    }),
+  );
+  render(
+    <OfflineProvider config={config} collectionFactory={factory}>
+      <Form />
+    </OfflineProvider>,
+  );
+  const input = await screen.findByRole<HTMLInputElement>("textbox", { name: "Draft" });
+  await screen.findByText("Memory channel");
+  input.value = "unsent";
+  await act(async () => screen.getByRole("button", { name: "Retry storage" }).click());
+  expect(screen.getByRole("textbox")).toBe(input);
+  await act(async () => finishOpen({ persistence: {} }));
+  expect(screen.getByRole("textbox")).toBe(input);
+  await screen.findByText("Restored channel");
+  expect(screen.queryByText("Memory channel")).toBeNull();
+  expect(input).toHaveValue("unsent");
 });
 
 function ClearUserData() {
@@ -251,6 +388,12 @@ it.each([false, true])(
     };
     localStorage.setItem("zoo-compose:user-a:draft:private:", "private draft");
     localStorage.setItem("zoo-compose:user-ab:draft:private:", "other user's draft");
+    const config = { apiBaseUrl: location.origin, devUserId: null, oidc: {} } as AppConfig;
+    const readPositionScope = readPositionsNamespace(config, "user-a");
+    const otherScope = readPositionsNamespace(config, "user-ab");
+    saveReadPosition(otherScope, "ch-logout", 2);
+    saveReadPosition(readPositionScope, "ch-logout", 1);
+    expect(loadReadPosition(readPositionScope, "ch-logout")?.lastReadAt).toBe(1);
     const scrollCacheKey = buildChannelScrollKey("ch-logout", "user-a");
     saveChannelMeasurementCache({
       key: scrollCacheKey,
@@ -262,7 +405,7 @@ it.each([false, true])(
     expect(getChannelMeasurementCache(scrollCacheKey)).toBeDefined();
     if (fails) mocks.remove.mockRejectedValueOnce(new Error("OPFS unavailable"));
     render(
-      <OfflineProvider config={{ devUserId: null, oidc: {} } as AppConfig}>
+      <OfflineProvider config={config}>
         <ClearUserData />
       </OfflineProvider>,
     );
@@ -272,6 +415,8 @@ it.each([false, true])(
     expect(localStorage.getItem("zoo-compose:user-a:draft:private:")).toBeNull();
     expect(localStorage.getItem("zoo-compose:user-ab:draft:private:")).toBe("other user's draft");
     expect(getChannelMeasurementCache(scrollCacheKey)).toBeUndefined();
+    expect(loadReadPosition(readPositionScope, "ch-logout")).toBeNull();
+    expect(loadReadPosition(otherScope, "ch-logout")?.lastReadAt).toBe(2);
     // 削除に失敗したら印を残し、次回起動の再試行と利用者への通知が働く。
     expect(localStorage.getItem("zoo.offline.pendingDelete")).toBe(fails ? "user-user-a" : null);
   },

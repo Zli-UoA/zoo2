@@ -41,47 +41,13 @@ class NotificationInbox(private val session: Session) {
     fun snapshot(
         notifications: List<Row> = session.repo.notifications.rows.value,
         people: List<Row> = session.repo.users.rows.value,
-    ): List<NotificationDisplay> {
-        val users = people.associateBy { it.text("id") }
-        return groups(notifications).map { (id, latest) ->
-            val item = latest.representative()
-            val rows = latest.channel ?: listOf(item)
-            val actors = rows.distinctBy { it.text("actor_id").removePrefix("local:") }
-                .map { notificationActor(it, users) }
-            val kind = noticeKind(item)
-            val summary = if (actors.size > 1)
-                session.tCount("notifications.reactionGroup", actors.size - 1, "actor" to actors.first().name)
-            else {
-                val key = "home.notificationKinds.$kind"
-                session.t(key).takeUnless { it == key } ?: activityLabel(kind)
-            }
-            val unreadIds = rows.filterNot { it.flag("is_read") }.map { it.text("id") }
-            val display = item.nested("display_data")
-            val checked = contextAvailability[item.text("id")]?.takeIf { it.display == display }
-            val targetUnavailable = checked?.let { !it.available }
-                ?: ("message" in display && display.nested("message").isEmpty())
-            val channelReactions = rows.filter { it.text("notification_type") == "reaction" }
-            NotificationDisplay(
-                id, actors,
-                summary, item.text("content").ifBlank { item.nested("display_data").nested("message").text("content") }
-                    .ifBlank { null },
-                session.platform.notificationTime(latest.createdAt), unreadIds.isNotEmpty(),
-                item.text("channel_id").takeIf { kind == "missed_call" && it.isNotBlank() }?.let { "/channels/$it" }
-                    ?: item.text("channel_id").takeIf { !targetUnavailable && it.isNotBlank() && item.text("message_id").isNotBlank() }
-                    ?.let { "/channels/$it?message=${item.text("message_id")}" }
-                    ?: item.text("post_id").takeIf { it.isNotBlank() }?.let { "post:$it" },
-                item.text("actor_id").takeIf { noticeKind(item) == "follow_request" && item.flag("pending") && it.isNotBlank() },
-                item.text("activity_id").takeIf { noticeKind(item) == "follow_request" && item.flag("pending") && it.isNotBlank() },
-                kind, unreadIds,
-                item.nested("display_data").nested("channel").text("channel_name").takeIf { it.isNotBlank() }
-                    ?.let { "#${it.trimStart('#')}" } ?: publicUrl(item.text("post_id"))?.host,
-                reactions = listOfNotNull(latest.item?.takeIf { noticeKind(it) == "like" }?.let(::federatedReaction)),
-                reactionContext = channelReactions.firstOrNull()?.text("id")?.takeIf { it.isNotBlank() }?.let { id ->
-                    NotificationReactionContext(id, setOf(channelReactions.first().text("actor_id")))
-                },
-            )
-        }
-    }
+    ): List<NotificationDisplay> = notificationDisplays(
+        groups(notifications), people, { key, args ->
+            val count = args["count"]?.toIntOrNull()
+            if (count == null) session.t(key) else session.tCount(key, count, *args.minus("count").toList().toTypedArray())
+        },
+        session.platform::notificationTime,
+    ) { id, display -> contextAvailability[id]?.takeIf { it.display == display }?.available }
 
     suspend fun loadReactions(context: NotificationReactionContext): List<NotificationReaction> {
         val display = session.repo.notifications.rows.value.firstOrNull { it.text("id") == context.id }
@@ -134,38 +100,6 @@ class NotificationInbox(private val session: Session) {
         contextAvailability[id] = ContextAvailability(available, display)
     }
 
-    private fun federatedReaction(row: Row): NotificationReaction {
-        val emoji = row.text("reaction").ifBlank { "❤️" }
-        val imageId = row.nested("emoji").text("image_id").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
-        return NotificationReaction(emoji, imageId?.let { "/api/activitypub/emoji-images/$it" })
-    }
-
-    private fun notificationActor(item: Row, users: Map<String, Row>): NotificationActor {
-        val actor = item.nested("display_data").nested("actor")
-        val id = item.text("actor_id").removePrefix("local:")
-        val user = users[id]
-        val name = item.text("display_name").ifBlank { actor.text("display_name") }.ifBlank {
-            user?.let(::author).orEmpty().ifBlank { actor.text("user_name").ifBlank { id } }
-        }.ifBlank { "Zoo" }
-        val avatar = item.nested("avatar").text("image_id").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
-            ?.let { "/api/activitypub/emoji-images/$it" }
-            ?: actor.text("avatar_url").ifBlank { user?.text("avatar_url").orEmpty() }
-                .takeIf { publicUrl(it)?.protocol?.name == "https" }
-        return NotificationActor(id, name, avatar)
-    }
-
-    private fun activityLabel(kind: String): String = when (kind) {
-        "like" -> "リアクション"
-        "reply" -> "返信"
-        "mention" -> "メンション"
-        "repost" -> "リノート"
-        "missed_call" -> session.t("notifications.missedCallContext")
-        "channel_message" -> session.t("notifications.channelMessageContext")
-        "dm" -> "ダイレクトメッセージ"
-        "follow_request", "follow_accepted" -> "フォロー"
-        else -> session.t("notifications.title")
-    }
-
     fun viewed(id: String) {
         if (!session.env.visible || !session.env.focused || !session.env.online) return
         groups(session.repo.notifications.rows.value)[id]?.let(session.notificationReads::viewed)
@@ -198,3 +132,94 @@ class NotificationInbox(private val session: Session) {
 
 private fun noticeKind(row: Row): String = row.text("kind").ifBlank { row.text("notification_type") }
     .let { if (it == "reaction") "like" else it }
+
+/** Renders the synchronized notification rows without fetching context or marking them read. */
+fun cachedNotificationDisplays(
+    notifications: List<Row>,
+    people: List<Row>,
+    translate: (String, Map<String, String>) -> String,
+    time: (String) -> String,
+): List<NotificationDisplay> = notificationDisplays(
+    unifiedNotificationFeed(notifications, emptyList(), false).entries.associateBy { it.key },
+    people, translate, time,
+)
+
+private fun notificationDisplays(
+    groups: Map<String, UnifiedNotificationEntry>,
+    people: List<Row>,
+    translate: (String, Map<String, String>) -> String,
+    time: (String) -> String,
+    contextAvailable: (String, Row) -> Boolean? = { _, _ -> null },
+): List<NotificationDisplay> {
+    val users = people.associateBy { it.text("id") }
+    return groups.map { (id, latest) ->
+        val item = latest.representative()
+        val rows = latest.channel ?: listOf(item)
+        val actors = rows.distinctBy { it.text("actor_id").removePrefix("local:") }
+            .map { notificationActor(it, users) }
+        val kind = noticeKind(item)
+        val summary = if (actors.size > 1)
+            translate("notifications.reactionGroup", mapOf("count" to (actors.size - 1).toString(), "actor" to actors.first().name))
+        else {
+            val key = "home.notificationKinds.$kind"
+            translate(key, emptyMap()).takeUnless { it == key } ?: activityLabel(kind, translate)
+        }
+        val unreadIds = rows.filterNot { it.flag("is_read") }.map { it.text("id") }
+        val display = item.nested("display_data")
+        val checked = contextAvailable(item.text("id"), display)
+        val targetUnavailable = checked?.not()
+            ?: ("message" in display && display.nested("message").isEmpty())
+        val channelReactions = rows.filter { it.text("notification_type") == "reaction" }
+        NotificationDisplay(
+            id, actors,
+            summary, item.text("content").ifBlank { item.nested("display_data").nested("message").text("content") }
+                .ifBlank { null },
+            time(latest.createdAt), unreadIds.isNotEmpty(),
+            item.text("channel_id").takeIf { kind == "missed_call" && it.isNotBlank() }?.let { "/channels/$it" }
+                ?: item.text("channel_id").takeIf { !targetUnavailable && it.isNotBlank() && item.text("message_id").isNotBlank() }
+                ?.let { "/channels/$it?message=${item.text("message_id")}" }
+                ?: item.text("post_id").takeIf { it.isNotBlank() }?.let { "post:$it" },
+            item.text("actor_id").takeIf { noticeKind(item) == "follow_request" && item.flag("pending") && it.isNotBlank() },
+            item.text("activity_id").takeIf { noticeKind(item) == "follow_request" && item.flag("pending") && it.isNotBlank() },
+            kind, unreadIds,
+            item.nested("display_data").nested("channel").text("channel_name").takeIf { it.isNotBlank() }
+                ?.let { "#${it.trimStart('#')}" } ?: publicUrl(item.text("post_id"))?.host,
+            reactions = listOfNotNull(latest.item?.takeIf { noticeKind(it) == "like" }?.let(::federatedReaction)),
+            reactionContext = channelReactions.firstOrNull()?.text("id")?.takeIf { it.isNotBlank() }?.let { id ->
+                NotificationReactionContext(id, setOf(channelReactions.first().text("actor_id")))
+            },
+        )
+    }
+}
+
+private fun federatedReaction(row: Row): NotificationReaction {
+    val emoji = row.text("reaction").ifBlank { "❤️" }
+    val imageId = row.nested("emoji").text("image_id").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+    return NotificationReaction(emoji, imageId?.let { "/api/activitypub/emoji-images/$it" })
+}
+
+private fun notificationActor(item: Row, users: Map<String, Row>): NotificationActor {
+    val actor = item.nested("display_data").nested("actor")
+    val id = item.text("actor_id").removePrefix("local:")
+    val user = users[id]
+    val name = item.text("display_name").ifBlank { actor.text("display_name") }.ifBlank {
+        user?.let(::author).orEmpty().ifBlank { actor.text("user_name").ifBlank { id } }
+    }.ifBlank { "Zoo" }
+    val avatar = item.nested("avatar").text("image_id").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
+        ?.let { "/api/activitypub/emoji-images/$it" }
+        ?: actor.text("avatar_url").ifBlank { user?.text("avatar_url").orEmpty() }
+            .takeIf { publicUrl(it)?.protocol?.name == "https" }
+    return NotificationActor(id, name, avatar)
+}
+
+private fun activityLabel(kind: String, translate: (String, Map<String, String>) -> String): String = when (kind) {
+    "like" -> "リアクション"
+    "reply" -> "返信"
+    "mention" -> "メンション"
+    "repost" -> "リノート"
+    "missed_call" -> translate("notifications.missedCallContext", emptyMap())
+    "channel_message" -> translate("notifications.channelMessageContext", emptyMap())
+    "dm" -> "ダイレクトメッセージ"
+    "follow_request", "follow_accepted" -> "フォロー"
+    else -> translate("notifications.title", emptyMap())
+}

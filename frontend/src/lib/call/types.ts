@@ -66,6 +66,7 @@ export interface CallContextValue {
   isMuted: boolean;
   speakingUserIds: Set<string>;
   activeCalls: Map<string, number>;
+  getActiveCallParticipantName: (channelId: string, userId: string) => string | undefined;
   joinCall: (channelId: string) => Promise<void>;
   leaveCall: () => Promise<void>;
   toggleMute: () => Promise<void>;

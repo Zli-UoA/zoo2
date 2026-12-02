@@ -1,7 +1,7 @@
 {
-  "tweetEmbed": {
-    "open": "Open tweet",
-    "unavailable": "Could not display the embedded tweet."
+  "linkEmbed": {
+    "open": "Open embed",
+    "unavailable": "Could not display the embed."
   },
   "a11y": {
     "skipToContent": "Skip to content"
@@ -89,6 +89,7 @@
     "description": "The Electric Shape and REST write test UI has moved to the home and channel screens. This page displays connection settings."
   },
   "auth": {
+    "restoringPage": "Available after signing in.",
     "logout": "Log out",
     "profile": "Edit profile",
     "loggedOut": "You have been logged out",

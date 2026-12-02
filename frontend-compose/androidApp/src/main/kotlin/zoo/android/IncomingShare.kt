@@ -28,8 +28,6 @@ import kotlinx.coroutines.withContext
 import zoo.android.ui.AndroidColors
 import zoo.android.ui.ShareDestinationSheet
 import zoo.android.ui.ShareDestinationListState
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import zoo.*
 import zoo.android.ui.ChannelItem
 import zoo.android.ui.ChannelSection
@@ -71,20 +69,8 @@ internal data class ShareAccount(val server: String, val userId: String)
 
 internal data class PendingShareDestination(val share: IncomingShare, val account: ShareAccount, val channelId: String?)
 
-internal fun Context.cachedShareDestinations(account: ShareAccount, locale: String): List<ChannelSection> {
-    val config = Config(account.server, "/api/shapes", account.userId, false)
-    val cache = AccountCache(accountCacheDirectory(this, account.server, account.userId))
-    fun rows(name: String): List<Row> = try {
-        cache.read(shapeCacheKey(config, name))?.let { raw ->
-            json.parseToJsonElement(raw).jsonArray.map { it.jsonObject }
-        }.orEmpty()
-    } catch (_: Exception) {
-        emptyList()
-    }
-    return channelSections(
-        rows("channels"), rows("users").associateBy { it.text("id") }, rows("channel_users"), account.userId, locale,
-    )
-}
+internal fun Context.cachedShareDestinations(account: ShareAccount, locale: String): List<ChannelSection> =
+    AndroidChannelCache(this, account).channels().sections(account.userId, locale)
 
 internal fun channelSections(
     channels: List<Row>, users: Map<String, Row>, members: List<Row>, userId: String, locale: String,

@@ -25,6 +25,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
@@ -65,6 +66,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
@@ -114,6 +118,7 @@ internal enum class EntryOperation { Edit, Delete, React, Repost, QuoteRenote, A
 internal data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
     val editable: Boolean = false, val canReact: Boolean = false, val canRepost: Boolean = false,
+    val repostCount: Long? = null, val reactionCount: Long? = null,
     val reposted: Boolean = false, val reactions: List<TimelineReaction> = emptyList(),
     val attachments: List<Pair<String, String>> = emptyList(), val link: String? = null,
     val entryKey: String = id,
@@ -169,7 +174,8 @@ internal data class ChannelSection(val label: String, val channels: List<Channel
 internal sealed interface AndroidScreen {
     data class Home(
         val posts: List<TimelineItem>, val timeline: String? = null, val loadOlder: Boolean = false,
-        val loadFailed: Boolean = false, val online: Boolean = true, val showingSavedHead: Boolean = false,
+        val loadFailed: Boolean = false, val online: Boolean = true, val newNoteCount: Int = 0,
+        val loadingNewNotes: Boolean = false, val newNotesError: Boolean = false,
     ) : AndroidScreen
     data class Channels(val sections: List<ChannelSection>) : AndroidScreen
     data class Notifications(val items: List<InboxItem>, val nextCursor: String? = null, val loadFailed: Boolean = false, val appendFailed: Boolean = false) : AndroidScreen
@@ -193,6 +199,9 @@ internal sealed interface AndroidScreen {
         val unreadJumpOffline: Boolean = false,
         val unreadJumpLoading: Boolean = false,
         val historicalWindow: Boolean = false,
+        val hideComposer: Boolean = historicalWindow,
+        val loadEarlierHistory: (() -> Unit)? = null,
+        val loadLaterHistory: (() -> Unit)? = null,
         val onUnreadPositioned: (() -> Unit)? = null,
         val onReadThrough: ((String?) -> Unit)? = null,
     ) : AndroidScreen
@@ -203,6 +212,9 @@ internal sealed interface AndroidScreen {
         val focusRequest: String? = focusMessage,
         val loadOlder: Boolean = false,
         val historyReady: Boolean = true,
+        val historicalWindow: Boolean = false,
+        val loadEarlierHistory: (() -> Unit)? = null,
+        val loadLaterHistory: (() -> Unit)? = null,
     ) : AndroidScreen
     data class OpeningConversation(
         val key: String, val title: String, val online: Boolean, val failed: Boolean = false,
@@ -277,6 +289,8 @@ internal sealed interface AndroidUiAction {
     data object RetryProfile : AndroidUiAction
     data object RetryProfileViewport : AndroidUiAction
     data object RetryProfileAccount : AndroidUiAction
+    data object ShowNewNotes : AndroidUiAction
+    data object ScrollToNewNotes : AndroidUiAction
     data object RetryTimeline : AndroidUiAction
     data class OpenProfile(val author: zoo.Row) : AndroidUiAction
     data class ReplyToPost(val id: String) : AndroidUiAction
@@ -349,6 +363,7 @@ internal fun AndroidScreens(
     loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji> = { emptyList() },
     pageState: SaveableStateHolder = rememberSaveableStateHolder(),
     homeScroll: Pair<String, LazyListState>? = null,
+    homeHeader: CollapsingHeaderState? = null,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
@@ -382,7 +397,7 @@ internal fun AndroidScreens(
             pageState.SaveableStateProvider(visibleScreen.routeKey()) {
                 RenderAndroidScreen(visibleScreen, dark, foreground && visibleScreen == screen,
                     dispatch, language, interaction, remoteAudioLevel, loadNotificationAvatar, loadNotificationReactions,
-                    showLoadingDetail && visibleScreen.routeKey() == waitingRoute, homeScroll, photo)
+                    showLoadingDetail && visibleScreen.routeKey() == waitingRoute, homeScroll, homeHeader, photo)
             }
         }
         if (interaction.reducedMotion) render(screen) else AnimatedContent(
@@ -445,6 +460,7 @@ private fun RenderAndroidScreen(
     loadNotificationReactions: suspend (InboxReactionContext) -> List<InboxReactionEmoji>,
     showLoadingDetail: Boolean,
     homeScroll: Pair<String, LazyListState>?,
+    homeHeader: CollapsingHeaderState?,
     photo: @Composable (RecentPhoto, Modifier) -> Unit,
 ) {
     val top = when (screen) {
@@ -462,7 +478,7 @@ private fun RenderAndroidScreen(
     AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language,
         tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call) { colors ->
         when (screen) {
-            is AndroidScreen.Home -> HomePage(screen, colors, dispatch, scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState())
+            is AndroidScreen.Home -> HomePage(screen, colors, dispatch, scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(), headerState = homeHeader)
             is AndroidScreen.Channels -> ChannelPage(screen, colors, dispatch)
             is AndroidScreen.Notifications -> NotificationPage(screen.items, foreground, colors,
                 nextCursor = screen.nextCursor, loadAvatar = loadNotificationAvatar, loadReactions = loadNotificationReactions,
@@ -485,36 +501,9 @@ private fun RenderAndroidScreen(
                 }
             }
             is AndroidScreen.Settings -> SettingsPage(screen.groups, colors, openSetting, toggle)
-            is AndroidScreen.Conversation -> {
-                CollapsingHeader(header = {
-                    PageHeader(screen.name, colors, screen.description, onBack = back,
-                        onOpen = { dispatch(AndroidUiAction.OpenChannelSettings(screen.id)) }) {
-                        if (screen.canCall) UiIconButton(UiIcon.Phone, "通話を開始", colors.foreground,
-                            { dispatch(AndroidUiAction.StartCall) })
-                    }
-                }) { headerHeight, headerVisible ->
-                    val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
-                    val hasStatusAboveHistory = screen.retrySync != null
-                    if (hasStatusAboveHistory) Spacer(Modifier.height(visibleHeaderHeight))
-                    screen.retrySync?.let { retry ->
-                        FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors, retry)
-                    }
-                    TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
-                        unreadPositionPending = screen.unreadPositionPending,
-                        showPendingHistory = screen.showPendingHistory,
-                        loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
-                        jumpToUnread = screen.jumpToUnread,
-                        unreadJumpOffline = screen.unreadJumpOffline,
-                        unreadJumpLoading = screen.unreadJumpLoading,
-                        historicalWindow = screen.historicalWindow,
-                        onUnreadPositioned = screen.onUnreadPositioned,
-                        onReadThrough = screen.onReadThrough.takeIf { foreground && !screen.unreadHistoryIncomplete },
-                        headerMeasured = headerHeight > 0.dp,
-                        topContentPadding = if (hasStatusAboveHistory) 0.dp else headerHeight,
-                        headerOverlayHeight = if (hasStatusAboveHistory) 0.dp else visibleHeaderHeight,
-                        loadEarlier = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null)
-                }
-            }
+            is AndroidScreen.Conversation -> ConversationPage(
+                screen, colors, dispatch, back, interaction, foreground, showLoadingDetail,
+            )
             is AndroidScreen.Thread -> {
                 PageHeader("スレッド", colors, onBack = back,
                     onOpen = { dispatch(AndroidUiAction.OpenSetting("thread-settings")) })
@@ -522,7 +511,9 @@ private fun RenderAndroidScreen(
                     color = colors.secondary, fontSize = 13.sp)
                 TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
                     focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
-                    loadEarlier = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null)
+                    historicalWindow = screen.historicalWindow,
+                    loadEarlier = screen.loadEarlierHistory ?: if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null,
+                    loadLater = screen.loadLaterHistory)
             }
             is AndroidScreen.OpeningConversation -> {
                 PageHeader(screen.title, colors, onBack = back)
@@ -619,6 +610,17 @@ private fun RenderAndroidScreen(
 }
 
 @Composable
+internal fun LoginRequiredPage(colors: AndroidColors, actions: @Composable () -> Unit) {
+    PageHeader(androidLabel("common.login", "ログイン"), colors)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
+            verticalArrangement = Arrangement.Center) {
+            actions()
+        }
+    }
+}
+
+@Composable
 internal fun HomePage(
     screen: AndroidScreen.Home,
     colors: AndroidColors,
@@ -626,8 +628,54 @@ internal fun HomePage(
     readOnly: Boolean = false,
     sessionActions: (@Composable () -> Unit)? = null,
     scroll: LazyListState = rememberLazyListState(),
+    headerState: CollapsingHeaderState? = null,
 ) {
-    CollapsingHeader(forceVisible = screen.posts.isEmpty(), header = {
+    var newNotesAnchor by remember(scroll, screen.timeline) { mutableStateOf<Pair<Any, Int>?>(null) }
+    var previousPostKeys by remember(scroll, screen.timeline) { mutableStateOf<Set<String>>(emptySet()) }
+    val canScrollToNewNotes by rememberUpdatedState(!readOnly && screen.newNoteCount > 0 && !screen.loadingNewNotes)
+    val entries by rememberUpdatedState(screen.posts)
+    fun visibleAnchor(keys: Set<String>): Pair<Any, Int>? =
+        scroll.layoutInfo.visibleItemsInfo.firstOrNull { it.key in keys }?.let { it.key to -it.offset }
+
+    fun requestNewNotes() {
+        previousPostKeys = entries.map(TimelineItem::entryKey).toSet()
+        newNotesAnchor = visibleAnchor(previousPostKeys)
+        dispatch(AndroidUiAction.ScrollToNewNotes)
+    }
+    val requestLatestNewNotes by rememberUpdatedState(::requestNewNotes)
+    var requestedNewNotes by remember(scroll, screen.timeline) { mutableStateOf(false) }
+    LaunchedEffect(scroll, screen.timeline) {
+        snapshotFlow { scroll.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) requestedNewNotes = false
+        }
+    }
+    val newerScroll = remember(scroll, screen.timeline) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && consumed.y + available.y > 0f &&
+                    !scroll.canScrollBackward && canScrollToNewNotes && !requestedNewNotes
+                ) {
+                    requestedNewNotes = true
+                    requestLatestNewNotes()
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    val showError = screen.posts.isNotEmpty() && screen.loadFailed && screen.online
+    val hasListHeader = sessionActions != null || showError
+    SideEffect {
+        if (previousPostKeys.isNotEmpty() && screen.newNoteCount == 0) {
+            val anchor = visibleAnchor(previousPostKeys) ?: newNotesAnchor
+            if (anchor != null) {
+                val index = screen.posts.indexOfFirst { it.entryKey == anchor.first }
+                if (index >= 0) scroll.requestScrollToItem(index + if (hasListHeader) 1 else 0, anchor.second)
+            }
+            previousPostKeys = emptySet()
+            newNotesAnchor = null
+        }
+    }
+    CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
         Column(Modifier.background(colors.background)) {
             PageHeader(androidLabel("home.title", "ホーム"), colors) {
                 if (!readOnly) UiIconButton(UiIcon.Search, "ユーザーを検索", colors.foreground,
@@ -640,7 +688,7 @@ internal fun HomePage(
             }
         }
     }) { headerHeight, headerVisible ->
-        Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().nestedScroll(newerScroll)) {
             Timeline(
                 screen.posts, colors, Modifier.fillMaxSize(), dispatch, posts = true,
                 topContentPadding = headerHeight,
@@ -648,17 +696,36 @@ internal fun HomePage(
                 loadOlder = if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderPosts) } } else null,
                 readOnly = readOnly,
                 scroll = if (screen.posts.isEmpty()) rememberLazyListState() else scroll,
-                header = {
+                header = if (!hasListHeader) null else ({
                     Column {
                         sessionActions?.invoke()
-                        if (screen.posts.isNotEmpty() && screen.loadFailed && screen.online) {
+                        if (showError) {
                             TimelineLoadError(colors) { dispatch(AndroidUiAction.RetryTimeline) }
-                        } else if (screen.showingSavedHead) {
-                            Text("前回の表示", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), color = colors.secondary, fontSize = 12.sp)
                         }
                     }
-                },
+                }),
             )
+            if (screen.newNoteCount > 0) {
+                Column(Modifier.align(Alignment.TopCenter).padding(top = if (headerVisible) headerHeight else 0.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (screen.loadingNewNotes) {
+                        Text(androidLabel("common.loading", "読み込み中"), color = colors.secondary,
+                            modifier = Modifier.background(colors.background).padding(8.dp))
+                    }
+                    if (screen.newNotesError) {
+                        Column(Modifier.background(colors.background)) {
+                            TimelineLoadError(colors, ::requestNewNotes)
+                        }
+                    }
+                    ConversationJumpButton(androidLabel("home.newPosts", "新しい投稿を見る（${screen.newNoteCount}件）",
+                        "count" to screen.newNoteCount.toString()), colors) {
+                        previousPostKeys = emptySet()
+                        newNotesAnchor = null
+                        dispatch(AndroidUiAction.ShowNewNotes)
+                        scroll.requestScrollToItem(0)
+                    }
+                }
+            }
             if (!readOnly && screen.posts.isEmpty()) {
                 Column(Modifier.align(Alignment.Center).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     when {
@@ -734,18 +801,70 @@ private fun ChannelMenuButton(colors: AndroidColors, dispatch: (AndroidUiAction)
 }
 
 @Composable
-private fun ChannelPage(screen: AndroidScreen.Channels, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
-    PageHeader(androidLabel("channels.title", "チャンネル"), colors) { ChannelMenuButton(colors, dispatch) }
+internal fun ColumnScope.ConversationPage(
+    screen: AndroidScreen.Conversation,
+    colors: AndroidColors,
+    dispatch: (AndroidUiAction) -> Unit,
+    back: () -> Unit,
+    interaction: AndroidInteractionSettings = AndroidInteractionSettings(),
+    foreground: Boolean = true,
+    showLoadingDetail: Boolean = false,
+    readOnly: Boolean = false,
+) {
+    CollapsingHeader(header = {
+        PageHeader(screen.name, colors, screen.description, onBack = back,
+            onOpen = if (readOnly) null else ({ dispatch(AndroidUiAction.OpenChannelSettings(screen.id)) })) {
+            if (screen.canCall) UiIconButton(UiIcon.Phone, "通話を開始", colors.foreground,
+                { dispatch(AndroidUiAction.StartCall) })
+        }
+    }) { headerHeight, headerVisible ->
+        val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
+        val hasStatusAboveHistory = screen.retrySync != null
+        if (hasStatusAboveHistory) Spacer(Modifier.height(visibleHeaderHeight))
+        screen.retrySync?.let { retry ->
+            FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors, retry)
+        }
+        TimelineWithInput(screen.entries, screen.input, colors, dispatch, swipeReply = interaction.swipeReply, allowThreads = true, focusMessage = screen.focusMessage, focusRequest = screen.focusRequest, hideIdleHandle = true, historyReady = screen.historyReady, reducedMotion = interaction.reducedMotion,
+            unreadPositionPending = screen.unreadPositionPending,
+            showPendingHistory = screen.showPendingHistory,
+            loadingDetail = screen.loadingDetail.takeIf { showLoadingDetail },
+            jumpToUnread = screen.jumpToUnread,
+            unreadJumpOffline = screen.unreadJumpOffline,
+            unreadJumpLoading = screen.unreadJumpLoading,
+            historicalWindow = screen.historicalWindow,
+            hideComposer = screen.hideComposer,
+            onUnreadPositioned = screen.onUnreadPositioned,
+            onReadThrough = screen.onReadThrough.takeIf { foreground && !screen.unreadHistoryIncomplete },
+            headerMeasured = headerHeight > 0.dp,
+            readOnly = readOnly,
+            topContentPadding = if (hasStatusAboveHistory) 0.dp else headerHeight,
+            headerOverlayHeight = if (hasStatusAboveHistory) 0.dp else visibleHeaderHeight,
+            loadEarlier = screen.loadEarlierHistory ?: if (screen.loadOlder) { { dispatch(AndroidUiAction.LoadOlderMessages) } } else null,
+            loadLater = screen.loadLaterHistory)
+    }
+}
+
+@Composable
+internal fun ColumnScope.ChannelPage(
+    screen: AndroidScreen.Channels,
+    colors: AndroidColors,
+    dispatch: (AndroidUiAction) -> Unit,
+    readOnly: Boolean = false,
+    sessionActions: (@Composable () -> Unit)? = null,
+) {
+    PageHeader(androidLabel("channels.title", "チャンネル"), colors) {
+        if (!readOnly) ChannelMenuButton(colors, dispatch)
+    }
     val scroll = rememberLazyListState()
     val visibleScroll = if (screen.sections.any { it.channels.isNotEmpty() }) scroll else rememberLazyListState()
-    LazyColumn(state = visibleScroll, contentPadding = PaddingValues(vertical = 8.dp)) {
-        screen.sections.forEach { section ->
+    LazyColumn(Modifier.weight(1f), state = visibleScroll, contentPadding = PaddingValues(vertical = 8.dp)) {
+        screen.sections.filter { !readOnly || it.channels.isNotEmpty() }.forEach { section ->
             item {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(section.label, Modifier.weight(1f), color = colors.secondary, fontSize = 13.sp,
                         fontWeight = AndroidWeights.label)
                     val dm = section.label == "ダイレクトメッセージ"
-                    UiIconButton(
+                    if (!readOnly) UiIconButton(
                         UiIcon.Add, if (dm) "DMを作成" else "チャンネルを作成", colors.secondary,
                         { dispatch(if (dm) AndroidUiAction.CreateDm else AndroidUiAction.CreateChannel) },
                         iconSize = AndroidControlSize.inlineIcon,
@@ -777,6 +896,7 @@ private fun ChannelPage(screen: AndroidScreen.Channels, colors: AndroidColors, d
             }
         }
     }
+    sessionActions?.invoke()
 }
 
 private const val ConversationEndKey = "conversation:end"
@@ -804,6 +924,32 @@ private fun ConversationJumpButton(
     }
 }
 
+/** Reaching an edge requests its next page; unchanged edges can be retried by scrolling again. */
+@Composable
+private fun TimelinePageTrigger(
+    atEdge: Boolean,
+    positioned: Boolean,
+    gestures: Int,
+    edgeKey: String?,
+    load: (() -> Unit)?,
+    requireGesture: Boolean = false,
+) {
+    val request by rememberUpdatedState(load)
+    var servedGesture by remember { mutableIntStateOf(0) }
+    var servedEdge by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(atEdge, positioned, gestures, edgeKey, load != null) {
+        if (!atEdge || edgeKey == null || request == null) return@LaunchedEffect
+        if (requireGesture) {
+            if (gestures <= servedGesture) return@LaunchedEffect
+        } else if (!positioned || (gestures <= servedGesture && edgeKey == servedEdge)) {
+            return@LaunchedEffect
+        }
+        servedGesture = gestures
+        servedEdge = edgeKey
+        request?.invoke()
+    }
+}
+
 @Composable
 internal fun ColumnScope.TimelineWithInput(
     entries: List<TimelineItem>,
@@ -819,6 +965,7 @@ internal fun ColumnScope.TimelineWithInput(
     canResize: Boolean = true,
     historyReady: Boolean = true,
     loadEarlier: (() -> Unit)? = null,
+    loadLater: (() -> Unit)? = null,
     headerMeasured: Boolean = true,
     topContentPadding: Dp = 0.dp,
     headerOverlayHeight: Dp = 0.dp,
@@ -829,10 +976,12 @@ internal fun ColumnScope.TimelineWithInput(
     unreadJumpOffline: Boolean = false,
     unreadJumpLoading: Boolean = false,
     historicalWindow: Boolean = false,
+    hideComposer: Boolean = false,
     onUnreadPositioned: (() -> Unit)? = null,
     onReadThrough: ((String?) -> Unit)? = null,
     reducedMotion: Boolean = false,
     imeInsets: WindowInsets = WindowInsets.ime.exclude(WindowInsets.systemBars),
+    readOnly: Boolean = false,
 ) {
     val scroll = rememberLazyListState()
     val scrollScope = rememberCoroutineScope()
@@ -849,27 +998,15 @@ internal fun ColumnScope.TimelineWithInput(
     LaunchedEffect(scroll) {
         snapshotFlow { scroll.isScrollInProgress }.collect { if (it) drags++ }
     }
-    var servedDrags by remember { mutableIntStateOf(0) }
-    // 最後に要求したときの行数。行数が変わらないまま Effect が再起動したとき（取得の失敗で loadEarlier が
-    // 偽から真に戻ったとき）は、利用者がもう一度スクロールするまで、同じページを要求しない。
-    var requestedAtSize by remember { mutableIntStateOf(-1) }
-    val atTop by remember { derivedStateOf { scroll.firstVisibleItemIndex == 0 } }
-    val requestEarlier by rememberUpdatedState(loadEarlier)
-    // 先頭に来たら、古い 1 ページを取る。末尾へ初期位置を合わせる前に呼ぶと、開いた直後に全履歴を読んでしまう。
-    // チャンネルは、ページが増える（行数が変わる）か、新しくドラッグしたときだけ要求する。成功すると行数が増え、
-    // まだ先頭にいれば続けて取る。失敗では行数が変わらないので、ドラッグを待つ。
-    // スレッドは、親が先頭に残るので、ページが増えても先頭のまま。スクロール 1 回につき 1 ページだけ取る。
-    LaunchedEffect(atTop, positioned, drags, loadEarlier != null, entries.size.takeIf { allowThreads }) {
-        if (!atTop || requestEarlier == null) return@LaunchedEffect
-        val newDrag = drags > servedDrags
-        if (allowThreads) {
-            if (!positioned || !(newDrag || entries.size != requestedAtSize)) return@LaunchedEffect
-            requestedAtSize = entries.size
-        } else if (!newDrag) return@LaunchedEffect
-        servedDrags = drags
-        requestEarlier?.invoke()
-    }
     var openedTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    val readyToPage = positioned && (focusRequest == null || openedTarget == focusRequest)
+    val atTop by remember(historicalWindow) {
+        derivedStateOf { if (historicalWindow) !scroll.canScrollBackward else scroll.firstVisibleItemIndex == 0 }
+    }
+    val atEnd by remember { derivedStateOf { !scroll.canScrollForward } }
+    TimelinePageTrigger(atTop, readyToPage, drags, entries.firstOrNull()?.entryKey, loadEarlier,
+        requireGesture = !allowThreads && !historicalWindow)
+    TimelinePageTrigger(atEnd, readyToPage, drags, entries.lastOrNull()?.entryKey, loadLater)
     var jumpRequest by remember { mutableStateOf<String?>(null) }
     var jumpIntensity by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(jumpRequest, focusRequest, reducedMotion) {
@@ -1031,7 +1168,8 @@ internal fun ColumnScope.TimelineWithInput(
             report(null)
         }
     }
-    val canFollowEnd by rememberUpdatedState(!unreadPositionPending && !seekUnread)
+    val canFollowEnd by rememberUpdatedState(!historicalWindow && !unreadPositionPending && !seekUnread)
+    val showingHistoricalWindow by rememberUpdatedState(historicalWindow)
     val waitingWithCachedHistory by rememberUpdatedState(unreadPositionPending && showPendingHistory)
     FollowHistoryDuringIme(scroll, entries, imeInsets, input.expanded, followEnd && canFollowEnd, focusRequest,
         focusRequest != null && openedTarget != focusRequest)
@@ -1049,7 +1187,7 @@ internal fun ColumnScope.TimelineWithInput(
                     if (waitingWithCachedHistory) positioned = true
                 } else {
                     if (wasScrolling) {
-                        followEnd = !scroll.canScrollForward
+                        followEnd = !showingHistoricalWindow && !scroll.canScrollForward
                         wasScrolling = false
                     }
                     if (layout.viewportSize.height > 0 && layout.totalItemsCount > 0) {
@@ -1085,7 +1223,7 @@ internal fun ColumnScope.TimelineWithInput(
                 Timeline(entries, colors, Modifier.fillMaxSize().testTag("conversation-timeline").onGloballyPositioned {
                     val top = it.positionInRoot().y
                     viewport = top to (top + it.size.height)
-                }, dispatch, posts = posts,
+                }, dispatch, posts = posts, readOnly = readOnly,
                     swipeReply = swipeReply, allowThreads = allowThreads, scroll = scroll, topContentPadding = topContentPadding,
                     headerOverlayHeight = headerOverlayHeight, endAnchor = allowThreads,
                     focusMessage = focusMessage.takeIf { jumpRequest == focusRequest },
@@ -1111,7 +1249,7 @@ internal fun ColumnScope.TimelineWithInput(
                 }
             }
         }
-        if (historicalWindow) Spacer(Modifier.height(0.dp))
+        if (hideComposer || readOnly) Spacer(Modifier.height(0.dp))
         else Box(Modifier.onSizeChanged { if (!overlayInput) compactInputHeight = it.height }
             .then(if (input.expanded) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier)) {
             ConversationInput(input, colors, { dispatch(AndroidUiAction.TextChanged(it)) },
@@ -1251,7 +1389,7 @@ private fun Timeline(
                     val sending = entry.delivery == EntryDelivery.Sending
                     val awaitingSync = entry.delivery == EntryDelivery.AwaitingSync
                     val sentLabel = "送信済み"
-                    val showAddReaction = confirmed && !posts && entry.canReact && entry.reactions.isNotEmpty()
+                    val showAddReaction = !readOnly && confirmed && !posts && entry.canReact && entry.reactions.isNotEmpty()
                     entry.dateDivider?.let { ConversationDivider(it, colors) }
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
@@ -1285,7 +1423,7 @@ private fun Timeline(
                     ) {
                         entry.divider?.let { EncryptionDivider(it, colors) }
                         entry.repostedBy?.let { RepostAttribution(it, entry.reposterAvatar, colors) }
-                        val openProfile = entry.postAuthor.takeIf { posts }?.let { author ->
+                        val openProfile = entry.postAuthor.takeIf { posts && !readOnly }?.let { author ->
                             { dispatch(AndroidUiAction.OpenProfile(author)) }
                         }
                         Row(
@@ -1299,10 +1437,14 @@ private fun Timeline(
                                     drawIntoCanvas { canvas -> canvas.withSaveLayer(bounds, paint) { drawContent() } }
                                 }
                             },
-                            horizontalArrangement = Arrangement.spacedBy(if (openProfile == null) 12.dp else 0.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (entry.postAuthor != null && posts) 0.dp else 12.dp),
                         ) {
                             if (continuesGroup) Spacer(Modifier.width(AndroidControlSize.timelineAvatar))
-                            else TimelineAvatar(entry.author, entry.avatar, colors, openProfile = openProfile)
+                            else if (readOnly && posts && entry.postAuthor != null) {
+                                Box(Modifier.size(AndroidControlSize.target), contentAlignment = Alignment.TopStart) {
+                                    TimelineAvatar(entry.author, entry.avatar, colors)
+                                }
+                            } else TimelineAvatar(entry.author, entry.avatar, colors, openProfile = openProfile)
                             Column(Modifier.weight(1f)) {
                                 if (posts && entry.postHeader != null) {
                                     PostHeader(entry.author, entry.postHeader, colors, openProfile)
@@ -1337,18 +1479,19 @@ private fun Timeline(
                                 EntryBlocks(entry.richContent.blocks, colors, entryTextSize, entry.emoji)
                                 entry.attachments.forEach { (id, name) ->
                                     TimelineAttachmentRow(
-                                        name, colors, confirmed,
+                                        name, colors, confirmed && !readOnly,
                                         preview = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.AttachmentPreview, id)) },
                                         download = { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Attachment, id)) },
                                     )
                                 }
-                                if (readOnly && entry.media.isNotEmpty()) {
-                                    CachedPostMedia(entry.media, colors)
+                                if (readOnly) {
+                                    TimelineMediaGroup(entry.media, colors, apub = posts, open = null)
                                 } else TimelineMediaGroup(entry.media, colors, apub = posts) { media ->
                                     if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, media.key))
                                 }
                                 entry.quote?.let { quote ->
                                     TimelineQuoteCard(quote, colors,
+                                        readOnly = readOnly,
                                         open = { if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote)) },
                                         openProfile = quote.postAuthor.takeIf { posts }?.let { author ->
                                             { dispatch(AndroidUiAction.OpenProfile(author)) }
@@ -1368,9 +1511,9 @@ private fun Timeline(
                                     dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
                                 }
                                 if (entry.reactions.isNotEmpty()) {
-                                    TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch)
+                                    TimelineReactions(entry, colors, showAdd = showAddReaction, dispatch = dispatch, enabled = !readOnly)
                                 }
-                                if (posts && !readOnly) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id })
+                                if (posts) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id }, enabled = !readOnly)
                                 entry.operationStatus.forEach { (operation, status) ->
                                     val name = when (operation) {
                                         EntryOperation.React -> "リアクション"
@@ -1479,6 +1622,7 @@ private fun PostActions(
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
     onMore: () -> Unit,
+    enabled: Boolean = true,
 ) {
     var choosingRenote by remember(entry.id) { mutableStateOf(false) }
     if (choosingRenote) {
@@ -1487,24 +1631,47 @@ private fun PostActions(
             dispatch(AndroidUiAction.ActOnEntry(entry, operation))
         }
     }
-    val actionWidth = Modifier.width(AndroidControlSize.postToolbarHeight)
-    Row(
-        Modifier.fillMaxWidth().height(AndroidControlSize.postToolbarHeight),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        UiIconButton(UiIcon.Reply, "返信", colors.secondary,
-            { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = entry.delivery == null && entry.postHeader?.audience != null,
-            iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
-        UiIconButton(UiIcon.Repost, if (entry.reposted) "リノートを取り消す" else "リノート",
-            if (entry.reposted) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),
-            { if (entry.canQuoteRenote) choosingRenote = true else dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Repost)) },
-            enabled = entry.canRepost && entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending, iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
-        UiIconButton(UiIcon.AddReaction, "リアクションを追加",
-            colors.secondary.copy(alpha = if (entry.canReact) 1f else .38f),
-            { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React)) },
-            enabled = entry.canReact && entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending, iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
-        UiIconButton(UiIcon.More, "その他の投稿操作", colors.secondary, onMore, enabled = entry.delivery == null,
-            iconSize = AndroidControlSize.postToolbarIcon, modifier = actionWidth)
+    Layout(
+        modifier = Modifier.fillMaxWidth().height(AndroidControlSize.postToolbarHeight),
+        content = {
+            UiIconButton(UiIcon.Reply, "返信", colors.secondary,
+                { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = enabled && entry.delivery == null && entry.postHeader?.audience != null,
+                iconSize = AndroidControlSize.postToolbarIcon)
+            UiIconButton(UiIcon.Repost, if (entry.reposted) "リノートを取り消す" else "リノート",
+                if (entry.reposted) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),
+                { if (entry.canQuoteRenote) choosingRenote = true else dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Repost)) },
+                enabled = enabled && entry.canRepost && entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending,
+                iconSize = AndroidControlSize.postToolbarIcon,
+                count = entry.repostCount)
+            UiIconButton(UiIcon.AddReaction, "リアクションを追加",
+                colors.secondary.copy(alpha = if (entry.canReact) 1f else .38f),
+                { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React)) },
+                enabled = enabled && entry.canReact && entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending,
+                iconSize = AndroidControlSize.postToolbarIcon,
+                count = entry.reactionCount)
+            UiIconButton(UiIcon.More, "その他の投稿操作", colors.secondary, onMore, enabled = enabled && entry.delivery == null,
+                iconSize = AndroidControlSize.postToolbarIcon)
+        },
+    ) { buttons, constraints ->
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val edgeWidth = AndroidControlSize.postToolbarHeight.roundToPx().coerceAtMost(width / 4)
+        val spacing = (width - edgeWidth).toFloat() / buttons.lastIndex
+        val placeables = buttons.mapIndexed { index, button ->
+            val hasCount = when (index) {
+                1 -> entry.repostCount != null
+                2 -> entry.reactionCount != null
+                else -> false
+            }
+            val buttonWidth = if (hasCount) spacing.toInt() else edgeWidth
+            button.measure(Constraints.fixed(buttonWidth, height))
+        }
+        layout(width, height) {
+            placeables.forEachIndexed { index, button ->
+                val center = edgeWidth / 2f + spacing * index
+                button.placeRelative((center - button.width / 2f).roundToInt(), 0)
+            }
+        }
     }
 }
 

@@ -60,6 +60,7 @@ export function SearchResultRow({
           channelName: item.channel_name,
           members,
           users: [...users.values()],
+          embeddedUsers: item.author ? [item.author] : [],
           currentUserId,
           locale,
         }),

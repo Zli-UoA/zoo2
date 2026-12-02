@@ -1,4 +1,4 @@
-/** Remove private data left on devices by the retired Compose Web client. */
+/** Remove private data left by the retired Compose Web client. */
 export function clearLegacyFrontendStorage(userId: string | null): void {
   if (!userId) return;
   const prefix = `zoo-compose:${userId}:`;
