@@ -300,10 +300,7 @@ async fn unlike(
                 && let Some(key) = emoji::channel_reaction_key(image_id, reaction)
             {
                 let registered = emoji::workspace_options(&mut tx).await?;
-                if registered
-                    .iter()
-                    .any(|e| workspace_reaction_matches(e, image_id, reaction))
-                {
+                if registered.iter().any(|e| e["image_id"] == image_id) {
                     // Home groups by image even across multiple registered
                     // names and older remote keys. Delete the stored keys.
                     let mut keys =

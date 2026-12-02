@@ -3291,6 +3291,58 @@ async fn channel_linked_posts_share_local_and_remote_reactions() -> anyhow::Resu
     );
     let canonical_count = value(&mut f.db, "SELECT to_json(count(*))::text FROM message_reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3", &[id,&f.user,&format!(":{name}:")]).await?;
     assert_eq!(canonical_count, 0);
+
+    let mut custom = peer_activity(&f, "Like", json!(object));
+    custom["_misskey_reaction"] = json!(":remote_cat:");
+    custom["tag"] = json!([{"type":"Emoji","name":":remote_cat:","icon":{"url":"https://cdn.remote.example/cat.png"}}]);
+    assert_eq!(receive_peer(&f, &custom).await?, StatusCode::ACCEPTED);
+    let canonical_code = format!(":{name}:");
+    assert_eq!(
+        request(
+            &f.app,
+            "POST",
+            Some(&f.user),
+            route,
+            Some(selection.clone())
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let count_for_canonical = "SELECT to_json(count(*))::text FROM message_reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3";
+    assert_eq!(
+        value(
+            &mut f.db,
+            count_for_canonical,
+            &[id, &f.user, &canonical_code]
+        )
+        .await?,
+        1
+    );
+    let undo = peer_activity(&f, "Undo", custom);
+    assert_eq!(receive_peer(&f, &undo).await?, StatusCode::ACCEPTED);
+    assert_eq!(
+        request(
+            &f.app,
+            "DELETE",
+            Some(&f.user),
+            route,
+            Some(selection.clone())
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        value(
+            &mut f.db,
+            count_for_canonical,
+            &[id, &f.user, &canonical_code]
+        )
+        .await?,
+        0
+    );
+
     let variant = format!("variant_cat_{suffix}");
     toasty::sql::statement("INSERT INTO workspace_emojis(name,url,created_by) VALUES($1,$2,$3)")
         .bind(variant.as_str())
@@ -3313,7 +3365,6 @@ async fn channel_linked_posts_share_local_and_remote_reactions() -> anyhow::Resu
         .0,
         StatusCode::OK
     );
-    let canonical_code = format!(":{name}:");
     let (_, home) = request(
         &f.app,
         "GET",
