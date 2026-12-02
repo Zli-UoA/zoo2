@@ -12,9 +12,16 @@ import {
   type ChannelReadState,
 } from "../../hooks/useUnread";
 import { useActiveChannels, useUsers } from "../../hooks/useRealtime";
+import { getAuthSessionGeneration } from "../../lib/auth";
 import { apiPath } from "../../lib/api/path";
 import { createConfiguredApiClient } from "../../lib/api/client";
 import { useCollections } from "../../lib/electric/collections-context";
+import {
+  getReadPositionsGeneration,
+  readPositionsNamespace,
+  saveReadPosition,
+} from "../../lib/offline/readPositions";
+import { parseUtcTimestamp } from "../../lib/timestamps";
 import { useLocale } from "../i18n/LocaleProvider";
 import { ScreenHeader } from "../layout/PaneHeader";
 import { Button } from "../ui/button";
@@ -175,11 +182,25 @@ export function CatchUpScreen() {
     }
     setIsWriting(true);
     setWriteError(false);
+    const cacheGeneration = getReadPositionsGeneration();
+    const authGeneration = getAuthSessionGeneration();
     try {
       const saved = await client.post<ChannelReadState>(
         apiPath`/api/channels/${current.channel_id}/read-state`,
         { message_id: messageId },
       );
+      if (
+        currentUserId &&
+        saved.data.last_read_at &&
+        cacheGeneration === getReadPositionsGeneration() &&
+        authGeneration === getAuthSessionGeneration()
+      ) {
+        saveReadPosition(
+          readPositionsNamespace(config, currentUserId),
+          current.channel_id,
+          parseUtcTimestamp(saved.data.last_read_at).getTime(),
+        );
+      }
       applyRead(saved.data);
       window.dispatchEvent(new Event(READ_STATE_CHANGED));
       setReadCount((value) => value + 1);

@@ -10,10 +10,14 @@ import { firstUnreadMessage, useMessageReadState } from "./useMessageReadState";
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock("../../../lib/api/client", () => ({ createConfiguredApiClient: () => api }));
-vi.mock("../../../lib/electric/collections", () => ({ getCollections: () => ({ config: {} }) }));
+vi.mock("../../../lib/electric/collections", () => {
+  const bundle = { config: {} };
+  return { getCollections: () => bundle };
+});
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }));
 beforeEach(() => {
+  localStorage.clear();
   api.get.mockReset();
   api.post.mockReset();
 });
@@ -59,7 +63,9 @@ it("saves to the server, retains the visit boundary, and ignores hidden tabs", a
     await act(async () => root.render(createElement(Test, { pending: true })));
     state.markRead();
     expect(api.post).not.toHaveBeenCalled();
-    expect(api.get).toHaveBeenCalledWith("/api/channels/channel/read-state");
+    expect(api.get).toHaveBeenCalledWith("/api/channels/channel/read-state", {
+      signal: expect.any(AbortSignal),
+    });
     await act(async () => root.render(createElement(Test)));
     expect(state.firstUnreadId).toBe("3");
     visibility.mockReturnValue("hidden");
@@ -74,6 +80,7 @@ it("saves to the server, retains the visit boundary, and ignores hidden tabs", a
     api.get.mockResolvedValue(cursor("3"));
     await act(async () => root.render(createElement(Test, { key: "another-browser" })));
     expect(state.firstUnreadId).toBeNull();
+    expect(api.get).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
     vi.restoreAllMocks();
