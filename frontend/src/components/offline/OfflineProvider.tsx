@@ -37,6 +37,7 @@ import {
   removeOfflineDatabase,
   retryPendingOfflineDeletion,
 } from "../../lib/offline/persistence";
+import { markStartup } from "../../lib/pwa/startup-marks";
 import { prepareOfflineWorker, reloadIfShellUpdated } from "../../lib/pwa/worker-registration";
 import { clearLegacyFrontendStorage } from "../../lib/offline/legacy-storage";
 import { startAssetCaching } from "../../lib/pwa/cache-assets";
@@ -44,7 +45,8 @@ import { Button } from "../ui/button";
 import { ShellSkeleton } from "../layout/ShellSkeleton";
 
 interface ReadyState {
-  key: string;
+  config: AppConfig;
+  namespace: string;
   bundle: CollectionsBundle | null;
   persistenceStatus: OfflinePersistenceStatus;
   persistenceError: string | null;
@@ -68,10 +70,12 @@ export function OfflineProvider({
   children,
   collectionFactory = getCollections,
   renderStatus,
+  loadingFallback = <ShellSkeleton />,
 }: {
   config: AppConfig;
   children: ReactNode;
   collectionFactory?: typeof getCollections | null;
+  loadingFallback?: ReactNode;
   renderStatus?: (phase: "loading" | "error", retry: () => void) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -89,15 +93,17 @@ export function OfflineProvider({
   );
   // オフラインのキャッシュ表示は /me の完了に依存させない。
   const waitingForUser = Boolean(config.oidc && isOnline && currentUserLoading);
-  const userUnavailable = Boolean(config.oidc && isOnline && !currentUserLoading && !currentUserId);
   const [retryToken, setRetryToken] = useState(0);
   const [ready, setReady] = useState<ReadyState | null>(null);
   const preparingWorker = useRef<Promise<void> | null>(null);
+  const pendingDeletion = useRef<Promise<void> | null>(null);
   const startupShellCheck = useRef<Promise<boolean> | null>(null);
 
   // 静的アセットの準備はユーザー確認と並行する。DBを開く前には完了を待つ。
   useEffect(() => {
-    preparingWorker.current = prepareOfflineWorker().catch(() => {});
+    preparingWorker.current = prepareOfflineWorker()
+      .catch(() => {})
+      .then(() => markStartup("swReady"));
   }, [retryToken]);
 
   useEffect(() => {
@@ -124,33 +130,46 @@ export function OfflineProvider({
     }
   }, [currentUserId]);
 
-  // オンラインで本人を確認できない場合は、前ユーザーのキャッシュを開かない。
-  const namespace =
-    config.oidc && isOnline && !currentUserId
-      ? "anonymous"
-      : resolveOfflineNamespace({ devUserId: config.devUserId, currentUserId });
-  const key = `${namespace}:${retryToken}`;
+  const namespace = resolveOfflineNamespace({ devUserId: config.devUserId, currentUserId });
+  // OIDC はオンラインなら本人の確認を必須にし、オフラインでも匿名のデータは開かない。
+  const userUnavailable = Boolean(
+    config.oidc && !waitingForUser && (isOnline ? !currentUserId : namespace === "anonymous"),
+  );
+  const canUseCollections = !waitingForUser && !userUnavailable;
+  const active =
+    canUseCollections && ready?.config === config && ready.namespace === namespace ? ready : null;
 
   useEffect(() => {
-    enableFeedCache(namespace);
-  }, [namespace]);
+    if (canUseCollections) enableFeedCache(namespace);
+  }, [canUseCollections, namespace]);
 
   useEffect(() => {
     let cancelled = false;
-    setReady(null);
-    // Do not mount an anonymous shell that will discard open forms when /me resolves.
-    if (waitingForUser || userUnavailable) return;
+    // 同じユーザーの保存再試行中は、入力を含むデータ画面をマウントしたままにする。
+    setReady((previous) =>
+      canUseCollections && previous?.config === config && previous.namespace === namespace
+        ? previous
+        : null,
+    );
+    if (!canUseCollections) return;
+
     void (async () => {
       let persistence = null;
       let persistenceStatus: OfflinePersistenceStatus = "unavailable";
       let persistenceError: string | null = null;
-      await retryPendingOfflineDeletion();
+      pendingDeletion.current ??= retryPendingOfflineDeletion().finally(() => {
+        pendingDeletion.current = null;
+      });
+      await pendingDeletion.current;
       // The Worker response may still be cached with the previous deployment's CSP.
-      // Upgrade the controlling SW before the first SQLite open, not after rendering the shell.
+      // The static shell can render while this runs. SQLite still needs the updated SW.
       await preparingWorker.current;
       if (cancelled) return;
       // Check once per startup; a later retry/user change must not reload an active form.
-      startupShellCheck.current ??= reloadIfShellUpdated();
+      startupShellCheck.current ??= reloadIfShellUpdated().then((reloading) => {
+        markStartup("shellCheck");
+        return reloading;
+      });
       if ((await startupShellCheck.current) || cancelled) return;
       try {
         const handle = await openOfflinePersistence(namespace);
@@ -163,15 +182,17 @@ export function OfflineProvider({
         persistenceStatus =
           error instanceof OfflinePersistenceUnavailableError ? "unavailable" : "error";
       }
+      markStartup("dbOpen");
       const bundle = collectionFactory?.(config, { persistence, namespace }) ?? null;
       if (!cancelled) {
-        setReady({ key, bundle, persistenceStatus, persistenceError });
+        markStartup("collectionsReady");
+        setReady({ config, namespace, bundle, persistenceStatus, persistenceError });
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [config, namespace, retryToken, key, waitingForUser, userUnavailable, collectionFactory]);
+  }, [canUseCollections, collectionFactory, config, namespace, retryToken]);
 
   const retryPersistence = useCallback(() => setRetryToken((token) => token + 1), []);
   const clearUserData = useCallback(async () => {
@@ -190,13 +211,13 @@ export function OfflineProvider({
   const value = useMemo<OfflineContextValue>(
     () => ({
       isOnline,
-      persistenceStatus: ready?.persistenceStatus ?? "loading",
-      persistenceError: ready?.persistenceError ?? null,
+      persistenceStatus: active?.persistenceStatus ?? "loading",
+      persistenceError: active?.persistenceError ?? null,
       namespace,
       retryPersistence,
       clearUserData,
     }),
-    [clearUserData, isOnline, namespace, ready, retryPersistence],
+    [active, clearUserData, isOnline, namespace, retryPersistence],
   );
 
   if (userUnavailable) {
@@ -212,14 +233,14 @@ export function OfflineProvider({
     );
   }
 
-  if (waitingForUser || !ready || ready.key !== key) {
-    return renderStatus?.("loading", retryPersistence) ?? <ShellSkeleton />;
+  if (!active) {
+    return renderStatus?.("loading", retryPersistence) ?? loadingFallback;
   }
 
   return (
-    <OfflineContext.Provider value={value}>
-      {ready.bundle ? (
-        <CollectionsProvider value={ready.bundle}>{children}</CollectionsProvider>
+    <OfflineContext.Provider key={namespace} value={value}>
+      {active.bundle ? (
+        <CollectionsProvider value={active.bundle}>{children}</CollectionsProvider>
       ) : (
         children
       )}

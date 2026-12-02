@@ -1,4 +1,4 @@
-import { ShellSkeleton } from "./ShellSkeleton";
+import { StartupShell } from "./StartupShell";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { OnboardingProvider } from "./OnboardingTour";
 import "./navigation";
@@ -262,7 +262,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (channelId) lastChannel.current = channelId;
   }, [channelId]);
   const { currentUserId, isLoading } = useCurrentUser();
-  if (isLoading && currentUserId === null) return <ShellSkeleton />;
+  if (isLoading && currentUserId === null) return <StartupShell />;
   return (
     <OnboardingProvider
       key={currentUserId ?? "anonymous"}
