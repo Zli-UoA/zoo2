@@ -87,6 +87,19 @@ class EmojiPickerSearchSampleTest {
     }
 
     @Test
+    fun kitchenHistoryResolvesServerSpellingAndShowsEachCombinationOnce() {
+        val heart = EmojiChoice("kitchen:1f600_2764", "😀❤️", "smile heart")
+        val server = "kitchen:1f600_2764-fe0f"
+        ui.setContent {
+            EmojiPicker("絵文字", AndroidColors(false), unicode = emptyList(), custom = emptyList(),
+                recent = listOf(server, heart.value), recentKitchen = mapOf(server to heart, heart.value to heart),
+                loadKitchen = { null }, loadImage = { null }, dismiss = {}, select = {})
+        }
+        ui.onNodeWithText("最近使った絵文字").assertIsDisplayed()
+        ui.onAllNodesWithContentDescription("smile heart").assertCountEquals(1)
+    }
+
+    @Test
     fun unicodeSearchKeepsCategoryOrderAndRanksNameMatchesFirst() {
         val faces = "スマイリーと感情"
         val animals = "動物と自然"
