@@ -1085,25 +1085,25 @@ internal fun ConnectedScreens(
     }
     if (startupActions != null) {
         LaunchedEffect(state) {
-            while (startupActions.isNotEmpty()) {
-                when (val next = startupActions.first()) {
-                    is StartupAction.Screen -> {
-                        snapshotFlow { !openingConversation || platform.navigationRevision != next.revision }.first { it }
-                        startupActions.removeAt(0)
-                        if (platform.navigationRevision == next.revision) {
-                            currentDispatch(next.action)
-                            withFrameNanos { }
-                        }
-                    }
-                    is StartupAction.Send -> {
-                        state.replaySend(next)
-                        startupActions.removeAt(0)
-                    }
-                    is StartupAction.Reaction -> {
-                        state.replayReaction(next)
-                        startupActions.removeAt(0)
+            val queued = startupActions.toList()
+            // Screen navigation can wait for a conversation without holding up writes.
+            launch {
+                for (next in queued.filterIsInstance<StartupAction.Screen>()) {
+                    snapshotFlow { !openingConversation || platform.navigationRevision != next.revision }.first { it }
+                    startupActions.remove(next)
+                    if (platform.navigationRevision == next.revision) {
+                        currentDispatch(next.action)
+                        withFrameNanos { }
                     }
                 }
+            }
+            for (next in queued) {
+                when (next) {
+                    is StartupAction.Screen -> continue
+                    is StartupAction.Send -> state.replaySend(next)
+                    is StartupAction.Reaction -> state.replayReaction(next)
+                }
+                startupActions.remove(next)
             }
         }
     }

@@ -271,7 +271,7 @@ class MainActivity : ComponentActivity() {
         var startupSearchText by remember(startupAccount) { mutableStateOf("") }
         var startupSearchType by remember(startupAccount) { mutableStateOf(GlobalSearchType.All) }
         val startupSearchRoute by rememberUpdatedState(
-            if (startupSearchText.isNotEmpty() || startupSearchType != GlobalSearchType.All)
+            if (startupSearchText.isNotBlank() || startupSearchType != GlobalSearchType.All)
                 globalSearchPath(startupSearchText.trim(), startupSearchType)
             else null,
         )
@@ -335,7 +335,7 @@ class MainActivity : ComponentActivity() {
             val account = startupAccount
             val bitmaps = restoredImages
             val readHome = launch {
-                if (account == null || savedHomeDisplay != null) return@launch
+                if (account == null || savedHomeDisplay?.home != null) return@launch
                 val cached = withContext(Dispatchers.IO) { readSavedHomeDisplay(this@MainActivity, account) }
                 if (startupAccount == account) savedHomeDisplay = cached
             }
