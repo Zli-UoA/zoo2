@@ -13,7 +13,8 @@ private struct ThreadScrollLayout: Equatable {
 private final class MessageViewport {
     @ObservationIgnored var bounds = CGRect.zero
     @ObservationIgnored var frames: [String: CGRect] = [:]
-    var visibleIDs: Set<String> = []
+    @ObservationIgnored var visibleIDs: Set<String> = []
+    var readableIDs: Set<String> = []
     @ObservationIgnored var pendingRevision: Int?
     @ObservationIgnored var pendingAnchor: (id: String, point: UnitPoint)?
 
@@ -26,6 +27,12 @@ private final class MessageViewport {
         }
         return nil
     }
+}
+
+func isMessageContentVisible(size: CGSize, viewport: CGRect?) -> Bool {
+    guard let viewport, size.width > 0, size.height > 1, viewport.height > 1 else { return false }
+    let visible = CGRect(origin: .zero, size: size).intersection(viewport)
+    return !visible.isEmpty && visible.height >= min(size.height, viewport.height) - 1
 }
 
 private enum MessageTimelineItem: Identifiable {
@@ -69,6 +76,7 @@ struct MessageList: View {
     @State private var preservesFocusedPosition = false
     @State private var userScrolling = false
     @State private var viewport = MessageViewport()
+    @State private var noticeReader = ViewedNoticeReader()
     @State private var targetHighlight: MessageTargetHighlight?
     @State private var hasAppeared = false
 
@@ -120,7 +128,7 @@ struct MessageList: View {
               !store.showingCachedMessages, store.focusedMessageID == nil,
               workspace.presentedSheet == nil, !workspace.calls.showingCall,
               !workspace.showingFiles, !workspace.showingPhotos else { return [] }
-        let readable = viewport.visibleIDs.filter { id in
+        let readable = viewport.readableIDs.filter { id in
             guard let message = store.message(id: id) else { return false }
             return message.hasReadableNotificationContent
         }
@@ -428,14 +436,8 @@ struct MessageList: View {
             }
             readStateLoaded = true
         }
-        .task(id: visibleNoticeIDs) {
-            let ids = visibleNoticeIDs
-            guard !ids.isEmpty else { return }
-            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
-            guard ids == visibleNoticeIDs else { return }
-            // 表示を確認した後の書き込みは、スクロールや画面遷移で中断しない。
-            Task { await workspace.inbox.markRead(ids: ids) }
-        }
+        .onChange(of: visibleNoticeIDs, initial: true) { _, ids in noticeReader.display(ids, in: workspace.inbox) }
+        .onDisappear { noticeReader.display([], in: workspace.inbox) }
         .task(id: readID) {
             guard let candidate = readID else { return }
             // 初期位置決めやスクロールの途中を既読にせず、最新の投稿が見え続けた場合に確定する。
@@ -556,6 +558,13 @@ struct MessageList: View {
                             }
                         }
                 }
+                .onGeometryChange(for: Bool.self) { geometry in
+                    isMessageContentVisible(size: geometry.size, viewport: geometry.bounds(of: .scrollView(axis: .vertical)))
+                } action: { visible in
+                    if visible { viewport.readableIDs.insert(message.id) }
+                    else { viewport.readableIDs.remove(message.id) }
+                }
+                .onDisappear { viewport.readableIDs.remove(message.id) }
                 // スタンプの押下を本文の長押し判定から外し、メッセージ全体を暗くしない。
                 ReactionChips(store: store, workspace: workspace, message: message)
                 if parentID == nil {

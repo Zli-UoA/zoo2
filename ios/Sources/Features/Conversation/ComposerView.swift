@@ -124,7 +124,7 @@ struct ComposerView: View {
             }
         }
         .onChange(of: draft.wrappedValue) { _, _ in mfmSelectedIndex = 0; dismissedMfmText = nil }
-        .preference(key: ConversationOverlayPresented.self, value: showingEmoji)
+        .transformPreference(ConversationOverlayPresented.self) { $0 = $0 || showingEmoji }
         .onChange(of: selectedRange.map { draft.wrappedValue[..<$0.lowerBound].utf16.count }) { _, _ in
             mfmSelectedIndex = 0; dismissedMfmText = nil
         }
@@ -252,6 +252,7 @@ struct ComposerView: View {
                 .frame(height: height).glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
                 .padding(.horizontal, 12).offset(y: -height - 6)
                 .accessibilityIdentifier("mention-suggestions")
+                .preference(key: ConversationOverlayPresented.self, value: true)
             }
         }
     }
@@ -310,6 +311,7 @@ struct ComposerView: View {
                 .padding(.horizontal, 12).offset(y: -height - headerHeight - 7)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("MFMの候補").accessibilityIdentifier("mfm-suggestions")
+                .preference(key: ConversationOverlayPresented.self, value: true)
             }
         }
     }

@@ -6,8 +6,8 @@ import Testing
 @MainActor
 @Suite("アプリ内通知", .timeLimit(.minutes(1)))
 struct InboxTests {
-    @Test("会話で表示した投稿の通知だけをまとめて既読にし、保存失敗時は件数を保つ")
-    func viewedMessagesUpdateBadges() async throws {
+    @Test("表示した投稿の既読保存に失敗したら、まだ見えているときだけ再試行する", arguments: [true, false])
+    func viewedMessagesUpdateBadges(stillVisible: Bool) async throws {
         let harness = try ChatHarness()
         defer { harness.close() }
         let writes = Mutex([Set<String>]())
@@ -43,12 +43,89 @@ struct InboxTests {
         let visible: Set<String> = ["m1", "m2"]
         let selected = inbox.unreadNoticeIDs(channelID: "c", visibleMessages: visible)
         #expect(selected == ["n1", "n2"])
-        await inbox.markRead(ids: selected)
-        #expect(inbox.unreadCount == 5 && inbox.iconBadgeCount == 5)
-        await inbox.markRead(ids: selected)
-        #expect(inbox.unreadCount == 3 && inbox.iconBadgeCount == 3)
-        await inbox.markRead(ids: inbox.unreadNoticeIDs(channelID: "c", visibleMessages: visible))
-        #expect(writes.withLock { $0 } == [selected, selected])
+        var attempts = 0
+        await inbox.markViewedNotices(selected) {
+            attempts += 1
+            #expect(inbox.unreadCount == 5 && inbox.iconBadgeCount == 5)
+            return attempts == 1 || stillVisible ? inbox.unreadNoticeIDs(channelID: "c", visibleMessages: visible) : []
+        }
+        #expect(attempts == 2)
+        let expectedCount = stillVisible ? 3 : 5
+        #expect(inbox.unreadCount == expectedCount && inbox.iconBadgeCount == expectedCount)
+        #expect(inbox.unreadNoticeIDs(channelID: "c", visibleMessages: visible) == (stillVisible ? [] : selected))
+        #expect(writes.withLock { $0 } == (stillVisible ? [selected, selected] : [selected]))
+    }
+
+    @Test("同じ通知は保存結果を共有し、別の通知は待たずに既読にする", arguments: [403, 503])
+    func concurrentReadSharesFailure(status: Int) async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let started = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish(); release.continuation.finish() }
+        let writes = Mutex(0)
+        let firstFinished = Mutex(false)
+        harness.stub { request in
+            switch request.url?.path {
+            case "/api/shapes/notifications":
+                let rows = ["n", "other"].map { id in
+                    ["key": id, "headers": ["operation": "insert"],
+                     "value": ["id": id, "user_id": "u", "actor_id": "a", "channel_id": "c", "message_id": "m",
+                               "notification_type": "mention", "created_at": "2026-11-18T10:00:00Z", "is_read": false]] as [String: Any]
+                }
+                return (200, ["electric-handle": "notices", "electric-offset": "1_0", "electric-up-to-date": "true"],
+                        try JSONSerialization.data(withJSONObject: rows))
+            case "/api/notifications/read":
+                let body = try JSONDecoder().decode([String: [String]].self, from: StubProtocol.body(request))
+                if body["ids"] == ["other"] {
+                    #expect(!firstFinished.withLock { $0 })
+                    release.continuation.finish()
+                    return (200, [:], Data("{}".utf8))
+                }
+                #expect(body["ids"] == ["n"])
+                let attempt = writes.withLock { $0 += 1; return $0 }
+                if attempt == 1 {
+                    started.continuation.finish()
+                    for await _ in release.stream {}
+                    firstFinished.withLock { $0 = true }
+                    return (status, [:], Data())
+                }
+                return (200, [:], Data("{}".utf8))
+            default:
+                return (200, [:], Data(#"{"items":[],"unread_count":0,"next_cursor":null}"#.utf8))
+            }
+        }
+        let inbox = InboxStore(client: harness.client, userID: "u")
+        defer { inbox.shutdown() }
+        await inbox.refresh()
+        let entry = try #require(inbox.entries.first { $0.noticeID == "n" })
+        let list = Task { await inbox.markRead(entry) }
+        for await _ in started.stream {}
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            release.continuation.finish()
+        }
+        defer { timeout.cancel() }
+        let reader = ViewedNoticeReader()
+        let reading = try #require(reader.display(["n", "other"], in: inbox))
+        await reading.value
+        await list.value
+        let visible = inbox.unreadNoticeIDs(channelID: "c", visibleMessages: ["m"])
+        #expect(reader.display(visible, in: inbox) == nil)
+        #expect(writes.withLock { $0 } == (status == 503 ? 2 : 1))
+        #expect(inbox.unreadCount == (status == 503 ? 0 : 1))
+    }
+
+    @Test("画面に収まる本文は全体、長い本文は画面の高さまで見えたときに既読にする")
+    func messageVisibility() {
+        func visible(height: CGFloat, top: CGFloat) -> Bool {
+            isMessageContentVisible(size: CGSize(width: 100, height: height),
+                                    viewport: CGRect(x: 0, y: top, width: 200, height: 500))
+        }
+        #expect(!visible(height: 40, top: -495))
+        #expect(!visible(height: 40, top: 10))
+        #expect(visible(height: 40, top: -400))
+        #expect(!visible(height: 900, top: -440))
+        #expect(visible(height: 900, top: 80))
     }
 
     @Test("端末へのバッジ反映中に件数が変わったら、最後の件数を反映する")

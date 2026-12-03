@@ -1,6 +1,33 @@
 import Foundation
 import Observation
 
+@MainActor
+final class ViewedNoticeReader {
+    private var visits: [UUID: (ids: Set<String>, task: Task<Void, Never>)] = [:]
+
+    @discardableResult
+    func display(_ ids: Set<String>, in inbox: InboxStore) -> Task<Void, Never>? {
+        var added = ids
+        for (key, visit) in visits {
+            let visible = visit.ids.intersection(ids)
+            if visible.isEmpty {
+                visits.removeValue(forKey: key)?.task.cancel()
+            } else {
+                visits[key]?.ids = visible
+                added.subtract(visible)
+            }
+        }
+        // 表示を続けている通知は、隣の通知の既読や新着で待機・再試行を始め直さない。
+        guard !added.isEmpty else { return nil }
+        let key = UUID()
+        let task = Task { [weak self] in
+            await inbox.markViewedNotices(added) { self?.visits[key]?.ids ?? [] }
+        }
+        visits[key] = (added, task)
+        return task
+    }
+}
+
 @Observable @MainActor
 final class InboxStore {
     private let client: any InboxClient
@@ -46,7 +73,8 @@ final class InboxStore {
     @ObservationIgnored private var reconcilingReadIDs = false
     @ObservationIgnored private var readRevision = 0
     @ObservationIgnored private var readChannelIDs: Set<String> = []
-    @ObservationIgnored private var pendingReads: Set<String> = []
+    private typealias ReadRequest = (ids: Set<String>, task: Task<Set<String>, Never>)
+    @ObservationIgnored private var pendingReads: [UUID: ReadRequest] = [:]
     private(set) var markingAll = false
     private(set) var refreshRevision = UUID()
     @ObservationIgnored private var responding: Set<String> = []
@@ -364,30 +392,74 @@ final class InboxStore {
     func markRead(_ entry: InboxEntry) async {
         guard active, !markingAll, let current = entries.first(where: { $0.id == entry.id }) else { return }
         // 表示された時点の集合だけを対象にし、画面外で同じ投稿に追加された反応を巻き込まない。
-        await markRead(ids: Set(entry.unreadIDs).intersection(current.unreadIDs))
+        _ = await saveRead(ids: Set(entry.unreadIDs).intersection(current.unreadIDs))
     }
 
-    func markRead(ids requested: Set<String>) async {
-        guard active, !markingAll else { return }
-        let ids = requested.subtracting(pendingReads)
-        guard !ids.isEmpty else { return }
-        pendingReads.formUnion(ids)
-        defer { pendingReads.subtract(ids) }
+    func markViewedNotices(_ ids: Set<String>, visibleIDs: () -> Set<String>) async {
+        var remaining = ids
+        for delay in [Duration.milliseconds(400), .seconds(1), .seconds(2), .seconds(4)] {
+            do { try await Task.sleep(for: delay) } catch { return }
+            remaining.formIntersection(visibleIDs())
+            guard !Task.isCancelled, active, !remaining.isEmpty else { return }
+            remaining = await saveRead(ids: remaining)
+            if remaining.isEmpty { return }
+        }
+    }
+
+    private func saveRead(ids requested: Set<String>) async -> Set<String> {
+        guard active, !markingAll, !requested.isEmpty else { return [] }
+        var remaining = requested
+        var writes: [ReadRequest] = []
+        // 通知一覧と会話が同じ通知を既読にするときは、先に始まった保存の結果を共有する。
+        for pending in pendingReads.values {
+            let shared = remaining.intersection(pending.ids)
+            if !shared.isEmpty {
+                writes.append((shared, pending.task))
+                remaining.subtract(shared)
+            }
+        }
+        if !remaining.isEmpty {
+            let ids = remaining
+            let key = UUID()
+            let task = Task {
+                defer { self.pendingReads[key] = nil }
+                return await self.writeRead(ids)
+            }
+            pendingReads[key] = (ids, task)
+            writes.append((ids, task))
+        }
+        var retry: Set<String> = []
+        for write in writes {
+            let failed = await write.task.value
+            retry.formUnion(write.ids.intersection(failed))
+        }
+        return retry
+    }
+
+    private func writeRead(_ ids: Set<String>) async -> Set<String> {
+        var remaining = ids
         do {
             let selected = Array(ids)
             for start in stride(from: 0, to: selected.count, by: 500) {
                 let batch = Array(selected[start..<min(start + 500, selected.count)])
                 let countRevision = countRevision
                 try await client.acknowledgeNotices(ids: batch)
-                guard active else { return }
+                guard active else { return [] }
+                remaining.subtract(batch)
                 let needsCountRefresh = countRevision != self.countRevision
                 applyRead(Set(batch), decrementCount: !needsCountRefresh)
                 if needsCountRefresh { await refreshFederation() }
             }
             actionError = nil
         } catch {
-            if active, !handleExpiry(error) { actionError = "通知を既読にできませんでした。" }
+            guard active, !handleExpiry(error) else { return [] }
+            actionError = "通知を既読にできませんでした。"
+            if case ZooError.rejected(let status, _) = error, status == 408 || status == 429 || (500...599).contains(status) {
+                return remaining
+            }
+            if isOfflineFailure(error) { return remaining }
         }
+        return []
     }
 
     func markAllRead() async {
