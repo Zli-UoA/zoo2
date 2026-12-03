@@ -273,7 +273,7 @@ try {
         html = originalHtml;
         servedWorkerName = workerName;
         failEntryPrecache = false;
-        serveUnopenedChunk = mode === "same-policy-update";
+        serveUnopenedChunk = mode === "same-policy-update" || mode === "versioned";
         console.log(`${engine.name()}: starting ${mode} CSP check`);
         const legacy = mode === "legacy";
         swSource = mode === "same-policy-update" ? previousSW : sw;
@@ -307,6 +307,15 @@ try {
               oldPolicy,
             );
             const oldCaches = await page.evaluate(() => caches.keys());
+            const oldPolicyTab = mode === "versioned" ? await context.newPage() : null;
+            if (oldPolicyTab) {
+              await oldPolicyTab.goto(origin);
+              await oldPolicyTab.waitForFunction(
+                (url) => navigator.serviceWorker.controller?.scriptURL === url,
+                oldURL,
+              );
+              serveUnopenedChunk = false;
+            }
             policy = policies[0];
             await page.reload();
             const newURL = await registerAndControl(page);
@@ -338,6 +347,26 @@ try {
                 [{ content: "保存確認" }],
                 "SQLite opens before reloading under the updated policy",
               );
+            }
+            if (oldPolicyTab) {
+              await oldPolicyTab.waitForFunction(
+                (url) => navigator.serviceWorker.controller?.scriptURL === url,
+                newURL,
+              );
+              await context.setOffline(true);
+              try {
+                assert.equal(
+                  await oldPolicyTab.evaluate(
+                    async (path) => (await import(path)).default,
+                    unopenedChunk,
+                  ),
+                  "old dialog",
+                  "The old document can import its cached page chunk offline after a CSP update",
+                );
+              } finally {
+                await context.setOffline(false);
+                await oldPolicyTab.close();
+              }
             }
             await page.reload();
             await registerAndControl(page);
@@ -448,6 +477,10 @@ try {
               await page.locator('script[type="module"]').getAttribute("src"),
               "/assets/index-reloaded.js",
             );
+            await page.waitForFunction(async () => {
+              const index = await caches.match("/index.html");
+              return index && (await index.text()).includes("index-reloaded.js");
+            });
             await context.setOffline(true);
             await page.reload();
             assert.equal(
@@ -460,17 +493,6 @@ try {
             failEntryPrecache = true;
             await page.reload();
             await registerAndControl(page);
-            const reloading = page.waitForNavigation({ waitUntil: "domcontentloaded" });
-            await page
-              .evaluate(async () => {
-                const { reloadIfShellUpdated } = await import("/assets/registration.js");
-                await reloadIfShellUpdated();
-              })
-              .catch((error) => {
-                if (!error.message.includes("Execution context was destroyed")) throw error;
-              });
-            await reloading;
-            await registerAndControl(page);
             assert.equal(
               await page.locator('script[type="module"]').getAttribute("src"),
               "/assets/index-failed.js",
@@ -481,7 +503,7 @@ try {
                 return reloadIfShellUpdated();
               }),
               false,
-              "A failed precache must not loop reloading the network document",
+              "A failed precache must leave the current network document open",
             );
             assert.match(
               await page.evaluate(async () => (await caches.match("/index.html")).text()),
@@ -495,10 +517,17 @@ try {
           });
           assert.deepEqual(rows, [{ content: "保存確認" }]);
           if (warm) {
-            const cachedPolicy = await page.evaluate(
-              async (path) => (await caches.match(path))?.headers.get("content-security-policy"),
-              `/assets/${servedWorkerName}`,
-            );
+            const cachedPolicy = await page.evaluate(async (path) => {
+              const policy = new URL(navigator.serviceWorker.controller.scriptURL).searchParams.get(
+                "v",
+              );
+              for (const cacheName of await caches.keys()) {
+                if (!cacheName.startsWith(`zoo-shell-v3-${policy}-`)) continue;
+                const response = await caches.match(path, { cacheName });
+                if (response) return response.headers.get("content-security-policy");
+              }
+              return null;
+            }, `/assets/${servedWorkerName}`);
             assert.equal(cachedPolicy, policies[0], "Cached Worker must retain the new CSP");
             await context.setOffline(true);
             await page.reload();

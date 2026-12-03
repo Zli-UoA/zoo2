@@ -482,17 +482,49 @@ void test("install marks the shell complete only after its lazy assets are saved
   }
 });
 
-void test("a partial cached build revalidates ordinary navigation before serving its HTML", async () => {
-  const cacheContext = memoryCaches([
-    ["zoo-shell-v2", `${ORIGIN}/index.html`, basicResponse("partial")],
-  ]);
-  const { handlers } = worker({
-    caches: cacheContext.api,
-    fetch: async () => basicResponse("deployed", { headers: { "content-type": "text/html" } }),
-  });
-  const response = await fetchThrough(handlers, navigation(`${ORIGIN}/channels/general`));
-  assert.equal(await response.text(), "deployed");
-});
+void test(
+  "a partial build serves current HTML before its lazy chunk finishes downloading",
+  { timeout: 1000 },
+  async () => {
+    const index = "/assets/index-current.js";
+    const lazy = "/assets/Dialog-current.js";
+    const cacheContext = memoryCaches([
+      ["zoo-shell-v2", `${ORIGIN}/index.html`, basicResponse("partial")],
+    ]);
+    let release;
+    const pending = new Promise((resolve) => {
+      release = resolve;
+    });
+    const { handlers } = worker({
+      caches: cacheContext.api,
+      fetch: async (request) => {
+        const path = new URL(requestKey(request)).pathname;
+        if (path === "/pwa-assets.json")
+          return Response.json({ entry: index, assets: [index, lazy] });
+        if (path === lazy) await pending;
+        if (path.startsWith("/assets/")) return basicResponse("code");
+        return basicResponse(`<script src="${index}"></script>deployed`, {
+          headers: { "content-type": "text/html" },
+        });
+      },
+    });
+    const background = [];
+    const cache = await cacheContext.api.open("zoo-shell-v2");
+    try {
+      const response = await fetchThrough(
+        handlers,
+        navigation(`${ORIGIN}/channels/general`),
+        background,
+      );
+      assert.match(await response.text(), /deployed/);
+      assert.equal(await (await cache.match("/index.html")).text(), "partial");
+    } finally {
+      release();
+    }
+    await Promise.all(background);
+    assert.equal((await cache.match("/index.html")).headers.get("x-zoo-shell-complete"), "1");
+  },
+);
 
 test("failed install entry assets preserve the previous shell and omit the new marker", async () => {
   const cacheContext = memoryCaches([
@@ -613,8 +645,10 @@ test("online navigation stores the static shell for later deep-link reloads", as
     fetch: async (input) =>
       basicResponse(`html:${requestKey(input)}`, { headers: { "content-type": "text/html" } }),
   });
-  const response = await fetchThrough(handlers, navigation(`${ORIGIN}/channels/123`));
+  const background = [];
+  const response = await fetchThrough(handlers, navigation(`${ORIGIN}/channels/123`), background);
   assert.match(await response.text(), /html:/);
+  await Promise.all(background);
   const shell = cacheContext.storeFor("zoo-shell-v2");
   assert.ok(shell.has(`${ORIGIN}/index.html`));
 });
@@ -696,7 +730,7 @@ for (const cache of ["no-cache", "reload"]) {
       await (await fetchThrough(handlers, request, background)).text(),
       /deployed-shell/,
     );
-    assert.equal(background.length, 0);
+    await Promise.all(background);
     offline = true;
     assert.match(await (await fetchThrough(handlers, request)).text(), /deployed-shell/);
     assert.ok(cacheContext.storeFor("zoo-shell-v2").has(`${ORIGIN}/assets/lazy-reloaded.js`));
@@ -915,6 +949,31 @@ void test("a worker request uses current CSP even while an earlier policy's shel
   assert.equal(missing.status, 404);
 });
 
+void test("a tab can import its retired chunk offline across a CSP change", async () => {
+  const asset = `${ORIGIN}/assets/Dialog-prior.js`;
+  const oldCache = "zoo-shell-v3-prior-fixture";
+  const cacheContext = memoryCaches([
+    [oldCache, `${ORIGIN}/__zoo_shell_retired__`, Response.json(["old-page"])],
+    [oldCache, asset, basicResponse("old dialog")],
+  ]);
+  await cacheContext.api.open(oldCache);
+  const { handlers } = worker({
+    caches: cacheContext.api,
+    policyVersion: "current",
+    fetch: async () => {
+      throw new TypeError("offline");
+    },
+  });
+  const request = new Request(asset);
+  const response = await fetchThrough(handlers, request, [], "old-page");
+  assert.equal(await response.text(), "old dialog");
+  const unrelated = await fetchThrough(handlers, request, [], "new-page");
+  assert.equal(unrelated.type, "error");
+  Object.defineProperty(request, "destination", { value: "worker" });
+  const workerResponse = await fetchThrough(handlers, request, [], "old-page");
+  assert.equal(workerResponse.type, "error");
+});
+
 test("APIs, auth, cross-origin requests and non-GET requests pass through", async () => {
   const { handlers } = worker();
   for (const [url, mode, method] of [
@@ -976,7 +1035,9 @@ test("the E2EE wasm is precached with the build and served offline as applicatio
       });
     },
   });
-  await fetchThrough(handlers, navigation(`${ORIGIN}/`, "reload"));
+  const background = [];
+  await fetchThrough(handlers, navigation(`${ORIGIN}/`, "reload"), background);
+  await Promise.all(background);
   assert.ok(cacheContext.storeFor("zoo-shell-v2").has(`${ORIGIN}${wasm}`));
   offline = true;
   const response = await fetchThrough(handlers, {

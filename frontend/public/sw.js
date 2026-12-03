@@ -296,31 +296,26 @@ async function precacheShell() {
   await cache.put(META_PATH, new Response(String(Date.now())));
 }
 
-async function refreshNavigation(request, background = false) {
-  try {
-    const response = await fetch(request);
-    const contentType = response.headers.get("content-type") || "";
-    if (response.ok && contentType.includes("text/html")) {
-      // The SPA shell is static. Store it under /index.html so any navigation
-      // can fall back to it, regardless of the deep link that was open.
-      // Direct navigations to icons or JSON must not overwrite the shell.
-      const cache = await caches.open(await findActiveShellCache());
-      // A background deployment must include lazy assets before the next offline launch.
-      const complete = await precacheBuildAssets(cache, response);
-      if (complete || (!background && (await precacheIndexAssets(cache, response)))) {
-        return await cacheResponse(cache, "/index.html", response, { complete });
-      }
-    }
-    return response;
-  } catch {
-    const cache = await caches.open(await findActiveShellCache());
-    return (
-      (await cache.match("/index.html")) ||
-      (await cache.match("/")) ||
-      (await cache.match("/offline.html")) ||
-      Response.error()
-    );
+async function saveNavigationShell(cache, response, hasCachedShell) {
+  // Publish new HTML for offline startup once its lazy assets are complete.
+  const complete = await precacheBuildAssets(cache, response);
+  if (complete || (!hasCachedShell && (await precacheIndexAssets(cache, response)))) {
+    await cacheResponse(cache, "/index.html", response, { complete });
   }
+}
+
+function refreshNavigation(request, event, cache, hasCachedShell) {
+  const network = fetch(request);
+  event.waitUntil(
+    network
+      .then(async (response) => {
+        if (response.ok && response.headers.get("content-type")?.includes("text/html")) {
+          await saveNavigationShell(cache, response.clone(), hasCachedShell);
+        }
+      })
+      .catch(() => {}),
+  );
+  return network;
 }
 
 async function handleNavigation(request, event) {
@@ -337,13 +332,14 @@ async function handleNavigation(request, event) {
     return fetch(request).catch(async () => (await cache.match(request)) || Response.error());
   }
   const cached = (await cache.match("/index.html")) || (await cache.match("/"));
+  const network = refreshNavigation(request, event, cache, Boolean(cached));
   // Explicit reloads reach the deployed document so vite:preloadError can recover.
   if (request.cache === "default" && cached?.headers.get(COMPLETE_BUILD_HEADER) === "1") {
-    event.waitUntil(refreshNavigation(request, true).catch(() => {}));
     return cached;
   }
-  // Even an explicit reload must keep the next offline launch complete.
-  return refreshNavigation(request, Boolean(cached));
+  return network.catch(
+    async () => cached ?? (await cache.match("/offline.html")) ?? Response.error(),
+  );
 }
 
 async function pruneShellCaches(active, activating = false) {
@@ -408,20 +404,19 @@ async function handleAsset(request, clientId) {
     const previous = await matchRetiredAsset(request, active, clientId, true, workerPolicy);
     if (previous) return previous;
   }
-  try {
-    const response = await fetchStaticAsset(request);
-    if (response.ok && response.type === "basic") {
-      return await cacheResponse(cache, request, response);
-    }
-    // A worker runs under the policy in its own response. An old build may
-    // still import a removed page chunk under the policy of its document.
-    if ((response.status === 404 || response.status === 410) && !isWorker) {
-      return (await matchRetiredAsset(request, active, clientId, false)) ?? response;
-    }
-    return response;
-  } catch {
-    return Response.error();
+  const response = await fetchStaticAsset(request).catch(() => Response.error());
+  if (response.ok && response.type === "basic") {
+    return cacheResponse(cache, request, response);
   }
+  // Workers run under their own response policy. A page chunk can use its
+  // document's policy when the current deployment no longer serves its URL.
+  if (
+    !isWorker &&
+    (response.type === "error" || response.status === 404 || response.status === 410)
+  ) {
+    return (await matchRetiredAsset(request, active, clientId, false)) ?? response;
+  }
+  return response;
 }
 
 // Public AuthZ avatars have their own bounded cache, retained across shell upgrades.

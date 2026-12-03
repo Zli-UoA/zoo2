@@ -1,4 +1,5 @@
 let registration: Promise<ServiceWorkerRegistration> | null = null;
+let currentEntryIsDeployed = false;
 
 const shellEntrySelector = 'script[type="module"][src*="/assets/index-"]';
 
@@ -75,7 +76,7 @@ export async function reloadIfShellUpdated(): Promise<boolean> {
   const shell = currentShell();
   if (!shell) return false;
   const latest = await readControllerEntry(shell.controller);
-  if (!latest) return false;
+  if (!latest || currentEntryIsDeployed) return false;
   const reloadKey = "zoo.pwa.shell-reload";
   const target = new URL(latest.entry, window.location.origin).href;
   if (target === shell.entry) {
@@ -129,11 +130,13 @@ export function registerWorker(): Promise<ServiceWorkerRegistration> {
         // worker. The browser's normal update checks can run independently.
         // A deployment mismatch still waits for the explicit update and the
         // entry reconciliation before SQLite opens.
+        // The document can already be current while its precache is still running.
+        currentEntryIsDeployed = await matchesDeployedEntry(response, shellRequest);
         if (
           navigator.serviceWorker.controller === existing.active &&
           !existing.installing &&
           !existing.waiting &&
-          (await matchesDeployedEntry(response, shellRequest))
+          currentEntryIsDeployed
         ) {
           return existing;
         }
