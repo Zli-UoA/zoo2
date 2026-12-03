@@ -130,7 +130,7 @@ struct MessageList: View {
               !workspace.showingFiles, !workspace.showingPhotos else { return [] }
         let readable = viewport.readableIDs.filter { id in
             guard let message = store.message(id: id) else { return false }
-            return message.hasReadableNotificationContent
+            return store.hasReadableNotificationContent(message)
         }
         return workspace.inbox.unreadNoticeIDs(channelID: store.channel.id, visibleMessages: readable)
     }

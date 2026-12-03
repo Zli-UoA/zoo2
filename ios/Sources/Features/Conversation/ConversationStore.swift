@@ -719,6 +719,10 @@ final class ConversationStore {
         active && !blocked && channel.encrypted != true && messages.contains { $0.display_data == nil }
     }
 
+    func hasReadableNotificationContent(_ message: Message) -> Bool {
+        !message.content.isEmpty || !attachments(for: message).isEmpty
+    }
+
     func attachments(for message: Message) -> [MessageAttachment] {
         if channel.encrypted == true, message.epoch != nil, message.ciphertext == nil { return [] }
         // 暗号化メッセージは、復号した結果（`display_data`）だけを使い、サーバーの添付の行は使わない。

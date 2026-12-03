@@ -151,14 +151,16 @@ struct InboxTests {
 
     @Test("暗号化した投稿は本文か添付を表示できた時点で通知を既読にできる")
     func encryptedMessageNeedsReadableContent() {
+        let channel = Channel(id: "c", channel_name: "会話", is_private: true, is_dm: false, encrypted: true)
+        let store = ConversationStore(channel: channel, client: PreviewChatClient(), userID: "u")
         var message = Message(id: "m", user_id: "u", channel_id: "c", content: "", created_at: "",
                               ciphertext: CiphertextText("{}"))
-        #expect(!message.hasReadableNotificationContent)
+        #expect(!store.hasReadableNotificationContent(message))
         message.content = "復号した本文"
-        #expect(message.hasReadableNotificationContent)
+        #expect(store.hasReadableNotificationContent(message))
         message.content = ""
         message.display_data = MessageDisplayData(attachments: [MessageAttachment(id: "a", file_name: "写真", content_type: "image/png")])
-        #expect(message.hasReadableNotificationContent)
+        #expect(store.hasReadableNotificationContent(message))
     }
 
     @Test("更新中に予約した次ページは更新元のキャンセル後も取得する")

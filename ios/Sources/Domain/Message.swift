@@ -30,10 +30,6 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
 
     var date: Date? { ZooDate.parse(created_at) }
 
-    var hasReadableNotificationContent: Bool {
-        (ciphertext == nil && epoch == nil) || !content.isEmpty || display_data?.attachments.isEmpty == false
-    }
-
     enum CodingKeys: String, CodingKey {
         case id, user_id, channel_id, content, created_at, updated_at, deleted_at, parent_id, card, display_data
         case ciphertext, epoch, revision, kind
