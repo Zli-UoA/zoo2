@@ -29,7 +29,6 @@ import zoo.android.phone.AndroidPhoneHost
 import zoo.android.phone.PhonePermissionRequest
 import zoo.android.phone.PhonePictureInPictureActivity
 import zoo.android.ui.AndroidUiAction
-import zoo.android.ui.EntryOperation
 import zoo.android.ui.InputState
 import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
@@ -245,7 +244,7 @@ class MainActivity : ComponentActivity() {
         var restoreDiagnostics by remember { mutableStateOf("") }
         var savedHomeDisplay by remember { mutableStateOf<SavedHomeDisplay?>(null) }
         var startupAccount by remember { mutableStateOf<ShareAccount?>(null) }
-        var pendingStartupAction by remember(startupAccount, navigation.revision) { mutableStateOf<AndroidUiAction?>(null) }
+        val startupActions = remember(startupAccount) { mutableStateListOf<StartupAction>() }
         var startupDraft by remember(startupAccount, navigation.revision) { mutableStateOf(InputState()) }
         var restoredImages by remember { mutableStateOf<DecodedImageCache?>(null) }
         val imageCache = restoredImages
@@ -438,8 +437,14 @@ class MainActivity : ComponentActivity() {
                         AndroidUiAction.LoadOlderPosts, AndroidUiAction.LoadOlderMessages,
                         is AndroidUiAction.ProfileViewport, is AndroidUiAction.ViewedNotification -> Unit
                         else -> {
-                            if (restoring && action.canResumeAfterRestore()) {
-                                pendingStartupAction = action
+                            val channel = navigation.current.path.substringBefore('?').takeIf { it.startsWith("/channels/") }
+                                ?.substringAfter("/channels/")?.decodeURLPart()?.takeIf(String::isNotBlank)
+                            val queued = startupAccount?.let {
+                                captureStartupAction(action, navigation.revision, channel, startupDraft.text)
+                            }
+                            if (queued != null) {
+                                startupActions.add(queued)
+                                if (queued is StartupAction.Send) startupDraft = InputState()
                             } else {
                                 android.widget.Toast.makeText(this@MainActivity,
                                     if (restoring) "接続後にもう一度お試しください" else "再接続してからお試しください",
@@ -528,12 +533,11 @@ class MainActivity : ComponentActivity() {
             ConnectedScreens(current.session, platform, current.phone.controller,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,
-                pendingStartupAction = pendingStartupAction,
-                startupDraft = startupDraft,
-                consumeStartupInput = {
-                    pendingStartupAction = null
-                    startupDraft = InputState()
+                startupActions = startupActions.takeIf {
+                    startupAccount == ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)
                 },
+                startupDraft = startupDraft,
+                consumeStartupDraft = { startupDraft = InputState() },
                 homeScroll = homeScroll,
                 incoming = incoming,
                 shareList = shareList,
@@ -771,14 +775,3 @@ private class RunningSession(
 /** 端末名（`display_name`）。本人の端末一覧（#362）にだけ出る。例：`Zoo Android（Pixel 8）`。 */
 private fun e2eeDisplayName(): String =
     "Zoo Android（${android.os.Build.MODEL.orEmpty().ifBlank { "Android" }.take(100)}）"
-
-private fun AndroidUiAction.canResumeAfterRestore(): Boolean = when (this) {
-    AndroidUiAction.ComposePost, AndroidUiAction.Browse, AndroidUiAction.CreateChannel, AndroidUiAction.CreateDm,
-    AndroidUiAction.SubmitSearch, is AndroidUiAction.SelectSearchType,
-    is AndroidUiAction.OpenSetting, is AndroidUiAction.OpenChannelSettings,
-    is AndroidUiAction.OpenPost, is AndroidUiAction.OpenProfile, is AndroidUiAction.ReplyToPost,
-    is AndroidUiAction.OpenThread, is AndroidUiAction.SelectTimeline -> true
-    is AndroidUiAction.ActOnEntry -> operation in setOf(EntryOperation.Attachment, EntryOperation.AttachmentPreview,
-        EntryOperation.Link, EntryOperation.Media, EntryOperation.Quote)
-    else -> false
-}

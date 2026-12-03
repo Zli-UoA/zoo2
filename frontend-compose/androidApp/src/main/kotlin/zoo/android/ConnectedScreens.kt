@@ -14,6 +14,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -50,9 +51,9 @@ internal fun ConnectedScreens(
     background: () -> Unit,
     settingsVersion: Int = 0,
     savedHomeDisplay: SavedHomeDisplay? = null,
-    pendingStartupAction: AndroidUiAction? = null,
+    startupActions: SnapshotStateList<StartupAction>? = null,
     startupDraft: InputState = InputState(),
-    consumeStartupInput: () -> Unit = {},
+    consumeStartupDraft: () -> Unit = {},
     homeScroll: HomeScrollState,
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
@@ -1040,6 +1041,69 @@ internal fun ConnectedScreens(
     }
     val linkedPosts = rememberPostPreviews(session, env.visible && env.online, platform.navigationCacheLimit)
     val compactCall = callScreen?.takeIf { !showFullCall }
+    val dispatch: (AndroidUiAction) -> Unit = { action ->
+        if (action is AndroidUiAction.TextChanged) typing?.edit(action.text.isNotBlank())
+        if (action == AndroidUiAction.UseInputTool(InputTool.Send)) typing?.edit(false)
+        when {
+            action == AndroidUiAction.Back -> back()
+            action == AndroidUiAction.MinimizeCall -> minimized = true
+            action == AndroidUiAction.FloatCall -> call?.let { openPictureInPicture?.invoke(it.id) }
+            action is AndroidUiAction.OpenSetting && action.id.startsWith("os-channel/") -> {
+                val settings = Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, action.id.substringAfter('/'))
+                try { activityContext.startActivity(settings) }
+                catch (_: android.content.ActivityNotFoundException) { enableNotifications() }
+            }
+            action == AndroidUiAction.OpenSetting("incoming-screen") -> openIncomingSettings?.invoke()
+            action is AndroidUiAction.SelectResult && state.overlay == "members" && channel != null &&
+                state.canEditMembers(channel) && action.id != session.config.userId -> {
+                usersById[action.id]?.let { state.memberToRemove = SelectionItem(action.id, author(it)) }
+            }
+            else -> state.dispatch(action, screen, channel, displayedRows, dmPeer, usersById[dmPeer]?.let(::author), enableNotifications)
+        }
+    }
+    val currentDispatch by rememberUpdatedState(dispatch)
+    val openingConversation by rememberUpdatedState(screen is AndroidScreen.OpeningConversation)
+    if (startupDraft.text.isNotEmpty()) {
+        LaunchedEffect(openingConversation, startupDraft) {
+            if (!openingConversation) {
+                consumeStartupDraft()
+                when (screen) {
+                    is AndroidScreen.Conversation, is AndroidScreen.Bubble -> {
+                        currentDispatch(AndroidUiAction.TextChanged(startupDraft.text))
+                        startupDraft.selection?.let { currentDispatch(AndroidUiAction.SelectInput(it)) }
+                    }
+                    is AndroidScreen.Search -> currentDispatch(AndroidUiAction.SearchMessages(startupDraft.text))
+                    else -> Unit
+                }
+            }
+        }
+    }
+    if (startupActions != null) {
+        LaunchedEffect(state) {
+            while (startupActions.isNotEmpty()) {
+                when (val next = startupActions.first()) {
+                    is StartupAction.Screen -> {
+                        snapshotFlow { !openingConversation || platform.navigationRevision != next.revision }.first { it }
+                        startupActions.removeAt(0)
+                        if (platform.navigationRevision == next.revision) {
+                            currentDispatch(next.action)
+                            withFrameNanos { }
+                        }
+                    }
+                    is StartupAction.Send -> {
+                        state.replaySend(next)
+                        startupActions.removeAt(0)
+                    }
+                    is StartupAction.Reaction -> {
+                        state.replayReaction(next)
+                        startupActions.removeAt(0)
+                    }
+                }
+            }
+        }
+    }
     Column(Modifier.fillMaxSize().then(if (compactCall != null) Modifier.statusBarsPadding() else Modifier)) {
         if (compactCall != null) {
             val colors = AndroidColors(env.dark)
@@ -1073,46 +1137,6 @@ internal fun ConnectedScreens(
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,
                 ) {
-                    val dispatch: (AndroidUiAction) -> Unit = { action ->
-                        if (action is AndroidUiAction.TextChanged) typing?.edit(action.text.isNotBlank())
-                        if (action == AndroidUiAction.UseInputTool(InputTool.Send)) typing?.edit(false)
-                        when {
-                            action == AndroidUiAction.Back -> back()
-                            action == AndroidUiAction.MinimizeCall -> minimized = true
-                            action == AndroidUiAction.FloatCall -> call?.let { openPictureInPicture?.invoke(it.id) }
-                            action is AndroidUiAction.OpenSetting && action.id.startsWith("os-channel/") -> {
-                                val settings = Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                    .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, action.id.substringAfter('/'))
-                                try { activityContext.startActivity(settings) }
-                                catch (_: android.content.ActivityNotFoundException) { enableNotifications() }
-                            }
-                            action == AndroidUiAction.OpenSetting("incoming-screen") -> openIncomingSettings?.invoke()
-                            action is AndroidUiAction.SelectResult && state.overlay == "members" && channel != null &&
-                                state.canEditMembers(channel) && action.id != session.config.userId -> {
-                                usersById[action.id]?.let { state.memberToRemove = SelectionItem(action.id, author(it)) }
-                            }
-                            else -> state.dispatch(action, screen, channel, displayedRows, dmPeer, usersById[dmPeer]?.let(::author), enableNotifications)
-                        }
-                    }
-                    val currentDispatch by rememberUpdatedState(dispatch)
-                    if (pendingStartupAction != null || startupDraft.text.isNotEmpty()) {
-                        val canDispatch = screen !is AndroidScreen.OpeningConversation
-                        LaunchedEffect(canDispatch, pendingStartupAction, startupDraft) {
-                            if (canDispatch) {
-                                consumeStartupInput()
-                                if (startupDraft.text.isNotEmpty()) when (screen) {
-                                    is AndroidScreen.Conversation, is AndroidScreen.Bubble -> {
-                                        currentDispatch(AndroidUiAction.TextChanged(startupDraft.text))
-                                        startupDraft.selection?.let { currentDispatch(AndroidUiAction.SelectInput(it)) }
-                                    }
-                                    is AndroidScreen.Search -> currentDispatch(AndroidUiAction.SearchMessages(startupDraft.text))
-                                    else -> Unit
-                                }
-                                pendingStartupAction?.let(currentDispatch)
-                            }
-                        }
-                    }
                     AndroidScreens(visibleScreen, env.dark, env.visible && env.focused,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState,

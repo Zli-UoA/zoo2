@@ -5,6 +5,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -405,15 +407,15 @@ internal class ConnectedScreenState(
         })
     }
 
-    private fun changeEntry(action: AndroidUiAction.ActOnEntry, change: suspend () -> Unit) {
+    private fun changeEntry(action: AndroidUiAction.ActOnEntry, change: suspend () -> Unit): Job? {
         val key = action.item.id to action.operation
-        if (operationStates[key] == EntryOperationStatus.Sending) return
+        if (operationStates[key] == EntryOperationStatus.Sending) return null
         if (!platform.env.online) {
             operationStates[key] = EntryOperationStatus.Offline
-            return
+            return null
         }
         operationStates[key] = EntryOperationStatus.Sending
-        app.scope.launch {
+        return app.scope.launch {
             try {
                 change()
                 operationStates.remove(key)
@@ -437,6 +439,57 @@ internal class ConnectedScreenState(
     ): Map<String, TimelineMedia> =
         timelineBodyEmojis(app.config.apiBaseUrl, data, metadata, body, isPost, workspaceEmojiIndex, displayedBlocks)
 
+    private fun changeReaction(action: AndroidUiAction.ActOnEntry, post: Boolean): Job? = changeEntry(action) {
+        val selectedReaction = action.item.reactions.firstOrNull {
+            it.selected && it.value == action.value &&
+                (action.reactionImageId == null || it.imageId == action.reactionImageId)
+        }
+        val remove = action.removeReaction ?: (selectedReaction != null)
+        if (post) app.api.request("/api/activitypub/reactions", if (remove) "DELETE" else "POST",
+            obj("post_id" to action.item.id, "reaction" to action.value,
+                "emoji_id" to (action.reactionImageId ?: selectedReaction?.imageId)))
+        else {
+            val path = "/api/messages/${action.item.id.encodeURLParameter()}/reactions"
+            if (remove) app.api.request("$path?emoji=${action.value.encodeURLParameter()}", "DELETE")
+            else app.api.request(path, "POST", obj("emoji" to action.value))
+        }
+        confirmingEntry = null
+        if (post) refreshPost()
+    }
+
+    suspend fun replayReaction(reaction: StartupAction.Reaction) {
+        val key = reaction.action.item.id to EntryOperation.React
+        snapshotFlow { operationStates[key] != EntryOperationStatus.Sending && platform.env.online }.first { it }
+        changeReaction(reaction.action, reaction.post)?.join()
+    }
+
+    suspend fun replaySend(send: StartupAction.Send) {
+        // A cached channel can have changed its encryption setting since it was last opened.
+        val channels = app.repo.channels.synchronizedRows.filterNotNull().first()
+        val channel = channels.firstOrNull { it.text("id") == send.channelId && !it.present("archive_at") && !it.present("deleted_at") }
+        if (channel != null) {
+            if (channel.flag("encrypted")) {
+                try {
+                    app.rememberEncryptedChannel(send.channelId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    restoreUnsentMessage(send)
+                    return
+                }
+            }
+            snapshotFlow { platform.env.online }.first { it }
+            queueSend(false, send.channelId, send.channelId, channel.flag("is_nsfw"), restoredText = send.text)?.join()
+        } else restoreUnsentMessage(send)
+    }
+
+    private fun restoreUnsentMessage(send: StartupAction.Send) {
+        val draft = drafts[send.channelId] ?: InputState()
+        val text = listOf(send.text, draft.text).filter(String::isNotEmpty).joinToString("\n")
+        drafts[send.channelId] = draft.copy(text = text, selection = null)
+        app.toast = app.t("common.writeError")
+    }
+
     private fun runEntryAction(action: AndroidUiAction.ActOnEntry, post: Boolean, encrypted: Boolean) {
         val id = action.item.id.encodeURLParameter()
         val path = if (post) "/api/home/$id" else "/api/messages/$id"
@@ -453,20 +506,7 @@ internal class ConnectedScreenState(
             EntryOperation.React -> if (action.item.canReact) {
                 if (action.value.isBlank()) {
                     confirmingEntry = action
-                } else changeEntry(action) {
-                    val selectedReaction = action.item.reactions.firstOrNull {
-                        it.selected && it.value == action.value &&
-                            (action.reactionImageId == null || it.imageId == action.reactionImageId)
-                    }
-                    val selected = action.removeReaction ?: (selectedReaction != null)
-                    if (post) app.api.request("/api/activitypub/reactions", if (selected) "DELETE" else "POST",
-                        obj("post_id" to action.item.id, "reaction" to action.value,
-                            "emoji_id" to (action.reactionImageId ?: selectedReaction?.imageId)))
-                    else if (selected) app.api.request("$path/reactions?emoji=${action.value.encodeURLParameter()}", "DELETE")
-                    else app.api.request("$path/reactions", "POST", obj("emoji" to action.value))
-                    confirmingEntry = null
-                    if (post) refreshPost()
-                }
+                } else changeReaction(action, post)
             }
             EntryOperation.QuoteRenote -> if (post && action.item.canQuoteRenote) {
                 quoteDraft = action.item
@@ -1425,21 +1465,23 @@ internal class ConnectedScreenState(
         return if (newestFirst) pending.asReversed() + confirmed else confirmed + pending
     }
 
-    private fun queueSend(homePost: Boolean, channelId: String, key: String, sensitiveChannel: Boolean) {
-        if (!platform.env.online) return
+    private fun queueSend(
+        homePost: Boolean, channelId: String, key: String, sensitiveChannel: Boolean, restoredText: String? = null,
+    ): Job? {
+        if (!platform.env.online) return null
         val destination = if (homePost) "/home" else key
-        val files = if (homePost) postFiles else channelFiles[key]
-        val text = if (homePost) postDraft else drafts[key]?.text.orEmpty()
-        if (files?.canSend(text) == false || (text.isBlank() && files?.items.isNullOrEmpty())) return
+        val files = if (restoredText != null) null else if (homePost) postFiles else channelFiles[key]
+        val text = restoredText ?: if (homePost) postDraft else drafts[key]?.text.orEmpty()
+        if (files?.canSend(text) == false || (text.isBlank() && files?.items.isNullOrEmpty())) return null
         val sent = files?.items.orEmpty().toList()
         val uploaded = sent.map { requireNotNull(it.uploaded) }
-        val parent = app.thread
+        val parent = app.thread.takeIf { restoredText == null }
         val quoted = quoteDraft.takeIf { homePost }
         val visibility = postVisibility
         val federationPreference = federatePost
         val federate = federationPreference && federationAvailable
         val linkedChannel = if (homePost) {
-            if (!postSettingsReady || federationPending) return
+            if (!postSettingsReady || federationPending) return null
             val syncedChannels = app.repo.channels.synchronizedRows.value
             val syncedMembers = app.repo.members.synchronizedRows.value
             val channelRows = syncedChannels ?: app.repo.channels.rows.value
@@ -1447,7 +1489,7 @@ internal class ConnectedScreenState(
                 channelRows, syncedMembers ?: app.repo.members.rows.value,
                 app.config.userId, app.config.isAdmin,
             )
-            if (postChannelPending(channels, syncedChannels != null && syncedMembers != null)) return
+            if (postChannelPending(channels, syncedChannels != null && syncedMembers != null)) return null
             postChannelId?.takeIf { selected -> visibility != "followers" && channels.any { it.id == selected } }
                 ?.let { id -> channelRows.firstOrNull { it.text("id") == id } }
         } else null
@@ -1487,9 +1529,9 @@ internal class ConnectedScreenState(
             postDraft = ""
             postSelection = null
             overlay = null
-        } else drafts[key] = InputState(lastSend = id)
+        } else if (restoredText == null) drafts[key] = InputState(lastSend = id)
         val lock = sendLocks.getOrPut(destination) { Mutex() }
-        app.scope.launch {
+        return app.scope.launch {
             var serverAccepted = false
             try {
                 lock.withLock {
