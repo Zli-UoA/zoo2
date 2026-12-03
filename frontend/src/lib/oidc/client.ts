@@ -651,8 +651,12 @@ export class OidcClient {
 
       return null;
     }
+    // Discovery can be retried without risking reuse of a rotating refresh token.
+    const { tokenEndpoint } = await this.discover();
+    if (this.generation !== generation) return null;
+    if (this.tokens !== tokens) return this.getAccessToken();
     try {
-      const refreshed = await this.refreshTokens();
+      const refreshed = await this.refreshTokens(tokenEndpoint);
       return refreshed.expiresAt > this.environment.now() ? refreshed.accessToken : null;
     } catch {
       if (this.generation === generation && this.tokens === tokens) {
@@ -690,9 +694,9 @@ export class OidcClient {
    * refresh_token でアクセストークンを更新する。同時呼び出しは 1 回のリクエストに
    * 集約する（IdP によっては refresh token の再利用を検知するとセッションを失効させるため）。
    */
-  private refreshTokens(): Promise<OidcTokens> {
+  private refreshTokens(tokenEndpoint: string): Promise<OidcTokens> {
     if (!this.refreshPromise) {
-      const refresh = this.performRefresh();
+      const refresh = this.performRefresh(tokenEndpoint);
       const shared = refresh.finally(() => {
         if (this.refreshPromise === shared) this.refreshPromise = null;
       });
@@ -701,7 +705,7 @@ export class OidcClient {
     return this.refreshPromise;
   }
 
-  private async performRefresh(): Promise<OidcTokens> {
+  private async performRefresh(tokenEndpoint: string): Promise<OidcTokens> {
     const current = this.tokens;
     const refreshToken = current?.refreshToken;
     if (!refreshToken) {
@@ -721,13 +725,13 @@ export class OidcClient {
       ? await this.environment.authWorker({
           kind: "refresh",
           sessionId: current.refreshSessionId!,
-          tokenEndpoint: (await this.discover()).tokenEndpoint,
+          tokenEndpoint,
           issuer: this.issuer,
           clientId: this.clientId,
           resource: this.resource,
           refreshToken,
         })
-      : await this.requestToken(body);
+      : await this.requestToken(body, tokenEndpoint);
     if (!responseBody) throw new OidcError("invalid_token_response", "更新結果がありません");
     // refresh 応答に id_token が無い IdP でも、logout の id_token_hint 用に
     // 前回の値を引き継ぐ。
@@ -859,9 +863,12 @@ export class OidcClient {
     this.pendingLogoutOperation = null;
   }
 
-  private async requestToken(body: URLSearchParams): Promise<TokenResponse> {
-    const endpoints = await this.discover();
-    const response = await this.environment.fetch(endpoints.tokenEndpoint, {
+  private async requestToken(
+    body: URLSearchParams,
+    tokenEndpoint?: string,
+  ): Promise<TokenResponse> {
+    const endpoint = tokenEndpoint ?? (await this.discover()).tokenEndpoint;
+    const response = await this.environment.fetch(endpoint, {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",

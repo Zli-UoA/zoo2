@@ -305,6 +305,10 @@ try {
             );
             await page.reload();
             await registerAndControl(page);
+            await page.evaluate(async () => {
+              const { reloadIfShellUpdated } = await import("/assets/registration.js");
+              await reloadIfShellUpdated();
+            });
             await page.waitForFunction(async (oldNames) => {
               const names = await caches.keys();
               return oldNames.every((name) => !names.includes(name));
@@ -319,6 +323,12 @@ try {
             const previousURL = await page.evaluate(
               () => navigator.serviceWorker.controller.scriptURL,
             );
+            const oldTab = await context.newPage();
+            await oldTab.goto(origin);
+            await oldTab.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+            await oldTab.evaluate(() => {
+              window.previousController = navigator.serviceWorker.controller;
+            });
             html = originalHtml.replace("index-fixture.js", "index-updated.js");
             servedWorkerName = "opfs-worker-updated.js";
             swSource = sw;
@@ -329,6 +339,29 @@ try {
               await page.locator('script[type="module"]').getAttribute("src"),
               "/assets/index-fixture.js",
             );
+            await oldTab.waitForFunction(
+              () => navigator.serviceWorker.controller !== window.previousController,
+            );
+            const oldAsset = await oldTab.evaluate(async (path) => {
+              const cachesInfo = await Promise.all(
+                (await caches.keys()).map(async (name) => {
+                  const cache = await caches.open(name);
+                  return {
+                    name,
+                    asset: !!(await cache.match(path)),
+                    retired: await (await cache.match("/__zoo_shell_retired__"))?.json(),
+                  };
+                }),
+              );
+              return { status: (await fetch(path)).status, cachesInfo };
+            }, `/assets/${workerName}`);
+            if (oldAsset.status !== 200) console.error(caseLabel, oldAsset, requestLog.slice(-8));
+            assert.equal(
+              oldAsset.status,
+              200,
+              "The old document can still fetch its cached asset after the origin removes it",
+            );
+            await oldTab.close();
             const reloading = page.waitForNavigation({ waitUntil: "domcontentloaded" });
             await page
               .evaluate(async () => {

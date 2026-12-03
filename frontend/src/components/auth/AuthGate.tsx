@@ -501,7 +501,9 @@ function WebAuthGate({ children }: { children: ReactNode }) {
             startLogin(client, currentReturnTo());
           })
           .catch((cause: unknown) => {
-            if (!active) return;
+            // Discovery can fail before refresh starts. The current-user store
+            // can retry verification while the restored session stays open.
+            if (!active || client.hasSession) return;
             authRecoveryPending.current = true;
             setError(describeAuthError(cause));
             setPhase("error");

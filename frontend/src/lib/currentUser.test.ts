@@ -329,6 +329,19 @@ describe("createCurrentUserStore", () => {
     });
   });
 
+  it("retries a 403 when there is no restored viewer", async () => {
+    const fetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(jsonResponse({}, 403))
+      .mockResolvedValueOnce(jsonResponse(userResponse("user-1")));
+    const store = createCurrentUserStore(OIDC_CONFIG, { fetch: fetchMock });
+    await store.ensureLoaded();
+    expect(store.getState().currentUserId).toBeNull();
+    await store.ensureLoaded();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(store.getState().currentUserId).toBe("user-1");
+  });
+
   it("does not retry after a 401 (AuthGate re-login owns that path)", async () => {
     setTokenProvider(() => "token-123");
     const fetchMock = vi.fn<FetchLike>(async () => jsonResponse({ error: "unauthorized" }, 401));

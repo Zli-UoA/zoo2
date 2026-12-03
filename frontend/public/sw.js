@@ -13,8 +13,9 @@ const POLICY_PREFIX = POLICY_VERSION ? `zoo-shell-v3-${POLICY_VERSION}-` : "zoo-
 const DEFAULT_CACHE = `${POLICY_PREFIX}v2`;
 const CACHE_PREFIX = "zoo-shell-";
 const META_PATH = "/__zoo_shell_meta__";
+const RETIRED_PATH = "/__zoo_shell_retired__";
 // ビルドごとに変わる hashed entry を cache 名に含め、古い assets ごと
-// activate で破棄できるようにする。名前は global に保持せず、毎回
+// 使わなくなった版を破棄できるようにする。名前は global に保持せず、毎回
 // Cache API のメタ情報から決める（Service Worker は頻繁に停止されるため）。
 const SHELL = [
   "/",
@@ -281,7 +282,8 @@ async function precacheShell() {
     // 有効なコピーを見つけたのに保存できなければ、旧キャッシュを残すため install を失敗させる。
     if (found && !carriedOver) throw new Error("Cannot carry over the cached offline page");
   }
-  // Write the marker last so a partially precached cache is not selected.
+  // Publish this cache only after its shell has been saved.
+  await cache.delete(RETIRED_PATH);
   await cache.put(META_PATH, new Response(String(Date.now())));
 }
 
@@ -337,10 +339,49 @@ async function handleNavigation(request, event) {
   return refreshNavigation(request, Boolean(cached));
 }
 
-async function handleAsset(request) {
-  const cache = await caches.open(await findActiveShellCache());
+async function pruneShellCaches(active, activating = false) {
+  const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  const live = new Set(clients.map((client) => client.id));
+  for (const name of await caches.keys()) {
+    if (name === active || !name.startsWith(CACHE_PREFIX)) continue;
+    const cache = await caches.open(name);
+    const retired = await cache.match(RETIRED_PATH);
+    if (retired) {
+      const owners = await retired.json();
+      if (!owners.some((id) => live.has(id))) await caches.delete(name);
+    } else if (activating) {
+      if (live.size && (await cache.match("/index.html"))) {
+        // A previous worker may already have served this shell to an open window.
+        await cache.put(RETIRED_PATH, new Response(JSON.stringify([...live])));
+      } else {
+        await caches.delete(name);
+      }
+    }
+  }
+}
+
+async function matchRetiredAsset(request, active, clientId) {
+  if (!clientId || !new URL(request.url).pathname.startsWith("/assets/")) return;
+  for (const name of await caches.keys()) {
+    if (name === active || !name.startsWith(CACHE_PREFIX)) continue;
+    const cache = await caches.open(name);
+    const retired = await cache.match(RETIRED_PATH);
+    // A new controller can receive fetches before the activation event has
+    // recorded the previous shell's clients. The immutable URL still identifies the asset.
+    if (retired ? !(await retired.json()).includes(clientId) : !(await cache.match("/index.html")))
+      continue;
+    const response = await cache.match(request);
+    if (response) return response;
+  }
+}
+
+async function handleAsset(request, clientId) {
+  const active = await findActiveShellCache();
+  const cache = await caches.open(active);
   const cached = await cache.match(request);
   if (cached) return cached;
+  const previous = await matchRetiredAsset(request, active, clientId);
+  if (previous) return previous;
   try {
     const response = await fetchStaticAsset(request);
     if (response.ok && response.type === "basic") {
@@ -476,10 +517,10 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       const active = await findActiveShellCache();
+      await pruneShellCaches(active, true);
       for (const name of await caches.keys()) {
-        const managed = name.startsWith(CACHE_PREFIX) || name.startsWith("zoo-offline-");
         if (
-          (managed && name !== active) ||
+          name.startsWith("zoo-offline-") ||
           (name.startsWith("zoo-avatars-") && name !== AVATAR_CACHE)
         )
           await caches.delete(name);
@@ -519,11 +560,13 @@ self.addEventListener("message", (event) => {
   if (data?.type === "SHELL_ENTRY") {
     event.waitUntil(
       (async () => {
-        const cache = await caches.open(await findActiveShellCache());
+        const active = await findActiveShellCache();
+        const cache = await caches.open(active);
         const index = await cache.match("/index.html");
         const html = index ? await index.text() : "";
         const entry = html.match(/\/assets\/index-[^"'?#]+\.js/)?.[0] ?? null;
         event.ports?.[0]?.postMessage({ entry });
+        await pruneShellCaches(active).catch(() => {});
       })().catch(() => event.ports?.[0]?.postMessage({ entry: null })),
     );
     return;
@@ -594,7 +637,7 @@ self.addEventListener("fetch", (event) => {
   if (event.request.mode === "navigate") {
     event.respondWith(handleNavigation(event.request, event));
   } else if (isCacheableAsset(url)) {
-    event.respondWith(handleAsset(event.request));
+    event.respondWith(handleAsset(event.request, event.clientId));
   }
 });
 

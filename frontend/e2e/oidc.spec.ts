@@ -172,6 +172,16 @@ test("OIDC PKCE ログイン後に API と Shape が Bearer で通る", async ({
     },
     { times: 1 },
   );
+  const openViewRequests: string[] = [];
+  page.on("request", (request) => {
+    if (
+      request.url() === `${apiBaseUrl}/api/channels/${channelId}/view` &&
+      request.method() === "POST" &&
+      request.postDataJSON()?.open === true
+    ) {
+      openViewRequests.push(request.url());
+    }
+  });
   try {
     const verifying = page.waitForRequest(mePattern);
     await page.reload({ waitUntil: "domcontentloaded" });
@@ -189,11 +199,13 @@ test("OIDC PKCE ログイン後に API と Shape が Bearer で通る", async ({
     });
     expect(posted.ok()).toBe(true);
     await expect(page.getByText(newMessage, { exact: true })).toHaveCount(0);
+    expect(openViewRequests).toHaveLength(0);
   } finally {
     releaseVerification();
   }
   await expect(page.getByPlaceholder("メッセージを送信")).toBeEnabled();
   await expect(page.getByText(newMessage, { exact: true })).toBeVisible();
+  await expect.poll(() => openViewRequests.length).toBe(1);
   await page.addStyleTag({
     content: 'button[aria-label="Open TanStack Devtools"]{display:none !important}',
   });

@@ -120,10 +120,11 @@ function dispatch(handlers, type, event = {}) {
   return Promise.resolve(work);
 }
 
-async function fetchThrough(handlers, request, background = []) {
+async function fetchThrough(handlers, request, background = [], clientId) {
   let response;
   handlers.get("fetch")({
     request,
+    clientId,
     waitUntil: (promise) => {
       background.push(promise);
     },
@@ -789,6 +790,34 @@ test("a build-specific cache name replaces the previous shell cache", async () =
   const after = await cacheContext.api.keys();
   assert.ok(after.includes("zoo-shell-abc123"));
   assert.ok(!after.includes("zoo-shell-v2"));
+});
+
+void test("an open page can load old hashed assets after a worker upgrade", async () => {
+  const old = "zoo-shell-old";
+  const current = "zoo-shell-current";
+  const lazyUrl = `${ORIGIN}/assets/Dialog-old.js`;
+  const currentIndex = '<script type="module" src="/assets/index-current.js"></script>';
+  const cacheContext = memoryCaches([
+    [old, `${ORIGIN}/index.html`, basicResponse("old index")],
+    [old, lazyUrl, basicResponse("old dialog")],
+    [current, `${ORIGIN}/index.html`, basicResponse(currentIndex)],
+    [current, `${ORIGIN}/__zoo_shell_meta__`, basicResponse("2")],
+  ]);
+  await cacheContext.api.open(old);
+  await cacheContext.api.open(current);
+  const { handlers, context } = worker({ caches: cacheContext.api });
+  context.self.clients.matchAll = async () => [{ id: "old-page" }];
+  await dispatch(handlers, "activate");
+
+  const request = { url: lazyUrl, mode: "cors", method: "GET" };
+  const fromOldPage = await fetchThrough(handlers, request, [], "old-page");
+  assert.equal(await fromOldPage.text(), "old dialog");
+  const fromNewPage = await fetchThrough(handlers, request, [], "new-page");
+  assert.equal(await fromNewPage.text(), `network:${lazyUrl}`);
+
+  context.self.clients.matchAll = async () => [{ id: "new-page" }];
+  await dispatch(handlers, "message", { data: { type: "SHELL_ENTRY" } });
+  assert.deepEqual(await cacheContext.api.keys(), [current]);
 });
 
 test("APIs, auth, cross-origin requests and non-GET requests pass through", async () => {

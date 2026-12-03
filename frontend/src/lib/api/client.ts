@@ -232,7 +232,10 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
       buildHeaders(requestOptions.headers, hasBody, {
         signal: requestOptions.signal,
         verifyViewer: path === "/api/users/me" && method === "GET",
-        write: method !== "GET" && method !== "HEAD",
+        write:
+          method !== "GET" &&
+          method !== "HEAD" &&
+          !(method === "POST" && path === "/api/messages/forwards/resolve"),
       }),
       requestOptions.signal,
     );

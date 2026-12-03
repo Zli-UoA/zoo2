@@ -34,6 +34,30 @@ describe("createShapeFetch", () => {
     expect(headerValue(calls[0], "X-Dev-User")).toBeNull();
   });
 
+  it("waits for verification before a direct Shape fetch without adding credentials", async () => {
+    const { calls, fetchImpl } = captureFetch();
+    let release!: () => void;
+    const verification = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const getToken = vi.fn(() => "token");
+    const shapeFetch = createShapeFetch({
+      auth: false,
+      getToken,
+      devUserId: "dev-user",
+      waitForVerification: () => verification,
+      fetch: fetchImpl,
+    });
+    const fetching = shapeFetch("http://localhost:3000/v1/shape?table=users");
+    expect(calls).toHaveLength(0);
+    release();
+    await fetching;
+    expect(calls).toHaveLength(1);
+    expect(getToken).not.toHaveBeenCalled();
+    expect(headerValue(calls[0], "Authorization")).toBeNull();
+    expect(headerValue(calls[0], "X-Dev-User")).toBeNull();
+  });
+
   it("attaches a Bearer token resolved from the provider", async () => {
     const { calls, fetchImpl } = captureFetch();
     const shapeFetch = createShapeFetch({ getToken: () => "token-123", fetch: fetchImpl });

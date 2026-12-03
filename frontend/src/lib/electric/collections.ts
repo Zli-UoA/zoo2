@@ -54,7 +54,17 @@ export function shapeAuthSource(config: AppConfig): ShapeFetchSource {
       ...(config.oidc ? { authSessionGeneration: getAuthSessionGeneration() } : {}),
     };
   }
-  return { auth: false, telemetry: config.telemetryEnabled };
+  return {
+    auth: false,
+    telemetry: config.telemetryEnabled,
+    ...(config.oidc
+      ? {
+          authSessionGeneration: getAuthSessionGeneration(),
+          waitForVerification: (signal?: AbortSignal) =>
+            getCurrentUserStore(config).waitForStartupVerification({ signal }),
+        }
+      : {}),
+  };
 }
 
 function shapeOptions(shape: ShapeName, config: AppConfig, options: ShapeQueryOptions = {}) {

@@ -48,6 +48,7 @@ export interface CurrentUserState {
 }
 
 export interface CurrentUserResolution {
+  forbidden?: true;
   currentUserId: string | null;
   isAdmin: boolean;
   me: CurrentUserProfile | null;
@@ -106,7 +107,13 @@ export async function resolveCurrentUser(
       };
     }
     if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
-      return { currentUserId: null, isAdmin: false, me: null, error: null };
+      return {
+        currentUserId: null,
+        isAdmin: false,
+        me: null,
+        error: null,
+        ...(cause.status === 403 ? { forbidden: true as const } : {}),
+      };
     }
     return { currentUserId: null, isAdmin: false, me: null, error: describeError(cause) };
   }
@@ -222,7 +229,7 @@ export function createCurrentUserStore(
       if (!refreshing) {
         const currentAuthGeneration = authGeneration;
         const currentRefresh = resolveCurrentUser(config, options)
-          .then((resolved) => {
+          .then(({ forbidden: _forbidden, ...resolved }) => {
             if (config.oidc && currentAuthGeneration !== getAuthSessionGeneration()) return;
             setState({
               ...resolved,
@@ -282,9 +289,9 @@ export function createCurrentUserStore(
             me: resolved.me,
             error: resolved.error,
           });
-          if (resolved.error !== null) {
-            // 一時的な失敗（ネットワーク・5xx）は次の ensureLoaded（マウント・
-            // 画面遷移）で再試行できるようにする。401 は AuthGate が再ログインする。
+          if (resolved.error !== null || resolved.forbidden) {
+            // 一時的な失敗や、本人をまだ確認していない場合の 403 は再試行できる。
+            // 401 の再ログインは AuthGate が処理する。
             inflight = null;
           }
         });
