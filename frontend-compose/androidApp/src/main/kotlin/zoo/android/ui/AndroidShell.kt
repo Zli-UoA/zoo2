@@ -97,9 +97,15 @@ internal fun StartupNavigation(
     onSelect: (TopPage) -> Unit,
     label: (String, Array<out Pair<String, String>>) -> String,
     homeHeader: CollapsingHeaderState? = null,
+    cachedLinkPreviews: Map<String, zoo.PreviewData?> = emptyMap(),
+    restoreLinkPreview: (suspend (String) -> Unit)? = null,
     content: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
-    CompositionLocalProvider(LocalAndroidTranslation provides label) {
+    CompositionLocalProvider(
+        LocalAndroidTranslation provides label,
+        LocalSavedLinkPreviews provides cachedLinkPreviews,
+        LocalRestoreLinkPreview provides restoreLinkPreview,
+    ) {
         AndroidShell(page, dark, onSelect, language, homeHeader = homeHeader, screen = content)
     }
 }
@@ -116,7 +122,7 @@ internal fun AndroidShell(
 ) {
     val colors = AndroidColors(dark)
     val headerVisible = remember(homeHeader) { mutableStateOf(homeHeader?.visible ?: true) }
-    val reportHeader = remember { { visible: Boolean -> headerVisible.value = visible } }
+    val reportHeader = remember(headerVisible) { { visible: Boolean -> headerVisible.value = visible } }
     val background = if (selected == TopPage.Notifications) {
         val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val fadeHeight = with(LocalDensity.current) { (statusBar + 144.dp).toPx() }

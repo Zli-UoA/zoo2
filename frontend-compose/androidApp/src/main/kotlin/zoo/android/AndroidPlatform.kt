@@ -47,18 +47,12 @@ internal fun accountImageDirectory(context: android.content.Context, base: Strin
 internal data class SavedHomeDisplay(
     val home: SavedHome?,
     val instanceColors: Map<String, Int>,
-    val linkPreviews: Map<String, PreviewData>,
 )
 
 internal fun readSavedHomeDisplay(context: android.content.Context, account: ShareAccount): SavedHomeDisplay {
     val home = runCatching { readSavedHomeForAccount(context, account) }.getOrNull()
     val colors = runCatching { readInstanceColors(context, account) }.getOrDefault(emptyMap())
-    val previews = runCatching {
-        val mapper = TimelineEntryMapper(account.server, account.userId, { "" }, { "" })
-        val urls = home?.posts.orEmpty().asSequence().mapNotNull { mapper.entry(it, emptyMap()).link }
-        readSavedLinkPreviews(context, account, urls)
-    }.getOrDefault(emptyMap())
-    return SavedHomeDisplay(home, colors, previews)
+    return SavedHomeDisplay(home, colors)
 }
 
 private fun readSavedHomeForAccount(context: android.content.Context, account: ShareAccount): SavedHome {
@@ -84,18 +78,10 @@ private fun readInstanceColors(context: android.content.Context, account: ShareA
 private fun linkPreviewCache(context: android.content.Context, accountDirectory: java.io.File) =
     AccountCache(context.noBackupFilesDir.resolve("link-previews/${accountDirectory.name}"), maxEntries = 1024)
 
-internal fun readSavedLinkPreviews(
-    context: android.content.Context, account: ShareAccount, urls: Sequence<String>,
-): Map<String, PreviewData> {
+internal fun readSavedLinkPreview(context: android.content.Context, account: ShareAccount, url: String): PreviewData? {
+    val key = publicUrl(url)?.toString() ?: return null
     val cache = linkPreviewCache(context, accountCacheDirectory(context, account.server, account.userId))
-    return urls.distinct().mapNotNull { url ->
-        val target = publicUrl(url) ?: return@mapNotNull null
-        val key = target.toString()
-        val preview = runCatching {
-            cache.read(key)?.let { parseSavedPreview(it, key) }
-        }.getOrNull() ?: return@mapNotNull null
-        url to preview
-    }.toMap()
+    return runCatching { cache.read(key)?.let { parseSavedPreview(it, key) } }.getOrNull()
 }
 
 internal fun androidTheme(prefs: android.content.SharedPreferences): String =

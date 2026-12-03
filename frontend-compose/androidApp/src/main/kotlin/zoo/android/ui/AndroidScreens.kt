@@ -794,11 +794,13 @@ internal fun ColumnScope.BubblePage(
     screen: AndroidScreen.Bubble,
     colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit,
+    sessionActions: (@Composable () -> Unit)? = null,
 ) {
     PageHeader(androidLabel("bubbleChat.title", "Bubble"), colors) {
         if (screen.participants.isNotEmpty()) UiIconButton(UiIcon.Bubble, "参加者", colors.foreground,
             { dispatch(AndroidUiAction.OpenSetting("bubble-participants")) })
     }
+    sessionActions?.invoke()
     Text("入力中の内容がリアルタイムに表示されます", Modifier.padding(16.dp),
         color = colors.secondary, fontSize = 13.sp)
     CompositionLocalProvider(LocalChannelLinks provides null) {

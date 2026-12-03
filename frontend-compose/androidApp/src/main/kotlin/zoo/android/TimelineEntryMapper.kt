@@ -96,6 +96,7 @@ internal class TimelineEntryMapper(
                         description = original.text("description").ifBlank { null },
                         imageAspectRatio = attachment.imageAspectRatio ?: image?.imageAspectRatio,
                         blurhash = attachment.blurhash ?: image?.blurhash,
+                        cachedPublicUrls = listOfNotNull(image?.thumbnailUrl, image?.previewUrl, image?.url).distinct(),
                     )
                 }
             })

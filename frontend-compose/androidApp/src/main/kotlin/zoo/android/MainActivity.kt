@@ -30,6 +30,8 @@ import zoo.android.phone.PhonePermissionRequest
 import zoo.android.phone.PhonePictureInPictureActivity
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.InputState
+import zoo.android.ui.InputTool
+import zoo.android.ui.TopPage
 import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.DialogAction
@@ -245,7 +247,36 @@ class MainActivity : ComponentActivity() {
         var savedHomeDisplay by remember { mutableStateOf<SavedHomeDisplay?>(null) }
         var startupAccount by remember { mutableStateOf<ShareAccount?>(null) }
         val startupActions = remember(startupAccount) { mutableStateListOf<StartupAction>() }
-        var startupDraft by remember(startupAccount, navigation.revision) { mutableStateOf(InputState()) }
+        val cachedLinkPreviews = remember(startupAccount) { mutableStateMapOf<String, PreviewData?>() }
+        val restoreLinkPreview = remember(startupAccount) {
+            val account = startupAccount
+            val load: suspend (String) -> Unit = { url ->
+                if (account != null && !cachedLinkPreviews.containsKey(url)) {
+                    val preview = withContext(Dispatchers.IO) { readSavedLinkPreview(this@MainActivity, account, url) }
+                    cachedLinkPreviews[url] = preview
+                }
+            }
+            load
+        }
+        val startupChannelDrafts = remember(startupAccount) { mutableStateMapOf<String, InputState>() }
+        var startupBubbleDraft by remember(startupAccount) { mutableStateOf(InputState()) }
+        var startupSearchText by remember(startupAccount) { mutableStateOf("") }
+        var startupSearchType by remember(startupAccount) { mutableStateOf(GlobalSearchType.All) }
+        val startupSearchRoute by rememberUpdatedState(
+            if (startupSearchText.isNotEmpty() || startupSearchType != GlobalSearchType.All)
+                globalSearchPath(startupSearchText.trim(), startupSearchType)
+            else null,
+        )
+        val startupPage = topPage(navigation.current.path)
+        val startupChannelId = navigation.current.path.substringBefore('?').takeIf { it.startsWith("/channels/") }
+            ?.substringAfter("/channels/")?.decodeURLPart()?.takeIf(String::isNotBlank)
+        fun updateStartupDraft(update: (InputState) -> InputState) {
+            if (startupChannelId != null) {
+                val draft = update(startupChannelDrafts[startupChannelId] ?: InputState())
+                if (draft.text.isEmpty()) startupChannelDrafts.remove(startupChannelId)
+                else startupChannelDrafts[startupChannelId] = draft
+            } else if (startupPage == TopPage.Bubble) startupBubbleDraft = update(startupBubbleDraft)
+        }
         var restoredImages by remember { mutableStateOf<DecodedImageCache?>(null) }
         val imageCache = restoredImages
         DisposableEffect(imageCache) { onDispose { imageCache?.close() } }
@@ -354,6 +385,9 @@ class MainActivity : ComponentActivity() {
             }
             try {
                 readHome.join()
+                if (saved != null && topPage(navigation.current.path) == TopPage.Search) {
+                    startupSearchRoute?.let(navigation::replace)
+                }
                 running.platform.applyCurrentNavigation()
                 active = running
             } catch (failure: Throwable) {
@@ -422,29 +456,37 @@ class MainActivity : ComponentActivity() {
             }
             SignInRoute(
                 dark, language, restoring, savedHomeDisplay,
-                selectedPage = topPage(navigation.current.path),
+                selectedPage = startupPage,
                 selectPage = { navigation.navigate(it.path()) },
-                channelId = navigation.current.path.takeIf { it.startsWith("/channels/") }
-                    ?.substringBefore('?')?.substringAfter("/channels/")?.decodeURLPart(),
+                channelId = startupChannelId,
                 dispatch = { action ->
                     when (action) {
                         is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
                         is AndroidUiAction.OpenChannel -> navigation.navigate("/channels/${action.id.encodeURLParameter()}")
                         AndroidUiAction.Back -> navigation.back()
-                        is AndroidUiAction.TextChanged -> startupDraft = startupDraft.copy(text = action.text)
-                        is AndroidUiAction.SearchMessages -> startupDraft = startupDraft.copy(text = action.text)
-                        is AndroidUiAction.SelectInput -> startupDraft = startupDraft.copy(selection = action.range)
+                        is AndroidUiAction.TextChanged -> updateStartupDraft { it.copy(text = action.text) }
+                        is AndroidUiAction.SearchMessages -> startupSearchText = action.text
+                        is AndroidUiAction.SelectSearchType -> startupSearchType = action.type
+                        AndroidUiAction.SubmitSearch -> Unit
+                        is AndroidUiAction.SelectInput -> updateStartupDraft { it.copy(selection = action.range) }
+                        AndroidUiAction.UseInputTool(InputTool.Send) -> {
+                            if (startupPage == TopPage.Bubble) startupBubbleDraft = InputState()
+                            else if (startupAccount != null && startupChannelId != null) {
+                                val text = startupChannelDrafts[startupChannelId]?.text.orEmpty()
+                                captureStartupAction(action, navigation.revision, startupChannelId, text)?.let {
+                                    startupActions.add(it)
+                                    startupChannelDrafts.remove(startupChannelId)
+                                }
+                            }
+                        }
                         AndroidUiAction.LoadOlderPosts, AndroidUiAction.LoadOlderMessages,
                         is AndroidUiAction.ProfileViewport, is AndroidUiAction.ViewedNotification -> Unit
                         else -> {
-                            val channel = navigation.current.path.substringBefore('?').takeIf { it.startsWith("/channels/") }
-                                ?.substringAfter("/channels/")?.decodeURLPart()?.takeIf(String::isNotBlank)
                             val queued = startupAccount?.let {
-                                captureStartupAction(action, navigation.revision, channel, startupDraft.text)
+                                captureStartupAction(action, navigation.revision, startupChannelId, "")
                             }
                             if (queued != null) {
                                 startupActions.add(queued)
-                                if (queued is StartupAction.Send) startupDraft = InputState()
                             } else {
                                 android.widget.Toast.makeText(this@MainActivity,
                                     if (restoring) "接続後にもう一度お試しください" else "再接続してからお試しください",
@@ -453,7 +495,15 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 },
-                draft = startupDraft,
+                draft = when (startupPage) {
+                    TopPage.Channels -> startupChannelDrafts[startupChannelId] ?: InputState()
+                    TopPage.Bubble -> startupBubbleDraft
+                    else -> InputState()
+                },
+                searchText = startupSearchText,
+                searchType = startupSearchType,
+                cachedLinkPreviews = cachedLinkPreviews,
+                restoreLinkPreview = restoreLinkPreview,
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupAccount = startupAccount,
@@ -533,11 +583,18 @@ class MainActivity : ComponentActivity() {
             ConnectedScreens(current.session, platform, current.phone.controller,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,
+                cachedLinkPreviews = cachedLinkPreviews,
                 startupActions = startupActions.takeIf {
                     startupAccount == ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)
                 },
-                startupDraft = startupDraft,
-                consumeStartupDraft = { startupDraft = InputState() },
+                startupChannelDrafts = startupChannelDrafts.toMap(),
+                startupBubbleDraft = startupBubbleDraft,
+                consumeStartupInputs = {
+                    startupChannelDrafts.clear()
+                    startupBubbleDraft = InputState()
+                    startupSearchText = ""
+                    startupSearchType = GlobalSearchType.All
+                },
                 homeScroll = homeScroll,
                 incoming = incoming,
                 shareList = shareList,

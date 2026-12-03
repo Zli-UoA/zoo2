@@ -70,6 +70,7 @@ internal data class TimelineMedia(
     val imageAspectRatio: Float? = null, val blurhash: String? = null,
     val thumbnailUrl: String? = null, val useThumbnail: Boolean = true, val description: String? = null,
     val localImage: ImageBitmap? = null,
+    val cachedPublicUrls: List<String> = emptyList(),
 )
 
 internal data class TimelineQuote(
@@ -266,14 +267,22 @@ internal fun TimelineMediaGroup(
 @Composable
 private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, open: ((TimelineMedia) -> Unit)?) {
     val single = images.singleOrNull()
-    val knownRatio = single?.imageAspectRatio ?: single?.localImage?.let { it.width.toFloat() / it.height }
-    val ratio = if (single == null) 16f / 9f else (knownRatio ?: single.aspect).coerceIn(3f / 4f, 16f / 9f)
+    val cachedImage = LocalCachedTimelineImage.current
+    val knownRatio = remember(single, cachedImage) {
+        single?.imageAspectRatio ?: single?.takeUnless { it.sensitive }?.let { media ->
+            (media.localImage ?: cachedImage(media))?.let { it.width.toFloat() / it.height }
+        }
+    }
+    var decodedRatio by remember(single) { mutableStateOf<Float?>(null) }
+    val imageRatio = knownRatio ?: decodedRatio
+    val ratio = if (single == null) 16f / 9f else (imageRatio ?: single.aspect).coerceIn(3f / 4f, 16f / 9f)
     val gap = 2.dp
     Box(Modifier.padding(top = 6.dp).fillMaxWidth().aspectRatio(ratio)
         .clip(RoundedCornerShape(8.dp)).testTag("apub-image-grid")) {
         if (single != null) {
             MediaFrame(single, colors, Modifier.matchParentSize(),
-                contentScale = if (knownRatio == null) ContentScale.Fit else ContentScale.Crop,
+                contentScale = if (imageRatio == null) ContentScale.Fit else ContentScale.Crop,
+                onImageRatio = if (knownRatio == null && !single.sensitive) ({ decodedRatio = it }) else null,
                 open = open?.let { { it(single) } })
         } else {
             Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {

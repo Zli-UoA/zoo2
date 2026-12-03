@@ -41,6 +41,10 @@ internal fun SignInRoute(
     channelId: String?,
     dispatch: (AndroidUiAction) -> Unit,
     draft: InputState,
+    searchText: String,
+    searchType: zoo.GlobalSearchType,
+    cachedLinkPreviews: Map<String, PreviewData?>,
+    restoreLinkPreview: suspend (String) -> Unit,
     error: String,
     homeScroll: HomeScrollState,
     startupAccount: ShareAccount?,
@@ -157,6 +161,8 @@ internal fun SignInRoute(
         dark = dark, language = language,
         homeHeader = startupHeader.takeIf { selectedPage == TopPage.Home && channelId == null && !loginRequired && !editing },
         onSelect = selectPage,
+        cachedLinkPreviews = cachedLinkPreviews,
+        restoreLinkPreview = restoreLinkPreview,
         label = { key, args -> translateDictionary(dictionary, language, key, args.toMap()) },
     ) { colors ->
         val sessionActions: (@Composable () -> Unit)? = if (restoring) null else {
@@ -224,9 +230,9 @@ internal fun SignInRoute(
                     loadFailed = false, retry = {}, respond = { _, _, _ -> }, sessionActions = sessionActions,
                 )
             } else if (selectedPage == TopPage.Search) {
-                SearchPage(AndroidScreen.Search(SearchScreenState(draft.text, "", zoo.GlobalSearchType.All)), colors, dispatch)
+                SearchPage(AndroidScreen.Search(SearchScreenState(searchText, "", searchType)), colors, dispatch, sessionActions)
             } else if (selectedPage == TopPage.Bubble) {
-                BubblePage(AndroidScreen.Bubble(emptyList(), draft.copy(live = true, characterLimit = 1000)), colors, dispatch)
+                BubblePage(AndroidScreen.Bubble(emptyList(), draft.copy(live = true, characterLimit = 1000)), colors, dispatch, sessionActions)
             } else if (selectedPage == TopPage.Settings) {
                 SettingsPage(emptyList(), colors,
                     open = { dispatch(AndroidUiAction.OpenSetting(it)) },
@@ -252,7 +258,6 @@ internal fun SignInRoute(
                 }
                 CompositionLocalProvider(
                     LocalTimelineImage provides loadCachedImage,
-                    LocalSavedLinkPreviews provides savedHomeDisplay?.linkPreviews.orEmpty(),
                     LocalCachedTimelineImage provides cachedImage,
                 ) {
                     HomePage(
@@ -306,7 +311,6 @@ private fun ColumnScope.CachedChannels(
     cachedImage: (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
     sessionActions: (@Composable () -> Unit)?,
 ) {
-    val context = LocalContext.current
     val sections = remember(saved, account, language) {
         if (account == null) emptyList() else saved?.sections(account.userId, language).orEmpty()
     }
@@ -320,20 +324,15 @@ private fun ColumnScope.CachedChannels(
         val initial = remember(channelId, selectedChannel) {
             AndroidScreen.Conversation(channelId, selectedChannel?.title.orEmpty(), "", emptyList(), InputState())
         }
-        val cachedConversation by key(channelId, language) {
-            produceState(initial to emptyMap<String, PreviewData>(), cache, row, users) {
-                if (cache != null && row != null && account != null) value = withContext(Dispatchers.IO) {
-                    val conversation = cache.conversation(row, selectedChannel.title, users, language) { translate(it, emptyArray()) }
-                    conversation to readSavedLinkPreviews(context, account, conversation.entries.asSequence().mapNotNull { it.link })
+        val conversation by key(channelId, language) {
+            produceState(initial, cache, row, users) {
+                if (cache != null && row != null) value = withContext(Dispatchers.IO) {
+                    cache.conversation(row, selectedChannel.title, users, language) { translate(it, emptyArray()) }
                 }
             }
         }
-        CompositionLocalProvider(
-            LocalTimelineImage provides loadImage,
-            LocalCachedTimelineImage provides cachedImage,
-            LocalSavedLinkPreviews provides cachedConversation.second,
-        ) {
-            ConversationPage(cachedConversation.first.copy(input = draft), colors, dispatch,
+        CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage) {
+            ConversationPage(conversation.copy(input = draft), colors, dispatch,
                 back = { dispatch(AndroidUiAction.Back) })
         }
     }

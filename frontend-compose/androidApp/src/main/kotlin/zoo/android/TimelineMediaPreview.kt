@@ -92,10 +92,13 @@ internal suspend fun cachedHomeImage(
             read(DecodedImageCache.attachmentKey(0, key)) { cache.cachedAttachmentPreview(key) }?.let { return@withContext it }
         }
     }
-    val urls = listOfNotNull(media.thumbnailUrl.takeIf { media.useThumbnail }, media.previewUrl, media.url, media.thumbnailUrl).distinct()
+    val urls = (listOfNotNull(media.thumbnailUrl.takeIf { media.useThumbnail }, media.previewUrl, media.url, media.thumbnailUrl) +
+        media.cachedPublicUrls).distinct()
     for (url in urls) {
         val source = normalizedImageSource(base, url)?.toString() ?: continue
-        val key = if (url.startsWith('/')) endpoint(base, url) else url
+        val key = media.attachmentId?.let {
+            DecodedImageCache.attachmentKey(0, "$it:${if (media.useThumbnail) "thumbnail" else "original"}")
+        } ?: if (url.startsWith('/')) endpoint(base, url) else url
         read(key) { cache.cachedPublicImage(source, limit = 20 * 1024 * 1024) }?.let { return@withContext it }
     }
     null

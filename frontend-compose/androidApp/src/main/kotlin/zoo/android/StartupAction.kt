@@ -1,5 +1,6 @@
 package zoo.android
 
+import kotlinx.coroutines.CompletableDeferred
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.EntryOperation
 import zoo.android.ui.InputTool
@@ -27,7 +28,6 @@ internal fun captureStartupAction(
 
 private fun AndroidUiAction.canResumeAfterRestore(): Boolean = when (this) {
     AndroidUiAction.ComposePost, AndroidUiAction.Browse, AndroidUiAction.CreateChannel, AndroidUiAction.CreateDm,
-    AndroidUiAction.SubmitSearch, is AndroidUiAction.SelectSearchType,
     is AndroidUiAction.OpenSetting, is AndroidUiAction.OpenChannelSettings,
     is AndroidUiAction.OpenPost, is AndroidUiAction.OpenProfile, is AndroidUiAction.ReplyToPost,
     is AndroidUiAction.OpenThread, is AndroidUiAction.SelectTimeline -> true
@@ -38,4 +38,20 @@ private fun AndroidUiAction.canResumeAfterRestore(): Boolean = when (this) {
         else -> false
     }
     else -> false
+}
+
+/** Normal sends use their destination lock while waiting for older startup sends to finish. */
+internal class StartupSendOrder(sends: List<StartupAction.Send>) {
+    private class Pending(var count: Int, val finished: CompletableDeferred<Unit> = CompletableDeferred())
+    private val pending = sends.groupingBy { it.channelId }.eachCount().mapValues { Pending(it.value) }
+
+    suspend fun await(channelId: String) {
+        pending[channelId]?.finished?.await()
+    }
+
+    fun complete(channelId: String) {
+        val channel = checkNotNull(pending[channelId])
+        channel.count--
+        if (channel.count == 0) channel.finished.complete(Unit)
+    }
 }

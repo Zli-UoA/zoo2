@@ -55,8 +55,9 @@ class StartupHomeTest {
         val mapper = TimelineEntryMapper(account.server, account.userId, { "" }, { "" }, instanceColors = display.instanceColors)
         val entry = mapper.entry(row, emptyMap())
         assertEquals(0x48a582, entry.postHeader?.serverRgb)
-        assertEquals("記事", display.linkPreviews[entry.link]?.title)
-        assertEquals("https://article.example/photo.png", display.linkPreviews[entry.link]?.image)
+        assertEquals(article, entry.link)
+        assertEquals("記事", readSavedLinkPreview(context, account, article)?.title)
+        assertEquals("https://article.example/photo.png", readSavedLinkPreview(context, account, article)?.image)
     }
 
     @Test
@@ -70,14 +71,7 @@ class StartupHomeTest {
         assertEquals("attachment-id", media.attachmentId)
         assertEquals("入口の写真", media.description)
 
-        val png = ByteArrayOutputStream().also { output ->
-            val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
-            try {
-                check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
-            } finally {
-                bitmap.recycle()
-            }
-        }.toByteArray()
+        val png = testPng()
         AndroidImageCacheTest.Fixture().use { fixture ->
             fixture.server.enqueue(MockResponse().setBody(Buffer().write(png)))
             fixture.cache().use { cache -> cache.signedImage(fixture.url, "attachment-id:thumbnail") }
@@ -98,4 +92,41 @@ class StartupHomeTest {
             assertEquals(1, fixture.server.requestCount)
         }
     }
+    @Test
+    fun channelPostCanUsePublicDiskCacheWithoutBypassingAttachmentKeys() = runBlocking {
+        AndroidImageCacheTest.Fixture().use { fixture ->
+            val base = fixture.server.url("/").toString().removeSuffix("/")
+            val path = "/api/home/images/123"
+            val url = base + path
+            val post = obj("id" to "post", "visibility" to "public", "media" to JsonArray(listOf(
+                obj("media_type" to "image/png", "url" to path),
+            )))
+            val attachment = obj("id" to "123", "content_type" to "image/png")
+            val row = obj("post" to post, "display" to obj("attachments" to JsonArray(listOf(attachment))))
+            val media = TimelineEntryMapper(base, "user", { "" }, { "" }).entry(row, emptyMap()).media.single()
+            assertEquals(null, media.url)
+            fixture.server.enqueue(MockResponse().setBody(Buffer().write(testPng())))
+            fixture.cache().use { cache -> cache.download(ImageRequest(url), 1024) }
+            val decoded = DecodedImageCache(this)
+            try {
+                val image = fixture.cache().use { cache -> assertNotNull(cachedHomeImage(base, cache, media, decoded)) }
+                val signedKey = DecodedImageCache.attachmentKey(0, "123:thumbnail")
+                assertSame(image, decoded.getRestoredPreviewIfPresent(signedKey))
+                assertEquals(null, decoded.getIfPresent(signedKey))
+                assertEquals(1, fixture.server.requestCount)
+            } finally {
+                decoded.close()
+            }
+        }
+    }
+
+    private fun testPng(): ByteArray = ByteArrayOutputStream().also { output ->
+        val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888)
+        try {
+            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
+        } finally {
+            bitmap.recycle()
+        }
+    }.toByteArray()
+
 }

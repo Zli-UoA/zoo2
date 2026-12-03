@@ -254,7 +254,7 @@ internal fun PostLinkCard(url: String, id: String, colors: AndroidColors, open: 
     }
 }
 
-internal val LocalSavedLinkPreviews = androidx.compose.runtime.staticCompositionLocalOf<Map<String, zoo.PreviewData>> { emptyMap() }
+internal val LocalSavedLinkPreviews = androidx.compose.runtime.staticCompositionLocalOf<Map<String, zoo.PreviewData?>> { emptyMap() }
 
 internal fun summalyCard(url: String, preview: zoo.PreviewData, attachedImages: Set<String>): EntryCard {
     val image = zoo.publicUrlString(preview.image)?.takeUnless { it in attachedImages }

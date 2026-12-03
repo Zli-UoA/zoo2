@@ -51,9 +51,11 @@ internal fun ConnectedScreens(
     background: () -> Unit,
     settingsVersion: Int = 0,
     savedHomeDisplay: SavedHomeDisplay? = null,
+    cachedLinkPreviews: Map<String, PreviewData?> = emptyMap(),
     startupActions: SnapshotStateList<StartupAction>? = null,
-    startupDraft: InputState = InputState(),
-    consumeStartupDraft: () -> Unit = {},
+    startupChannelDrafts: Map<String, InputState> = emptyMap(),
+    startupBubbleDraft: InputState = InputState(),
+    consumeStartupInputs: () -> Unit = {},
     homeScroll: HomeScrollState,
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
@@ -79,7 +81,8 @@ internal fun ConnectedScreens(
         if (android.os.Build.VERSION.SDK_INT >= 34) manager.canUseFullScreenIntent() else null
     }
     val state = remember(session) {
-        ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty())
+        ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
+            startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>())
     }
     val homeTimeline = state.home.timeline
     val homeAccountKey = accountCacheDirectory(activityContext, session.config.apiBaseUrl, session.config.userId).name
@@ -1065,19 +1068,10 @@ internal fun ConnectedScreens(
     }
     val currentDispatch by rememberUpdatedState(dispatch)
     val openingConversation by rememberUpdatedState(screen is AndroidScreen.OpeningConversation)
-    if (startupDraft.text.isNotEmpty()) {
-        LaunchedEffect(openingConversation, startupDraft) {
-            if (!openingConversation) {
-                consumeStartupDraft()
-                when (screen) {
-                    is AndroidScreen.Conversation, is AndroidScreen.Bubble -> {
-                        currentDispatch(AndroidUiAction.TextChanged(startupDraft.text))
-                        startupDraft.selection?.let { currentDispatch(AndroidUiAction.SelectInput(it)) }
-                    }
-                    is AndroidScreen.Search -> currentDispatch(AndroidUiAction.SearchMessages(startupDraft.text))
-                    else -> Unit
-                }
-            }
+    LaunchedEffect(state) {
+        consumeStartupInputs()
+        if (screen is AndroidScreen.Bubble && startupBubbleDraft.text.isNotEmpty()) {
+            currentDispatch(AndroidUiAction.TextChanged(startupBubbleDraft.text))
         }
     }
     if (startupActions != null) {
@@ -1130,7 +1124,7 @@ internal fun ConnectedScreens(
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                     LocalChannelLinks provides channelLinks,
                     LocalPostPreviews provides linkedPosts,
-                    LocalSavedLinkPreviews provides savedHomeDisplay?.linkPreviews.orEmpty(),
+                    LocalSavedLinkPreviews provides cachedLinkPreviews,
                     LocalRestoreLinkPreview provides remember(session, activePreviewService) {
                         { url: String -> session.previews.restore(activePreviewService, url); Unit }
                     },

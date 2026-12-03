@@ -45,6 +45,8 @@ internal class ConnectedScreenState(
     private val phone: PhoneController,
     startupHome: SavedHome? = null,
     startupInstanceColors: Map<String, Int> = emptyMap(),
+    startupChannelDrafts: Map<String, InputState> = emptyMap(),
+    startupSends: List<StartupAction.Send> = emptyList(),
 ) {
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
     private var homeNeedsLiveRefresh = false
@@ -68,8 +70,10 @@ internal class ConnectedScreenState(
     val inbox = NotificationInboxBinding(app)
     private val instanceColors = mutableStateMapOf<String, Int?>().apply { putAll(startupInstanceColors) }
 
+    private val checkedInstanceColors = mutableSetOf<String>()
+
     suspend fun loadInstanceColors(hosts: List<String>) {
-        for (batch in hosts.filterNot(instanceColors::containsKey).chunked(12)) {
+        for (batch in hosts.filterNot(checkedInstanceColors::contains).chunked(12)) {
             val query = batch.joinToString(",").encodeURLParameter()
             val response = try {
                 app.api.request("/api/activitypub/instance-colors?hosts=$query").jsonObject
@@ -78,6 +82,7 @@ internal class ConnectedScreenState(
             } catch (_: Exception) {
                 return
             }
+            checkedInstanceColors.addAll(batch)
             batch.filter(response::containsKey).forEach { host ->
                 instanceColors[host] = response.text(host).removePrefix("#")
                     .takeIf { it.length == 6 }?.toIntOrNull(16)
@@ -349,7 +354,7 @@ internal class ConnectedScreenState(
 
     /** Serializes notification-level PATCHes per channel so the last selection is saved last. */
     private val notificationLevelLocks = mutableMapOf<String, Mutex>()
-    private val drafts = mutableStateMapOf<String, InputState>()
+    private val drafts = mutableStateMapOf<String, InputState>().apply { putAll(startupChannelDrafts) }
 
     fun collapseInput(channelId: String?, threadId: String?): Boolean {
         val key = channelId?.let { it + (threadId?.let { ":$it" } ?: "") } ?: return false
@@ -463,29 +468,35 @@ internal class ConnectedScreenState(
         changeReaction(reaction.action, reaction.post)?.join()
     }
 
+    private val startupSendOrder = StartupSendOrder(startupSends)
+
     suspend fun replaySend(send: StartupAction.Send) {
-        // A cached channel can have changed its encryption setting since it was last opened.
-        val channels = app.repo.channels.synchronizedRows.filterNotNull().first()
-        val channel = channels.firstOrNull { it.text("id") == send.channelId && !it.present("archive_at") && !it.present("deleted_at") }
-        if (channel != null) {
-            if (channel.flag("encrypted")) {
-                try {
-                    app.rememberEncryptedChannel(send.channelId)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    restoreUnsentMessage(send)
-                    return
-                }
+        try {
+            // A cached channel can have changed its encryption setting since it was last opened.
+            val channel = withTimeoutOrNull(10_000) {
+                val channels = app.repo.channels.synchronizedRows.filterNotNull().first()
+                snapshotFlow { platform.env.online }.first { it }
+                channels.firstOrNull { it.text("id") == send.channelId && !it.present("archive_at") && !it.present("deleted_at") }
             }
-            snapshotFlow { platform.env.online }.first { it }
-            queueSend(false, send.channelId, send.channelId, channel.flag("is_nsfw"), restoredText = send.text)?.join()
-        } else restoreUnsentMessage(send)
+            if (channel == null) {
+                restoreUnsentMessage(send)
+                return
+            }
+            if (channel.flag("encrypted")) app.rememberEncryptedChannel(send.channelId)
+            val job = queueSend(false, send.channelId, send.channelId, channel.flag("is_nsfw"), restoredText = send.text)
+            if (job == null) restoreUnsentMessage(send) else job.join()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            restoreUnsentMessage(send)
+        } finally {
+            startupSendOrder.complete(send.channelId)
+        }
     }
 
     private fun restoreUnsentMessage(send: StartupAction.Send) {
         val draft = drafts[send.channelId] ?: InputState()
-        val text = listOf(send.text, draft.text).filter(String::isNotEmpty).joinToString("\n")
+        val text = listOf(draft.text, send.text).filter(String::isNotEmpty).joinToString("\n")
         drafts[send.channelId] = draft.copy(text = text, selection = null)
         app.toast = app.t("common.writeError")
     }
@@ -1534,7 +1545,7 @@ internal class ConnectedScreenState(
         return app.scope.launch {
             var serverAccepted = false
             try {
-                lock.withLock {
+                suspend fun submit() {
                     if (homePost) {
                         val descriptions = sent.mapNotNull { item ->
                             item.description.takeIf { it.isNotBlank() }?.let { item.uploaded!!.text("id") to JsonPrimitive(it) }
@@ -1554,6 +1565,11 @@ internal class ConnectedScreenState(
                     } else check(app.send(channelId, text, parent,
                         attachmentIds = uploaded.filter { it["encrypted"] == null }.map { it.text("id") },
                         encryptedAttachments = uploaded.mapNotNull { it["encrypted"] as? JsonObject }, messageId = id, onAccepted = { serverAccepted = true }))
+                }
+                if (restoredText != null) submit()
+                else lock.withLock {
+                    if (!homePost) startupSendOrder.await(channelId)
+                    submit()
                 }
                 files?.release(sent)
                 val index = outgoing.indexOf(pending)

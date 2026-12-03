@@ -202,7 +202,8 @@ class TimelineImageSourcesTest {
         ))))
         val mapper = TimelineEntryMapper(base, "user", { "" }, { "" })
         assertEquals(
-            listOf(TimelineMedia("123", "photo", TimelineMediaKind.Image, attachmentId = "123", imageAspectRatio = 1.5f)),
+            listOf(TimelineMedia("123", "photo", TimelineMediaKind.Image, attachmentId = "123", imageAspectRatio = 1.5f,
+                cachedPublicUrls = listOf("$base/api/home/images/123?thumbnail=true", "$base/api/home/images/123"))),
             mapper.entry(entry, emptyMap()).media,
         )
     }
