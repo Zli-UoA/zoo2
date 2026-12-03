@@ -7,6 +7,7 @@ beforeEach(() => {
   vi.resetModules();
   vi.useFakeTimers();
   vi.stubGlobal("window", { isSecureContext: true, location: { origin } });
+  vi.stubGlobal("document", { querySelector: () => null });
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => new Response("shell")),
@@ -30,7 +31,7 @@ function setup(controlled: boolean, updating: boolean) {
     getRegistration: vi.fn(async () => registration),
   });
   vi.stubGlobal("navigator", { serviceWorker: container });
-  return { container, installing };
+  return { container, installing, registration };
 }
 
 it.each([false, true])(
@@ -64,5 +65,38 @@ it.each([false, true])(
     container.dispatchEvent(new Event("controllerchange"));
     await preparing;
     expect(settled).toBe(true);
+  },
+);
+
+it.each([true, false])(
+  "only skips the explicit update when the controlling worker belongs to the deployed entry (matching=%s)",
+  async (matching) => {
+    const { registration } = setup(true, false);
+    vi.stubGlobal("document", {
+      querySelector: () => ({ src: `${origin}/assets/index-current.js` }),
+    });
+    vi.stubGlobal(
+      "DOMParser",
+      class {
+        parseFromString() {
+          const deployed = matching ? "current" : "new";
+          return { querySelector: () => ({ getAttribute: () => `/assets/index-${deployed}.js` }) };
+        }
+      },
+    );
+    registration.update.mockImplementation(() => new Promise(() => {}));
+    const { prepareOfflineWorker } = await import("./worker-registration");
+    const prepared = vi.fn();
+    const preparing = prepareOfflineWorker().then(prepared);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(prepared).toHaveBeenCalledTimes(matching ? 1 : 0);
+    expect(registration.update).toHaveBeenCalledTimes(matching ? 0 : 1);
+    if (matching) {
+      await preparing;
+    } else {
+      const rejected = expect(preparing).rejects.toThrow("Service Worker update timed out");
+      await vi.advanceTimersByTimeAsync(8_000);
+      await rejected;
+    }
   },
 );

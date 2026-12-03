@@ -1,10 +1,10 @@
 let registration: Promise<ServiceWorkerRegistration> | null = null;
 
+const shellEntrySelector = 'script[type="module"][src*="/assets/index-"]';
+
 /** A cached document must not open its old SQLite Worker after an update purges its assets. */
 export async function reloadIfShellUpdated(): Promise<boolean> {
-  const entry = document.querySelector<HTMLScriptElement>(
-    'script[type="module"][src*="/assets/index-"]',
-  );
+  const entry = document.querySelector<HTMLScriptElement>(shellEntrySelector);
   const controller = navigator.serviceWorker?.controller;
   if (!entry || !controller) return false;
   const latest = await new Promise<string | null>((resolve) => {
@@ -53,23 +53,35 @@ export function registerWorker(): Promise<ServiceWorkerRegistration> {
   if (!registration) {
     registration = (async () => {
       const existing = await navigator.serviceWorker.getRegistration("/");
-      let policy: string;
+      let response: Response;
       try {
-        // Read the deployed policy directly; navigation may use the installed shell.
-        const response = await fetch("/", { cache: "no-store" });
+        // Read the deployed shell directly; navigation may use the installed shell.
+        response = await fetch("/", { cache: "no-store" });
         if (!response.ok) throw new Error(`Could not read CSP: ${response.status}`);
-        policy = response.headers.get("content-security-policy") ?? "";
       } catch (error) {
         // Offline startup must keep working with the installed shell and policy.
         if (existing) return existing;
         throw error;
       }
+      const policy = response.headers.get("content-security-policy") ?? "";
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(policy));
       const version = Array.from(new Uint8Array(digest), (byte) =>
         byte.toString(16).padStart(2, "0"),
       ).join("");
       const url = new URL(`/sw.js?v=${version}`, window.location.origin);
       if (existing?.active?.scriptURL === url.href) {
+        // For the current deployment a controlled page already has a usable
+        // worker. The browser's normal update checks can run independently.
+        // A deployment mismatch still waits for the explicit update and the
+        // entry reconciliation before SQLite opens.
+        if (
+          navigator.serviceWorker.controller === existing.active &&
+          !existing.installing &&
+          !existing.waiting &&
+          (await matchesDeployedEntry(response))
+        ) {
+          return existing;
+        }
         await existing.update().catch(() => {});
         return existing;
       }
@@ -80,6 +92,21 @@ export function registerWorker(): Promise<ServiceWorkerRegistration> {
     });
   }
   return registration;
+}
+
+async function matchesDeployedEntry(response: Response): Promise<boolean> {
+  const entry = document.querySelector<HTMLScriptElement>(shellEntrySelector);
+  if (!entry) return false;
+  try {
+    const html = await response.text();
+    const deployed = new DOMParser()
+      .parseFromString(html, "text/html")
+      .querySelector(shellEntrySelector)
+      ?.getAttribute("src");
+    return !!deployed && new URL(deployed, window.location.origin).href === entry.src;
+  } catch {
+    return false;
+  }
 }
 
 /** Finish the SW upgrade before SQLite fetches its Worker from the managed asset cache. */
