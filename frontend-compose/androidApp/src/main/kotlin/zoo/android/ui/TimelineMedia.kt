@@ -166,7 +166,6 @@ internal fun RepostAttribution(actor: String, avatar: String?, colors: AndroidCo
 internal fun TimelineQuoteCard(
     quote: TimelineQuote, colors: AndroidColors, open: () -> Unit, openMedia: (TimelineMedia) -> Unit,
     openProfile: (() -> Unit)? = null,
-    readOnly: Boolean = false,
 ) {
     var showOriginal by remember(quote.uri, quote.remotePostAvailable) { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
@@ -177,13 +176,13 @@ internal fun TimelineQuoteCard(
             return@Column
         }
         val quoteFrame = Modifier.heightIn(min = AndroidControlSize.target)
-        val quoteLink = if (readOnly) quoteFrame else quoteFrame.clickable(role = Role.Button) {
+        val quoteLink = quoteFrame.clickable(role = Role.Button) {
             if (quote.remotePostAvailable) showOriginal = true else open()
         }
         Column(Modifier.fillMaxWidth().then(quoteLink), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val nameWidth = if (quote.handle == null) maxWidth else maxWidth * .46f
-                val profileAction = if (readOnly || openProfile == null) Modifier else Modifier
+                val profileAction = if (openProfile == null) Modifier else Modifier
                     .clickable(role = Role.Button, onClick = openProfile)
                     .semantics { contentDescription = "「${quote.author}」のプロフィールを開く" }
                 Row(Modifier.fillMaxWidth().then(profileAction).heightIn(min = 28.dp),
@@ -203,9 +202,9 @@ internal fun TimelineQuoteCard(
                     }
                 }
             }
-            if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, interactiveLinks = !readOnly, mentionColors = colors, maxLines = 4)
+            if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, mentionColors = colors, maxLines = 4)
         }
-        TimelineMediaGroup(quote.media, colors, apub = true, open = openMedia.takeUnless { readOnly })
+        TimelineMediaGroup(quote.media, colors, apub = true, open = openMedia)
     }
     if (showOriginal) {
         AlertDialog(
@@ -472,7 +471,6 @@ internal fun TimelineAvatar(
 @Composable
 internal fun TimelineReactions(
     entry: TimelineItem, colors: AndroidColors, showAdd: Boolean, dispatch: (AndroidUiAction) -> Unit,
-    enabled: Boolean = true,
 ) {
     val sending = entry.operationStatus[EntryOperation.React] == EntryOperationStatus.Sending
     FlowRow(
@@ -481,7 +479,7 @@ internal fun TimelineReactions(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         entry.reactions.forEach { reaction ->
-            TimelineReactionChip(reaction.copy(canToggle = entry.canReact && !sending && reaction.canToggle), colors, enabled = enabled) {
+            TimelineReactionChip(reaction.copy(canToggle = entry.canReact && !sending && reaction.canToggle), colors) {
                 dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React, reaction.value, reaction.imageId, removeReaction = reaction.selected))
             }
         }
@@ -490,7 +488,7 @@ internal fun TimelineReactions(
             Box(
                 Modifier.size(width = 38.dp, height = 32.dp).clip(ReactionShape)
                     .border(1.dp, colors.inputBoundary, ReactionShape)
-                    .clickable(enabled = enabled && !sending, role = Role.Button) { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React)) }
+                    .clickable(enabled = !sending, role = Role.Button) { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React)) }
                     .semantics { contentDescription = label },
                 contentAlignment = Alignment.Center,
             ) {
@@ -503,7 +501,7 @@ internal fun TimelineReactions(
 private val ReactionShape = RoundedCornerShape(9.dp)
 
 @Composable
-internal fun TimelineReactionChip(reaction: TimelineReaction, colors: AndroidColors, enabled: Boolean = true, toggle: () -> Unit) {
+internal fun TimelineReactionChip(reaction: TimelineReaction, colors: AndroidColors, toggle: () -> Unit) {
     val kitchen = LocalKitchenReactionImage.current
     val url = if (reaction.image == null && reaction.value.startsWith("kitchen:")) {
         key(reaction.value, kitchen) {
@@ -517,7 +515,7 @@ internal fun TimelineReactionChip(reaction: TimelineReaction, colors: AndroidCol
             .background(if (reaction.selected) colors.headerLight else colors.inputSurface)
             .border(1.dp, if (reaction.selected) colors.reactionSelectedBoundary else colors.inputBoundary, ReactionShape)
             .semantics { selected = reaction.selected }
-            .clickable(enabled = enabled && reaction.canToggle, role = Role.Button, onClick = toggle).padding(horizontal = 10.dp, vertical = 4.dp),
+            .clickable(enabled = reaction.canToggle, role = Role.Button, onClick = toggle).padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {

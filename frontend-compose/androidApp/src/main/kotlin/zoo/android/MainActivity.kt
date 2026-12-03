@@ -28,6 +28,9 @@ import zoo.*
 import zoo.android.phone.AndroidPhoneHost
 import zoo.android.phone.PhonePermissionRequest
 import zoo.android.phone.PhonePictureInPictureActivity
+import zoo.android.ui.AndroidUiAction
+import zoo.android.ui.EntryOperation
+import zoo.android.ui.InputState
 import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.DialogAction
@@ -242,6 +245,8 @@ class MainActivity : ComponentActivity() {
         var restoreDiagnostics by remember { mutableStateOf("") }
         var savedHomeDisplay by remember { mutableStateOf<SavedHomeDisplay?>(null) }
         var startupAccount by remember { mutableStateOf<ShareAccount?>(null) }
+        var pendingStartupAction by remember(startupAccount, navigation.revision) { mutableStateOf<AndroidUiAction?>(null) }
+        var startupDraft by remember(startupAccount, navigation.revision) { mutableStateOf(InputState()) }
         var restoredImages by remember { mutableStateOf<DecodedImageCache?>(null) }
         val imageCache = restoredImages
         DisposableEffect(imageCache) { onDispose { imageCache?.close() } }
@@ -422,8 +427,28 @@ class MainActivity : ComponentActivity() {
                 selectPage = { navigation.navigate(it.path()) },
                 channelId = navigation.current.path.takeIf { it.startsWith("/channels/") }
                     ?.substringBefore('?')?.substringAfter("/channels/")?.decodeURLPart(),
-                openChannel = { navigation.navigate("/channels/${it.encodeURLParameter()}") },
-                closeChannel = { navigation.back() },
+                dispatch = { action ->
+                    when (action) {
+                        is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
+                        is AndroidUiAction.OpenChannel -> navigation.navigate("/channels/${action.id.encodeURLParameter()}")
+                        AndroidUiAction.Back -> navigation.back()
+                        is AndroidUiAction.TextChanged -> startupDraft = startupDraft.copy(text = action.text)
+                        is AndroidUiAction.SearchMessages -> startupDraft = startupDraft.copy(text = action.text)
+                        is AndroidUiAction.SelectInput -> startupDraft = startupDraft.copy(selection = action.range)
+                        AndroidUiAction.LoadOlderPosts, AndroidUiAction.LoadOlderMessages,
+                        is AndroidUiAction.ProfileViewport, is AndroidUiAction.ViewedNotification -> Unit
+                        else -> {
+                            if (restoring && action.canResumeAfterRestore()) {
+                                pendingStartupAction = action
+                            } else {
+                                android.widget.Toast.makeText(this@MainActivity,
+                                    if (restoring) "接続後にもう一度お試しください" else "再接続してからお試しください",
+                                    android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                },
+                draft = startupDraft,
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupAccount = startupAccount,
@@ -503,6 +528,12 @@ class MainActivity : ComponentActivity() {
             ConnectedScreens(current.session, platform, current.phone.controller,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,
+                pendingStartupAction = pendingStartupAction,
+                startupDraft = startupDraft,
+                consumeStartupInput = {
+                    pendingStartupAction = null
+                    startupDraft = InputState()
+                },
                 homeScroll = homeScroll,
                 incoming = incoming,
                 shareList = shareList,
@@ -740,3 +771,14 @@ private class RunningSession(
 /** 端末名（`display_name`）。本人の端末一覧（#362）にだけ出る。例：`Zoo Android（Pixel 8）`。 */
 private fun e2eeDisplayName(): String =
     "Zoo Android（${android.os.Build.MODEL.orEmpty().ifBlank { "Android" }.take(100)}）"
+
+private fun AndroidUiAction.canResumeAfterRestore(): Boolean = when (this) {
+    AndroidUiAction.ComposePost, AndroidUiAction.Browse, AndroidUiAction.CreateChannel, AndroidUiAction.CreateDm,
+    AndroidUiAction.SubmitSearch, is AndroidUiAction.SelectSearchType,
+    is AndroidUiAction.OpenSetting, is AndroidUiAction.OpenChannelSettings,
+    is AndroidUiAction.OpenPost, is AndroidUiAction.OpenProfile, is AndroidUiAction.ReplyToPost,
+    is AndroidUiAction.OpenThread, is AndroidUiAction.SelectTimeline -> true
+    is AndroidUiAction.ActOnEntry -> operation in setOf(EntryOperation.Attachment, EntryOperation.AttachmentPreview,
+        EntryOperation.Link, EntryOperation.Media, EntryOperation.Quote)
+    else -> false
+}

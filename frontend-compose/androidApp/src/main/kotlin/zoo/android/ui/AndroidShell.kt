@@ -100,10 +100,7 @@ internal fun StartupNavigation(
     content: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
     CompositionLocalProvider(LocalAndroidTranslation provides label) {
-        AndroidShell(page, dark, onSelect, language, homeHeader = homeHeader) { colors ->
-            if (page != null && page !in setOf(TopPage.Home, TopPage.Channels, TopPage.Notifications)) PageHeader(androidLabel(page.translationKey, page.title), colors)
-            content(colors)
-        }
+        AndroidShell(page, dark, onSelect, language, homeHeader = homeHeader, screen = content)
     }
 }
 
@@ -198,7 +195,6 @@ internal fun PageHeader(
     description: String? = null,
     onBack: (() -> Unit)? = null,
     onOpen: (() -> Unit)? = null,
-    openEnabled: Boolean = true,
     titleWeight: FontWeight = AndroidWeights.emphasis,
     paintBackground: Boolean = true,
     actions: @Composable RowScope.() -> Unit = {},
@@ -215,7 +211,7 @@ internal fun PageHeader(
         } else ZooBadge(colors, Modifier.size(26.dp))
         val titleAction = if (onOpen == null) Modifier else Modifier
             .heightIn(min = AndroidControlSize.target)
-            .clickable(enabled = openEnabled, role = Role.Button, onClickLabel = "チャンネル設定を開く", onClick = onOpen)
+            .clickable(role = Role.Button, onClickLabel = "チャンネル設定を開く", onClick = onOpen)
         Row(
             Modifier.weight(1f).then(titleAction),
             verticalAlignment = Alignment.CenterVertically,

@@ -39,8 +39,8 @@ internal fun SignInRoute(
     selectedPage: TopPage,
     selectPage: (TopPage) -> Unit,
     channelId: String?,
-    openChannel: (String) -> Unit,
-    closeChannel: () -> Unit,
+    dispatch: (AndroidUiAction) -> Unit,
+    draft: InputState,
     error: String,
     homeScroll: HomeScrollState,
     startupAccount: ShareAccount?,
@@ -211,7 +211,7 @@ internal fun SignInRoute(
             if (selectedPage == TopPage.Channels) {
                 key(startupAccount) {
                     CachedChannels(
-                        startupAccount, channelCache, cachedChannels, channelId, openChannel, closeChannel,
+                        startupAccount, channelCache, cachedChannels, channelId, dispatch, draft,
                         language = language, colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
                         sessionActions = sessionActions,
                     )
@@ -223,11 +223,15 @@ internal fun SignInRoute(
                     loadReactions = { emptyList() }, onViewed = {}, onOpen = {}, loadMore = {},
                     loadFailed = false, retry = {}, respond = { _, _, _ -> }, sessionActions = sessionActions,
                 )
-            } else if (selectedPage != TopPage.Home) {
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                    if (!restoring || selectedPage == TopPage.Settings) sessionActions?.invoke()
-                    else Text(androidLabel("auth.restoringPage", "ログイン後に表示されます"), Modifier.padding(16.dp), color = colors.secondary)
-                }
+            } else if (selectedPage == TopPage.Search) {
+                SearchPage(AndroidScreen.Search(SearchScreenState(draft.text, "", zoo.GlobalSearchType.All)), colors, dispatch)
+            } else if (selectedPage == TopPage.Bubble) {
+                BubblePage(AndroidScreen.Bubble(emptyList(), draft.copy(live = true, characterLimit = 1000)), colors, dispatch)
+            } else if (selectedPage == TopPage.Settings) {
+                SettingsPage(emptyList(), colors,
+                    open = { dispatch(AndroidUiAction.OpenSetting(it)) },
+                    toggle = { id, value -> dispatch(AndroidUiAction.Toggle(id, value)) },
+                    sessionActions = sessionActions)
             } else {
                 val posts = remember(startupHome, startupAccount, cachedChannels, language, savedHomeDisplay) {
                     val account = startupAccount
@@ -254,8 +258,7 @@ internal fun SignInRoute(
                     HomePage(
                         AndroidScreen.Home(posts, startupHome?.timeline),
                         colors,
-                        dispatch = {},
-                        readOnly = true,
+                        dispatch = dispatch,
                         scroll = scroll ?: rememberLazyListState(),
                         headerState = startupHeader,
                         sessionActions = sessionActions,
@@ -295,8 +298,8 @@ private fun ColumnScope.CachedChannels(
     cache: AndroidChannelCache?,
     saved: CachedChannelList?,
     channelId: String?,
-    openChannel: (String) -> Unit,
-    closeChannel: () -> Unit,
+    dispatch: (AndroidUiAction) -> Unit,
+    draft: InputState,
     language: String,
     colors: AndroidColors,
     loadImage: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
@@ -308,11 +311,7 @@ private fun ColumnScope.CachedChannels(
         if (account == null) emptyList() else saved?.sections(account.userId, language).orEmpty()
     }
     if (channelId == null) {
-        ChannelPage(AndroidScreen.Channels(sections), colors, { action ->
-            if (action is AndroidUiAction.OpenChannel) {
-                openChannel(action.id)
-            }
-        }, readOnly = true, sessionActions = sessionActions)
+        ChannelPage(AndroidScreen.Channels(sections), colors, dispatch, sessionActions = sessionActions)
     } else {
         val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }
         val row = selectedChannel?.let { selected -> saved?.channels?.firstOrNull { it.text("id") == selected.id } }
@@ -334,7 +333,8 @@ private fun ColumnScope.CachedChannels(
             LocalCachedTimelineImage provides cachedImage,
             LocalSavedLinkPreviews provides cachedConversation.second,
         ) {
-            ConversationPage(cachedConversation.first, colors, {}, back = closeChannel, readOnly = true)
+            ConversationPage(cachedConversation.first.copy(input = draft), colors, dispatch,
+                back = { dispatch(AndroidUiAction.Back) })
         }
     }
 }

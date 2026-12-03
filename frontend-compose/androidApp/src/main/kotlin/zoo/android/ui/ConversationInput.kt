@@ -85,15 +85,14 @@ internal fun ConversationInput(
     hideIdleHandle: Boolean = false,
     canResize: Boolean = true,
     onResizeChanged: (Boolean) -> Unit = {},
-    enabled: Boolean = true,
 ) {
     var fieldValue by remember { mutableStateOf(TextFieldValue(state.text, state.selection ?: TextRange(state.text.length))) }
     val value = if (fieldValue.text == state.text && (state.selection == null || fieldValue.selection == state.selection)) {
         fieldValue
     } else TextFieldValue(state.text, state.selection ?: TextRange(state.text.length))
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(state.focusRequest, enabled) {
-        if (enabled && state.focusRequest != 0) focusRequester.requestFocus()
+    LaunchedEffect(state.focusRequest) {
+        if (state.focusRequest != 0) focusRequester.requestFocus()
     }
     var focused by remember { mutableStateOf(false) }
     var dismissed by remember(state.text, state.selection) { mutableStateOf(false) }
@@ -126,7 +125,6 @@ internal fun ConversationInput(
         val field: @Composable (Modifier) -> Unit = { placement ->
             BasicTextField(
                 value = value,
-                enabled = enabled,
                 onValueChange = {
                     fieldValue = it
                     if (it.text != state.text) textChanged(it.text)
@@ -266,7 +264,7 @@ internal fun ConversationInput(
                             .padding(horizontal = if (showTools) 0.dp else AndroidControlSize.inputEdgeInset),
                         verticalAlignment = if (adjustable) Alignment.Top else Alignment.CenterVertically,
                     ) {
-                        if (!showTools && !state.live) UiIconButton(UiIcon.Attach, "添付", colors.inputText, { onTool(InputTool.Attach) }, enabled = enabled)
+                        if (!showTools && !state.live) UiIconButton(UiIcon.Attach, "添付", colors.inputText, { onTool(InputTool.Attach) })
                         field(Modifier.weight(1f).then(if (adjustable) Modifier.fillMaxHeight() else Modifier))
                         if (!showTools) SendAction(state, colors, onTool)
                     }
@@ -297,7 +295,7 @@ internal fun ConversationInput(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (!state.live) {
-                                    UiIconButton(UiIcon.Attach, "添付", colors.inputText, { onTool(InputTool.Attach) }, enabled = enabled)
+                                    UiIconButton(UiIcon.Attach, "添付", colors.inputText, { onTool(InputTool.Attach) })
                                     UiIconButton(UiIcon.Format, "書式", colors.inputText, { onTool(InputTool.Format) }, enabled = value.composition == null)
                                     UiIconButton(UiIcon.Emoji, "絵文字", colors.inputText, { onTool(InputTool.Emoji) }, enabled = value.composition == null)
                                 }
