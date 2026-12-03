@@ -162,6 +162,76 @@ internal class AndroidPlatform(
     }
     private val dictionaries = mutableMapOf<String, Row>()
 
+    /** アカウント単位の、端末だけに置く入力の状態（会話の下書き、最近使った絵文字）。ログアウトで消す。 */
+    private val accountInput = activity.getSharedPreferences("account-input-${cacheDirectory.name}", 0)
+
+    fun readDraft(key: String): String = accountInput.getString("draft:$key", "").orEmpty()
+
+    fun writeDraft(key: String, text: String) {
+        accountInput.edit().apply { if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text) }.apply()
+    }
+
+    /** チャンネル本体と、その配下の全スレッドの下書き（キーは `channel` または `channel:thread`）。 */
+    fun readChannelDrafts(channelId: String): Map<String, String> {
+        val own = "draft:$channelId"
+        return accountInput.all.mapNotNull { (key, value) ->
+            if ((key == own || key.startsWith("$own:")) && value is String && value.isNotEmpty()) key.removePrefix("draft:") to value else null
+        }.toMap()
+    }
+
+    /** チャンネル本体と、その配下の全スレッドの下書きと送信待ちの本文を消す（暗号化に切り替わったチャンネル・DM）。 */
+    fun clearChannelDrafts(channelId: String) {
+        val own = "draft:$channelId"
+        val keys = accountInput.all.filter { (key, value) ->
+            key == own || key.startsWith("$own:") ||
+                (key.startsWith(PendingSendPrefix) && pendingSend(value)?.text("key")?.substringBefore(':') == channelId)
+        }.keys
+        if (keys.isNotEmpty()) accountInput.edit().apply { keys.forEach(::remove) }.apply()
+    }
+
+    /**
+     * 送信待ちの本文（平文チャンネルだけ）。入力欄はすぐ空にするが、サーバーが受け付けるまでは送信 ID ごとに残し、
+     * 通信の失敗のあとにアプリを閉じても「下書きに戻す」で戻せるようにする。値は `key`・`text`・`created_at` の JSON。
+     */
+    /** `durable` は、書き終えてから戻り、端末へ書けたかを返す（直後に送る要求より先に、端末へ確実に残す）。 */
+    fun writePendingSend(id: String, value: JsonObject, durable: Boolean = false): Boolean {
+        val edit = accountInput.edit().putString(PendingSendPrefix + id, value.toString())
+        return if (durable) commitPendingSend(edit) else { edit.apply(); true }
+    }
+
+    /** 送信待ちの記録を書き終えるまで待つ書き込み。テストで書き込みの失敗を再現するために差し替える。 */
+    internal var commitPendingSend: (android.content.SharedPreferences.Editor) -> Boolean = { it.commit() }
+
+    fun removePendingSend(id: String) {
+        accountInput.edit().remove(PendingSendPrefix + id).apply()
+    }
+
+    /** 送信の開始。入力欄の下書きを消すのと送信待ちの本文を残すのを 1 回で書く（途中で終了しても、どちらかが残る）。 */
+    fun moveDraftToPendingSend(draftKey: String, id: String, value: JsonObject) {
+        accountInput.edit().remove("draft:$draftKey").putString(PendingSendPrefix + id, value.toString()).apply()
+    }
+
+    /** 「下書きに戻す」。送信待ちの本文を消すのと下書きに書くのを 1 回で書く（同じ本文が両方に残らない）。 */
+    fun movePendingSendToDraft(id: String, draftKey: String, text: String) {
+        accountInput.edit().remove(PendingSendPrefix + id).putString("draft:$draftKey", text).apply()
+    }
+
+    fun readPendingSends(): Map<String, JsonObject> = accountInput.all.mapNotNull { (key, value) ->
+        if (!key.startsWith(PendingSendPrefix)) null else pendingSend(value)?.let { key.removePrefix(PendingSendPrefix) to it }
+    }.toMap()
+
+    private fun pendingSend(value: Any?): JsonObject? =
+        (value as? String)?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+
+    fun readRecentEmojis(): List<String> =
+        accountInput.getString("recent-emojis", null)?.let { saved ->
+            runCatching { json.parseToJsonElement(saved).jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrNull()
+        }.orEmpty()
+
+    fun writeRecentEmojis(values: List<String>) {
+        accountInput.edit().putString("recent-emojis", JsonArray(values.map(::JsonPrimitive)).toString()).apply()
+    }
+
     override fun imageFrames(bytes: ByteArray): kotlinx.coroutines.flow.Flow<androidx.compose.ui.graphics.ImageBitmap> =
         kotlinx.coroutines.flow.flow {
             emit(withContext(Dispatchers.Default) { decodeOrientedBitmap(bytes).asImageBitmap() })
@@ -209,6 +279,7 @@ internal class AndroidPlatform(
             deleteLegacyPreviewFiles(previewRoot)
         }
         files.clear()
+        accountInput.edit().clear().commit()
     }
 
     override fun uuid() = UUID.randomUUID().toString()
@@ -595,3 +666,5 @@ internal fun fileShareIntent(resolver: android.content.ContentResolver, uri: Uri
 internal fun deleteLegacyPreviewFiles(root: java.io.File) {
     root.listFiles()?.forEach { if (it.isFile) it.delete() }
 }
+
+private const val PendingSendPrefix = "pending-send:"

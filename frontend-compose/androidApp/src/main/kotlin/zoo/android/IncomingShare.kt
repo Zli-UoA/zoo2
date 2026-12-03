@@ -31,6 +31,7 @@ import zoo.android.ui.ShareDestinationListState
 import zoo.*
 import zoo.android.ui.ChannelItem
 import zoo.android.ui.ChannelSection
+import zoo.android.ui.ChannelThreadItem
 
 internal class IncomingShare(val text: String, val images: List<Uri>)
 
@@ -75,6 +76,7 @@ internal fun Context.cachedShareDestinations(account: ShareAccount, locale: Stri
 internal fun channelSections(
     channels: List<Row>, users: Map<String, Row>, members: List<Row>, userId: String, locale: String,
     pins: List<String> = emptyList(), hasUnread: (String) -> Boolean = { false },
+    threads: (String) -> List<ChannelThreadItem> = { emptyList() },
 ): List<ChannelSection> {
     val joined = members.filter { it.text("user_id") == userId }.map { it.text("channel_id") }.toSet()
     val active = channels.filter {
@@ -87,8 +89,8 @@ internal fun channelSections(
         val id = row.text("id")
         val peer = if (row.flag("is_dm")) peersByChannel[id]?.singleOrNull()?.let { users[it.text("user_id")] } else null
         val userName = peer?.let(::author)?.takeIf { it.isNotBlank() }
-        return ChannelItem(id, userName ?: row.text("channel_name"), hasUnread(id), userName != null, direct = row.flag("is_dm"),
-            handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") })
+        return ChannelItem(id, userName ?: row.text("channel_name"), hasUnread(id), userName != null, threads = threads(id),
+            direct = row.flag("is_dm"), handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") })
     }
     val activeById = active.associateBy { it.text("id") }
     val unpinned = active.filterNot { it.text("id") in pins }

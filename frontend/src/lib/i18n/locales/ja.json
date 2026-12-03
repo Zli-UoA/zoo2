@@ -1857,6 +1857,12 @@
     "empty": "選択できる公開チャンネルがありません。",
     "saved": "保存しました。"
   },
+  "android": {
+    "message": {
+      "deliveryUnknown": "届いたかを確認できませんでした",
+      "recheckDelivery": "確認し直す"
+    }
+  },
   "androidUpdate": {
     "title": "アプリの更新"
   },
@@ -2023,6 +2029,7 @@
       "after": "開始日",
       "before": "終了日",
       "reversed": "開始日は終了日と同じか、それより前にしてください。",
+      "apply": "適用",
       "reset": "条件をリセット",
       "me": "{{name}}（自分）",
       "searchPeople": "名前で探す",

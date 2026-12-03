@@ -28,6 +28,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.launch
@@ -299,6 +301,10 @@ internal fun ConnectedScreens(
     val encryptionLines = if (!encrypted || channelId == null) emptyList() else recipientNoticeLines(recipientNotices[channelId],
         { id -> usersById[id]?.let(::author)?.ifBlank { null } ?: id }) { key, args -> session.t(key, *args) }
     val currentThread = session.thread
+    val typingUsers by state.typing.users.collectAsState()
+    val typingLine = TypingPresence.names(typingUsers) { id -> usersById[id]?.let(::author).orEmpty().ifBlank { id } }
+        .takeIf { it.isNotEmpty() }
+        ?.let { session.t("messages.typing", "names" to it.joinToString(session.t("messages.typingSeparator"))) }
     var threadLoadFailed by remember(channelId, currentThread) { mutableStateOf(false) }
     var threadRetry by remember(channelId, currentThread) { mutableIntStateOf(0) }
     val threadDetail = state.threadDetails.takeIf { it.text("id") == currentThread } ?: obj()
@@ -676,7 +682,7 @@ internal fun ConnectedScreens(
             state.collapseInput(channelId, currentThread) -> Unit
             currentThread != null -> {
                 // A notification for a reply has no target in the channel's timeline.
-                if (focusParent == currentThread) platform.replace(route)
+                if (closingThreadLeavesRoute(env.path, currentThread, focusParent)) platform.replace(route)
                 session.thread = null
             }
             viewingUnreadWindow -> unreadWindowVisit = null
@@ -717,6 +723,9 @@ internal fun ConnectedScreens(
             }.value
         }
     } else null
+    // スレッドに返信できるか（アーカイブ済み・親が削除済み・参加が必要で未参加なら返信できない）。入力欄と入力中の通知で共有する。
+    val canReplyInThread = canPost && threadRoot != null && !threadDetail.present("thread_archive_at") &&
+        (!threadDetail.flag("tracked") || threadDetail.text("membership") == "joined")
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
         state.overlay == "people" -> AndroidScreen.Directory("ユーザーを検索", state.query,
@@ -837,9 +846,9 @@ internal fun ConnectedScreens(
             channel.text("channel_name"),
             thread.first(),
             state.withOutgoing("$channelId:$currentThread", thread.drop(1)),
-            state.input("$channelId:$currentThread", canPost && threadRoot != null && !threadDetail.present("thread_archive_at") &&
-                (!threadDetail.flag("tracked") || threadDetail.text("membership") == "joined"),
-                users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } }).copy(notices = recipientLines), threadFocus,
+            state.input("$channelId:$currentThread", canReplyInThread,
+                users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
+                sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine), threadFocus,
             focusRequest = focusRequest.takeIf { threadFocus != null },
             historicalWindow = viewingHistory != null,
             loadEarlierHistory = loadEarlierHistory,
@@ -852,7 +861,8 @@ internal fun ConnectedScreens(
             "thread:$currentThread", session.t("threads.title"), env.online, threadLoadFailed) { threadRetry++ }
         channel != null -> AndroidScreen.Conversation(channelId.orEmpty(), channel.text("channel_name"), channel.text("description"),
             conversationMessages, if (viewingUnreadWindow) InputState() else state.input(channelId.orEmpty(), canPost,
-                users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } }).copy(notices = recipientLines),
+                users.filter { user -> channelMembers.any { it.text("user_id") == user.text("id") } },
+                sensitiveChannel = channel.flag("is_nsfw")).copy(notices = recipientLines, typing = typingLine),
             canCall = !channel.present("archive_at") && env.online && call == null && !encrypted &&
                 (!channel.flag("is_dm") || member),
             focusMessage = if (viewingUnreadWindow) unreadWindow?.targetId else focusMessage,
@@ -892,7 +902,8 @@ internal fun ConnectedScreens(
         channelId != null && channelsLoading -> AndroidScreen.OpeningConversation(
             "channel:$channelId", session.t("common.loading"), env.online,
             loadingDetail = session.t("threads.loadingDetails.channel"))
-        else -> AndroidScreen.Channels(state.channelSections(channels, usersById, memberships))
+        else -> AndroidScreen.Channels(state.channelSections(channels, usersById, memberships), state.joinedThreads.hasMore,
+            threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading)
     }
     val historySend = when (screen) {
         is AndroidScreen.Conversation -> screen.input.lastSend
@@ -905,20 +916,39 @@ internal fun ConnectedScreens(
             platform.replace(route)
         }
     }
-    val typingEnabled = env.visible && env.focused && canPost && (screen is AndroidScreen.Conversation ||
-        (screen is AndroidScreen.Thread && threadRoot != null && !threadDetail.present("thread_archive_at") &&
-            (!threadDetail.flag("tracked") || threadDetail.text("membership") == "joined")))
-    val typing = remember(session, channelId, currentThread, typingEnabled) {
-        if (typingEnabled && channelId != null) ChannelTyping(session, channelId, currentThread) else null
+    LaunchedEffect(state, channels) { state.purgeEncryptedDrafts(channels) }
+    // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる
+    // （通信が戻ったとき・参加しているチャンネルが変わったとき・会話を開いたときも確かめ直す）。
+    // 参加情報は、端末に保存した前回の分や切断前の分ではなく、今の接続で同期し終えたものだけで「届いていない」を決める
+    // （再接続すると null に戻り、その接続で追いついたら届く。届いたら保留中の元の ID を確かめ直す）。
+    val syncedMemberships by session.repo.members.connectionRows.collectAsState()
+    val syncedJoinedIds = remember(syncedMemberships, session.config.userId) {
+        syncedJoinedChannels(syncedMemberships, session.config.userId)
     }
-    DisposableEffect(typing) { onDispose { typing?.close() } }
-    LaunchedEffect(typing) { typing?.poll() }
-    val typingLabel = typing?.label.orEmpty()
-    val visibleScreen = when {
-        typingLabel.isBlank() -> screen
-        screen is AndroidScreen.Conversation -> screen.copy(input = screen.input.copy(notices = screen.input.notices + typingLabel))
-        screen is AndroidScreen.Thread -> screen.copy(input = screen.input.copy(notices = screen.input.notices + typingLabel))
-        else -> screen
+    LaunchedEffect(state, channels.isNotEmpty(), env.online, syncedJoinedIds, channelId) {
+        // 通信が戻ったときは、画面に届く前の古い値を使わないよう、今の値を読み直す（再接続を始めた時点で null になっている）。
+        val joined = syncedJoinedChannels(session.repo.members.connectionRows.value, session.config.userId)
+        if (channels.isNotEmpty()) state.restorePendingSends(joined.orEmpty(), joined != null)
+    }
+    // 参加中のスレッド。チャンネル一覧を表示している間だけ、開いたときと 60 秒ごとに取り直す（iOS と同じ）。
+    val showingChannels = screen is AndroidScreen.Channels && env.online && env.visible
+    LaunchedEffect(state, showingChannels) {
+        while (showingChannels) {
+            state.joinedThreads.refresh()
+            delay(60_000)
+        }
+    }
+    // 入力中（Web の useTyping）。会話かスレッドを表示していて、書き込めるときだけ送受信する。
+    val typingScope = when (screen) {
+        is AndroidScreen.Conversation -> channelId?.let { it to null }
+        is AndroidScreen.Thread -> channelId?.takeIf { canReplyInThread }?.let { id -> currentThread?.let { id to it } }
+        else -> null
+    }?.takeIf { canPost && env.online && env.visible }
+    LaunchedEffect(state, typingScope) {
+        val (id, parent) = typingScope ?: return@LaunchedEffect
+        val key = id + (parent?.let { ":$it" } ?: "")
+        // 開いた時点の下書きでは送らず、本文が変わったときだけ入力中にする。
+        state.typing.run(id, parent, snapshotFlow { state.draftText(key) }.drop(1).map { it.isNotBlank() })
     }
     val canFetchUnread = screen is AndroidScreen.Conversation && canLoadUnreadHistory &&
         mainPageReady && visitReadVerified
@@ -1067,10 +1097,8 @@ internal fun ConnectedScreens(
                     LocalMentionProfiles provides mentionProfiles,
                     LocalMentionUsernames provides mentionUsernames,
                 ) {
-                    AndroidScreens(visibleScreen, env.dark, env.visible && env.focused,
+                    AndroidScreens(screen, env.dark, env.visible && env.focused,
                         dispatch = { action ->
-                            if (action is AndroidUiAction.TextChanged) typing?.edit(action.text.isNotBlank())
-                            if (action == AndroidUiAction.UseInputTool(InputTool.Send)) typing?.edit(false)
                             when {
                                 action == AndroidUiAction.Back -> back()
                                 action == AndroidUiAction.MinimizeCall -> minimized = true
@@ -1171,7 +1199,8 @@ internal fun ConnectedScreens(
             confirmButton = { DialogAction(session.t("common.close"), UiIcon.Close, click = phone::clearError) },
         )
     }
-    val recentEmojis = remember(session) { mutableStateListOf<String>() }
+    // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。
+    val recentEmojis = remember(session) { mutableStateListOf<String>().apply { addAll(platform.readRecentEmojis()) } }
     if (pickerOpen) {
         val unicode by produceState(emptyList<EmojiChoice>(), emojiCatalog) { value = emojiCatalog.unicode() }
         val dismiss = { state.inputMenu = null; state.confirmingEntry = null }
@@ -1200,10 +1229,12 @@ internal fun ConnectedScreens(
             },
             dismiss = dismiss,
         ) { choice ->
-            if (choice.image == null && choice.glyph.isNotBlank()) {
+            // Emoji Kitchen の組み合わせは、部品の一覧から選び直すので残さない。
+            if (!choice.value.startsWith("kitchen:") && (choice.image != null || choice.glyph.isNotBlank())) {
                 recentEmojis.remove(choice.value)
                 recentEmojis.add(0, choice.value)
-                if (recentEmojis.size > 24) recentEmojis.removeAt(recentEmojis.lastIndex)
+                while (recentEmojis.size > MAX_RECENT_EMOJIS) recentEmojis.removeAt(recentEmojis.lastIndex)
+                platform.writeRecentEmojis(recentEmojis.toList())
             }
             if (reaction != null) {
                 dismiss()
@@ -1285,6 +1316,15 @@ internal fun ConnectedScreens(
     }
 }
 
+
+private const val MAX_RECENT_EMOJIS = 24
+
+/**
+ * スレッドを閉じるとき、履歴の現在位置をチャンネル本体に置き換えるか。返信の通知（`message` の親がスレッド）や、
+ * 一覧・リンクから開いたスレッド（`?thread=`）が経路に残っていると、別の画面から戻ったときに閉じたスレッドが開き直す。
+ */
+internal fun closingThreadLeavesRoute(path: String, thread: String, focusParent: String?): Boolean =
+    focusParent == thread || linkedThread(path) == thread
 
 private fun currentConversationDay(): Pair<ZoneId, LocalDate> {
     val zone = ZoneId.systemDefault()

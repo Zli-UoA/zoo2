@@ -40,8 +40,13 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
         body: JsonElement? = null,
         /** 追加のヘッダー（E2EE の直前の再認証の `X-Zoo-Reauth` など）。 */
         extraHeaders: Map<String, String> = emptyMap(),
+        /**
+         * 認証ヘッダーを得たあと、HTTP の要求を始める直前に呼ぶ。ここで投げると要求は送らない（送ったかどうかを呼び出し側が区別するため）。
+         */
+        beforeSend: (() -> Unit)? = null,
     ): JsonElement {
         val auth = platform.headers() + extraHeaders
+        beforeSend?.invoke()
         val (response, raw) =
             try {
                 val result =
@@ -330,6 +335,14 @@ class SyncedTable(
     val error = MutableStateFlow<Throwable?>(null)
     private val initialSyncCompleted = MutableStateFlow(false)
     val initialSyncReady: StateFlow<Boolean> = initialSyncCompleted.asStateFlow()
+    private val connectionSnapshot = MutableStateFlow<List<Row>?>(null)
+    /**
+     * 今の接続でサーバーに追いついた行（on-demand でない表だけ）。追いつくまでは null。
+     * 再接続（`refresh(reconnect = true)`）を始めたとき・Shape が取り直し（must-refetch）を求めたとき・同期が失敗したときに
+     * null へ戻し、その接続（取り直しならその世代）で追いついたら入れる。
+     * 切断前の行を「今の状態」として使ってはいけない判定（送信待ちの照合など）に使う。
+     */
+    val connectionRows: StateFlow<List<Row>?> = connectionSnapshot.asStateFlow()
     private val initialPageFailure = MutableStateFlow(false)
     val initialPageFailed: StateFlow<Boolean> = initialPageFailure.asStateFlow()
     val persistenceError = MutableStateFlow(false)
@@ -626,6 +639,7 @@ class SyncedTable(
     private fun startSync(readCache: Boolean): Job {
         history.value = null
         initialSyncCompleted.value = false
+        connectionSnapshot.value = null
         initialPageFailure.value = false
         streamReady = CompletableDeferred()
         val ready = streamReady
@@ -754,6 +768,8 @@ class SyncedTable(
                     saveMainCache()
                 } else {
                     successfulSnapshot.value = rows.toList()
+                    // 今の接続で追いついたあとの変更だけ反映する（再接続中は null のまま）。
+                    connectionSnapshot.update { synced -> if (synced != null) successfulSnapshot.value else null }
                     snapshots.trySend(CachedFeed(rows.toList()))
                 }
             }
@@ -788,6 +804,8 @@ class SyncedTable(
                             } else {
                                 serverRows.value = emptyList()
                                 loading.value = true
+                                // 取り直しが追いつくまで、直前の行を「今の接続で追いついたもの」として使わせない（再接続と同じ）。
+                                connectionSnapshot.value = null
                             }
                         }
                         val txids =
@@ -810,6 +828,7 @@ class SyncedTable(
                     {
                         error.value = it
                         loading.value = false
+                        connectionSnapshot.value = null
                     },
                 )
             materialized.subscribe { change ->
@@ -842,6 +861,8 @@ class SyncedTable(
                                 acceptSnapshot(rows)
                                 acceptTxids()
                             }
+                            // must-refetch で未確定に戻した行を、この世代で追いついた行で確定する。
+                            markConnectionSynced()
                         }
                         return@collect
                     }
@@ -895,6 +916,7 @@ class SyncedTable(
                     }
                 } else {
                     acceptSnapshot(materialized.currentRows)
+                    markConnectionSynced()
                 }
                 awaitCancellation()
             } catch (e: CancellationException) {
@@ -985,11 +1007,25 @@ class SyncedTable(
         tableScope.cancel()
     }
 
+    /** 今の接続で追いついた行を入れる。入れたあとに届いた変更も取りこぼさないよう、もう一度読み直す。 */
+    private fun markConnectionSynced() {
+        if (onDemand) return
+        val rows = successfulSnapshot.value ?: return
+        connectionSnapshot.value = rows
+        if (successfulSnapshot.value !== rows) connectionSnapshot.update { synced -> if (synced != null) successfulSnapshot.value else null }
+    }
+
     fun refresh(reconnect: Boolean = false) {
         val previous = refreshJob
         if (!reconnect && previous?.isActive == true) return
+        // 再接続を呼んだ時点で、切断前の行は「今の接続で追いついたもの」ではなくなる。
+        if (reconnect) connectionSnapshot.value = null
         refreshJob = tableScope.launch {
-            if (reconnect) previous?.cancelAndJoin()
+            if (reconnect) {
+                previous?.cancelAndJoin()
+                // 止めた前回の更新が入れた行も消す。
+                connectionSnapshot.value = null
+            }
             val source = stream
             if (synchronize && (source?.error != null || !worker.isActive)) {
                 // A terminal Electric4k runner cannot be restarted by forceDisconnectAndRefresh.
@@ -1005,6 +1041,7 @@ class SyncedTable(
             if (source == null || source.isPaused() || (!reconnect && loading.value)) return@launch
             try {
                 source.forceDisconnectAndRefresh()
+                if (reconnect) markConnectionSynced()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

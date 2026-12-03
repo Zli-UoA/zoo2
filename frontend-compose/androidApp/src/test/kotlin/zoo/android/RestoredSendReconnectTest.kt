@@ -1,0 +1,354 @@
+package zoo.android
+
+import android.app.Activity
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.*
+import io.ktor.http.*
+import kotlin.test.*
+import kotlinx.coroutines.test.*
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import zoo.*
+import zoo.android.phone.AndroidPhoneHost
+import zoo.android.ui.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class RestoredSendReconnectTest {
+    /**
+     * 再接続のあと、参加情報が今の接続で追いつく前に照合の応答（`unavailable`）が届いても、未配信と決めない。
+     * 切断中に非公開チャンネルから外され、あとで参加し直したときに元の ID で確かめ直し、二重投稿させない。
+     */
+    @Test fun aReconnectDoesNotTreatMembershipFromBeforeTheDisconnectAsCurrent() = runTest {
+        var status: String? = null
+        var resolves = 0
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath != "/api/messages/forwards/resolve") return@addHandler respond("[]", headers = json)
+                resolves++
+                val current = status ?: return@addHandler respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                respond("""{"data":{"items":{"sent-1":{"status":"$current"}}}}""", headers = json)
+            }
+        })
+        val http = HttpClient(engine)
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
+            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        fun pending() = state.withOutgoing("private", emptyList())
+        fun assertStillSending() {
+            val entry = pending().single()
+            assertEquals(EntryDelivery.Sending, entry.delivery)
+            assertNull(entry.recoverDraft)
+        }
+        try {
+            assertTrue(platform.env.online)
+            platform.writePendingSend("sent-1", obj("key" to "private", "text" to "前回の本文", "created_at" to "2026-11-30T00:00:00Z"))
+
+            // 前回の接続: 照合に失敗し、「送信中」のまま残る。
+            state.restorePendingSends(setOf("private"), membershipSynced = true)
+            runCurrent()
+            assertEquals(1, resolves)
+            assertStillSending()
+
+            // 再接続した直後: 参加情報はまだ今の接続で追いついていない（切断中に外されたので照合は unavailable）。
+            status = "unavailable"
+            state.restorePendingSends(emptySet(), membershipSynced = false)
+            runCurrent()
+            assertEquals(2, resolves)
+            assertStillSending()
+
+            // 今の接続で追いついた参加情報では外れている。届いたかは決めずに残す。
+            state.restorePendingSends(emptySet(), membershipSynced = true)
+            runCurrent()
+            assertEquals(3, resolves)
+            assertStillSending()
+
+            // 参加し直したら元の ID で確かめ直し、届いていたので消す（「下書きに戻す」は出さない）。
+            status = "ok"
+            state.restorePendingSends(setOf("private"), membershipSynced = true)
+            runCurrent()
+            assertEquals(4, resolves)
+            assertTrue(pending().isEmpty())
+            assertTrue(platform.readPendingSends().isEmpty())
+        } finally {
+            state.close()
+            phone.close()
+            http.close()
+        }
+    }
+
+    /**
+     * 登録済みスラッシュコマンドは元の ID を使わずに実行されるので、`unavailable` でも「下書きに戻す」を出さない（二度実行させない）。
+     * 通常の投稿（コマンドが無く通常の投稿に切り替えたものを含む）は、これまでどおり本文を戻せる。
+     */
+    @Test fun aRestoredSlashCommandIsNotOfferedForResend() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath != "/api/messages/forwards/resolve") return@addHandler respond("[]", headers = json)
+                respond("""{"data":{"items":{"command-1":{"status":"unavailable"},"message-1":{"status":"unavailable"}}}}""", headers = json)
+            }
+        })
+        withState(engine) { platform, state ->
+            platform.writePendingSend("command-1", obj("key" to "room", "text" to "/deploy production", "created_at" to "2026-11-30T00:00:00Z", "command" to true))
+            platform.writePendingSend("message-1", obj("key" to "room", "text" to "/unknown ordinary text", "created_at" to "2026-11-30T00:00:01Z"))
+
+            state.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+
+            val entries = state.withOutgoing("room", emptyList()).associateBy { it.id }
+            val command = entries.getValue("command-1")
+            assertEquals(EntryDelivery.Failed, command.delivery)
+            assertNull(command.recoverDraft)
+            assertNull(command.retryDelivery)
+            val message = entries.getValue("message-1")
+            assertEquals(EntryDelivery.Failed, message.delivery)
+            assertNotNull(message.recoverDraft)
+            assertEquals(setOf("message-1"), platform.readPendingSends().keys)
+        }
+    }
+
+    /**
+     * 開いたまま送った登録済みスラッシュコマンドも、コマンドの API を呼んだあとに失敗すれば実行されたかが分からないので、本文を戻させない。
+     * コマンドが無く（404）通常の投稿へ切り替えたあとの失敗は、通常の投稿と同じく「下書きに戻す」を出し、端末にも本文を残す。
+     */
+    @Test fun aLiveSlashCommandFailureIsNotOfferedForResend() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (request.url.encodedPath) {
+                    "/api/apps/commands/deploy" -> respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                    "/api/apps/commands/unknown" -> respond("{}", HttpStatusCode.NotFound, json)
+                    "/api/messages" -> respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                    else -> respond("[]", headers = json)
+                }
+            }
+        })
+        withState(engine) { platform, state ->
+            val failures = sendAll(state, "/deploy production", "/unknown ordinary text")
+            val command = failures.getValue("/deploy production")
+            assertEquals(EntryDelivery.Failed, command.delivery)
+            assertNull(command.recoverDraft)
+            val message = failures.getValue("/unknown ordinary text")
+            assertEquals(EntryDelivery.Failed, message.delivery)
+            assertNotNull(message.recoverDraft)
+            // 端末に残すのは通常の投稿に切り替えた分だけ（コマンドの印は付けない）。
+            val saved = platform.readPendingSends()
+            assertEquals(setOf(message.id), saved.keys)
+            assertNull(saved.getValue(message.id)["command"])
+        }
+    }
+
+    /** コマンドの応答を待つ間に暗号化（DM）と分かったチャンネルでは、404 で通常の投稿へ切り替えても、本文を端末へ書き戻さない。 */
+    @Test fun aCommandFallbackDoesNotPersistTextOnceTheChannelTurnsOutEncrypted() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (request.url.encodedPath) {
+                    "/api/apps/commands/unknown" -> { gate.await(); respond("{}", HttpStatusCode.NotFound, json) }
+                    "/api/messages" -> respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                    else -> respond("[]", headers = json)
+                }
+            }
+        })
+        withState(engine) { platform, state ->
+            send(state, "/unknown ordinary text")
+            runCurrent()
+            assertEquals(1, platform.readPendingSends().size)
+            state.purgeEncryptedDrafts(listOf(obj("id" to "room", "is_dm" to true)))
+            assertTrue(platform.readPendingSends().isEmpty())
+            gate.complete(Unit)
+            runCurrent()
+            assertTrue(platform.readPendingSends().isEmpty())
+            val failed = state.withOutgoing("room", emptyList()).single()
+            assertEquals(EntryDelivery.Failed, failed.delivery)
+            // 本文はメモリ上の下書きへ戻せる（端末には残さない）。
+            requireNotNull(failed.recoverDraft).invoke()
+            assertEquals("/unknown ordinary text", state.draftText("room"))
+            assertEquals("", platform.readDraft("room"))
+            assertTrue(platform.readPendingSends().isEmpty())
+        }
+    }
+
+    /**
+     * 同じチャンネルの前の送信を待つ間のコマンドは、まだ送っていないので通常の送信待ちとして残す（終了しても下書きに戻せる）。
+     * コマンドの API を呼ぶ直前に印を付け、呼んだあとに失敗したら本文を戻させずに記録も消す。
+     */
+    @Test fun aQueuedSlashCommandIsMarkedOnlyWhenItsRequestStarts() = runTest {
+        val message = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val command = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (request.url.encodedPath) {
+                    "/api/messages" -> { message.await(); respond("{}", HttpStatusCode.ServiceUnavailable, json) }
+                    "/api/apps/commands/deploy" -> { command.await(); respond("{}", HttpStatusCode.ServiceUnavailable, json) }
+                    else -> respond("[]", headers = json)
+                }
+            }
+        })
+        withState(engine) { platform, state ->
+            send(state, "ゆっくり届く本文")
+            runCurrent()
+            send(state, "/deploy production")
+            runCurrent()
+            val commandId = state.withOutgoing("room", emptyList()).single { it.body == "/deploy production" }.id
+            // 前の送信を待っている間は印を付けない（再起動後は通常の送信待ちとして確かめ、届いていなければ戻せる）。
+            assertNull(platform.readPendingSends().getValue(commandId)["command"])
+
+            message.complete(Unit)
+            runCurrent()
+            // コマンドの API を呼んだ時点で印を付ける。
+            assertEquals(kotlinx.serialization.json.JsonPrimitive(true), platform.readPendingSends().getValue(commandId)["command"])
+
+            command.complete(Unit)
+            runCurrent()
+            val failed = state.withOutgoing("room", emptyList()).single { it.id == commandId }
+            assertEquals(EntryDelivery.Failed, failed.delivery)
+            assertNull(failed.recoverDraft)
+            assertFalse(commandId in platform.readPendingSends())
+        }
+    }
+
+    /** アプリが起動していないときに共有し、同期し終えた一覧で確かめた先が DM なら、共有した本文を端末に書かない。 */
+    @Test fun sharedTextIntoAConfirmedDmIsNotPersisted() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
+        })
+        withState(engine) { platform, state ->
+            assertNull(state.receiveShare(IncomingShare("共有した本文", emptyList()), "dm", obj("id" to "dm", "is_dm" to true)))
+            assertEquals("共有した本文", state.draftText("dm"))
+            assertEquals("", platform.readDraft("dm"))
+            // 平文のチャンネルは、これまでどおり端末にも残す。
+            assertNull(state.receiveShare(IncomingShare("共有した本文", emptyList()), "room", room))
+            assertEquals("共有した本文", platform.readDraft("room"))
+        }
+    }
+
+    /**
+     * コマンドの要求を始めていない失敗（認証の更新の失敗、印を端末に書けない）と、サーバーが実行する前に断った応答（同名コマンドの
+     * 競合の 409 など 4xx）は、送れなかった送信として「下書きに戻す」を出し、端末の記録にもコマンドの印を残さない。
+     */
+    @Test fun aSlashCommandRejectedBeforeRunningCanBeRestored() = runTest {
+        val commands = mutableListOf<String>()
+        var authFails = false
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                val path = request.url.encodedPath
+                if (path.startsWith("/api/apps/commands/")) commands += path
+                when (path) {
+                    "/api/apps/commands/conflict" -> respond("{}", HttpStatusCode.Conflict, json)
+                    else -> respond("[]", headers = json)
+                }
+            }
+        })
+        withState(engine, headers = { if (authFails) error("Token refresh failed") else emptyMap() }) { platform, state ->
+            fun assertRestorable(text: String) {
+                val failed = state.withOutgoing("room", emptyList()).single { it.body == text }
+                assertEquals(EntryDelivery.Failed, failed.delivery)
+                assertNotNull(failed.recoverDraft)
+                assertNull(platform.readPendingSends().getValue(failed.id)["command"])
+            }
+            send(state, "/conflict run")
+            runCurrent()
+            assertEquals(listOf("/api/apps/commands/conflict"), commands)
+            assertRestorable("/conflict run")
+
+            authFails = true
+            send(state, "/auth run")
+            runCurrent()
+            authFails = false
+            assertRestorable("/auth run")
+
+            // SharedPreferences は端末への書き込みに失敗しても、メモリ上の値は書き換える。
+            platform.commitPendingSend = { it.apply(); false }
+            send(state, "/unsaved run")
+            runCurrent()
+            assertRestorable("/unsaved run")
+            // 要求を始めなかったものは、サーバーへ送っていない。
+            assertEquals(listOf("/api/apps/commands/conflict"), commands)
+        }
+    }
+
+    private val room = obj("id" to "room", "name" to "room")
+    private val conversation = AndroidScreen.Conversation("room", "room", "", emptyList(), InputState())
+
+    private fun send(state: ConnectedScreenState, text: String) {
+        state.dispatch(AndroidUiAction.TextChanged(text), conversation, room, emptyList(), null, null) {}
+        state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+    }
+
+    /** 1 件ずつ送って失敗させ、本文ごとの失敗した送信を返す。 */
+    private fun TestScope.sendAll(state: ConnectedScreenState, vararg texts: String): Map<String, TimelineItem> {
+        texts.forEach { text ->
+            send(state, text)
+            runCurrent()
+        }
+        return state.withOutgoing("room", emptyList()).associateBy { it.body }
+    }
+
+    /** 端末から戻した未編集の下書きは、チャンネルが暗号化（または DM）と分かって端末の保存値を消したあとも、入力欄に残す。 */
+    @Test fun aRestoredDraftSurvivesTheChannelTurningOutEncrypted() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
+        })
+        withState(engine) { platform, state ->
+            platform.writeDraft("dm", "保存した本文")
+            platform.writeDraft("dm:thread", "開いていないスレッドの本文")
+            assertEquals("保存した本文", state.draftText("dm"))
+
+            state.purgeEncryptedDrafts(listOf(obj("id" to "dm", "is_dm" to true)))
+
+            assertEquals("", platform.readDraft("dm"))
+            assertEquals("", platform.readDraft("dm:thread"))
+            assertEquals("保存した本文", state.draftText("dm"))
+            assertEquals("開いていないスレッドの本文", state.draftText("dm:thread"))
+        }
+    }
+
+    private suspend fun TestScope.withState(
+        engine: MockEngine,
+        headers: suspend () -> Map<String, String> = { emptyMap() },
+        block: suspend (AndroidPlatform, ConnectedScreenState) -> Unit,
+    ) {
+        val scope = backgroundScope
+        val http = HttpClient(engine)
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
+            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        val transport = object : Platform by platform {
+            override suspend fun headers() = headers()
+        }
+        val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        try { block(platform, state) }
+        finally {
+            state.close()
+            phone.close()
+            http.close()
+        }
+    }
+}

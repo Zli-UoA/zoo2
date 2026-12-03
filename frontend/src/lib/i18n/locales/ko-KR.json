@@ -1857,6 +1857,12 @@
     "empty": "사용 가능한 공개 채널이 없습니다.",
     "saved": "저장했습니다."
   },
+  "android": {
+    "message": {
+      "deliveryUnknown": "전달되었는지 확인하지 못했습니다",
+      "recheckDelivery": "다시 확인"
+    }
+  },
   "androidUpdate": {
     "title": "앱 업데이트"
   },
@@ -2023,6 +2029,7 @@
       "after": "시작일",
       "before": "종료일",
       "reversed": "시작일은 종료일과 같거나 그 이전이어야 합니다.",
+      "apply": "적용",
       "reset": "조건 초기화",
       "me": "{{name}} (나)",
       "searchPeople": "이름으로 찾기",
