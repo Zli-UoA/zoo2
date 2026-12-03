@@ -100,3 +100,40 @@ it.each([true, false])(
     }
   },
 );
+
+it("falls back to an explicit update when the deployed shell body stalls", async () => {
+  const { registration } = setup(true, false);
+  vi.stubGlobal("document", {
+    querySelector: () => ({ src: `${origin}/assets/index-current.js` }),
+  });
+  const bodyAborted = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = new ReadableStream({
+        start(controller) {
+          init?.signal?.addEventListener("abort", () => {
+            bodyAborted();
+            controller.error(init.signal?.reason);
+          });
+        },
+      });
+      return new Response(body);
+    }),
+  );
+  const { registerWorker, prepareOfflineWorker } = await import("./worker-registration");
+  const preparing = prepareOfflineWorker();
+  const registered = vi.fn();
+  // Push controls wait on the same promise as startup.
+  const registering = registerWorker().then(registered);
+
+  await vi.advanceTimersByTimeAsync(0);
+  expect(registration.update).not.toHaveBeenCalled();
+  expect(registered).not.toHaveBeenCalled();
+
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(bodyAborted).toHaveBeenCalledOnce();
+  expect(registration.update).toHaveBeenCalledOnce();
+  expect(registered).toHaveBeenCalledWith(registration);
+  await Promise.all([preparing, registering]);
+});

@@ -53,10 +53,11 @@ export function registerWorker(): Promise<ServiceWorkerRegistration> {
   if (!registration) {
     registration = (async () => {
       const existing = await navigator.serviceWorker.getRegistration("/");
+      const shellRequest = new AbortController();
       let response: Response;
       try {
         // Read the deployed shell directly; navigation may use the installed shell.
-        response = await fetch("/", { cache: "no-store" });
+        response = await fetch("/", { cache: "no-store", signal: shellRequest.signal });
         if (!response.ok) throw new Error(`Could not read CSP: ${response.status}`);
       } catch (error) {
         // Offline startup must keep working with the installed shell and policy.
@@ -78,7 +79,7 @@ export function registerWorker(): Promise<ServiceWorkerRegistration> {
           navigator.serviceWorker.controller === existing.active &&
           !existing.installing &&
           !existing.waiting &&
-          (await matchesDeployedEntry(response))
+          (await matchesDeployedEntry(response, shellRequest))
         ) {
           return existing;
         }
@@ -94,9 +95,15 @@ export function registerWorker(): Promise<ServiceWorkerRegistration> {
   return registration;
 }
 
-async function matchesDeployedEntry(response: Response): Promise<boolean> {
+async function matchesDeployedEntry(
+  response: Response,
+  shellRequest: AbortController,
+): Promise<boolean> {
   const entry = document.querySelector<HTMLScriptElement>(shellEntrySelector);
   if (!entry) return false;
+  // The headers may arrive even if the body stalls. Bound the optional entry
+  // check so startup and push controls can share a settled registration.
+  const timeout = setTimeout(() => shellRequest.abort(), 1_000);
   try {
     const html = await response.text();
     const deployed = new DOMParser()
@@ -106,6 +113,8 @@ async function matchesDeployedEntry(response: Response): Promise<boolean> {
     return !!deployed && new URL(deployed, window.location.origin).href === entry.src;
   } catch {
     return false;
+  } finally {
+    clearTimeout(timeout);
   }
 }
 
