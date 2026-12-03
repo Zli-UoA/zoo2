@@ -533,16 +533,20 @@ internal fun EntryBody(
     highlight: EntryHighlight? = null, lineHeight: TextUnit = entryLineHeight, links: Boolean = true,
     /** アプリ内リンクを短くして、行き先を取るか。 */
     appLinks: Boolean = true,
-    mentionColors: AndroidColors, allowedMentions: Set<String>? = null,
+    mentionColors: AndroidColors, allowedMentions: Set<String>? = null, interactiveLinks: Boolean = true,
 ) {
     val mentionProfiles = LocalMentionProfiles.current
     val mentionUsernames = LocalMentionUsernames.current
     val channelLinks = entryChannelLinks(body, links && appLinks)
-    val formatted = remember(body, emoji, highlight, links, channelLinks, mentionColors, allowedMentions, mentionProfiles, mentionUsernames) {
+    val formatted = remember(body, emoji, highlight, links, channelLinks, mentionColors, allowedMentions, mentionProfiles, mentionUsernames, interactiveLinks) {
         val lookup: ((String, Boolean) -> EntryChannelLink?)? =
             channelLinks?.let { found -> { url: String, _: Boolean -> found[url] } }
-        formatEntry(body, emoji.keys, highlight, links, SpanStyle(fontWeight = AndroidWeights.label),
+        val text = formatEntry(body, emoji.keys, highlight, links, SpanStyle(fontWeight = AndroidWeights.label),
             allowedMentions, mentionProfiles, mentionUsernames, linkColor = mentionColors.link, channelLink = lookup)
+        if (interactiveLinks) text else text.mapAnnotations { range ->
+            val link = range.item as? LinkAnnotation
+            if (link == null) range else AnnotatedString.Range(link.styles?.style ?: SpanStyle(), range.start, range.end)
+        }
     }
     val codes = remember(formatted) {
         entryEmojiCodes(formatted)

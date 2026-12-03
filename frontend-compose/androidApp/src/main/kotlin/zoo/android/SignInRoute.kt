@@ -25,15 +25,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
-import zoo.array
-import zoo.rows
-import zoo.startupHomeAttachmentRows
-import zoo.Row
 import zoo.DecodedImageCache
-import zoo.SavedHome
-import zoo.nested
+import zoo.PreviewData
 import zoo.text
-import zoo.flag
 import zoo.android.ui.*
 
 @Composable
@@ -41,7 +35,7 @@ internal fun SignInRoute(
     dark: Boolean,
     language: String,
     restoring: Boolean,
-    startupHome: SavedHome?,
+    savedHomeDisplay: SavedHomeDisplay?,
     selectedPage: TopPage,
     selectPage: (TopPage) -> Unit,
     channelId: String?,
@@ -128,6 +122,9 @@ internal fun SignInRoute(
         }
         load
     }
+    val cachedImage = remember(startupAccount, restoredImages) {
+        { media: TimelineMedia -> restoredTimelineImage(startupAccount?.server.orEmpty(), restoredImages, media) }
+    }
     val dictionary = remember(context, language) {
         runCatching { readAndroidDictionary(context, language) }.getOrDefault(zoo.obj())
     }
@@ -148,10 +145,17 @@ internal fun SignInRoute(
             }
         }
     }
+    val startupHome = savedHomeDisplay?.home
+    val startupTimeline = startupHome?.timeline
+    val accountKey = startupAccount?.let { (base, userId) -> accountCacheDirectory(context, base, userId).name }
+    val startupHeader = if (accountKey != null && startupTimeline != null) {
+        homeScroll.header(accountKey, startupTimeline)
+    } else null
     val loginRequired = !restoring && retry == null
     StartupNavigation(
         page = selectedPage.takeUnless { loginRequired || (editing && !busy) || channelId != null },
         dark = dark, language = language,
+        homeHeader = startupHeader.takeIf { selectedPage == TopPage.Home && channelId == null && !loginRequired && !editing },
         onSelect = selectPage,
         label = { key, args -> translateDictionary(dictionary, language, key, args.toMap()) },
     ) { colors ->
@@ -208,7 +212,7 @@ internal fun SignInRoute(
                 key(startupAccount) {
                     CachedChannels(
                         startupAccount, channelCache, cachedChannels, channelId, openChannel, closeChannel,
-                        language = language, colors = colors, loadImage = loadCachedImage,
+                        language = language, colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
                         sessionActions = sessionActions,
                     )
                 }
@@ -225,32 +229,27 @@ internal fun SignInRoute(
                     else Text(androidLabel("auth.restoringPage", "ログイン後に表示されます"), Modifier.padding(16.dp), color = colors.secondary)
                 }
             } else {
-                val posts = remember(startupHome, startupAccount, cachedChannels, language) {
+                val posts = remember(startupHome, startupAccount, cachedChannels, language, savedHomeDisplay) {
                     val account = startupAccount
                     if (account == null) emptyList() else {
                         val mapper = TimelineEntryMapper(
                             account.server, account.userId,
                             { androidFormatTimestamp(it, "HH:mm", language) },
                             { androidFormatTimestamp(it, "yyyy/MM/dd", language) },
+                            instanceColors = savedHomeDisplay?.instanceColors.orEmpty(),
                         )
-                        startupHome?.posts.orEmpty().map { row ->
-                            val entry = mapper.entry(row, cachedChannels?.users.orEmpty())
-                            val normal = entry.media.associateBy(TimelineMedia::key)
-                            val restored = startupPostMedia(account.server, row).filter {
-                                it.key in normal || it.key.startsWith("saved-media:")
-                            }
-                            val restoredKeys = restored.map(TimelineMedia::key).toSet()
-                            entry.copy(media = restored + entry.media.filterNot { it.key in restoredKeys })
-                        }.distinctBy(TimelineItem::entryKey)
+                        startupHome?.posts.orEmpty()
+                            .map { mapper.entry(it, cachedChannels?.users.orEmpty()) }
+                            .distinctBy(TimelineItem::entryKey)
                     }
                 }
-                val startupTimeline = startupHome?.timeline
-                val accountKey = startupAccount?.let { (base, userId) -> accountCacheDirectory(context, base, userId).name }
                 val scroll = remember(homeScroll, accountKey, startupTimeline) {
                     if (accountKey == null || startupTimeline == null) null else homeScroll.open(accountKey, startupTimeline)
                 }
                 CompositionLocalProvider(
                     LocalTimelineImage provides loadCachedImage,
+                    LocalSavedLinkPreviews provides savedHomeDisplay?.linkPreviews.orEmpty(),
+                    LocalCachedTimelineImage provides cachedImage,
                 ) {
                     HomePage(
                         AndroidScreen.Home(posts, startupHome?.timeline),
@@ -258,9 +257,7 @@ internal fun SignInRoute(
                         dispatch = {},
                         readOnly = true,
                         scroll = scroll ?: rememberLazyListState(),
-                        headerState = if (accountKey != null && startupTimeline != null) {
-                            homeScroll.header(accountKey, startupTimeline)
-                        } else null,
+                        headerState = startupHeader,
                         sessionActions = sessionActions,
                     )
                 }
@@ -303,8 +300,10 @@ private fun ColumnScope.CachedChannels(
     language: String,
     colors: AndroidColors,
     loadImage: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
+    cachedImage: (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
     sessionActions: (@Composable () -> Unit)?,
 ) {
+    val context = LocalContext.current
     val sections = remember(saved, account, language) {
         if (account == null) emptyList() else saved?.sections(account.userId, language).orEmpty()
     }
@@ -322,44 +321,22 @@ private fun ColumnScope.CachedChannels(
         val initial = remember(channelId, selectedChannel) {
             AndroidScreen.Conversation(channelId, selectedChannel?.title.orEmpty(), "", emptyList(), InputState())
         }
-        val conversation by key(channelId, language) {
-            produceState(initial, cache, row, users) {
-                if (cache != null && row != null) value = withContext(Dispatchers.IO) {
-                    cache.conversation(row, selectedChannel.title, users, language) { translate(it, emptyArray()) }
+        val cachedConversation by key(channelId, language) {
+            produceState(initial to emptyMap<String, PreviewData>(), cache, row, users) {
+                if (cache != null && row != null && account != null) value = withContext(Dispatchers.IO) {
+                    val conversation = cache.conversation(row, selectedChannel.title, users, language) { translate(it, emptyArray()) }
+                    conversation to readSavedLinkPreviews(context, account, conversation.entries.asSequence().mapNotNull { it.link })
                 }
             }
         }
-        CompositionLocalProvider(LocalTimelineImage provides loadImage) {
-            ConversationPage(conversation, colors, {}, back = closeChannel, readOnly = true)
+        CompositionLocalProvider(
+            LocalTimelineImage provides loadImage,
+            LocalCachedTimelineImage provides cachedImage,
+            LocalSavedLinkPreviews provides cachedConversation.second,
+        ) {
+            ConversationPage(cachedConversation.first, colors, {}, back = closeChannel, readOnly = true)
         }
     }
-}
-
-internal fun startupPostMedia(base: String, entry: Row): List<TimelineMedia> {
-    val post = entry.nested("post").ifEmpty { entry }
-    val attachments = startupHomeAttachmentRows(entry)
-    val remaining = attachments.mapNotNull(::timelineAttachmentMedia).toMutableList()
-    // Home publishes the original images and their channel attachments in upload order.
-    // Match their shared metadata before associating a description with an attachment.
-    val images = post.array("media").rows().mapIndexed { position, row ->
-        val original = timelinePostMedia(base, row) ?: TimelineMedia(
-            "saved-media:$position", row.text("name").ifBlank { "画像" }, TimelineMediaKind.Image,
-            sensitive = row.flag("is_sensitive"), description = row.text("description").ifBlank { null },
-        )
-        val attachmentId = row.text("url").takeIf { it.startsWith("/api/home/images/") }?.substringAfterLast('/')
-        val direct = remaining.indexOfFirst { attachmentId != null && it.attachmentId == attachmentId }
-        val index = if (direct >= 0) direct else remaining.indexOfFirst {
-            it.name == original.name && it.kind == original.kind &&
-                it.imageAspectRatio == original.imageAspectRatio && it.blurhash == original.blurhash
-        }
-        if (index < 0) original else remaining.removeAt(index).copy(
-            description = original.description,
-            url = original.url,
-            previewUrl = original.previewUrl,
-            thumbnailUrl = original.thumbnailUrl,
-        )
-    }
-    return distinctTimelineMedia(images + remaining)
 }
 
 private fun wifiNeedsSignIn(context: Context): Boolean {

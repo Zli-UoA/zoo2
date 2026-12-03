@@ -240,7 +240,7 @@ class MainActivity : ComponentActivity() {
         var canRestore by remember { mutableStateOf(false) }
         var restoreError by remember { mutableStateOf("") }
         var restoreDiagnostics by remember { mutableStateOf("") }
-        var startupHome by remember { mutableStateOf<SavedHome?>(null) }
+        var savedHomeDisplay by remember { mutableStateOf<SavedHomeDisplay?>(null) }
         var startupAccount by remember { mutableStateOf<ShareAccount?>(null) }
         var restoredImages by remember { mutableStateOf<DecodedImageCache?>(null) }
         val imageCache = restoredImages
@@ -292,11 +292,9 @@ class MainActivity : ComponentActivity() {
             val account = startupAccount
             val bitmaps = restoredImages
             val readHome = launch {
-                if (account == null || startupHome != null) return@launch
-                val cached = withContext(Dispatchers.IO) {
-                    runCatching { readSavedHomeForAccount(this@MainActivity, account) }.getOrNull()
-                }
-                if (startupAccount == account) startupHome = cached
+                if (account == null || savedHomeDisplay != null) return@launch
+                val cached = withContext(Dispatchers.IO) { readSavedHomeDisplay(this@MainActivity, account) }
+                if (startupAccount == account) savedHomeDisplay = cached
             }
             val running = try {
                 openSession(
@@ -306,7 +304,7 @@ class MainActivity : ComponentActivity() {
                             val running = active
                             if (running == null && !loginStore.hasSession) PushBinding(this@MainActivity).forgetAll()
                             if (running != null && running.auth === expiredAuth) {
-                                startupHome = null
+                                savedHomeDisplay = null
                                 startupAccount = null
                                 restoredImages = null
                                 navigation.reset(topPage(navigation.current.path).path())
@@ -331,7 +329,7 @@ class MainActivity : ComponentActivity() {
                                 } catch (failure: LoginFailure) {
                                     restoreError = failure.message.orEmpty()
                                 } finally {
-                                    startupHome = null
+                                    savedHomeDisplay = null
                                     startupAccount = null
                                     restoredImages = null
                                     navigation.reset(topPage(navigation.current.path).path())
@@ -370,7 +368,7 @@ class MainActivity : ComponentActivity() {
                 val account = saved?.let { login -> login.userId.takeIf(String::isNotBlank)?.let { ShareAccount(login.connection.base, it) } }
                 if (startupAccount != account) {
                     restoredImages = account?.let { DecodedImageCache(scope) }
-                    startupHome = null
+                    savedHomeDisplay = null
                     if (startupAccount != null) navigation.reset(topPage(navigation.current.path).path())
                 }
                 startupAccount = account
@@ -386,7 +384,7 @@ class MainActivity : ComponentActivity() {
             } finally {
                 canRestore = loginStore.hasSession
                 if (!canRestore) {
-                    startupHome = null
+                    savedHomeDisplay = null
                     startupAccount = null
                     restoredImages = null
                     navigation.reset(topPage(navigation.current.path).path())
@@ -419,7 +417,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             SignInRoute(
-                dark, language, restoring, startupHome,
+                dark, language, restoring, savedHomeDisplay,
                 selectedPage = topPage(navigation.current.path),
                 selectPage = { navigation.navigate(it.path()) },
                 channelId = navigation.current.path.takeIf { it.startsWith("/channels/") }
@@ -440,7 +438,7 @@ class MainActivity : ComponentActivity() {
                 connect = { connection, stage ->
                     if (restoring || active != null) throw CancellationException()
                     restoreDiagnostics = ""
-                    startupHome = null
+                    savedHomeDisplay = null
                     startupAccount = null
                     restoredImages = null
                     navigation.reset(topPage(navigation.current.path).path())
@@ -504,7 +502,7 @@ class MainActivity : ComponentActivity() {
             }
             ConnectedScreens(current.session, platform, current.phone.controller,
                 settingsVersion = notificationSettingsVersion,
-                startupHome = startupHome,
+                savedHomeDisplay = savedHomeDisplay,
                 homeScroll = homeScroll,
                 incoming = incoming,
                 shareList = shareList,

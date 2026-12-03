@@ -477,7 +477,8 @@ private fun RenderAndroidScreen(
     val openSetting = { id: String -> dispatch(AndroidUiAction.OpenSetting(id)) }
     val toggle = { id: String, value: Boolean -> dispatch(AndroidUiAction.Toggle(id, value)) }
     AndroidShell(top, dark, { dispatch(AndroidUiAction.Navigate(it)) }, language,
-        tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call) { colors ->
+        tintedHeader = screen !is AndroidScreen.Profile && screen !is AndroidScreen.Call,
+        homeHeader = homeHeader.takeIf { screen is AndroidScreen.Home }) { colors ->
         when (screen) {
             is AndroidScreen.Home -> HomePage(screen, colors, dispatch, scroll = homeScroll?.takeIf { it.first == screen.timeline }?.second ?: rememberLazyListState(), headerState = homeHeader)
             is AndroidScreen.Channels -> ChannelPage(screen, colors, dispatch)
@@ -679,8 +680,8 @@ internal fun HomePage(
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
         Column(Modifier.background(colors.background)) {
             PageHeader(androidLabel("home.title", "ホーム"), colors) {
-                if (!readOnly) UiIconButton(UiIcon.Search, "ユーザーを検索", colors.foreground,
-                    { dispatch(AndroidUiAction.OpenSetting("people")) })
+                UiIconButton(UiIcon.Search, "ユーザーを検索", colors.foreground,
+                    { dispatch(AndroidUiAction.OpenSetting("people")) }, enabled = !readOnly)
             }
             if (screen.timeline != null) Row(Modifier.fillMaxWidth().selectableGroup()) {
                 for ((id, title) in listOf("home" to "ホーム", "local" to "ローカル", "social" to "ソーシャル")) {
@@ -735,9 +736,9 @@ internal fun HomePage(
                     }
                 }
             }
-            if (!readOnly) Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
+            Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
                 UiIconButton(UiIcon.Create, "新しい投稿", Color.Black,
-                    action = { dispatch(AndroidUiAction.ComposePost) }, fill = colors.accent)
+                    action = { dispatch(AndroidUiAction.ComposePost) }, enabled = !readOnly, fill = colors.accent)
             }
         }
     }
@@ -783,10 +784,10 @@ private fun FeedLoadError(message: String, colors: AndroidColors, retry: () -> U
 
 /** The header's ＋: find a channel to join, or create one. */
 @Composable
-private fun ChannelMenuButton(colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
+private fun ChannelMenuButton(colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit, enabled: Boolean) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        UiIconButton(UiIcon.Add, "チャンネルを探す・作成", colors.foreground, { expanded = true })
+        UiIconButton(UiIcon.Add, "チャンネルを探す・作成", colors.foreground, { expanded = true }, enabled = enabled)
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
             listOf(
                 Triple("チャンネルを探す", UiIcon.Search, AndroidUiAction.Browse),
@@ -814,9 +815,9 @@ internal fun ColumnScope.ConversationPage(
 ) {
     CollapsingHeader(header = {
         PageHeader(screen.name, colors, screen.description, onBack = back,
-            onOpen = if (readOnly) null else ({ dispatch(AndroidUiAction.OpenChannelSettings(screen.id)) })) {
+            onOpen = { dispatch(AndroidUiAction.OpenChannelSettings(screen.id)) }, openEnabled = !readOnly) {
             if (screen.canCall) UiIconButton(UiIcon.Phone, "通話を開始", colors.foreground,
-                { dispatch(AndroidUiAction.StartCall) })
+                { dispatch(AndroidUiAction.StartCall) }, enabled = !readOnly)
         }
     }) { headerHeight, headerVisible ->
         val visibleHeaderHeight = if (headerVisible) headerHeight else 0.dp
@@ -854,20 +855,21 @@ internal fun ColumnScope.ChannelPage(
     sessionActions: (@Composable () -> Unit)? = null,
 ) {
     PageHeader(androidLabel("channels.title", "チャンネル"), colors) {
-        if (!readOnly) ChannelMenuButton(colors, dispatch)
+        ChannelMenuButton(colors, dispatch, enabled = !readOnly)
     }
     val scroll = rememberLazyListState()
     val visibleScroll = if (screen.sections.any { it.channels.isNotEmpty() }) scroll else rememberLazyListState()
     LazyColumn(Modifier.weight(1f), state = visibleScroll, contentPadding = PaddingValues(vertical = 8.dp)) {
-        screen.sections.filter { !readOnly || it.channels.isNotEmpty() }.forEach { section ->
+        screen.sections.forEach { section ->
             item {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(section.label, Modifier.weight(1f), color = colors.secondary, fontSize = 13.sp,
                         fontWeight = AndroidWeights.label)
                     val dm = section.label == "ダイレクトメッセージ"
-                    if (!readOnly) UiIconButton(
+                    UiIconButton(
                         UiIcon.Add, if (dm) "DMを作成" else "チャンネルを作成", colors.secondary,
                         { dispatch(if (dm) AndroidUiAction.CreateDm else AndroidUiAction.CreateChannel) },
+                        enabled = !readOnly,
                         iconSize = AndroidControlSize.inlineIcon,
                     )
                 }
@@ -1250,7 +1252,7 @@ internal fun ColumnScope.TimelineWithInput(
                 }
             }
         }
-        if (hideComposer || readOnly) Spacer(Modifier.height(0.dp))
+        if (hideComposer) Spacer(Modifier.height(0.dp))
         else Box(Modifier.onSizeChanged { if (!overlayInput) compactInputHeight = it.height }
             .then(if (input.expanded) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier)) {
             ConversationInput(input, colors, { dispatch(AndroidUiAction.TextChanged(it)) },
@@ -1259,7 +1261,7 @@ internal fun ColumnScope.TimelineWithInput(
                 onSelection = { dispatch(AndroidUiAction.SelectInput(it)) },
                 onRetryFile = { dispatch(AndroidUiAction.RetryFile(it)) },
                 onRemoveFile = { dispatch(AndroidUiAction.RemoveFile(it)) },
-                hideIdleHandle = hideIdleHandle, canResize = canResize,
+                hideIdleHandle = hideIdleHandle, canResize = canResize, enabled = !readOnly,
                 onResizeChanged = { resizing = it })
         }
     }) { children, constraints ->
@@ -1390,7 +1392,7 @@ private fun Timeline(
                     val sending = entry.delivery == EntryDelivery.Sending
                     val awaitingSync = entry.delivery == EntryDelivery.AwaitingSync
                     val sentLabel = "送信済み"
-                    val showAddReaction = !readOnly && confirmed && !posts && entry.canReact && entry.reactions.isNotEmpty()
+                    val showAddReaction = confirmed && !posts && entry.canReact && entry.reactions.isNotEmpty()
                     entry.dateDivider?.let { ConversationDivider(it, colors) }
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
@@ -1475,7 +1477,7 @@ private fun Timeline(
                                 }
                                 if (!entry.richContent.hidesBody && entry.body.isNotBlank()) {
                                     EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji,
-                                        links = !readOnly, mentionColors = colors, allowedMentions = entry.allowedMentions)
+                                        interactiveLinks = !readOnly, mentionColors = colors, allowedMentions = entry.allowedMentions)
                                 }
                                 EntryBlocks(entry.richContent.blocks, colors, entryTextSize, entry.emoji)
                                 entry.attachments.forEach { (id, name) ->
@@ -1508,7 +1510,10 @@ private fun Timeline(
                                     PostLinkCard(url, id, colors) { dispatch(AndroidUiAction.OpenPost(id)) }
                                 }
                                 RestoreLinkPreview(entry.link)
-                                TimelineLinkPreview(entry.link, entry.linkCard, colors) { url ->
+                                val linkCard = entry.linkCard ?: entry.link?.let { url ->
+                                    LocalSavedLinkPreviews.current[url]?.let { summalyCard(url, it, entry.attachedImageUrls) }
+                                }
+                                TimelineLinkPreview(entry.link, linkCard, colors) { url ->
                                     dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Link, url))
                                 }
                                 if (entry.reactions.isNotEmpty()) {

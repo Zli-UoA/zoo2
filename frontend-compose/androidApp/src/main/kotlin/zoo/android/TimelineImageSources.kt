@@ -157,9 +157,6 @@ internal fun timelinePostMedia(base: String, row: Row): TimelineMedia? {
     return TimelineMedia(key, name, kind, row.flag("is_sensitive"), description = row.text("description").ifBlank { null }, url = url, previewUrl = preview, thumbnailUrl = thumbnail, imageAspectRatio = row.imageAspectRatio(kind), blurhash = blurhash)
 }
 
-internal fun selectTimelineMedia(post: List<TimelineMedia>, attachments: List<TimelineMedia>, preferAttachments: Boolean) =
-    distinctTimelineMedia(if (preferAttachments) attachments else post + attachments)
-
 internal fun timelineImageIdentities(media: List<TimelineMedia>): Set<String> =
     media.flatMap { listOfNotNull(it.url, it.previewUrl) }.toSet()
 

@@ -121,9 +121,10 @@ internal fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = tr
                 if (opening && initial != null && media.attachmentId == null) return@collectLatest
 
                 val prefetching = !isRevealed.value
-                bitmap = if (opening && loadWithPreview != null) {
+                val loaded = if (opening && loadWithPreview != null) {
                     loadWithPreview(media) { bitmap = it }
                 } else load(media)
+                bitmap = if (media.attachmentId?.let(isDenied) == true) null else loaded ?: bitmap
                 if (prefetching && bitmap == null && !blocked) {
                     snapshotFlow { isRevealed.value }.first { it }
                     bitmap = retry(media)
@@ -202,7 +203,7 @@ internal fun TimelineQuoteCard(
                     }
                 }
             }
-            if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, links = !readOnly, mentionColors = colors, maxLines = 4)
+            if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, interactiveLinks = !readOnly, mentionColors = colors, maxLines = 4)
         }
         TimelineMediaGroup(quote.media, colors, apub = true, open = openMedia.takeUnless { readOnly })
     }
@@ -266,12 +267,7 @@ internal fun TimelineMediaGroup(
 @Composable
 private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, open: ((TimelineMedia) -> Unit)?) {
     val single = images.singleOrNull()
-    val cachedImage = LocalCachedTimelineImage.current
-    val knownRatio = remember(single, cachedImage) {
-        single?.imageAspectRatio ?: single?.takeUnless { it.sensitive }?.let { media ->
-            (media.localImage ?: cachedImage(media))?.let { it.width.toFloat() / it.height }
-        }
-    }
+    val knownRatio = single?.imageAspectRatio ?: single?.localImage?.let { it.width.toFloat() / it.height }
     val ratio = if (single == null) 16f / 9f else (knownRatio ?: single.aspect).coerceIn(3f / 4f, 16f / 9f)
     val gap = 2.dp
     Box(Modifier.padding(top = 6.dp).fillMaxWidth().aspectRatio(ratio)
@@ -308,7 +304,14 @@ private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, op
 private fun ChannelImageStrip(
     images: List<TimelineMedia>, colors: AndroidColors, showSensitiveToggle: Boolean, open: ((TimelineMedia) -> Unit)?,
 ) {
-    val decodedRatios = remember(images) { mutableStateMapOf<String, Float>() }
+    val cachedImage = LocalCachedTimelineImage.current
+    val decodedRatios = remember(images, cachedImage) {
+        mutableStateMapOf<String, Float>().apply {
+            images.filter { it.imageAspectRatio == null && !it.sensitive }.forEach { media ->
+                cachedImage(media)?.let { put(media.key, it.width.toFloat() / it.height) }
+            }
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 6.dp)) {
         val single = images.size == 1
         val limitWidth = if (single) maxWidth else (maxWidth - 24.dp).coerceAtLeast(maxWidth / 2)
@@ -352,7 +355,7 @@ internal fun TimelineMediaTile(media: TimelineMedia, colors: AndroidColors, open
             .heightIn(min = AndroidControlSize.target).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             UiGlyph(UiIcon.Play, colors.secondary, AndroidControlSize.inlineIcon)
-            Text(if (open == null) media.name else "動画を再生", color = colors.foreground, fontSize = 14.sp)
+            Text("動画を再生", color = colors.foreground, fontSize = 14.sp)
         }
         return
     }
@@ -478,7 +481,7 @@ internal fun TimelineReactions(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         entry.reactions.forEach { reaction ->
-            TimelineReactionChip(reaction.copy(canToggle = enabled && entry.canReact && !sending && reaction.canToggle), colors) {
+            TimelineReactionChip(reaction.copy(canToggle = entry.canReact && !sending && reaction.canToggle), colors, enabled = enabled) {
                 dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React, reaction.value, reaction.imageId, removeReaction = reaction.selected))
             }
         }
@@ -487,7 +490,7 @@ internal fun TimelineReactions(
             Box(
                 Modifier.size(width = 38.dp, height = 32.dp).clip(ReactionShape)
                     .border(1.dp, colors.inputBoundary, ReactionShape)
-                    .clickable(enabled = !sending, role = Role.Button) { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React)) }
+                    .clickable(enabled = enabled && !sending, role = Role.Button) { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React)) }
                     .semantics { contentDescription = label },
                 contentAlignment = Alignment.Center,
             ) {
@@ -500,7 +503,7 @@ internal fun TimelineReactions(
 private val ReactionShape = RoundedCornerShape(9.dp)
 
 @Composable
-internal fun TimelineReactionChip(reaction: TimelineReaction, colors: AndroidColors, toggle: () -> Unit) {
+internal fun TimelineReactionChip(reaction: TimelineReaction, colors: AndroidColors, enabled: Boolean = true, toggle: () -> Unit) {
     val kitchen = LocalKitchenReactionImage.current
     val url = if (reaction.image == null && reaction.value.startsWith("kitchen:")) {
         key(reaction.value, kitchen) {
@@ -514,7 +517,7 @@ internal fun TimelineReactionChip(reaction: TimelineReaction, colors: AndroidCol
             .background(if (reaction.selected) colors.headerLight else colors.inputSurface)
             .border(1.dp, if (reaction.selected) colors.reactionSelectedBoundary else colors.inputBoundary, ReactionShape)
             .semantics { selected = reaction.selected }
-            .clickable(enabled = reaction.canToggle, role = Role.Button, onClick = toggle).padding(horizontal = 10.dp, vertical = 4.dp),
+            .clickable(enabled = enabled && reaction.canToggle, role = Role.Button, onClick = toggle).padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {

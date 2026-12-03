@@ -42,6 +42,7 @@ internal class ConnectedScreenState(
     private val platform: AndroidPlatform,
     private val phone: PhoneController,
     startupHome: SavedHome? = null,
+    startupInstanceColors: Map<String, Int> = emptyMap(),
 ) {
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
     private var homeNeedsLiveRefresh = false
@@ -63,7 +64,7 @@ internal class ConnectedScreenState(
         }
     }
     val inbox = NotificationInboxBinding(app)
-    private val instanceColors = mutableStateMapOf<String, Int?>()
+    private val instanceColors = mutableStateMapOf<String, Int?>().apply { putAll(startupInstanceColors) }
 
     suspend fun loadInstanceColors(hosts: List<String>) {
         for (batch in hosts.filterNot(instanceColors::containsKey).chunked(12)) {
@@ -78,6 +79,15 @@ internal class ConnectedScreenState(
             batch.filter(response::containsKey).forEach { host ->
                 instanceColors[host] = response.text(host).removePrefix("#")
                     .takeIf { it.length == 6 }?.toIntOrNull(16)
+            }
+            try {
+                platform.writeCache(instanceColorsCacheKey, JsonObject(instanceColors.mapNotNull { (host, rgb) ->
+                    rgb?.let { host to JsonPrimitive(it) }
+                }.toMap()).toString())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the colors for this session if the disk cache is unavailable.
             }
         }
     }
@@ -419,10 +429,7 @@ internal class ConnectedScreenState(
 
     private fun summalyCard(url: String, attachedImages: Set<String> = emptySet()): EntryCard? {
         val preview = app.previews.cached(url) ?: return null
-        val image = publicUrlString(preview.image)?.takeUnless { it in attachedImages }
-            ?.let { TimelineMedia(it, "", TimelineMediaKind.Image, url = it) }
-        return EntryCard(preview.title, preview.description, url, preview.site, image = image,
-            formatted = false, summaly = true, player = preview.player)
+        return summalyCard(url, preview, attachedImages)
     }
 
     private fun displayEmoji(

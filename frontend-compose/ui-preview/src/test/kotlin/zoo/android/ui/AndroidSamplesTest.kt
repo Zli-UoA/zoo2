@@ -113,7 +113,8 @@ class AndroidSamplesTest {
             posts = listOf(TimelineItem("saved", "みずき", "前回の公開投稿", ""))
         }
         ui.onNodeWithTag("timeline-entry-saved").assertIsDisplayed().assertHasNoClickAction()
-        ui.onNodeWithContentDescription("新しい投稿").assertDoesNotExist()
+        ui.onNodeWithContentDescription("新しい投稿").assertIsNotEnabled()
+        ui.onNodeWithContentDescription("ユーザーを検索").assertIsNotEnabled()
         ui.onNode(progress).assertDoesNotExist()
         capture("android-startup-home-light")
         ui.runOnIdle { dark = true }
@@ -121,6 +122,54 @@ class AndroidSamplesTest {
         ui.runOnIdle { retry = true }
         ui.onNodeWithText("再試行").performClick()
         ui.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test
+    fun startupHomeKeepsTheSamePixelsWhenPostingBecomesAvailable() {
+        var restoring by mutableStateOf(true)
+        val url = "https://example.com/article"
+        val image = TimelineMedia("image", "写真", TimelineMediaKind.Image, imageAspectRatio = 3f)
+        val previewImage = "https://example.com/thumbnail.png"
+        val preview = zoo.PreviewData("記事のプレビュー", "記事の説明", previewImage, "", "Example")
+        val post = TimelineItem(
+            "saved", "みずき", url, "12:00",
+            media = listOf(image),
+            link = url,
+            reactions = listOf(TimelineReaction("⭐", "⭐", "2", selected = true)),
+            canReact = true,
+        )
+        val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.CYAN)
+        }.asImageBitmap()
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalSavedLinkPreviews provides mapOf(url to preview),
+                LocalCachedTimelineImage provides { media -> bitmap.takeIf { media.key == image.key || media.url == previewImage } },
+            ) {
+                key(restoring) {
+                    AndroidShell(TopPage.Home, false, {}) { colors ->
+                        HomePage(AndroidScreen.Home(listOf(post), "home"), colors, dispatch = {}, readOnly = restoring)
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("記事のプレビュー").assertIsDisplayed()
+        ui.onNodeWithContentDescription("写真").assertIsDisplayed()
+        fun drawScreen(): Bitmap = ui.runOnIdle {
+            val view = ui.activity.findViewById<View>(android.R.id.content)
+            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        }
+        ui.onNodeWithContentDescription("新しい投稿").assertIsNotEnabled()
+        val before = drawScreen()
+        ui.runOnIdle { restoring = false }
+        ui.onNodeWithContentDescription("新しい投稿").assertIsEnabled()
+        val after = drawScreen()
+        try {
+            assertEquals(true, before.sameAs(after))
+        } finally {
+            before.recycle()
+            after.recycle()
+        }
     }
 
     @Test

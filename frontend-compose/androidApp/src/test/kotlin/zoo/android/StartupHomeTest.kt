@@ -17,6 +17,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import zoo.DecodedImageCache
+import zoo.homeTimelineCacheKey
 import zoo.obj
 
 @RunWith(RobolectricTestRunner::class)
@@ -36,12 +37,36 @@ class StartupHomeTest {
     }
 
     @Test
+    fun savedHomeUsesTheRegularLinkPreviewAndInstanceColorCaches() {
+        val context = RuntimeEnvironment.getApplication()
+        val account = ShareAccount("https://zoo.example", "saved-appearance-user")
+        val article = "https://article.example/story"
+        val post = obj("id" to "post", "visibility" to "public", "content" to article,
+            "user_id" to "https://remote.example/users/author", "remote" to true)
+        val accountDirectory = accountCacheDirectory(context, account.server, account.userId)
+        val cache = AccountCache(accountDirectory)
+        cache.write(homeTimelineCacheKey("home"), obj("timeline" to "home", "posts" to JsonArray(listOf(post))).toString())
+        cache.write(instanceColorsCacheKey, obj("remote.example" to 0x48a582).toString())
+        val previews = AccountCache(context.noBackupFilesDir.resolve("link-previews/${accountDirectory.name}"))
+        previews.write(article, obj("title" to "記事", "thumbnail" to "https://article.example/photo.png").toString())
+
+        val display = readSavedHomeDisplay(context, account)
+        val row = assertNotNull(display.home).posts.single()
+        val mapper = TimelineEntryMapper(account.server, account.userId, { "" }, { "" }, instanceColors = display.instanceColors)
+        val entry = mapper.entry(row, emptyMap())
+        assertEquals(0x48a582, entry.postHeader?.serverRgb)
+        assertEquals("記事", display.linkPreviews[entry.link]?.title)
+        assertEquals("https://article.example/photo.png", display.linkPreviews[entry.link]?.image)
+    }
+
+    @Test
     fun publicChannelPostReusesTheSignedThumbnailWithoutMakingARequest() = runBlocking {
         val post = obj("id" to "post", "visibility" to "public", "channel_id" to "public-channel",
             "media" to JsonArray(listOf(obj("media_type" to "image/png", "url" to "/api/activitypub/media/picture", "description" to "入口の写真"))))
         val attachment = obj("id" to "attachment-id", "content_type" to "image/png")
         val entry = obj("post" to post, "display" to obj("attachments" to JsonArray(listOf(attachment))))
-        val media = startupPostMedia("https://zoo.example", entry).single()
+        val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" })
+        val media = mapper.entry(entry, emptyMap()).media.single()
         assertEquals("attachment-id", media.attachmentId)
         assertEquals("入口の写真", media.description)
 
@@ -62,6 +87,7 @@ class StartupHomeTest {
                     assertNotNull(cachedHomeImage("https://zoo.example", cache, media, decoded))
                 }
                 val previewKey = DecodedImageCache.attachmentKey(0, "attachment-id:thumbnail")
+                assertSame(restored, restoredTimelineImage("https://zoo.example", decoded, media))
                 assertSame(restored, decoded.getRestoredPreviewIfPresent(previewKey))
                 assertEquals(null, decoded.getIfPresent(previewKey))
                 assertEquals(null, decoded.getPreviewIfPresent(previewKey))

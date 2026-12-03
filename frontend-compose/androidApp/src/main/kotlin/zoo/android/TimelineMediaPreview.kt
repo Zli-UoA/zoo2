@@ -56,6 +56,18 @@ internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageB
     return session.cachedImageBitmap("", signedAttachment = true, cacheKey = "$id:original", includeRestoredPreview = media.useThumbnail)
 }
 
+internal fun restoredTimelineImage(base: String, decoded: DecodedImageCache?, media: TimelineMedia): ImageBitmap? {
+    if (decoded == null) return null
+    val thumbnail = media.thumbnailUrl.takeIf { media.useThumbnail }
+    for (url in listOfNotNull(thumbnail, media.previewUrl, media.url)) {
+        val key = if (url.startsWith('/')) endpoint(base, url) else url
+        decoded.getRestoredPreviewIfPresent(key)?.let { return it }
+    }
+    val id = media.attachmentId ?: return null
+    val variants = if (media.useThumbnail) listOf("thumbnail", "original") else listOf("original", "thumbnail")
+    return variants.firstNotNullOfOrNull { decoded.getRestoredPreviewIfPresent(DecodedImageCache.attachmentKey(0, "$id:$it")) }
+}
+
 internal suspend fun cachedHomeImage(
     base: String, cache: AndroidImageCache, media: TimelineMedia, decoded: DecodedImageCache? = null,
 ): ImageBitmap? = withContext(Dispatchers.IO) {

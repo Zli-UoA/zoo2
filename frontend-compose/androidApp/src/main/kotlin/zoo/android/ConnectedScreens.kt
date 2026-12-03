@@ -49,7 +49,7 @@ internal fun ConnectedScreens(
     enableNotifications: () -> Unit,
     background: () -> Unit,
     settingsVersion: Int = 0,
-    startupHome: SavedHome? = null,
+    savedHomeDisplay: SavedHomeDisplay? = null,
     homeScroll: HomeScrollState,
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
@@ -74,7 +74,9 @@ internal fun ConnectedScreens(
     val fullScreenAllowed = remember(settingsVersion, manager) {
         if (android.os.Build.VERSION.SDK_INT >= 34) manager.canUseFullScreenIntent() else null
     }
-    val state = remember(session) { ConnectedScreenState(session, platform, phone, startupHome) }
+    val state = remember(session) {
+        ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty())
+    }
     val homeTimeline = state.home.timeline
     val homeAccountKey = accountCacheDirectory(activityContext, session.config.apiBaseUrl, session.config.userId).name
     val homeListScroll = remember(homeScroll, homeAccountKey, homeTimeline) {
@@ -1061,6 +1063,7 @@ internal fun ConnectedScreens(
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                     LocalChannelLinks provides channelLinks,
                     LocalPostPreviews provides linkedPosts,
+                    LocalSavedLinkPreviews provides savedHomeDisplay?.linkPreviews.orEmpty(),
                     LocalRestoreLinkPreview provides remember(session, activePreviewService) {
                         { url: String -> session.previews.restore(activePreviewService, url); Unit }
                     },
