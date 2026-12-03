@@ -365,6 +365,7 @@
         "Empty",
         "Loading",
         "LoadingOlder",
+        "SyncingSavedMessages",
         "Error",
         "UnreadSeparator",
         "LongMessages",
@@ -667,7 +668,7 @@
     },
     {
       "file": "src/components/offline/OfflineBanner.stories.tsx",
-      "states": ["Online", "Offline", "PersistenceError", "Mobile"]
+      "states": ["Online", "Offline", "Syncing", "SyncError", "PersistenceError", "Mobile"]
     },
     {
       "file": "src/components/desktop/DesktopNotificationSelect.stories.tsx",

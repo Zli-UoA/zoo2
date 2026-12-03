@@ -83,6 +83,7 @@ export interface OidcTokens {
   /** タブ複製・再読み込みで共有する更新セッション。 */
   refreshSessionId?: string;
   idToken: string | null;
+  viewer?: { apiBaseUrl: string; id: string };
   /** epoch ミリ秒。 */
   expiresAt: number;
 }
@@ -248,6 +249,19 @@ export class OidcClient {
 
   get hasSession(): boolean {
     return this.tokens !== null;
+  }
+
+  getSavedViewer(apiBaseUrl: string): string | null {
+    const viewer = this.tokens?.viewer;
+    return viewer?.apiBaseUrl === apiBaseUrl && typeof viewer.id === "string" && viewer.id
+      ? viewer.id
+      : null;
+  }
+
+  saveViewer(apiBaseUrl: string, id: string): void {
+    if (!this.tokens) return;
+    this.tokens.viewer = { apiBaseUrl, id };
+    writeStoredSession(this.environment.storage, this.sessionBinding, this.tokens);
   }
 
   /**
@@ -733,6 +747,10 @@ export class OidcClient {
       // 更新中にログアウト等でセッションが破棄された。新しいトークンは捨てる。
       throw new OidcError("session_reset", "セッションが破棄されました");
     }
+    // Refresh rotates credentials within the same session. A code exchange starts
+    // a new session and does not inherit this account's cache association.
+    const viewer = this.tokens?.viewer;
+    if (viewer) tokens.viewer = viewer;
     this.tokens = tokens;
     writeStoredSession(this.environment.storage, this.sessionBinding, tokens);
     return tokens;

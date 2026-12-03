@@ -130,6 +130,10 @@ export const Loading: Story = {
   },
 };
 
+export const SyncingSavedMessages: Story = {
+  args: { isInitialSyncLoading: true, isSyncing: true },
+};
+
 export const LoadingOlder: Story = {
   args: {
     isLoadingOlder: true,

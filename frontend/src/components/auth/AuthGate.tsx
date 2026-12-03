@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   getAuthSessionGeneration,
   notifyAuthSessionReauthorizationStarted,
+  resetTokenProvider,
   setAuthorizedHandler,
   setTokenProvider,
   setUnauthorizedHandler,
@@ -17,6 +18,7 @@ import {
   hasDesktopBridge,
 } from "../../lib/desktop";
 import { resolveConfig, type AppConfig } from "../../lib/config";
+import { bindBrowserCurrentUser } from "../../lib/currentUser";
 import { forgetPushRecipient } from "../../lib/e2ee/push/recipient";
 import { OidcClient, OidcError } from "../../lib/oidc/client";
 import {
@@ -205,6 +207,8 @@ function WebAuthGate({ children }: { children: ReactNode }) {
       const loggedOut = isLoggedOut(storage);
 
       const activeClient = client;
+      const isCallback = activeClient.isCallbackUrl();
+      let userStore = isCallback ? null : bindBrowserCurrentUser(config, activeClient);
       unsubscribeAuthSession = subscribeAuthSessionEnded((reason) => {
         if (reason === "reauthorize") return;
         loginAttempt.current += 1;
@@ -231,13 +235,20 @@ function WebAuthGate({ children }: { children: ReactNode }) {
           setError(null);
           setPhase(logoutRetryInProgress.current ? "checking" : "loggedOut");
         } else {
+          void forgetPushRecipient().catch(() => undefined);
           authRecoveryPending.current = true;
           setError(describeAuthError(new OidcError("session_reset", "セッションが破棄されました")));
           setPhase("error");
         }
       });
       clientRef.current = activeClient;
-      setTokenProvider(() => activeClient.getAccessToken());
+      setTokenProvider(async (request) => {
+        if (!request?.verifyViewer) {
+          const verification = userStore?.waitForStartupVerification(request);
+          if (verification) await verification;
+        }
+        return activeClient.getAccessToken();
+      });
       activeClient.setReauthorizeHandler((returnTo) => {
         startLogin(activeClient, returnTo);
       });
@@ -360,7 +371,7 @@ function WebAuthGate({ children }: { children: ReactNode }) {
       };
       window.addEventListener("pageshow", handlePageShow);
 
-      if (activeClient.isCallbackUrl()) {
+      if (isCallback) {
         const callbackAuthSessionGeneration = getAuthSessionGeneration();
         activeClient
           .handleCallback()
@@ -368,6 +379,7 @@ function WebAuthGate({ children }: { children: ReactNode }) {
             if (cancelled || callbackAuthSessionGeneration !== getAuthSessionGeneration()) {
               return;
             }
+            userStore = bindBrowserCurrentUser(config, activeClient, true);
             authRecoveryPending.current = false;
             loginInProgress.current = false;
             router.history.replace(returnTo);
@@ -437,7 +449,10 @@ function WebAuthGate({ children }: { children: ReactNode }) {
       setUnauthorizedHandler(null);
       setAuthorizedHandler(null);
       client?.setReauthorizeHandler(null);
-      if (clientRef.current === client) clientRef.current = null;
+      if (clientRef.current === client) {
+        resetTokenProvider();
+        clientRef.current = null;
+      }
     };
   }, [initializationAttempt, router, startLogin]);
 

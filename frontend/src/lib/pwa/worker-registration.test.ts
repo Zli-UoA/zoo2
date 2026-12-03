@@ -137,3 +137,29 @@ it("falls back to an explicit update when the deployed shell body stalls", async
   expect(registered).toHaveBeenCalledWith(registration);
   await Promise.all([preparing, registering]);
 });
+
+it("uses a proven cached shell without fetching deployed HTML and rejects a different entry", async () => {
+  const { registration } = setup(true, false);
+  let cachedEntry = "/assets/index-current.js";
+  Object.assign(registration.active, {
+    postMessage: (_message: unknown, [port]: MessagePort[]) => {
+      port!.postMessage({ entry: cachedEntry });
+    },
+  });
+  vi.stubGlobal("document", {
+    querySelector: () => ({ src: `${origin}/assets/index-current.js` }),
+  });
+  const entries = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, value),
+  });
+  const { canOpenCachedShell, currentShellKey, rememberWorkingShell } =
+    await import("./worker-registration");
+  expect(await canOpenCachedShell()).toBe(false);
+  rememberWorkingShell(currentShellKey());
+  expect(await canOpenCachedShell()).toBe(true);
+  cachedEntry = "/assets/index-new.js";
+  expect(await canOpenCachedShell()).toBe(false);
+  expect(fetch).not.toHaveBeenCalled();
+});

@@ -1,3 +1,4 @@
+import { useOfflineStatus } from "../../../lib/offline/offline-context";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -66,6 +67,7 @@ export function useMessageReadState(
 ) {
   const { t } = useTranslation();
   const isOnline = useOnlineStatus();
+  const { sessionSync } = useOfflineStatus();
   const enabled = !!channelId && !!userId;
   const injected = useOptionalCollections();
   const config = injected?.config ?? (enabled ? getCollections().config : null);
@@ -258,6 +260,7 @@ export function useMessageReadState(
       !visit ||
       pending ||
       writePending ||
+      sessionSync ||
       lastRead === null ||
       !canRequestReadState() ||
       !document.hasFocus()
@@ -277,7 +280,7 @@ export function useMessageReadState(
       // A cache hit or a concurrent write can leave a cursor to verify.
       activeControls.verify();
     }
-  }, [visit, current, messages, pending, writePending, lastRead, t]);
+  }, [visit, current, messages, pending, writePending, sessionSync, lastRead, t]);
   return {
     firstUnreadId,
     lastRead,

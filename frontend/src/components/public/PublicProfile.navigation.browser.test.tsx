@@ -22,6 +22,7 @@ import { page } from "vite-plus/test/browser/context";
 const auth = vi.hoisted(() => ({
   client: {
     hasSession: true,
+    getSavedViewer: () => null,
     isCallbackUrl: () => false,
     getAccessToken: vi.fn(async () => "token"),
     setReauthorizeHandler: vi.fn(),

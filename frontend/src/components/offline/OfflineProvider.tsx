@@ -39,7 +39,13 @@ import {
   retryPendingOfflineDeletion,
 } from "../../lib/offline/persistence";
 import { markStartup } from "../../lib/pwa/startup-marks";
-import { prepareOfflineWorker, reloadIfShellUpdated } from "../../lib/pwa/worker-registration";
+import {
+  canOpenCachedShell,
+  currentShellKey,
+  prepareOfflineWorker,
+  reloadIfShellUpdated,
+  rememberWorkingShell,
+} from "../../lib/pwa/worker-registration";
 import { clearReadPositions, readPositionsNamespace } from "../../lib/offline/readPositions";
 import { clearLegacyFrontendStorage } from "../../lib/offline/legacy-storage";
 import { startAssetCaching } from "../../lib/pwa/cache-assets";
@@ -54,6 +60,14 @@ interface ReadyState {
   persistenceError: string | null;
 }
 
+async function prepareUpdatedShell() {
+  await prepareOfflineWorker().catch(() => {});
+  markStartup("swReady");
+  const reloading = await reloadIfShellUpdated();
+  markStartup("shellCheck");
+  return reloading;
+}
+
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -63,8 +77,8 @@ function describeError(error: unknown): string {
  * Electric コレクションを子へ渡す。
  *
  * DB のオープンに失敗してもアプリは動かす（メモリのみにフォールバック）。
- * オンラインの OIDC 起動は現在ユーザーの解決を待ってから名前空間を選ぶ。
- * オフラインは保存済みの名前空間で起動する。初期化途中の再マウントで
+ * OIDC は同じセッションで確認済みのユーザーなら、保存済みの名前空間で起動する。
+ * 初期化途中の再マウントで
  * 入力中のフォームを消さず、別ユーザーのキャッシュも混ぜない。
  */
 export function OfflineProvider({
@@ -88,25 +102,28 @@ export function OfflineProvider({
     [userStore],
   );
   const getUserState = useCallback(() => userStore.getState(), [userStore]);
-  const { currentUserId, isLoading: currentUserLoading } = useSyncExternalStore(
-    subscribe,
-    getUserState,
-    getUserState,
-  );
-  // オフラインのキャッシュ表示は /me の完了に依存させない。
-  const waitingForUser = Boolean(config.oidc && isOnline && currentUserLoading);
+  const {
+    currentUserId,
+    isLoading: currentUserLoading,
+    isRestored,
+  } = useSyncExternalStore(subscribe, getUserState, getUserState);
+  const waitingForUser = Boolean(config.oidc && isOnline && !currentUserId && currentUserLoading);
+  const retrySession = useCallback(() => void userStore.ensureLoaded(), [userStore]);
   const [retryToken, setRetryToken] = useState(0);
   const [ready, setReady] = useState<ReadyState | null>(null);
-  const preparingWorker = useRef<Promise<void> | null>(null);
   const pendingDeletion = useRef<Promise<void> | null>(null);
-  const startupShellCheck = useRef<Promise<boolean> | null>(null);
+  const startupShell = useRef<Promise<"cached" | "ready" | "reloading"> | null>(null);
 
-  // 静的アセットの準備はユーザー確認と並行する。DBを開く前には完了を待つ。
+  // On a first visit, prepare the current worker in parallel with authentication.
   useEffect(() => {
-    preparingWorker.current = prepareOfflineWorker()
-      .catch(() => {})
-      .then(() => markStartup("swReady"));
-  }, [retryToken]);
+    startupShell.current ??= canOpenCachedShell().then(async (cached) => {
+      if (cached) {
+        markStartup("shellCheck");
+        return "cached";
+      }
+      return (await prepareUpdatedShell()) ? "reloading" : "ready";
+    });
+  }, []);
 
   useEffect(() => {
     void userStore.ensureLoaded();
@@ -132,11 +149,13 @@ export function OfflineProvider({
     }
   }, [currentUserId]);
 
-  const namespace = resolveOfflineNamespace({ devUserId: config.devUserId, currentUserId });
-  // OIDC はオンラインなら本人の確認を必須にし、オフラインでも匿名のデータは開かない。
-  const userUnavailable = Boolean(
-    config.oidc && !waitingForUser && (isOnline ? !currentUserId : namespace === "anonymous"),
-  );
+  const canRestoreLegacy = !isOnline && userStore.canRestoreLegacyCache();
+  const namespace =
+    config.oidc && !currentUserId && !canRestoreLegacy
+      ? "anonymous"
+      : resolveOfflineNamespace({ devUserId: config.devUserId, currentUserId });
+  const userUnavailable = Boolean(config.oidc && !waitingForUser && namespace === "anonymous");
+  const sessionSync = isRestored ? (currentUserLoading ? "checking" : "error") : undefined;
   const canUseCollections = !waitingForUser && !userUnavailable;
   const active =
     canUseCollections && ready?.config === config && ready.namespace === namespace ? ready : null;
@@ -163,26 +182,42 @@ export function OfflineProvider({
         pendingDeletion.current = null;
       });
       await pendingDeletion.current;
-      // The Worker response may still be cached with the previous deployment's CSP.
-      // The static shell can render while this runs. SQLite still needs the updated SW.
-      await preparingWorker.current;
-      if (cancelled) return;
-      // Check once per startup; a later retry/user change must not reload an active form.
-      startupShellCheck.current ??= reloadIfShellUpdated().then((reloading) => {
-        markStartup("shellCheck");
-        return reloading;
-      });
-      if ((await startupShellCheck.current) || cancelled) return;
+      const initialShell = startupShell.current;
+      const shell = await initialShell;
+      if (shell === "reloading" || cancelled) return;
+      let shellKey = currentShellKey();
       try {
-        const handle = await openOfflinePersistence(namespace);
-        if (cancelled) return;
+        const handle = await openOfflinePersistence(namespace).catch(async (error: unknown) => {
+          if (
+            shell !== "cached" ||
+            cancelled ||
+            error instanceof OfflinePersistenceUnavailableError
+          ) {
+            throw error;
+          }
+          startupShell.current = prepareUpdatedShell().then((reloading) =>
+            reloading ? "reloading" : "ready",
+          );
+          if ((await startupShell.current) === "reloading" || cancelled) return null;
+          shellKey = currentShellKey();
+          return openOfflinePersistence(namespace);
+        });
+        if (!handle || cancelled) return;
         persistence = handle.persistence;
         persistenceStatus = "ready";
+        rememberWorkingShell(shellKey);
       } catch (error) {
         if (cancelled) return;
         persistenceError = describeError(error);
         persistenceStatus =
           error instanceof OfflinePersistenceUnavailableError ? "unavailable" : "error";
+      }
+      if (shell === "cached" && startupShell.current === initialShell) {
+        // A compatible cached worker can open OPFS without waiting for the deployed HTML.
+        startupShell.current = Promise.resolve("ready");
+        void prepareOfflineWorker()
+          .catch(() => {})
+          .then(() => markStartup("swReady"));
       }
       markStartup("dbOpen");
       const bundle = collectionFactory?.(config, { persistence, namespace }) ?? null;
@@ -215,13 +250,15 @@ export function OfflineProvider({
   const value = useMemo<OfflineContextValue>(
     () => ({
       isOnline,
+      sessionSync,
+      retrySession,
       persistenceStatus: active?.persistenceStatus ?? "loading",
       persistenceError: active?.persistenceError ?? null,
       namespace,
       retryPersistence,
       clearUserData,
     }),
-    [active, clearUserData, isOnline, namespace, retryPersistence],
+    [active, clearUserData, isOnline, namespace, retryPersistence, retrySession, sessionSync],
   );
 
   // A restored OPFS bundle has new source objects with the same persistent

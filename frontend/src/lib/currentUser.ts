@@ -1,8 +1,11 @@
 import { ApiError, createConfiguredApiClient, type FetchLike } from "./api/client";
 import type { UserResponse } from "./api/types";
-import { getAuthSessionGeneration } from "./auth";
+import { abortable } from "./abortable";
+import { getAuthSessionGeneration, subscribeAuthSessionEnded } from "./auth";
 import type { AppConfig } from "./config";
 import type { UserRow } from "./electric/types";
+import { forgetOfflineUserId } from "./offline/identity";
+import type { OidcClient } from "./oidc/client";
 
 /**
  * バックエンドの開発用固定管理者。`backend/src/auth.rs` の
@@ -30,6 +33,8 @@ export type CurrentUserProfile = Pick<
 export interface CurrentUserState {
   currentUserId: string | null;
   isLoading: boolean;
+  /** 同じセッションで以前確認した ID を表示に使い、今回の確認を待っている。 */
+  isRestored?: boolean;
   /** ワークスペース管理者かどうか（RBAC UI の出し分け用）。 */
   isAdmin: boolean;
   /** `/api/users/me` のプロフィール。Shared Shape に本人が居ないときの表示に使う。 */
@@ -96,7 +101,7 @@ export async function resolveCurrentUser(
         error: null,
       };
     }
-    if (cause instanceof ApiError && cause.status === 401) {
+    if (cause instanceof ApiError && (cause.status === 401 || cause.status === 403)) {
       return { currentUserId: null, isAdmin: false, me: null, error: null };
     }
     return { currentUserId: null, isAdmin: false, me: null, error: describeError(cause) };
@@ -109,6 +114,11 @@ export interface CurrentUserStore {
   /** 起動時の解決を開始する。2 回目以降は進行中の Promise を使い回す。 */
   ensureLoaded(): Promise<void>;
   refresh(): Promise<void>;
+  waitForStartupVerification(request?: {
+    signal?: AbortSignal;
+    write?: boolean;
+  }): Promise<void> | undefined;
+  canRestoreLegacyCache(): boolean;
 }
 
 /**
@@ -118,10 +128,21 @@ export interface CurrentUserStore {
  */
 export function createCurrentUserStore(
   config: AppConfig,
-  options: { fetch?: FetchLike } = {},
+  options: { fetch?: FetchLike; session?: OidcClient } = {},
 ): CurrentUserStore {
+  const session = options.session;
+  const savedId = session?.getSavedViewer(config.apiBaseUrl) ?? null;
+  const loadingState: CurrentUserState = {
+    currentUserId: null,
+    isLoading: true,
+    isAdmin: false,
+    me: null,
+    error: null,
+  };
   let state: CurrentUserState = config.oidc
-    ? { currentUserId: null, isLoading: true, isAdmin: false, me: null, error: null }
+    ? savedId
+      ? { ...loadingState, currentUserId: savedId, isRestored: true }
+      : loadingState
     : {
         currentUserId: config.devUserId,
         isLoading: false,
@@ -134,6 +155,20 @@ export function createCurrentUserStore(
   const listeners = new Set<() => void>();
   let authGeneration = getAuthSessionGeneration();
   let requestGeneration = 0;
+  let verification: Promise<boolean> | null = null;
+  let finishVerification: ((verified: boolean) => void) | null = null;
+  if (savedId) {
+    const unsubscribe = subscribeAuthSessionEnded((reason) => {
+      if (reason === "logout" || reason === "reset") syncAuthGeneration();
+    });
+    verification = new Promise<boolean>((resolve) => {
+      finishVerification = (verified) => {
+        unsubscribe();
+        finishVerification = null;
+        resolve(verified);
+      };
+    });
+  }
 
   function setState(next: CurrentUserState): void {
     state = next;
@@ -150,10 +185,24 @@ export function createCurrentUserStore(
     requestGeneration += 1;
     inflight = null;
     refreshing = null;
-    setState({ currentUserId: null, isLoading: true, isAdmin: false, me: null, error: null });
+    finishVerification?.(false);
+    verification = null;
+    setState(loadingState);
   }
 
-  return {
+  const store: CurrentUserStore = {
+    canRestoreLegacyCache: () => !session?.hasSession,
+    waitForStartupVerification: (request) => {
+      const { signal, write } = request ?? {};
+      syncAuthGeneration();
+      if (!verification) return;
+      if (write)
+        return Promise.reject(new DOMException("The session is being verified.", "AbortError"));
+      if (state.isLoading && !inflight) void store.ensureLoaded();
+      return abortable(verification, signal).then((verified) => {
+        if (!verified) throw new DOMException("The session could not be verified.", "AbortError");
+      });
+    },
     getState: () => {
       syncAuthGeneration();
       return state;
@@ -166,6 +215,7 @@ export function createCurrentUserStore(
     },
     refresh: () => {
       syncAuthGeneration();
+      if (state.isRestored) return store.ensureLoaded();
       if (!refreshing) {
         const currentAuthGeneration = authGeneration;
         const currentRefresh = resolveCurrentUser(config, options)
@@ -174,7 +224,7 @@ export function createCurrentUserStore(
             setState({
               ...resolved,
               // A transient role refresh failure does not invalidate the signed-in identity.
-              // resolveCurrentUser returns error=null for 401, so that path still clears it.
+              // 401・403 では error が null になるため、保持していた本人情報を消す。
               currentUserId: resolved.error !== null ? state.currentUserId : resolved.currentUserId,
               me: resolved.error !== null ? state.me : resolved.me,
               isLoading: false,
@@ -190,8 +240,11 @@ export function createCurrentUserStore(
     ensureLoaded: () => {
       syncAuthGeneration();
       if (!inflight) {
+        if (state.isRestored && typeof navigator !== "undefined" && navigator.onLine === false) {
+          return Promise.resolve();
+        }
         if (config.oidc) {
-          setState({ currentUserId: null, isLoading: true, isAdmin: false, me: null, error: null });
+          setState(state.isRestored ? { ...state, isLoading: true, error: null } : loadingState);
         }
         const currentRequestGeneration = ++requestGeneration;
         const currentAuthGeneration = authGeneration;
@@ -201,6 +254,23 @@ export function createCurrentUserStore(
             (config.oidc && currentAuthGeneration !== getAuthSessionGeneration())
           ) {
             return;
+          }
+          if (state.isRestored && resolved.error !== null) {
+            inflight = null;
+            setState({ ...state, isLoading: false, error: resolved.error });
+            return;
+          }
+          if (state.isRestored && resolved.currentUserId !== savedId) {
+            finishVerification?.(false);
+            forgetOfflineUserId(savedId);
+            session?.resetSession();
+            setState({ ...loadingState, isLoading: false });
+            return;
+          }
+          if (resolved.currentUserId) {
+            session?.saveViewer(config.apiBaseUrl, resolved.currentUserId);
+            finishVerification?.(true);
+            verification = null;
           }
           setState({
             currentUserId: resolved.currentUserId,
@@ -219,15 +289,32 @@ export function createCurrentUserStore(
       return inflight;
     },
   };
+  return store;
 }
 
 const stores = new WeakMap<AppConfig, CurrentUserStore>();
+let browserSession: { key: string; client: OidcClient; store: CurrentUserStore } | null = null;
 
-/**
- * config ごとの共有ストア。`getCollections()` と `useCurrentUser()` が同じ
- * config を渡すため、解決は 1 回に集約される。
- */
+function sessionKey(config: AppConfig): string {
+  return JSON.stringify([config.oidc, config.apiBaseUrl]);
+}
+
+/** AuthGate registers the browser session before mounting any signed-in routes. */
+export function bindBrowserCurrentUser(
+  config: AppConfig,
+  client: OidcClient,
+  newSession = false,
+): CurrentUserStore {
+  const key = sessionKey(config);
+  if (newSession || browserSession?.client !== client || browserSession.key !== key) {
+    browserSession = { key, client, store: createCurrentUserStore(config, { session: client }) };
+  }
+  return browserSession.store;
+}
+
+/** Provider, Shape writes and route hooks share the same /me request. */
 export function getCurrentUserStore(config: AppConfig): CurrentUserStore {
+  if (config.oidc && browserSession?.key === sessionKey(config)) return browserSession.store;
   let store = stores.get(config);
   if (!store) {
     store = createCurrentUserStore(config);

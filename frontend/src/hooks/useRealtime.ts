@@ -401,7 +401,7 @@ export interface ChannelAccess {
  * 購読せず、判定はすべて false。
  */
 export function useChannelAccess(channel: ChannelRow | null): ChannelAccess {
-  const { currentUserId, isLoading: currentUserLoading, isAdmin } = useCurrentUser();
+  const { currentUserId, isLoading: currentUserLoading, isRestored, isAdmin } = useCurrentUser();
   const membersQuery = useChannelMembers(channel?.id ?? null);
   const members = membersQuery.data ?? [];
   const isMember = currentUserId
@@ -414,20 +414,22 @@ export function useChannelAccess(channel: ChannelRow | null): ChannelAccess {
     isCreator,
     isAdmin,
     canRead: channel ? !channel.is_private || isMember : false,
-    canAddMember: channel
-      ? canAddChannelMember({
-          isAdmin,
-          isCreator,
-          isPrivate: channel.is_private,
-          isMember,
-        })
-      : false,
-    canManageChannel: channel ? canManageChannel({ isAdmin, isCreator }) : false,
+    canAddMember:
+      channel && !isRestored
+        ? canAddChannelMember({
+            isAdmin,
+            isCreator,
+            isPrivate: channel.is_private,
+            isMember,
+          })
+        : false,
+    canManageChannel: channel && !isRestored ? canManageChannel({ isAdmin, isCreator }) : false,
     isArchived: !!channel?.archive_at,
     isLoading: membersQuery.isLoading,
     isMembershipPending:
       !!channel?.is_private &&
-      (currentUserLoading || (!isMember && membersQuery.isInitialSyncLoading)),
+      !isMember &&
+      (currentUserLoading || membersQuery.isInitialSyncLoading),
     isSyncing: currentUserLoading || membersQuery.isInitialSyncLoading,
     isError: membersQuery.isLoadingError || membersQuery.isCrashed || membersQuery.isSyncError,
   };

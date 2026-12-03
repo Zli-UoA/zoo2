@@ -95,7 +95,7 @@ function wait(ms: number, until: Promise<void>): Promise<void> {
  * 奪われたタブはもう一度ロックを待つ。
  */
 export function E2eeProvider({ config, children }: { config: AppConfig; children: ReactNode }) {
-  const { namespace, isOnline } = useOfflineStatus();
+  const { namespace, isOnline, sessionSync } = useOfflineStatus();
   // 端末名は登録のときの言語で作る（言語を変えても、端末を作り直さない）。
   const { t } = useTranslation();
   const tRef = useRef(t);
@@ -275,7 +275,7 @@ export function E2eeProvider({ config, children }: { config: AppConfig; children
   );
 
   useEffect(() => {
-    if (!supported || !userId || !isOnline) return;
+    if (!supported || !userId || !isOnline || sessionSync) return;
     const controller = new AbortController();
     const channel =
       typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(LOCK_CHANNEL);
@@ -420,7 +420,7 @@ export function E2eeProvider({ config, children }: { config: AppConfig; children
       releaseCurrent();
       channel?.close();
     };
-  }, [client, createManager, isOnline, namespace, supported, userId]);
+  }, [client, createManager, isOnline, namespace, sessionSync, supported, userId]);
 
   useEffect(() => {
     if (status !== "ready" || !readyWorker || !deviceId || !userId) return;
@@ -440,9 +440,9 @@ export function E2eeProvider({ config, children }: { config: AppConfig; children
   // 消すのは、ログアウト（clearForLogout）と、認証が切れたとき（AuthGate の 401 の処理）。
   // 読み込み中やオフラインでユーザーが分からないあいだは消さない（オフラインでも本文を出せるように）。
   useEffect(() => {
-    if (!userId || typeof indexedDB === "undefined") return;
+    if (!userId || sessionSync || typeof indexedDB === "undefined") return;
     void rememberPushRecipient(userId).catch(() => undefined);
-  }, [userId]);
+  }, [sessionSync, userId]);
 
   // Service Worker が Push の復号を頼んできたら、このタブが開いている暗号ストアで復号して返す
   // （#365。docs/e2ee.md の「Web Push の復号」）。開いていないタブも、待たせないよう断りを返す。
