@@ -46,6 +46,11 @@ class BubbleController(private val app: Session) {
         revision++
     }
 
+    fun restoreDraft(value: String) {
+        edit(value)
+        stoppedRevision = revision
+    }
+
     private suspend fun write(value: String): Boolean =
         mutex.withLock {
             try {

@@ -41,6 +41,7 @@ internal fun SignInRoute(
     channelId: String?,
     dispatch: (AndroidUiAction) -> Unit,
     draft: InputState,
+    startupSends: List<StartupAction.Send>,
     searchText: String,
     searchType: zoo.GlobalSearchType,
     cachedLinkPreviews: Map<String, PreviewData?>,
@@ -217,7 +218,7 @@ internal fun SignInRoute(
             if (selectedPage == TopPage.Channels) {
                 key(startupAccount) {
                     CachedChannels(
-                        startupAccount, channelCache, cachedChannels, channelId, dispatch, draft,
+                        startupAccount, channelCache, cachedChannels, channelId, dispatch, draft, startupSends,
                         language = language, colors = colors, loadImage = loadCachedImage, cachedImage = cachedImage,
                         sessionActions = sessionActions,
                     )
@@ -305,6 +306,7 @@ private fun ColumnScope.CachedChannels(
     channelId: String?,
     dispatch: (AndroidUiAction) -> Unit,
     draft: InputState,
+    startupSends: List<StartupAction.Send>,
     language: String,
     colors: AndroidColors,
     loadImage: suspend (TimelineMedia) -> androidx.compose.ui.graphics.ImageBitmap?,
@@ -332,7 +334,11 @@ private fun ColumnScope.CachedChannels(
             }
         }
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage) {
-            ConversationPage(conversation.copy(input = draft), colors, dispatch,
+            val pending = startupSends.filter { it.channelId == channelId }.mapIndexed { index, send ->
+                TimelineItem("startup-send-$index", androidLabel("members.you", "自分"), send.text, "",
+                    delivery = EntryDelivery.Sending)
+            }
+            ConversationPage(conversation.copy(input = draft, entries = conversation.entries + pending), colors, dispatch,
                 back = { dispatch(AndroidUiAction.Back) })
         }
     }

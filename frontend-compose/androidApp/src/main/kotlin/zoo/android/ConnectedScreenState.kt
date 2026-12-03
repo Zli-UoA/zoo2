@@ -82,8 +82,8 @@ internal class ConnectedScreenState(
             } catch (_: Exception) {
                 return
             }
-            checkedInstanceColors.addAll(batch)
             batch.filter(response::containsKey).forEach { host ->
+                checkedInstanceColors.add(host)
                 instanceColors[host] = response.text(host).removePrefix("#")
                     .takeIf { it.length == 6 }?.toIntOrNull(16)
             }

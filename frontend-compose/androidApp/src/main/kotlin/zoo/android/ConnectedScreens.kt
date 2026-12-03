@@ -54,7 +54,9 @@ internal fun ConnectedScreens(
     cachedLinkPreviews: Map<String, PreviewData?> = emptyMap(),
     startupActions: SnapshotStateList<StartupAction>? = null,
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
-    startupBubbleDraft: InputState = InputState(),
+    startupBubbleDraft: String = "",
+    shareStartupBubbleDraft: Boolean = false,
+    startupSearchInput: String? = null,
     consumeStartupInputs: () -> Unit = {},
     homeScroll: HomeScrollState,
     incoming: IncomingShare? = null,
@@ -644,15 +646,21 @@ internal fun ConnectedScreens(
     // previous route would clear the search when returning to it.
     val searchRoute = globalSearchRoute(env.path)
     val searching = searchRoute != null
+    var initialSearchInput by remember(state) { mutableStateOf(startupSearchInput) }
     LaunchedEffect(searchRoute) {
-        searchRoute?.let(search::followRoute)?.let { state.searchText = it }
+        searchRoute?.let(search::followRoute)?.let { query ->
+            state.searchText = initialSearchInput?.takeIf { it.trim() == query.trim() } ?: query
+        }
     }
     LaunchedEffect(searching) {
         if (!searching) return@LaunchedEffect
         // Back from an opened result, the route still names the shown words, so `followRoute` changes nothing.
         // Drop words typed but not yet searched when leaving; otherwise they would replace the kept list and
         // its position. In-screen `replace` keeps `searching`, so the words being edited stay.
-        searchRoute?.let { state.searchText = it.query }
+        searchRoute?.let { route ->
+            state.searchText = initialSearchInput?.takeIf { it.trim() == route.query.trim() } ?: route.query
+        }
+        initialSearchInput = null
         search.refreshIfStale()
     }
     LaunchedEffect(searching, state.searchText) {
@@ -1070,8 +1078,9 @@ internal fun ConnectedScreens(
     val openingConversation by rememberUpdatedState(screen is AndroidScreen.OpeningConversation)
     LaunchedEffect(state) {
         consumeStartupInputs()
-        if (screen is AndroidScreen.Bubble && startupBubbleDraft.text.isNotEmpty()) {
-            currentDispatch(AndroidUiAction.TextChanged(startupBubbleDraft.text))
+        if (startupBubbleDraft.isNotEmpty()) {
+            if (shareStartupBubbleDraft) state.bubble.edit(startupBubbleDraft)
+            else state.bubble.restoreDraft(startupBubbleDraft)
         }
     }
     if (startupActions != null) {

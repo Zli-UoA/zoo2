@@ -260,6 +260,14 @@ class MainActivity : ComponentActivity() {
         }
         val startupChannelDrafts = remember(startupAccount) { mutableStateMapOf<String, InputState>() }
         var startupBubbleDraft by remember(startupAccount) { mutableStateOf(InputState()) }
+        var bubbleEditRevision by remember(startupAccount) { mutableStateOf<Long?>(null) }
+        fun notifyUnsentStartupMessages() {
+            if (startupActions.any { it is StartupAction.Send }) {
+                android.widget.Toast.makeText(this@MainActivity, "接続できなかったため、保留中のメッセージは送信されませんでした",
+                    android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+        val notifyCurrentUnsentMessages by rememberUpdatedState(::notifyUnsentStartupMessages)
         var startupSearchText by remember(startupAccount) { mutableStateOf("") }
         var startupSearchType by remember(startupAccount) { mutableStateOf(GlobalSearchType.All) }
         val startupSearchRoute by rememberUpdatedState(
@@ -422,6 +430,7 @@ class MainActivity : ComponentActivity() {
             } finally {
                 canRestore = loginStore.hasSession
                 if (!canRestore) {
+                    notifyCurrentUnsentMessages()
                     savedHomeDisplay = null
                     startupAccount = null
                     restoredImages = null
@@ -464,7 +473,10 @@ class MainActivity : ComponentActivity() {
                         is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
                         is AndroidUiAction.OpenChannel -> navigation.navigate("/channels/${action.id.encodeURLParameter()}")
                         AndroidUiAction.Back -> navigation.back()
-                        is AndroidUiAction.TextChanged -> updateStartupDraft { it.copy(text = action.text) }
+                        is AndroidUiAction.TextChanged -> {
+                            updateStartupDraft { it.copy(text = action.text) }
+                            if (startupPage == TopPage.Bubble) bubbleEditRevision = navigation.revision
+                        }
                         is AndroidUiAction.SearchMessages -> startupSearchText = action.text
                         is AndroidUiAction.SelectSearchType -> startupSearchType = action.type
                         AndroidUiAction.SubmitSearch -> Unit
@@ -500,6 +512,7 @@ class MainActivity : ComponentActivity() {
                     TopPage.Bubble -> startupBubbleDraft
                     else -> InputState()
                 },
+                startupSends = startupActions.filterIsInstance<StartupAction.Send>(),
                 searchText = startupSearchText,
                 searchType = startupSearchType,
                 cachedLinkPreviews = cachedLinkPreviews,
@@ -518,6 +531,7 @@ class MainActivity : ComponentActivity() {
                 connect = { connection, stage ->
                     if (restoring || active != null) throw CancellationException()
                     restoreDiagnostics = ""
+                    notifyUnsentStartupMessages()
                     savedHomeDisplay = null
                     startupAccount = null
                     restoredImages = null
@@ -588,7 +602,9 @@ class MainActivity : ComponentActivity() {
                     startupAccount == ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)
                 },
                 startupChannelDrafts = startupChannelDrafts.toMap(),
-                startupBubbleDraft = startupBubbleDraft,
+                startupBubbleDraft = startupBubbleDraft.text,
+                shareStartupBubbleDraft = startupPage == TopPage.Bubble && bubbleEditRevision == navigation.revision,
+                startupSearchInput = startupSearchText.takeIf { startupPage == TopPage.Search && it.isNotEmpty() },
                 consumeStartupInputs = {
                     startupChannelDrafts.clear()
                     startupBubbleDraft = InputState()
