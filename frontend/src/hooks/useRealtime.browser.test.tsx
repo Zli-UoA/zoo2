@@ -427,10 +427,11 @@ describe("useMessageFeed", () => {
   });
 
   it("複数件のうち 1 件が削除待ちの間は控えを上書きせず、確定後に更新する", async () => {
-    await withFeedEntry([makeRow("a", "A"), makeRow("b", "B")], async () => {
+    const rows = [makeRow("a", "A"), makeRow("b", "B")];
+    await withFeedEntry(rows, async () => {
       state.query = {
         ...state.query,
-        data: [makeRow("a", "A")],
+        data: [...rows].reverse(),
         isLoading: false,
         isReady: true,
       };
@@ -443,19 +444,21 @@ describe("useMessageFeed", () => {
         feed: useMessageFeed(channel),
         write: useWriteRunner(channel),
       }));
-      await act(async () => {
-        void harness.result.current.write.run(
-          () => ({ when: () => pending }) as unknown as Transaction,
-        );
-      });
-      await new Promise((resolve) => setTimeout(resolve, 1_400));
-      // 楽観後の 1 行だけを保存すると消える行を復元できないので、旧控えを保持する。
-      expect(
-        (await loadFeedCache<{ id: string }>(namespace, channel))?.rows.map((row) => row.id),
-      ).toEqual(["a", "b"]);
-      await act(async () => {
-        settle();
-      });
+      try {
+        await act(async () => {
+          void harness.result.current.write.run(() => {
+            // 実際の書き込みと同じ順序で、保留を登録してから楽観削除を反映する。
+            state.query = { ...state.query, data: rows.slice(0, 1) };
+            return { when: () => pending } as unknown as Transaction;
+          });
+        });
+        await new Promise((resolve) => setTimeout(resolve, 1_400));
+        expect(
+          (await loadFeedCache<{ id: string }>(namespace, channel))?.rows.map((row) => row.id),
+        ).toEqual(["a", "b"]);
+      } finally {
+        await act(async () => settle());
+      }
       await waitFor(
         async () =>
           expect(

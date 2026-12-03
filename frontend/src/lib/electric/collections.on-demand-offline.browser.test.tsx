@@ -329,7 +329,13 @@ it("確定行の表示直後に会話を離れても、オフラインで復元�
   const bundle = getCollections(config, { persistence: handle.persistence, namespace });
 
   const feed = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(bundle) });
-  await waitFor(() => expect(feed.result.current.data?.at(-1)?.id).toBe(confirmedRow.id));
+  await waitFor(
+    () => {
+      expect(feed.result.current.data?.at(-1)?.id).toBe(confirmedRow.id);
+      expect(feed.result.current.isInitialSyncLoading).toBe(false);
+    },
+    { timeout: 10_000 },
+  );
   feed.unmount();
   await waitFor(async () => {
     const entry = await loadFeedCache<{ id: string }>(namespace, channelId);
