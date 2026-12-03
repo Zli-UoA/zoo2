@@ -179,28 +179,32 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
       ? cached.rows
       : null;
 
-  // オンラインで確定した最新ページを間引いて控える。保存と削除は同じキーなので、
-  // 保存に成功したときだけ控えが置き換わり、失敗したときは旧控えが残る。
-  // persistenceStatus は SQLite を開けただけなので削除条件には使わない。
-  const latest = useRef(live);
-  latest.current = live;
+  // 最初の確定ページは、表示直後に会話を離れても残るようにその場で保存する。
+  // 同じ表示中に続けて届く更新は、これまでどおりまとめて保存する。
+  const syncedSavedCollection = useRef<typeof messageCollection | null>(null);
   useEffect(() => {
     if (!isListDemand || !isOnline || !liveReady || isWritePending) return;
-    const timer = setTimeout(() => {
-      const confirmed = confirmedRows(latest.current, messageCollection);
-      if (confirmed.length > 0) {
-        void saveFeedCache(namespace, channelId, confirmed, MESSAGE_PAGE_SIZE);
-      }
-    }, 1_000);
+    const save = () => {
+      const confirmed = confirmedRows(live, messageCollection);
+      if (confirmed.length === 0) return;
+      if (demandSynced) syncedSavedCollection.current = messageCollection;
+      void saveFeedCache(namespace, channelId, confirmed, MESSAGE_PAGE_SIZE);
+    };
+    if (demandSynced && syncedSavedCollection.current !== messageCollection) {
+      save();
+      return;
+    }
+    const timer = setTimeout(save, 1_000);
     return () => clearTimeout(timer);
   }, [
     isListDemand,
     isOnline,
     liveReady,
+    demandSynced,
     isWritePending,
     namespace,
     channelId,
-    query.data,
+    live,
     messageCollection,
   ]);
 

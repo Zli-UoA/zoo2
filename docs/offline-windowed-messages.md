@@ -58,6 +58,7 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
 - **_interim_（RC 移行用・#2456 到着まで）**: `useMessageFeed` が、通常一覧（`parentId=null`,
   `MESSAGE_PAGE_SIZE`）の確定済み最新ページを IndexedDB へ控え直す。保存対象は元の messages
   コレクションの `base` にあり、`$hasPendingWrites` が偽の行だけ（未送信の投稿は除外）。
+  最初の確定ページは表示直後に保存を始め、同じ画面に続けて届く更新はまとめて保存する。
   オフライン・取得失敗・オンラインでの応答待ちのときに控えをすぐ表示し、この要求のネットワーク応答が
   届いたらライブの行（正常な 0 件を含む）へ切り替える。控えを出している間も `isInitialSyncLoading` は
   維持するので、既読境界と投稿先はネットワーク同期まで確定しない。控えと保存は同じキーなので、保存に成功したときだけ
