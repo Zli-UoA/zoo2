@@ -334,10 +334,8 @@ private fun ColumnScope.CachedChannels(
             }
         }
         CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage) {
-            val pending = startupSends.filter { it.channelId == channelId }.mapIndexed { index, send ->
-                TimelineItem("startup-send-$index", androidLabel("members.you", "自分"), send.text, "",
-                    delivery = EntryDelivery.Sending)
-            }
+            val author = androidLabel("members.you", "自分")
+            val pending = startupSends.filter { it.channelId == channelId }.map { it.timelineItem(author) }
             ConversationPage(conversation.copy(input = draft, entries = conversation.entries + pending), colors, dispatch,
                 back = { dispatch(AndroidUiAction.Back) })
         }

@@ -483,7 +483,7 @@ internal class ConnectedScreenState(
                 return
             }
             if (channel.flag("encrypted")) app.rememberEncryptedChannel(send.channelId)
-            val job = queueSend(false, send.channelId, send.channelId, channel.flag("is_nsfw"), restoredText = send.text)
+            val job = queueSend(false, send.channelId, send.channelId, channel.flag("is_nsfw"), restoredSend = send)
             if (job == null) restoreUnsentMessage(send) else job.join()
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -495,6 +495,7 @@ internal class ConnectedScreenState(
     }
 
     private fun restoreUnsentMessage(send: StartupAction.Send) {
+        outgoing.removeAll { it.entry.id == send.id }
         val draft = drafts[send.channelId] ?: InputState()
         val text = listOf(draft.text, send.text).filter(String::isNotEmpty).joinToString("\n")
         drafts[send.channelId] = draft.copy(text = text, selection = null)
@@ -1456,7 +1457,9 @@ internal class ConnectedScreenState(
     }
 
     private data class Outgoing(val destination: String, val entry: TimelineItem, val onConfirmed: (() -> Unit)? = null)
-    private val outgoing = mutableStateListOf<Outgoing>()
+    private val outgoing = mutableStateListOf<Outgoing>().apply {
+        addAll(startupSends.map { Outgoing(it.channelId, it.timelineItem(app.t("members.you"))) })
+    }
     private val sendLocks = mutableMapOf<String, Mutex>()
 
     fun reconcileOutgoing(confirmed: List<Row>) {
@@ -1477,16 +1480,16 @@ internal class ConnectedScreenState(
     }
 
     private fun queueSend(
-        homePost: Boolean, channelId: String, key: String, sensitiveChannel: Boolean, restoredText: String? = null,
+        homePost: Boolean, channelId: String, key: String, sensitiveChannel: Boolean, restoredSend: StartupAction.Send? = null,
     ): Job? {
         if (!platform.env.online) return null
         val destination = if (homePost) "/home" else key
-        val files = if (restoredText != null) null else if (homePost) postFiles else channelFiles[key]
-        val text = restoredText ?: if (homePost) postDraft else drafts[key]?.text.orEmpty()
+        val files = if (restoredSend != null) null else if (homePost) postFiles else channelFiles[key]
+        val text = restoredSend?.text ?: if (homePost) postDraft else drafts[key]?.text.orEmpty()
         if (files?.canSend(text) == false || (text.isBlank() && files?.items.isNullOrEmpty())) return null
         val sent = files?.items.orEmpty().toList()
         val uploaded = sent.map { requireNotNull(it.uploaded) }
-        val parent = app.thread.takeIf { restoredText == null }
+        val parent = app.thread.takeIf { restoredSend == null }
         val quoted = quoteDraft.takeIf { homePost }
         val visibility = postVisibility
         val federationPreference = federatePost
@@ -1506,7 +1509,7 @@ internal class ConnectedScreenState(
         } else null
         val linkedChannelId = linkedChannel?.text("id")
         val sensitivePreview = sensitiveChannel || linkedChannel?.flag("is_nsfw") == true
-        val id = platform.uuid()
+        val id = restoredSend?.id ?: platform.uuid()
         val authorId = app.config.userId
         val author = app.repo.users.rows.value.firstOrNull { it.text("id") == authorId }
         val encrypted = !homePost && app.isEncryptedChannel(channelId)
@@ -1532,7 +1535,8 @@ internal class ConnectedScreenState(
         )
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()
         val pending = Outgoing(destination, entry)
-        outgoing.add(pending)
+        val reservedIndex = if (restoredSend == null) -1 else outgoing.indexOfFirst { it.entry.id == id }
+        if (reservedIndex < 0) outgoing.add(pending) else outgoing[reservedIndex] = pending
         files?.items?.clear()
         if (homePost) {
             postChannelId = linkedChannelId
@@ -1540,7 +1544,7 @@ internal class ConnectedScreenState(
             postDraft = ""
             postSelection = null
             overlay = null
-        } else if (restoredText == null) drafts[key] = InputState(lastSend = id)
+        } else if (restoredSend == null) drafts[key] = InputState(lastSend = id)
         val lock = sendLocks.getOrPut(destination) { Mutex() }
         return app.scope.launch {
             var serverAccepted = false
@@ -1566,7 +1570,7 @@ internal class ConnectedScreenState(
                         attachmentIds = uploaded.filter { it["encrypted"] == null }.map { it.text("id") },
                         encryptedAttachments = uploaded.mapNotNull { it["encrypted"] as? JsonObject }, messageId = id, onAccepted = { serverAccepted = true }))
                 }
-                if (restoredText != null) submit()
+                if (restoredSend != null) submit()
                 else lock.withLock {
                     if (!homePost) startupSendOrder.await(channelId)
                     submit()

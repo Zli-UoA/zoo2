@@ -1,13 +1,18 @@
 package zoo.android
 
+import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import zoo.android.ui.AndroidUiAction
+import zoo.android.ui.EntryDelivery
 import zoo.android.ui.EntryOperation
 import zoo.android.ui.InputTool
+import zoo.android.ui.TimelineItem
 
 internal sealed interface StartupAction {
     data class Screen(val revision: Long, val action: AndroidUiAction) : StartupAction
-    data class Send(val channelId: String, val text: String) : StartupAction
+    data class Send(val channelId: String, val text: String, val id: String = UUID.randomUUID().toString()) : StartupAction {
+        fun timelineItem(author: String) = TimelineItem(id, author, text, "", delivery = EntryDelivery.Sending)
+    }
     data class Reaction(
         val action: AndroidUiAction.ActOnEntry,
         val post: Boolean,

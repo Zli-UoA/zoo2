@@ -3,6 +3,7 @@ package zoo.android
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
@@ -19,8 +20,13 @@ class StartupActionTest {
         val queue = ArrayDeque<StartupAction>()
         queue.addLast(checkNotNull(captureStartupAction(send, 1, "first", "one")))
         queue.addLast(checkNotNull(captureStartupAction(send, 2, "second", "two")))
-        assertEquals(StartupAction.Send("first", "one"), queue.removeFirst())
-        assertEquals(StartupAction.Send("second", "two"), queue.removeFirst())
+        val first = queue.removeFirst() as StartupAction.Send
+        val second = queue.removeFirst() as StartupAction.Send
+        assertEquals("first" to "one", first.channelId to first.text)
+        assertEquals("second" to "two", second.channelId to second.text)
+        assertNotEquals(first.id, second.id)
+        assertEquals(first.id, first.timelineItem("you").id)
+        assertEquals(second.id, second.timelineItem("you").id)
         assertNull(captureStartupAction(send, 2, "second", " "))
         assertNull(captureStartupAction(send, 2, null, "two"))
     }
