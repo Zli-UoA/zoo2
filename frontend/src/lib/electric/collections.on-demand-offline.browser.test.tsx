@@ -255,10 +255,10 @@ it("通常一覧 50 件の同期はキャッチアップ 150 件の要求を同�
     const catchup = renderHook(() => useMessageFeed(channelId, { pageSize: 150 }), {
       wrapper: wrapper(bundle),
     });
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    expect(catchup.result.current.data?.length ?? 0).toBe(0);
-    // コレクション単位ではなく要求単位なので、50 件が同期しても 150 件は未同期。
+    await waitFor(() => expect(catchup.result.current.data?.length).toBe(MESSAGE_PAGE_SIZE));
+    // 通常一覧の控えは表示できるが、150 件の要求はネットワーク応答を待つ。
     expect(catchup.result.current.isInitialSyncLoading).toBe(true);
+    expect(catchup.result.current.hasOlder).toBe(false);
     catchup.unmount();
   } finally {
     list.unmount();
@@ -310,7 +310,7 @@ it("楽観更新中で未確定の投稿は控えに保存しない", async () =
   await cleanup(bundle);
 });
 
-it("Electric の snapshot で届いた確定行は控えに残り、オフラインで復元できる", async () => {
+it("確定行の表示直後に会話を離れても、オフラインで復元できる", async () => {
   const handle = await openOfflinePersistence(namespace);
   state.online = true;
   const confirmedRow = {
@@ -329,14 +329,12 @@ it("Electric の snapshot で届いた確定行は控えに残り、オフライ
   const bundle = getCollections(config, { persistence: handle.persistence, namespace });
 
   const feed = renderHook(() => useMessageFeed(channelId), { wrapper: wrapper(bundle) });
-  await waitFor(
-    async () => {
-      const entry = await loadFeedCache<{ id: string }>(namespace, channelId);
-      expect(entry?.rows.at(-1)?.id).toBe(confirmedRow.id);
-    },
-    { timeout: 15_000, interval: 250 },
-  );
+  await waitFor(() => expect(feed.result.current.data?.at(-1)?.id).toBe(confirmedRow.id));
   feed.unmount();
+  await waitFor(async () => {
+    const entry = await loadFeedCache<{ id: string }>(namespace, channelId);
+    expect(entry?.rows.at(-1)?.id).toBe(confirmedRow.id);
+  });
   await cleanup(bundle);
 
   // 同じ DB からコレクションを作り直して通信を止める。
