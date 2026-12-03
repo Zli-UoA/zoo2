@@ -720,7 +720,7 @@ final class ConversationStore {
     }
 
     func hasReadableNotificationContent(_ message: Message) -> Bool {
-        !message.content.isEmpty || !attachments(for: message).isEmpty
+        !message.content.isEmpty || !attachments(for: message).isEmpty || MessageLinks.emptyBodyLabel(message) != nil
     }
 
     func attachments(for message: Message) -> [MessageAttachment] {

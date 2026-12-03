@@ -48,6 +48,12 @@ enum MessageLinks {
         channel.is_dm ? "ダイレクトメッセージ" : "#" + channel.channel_name
     }
 
+    static func emptyBodyLabel(_ message: Message) -> String? {
+        guard message.content.isEmpty, message.ciphertext == nil, message.epoch == nil else { return nil }
+        let label = excerpt(message, encrypted: false)
+        return label.isEmpty ? nil : label
+    }
+
     static func excerpt(_ message: Message, encrypted: Bool) -> String {
         if encrypted || message.ciphertext != nil || message.epoch != nil { return "このメッセージは暗号化されています" }
         if hidesBody(message) { return "アプリのメッセージ" }

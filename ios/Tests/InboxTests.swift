@@ -149,6 +149,19 @@ struct InboxTests {
         #expect(counts == [3, 0])
     }
 
+    @Test("本文なしの転送は、転送の表示を読んだら通知を既読にできる")
+    func forwardedMessageHasReadableLabel() {
+        let channel = Channel(id: "c", channel_name: "会話", is_private: true, is_dm: true)
+        let store = ConversationStore(channel: channel, client: PreviewChatClient(), userID: "u")
+        var message = Message(id: "m", user_id: "a", channel_id: "c", content: "", created_at: "")
+        #expect(!store.hasReadableNotificationContent(message))
+        message.forwarded_message_ids = ["original"]
+        #expect(MessageLinks.emptyBodyLabel(message) == "メッセージを転送しました")
+        #expect(store.hasReadableNotificationContent(message))
+        message.epoch = ShapeInteger(1)
+        #expect(!store.hasReadableNotificationContent(message))
+    }
+
     @Test("暗号化した投稿は本文か添付を表示できた時点で通知を既読にできる")
     func encryptedMessageNeedsReadableContent() {
         let channel = Channel(id: "c", channel_name: "会話", is_private: true, is_dm: false, encrypted: true)
