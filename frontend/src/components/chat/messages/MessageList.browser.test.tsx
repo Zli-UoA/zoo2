@@ -1881,3 +1881,360 @@ it("moves and highlights a target row that arrives during the notes view", async
     visibility.mockRestore();
   }
 });
+
+it.each([{ hidden: false }, { hidden: true }])(
+  "follows the bottom when one append batch contains an own message and another arrival (hidden: $hidden)",
+  async ({ hidden }) => {
+    const noop = () => {};
+    const message = (index: number, userId = "other"): FeedMessage => ({
+      id: `batch-own-${index}`,
+      user_id: userId,
+      display_name: userId === "me" ? "Me" : "Alice",
+      parent_id: null,
+      created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+      content: `Message ${index}`,
+    });
+    const firstPage = Array.from({ length: 50 }, (_, index) => message(index));
+    const batch = [...firstPage, message(50, "me"), message(51)];
+    const list = (isActive: boolean, messages: FeedMessage[]) => (
+      <LocaleProvider>
+        <div
+          style={{
+            display: isActive ? "flex" : "none",
+            flexDirection: "column",
+            height: 400,
+            width: 360,
+          }}
+        >
+          <MessageList
+            messages={messages}
+            isActive={isActive}
+            isLoading={false}
+            isError={false}
+            currentUserId="me"
+            editingId={null}
+            editingText=""
+            onEditingTextChange={noop}
+            onStartEdit={noop}
+            onCancelEdit={noop}
+            onSaveEdit={noop}
+            onRequestDelete={noop}
+            reactions={new Map()}
+            kitchenCatalog={null}
+            canReact={false}
+            onReaction={noop}
+            onPickReaction={noop}
+            onOpenThread={noop}
+            hasOlder={false}
+          />
+        </div>
+      </LocaleProvider>
+    );
+
+    const view = render(list(true, firstPage));
+    const scroller = screen.getByTestId("message-scroll");
+    await waitFor(() =>
+      expect(
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+      ).toBeLessThanOrEqual(1),
+    );
+    await nextFrame();
+    await nextFrame();
+
+    // 履歴の途中を読んでから、自分の投稿と他者の投稿を同じ append で受け取る。
+    fireEvent.wheel(scroller);
+    scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+    fireEvent.scroll(scroller);
+    await nextFrame();
+
+    if (hidden) {
+      view.rerender(list(false, firstPage));
+      await nextFrame();
+      view.rerender(list(false, batch));
+      await nextFrame();
+      await nextFrame();
+      expect(scroller.clientHeight).toBe(0);
+      view.rerender(list(true, batch));
+    } else {
+      view.rerender(list(true, batch));
+    }
+
+    await waitFor(() => {
+      expect(scroller.querySelector('[data-message-id="batch-own-51"]')).toBeTruthy();
+      expect(
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+      ).toBeLessThanOrEqual(2);
+    });
+    expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull();
+  },
+);
+
+it.each([{ deleted: true }, { deleted: false }])(
+  "cancels deferred own-message bottom following when the message is deleted while hidden (deleted: $deleted)",
+  async ({ deleted }) => {
+    const noop = () => {};
+    const message = (index: number, userId = "other"): FeedMessage => ({
+      id: `deferred-own-${index}`,
+      user_id: userId,
+      display_name: userId === "me" ? "Me" : "Alice",
+      parent_id: null,
+      created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+      content: `Message ${index}`,
+    });
+    const firstPage = Array.from({ length: 50 }, (_, index) => message(index));
+    const withOwnMessage = [...firstPage, message(50, "me")];
+    const list = (isActive: boolean, messages: FeedMessage[]) => (
+      <LocaleProvider>
+        <div
+          style={{
+            display: isActive ? "flex" : "none",
+            flexDirection: "column",
+            height: 400,
+            width: 360,
+          }}
+        >
+          <MessageList
+            messages={messages}
+            isActive={isActive}
+            isLoading={false}
+            isError={false}
+            currentUserId="me"
+            editingId={null}
+            editingText=""
+            onEditingTextChange={noop}
+            onStartEdit={noop}
+            onCancelEdit={noop}
+            onSaveEdit={noop}
+            onRequestDelete={noop}
+            reactions={new Map()}
+            kitchenCatalog={null}
+            canReact={false}
+            onReaction={noop}
+            onPickReaction={noop}
+            onOpenThread={noop}
+            hasOlder={false}
+          />
+        </div>
+      </LocaleProvider>
+    );
+
+    const view = render(list(true, firstPage));
+    const scroller = screen.getByTestId("message-scroll");
+    await waitFor(() =>
+      expect(
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+      ).toBeLessThanOrEqual(1),
+    );
+    await nextFrame();
+    await nextFrame();
+
+    fireEvent.wheel(scroller);
+    scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+    fireEvent.scroll(scroller);
+    await nextFrame();
+    const viewport = scroller.getBoundingClientRect();
+    const anchor = Array.from(scroller.querySelectorAll<HTMLElement>("[data-message-id]")).find(
+      (row) => {
+        const bounds = row.getBoundingClientRect();
+        return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+      },
+    );
+    expect(anchor).toBeDefined();
+    const anchorId = anchor!.dataset.messageId!;
+    const before = anchor!.getBoundingClientRect().top - viewport.top;
+
+    view.rerender(list(false, firstPage));
+    await nextFrame();
+    view.rerender(list(false, withOwnMessage));
+    await nextFrame();
+    if (deleted) {
+      view.rerender(list(false, firstPage));
+      await nextFrame();
+    }
+    await nextFrame();
+    expect(scroller.clientHeight).toBe(0);
+
+    view.rerender(list(true, deleted ? firstPage : withOwnMessage));
+    if (deleted) {
+      // 自分の投稿が消えたら末尾へは動かず、非表示前の読書位置へ戻る。
+      await waitFor(() => {
+        const restored = scroller.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
+        expect(restored).toBeTruthy();
+        const offset = restored!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        expect(Math.abs(offset - before)).toBeLessThanOrEqual(2);
+      });
+      expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(
+        48,
+      );
+    } else {
+      await waitFor(() => {
+        expect(scroller.querySelector('[data-message-id="deferred-own-50"]')).toBeTruthy();
+        expect(
+          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+        ).toBeLessThanOrEqual(2);
+      });
+    }
+  },
+);
+
+it("resumes an unfinished anchor restoration after the notes view opens mid-restore", async () => {
+  const noop = () => {};
+  const message = (index: number): FeedMessage => ({
+    id: `unfinished-anchor-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(
+      index % 60,
+    ).padStart(2, "0")}.000`,
+    content: `Message ${index}\nLine one\nLine two`,
+  });
+  const firstPage = Array.from({ length: 50 }, (_, index) => message(index + 20));
+  const older = Array.from({ length: 20 }, (_, index) => message(index));
+  const fullPage = [...older, ...firstPage];
+  const list = (isActive: boolean, messages: FeedMessage[]) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          height: 400,
+          width: 360,
+        }}
+      >
+        <MessageList
+          messages={messages}
+          isActive={isActive}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder={false}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(list(true, firstPage));
+  const scroller = screen.getByTestId("message-scroll");
+  await waitFor(() =>
+    expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeLessThanOrEqual(
+      1,
+    ),
+  );
+  await nextFrame();
+  await nextFrame();
+
+  fireEvent.wheel(scroller);
+  scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+  fireEvent.scroll(scroller);
+  await nextFrame();
+  const viewport = scroller.getBoundingClientRect();
+  const anchor = Array.from(scroller.querySelectorAll<HTMLElement>("[data-message-id]")).find(
+    (row) => {
+      const bounds = row.getBoundingClientRect();
+      return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+    },
+  );
+  expect(anchor).toBeDefined();
+  const anchorId = anchor!.dataset.messageId!;
+  const before = anchor!.getBoundingClientRect().top - viewport.top;
+
+  // 古い履歴の追加でアンカー復元が始まった直後、rAF が収束する前にノートへ移る。
+  view.rerender(list(true, fullPage));
+  view.rerender(list(false, fullPage));
+  await nextFrame();
+  await nextFrame();
+  expect(scroller.clientHeight).toBe(0);
+
+  view.rerender(list(true, fullPage));
+  await waitFor(() => {
+    const restored = scroller.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
+    expect(restored).toBeTruthy();
+    const offset = restored!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    expect(Math.abs(offset - before)).toBeLessThanOrEqual(2);
+  });
+});
+
+it("waits for a nonzero viewport before auto-backfilling a short list", async () => {
+  const noop = () => {};
+  const onLoadOlder = vi.fn();
+  const message = (index: number): FeedMessage => ({
+    id: `backfill-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+    content: `Message ${index}`,
+  });
+  const short = [message(0), message(1)];
+  const long = Array.from({ length: 60 }, (_, index) => message(index));
+  const list = (messages: FeedMessage[], visible: boolean) => (
+    <LocaleProvider>
+      <div
+        className="flex w-[360px] flex-col"
+        style={{ display: visible ? "flex" : "none", height: 400 }}
+      >
+        <MessageList
+          messages={messages}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder
+          onLoadOlder={onLoadOlder}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(list(short, false));
+  const scroller = screen.getByTestId("message-scroll");
+  expect(scroller.clientHeight).toBe(0);
+  await nextFrame();
+  await nextFrame();
+  expect(onLoadOlder).not.toHaveBeenCalled();
+
+  view.rerender(list(short, true));
+  await waitFor(() => expect(scroller.clientHeight).toBeGreaterThan(0));
+  await waitFor(() => expect(onLoadOlder).toHaveBeenCalledTimes(1));
+
+  view.unmount();
+  onLoadOlder.mockClear();
+  const longView = render(list(long, false));
+  const longScroller = screen.getByTestId("message-scroll");
+  expect(longScroller.clientHeight).toBe(0);
+  await nextFrame();
+  await nextFrame();
+  expect(onLoadOlder).not.toHaveBeenCalled();
+
+  longView.rerender(list(long, true));
+  await waitFor(() => expect(longScroller.clientHeight).toBeGreaterThan(0));
+  await nextFrame();
+  await nextFrame();
+  expect(onLoadOlder).not.toHaveBeenCalled();
+});

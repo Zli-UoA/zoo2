@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
@@ -40,8 +40,16 @@ const state = vi.hoisted(() => ({
     isError: false,
   },
   access: {} as Record<string, unknown>,
+  notesRenders: [] as string[],
+  linkReveal: null as ((request: { channelId: string }) => void) | null,
 }));
 
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useRouter: () => ({
+    state: { location: { href: "https://zoo.test/channels/cached?message=target" } },
+  }),
+}));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../i18n/LocaleProvider", () => ({ useLocale: () => ({ locale: "ja" }) }));
 vi.mock("../layout/shell-context", () => ({ useShell: () => ({ showSidebar: vi.fn() }) }));
@@ -56,6 +64,14 @@ vi.mock("./ChannelHeader", () => ({
   ChannelHeader: ({ channel }: { channel: { channel_name: string } }) => (
     <h1>{channel.channel_name}</h1>
   ),
+}));
+vi.mock("./messages/messageLink", () => ({
+  channelLinkTargetFromHref: () => ({ channelId: "cached", messageId: "target" }),
+  sameChannelLinkTarget: () => true,
+  subscribeChannelLinkReveal: (listener: (request: { channelId: string }) => void) => {
+    state.linkReveal = listener;
+    return () => {};
+  },
 }));
 vi.mock("./messages/MessagePane", () => ({
   MessagePane: ({ channelId, isActive }: { channelId: string; isActive?: boolean }) => (
@@ -72,17 +88,27 @@ vi.mock("./notes/ChannelNotesScreen", () => ({
     isMember: boolean;
     isArchived: boolean;
     onDirtyChange?: (dirty: boolean) => void;
-  }) => (
-    <>
-      <p>
-        notes:{props.channelId}:{String(props.canRead)}:{String(props.canWrite)}:
-        {String(props.isMember)}:{String(props.isArchived)}
-      </p>
-      <button type="button" onClick={() => props.onDirtyChange?.(true)}>
-        mark-notes-dirty
-      </button>
-    </>
-  ),
+    onBusyChange?: (busy: boolean) => void;
+  }) => {
+    state.notesRenders.push(props.channelId);
+    return (
+      <>
+        <p>
+          notes:{props.channelId}:{String(props.canRead)}:{String(props.canWrite)}:
+          {String(props.isMember)}:{String(props.isArchived)}
+        </p>
+        <button type="button" onClick={() => props.onDirtyChange?.(true)}>
+          mark-notes-dirty
+        </button>
+        <button type="button" onClick={() => props.onBusyChange?.(true)}>
+          mark-notes-busy
+        </button>
+        <button type="button" onClick={() => props.onBusyChange?.(false)}>
+          mark-notes-idle
+        </button>
+      </>
+    );
+  },
 }));
 
 beforeEach(() => {
@@ -91,6 +117,8 @@ beforeEach(() => {
   state.query.isLoadingError = false;
   state.query.isCrashed = false;
   state.access = access();
+  state.notesRenders = [];
+  state.linkReveal = null;
 });
 
 afterEach(() => {
@@ -190,7 +218,7 @@ it("moves tab focus manually and activates the focused tab on Enter", async () =
   expect(document.activeElement).toBe(notes);
   // 矢印キーはフォーカスだけを移し、選択は変えない（手動アクティベーション）。
   expect(messages.getAttribute("aria-selected")).toBe("true");
-  expect(notes.tabIndex).toBe(-1);
+  expect(notes.getAttribute("aria-selected")).toBe("false");
   expect(screen.getByText("messages:cached:true")).toBeTruthy();
   expect(screen.queryByText(/^notes:cached/)).toBeNull();
 
@@ -229,6 +257,74 @@ it("keeps the notes tab when the unsaved draft confirmation is cancelled", async
   confirm.mockReturnValue(true);
   await userEvent.keyboard("{Enter}");
   expect(messages.getAttribute("aria-selected")).toBe("true");
+});
+
+it("disables the messages tab while notes are busy", async () => {
+  state.query.isInitialSyncLoading = false;
+  render(<ChannelScreen channelId="cached" />);
+
+  const messages = screen.getByRole("tab", { name: "notes.messagesTab" });
+  await userEvent.click(screen.getByRole("tab", { name: "notes.title" }));
+  await userEvent.click(screen.getByRole("button", { name: "mark-notes-busy" }));
+  expect(messages).toBeDisabled();
+
+  await userEvent.click(screen.getByRole("button", { name: "mark-notes-idle" }));
+  expect(messages).not.toBeDisabled();
+});
+
+it("does not mount notes for a new channel when switching while the notes tab is open", async () => {
+  state.query.data = [
+    channel({ id: "cached", channel_name: "Cached channel" }),
+    channel({ id: "next", channel_name: "Next channel" }),
+  ];
+  state.query.isInitialSyncLoading = false;
+  const { rerender } = render(<ChannelScreen channelId="cached" />);
+
+  await userEvent.click(screen.getByRole("tab", { name: "notes.title" }));
+  expect(screen.getByText(/^notes:cached/)).toBeTruthy();
+  state.notesRenders = [];
+
+  rerender(<ChannelScreen channelId="next" />);
+  expect(screen.getByRole("heading", { name: "Next channel" })).toBeTruthy();
+  expect(screen.getByText("messages:next:true")).toBeTruthy();
+  expect(screen.queryByText(/^notes:next/)).toBeNull();
+  expect(state.notesRenders.filter((id) => id === "next")).toHaveLength(0);
+});
+
+it("passes channel link reveals through the unsaved draft guard", async () => {
+  state.query.isInitialSyncLoading = false;
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  render(<ChannelScreen channelId="cached" />);
+
+  const messages = screen.getByRole("tab", { name: "notes.messagesTab" });
+  const notes = screen.getByRole("tab", { name: "notes.title" });
+  await userEvent.click(notes);
+  await userEvent.click(screen.getByRole("button", { name: "mark-notes-dirty" }));
+
+  act(() => state.linkReveal?.({ channelId: "cached" }));
+  expect(confirm).toHaveBeenCalledWith("notes.leaveUnsaved");
+  expect(notes.getAttribute("aria-selected")).toBe("true");
+
+  confirm.mockReturnValue(true);
+  act(() => state.linkReveal?.({ channelId: "cached" }));
+  expect(messages.getAttribute("aria-selected")).toBe("true");
+});
+
+it("moves to messages when a new target message arrives on the notes tab", async () => {
+  state.query.isInitialSyncLoading = false;
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const { rerender } = render(<ChannelScreen channelId="cached" />);
+
+  await userEvent.click(screen.getByRole("tab", { name: "notes.title" }));
+  await userEvent.click(screen.getByRole("button", { name: "mark-notes-dirty" }));
+
+  rerender(<ChannelScreen channelId="cached" targetMessageId="target" />);
+  expect(screen.getByRole("tab", { name: "notes.messagesTab" }).getAttribute("aria-selected")).toBe(
+    "true",
+  );
+  expect(screen.queryByText(/^notes:cached/)).toBeNull();
+  // ルーターが受理した移動では、下書きの確認を重ねない。
+  expect(confirm).not.toHaveBeenCalled();
 });
 
 it("shows the load error even while initial sync is still pending", () => {

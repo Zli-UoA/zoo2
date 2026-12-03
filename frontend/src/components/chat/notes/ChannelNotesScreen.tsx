@@ -46,6 +46,8 @@ import { MfmContent } from "../messages/MfmContent";
 
 /** 有効ノートの上限。復元時の 409 と作成時の 409 を案内に使う。 */
 const MAX_ACTIVE_NOTES = 500;
+/** 並べ替え画面の行だけをドラッグ元として識別する。外部のドロップは受け付けない。 */
+const REORDER_DRAG_TYPE = "application/x-zoo-channel-note-reorder";
 
 type LoadStatus = "loading" | "ready" | "error" | "unavailable";
 
@@ -182,6 +184,10 @@ function apiStatus(error: unknown): number | null {
   return null;
 }
 
+function hasReorderDragType(event: DragEvent<HTMLElement>): boolean {
+  return Array.from(event.dataTransfer.types).includes(REORDER_DRAG_TYPE);
+}
+
 function listErrorKey(error: unknown, deleted: boolean): NoteErrorSuffix {
   const status = apiStatus(error);
   if (status === 403 || status === 404) {
@@ -309,7 +315,13 @@ export function ChannelNotesScreen({
   const restoreInFlight = useRef(false);
   const reorderStartInFlight = useRef(false);
   const reorderSaveInFlight = useRef(false);
+  const [reorderSaving, setReorderSaving] = useState(false);
+  const reorderSaveRequest = useRef(0);
   const navigationGuardRef = useRef(false);
+  const onDirtyChangeRef = useRef(onDirtyChange);
+  onDirtyChangeRef.current = onDirtyChange;
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
 
   const abortRequests = useCallback(() => {
     activeController.current?.abort();
@@ -333,9 +345,10 @@ export function ChannelNotesScreen({
     reorderController.current?.abort();
     reorderController.current = null;
     // 破棄した並べ替えの finally が、後から始まった並べ替えのロックを
-    // 消してしまわないよう、ロックはここで解放する。
+    // 消してしまわないよう、開始ロックはここで解放する。保存 PATCH の
+    // 進行中フラグは、応答が返るまで画面遷移ガードのために残す。
     reorderStartInFlight.current = false;
-    reorderSaveInFlight.current = false;
+    dragIndex.current = null;
     setReorderLoading(false);
     setReorder(null);
   }, []);
@@ -412,7 +425,9 @@ export function ChannelNotesScreen({
       restoreInFlight.current = false;
       reorderStartInFlight.current = false;
       reorderSaveInFlight.current = false;
+      reorderSaveRequest.current += 1;
       reorderRequest.current += 1;
+      setReorderSaving(false);
       abortRequests();
       // 一覧の拒否を案内する場合は、空の一覧ではなくエラー表示を残す。
       setActive(
@@ -456,11 +471,20 @@ export function ChannelNotesScreen({
     onDirtyChange?.(isDirty(editor) || reorderHasChanges(reorder));
   }, [editor, onDirtyChange, reorder]);
 
+  // タブ移動でノート画面が外れた後も、親に下書き・保存中の印を残さない。
+  // コールバックの識別子が変わっても解除は 1 回だけ行う。
+  useEffect(() => {
+    return () => {
+      onDirtyChangeRef.current?.(false);
+      onBusyChangeRef.current?.(false);
+    };
+  }, []);
+
   useEffect(() => {
     navigationGuardRef.current =
-      isDirty(editor) || reorderHasChanges(reorder) || Boolean(editor?.saving || reorder?.saving);
-    onBusyChange?.(Boolean(editor?.saving || reorder?.saving || reorder?.reloading));
-  }, [editor, onBusyChange, reorder]);
+      isDirty(editor) || reorderHasChanges(reorder) || Boolean(editor?.saving || reorderSaving);
+    onBusyChange?.(Boolean(editor?.saving || reorderSaving || reorder?.reloading));
+  }, [editor, onBusyChange, reorder, reorderSaving]);
 
   useEffect(() => {
     return () => {
@@ -1562,7 +1586,7 @@ export function ChannelNotesScreen({
   );
 
   async function beginReorder() {
-    if (!canWrite || reorderLoading || reorderStartInFlight.current) return;
+    if (!canWrite || reorderLoading || reorderSaving || reorderStartInFlight.current) return;
     if (!confirmDiscard()) return;
     const epoch = sessionEpoch.current;
     const op = ++reorderRequest.current;
@@ -1604,11 +1628,9 @@ export function ChannelNotesScreen({
       if (!isCurrent(epoch) || op !== reorderRequest.current) return;
       if (resetForListDenial(error)) return;
       if (!canWriteRef.current) return;
-      if (apiStatus(error) === 409) {
-        setNotice({ tone: "error", key: "reorderConflict" });
-      } else {
-        setNotice({ tone: "error", key: "reorderLoadError" });
-      }
+      // 最新順の再取得をやり切っても 409 のままなら、並べ替えは開けていない。
+      // 「最新の順序を表示しました」とは案内しない。
+      setNotice({ tone: "error", key: "reorderLoadError" });
     } finally {
       if (isCurrent(epoch) && op === reorderRequest.current) {
         reorderStartInFlight.current = false;
@@ -1626,11 +1648,16 @@ export function ChannelNotesScreen({
     });
   }
 
+  function isInternalReorderDrag(event: DragEvent<HTMLElement>): boolean {
+    return dragIndex.current !== null && hasReorderDragType(event);
+  }
+
   function dropReorder(targetIndex: number, event: DragEvent<HTMLElement>) {
     event.preventDefault();
     const from = dragIndex.current;
+    const internal = from !== null && hasReorderDragType(event);
     dragIndex.current = null;
-    if (from === null) return;
+    if (!internal || from === null) return;
     setReorder((previous) => {
       if (!previous || previous.saving || previous.reloading) return previous;
       const next = moveNote(previous.items, from, targetIndex);
@@ -1652,7 +1679,9 @@ export function ChannelNotesScreen({
     }
     const epoch = sessionEpoch.current;
     const op = reorderRequest.current;
+    const saveOp = ++reorderSaveRequest.current;
     reorderSaveInFlight.current = true;
+    setReorderSaving(true);
     setReorder((previous) => (previous ? { ...previous, saving: true, error: null } : previous));
     try {
       await api.reorder(channelId, {
@@ -1672,7 +1701,10 @@ export function ChannelNotesScreen({
         if (!canApplyReorderReload(epoch, op)) return;
         // PATCH はサーバーに拒否されたため、保存のロックを解いて再取得中の表示へ移る。
         // 再取得中はキャンセルできるが、移動と保存はできない。
-        reorderSaveInFlight.current = false;
+        if (saveOp === reorderSaveRequest.current) {
+          reorderSaveInFlight.current = false;
+          setReorderSaving(false);
+        }
         setReorder((previous) =>
           previous ? { ...previous, saving: false, reloading: true, error: null } : previous,
         );
@@ -1710,7 +1742,11 @@ export function ChannelNotesScreen({
         );
       }
     } finally {
-      if (isCurrent(epoch) && op === reorderRequest.current) reorderSaveInFlight.current = false;
+      // 画面を閉じた後でも、この PATCH の応答が返るまでは遷移ガードを保つ。
+      if (isCurrent(epoch) && saveOp === reorderSaveRequest.current) {
+        reorderSaveInFlight.current = false;
+        setReorderSaving(false);
+      }
     }
   }
 
@@ -1772,6 +1808,7 @@ export function ChannelNotesScreen({
               Boolean(editor?.saving) ||
               Boolean(reorder?.saving) ||
               reorderLoading ||
+              reorderSaving ||
               deleting ||
               createBlocked
             }
@@ -1787,6 +1824,7 @@ export function ChannelNotesScreen({
             onClick={() => void beginReorder()}
             disabled={
               reorderLoading ||
+              reorderSaving ||
               active.status !== "ready" ||
               active.items.length === 0 ||
               Boolean(editor?.saving) ||
@@ -1803,7 +1841,11 @@ export function ChannelNotesScreen({
             variant={deletedVisible ? "secondary" : "ghost"}
             onClick={toggleDeletedOpen}
             disabled={
-              Boolean(editor?.saving) || Boolean(reorder?.saving) || reorderLoading || deleting
+              Boolean(editor?.saving) ||
+              Boolean(reorder?.saving) ||
+              reorderLoading ||
+              reorderSaving ||
+              deleting
             }
           >
             <RotateCcwIcon />
@@ -1828,6 +1870,10 @@ export function ChannelNotesScreen({
             onDragStart={(index) => {
               dragIndex.current = index;
             }}
+            onDragEnd={() => {
+              dragIndex.current = null;
+            }}
+            isInternalReorderDrag={isInternalReorderDrag}
             onSave={() => void saveReorder()}
             onCancel={cancelReorder}
             canWrite={canWrite}
@@ -1837,7 +1883,7 @@ export function ChannelNotesScreen({
             state={deleted}
             canWrite={canWrite && !isArchived}
             restoringId={restoringId}
-            disabled={Boolean(editor?.saving) || reorderLoading || deleting}
+            disabled={Boolean(editor?.saving) || reorderLoading || reorderSaving || deleting}
             onSelect={selectDeleted}
             onRestore={(note) => void restore(note)}
             onLoadMore={() => void loadDeleted("more")}
@@ -1847,7 +1893,7 @@ export function ChannelNotesScreen({
           <ActiveList
             state={active}
             selection={selection}
-            disabled={Boolean(editor?.saving) || reorderLoading || deleting}
+            disabled={Boolean(editor?.saving) || reorderLoading || reorderSaving || deleting}
             onSelect={selectActive}
             onLoadMore={() => void loadActive("more")}
             onRetry={() => void loadActive("reset")}
@@ -1923,9 +1969,10 @@ export function ChannelNotesScreen({
           <NoteDetailView
             detail={visibleDetail}
             canWrite={canWrite && !isArchived}
-            disabled={deleting}
+            disabled={deleting || reorderLoading || reorderSaving}
             onEdit={startEdit}
             onDelete={() => {
+              if (reorderStartInFlight.current || reorderSaveInFlight.current) return;
               const note = visibleDetail?.note;
               if (!note) return;
               setDeleteError(null);
@@ -2470,6 +2517,8 @@ function ReorderList({
   onMove,
   onDrop,
   onDragStart,
+  onDragEnd,
+  isInternalReorderDrag,
   onSave,
   onCancel,
 }: {
@@ -2479,6 +2528,8 @@ function ReorderList({
   onMove: (index: number, delta: number) => void;
   onDrop: (index: number, event: DragEvent<HTMLElement>) => void;
   onDragStart: (index: number) => void;
+  onDragEnd: () => void;
+  isInternalReorderDrag: (event: DragEvent<HTMLElement>) => boolean;
   onSave: () => void;
   onCancel: () => void;
 }) {
@@ -2495,9 +2546,18 @@ function ReorderList({
               onDragStart(index);
               event.dataTransfer.effectAllowed = "move";
               event.dataTransfer.setData("text/plain", note.id);
+              event.dataTransfer.setData(REORDER_DRAG_TYPE, note.id);
             }}
+            onDragEnd={onDragEnd}
             onDragOver={(event) => {
-              if (canWrite && !reorder.saving && !reorder.reloading) event.preventDefault();
+              if (
+                canWrite &&
+                !reorder.saving &&
+                !reorder.reloading &&
+                isInternalReorderDrag(event)
+              ) {
+                event.preventDefault();
+              }
             }}
             onDrop={(event) => onDrop(index, event)}
             className="flex items-center gap-1 border-b px-1 py-1"

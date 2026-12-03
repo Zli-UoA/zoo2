@@ -1,4 +1,5 @@
 import { useRouter } from "@tanstack/react-router";
+import { Tabs } from "@base-ui/react/tabs";
 import { useTranslation } from "react-i18next";
 import { ArchiveIcon, ArrowLeftIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -80,11 +81,32 @@ export function ChannelScreen({
   const notesAvailable = !!channel && !channel.is_dm && !channel.encrypted && access.canRead;
   // ノートの書き込みは参加者かつ非アーカイブ。メッセージの posting_policy は適用しない。
   const canWriteNotes = !!channel && access.isMember && !access.isArchived;
-  const [tab, setTab] = useState<"messages" | "notes">("messages");
-  const [notesDirty, setNotesDirty] = useState(false);
-  const [notesBusy, setNotesBusy] = useState(false);
-  const messagesTabRef = useRef<HTMLButtonElement>(null);
-  const notesTabRef = useRef<HTMLButtonElement>(null);
+  const [requested, setRequested] = useState<{
+    channelId: string;
+    tab: "messages" | "notes";
+  }>({ channelId, tab: "messages" });
+  // チャンネルや閲覧可否が変わった描画では、移動前のタブを引き継がない。
+  // effect で後から戻すと、新しいチャンネルのノート画面が一瞬マウントされる。
+  const tab = requested.channelId === channelId && notesAvailable ? requested.tab : "messages";
+  const [notesDirtyState, setNotesDirtyState] = useState({ channelId, value: false });
+  const [notesBusyState, setNotesBusyState] = useState({ channelId, value: false });
+  // ノート画面の状態は、応答が遅れて届いても別チャンネルへ漏らさない。
+  const notesDirty =
+    tab === "notes" && notesDirtyState.channelId === channelId && notesDirtyState.value;
+  const notesBusy =
+    tab === "notes" && notesBusyState.channelId === channelId && notesBusyState.value;
+  const setNotesDirty = useCallback(
+    (value: boolean) => setNotesDirtyState({ channelId, value }),
+    [channelId],
+  );
+  const setNotesBusy = useCallback(
+    (value: boolean) => setNotesBusyState({ channelId, value }),
+    [channelId],
+  );
+  const setTab = useCallback(
+    (next: "messages" | "notes") => setRequested({ channelId, tab: next }),
+    [channelId],
+  );
   const previousTarget = useRef({ message: targetMessageId, thread: targetThreadId });
   const showMessages = useCallback(() => {
     if (notesBusy) return;
@@ -93,20 +115,7 @@ export function ChannelScreen({
     }
     setNotesDirty(false);
     setTab("messages");
-  }, [notesBusy, notesDirty, t, tab]);
-  // チャンネルを移ったらメッセージへ戻す。ノートの下書きはノート画面の key で破棄する。
-  useEffect(() => {
-    setTab("messages");
-    setNotesDirty(false);
-    setNotesBusy(false);
-  }, [channelId]);
-  useEffect(() => {
-    if (tab === "notes" && !notesAvailable) {
-      setTab("messages");
-      setNotesDirty(false);
-      setNotesBusy(false);
-    }
-  }, [notesAvailable, tab]);
+  }, [notesBusy, notesDirty, setNotesDirty, setTab, t, tab]);
   // URL が変わらない同じメッセージ・スレッドリンクの通常左クリックでは、ルーターも blocker も動かない。
   // ノート表示中だけ、タブ移動と同じ確認・保存中ガードを通してメッセージへ戻す。
   useEffect(() => {
@@ -132,7 +141,7 @@ export function ChannelScreen({
     setNotesDirty(false);
     setNotesBusy(false);
     setTab("messages");
-  }, [targetMessageId, targetThreadId]);
+  }, [setNotesBusy, setNotesDirty, setTab, targetMessageId, targetThreadId]);
   const dm = useMemo(() => {
     if (!channel?.is_dm) {
       return null;
@@ -214,79 +223,36 @@ export function ChannelScreen({
               : undefined
         }
       />
-      {notesAvailable ? (
-        <div
-          role="tablist"
-          aria-label={t("notes.tabs")}
-          className="flex shrink-0 items-center gap-1 border-b px-2 py-1"
-          onKeyDown={(event) => {
-            if (
-              event.key !== "ArrowLeft" &&
-              event.key !== "ArrowRight" &&
-              event.key !== "Home" &&
-              event.key !== "End"
-            ) {
-              return;
-            }
-            // 手動アクティベーション: 矢印キーはフォーカスだけを移し、Enter / Space の
-            // ネイティブな click で既存の確認・保存中ガードを通して切り替える。
-            event.preventDefault();
-            const current =
-              event.target === notesTabRef.current
-                ? "notes"
-                : event.target === messagesTabRef.current
-                  ? "messages"
-                  : tab;
-            const target =
-              event.key === "Home"
-                ? "messages"
-                : event.key === "End"
-                  ? "notes"
-                  : current === "notes"
-                    ? "messages"
-                    : "notes";
-            const element = target === "messages" ? messagesTabRef.current : notesTabRef.current;
-            // 無効なタブ（保存中のメッセージタブなど）へは移らず、フォーカスを保つ。
-            if (element && !element.disabled) element.focus();
-          }}
-        >
-          <button
-            ref={messagesTabRef}
-            type="button"
-            role="tab"
-            id={`channel-messages-tab-${channel.id}`}
-            aria-selected={tab === "messages"}
-            aria-controls={`channel-messages-panel-${channel.id}`}
-            tabIndex={tab === "messages" ? 0 : -1}
-            className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
-            onClick={showMessages}
-            disabled={notesBusy}
+      <Tabs.Root
+        value={tab}
+        onValueChange={(next) => {
+          if (next === "messages") showMessages();
+          else if (next === "notes") setTab("notes");
+        }}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        {notesAvailable ? (
+          <Tabs.List
+            activateOnFocus={false}
+            aria-label={t("notes.tabs")}
+            className="flex shrink-0 items-center gap-1 border-b px-2 py-1"
           >
-            {t("notes.messagesTab")}
-          </button>
-          <button
-            ref={notesTabRef}
-            type="button"
-            role="tab"
-            id={`channel-notes-tab-${channel.id}`}
-            aria-selected={tab === "notes"}
-            aria-controls={`channel-notes-panel-${channel.id}`}
-            tabIndex={tab === "notes" ? 0 : -1}
-            className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
-            onClick={() => setTab("notes")}
-          >
-            {t("notes.title")}
-          </button>
-        </div>
-      ) : null}
-      <div className="flex min-h-0 flex-1 flex-col">
-        <div
-          className="flex min-h-0 flex-1 flex-col"
-          hidden={tab === "notes"}
-          id={`channel-messages-panel-${channel.id}`}
-          role="tabpanel"
-          aria-labelledby={`channel-messages-tab-${channel.id}`}
-        >
+            <Tabs.Tab
+              value="messages"
+              className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
+              disabled={notesBusy}
+            >
+              {t("notes.messagesTab")}
+            </Tabs.Tab>
+            <Tabs.Tab
+              value="notes"
+              className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
+            >
+              {t("notes.title")}
+            </Tabs.Tab>
+          </Tabs.List>
+        ) : null}
+        <Tabs.Panel value="messages" keepMounted className="flex min-h-0 flex-1 flex-col">
           {access.isMembershipPending ? (
             <div className="flex flex-1 items-center justify-center">
               <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
@@ -328,14 +294,9 @@ export function ChannelScreen({
               </p>
             </div>
           )}
-        </div>
-        {tab === "notes" && notesAvailable ? (
-          <div
-            className="flex min-h-0 flex-1 flex-col"
-            id={`channel-notes-panel-${channel.id}`}
-            role="tabpanel"
-            aria-labelledby={`channel-notes-tab-${channel.id}`}
-          >
+        </Tabs.Panel>
+        <Tabs.Panel value="notes" className="flex min-h-0 flex-1 flex-col">
+          {tab === "notes" && notesAvailable ? (
             <ChannelNotesScreen
               key={`${currentUserId ?? ""}:${channel.id}`}
               channelId={channel.id}
@@ -347,9 +308,9 @@ export function ChannelScreen({
               onDirtyChange={setNotesDirty}
               onBusyChange={setNotesBusy}
             />
-          </div>
-        ) : null}
-      </div>
+          ) : null}
+        </Tabs.Panel>
+      </Tabs.Root>
     </div>
   );
 }

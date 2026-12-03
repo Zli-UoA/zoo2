@@ -17,9 +17,15 @@ import { mockServer, startMockServer } from "../../../test/browser-setup";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
 import { ChannelNotesScreen } from "./ChannelNotesScreen";
 
+const navigation = vi.hoisted(() => ({
+  shouldBlock: null as (() => boolean) | null,
+}));
+
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
-  useBlocker: () => {},
+  useBlocker: (options?: { shouldBlockFn?: () => boolean }) => {
+    navigation.shouldBlock = options?.shouldBlockFn ?? null;
+  },
 }));
 
 vi.mock("../../../lib/electric/collections-context", async (importOriginal) => {
@@ -225,6 +231,7 @@ function MembershipCommitProbe({
 beforeEach(async () => {
   await startMockServer();
   await page.viewport(1024, 800);
+  navigation.shouldBlock = null;
   clipboard.writeText.mockClear();
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
@@ -2186,6 +2193,19 @@ it("collects every page for reorder and saves the expected and new ids", async (
   expect(reorderBodies[0]!.note_ids).toEqual(movedIds);
 });
 
+/** DragEvent のコンストラクタは dataTransfer を protected mode にするため、
+ * setData した型が後続イベントに残らない。型を保つ DataTransfer をそのまま
+ * 渡せるよう、汎用 Event に dataTransfer を定義してディスパッチする。 */
+function fireReorderDrag(
+  target: Element,
+  type: "dragstart" | "dragover" | "drop" | "dragend",
+  dataTransfer: DataTransfer,
+) {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+  fireEvent(target, event);
+}
+
 it("reorders by dragging on desktop and saves the dropped order", async () => {
   const items = [summary(0), summary(1), summary(2)];
   const bodies: Array<{ expected_note_ids: string[]; note_ids: string[] }> = [];
@@ -2204,15 +2224,40 @@ it("reorders by dragging on desktop and saves the dropped order", async () => {
 
   const rows = screen.getAllByRole("listitem");
   const dataTransfer = new DataTransfer();
-  fireEvent.dragStart(rows[0]!, { dataTransfer });
-  fireEvent.dragOver(rows[2]!, { dataTransfer });
-  fireEvent.drop(rows[2]!, { dataTransfer });
+  fireReorderDrag(rows[0]!, "dragstart", dataTransfer);
+  expect(Array.from(dataTransfer.types)).toContain("application/x-zoo-channel-note-reorder");
+  fireReorderDrag(rows[2]!, "dragover", dataTransfer);
+  fireReorderDrag(rows[2]!, "drop", dataTransfer);
   expect(await screen.findByText("3. Note 0")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
 
   expect(await screen.findByText("並び順を保存しました。")).toBeVisible();
   expect(bodies).toHaveLength(1);
   expect(bodies[0]!.note_ids).toEqual(["note-1", "note-2", "note-0"]);
+});
+
+it("ignores an external drop after a drag ends without dropping", async () => {
+  const items = [summary(0), summary(1), summary(2)];
+  mockServer.use(http.get("*/api/channels/:channelId/notes", () => envelope(items)));
+  renderNotes();
+  const reorderButton = await screen.findByRole("button", { name: "並べ替え" });
+  await waitFor(() => expect(reorderButton).not.toBeDisabled());
+  await userEvent.click(reorderButton);
+  await screen.findByText("1. Note 0");
+
+  const rows = screen.getAllByRole("listitem");
+  const internalTransfer = new DataTransfer();
+  fireReorderDrag(rows[0]!, "dragstart", internalTransfer);
+  // ドロップせずにドラッグを終える。次の外部ドラッグへ並べ替え元を残さない。
+  fireReorderDrag(rows[0]!, "dragend", internalTransfer);
+
+  const externalTransfer = new DataTransfer();
+  externalTransfer.setData("text/plain", "note-0");
+  fireReorderDrag(rows[2]!, "dragover", externalTransfer);
+  fireReorderDrag(rows[2]!, "drop", externalTransfer);
+
+  expect(screen.getByText("1. Note 0")).toBeVisible();
+  expect(screen.queryByText("3. Note 0")).toBeNull();
 });
 
 it("disables editing actions while the reorder snapshot is loading", async () => {
@@ -2243,6 +2288,53 @@ it("disables editing actions while the reorder snapshot is loading", async () =>
   }
   expect(await screen.findByText("1. Note 0")).toBeVisible();
   expect(screen.queryByRole("textbox", { name: "タイトル" })).toBeNull();
+});
+
+it("disables the detail edit and delete actions while the reorder snapshot loads", async () => {
+  await page.viewport(1280, 800);
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let listRequests = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", async () => {
+      listRequests += 1;
+      // 2 回目（並べ替えの全ページ取得）だけ遅らせ、その後に失敗させる。
+      if (listRequests === 2) {
+        await pending;
+        return new HttpResponse(null, { status: 503 });
+      }
+      return envelope([summary(0), summary(1)]);
+    }),
+    http.get("*/api/channels/:channelId/notes/:noteId", () =>
+      envelope(noteBody("note-0", "Base body", { title: "Note 0" })),
+    ),
+  );
+
+  renderNotes();
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
+    expect(await screen.findByText("Base body")).toBeVisible();
+
+    const reorderButton = screen.getByRole("button", { name: "並べ替え" });
+    await waitFor(() => expect(reorderButton).not.toBeDisabled());
+    await userEvent.click(reorderButton);
+    await waitFor(() => expect(listRequests).toBe(2));
+
+    const edit = screen.getByRole("button", { name: "編集" });
+    const deleteButton = screen.getByRole("button", { name: "削除" });
+    expect(edit).toBeDisabled();
+    expect(deleteButton).toBeDisabled();
+  } finally {
+    release();
+  }
+
+  expect(await screen.findByText("並べ替えの準備でノートを読み込めませんでした。")).toBeVisible();
+  const edit = screen.getByRole("button", { name: "編集" });
+  const deleteButton = screen.getByRole("button", { name: "削除" });
+  await waitFor(() => expect(edit).not.toBeDisabled());
+  expect(deleteButton).not.toBeDisabled();
 });
 
 it("reloads the latest order after a reorder 409 without reapplying the old move", async () => {
@@ -2311,6 +2403,30 @@ it("clears the list and draft when the reorder load is denied", async () => {
   expect(screen.queryByRole("button", { name: "Note 1" })).toBeNull();
   expect(screen.queryByRole("textbox", { name: "タイトル" })).toBeNull();
   expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull();
+});
+
+it("shows the load error when reorder preparation exhausts 409 retries", async () => {
+  const firstPage = Array.from({ length: 50 }, (_, index) => summary(index));
+  let secondPageRequests = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", ({ request }) => {
+      if (new URL(request.url).searchParams.get("after")) {
+        secondPageRequests += 1;
+        return new HttpResponse(null, { status: 409 });
+      }
+      return envelope(firstPage);
+    }),
+  );
+
+  renderNotes();
+  const reorderButton = await screen.findByRole("button", { name: "並べ替え" });
+  await waitFor(() => expect(reorderButton).not.toBeDisabled());
+  await userEvent.click(reorderButton);
+
+  expect(await screen.findByText("並べ替えの準備でノートを読み込めませんでした。")).toBeVisible();
+  expect(screen.queryByText(/最新の順序を表示しました/)).toBeNull();
+  expect(secondPageRequests).toBe(3);
+  expect(screen.getByRole("button", { name: "Note 0" })).toBeVisible();
 });
 
 it("keeps the reorder screen when the post-409 reload returns 503", async () => {
@@ -2463,7 +2579,64 @@ it("blocks discarding a reorder while its save is in flight", async () => {
   expect(await screen.findByText("並び順を保存しました。")).toBeVisible();
 });
 
-it("keeps a new reorder loading when a discarded save returns 409", async () => {
+it("keeps the navigation guard busy until a reorder save finishes after the screen closes", async () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  const onBusyChange = vi.fn();
+  let releaseSave!: () => void;
+  const pendingSave = new Promise<void>((resolve) => {
+    releaseSave = resolve;
+  });
+  let patches = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () =>
+      envelope([summary(0), summary(1), summary(2)]),
+    ),
+    http.patch("*/api/channels/:channelId/notes/order", async () => {
+      patches += 1;
+      await pendingSave;
+      return envelope({ updated: true });
+    }),
+  );
+
+  const view = renderNotes({ onBusyChange });
+  try {
+    const reorderButton = await screen.findByRole("button", { name: "並べ替え" });
+    await waitFor(() => expect(reorderButton).not.toBeDisabled());
+    await userEvent.click(reorderButton);
+    await screen.findByText("1. Note 0");
+    await userEvent.click(screen.getByRole("button", { name: "下へ移動: Note 0" }));
+    await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
+    await waitFor(() => expect(patches).toBe(1));
+    expect(onBusyChange).toHaveBeenLastCalledWith(true);
+
+    // 保存中に書き込み権限だけを失うと並べ替え画面は閉じるが、PATCH はまだ進行中。
+    updateProps(view, { canWrite: false });
+    expect(
+      await screen.findByText("書き込み権限がなくなったため、並べ替えを終了しました。"),
+    ).toBeVisible();
+    expect(onBusyChange).toHaveBeenLastCalledWith(true);
+    // 画面は閉じても PATCH が終わるまでは画面遷移を許可しない。
+    expect(navigation.shouldBlock?.()).toBe(true);
+
+    updateProps(view, { canWrite: true });
+    const newNote = screen.getByRole("button", { name: "新規ノート" });
+    expect(newNote).toBeDisabled();
+    fireEvent.click(newNote);
+    expect(screen.queryByRole("textbox", { name: "タイトル" })).toBeNull();
+    expect(confirm).not.toHaveBeenCalled();
+
+    releaseSave();
+    await waitFor(() => expect(onBusyChange).toHaveBeenLastCalledWith(false));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "新規ノート" })).not.toBeDisabled(),
+    );
+    expect(navigation.shouldBlock?.()).toBe(false);
+  } finally {
+    releaseSave();
+  }
+});
+
+it("waits for a discarded reorder save to settle before starting a new one", async () => {
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
   const calls = spyFetch();
   const items = [summary(0), summary(1), summary(2)];
@@ -2511,28 +2684,32 @@ it("keeps a new reorder loading when a discarded save returns 409", async () => 
     )!;
 
     // PATCH 中は画面を破棄できないため、書き込み権限を失って閉じ、戻してから
-    // 新しい並べ替えを始める。
+    // 応答を待つ。保存が終わるまでは新しい並べ替えも始められない。
     updateProps(view, { canWrite: false });
     expect(confirm).not.toHaveBeenCalled();
     expect(screen.queryByText("1. Note 0")).toBeNull();
 
     updateProps(view, { canWrite: true });
-    await userEvent.click(screen.getByRole("button", { name: "並べ替え" }));
-    await waitFor(() => expect(listRequests).toBe(3));
-    const newReorderGet = calls
-      .filter((call) => call.method === "GET" && new URL(call.url).pathname.endsWith("/notes"))
-      .at(-1)!;
+    const blockedReorder = screen.getByRole("button", { name: "並べ替え" });
+    expect(blockedReorder).toBeDisabled();
 
     releaseSave();
     await settleFetch(stalePatch);
-    // 破棄した保存の 409 は再取得を始めず、新しい並べ替えの取得を中断しない。
-    expect(newReorderGet.signal?.aborted).toBe(false);
-    expect(listRequests).toBe(3);
+    await waitFor(() => expect(blockedReorder).not.toBeDisabled());
+    // 破棄した保存の 409 は再取得を始めない。
+    expect(listRequests).toBe(2);
     expect(
       screen.queryByText(
         "他の参加者が並び順を変更しました。最新の順序を表示しました。もう一度並べ替えて保存してください。",
       ),
     ).toBeNull();
+
+    await userEvent.click(blockedReorder);
+    await waitFor(() => expect(listRequests).toBe(3));
+    const newReorderGet = calls
+      .filter((call) => call.method === "GET" && new URL(call.url).pathname.endsWith("/notes"))
+      .at(-1)!;
+    expect(newReorderGet.signal?.aborted).toBe(false);
 
     releaseReorderLoad();
     expect(await screen.findByText("1. Note 0")).toBeVisible();

@@ -3,6 +3,8 @@ import { expect, userEvent, within } from "storybook/test";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 
 import type { ChannelNote, ChannelNoteSummary } from "../../../lib/api/channelNotes";
+import { resources } from "../../../lib/i18n";
+import { DEFAULT_LOCALE, isLocale } from "../../../lib/i18n/locale";
 import { ChannelNotesScreen } from "./ChannelNotesScreen";
 
 const CHANNEL = "00000000-0000-4000-8000-000000000001";
@@ -97,11 +99,16 @@ export const Detail: Story = {
 
 export const Mobile: Story = {
   globals: { viewport: { value: "mobile" } },
-  play: async ({ canvasElement }) => {
+  play: async ({ canvasElement, globals }) => {
     const canvas = within(canvasElement);
+    const locale = isLocale(globals.locale) ? globals.locale : DEFAULT_LOCALE;
+    const backLabel = resources[locale].translation.notes.backToList;
     await userEvent.click(await canvas.findByRole("button", { name: "Runbook" }));
-    await expect(await canvas.findByRole("button", { name: "ノート一覧に戻る" })).toBeVisible();
-    await userEvent.click(canvas.getByRole("button", { name: "ノート一覧に戻る" }));
+    // 本文の取得が終わるまで待ってから、現在のロケールの戻るボタンを探す。
+    await expect(await canvas.findByText(/手順 1/)).toBeVisible();
+    const backButton = await canvas.findByRole("button", { name: backLabel });
+    await expect(backButton).toBeVisible();
+    await userEvent.click(backButton);
     await expect(await canvas.findByRole("button", { name: "Runbook" })).toBeVisible();
   },
 };
