@@ -458,7 +458,6 @@ internal class ConnectedScreenState(
             if (remove) app.api.request("$path?emoji=${action.value.encodeURLParameter()}", "DELETE")
             else app.api.request(path, "POST", obj("emoji" to action.value))
         }
-        confirmingEntry = null
         if (post) refreshPost()
     }
 
