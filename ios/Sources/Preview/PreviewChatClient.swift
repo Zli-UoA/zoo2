@@ -685,14 +685,16 @@ final class PreviewChatClient: ChatClient {
     private static let followNoticeID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
 
     func channelNoticeSnapshot() async throws -> [ChannelNotice] {
-        let display = ChannelNotice.Display(channel: .init(channel_name: "一般"),
-                                            actor: .init(display_name: colleague.name, user_name: colleague.user_name, avatar_url: nil),
-                                            message: allMessages.first(where: { $0.id == Self.messageID }).map { .init(content: $0.content) },
-                                            reactions: [])
         let kind = ProcessInfo.processInfo.arguments.contains("--uitesting-channel-message-notice") ? "channel_message" :
             ProcessInfo.processInfo.arguments.contains("--uitesting-reply-notice") ? "reply" : "mention"
+        let message = (kind == "reply" ? allMessages.last { $0.parent_id == Self.messageID } : nil)
+            ?? allMessages.first { $0.id == Self.messageID }
+        let display = ChannelNotice.Display(channel: .init(channel_name: "一般"),
+                                            actor: .init(display_name: colleague.name, user_name: colleague.user_name, avatar_url: nil),
+                                            message: message.map { .init(content: $0.content) },
+                                            reactions: [])
         return [ChannelNotice(id: Self.channelNoticeID, user_id: currentUser.id, actor_id: colleague.id,
-                              channel_id: Self.channelID, message_id: Self.messageID, notification_type: kind,
+                              channel_id: Self.channelID, message_id: message?.id ?? Self.messageID, notification_type: kind,
                               created_at: "2026-11-18T09:00:00Z", is_read: readNotices.contains(Self.channelNoticeID), display: display)]
     }
 

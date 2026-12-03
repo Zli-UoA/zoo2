@@ -162,6 +162,9 @@ private struct AttachmentView: View {
             }
         }
         .quickLookPreview(Binding(get: { openedFile?.url }, set: { if $0 == nil { openedFile = nil } }))
+        .transformPreference(ConversationOverlayPresented.self) { covered in
+            covered = covered || openedFile != nil || fullScreenExpanded
+        }
         .onChange(of: workspace.active) { _, active in if !active { openedFile = nil } }
         .onChange(of: workspace.channelRevocationGenerations[channelID]) { _, _ in openedFile = nil }
         .fullScreenCover(isPresented: $fullScreenExpanded) {

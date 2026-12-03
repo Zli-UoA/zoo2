@@ -123,6 +123,7 @@ struct InboxEntry: Identifiable, Equatable, Sendable {
 struct InboxFeed {
     var entries: [InboxEntry]
     var unreadCount: Int
+    var unreadByMessage: [String: [String: Set<String>]] = [:]
 
     init(channels: [ChannelNotice], federated: [FederatedNotice], federatedUnread: Int, more: Bool,
          acknowledged: Set<String>, server: String) {
@@ -188,6 +189,12 @@ struct InboxFeed {
                                       channelID: nil, channelName: nil, messageID: row.post_id, content: row.content,
                                       reaction: row.displayReaction, pendingFollow: row.pending, noticeID: row.id,
                                       activityID: row.activity_id, joinedContext: nil)
+        }
+        // 通知一覧の次ページに隠れている投稿も、会話で表示されたら既読にできる。
+        for entry in grouped.values where entry.isUnread {
+            if let channel = entry.channelID, let message = entry.messageID {
+                unreadByMessage[channel, default: [:]][message, default: []].formUnion(entry.unreadIDs)
+            }
         }
         entries = grouped.values.filter { !more || fetchedMirrors.contains($0.id) || $0.createdAt >= (oldest ?? .distantPast) }
             .sorted { ($0.createdAt, $0.id) > ($1.createdAt, $1.id) }
