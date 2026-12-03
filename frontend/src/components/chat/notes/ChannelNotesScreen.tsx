@@ -483,7 +483,7 @@ export function ChannelNotesScreen({
   useEffect(() => {
     navigationGuardRef.current =
       isDirty(editor) || reorderHasChanges(reorder) || Boolean(editor?.saving || reorderSaving);
-    onBusyChange?.(Boolean(editor?.saving || reorderSaving || reorder?.reloading));
+    onBusyChange?.(Boolean(editor?.saving || reorderSaving));
   }, [editor, onBusyChange, reorder, reorderSaving]);
 
   useEffect(() => {
@@ -1728,6 +1728,9 @@ export function ChannelNotesScreen({
               : previous,
           );
         }
+      } else if (apiStatus(error) === 404) {
+        if (!canApplyReorderReload(epoch, op)) return;
+        resetForListDenial(error);
       } else if (apiStatus(error) === 403 || apiStatus(error) === 400) {
         if (!canApplyReorderReload(epoch, op)) return;
         closeReorder();

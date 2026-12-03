@@ -81,15 +81,22 @@ export function ChannelScreen({
   const notesAvailable = !!channel && !channel.is_dm && !channel.encrypted && access.canRead;
   // ノートの書き込みは参加者かつ非アーカイブ。メッセージの posting_policy は適用しない。
   const canWriteNotes = !!channel && access.isMember && !access.isArchived;
-  const [requested, setRequested] = useState<{
-    channelId: string;
-    tab: "messages" | "notes";
-  }>({ channelId, tab: "messages" });
-  // チャンネルや閲覧可否が変わった描画では、移動前のタブを引き継がない。
-  // effect で後から戻すと、新しいチャンネルのノート画面が一瞬マウントされる。
-  const tab = requested.channelId === channelId && notesAvailable ? requested.tab : "messages";
+  const [tabScope, setTabScope] = useState({ channelId, notesAvailable });
+  const [tabState, setTabState] = useState<"messages" | "notes">("messages");
   const [notesDirtyState, setNotesDirtyState] = useState({ channelId, value: false });
   const [notesBusyState, setNotesBusyState] = useState({ channelId, value: false });
+  const scopeMatches =
+    tabScope.channelId === channelId && tabScope.notesAvailable === notesAvailable;
+  // チャンネルや閲覧可否が変わった描画では、移動前のタブを即座に破棄する。
+  // こうしておくと移動先でノート画面が一瞬マウントされず、元のチャンネルへ戻ったときも
+  // 以前のノート選択が復活しない。
+  if (!scopeMatches) {
+    setTabScope({ channelId, notesAvailable });
+    if (tabState !== "messages") setTabState("messages");
+    if (notesDirtyState.value) setNotesDirtyState({ channelId, value: false });
+    if (notesBusyState.value) setNotesBusyState({ channelId, value: false });
+  }
+  const tab: "messages" | "notes" = scopeMatches && notesAvailable ? tabState : "messages";
   // ノート画面の状態は、応答が遅れて届いても別チャンネルへ漏らさない。
   const notesDirty =
     tab === "notes" && notesDirtyState.channelId === channelId && notesDirtyState.value;
@@ -103,10 +110,7 @@ export function ChannelScreen({
     (value: boolean) => setNotesBusyState({ channelId, value }),
     [channelId],
   );
-  const setTab = useCallback(
-    (next: "messages" | "notes") => setRequested({ channelId, tab: next }),
-    [channelId],
-  );
+  const setTab = useCallback((next: "messages" | "notes") => setTabState(next), []);
   const previousTarget = useRef({ message: targetMessageId, thread: targetThreadId });
   const showMessages = useCallback(() => {
     if (notesBusy) return;
@@ -223,94 +227,103 @@ export function ChannelScreen({
               : undefined
         }
       />
-      <Tabs.Root
-        value={tab}
-        onValueChange={(next) => {
-          if (next === "messages") showMessages();
-          else if (next === "notes") setTab("notes");
-        }}
-        className="flex min-h-0 flex-1 flex-col"
-      >
-        {notesAvailable ? (
-          <Tabs.List
-            activateOnFocus={false}
-            aria-label={t("notes.tabs")}
-            className="flex shrink-0 items-center gap-1 border-b px-2 py-1"
-          >
-            <Tabs.Tab
-              value="messages"
-              className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
-              disabled={notesBusy}
-            >
-              {t("notes.messagesTab")}
-            </Tabs.Tab>
-            <Tabs.Tab
-              value="notes"
-              className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
-            >
-              {t("notes.title")}
-            </Tabs.Tab>
-          </Tabs.List>
-        ) : null}
-        <Tabs.Panel value="messages" keepMounted className="flex min-h-0 flex-1 flex-col">
-          {access.isMembershipPending ? (
-            <div className="flex flex-1 items-center justify-center">
-              <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
-            </div>
-          ) : access.canRead ? (
-            <>
-              {access.isArchived ? (
-                <div className="flex items-start gap-2 border-b bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
-                  <ArchiveIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-                  <span>{t("moderation.archivedReadOnly")}</span>
-                </div>
-              ) : null}
-              <div className="min-h-0 flex-1">
-                <MessagePane
-                  targetMessageId={targetMessageId}
-                  key={channelId}
-                  channelId={channelId}
-                  isMember={access.isMember}
-                  isActive={tab === "messages"}
-                  canModerate={!channel.is_dm && access.canManageChannel}
-                  readOnly={access.isArchived}
-                  // 閲覧はできるまま、書き込みだけを止める（投稿権限は管理者・作成者のみ）。
-                  // 現在のユーザー（管理者か）が確定するまでは止めない。
-                  postingForbidden={
-                    !currentUserLoading &&
-                    channel.posting_policy === "managers" &&
-                    !access.canManageChannel
-                  }
-                  encrypted={channel.encrypted === true}
-                  membershipEpoch={channel.membership_epoch ?? null}
-                  channelName={channel.channel_name}
-                />
+      {(() => {
+        const messagesContent = access.isMembershipPending ? (
+          <div className="flex flex-1 items-center justify-center">
+            <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
+          </div>
+        ) : access.canRead ? (
+          <>
+            {access.isArchived ? (
+              <div className="flex items-start gap-2 border-b bg-muted/40 px-4 py-2 text-xs text-muted-foreground">
+                <ArchiveIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                <span>{t("moderation.archivedReadOnly")}</span>
               </div>
-            </>
-          ) : (
-            <div className="flex flex-1 items-center justify-center p-6">
-              <p className="max-w-sm text-center text-sm text-muted-foreground">
-                {t("channels.privateMessages")}
-              </p>
+            ) : null}
+            <div className="min-h-0 flex-1">
+              <MessagePane
+                targetMessageId={targetMessageId}
+                key={channelId}
+                channelId={channelId}
+                isMember={access.isMember}
+                isActive={tab === "messages"}
+                canModerate={!channel.is_dm && access.canManageChannel}
+                readOnly={access.isArchived}
+                // 閲覧はできるまま、書き込みだけを止める（投稿権限は管理者・作成者のみ）。
+                // 現在のユーザー（管理者か）が確定するまでは止めない。
+                postingForbidden={
+                  !currentUserLoading &&
+                  channel.posting_policy === "managers" &&
+                  !access.canManageChannel
+                }
+                encrypted={channel.encrypted === true}
+                membershipEpoch={channel.membership_epoch ?? null}
+                channelName={channel.channel_name}
+              />
             </div>
-          )}
-        </Tabs.Panel>
-        <Tabs.Panel value="notes" className="flex min-h-0 flex-1 flex-col">
-          {tab === "notes" && notesAvailable ? (
-            <ChannelNotesScreen
-              key={`${currentUserId ?? ""}:${channel.id}`}
-              channelId={channel.id}
-              currentUserId={currentUserId}
-              canRead={access.canRead}
-              canWrite={canWriteNotes}
-              isMember={access.isMember}
-              isArchived={access.isArchived}
-              onDirtyChange={setNotesDirty}
-              onBusyChange={setNotesBusy}
-            />
-          ) : null}
-        </Tabs.Panel>
-      </Tabs.Root>
+          </>
+        ) : (
+          <div className="flex flex-1 items-center justify-center p-6">
+            <p className="max-w-sm text-center text-sm text-muted-foreground">
+              {t("channels.privateMessages")}
+            </p>
+          </div>
+        );
+
+        // タブを出さない画面（DM・暗号化・閲覧不可）には role="tabpanel" や tabIndex=0 を付けない。
+        if (!notesAvailable) {
+          return <div className="flex min-h-0 flex-1 flex-col">{messagesContent}</div>;
+        }
+
+        return (
+          <Tabs.Root
+            value={tab}
+            onValueChange={(next) => {
+              if (next === "messages") showMessages();
+              else if (next === "notes") setTab("notes");
+            }}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            <Tabs.List
+              activateOnFocus={false}
+              aria-label={t("notes.tabs")}
+              className="flex shrink-0 items-center gap-1 border-b px-2 py-1"
+            >
+              <Tabs.Tab
+                value="messages"
+                className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
+                disabled={notesBusy}
+              >
+                {t("notes.messagesTab")}
+              </Tabs.Tab>
+              <Tabs.Tab
+                value="notes"
+                className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
+              >
+                {t("notes.title")}
+              </Tabs.Tab>
+            </Tabs.List>
+            <Tabs.Panel value="messages" keepMounted className="flex min-h-0 flex-1 flex-col">
+              {messagesContent}
+            </Tabs.Panel>
+            <Tabs.Panel value="notes" className="flex min-h-0 flex-1 flex-col">
+              {tab === "notes" ? (
+                <ChannelNotesScreen
+                  key={`${currentUserId ?? ""}:${channel.id}`}
+                  channelId={channel.id}
+                  currentUserId={currentUserId}
+                  canRead={access.canRead}
+                  canWrite={canWriteNotes}
+                  isMember={access.isMember}
+                  isArchived={access.isArchived}
+                  onDirtyChange={setNotesDirty}
+                  onBusyChange={setNotesBusy}
+                />
+              ) : null}
+            </Tabs.Panel>
+          </Tabs.Root>
+        );
+      })()}
     </div>
   );
 }

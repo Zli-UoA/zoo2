@@ -2200,10 +2200,11 @@ function fireReorderDrag(
   target: Element,
   type: "dragstart" | "dragover" | "drop" | "dragend",
   dataTransfer: DataTransfer,
-) {
+): Event {
   const event = new Event(type, { bubbles: true, cancelable: true });
   Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
   fireEvent(target, event);
+  return event;
 }
 
 it("reorders by dragging on desktop and saves the dropped order", async () => {
@@ -2226,7 +2227,8 @@ it("reorders by dragging on desktop and saves the dropped order", async () => {
   const dataTransfer = new DataTransfer();
   fireReorderDrag(rows[0]!, "dragstart", dataTransfer);
   expect(Array.from(dataTransfer.types)).toContain("application/x-zoo-channel-note-reorder");
-  fireReorderDrag(rows[2]!, "dragover", dataTransfer);
+  const dragOverEvent = fireReorderDrag(rows[2]!, "dragover", dataTransfer);
+  expect(dragOverEvent.defaultPrevented).toBe(true);
   fireReorderDrag(rows[2]!, "drop", dataTransfer);
   expect(await screen.findByText("3. Note 0")).toBeVisible();
   await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
@@ -2253,7 +2255,8 @@ it("ignores an external drop after a drag ends without dropping", async () => {
 
   const externalTransfer = new DataTransfer();
   externalTransfer.setData("text/plain", "note-0");
-  fireReorderDrag(rows[2]!, "dragover", externalTransfer);
+  const externalOverEvent = fireReorderDrag(rows[2]!, "dragover", externalTransfer);
+  expect(externalOverEvent.defaultPrevented).toBe(false);
   fireReorderDrag(rows[2]!, "drop", externalTransfer);
 
   expect(screen.getByText("1. Note 0")).toBeVisible();
@@ -4004,3 +4007,75 @@ it.each(["success", "404"] as const)(
     }
   },
 );
+
+it("releases onBusyChange when a reorder PATCH 409 enters the reload phase", async () => {
+  const items = [summary(0), summary(1), summary(2)];
+  let releaseReload!: () => void;
+  const reloadPending = new Promise<void>((resolve) => {
+    releaseReload = resolve;
+  });
+  let listCount = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", async () => {
+      listCount += 1;
+      if (listCount === 3) await reloadPending;
+      return envelope(items);
+    }),
+    http.patch(
+      "*/api/channels/:channelId/notes/order",
+      () => new HttpResponse(null, { status: 409 }),
+    ),
+  );
+
+  const onBusyChange = vi.fn();
+  renderNotes({ onBusyChange });
+  try {
+    const reorderButton = await screen.findByRole("button", { name: "並べ替え" });
+    await waitFor(() => expect(reorderButton).not.toBeDisabled());
+    await userEvent.click(reorderButton);
+    await screen.findByText("1. Note 0");
+    await userEvent.click(screen.getByRole("button", { name: "下へ移動: Note 0" }));
+    onBusyChange.mockClear();
+
+    await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
+    await waitFor(() => expect(listCount).toBe(3));
+    // 409 で PATCH が確定したあとの再取得中は、タブ離脱を禁止しない。
+    await waitFor(() => expect(onBusyChange).toHaveBeenLastCalledWith(false));
+  } finally {
+    releaseReload();
+  }
+});
+
+it("invalidates cached notes when reorder PATCH returns 404 but keeps retry state on 503", async () => {
+  const items = [summary(0), summary(1)];
+  let patchAttempt = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => envelope(items)),
+    http.patch("*/api/channels/:channelId/notes/order", () => {
+      patchAttempt += 1;
+      return new HttpResponse(null, { status: patchAttempt === 1 ? 503 : 404 });
+    }),
+  );
+
+  renderNotes();
+  const reorderButton = await screen.findByRole("button", { name: "並べ替え" });
+  await waitFor(() => expect(reorderButton).not.toBeDisabled());
+  await userEvent.click(reorderButton);
+  await screen.findByText("1. Note 0");
+  await userEvent.click(screen.getByRole("button", { name: "下へ移動: Note 0" }));
+
+  // 503 は一時障害として並べ替えを保持し、再試行できる。
+  await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
+  expect(await screen.findByText("保存できませんでした。下書きは残っています。")).toBeVisible();
+  expect(screen.getByText("2. Note 0")).toBeVisible();
+
+  // 404 はチャンネル閲覧不可として取得済みノートをすべて失効させる。
+  await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
+  expect(
+    await screen.findByText(
+      "このチャンネルのノートを閲覧できません。権限が変わった可能性があります。",
+    ),
+  ).toBeVisible();
+  expect(screen.queryByText(/Note 0/)).toBeNull();
+  expect(screen.queryByText(/Note 1/)).toBeNull();
+});

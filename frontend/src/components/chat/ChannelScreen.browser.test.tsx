@@ -289,6 +289,47 @@ it("does not mount notes for a new channel when switching while the notes tab is
   expect(screen.getByText("messages:next:true")).toBeTruthy();
   expect(screen.queryByText(/^notes:next/)).toBeNull();
   expect(state.notesRenders.filter((id) => id === "next")).toHaveLength(0);
+
+  // 元のチャンネルへ戻っても、移動前のノート選択を引き継がない。
+  rerender(<ChannelScreen channelId="cached" />);
+  expect(screen.getByRole("heading", { name: "Cached channel" })).toBeTruthy();
+  expect(screen.getByText("messages:cached:true")).toBeTruthy();
+  expect(screen.queryByText(/^notes:cached/)).toBeNull();
+  expect(screen.getByRole("tab", { name: "notes.messagesTab" }).getAttribute("aria-selected")).toBe(
+    "true",
+  );
+});
+
+it("resets the notes tab after read availability drops and returns", async () => {
+  state.query.isInitialSyncLoading = false;
+  const { rerender } = render(<ChannelScreen channelId="cached" />);
+
+  await userEvent.click(screen.getByRole("tab", { name: "notes.title" }));
+  expect(screen.getByText(/^notes:cached/)).toBeTruthy();
+
+  state.access = { ...state.access, canRead: false };
+  rerender(<ChannelScreen channelId="cached" />);
+  expect(screen.queryByRole("tablist")).toBeNull();
+  expect(screen.queryByRole("tabpanel")).toBeNull();
+  expect(screen.queryByText(/^notes:cached/)).toBeNull();
+
+  state.access = { ...state.access, canRead: true };
+  rerender(<ChannelScreen channelId="cached" />);
+  expect(screen.getByText("messages:cached:true")).toBeTruthy();
+  expect(screen.queryByText(/^notes:cached/)).toBeNull();
+  expect(screen.getByRole("tab", { name: "notes.messagesTab" }).getAttribute("aria-selected")).toBe(
+    "true",
+  );
+});
+
+it("omits tablist and tabpanel roles when notes are unavailable", () => {
+  state.query.data = [channel({ id: "dm", is_dm: true, channel_name: "dm" })];
+  state.query.isInitialSyncLoading = false;
+  render(<ChannelScreen channelId="dm" />);
+
+  expect(screen.queryByRole("tablist")).toBeNull();
+  expect(screen.queryByRole("tabpanel")).toBeNull();
+  expect(screen.getByText("messages:dm:true")).toBeTruthy();
 });
 
 it("passes channel link reveals through the unsaved draft guard", async () => {

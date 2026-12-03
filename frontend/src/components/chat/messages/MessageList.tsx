@@ -1247,7 +1247,7 @@ function MessageScrollViewport({
             (deferredScroll?.kind === "anchor" ? deferredScroll.anchor : null) ??
             (deferredScroll?.kind === "own-bottom" ? deferredScroll.fallbackAnchor : null) ??
             interruptedAnchor ??
-            (shouldPreserveAnchor ? scrollAnchorRef.current : null);
+            scrollAnchorRef.current;
           deferredScrollRef.current = {
             kind: "own-bottom",
             ownIds: [...new Set([...previousOwnIds, ...ownAppendedIds])],
@@ -1379,26 +1379,31 @@ function MessageScrollViewport({
         if (targetPending || pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null) {
           return;
         }
+        // 履歴の途中で自分の投稿を追従予約したあと、フレーム実行前にその投稿が消えた場合は
+        // 表示状態にかかわらず末尾移動を取り消す。元から末尾にいた場合はそのまま追従する。
+        const remainingOwnIds =
+          ownFollowIds === null || atBottomRef.current
+            ? null
+            : ownFollowIds.filter((id) => deps.items.some((item) => item.message.id === id));
+        if (remainingOwnIds !== null && remainingOwnIds.length === 0) {
+          return;
+        }
         if (!deps.isActive || !current || current.clientHeight === 0) {
           // フレーム実行までに隠れた場合は、末尾状態を変えず復帰時の効果へ保留する。
-          if (ownFollowIds === null || atBottomRef.current) {
+          if (remainingOwnIds === null) {
             deferredScrollRef.current = { kind: "bottom" };
           } else {
-            const existingIds = new Set(deps.items.map((item) => item.message.id));
-            const remaining = ownFollowIds.filter((id) => existingIds.has(id));
-            if (remaining.length > 0) {
-              const prev = deferredScrollRef.current;
-              const prevOwnIds = prev?.kind === "own-bottom" ? prev.ownIds : [];
-              const fallbackAnchor =
-                (prev?.kind === "anchor" ? prev.anchor : null) ??
-                (prev?.kind === "own-bottom" ? prev.fallbackAnchor : null) ??
-                scrollAnchorRef.current;
-              deferredScrollRef.current = {
-                kind: "own-bottom",
-                ownIds: [...new Set([...prevOwnIds, ...remaining])],
-                fallbackAnchor,
-              };
-            }
+            const prev = deferredScrollRef.current;
+            const prevOwnIds = prev?.kind === "own-bottom" ? prev.ownIds : [];
+            const fallbackAnchor =
+              (prev?.kind === "anchor" ? prev.anchor : null) ??
+              (prev?.kind === "own-bottom" ? prev.fallbackAnchor : null) ??
+              scrollAnchorRef.current;
+            deferredScrollRef.current = {
+              kind: "own-bottom",
+              ownIds: [...new Set([...prevOwnIds, ...remainingOwnIds])],
+              fallbackAnchor,
+            };
           }
           return;
         }

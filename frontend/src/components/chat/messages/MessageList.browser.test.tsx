@@ -2238,3 +2238,176 @@ it("waits for a nonzero viewport before auto-backfilling a short list", async ()
   await nextFrame();
   expect(onLoadOlder).not.toHaveBeenCalled();
 });
+
+it("preserves the reading anchor when older history prepends and a hidden own message is deleted before reveal", async () => {
+  const noop = () => {};
+  const message = (index: number, userId = "other"): FeedMessage => ({
+    id: `hidden-prepend-own-${index}`,
+    user_id: userId,
+    display_name: userId === "me" ? "Me" : "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(
+      index % 60,
+    ).padStart(2, "0")}.000`,
+    content: `Message ${index}`,
+  });
+  const basePage = Array.from({ length: 50 }, (_, index) => message(index + 20));
+  const ownMsg = message(70, "me");
+  const older = Array.from({ length: 20 }, (_, index) => message(index));
+  const list = (isActive: boolean, messages: FeedMessage[]) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          height: 400,
+          width: 360,
+        }}
+      >
+        <MessageList
+          messages={messages}
+          isActive={isActive}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder={false}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(list(true, basePage));
+  const scroller = screen.getByTestId("message-scroll");
+  await waitFor(() =>
+    expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeLessThanOrEqual(
+      1,
+    ),
+  );
+  await nextFrame();
+  await nextFrame();
+
+  fireEvent.wheel(scroller);
+  scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+  fireEvent.scroll(scroller);
+  await nextFrame();
+  const viewport = scroller.getBoundingClientRect();
+  const anchor = Array.from(scroller.querySelectorAll<HTMLElement>("[data-message-id]")).find(
+    (row) => {
+      const bounds = row.getBoundingClientRect();
+      return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+    },
+  );
+  expect(anchor).toBeDefined();
+  const anchorId = anchor!.dataset.messageId!;
+  const before = anchor!.getBoundingClientRect().top - viewport.top;
+
+  view.rerender(list(false, basePage));
+  await nextFrame();
+  view.rerender(list(false, [...basePage, ownMsg]));
+  await nextFrame();
+  // 先頭へ古い履歴が追加されたあとで自分の投稿が消えても、元の読書アンカーを保つ。
+  view.rerender(list(false, [...older, ...basePage, ownMsg]));
+  await nextFrame();
+  view.rerender(list(false, [...older, ...basePage]));
+  await nextFrame();
+
+  view.rerender(list(true, [...older, ...basePage]));
+  await waitFor(() => {
+    const restored = scroller.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
+    expect(restored).toBeTruthy();
+    const offset = restored!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    expect(Math.abs(offset - before)).toBeLessThanOrEqual(2);
+  });
+  expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(48);
+});
+
+it("cancels a scheduled visible bottom follow when the own message is deleted before the animation frame", async () => {
+  const noop = () => {};
+  const message = (index: number, userId = "other"): FeedMessage => ({
+    id: `visible-cancel-own-${index}`,
+    user_id: userId,
+    display_name: userId === "me" ? "Me" : "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+    content: `Message ${index}`,
+  });
+  const basePage = Array.from({ length: 50 }, (_, index) => message(index));
+  const withOwn = [...basePage, message(50, "me")];
+  const list = (messages: FeedMessage[]) => (
+    <LocaleProvider>
+      <div style={{ display: "flex", flexDirection: "column", height: 400, width: 360 }}>
+        <MessageList
+          messages={messages}
+          isActive={true}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder={false}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(list(basePage));
+  const scroller = screen.getByTestId("message-scroll");
+  await waitFor(() =>
+    expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeLessThanOrEqual(
+      1,
+    ),
+  );
+  await nextFrame();
+  await nextFrame();
+
+  fireEvent.wheel(scroller);
+  scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+  fireEvent.scroll(scroller);
+  await nextFrame();
+  await nextFrame();
+  const viewport = scroller.getBoundingClientRect();
+  const anchor = Array.from(scroller.querySelectorAll<HTMLElement>("[data-message-id]")).find(
+    (row) => {
+      const bounds = row.getBoundingClientRect();
+      return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+    },
+  );
+  expect(anchor).toBeDefined();
+  const anchorId = anchor!.dataset.messageId!;
+  const before = anchor!.getBoundingClientRect().top - viewport.top;
+
+  // 同一フレーム内で自分の投稿が追加されてすぐ消えた場合、末尾へ飛ばさず読書位置を保つ。
+  view.rerender(list(withOwn));
+  view.rerender(list(basePage));
+  await nextFrame();
+  await nextFrame();
+  const stayed = scroller.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
+  expect(stayed).toBeTruthy();
+  const offset = stayed!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  expect(Math.abs(offset - before)).toBeLessThanOrEqual(2);
+  expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(48);
+});
