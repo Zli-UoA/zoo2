@@ -109,6 +109,7 @@ export interface HomePost {
   avatar_url?: string | null;
   reactions?: {
     reaction: string;
+    wire_reaction?: string;
     emoji: CustomEmoji | null;
     count: number;
     selected: boolean;
@@ -1020,7 +1021,7 @@ function HomeScreenContent({
                           <div className="mt-2 flex flex-wrap gap-1">
                             {post.reactions.map((r) => (
                               <Button
-                                key={`${r.reaction}:${r.emoji?.image_id ?? ""}`}
+                                key={`${r.wire_reaction ?? r.reaction}:${r.emoji?.image_id ?? ""}`}
                                 variant={r.selected ? "secondary" : "outline"}
                                 size="sm"
                                 aria-label={`${r.reaction} ${r.count}`}

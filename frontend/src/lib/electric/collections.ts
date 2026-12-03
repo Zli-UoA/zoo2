@@ -5,6 +5,7 @@ import {
 } from "@tanstack/db-sqlite-persistence-core";
 import { electricCollectionOptions } from "@tanstack/electric-db-collection";
 
+import { getAuthSessionGeneration } from "../auth";
 import { createConfiguredApiClient } from "../api/client";
 import { resolveConfig, type AppConfig } from "../config";
 import { getCurrentUserStore } from "../currentUser";
@@ -50,9 +51,20 @@ export function shapeAuthSource(config: AppConfig): ShapeFetchSource {
       devUserId: config.devUserId,
       apiBaseUrl: config.apiBaseUrl,
       telemetry: config.telemetryEnabled,
+      ...(config.oidc ? { authSessionGeneration: getAuthSessionGeneration() } : {}),
     };
   }
-  return { auth: false, telemetry: config.telemetryEnabled };
+  return {
+    auth: false,
+    telemetry: config.telemetryEnabled,
+    ...(config.oidc
+      ? {
+          authSessionGeneration: getAuthSessionGeneration(),
+          waitForVerification: (signal?: AbortSignal) =>
+            getCurrentUserStore(config).waitForStartupVerification({ signal }),
+        }
+      : {}),
+  };
 }
 
 function shapeOptions(shape: ShapeName, config: AppConfig, options: ShapeQueryOptions = {}) {
@@ -445,6 +457,7 @@ export function isBrowser(): boolean {
 
 let resolvedConfig: AppConfig | null = null;
 interface CachedBundle {
+  authSessionGeneration: number | null;
   config: AppConfig;
   persistence: PersistedCollectionPersistence | null;
   bundle: CollectionsBundle;
@@ -482,8 +495,13 @@ export function getCollections(
   const resolved = config ?? defaultConfig();
   const persistence = options.persistence ?? null;
   const namespace = options.namespace ?? "default";
+  const authSessionGeneration = resolved.oidc ? getAuthSessionGeneration() : null;
   const cached = bundles.get(namespace);
-  if (cached && cached.config === resolved && cached.persistence === persistence) {
+  if (
+    cached?.config === resolved &&
+    cached.persistence === persistence &&
+    cached.authSessionGeneration === authSessionGeneration
+  ) {
     return cached.bundle;
   }
 
@@ -586,7 +604,7 @@ export function getCollections(
       return collection;
     },
   };
-  bundles.set(namespace, { config: resolved, persistence, bundle });
+  bundles.set(namespace, { authSessionGeneration, config: resolved, persistence, bundle });
   return bundle;
 }
 

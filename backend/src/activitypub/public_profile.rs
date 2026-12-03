@@ -72,6 +72,7 @@ pub(super) async fn read(
         None
     };
     posts.truncate(20);
+    routes::add_name_emojis(&mut tx, &mut account, true).await?;
     super::decorate_workspace_posts(&mut tx, &mut posts).await?;
     for post in &mut posts {
         if let Some(uri) = post["quote_uri"].as_str() {

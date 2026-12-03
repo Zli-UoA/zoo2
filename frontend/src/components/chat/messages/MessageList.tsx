@@ -94,6 +94,7 @@ interface MessageListProps {
   isLoading: boolean;
   /** 初回ネットワーク同期が未完了か。控えを表示中は未読位置への移動と既読更新を保留する。 */
   isInitialSyncLoading?: boolean;
+  isSyncing?: boolean;
   isWritePending?: boolean;
   /** 画面に表示されているか。非表示中は既読の書き込みと古いメッセージの自動補填を行わない。 */
   isActive?: boolean;
@@ -221,6 +222,7 @@ export function MessageList({
   messages,
   isLoading,
   isInitialSyncLoading = false,
+  isSyncing = false,
   isWritePending = false,
   isError,
   currentUserId,
@@ -349,6 +351,10 @@ export function MessageList({
               />
               <span className="sr-only">{t("messages.loadingOlder")}</span>
             </>
+          ) : isSyncing ? (
+            <span className="rounded-full border bg-background px-2 py-0.5">
+              {t("offline.syncing")}
+            </span>
           ) : null}
         </div>
       ) : null}

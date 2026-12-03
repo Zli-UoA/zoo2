@@ -2,6 +2,38 @@ import XCTest
 
 @MainActor
 final class ChannelNotificationUITests: XCTestCase {
+    func testViewingMessageDecreasesNotificationBadge() {
+        checkViewingMessageBadge(inThread: false)
+    }
+
+    func testReplyRemainsUnreadUntilThreadOpens() {
+        checkViewingMessageBadge(inThread: true)
+    }
+
+    private func checkViewingMessageBadge(inThread: Bool) {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-workspace"]
+        if inThread { app.launchArguments += ["--uitesting-short-thread", "--uitesting-reply-notice"] }
+        app.launch()
+        let tab = app.tabBars.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "通知")).firstMatch
+        expectBadge("2", on: tab)
+        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        if inThread {
+            let replies = app.buttons["thread-replies-22222222-2222-4222-8222-222222222222"]
+            XCTAssertTrue(replies.waitForExistence(timeout: 5))
+            expectBadge("2", on: tab)
+            replies.tap()
+        }
+        expectBadge("1", on: tab)
+    }
+
+    private func expectBadge(_ count: String, on tab: XCUIElement) {
+        let predicate = NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", count, count)
+        let expected = XCTNSPredicateExpectation(predicate: predicate, object: tab)
+        XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: 10), .completed, tab.debugDescription)
+    }
+
     func testNotificationLevelsInNormalAndEncryptedChannels() {
         continueAfterFailure = false
         let app = XCUIApplication()

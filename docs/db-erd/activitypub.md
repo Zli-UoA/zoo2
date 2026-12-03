@@ -95,6 +95,11 @@ erDiagram
       jsonb emoji
     }
     apub_notifications }o--o| users : apub_notifications_user_id_fkey
+    apub_post_reaction_emojis {
+      text post_id PK,FK
+      jsonb emojis
+    }
+    apub_post_reaction_emojis |o--o| apub_remote_posts : apub_post_reaction_emojis_post_id_fkey
     apub_profiles {
       text user_id PK,FK
       text summary

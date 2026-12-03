@@ -17,6 +17,7 @@ import { readPushRecipient, rememberPushRecipient } from "../../lib/e2ee/push/re
 const mocks = vi.hoisted(() => ({
   client: {
     hasSession: true,
+    getSavedViewer: () => null,
     isCallbackUrl: () => false,
     getAccessToken: vi.fn<() => Promise<string | null>>(),
     setReauthorizeHandler: vi.fn(),

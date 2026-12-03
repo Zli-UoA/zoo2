@@ -10,6 +10,21 @@ final class SyncSession {
     private var channelVersions: [String: UUID] = [:]
     private var revocationVersion = UUID()
     private var channelRevocation: Task<Void, Error>?
+    private struct AttachmentRequest: Hashable, Sendable {
+        let channelID: String
+        let version: UUID
+        let attachmentID: String
+        let encrypted: Bool
+        let reload: Bool
+    }
+    private struct AttachmentDownload {
+        let task: Task<Data, Error>
+        var readers: Set<UUID> = []
+    }
+    private var attachmentDownloads: [AttachmentRequest: AttachmentDownload] = [:]
+    #if DEBUG
+    var onAttachmentDownloadJoined: (() -> Void)?
+    #endif
     private(set) var knownChannels: [String: Channel] = [:]
     private(set) var knownChannelsRevision = UUID()
     var onChannelRevoked: (@MainActor (String, Channel?) -> Void)?
@@ -54,6 +69,39 @@ final class SyncSession {
     }
 
     func isRevoked(_ id: String) -> Bool { revokedChannels.contains(id) }
+
+    func shareAttachment(_ attachment: MessageAttachment, channelID: String, version: UUID, reload: Bool,
+                         fetch: @escaping @MainActor () async throws -> Data) async throws -> Data {
+        try check(channelID: channelID, channelVersion: version)
+        let key = AttachmentRequest(channelID: channelID, version: version, attachmentID: attachment.id.lowercased(),
+                                    encrypted: attachment.encryptedFileID != nil, reload: reload)
+        let reader = UUID()
+        let ongoing = attachmentDownloads[key]
+        var download = ongoing ?? AttachmentDownload(task: Task { try await fetch() })
+        download.readers.insert(reader)
+        attachmentDownloads[key] = download
+        #if DEBUG
+        if ongoing != nil { onAttachmentDownloadJoined?() }
+        #endif
+        defer { releaseAttachment(key, reader: reader) }
+        return try await withTaskCancellationHandler {
+            let result = await download.task.result
+            try check(channelID: channelID, channelVersion: version)
+            return try result.get()
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.releaseAttachment(key, reader: reader) }
+        }
+    }
+
+    private func releaseAttachment(_ key: AttachmentRequest, reader: UUID) {
+        guard var download = attachmentDownloads[key], download.readers.remove(reader) != nil else { return }
+        if download.readers.isEmpty {
+            attachmentDownloads[key] = nil
+            download.task.cancel()
+        } else {
+            attachmentDownloads[key] = download
+        }
+    }
 
     func loadAttachment(_ attachment: MessageAttachment, channelID: String, version: UUID, reload: Bool) async throws -> Data? {
         try check(channelID: channelID, channelVersion: version)
@@ -154,6 +202,9 @@ final class SyncSession {
     func revokeChannel(_ id: String, retaining channel: Channel? = nil) async throws -> UUID {
         try check()
         revokedChannels.insert(id)
+        for key in attachmentDownloads.keys.filter({ $0.channelID == id }) {
+            attachmentDownloads.removeValue(forKey: key)?.task.cancel()
+        }
         let version = UUID()
         channelVersions[id] = version
         revocationVersion = UUID()
@@ -175,19 +226,25 @@ final class SyncSession {
         return revocationVersion
     }
 
+    @discardableResult
     func storeRecovery<T: Encodable & Sendable>(_ value: T, key: String, channelID: String? = nil,
-                                               channelVersion: UUID? = nil, revocationVersion: UUID? = nil) async throws {
-        do { try await store(value, key: key, channelID: channelID, channelVersion: channelVersion,
-                             revocationVersion: revocationVersion) }
-        catch {
+                                               channelVersion: UUID? = nil, revocationVersion: UUID? = nil) async throws -> Bool {
+        do {
+            try await store(value, key: key, channelID: channelID, channelVersion: channelVersion,
+                            revocationVersion: revocationVersion)
+            return true
+        } catch {
             try check(channelID: channelID, channelVersion: channelVersion)
             try checkRevocationVersion(revocationVersion)
             if error is CancellationError || error is SyncInvalidation { throw error }
+            return false
         }
     }
 
     func close() -> Task<Void, Error> {
         active = false
+        for download in attachmentDownloads.values { download.task.cancel() }
+        attachmentDownloads.removeAll()
         onChannelRevoked = nil
         onChannelAuthorized = nil
         onChannelEncrypted = nil

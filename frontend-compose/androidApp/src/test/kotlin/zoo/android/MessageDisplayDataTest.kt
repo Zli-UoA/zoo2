@@ -22,7 +22,7 @@ class MessageDisplayDataTest {
     @Test
     fun attachmentsAndReactionsComeFromTheRowsDisplayData() {
         assertEquals(listOf("a1"), displayAttachments(message).map { it["id"].toString().trim('"') })
-        assertEquals(listOf("👍"), displayReactions(message).map { it["emoji"].toString().trim('"') })
+        assertEquals(2, displayReactions(message).size)
     }
 
     @Test

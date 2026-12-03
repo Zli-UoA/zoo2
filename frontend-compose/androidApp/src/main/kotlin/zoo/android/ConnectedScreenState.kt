@@ -451,7 +451,7 @@ internal class ConnectedScreenState(
                         it.selected && it.value == action.value &&
                             (action.reactionImageId == null || it.imageId == action.reactionImageId)
                     }
-                    val selected = selectedReaction != null
+                    val selected = action.removeReaction ?: (selectedReaction != null)
                     if (post) app.api.request("/api/activitypub/reactions", if (selected) "DELETE" else "POST",
                         obj("post_id" to action.item.id, "reaction" to action.value,
                             "emoji_id" to (action.reactionImageId ?: selectedReaction?.imageId)))

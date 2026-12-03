@@ -39,6 +39,7 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.text.style.TextDecoration
@@ -472,28 +473,10 @@ private data class ChannelLinkState(
 )
 
 @Composable
-internal fun EntryBody(
-    body: String, color: Color, fontSize: TextUnit, emoji: Map<String, TimelineMedia>, maxLines: Int = Int.MAX_VALUE,
-    highlight: EntryHighlight? = null, lineHeight: TextUnit = entryLineHeight, links: Boolean = true,
-    /** アプリ内リンクを短くして、行き先を取るか。 */
-    appLinks: Boolean = true,
-    mentionColors: AndroidColors, allowedMentions: Set<String>? = null,
-) {
+private fun rememberEntryEmojiImages(codes: Collection<String>, emoji: Map<String, TimelineMedia>): Map<String, ImageBitmap> {
     val loader = LocalTimelineImage.current
     val cached = LocalCachedTimelineImage.current
     val kitchenImage = LocalKitchenReactionImage.current
-    val mentionProfiles = LocalMentionProfiles.current
-    val mentionUsernames = LocalMentionUsernames.current
-    val channelLinks = entryChannelLinks(body, links && appLinks)
-    val formatted = remember(body, emoji, highlight, links, channelLinks, mentionColors, allowedMentions, mentionProfiles, mentionUsernames) {
-        val lookup: ((String, Boolean) -> EntryChannelLink?)? =
-            channelLinks?.let { found -> { url: String, _: Boolean -> found[url] } }
-        formatEntry(body, emoji.keys, highlight, links, SpanStyle(fontWeight = AndroidWeights.label),
-            allowedMentions, mentionProfiles, mentionUsernames, linkColor = mentionColors.link, channelLink = lookup)
-    }
-    val codes = remember(formatted) {
-        entryEmojiCodes(formatted)
-    }
     val images = remember(codes, emoji, loader, cached, kitchenImage) {
         mutableStateMapOf<String, ImageBitmap>().apply {
             codes.forEach { code -> emoji[code]?.let(cached)?.let { put(code, it) } }
@@ -511,6 +494,60 @@ internal fun EntryBody(
             }
         }
     }
+    return images
+}
+
+@Composable
+internal fun DisplayName(
+    name: String, emoji: Map<String, TimelineMedia>, modifier: Modifier,
+    color: Color, fontSize: TextUnit, fontWeight: FontWeight, maxLines: Int,
+    lineHeight: TextUnit = TextUnit.Unspecified,
+) {
+    val matches = remember(name, emoji) {
+        if (emoji.isEmpty()) emptyList() else
+            Regex(emoji.keys.sortedByDescending(String::length).joinToString("|", transform = Regex::escape))
+                .findAll(name).toList()
+    }
+    val images = rememberEntryEmojiImages(matches.map { it.value }.distinct(), emoji)
+    val text = buildAnnotatedString {
+        var start = 0
+        for (match in matches) {
+            append(name.substring(start, match.range.first))
+            if (match.value in images) appendInlineContent(match.value, match.value) else append(match.value)
+            start = match.range.last + 1
+        }
+        append(name.substring(start))
+    }
+    val inline = images.mapValues { (code, image) ->
+        InlineTextContent(Placeholder(1.3.em, 1.3.em, PlaceholderVerticalAlign.TextCenter)) {
+            Image(image, contentDescription = code)
+        }
+    }
+    Text(text, modifier, color = color, fontSize = fontSize, fontWeight = fontWeight,
+        lineHeight = lineHeight, inlineContent = inline, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+internal fun EntryBody(
+    body: String, color: Color, fontSize: TextUnit, emoji: Map<String, TimelineMedia>, maxLines: Int = Int.MAX_VALUE,
+    highlight: EntryHighlight? = null, lineHeight: TextUnit = entryLineHeight, links: Boolean = true,
+    /** アプリ内リンクを短くして、行き先を取るか。 */
+    appLinks: Boolean = true,
+    mentionColors: AndroidColors, allowedMentions: Set<String>? = null,
+) {
+    val mentionProfiles = LocalMentionProfiles.current
+    val mentionUsernames = LocalMentionUsernames.current
+    val channelLinks = entryChannelLinks(body, links && appLinks)
+    val formatted = remember(body, emoji, highlight, links, channelLinks, mentionColors, allowedMentions, mentionProfiles, mentionUsernames) {
+        val lookup: ((String, Boolean) -> EntryChannelLink?)? =
+            channelLinks?.let { found -> { url: String, _: Boolean -> found[url] } }
+        formatEntry(body, emoji.keys, highlight, links, SpanStyle(fontWeight = AndroidWeights.label),
+            allowedMentions, mentionProfiles, mentionUsernames, linkColor = mentionColors.link, channelLink = lookup)
+    }
+    val codes = remember(formatted) {
+        entryEmojiCodes(formatted)
+    }
+    val images = rememberEntryEmojiImages(codes, emoji)
     val iconSize = with(LocalDensity.current) { (if (fontSize == TextUnit.Unspecified) entryTextSize else fontSize).toDp() }
     val inline = images.toMap().mapValues { (code, image) ->
         InlineTextContent(Placeholder(1.3.em, 1.3.em, PlaceholderVerticalAlign.TextCenter)) {

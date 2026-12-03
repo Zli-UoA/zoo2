@@ -573,6 +573,8 @@
     "reload": "重新載入"
   },
   "offline": {
+    "syncing": "同步緊…",
+    "syncError": "同步唔到",
     "bannerTitle": "你而家離線",
     "bannerDescription": "顯示緊儲存咗嘅內容。連返線之前唔可以send訊息。",
     "cached": "顯示緊儲存咗嘅內容",

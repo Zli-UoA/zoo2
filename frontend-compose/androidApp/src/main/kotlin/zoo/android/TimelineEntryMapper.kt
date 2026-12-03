@@ -70,7 +70,7 @@ internal class TimelineEntryMapper(
                 account?.let { timelineAvatarUrl(base, it) }
             }
             TimelineReaction(value, label, rows.size.toString(), rows.any { it.text("user_id") == userId },
-                reactionImage, canToggle = timelineReactionCanToggle(value, selected = false, canReact = true, post = false))
+                reactionImage, canToggle = timelineReactionCanToggle(value, selected = rows.any { it.text("user_id") == userId }, canReact = true, post = false))
         }
         val fileRows = (attachments + metadata.array("attachments").rows()).distinctBy { it.text("id") }
         val attachmentMedia = if (allowPreview && !data.present("ciphertext")) fileRows.mapNotNull(::timelineAttachmentMedia)
@@ -99,7 +99,8 @@ internal class TimelineEntryMapper(
             } else publicUrl(base)?.host
             PostHeaderData(handle, listOf(dayLabel(createdAt).substringAfter('/'), time).filter { it.isNotBlank() }.joinToString(" "),
                 PostAudience.fromApi(data.text("visibility")), channelName, server,
-                remoteServer = remote, serverRgb = if (remote && server != null) instanceColors[server] else null)
+                remoteServer = remote, serverRgb = if (remote && server != null) instanceColors[server] else null,
+                authorEmojis = timelineActorEmojis(base, data.array("actor_emojis").rows()))
         } else null
         return TimelineItem(id, name, body, time,
             editable = (writable || isPost) && data.text("user_id") == userId && !data.flag("remote"),
@@ -132,7 +133,7 @@ internal class TimelineEntryMapper(
     private fun postAuthor(post: Row, name: String = post.text("display_name")): Row? =
         post.text("user_id").takeIf { it.isNotBlank() }?.let { id ->
             obj("id" to id, "display_name" to name, "user_name" to post.text("user_name"),
-                "remote" to post.flag("remote"), "avatar" to post["avatar"], "avatar_url" to post["avatar_url"])
+                "remote" to post.flag("remote"), "emojis" to post["actor_emojis"], "avatar" to post["avatar"], "avatar_url" to post["avatar_url"])
         }
 
     private fun displayEmoji(

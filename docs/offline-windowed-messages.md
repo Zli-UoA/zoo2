@@ -58,6 +58,7 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
 - **_interim_（RC 移行用・#2456 到着まで）**: `useMessageFeed` が、通常一覧（`parentId=null`,
   `MESSAGE_PAGE_SIZE`）の確定済み最新ページを IndexedDB へ控え直す。保存対象は元の messages
   コレクションの `base` にあり、`$hasPendingWrites` が偽の行だけ（未送信の投稿は除外）。
+  最初の確定ページは表示直後に保存を始め、同じ画面に続けて届く更新はまとめて保存する。
   オフライン・取得失敗・オンラインでの応答待ちのときに控えをすぐ表示し、この要求のネットワーク応答が
   届いたらライブの行（正常な 0 件を含む）へ切り替える。控えを出している間も `isInitialSyncLoading` は
   維持するので、既読境界と投稿先はネットワーク同期まで確定しない。控えと保存は同じキーなので、保存に成功したときだけ
@@ -107,8 +108,8 @@ Android も、メッセージを on-demand の subset snapshot で取る。以�
 `public/sw.js` を v2 に更新した。
 
 - install で `/`、`/index.html`、`/offline.html`、アイコンを precache する。manifest はキャッシュせず、`/offline.html` はオンラインで取得できたときだけ更新して失敗時は保存済みの案内を返す（`docs/pwa-and-push.md` の「起動時の配色」を参照）。
-- 通常のSPAルートへのナビゲーションでは、保存済みの app shell を即座に返し、ネットワークでの更新は裏で行う。
-  明示的な再読み込み（`no-cache` / `reload`）はネットワークを優先し、デプロイ後のチャンク取得エラーから復旧できるようにする。
+- 通常のSPAルートへのナビゲーションでは、ビルドのアセットがそろった app shell を即座に返し、ネットワークでの更新は裏で行う。
+  アセットの保存が途中のときや、明示的な再読み込み（`no-cache` / `reload`）では、配信中のHTMLを返してから裏でアセットを保存する。
   ライセンスなどの静的ファイルへの直接遷移もネットワークを優先する。
   保存済みの画面がなければネットワークから取得し、失敗時は `/offline.html` に戻す。
   更新したHTMLは、参照するentry assetsの保存が完了してから既存キャッシュへ反映する。
@@ -117,8 +118,9 @@ Android も、メッセージを on-demand の subset snapshot で取る。以�
 - `/assets/`、`/icons/`、`/emojibase-data/` は runtime cache（cache-first）。
 - 公開ユーザーアイコンは専用キャッシュに直近64件を保持し、5分ごとの再確認とSWからの更新通知で反映する。詳細は `docs/oidc-avatar.md`。
 - SWのHTTPキャッシュは静的資産と公開ユーザー画像を対象とし、チャットデータはOPFS、認証は既存のOIDCセッションを利用する。
-- 背景更新ではビルド時に生成する `pwa-assets.json` とHTMLのentryを照合し、遅延ロードする
-  JS・SQLite Worker・フォントも保存してから新しいHTMLを公開する。一部でも取得できなければ旧画面を維持する。
+- インストールと更新では、ビルド時に生成する `pwa-assets.json` とHTMLのentryを照合する。遅延ロードするJS・SQLite Worker・フォントまで保存できたHTMLを、次回の起動で先に返す。更新時に取得に失敗した場合は、保存済みの画面を保持する。
+- 現在の画面が配信中の entry と一致し、同じ CSP の Service Worker が制御中なら、通常のブラウザーの更新確認に任せる。
+  配信された entry や CSP が違う場合や更新が進行中の場合は、Service Worker の準備を待つ。
 - Service Worker更新で画面と保存済みentryが食い違う場合は、OPFSを開く前に新しい画面へ再読み込みする。
   同じentryの不一致による再読み込みはセッション内で1回に制限し、キャッシュの保存失敗が続いてもループさせない。
   静的HTMLはアプリ用の `/index.html` を更新しない。保存済み画面がある場合は、明示的な再読み込みでも全アセットを保存してからHTMLを更新する。
@@ -126,7 +128,8 @@ Android も、メッセージを on-demand の subset snapshot で取る。以�
   Service Worker の準備はユーザー確認と並行し、現在の文書と Service Worker の entry を照合してから
   OPFS を開く。データの画面と投稿フォームは、対象ユーザーのコレクションを準備してからマウントする。
 - キャッシュ名はビルドごとの entry hash を含む `zoo-shell-<build>`。install 時に index.html から
-  決定し、activate で古い `zoo-shell-*` / `zoo-offline-*` キャッシュを削除する。
+  決定する。新版が有効になったときに開いていたタブのために旧アセットを保持し、そのタブがなくなったことを次に確認したときに削除する。
+  Worker は現在の CSP のキャッシュと配信元から取得する。画面のチャンクを配信元から取得できないときは、同じURLのアセットをそのタブ用の旧キャッシュから取得できる。
   Service Worker は数十秒で停止され再起動すると global 変数を失うため、名前は変数に保持せず、
   install がキャッシュ内に書いたメタ情報から毎回選び直す。これにより停止後のオフライン再読み込みでも
   ビルド別キャッシュを見つけられる。

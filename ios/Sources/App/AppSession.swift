@@ -211,7 +211,7 @@ final class AppSession {
         let client = NativeChatClient(api: api, sync: sync)
         let journal = KeychainCallSessionJournal(account: SyncCache.connectionKey(api.settings) + ":" + user.id)
         let calls = CallStore(client: client, userID: user.id, sessionJournal: Self.isUITesting ? nil : journal)
-        let workspace = WorkspaceStore(client: client, user: user, calls: calls)
+        let workspace = WorkspaceStore(client: client, user: user, calls: calls, linkPreviewSync: sync)
         if !Self.isUITesting {
             do {
                 let files = try CryptoStoreFiles.ios(root: CryptoStoreFiles.defaultRoot(), server: api.settings.server, userID: user.id)

@@ -9,13 +9,14 @@ private struct ThreadScrollLayout: Equatable {
     let bottomInset: CGFloat
 }
 
-@MainActor
+@Observable @MainActor
 private final class MessageViewport {
-    var bounds = CGRect.zero
-    var frames: [String: CGRect] = [:]
-    var visibleIDs: Set<String> = []
-    var pendingRevision: Int?
-    var pendingAnchor: (id: String, point: UnitPoint)?
+    @ObservationIgnored var bounds = CGRect.zero
+    @ObservationIgnored var frames: [String: CGRect] = [:]
+    @ObservationIgnored var visibleIDs: Set<String> = []
+    var readableIDs: Set<String> = []
+    @ObservationIgnored var pendingRevision: Int?
+    @ObservationIgnored var pendingAnchor: (id: String, point: UnitPoint)?
 
     func anchor(in ids: [String], excluding parentID: String?) -> (id: String, point: UnitPoint)? {
         for id in ids where id != parentID && visibleIDs.contains(id) {
@@ -26,6 +27,12 @@ private final class MessageViewport {
         }
         return nil
     }
+}
+
+func isMessageContentVisible(size: CGSize, viewport: CGRect?) -> Bool {
+    guard let viewport, size.width > 0, size.height > 1, viewport.height > 1 else { return false }
+    let visible = CGRect(origin: .zero, size: size).intersection(viewport)
+    return !visible.isEmpty && visible.height >= min(size.height, viewport.height) - 1
 }
 
 private enum MessageTimelineItem: Identifiable {
@@ -48,6 +55,7 @@ struct MessageList: View {
     let workspace: WorkspaceStore
     let parentID: String?
     let isVisible: Bool
+    let noticesCovered: Bool
     let focusComposerOnAppear: Bool
     @Binding var composerFocused: Bool
     let openThread: (String) -> Void
@@ -68,6 +76,7 @@ struct MessageList: View {
     @State private var preservesFocusedPosition = false
     @State private var userScrolling = false
     @State private var viewport = MessageViewport()
+    @State private var noticeReader = ViewedNoticeReader()
     @State private var targetHighlight: MessageTargetHighlight?
     @State private var hasAppeared = false
 
@@ -83,7 +92,7 @@ struct MessageList: View {
     }
 
     private var scrollTarget: String? { isVisible ? store.focusedMessageID : nil }
-    private var canHighlightTarget: Bool { hasAppeared && isVisible && scenePhase == .active && store.active && !store.blocked }
+    private var isActiveViewport: Bool { hasAppeared && isVisible && scenePhase == .active && store.active && !store.blocked }
 
     private func positionFocusedMessage(_ id: String) {
         let followsLatest = store.followsFocusedMessageToLatest
@@ -97,7 +106,7 @@ struct MessageList: View {
     }
 
     private func startTargetHighlightIfVisible() {
-        guard canHighlightTarget, var highlight = targetHighlight, highlight.startedAt == nil else { return }
+        guard isActiveViewport, var highlight = targetHighlight, highlight.startedAt == nil else { return }
         highlight.startIfVisible(frame: viewport.frames[highlight.messageID], viewport: viewport.bounds)
         if highlight.startedAt != nil { targetHighlight = highlight }
     }
@@ -112,6 +121,18 @@ struct MessageList: View {
         guard isVisible, !userScrolling, parentID == nil, !store.showingCachedMessages, readStateLoaded, initialReadState != nil, positionedInitialMessages, store.focusedMessageID == nil, followingLatest, scenePhase == .active,
               selectedMessage == nil else { return nil }
         return messages.last(where: { $0.parent_id == nil })?.id
+    }
+
+    private var visibleNoticeIDs: Set<String> {
+        guard isActiveViewport, !noticesCovered, positionedInitialMessages, !userScrolling, !store.loading,
+              !store.showingCachedMessages, store.focusedMessageID == nil,
+              workspace.presentedSheet == nil, !workspace.calls.showingCall,
+              !workspace.showingFiles, !workspace.showingPhotos else { return [] }
+        let readable = viewport.readableIDs.filter { id in
+            guard let message = store.message(id: id) else { return false }
+            return store.hasReadableNotificationContent(message)
+        }
+        return workspace.inbox.unreadNoticeIDs(channelID: store.channel.id, visibleMessages: readable)
     }
 
     private func canOpenThread(for message: Message) -> Bool {
@@ -331,7 +352,7 @@ struct MessageList: View {
             do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
             if targetHighlight?.generation == highlight.generation { targetHighlight = nil }
         }
-        .onChange(of: canHighlightTarget) { _, allowed in
+        .onChange(of: isActiveViewport) { _, allowed in
             if !allowed { targetHighlight = nil }
             else { startTargetHighlightIfVisible() }
         }
@@ -415,6 +436,8 @@ struct MessageList: View {
             }
             readStateLoaded = true
         }
+        .onChange(of: visibleNoticeIDs, initial: true) { _, ids in noticeReader.display(ids, in: workspace.inbox) }
+        .onDisappear { noticeReader.display([], in: workspace.inbox) }
         .task(id: readID) {
             guard let candidate = readID else { return }
             // 初期位置決めやスクロールの途中を既読にせず、最新の投稿が見え続けた場合に確定する。
@@ -535,6 +558,13 @@ struct MessageList: View {
                             }
                         }
                 }
+                .onGeometryChange(for: Bool.self) { geometry in
+                    isMessageContentVisible(size: geometry.size, viewport: geometry.bounds(of: .scrollView(axis: .vertical)))
+                } action: { visible in
+                    if visible { viewport.readableIDs.insert(message.id) }
+                    else { viewport.readableIDs.remove(message.id) }
+                }
+                .onDisappear { viewport.readableIDs.remove(message.id) }
                 // スタンプの押下を本文の長押し判定から外し、メッセージ全体を暗くしない。
                 ReactionChips(store: store, workspace: workspace, message: message)
                 if parentID == nil {
@@ -604,6 +634,7 @@ private struct MessageNoticeView: View {
                         .frame(width: 320, alignment: .leading)
                         .presentationCompactAdaptation(.popover)
                 }
+                .preference(key: ConversationOverlayPresented.self, value: showingDetail)
             } else {
                 Label(notice, systemImage: symbol)
             }

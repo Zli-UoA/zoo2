@@ -573,6 +573,8 @@
     "reload": "Reload"
   },
   "offline": {
+    "syncing": "Syncing…",
+    "syncError": "Couldn't sync",
     "bannerTitle": "You're offline",
     "bannerDescription": "Showing saved content. Sending is disabled until you reconnect.",
     "cached": "Showing saved content",

@@ -1173,9 +1173,7 @@ export const EmojiFallback: Story = {
               emojis: [e],
               actor_emojis: [e],
               channel_id: "00000000-0000-4000-8000-000000000001",
-              reactions: [
-                { reaction: e.name, emoji: e, count: 2, selected: false, can_react: false },
-              ],
+              reactions: [{ reaction: e.name, emoji: e, count: 2, selected: false }],
             },
           ]);
         }),
@@ -1187,7 +1185,7 @@ export const EmojiFallback: Story = {
     const canvas = within(canvasElement);
     await waitFor(() => expect(canvas.getAllByText(":blobcat:").length).toBeGreaterThanOrEqual(2));
     await expect(canvas.queryByRole("img", { name: ":blobcat:" })).not.toBeInTheDocument();
-    await expect(canvas.getByRole("button", { name: ":blobcat: 2" })).toBeDisabled();
+    await expect(canvas.getByRole("button", { name: ":blobcat: 2" })).toBeEnabled();
   }),
 };
 

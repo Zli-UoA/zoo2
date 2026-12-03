@@ -234,8 +234,13 @@ export function MessagePane({
   const channelsQuery = useActiveChannels();
   const myMemberships = useMyChannelMemberships();
   const commandSuggestions = useChannelCommands(channelId, currentUserId);
-  const { isOnline } = useOfflineStatus();
-  const typing = useTyping(channelId, null, !readOnly && isMember && !!currentUserId);
+  const { isOnline, sessionSync, persistenceStatus } = useOfflineStatus();
+  const canWrite = isOnline && !sessionSync;
+  const syncStatus =
+    sessionSync && isOnline
+      ? t(sessionSync === "error" ? "offline.syncError" : "offline.syncing")
+      : undefined;
+  const typing = useTyping(channelId, null, !readOnly && canWrite && isMember && !!currentUserId);
   const { error, errorCause, setError, run, isPending: isWritePending } = useWriteRunner(channelId);
 
   const { threadRootId, openThread, closeThread } = useShell();
@@ -244,7 +249,7 @@ export function MessagePane({
   const threadTyping = useTyping(
     channelId,
     threadRootId,
-    !readOnly && isMember && !!currentUserId && !!threadRootId,
+    !readOnly && canWrite && isMember && !!currentUserId && !!threadRootId,
   );
   const [legacyThreadTarget, setLegacyThreadTarget] = useState<{ root: string; target: string }>();
   const threadMembership = useThreadMembership(currentUserId, threadRootId);
@@ -1107,6 +1112,14 @@ export function MessagePane({
               isWritePending={isWritePending}
               isLoading={messagesQuery.isLoading}
               isInitialSyncLoading={messagesQuery.isInitialSyncLoading}
+              isSyncing={
+                isOnline &&
+                persistenceStatus === "ready" &&
+                !sessionSync &&
+                !channelsQuery.isInitialSyncLoading &&
+                messagesQuery.isInitialSyncLoading &&
+                !messagesQuery.isSyncError
+              }
               isError={messagesQuery.isLoadingError || messagesQuery.isCrashed}
               isActive={isActive}
               currentUserId={readOnly ? null : currentUserId}
@@ -1123,7 +1136,7 @@ export function MessagePane({
               reactions={channelReactions.reactionGroups}
               attachments={attachmentsByMessage}
               kitchenCatalog={channelReactions.kitchenCatalog}
-              canReact={channelReactions.canReact}
+              canReact={!sessionSync && channelReactions.canReact}
               onReaction={channelReactions.handleReaction}
               onPickReaction={channelReactions.openReactionPicker}
               onOpenThread={openThread}
@@ -1168,7 +1181,7 @@ export function MessagePane({
                     readOnly ||
                     postingForbidden ||
                     sendBlocked ||
-                    !isOnline ||
+                    !canWrite ||
                     messagesQuery.isLoading
                   }
                   placeholder={
@@ -1180,9 +1193,7 @@ export function MessagePane({
                           ? t("e2ee.checking")
                           : sendBlocked
                             ? t("e2ee.deviceNotReady")
-                            : isOnline
-                              ? undefined
-                              : t("offline.composeDisabled")
+                            : (syncStatus ?? (isOnline ? undefined : t("offline.composeDisabled")))
                   }
                 />
               </>
@@ -1190,7 +1201,7 @@ export function MessagePane({
               <JoinToPostPrompt
                 onJoin={() => void handleJoin()}
                 joining={isJoining}
-                disabled={!currentUserId || !isOnline}
+                disabled={!currentUserId || !canWrite}
               />
             )}
           </div>
@@ -1240,7 +1251,9 @@ export function MessagePane({
               attachments={attachmentsByMessage}
               onUploadAttachment={uploadAttachment}
               kitchenCatalog={channelReactions.kitchenCatalog}
-              canReact={channelReactions.canReact && !threadIsArchived && !!threadRoot}
+              canReact={
+                !sessionSync && channelReactions.canReact && !threadIsArchived && !!threadRoot
+              }
               onReaction={channelReactions.handleReaction}
               onPickReaction={channelReactions.openReactionPicker}
               editingId={editingId}
@@ -1254,7 +1267,8 @@ export function MessagePane({
               onOpenThread={openThread}
               onForward={!treatAsEncrypted && currentUserId ? handleOpenForward : undefined}
               composeDisabledReason={
-                postingForbidden
+                syncStatus ??
+                (postingForbidden
                   ? t("channels.postingManagersOnly")
                   : downgraded
                     ? t("e2ee.downgraded")
@@ -1262,7 +1276,7 @@ export function MessagePane({
                       ? t("e2ee.checking")
                       : sendBlocked
                         ? t("e2ee.deviceNotReady")
-                        : undefined
+                        : undefined)
               }
               postingForbidden={postingForbidden}
               hasOlder={threadQuery.hasOlder}

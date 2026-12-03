@@ -69,6 +69,22 @@ pub(super) async fn local_user_in(
 ) -> Result<Value, AppError> {
     one(tx,"SELECT json_build_object('id',u.id,'user_name',u.user_name,'display_name',COALESCE(p.display_name,u.display_name),'summary',COALESCE(p.summary,''),'avatar_url',u.avatar_url)::text FROM users u LEFT JOIN apub_profiles p ON p.user_id=u.id WHERE u.id=$1 AND NOT u.is_bot",&[id]).await
 }
+pub(super) async fn add_name_emojis(
+    tx: &mut toasty::Transaction<'_>,
+    account: &mut Value,
+    include_summary: bool,
+) -> Result<(), AppError> {
+    let name = string(account, "display_name")?;
+    let text = if include_summary {
+        format!("{name}\n{}", string(account, "summary")?)
+    } else {
+        name.to_owned()
+    };
+    let emojis = emoji::workspace_name_emojis(tx, &text).await?;
+    account["emojis"] = json!(emojis);
+    Ok(())
+}
+
 async fn actor(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -76,7 +92,7 @@ async fn actor(
     Query(page): Query<Page>,
 ) -> Result<Response, AppError> {
     let base = base_url()?;
-    let user = local_user(&state, &id).await?;
+    let mut user = local_user(&state, &id).await?;
     if public_profile::prefers_html(&headers) {
         let mut url = public_profile::page_url(&base, &id);
         if let Some(before) = page.before.as_deref() {
@@ -94,6 +110,10 @@ async fn actor(
         )
             .into_response());
     }
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    add_name_emojis(&mut tx, &mut user, false).await?;
+    drop(tx);
     let key = keys(&state, &id).await?;
     let actor = actor_id(&id)?;
     let mut result = response(actor_value(&user, &key, &actor));
@@ -108,6 +128,16 @@ pub(super) fn actor_value(user: &Value, key: &Value, actor: &str) -> Value {
         .map(|(base, id)| public_profile::page_url(base, id))
         .unwrap_or_else(|| actor.to_owned());
     let mut value = json!({"@context":[CONTEXT,"https://w3id.org/security/v1",{"manuallyApprovesFollowers":"as:manuallyApprovesFollowers"}],"type":"Person","id":actor,"url":profile_url,"preferredUsername":user["user_name"],"name":user["display_name"],"summary":html_escape::encode_safe(user["summary"].as_str().unwrap_or("")).replace('\n', "<br>"),"inbox":format!("{actor}/inbox"),"outbox":format!("{actor}/outbox"),"followers":format!("{actor}/followers"),"following":format!("{actor}/following"),"manuallyApprovesFollowers":true,"publicKey":{"id":format!("{actor}#main-key"),"owner":actor,"publicKeyPem":key["public_key"]}});
+    if let Some(emojis) = user["emojis"]
+        .as_array()
+        .filter(|emojis| !emojis.is_empty())
+    {
+        value["@context"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"Emoji":"http://joinmastodon.org/ns#Emoji"}));
+        value["tag"] = json!(emojis.iter().map(emoji::as_tag).collect::<Vec<_>>());
+    }
     value["icon"] = match user["avatar_url"].as_str().filter(|url| !url.is_empty()) {
         Some(url) => json!({"type":"Image","url":url}),
         None => Value::Null,

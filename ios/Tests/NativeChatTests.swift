@@ -194,6 +194,32 @@ final class ConversationPerformanceTests: XCTestCase {
 @MainActor
 @Suite("会話履歴の更新と索引", .timeLimit(.minutes(1)))
 struct ConversationHistoryTests {
+    @Test("本文が空の投稿は、旧形式の添付が別途届いてから通知の既読対象にする")
+    func attachmentOnlyNoticeWaitsForAttachment() async throws {
+        let received = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
+        defer { received.continuation.finish(); release.continuation.finish() }
+        let harness = try ConversationHistoryHarness { request in
+            #expect(request.url?.path == "/api/shapes/attachments")
+            if request.url?.query?.contains("handle=") == true {
+                received.continuation.finish()
+                for await _ in release.stream {}
+                throw CancellationError()
+            }
+            let events = #"[{"key":"a","headers":{"operation":"insert"},"value":{"id":"a","message_id":"m","file_name":"写真","content_type":"image/png"}},{"headers":{"control":"up-to-date"}}]"#
+            return (200, ["electric-handle": "attachments", "electric-offset": "0_1"], Data(events.utf8))
+        }
+        defer { harness.close() }
+        var attachmentOnly = message("m")
+        attachmentOnly.content = ""
+        try await harness.start()
+        try await harness.receive([ConversationHistoryHarness.insert(attachmentOnly), ConversationHistoryHarness.ready])
+        #expect(!harness.store.hasReadableNotificationContent(attachmentOnly))
+        let loading = Task { await harness.store.runAttachments() }
+        defer { loading.cancel() }
+        for await _ in received.stream {}
+        #expect(harness.store.hasReadableNotificationContent(attachmentOnly))
+    }
+
     private func message(_ id: String, date: String = "2026-11-18T09:00:00Z", parent: String? = nil) -> Message {
         Message(id: id, user_id: "user", channel_id: ConversationHistoryHarness.channelID,
                 content: id, created_at: date, parent_id: parent)

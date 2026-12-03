@@ -255,6 +255,7 @@ internal sealed interface AndroidScreen {
         val accountLoadFailed: Boolean = false, val followBusy: Boolean = false,
         val loadOlder: Boolean = false, val loadingOlder: Boolean = false, val olderError: Boolean = false,
         val viewportError: Boolean = false,
+        val nameEmojis: Map<String, TimelineMedia> = emptyMap(),
     ) : AndroidScreen
     data class NewPost(val input: InputState, val recent: List<RecentPhoto>, val showPhotos: Boolean,
         val visibility: String? = null, val attached: List<RecentPhoto> = emptyList(), val federate: Boolean? = null, val quoting: TimelineItem? = null,
@@ -273,7 +274,7 @@ internal sealed interface AndroidUiAction {
     data class OpenNotification(val path: String) : AndroidUiAction
     data object RetryNotifications : AndroidUiAction
     data object LoadMoreNotifications : AndroidUiAction
-    data class ActOnEntry(val item: TimelineItem, val operation: EntryOperation, val value: String = "", val reactionImageId: String? = null, val quotedMedia: Boolean = false) : AndroidUiAction
+    data class ActOnEntry(val item: TimelineItem, val operation: EntryOperation, val value: String = "", val reactionImageId: String? = null, val quotedMedia: Boolean = false, val removeReaction: Boolean? = null) : AndroidUiAction
     data class RespondFollow(val actor: String, val activity: String, val accept: Boolean) : AndroidUiAction
     data class RetryFile(val id: String) : AndroidUiAction
     data class SetPhotoSensitive(val id: String, val sensitive: Boolean) : AndroidUiAction

@@ -8,6 +8,7 @@ import { storyChannels, storyUsers } from "../../../../.storybook/fixtures";
 import { reactionUserLabel } from "../../../lib/emoji/reactions";
 import { storyCommands, storyDeploymentCard } from "../../../../.storybook/app-fixtures";
 import { MessageDecryptionsProvider } from "../../../lib/e2ee/messageDecryption";
+import { OfflineContext } from "../../../lib/offline/offline-context";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadPaneStatus } from "./ThreadPaneStatus";
 import type { FeedMessage } from "./messageFormat";
@@ -304,6 +305,34 @@ export const Participating: Story = {
     await closeMembers();
   }),
 };
+export const VerifyingSession: Story = {
+  parameters: { a11y: { test: "error" } },
+  args: { replies, membership: "joined", onLeaveThread: fn() },
+  decorators: [
+    (Story) => (
+      <OfflineContext.Provider
+        value={{
+          isOnline: true,
+          sessionSync: "checking",
+          persistenceStatus: "ready",
+          persistenceError: null,
+          namespace: "storybook",
+          retryPersistence: fn(),
+          clearUserData: async () => {},
+        }}
+      >
+        <Story />
+      </OfflineContext.Provider>
+    ),
+  ],
+  play: playForImplementation(async ({ canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByRole("button", { name: "メンバー" }));
+    const dialog = await findMembersDialog();
+    await expect(within(dialog).getByRole("button", { name: "退出する" })).toBeDisabled();
+    await closeMembers();
+  }),
+};
+
 export const WithParticipants: Story = {
   parameters: { a11y: { test: "error" } },
   args: {

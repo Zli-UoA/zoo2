@@ -10,6 +10,7 @@ import {
 import { resolveConfig } from "./config";
 import { createCurrentUserStore, resolveCurrentUser, type CurrentUserState } from "./currentUser";
 import { OidcClient } from "./oidc/client";
+import { writeStoredSession } from "./oidc/stored-session";
 
 const DEV_CONFIG = resolveConfig({
   DEV: true,
@@ -328,6 +329,19 @@ describe("createCurrentUserStore", () => {
     });
   });
 
+  it("retries a 403 when there is no restored viewer", async () => {
+    const fetchMock = vi
+      .fn<FetchLike>()
+      .mockResolvedValueOnce(jsonResponse({}, 403))
+      .mockResolvedValueOnce(jsonResponse(userResponse("user-1")));
+    const store = createCurrentUserStore(OIDC_CONFIG, { fetch: fetchMock });
+    await store.ensureLoaded();
+    expect(store.getState().currentUserId).toBeNull();
+    await store.ensureLoaded();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(store.getState().currentUserId).toBe("user-1");
+  });
+
   it("does not retry after a 401 (AuthGate re-login owns that path)", async () => {
     setTokenProvider(() => "token-123");
     const fetchMock = vi.fn<FetchLike>(async () => jsonResponse({ error: "unauthorized" }, 401));
@@ -468,3 +482,95 @@ it("does not overwrite a new session when the old user refresh finishes last", a
   await oldRefresh;
   expect(store.getState()).toMatchObject({ currentUserId: "new-user", isAdmin: false });
 });
+
+function restoredSession() {
+  const values = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+    removeItem: (key: string) => {
+      values.delete(key);
+    },
+  };
+  const environment = {
+    origin: "https://app.example",
+    href: "https://app.example/channels",
+    assign: vi.fn(),
+    replaceUrl: vi.fn(),
+    now: Date.now,
+    storage,
+    fetch: vi.fn(),
+  };
+  const binding = {
+    issuer: OIDC_CONFIG.oidc!.issuer,
+    clientId: OIDC_CONFIG.oidc!.clientId,
+    redirectUri: "https://app.example/auth/callback",
+    scope: OIDC_CONFIG.oidc!.scope,
+    resource: null,
+  };
+  writeStoredSession(storage, JSON.stringify(binding), {
+    accessToken: "saved-access",
+    refreshToken: null,
+    idToken: null,
+    expiresAt: Date.now() + 60_000,
+    viewer: { apiBaseUrl: OIDC_CONFIG.apiBaseUrl, id: "cached-user" },
+  });
+  return new OidcClient({ ...binding, resource: undefined, environment });
+}
+
+it("serves the same session's cache through a failure and releases reads only after verification", async () => {
+  const session = restoredSession();
+  const fetchMock = vi
+    .fn<FetchLike>()
+    .mockResolvedValueOnce(jsonResponse({}, 503))
+    .mockResolvedValueOnce(jsonResponse(userResponse("cached-user", true)));
+  const store = createCurrentUserStore(OIDC_CONFIG, { session, fetch: fetchMock });
+  expect(store.getState()).toMatchObject({
+    currentUserId: "cached-user",
+    isRestored: true,
+    isLoading: true,
+    isAdmin: false,
+  });
+  const available = vi.fn();
+  const waitingRead = store.waitForStartupVerification()!.then(available);
+  await expect(store.waitForStartupVerification({ write: true })).rejects.toMatchObject({
+    name: "SessionVerificationError",
+    verificationFailed: false,
+  });
+  await store.ensureLoaded();
+  await expect(store.waitForStartupVerification({ write: true })).rejects.toMatchObject({
+    name: "SessionVerificationError",
+    verificationFailed: true,
+  });
+  expect(available).not.toHaveBeenCalled();
+  expect(store.getState()).toMatchObject({
+    currentUserId: "cached-user",
+    isRestored: true,
+    isLoading: false,
+    isAdmin: false,
+  });
+  await store.ensureLoaded();
+  await waitingRead;
+  expect(available).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(store.getState()).toMatchObject({ currentUserId: "cached-user", isAdmin: true });
+  expect(store.waitForStartupVerification()).toBeUndefined();
+  expect(session.getSavedViewer("https://another-api.example")).toBeNull();
+});
+
+it.each([200, 401, 403])(
+  "invalidates the restored cache when verification returns %i for a different or denied session",
+  async (status) => {
+    const session = restoredSession();
+    const fetchMock = vi.fn<FetchLike>(async () =>
+      jsonResponse(userResponse("another-user"), status),
+    );
+    const store = createCurrentUserStore(OIDC_CONFIG, { session, fetch: fetchMock });
+    expect(store.getState().currentUserId).toBe("cached-user");
+    await expect(store.waitForStartupVerification()).rejects.toMatchObject({ name: "AbortError" });
+    expect(store.getState().currentUserId).toBeNull();
+    expect(session.hasSession).toBe(false);
+  },
+);
