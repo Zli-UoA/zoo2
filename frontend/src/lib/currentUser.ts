@@ -1,7 +1,11 @@
 import { ApiError, createConfiguredApiClient, type FetchLike } from "./api/client";
 import type { UserResponse } from "./api/types";
 import { abortable } from "./abortable";
-import { getAuthSessionGeneration, subscribeAuthSessionEnded } from "./auth";
+import {
+  getAuthSessionGeneration,
+  SessionVerificationError,
+  subscribeAuthSessionEnded,
+} from "./auth";
 import type { AppConfig } from "./config";
 import type { UserRow } from "./electric/types";
 import { forgetOfflineUserId } from "./offline/identity";
@@ -196,8 +200,7 @@ export function createCurrentUserStore(
       const { signal, write } = request ?? {};
       syncAuthGeneration();
       if (!verification) return;
-      if (write)
-        return Promise.reject(new DOMException("The session is being verified.", "AbortError"));
+      if (write) return Promise.reject(new SessionVerificationError(state.error !== null));
       if (state.isLoading && !inflight) void store.ensureLoaded();
       return abortable(verification, signal).then((verified) => {
         if (!verified) throw new DOMException("The session could not be verified.", "AbortError");

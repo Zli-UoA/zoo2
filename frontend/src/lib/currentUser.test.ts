@@ -523,9 +523,14 @@ it("serves the same session's cache through a failure and releases reads only af
   const available = vi.fn();
   const waitingRead = store.waitForStartupVerification()!.then(available);
   await expect(store.waitForStartupVerification({ write: true })).rejects.toMatchObject({
-    name: "AbortError",
+    name: "SessionVerificationError",
+    verificationFailed: false,
   });
   await store.ensureLoaded();
+  await expect(store.waitForStartupVerification({ write: true })).rejects.toMatchObject({
+    name: "SessionVerificationError",
+    verificationFailed: true,
+  });
   expect(available).not.toHaveBeenCalled();
   expect(store.getState()).toMatchObject({
     currentUserId: "cached-user",

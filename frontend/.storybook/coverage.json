@@ -505,6 +505,7 @@
         "RootLoadError",
         "NotParticipating",
         "Participating",
+        "VerifyingSession",
         "LeftThread",
         "MembershipPending",
         "MembershipFailed",

@@ -1,3 +1,12 @@
+export class SessionVerificationError extends Error {
+  constructor(readonly verificationFailed: boolean) {
+    super(
+      verificationFailed ? "Session verification failed." : "Session verification is in progress.",
+    );
+    this.name = "SessionVerificationError";
+  }
+}
+
 export type TokenProvider = (request?: {
   signal?: AbortSignal;
   verifyViewer?: boolean;

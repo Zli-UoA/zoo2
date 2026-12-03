@@ -180,6 +180,9 @@ test("OIDC PKCE ログイン後に API と Shape が Bearer で通る", async ({
     await expect(pinnedChannel).toBeVisible();
     await expect(page.getByRole("status").filter({ hasText: "同期中" })).toBeVisible();
     await expect(page.getByPlaceholder("同期中…")).toBeDisabled();
+    await page.getByRole("button", { name: "ピン留めを解除", exact: true }).click();
+    await expect(page.locator("[data-sonner-toast]").filter({ hasText: "同期中…" })).toBeVisible();
+    await expect(pinnedChannel).toBeVisible();
     const posted = await page.request.post(`${apiBaseUrl}/api/messages`, {
       headers: { Authorization: bearer! },
       data: { channel_id: channelId, content: newMessage },

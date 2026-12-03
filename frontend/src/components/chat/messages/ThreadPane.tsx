@@ -16,6 +16,7 @@ import type { UploadedAttachment } from "../../../lib/api/attachments";
 import type { KitchenCatalog } from "../../../lib/emoji/kitchen";
 import type { AttachmentRow } from "../../../lib/electric/types";
 import { groupReactions, type ReactionGroup } from "../../../lib/emoji/reactions";
+import { useOfflineStatus } from "../../../lib/offline/offline-context";
 import { Button } from "../../ui/button";
 import type { ThreadParticipant } from "../../../hooks/useThreadMembership";
 import { PaneHeader } from "../../layout/PaneHeader";
@@ -243,6 +244,8 @@ export function ThreadPane({
   onClose,
 }: ThreadPaneProps) {
   const { t } = useTranslation();
+  const { sessionSync } = useOfflineStatus();
+  const membershipActionsDisabled = membershipPending || isOffline || !!sessionSync;
   // 狭幅（sm 未満）は absolute のオーバーレイ。ダイアログとして扱うのはこのときだけ。
   // 広幅の sm:static なサイドペインは従来どおりインラインのままにする。
   const isWidePane = useMediaQuery("(min-width: 640px)");
@@ -293,13 +296,13 @@ export function ThreadPane({
   const participantsAction: ThreadParticipantsAction | null =
     participantsStatus === "joined"
       ? onLeaveThread
-        ? { kind: "leave", onClick: onLeaveThread, disabled: membershipPending || isOffline }
+        ? { kind: "leave", onClick: onLeaveThread, disabled: membershipActionsDisabled }
         : null
       : participantsStatus === "notJoined" && joinThread && !(isArchived && postingForbidden)
         ? {
             kind: isArchived ? "reopenAndJoin" : "join",
             onClick: joinThread,
-            disabled: membershipPending || isOffline,
+            disabled: membershipActionsDisabled,
           }
         : null;
   const calendar = useLocalCalendar();
@@ -508,7 +511,7 @@ export function ThreadPane({
             <Button
               variant="outline"
               size="sm"
-              disabled={membershipPending || isOffline}
+              disabled={membershipActionsDisabled}
               onClick={onReopenThread}
             >
               {t("threads.reopen")}
@@ -680,7 +683,7 @@ export function ThreadPane({
               archived={!!isArchived}
               reason={postingForbidden ? composeDisabledReason : undefined}
               pending={membershipPending}
-              disabled={membership === undefined || isOffline}
+              disabled={membership === undefined || membershipActionsDisabled}
               onJoin={
                 joinThread
                   ? () => {
