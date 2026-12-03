@@ -4110,20 +4110,33 @@ it("switches an edit draft to read-only copyable mode when PATCH returns 403 whi
 });
 
 it("does not reload the active list after delete 409 if the session is invalidated during detail reload", async () => {
+  let releaseList!: () => void;
+  const pendingList = new Promise<void>((resolve) => {
+    releaseList = resolve;
+  });
   let releaseDetail!: () => void;
   const pendingDetail = new Promise<void>((resolve) => {
     releaseDetail = resolve;
   });
+  const calls = spyFetch();
+  const listFetchCalls = () =>
+    calls.filter((call) => call.method === "GET" && new URL(call.url).pathname.endsWith("/notes"));
+  const detailFetchCalls = () =>
+    calls.filter((call) => call.method === "GET" && call.url.endsWith("/notes/note-0"));
   let detailCalls = 0;
   let listCalls = 0;
   mockServer.use(
-    http.get("*/api/channels/:channelId/notes", () => {
+    http.get("*/api/channels/:channelId/notes", async () => {
       listCalls += 1;
+      if (listCalls === 2) {
+        await pendingList;
+        return new HttpResponse(null, { status: 403 });
+      }
       return envelope([summary(0)]);
     }),
     http.get("*/api/channels/:channelId/notes/:noteId", async () => {
       detailCalls += 1;
-      if (detailCalls === 2) await pendingDetail;
+      if (detailCalls === 3) await pendingDetail;
       return envelope(noteBody("note-0", "Body", { title: "Note 0" }));
     }),
     http.delete(
@@ -4132,30 +4145,51 @@ it("does not reload the active list after delete 409 if the session is invalidat
     ),
   );
 
-  const view = renderNotes();
+  const visibilityDesc = Object.getOwnPropertyDescriptor(document, "visibilityState");
   try {
+    renderNotes();
     await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
     await screen.findByText("Body");
+
+    // 親の canRead は true のまま、一覧再取得（後で 403 になる）を先に保留状態にしておく。
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => expect(listCalls).toBe(2));
+    await waitFor(() => expect(detailCalls).toBe(2));
+    await detailFetchCalls()[1]!.done;
+
+    // 削除 409 後の本文再取得を保留したまま、一覧 GET の 403 でセッションを失効させる。
     await userEvent.click(screen.getByRole("button", { name: "削除" }));
     await userEvent.click(
       within(screen.getByRole("alertdialog")).getByRole("button", { name: "削除" }),
     );
-    await waitFor(() => expect(detailCalls).toBe(2));
-    const listBeforeInvalidate = listCalls;
+    await waitFor(() => expect(detailCalls).toBe(3));
+    const staleDetail = detailFetchCalls()[2]!;
 
-    // 本文再取得の途中で閲覧権限を失う（セッション失効）。
-    view.rerender(
-      <LocaleProvider>
-        <div style={{ display: "flex", height: 700, width: 1024 }}>
-          <ChannelNotesScreen {...view.props} canRead={false} canWrite={false} />
-        </div>
-      </LocaleProvider>,
-    );
+    releaseList();
+    expect(
+      await screen.findByText(
+        "このチャンネルのノートを閲覧できません。権限が変わった可能性があります。",
+      ),
+    ).toBeVisible();
+    await waitFor(() => expect(staleDetail.signal?.aborted).toBe(true));
     releaseDetail();
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    expect(listCalls).toBe(listBeforeInvalidate);
+    await staleDetail.done;
+    await flushUpdates();
+    await flushUpdates();
+
+    expect(listFetchCalls()).toHaveLength(2);
+    expect(listCalls).toBe(2);
   } finally {
+    releaseList();
     releaseDetail();
+    if (visibilityDesc) {
+      Object.defineProperty(document, "visibilityState", visibilityDesc);
+    } else {
+      delete (document as unknown as { visibilityState?: string }).visibilityState;
+    }
   }
 });
 
