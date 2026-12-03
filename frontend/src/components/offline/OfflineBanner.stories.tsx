@@ -28,6 +28,10 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 export const Online: Story = {};
 export const Offline: Story = { parameters: { offline: { ...online, isOnline: false } } };
+export const Syncing: Story = { parameters: { offline: { ...online, sessionSync: "checking" } } };
+export const SyncError: Story = {
+  parameters: { offline: { ...online, sessionSync: "error", retrySession: fn() } },
+};
 export const PersistenceError: Story = {
   parameters: {
     offline: {

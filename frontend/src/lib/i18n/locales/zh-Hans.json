@@ -573,6 +573,8 @@
     "reload": "重新加载"
   },
   "offline": {
+    "syncing": "正在同步…",
+    "syncError": "同步失败",
     "bannerTitle": "你已离线",
     "bannerDescription": "正在显示已保存的内容。重新连接前无法发送消息。",
     "cached": "正在显示已保存的内容",

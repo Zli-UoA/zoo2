@@ -573,6 +573,8 @@
     "reload": "새로고침"
   },
   "offline": {
+    "syncing": "동기화 중…",
+    "syncError": "동기화하지 못했습니다",
     "bannerTitle": "오프라인입니다",
     "bannerDescription": "저장된 내용을 표시하고 있습니다. 연결이 복구될 때까지 보낼 수 없습니다.",
     "cached": "저장된 내용을 표시하고 있습니다",

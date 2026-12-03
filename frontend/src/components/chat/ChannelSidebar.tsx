@@ -78,7 +78,8 @@ export function ChannelSidebar({
     return counts;
   }, [membershipsQuery.data]);
   const leaveDates = useChannelLeaveDates(currentUserId, joinedChannelIds);
-  const channelsLoading = loading || membershipsQuery.isLoading || currentUserLoading;
+  const channelsLoading =
+    loading || membershipsQuery.isLoading || (currentUserLoading && !currentUserId);
   // 参加状態とピン留めがそろってから一覧を出し、ピン留めの後挿入で行が動くのを防ぐ。
   const sidebarLoading = channelsLoading || pins.loading;
   // 通信断 (isSyncError) は同期の補助表示に留め、保存済みの一覧は隠さない。

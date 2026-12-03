@@ -573,6 +573,8 @@
     "reload": "再読み込み"
   },
   "offline": {
+    "syncing": "同期中…",
+    "syncError": "同期できませんでした",
     "bannerTitle": "オフラインです",
     "bannerDescription": "保存済みの内容を表示しています。接続が戻るまで送信できません。",
     "cached": "保存済みの内容を表示しています",

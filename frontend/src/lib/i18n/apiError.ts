@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 
+import { SessionVerificationError } from "../auth";
 import { ApiError } from "../api/client";
 import { conversionBlockers } from "../api/encryptChannel";
 
@@ -38,6 +39,9 @@ function apiErrorCode(error: ApiError): string | null {
  * 置き換える。401 は認証層が再ログインへ導くが、文言自体はここで用意する。
  */
 export function localizeApiError(cause: unknown, t: TFunction): string {
+  if (cause instanceof SessionVerificationError) {
+    return t(cause.verificationFailed ? "offline.syncError" : "offline.syncing");
+  }
   if (cause instanceof ApiError) {
     if (isChannelNameConflict(cause)) {
       return t("channels.duplicateName");

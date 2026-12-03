@@ -1,15 +1,25 @@
 let registration: Promise<ServiceWorkerRegistration> | null = null;
+let currentEntryIsDeployed = false;
 
 const shellEntrySelector = 'script[type="module"][src*="/assets/index-"]';
 
-/** A cached document must not open its old SQLite Worker after an update purges its assets. */
-export async function reloadIfShellUpdated(): Promise<boolean> {
-  const entry = document.querySelector<HTMLScriptElement>(shellEntrySelector);
+const workingShellKey = "zoo.pwa.working-shell";
+
+function currentShell() {
+  const entry = document.querySelector<HTMLScriptElement>(shellEntrySelector)?.src;
   const controller = navigator.serviceWorker?.controller;
-  if (!entry || !controller) return false;
-  const latest = await new Promise<string | null>((resolve) => {
+  return entry && controller ? { entry, controller } : null;
+}
+
+interface CachedShell {
+  entry: string;
+  complete: boolean;
+}
+
+function readControllerEntry(controller: ServiceWorker): Promise<CachedShell | null> {
+  return new Promise<CachedShell | null>((resolve) => {
     const channel = new MessageChannel();
-    const finish = (value: string | null) => {
+    const finish = (value: CachedShell | null) => {
       clearTimeout(timer);
       channel.port1.close();
       channel.port2.close();
@@ -17,17 +27,59 @@ export async function reloadIfShellUpdated(): Promise<boolean> {
     };
     const timer = setTimeout(() => finish(null), 1_000);
     channel.port1.onmessage = (event) =>
-      finish(typeof event.data?.entry === "string" ? event.data.entry : null);
+      finish(
+        typeof event.data?.entry === "string"
+          ? { entry: event.data.entry, complete: event.data.complete === true }
+          : null,
+      );
     try {
       controller.postMessage({ type: "SHELL_ENTRY" }, [channel.port2]);
     } catch {
       finish(null);
     }
   });
-  if (!latest) return false;
+}
+
+export function currentShellKey(): string | null {
+  const shell = currentShell();
+  return shell ? JSON.stringify([shell.entry, shell.controller.scriptURL]) : null;
+}
+
+/** The cached build and controlling worker previously opened SQLite in this tab. */
+export async function canOpenCachedShell(): Promise<boolean> {
+  const shell = currentShell();
+  if (!shell) return false;
+  try {
+    if (sessionStorage.getItem(workingShellKey) !== currentShellKey()) return false;
+  } catch {
+    return false;
+  }
+  const cachedEntry = await readControllerEntry(shell.controller);
+  return (
+    cachedEntry?.complete === true &&
+    new URL(cachedEntry.entry, window.location.origin).href === shell.entry &&
+    navigator.serviceWorker.controller === shell.controller
+  );
+}
+
+export function rememberWorkingShell(key: string | null): void {
+  if (!key || key !== currentShellKey()) return;
+  try {
+    sessionStorage.setItem(workingShellKey, key);
+  } catch {
+    // Startup can use the normal update path when storage is disabled.
+  }
+}
+
+/** A cached document must not open its old SQLite Worker after an update purges its assets. */
+export async function reloadIfShellUpdated(): Promise<boolean> {
+  const shell = currentShell();
+  if (!shell) return false;
+  const latest = await readControllerEntry(shell.controller);
+  if (!latest || currentEntryIsDeployed) return false;
   const reloadKey = "zoo.pwa.shell-reload";
-  const target = new URL(latest, window.location.origin).href;
-  if (target === entry.src) {
+  const target = new URL(latest.entry, window.location.origin).href;
+  if (target === shell.entry) {
     try {
       sessionStorage.removeItem(reloadKey);
     } catch {
@@ -37,7 +89,7 @@ export async function reloadIfShellUpdated(): Promise<boolean> {
   }
   // A fresh network document may be newer than a cache that failed to update.
   // Allow one reload per mismatch; never loop if storage/quota failures persist.
-  const mismatch = JSON.stringify([entry.src, target]);
+  const mismatch = JSON.stringify([shell.entry, target]);
   try {
     if (sessionStorage.getItem(reloadKey) === mismatch) return false;
     sessionStorage.setItem(reloadKey, mismatch);
@@ -55,6 +107,7 @@ export function registerWorker(): Promise<ServiceWorkerRegistration> {
       const existing = await navigator.serviceWorker.getRegistration("/");
       const shellRequest = new AbortController();
       let response: Response;
+      const headerTimeout = setTimeout(() => shellRequest.abort(), 8_000);
       try {
         // Read the deployed shell directly; navigation may use the installed shell.
         response = await fetch("/", { cache: "no-store", signal: shellRequest.signal });
@@ -63,6 +116,8 @@ export function registerWorker(): Promise<ServiceWorkerRegistration> {
         // Offline startup must keep working with the installed shell and policy.
         if (existing) return existing;
         throw error;
+      } finally {
+        clearTimeout(headerTimeout);
       }
       const policy = response.headers.get("content-security-policy") ?? "";
       const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(policy));
@@ -75,11 +130,13 @@ export function registerWorker(): Promise<ServiceWorkerRegistration> {
         // worker. The browser's normal update checks can run independently.
         // A deployment mismatch still waits for the explicit update and the
         // entry reconciliation before SQLite opens.
+        // The document can already be current while its precache is still running.
+        currentEntryIsDeployed = await matchesDeployedEntry(response, shellRequest);
         if (
           navigator.serviceWorker.controller === existing.active &&
           !existing.installing &&
           !existing.waiting &&
-          (await matchesDeployedEntry(response, shellRequest))
+          currentEntryIsDeployed
         ) {
           return existing;
         }

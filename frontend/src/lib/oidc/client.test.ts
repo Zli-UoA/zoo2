@@ -1037,6 +1037,33 @@ describe("OidcClient.getAccessToken", () => {
     expect(url.searchParams.get("id_token_hint")).not.toBeNull();
   });
 
+  it("preserves the restored viewer when discovery fails before a refresh is sent", async () => {
+    const login = createHarness({
+      token: (_body, nonce) => ({
+        access_token: "access-1",
+        refresh_token: "refresh-1",
+        id_token: idToken({ nonce }),
+        expires_in: 10,
+      }),
+    });
+    await completeLogin(login);
+    login.client.saveViewer("https://api.example", "viewer");
+    const restored = createHarness({
+      storage: login.storage,
+      now: 1_011_000,
+      token: () => ({ access_token: "access-2", refresh_token: "refresh-2", expires_in: 300 }),
+    });
+    restored.fetchMock.mockResolvedValueOnce(jsonResponse({}, 503));
+    await expect(restored.client.getAccessToken()).rejects.toMatchObject({
+      code: "discovery_failed",
+    });
+    expect(restored.refreshCalls()).toHaveLength(0);
+    expect(restored.client.getSavedViewer("https://api.example")).toBe("viewer");
+    expect(restored.reauthorizeCalls).toEqual([]);
+    await expect(restored.client.getAccessToken()).resolves.toBe("access-2");
+    expect(restored.refreshCalls()).toHaveLength(1);
+  });
+
   it("drops the session when the refresh fails", async () => {
     const harness = createHarness({
       token: (body, nonce) => {

@@ -32,12 +32,16 @@ const mocks = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   online: true,
   ensureLoaded: vi.fn(async () => {}),
+  canOpenCachedShell: vi.fn(async () => false),
   prepare: vi.fn(async () => {}),
   reload: vi.fn(async () => false),
   open: vi.fn(async () => ({ persistence: {} })),
   remove: vi.fn(async () => {}),
 }));
 vi.mock("../../lib/pwa/worker-registration", () => ({
+  canOpenCachedShell: mocks.canOpenCachedShell,
+  currentShellKey: () => null,
+  rememberWorkingShell: () => {},
   prepareOfflineWorker: mocks.prepare,
   reloadIfShellUpdated: mocks.reload,
 }));
@@ -50,6 +54,7 @@ vi.mock("../../lib/currentUser", () => ({
       return () => mocks.listeners.delete(listener);
     },
     ensureLoaded: mocks.ensureLoaded,
+    canRestoreLegacyCache: () => true,
   }),
 }));
 vi.mock("../../lib/electric/collections", () => ({ getCollections: () => ({}) }));
@@ -73,6 +78,8 @@ beforeEach(() => {
   mocks.open.mockResolvedValue({ persistence: {} });
   mocks.remove.mockReset();
   mocks.remove.mockResolvedValue(undefined);
+  mocks.canOpenCachedShell.mockReset();
+  mocks.canOpenCachedShell.mockResolvedValue(false);
   mocks.prepare.mockReset();
   mocks.prepare.mockResolvedValue(undefined);
   mocks.reload.mockReset();
@@ -303,6 +310,7 @@ it("shows static chrome during the Service Worker update and SQLite open", async
     </OfflineProvider>,
   );
   expect(screen.getByRole("navigation", { name: "Startup navigation" })).toBeVisible();
+  await act(async () => {});
   expect(mocks.prepare).toHaveBeenCalledTimes(1);
   expect(mocks.open).not.toHaveBeenCalled();
   await act(async () => complete());
@@ -421,3 +429,36 @@ it.each([false, true])(
     expect(localStorage.getItem("zoo.offline.pendingDelete")).toBe(fails ? "user-user-a" : null);
   },
 );
+
+it("opens restored data before either startup request completes and reuses the view after confirmation", async () => {
+  mocks.canOpenCachedShell.mockResolvedValue(true);
+  mocks.prepare.mockImplementation(() => new Promise(() => {}));
+  mocks.ensureLoaded.mockImplementation(() => new Promise(() => {}));
+  mocks.state = { ...mocks.state, currentUserId: "same-user", isRestored: true };
+  function CachedView() {
+    const { sessionSync } = useOfflineStatus();
+    return (
+      <>
+        <input aria-label="Draft" />
+        <p>{sessionSync ?? "Verified"}</p>
+      </>
+    );
+  }
+  const config = { devUserId: null, oidc: {} } as AppConfig;
+  render(
+    <OfflineProvider config={config} collectionFactory={null}>
+      <CachedView />
+    </OfflineProvider>,
+  );
+  const draft = await screen.findByRole("textbox", { name: "Draft" });
+  expect(screen.getByText("checking")).toBeVisible();
+  expect(mocks.open).toHaveBeenCalledWith("user-same-user");
+
+  await act(async () => {
+    mocks.state = { ...mocks.state, isLoading: false, isRestored: false };
+    for (const listener of mocks.listeners) listener();
+  });
+  expect(screen.getByText("Verified")).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "Draft" })).toBe(draft);
+  expect(mocks.open).toHaveBeenCalledOnce();
+});

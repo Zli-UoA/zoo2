@@ -1,4 +1,17 @@
-export type TokenProvider = () => Promise<string | null> | string | null;
+export class SessionVerificationError extends Error {
+  constructor(readonly verificationFailed: boolean) {
+    super(
+      verificationFailed ? "Session verification failed." : "Session verification is in progress.",
+    );
+    this.name = "SessionVerificationError";
+  }
+}
+
+export type TokenProvider = (request?: {
+  signal?: AbortSignal;
+  verifyViewer?: boolean;
+  write?: boolean;
+}) => Promise<string | null> | string | null;
 
 /** 401 を受けたときの再ログイン導線。OIDC 有効時のみ AuthGate が登録する。 */
 export type UnauthorizedHandler = () => void;
@@ -105,8 +118,8 @@ export function resetTokenProvider(): void {
   tokenProvider = () => null;
 }
 
-export async function getToken(): Promise<string | null> {
-  return await tokenProvider();
+export async function getToken(request?: Parameters<TokenProvider>[0]): Promise<string | null> {
+  return await tokenProvider(request);
 }
 
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {

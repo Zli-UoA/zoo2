@@ -364,6 +364,25 @@ describe("createApiClient", () => {
     expect(handler).toHaveBeenCalledTimes(1);
   });
 
+  it("waits for session verification for the read-only forward lookup POST", async () => {
+    let release!: (token: string) => void;
+    const verification = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    const token = vi.fn((request?: { write?: boolean }) => {
+      if (request?.write) throw new Error("Writing requires verification");
+      return verification;
+    });
+    const fetchMock = vi.fn<FetchLike>(async () => jsonResponse({ data: {}, txid: null }));
+    const client = createApiClient({ getToken: token, fetch: fetchMock });
+    const lookup = client.post("/api/messages/forwards/resolve", { ids: ["m1"] });
+    await expect(client.post("/api/messages", {})).rejects.toThrow("Writing requires verification");
+    expect(fetchMock).not.toHaveBeenCalled();
+    release("verified-token");
+    await lookup;
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
   it("aborts without invoking fetch when auth session, tokenProvider, or signal changes while waiting for token", async () => {
     for (const mode of ["logout", "provider", "signal"] as const) {
       let resolveToken!: (token: string | null) => void;
