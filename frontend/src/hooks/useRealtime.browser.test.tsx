@@ -51,6 +51,8 @@ function stubCollection() {
   };
 }
 
+const messageCollection = stubCollection();
+
 vi.mock("@tanstack/react-db", async (original) => ({
   ...(await original<typeof import("@tanstack/react-db")>()),
   useLiveInfiniteQuery: () => state.query,
@@ -59,7 +61,7 @@ vi.mock("@tanstack/react-db", async (original) => ({
 
 vi.mock("../lib/electric/collections-context", () => ({
   useCollections: () => ({
-    messages: () => stubCollection(),
+    messages: () => messageCollection,
     users: {},
     channels: {},
     channelUsers: {},
@@ -423,6 +425,37 @@ describe("useMessageFeed", () => {
         timeout: 3_000,
       });
       expect(harness.result.current.write.isPending).toBe(false);
+    });
+  });
+
+  it("同期前に控えを保存しても、同期で表示した新着はすぐ保存する", async () => {
+    const old = makeRow("old", "保存済みの本文");
+    const fresh = makeRow("fresh", "同期で届いた本文");
+    await withFeedEntry([old], async () => {
+      state.query = {
+        ...state.query,
+        data: [old],
+        isLoading: false,
+        isReady: true,
+      };
+      const feed = renderHook(() => useMessageFeed(channel));
+      await waitFor(() => expect(state.saveCalls).toEqual([{ channelId: channel, ids: ["old"] }]), {
+        timeout: 3_000,
+      });
+
+      await act(async () => {
+        state.query = { ...state.query, data: [fresh, old] };
+        state.listSynced = true;
+        feed.rerender();
+      });
+      expect(feed.result.current.data?.at(-1)?.id).toBe(fresh.id);
+      feed.unmount();
+
+      await waitFor(async () =>
+        expect((await loadFeedCache<{ id: string }>(namespace, channel))?.rows.at(-1)?.id).toBe(
+          fresh.id,
+        ),
+      );
     });
   });
 

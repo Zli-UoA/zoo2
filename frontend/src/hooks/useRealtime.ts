@@ -181,16 +181,16 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
 
   // 最初の確定ページは、表示直後に会話を離れても残るようにその場で保存する。
   // 同じ表示中に続けて届く更新は、これまでどおりまとめて保存する。
-  const savedCollection = useRef<typeof messageCollection | null>(null);
+  const syncedSavedCollection = useRef<typeof messageCollection | null>(null);
   useEffect(() => {
     if (!isListDemand || !isOnline || !liveReady || isWritePending) return;
     const save = () => {
       const confirmed = confirmedRows(live, messageCollection);
       if (confirmed.length === 0) return;
-      savedCollection.current = messageCollection;
+      if (demandSynced) syncedSavedCollection.current = messageCollection;
       void saveFeedCache(namespace, channelId, confirmed, MESSAGE_PAGE_SIZE);
     };
-    if (demandSynced && savedCollection.current !== messageCollection) {
+    if (demandSynced && syncedSavedCollection.current !== messageCollection) {
       save();
       return;
     }
