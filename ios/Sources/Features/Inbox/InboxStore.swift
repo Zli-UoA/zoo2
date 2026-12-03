@@ -7,6 +7,12 @@ final class InboxStore {
     private let userID: String
     private(set) var entries: [InboxEntry] = []
     private(set) var unreadCount = 0
+    private var unreadByMessage: [String: [String: Set<String>]] = [:]
+    private var hasFederationCount = false
+    private var hasChannelSnapshot = false
+    var iconBadgeCount: Int? {
+        hasChannelSnapshot && hasFederationCount ? unreadCount : nil
+    }
     private(set) var hasMore = false
     private(set) var loadingMore = false
     private var waitingForChannel = true
@@ -125,6 +131,7 @@ final class InboxStore {
         channelRevision += 1
         let visible = rows?.filter { $0.user_id == userID } ?? []
         waitingForChannel = rows == nil
+        hasChannelSnapshot = rows != nil
         channelError = nil
         guard visible != channelRows else { return }
         channelRows = visible
@@ -133,7 +140,7 @@ final class InboxStore {
     }
 
     func revokeChannel(_ id: String) {
-        receiveChannel(channelRows.filter { $0.channel_id != id })
+        receiveChannel(hasChannelSnapshot ? channelRows.filter { $0.channel_id != id } : nil)
     }
 
     private func refreshFederation(reconcileReads: Bool = true) async {
@@ -312,6 +319,7 @@ final class InboxStore {
         }
         headIDs = head
         federationUnread = page.unread_count
+        hasFederationCount = true
         countRevision = UUID()
         readRevision += 1
     }
@@ -342,13 +350,26 @@ final class InboxStore {
                              more: nextCursor != nil, acknowledged: readChannelIDs, server: client.serverURL)
         entries = feed.entries
         unreadCount = feed.unreadCount
+        unreadByMessage = feed.unreadByMessage
         hasMore = nextCursor != nil
+    }
+
+    func unreadNoticeIDs(channelID: String, visibleMessages: Set<String>) -> Set<String> {
+        guard !markingAll, let messages = unreadByMessage[channelID] else { return [] }
+        return visibleMessages.reduce(into: Set<String>()) { ids, message in
+            if let unread = messages[message] { ids.formUnion(unread) }
+        }
     }
 
     func markRead(_ entry: InboxEntry) async {
         guard active, !markingAll, let current = entries.first(where: { $0.id == entry.id }) else { return }
         // 表示された時点の集合だけを対象にし、画面外で同じ投稿に追加された反応を巻き込まない。
-        let ids = Set(entry.unreadIDs).intersection(current.unreadIDs).subtracting(pendingReads)
+        await markRead(ids: Set(entry.unreadIDs).intersection(current.unreadIDs))
+    }
+
+    func markRead(ids requested: Set<String>) async {
+        guard active, !markingAll else { return }
+        let ids = requested.subtracting(pendingReads)
         guard !ids.isEmpty else { return }
         pendingReads.formUnion(ids)
         defer { pendingReads.subtract(ids) }
@@ -493,6 +514,7 @@ final class InboxStore {
         readReconciliationError = nil
         federationRows = []
         federationUnread = 0
+        hasFederationCount = active
         nextCursor = nil
         loadedOlder = false
         headIDs = []

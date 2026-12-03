@@ -9,13 +9,13 @@ private struct ThreadScrollLayout: Equatable {
     let bottomInset: CGFloat
 }
 
-@MainActor
+@Observable @MainActor
 private final class MessageViewport {
-    var bounds = CGRect.zero
-    var frames: [String: CGRect] = [:]
+    @ObservationIgnored var bounds = CGRect.zero
+    @ObservationIgnored var frames: [String: CGRect] = [:]
     var visibleIDs: Set<String> = []
-    var pendingRevision: Int?
-    var pendingAnchor: (id: String, point: UnitPoint)?
+    @ObservationIgnored var pendingRevision: Int?
+    @ObservationIgnored var pendingAnchor: (id: String, point: UnitPoint)?
 
     func anchor(in ids: [String], excluding parentID: String?) -> (id: String, point: UnitPoint)? {
         for id in ids where id != parentID && visibleIDs.contains(id) {
@@ -48,6 +48,7 @@ struct MessageList: View {
     let workspace: WorkspaceStore
     let parentID: String?
     let isVisible: Bool
+    let noticesCovered: Bool
     let focusComposerOnAppear: Bool
     @Binding var composerFocused: Bool
     let openThread: (String) -> Void
@@ -83,7 +84,7 @@ struct MessageList: View {
     }
 
     private var scrollTarget: String? { isVisible ? store.focusedMessageID : nil }
-    private var canHighlightTarget: Bool { hasAppeared && isVisible && scenePhase == .active && store.active && !store.blocked }
+    private var isActiveViewport: Bool { hasAppeared && isVisible && scenePhase == .active && store.active && !store.blocked }
 
     private func positionFocusedMessage(_ id: String) {
         let followsLatest = store.followsFocusedMessageToLatest
@@ -97,7 +98,7 @@ struct MessageList: View {
     }
 
     private func startTargetHighlightIfVisible() {
-        guard canHighlightTarget, var highlight = targetHighlight, highlight.startedAt == nil else { return }
+        guard isActiveViewport, var highlight = targetHighlight, highlight.startedAt == nil else { return }
         highlight.startIfVisible(frame: viewport.frames[highlight.messageID], viewport: viewport.bounds)
         if highlight.startedAt != nil { targetHighlight = highlight }
     }
@@ -112,6 +113,18 @@ struct MessageList: View {
         guard isVisible, !userScrolling, parentID == nil, !store.showingCachedMessages, readStateLoaded, initialReadState != nil, positionedInitialMessages, store.focusedMessageID == nil, followingLatest, scenePhase == .active,
               selectedMessage == nil else { return nil }
         return messages.last(where: { $0.parent_id == nil })?.id
+    }
+
+    private var visibleNoticeIDs: Set<String> {
+        guard isActiveViewport, !noticesCovered, positionedInitialMessages, !userScrolling, !store.loading,
+              !store.showingCachedMessages, store.focusedMessageID == nil,
+              workspace.presentedSheet == nil, !workspace.calls.showingCall,
+              !workspace.showingFiles, !workspace.showingPhotos else { return [] }
+        let readable = viewport.visibleIDs.filter { id in
+            guard let message = store.message(id: id) else { return false }
+            return message.hasReadableNotificationContent
+        }
+        return workspace.inbox.unreadNoticeIDs(channelID: store.channel.id, visibleMessages: readable)
     }
 
     private func canOpenThread(for message: Message) -> Bool {
@@ -331,7 +344,7 @@ struct MessageList: View {
             do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
             if targetHighlight?.generation == highlight.generation { targetHighlight = nil }
         }
-        .onChange(of: canHighlightTarget) { _, allowed in
+        .onChange(of: isActiveViewport) { _, allowed in
             if !allowed { targetHighlight = nil }
             else { startTargetHighlightIfVisible() }
         }
@@ -414,6 +427,14 @@ struct MessageList: View {
                 if case ZooError.expiredSession = error { workspace.report(error) }
             }
             readStateLoaded = true
+        }
+        .task(id: visibleNoticeIDs) {
+            let ids = visibleNoticeIDs
+            guard !ids.isEmpty else { return }
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            guard ids == visibleNoticeIDs else { return }
+            // 表示を確認した後の書き込みは、スクロールや画面遷移で中断しない。
+            Task { await workspace.inbox.markRead(ids: ids) }
         }
         .task(id: readID) {
             guard let candidate = readID else { return }
@@ -604,6 +625,7 @@ private struct MessageNoticeView: View {
                         .frame(width: 320, alignment: .leading)
                         .presentationCompactAdaptation(.popover)
                 }
+                .preference(key: ConversationOverlayPresented.self, value: showingDetail)
             } else {
                 Label(notice, systemImage: symbol)
             }

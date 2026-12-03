@@ -171,6 +171,7 @@ struct AttachmentSaveModifier: ViewModifier {
             .alert(state.notice?.title ?? "", isPresented: Binding(get: { state.notice != nil && !state.presentsFileExport }, set: { if !$0 { state.notice = nil } })) {
                 Button("閉じる", role: .cancel) { state.notice = nil }
             } message: { Text(state.notice?.message ?? "") }
+            .preference(key: ConversationOverlayPresented.self, value: state.presentsFileExport || state.notice != nil)
     }
 }
 

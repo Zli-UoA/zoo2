@@ -124,6 +124,7 @@ struct ComposerView: View {
             }
         }
         .onChange(of: draft.wrappedValue) { _, _ in mfmSelectedIndex = 0; dismissedMfmText = nil }
+        .preference(key: ConversationOverlayPresented.self, value: showingEmoji)
         .onChange(of: selectedRange.map { draft.wrappedValue[..<$0.lowerBound].utf16.count }) { _, _ in
             mfmSelectedIndex = 0; dismissedMfmText = nil
         }

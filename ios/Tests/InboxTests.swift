@@ -6,6 +6,84 @@ import Testing
 @MainActor
 @Suite("アプリ内通知", .timeLimit(.minutes(1)))
 struct InboxTests {
+    @Test("会話で表示した投稿の通知だけをまとめて既読にし、保存失敗時は件数を保つ")
+    func viewedMessagesUpdateBadges() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let writes = Mutex([Set<String>]())
+        let shapeRequests = Mutex(0)
+        harness.stub { request in
+            switch request.url?.path {
+            case "/api/shapes/notifications":
+                if shapeRequests.withLock({ $0 += 1; return $0 }) == 1 { return (503, [:], Data()) }
+                let rows = [("n1", "c", "m1"), ("n2", "c", "m2"), ("n3", "c", "offscreen"), ("n4", "other", "m1")]
+                let events: [[String: Any]] = rows.map { id, channel, message in
+                    ["key": id, "headers": ["operation": "insert"],
+                     "value": ["id": id, "user_id": "u", "actor_id": "a", "channel_id": channel, "message_id": message,
+                               "notification_type": "mention", "created_at": "2026-11-18T10:00:00Z", "is_read": false]]
+                }
+                return (200, ["electric-handle": "notices", "electric-offset": "1_0", "electric-up-to-date": "true"],
+                        try JSONSerialization.data(withJSONObject: events))
+            case "/api/notifications/read":
+                let body = try JSONDecoder().decode([String: [String]].self, from: StubProtocol.body(request))
+                let count = writes.withLock { $0.append(Set(body["ids"] ?? [])); return $0.count }
+                return (count == 1 ? 500 : 200, [:], Data("{}".utf8))
+            default:
+                #expect(request.url?.path == "/api/activitypub/notifications")
+                return (200, [:], Data(#"{"items":[],"unread_count":1,"next_cursor":null}"#.utf8))
+            }
+        }
+        let inbox = InboxStore(client: harness.client, userID: "u")
+        defer { inbox.shutdown() }
+        await inbox.refresh()
+        inbox.revokeChannel("revoked")
+        #expect(inbox.iconBadgeCount == nil)
+        await inbox.refresh()
+        #expect(inbox.iconBadgeCount == 5)
+        let visible: Set<String> = ["m1", "m2"]
+        let selected = inbox.unreadNoticeIDs(channelID: "c", visibleMessages: visible)
+        #expect(selected == ["n1", "n2"])
+        await inbox.markRead(ids: selected)
+        #expect(inbox.unreadCount == 5 && inbox.iconBadgeCount == 5)
+        await inbox.markRead(ids: selected)
+        #expect(inbox.unreadCount == 3 && inbox.iconBadgeCount == 3)
+        await inbox.markRead(ids: inbox.unreadNoticeIDs(channelID: "c", visibleMessages: visible))
+        #expect(writes.withLock { $0 } == [selected, selected])
+    }
+
+    @Test("端末へのバッジ反映中に件数が変わったら、最後の件数を反映する")
+    func latestIconBadgeWins() async {
+        let started = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
+        var counts: [Int] = []
+        let controller = NotificationController(transport: HTTPTransport(), receiptStore: PreviewPushReceiptStore(),
+                                                previewKeys: InMemoryNotificationPreviewKeys(), voipStore: PreviewPushReceiptStore()) { count in
+            if counts.isEmpty {
+                started.continuation.finish()
+                for await _ in release.stream {}
+            }
+            counts.append(count)
+        }
+        let writing = controller.setIconBadge(3)
+        for await _ in started.stream {}
+        controller.setIconBadge(2)
+        controller.setIconBadge(0)
+        release.continuation.finish()
+        await writing.value
+        #expect(counts == [3, 0])
+    }
+
+    @Test("暗号化した投稿は本文か添付を表示できた時点で通知を既読にできる")
+    func encryptedMessageNeedsReadableContent() {
+        var message = Message(id: "m", user_id: "u", channel_id: "c", content: "", created_at: "",
+                              ciphertext: CiphertextText("{}"))
+        #expect(!message.hasReadableNotificationContent)
+        message.content = "復号した本文"
+        #expect(message.hasReadableNotificationContent)
+        message.content = ""
+        message.display_data = MessageDisplayData(attachments: [MessageAttachment(id: "a", file_name: "写真", content_type: "image/png")])
+        #expect(message.hasReadableNotificationContent)
+    }
+
     @Test("更新中に予約した次ページは更新元のキャンセル後も取得する")
     func pendingPageSurvivesRefreshCancellation() async throws {
         let harness = try ChatHarness()
@@ -357,6 +435,8 @@ struct InboxTests {
         let group = try #require(feed.entries.first)
         #expect(group.actorIDs == ["alice", "bob"])
         #expect(Set(group.unreadIDs) == ["first", "next", "f"])
+        #expect(feed.unreadByMessage["c"]?["m"] == ["first", "next", "f"])
+        #expect(feed.unreadByMessage["c"]?["other"] == ["old"])
         #expect(feed.unreadCount == 4)
     }
 

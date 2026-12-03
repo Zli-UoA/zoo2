@@ -1,6 +1,13 @@
 import CoreText
 import SwiftUI
 
+struct ConversationOverlayPresented: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 struct ConversationView: View {
     @Bindable var store: ConversationStore
     let workspace: WorkspaceStore
@@ -10,6 +17,7 @@ struct ConversationView: View {
     @State private var threadDidAppear = false
     @State private var navigationContentWidth: CGFloat?
     @State private var callButtonWidth = AppDesign.minimumControlSize
+    @State private var overlayPresented = false
 
     private var parentID: String? {
         if case .thread(_, let parent, _) = route { return parent }
@@ -70,6 +78,7 @@ struct ConversationView: View {
                     }.padding(12).background(.orange.opacity(0.12))
                 }
                 MessageList(store: store, workspace: workspace, parentID: parentID, isVisible: isVisible,
+                            noticesCovered: overlayPresented,
                             focusComposerOnAppear: focusComposerOnAppear,
                             composerFocused: $composerFocused) { id in
                     if parentID == nil {
@@ -160,6 +169,7 @@ struct ConversationView: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ComposerView(store: store, workspace: workspace, parentID: parentID, focused: $composerFocused)
         }
+        .onPreferenceChange(ConversationOverlayPresented.self) { overlayPresented = $0 }
         .background {
             if focusComposerOnAppear {
                 ThreadAppearanceObserver {
