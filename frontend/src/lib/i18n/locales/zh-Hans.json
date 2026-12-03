@@ -2150,6 +2150,7 @@
     "reorderSaved": "已保存笔记顺序。",
     "reorderConflict": "其他参与者更改了顺序。已显示最新顺序。请重新排序并保存。",
     "reorderLoadError": "无法加载用于排序的笔记。",
+    "reorderSaveFailed": "无法保存笔记顺序，请重试。",
     "reorderNeedTwo": "至少需要两条笔记才能排序。",
     "validation": {
       "titleRequired": "请输入标题。",

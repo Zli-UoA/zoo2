@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
@@ -41,6 +42,8 @@ const state = vi.hoisted(() => ({
   },
   access: {} as Record<string, unknown>,
   notesRenders: [] as string[],
+  messagePaneMounts: 0,
+  messagePaneUnmounts: 0,
   linkReveal: null as ((request: { channelId: string }) => void) | null,
 }));
 
@@ -74,11 +77,19 @@ vi.mock("./messages/messageLink", () => ({
   },
 }));
 vi.mock("./messages/MessagePane", () => ({
-  MessagePane: ({ channelId, isActive }: { channelId: string; isActive?: boolean }) => (
-    <p>
-      messages:{channelId}:{String(isActive)}
-    </p>
-  ),
+  MessagePane: ({ channelId, isActive }: { channelId: string; isActive?: boolean }) => {
+    useEffect(() => {
+      state.messagePaneMounts += 1;
+      return () => {
+        state.messagePaneUnmounts += 1;
+      };
+    }, []);
+    return (
+      <p>
+        messages:{channelId}:{String(isActive)}
+      </p>
+    );
+  },
 }));
 vi.mock("./notes/ChannelNotesScreen", () => ({
   ChannelNotesScreen: (props: {
@@ -118,6 +129,8 @@ beforeEach(() => {
   state.query.isCrashed = false;
   state.access = access();
   state.notesRenders = [];
+  state.messagePaneMounts = 0;
+  state.messagePaneUnmounts = 0;
   state.linkReveal = null;
 });
 
@@ -375,4 +388,31 @@ it("shows the load error even while initial sync is still pending", () => {
   const { container } = render(<ChannelScreen channelId="missing" />);
   expect(screen.getByText("channels.loadError")).toBeTruthy();
   expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
+});
+
+it("keeps MessagePane mounted when notes availability toggles on the same channel", () => {
+  state.query.data = [channel({ id: "cached", encrypted: false })];
+  state.query.isInitialSyncLoading = false;
+  const { rerender } = render(<ChannelScreen channelId="cached" />);
+
+  expect(screen.getByRole("tablist")).toBeTruthy();
+  expect(screen.getByRole("tabpanel")).toBeTruthy();
+  expect(state.messagePaneMounts).toBe(1);
+  expect(state.messagePaneUnmounts).toBe(0);
+
+  // 同じチャンネルで暗号化が有効になりノートが利用不可になっても MessagePane を再マウントしない。
+  state.query.data = [channel({ id: "cached", encrypted: true })];
+  rerender(<ChannelScreen channelId="cached" />);
+  expect(screen.queryByRole("tablist")).toBeNull();
+  expect(screen.queryByRole("tabpanel")).toBeNull();
+  expect(screen.getByText("messages:cached:true")).toBeTruthy();
+  expect(state.messagePaneMounts).toBe(1);
+  expect(state.messagePaneUnmounts).toBe(0);
+
+  state.query.data = [channel({ id: "cached", encrypted: false })];
+  rerender(<ChannelScreen channelId="cached" />);
+  expect(screen.getByRole("tablist")).toBeTruthy();
+  expect(screen.getByRole("tabpanel")).toBeTruthy();
+  expect(state.messagePaneMounts).toBe(1);
+  expect(state.messagePaneUnmounts).toBe(0);
 });

@@ -4066,7 +4066,9 @@ it("invalidates cached notes when reorder PATCH returns 404 but keeps retry stat
 
   // 503 は一時障害として並べ替えを保持し、再試行できる。
   await userEvent.click(screen.getByRole("button", { name: "順序を保存" }));
-  expect(await screen.findByText("保存できませんでした。下書きは残っています。")).toBeVisible();
+  expect(
+    await screen.findByText("並び順を保存できませんでした。もう一度お試しください。"),
+  ).toBeVisible();
   expect(screen.getByText("2. Note 0")).toBeVisible();
 
   // 404 はチャンネル閲覧不可として取得済みノートをすべて失効させる。
@@ -4078,4 +4080,121 @@ it("invalidates cached notes when reorder PATCH returns 404 but keeps retry stat
   ).toBeVisible();
   expect(screen.queryByText(/Note 0/)).toBeNull();
   expect(screen.queryByText(/Note 1/)).toBeNull();
+});
+
+it("switches an edit draft to read-only copyable mode when PATCH returns 403 while list remains readable", async () => {
+  let patchCount = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
+    http.get("*/api/channels/:channelId/notes/:noteId", () =>
+      envelope(noteBody("note-0", "Original body", { title: "Note 0" })),
+    ),
+    http.patch("*/api/channels/:channelId/notes/:noteId", () => {
+      patchCount += 1;
+      return new HttpResponse(null, { status: 403 });
+    }),
+  );
+
+  renderNotes();
+  await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
+  await screen.findByText("Original body");
+  await userEvent.click(screen.getByRole("button", { name: "編集" }));
+  await userEvent.type(screen.getByLabelText("本文"), " edited");
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  // 親の canWrite が true のままでも、PATCH 403 の直後は読み取り専用・コピー可能にする。
+  expect(await screen.findByRole("button", { name: "下書きをコピー" })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+  expect(screen.getByLabelText("本文")).toHaveAttribute("readonly");
+  expect(patchCount).toBe(1);
+});
+
+it("does not reload the active list after delete 409 if the session is invalidated during detail reload", async () => {
+  let releaseDetail!: () => void;
+  const pendingDetail = new Promise<void>((resolve) => {
+    releaseDetail = resolve;
+  });
+  let detailCalls = 0;
+  let listCalls = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => {
+      listCalls += 1;
+      return envelope([summary(0)]);
+    }),
+    http.get("*/api/channels/:channelId/notes/:noteId", async () => {
+      detailCalls += 1;
+      if (detailCalls === 2) await pendingDetail;
+      return envelope(noteBody("note-0", "Body", { title: "Note 0" }));
+    }),
+    http.delete(
+      "*/api/channels/:channelId/notes/:noteId",
+      () => new HttpResponse(null, { status: 409 }),
+    ),
+  );
+
+  const view = renderNotes();
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
+    await screen.findByText("Body");
+    await userEvent.click(screen.getByRole("button", { name: "削除" }));
+    await userEvent.click(
+      within(screen.getByRole("alertdialog")).getByRole("button", { name: "削除" }),
+    );
+    await waitFor(() => expect(detailCalls).toBe(2));
+    const listBeforeInvalidate = listCalls;
+
+    // 本文再取得の途中で閲覧権限を失う（セッション失効）。
+    view.rerender(
+      <LocaleProvider>
+        <div style={{ display: "flex", height: 700, width: 1024 }}>
+          <ChannelNotesScreen {...view.props} canRead={false} canWrite={false} />
+        </div>
+      </LocaleProvider>,
+    );
+    releaseDetail();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(listCalls).toBe(listBeforeInvalidate);
+  } finally {
+    releaseDetail();
+  }
+});
+
+it("blocks starting a new note after a read-denied list error until a reload succeeds, while allowing it on 503", async () => {
+  let listAttempt = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => {
+      listAttempt += 1;
+      if (listAttempt === 1) return new HttpResponse(null, { status: 404 });
+      if (listAttempt === 2) return new HttpResponse(null, { status: 503 });
+      return envelope([summary(0)]);
+    }),
+  );
+
+  const view = renderNotes();
+  expect(
+    await screen.findByText(
+      "このチャンネルのノートを閲覧できません。権限が変わった可能性があります。",
+    ),
+  ).toBeVisible();
+  const newButton = screen.getByRole("button", { name: "新規ノート" });
+  expect(newButton).toBeDisabled();
+
+  // 閲覧拒否の後の再試行が 503 でも、まだ再取得に成功していないので新規作成は止めたまま。
+  await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+  await screen.findByText("ノートを読み込めませんでした。");
+  expect(newButton).toBeDisabled();
+
+  // 再取得に成功すると通常どおり新規作成できる。
+  await userEvent.click(screen.getByRole("button", { name: "再試行" }));
+  await screen.findByRole("button", { name: "Note 0" });
+  expect(newButton).not.toBeDisabled();
+  view.unmount();
+
+  // 初回が 503 の一時障害だけなら、閲覧拒否とは区別して新規作成できる。
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => new HttpResponse(null, { status: 503 })),
+  );
+  renderNotes();
+  await screen.findByText("ノートを読み込めませんでした。");
+  expect(screen.getByRole("button", { name: "新規ノート" })).not.toBeDisabled();
 });

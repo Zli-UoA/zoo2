@@ -2150,6 +2150,7 @@
     "reorderSaved": "並び順を保存しました。",
     "reorderConflict": "他の参加者が並び順を変更しました。最新の順序を表示しました。もう一度並べ替えて保存してください。",
     "reorderLoadError": "並べ替えの準備でノートを読み込めませんでした。",
+    "reorderSaveFailed": "並び順を保存できませんでした。もう一度お試しください。",
     "reorderNeedTwo": "並べ替えるには2件以上のノートが必要です。",
     "validation": {
       "titleRequired": "タイトルを入力してください。",

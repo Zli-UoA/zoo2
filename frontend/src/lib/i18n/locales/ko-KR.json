@@ -2150,6 +2150,7 @@
     "reorderSaved": "노트 순서를 저장했습니다.",
     "reorderConflict": "다른 참여자가 순서를 변경했습니다. 최신 순서를 표시했습니다. 다시 바꾸고 저장하세요.",
     "reorderLoadError": "순서 변경을 준비할 노트를 불러오지 못했습니다.",
+    "reorderSaveFailed": "노트 순서를 저장하지 못했습니다. 다시 시도해 주세요.",
     "reorderNeedTwo": "순서를 바꾸려면 노트가 두 개 이상 필요합니다.",
     "validation": {
       "titleRequired": "제목을 입력하세요.",

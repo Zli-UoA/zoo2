@@ -2150,6 +2150,7 @@
     "reorderSaved": "已儲存筆記順序。",
     "reorderConflict": "其他參與者變更了順序。已顯示最新順序。請重新排序並儲存。",
     "reorderLoadError": "無法載入用於排序的筆記。",
+    "reorderSaveFailed": "無法儲存筆記順序，請再試一次。",
     "reorderNeedTwo": "至少需要兩則筆記才能排序。",
     "validation": {
       "titleRequired": "請輸入標題。",

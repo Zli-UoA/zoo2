@@ -71,7 +71,8 @@ type NoteErrorSuffix =
   | "deleteConflict"
   | "deleteFailed"
   | "reorderConflict"
-  | "reorderLoadError";
+  | "reorderLoadError"
+  | "reorderSaveFailed";
 
 type NoteNoticeSuffix =
   | "saved"
@@ -274,6 +275,7 @@ export function ChannelNotesScreen({
   const [deleteError, setDeleteError] = useState<NoteErrorSuffix | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [createBlocked, setCreateBlocked] = useState(false);
+  const [listReadDenied, setListReadDenied] = useState(false);
 
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -311,6 +313,7 @@ export function ChannelNotesScreen({
   const saveInFlight = useRef(false);
   const createAttempt = useRef<CreateAttempt | null>(null);
   const createBlockedRef = useRef(false);
+  const listReadDeniedRef = useRef(false);
   const deleteInFlight = useRef(false);
   const restoreInFlight = useRef(false);
   const reorderStartInFlight = useRef(false);
@@ -378,6 +381,11 @@ export function ChannelNotesScreen({
     setCreateBlocked(blocked);
   }, []);
 
+  const updateListReadDenied = useCallback((denied: boolean) => {
+    listReadDeniedRef.current = denied;
+    setListReadDenied(denied);
+  }, []);
+
   const clearDrafts = useCallback(() => {
     setSelection(null);
     setDetail(null);
@@ -429,6 +437,8 @@ export function ChannelNotesScreen({
       reorderRequest.current += 1;
       setReorderSaving(false);
       abortRequests();
+      // 一覧の閲覧拒否で失効した間は、次の再取得が成功するまで新規作成を止める。
+      updateListReadDenied(activeError === "error.unavailable");
       // 一覧の拒否を案内する場合は、空の一覧ではなくエラー表示を残す。
       setActive(
         activeError
@@ -449,7 +459,7 @@ export function ChannelNotesScreen({
       clearDrafts();
       setNotice(nextNotice);
     },
-    [abortRequests, clearDrafts, updateCreateBlocked],
+    [abortRequests, clearDrafts, updateCreateBlocked, updateListReadDenied],
   );
 
   // アカウント・チャンネルが変わったら、進行中の応答を捨てて本文と下書きを消す。
@@ -578,6 +588,7 @@ export function ChannelNotesScreen({
             after = nextAfter;
           }
           // すべてのページを確認できてから、再送・新しい作成を許可する。
+          updateListReadDenied(false);
           setActive({
             status: "ready",
             items,
@@ -599,6 +610,7 @@ export function ChannelNotesScreen({
         }
         const data = await api.list(channelId, { after, signal: controller.signal });
         if (!isCurrent(epoch) || request !== activeRequest.current) return;
+        updateListReadDenied(false);
         setActive((previous) => ({
           status: "ready",
           items:
@@ -674,6 +686,7 @@ export function ChannelNotesScreen({
       resetForListDenial,
       setEditorSync,
       updateCreateBlocked,
+      updateListReadDenied,
     ],
   );
 
@@ -947,7 +960,13 @@ export function ChannelNotesScreen({
   }
 
   function startNew() {
-    if (!canWrite || reorderStartInFlight.current || createBlockedRef.current) return;
+    if (
+      !canWrite ||
+      reorderStartInFlight.current ||
+      createBlockedRef.current ||
+      listReadDeniedRef.current
+    )
+      return;
     if (!confirmDiscard()) return;
     closeReorder();
     setCheckingListWithDraft(false);
@@ -1226,17 +1245,19 @@ export function ChannelNotesScreen({
         return;
       }
       if (status === 403) {
-        setEditor((previous) =>
-          previous
-            ? {
-                ...previous,
-                saving: false,
-                error: canWriteRef.current ? "error.forbidden" : "writePermissionLost",
-                writeLost: !canWriteRef.current,
-                writeRecoveryReady: false,
-              }
-            : previous,
-        );
+        // 公開チャンネルでは閲覧を残したまま書き込みだけを失うことがある。
+        // props の canWrite が古くても一覧の閲覧成功だけで再送を再開せず、
+        // 読み取り専用の下書きへ切り替えてコピーと既存の確認経路を残す。
+        const previous = editorRef.current;
+        if (previous) {
+          setEditorSync({
+            ...previous,
+            saving: false,
+            error: null,
+            writeLost: true,
+            writeRecoveryReady: false,
+          });
+        }
         void loadActive("reset");
         return;
       }
@@ -1472,6 +1493,7 @@ export function ChannelNotesScreen({
         setDeleteTarget(null);
         setNotice({ tone: "error", key: "deleteConflict" });
         await loadDetail("active", target.id, true);
+        if (!isCurrent(epoch)) return;
         void loadActive("reset");
       } else if (status === 404) {
         // 既に削除・移動されたノートは、確認ダイアログを閉じて選択・本文・下書きを
@@ -1740,7 +1762,7 @@ export function ChannelNotesScreen({
         if (!canApplyReorderReload(epoch, op)) return;
         setReorder((previous) =>
           previous
-            ? { ...previous, saving: false, reloading: false, error: "saveFailed" }
+            ? { ...previous, saving: false, reloading: false, error: "reorderSaveFailed" }
             : previous,
         );
       }
@@ -1813,7 +1835,8 @@ export function ChannelNotesScreen({
               reorderLoading ||
               reorderSaving ||
               deleting ||
-              createBlocked
+              createBlocked ||
+              listReadDenied
             }
           >
             <PlusIcon />

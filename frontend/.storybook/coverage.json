@@ -137,7 +137,7 @@
     },
     {
       "file": "src/components/chat/notes/ChannelNotesScreen.stories.tsx",
-      "states": ["List", "Detail", "Mobile"]
+      "states": ["List", "Detail", "Mobile", "Empty", "Loading", "LoadError", "Saving", "SaveError"]
     },
     {
       "file": "src/components/chat/ChannelSidebar.stories.tsx",
@@ -1239,7 +1239,7 @@
         "src/components/chat/notes/ChannelNotesScreen.browser.test.tsx",
         "src/components/chat/notes/ChannelNotesScreen.navigation.browser.test.tsx"
       ],
-      "reason": "List で一覧表示、Detail で選択した本文の表示と表示専用 clickable、Mobile で一覧から本文への切替と戻る操作を確認する。選択したノートだけの本文取得・保存競合・権限変更・ページング・復元・並べ替えはブラウザーテストで検証する。"
+      "reason": "List・Empty・Loading・LoadError で一覧の通常/空/読込中/取得失敗、Detail で本文表示と表示専用 clickable、Saving・SaveError で本文保存中/保存失敗、Mobile で一覧と本文の切替と戻る操作を確認する。保存競合・権限変更・ページング・復元・並べ替えはブラウザーテストで検証する。"
     },
     {
       "file": "src/components/chat/ChannelPinMenu.tsx",

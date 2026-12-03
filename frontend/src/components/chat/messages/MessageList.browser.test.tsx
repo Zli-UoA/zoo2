@@ -2411,3 +2411,73 @@ it("cancels a scheduled visible bottom follow when the own message is deleted be
   expect(Math.abs(offset - before)).toBeLessThanOrEqual(2);
   expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(48);
 });
+
+it("announces surviving other-user arrivals when a visible own-message bottom follow is cancelled before the frame", async () => {
+  const noop = () => {};
+  const message = (index: number, userId = "other", content = `Message ${index}`): FeedMessage => ({
+    id: `visible-cancel-other-${index}`,
+    user_id: userId,
+    display_name: userId === "me" ? "Me" : "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+    content,
+  });
+  const basePage = Array.from({ length: 50 }, (_, index) => message(index));
+  const ownMsg = message(50, "me", "My ephemeral post");
+  const otherMsg = message(51, "other", "Other arrival that survives");
+  const list = (messages: FeedMessage[]) => (
+    <LocaleProvider>
+      <div style={{ display: "flex", flexDirection: "column", height: 400, width: 360 }}>
+        <MessageList
+          messages={messages}
+          isActive={true}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder={false}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(list(basePage));
+  const scroller = screen.getByTestId("message-scroll");
+  await waitFor(() =>
+    expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeLessThanOrEqual(
+      1,
+    ),
+  );
+  await nextFrame();
+  await nextFrame();
+
+  fireEvent.wheel(scroller);
+  scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+  fireEvent.scroll(scroller);
+  await nextFrame();
+  await nextFrame();
+
+  // 同一フレーム内で自分の投稿 M と他者の投稿 O が届き、直後に M だけが消えた場合:
+  // 末尾へは飛ばず、残った O の新着ボタンとライブ読み上げを出す。
+  view.rerender(list([...basePage, ownMsg, otherMsg]));
+  view.rerender(list([...basePage, otherMsg]));
+  await waitFor(() => expect(screen.getByRole("button", { name: "新着メッセージ" })).toBeVisible());
+  expect(
+    screen.getByText(/Other arrival that survives/, {
+      selector: '[role="status"][aria-live="polite"]',
+    }),
+  ).toBeTruthy();
+  expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(48);
+});

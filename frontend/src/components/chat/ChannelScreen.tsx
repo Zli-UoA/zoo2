@@ -270,11 +270,8 @@ export function ChannelScreen({
           </div>
         );
 
-        // タブを出さない画面（DM・暗号化・閲覧不可）には role="tabpanel" や tabIndex=0 を付けない。
-        if (!notesAvailable) {
-          return <div className="flex min-h-0 flex-1 flex-col">{messagesContent}</div>;
-        }
-
+        // ノート利用可否が変わっても同じ祖先の下に MessagePane を維持し、読書位置を失わない。
+        // タブを出さない画面（DM・暗号化・閲覧不可）では role="tabpanel" や tabIndex=0 を外す。
         return (
           <Tabs.Root
             value={tab}
@@ -284,43 +281,61 @@ export function ChannelScreen({
             }}
             className="flex min-h-0 flex-1 flex-col"
           >
-            <Tabs.List
-              activateOnFocus={false}
-              aria-label={t("notes.tabs")}
-              className="flex shrink-0 items-center gap-1 border-b px-2 py-1"
+            {notesAvailable ? (
+              <Tabs.List
+                activateOnFocus={false}
+                aria-label={t("notes.tabs")}
+                className="flex shrink-0 items-center gap-1 border-b px-2 py-1"
+              >
+                <Tabs.Tab
+                  value="messages"
+                  className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
+                  disabled={notesBusy}
+                >
+                  {t("notes.messagesTab")}
+                </Tabs.Tab>
+                <Tabs.Tab
+                  value="notes"
+                  className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
+                >
+                  {t("notes.title")}
+                </Tabs.Tab>
+              </Tabs.List>
+            ) : null}
+            <Tabs.Panel
+              value="messages"
+              keepMounted
+              className="flex min-h-0 flex-1 flex-col"
+              render={(props) => {
+                if (notesAvailable) return <div {...props} />;
+                const {
+                  role: _role,
+                  tabIndex: _tabIndex,
+                  "aria-labelledby": _ariaLabelledBy,
+                  ...rest
+                } = props;
+                return <div {...rest} />;
+              }}
             >
-              <Tabs.Tab
-                value="messages"
-                className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
-                disabled={notesBusy}
-              >
-                {t("notes.messagesTab")}
-              </Tabs.Tab>
-              <Tabs.Tab
-                value="notes"
-                className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
-              >
-                {t("notes.title")}
-              </Tabs.Tab>
-            </Tabs.List>
-            <Tabs.Panel value="messages" keepMounted className="flex min-h-0 flex-1 flex-col">
               {messagesContent}
             </Tabs.Panel>
-            <Tabs.Panel value="notes" className="flex min-h-0 flex-1 flex-col">
-              {tab === "notes" ? (
-                <ChannelNotesScreen
-                  key={`${currentUserId ?? ""}:${channel.id}`}
-                  channelId={channel.id}
-                  currentUserId={currentUserId}
-                  canRead={access.canRead}
-                  canWrite={canWriteNotes}
-                  isMember={access.isMember}
-                  isArchived={access.isArchived}
-                  onDirtyChange={setNotesDirty}
-                  onBusyChange={setNotesBusy}
-                />
-              ) : null}
-            </Tabs.Panel>
+            {notesAvailable ? (
+              <Tabs.Panel value="notes" className="flex min-h-0 flex-1 flex-col">
+                {tab === "notes" ? (
+                  <ChannelNotesScreen
+                    key={`${currentUserId ?? ""}:${channel.id}`}
+                    channelId={channel.id}
+                    currentUserId={currentUserId}
+                    canRead={access.canRead}
+                    canWrite={canWriteNotes}
+                    isMember={access.isMember}
+                    isArchived={access.isArchived}
+                    onDirtyChange={setNotesDirty}
+                    onBusyChange={setNotesBusy}
+                  />
+                ) : null}
+              </Tabs.Panel>
+            ) : null}
           </Tabs.Root>
         );
       })()}

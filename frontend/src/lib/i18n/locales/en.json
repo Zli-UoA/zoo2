@@ -2150,6 +2150,7 @@
     "reorderSaved": "Note order saved.",
     "reorderConflict": "Another member changed the order. The latest order is shown. Reorder again and save.",
     "reorderLoadError": "Couldn't load notes to prepare reordering.",
+    "reorderSaveFailed": "Couldn't save the note order. Please try again.",
     "reorderNeedTwo": "At least two notes are needed to reorder.",
     "validation": {
       "titleRequired": "Enter a title.",

@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw";
+import { delay, http, HttpResponse } from "msw";
 import { expect, userEvent, within } from "storybook/test";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 
@@ -8,14 +8,8 @@ import { DEFAULT_LOCALE, isLocale } from "../../../lib/i18n/locale";
 import { ChannelNotesScreen } from "./ChannelNotesScreen";
 
 const CHANNEL = "00000000-0000-4000-8000-000000000001";
-const TIMESTAMP = "2026-11-28T01:02:03.000";
 
-function summary(
-  id: string,
-  title: string,
-  position: number,
-  orderToken = "story-token",
-): ChannelNoteSummary {
+function summary(id: string, title: string, position: number): ChannelNoteSummary {
   return {
     id,
     channel_id: CHANNEL,
@@ -23,14 +17,24 @@ function summary(
     position,
     version: 1,
     created_user_id: "u-alice",
-    created_at: TIMESTAMP,
-    updated_at: TIMESTAMP,
-    order_token: orderToken,
+    created_at: "2026-11-28T01:02:03.000",
+    updated_at: "2026-11-28T01:02:03.000",
+    order_token: "token-1",
   };
 }
 
 function note(id: string, title: string, content: string): ChannelNote {
-  return { ...summary(id, title, 0), content };
+  return {
+    id,
+    channel_id: CHANNEL,
+    title,
+    content,
+    position: 0,
+    version: 1,
+    created_user_id: "u-alice",
+    created_at: "2026-11-28T01:02:03.000",
+    updated_at: "2026-11-28T01:02:03.000",
+  };
 }
 
 const summaries = [
@@ -39,6 +43,29 @@ const summaries = [
   summary("note-oncall", "On-call checklist", 2),
 ];
 
+const listHandler = http.get("*/api/channels/:channelId/notes", ({ request }) =>
+  HttpResponse.json({
+    data: new URL(request.url).searchParams.get("after") ? [] : summaries,
+    txid: null,
+  }),
+);
+
+const detailHandler = http.get("*/api/channels/:channelId/notes/:noteId", ({ params }) =>
+  HttpResponse.json({
+    data: note(
+      String(params.noteId),
+      summaries.find((item) => item.id === params.noteId)?.title ?? "Note",
+      "本文です。\n\n- 手順 1\n- 手順 2\n\n$[clickable.ev=story 表示専用]",
+    ),
+    txid: null,
+  }),
+);
+
+function notesText(localeValue: unknown) {
+  const locale = isLocale(localeValue) ? localeValue : DEFAULT_LOCALE;
+  return resources[locale].translation.notes;
+}
+
 const meta = {
   title: "Pages/Channel/Notes",
   component: ChannelNotesScreen,
@@ -46,24 +73,7 @@ const meta = {
   parameters: {
     a11y: { test: "error" },
     msw: {
-      handlers: [
-        http.get("*/api/channels/:channelId/notes", ({ request }) =>
-          HttpResponse.json({
-            data: new URL(request.url).searchParams.get("after") ? [] : summaries,
-            txid: null,
-          }),
-        ),
-        http.get("*/api/channels/:channelId/notes/:noteId", ({ params }) =>
-          HttpResponse.json({
-            data: note(
-              String(params.noteId),
-              summaries.find((item) => item.id === params.noteId)?.title ?? "Note",
-              "本文です。\n\n- 手順 1\n- 手順 2\n\n$[clickable.ev=story 表示専用]",
-            ),
-            txid: null,
-          }),
-        ),
-      ],
+      handlers: [listHandler, detailHandler],
     },
   },
   args: {
@@ -101,14 +111,112 @@ export const Mobile: Story = {
   globals: { viewport: { value: "mobile" } },
   play: async ({ canvasElement, globals }) => {
     const canvas = within(canvasElement);
-    const locale = isLocale(globals.locale) ? globals.locale : DEFAULT_LOCALE;
-    const backLabel = resources[locale].translation.notes.backToList;
+    const t = notesText(globals.locale);
     await userEvent.click(await canvas.findByRole("button", { name: "Runbook" }));
     // 本文の取得が終わるまで待ってから、現在のロケールの戻るボタンを探す。
     await expect(await canvas.findByText(/手順 1/)).toBeVisible();
-    const backButton = await canvas.findByRole("button", { name: backLabel });
+    const backButton = await canvas.findByRole("button", { name: t.backToList });
     await expect(backButton).toBeVisible();
     await userEvent.click(backButton);
     await expect(await canvas.findByRole("button", { name: "Runbook" })).toBeVisible();
+  },
+};
+
+export const Empty: Story = {
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("*/api/channels/:channelId/notes", () =>
+          HttpResponse.json({ data: [], txid: null }),
+        ),
+      ],
+    },
+  },
+  play: async ({ canvasElement, globals }) => {
+    const canvas = within(canvasElement);
+    const t = notesText(globals.locale);
+    await expect(await canvas.findByText(t.empty)).toBeVisible();
+  },
+};
+
+export const Loading: Story = {
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("*/api/channels/:channelId/notes", async () => {
+          await delay("infinite");
+        }),
+      ],
+    },
+  },
+  play: async ({ canvasElement, globals }) => {
+    const canvas = within(canvasElement);
+    const t = notesText(globals.locale);
+    await expect(await canvas.findByRole("status", { name: t.loading })).toBeVisible();
+  },
+};
+
+export const LoadError: Story = {
+  parameters: {
+    msw: {
+      handlers: [
+        http.get("*/api/channels/:channelId/notes", () => new HttpResponse(null, { status: 503 })),
+      ],
+    },
+  },
+  play: async ({ canvasElement, globals }) => {
+    const canvas = within(canvasElement);
+    const t = notesText(globals.locale);
+    await expect(await canvas.findByText(t.loadError)).toBeVisible();
+  },
+};
+
+export const Saving: Story = {
+  parameters: {
+    msw: {
+      handlers: [
+        listHandler,
+        detailHandler,
+        http.patch("*/api/channels/:channelId/notes/:noteId", async () => {
+          await delay("infinite");
+        }),
+      ],
+    },
+  },
+  play: async ({ canvasElement, globals }) => {
+    const canvas = within(canvasElement);
+    const t = notesText(globals.locale);
+    await userEvent.click(await canvas.findByRole("button", { name: "Runbook" }));
+    await expect(await canvas.findByText(/手順 1/)).toBeVisible();
+    await userEvent.click(await canvas.findByRole("button", { name: t.edit }));
+    await userEvent.type(await canvas.findByLabelText(t.contentLabel), "\n追記");
+    await userEvent.click(canvas.getByRole("button", { name: t.save }));
+    const savingButton = await canvas.findByRole("button", { name: t.saving });
+    await expect(savingButton).toBeDisabled();
+  },
+};
+
+export const SaveError: Story = {
+  parameters: {
+    msw: {
+      handlers: [
+        listHandler,
+        detailHandler,
+        http.patch(
+          "*/api/channels/:channelId/notes/:noteId",
+          () => new HttpResponse(null, { status: 503 }),
+        ),
+      ],
+    },
+  },
+  play: async ({ canvasElement, globals }) => {
+    const canvas = within(canvasElement);
+    const t = notesText(globals.locale);
+    await userEvent.click(await canvas.findByRole("button", { name: "Runbook" }));
+    await expect(await canvas.findByText(/手順 1/)).toBeVisible();
+    await userEvent.click(await canvas.findByRole("button", { name: t.edit }));
+    await userEvent.type(await canvas.findByLabelText(t.contentLabel), "\n追記");
+    await userEvent.click(canvas.getByRole("button", { name: t.save }));
+    await expect(await canvas.findByText(t.saveFailed)).toBeVisible();
   },
 };
