@@ -148,68 +148,36 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
   // キャッチアップ (別 pageSize) の結果で上書き・削除しない。表示は BASE と同じく
   // parentId=null なら控えを使い、この要求の demandSynced で終了する。
   const isListDemand = cacheable && pageSize === MESSAGE_PAGE_SIZE;
-  const [cached, setCached] = useState<{ channelId: string; rows: FeedRow[] | null } | null>(null);
-  const [fallbackChannelId, setFallbackChannelId] = useState<string | null>(null);
-  const showingCache = cached?.channelId === channelId && cached.rows !== null;
-  // 保存済み控えはオフライン・取得失敗だけでなく、オンラインで応答を待っている間も
-  // すぐ表示する。Android / iOS と同じく、確定済みの行を先に見せ、ネットワークの
-  // 結果が届いたら live の行へ差し替える。coverage の無い要求は demandSynced が
-  // 立つまで isInitialSyncLoading を維持するので、既読境界と投稿先は確定しない。
-  const immediateCache =
-    cacheable && !loadedEmpty && !emptyConfirmed && live.length === 0 && (!isOnline || hasError);
-  const waitingOnline =
-    cacheable &&
-    !loadedEmpty &&
-    !emptyConfirmed &&
-    isOnline &&
-    live.length === 0 &&
-    !hasError &&
-    !showingCache &&
-    fallbackChannelId !== channelId;
-  useEffect(() => {
-    if (!cacheable || live.length > 0 || loadedEmpty || emptyConfirmed) {
-      setFallbackChannelId(null);
-      setCached((prev) => (prev?.channelId === channelId ? null : prev));
-      return;
-    }
-    if (immediateCache || waitingOnline) {
-      setFallbackChannelId(channelId);
-      return;
-    }
-    // 控えが無かった場合も含め、いったん試した要求は保つ。クリアすると
-    // waitingOnline がまた真になって無限に再試行する。
-    if (fallbackChannelId !== channelId) setFallbackChannelId(null);
-  }, [
-    cacheable,
-    live.length,
-    loadedEmpty,
-    emptyConfirmed,
-    immediateCache,
-    waitingOnline,
-    fallbackChannelId,
-    channelId,
-  ]);
-  // 控えの表示終了は現在の要求の demandSynced で決める。キャッチアップで正常な 0 件が
-  // 届いたら emptyConfirmed が立ち、通信が切れても控えを出さず空を反映する。
-  // 50 件の listSynced は参照しない。
+  const [cached, setCached] = useState<{
+    namespace: string;
+    channelId: string;
+    rows: FeedRow[] | null;
+  } | null>(null);
+  // 初回の描画後すぐに、Electric の同期と並行して IndexedDB の控えを読む。
+  // この要求の同期済みの空応答は、通信断になっても控えで上書きしない。
   const wantCache =
     cacheable &&
     live.length === 0 &&
     !loadedEmpty &&
     !emptyConfirmed &&
-    (immediateCache ||
-      ((!demandSynced || query.isLoading) && (fallbackChannelId === channelId || showingCache)));
+    (!isOnline || hasError || !demandSynced || query.isLoading);
   useEffect(() => {
-    if (!wantCache) return;
+    if (!wantCache) {
+      setCached(null);
+      return;
+    }
     let cancelled = false;
     void loadFeedCache<FeedRow>(namespace, channelId).then((entry) => {
-      if (!cancelled) setCached({ channelId, rows: entry?.rows ?? null });
+      if (!cancelled) setCached({ namespace, channelId, rows: entry?.rows ?? null });
     });
     return () => {
       cancelled = true;
     };
   }, [wantCache, namespace, channelId]);
-  const cachedRows = wantCache && cached?.channelId === channelId ? cached.rows : null;
+  const cachedRows =
+    wantCache && cached?.namespace === namespace && cached.channelId === channelId
+      ? cached.rows
+      : null;
 
   // オンラインで確定した最新ページを間引いて控える。保存と削除は同じキーなので、
   // 保存に成功したときだけ控えが置き換わり、失敗したときは旧控えが残る。

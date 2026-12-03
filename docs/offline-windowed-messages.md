@@ -119,6 +119,8 @@ Android も、メッセージを on-demand の subset snapshot で取る。以�
 - SWのHTTPキャッシュは静的資産と公開ユーザー画像を対象とし、チャットデータはOPFS、認証は既存のOIDCセッションを利用する。
 - 背景更新ではビルド時に生成する `pwa-assets.json` とHTMLのentryを照合し、遅延ロードする
   JS・SQLite Worker・フォントも保存してから新しいHTMLを公開する。一部でも取得できなければ旧画面を維持する。
+- 現在の画面が配信中の entry と一致し、同じ CSP の Service Worker が制御中なら、通常のブラウザーの更新確認に任せる。
+  配信された entry や CSP が違う場合や更新が進行中の場合は、Service Worker の準備を待つ。
 - Service Worker更新で画面と保存済みentryが食い違う場合は、OPFSを開く前に新しい画面へ再読み込みする。
   同じentryの不一致による再読み込みはセッション内で1回に制限し、キャッシュの保存失敗が続いてもループさせない。
   静的HTMLはアプリ用の `/index.html` を更新しない。保存済み画面がある場合は、明示的な再読み込みでも全アセットを保存してからHTMLを更新する。
