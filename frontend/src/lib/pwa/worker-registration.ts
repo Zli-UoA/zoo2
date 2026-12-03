@@ -10,10 +10,15 @@ function currentShell() {
   return entry && controller ? { entry, controller } : null;
 }
 
-function readControllerEntry(controller: ServiceWorker): Promise<string | null> {
-  return new Promise<string | null>((resolve) => {
+interface CachedShell {
+  entry: string;
+  complete: boolean;
+}
+
+function readControllerEntry(controller: ServiceWorker): Promise<CachedShell | null> {
+  return new Promise<CachedShell | null>((resolve) => {
     const channel = new MessageChannel();
-    const finish = (value: string | null) => {
+    const finish = (value: CachedShell | null) => {
       clearTimeout(timer);
       channel.port1.close();
       channel.port2.close();
@@ -21,7 +26,11 @@ function readControllerEntry(controller: ServiceWorker): Promise<string | null> 
     };
     const timer = setTimeout(() => finish(null), 1_000);
     channel.port1.onmessage = (event) =>
-      finish(typeof event.data?.entry === "string" ? event.data.entry : null);
+      finish(
+        typeof event.data?.entry === "string"
+          ? { entry: event.data.entry, complete: event.data.complete === true }
+          : null,
+      );
     try {
       controller.postMessage({ type: "SHELL_ENTRY" }, [channel.port2]);
     } catch {
@@ -46,8 +55,8 @@ export async function canOpenCachedShell(): Promise<boolean> {
   }
   const cachedEntry = await readControllerEntry(shell.controller);
   return (
-    !!cachedEntry &&
-    new URL(cachedEntry, window.location.origin).href === shell.entry &&
+    cachedEntry?.complete === true &&
+    new URL(cachedEntry.entry, window.location.origin).href === shell.entry &&
     navigator.serviceWorker.controller === shell.controller
   );
 }
@@ -68,7 +77,7 @@ export async function reloadIfShellUpdated(): Promise<boolean> {
   const latest = await readControllerEntry(shell.controller);
   if (!latest) return false;
   const reloadKey = "zoo.pwa.shell-reload";
-  const target = new URL(latest, window.location.origin).href;
+  const target = new URL(latest.entry, window.location.origin).href;
   if (target === shell.entry) {
     try {
       sessionStorage.removeItem(reloadKey);

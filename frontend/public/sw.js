@@ -13,6 +13,7 @@ const POLICY_PREFIX = POLICY_VERSION ? `zoo-shell-v3-${POLICY_VERSION}-` : "zoo-
 const DEFAULT_CACHE = `${POLICY_PREFIX}v2`;
 const CACHE_PREFIX = "zoo-shell-";
 const META_PATH = "/__zoo_shell_meta__";
+const COMPLETE_BUILD_HEADER = "x-zoo-shell-complete";
 const RETIRED_PATH = "/__zoo_shell_retired__";
 // ビルドごとに変わる hashed entry を cache 名に含め、古い assets ごと
 // 使わなくなった版を破棄できるようにする。名前は global に保持せず、毎回
@@ -105,9 +106,16 @@ async function findActiveShellCache() {
  * `content-encoding`. Serving that combination makes module scripts fail with
  * ERR_FAILED, so strip the encoding headers before caching.
  */
-async function cacheResponse(cache, request, response, validators = false) {
+async function cacheResponse(
+  cache,
+  request,
+  response,
+  { validators = false, complete = false } = {},
+) {
   const body = await response.arrayBuffer();
   const headers = new Headers(response.headers);
+  headers.delete(COMPLETE_BUILD_HEADER);
+  if (complete) headers.set(COMPLETE_BUILD_HEADER, "1");
   if (validators) {
     for (const name of ["etag", "last-modified"])
       if (headers.has(name)) headers.set(`x-zoo-${name}`, headers.get(name));
@@ -241,10 +249,11 @@ async function precacheShell() {
   }
   const name = cacheNameForIndex(html);
   const cache = await caches.open(name);
-  if (!(await precacheIndexAssets(cache, index))) {
+  const complete = await precacheBuildAssets(cache, index);
+  if (!complete && !(await precacheIndexAssets(cache, index))) {
     throw new Error("Cannot install an app shell without its entry assets");
   }
-  const cached = await cacheResponse(cache, "/index.html", index);
+  const cached = await cacheResponse(cache, "/index.html", index, { complete });
   // Navigation fallbacks check /index.html first, but keep / for old clients.
   await cache.put("/", cached.clone());
   // Fetch each entry separately: one missing icon must not fail the install.
@@ -297,11 +306,9 @@ async function refreshNavigation(request, background = false) {
       // Direct navigations to icons or JSON must not overwrite the shell.
       const cache = await caches.open(await findActiveShellCache());
       // A background deployment must include lazy assets before the next offline launch.
-      const ready = background
-        ? await precacheBuildAssets(cache, response)
-        : await precacheIndexAssets(cache, response);
-      if (ready) {
-        return await cacheResponse(cache, "/index.html", response);
+      const complete = await precacheBuildAssets(cache, response);
+      if (complete || (!background && (await precacheIndexAssets(cache, response)))) {
+        return await cacheResponse(cache, "/index.html", response, { complete });
       }
     }
     return response;
@@ -331,7 +338,7 @@ async function handleNavigation(request, event) {
   }
   const cached = (await cache.match("/index.html")) || (await cache.match("/"));
   // Explicit reloads reach the deployed document so vite:preloadError can recover.
-  if (request.cache === "default" && cached) {
+  if (request.cache === "default" && cached?.headers.get(COMPLETE_BUILD_HEADER) === "1") {
     event.waitUntil(refreshNavigation(request, true).catch(() => {}));
     return cached;
   }
@@ -360,10 +367,18 @@ async function pruneShellCaches(active, activating = false) {
   }
 }
 
-async function matchRetiredAsset(request, active, clientId) {
+function hasCurrentPolicy(name) {
+  if (POLICY_VERSION) {
+    return name.startsWith(POLICY_PREFIX) || name.startsWith(`zoo-shell-${POLICY_VERSION}-`);
+  }
+  return !/^(?:zoo-shell-v3-|zoo-shell-[a-f0-9]{64}-)/.test(name);
+}
+
+async function matchRetiredAsset(request, active, clientId, samePolicy, workerPolicy) {
   if (!clientId || !new URL(request.url).pathname.startsWith("/assets/")) return;
   for (const name of await caches.keys()) {
-    if (name === active || !name.startsWith(CACHE_PREFIX)) continue;
+    if (name === active || !name.startsWith(CACHE_PREFIX) || hasCurrentPolicy(name) !== samePolicy)
+      continue;
     const cache = await caches.open(name);
     const retired = await cache.match(RETIRED_PATH);
     // A new controller can receive fetches before the activation event has
@@ -371,7 +386,12 @@ async function matchRetiredAsset(request, active, clientId) {
     if (retired ? !(await retired.json()).includes(clientId) : !(await cache.match("/index.html")))
       continue;
     const response = await cache.match(request);
-    if (response) return response;
+    if (
+      response &&
+      (workerPolicy === undefined ||
+        response.headers.get("content-security-policy") === workerPolicy)
+    )
+      return response;
   }
 }
 
@@ -380,12 +400,23 @@ async function handleAsset(request, clientId) {
   const cache = await caches.open(active);
   const cached = await cache.match(request);
   if (cached) return cached;
-  const previous = await matchRetiredAsset(request, active, clientId);
-  if (previous) return previous;
+  const isWorker = ["worker", "sharedworker", "serviceworker"].includes(request.destination);
+  const workerPolicy = isWorker
+    ? (await cache.match("/index.html"))?.headers.get("content-security-policy")
+    : undefined;
+  if (!isWorker || workerPolicy !== undefined) {
+    const previous = await matchRetiredAsset(request, active, clientId, true, workerPolicy);
+    if (previous) return previous;
+  }
   try {
     const response = await fetchStaticAsset(request);
     if (response.ok && response.type === "basic") {
       return await cacheResponse(cache, request, response);
+    }
+    // A worker runs under the policy in its own response. An old build may
+    // still import a removed page chunk under the policy of its document.
+    if ((response.status === 404 || response.status === 410) && !isWorker) {
+      return (await matchRetiredAsset(request, active, clientId, false)) ?? response;
     }
     return response;
   } catch {
@@ -565,7 +596,10 @@ self.addEventListener("message", (event) => {
         const index = await cache.match("/index.html");
         const html = index ? await index.text() : "";
         const entry = html.match(/\/assets\/index-[^"'?#]+\.js/)?.[0] ?? null;
-        event.ports?.[0]?.postMessage({ entry });
+        event.ports?.[0]?.postMessage({
+          entry,
+          complete: index?.headers.get(COMPLETE_BUILD_HEADER) === "1",
+        });
         await pruneShellCaches(active).catch(() => {});
       })().catch(() => event.ports?.[0]?.postMessage({ entry: null })),
     );

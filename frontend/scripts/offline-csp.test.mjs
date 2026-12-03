@@ -53,6 +53,8 @@ const originalHtml =
 let html = originalHtml;
 let servedWorkerName = workerName;
 let failEntryPrecache = false;
+const unopenedChunk = "/assets/Dialog-before-update.js";
+let serveUnopenedChunk = false;
 let caseLabel = "";
 let caseStarted = performance.now();
 let requestLog = [];
@@ -96,12 +98,16 @@ const server = http.createServer((request, response) => {
           html.match(/\/assets\/index-[^"'?#]+\.js/)[0],
           `/assets/${servedWorkerName}`,
           `/assets/${wasmName}`,
+          ...(serveUnopenedChunk ? [unopenedChunk] : []),
         ],
       }),
     );
   else if (path === "/sw.js") response.end(swSource);
   else if (path === "/assets/registration.js") response.end(registrationSource);
-  else if (path === `/assets/${servedWorkerName}`) response.end(workerSource);
+  else if (path === unopenedChunk) {
+    if (serveUnopenedChunk) response.end('export default "old dialog";');
+    else response.writeHead(404).end();
+  } else if (path === `/assets/${servedWorkerName}`) response.end(workerSource);
   else if (path === `/assets/${wasmName}`) {
     response.setHeader("Content-Type", "application/wasm");
     response.end(wasmSource);
@@ -175,7 +181,12 @@ async function registerAndWaitForControl(page, legacy) {
   );
   return scriptURL;
 }
-const sqliteProbe = async ({ workerName, openerVersion, wasmName }) => {
+const sqliteProbe = async ({
+  workerName,
+  openerVersion,
+  wasmName,
+  databaseName = "csp-test.sqlite",
+}) => {
   async function connect() {
     const worker = new Worker(`/assets/${workerName}`);
     let sequence = 0;
@@ -206,7 +217,7 @@ const sqliteProbe = async ({ workerName, openerVersion, wasmName }) => {
     try {
       await request({
         type: "init",
-        databaseName: "csp-test.sqlite",
+        databaseName,
         vfsName: "opfs",
         wasmUrl: `/assets/${wasmName}`,
         packageVersion: openerVersion,
@@ -262,6 +273,7 @@ try {
         html = originalHtml;
         servedWorkerName = workerName;
         failEntryPrecache = false;
+        serveUnopenedChunk = mode === "same-policy-update";
         console.log(`${engine.name()}: starting ${mode} CSP check`);
         const legacy = mode === "legacy";
         swSource = mode === "same-policy-update" ? previousSW : sw;
@@ -303,6 +315,30 @@ try {
               oldURL,
               "CSP-only deployments must replace the SW registration",
             );
+            if (mode === "versioned") {
+              await page.evaluate(
+                async ({ path, scriptURL }) => {
+                  const policy = new URL(scriptURL).searchParams.get("v");
+                  const names = await caches.keys();
+                  for (const name of names.filter((name) =>
+                    name.startsWith(`zoo-shell-v3-${policy}-`),
+                  )) {
+                    await (await caches.open(name)).delete(path);
+                  }
+                },
+                { path: `/assets/${workerName}`, scriptURL: newURL },
+              );
+              assert.deepEqual(
+                await page.evaluate(sqliteProbe, {
+                  workerName,
+                  openerVersion,
+                  wasmName,
+                  databaseName: "csp-first-open.sqlite",
+                }),
+                [{ content: "保存確認" }],
+                "SQLite opens before reloading under the updated policy",
+              );
+            }
             await page.reload();
             await registerAndControl(page);
             await page.evaluate(async () => {
@@ -331,6 +367,7 @@ try {
             });
             html = originalHtml.replace("index-fixture.js", "index-updated.js");
             servedWorkerName = "opfs-worker-updated.js";
+            serveUnopenedChunk = false;
             swSource = sw;
             await page.goto(`${origin}/channels/updated`);
             const updatedURL = await registerAndControl(page);
@@ -360,6 +397,11 @@ try {
               oldAsset.status,
               200,
               "The old document can still fetch its cached asset after the origin removes it",
+            );
+            assert.equal(
+              await oldTab.evaluate(async (path) => (await import(path)).default, unopenedChunk),
+              "old dialog",
+              "The old document can first import a lazy chunk after the deployment",
             );
             await oldTab.close();
             const reloading = page.waitForNavigation({ waitUntil: "domcontentloaded" });

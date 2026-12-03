@@ -141,9 +141,10 @@ it("falls back to an explicit update when the deployed shell body stalls", async
 it("uses a proven cached shell without fetching deployed HTML and rejects a different entry", async () => {
   const { registration } = setup(true, false);
   let cachedEntry = "/assets/index-current.js";
+  let complete = false;
   Object.assign(registration.active, {
     postMessage: (_message: unknown, [port]: MessagePort[]) => {
-      port!.postMessage({ entry: cachedEntry });
+      port!.postMessage({ entry: cachedEntry, complete });
     },
   });
   vi.stubGlobal("document", {
@@ -158,6 +159,8 @@ it("uses a proven cached shell without fetching deployed HTML and rejects a diff
     await import("./worker-registration");
   expect(await canOpenCachedShell()).toBe(false);
   rememberWorkingShell(currentShellKey());
+  expect(await canOpenCachedShell()).toBe(false);
+  complete = true;
   expect(await canOpenCachedShell()).toBe(true);
   cachedEntry = "/assets/index-new.js";
   expect(await canOpenCachedShell()).toBe(false);
