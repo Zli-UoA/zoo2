@@ -60,7 +60,15 @@ private fun componentContent(value: JsonElement?): EntryRichContent? {
                     .flatMap { visit(it, depth + 1) } +
                     component["accessory"]?.let { visit(it, depth + 1) }.orEmpty()
                 if ((type == "17" || type == "container") && children.isNotEmpty()) {
-                    listOf(EntryContentPanel(children))
+                    listOf(EntryContentPanel(
+                        blocks = children,
+                        title = component.text("title"),
+                        showAccent = true,
+                        accent = (component["accent_color"] as? JsonPrimitive)
+                            ?.takeUnless { it.isString }?.intOrNull
+                            ?.takeIf { it in 0..0xffffff }
+                            ?.let { Color(it or 0xff000000.toInt()) },
+                    ))
                 } else children
             }
             "2", "button" -> {

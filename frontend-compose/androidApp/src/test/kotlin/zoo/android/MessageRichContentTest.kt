@@ -1,5 +1,6 @@
 package zoo.android
 
+import androidx.compose.ui.graphics.Color
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -40,14 +41,33 @@ class MessageRichContentTest {
     }
 
     @Test
+    fun webhookAndSlackContainersKeepTheirAccentAndBody() {
+        for ((accent, body) in listOf(0x5865f2 to "**Deploy**", 0xa30200 to "**Failed**")) {
+            val content = messageRichContent(obj("components" to """
+                {"flags":32768,"components":[{"type":17,"accent_color":$accent,"components":[
+                  {"type":10,"content":"$body"}
+                ]}]}
+            """.trimIndent()))
+            val panel = content.blocks.single() as EntryContentPanel
+            assertTrue(content.hidesBody)
+            assertTrue(panel.showAccent)
+            assertEquals(Color(accent or 0xff000000.toInt()), panel.accent)
+            assertEquals(listOf(EntryContentText(body)), panel.blocks)
+        }
+    }
+
+    @Test
     fun knownComponentsReplaceFallbackOnlyWhenTheyCanBeRendered() {
         val content = messageRichContent(obj("components" to """
-            {"flags":32768,"components":[{"type":17,"components":[
+            {"flags":32768,"components":[{"type":17,"title":"Integration","components":[
               {"type":10,"content":"**Status**"},{"type":1011,"title":"Build","body":"Passed"}
             ]}]}
         """.trimIndent()))
         assertTrue(content.hidesBody)
         val panel = content.blocks.single() as EntryContentPanel
+        assertTrue(panel.showAccent)
+        assertNull(panel.accent)
+        assertEquals("Integration", panel.title)
         assertEquals(EntryContentText("**Status**"), panel.blocks.first())
         assertEquals("Passed", (panel.blocks.last() as EntryCard).description)
 

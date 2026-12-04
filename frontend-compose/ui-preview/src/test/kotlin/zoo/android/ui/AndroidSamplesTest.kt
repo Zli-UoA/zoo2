@@ -1793,6 +1793,37 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun capturesWebhookAndSlackCards() {
+        var dark by mutableStateOf(false)
+        val entries = listOf(
+            TimelineItem("webhook", "Webhook", "", "12:05", richContent = EntryRichContent(listOf(
+                EntryContentPanel(
+                    blocks = listOf(EntryContentText("**デプロイ完了**\n本番環境への反映が完了しました。")),
+                    showAccent = true,
+                    accent = androidx.compose.ui.graphics.Color(0xff5865f2),
+                ),
+            ))),
+            TimelineItem("slack", "Slack", "", "12:06", richContent = EntryRichContent(listOf(
+                EntryContentPanel(
+                    blocks = listOf(EntryContentText("**同期に失敗**\nログを確認してください。")),
+                    showAccent = true,
+                    accent = androidx.compose.ui.graphics.Color(0xffa30200),
+                ),
+            ))),
+        )
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", entries, InputState()),
+                dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithText("デプロイ完了", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("同期に失敗", substring = true).assertIsDisplayed()
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night }
+            capture("webhook-slack-cards-${if (night) "dark" else "light"}")
+        }
+    }
+
+    @Test
     fun capturesConversationCardsAttachmentsAndMentions() {
         var dark by mutableStateOf(false)
         val actions = mutableListOf<EntryOperation>()
