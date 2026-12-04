@@ -7,7 +7,10 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import java.io.File
+import java.time.Duration
+import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,10 +33,10 @@ import zoo.android.ui.TimelineItem
 @Config(sdk = [35], qualifiers = "w360dp-h720dp-xxhdpi", manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ForwardedMessageCaptureTest {
-    private val screen = AndroidScreen.Conversation(
-        "room", "開発", "",
+    private val screen = AndroidScreen.Thread(
+        "開発",
+        TimelineItem("m1", "Alice", "この投稿を共有します", "10:01", forwardedIds = listOf("source")),
         listOf(
-            TimelineItem("m1", "Alice", "この投稿を共有します", "10:01", forwardedIds = listOf("source")),
             TimelineItem("m2", "Carol", "", "10:02", forwardedIds = listOf("unavailable")),
         ),
         InputState(),
@@ -43,8 +46,10 @@ class ForwardedMessageCaptureTest {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         val activity = controller.setup().get()
+        val shownIds = mutableSetOf<String>()
         activity.setContent {
             CompositionLocalProvider(LocalForwardedMessage provides { id, colors ->
+                SideEffect { shownIds += id }
                 if (id == "source") {
                     val view = ChannelLinkView.Message(
                         inlineLabel = "",
@@ -66,10 +71,14 @@ class ForwardedMessageCaptureTest {
         val view = activity.window.decorView
         val width = activity.resources.displayMetrics.widthPixels
         val height = activity.resources.displayMetrics.heightPixels
-        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
-        view.layout(0, 0, width, height)
-        shadowOf(Looper.getMainLooper()).idle()
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        repeat(5) {
+            view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, width, height)
+            mainLooper.idleFor(Duration.ofMillis(32))
+        }
+        assertEquals(setOf("source", "unavailable"), shownIds)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bitmap))
         val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
