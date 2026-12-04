@@ -61,6 +61,16 @@ class StartupHomeTest {
     }
 
     @Test
+    fun remoteQuoteKeepsThePostIdForInAppNavigation() {
+        val uri = "https://social.example/notes/original"
+        val quote = obj("uri" to uri, "post" to obj("id" to uri, "remote" to true))
+        val post = obj("id" to "repost", "visibility" to "public", "quote" to quote)
+        val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" })
+
+        assertEquals(uri, assertNotNull(mapper.entry(post, emptyMap()).quote).postId)
+    }
+
+    @Test
     fun publicChannelPostReusesTheSignedThumbnailWithoutMakingARequest() = runBlocking {
         val post = obj("id" to "post", "visibility" to "public", "channel_id" to "public-channel",
             "media" to JsonArray(listOf(obj("media_type" to "image/png", "url" to "/api/activitypub/media/picture", "description" to "入口の写真"))))
