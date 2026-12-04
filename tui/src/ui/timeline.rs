@@ -210,6 +210,15 @@ fn message_lines(
                 &ctx.store.account_profiles,
                 &links.inline,
             ));
+            if !ctx.encrypted
+                && message
+                    .forwarded_message_ids
+                    .as_ref()
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|ids| !ids.is_empty())
+            {
+                lines.push(Line::from(Span::styled("メッセージを転送しました", DIM)));
+            }
             // ボタン・select・入力欄は文字にならない（ボタンだけの部品では何も出ない）ので、Web 版で操作できることを示す
             if doc
                 .as_ref()

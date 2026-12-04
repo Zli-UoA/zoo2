@@ -43,6 +43,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.SideEffect
@@ -127,6 +128,7 @@ internal data class TimelineItem(
     val media: List<TimelineMedia> = emptyList(),
     val quote: TimelineQuote? = null, val repostedBy: String? = null, val reposterAvatar: String? = null,
     val postHeader: PostHeaderData? = null,
+    val forwardedIds: List<String> = emptyList(),
     val richContent: EntryRichContent = EntryRichContent(),
     val linkCard: EntryCard? = null,
     /** 本文に書いた、このアプリのチャンネル・メッセージへのリンク（埋め込みカードを出す。外部には送らない）。 */
@@ -1495,6 +1497,10 @@ private fun Timeline(
                                         openMedia = {
                                             if (confirmed) dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Media, it.key, quotedMedia = true))
                                         })
+                                }
+                                val forwardedMessage = LocalForwardedMessage.current
+                                entry.forwardedIds.forEach { id ->
+                                    key(id) { forwardedMessage?.invoke(id, colors) }
                                 }
                                 entry.channelLinks.forEach { url ->
                                     ChannelLinkCard(url, colors, menu = { if (confirmed) menuId = entry.id })
