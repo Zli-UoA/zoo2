@@ -1793,6 +1793,50 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun capturesWebhookAndSlackCards() {
+        var dark by mutableStateOf(false)
+        val entries = listOf(
+            TimelineItem("webhook", "Webhook", "", "12:05", richContent = EntryRichContent(listOf(
+                EntryContentPanel(
+                    blocks = listOf(EntryContentText("本番環境への反映が完了しました。")),
+                    title = "<plain>デプロイ完了 (本番)</plain>",
+                    showAccent = true,
+                    accent = androidx.compose.ui.graphics.Color(0xff5865f2),
+                ),
+            ))),
+            TimelineItem("slack", "Slack", "", "12:06", richContent = EntryRichContent(listOf(
+                EntryContentPanel(
+                    blocks = listOf(
+                        EntryContentText("異常を3件検出"),
+                        EntryContentText("録画 https://example.test/video"),
+                    ),
+                    title = "[同期に失敗](https://example.test/logs)",
+                    showAccent = true,
+                    accent = androidx.compose.ui.graphics.Color(0xffa30200),
+                ),
+            ))),
+        )
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", entries, InputState()),
+                dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithText("デプロイ完了 (本番)").assertIsDisplayed()
+        ui.onNodeWithText("異常を3件検出").assertIsDisplayed()
+        val video = ui.onNodeWithText("録画 https://example.test/video").assertIsDisplayed()
+            .fetchSemanticsNode().config[SemanticsProperties.Text].single()
+        val videoLink = video.getLinkAnnotations(0, video.length).single().item as androidx.compose.ui.text.LinkAnnotation.Url
+        assertEquals("https://example.test/video", videoLink.url)
+        val heading = ui.onNodeWithText("同期に失敗").assertIsDisplayed()
+            .fetchSemanticsNode().config[SemanticsProperties.Text].single()
+        val link = heading.getLinkAnnotations(0, heading.length).single().item as androidx.compose.ui.text.LinkAnnotation.Url
+        assertEquals("https://example.test/logs", link.url)
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night }
+            capture("webhook-slack-cards-${if (night) "dark" else "light"}")
+        }
+    }
+
+    @Test
     fun capturesConversationCardsAttachmentsAndMentions() {
         var dark by mutableStateOf(false)
         val actions = mutableListOf<EntryOperation>()

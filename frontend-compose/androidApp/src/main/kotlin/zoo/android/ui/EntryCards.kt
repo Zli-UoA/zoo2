@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -47,6 +49,9 @@ internal data class EntryContentPanel(
     val blocks: List<EntryContentBlock>,
     val caption: String = "",
     val url: String? = null,
+    val title: String = "",
+    val showAccent: Boolean = false,
+    val accent: Color? = null,
 ) : EntryContentBlock
 
 internal data class EntryCard(
@@ -71,12 +76,14 @@ internal data class EntryRichContent(
 
 internal fun EntryContentBlock.displayedText(): Sequence<String> = when (this) {
     is EntryContentText -> sequenceOf(body)
-    is EntryContentPanel -> blocks.asSequence().flatMap { it.displayedText() }
+    is EntryContentPanel -> sequenceOf(title).filter { it.isNotBlank() } + blocks.asSequence().flatMap { it.displayedText() }
     is EntryCard -> emptySequence()
 }
 
-internal fun Modifier.entryCardSurface(colors: AndroidColors): Modifier =
-    clip(RoundedCornerShape(12.dp)).background(colors.inputSurface)
+internal fun Modifier.entryCardSurface(colors: AndroidColors, accent: Color? = null): Modifier =
+    clip(RoundedCornerShape(12.dp)).background(colors.inputSurface).drawBehind {
+        if (accent != null) drawRect(accent, size = Size(4.dp.toPx(), size.height))
+    }
 
 @Composable
 internal fun EntryBlocks(
@@ -89,10 +96,16 @@ internal fun EntryBlocks(
             is EntryContentText -> EntryBody(block.body, colors.foreground, fontSize, emoji, appLinks = false, mentionColors = colors)
             is EntryContentPanel -> Column(
                 Modifier.padding(vertical = 4.dp).fillMaxWidth()
-                    .entryCardSurface(colors).padding(12.dp),
+                    .entryCardSurface(colors, if (block.showAccent) block.accent ?: colors.accent else null)
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (block.caption.isNotBlank()) Text(entryLabel(block.caption, block.url, colors.link), color = colors.secondary, fontSize = 12.sp)
+                if (block.title.isNotBlank()) {
+                    ProvideTextStyle(LocalTextStyle.current.copy(fontWeight = AndroidWeights.emphasis)) {
+                        EntryBody(block.title, colors.foreground, entryTextSize, emoji, appLinks = false, mentionColors = colors)
+                    }
+                }
                 EntryBlocks(block.blocks, colors, fontSize, emoji)
             }
         }
@@ -113,8 +126,7 @@ internal fun EntryCards(cards: List<EntryCard>, colors: AndroidColors, open: ((S
 @Composable
 private fun IntegrationCard(card: EntryCard, colors: AndroidColors) {
     Column(
-        Modifier.fillMaxWidth().entryCardSurface(colors)
-            .drawBehind { card.accent?.let { drawRect(it, size = Size(4.dp.toPx(), size.height)) } }
+        Modifier.fillMaxWidth().entryCardSurface(colors, card.accent)
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
