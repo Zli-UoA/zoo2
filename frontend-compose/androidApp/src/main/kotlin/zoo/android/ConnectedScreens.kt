@@ -14,6 +14,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -49,7 +50,14 @@ internal fun ConnectedScreens(
     enableNotifications: () -> Unit,
     background: () -> Unit,
     settingsVersion: Int = 0,
-    startupHome: SavedHome? = null,
+    savedHomeDisplay: SavedHomeDisplay? = null,
+    cachedLinkPreviews: Map<String, PreviewData?> = emptyMap(),
+    startupActions: SnapshotStateList<StartupAction>? = null,
+    startupChannelDrafts: Map<String, InputState> = emptyMap(),
+    startupBubbleDraft: String = "",
+    shareStartupBubbleDraft: Boolean = false,
+    startupSearchInput: String? = null,
+    consumeStartupInputs: () -> Unit = {},
     homeScroll: HomeScrollState,
     incoming: IncomingShare? = null,
     finishShare: () -> Unit = {},
@@ -74,7 +82,10 @@ internal fun ConnectedScreens(
     val fullScreenAllowed = remember(settingsVersion, manager) {
         if (android.os.Build.VERSION.SDK_INT >= 34) manager.canUseFullScreenIntent() else null
     }
-    val state = remember(session) { ConnectedScreenState(session, platform, phone, startupHome) }
+    val state = remember(session) {
+        ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
+            startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>())
+    }
     val homeTimeline = state.home.timeline
     val homeAccountKey = accountCacheDirectory(activityContext, session.config.apiBaseUrl, session.config.userId).name
     val homeListScroll = remember(homeScroll, homeAccountKey, homeTimeline) {
@@ -635,15 +646,21 @@ internal fun ConnectedScreens(
     // previous route would clear the search when returning to it.
     val searchRoute = globalSearchRoute(env.path)
     val searching = searchRoute != null
+    var initialSearchInput by remember(state) { mutableStateOf(startupSearchInput) }
     LaunchedEffect(searchRoute) {
-        searchRoute?.let(search::followRoute)?.let { state.searchText = it }
+        searchRoute?.let(search::followRoute)?.let { query ->
+            state.searchText = initialSearchInput?.takeIf { it.trim() == query.trim() } ?: query
+        }
     }
     LaunchedEffect(searching) {
         if (!searching) return@LaunchedEffect
         // Back from an opened result, the route still names the shown words, so `followRoute` changes nothing.
         // Drop words typed but not yet searched when leaving; otherwise they would replace the kept list and
         // its position. In-screen `replace` keeps `searching`, so the words being edited stay.
-        searchRoute?.let { state.searchText = it.query }
+        searchRoute?.let { route ->
+            state.searchText = initialSearchInput?.takeIf { it.trim() == route.query.trim() } ?: route.query
+        }
+        initialSearchInput = null
         search.refreshIfStale()
     }
     LaunchedEffect(searching, state.searchText) {
@@ -1035,6 +1052,61 @@ internal fun ConnectedScreens(
     }
     val linkedPosts = rememberPostPreviews(session, env.visible && env.online, platform.navigationCacheLimit)
     val compactCall = callScreen?.takeIf { !showFullCall }
+    val dispatch: (AndroidUiAction) -> Unit = { action ->
+        if (action is AndroidUiAction.TextChanged) typing?.edit(action.text.isNotBlank())
+        if (action == AndroidUiAction.UseInputTool(InputTool.Send)) typing?.edit(false)
+        when {
+            action == AndroidUiAction.Back -> back()
+            action == AndroidUiAction.MinimizeCall -> minimized = true
+            action == AndroidUiAction.FloatCall -> call?.let { openPictureInPicture?.invoke(it.id) }
+            action is AndroidUiAction.OpenSetting && action.id.startsWith("os-channel/") -> {
+                val settings = Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, action.id.substringAfter('/'))
+                try { activityContext.startActivity(settings) }
+                catch (_: android.content.ActivityNotFoundException) { enableNotifications() }
+            }
+            action == AndroidUiAction.OpenSetting("incoming-screen") -> openIncomingSettings?.invoke()
+            action is AndroidUiAction.SelectResult && state.overlay == "members" && channel != null &&
+                state.canEditMembers(channel) && action.id != session.config.userId -> {
+                usersById[action.id]?.let { state.memberToRemove = SelectionItem(action.id, author(it)) }
+            }
+            else -> state.dispatch(action, screen, channel, displayedRows, dmPeer, usersById[dmPeer]?.let(::author), enableNotifications)
+        }
+    }
+    val currentDispatch by rememberUpdatedState(dispatch)
+    val openingConversation by rememberUpdatedState(screen is AndroidScreen.OpeningConversation)
+    LaunchedEffect(state) {
+        consumeStartupInputs()
+        if (startupBubbleDraft.isNotEmpty()) {
+            if (shareStartupBubbleDraft) state.bubble.edit(startupBubbleDraft)
+            else state.bubble.restoreDraft(startupBubbleDraft)
+        }
+    }
+    if (startupActions != null) {
+        LaunchedEffect(state) {
+            val queued = startupActions.toList()
+            // Screen navigation can wait for a conversation without holding up writes.
+            launch {
+                for (next in queued.filterIsInstance<StartupAction.Screen>()) {
+                    snapshotFlow { !openingConversation || platform.navigationRevision != next.revision }.first { it }
+                    startupActions.remove(next)
+                    if (platform.navigationRevision == next.revision) {
+                        currentDispatch(next.action)
+                        withFrameNanos { }
+                    }
+                }
+            }
+            for (next in queued) {
+                when (next) {
+                    is StartupAction.Screen -> continue
+                    is StartupAction.Send -> state.replaySend(next)
+                    is StartupAction.Reaction -> state.replayReaction(next)
+                }
+                startupActions.remove(next)
+            }
+        }
+    }
     Column(Modifier.fillMaxSize().then(if (compactCall != null) Modifier.statusBarsPadding() else Modifier)) {
         if (compactCall != null) {
             val colors = AndroidColors(env.dark)
@@ -1061,6 +1133,7 @@ internal fun ConnectedScreens(
                     LocalAndroidTranslation provides { key, args -> session.t(key, *args) },
                     LocalChannelLinks provides channelLinks,
                     LocalPostPreviews provides linkedPosts,
+                    LocalSavedLinkPreviews provides cachedLinkPreviews,
                     LocalRestoreLinkPreview provides remember(session, activePreviewService) {
                         { url: String -> session.previews.restore(activePreviewService, url); Unit }
                     },
@@ -1068,28 +1141,7 @@ internal fun ConnectedScreens(
                     LocalMentionUsernames provides mentionUsernames,
                 ) {
                     AndroidScreens(visibleScreen, env.dark, env.visible && env.focused,
-                        dispatch = { action ->
-                            if (action is AndroidUiAction.TextChanged) typing?.edit(action.text.isNotBlank())
-                            if (action == AndroidUiAction.UseInputTool(InputTool.Send)) typing?.edit(false)
-                            when {
-                                action == AndroidUiAction.Back -> back()
-                                action == AndroidUiAction.MinimizeCall -> minimized = true
-                                action == AndroidUiAction.FloatCall -> call?.let { openPictureInPicture?.invoke(it.id) }
-                                action is AndroidUiAction.OpenSetting && action.id.startsWith("os-channel/") -> {
-                                    val settings = Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
-                                        .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, action.id.substringAfter('/'))
-                                    try { activityContext.startActivity(settings) }
-                                    catch (_: android.content.ActivityNotFoundException) { enableNotifications() }
-                                }
-                                action == AndroidUiAction.OpenSetting("incoming-screen") -> openIncomingSettings?.invoke()
-                                action is AndroidUiAction.SelectResult && state.overlay == "members" && channel != null &&
-                                    state.canEditMembers(channel) && action.id != session.config.userId -> {
-                                    usersById[action.id]?.let { state.memberToRemove = SelectionItem(action.id, author(it)) }
-                                }
-                                else -> state.dispatch(action, screen, channel, displayedRows, dmPeer, usersById[dmPeer]?.let(::author), enableNotifications)
-                            }
-                        },
+                        dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState,
                         homeScroll = homeTimeline to homeListScroll,
                         homeHeader = homeScroll.header(homeAccountKey, homeTimeline),

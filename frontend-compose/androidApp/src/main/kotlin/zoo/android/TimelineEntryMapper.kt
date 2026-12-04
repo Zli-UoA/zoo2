@@ -79,7 +79,28 @@ internal class TimelineEntryMapper(
         val files = fileRows.filterNot { it.text("id") in previewIds }.map { it.text("id") to it.text("file_name") }
         val postMedia = data.array("media").rows().mapNotNull(::postMedia)
         // A channel-linked post exposes its attachments through both representations.
-        val media = selectTimelineMedia(postMedia, attachmentMedia, isPost && fileRows.isNotEmpty())
+        val media = if (isPost && fileRows.isNotEmpty()) {
+            val originals = data.array("media").rows().toMutableList()
+            distinctTimelineMedia(attachmentMedia.map { attachment ->
+                val index = originals.indexOfFirst { original ->
+                    val path = original.text("url")
+                    path.startsWith("/api/home/images/") && path.substringAfterLast('/') == attachment.attachmentId
+                }.takeIf { it >= 0 } ?: originals.indexOfFirst { original ->
+                    val name = original.text("name").ifBlank { attachment.name }
+                    name == attachment.name && timelineMediaKind(original.text("media_type")) == attachment.kind
+                }
+                if (index < 0) attachment else {
+                    val original = originals.removeAt(index)
+                    val image = postMedia(original)
+                    attachment.copy(
+                        description = original.text("description").ifBlank { null },
+                        imageAspectRatio = attachment.imageAspectRatio ?: image?.imageAspectRatio,
+                        blurhash = attachment.blurhash ?: image?.blurhash,
+                        cachedPublicUrls = listOfNotNull(image?.thumbnailUrl, image?.previewUrl, image?.url).distinct(),
+                    )
+                }
+            })
+        } else distinctTimelineMedia(postMedia + attachmentMedia)
         val mediaUrls = timelineImageIdentities(postMedia + quote?.media.orEmpty())
         // このアプリのリンクは自分のデータから埋め込み、外へ送らないので、暗号化チャンネルでも出す。
         // 外部の URL のカードだけを Summaly で取得する。添付として出す画像の URL は、カードにしない。

@@ -254,6 +254,15 @@ internal fun PostLinkCard(url: String, id: String, colors: AndroidColors, open: 
     }
 }
 
+internal val LocalSavedLinkPreviews = androidx.compose.runtime.staticCompositionLocalOf<Map<String, zoo.PreviewData?>> { emptyMap() }
+
+internal fun summalyCard(url: String, preview: zoo.PreviewData, attachedImages: Set<String>): EntryCard {
+    val image = zoo.publicUrlString(preview.image)?.takeUnless { it in attachedImages }
+        ?.let { TimelineMedia(it, "", TimelineMediaKind.Image, url = it) }
+    return EntryCard(preview.title, preview.description, url, preview.site, image = image,
+        formatted = false, summaly = true, player = preview.player)
+}
+
 internal val LocalRestoreLinkPreview =
     androidx.compose.runtime.staticCompositionLocalOf<(suspend (String) -> Unit)?> { null }
 

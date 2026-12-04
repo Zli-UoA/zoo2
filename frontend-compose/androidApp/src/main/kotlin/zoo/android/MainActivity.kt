@@ -28,6 +28,10 @@ import zoo.*
 import zoo.android.phone.AndroidPhoneHost
 import zoo.android.phone.PhonePermissionRequest
 import zoo.android.phone.PhonePictureInPictureActivity
+import zoo.android.ui.AndroidUiAction
+import zoo.android.ui.InputState
+import zoo.android.ui.InputTool
+import zoo.android.ui.TopPage
 import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.DialogAction
@@ -240,8 +244,47 @@ class MainActivity : ComponentActivity() {
         var canRestore by remember { mutableStateOf(false) }
         var restoreError by remember { mutableStateOf("") }
         var restoreDiagnostics by remember { mutableStateOf("") }
-        var startupHome by remember { mutableStateOf<SavedHome?>(null) }
+        var savedHomeDisplay by remember { mutableStateOf<SavedHomeDisplay?>(null) }
         var startupAccount by remember { mutableStateOf<ShareAccount?>(null) }
+        val startupActions = remember(startupAccount) { mutableStateListOf<StartupAction>() }
+        val cachedLinkPreviews = remember(startupAccount) { mutableStateMapOf<String, PreviewData?>() }
+        val restoreLinkPreview = remember(startupAccount) {
+            val account = startupAccount
+            val load: suspend (String) -> Unit = { url ->
+                if (account != null && !cachedLinkPreviews.containsKey(url)) {
+                    val preview = withContext(Dispatchers.IO) { readSavedLinkPreview(this@MainActivity, account, url) }
+                    cachedLinkPreviews[url] = preview
+                }
+            }
+            load
+        }
+        val startupChannelDrafts = remember(startupAccount) { mutableStateMapOf<String, InputState>() }
+        var startupBubbleDraft by remember(startupAccount) { mutableStateOf(InputState()) }
+        var bubbleEditRevision by remember(startupAccount) { mutableStateOf<Long?>(null) }
+        fun notifyUnsentStartupMessages() {
+            if (startupActions.any { it is StartupAction.Send }) {
+                android.widget.Toast.makeText(this@MainActivity, "接続できなかったため、保留中のメッセージは送信されませんでした",
+                    android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+        val notifyCurrentUnsentMessages by rememberUpdatedState(::notifyUnsentStartupMessages)
+        var startupSearchText by remember(startupAccount) { mutableStateOf("") }
+        var startupSearchType by remember(startupAccount) { mutableStateOf(GlobalSearchType.All) }
+        val startupSearchRoute by rememberUpdatedState(
+            if (startupSearchText.isNotBlank() || startupSearchType != GlobalSearchType.All)
+                globalSearchPath(startupSearchText.trim(), startupSearchType)
+            else null,
+        )
+        val startupPage = topPage(navigation.current.path)
+        val startupChannelId = navigation.current.path.substringBefore('?').takeIf { it.startsWith("/channels/") }
+            ?.substringAfter("/channels/")?.decodeURLPart()?.takeIf(String::isNotBlank)
+        fun updateStartupDraft(update: (InputState) -> InputState) {
+            if (startupChannelId != null) {
+                val draft = update(startupChannelDrafts[startupChannelId] ?: InputState())
+                if (draft.text.isEmpty()) startupChannelDrafts.remove(startupChannelId)
+                else startupChannelDrafts[startupChannelId] = draft
+            } else if (startupPage == TopPage.Bubble) startupBubbleDraft = update(startupBubbleDraft)
+        }
         var restoredImages by remember { mutableStateOf<DecodedImageCache?>(null) }
         val imageCache = restoredImages
         DisposableEffect(imageCache) { onDispose { imageCache?.close() } }
@@ -292,11 +335,9 @@ class MainActivity : ComponentActivity() {
             val account = startupAccount
             val bitmaps = restoredImages
             val readHome = launch {
-                if (account == null || startupHome != null) return@launch
-                val cached = withContext(Dispatchers.IO) {
-                    runCatching { readSavedHomeForAccount(this@MainActivity, account) }.getOrNull()
-                }
-                if (startupAccount == account) startupHome = cached
+                if (account == null || savedHomeDisplay?.home != null) return@launch
+                val cached = withContext(Dispatchers.IO) { readSavedHomeDisplay(this@MainActivity, account) }
+                if (startupAccount == account) savedHomeDisplay = cached
             }
             val running = try {
                 openSession(
@@ -306,7 +347,7 @@ class MainActivity : ComponentActivity() {
                             val running = active
                             if (running == null && !loginStore.hasSession) PushBinding(this@MainActivity).forgetAll()
                             if (running != null && running.auth === expiredAuth) {
-                                startupHome = null
+                                savedHomeDisplay = null
                                 startupAccount = null
                                 restoredImages = null
                                 navigation.reset(topPage(navigation.current.path).path())
@@ -331,7 +372,7 @@ class MainActivity : ComponentActivity() {
                                 } catch (failure: LoginFailure) {
                                     restoreError = failure.message.orEmpty()
                                 } finally {
-                                    startupHome = null
+                                    savedHomeDisplay = null
                                     startupAccount = null
                                     restoredImages = null
                                     navigation.reset(topPage(navigation.current.path).path())
@@ -352,6 +393,9 @@ class MainActivity : ComponentActivity() {
             }
             try {
                 readHome.join()
+                if (saved != null && topPage(navigation.current.path) == TopPage.Search) {
+                    startupSearchRoute?.let(navigation::replace)
+                }
                 running.platform.applyCurrentNavigation()
                 active = running
             } catch (failure: Throwable) {
@@ -370,7 +414,7 @@ class MainActivity : ComponentActivity() {
                 val account = saved?.let { login -> login.userId.takeIf(String::isNotBlank)?.let { ShareAccount(login.connection.base, it) } }
                 if (startupAccount != account) {
                     restoredImages = account?.let { DecodedImageCache(scope) }
-                    startupHome = null
+                    savedHomeDisplay = null
                     if (startupAccount != null) navigation.reset(topPage(navigation.current.path).path())
                 }
                 startupAccount = account
@@ -386,7 +430,8 @@ class MainActivity : ComponentActivity() {
             } finally {
                 canRestore = loginStore.hasSession
                 if (!canRestore) {
-                    startupHome = null
+                    notifyCurrentUnsentMessages()
+                    savedHomeDisplay = null
                     startupAccount = null
                     restoredImages = null
                     navigation.reset(topPage(navigation.current.path).path())
@@ -419,13 +464,59 @@ class MainActivity : ComponentActivity() {
                 }
             }
             SignInRoute(
-                dark, language, restoring, startupHome,
-                selectedPage = topPage(navigation.current.path),
+                dark, language, restoring, savedHomeDisplay,
+                selectedPage = startupPage,
                 selectPage = { navigation.navigate(it.path()) },
-                channelId = navigation.current.path.takeIf { it.startsWith("/channels/") }
-                    ?.substringBefore('?')?.substringAfter("/channels/")?.decodeURLPart(),
-                openChannel = { navigation.navigate("/channels/${it.encodeURLParameter()}") },
-                closeChannel = { navigation.back() },
+                channelId = startupChannelId,
+                dispatch = { action ->
+                    when (action) {
+                        is AndroidUiAction.Navigate -> navigation.navigate(action.page.path())
+                        is AndroidUiAction.OpenChannel -> navigation.navigate("/channels/${action.id.encodeURLParameter()}")
+                        AndroidUiAction.Back -> navigation.back()
+                        is AndroidUiAction.TextChanged -> {
+                            updateStartupDraft { it.copy(text = action.text) }
+                            if (startupPage == TopPage.Bubble) bubbleEditRevision = navigation.revision
+                        }
+                        is AndroidUiAction.SearchMessages -> startupSearchText = action.text
+                        is AndroidUiAction.SelectSearchType -> startupSearchType = action.type
+                        AndroidUiAction.SubmitSearch -> Unit
+                        is AndroidUiAction.SelectInput -> updateStartupDraft { it.copy(selection = action.range) }
+                        AndroidUiAction.UseInputTool(InputTool.Send) -> {
+                            if (startupPage == TopPage.Bubble) startupBubbleDraft = InputState()
+                            else if (startupAccount != null && startupChannelId != null) {
+                                val text = startupChannelDrafts[startupChannelId]?.text.orEmpty()
+                                captureStartupAction(action, navigation.revision, startupChannelId, text)?.let {
+                                    startupActions.add(it)
+                                    startupChannelDrafts.remove(startupChannelId)
+                                }
+                            }
+                        }
+                        AndroidUiAction.LoadOlderPosts, AndroidUiAction.LoadOlderMessages,
+                        is AndroidUiAction.ProfileViewport, is AndroidUiAction.ViewedNotification -> Unit
+                        else -> {
+                            val queued = startupAccount?.let {
+                                captureStartupAction(action, navigation.revision, startupChannelId, "")
+                            }
+                            if (queued != null) {
+                                startupActions.add(queued)
+                            } else {
+                                android.widget.Toast.makeText(this@MainActivity,
+                                    if (restoring) "接続後にもう一度お試しください" else "再接続してからお試しください",
+                                    android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                },
+                draft = when (startupPage) {
+                    TopPage.Channels -> startupChannelDrafts[startupChannelId] ?: InputState()
+                    TopPage.Bubble -> startupBubbleDraft
+                    else -> InputState()
+                },
+                startupSends = startupActions.filterIsInstance<StartupAction.Send>(),
+                searchText = startupSearchText,
+                searchType = startupSearchType,
+                cachedLinkPreviews = cachedLinkPreviews,
+                restoreLinkPreview = restoreLinkPreview,
                 error = restoreError,
                 homeScroll = homeScroll,
                 startupAccount = startupAccount,
@@ -440,7 +531,8 @@ class MainActivity : ComponentActivity() {
                 connect = { connection, stage ->
                     if (restoring || active != null) throw CancellationException()
                     restoreDiagnostics = ""
-                    startupHome = null
+                    notifyUnsentStartupMessages()
+                    savedHomeDisplay = null
                     startupAccount = null
                     restoredImages = null
                     navigation.reset(topPage(navigation.current.path).path())
@@ -504,7 +596,21 @@ class MainActivity : ComponentActivity() {
             }
             ConnectedScreens(current.session, platform, current.phone.controller,
                 settingsVersion = notificationSettingsVersion,
-                startupHome = startupHome,
+                savedHomeDisplay = savedHomeDisplay,
+                cachedLinkPreviews = cachedLinkPreviews,
+                startupActions = startupActions.takeIf {
+                    startupAccount == ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)
+                },
+                startupChannelDrafts = startupChannelDrafts.toMap(),
+                startupBubbleDraft = startupBubbleDraft.text,
+                shareStartupBubbleDraft = startupPage == TopPage.Bubble && bubbleEditRevision == navigation.revision,
+                startupSearchInput = startupSearchText.takeIf { startupPage == TopPage.Search && it.isNotEmpty() },
+                consumeStartupInputs = {
+                    startupChannelDrafts.clear()
+                    startupBubbleDraft = InputState()
+                    startupSearchText = ""
+                    startupSearchType = GlobalSearchType.All
+                },
                 homeScroll = homeScroll,
                 incoming = incoming,
                 shareList = shareList,

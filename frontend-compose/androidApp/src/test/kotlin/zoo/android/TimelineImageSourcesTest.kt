@@ -194,9 +194,18 @@ class TimelineImageSourcesTest {
 
     @Test
     fun linkedPostsUseAttachmentPresentationOnce() {
-        val post = TimelineMedia("https://zoo.example/api/home/images/123", "photo", TimelineMediaKind.Image)
-        val attachment = TimelineMedia("123", "photo", TimelineMediaKind.Image, attachmentId = "123")
-        assertEquals(listOf(attachment), selectTimelineMedia(listOf(post), listOf(attachment), preferAttachments = true))
+        val post = obj("id" to "post", "visibility" to "public", "media" to JsonArray(listOf(
+            obj("url" to "/api/home/images/123", "media_type" to "image/png", "width" to 600, "height" to 400),
+        )))
+        val entry = obj("post" to post, "display" to obj("attachments" to JsonArray(listOf(
+            obj("id" to "123", "file_name" to "photo", "content_type" to "image/png"),
+        ))))
+        val mapper = TimelineEntryMapper(base, "user", { "" }, { "" })
+        assertEquals(
+            listOf(TimelineMedia("123", "photo", TimelineMediaKind.Image, attachmentId = "123", imageAspectRatio = 1.5f,
+                cachedPublicUrls = listOf("$base/api/home/images/123?thumbnail=true", "$base/api/home/images/123"))),
+            mapper.entry(entry, emptyMap()).media,
+        )
     }
 
     @Test

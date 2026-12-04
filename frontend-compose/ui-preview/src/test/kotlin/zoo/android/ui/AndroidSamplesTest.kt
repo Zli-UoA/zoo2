@@ -74,7 +74,7 @@ class AndroidSamplesTest {
             StartupNavigation(page, false, "ja", onSelect = { page = it }, label = { key, _ -> key }) { colors ->
                 if (page == TopPage.Home) HomePage(
                     AndroidScreen.Home(listOf(TimelineItem("cached", "みずき", "前回の投稿", ""))),
-                    colors, dispatch = {}, readOnly = true,
+                    colors, dispatch = {},
                 )
             }
         }
@@ -88,18 +88,18 @@ class AndroidSamplesTest {
     }
 
     @Test
-    fun startupHomeShowsCachedPostsWithoutProgressOrEnabledPostActions() {
+    fun startupHomeShowsCachedPostsAndDispatchesActionsWithoutProgress() {
         var posts by mutableStateOf(emptyList<TimelineItem>())
         var dark by mutableStateOf(false)
         var retry by mutableStateOf(false)
         var retries = 0
+        val actions = mutableListOf<AndroidUiAction>()
         ui.setContent {
             StartupNavigation(TopPage.Home, dark, "ja", onSelect = {}, label = { key, _ -> key }) { colors ->
                 HomePage(
                     AndroidScreen.Home(posts, timeline = "home"),
                     colors,
-                    dispatch = { error("Startup home must be read-only") },
-                    readOnly = true,
+                    dispatch = { actions.add(it) },
                     sessionActions = if (retry) {
                         { TextAction("再試行", colors, icon = UiIcon.Refresh) { retries++ } }
                     } else null,
@@ -112,8 +112,12 @@ class AndroidSamplesTest {
         ui.runOnIdle {
             posts = listOf(TimelineItem("saved", "みずき", "前回の公開投稿", ""))
         }
-        ui.onNodeWithTag("timeline-entry-saved").assertIsDisplayed().assertHasNoClickAction()
-        ui.onNodeWithContentDescription("新しい投稿").assertDoesNotExist()
+        ui.onNodeWithTag("timeline-entry-saved").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithContentDescription("新しい投稿").assertIsEnabled().performClick()
+        ui.onNodeWithContentDescription("ユーザーを検索").assertIsEnabled().performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(AndroidUiAction.ComposePost, AndroidUiAction.OpenSetting("people")), actions)
+        }
         ui.onNode(progress).assertDoesNotExist()
         capture("android-startup-home-light")
         ui.runOnIdle { dark = true }
@@ -121,6 +125,54 @@ class AndroidSamplesTest {
         ui.runOnIdle { retry = true }
         ui.onNodeWithText("再試行").performClick()
         ui.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test
+    fun startupHomeKeepsTheSamePixelsAcrossScreenRecreation() {
+        var restoring by mutableStateOf(true)
+        val url = "https://example.com/article"
+        val image = TimelineMedia("image", "写真", TimelineMediaKind.Image, imageAspectRatio = 3f)
+        val previewImage = "https://example.com/thumbnail.png"
+        val preview = zoo.PreviewData("記事のプレビュー", "記事の説明", previewImage, "", "Example")
+        val post = TimelineItem(
+            "saved", "みずき", url, "12:00",
+            media = listOf(image),
+            link = url,
+            reactions = listOf(TimelineReaction("⭐", "⭐", "2", selected = true)),
+            canReact = true,
+        )
+        val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.CYAN)
+        }.asImageBitmap()
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalSavedLinkPreviews provides mapOf(url to preview),
+                LocalCachedTimelineImage provides { media -> bitmap.takeIf { media.key == image.key || media.url == previewImage } },
+            ) {
+                key(restoring) {
+                    AndroidShell(TopPage.Home, false, {}) { colors ->
+                        HomePage(AndroidScreen.Home(listOf(post), "home"), colors, dispatch = {})
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("記事のプレビュー").assertIsDisplayed()
+        ui.onNodeWithContentDescription("写真").assertIsDisplayed()
+        fun drawScreen(): Bitmap = ui.runOnIdle {
+            val view = ui.activity.findViewById<View>(android.R.id.content)
+            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        }
+        ui.onNodeWithContentDescription("新しい投稿").assertIsEnabled()
+        val before = drawScreen()
+        ui.runOnIdle { restoring = false }
+        ui.onNodeWithContentDescription("新しい投稿").assertIsEnabled()
+        val after = drawScreen()
+        try {
+            assertEquals(true, before.sameAs(after))
+        } finally {
+            before.recycle()
+            after.recycle()
+        }
     }
 
     @Test
@@ -208,17 +260,17 @@ class AndroidSamplesTest {
             key(restoring) {
                 AndroidShell(null, false, {}) { colors ->
                     HomePage(AndroidScreen.Home(posts, "home"),
-                        colors, dispatch = {}, readOnly = restoring, scroll = scroll, headerState = header)
+                        colors, dispatch = {}, scroll = scroll, headerState = header)
                 }
             }
         }
-        ui.onNodeWithTag("apub-image-grid").assertIsDisplayed()
+        ui.onNodeWithTag("apub-image-grid", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithText("端末にない写真").assertIsDisplayed()
         val top = ui.onNodeWithContentDescription("展示の写真").getUnclippedBoundsInRoot()
         val bottom = ui.onNodeWithContentDescription("会場").getUnclippedBoundsInRoot()
         assertEquals(top.left, bottom.left)
         check(bottom.top > top.top)
-        ui.onNodeWithContentDescription("展示の写真").assertIsDisplayed().assertHasNoClickAction()
+        ui.onNodeWithContentDescription("展示の写真").assertIsDisplayed().assertHasClickAction()
         ui.runOnIdle {
             header.visible = false
             scroll.requestScrollToItem(6, 8)
@@ -1836,7 +1888,7 @@ class AndroidSamplesTest {
         var canceled by mutableStateOf(false)
         ui.setContent {
             AndroidShell(null, false, {}) { colors ->
-                HomePage(AndroidScreen.Home(emptyList()), colors, dispatch = {}, readOnly = true)
+                HomePage(AndroidScreen.Home(emptyList()), colors, dispatch = {})
             }
             if (!canceled) {
                 ShareDestinationSheet(

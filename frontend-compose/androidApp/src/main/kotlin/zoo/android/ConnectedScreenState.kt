@@ -5,6 +5,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -42,6 +44,9 @@ internal class ConnectedScreenState(
     private val platform: AndroidPlatform,
     private val phone: PhoneController,
     startupHome: SavedHome? = null,
+    startupInstanceColors: Map<String, Int> = emptyMap(),
+    startupChannelDrafts: Map<String, InputState> = emptyMap(),
+    startupSends: List<StartupAction.Send> = emptyList(),
 ) {
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
     private var homeNeedsLiveRefresh = false
@@ -63,10 +68,12 @@ internal class ConnectedScreenState(
         }
     }
     val inbox = NotificationInboxBinding(app)
-    private val instanceColors = mutableStateMapOf<String, Int?>()
+    private val instanceColors = mutableStateMapOf<String, Int?>().apply { putAll(startupInstanceColors) }
+
+    private val checkedInstanceColors = mutableSetOf<String>()
 
     suspend fun loadInstanceColors(hosts: List<String>) {
-        for (batch in hosts.filterNot(instanceColors::containsKey).chunked(12)) {
+        for (batch in hosts.filterNot(checkedInstanceColors::contains).chunked(12)) {
             val query = batch.joinToString(",").encodeURLParameter()
             val response = try {
                 app.api.request("/api/activitypub/instance-colors?hosts=$query").jsonObject
@@ -76,8 +83,18 @@ internal class ConnectedScreenState(
                 return
             }
             batch.filter(response::containsKey).forEach { host ->
+                checkedInstanceColors.add(host)
                 instanceColors[host] = response.text(host).removePrefix("#")
                     .takeIf { it.length == 6 }?.toIntOrNull(16)
+            }
+            try {
+                platform.writeCache(instanceColorsCacheKey, JsonObject(instanceColors.mapNotNull { (host, rgb) ->
+                    rgb?.let { host to JsonPrimitive(it) }
+                }.toMap()).toString())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the colors for this session if the disk cache is unavailable.
             }
         }
     }
@@ -337,7 +354,7 @@ internal class ConnectedScreenState(
 
     /** Serializes notification-level PATCHes per channel so the last selection is saved last. */
     private val notificationLevelLocks = mutableMapOf<String, Mutex>()
-    private val drafts = mutableStateMapOf<String, InputState>()
+    private val drafts = mutableStateMapOf<String, InputState>().apply { putAll(startupChannelDrafts) }
 
     fun collapseInput(channelId: String?, threadId: String?): Boolean {
         val key = channelId?.let { it + (threadId?.let { ":$it" } ?: "") } ?: return false
@@ -395,15 +412,15 @@ internal class ConnectedScreenState(
         })
     }
 
-    private fun changeEntry(action: AndroidUiAction.ActOnEntry, change: suspend () -> Unit) {
+    private fun changeEntry(action: AndroidUiAction.ActOnEntry, change: suspend () -> Unit): Job? {
         val key = action.item.id to action.operation
-        if (operationStates[key] == EntryOperationStatus.Sending) return
+        if (operationStates[key] == EntryOperationStatus.Sending) return null
         if (!platform.env.online) {
             operationStates[key] = EntryOperationStatus.Offline
-            return
+            return null
         }
         operationStates[key] = EntryOperationStatus.Sending
-        app.scope.launch {
+        return app.scope.launch {
             try {
                 change()
                 operationStates.remove(key)
@@ -419,16 +436,70 @@ internal class ConnectedScreenState(
 
     private fun summalyCard(url: String, attachedImages: Set<String> = emptySet()): EntryCard? {
         val preview = app.previews.cached(url) ?: return null
-        val image = publicUrlString(preview.image)?.takeUnless { it in attachedImages }
-            ?.let { TimelineMedia(it, "", TimelineMediaKind.Image, url = it) }
-        return EntryCard(preview.title, preview.description, url, preview.site, image = image,
-            formatted = false, summaly = true, player = preview.player)
+        return summalyCard(url, preview, attachedImages)
     }
 
     private fun displayEmoji(
         data: Row, metadata: Row, body: String, isPost: Boolean, displayedBlocks: List<String> = emptyList(),
     ): Map<String, TimelineMedia> =
         timelineBodyEmojis(app.config.apiBaseUrl, data, metadata, body, isPost, workspaceEmojiIndex, displayedBlocks)
+
+    private fun changeReaction(action: AndroidUiAction.ActOnEntry, post: Boolean): Job? = changeEntry(action) {
+        val selectedReaction = action.item.reactions.firstOrNull {
+            it.selected && it.value == action.value &&
+                (action.reactionImageId == null || it.imageId == action.reactionImageId)
+        }
+        val remove = action.removeReaction ?: (selectedReaction != null)
+        if (post) app.api.request("/api/activitypub/reactions", if (remove) "DELETE" else "POST",
+            obj("post_id" to action.item.id, "reaction" to action.value,
+                "emoji_id" to (action.reactionImageId ?: selectedReaction?.imageId)))
+        else {
+            val path = "/api/messages/${action.item.id.encodeURLParameter()}/reactions"
+            if (remove) app.api.request("$path?emoji=${action.value.encodeURLParameter()}", "DELETE")
+            else app.api.request(path, "POST", obj("emoji" to action.value))
+        }
+        if (post) refreshPost()
+    }
+
+    suspend fun replayReaction(reaction: StartupAction.Reaction) {
+        val key = reaction.action.item.id to EntryOperation.React
+        snapshotFlow { operationStates[key] != EntryOperationStatus.Sending && platform.env.online }.first { it }
+        changeReaction(reaction.action, reaction.post)?.join()
+    }
+
+    private val startupSendOrder = StartupSendOrder(startupSends)
+
+    suspend fun replaySend(send: StartupAction.Send) {
+        try {
+            // A cached channel can have changed its encryption setting since it was last opened.
+            val channel = withTimeoutOrNull(10_000) {
+                val channels = app.repo.channels.synchronizedRows.filterNotNull().first()
+                snapshotFlow { platform.env.online }.first { it }
+                channels.firstOrNull { it.text("id") == send.channelId && !it.present("archive_at") && !it.present("deleted_at") }
+            }
+            if (channel == null) {
+                restoreUnsentMessage(send)
+                return
+            }
+            if (channel.flag("encrypted")) app.rememberEncryptedChannel(send.channelId)
+            val job = queueSend(false, send.channelId, send.channelId, channel.flag("is_nsfw"), restoredSend = send)
+            if (job == null) restoreUnsentMessage(send) else job.join()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            restoreUnsentMessage(send)
+        } finally {
+            startupSendOrder.complete(send.channelId)
+        }
+    }
+
+    private fun restoreUnsentMessage(send: StartupAction.Send) {
+        outgoing.removeAll { it.entry.id == send.id }
+        val draft = drafts[send.channelId] ?: InputState()
+        val text = listOf(draft.text, send.text).filter(String::isNotEmpty).joinToString("\n")
+        drafts[send.channelId] = draft.copy(text = text, selection = null)
+        app.toast = app.t("common.writeError")
+    }
 
     private fun runEntryAction(action: AndroidUiAction.ActOnEntry, post: Boolean, encrypted: Boolean) {
         val id = action.item.id.encodeURLParameter()
@@ -446,20 +517,7 @@ internal class ConnectedScreenState(
             EntryOperation.React -> if (action.item.canReact) {
                 if (action.value.isBlank()) {
                     confirmingEntry = action
-                } else changeEntry(action) {
-                    val selectedReaction = action.item.reactions.firstOrNull {
-                        it.selected && it.value == action.value &&
-                            (action.reactionImageId == null || it.imageId == action.reactionImageId)
-                    }
-                    val selected = action.removeReaction ?: (selectedReaction != null)
-                    if (post) app.api.request("/api/activitypub/reactions", if (selected) "DELETE" else "POST",
-                        obj("post_id" to action.item.id, "reaction" to action.value,
-                            "emoji_id" to (action.reactionImageId ?: selectedReaction?.imageId)))
-                    else if (selected) app.api.request("$path/reactions?emoji=${action.value.encodeURLParameter()}", "DELETE")
-                    else app.api.request("$path/reactions", "POST", obj("emoji" to action.value))
-                    confirmingEntry = null
-                    if (post) refreshPost()
-                }
+                } else changeReaction(action, post)
             }
             EntryOperation.QuoteRenote -> if (post && action.item.canQuoteRenote) {
                 quoteDraft = action.item
@@ -1398,7 +1456,9 @@ internal class ConnectedScreenState(
     }
 
     private data class Outgoing(val destination: String, val entry: TimelineItem, val onConfirmed: (() -> Unit)? = null)
-    private val outgoing = mutableStateListOf<Outgoing>()
+    private val outgoing = mutableStateListOf<Outgoing>().apply {
+        addAll(startupSends.map { Outgoing(it.channelId, it.timelineItem(app.t("members.you"))) })
+    }
     private val sendLocks = mutableMapOf<String, Mutex>()
 
     fun reconcileOutgoing(confirmed: List<Row>) {
@@ -1418,21 +1478,23 @@ internal class ConnectedScreenState(
         return if (newestFirst) pending.asReversed() + confirmed else confirmed + pending
     }
 
-    private fun queueSend(homePost: Boolean, channelId: String, key: String, sensitiveChannel: Boolean) {
-        if (!platform.env.online) return
+    private fun queueSend(
+        homePost: Boolean, channelId: String, key: String, sensitiveChannel: Boolean, restoredSend: StartupAction.Send? = null,
+    ): Job? {
+        if (!platform.env.online) return null
         val destination = if (homePost) "/home" else key
-        val files = if (homePost) postFiles else channelFiles[key]
-        val text = if (homePost) postDraft else drafts[key]?.text.orEmpty()
-        if (files?.canSend(text) == false || (text.isBlank() && files?.items.isNullOrEmpty())) return
+        val files = if (restoredSend != null) null else if (homePost) postFiles else channelFiles[key]
+        val text = restoredSend?.text ?: if (homePost) postDraft else drafts[key]?.text.orEmpty()
+        if (files?.canSend(text) == false || (text.isBlank() && files?.items.isNullOrEmpty())) return null
         val sent = files?.items.orEmpty().toList()
         val uploaded = sent.map { requireNotNull(it.uploaded) }
-        val parent = app.thread
+        val parent = app.thread.takeIf { restoredSend == null }
         val quoted = quoteDraft.takeIf { homePost }
         val visibility = postVisibility
         val federationPreference = federatePost
         val federate = federationPreference && federationAvailable
         val linkedChannel = if (homePost) {
-            if (!postSettingsReady || federationPending) return
+            if (!postSettingsReady || federationPending) return null
             val syncedChannels = app.repo.channels.synchronizedRows.value
             val syncedMembers = app.repo.members.synchronizedRows.value
             val channelRows = syncedChannels ?: app.repo.channels.rows.value
@@ -1440,13 +1502,13 @@ internal class ConnectedScreenState(
                 channelRows, syncedMembers ?: app.repo.members.rows.value,
                 app.config.userId, app.config.isAdmin,
             )
-            if (postChannelPending(channels, syncedChannels != null && syncedMembers != null)) return
+            if (postChannelPending(channels, syncedChannels != null && syncedMembers != null)) return null
             postChannelId?.takeIf { selected -> visibility != "followers" && channels.any { it.id == selected } }
                 ?.let { id -> channelRows.firstOrNull { it.text("id") == id } }
         } else null
         val linkedChannelId = linkedChannel?.text("id")
         val sensitivePreview = sensitiveChannel || linkedChannel?.flag("is_nsfw") == true
-        val id = platform.uuid()
+        val id = restoredSend?.id ?: platform.uuid()
         val authorId = app.config.userId
         val author = app.repo.users.rows.value.firstOrNull { it.text("id") == authorId }
         val encrypted = !homePost && app.isEncryptedChannel(channelId)
@@ -1472,7 +1534,8 @@ internal class ConnectedScreenState(
         )
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()
         val pending = Outgoing(destination, entry)
-        outgoing.add(pending)
+        val reservedIndex = if (restoredSend == null) -1 else outgoing.indexOfFirst { it.entry.id == id }
+        if (reservedIndex < 0) outgoing.add(pending) else outgoing[reservedIndex] = pending
         files?.items?.clear()
         if (homePost) {
             postChannelId = linkedChannelId
@@ -1480,12 +1543,12 @@ internal class ConnectedScreenState(
             postDraft = ""
             postSelection = null
             overlay = null
-        } else drafts[key] = InputState(lastSend = id)
+        } else if (restoredSend == null) drafts[key] = InputState(lastSend = id)
         val lock = sendLocks.getOrPut(destination) { Mutex() }
-        app.scope.launch {
+        return app.scope.launch {
             var serverAccepted = false
             try {
-                lock.withLock {
+                suspend fun submit() {
                     if (homePost) {
                         val descriptions = sent.mapNotNull { item ->
                             item.description.takeIf { it.isNotBlank() }?.let { item.uploaded!!.text("id") to JsonPrimitive(it) }
@@ -1505,6 +1568,11 @@ internal class ConnectedScreenState(
                     } else check(app.send(channelId, text, parent,
                         attachmentIds = uploaded.filter { it["encrypted"] == null }.map { it.text("id") },
                         encryptedAttachments = uploaded.mapNotNull { it["encrypted"] as? JsonObject }, messageId = id, onAccepted = { serverAccepted = true }))
+                }
+                if (restoredSend != null) submit()
+                else lock.withLock {
+                    if (!homePost) startupSendOrder.await(channelId)
+                    submit()
                 }
                 files?.release(sent)
                 val index = outgoing.indexOf(pending)

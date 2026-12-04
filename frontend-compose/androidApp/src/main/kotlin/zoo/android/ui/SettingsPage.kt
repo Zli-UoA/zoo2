@@ -37,12 +37,14 @@ internal fun SettingsPage(
     toggle: (String, Boolean) -> Unit,
     title: String = "設定",
     onBack: (() -> Unit)? = null,
+    sessionActions: (@Composable () -> Unit)? = null,
 ) {
     PageHeader(title, colors, onBack = onBack)
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
+        sessionActions?.invoke()
         for (group in groups) {
             val choices = group.entries.any { it is SettingsEntry.Choice }
             Column(if (choices) Modifier.selectableGroup() else Modifier) {

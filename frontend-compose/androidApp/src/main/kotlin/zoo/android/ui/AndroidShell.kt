@@ -96,13 +96,17 @@ internal fun StartupNavigation(
     language: String,
     onSelect: (TopPage) -> Unit,
     label: (String, Array<out Pair<String, String>>) -> String,
+    homeHeader: CollapsingHeaderState? = null,
+    cachedLinkPreviews: Map<String, zoo.PreviewData?> = emptyMap(),
+    restoreLinkPreview: (suspend (String) -> Unit)? = null,
     content: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
-    CompositionLocalProvider(LocalAndroidTranslation provides label) {
-        AndroidShell(page, dark, onSelect, language) { colors ->
-            if (page != null && page !in setOf(TopPage.Home, TopPage.Channels, TopPage.Notifications)) PageHeader(androidLabel(page.translationKey, page.title), colors)
-            content(colors)
-        }
+    CompositionLocalProvider(
+        LocalAndroidTranslation provides label,
+        LocalSavedLinkPreviews provides cachedLinkPreviews,
+        LocalRestoreLinkPreview provides restoreLinkPreview,
+    ) {
+        AndroidShell(page, dark, onSelect, language, homeHeader = homeHeader, screen = content)
     }
 }
 
@@ -113,11 +117,12 @@ internal fun AndroidShell(
     onSelect: (TopPage) -> Unit,
     language: String? = null,
     tintedHeader: Boolean = true,
+    homeHeader: CollapsingHeaderState? = null,
     screen: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
     val colors = AndroidColors(dark)
-    val headerVisible = remember { mutableStateOf(true) }
-    val reportHeader = remember { { visible: Boolean -> headerVisible.value = visible } }
+    val headerVisible = remember(homeHeader) { mutableStateOf(homeHeader?.visible ?: true) }
+    val reportHeader = remember(headerVisible) { { visible: Boolean -> headerVisible.value = visible } }
     val background = if (selected == TopPage.Notifications) {
         val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val fadeHeight = with(LocalDensity.current) { (statusBar + 144.dp).toPx() }
