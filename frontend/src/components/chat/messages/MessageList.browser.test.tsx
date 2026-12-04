@@ -522,6 +522,52 @@ it("does not backfill older messages while hidden and resumes when active", asyn
   expect(onLoadOlder).not.toHaveBeenCalled();
 });
 
+function ReadStateProbe({
+  channelId,
+  messages,
+  height,
+}: {
+  channelId: string;
+  messages: FeedMessage[];
+  height: number;
+}) {
+  const noop = () => {};
+  return (
+    <LocaleProvider>
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          height,
+          width: 360,
+        }}
+      >
+        <MessageList
+          channelId={channelId}
+          messages={messages}
+          isActive
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+        />
+      </div>
+    </LocaleProvider>
+  );
+}
+
 it("does not write read state while the channel notes view is active", async () => {
   await startMockServer();
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
@@ -597,6 +643,230 @@ it("does not write read state while the channel notes view is active", async () 
   window.dispatchEvent(new Event("focus"));
   document.dispatchEvent(new Event("visibilitychange"));
   await waitFor(() => expect(readStatePosts).toHaveLength(1), { timeout: 3_000 });
+});
+
+const readStateMessages = (prefix: string, count: number): FeedMessage[] =>
+  Array.from({ length: count }, (_, index) => ({
+    id: `${prefix}-${index}`,
+    user_id: "me",
+    display_name: "Me",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:${String(10 + index).padStart(2, "0")}.000`,
+    content: `Message ${index}`,
+  }));
+
+/** 書き込んだメッセージの時刻までカーソルを進める、通常の read-state 応答。 */
+const acceptReadStateWrites =
+  (posts: { message_id?: string }[], messages: FeedMessage[]) =>
+  async ({ request }: { request: Request }) => {
+    const body = (await request.json()) as { message_id?: string };
+    posts.push(body);
+    const message = messages.find((candidate) => candidate.id === body.message_id);
+    return HttpResponse.json({
+      data: {
+        last_read_at: message ? `${message.created_at.replace(" ", "T")}Z` : "2026-01-02T00:00:00Z",
+      },
+      txid: null,
+    });
+  };
+
+it.each(["animation frame", "focus", "visibilitychange", "scroll"] as const)(
+  "does not write read state from the %s path at zero height",
+  async (trigger) => {
+    await startMockServer();
+    const slug = trigger.replace(" ", "-");
+    const channelId = `zero-height-${slug}`;
+    const messages = readStateMessages(`zero-${slug}`, 3);
+    const posts: { message_id?: string }[] = [];
+    let gets = 0;
+    mockServer.use(
+      http.get(`*/api/channels/${channelId}/read-state`, () => {
+        gets += 1;
+        return HttpResponse.json({
+          channel_id: channelId,
+          // 最初のメッセージ (10 秒) と同じ位置。未読の読み足しを挟まず、
+          // 最新 (12 秒) へ既読を進められる。
+          last_read_at: "2026-01-02T00:00:10Z",
+          has_unread: false,
+        });
+      }),
+      http.post(`*/api/channels/${channelId}/read-state`, async ({ request }) => {
+        posts.push((await request.json()) as { message_id?: string });
+        return HttpResponse.json({
+          data: { last_read_at: "2026-01-02T00:00:19Z" },
+          txid: null,
+        });
+      }),
+    );
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    try {
+      render(<ReadStateProbe channelId={channelId} messages={messages} height={0} />);
+      const scroller = await screen.findByTestId("message-scroll");
+      // padding を含めない高さ0にして、レイアウト上の非表示と同じ寸法にする。
+      scroller.style.paddingTop = "0";
+      scroller.style.paddingBottom = "0";
+      await waitFor(() => expect(gets).toBe(1));
+      await waitFor(() => expect(scroller.clientHeight).toBe(0));
+      // 読み取りカーソルの反映と初回配置を終わらせてから、入口ごとの通知を起こす。
+      await act(async () => {});
+      await nextFrame();
+      if (trigger === "focus") window.dispatchEvent(new Event("focus"));
+      else if (trigger === "visibilitychange")
+        document.dispatchEvent(new Event("visibilitychange"));
+      else if (trigger === "scroll") fireEvent.scroll(scroller);
+      await nextFrame();
+      await nextFrame();
+      expect(posts).toEqual([]);
+    } finally {
+      focus.mockRestore();
+      visibility.mockRestore();
+    }
+  },
+);
+
+it("writes read state after zero height recovers at the bottom", async () => {
+  await startMockServer();
+  const channelId = "zero-recovery-bottom";
+  const allMessages = readStateMessages("recovery-bottom", 3);
+  const messages = allMessages.slice(0, 2);
+  const posts: { message_id?: string }[] = [];
+  let gets = 0;
+  mockServer.use(
+    http.get(`*/api/channels/${channelId}/read-state`, () => {
+      gets += 1;
+      return HttpResponse.json({
+        channel_id: channelId,
+        // 最初のメッセージ (10 秒) と同じ位置。未読の読み足しを挟まない。
+        last_read_at: "2026-01-02T00:00:10Z",
+        has_unread: false,
+      });
+    }),
+    http.post(`*/api/channels/${channelId}/read-state`, acceptReadStateWrites(posts, allMessages)),
+  );
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const list = (height: number, rows: FeedMessage[]) => (
+    <ReadStateProbe channelId={channelId} messages={rows} height={height} />
+  );
+  try {
+    const view = render(list(400, messages));
+    const scroller = await screen.findByTestId("message-scroll");
+    await waitFor(() => expect(gets).toBe(1));
+    // 可視の初期配置で、高さがあるときは既読を進める。
+    await waitFor(() => expect(posts).toHaveLength(1), { timeout: 3_000 });
+    expect(posts[0]?.message_id).toBe(messages.at(-1)!.id);
+    await nextFrame();
+    posts.length = 0;
+
+    // 高さ0でも isActive のまま。padding を含めない高さ0にして、レイアウト上の非表示と同じ寸法にする。
+    scroller.style.paddingTop = "0";
+    scroller.style.paddingBottom = "0";
+    view.rerender(list(0, messages));
+    await waitFor(() => expect(scroller.clientHeight).toBe(0));
+    await nextFrame();
+    expect(posts).toEqual([]);
+
+    // 非表示中に次のメッセージが届いても、高さ0では既読を進めない。
+    view.rerender(list(0, allMessages));
+    await nextFrame();
+    expect(posts).toEqual([]);
+
+    // 短い一覧のまま末尾に戻る。ResizeObserver の回復で末尾を再評価して既読を進める。
+    view.rerender(list(400, allMessages));
+    await waitFor(() => expect(scroller.clientHeight).toBeGreaterThan(0));
+    await waitFor(() => expect(posts).toHaveLength(1), { timeout: 3_000 });
+    expect(posts[0]?.message_id).toBe(allMessages.at(-1)!.id);
+  } finally {
+    focus.mockRestore();
+    visibility.mockRestore();
+  }
+});
+
+it("keeps the read position while zero height recovers in history and writes after returning to the bottom", async () => {
+  await startMockServer();
+  const channelId = "zero-recovery-middle";
+  const allMessages = readStateMessages("recovery-middle", 41);
+  // 非表示中に届く新着は他者の投稿。自分の投稿の末尾追従とは別に、履歴位置と
+  // 内部の既読判定だけを検証する。
+  allMessages[allMessages.length - 1] = {
+    ...allMessages[allMessages.length - 1]!,
+    user_id: "other",
+    display_name: "Alice",
+  };
+  const messages = allMessages.slice(0, 40);
+  const posts: { message_id?: string }[] = [];
+  let gets = 0;
+  mockServer.use(
+    http.get(`*/api/channels/${channelId}/read-state`, () => {
+      gets += 1;
+      return HttpResponse.json({
+        channel_id: channelId,
+        // 最初のメッセージ (10 秒) と同じ位置。未読の読み足しを挟まない。
+        last_read_at: "2026-01-02T00:00:10Z",
+        has_unread: false,
+      });
+    }),
+    http.post(`*/api/channels/${channelId}/read-state`, acceptReadStateWrites(posts, allMessages)),
+  );
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const list = (height: number, rows: FeedMessage[]) => (
+    <ReadStateProbe channelId={channelId} messages={rows} height={height} />
+  );
+  const scroller = () => screen.getByTestId("message-scroll");
+  const distanceFromBottom = () => {
+    const element = scroller();
+    return element.scrollHeight - element.clientHeight - element.scrollTop;
+  };
+  try {
+    const view = render(list(400, messages));
+    const element = scroller();
+    await waitFor(() => expect(gets).toBe(1));
+    await waitFor(() => expect(distanceFromBottom()).toBeLessThanOrEqual(1));
+    // 可視の初期配置で進んだ書き込みを終わらせてから、履歴の途中へ移る。
+    await waitFor(() => expect(posts.length).toBeGreaterThan(0), { timeout: 3_000 });
+    await nextFrame();
+    fireEvent.wheel(element);
+    await nextFrame();
+    element.scrollTop = Math.round((element.scrollHeight - element.clientHeight) / 2);
+    fireEvent.scroll(element);
+    await nextFrame();
+    posts.length = 0;
+    expect(posts).toEqual([]);
+
+    // 高さ0でも isActive のまま。padding を含めない高さ0にして、レイアウト上の非表示と同じ寸法にする。
+    element.style.paddingTop = "0";
+    element.style.paddingBottom = "0";
+    view.rerender(list(0, messages));
+    await waitFor(() => expect(element.clientHeight).toBe(0));
+    window.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await nextFrame();
+    expect(posts).toEqual([]);
+
+    // 非表示中に新しいメッセージが届いても、高さ0では既読を進めない。
+    view.rerender(list(0, allMessages));
+    await nextFrame();
+    expect(posts).toEqual([]);
+
+    // ResizeObserver が可視寸法の回復を通知しても、履歴の途中では既読を進めない。
+    view.rerender(list(400, allMessages));
+    await waitFor(() => expect(element.clientHeight).toBeGreaterThan(0));
+    await nextFrame();
+    await nextFrame();
+    expect(distanceFromBottom()).toBeGreaterThan(48);
+    expect(posts).toEqual([]);
+
+    // 末尾へ戻ったときだけ既読を進める。
+    element.scrollTop = element.scrollHeight;
+    fireEvent.scroll(element);
+    await waitFor(() => expect(posts).toHaveLength(1), { timeout: 3_000 });
+    expect(posts[0]?.message_id).toBe(allMessages.at(-1)!.id);
+  } finally {
+    focus.mockRestore();
+    visibility.mockRestore();
+  }
 });
 
 it("keeps the initial unread position until the messages view is visible again (#825)", async () => {

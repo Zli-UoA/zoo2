@@ -37,6 +37,9 @@ const fixture = vi.hoisted(() => {
     hasOlder: false,
     isLoadingOlder: false,
     loadOlder: vi.fn(),
+    threadHasOlder: false,
+    threadLoadingOlder: false,
+    loadOlderReplies: vi.fn(),
     replies: [] as (typeof root)[],
     insert: vi.fn(),
     empty: [],
@@ -163,9 +166,9 @@ vi.mock("../../../hooks/useThread", async (original) => ({
     isLoading: false,
     isLoadingError: false,
     isCrashed: false,
-    hasOlder: false,
-    isLoadingOlder: false,
-    loadOlder: vi.fn(),
+    hasOlder: fixture.threadHasOlder,
+    isLoadingOlder: fixture.threadLoadingOlder,
+    loadOlder: fixture.loadOlderReplies,
   }),
 }));
 vi.mock("../../../hooks/useTyping", () => ({
@@ -274,9 +277,14 @@ vi.mock("./ReactionPicker", () => ({
   },
 }));
 
-const pane = (targetMessageId?: string) => (
+const pane = (targetMessageId?: string, isActive = true) => (
   <LocaleProvider>
-    <MessagePane channelId="general" isMember={false} targetMessageId={targetMessageId} />
+    <MessagePane
+      channelId="general"
+      isMember={false}
+      targetMessageId={targetMessageId}
+      isActive={isActive}
+    />
   </LocaleProvider>
 );
 
@@ -295,6 +303,8 @@ beforeEach(() => {
   fixture.feedLoading = false;
   fixture.hasOlder = false;
   fixture.isLoadingOlder = false;
+  fixture.threadHasOlder = false;
+  fixture.threadLoadingOlder = false;
   fixture.channels = [];
   fixture.memberships = [];
   fixture.users = [];
@@ -302,6 +312,7 @@ beforeEach(() => {
   fixture.closeThread.mockClear();
   fixture.openThread.mockClear();
   fixture.loadOlder.mockClear();
+  fixture.loadOlderReplies.mockClear();
   fixture.writeError = null;
   fixture.writeErrorCause = null;
   fixture.setWriteError.mockClear();
@@ -524,6 +535,102 @@ describe("links and threads whose rows are older than the loaded range", () => {
     fixture.hasOlder = false;
     render(pane("old-top"));
     expect(fixture.loadOlder).not.toHaveBeenCalled();
+  });
+
+  it("pauses revealing a linked top-level message while hidden and resumes when active", async () => {
+    const target = { ...fixture.root, id: "old-top", created_at: "2019-01-01 00:00:00.000" };
+    fixture.targetRows = [target];
+    fixture.hasOlder = true;
+    const view = render(pane("old-top", true));
+    await waitFor(() => expect(fixture.loadOlder).toHaveBeenCalledTimes(1));
+
+    // 取得中のままノートへ切り替え、開始済みの取得を完了させる。
+    fixture.isLoadingOlder = true;
+    view.rerender(pane("old-top", false));
+    fixture.isLoadingOlder = false;
+    fixture.feed = [{ ...fixture.root, id: "newer-page" }];
+    view.rerender(pane("old-top", false));
+    expect(fixture.loadOlder).toHaveBeenCalledTimes(1);
+
+    // 非表示中にさらに古いページが届いても、次の取得を始めない。
+    fixture.feed = [
+      { ...fixture.root, id: "newer-page" },
+      { ...fixture.root, id: "newest-page" },
+    ];
+    view.rerender(pane("old-top", false));
+    expect(fixture.loadOlder).toHaveBeenCalledTimes(1);
+
+    // 表示に戻ったら、開始済みの回数から続けて探索する。
+    view.rerender(pane("old-top", true));
+    await waitFor(() => expect(fixture.loadOlder).toHaveBeenCalledTimes(2));
+
+    // 対象が入ったら止まる。
+    fixture.feed = [target, { ...fixture.root, id: "newer-page" }];
+    view.rerender(pane("old-top", true));
+    expect(fixture.loadOlder).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not announce the reveal limit while hidden", async () => {
+    fixture.targetRows = [{ ...fixture.root, id: "too-old" }];
+    fixture.hasOlder = true;
+    const view = render(pane("too-old", false));
+    // 表示中なら上限に達する回数だけ、より新しいページの更新を届ける。
+    for (let index = 0; index < 201; index += 1) {
+      fixture.feed = [{ ...fixture.root, id: `newer-${index}` }];
+      view.rerender(pane("too-old", false));
+    }
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(fixture.loadOlder).not.toHaveBeenCalled();
+  });
+
+  it("defers opening a linked reply until visible and opens it once", async () => {
+    const reply = { ...fixture.root, id: "old-reply", parent_id: "old-root" };
+    fixture.threadHasOlder = true;
+    const view = render(pane("old-reply", false));
+    expect(fixture.openThread).not.toHaveBeenCalled();
+    expect(fixture.loadOlderReplies).not.toHaveBeenCalled();
+
+    // 非表示中に対象の返信データが初めて届いても、スレッドを開かない。
+    fixture.targetRows = [reply];
+    view.rerender(pane("old-reply", false));
+    expect(fixture.openThread).not.toHaveBeenCalled();
+    expect(fixture.loadOlderReplies).not.toHaveBeenCalled();
+
+    // 返信を含むページが届いても、開くのは表示に戻ってから。
+    fixture.replies = [reply];
+    view.rerender(pane("old-reply", false));
+    expect(fixture.openThread).not.toHaveBeenCalled();
+    expect(fixture.loadOlderReplies).not.toHaveBeenCalled();
+
+    view.rerender(pane("old-reply", true));
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("old-root"));
+    // 同じ対象の行が更新されても、同じスレッドを開き直さない。
+    fixture.replies = [{ ...reply }];
+    view.rerender(pane("old-reply", true));
+    expect(fixture.openThread).toHaveBeenCalledTimes(1);
+    expect(fixture.loadOlderReplies).not.toHaveBeenCalled();
+  });
+
+  it("resumes loading a linked reply's older pages after becoming visible", async () => {
+    const reply = { ...fixture.root, id: "old-reply", parent_id: "old-root" };
+    fixture.threadHasOlder = true;
+    const view = render(pane("old-reply", false));
+    fixture.targetRows = [reply];
+    view.rerender(pane("old-reply", false));
+    expect(fixture.loadOlderReplies).not.toHaveBeenCalled();
+
+    view.rerender(pane("old-reply", true));
+    await waitFor(() => expect(fixture.loadOlderReplies).toHaveBeenCalledTimes(1));
+    // 取得中は重ねて要求しない。
+    fixture.threadLoadingOlder = true;
+    view.rerender(pane("old-reply", true));
+    expect(fixture.loadOlderReplies).toHaveBeenCalledTimes(1);
+
+    // 対象の返信がページに入ったら止まる。
+    fixture.threadLoadingOlder = false;
+    fixture.replies = [reply];
+    view.rerender(pane("old-reply", true));
+    expect(fixture.loadOlderReplies).toHaveBeenCalledTimes(1);
   });
 
   it("passes resolved reaction user names to the message list", async () => {

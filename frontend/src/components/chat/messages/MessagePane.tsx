@@ -434,16 +434,20 @@ export function MessagePane({
   const targetQuery = useMessageById(channelId, resolvedTargetId ?? null);
   const target = targetQuery.data?.[0];
 
-  // 対象が返信なら、そのスレッドを開く。
+  // 対象が返信なら、そのスレッドを開く。ノート表示などで隠れている間は、
+  // 非表示のまま履歴を変えず、表示に戻ったときに開く。
   useEffect(() => {
+    if (!isActive) return;
     if (target?.parent_id && !target.deleted_at) openThread(target.parent_id);
-  }, [target?.id, target?.parent_id, target?.deleted_at, openThread]);
+  }, [isActive, target?.id, target?.parent_id, target?.deleted_at, openThread]);
 
   // 対象がトップレベルで、いま読み込んでいる範囲より古いときは、含まれるまで 1 ページずつ古い方へ広げる
   // (連続した範囲になるので、間のメッセージが欠けない)。広げる回数には上限がある。
+  // 非表示中は開始済みの取得を完了させるだけにして、新しい取得や上限の通知は表示に戻るまで行わない。
   const revealedPages = useRef({ id: "", pages: 0 });
   const { hasOlder, isLoadingOlder, loadOlder } = messagesQuery;
   useEffect(() => {
+    if (!isActive) return;
     if (!target || target.deleted_at || target.parent_id) return;
     if (revealedPages.current.id !== target.id) revealedPages.current = { id: target.id, pages: 0 };
     if (feed.some((row) => row.id === target.id)) return;
@@ -454,13 +458,15 @@ export function MessagePane({
     }
     revealedPages.current.pages += 1;
     void loadOlder();
-  }, [target, feed, hasOlder, isLoadingOlder, loadOlder, t]);
+  }, [isActive, target, feed, hasOlder, isLoadingOlder, loadOlder, t]);
 
   // 対象がスレッドの返信なら、スレッドの範囲も、含まれるまで広げる。
+  // 非表示中はトップレベルと同じく、開始済みの取得の完了だけを待つ。
   const revealedThreadPages = useRef({ id: "", pages: 0 });
   const { hasOlder: threadHasOlder, isLoadingOlder: threadLoadingOlder } = threadQuery;
   const loadOlderReplies = threadQuery.loadOlder;
   useEffect(() => {
+    if (!isActive) return;
     if (!target || target.deleted_at || !target.parent_id || target.parent_id !== threadRootId) {
       return;
     }
@@ -476,6 +482,7 @@ export function MessagePane({
     revealedThreadPages.current.pages += 1;
     void loadOlderReplies();
   }, [
+    isActive,
     target,
     threadRootId,
     threadReplies,

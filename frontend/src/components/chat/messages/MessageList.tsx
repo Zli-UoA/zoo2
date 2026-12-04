@@ -716,7 +716,9 @@ function MessageScrollViewport({
 
   const handleScroll = useCallback(() => {
     const element = scrollRef.current;
-    if (!isActive || !element || settlingRef.current) {
+    // 高さ0の非表示ビューポートを末尾とみなして既読を進めない。表示に戻ったときの
+    // update effect / ResizeObserver が、可視寸法で改めて判定する。
+    if (!isActive || !element || element.clientHeight === 0 || settlingRef.current) {
       return;
     }
     captureScrollAnchor();
@@ -1632,7 +1634,9 @@ function MessageScrollViewport({
     const update = () => {
       const element = scrollRef.current;
       if (
+        isActive &&
         element &&
+        element.clientHeight > 0 &&
         !settlingRef.current &&
         !readStatePending &&
         !pendingUnreadJumpRef.current &&
@@ -1650,7 +1654,9 @@ function MessageScrollViewport({
       window.removeEventListener("focus", update);
       document.removeEventListener("visibilitychange", update);
     };
-  }, [markRead, readStatePending]);
+    // 高さ0の表示から ResizeObserver が可視寸法の回復を通知したとき (viewportEpoch) も、
+    // 末尾にいるかを改めて判定する。
+  }, [isActive, markRead, readStatePending, viewportEpoch]);
 
   // 表示中の対象メッセージへのリンクをもう一度押したとき。URL が変わらず、ルーターは何も変えないので、
   // スクロール済みの印を消して、下の効果をもう一度走らせる。
