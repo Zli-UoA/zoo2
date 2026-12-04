@@ -411,6 +411,7 @@ internal class ConnectedScreenState(
         return postDetail.asSequence().map { it.nested("post").ifEmpty { it } }
             .firstOrNull { it.text("id") == id && it.flag("remote") }
             ?.let { publicUrl(id)?.toString() }
+            ?: "/home/posts/${id.encodeURLParameter()}"
     }
 
     private val operationStates = mutableStateMapOf<Pair<String, EntryOperation>, EntryOperationStatus>()

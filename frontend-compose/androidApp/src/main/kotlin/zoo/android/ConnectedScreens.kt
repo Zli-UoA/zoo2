@@ -829,8 +829,7 @@ internal fun ConnectedScreens(
             val root = entries.firstOrNull { it.id == state.openedPostId } ?: entries.first()
             AndroidScreen.Post(root, entries.filter { it.id != root.id }, InputState(state.replyDraft, canSend = env.online && !state.saving && state.replyOptions(root.id) != null,
                 characterLimit = 1000, selection = state.replySelection, focusRequest = state.replyFocusRequest, lastSend = state.replyLastSend),
-                loadFailed = state.postLoadFailed, online = env.online, loading = state.postPending,
-                originalAvailable = state.postOriginalUrl() != null)
+                loadFailed = state.postLoadFailed, online = env.online, loading = state.postPending)
         }
         state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed)
         state.overlay in setOf("theme", "language", "notifications", "search-engine", "navigation-cache", "attachment-cache") -> state.settingsDetail(env, notificationOptions)

@@ -226,7 +226,6 @@ internal sealed interface AndroidScreen {
     data class Post(
         val root: TimelineItem, val replies: List<TimelineItem>, val input: InputState,
         val loadFailed: Boolean = false, val online: Boolean = true, val loading: Boolean = false,
-        val originalAvailable: Boolean = false,
     ) : AndroidScreen
     data class ChannelSettings(val channel: String, val groups: List<SettingsGroup>, val id: String = channel) : AndroidScreen
     data class SettingsDetail(val title: String, val groups: List<SettingsGroup>) : AndroidScreen
@@ -524,7 +523,7 @@ private fun RenderAndroidScreen(
             }
             is AndroidScreen.Post -> {
                 PageHeader("投稿", colors, onBack = back) {
-                    if (screen.originalAvailable) UiIconButton(UiIcon.External, "元の投稿を開く", colors.foreground,
+                    UiIconButton(UiIcon.External, "ブラウザーで投稿を開く", colors.foreground,
                         { dispatch(AndroidUiAction.OpenPostOriginal) })
                 }
                 if (screen.loadFailed && screen.online) FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors) {

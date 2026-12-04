@@ -137,6 +137,17 @@ class QuoteNavigationTest {
                 AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
             assertEquals(originalId, state.postOriginalUrl())
             assertFalse(state.postDetailEntries(emptyMap()).single().readOnlyPost)
+
+            state.closePost()
+            session.cacheHomeDetail("post:source", listOf(source))
+            state.dispatch(AndroidUiAction.OpenPost("source"),
+                AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
+            val localPost = state.postDetailEntries(emptyMap()).single()
+            state.dispatch(AndroidUiAction.OpenPostOriginal,
+                AndroidScreen.Post(localPost, emptyList(), InputState()), null, emptyList(), null, null) {}
+            val localIntent = assertNotNull(shadowOf(activity).nextStartedActivity)
+            assertEquals(Intent.ACTION_VIEW, localIntent.action)
+            assertEquals("https://zoo.test/home/posts/source", localIntent.dataString)
         } finally {
             state.close()
             phone.close()

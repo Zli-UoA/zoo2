@@ -1102,17 +1102,23 @@ class AndroidSamplesTest {
             postHeader = PostHeaderData("@haru", "12:10", PostAudience.Public, null, null),
             quote = TimelineQuote(originalId, original.id, original.author, original.body, emptyList(),
                 handle = "@yui@social.example"))
-        var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Home(listOf(source)))
+        var screen by mutableStateOf<AndroidScreen>(
+            AndroidScreen.Post(source.copy(quote = null), emptyList(), InputState()),
+        )
         var dark by mutableStateOf(false)
         val actions = mutableListOf<AndroidUiAction>()
         ui.setContent {
             AndroidScreens(screen, dark, true, dispatch = { action ->
                 if (action == AndroidUiAction.ActOnEntry(source, EntryOperation.Quote)) {
-                    screen = AndroidScreen.Post(original, emptyList(), InputState(canSend = false), originalAvailable = true)
+                    screen = AndroidScreen.Post(original, emptyList(), InputState(canSend = false))
                 }
                 actions += action
             }, language = "ja") { _, _ -> }
         }
+        ui.onNodeWithContentDescription("ブラウザーで投稿を開く").performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.OpenPostOriginal, actions.last()) }
+        capture("local-post-detail-light")
+        ui.runOnIdle { screen = AndroidScreen.Home(listOf(source)) }
         capture("activitypub-quote-card-light")
         ui.onNodeWithText(original.body, useUnmergedTree = true).performTouchInput { click() }
         ui.onNodeWithText("投稿").assertIsDisplayed()
@@ -1124,7 +1130,7 @@ class AndroidSamplesTest {
         ui.runOnIdle { dark = true }
         capture("activitypub-quote-detail-dark")
         ui.runOnIdle { dark = false }
-        ui.onNodeWithContentDescription("元の投稿を開く").performClick()
+        ui.onNodeWithContentDescription("ブラウザーで投稿を開く").performClick()
         ui.runOnIdle { assertEquals(AndroidUiAction.OpenPostOriginal, actions.last()) }
         ui.onNodeWithContentDescription("その他の投稿操作").performClick()
         ui.onNodeWithText("本文をコピー").assertIsDisplayed()
