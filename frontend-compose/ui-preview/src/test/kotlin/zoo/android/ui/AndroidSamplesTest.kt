@@ -1104,14 +1104,14 @@ class AndroidSamplesTest {
                 handle = "@yui@social.example"))
         var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Home(listOf(source)))
         var dark by mutableStateOf(false)
-        val openedLinks = mutableListOf<String>()
+        val openedOriginals = mutableListOf<String>()
         ui.setContent {
             AndroidScreens(screen, dark, true, dispatch = { action ->
                 if (action == AndroidUiAction.ActOnEntry(source, EntryOperation.Quote)) {
                     screen = AndroidScreen.Post(original, emptyList(), InputState(canSend = false))
                 }
-                if (action is AndroidUiAction.ActOnEntry && action.operation == EntryOperation.Link) {
-                    openedLinks += action.value
+                if (action is AndroidUiAction.ActOnEntry && action.operation == EntryOperation.OpenQuotedOriginal) {
+                    openedOriginals += action.item.id
                 }
             }, language = "ja") { _, _ -> }
         }
@@ -1130,7 +1130,7 @@ class AndroidSamplesTest {
         ui.onNodeWithText("引用元を開く").assertIsDisplayed()
         capture("activitypub-quote-detail-menu-light", withSheet = true)
         ui.onNodeWithText("引用元を開く").performClick()
-        ui.runOnIdle { assertEquals(listOf(originalId), openedLinks) }
+        ui.runOnIdle { assertEquals(listOf(originalId), openedOriginals) }
     }
 
     @Test

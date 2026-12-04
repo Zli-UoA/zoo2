@@ -1,6 +1,7 @@
 package zoo.android
 
 import android.app.Activity
+import android.content.Intent
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -18,6 +19,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import zoo.Platform
 import zoo.Repository
@@ -29,6 +31,7 @@ import zoo.android.phone.AndroidPhoneHost
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.EntryOperation
+import zoo.android.ui.InputState
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -98,6 +101,35 @@ class QuoteNavigationTest {
             assertTrue(fullPost.canReact)
             assertTrue(fullPost.canRepost)
             assertTrue(fullPost.canQuoteRenote)
+            assertNotNull(state.replyOptions(originalId))
+
+            val channel = obj("id" to "encrypted-channel", "encrypted" to true)
+            session.rememberEncryptedChannel(channel.text("id"))
+            val detailScreen = AndroidScreen.Post(fullPost, emptyList(), InputState())
+            state.dispatch(AndroidUiAction.ActOnEntry(fullPost, EntryOperation.Link, originalId),
+                detailScreen, channel, emptyList(), null, null) {}
+            assertNull(shadowOf(activity).nextStartedActivity)
+            state.dispatch(AndroidUiAction.ActOnEntry(fullPost, EntryOperation.OpenQuotedOriginal),
+                detailScreen, channel, emptyList(), null, null) {}
+            val browserIntent = assertNotNull(shadowOf(activity).nextStartedActivity)
+            assertEquals(Intent.ACTION_VIEW, browserIntent.action)
+            assertEquals(originalId, browserIntent.dataString)
+
+            threadAvailable = false
+            state.closePost()
+            state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote),
+                AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
+            assertTrue(state.postDetailEntries(emptyMap()).single().readOnlyPost)
+            state.reloadActivePost()
+            state.dispatch(AndroidUiAction.OpenProfile(obj("id" to "https://social.example/users/author")),
+                detailScreen, null, emptyList(), null, null) {}
+            state.closeProfile()
+            assertTrue(state.postDetailEntries(emptyMap()).single().readOnlyPost)
+            assertNull(state.replyOptions(originalId))
+
+            threadAvailable = true
+            state.reloadActivePost()
+            assertFalse(state.postDetailEntries(emptyMap()).single().readOnlyPost)
             assertNotNull(state.replyOptions(originalId))
         } finally {
             state.close()

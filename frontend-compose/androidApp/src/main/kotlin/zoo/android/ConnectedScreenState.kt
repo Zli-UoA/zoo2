@@ -401,13 +401,15 @@ internal class ConnectedScreenState(
 
     fun postDetailEntries(users: Map<String, Row>): List<TimelineItem> = postDetail.map { row ->
         val item = entry(row, users)
-        val originalUrl = item.id.takeIf {
-            openedQuoteSourceId != null && it == openedPostId && item.postHeader?.remoteServer == true
-        }?.let { publicUrl(it)?.toString() }
-        val detail = item.copy(quotedOriginalUrl = originalUrl)
+        val detail = item.copy(quotedOriginalUrl = quotedOriginalUrl(item))
         if (quoteDetailReadOnly) detail.copy(canReact = false, canRepost = false, canQuoteRenote = false, readOnlyPost = true)
         else detail
     }
+
+    private fun quotedOriginalUrl(item: TimelineItem): String? =
+        item.id.takeIf {
+            overlay == "post" && openedQuoteSourceId != null && it == openedPostId && item.postHeader?.remoteServer == true
+        }?.let { publicUrl(it)?.toString() }
 
     private val operationStates = mutableStateMapOf<Pair<String, EntryOperation>, EntryOperationStatus>()
 
@@ -547,6 +549,9 @@ internal class ConnectedScreenState(
             EntryOperation.Attachment -> attachmentAction = action
             EntryOperation.AttachmentPreview -> openAttachment(action, preview = true)
             EntryOperation.Link -> if (!encrypted && publicUrl(action.value) != null) platform.action("open:${action.value}")
+            EntryOperation.OpenQuotedOriginal -> if (post) {
+                quotedOriginalUrl(action.item)?.let { platform.action("open:$it") }
+            }
             EntryOperation.Media -> if (!encrypted) {
                 val media = if (action.quotedMedia) action.item.quote?.media.orEmpty() else action.item.media
                 selectMediaPreview(media, action.value)?.let {
@@ -1777,7 +1782,7 @@ internal class ConnectedScreenState(
                 openedPostId = previous.id
                 openedQuoteSourceId = previous.quoteSourceId
                 postDetail = app.cachedHomeDetail("post:${previous.id}")
-                quoteDetailReadOnly = previous.quoteSourceId != null && postDetail.isEmpty()
+                quoteDetailReadOnly = previous.quoteSourceId != null
                 postDetailRevision = -1
                 replyDraft = previous.draft
                 replySelection = previous.selection
@@ -1813,7 +1818,7 @@ internal class ConnectedScreenState(
         openedQuoteSourceId = quoteSourceId
         val cached = app.cachedHomeDetail("post:$id")
         val cachedRoot = cached.firstOrNull { it.nested("post").ifEmpty { it }.text("id") == id }
-        quoteDetailReadOnly = quoteSourceId != null && cachedRoot == null
+        quoteDetailReadOnly = quoteSourceId != null
         postDetail = if (known == null) cached else {
             val root = cachedRoot?.let { row -> JsonObject(row.nested("post").ifEmpty { row } + known) } ?: known
             listOf(if (quoteSourceId != null) obj("post" to root) else root) + cached.filterNot { it === cachedRoot }
