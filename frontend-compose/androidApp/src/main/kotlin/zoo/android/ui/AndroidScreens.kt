@@ -1500,7 +1500,13 @@ private fun Timeline(
                                 }
                                 val forwardedMessage = LocalForwardedMessage.current
                                 entry.forwardedIds.forEach { id ->
-                                    key(id) { forwardedMessage?.invoke(id, colors) }
+                                    key(id) {
+                                        if (forwardedMessage == null) {
+                                            ForwardNotice(androidLabel("messages.forwardLoadError", "転送されたメッセージを取得できませんでした"), colors)
+                                        } else {
+                                            forwardedMessage(id, colors, if (confirmed) { { menuId = entry.id } } else null)
+                                        }
+                                    }
                                 }
                                 entry.channelLinks.forEach { url ->
                                     ChannelLinkCard(url, colors, menu = { if (confirmed) menuId = entry.id })

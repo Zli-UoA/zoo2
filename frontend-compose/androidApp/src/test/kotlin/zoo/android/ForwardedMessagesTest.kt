@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import zoo.json
 import zoo.obj
+import zoo.text
 import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -15,8 +16,9 @@ class ForwardedMessagesTest {
     @Test
     fun parsesForwardIdsFromReplicatedJsonb() {
         val id = "12345678-1234-1234-1234-123456789abc"
-        val encoded = """["$id","malformed","$id",null]"""
-        assertEquals(listOf(id), forwardedMessageIds(obj("forwarded_message_ids" to encoded)))
+        val compact = id.replace("-", "").uppercase()
+        val encoded = """["$id","malformed","$id",null,"$compact","{$id}","URN:UUID:$id"]"""
+        assertEquals(listOf(id, compact, "{$id}", "URN:UUID:$id"), forwardedMessageIds(obj("forwarded_message_ids" to encoded)))
         assertEquals(emptyList(), forwardedMessageIds(obj("forwarded_message_ids" to null)))
     }
 
@@ -64,6 +66,51 @@ class ForwardedMessagesTest {
         assertEquals(ForwardedMessages.Result.Unavailable, resolver.result("b"))
         advanceTimeBy(29_000)
         assertEquals(1, requests.size)
+    }
+
+    @Test
+    fun invalidationDropsCachedAndInFlightResultsForEquivalentIds() = runTest {
+        val id = "12345678-1234-1234-1234-123456789abc"
+        val alias = id.replace("-", "").uppercase()
+        val refresh = CompletableDeferred<Unit>()
+        var attempt = 0
+        val resolver = ForwardedMessages(
+            request = {
+                val status = when (++attempt) {
+                    1 -> {
+                        refresh.await()
+                        "ok"
+                    }
+                    2 -> "ok"
+                    else -> "deleted"
+                }
+                obj(alias to obj("status" to status, "id" to id, "channel_id" to "room", "content" to "revision $attempt"))
+            },
+            now = { testScheduler.currentTime },
+        )
+        backgroundScope.launch { resolver.run() }
+        resolver.observe(alias)
+        advanceTimeBy(21)
+        assertEquals(1, attempt)
+        resolver.invalidate(id)
+        refresh.complete(Unit)
+        runCurrent()
+        assertNull(resolver.result(alias))
+        advanceTimeBy(21)
+        assertEquals("revision 2", assertIs<ForwardedMessages.Result.Found>(resolver.result(alias)).row.text("content"))
+        resolver.invalidate(id)
+        assertNull(resolver.result(alias))
+        advanceTimeBy(21)
+        assertEquals(ForwardedMessages.Result.Deleted, resolver.result(alias))
+    }
+
+    @Test
+    fun dmNameUsesOtherParticipantsWithUserNameFallback() {
+        val dm = obj("dm_participants" to json.parseToJsonElement("""
+            [{"id":"me","display_name":"Me"},{"id":"a","display_name":"Alice"},{"id":"b","user_name":"bob"}]
+        """))
+        assertEquals("Alice, bob", forwardDmName(dm, "me"))
+        assertEquals("", forwardDmName(obj(), "me"))
     }
 
     @Test

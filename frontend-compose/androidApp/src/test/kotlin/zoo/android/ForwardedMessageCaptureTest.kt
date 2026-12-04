@@ -26,6 +26,7 @@ import zoo.android.ui.ChannelLinkCardContent
 import zoo.android.ui.ChannelLinkView
 import zoo.android.ui.ForwardNotice
 import zoo.android.ui.LocalForwardedMessage
+import zoo.android.ui.entryTextSize
 import zoo.android.ui.InputState
 import zoo.android.ui.TimelineItem
 
@@ -48,7 +49,7 @@ class ForwardedMessageCaptureTest {
         val activity = controller.setup().get()
         val shownIds = mutableSetOf<String>()
         activity.setContent {
-            CompositionLocalProvider(LocalForwardedMessage provides { id, colors ->
+            CompositionLocalProvider(LocalForwardedMessage provides { id, colors, menu ->
                 SideEffect { shownIds += id }
                 if (id == "source") {
                     val view = ChannelLinkView.Message(
@@ -59,7 +60,7 @@ class ForwardedMessageCaptureTest {
                         body = ChannelLinkBody("リリースの準備ができました。"),
                         parentId = null,
                     )
-                    ChannelLinkCardContent(view, colors, open = {})
+                    ChannelLinkCardContent(view, colors, menu = menu, textSize = entryTextSize, open = {})
                 } else {
                     ForwardNotice("このメッセージは閲覧権限がないため表示できません", colors)
                 }

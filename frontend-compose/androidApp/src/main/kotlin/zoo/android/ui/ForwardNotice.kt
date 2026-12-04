@@ -10,7 +10,9 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.sp
 
-internal val LocalForwardedMessage = staticCompositionLocalOf<(@Composable (String, AndroidColors) -> Unit)?> { null }
+internal typealias ForwardedMessageContent = @Composable (String, AndroidColors, (() -> Unit)?) -> Unit
+
+internal val LocalForwardedMessage = staticCompositionLocalOf<ForwardedMessageContent?> { null }
 
 @Composable
 internal fun ForwardNotice(

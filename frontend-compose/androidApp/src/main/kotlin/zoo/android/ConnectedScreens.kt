@@ -97,7 +97,7 @@ internal fun ConnectedScreens(
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }
     val channelLinks = rememberChannelLinks(session, platform, state::workspaceEmojiIndex, state::setLinkEmojiDemand, openChannelLink)
     val env = platform.env
-    val forwardedMessage = rememberForwardedMessages(session, env.visible && env.online, openChannelLink)
+    val forwardedMessage = rememberForwardedMessages(session, state.forwardedMessages, env.visible && env.online, openChannelLink)
     val channels by session.repo.channels.rows.collectAsState()
     val users by session.repo.users.rows.collectAsState()
     val memberships by session.repo.members.rows.collectAsState()

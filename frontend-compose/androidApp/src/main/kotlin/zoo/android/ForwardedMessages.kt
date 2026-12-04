@@ -11,11 +11,19 @@ import zoo.*
 import zoo.android.ui.*
 import kotlin.time.TimeSource
 
-private val forwardId = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+private const val hyphenatedUuid = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+private val forwardId = Regex(
+    "[0-9a-fA-F]{32}|$hyphenatedUuid|[{]$hyphenatedUuid[}]|urn:uuid:$hyphenatedUuid",
+    RegexOption.IGNORE_CASE,
+)
+
+private fun forwardIdentity(id: String): String =
+    id.trim().removePrefix("urn:uuid:").removeSurrounding("{", "}").replace("-", "").lowercase()
 
 internal fun forwardedMessageIds(row: Row): List<String> =
     row.array("forwarded_message_ids")
         .mapNotNull { (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content }
+        .map(String::trim)
         .filter(forwardId::matches)
         .distinct()
         .take(5)
@@ -37,6 +45,7 @@ internal class ForwardedMessages(
     private data class Cached(val result: Result, val expires: Long)
     private val active = mutableMapOf<String, Int>()
     private val cache = mutableStateMapOf<String, Cached>()
+    private var invalidatedDuringRequest: MutableSet<String>? = null
     private val changed = Channel<Unit>(Channel.CONFLATED)
 
     fun result(id: String): Result? = cache[id]?.result
@@ -54,6 +63,16 @@ internal class ForwardedMessages(
 
     fun retry(id: String) {
         if (cache[id]?.result == Result.Failed) cache.remove(id)
+        changed.trySend(Unit)
+    }
+
+    fun invalidate(id: String) {
+        val identity = forwardIdentity(id)
+        invalidatedDuringRequest?.add(identity)
+        cache.entries.removeAll { (key, entry) ->
+            forwardIdentity(key) == identity ||
+                (entry.result as? Result.Found)?.row?.text("id")?.let(::forwardIdentity) == identity
+        }
         changed.trySend(Unit)
     }
 
@@ -83,16 +102,21 @@ internal class ForwardedMessages(
     }
 
     private suspend fun load(ids: List<String>) {
+        val invalidated = mutableSetOf<String>()
+        invalidatedDuringRequest = invalidated
         val items = try {
             withTimeoutOrNull(10_000) { request(ids) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             null
+        } finally {
+            invalidatedDuringRequest = null
         }
         val time = now()
         for (id in ids) {
             val row = items?.nested(id)
+            if (forwardIdentity(id) in invalidated || row?.text("id")?.let { forwardIdentity(it) in invalidated } == true) continue
             val result = when (row?.text("status")) {
                 "ok" -> if (row.text("id").isNotBlank() && row.text("channel_id").isNotBlank()) Result.Found(row) else Result.Failed
                 "deleted" -> Result.Deleted
@@ -110,22 +134,22 @@ internal class ForwardedMessages(
     }
 }
 
+internal fun createForwardedMessages(session: Session) = ForwardedMessages(request = { ids ->
+    val response = session.api.request(
+        "/api/messages/forwards/resolve", "POST", obj("ids" to JsonArray(ids.map(::JsonPrimitive))),
+    ).objectOrEmpty()
+    checkNotNull(response.nested("data")["items"] as? Row)
+})
+
 @Composable
 internal fun rememberForwardedMessages(
     session: Session,
+    resolver: ForwardedMessages,
     enabled: Boolean,
     open: (ChannelLinkTarget, String?) -> Unit,
-): (@Composable (String, AndroidColors) -> Unit) {
-    val resolver = remember(session) {
-        ForwardedMessages(request = { ids ->
-            val response = session.api.request(
-                "/api/messages/forwards/resolve", "POST", obj("ids" to JsonArray(ids.map(::JsonPrimitive))),
-            ).objectOrEmpty()
-            checkNotNull(response.nested("data")["items"] as? Row)
-        })
-    }
+): ForwardedMessageContent {
     LaunchedEffect(resolver, enabled) { if (enabled) resolver.run() }
-    return { id, colors ->
+    return { id, colors, menu ->
         DisposableEffect(resolver, id) {
             val stop = resolver.observe(id)
             onDispose(stop)
@@ -140,18 +164,27 @@ internal fun rememberForwardedMessages(
             is ForwardedMessages.Result.Found -> {
                 val row = result.row
                 val view = remember(session, row, session.env.locale) { forwardMessageView(session, row) }
-                ChannelLinkCardContent(view, colors) {
-                    open(ChannelLinkTarget(row.text("channel_id"), row.text("id")), view.parentId)
+                ChannelLinkCardContent(view, colors, menu = menu, textSize = entryTextSize) {
+                    if (menu != null) open(ChannelLinkTarget(row.text("channel_id"), row.text("id")), view.parentId)
                 }
             }
         }
     }
 }
 
+internal fun forwardDmName(row: Row, userId: String): String =
+    row.array("dm_participants").rows()
+        .filter { it.text("id") != userId }
+        .map { it.text("display_name").ifBlank { it.text("user_name") } }
+        .filter { it.isNotBlank() }
+        .joinToString(", ")
+
 private fun forwardMessageView(session: Session, row: Row): ChannelLinkView.Message {
     val author = row.nested("author")
     val parent = row.text("parent_id").takeIf { it.isNotBlank() }
-    val channel = if (row.flag("is_dm")) session.t("dms.title") else "#${row.text("channel_name")}"
+    val channel = if (row.flag("is_dm")) {
+        forwardDmName(row, session.config.userId).ifBlank { session.t("dms.title") }
+    } else "#${row.text("channel_name")}"
     val appMessage = isAppMessage(row)
     val excerpt = if (appMessage) "" else messageExcerpt(row.text("content"))
     val attachmentCount = row.array("attachments").size
