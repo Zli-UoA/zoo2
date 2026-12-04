@@ -39,8 +39,10 @@ class QuoteNavigationTest {
         val requests = mutableListOf<String>()
         val http = HttpClient(MockEngine { request ->
             val path = request.url.encodedPath
-            requests += path
             val headers = headersOf(HttpHeaders.ContentType, "application/json")
+            // The phone host loads its configuration independently of post navigation.
+            if (path == "/api/sip/lines") return@MockEngine respond("[]", headers = headers)
+            requests += path
             when (path) {
                 "/api/home/${originalId.encodeURLParameter()}/thread" ->
                     respond("{}", HttpStatusCode.NotFound, headers)
