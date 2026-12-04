@@ -134,6 +134,8 @@ internal class TimelineEntryMapper(
             reactions = badges, attachments = files, link = url,
             attachmentTypes = fileRows.associate { it.text("id") to it.text("content_type") },
             attachmentSizes = fileRows.associate { it.text("id") to it.text("file_size") },
+            forwardedIds = if (!isPost && allowPreview && !data.present("ciphertext") && !data.present("deleted_at"))
+                forwardedMessageIds(data) else emptyList(),
             richContent = richContent, postLinks = links.posts, channelLinks = links.channels.map { it.first },
             needsWorkspaceEmoji = allowPreview && !data.present("ciphertext") && (
                 ((!isPost || !data.flag("remote")) && (

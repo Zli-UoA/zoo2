@@ -67,6 +67,7 @@ internal class ConnectedScreenState(
             home.refresh(retain = true)
         }
     }
+    val forwardedMessages = createForwardedMessages(app)
     val inbox = NotificationInboxBinding(app)
     private val instanceColors = mutableStateMapOf<String, Int?>().apply { putAll(startupInstanceColors) }
 
@@ -602,6 +603,7 @@ internal class ConnectedScreenState(
             app.api.request("/api/$endpoint/${action.item.id.encodeURLParameter()}", "DELETE")
             if (confirmingEntry == action) confirmingEntry = null
             if (!post) {
+                forwardedMessages.invalidate(action.item.id)
                 searchPreviewLinks.removeMessage(action.item.id)
                 deletedChannelId?.let { app.globalSearch.removeDeletedMessage(it, action.item.id) }
             }
@@ -1710,6 +1712,7 @@ internal class ConnectedScreenState(
                                 }
                                 val endpoint = if (post) "home" else "messages"
                                 app.api.request("/api/$endpoint/$id", "PATCH", obj("content" to editDraft))
+                                if (!post) forwardedMessages.invalidate(action.item.id)
                             }
                             finishEditing()
                             if (post) refreshPost()
