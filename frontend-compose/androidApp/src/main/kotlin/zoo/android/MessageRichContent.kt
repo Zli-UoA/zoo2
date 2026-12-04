@@ -72,6 +72,11 @@ private fun componentContent(value: JsonElement?): EntryRichContent? {
                     ))
                 } else children
             }
+            "12", "media_gallery" -> component.array("items").rows().take(10).mapNotNull { item ->
+                item.contentText("description") ?: (item["media"] as? JsonObject)?.let { media ->
+                    safeUrl(media.text("url"))?.let(::EntryContentText)
+                }
+            }
             "2", "button" -> {
                 val url = safeUrl(component.text("url"))
                 val label = component.text("label")

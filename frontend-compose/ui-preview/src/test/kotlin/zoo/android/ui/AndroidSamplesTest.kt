@@ -1806,7 +1806,7 @@ class AndroidSamplesTest {
             ))),
             TimelineItem("slack", "Slack", "", "12:06", richContent = EntryRichContent(listOf(
                 EntryContentPanel(
-                    blocks = emptyList(),
+                    blocks = listOf(EntryContentText("異常を3件検出")),
                     title = "[同期に失敗](https://example.test/logs)",
                     showAccent = true,
                     accent = androidx.compose.ui.graphics.Color(0xffa30200),
@@ -1818,6 +1818,7 @@ class AndroidSamplesTest {
                 dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
         }
         ui.onNodeWithText("デプロイ完了 (本番)").assertIsDisplayed()
+        ui.onNodeWithText("異常を3件検出").assertIsDisplayed()
         val heading = ui.onNodeWithText("同期に失敗").assertIsDisplayed()
             .fetchSemanticsNode().config[SemanticsProperties.Text].single()
         val link = heading.getLinkAnnotations(0, heading.length).single().item as androidx.compose.ui.text.LinkAnnotation.Url

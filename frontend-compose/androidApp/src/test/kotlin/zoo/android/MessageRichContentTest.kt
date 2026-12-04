@@ -72,6 +72,25 @@ class MessageRichContentTest {
     }
 
     @Test
+    fun imageContainerKeepsGalleryDescriptionsWhenReplacingFallback() {
+        val content = messageRichContent(obj("components" to """
+            {"flags":32768,"components":[{"type":17,"title":"監視結果","accent_color":10682880,"components":[
+              {"type":12,"items":[{"media":{"url":"https://example.test/results.png"},"description":"異常を3件検出"},
+                                  {"media":{"url":"https://example.test/detail.png"}}]}
+            ]}]}
+        """.trimIndent()))
+        val panel = content.blocks.single() as EntryContentPanel
+
+        assertTrue(content.hidesBody)
+        assertTrue(panel.showAccent)
+        assertEquals("監視結果", panel.title)
+        assertEquals(listOf(
+            EntryContentText("異常を3件検出"),
+            EntryContentText("https://example.test/detail.png"),
+        ), panel.blocks)
+    }
+
+    @Test
     fun knownComponentsReplaceFallbackOnlyWhenTheyCanBeRendered() {
         val content = messageRichContent(obj("components" to """
             {"flags":32768,"components":[{"type":17,"title":"Integration","components":[
