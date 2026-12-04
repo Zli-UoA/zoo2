@@ -43,9 +43,8 @@ import { Input } from "../../ui/input";
 import { Skeleton } from "../../ui/skeleton";
 import { Textarea } from "../../ui/textarea";
 import { MfmContent } from "../messages/MfmContent";
+import { fetchAllActiveNotePages } from "./activeNotePages";
 
-/** 有効ノートの上限。復元時の 409 と作成時の 409 を案内に使う。 */
-const MAX_ACTIVE_NOTES = 500;
 /** 並べ替え画面の行だけをドラッグ元として識別する。外部のドロップは受け付けない。 */
 const REORDER_DRAG_TYPE = "application/x-zoo-channel-note-reorder";
 
@@ -304,6 +303,9 @@ export function ChannelNotesScreen({
   /** 削除済み ⇔ 有効の表示切り替え回数。復元中の画面切り替えを検出する。 */
   const viewGeneration = useRef(0);
   const activeController = useRef<AbortController | null>(null);
+  const activeRefreshPending = useRef(false);
+  const deletedRefreshPending = useRef(false);
+  const detailRefreshPending = useRef(false);
   const deletedController = useRef<AbortController | null>(null);
   const detailController = useRef<AbortController | null>(null);
   const deletedConfirmController = useRef<AbortController | null>(null);
@@ -327,6 +329,9 @@ export function ChannelNotesScreen({
   onBusyChangeRef.current = onBusyChange;
 
   const abortRequests = useCallback(() => {
+    activeRefreshPending.current = false;
+    deletedRefreshPending.current = false;
+    detailRefreshPending.current = false;
     activeController.current?.abort();
     deletedController.current?.abort();
     detailController.current?.abort();
@@ -498,6 +503,7 @@ export function ChannelNotesScreen({
 
   useEffect(() => {
     return () => {
+      sessionEpoch.current += 1;
       abortRequests();
     };
   }, [abortRequests]);
@@ -551,6 +557,7 @@ export function ChannelNotesScreen({
       }
       const epoch = sessionEpoch.current;
       const request = ++activeRequest.current;
+      activeRefreshPending.current = false;
       const controller = new AbortController();
       activeController.current?.abort();
       activeController.current = controller;
@@ -566,27 +573,24 @@ export function ChannelNotesScreen({
         setActive((previous) => ({ ...previous, loadingMore: true, loadingMoreError: null }));
       }
       const currentItems = activeRef.current.items;
-      let after =
+      const after =
         mode === "more" && currentItems.length
           ? activeNotesCursor(currentItems[currentItems.length - 1]!)
           : undefined;
       try {
         if (confirmingAllPages) {
-          const items: ChannelNoteSummary[] = [];
-          const seen = new Set<string>();
-          while (items.length < MAX_ACTIVE_NOTES) {
-            const data = await api.list(channelId, { after, signal: controller.signal });
-            if (!isCurrent(epoch) || request !== activeRequest.current) return;
-            for (const note of data) {
-              if (seen.has(note.id)) continue;
-              seen.add(note.id);
-              items.push(note);
-            }
-            if (data.length < NOTES_PAGE_SIZE || items.length >= MAX_ACTIVE_NOTES) break;
-            const nextAfter = activeNotesCursor(data[data.length - 1]!);
-            if (nextAfter === after) break;
-            after = nextAfter;
-          }
+          const items = await fetchAllActiveNotePages(
+            (after) => api.list(channelId, { after, signal: controller.signal }),
+            () => {
+              if (
+                !isCurrent(epoch) ||
+                request !== activeRequest.current ||
+                controller.signal.aborted
+              ) {
+                throw new DOMException("Aborted", "AbortError");
+              }
+            },
+          );
           // すべてのページを確認できてから、再送・新しい作成を許可する。
           updateListReadDenied(false);
           setActive({
@@ -644,10 +648,6 @@ export function ChannelNotesScreen({
           // 作成結果の確認が終わっていなければ、同じスコープで再作成を止める。
           return;
         }
-        if (confirmingAllPages && status === 409 && attempt < 2) {
-          // 確認中の全ページ取得で並び・構成が変わったら、先頭から有限回だけ取り直す。
-          return loadActive("reset", attempt + 1, onReadyNotice);
-        }
         if (mode === "more" && status === 409 && attempt < 2) {
           // 前ページ取得後に並び・構成が変わった。位置カーソルでは続きを特定できないため、
           // 先頭から取り直す（有限回）。古い操作は自動で適用し直さない。
@@ -677,6 +677,15 @@ export function ChannelNotesScreen({
           }));
         }
         return;
+      } finally {
+        if (activeController.current === controller) {
+          activeController.current = null;
+          const refresh = activeRefreshPending.current;
+          activeRefreshPending.current = false;
+          if (refresh && isCurrent(epoch) && !controller.signal.aborted && canReadRef.current) {
+            void loadActive("reset");
+          }
+        }
       }
     },
     [
@@ -695,6 +704,7 @@ export function ChannelNotesScreen({
       if (!canReadRef.current || !isMember) return;
       const epoch = sessionEpoch.current;
       const request = ++deletedRequest.current;
+      deletedRefreshPending.current = false;
       const controller = new AbortController();
       deletedController.current?.abort();
       deletedController.current = controller;
@@ -768,6 +778,21 @@ export function ChannelNotesScreen({
             loadingMoreError: listErrorKey(error, true),
           }));
         }
+      } finally {
+        if (deletedController.current === controller) {
+          deletedController.current = null;
+          const refresh = deletedRefreshPending.current;
+          deletedRefreshPending.current = false;
+          if (
+            refresh &&
+            isCurrent(epoch) &&
+            !controller.signal.aborted &&
+            deletedOpenRef.current &&
+            isMemberRef.current
+          ) {
+            void loadDeleted("reset");
+          }
+        }
       }
     },
     [api, channelId, isMember],
@@ -779,6 +804,7 @@ export function ChannelNotesScreen({
       if (kind === "deleted" && !isMemberRef.current) return;
       const epoch = sessionEpoch.current;
       const request = ++detailRequest.current;
+      detailRefreshPending.current = false;
       const controller = new AbortController();
       detailController.current?.abort();
       detailController.current = controller;
@@ -808,20 +834,41 @@ export function ChannelNotesScreen({
         if (kind === "deleted") {
           void loadDeleted("reset");
         }
+      } finally {
+        if (detailController.current === controller) {
+          detailController.current = null;
+          const refresh = detailRefreshPending.current;
+          detailRefreshPending.current = false;
+          const selected = selectionRef.current;
+          if (
+            refresh &&
+            isCurrent(epoch) &&
+            !controller.signal.aborted &&
+            !editorRef.current &&
+            selected?.kind === kind &&
+            selected.id === id
+          ) {
+            void loadDetail(kind, id, true);
+          }
+        }
       }
     },
     [api, channelId, loadDeleted],
   );
 
   const refreshCurrentView = useCallback(() => {
-    void loadActive("reset");
+    // 同じ対象の取得は完了まで続け、複数の復帰通知を後続の 1 回へまとめる。
+    if (activeController.current) activeRefreshPending.current = true;
+    else void loadActive("reset");
     if (deletedOpenRef.current && isMemberRef.current) {
-      void loadDeleted("reset");
+      if (deletedController.current) deletedRefreshPending.current = true;
+      else void loadDeleted("reset");
     }
     const selected = selectionRef.current;
     const currentEditor = editorRef.current;
     if (selected && !currentEditor && !(selected.kind === "deleted" && !isMemberRef.current)) {
-      void loadDetail(selected.kind, selected.id, true);
+      if (detailController.current) detailRefreshPending.current = true;
+      else void loadDetail(selected.kind, selected.id, true);
     }
   }, [isMember, loadActive, loadDeleted, loadDetail]);
 
@@ -849,6 +896,7 @@ export function ChannelNotesScreen({
     if (deletedOpen && isMember && canRead) {
       void loadDeleted("reset");
     } else {
+      deletedRefreshPending.current = false;
       deletedRequest.current += 1;
       deletedController.current?.abort();
     }
@@ -1356,8 +1404,8 @@ export function ChannelNotesScreen({
                   : status === 404
                     ? "notFoundUnconfirmed"
                     : "saveFailed",
-              // 削除確認の失敗理由ではなく、現在の権限でコピー可否を決める。
-              writeLost: !canWriteRef.current,
+              // 参加拒否は props の反映前でも、書き込み喪失として保持する。
+              writeLost: status === 403 || !canWriteRef.current,
               writeRecoveryReady: false,
             }
           : previous,
@@ -1576,36 +1624,24 @@ export function ChannelNotesScreen({
     }
   }
 
-  const loadAllActivePages = useCallback(
-    async (attempt = 0): Promise<ChannelNoteSummary[]> => {
-      const epoch = sessionEpoch.current;
-      const controller = new AbortController();
-      reorderController.current?.abort();
-      reorderController.current = controller;
-      const items: ChannelNoteSummary[] = [];
-      let after: string | undefined;
-      try {
-        while (items.length < MAX_ACTIVE_NOTES) {
-          const data = await api.list(channelId, {
-            after,
-            limit: NOTES_PAGE_SIZE,
-            signal: controller.signal,
-          });
-          if (!isCurrent(epoch)) throw new DOMException("Aborted", "AbortError");
-          items.push(...data);
-          if (data.length < NOTES_PAGE_SIZE || items.length >= MAX_ACTIVE_NOTES) break;
-          after = activeNotesCursor(data[data.length - 1]!);
-        }
-        return items;
-      } catch (error) {
-        if (apiStatus(error) === 409 && attempt < 2) {
-          return loadAllActivePages(attempt + 1);
-        }
-        throw error;
-      }
-    },
-    [api, channelId],
-  );
+  const loadAllActivePages = useCallback(async (): Promise<ChannelNoteSummary[]> => {
+    const epoch = sessionEpoch.current;
+    const controller = new AbortController();
+    reorderController.current?.abort();
+    reorderController.current = controller;
+    try {
+      return await fetchAllActiveNotePages(
+        (after) =>
+          api.list(channelId, { after, limit: NOTES_PAGE_SIZE, signal: controller.signal }),
+        () => {
+          if (!isCurrent(epoch) || controller.signal.aborted)
+            throw new DOMException("Aborted", "AbortError");
+        },
+      );
+    } finally {
+      if (reorderController.current === controller) reorderController.current = null;
+    }
+  }, [api, channelId]);
 
   async function beginReorder() {
     if (!canWrite || reorderLoading || reorderSaving || reorderStartInFlight.current) return;

@@ -148,17 +148,18 @@ export function requestChannelLinkReveal(target: ChannelLinkTarget): void {
 
 /**
  * 現在の URL と、クリックしたリンクが生成した href が同じ移動先を指すときだけ、
- * {@link requestChannelLinkReveal} を送る。異なる URL の移動前には送らない。
+ * {@link requestChannelLinkReveal} を送る。通知を送ったかを返す。異なる URL の移動前には送らない。
  */
 export function requestChannelLinkRevealIfSameDestination(
   currentHref: string | undefined,
   clickedHref: string,
   origin = window.location.origin,
-): void {
+): boolean {
   const current = channelLinkTargetFromHref(currentHref, origin);
   const clicked = channelLinkTargetFromHref(clickedHref, origin);
-  if (!current || !clicked || !sameChannelLinkTarget(current, clicked)) return;
+  if (!current || !clicked || !sameChannelLinkTarget(current, clicked)) return false;
   requestChannelLinkReveal(clicked);
+  return true;
 }
 
 /** {@link requestChannelLinkReveal} の合図を受け取る。戻り値で購読を解除する。 */

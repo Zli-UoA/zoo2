@@ -70,10 +70,15 @@ export function ChannelLink({
         // 同じ URL でも一覧を対象へ戻せるよう、メッセージを指す通常クリックでは常に送る。
         if (message) requestMessageJump(message);
         // 移動先が同じときだけ、ノート表示中でもスレッド・メッセージへ戻す合図を送る。
-        requestChannelLinkRevealIfSameDestination(
-          router?.state.location.href,
-          event.currentTarget.href,
-        );
+        if (
+          requestChannelLinkRevealIfSameDestination(
+            router?.state.location.href,
+            event.currentTarget.href,
+          )
+        ) {
+          // 同じ対象の再表示では履歴を動かさない。破棄確認を拒否した場合も、Link の移動を止める。
+          event.preventDefault();
+        }
       }}
     >
       {children}

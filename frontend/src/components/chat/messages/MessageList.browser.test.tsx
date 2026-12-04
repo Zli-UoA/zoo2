@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { http, HttpResponse } from "msw";
 
 import { DEFAULT_CONFIG } from "../../../lib/config";
+import { loadReadPosition, readPositionsNamespace } from "../../../lib/offline/readPositions";
 import type { LinkPreviewData } from "../../../lib/summaly";
 import { mockServer, startMockServer } from "../../../test/browser-setup";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
@@ -671,9 +672,14 @@ it("keeps the initial unread position until the messages view is visible again (
     await waitFor(() => expect(readStateGets).toBe(1));
     // 初回同期の完了が、ノート表示で隠れたまま届く。
     view.rerender(list(false, false));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    await nextFrame();
-    await nextFrame();
+    // display:none leaves no virtual rows to inspect. The persisted cursor changes only
+    // after the GET response is processed; flush React before revealing the viewport.
+    await waitFor(() =>
+      expect(
+        loadReadPosition(readPositionsNamespace(config, "me"), "hidden-initial-unread")?.lastReadAt,
+      ).toBe(Date.parse("2026-01-02T00:00:10Z")),
+    );
+    await act(async () => {});
     expect(readStatePosts).toHaveLength(0);
     const hiddenScroller = screen.getByTestId("message-scroll");
     expect(hiddenScroller.clientHeight).toBe(0);
@@ -2480,4 +2486,216 @@ it("announces surviving other-user arrivals when a visible own-message bottom fo
     }),
   ).toBeTruthy();
   expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(48);
+});
+
+it.each([true, false])(
+  "preserves pending own-message follows across separate updates (survives: %s)",
+  async (survives) => {
+    const noop = () => {};
+    const message = (index: number, userId = "other"): FeedMessage => ({
+      id: `visible-cancel-own-${index}`,
+      user_id: userId,
+      display_name: userId === "me" ? "Me" : "Alice",
+      parent_id: null,
+      created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+      content: `Message ${index}`,
+    });
+    const basePage = Array.from({ length: 50 }, (_, index) => message(index));
+    const firstOwn = message(50, "me");
+    const secondOwn = message(51, "me");
+    const list = (messages: FeedMessage[]) => (
+      <LocaleProvider>
+        <div style={{ display: "flex", flexDirection: "column", height: 400, width: 360 }}>
+          <MessageList
+            messages={messages}
+            isActive={true}
+            isLoading={false}
+            isError={false}
+            currentUserId="me"
+            editingId={null}
+            editingText=""
+            onEditingTextChange={noop}
+            onStartEdit={noop}
+            onCancelEdit={noop}
+            onSaveEdit={noop}
+            onRequestDelete={noop}
+            reactions={new Map()}
+            kitchenCatalog={null}
+            canReact={false}
+            onReaction={noop}
+            onPickReaction={noop}
+            onOpenThread={noop}
+            hasOlder={false}
+          />
+        </div>
+      </LocaleProvider>
+    );
+
+    const view = render(list(basePage));
+    const scroller = screen.getByTestId("message-scroll");
+    await waitFor(() =>
+      expect(
+        scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+      ).toBeLessThanOrEqual(1),
+    );
+    await nextFrame();
+    await nextFrame();
+
+    fireEvent.wheel(scroller);
+    scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+    fireEvent.scroll(scroller);
+    await nextFrame();
+    await nextFrame();
+    const viewport = scroller.getBoundingClientRect();
+    const anchor = Array.from(scroller.querySelectorAll<HTMLElement>("[data-message-id]")).find(
+      (row) => {
+        const bounds = row.getBoundingClientRect();
+        return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+      },
+    );
+    expect(anchor).toBeDefined();
+    const anchorId = anchor!.dataset.messageId!;
+    const before = anchor!.getBoundingClientRect().top - viewport.top;
+
+    // 別々の更新が同一フレームに届き、最後の投稿だけがロールバックする。
+    view.rerender(list([...basePage, firstOwn]));
+    view.rerender(list([...basePage, firstOwn, secondOwn]));
+    view.rerender(list(survives ? [...basePage, firstOwn] : basePage));
+    await nextFrame();
+    await nextFrame();
+    if (survives) {
+      await waitFor(() =>
+        expect(
+          scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+        ).toBeLessThanOrEqual(2),
+      );
+    } else {
+      const stayed = scroller.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
+      expect(stayed).toBeTruthy();
+      const offset = stayed!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      expect(Math.abs(offset - before)).toBeLessThanOrEqual(2);
+      expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(
+        48,
+      );
+    }
+  },
+);
+
+it("gives a late unread cursor priority over an unfinished anchor restoration", async () => {
+  await startMockServer();
+  let releaseCursor!: () => void;
+  const cursorReady = new Promise<void>((resolve) => {
+    releaseCursor = resolve;
+  });
+  mockServer.use(
+    http.get("*/api/channels/prepend-unread/read-state", async () => {
+      await cursorReady;
+      return HttpResponse.json({
+        channel_id: "prepend-unread",
+        last_read_at: "2026-01-02T00:00:10Z",
+        has_unread: true,
+      });
+    }),
+    http.post("*/api/channels/prepend-unread/read-state", () =>
+      HttpResponse.json({
+        data: { last_read_at: "2026-01-02T00:00:44Z" },
+        txid: "1",
+      }),
+    ),
+  );
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const noop = () => {};
+  const message = (index: number): FeedMessage => ({
+    id: `prepend-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+    content: `Message ${index}`,
+  });
+  // 最初のページは既読位置 (10 秒) より新しく、未読の先頭を含まない。
+  const firstPage = Array.from({ length: 30 }, (_, index) => message(index + 15));
+  const fullPage = Array.from({ length: 45 }, (_, index) => message(index));
+  const onLoadOlder = vi.fn();
+  const list = (messages: FeedMessage[]) => (
+    <LocaleProvider>
+      <div className="flex h-[400px] w-[360px] flex-col">
+        <MessageList
+          channelId="prepend-unread"
+          messages={messages}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder
+          onLoadOlder={onLoadOlder}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  try {
+    const view = render(list(firstPage));
+    const scroller = screen.getByTestId("message-scroll");
+    await nextFrame();
+    await nextFrame();
+    fireEvent.scroll(scroller);
+    // Freeze only frame delivery: HTTP and React still run against the real DOM.
+    const frames = new Map<number, FrameRequestCallback>();
+    let frameId = 0;
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      frames.set(++frameId, callback);
+      return frameId;
+    });
+    const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      frames.delete(id);
+    });
+    try {
+      view.rerender(list(fullPage));
+      releaseCursor();
+      await waitFor(() =>
+        expect(
+          scroller.querySelector('[role="separator"][aria-label="新着メッセージ"]'),
+        ).toBeTruthy(),
+      );
+      for (let index = 0; index < 8; index++) {
+        const batch = [...frames.values()];
+        frames.clear();
+        await act(async () => {
+          for (const callback of batch) callback(performance.now());
+        });
+      }
+    } finally {
+      raf.mockRestore();
+      cancel.mockRestore();
+    }
+
+    await waitFor(() => {
+      const scroller = screen.getByTestId("message-scroll");
+      const unreadRow = scroller.querySelector<HTMLElement>('[data-message-id="prepend-11"]');
+      expect(unreadRow).toBeTruthy();
+      const viewport = scroller.getBoundingClientRect();
+      const row = unreadRow!.getBoundingClientRect();
+      expect(row.top).toBeGreaterThanOrEqual(viewport.top - 4);
+      expect(row.top).toBeLessThan(viewport.top + 48);
+      expect(row.bottom).toBeGreaterThan(viewport.top + 1);
+    });
+  } finally {
+    releaseCursor();
+    focus.mockRestore();
+    visibility.mockRestore();
+  }
 });

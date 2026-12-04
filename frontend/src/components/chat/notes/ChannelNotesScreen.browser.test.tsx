@@ -3034,6 +3034,7 @@ it("checks every page for the created note before enabling resend", async () => 
 });
 
 it("rescans every page when refreshing a ready unknown create", async () => {
+  const calls = spyFetch();
   let listRequests = 0;
   let secondPageRequests = 0;
   let releaseRefresh!: () => void;
@@ -3066,18 +3067,30 @@ it("rescans every page when refreshing a ready unknown create", async () => {
   expect(await screen.findByRole("button", { name: "Note 50" })).toBeVisible();
   expect(secondPageRequests).toBe(1);
 
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   try {
     await userEvent.click(screen.getByRole("button", { name: "ノートを再読み込み" }));
     await waitFor(() => expect(secondPageRequests).toBe(2));
     // 全ページを確認し終えるまでは再送できない。
     expect(resend).toBeDisabled();
     expect(screen.getByRole("button", { name: "Note 50" })).toBeVisible();
+    const inFlightPage = calls
+      .filter((call) => new URL(call.url).searchParams.has("after"))
+      .at(-1)!;
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await flushUpdates();
+    expect(listRequests).toBe(5);
+    expect(inFlightPage.signal?.aborted).toBe(false);
   } finally {
     releaseRefresh();
+    visibility.mockRestore();
   }
 
   await waitFor(() => expect(resend).not.toBeDisabled());
-  expect(listRequests).toBe(5);
+  await waitFor(() => expect(listRequests).toBe(7));
   expect(screen.getByRole("button", { name: "Note 50" })).toBeVisible();
 });
 
@@ -3217,7 +3230,7 @@ it("keeps resend disabled when the post-create list refresh fails and unlocks it
   expect(posts).toBe(2);
 });
 
-it("falls back to an explicit retry when a superseding list refresh fails", async () => {
+it("falls back to an explicit retry when a queued list refresh fails", async () => {
   let releaseFirstCheck!: () => void;
   const firstCheck = new Promise<void>((resolve) => {
     releaseFirstCheck = resolve;
@@ -3228,7 +3241,7 @@ it("falls back to an explicit retry when a superseding list refresh fails", asyn
     http.get("*/api/channels/:channelId/notes", async () => {
       listRequests += 1;
       const current = listRequests;
-      // 2 回目は作成直後の確認、3 回目はタブ復帰で追い越した再取得。
+      // 2 回目は作成直後の確認、3 回目はタブ復帰で予約した再取得。
       if (current === 2) await firstCheck;
       if (current === 3) return new HttpResponse(null, { status: 503 });
       return envelope([]);
@@ -3266,8 +3279,11 @@ it("falls back to an explicit retry when a superseding list refresh fails", asyn
       document.dispatchEvent(new Event("visibilitychange"));
     });
 
+    await flushUpdates();
+    expect(listRequests).toBe(2);
+    releaseFirstCheck();
     await waitFor(() => expect(listRequests).toBe(3));
-    // 追い越した取得が失敗しても確認中で止まらず、再試行できる状態になる。
+    // 予約した取得が失敗しても確認中で止まらず、再試行できる状態になる。
     expect(
       await within(content).findByText(
         "作成結果を確認できませんでした。一覧を再取得できなかったため、確認が終わるまで再送できません。",
@@ -4231,4 +4247,163 @@ it("blocks starting a new note after a read-denied list error until a reload suc
   renderNotes();
   await screen.findByText("ノートを読み込めませんでした。");
   expect(screen.getByRole("button", { name: "新規ノート" })).not.toBeDisabled();
+});
+
+it("does not refresh lists when a restore finishes after unmount", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const calls = spyFetch();
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
+    http.get("*/api/channels/:channelId/notes/deleted", () => envelope([deletedSummary("del-1")])),
+    http.post("*/api/channels/:channelId/notes/:noteId/restore", async () => {
+      await pending;
+      return envelope(noteBody("del-1", "Restored body"));
+    }),
+  );
+  const view = renderNotes();
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: "削除済み" }));
+    await screen.findByRole("button", { name: /Deleted del-1/ });
+    await userEvent.click(screen.getByRole("button", { name: "復元" }));
+    await waitFor(() => expect(calls.some((call) => call.method === "POST")).toBe(true));
+    const restoreCall = calls.find((call) => call.method === "POST")!;
+    view.unmount();
+    const before = calls.length;
+    release();
+    await settleFetch(restoreCall);
+    expect(calls).toHaveLength(before);
+  } finally {
+    release();
+  }
+});
+
+it("coalesces tab resumes during the initial list fetch without aborting it", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let requests = 0;
+  const calls = spyFetch();
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", async () => {
+      requests += 1;
+      if (requests === 1) await pending;
+      return envelope([summary(0)]);
+    }),
+  );
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  renderNotes();
+  try {
+    await waitFor(() => expect(requests).toBe(1));
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await flushUpdates();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.signal?.aborted).toBe(false);
+    release();
+    await screen.findByRole("button", { name: /Note 0/ });
+    await waitFor(() => expect(requests).toBe(2));
+    await flushUpdates();
+    expect(requests).toBe(2);
+  } finally {
+    release();
+    visibility.mockRestore();
+  }
+});
+
+it("keeps a draft copyable when deleted-note confirmation returns 403 with stale write props", async () => {
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
+    http.get("*/api/channels/:channelId/notes/:noteId", () =>
+      envelope(noteBody("note-0", "Original")),
+    ),
+    http.patch(
+      "*/api/channels/:channelId/notes/:noteId",
+      () => new HttpResponse(null, { status: 404 }),
+    ),
+    http.get(
+      "*/api/channels/:channelId/notes/deleted/:noteId",
+      () => new HttpResponse(null, { status: 403 }),
+    ),
+  );
+  renderNotes();
+  await userEvent.click(await screen.findByRole("button", { name: /Note 0/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "編集" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "本文" }), " draft");
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+  expect(await screen.findByRole("button", { name: "下書きをコピー" })).toBeVisible();
+  const content = screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement;
+  expect(content.readOnly).toBe(true);
+  expect(content).toHaveValue("Original draft");
+  expect(screen.queryByRole("button", { name: "保存" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "下書きをコピー" }));
+  expect(clipboard.writeText).toHaveBeenCalled();
+});
+
+it.each(["channel", "unmount"])("discards a queued list resume after %s change", async (change) => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const calls = spyFetch();
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", async ({ params }) => {
+      if (params.channelId === CHANNEL) await pending;
+      return envelope([summary(0)]);
+    }),
+  );
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const view = renderNotes();
+  try {
+    await waitFor(() => expect(calls).toHaveLength(1));
+    const oldCall = calls[0]!;
+    await act(() => document.dispatchEvent(new Event("visibilitychange")));
+    if (change === "unmount") view.unmount();
+    else updateProps(view, { channelId: "22222222-2222-4222-8222-222222222222" });
+    await waitFor(() => expect(oldCall.signal?.aborted).toBe(true));
+    release();
+    await settleFetch(oldCall);
+    expect(calls.filter((call) => new URL(call.url).pathname.includes(CHANNEL))).toHaveLength(1);
+  } finally {
+    release();
+    visibility.mockRestore();
+  }
+});
+
+it("does not carry a queued detail resume into a different selection", async () => {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const requests: string[] = [];
+  const calls = spyFetch();
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => envelope([summary(0), summary(1)])),
+    http.get("*/api/channels/:channelId/notes/:noteId", async ({ params }) => {
+      requests.push(String(params.noteId));
+      if (params.noteId === "note-0") await pending;
+      return envelope(noteBody(String(params.noteId), "Selected body"));
+    }),
+  );
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  renderNotes();
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
+    await waitFor(() => expect(requests).toEqual(["note-0"]));
+    await act(() => document.dispatchEvent(new Event("visibilitychange")));
+    await userEvent.click(await screen.findByRole("button", { name: "Note 1" }));
+    await screen.findByText("Selected body");
+    release();
+    await settleFetch(calls.find((call) => call.url.endsWith("/notes/note-0"))!);
+    expect(requests).toEqual(["note-0", "note-1"]);
+  } finally {
+    release();
+    visibility.mockRestore();
+  }
 });

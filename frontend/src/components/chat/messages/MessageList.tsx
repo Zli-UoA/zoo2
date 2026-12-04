@@ -620,12 +620,14 @@ function MessageScrollViewport({
   const deferredScrollRef = useRef<DeferredScroll | null>(null);
   // 履歴追加後のアンカー復元が収束する前に隠れた場合、復帰時に再開する位置。
   const activeRestoreAnchorRef = useRef<ScrollAnchor | null>(null);
+  const stopAnchorRestoreRef = useRef<(() => void) | null>(null);
   // 非表示中に届いた他者の新着 ID。スクロール予約とは独立して保持し、復帰時に
   // 現在の一覧に残る行から通知を組み立てる（削除・編集を反映するため本文は持たない）。
   const hiddenArrivalIdsRef = useRef(new Set<string>());
   // 自分の投稿に伴う末尾追従のフレームが確定する前に取り消されたとき、
   // 同じ追加範囲で抑止していた他者の新着 ID を通知・復帰通知へ戻す。
   const pendingFollowOtherIdsRef = useRef(new Set<string>());
+  const pendingFollowOwnIdsRef = useRef<string[]>([]);
   const restoringAnchorRef = useRef(false);
   const captureScrollAnchor = useCallback(() => {
     const element = scrollRef.current;
@@ -703,6 +705,7 @@ function MessageScrollViewport({
   useEffect(() => cancelUnreadJump, [cancelUnreadJump]);
 
   const cancelBottomFollow = useCallback(() => {
+    pendingFollowOwnIdsRef.current = [];
     if (bottomFollowFrameRef.current !== null) {
       cancelAnimationFrame(bottomFollowFrameRef.current);
       bottomFollowFrameRef.current = null;
@@ -798,6 +801,8 @@ function MessageScrollViewport({
   const scheduleUnreadJump = useCallback(
     (index: number) => {
       cancelUnreadJump();
+      stopAnchorRestoreRef.current?.();
+      activeRestoreAnchorRef.current = null;
       pendingUnreadJumpRef.current = false;
       atBottomRef.current = false;
       alignIndexSync(index, "start");
@@ -1103,6 +1108,8 @@ function MessageScrollViewport({
       if (!unreadCovered) {
         atBottomRef.current = false;
         pendingUnreadJumpRef.current = true;
+        stopAnchorRestoreRef.current?.();
+        activeRestoreAnchorRef.current = null;
         if (firstUnreadId) {
           const idx = items.findIndex((item) => item.message.id === firstUnreadId);
           if (idx >= 0) {
@@ -1286,6 +1293,7 @@ function MessageScrollViewport({
     } else if (
       !hidden &&
       !targetJumpPending &&
+      !unreadJumpPending &&
       !followAppend &&
       (shouldPreserveAnchor || resumeAnchor !== null || interruptedAnchor !== null)
     ) {
@@ -1306,14 +1314,21 @@ function MessageScrollViewport({
           stopped = true;
           if (clearActive) activeRestoreAnchorRef.current = null;
           restoringAnchorRef.current = false;
+          stopAnchorRestoreRef.current = null;
           cancelAnimationFrame(frame);
           for (const event of events) element.removeEventListener(event, interrupt);
         };
         const interrupt = () => stop();
         stopRestoring = () => stop(false);
+        stopAnchorRestoreRef.current = () => stop();
         for (const event of events) element.addEventListener(event, interrupt, { passive: true });
         const restore = () => {
-          if (stopped || !element.isConnected) {
+          if (
+            stopped ||
+            !element.isConnected ||
+            pendingUnreadJumpRef.current ||
+            unreadJumpFrameRef.current !== null
+          ) {
             stop();
             return;
           }
@@ -1381,8 +1396,12 @@ function MessageScrollViewport({
     } else if (!hidden && change === "replace" && atBottomRef.current) {
       scrollToBottom();
     } else if (!hidden && followAppend) {
+      const previousOwnIds = pendingFollowOwnIdsRef.current;
       cancelBottomFollow();
-      const ownFollowIds = atBottomRef.current ? null : ownAppendedIds;
+      const ownFollowIds = atBottomRef.current
+        ? null
+        : [...new Set([...previousOwnIds, ...ownAppendedIds])];
+      pendingFollowOwnIdsRef.current = ownFollowIds ?? [];
       if (ownFollowIds === null) {
         pendingFollowOtherIdsRef.current.clear();
       } else {
@@ -1400,6 +1419,7 @@ function MessageScrollViewport({
       }
       bottomFollowFrameRef.current = requestAnimationFrame(() => {
         bottomFollowFrameRef.current = null;
+        pendingFollowOwnIdsRef.current = [];
         const deps = latestMountDepsRef.current;
         const current = scrollRef.current;
         const targetPending =

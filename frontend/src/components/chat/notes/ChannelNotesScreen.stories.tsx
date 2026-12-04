@@ -103,6 +103,7 @@ export const Detail: Story = {
     const canvas = within(canvasElement);
     await userEvent.click(await canvas.findByRole("button", { name: "Runbook" }));
     await expect(await canvas.findByText(/手順 1/)).toBeVisible();
+    await expect(await canvas.findByText("表示専用")).toBeVisible();
     await expect(canvas.queryByRole("button", { name: "表示専用" })).toBeNull();
   },
 };

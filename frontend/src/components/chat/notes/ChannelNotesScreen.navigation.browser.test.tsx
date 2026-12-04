@@ -96,8 +96,10 @@ const CHANNEL = "11111111-1111-4111-8111-111111111111";
 function renderChannelLinkRoute(
   initialEntry: string,
   links: Array<{ label: string; target: ChannelLinkTarget }>,
+  threadParent?: string,
 ) {
   const history = createMemoryHistory({ initialEntries: [initialEntry] });
+  if (threadParent) history.replace(initialEntry, { zooThreadParent: threadParent });
   const root = createRootRoute({ component: () => <Outlet /> });
   function ChannelPage() {
     const search = useRouterState({
@@ -245,7 +247,11 @@ it.each(["back", "push"] as const)(
       await userEvent.click(screen.getByRole("button", { name: "Change channel" }));
       await popstate;
       expect(confirm).not.toHaveBeenCalled();
-      expect(router.state.location.pathname).toBe("/notes");
+      if (action === "back") {
+        await waitFor(() => expect(window.location.pathname).toBe("/notes"));
+      } else {
+        expect(router.state.location.pathname).toBe("/notes");
+      }
       expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Unsaved text");
 
       releaseSave();
@@ -253,7 +259,11 @@ it.each(["back", "push"] as const)(
       confirm.mockReturnValue(false);
       await userEvent.click(screen.getByRole("button", { name: "Change channel" }));
       await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
-      expect(router.state.location.pathname).toBe("/notes");
+      if (action === "back") {
+        await waitFor(() => expect(window.location.pathname).toBe("/notes"));
+      } else {
+        expect(router.state.location.pathname).toBe("/notes");
+      }
       expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Unsaved text");
 
       confirm.mockReturnValue(true);
@@ -414,17 +424,21 @@ it("does not return from notes before a different message link is accepted", asy
   }
 });
 
-it("returns from notes on a normal click of the already-open thread link", async () => {
+it("reveals the already-open thread once while preserving its parent history state", async () => {
   mockServer.use(
     http.get("*/api/channels/:channelId/notes", () => HttpResponse.json({ data: [], txid: null })),
   );
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-  const { router, view } = renderChannelLinkRoute(`/channels/${CHANNEL}?thread=t1`, [
-    {
-      label: "同じスレッドを開く",
-      target: { channelId: CHANNEL, search: { thread: "t1" } },
-    },
-  ]);
+  const { router, view } = renderChannelLinkRoute(
+    `/channels/${CHANNEL}?thread=t1`,
+    [
+      {
+        label: "同じスレッドを開く",
+        target: { channelId: CHANNEL, search: { thread: "t1" } },
+      },
+    ],
+    CHANNEL,
+  );
   try {
     await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
     const create = await screen.findByRole("button", { name: "新規ノート" });
@@ -447,6 +461,7 @@ it("returns from notes on a normal click of the already-open thread link", async
       "true",
     );
     expect(confirm).toHaveBeenCalledTimes(2);
+    expect(router.state.location.state.zooThreadParent).toBe(CHANNEL);
   } finally {
     view.unmount();
   }
