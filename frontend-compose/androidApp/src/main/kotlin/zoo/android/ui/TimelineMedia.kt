@@ -77,6 +77,7 @@ internal data class TimelineQuote(
     val postAuthor: zoo.Row? = null,
     val local: Boolean = false,
     val handle: String? = null,
+    val authorEmojis: Map<String, TimelineMedia> = emptyMap(),
 ) {
     val canOpen: Boolean get() = postId != null || !local
 }
@@ -185,10 +186,9 @@ internal fun TimelineQuoteCard(
                         TimelineAvatar(quote.author, quote.avatar, colors, 20.dp)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(quote.author.ifBlank { android.net.Uri.parse(quote.uri).host ?: "投稿を開く" },
-                            Modifier.widthIn(max = nameWidth).alignByBaseline(), color = colors.foreground,
-                            fontSize = entryTextSize, fontWeight = AndroidWeights.entryAuthor,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        DisplayName(quote.author.ifBlank { android.net.Uri.parse(quote.uri).host ?: "投稿を開く" },
+                            quote.authorEmojis, Modifier.widthIn(max = nameWidth).alignByBaseline(),
+                            colors.foreground, entryTextSize, AndroidWeights.entryAuthor, maxLines = 1)
                         quote.handle?.let { handle ->
                             Text(handle, Modifier.alignByBaseline(), color = colors.secondary, fontSize = 12.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)

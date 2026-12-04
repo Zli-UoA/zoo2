@@ -61,13 +61,21 @@ class StartupHomeTest {
     }
 
     @Test
-    fun remoteQuoteKeepsThePostIdForInAppNavigation() {
+    fun remoteQuoteKeepsItsPostIdAndUsesTheSameAuthorEmojiAsTheOriginal() {
         val uri = "https://social.example/notes/original"
-        val quote = obj("uri" to uri, "post" to obj("id" to uri, "remote" to true))
+        val imageId = "a".repeat(64)
+        val original = obj("id" to uri, "remote" to true, "visibility" to "public",
+            "display_name" to "ゆい :star:",
+            "actor_emojis" to JsonArray(listOf(obj("name" to ":star:", "image_id" to imageId))))
+        val quote = obj("uri" to uri, "post" to original)
         val post = obj("id" to "repost", "visibility" to "public", "quote" to quote)
         val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" })
 
-        assertEquals(uri, assertNotNull(mapper.entry(post, emptyMap()).quote).postId)
+        val embedded = assertNotNull(mapper.entry(post, emptyMap()).quote)
+        assertEquals(uri, embedded.postId)
+        assertEquals("https://zoo.example/api/activitypub/emoji-images/$imageId", embedded.authorEmojis[":star:"]?.url)
+        assertEquals(mapper.entry(original, emptyMap()).postHeader?.authorEmojis, embedded.authorEmojis)
+        assertEquals(emptyMap(), embedded.emoji)
     }
 
     @Test

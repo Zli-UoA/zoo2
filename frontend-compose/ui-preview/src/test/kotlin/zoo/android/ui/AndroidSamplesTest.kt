@@ -1094,31 +1094,44 @@ class AndroidSamplesTest {
     @Test
     fun tappingQuoteShowsReadOnlyPostDetails() {
         val originalId = "https://social.example/notes/42"
-        val original = TimelineItem(originalId, "ゆい", "展示は土曜日の10時からです。", "12:05",
-            postHeader = PostHeaderData("@yui", "12:05", PostAudience.Public, null, "social.example", remoteServer = true),
+        val emojiCode = ":star:"
+        val emojiBitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xffffa900.toInt()
+                textAlign = android.graphics.Paint.Align.CENTER
+                textSize = 30f
+            }
+            Canvas(this).drawText("★", 16f, 26f, paint)
+        }.asImageBitmap()
+        val authorEmojis = mapOf(emojiCode to TimelineMedia("star", emojiCode, TimelineMediaKind.Image))
+        val original = TimelineItem(originalId, "ゆい $emojiCode", "展示は土曜日の10時からです。", "12:05",
+            postHeader = PostHeaderData("@yui", "12:05", PostAudience.Public, null, "social.example", remoteServer = true, authorEmojis = authorEmojis),
             readOnlyPost = true)
         val source = TimelineItem("source", "はる", "週末の展示のお知らせです。", "12:10",
             canReact = true, canRepost = true,
             postHeader = PostHeaderData("@haru", "12:10", PostAudience.Public, null, null),
             quote = TimelineQuote(originalId, original.id, original.author, original.body, emptyList(),
-                handle = "@yui@social.example"))
+                handle = "@yui@social.example", authorEmojis = authorEmojis))
         var screen by mutableStateOf<AndroidScreen>(
             AndroidScreen.Post(source.copy(quote = null), emptyList(), InputState()),
         )
         var dark by mutableStateOf(false)
         val actions = mutableListOf<AndroidUiAction>()
         ui.setContent {
-            AndroidScreens(screen, dark, true, dispatch = { action ->
-                if (action == AndroidUiAction.ActOnEntry(source, EntryOperation.Quote)) {
-                    screen = AndroidScreen.Post(original, emptyList(), InputState(canSend = false))
-                }
-                actions += action
-            }, language = "ja") { _, _ -> }
+            CompositionLocalProvider(LocalCachedTimelineImage provides { media -> emojiBitmap.takeIf { media.key == "star" } }) {
+                AndroidScreens(screen, dark, true, dispatch = { action ->
+                    if (action == AndroidUiAction.ActOnEntry(source, EntryOperation.Quote)) {
+                        screen = AndroidScreen.Post(original, emptyList(), InputState(canSend = false))
+                    }
+                    actions += action
+                }, language = "ja") { _, _ -> }
+            }
         }
         ui.onNodeWithContentDescription("ブラウザーで投稿を開く").performClick()
         ui.runOnIdle { assertEquals(AndroidUiAction.OpenPostOriginal, actions.last()) }
         capture("local-post-detail-light")
         ui.runOnIdle { screen = AndroidScreen.Home(listOf(source)) }
+        ui.onNodeWithContentDescription(emojiCode, useUnmergedTree = true).assertIsDisplayed()
         capture("activitypub-quote-card-light")
         ui.onNodeWithText(original.body, useUnmergedTree = true).performTouchInput { click() }
         ui.onNodeWithText("投稿").assertIsDisplayed()

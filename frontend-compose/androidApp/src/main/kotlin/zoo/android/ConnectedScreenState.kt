@@ -1574,7 +1574,7 @@ internal class ConnectedScreenState(
             media = preview.media.map { it.copy(localImage = localImages[it.key]) },
             quote = quoted?.let {
                 TimelineQuote("", it.id, it.author, it.body, it.media, it.emoji, avatar = it.avatar,
-                    local = true, handle = it.postHeader?.handle)
+                    local = true, handle = it.postHeader?.handle, authorEmojis = it.postHeader?.authorEmojis.orEmpty())
             },
         )
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()

@@ -35,6 +35,7 @@ internal class TimelineEntryMapper(
                 displayEmoji(original, original, original.text("content"), isPost = true),
                 avatar = timelineAvatarUrl(base, original, users[original.text("user_id")]),
                 postAuthor = postAuthor(original),
+                authorEmojis = timelineActorEmojis(base, original.array("actor_emojis").rows()),
                 local = quoteRow.flag("local"),
                 handle = quoteHandle(original.text("user_name"), if (original.flag("remote")) original.text("user_id") else uri),
             )
