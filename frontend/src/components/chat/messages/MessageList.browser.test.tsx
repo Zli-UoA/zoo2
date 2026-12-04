@@ -2672,10 +2672,14 @@ it("gives a late unread cursor priority over an unfinished anchor restoration", 
         ).toBeTruthy(),
       );
       for (let index = 0; index < 8; index++) {
-        const batch = [...frames.values()];
-        frames.clear();
+        const batch = [...frames.keys()];
         await act(async () => {
-          for (const callback of batch) callback(performance.now());
+          for (const id of batch) {
+            const callback = frames.get(id);
+            if (!callback) continue;
+            frames.delete(id);
+            callback(performance.now());
+          }
         });
       }
     } finally {

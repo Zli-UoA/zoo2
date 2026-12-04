@@ -4249,6 +4249,56 @@ it("blocks starting a new note after a read-denied list error until a reload suc
   expect(screen.getByRole("button", { name: "新規ノート" })).not.toBeDisabled();
 });
 
+it.each(["success", "unknown"])(
+  "does not confirm a pending create after read denial and unmount (%s)",
+  async (result) => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const calls = spyFetch();
+    let listRequests = 0;
+    mockServer.use(
+      http.get("*/api/channels/:channelId/notes", () => {
+        listRequests += 1;
+        return listRequests === 2
+          ? new HttpResponse(null, { status: 403 })
+          : envelope([summary(0)]);
+      }),
+      http.post("*/api/channels/:channelId/notes", async () => {
+        await pending;
+        return result === "unknown"
+          ? new HttpResponse(null, { status: 503 })
+          : envelope(noteBody("created", "Draft body"));
+      }),
+    );
+    const view = renderNotes();
+    try {
+      const newNote = await screen.findByRole("button", { name: "新規ノート" });
+      await waitFor(() => expect(newNote).not.toBeDisabled());
+      await userEvent.click(newNote);
+      await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+      await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+      await userEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(calls.filter((call) => call.method === "POST")).toHaveLength(1));
+      const createCall = calls.find((call) => call.method === "POST")!;
+      await userEvent.click(screen.getByRole("button", { name: "ノートを再読み込み" }));
+      await screen.findByText(
+        "このチャンネルのノートを閲覧できません。権限が変わった可能性があります。",
+      );
+      expect(listRequests).toBe(2);
+      view.unmount();
+      const before = calls.length;
+      release();
+      await settleFetch(createCall);
+      expect(calls).toHaveLength(before);
+      expect(listRequests).toBe(2);
+    } finally {
+      release();
+    }
+  },
+);
+
 it("does not refresh lists when a restore finishes after unmount", async () => {
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {

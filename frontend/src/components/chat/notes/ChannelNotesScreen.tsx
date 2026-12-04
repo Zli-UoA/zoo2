@@ -504,6 +504,8 @@ export function ChannelNotesScreen({
   useEffect(() => {
     return () => {
       sessionEpoch.current += 1;
+      // 表示失効をまたぐ作成確認も、画面が閉じた後は開始しない。
+      createAttempt.current = null;
       abortRequests();
     };
   }, [abortRequests]);
