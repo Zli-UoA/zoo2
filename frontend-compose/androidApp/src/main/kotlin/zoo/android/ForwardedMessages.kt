@@ -18,7 +18,7 @@ private val forwardId = Regex(
 )
 
 private fun forwardIdentity(id: String): String =
-    id.trim().removePrefix("urn:uuid:").removeSurrounding("{", "}").replace("-", "").lowercase()
+    id.trim().lowercase().removePrefix("urn:uuid:").removeSurrounding("{", "}").replace("-", "")
 
 internal fun forwardedMessageIds(row: Row): List<String> =
     row.array("forwarded_message_ids")

@@ -71,7 +71,7 @@ class ForwardedMessagesTest {
     @Test
     fun invalidationDropsCachedAndInFlightResultsForEquivalentIds() = runTest {
         val id = "12345678-1234-1234-1234-123456789abc"
-        val alias = id.replace("-", "").uppercase()
+        val alias = "URN:UUID:$id"
         val refresh = CompletableDeferred<Unit>()
         var attempt = 0
         val resolver = ForwardedMessages(
