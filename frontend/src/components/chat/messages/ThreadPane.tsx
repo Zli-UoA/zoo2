@@ -99,6 +99,8 @@ export interface ThreadPaneProps {
   commands?: readonly CommandSuggestion[];
   onRequestCommands?: () => void;
   targetMessageId?: string;
+  /** ノートなど別の表示中は false。非表示中は対象への移動・末尾追従・古い返信の取得を保留する。 */
+  isActive?: boolean;
   mentionUsers?: import("../../../lib/electric/types").UserRow[];
   mentionMemberIds?: ReadonlySet<string>;
   isMember?: boolean;
@@ -192,6 +194,7 @@ export function ThreadPane({
   onOpenThread,
   onForward,
   targetMessageId,
+  isActive = true,
   mentionUsers,
   mentionMemberIds,
   isMember = true,
@@ -322,7 +325,7 @@ export function ThreadPane({
   const scrolledTarget = useRef<string | undefined>(undefined);
   // 表示中の対象の返信へのリンクをもう一度押したとき。URL が変わらないので、スクロール済みの印を消して、
   // 下の効果をもう一度走らせる。対象の行へスクロールしたときには、強調（点滅 → 点灯 → フェードアウト）を再生する。
-  const jumpRequest = useMessageJumpRequest(targetMessageId, scrolledTarget);
+  const jumpRequest = useMessageJumpRequest(targetMessageId, scrolledTarget, isActive);
   const { play: playTargetFlash, runFor: targetFlashRun } = useMessageTargetFlash();
   const prevRootIdRef = useRef(root.id);
   // 件数が上限のままでも、新着で末尾の返信が変わったら、最下部にいるときは追従する。
@@ -340,6 +343,7 @@ export function ThreadPane({
   useLayoutEffect(() => {
     const element = scrollRef.current;
     if (
+      !isActive ||
       !element ||
       !atBottomRef.current ||
       (hasTargetInReplies && scrolledTarget.current !== targetMessageId)
@@ -347,13 +351,16 @@ export function ThreadPane({
       return;
     }
     element.scrollTop = element.scrollHeight;
-  }, [lastReplyId, root.id, hasTargetInReplies, targetMessageId]);
+  }, [isActive, lastReplyId, root.id, hasTargetInReplies, targetMessageId]);
 
   useLayoutEffect(() => {
     if (!targetMessageId) {
       scrolledTarget.current = undefined;
       return;
     }
+    // ノート表示などで隠れている間は、対象への移動も強調も完了にしない。
+    // 表示に戻ったときのこの効果で、遅れて届いた返信へ移動する。
+    if (!isActive) return;
     if (scrolledTarget.current === targetMessageId) return;
     if (!replies.some((reply) => reply.id === targetMessageId)) return;
     const align = () => {
@@ -372,7 +379,7 @@ export function ThreadPane({
     align();
     const frame = requestAnimationFrame(align);
     return () => cancelAnimationFrame(frame);
-  }, [targetMessageId, replies, jumpRequest, playTargetFlash]);
+  }, [isActive, targetMessageId, replies, jumpRequest, playTargetFlash]);
 
   // 幅が変わっても同じ要素ツリーを保つため、ダイアログの属性とフォーカス制御は
   // この要素にだけ付け外しする（Composer の下書きやスクロール位置を失わないため）。
@@ -383,12 +390,12 @@ export function ThreadPane({
   }, []);
 
   useEffect(() => {
-    if (isWidePane) return;
+    if (isWidePane || !isActive) return;
     // 広幅から狭幅へ戻ったとき、フォーカスが背後に残っていたらペイン内へ移す。
     // すでにペイン内にある場合はユーザーのフォーカス位置を維持する。
     const pane = paneRef.current;
     if (pane && !pane.contains(document.activeElement)) pane.focus();
-  }, [isWidePane]);
+  }, [isActive, isWidePane]);
 
   function handlePaneKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (isWidePane) return;
@@ -571,6 +578,7 @@ export function ThreadPane({
         data-scroll-restoration-id={`thread-scroll:${root.id}`}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2"
         onScroll={(event) => {
+          if (!isActive) return;
           const element = event.currentTarget;
           if (element.scrollTop !== restoredScrollTop.current) {
             restoredScrollTop.current = null;

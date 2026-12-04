@@ -709,7 +709,9 @@ export function ChannelNotesScreen({
 
   const loadDeleted = useCallback(
     async (mode: "reset" | "more"): Promise<void> => {
-      if (!canReadRef.current || !isMember) return;
+      // 復元などの完了処理から呼ばれたとき、props の isMember は開始時点の古い値の
+      // ことがある。参加状態を失った後の削除済み取得を始めない。
+      if (!canReadRef.current || !isMemberRef.current) return;
       const epoch = sessionEpoch.current;
       const request = ++deletedRequest.current;
       deletedRefreshPending.current = false;
@@ -803,7 +805,7 @@ export function ChannelNotesScreen({
         }
       }
     },
-    [api, channelId, isMember],
+    [api, channelId],
   );
 
   const loadDetail = useCallback(
@@ -1085,6 +1087,7 @@ export function ChannelNotesScreen({
   }
 
   function cancelEditor() {
+    if (reorderStartInFlight.current) return;
     const hadUnknownCreate = Boolean(editorRef.current?.unknownCreate);
     if (!confirmDiscard()) return;
     setCheckingListWithDraft(false);
@@ -1213,7 +1216,7 @@ export function ChannelNotesScreen({
   /** 作成結果不明のまま一覧の取得に失敗したとき、利用者の操作で確認をやり直す。 */
   function retryUnknownCreateList() {
     const current = editorRef.current;
-    if (!current?.unknownCreate) return;
+    if (!current?.unknownCreate || reorderStartInFlight.current) return;
     // loadActive が同期的に確認中を観測できるよう、ref も先に更新する。
     setEditorSync({ ...current, saving: false, unknownCreate: "checking", error: null });
     setNotice({ tone: "error", key: "createUnknownChecking" });
@@ -1228,6 +1231,7 @@ export function ChannelNotesScreen({
   function resumeWriteAfterLoss() {
     const current = editorRef.current;
     if (
+      reorderStartInFlight.current ||
       !current?.writeLost ||
       !current.writeRecoveryReady ||
       !canWriteRef.current ||
@@ -1280,6 +1284,14 @@ export function ChannelNotesScreen({
                 }
               : previous,
           );
+          // 下書きを採用せずにキャンセルしても、詳細が競合前の版へ戻らないようにする。
+          // 更新対象を表示したままのときだけ、取得済みの本文で詳細を置き換える。
+          const selected = selectionRef.current;
+          if (selected?.kind === "active" && selected.id === noteId) {
+            detailRequest.current += 1;
+            detailController.current?.abort();
+            setDetail({ status: "ready", note: latest, deletedNote: null, error: null });
+          }
         } catch (readError) {
           if (!isCurrent(epoch)) return;
           setEditor((previous) =>
@@ -1431,6 +1443,7 @@ export function ChannelNotesScreen({
   async function saveEditor() {
     const current = editorRef.current;
     if (!current || current.saving || !canWrite || saveInFlight.current) return;
+    if (reorderStartInFlight.current) return;
     // 一覧で作成結果を確認できるまでは、同じ下書きを再送しない。
     if (current.unknownCreate === "checking" || current.unknownCreate === "error") return;
     const validation = validateNoteDraft({ title: current.title, content: current.content });
@@ -1454,6 +1467,7 @@ export function ChannelNotesScreen({
   async function saveAsNew() {
     const current = editorRef.current;
     if (!current || current.saving || !canWrite || saveInFlight.current) return;
+    if (reorderStartInFlight.current) return;
     if (current.unknownCreate === "checking" || current.unknownCreate === "error") return;
     const validation = validateNoteDraft({ title: current.title, content: current.content });
     if (validation) {
@@ -1473,6 +1487,7 @@ export function ChannelNotesScreen({
     const current = editorRef.current;
     const latest = current?.conflictLatest;
     if (!current || !latest || current.saving || !canWrite || saveInFlight.current) return;
+    if (reorderStartInFlight.current) return;
     // 比較表示を閉じたり PATCH を送る前に、下書きそのものを検証する。
     const validation = validateNoteDraft({ title: current.title, content: current.content });
     if (validation) {
@@ -1494,7 +1509,7 @@ export function ChannelNotesScreen({
   function useLatest() {
     const current = editorRef.current;
     const latest = current?.conflictLatest;
-    if (!current || !latest) return;
+    if (!current || !latest || reorderStartInFlight.current) return;
     // 最新版を採用したら、編集中に始まった古い本文取得を捨てて表示も最新にする。
     detailRequest.current += 1;
     detailController.current?.abort();
@@ -2022,8 +2037,11 @@ export function ChannelNotesScreen({
             }
             createBlocked={createBlocked}
             wide={wide}
+            reorderPreparing={reorderLoading}
             onChange={(patch) =>
-              setEditor((previous) => (previous ? { ...previous, ...patch } : previous))
+              setEditor((previous) =>
+                previous && !reorderStartInFlight.current ? { ...previous, ...patch } : previous,
+              )
             }
             onSave={() => void saveEditor()}
             onCancel={cancelEditor}
@@ -2397,6 +2415,7 @@ function NoteEditor({
   canResumeWrite,
   createBlocked,
   wide,
+  reorderPreparing = false,
   onChange,
   onSave,
   onCancel,
@@ -2416,6 +2435,8 @@ function NoteEditor({
   /** 一覧の失効後に作成 POST の完了を待っている間は、作成になる操作だけを止める。 */
   createBlocked: boolean;
   wide: boolean;
+  /** 並べ替えの準備中。draft を変更・保存・破棄しない。 */
+  reorderPreparing?: boolean;
   onChange: (patch: Partial<EditorState>) => void;
   onSave: () => void;
   onCancel: () => void;
@@ -2429,8 +2450,9 @@ function NoteEditor({
   onCheckListWithDraft: () => void;
 }) {
   const { t } = useTranslation();
-  const readOnly = !canWrite || editor.writeLost || editor.saving;
+  const readOnly = !canWrite || editor.writeLost || editor.saving || reorderPreparing;
   const sendBlocked = editor.unknownCreate === "checking" || editor.unknownCreate === "error";
+  const dataChangeDisabled = editor.saving || reorderPreparing;
   // 既存ノートの PATCH は許可し、新規作成・新規として保存・再送だけを止める。
   const createBlockedHere =
     createBlocked && (editor.mode === "new" || editor.unknownCreate !== null);
@@ -2451,11 +2473,21 @@ function NoteEditor({
               {t("notes.copyDraft")}
             </Button>
             {onRetryWriteRecovery ? (
-              <Button variant="outline" size="sm" onClick={onRetryWriteRecovery}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onRetryWriteRecovery}
+                disabled={reorderPreparing}
+              >
                 {t("notes.retry")}
               </Button>
             ) : canResumeWrite ? (
-              <Button variant="outline" size="sm" onClick={onResumeWrite}>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={onResumeWrite}
+                disabled={reorderPreparing}
+              >
                 <PencilIcon />
                 {t("notes.resumeWriting")}
               </Button>
@@ -2481,6 +2513,7 @@ function NoteEditor({
               size="sm"
               className="self-start"
               onClick={onRetryUnknownCreateList}
+              disabled={reorderPreparing}
             >
               <RefreshCwIcon />
               {t("notes.retry")}
@@ -2537,7 +2570,7 @@ function NoteEditor({
             size="sm"
             className="self-start"
             onClick={onSaveAsNew}
-            disabled={editor.saving || sendBlocked || createBlocked}
+            disabled={dataChangeDisabled || sendBlocked || createBlocked}
           >
             <SaveIcon />
             {t("notes.saveAsNew")}
@@ -2555,10 +2588,14 @@ function NoteEditor({
             <MfmContent content={editor.conflictLatest.content} clickable="display" />
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" onClick={onUseLatest} disabled={editor.saving}>
+            <Button variant="outline" size="sm" onClick={onUseLatest} disabled={dataChangeDisabled}>
               {t("notes.useLatest")}
             </Button>
-            <Button size="sm" onClick={onOverwriteLatest} disabled={editor.saving || !canWrite}>
+            <Button
+              size="sm"
+              onClick={onOverwriteLatest}
+              disabled={dataChangeDisabled || !canWrite}
+            >
               <SaveIcon />
               {t("notes.overwriteLatest")}
             </Button>
@@ -2567,7 +2604,10 @@ function NoteEditor({
       ) : null}
       <div className="flex flex-wrap gap-2">
         {canWrite ? (
-          <Button onClick={onSave} disabled={editor.saving || sendBlocked || createBlockedHere}>
+          <Button
+            onClick={onSave}
+            disabled={dataChangeDisabled || sendBlocked || createBlockedHere}
+          >
             <SaveIcon />
             {editor.saving
               ? t("notes.saving")
@@ -2576,7 +2616,7 @@ function NoteEditor({
                 : t("notes.save")}
           </Button>
         ) : null}
-        <Button variant="outline" onClick={onCancel} disabled={editor.saving}>
+        <Button variant="outline" onClick={onCancel} disabled={dataChangeDisabled}>
           <XIcon />
           {t("common.cancel")}
         </Button>

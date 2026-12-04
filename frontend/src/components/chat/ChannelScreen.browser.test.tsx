@@ -44,7 +44,10 @@ const state = vi.hoisted(() => ({
   notesRenders: [] as string[],
   messagePaneMounts: 0,
   messagePaneUnmounts: 0,
-  linkReveal: null as ((request: { channelId: string }) => void) | null,
+  jumps: [] as string[],
+  linkReveal: null as
+    | ((request: { channelId: string; search?: { message?: string } }) => void)
+    | null,
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -71,7 +74,10 @@ vi.mock("./ChannelHeader", () => ({
 vi.mock("./messages/messageLink", () => ({
   channelLinkTargetFromHref: () => ({ channelId: "cached", messageId: "target" }),
   sameChannelLinkTarget: () => true,
-  subscribeChannelLinkReveal: (listener: (request: { channelId: string }) => void) => {
+  requestMessageJump: (messageId: string) => state.jumps.push(messageId),
+  subscribeChannelLinkReveal: (
+    listener: (request: { channelId: string; search?: { message?: string } }) => void,
+  ) => {
     state.linkReveal = listener;
     return () => {};
   },
@@ -131,6 +137,7 @@ beforeEach(() => {
   state.notesRenders = [];
   state.messagePaneMounts = 0;
   state.messagePaneUnmounts = 0;
+  state.jumps = [];
   state.linkReveal = null;
 });
 
@@ -355,13 +362,32 @@ it("passes channel link reveals through the unsaved draft guard", async () => {
   await userEvent.click(notes);
   await userEvent.click(screen.getByRole("button", { name: "mark-notes-dirty" }));
 
-  act(() => state.linkReveal?.({ channelId: "cached" }));
+  act(() => state.linkReveal?.({ channelId: "cached", search: {} }));
   expect(confirm).toHaveBeenCalledWith("notes.leaveUnsaved");
   expect(notes.getAttribute("aria-selected")).toBe("true");
 
   confirm.mockReturnValue(true);
-  act(() => state.linkReveal?.({ channelId: "cached" }));
+  act(() => state.linkReveal?.({ channelId: "cached", search: {} }));
   expect(messages.getAttribute("aria-selected")).toBe("true");
+});
+
+it("does not request a message jump when notes are still saving", async () => {
+  state.query.isInitialSyncLoading = false;
+  render(<ChannelScreen channelId="cached" />);
+
+  const messages = screen.getByRole("tab", { name: "notes.messagesTab" });
+  const notes = screen.getByRole("tab", { name: "notes.title" });
+  await userEvent.click(notes);
+  await userEvent.click(screen.getByRole("button", { name: "mark-notes-busy" }));
+
+  act(() => state.linkReveal?.({ channelId: "cached", search: { message: "target" } }));
+  expect(notes.getAttribute("aria-selected")).toBe("true");
+  expect(state.jumps).toEqual([]);
+
+  await userEvent.click(screen.getByRole("button", { name: "mark-notes-idle" }));
+  act(() => state.linkReveal?.({ channelId: "cached", search: { message: "target" } }));
+  expect(messages.getAttribute("aria-selected")).toBe("true");
+  expect(state.jumps).toEqual(["target"]);
 });
 
 it("moves to messages when a new target message arrives on the notes tab", async () => {

@@ -1,10 +1,37 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { MESSAGE_TARGET_FLASH_MS, useMessageTargetFlash } from "./messageTarget";
+import { requestMessageJump } from "./messageLink";
+import {
+  MESSAGE_TARGET_FLASH_MS,
+  useMessageJumpRequest,
+  useMessageTargetFlash,
+} from "./messageTarget";
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe("useMessageJumpRequest", () => {
+  it("does not consume a jump that arrives while hidden and is not replayed on reveal", () => {
+    const scrolled = { current: "m1" as string | undefined };
+    const { result, rerender } = renderHook(
+      ({ isActive }: { isActive: boolean }) => useMessageJumpRequest("m1", scrolled, isActive),
+      { initialProps: { isActive: false } },
+    );
+
+    act(() => requestMessageJump("m1"));
+    expect(result.current).toBe(0);
+    expect(scrolled.current).toBe("m1");
+
+    rerender({ isActive: true });
+    expect(result.current).toBe(0);
+    expect(scrolled.current).toBe("m1");
+
+    act(() => requestMessageJump("m1"));
+    expect(result.current).toBe(1);
+    expect(scrolled.current).toBeUndefined();
+  });
 });
 
 describe("useMessageTargetFlash", () => {

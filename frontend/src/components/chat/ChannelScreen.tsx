@@ -20,6 +20,7 @@ import { formatDmDisplayName, isGroupDm, resolveDmDisplayName } from "./dm";
 import { withoutDeactivatedMembers } from "./memberCandidates";
 import {
   channelLinkTargetFromHref,
+  requestMessageJump,
   sameChannelLinkTarget,
   subscribeChannelLinkReveal,
 } from "./messages/messageLink";
@@ -111,17 +112,21 @@ export function ChannelScreen({
     [channelId],
   );
   const setTab = useCallback((next: "messages" | "notes") => setTabState(next), []);
+  // ノートの破棄を承認してメッセージへ戻った後、対象への再スクロールを一度だけ送る。
+  const pendingRevealJump = useRef<string | null>(null);
   const previousTarget = useRef({ message: targetMessageId, thread: targetThreadId });
-  const showMessages = useCallback(() => {
-    if (notesBusy) return;
+  const showMessages = useCallback((): boolean => {
+    if (notesBusy) return false;
     if (tab === "notes" && notesDirty && !window.confirm(t("notes.leaveUnsaved"))) {
-      return;
+      return false;
     }
     setNotesDirty(false);
     setTab("messages");
+    return true;
   }, [notesBusy, notesDirty, setNotesDirty, setTab, t, tab]);
   // URL が変わらない同じメッセージ・スレッドリンクの通常左クリックでは、ルーターも blocker も動かない。
   // ノート表示中だけ、タブ移動と同じ確認・保存中ガードを通してメッセージへ戻す。
+  // メッセージへの再スクロールは、破棄を承認した後にだけ送る（拒否した移動の対象へ後から飛ばさない）。
   useEffect(() => {
     return subscribeChannelLinkReveal((request) => {
       if (request.channelId !== channelId) return;
@@ -131,16 +136,33 @@ export function ChannelScreen({
       );
       if (!current || !sameChannelLinkTarget(current, request)) return;
       if (tab !== "notes") return;
-      showMessages();
+      if (!showMessages()) return;
+      pendingRevealJump.current = request.search.message ?? null;
     });
   }, [channelId, router, showMessages, tab]);
+  useEffect(() => {
+    if (tab !== "messages") return;
+    const messageId = pendingRevealJump.current;
+    pendingRevealJump.current = null;
+    // 非表示中の要求は購読側が消費しない。タブ切り替えが反映された後のここで送る。
+    if (messageId) requestMessageJump(messageId);
+  }, [tab]);
   // 同じチャンネル内で新しいメッセージやスレッドを開くルート移動が受理されたら、隠れた
   // メッセージペインのままにせずメッセージタブへ移る。ルートの承認（useBlocker）より
   // 前に発火する requestMessageJump は見ないので、拒否されたときはノートと下書きを保つ。
   useEffect(() => {
     const previous = previousTarget.current;
     previousTarget.current = { message: targetMessageId, thread: targetThreadId };
-    if (!targetMessageId && !targetThreadId) return;
+    if (!targetMessageId && !targetThreadId) {
+      // 同じチャンネルのまま `?message=` / `?thread=` を外す移動も、子の notes が
+      // 破棄確認を通したうえで受理されたもの。前の対象があったときだけ、下書きと
+      // 保存中ガードを残したままノートを表示し続けない。
+      if (!previous.message && !previous.thread) return;
+      setNotesDirty(false);
+      setNotesBusy(false);
+      setTab("messages");
+      return;
+    }
     if (previous.message === targetMessageId && previous.thread === targetThreadId) return;
     setNotesDirty(false);
     setNotesBusy(false);

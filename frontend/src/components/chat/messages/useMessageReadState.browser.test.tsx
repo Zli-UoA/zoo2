@@ -218,6 +218,23 @@ it("can verify and advance after a different tab changed the saved cursor", asyn
   expect(loadReadPosition(scope, channel)?.lastReadAt).toBe(Date.parse(last));
 });
 
+it("does not write an automatic read position while the view is inactive", async () => {
+  const { result, rerender } = renderHook(
+    ({ isActive }: { isActive: boolean }) =>
+      useMessageReadState(channel, user, messages, false, false, isActive),
+    { initialProps: { isActive: false } },
+  );
+  await waitFor(() => expect(result.current.firstUnreadId).toBe("last"));
+  requests.post.mockResolvedValueOnce({ data: cursor(last) });
+
+  act(() => result.current.markRead());
+  expect(requests.post).not.toHaveBeenCalled();
+
+  rerender({ isActive: true });
+  act(() => result.current.markRead());
+  await waitFor(() => expect(requests.post).toHaveBeenCalledOnce());
+});
+
 it("keeps the visit boundary across a failed reconnect and retry after its own write", async () => {
   const { result } = openConversation();
   await waitFor(() => expect(result.current.firstUnreadId).toBe("last"));

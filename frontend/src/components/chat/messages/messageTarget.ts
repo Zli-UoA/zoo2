@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { subscribeMessageJump } from "./messageLink";
 
 /**
@@ -15,11 +15,17 @@ export const MESSAGE_TARGET_FLASH_MS = 2500;
 export function useMessageJumpRequest(
   targetMessageId: string | undefined,
   scrolledTarget: MutableRefObject<string | undefined>,
+  isActive = true,
 ): number {
   const [jumpRequest, setJumpRequest] = useState(0);
+  // 購読は表示状態で張り直さない。イベント時点の表示状態を見て、隠れている間の
+  // 要求（ノートの破棄確認より先に届くものを含む）を消費しない。
+  const activeRef = useRef(isActive);
+  activeRef.current = isActive;
   useEffect(() => {
     if (!targetMessageId) return;
     return subscribeMessageJump((messageId) => {
+      if (!activeRef.current) return;
       if (messageId !== targetMessageId) return;
       scrolledTarget.current = undefined;
       setJumpRequest((count) => count + 1);

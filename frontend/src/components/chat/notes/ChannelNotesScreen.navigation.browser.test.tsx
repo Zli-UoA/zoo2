@@ -1,6 +1,7 @@
 import "../../../styles.css";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useEffect, useRef } from "react";
 import {
   createBrowserHistory,
   createMemoryHistory,
@@ -22,12 +23,13 @@ import { LocaleProvider } from "../../i18n/LocaleProvider";
 import { ChannelScreen } from "../ChannelScreen";
 import { ChannelThreadItems } from "../ChannelThreadItems";
 import { ChannelLink } from "../messages/ContentLink";
-import type { ChannelLinkTarget } from "../messages/messageLink";
+import { subscribeMessageJump, type ChannelLinkTarget } from "../messages/messageLink";
 import type { ThreadSummary } from "../../../hooks/useThreadIndex";
 import type { ChannelRow } from "../../../lib/electric/types";
 import { ChannelNotesScreen } from "./ChannelNotesScreen";
 
 const channelScreenState = vi.hoisted(() => ({
+  jumps: [] as string[],
   channel: {
     id: "11111111-1111-4111-8111-111111111111",
     channel_name: "notes",
@@ -89,11 +91,22 @@ vi.mock("../messages/MessagePane", () => ({
   }: {
     targetMessageId?: string;
     isActive?: boolean;
-  }) => (
-    <p>
-      messages:{targetMessageId ?? "none"}:{String(isActive)}
-    </p>
-  ),
+  }) => {
+    const activeRef = useRef(isActive);
+    activeRef.current = isActive;
+    useEffect(
+      () =>
+        subscribeMessageJump((messageId) => {
+          if (activeRef.current) channelScreenState.jumps.push(messageId);
+        }),
+      [],
+    );
+    return (
+      <p>
+        messages:{targetMessageId ?? "none"}:{String(isActive)}
+      </p>
+    );
+  },
 }));
 
 vi.mock("../../../lib/electric/collections-context", async (importOriginal) => {
@@ -164,6 +177,7 @@ function renderChannelLinkRoute(
 beforeEach(async () => {
   await startMockServer();
   await page.viewport(1024, 800);
+  channelScreenState.jumps = [];
 });
 
 afterEach(() => {
@@ -366,6 +380,214 @@ it("switches to messages only after a same-channel message navigation is accepte
     expect(await screen.findByText("messages:m2:true")).toBeVisible();
     expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull();
     expect((router.state.location.search as { message?: string }).message).toBe("m2");
+  } finally {
+    view.unmount();
+  }
+});
+
+it.each([{ kind: "message" }, { kind: "thread" }] as const)(
+  "leaves notes and discards the draft when an accepted route removes the $kind target",
+  async ({ kind }) => {
+    mockServer.use(
+      http.get("*/api/channels/:channelId/notes", () =>
+        HttpResponse.json({ data: [], txid: null }),
+      ),
+    );
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const targetEntry = kind === "message" ? "/channel?message=m1" : "/channel?thread=t1";
+    const history = createMemoryHistory({ initialEntries: [targetEntry] });
+    const root = createRootRoute({ component: () => <Outlet /> });
+    function ChannelPage() {
+      const search = useRouterState({
+        select: (state) => state.location.search as { message?: string; thread?: string },
+      });
+      const navigate = useNavigate();
+      return (
+        <LocaleProvider>
+          <ChannelScreen
+            channelId={CHANNEL}
+            targetMessageId={search.message}
+            targetThreadId={search.thread}
+          />
+          <button
+            type="button"
+            onClick={() => void navigate({ to: "/channel", search: {} } as never)}
+          >
+            Remove target
+          </button>
+        </LocaleProvider>
+      );
+    }
+    const channelRoute = createRoute({
+      getParentRoute: () => root,
+      path: "/channel",
+      validateSearch: (search: Record<string, unknown>) => ({
+        message: typeof search.message === "string" ? search.message : undefined,
+        thread: typeof search.thread === "string" ? search.thread : undefined,
+      }),
+      component: ChannelPage,
+    });
+    const router = createRouter({
+      routeTree: root.addChildren([channelRoute]),
+      history,
+    });
+    const view = render(<RouterProvider router={router} />);
+    try {
+      await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+      const create = await screen.findByRole("button", { name: "新規ノート" });
+      await waitFor(() => expect(create).not.toBeDisabled());
+      await userEvent.click(create);
+      await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Unsaved text");
+
+      await userEvent.click(screen.getByRole("button", { name: "Remove target" }));
+      await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+      expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Unsaved text");
+      expect(screen.getByRole("tab", { name: "ノート" })).toHaveAttribute("aria-selected", "true");
+      expect((router.state.location.search as { message?: string; thread?: string })[kind]).toBe(
+        kind === "message" ? "m1" : "t1",
+      );
+
+      confirm.mockReturnValue(true);
+      await userEvent.click(screen.getByRole("button", { name: "Remove target" }));
+      await waitFor(() => expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull());
+      expect(screen.getByRole("tab", { name: "メッセージ" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(
+        (router.state.location.search as { message?: string; thread?: string })[kind],
+      ).toBeUndefined();
+
+      // 下書きは移動で破棄済みなので、ノートを開き直しても確認も下書きも出ない。
+      await userEvent.click(screen.getByRole("tab", { name: "ノート" }));
+      expect(await screen.findByRole("button", { name: "新規ノート" })).toBeVisible();
+      expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull();
+      expect(confirm).toHaveBeenCalledTimes(2);
+    } finally {
+      view.unmount();
+    }
+  },
+);
+
+it.each([{ kind: "message" }, { kind: "thread" }] as const)(
+  "leaves notes and discards the draft when browser back removes the $kind target",
+  async ({ kind }) => {
+    mockServer.use(
+      http.get("*/api/channels/:channelId/notes", () =>
+        HttpResponse.json({ data: [], txid: null }),
+      ),
+    );
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const targetEntry = kind === "message" ? "/channel?message=m1" : "/channel?thread=t1";
+    const originalUrl = window.location.href;
+    const originalState = window.history.state;
+    const history = createBrowserHistory();
+    history.replace("/channel");
+    history.flush();
+    history.push(targetEntry);
+    history.flush();
+    const root = createRootRoute({ component: () => <Outlet /> });
+    function ChannelPage() {
+      const search = useRouterState({
+        select: (state) => state.location.search as { message?: string; thread?: string },
+      });
+      return (
+        <LocaleProvider>
+          <ChannelScreen
+            channelId={CHANNEL}
+            targetMessageId={search.message}
+            targetThreadId={search.thread}
+          />
+        </LocaleProvider>
+      );
+    }
+    const channelRoute = createRoute({
+      getParentRoute: () => root,
+      path: "/channel",
+      validateSearch: (search: Record<string, unknown>) => ({
+        message: typeof search.message === "string" ? search.message : undefined,
+        thread: typeof search.thread === "string" ? search.thread : undefined,
+      }),
+      component: ChannelPage,
+    });
+    const router = createRouter({
+      routeTree: root.addChildren([channelRoute]),
+      history,
+    });
+    const view = render(<RouterProvider router={router} />);
+    try {
+      await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+      const create = await screen.findByRole("button", { name: "新規ノート" });
+      await waitFor(() => expect(create).not.toBeDisabled());
+      await userEvent.click(create);
+      await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Unsaved text");
+
+      let popped = new Promise<void>((resolve) =>
+        window.addEventListener("popstate", () => resolve(), { once: true }),
+      );
+      history.back();
+      await popped;
+      await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+      expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Unsaved text");
+      expect(screen.getByRole("tab", { name: "ノート" })).toHaveAttribute("aria-selected", "true");
+      expect(window.location.pathname).toBe("/channel");
+      await waitFor(() =>
+        expect(window.location.search).toBe(kind === "message" ? "?message=m1" : "?thread=t1"),
+      );
+
+      confirm.mockReturnValue(true);
+      popped = new Promise<void>((resolve) =>
+        window.addEventListener("popstate", () => resolve(), { once: true }),
+      );
+      history.back();
+      await popped;
+      await waitFor(() => expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull());
+      expect(screen.getByRole("tab", { name: "メッセージ" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      );
+      expect(window.location.search).toBe("");
+
+      await userEvent.click(screen.getByRole("tab", { name: "ノート" }));
+      expect(await screen.findByRole("button", { name: "新規ノート" })).toBeVisible();
+      expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull();
+      expect(confirm).toHaveBeenCalledTimes(2);
+    } finally {
+      view.unmount();
+      history.destroy();
+      window.history.pushState(originalState, "", originalUrl);
+    }
+  },
+);
+
+it("does not request a message jump when leaving notes is cancelled", async () => {
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => HttpResponse.json({ data: [], txid: null })),
+  );
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const { view } = renderChannelLinkRoute(`/channels/${CHANNEL}?message=m1`, [
+    {
+      label: "同じメッセージを開く",
+      target: { channelId: CHANNEL, search: { message: "m1" } },
+    },
+  ]);
+  try {
+    await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+    const create = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(create).not.toBeDisabled());
+    await userEvent.click(create);
+    await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Unsaved text");
+
+    const link = screen.getByRole("link", { name: "同じメッセージを開く" });
+    await userEvent.click(link);
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(channelScreenState.jumps).toEqual([]);
+    expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Unsaved text");
+
+    confirm.mockReturnValue(true);
+    await userEvent.click(link);
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull());
+    expect(channelScreenState.jumps).toEqual(["m1"]);
   } finally {
     view.unmount();
   }

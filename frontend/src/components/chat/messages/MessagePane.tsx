@@ -252,6 +252,9 @@ export function MessagePane({
     !readOnly && canWrite && isMember && !!currentUserId && !!threadRootId,
   );
   const [legacyThreadTarget, setLegacyThreadTarget] = useState<{ root: string; target: string }>();
+  // 非表示中に届いた一過性のスレッド正規化イベント。表示に戻るまで失わず、対象が
+  // 変わっていたら適用しない。
+  const pendingThreadRedirect = useRef<ThreadReplyRedirect | null>(null);
   const threadMembership = useThreadMembership(currentUserId, threadRootId);
   const retryMembership = threadMembership.retry;
   // 参加が必要な 403 への対応（平文・暗号化の返信で共通）。表示している参加状態が古かった（ほかの画面・
@@ -280,21 +283,68 @@ export function MessagePane({
   // Legacy links to nested threads resolve to the canonical root. Message IDs
   // themselves remain stable, so navigation can still highlight the old target.
   useEffect(() => {
+    if (!isActive) return;
     const canonical = threadMembership.data?.id;
     if (canonical && canonical !== threadRootId) {
+      pendingThreadRedirect.current = null;
       setLegacyThreadTarget({ root: canonical, target: threadRootId! });
       openThread(canonical);
     }
-  }, [threadMembership.data?.id, threadRootId, openThread]);
+  }, [isActive, threadMembership.data?.id, threadRootId, openThread]);
   // 移行中の子スレッドへ送った返信は最上位へ正規化される。確定した親へ表示を移す。
+  // イベントは一過性なので、非表示中は保持し、表示に戻ってから（対象が同じときだけ）適用する。
   useEffect(() => {
     const onRedirect = (event: Event) => {
-      const { from, to } = (event as CustomEvent<ThreadReplyRedirect>).detail;
-      if (from === threadRootId) openThread(to);
+      const detail = (event as CustomEvent<ThreadReplyRedirect>).detail;
+      if (detail.from !== threadRootId) return;
+      if (!isActive) {
+        pendingThreadRedirect.current = detail;
+        return;
+      }
+      openThread(detail.to);
     };
     window.addEventListener(THREAD_REPLY_REDIRECTED, onRedirect);
     return () => window.removeEventListener(THREAD_REPLY_REDIRECTED, onRedirect);
-  }, [threadRootId, openThread]);
+  }, [isActive, threadRootId, openThread]);
+  useEffect(() => {
+    if (!isActive) return;
+    const pending = pendingThreadRedirect.current;
+    if (!pending) return;
+    if (pending.from !== threadRootId) {
+      pendingThreadRedirect.current = null;
+      return;
+    }
+    // 親の取得中・canonical root の解決中は決めない。取得結果が届いたら再評価する。
+    if (
+      !threadRootRow ||
+      threadRootQuery.isLoading ||
+      threadRootQuery.isLoadingError ||
+      threadRootQuery.isCrashed
+    ) {
+      return;
+    }
+    if (threadRootRow.deleted_at) {
+      pendingThreadRedirect.current = null;
+      return;
+    }
+    const canonical = threadMembership.data?.id;
+    if (canonical && canonical !== threadRootId) {
+      // root の正規化を優先し、古い root 向けのイベントは捨てる。
+      pendingThreadRedirect.current = null;
+      return;
+    }
+    pendingThreadRedirect.current = null;
+    openThread(pending.to);
+  }, [
+    isActive,
+    threadRootId,
+    threadRootRow,
+    threadRootQuery.isLoading,
+    threadRootQuery.isLoadingError,
+    threadRootQuery.isCrashed,
+    threadMembership.data?.id,
+    openThread,
+  ]);
   useEffect(() => {
     if (
       legacyThreadTarget &&
@@ -505,6 +555,9 @@ export function MessagePane({
   // 論理削除なら、返信が残っていることを利用者に伝えてから閉じる。親は、メイン一覧の範囲とは関係なく、
   // ID で取る。取得が終わるまでは判断しない。
   useEffect(() => {
+    // ノート表示などで隠れている間は、親の削除を確定せず、閉じる操作や通知も出さない。
+    // 表示に戻ったときに、その時点の親の状態で判断する。
+    if (!isActive) return;
     if (
       !threadRootId ||
       threadRootQuery.isLoading ||
@@ -522,6 +575,7 @@ export function MessagePane({
       toast.info(t("threads.rootDeleted"), { id: "thread-root-deleted" });
     }
   }, [
+    isActive,
     threadRootId,
     threadRootRow,
     threadRootQuery.isLoading,
@@ -1218,6 +1272,7 @@ export function MessagePane({
               commands={commandSuggestions.commands}
               onRequestCommands={commandSuggestions.load}
               targetMessageId={threadTargetMessageId}
+              isActive={isActive}
               mentionUsers={mentionUsers}
               mentionMemberIds={mentionMemberIds}
               key={threadPaneRoot.id}

@@ -1,10 +1,11 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
 import { LOCALE_STORAGE_KEY } from "../../../lib/i18n/locale";
 import { ApiError } from "../../../lib/api/client";
+import { THREAD_REPLY_REDIRECTED } from "../../../lib/electric/threads";
 import { MessagePane } from "./MessagePane";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }));
@@ -60,6 +61,8 @@ const fixture = vi.hoisted(() => {
     writeError: null as string | null,
     writeErrorCause: null as unknown,
     setWriteError: vi.fn(),
+    /** `useThreadMembership` の対象スレッド。canonical root の解決を差し替える。 */
+    membershipData: null as { id: string } | null,
     /** `useThreadMembership` の取り直し（`retry`）。参加が必要な 403 のあとに呼ばれる。 */
     retryMembership: vi.fn(),
     /** `useE2ee` の値。既定は暗号ストアなし（暗号化チャンネルの送信を試すテストだけ差し替える）。 */
@@ -98,7 +101,7 @@ vi.mock("../../../hooks/useCurrentUser", () => ({
 vi.mock("../../../hooks/useThreadMembership", async (original) => ({
   ...(await original<typeof import("../../../hooks/useThreadMembership")>()),
   useThreadMembership: () => ({
-    data: null,
+    data: fixture.membershipData,
     pending: false,
     error: false,
     change: vi.fn(),
@@ -317,6 +320,7 @@ beforeEach(() => {
   fixture.writeErrorCause = null;
   fixture.setWriteError.mockClear();
   fixture.retryMembership.mockClear();
+  fixture.membershipData = null;
   fixture.e2ee = {};
   fixture.sendEncrypted.mockReset();
   fixture.collectionRows = [];
@@ -464,6 +468,46 @@ describe("links and threads whose rows are older than the loaded range", () => {
     fixture.root.deleted_at = "2020-01-02 00:00:00.000";
     render(pane());
     await waitFor(() => expect(fixture.closeThread).toHaveBeenCalled());
+  });
+
+  it("defers closing and the deletion notice for a hidden thread until it becomes active", async () => {
+    fixture.root.deleted_at = "2020-01-02 00:00:00.000";
+    const view = render(pane(undefined, false));
+    await waitFor(() => expect(fixture.rootRows.length).toBe(1));
+    expect(fixture.closeThread).not.toHaveBeenCalled();
+    expect(toast.info).not.toHaveBeenCalled();
+
+    view.rerender(pane(undefined, true));
+    await waitFor(() => expect(fixture.closeThread).toHaveBeenCalledTimes(1));
+    expect(toast.info).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ id: "thread-root-deleted" }),
+    );
+  });
+
+  it("defers a canonical thread redirect while hidden", async () => {
+    fixture.membershipData = { id: "canonical-root" };
+    const view = render(pane(undefined, false));
+    expect(fixture.openThread).not.toHaveBeenCalled();
+
+    view.rerender(pane(undefined, true));
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("canonical-root"));
+  });
+
+  it("keeps a transient thread redirect until the pane becomes active", async () => {
+    const view = render(pane(undefined, false));
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(THREAD_REPLY_REDIRECTED, {
+          detail: { from: fixture.root.id, to: "new-root" },
+        }),
+      );
+    });
+    expect(fixture.openThread).not.toHaveBeenCalled();
+
+    view.rerender(pane(undefined, true));
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("new-root"));
+    expect(fixture.openThread).toHaveBeenCalledTimes(1);
   });
 
   it("closes the reaction picker of a reply and does not write once its root is deleted", async () => {

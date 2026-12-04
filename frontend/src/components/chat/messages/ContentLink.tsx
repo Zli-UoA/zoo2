@@ -68,6 +68,8 @@ export function ChannelLink({
         if (!linked || event.button !== 0) return;
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
         // 同じ URL でも一覧を対象へ戻せるよう、メッセージを指す通常クリックでは常に送る。
+        // ノート表示中は購読側が非表示の要求を消費せず、破棄確認が承認した後に ChannelScreen が
+        // あらためて送る（拒否した移動の対象へ、あとでタブを戻したときに飛ばない）。
         if (message) requestMessageJump(message);
         // 移動先が同じときだけ、ノート表示中でもスレッド・メッセージへ戻す合図を送る。
         if (

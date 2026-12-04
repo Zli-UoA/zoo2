@@ -205,6 +205,166 @@ function Harness({ onClose }: { onClose?: () => void }) {
   );
 }
 
+it("defers a target reply that arrives while hidden and reveals it once active", async () => {
+  const replies = [
+    message({ id: "r1", parent_id: "root-1" }),
+    message({ id: "r2", parent_id: "root-1" }),
+    message({ id: "late", parent_id: "root-1" }),
+  ];
+  const list = (isActive: boolean, rows: typeof replies) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 320,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, targetMessageId: "late", isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(false, replies.slice(0, 2)));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  expect(scroll.clientHeight).toBe(0);
+
+  view.rerender(list(false, replies));
+  expect(scroll.querySelector("[data-message-target-highlight]")).toBeNull();
+
+  view.rerender(list(true, replies));
+  await waitFor(() => {
+    const target = scroll.querySelector<HTMLElement>('[data-message-id="late"]');
+    expect(target?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+    const viewport = scroll.getBoundingClientRect();
+    const bounds = target!.getBoundingClientRect();
+    expect(bounds.top).toBeGreaterThanOrEqual(viewport.top - 1);
+    expect(bounds.bottom).toBeLessThanOrEqual(viewport.bottom + 1);
+  });
+});
+
+it("follows a new reply after the pane becomes visible again", async () => {
+  const first = message({ id: "r1", parent_id: "root-1", content: "Reply 1\nline" });
+  const second = message({ id: "r2", parent_id: "root-1", content: "Reply 2\nline" });
+  const third = message({ id: "r3", parent_id: "root-1", content: "Reply 3\nline" });
+  const replies = [
+    first,
+    second,
+    message({ id: "r4", parent_id: "root-1", content: "Reply 4\nline" }),
+    message({ id: "r5", parent_id: "root-1", content: "Reply 5\nline" }),
+    message({ id: "r6", parent_id: "root-1", content: "Reply 6\nline" }),
+    message({ id: "r7", parent_id: "root-1", content: "Reply 7\nline" }),
+    message({ id: "r8", parent_id: "root-1", content: "Reply 8\nline" }),
+  ];
+  const list = (isActive: boolean, rows: typeof replies) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 160,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  await waitFor(() => expect(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop).toBe(0));
+  expect(scroll.scrollTop).toBeGreaterThan(0);
+
+  view.rerender(list(false, replies));
+  view.rerender(list(false, [...replies, third]));
+  expect(scroll.clientHeight).toBe(0);
+
+  view.rerender(list(true, [...replies, third]));
+  await waitFor(() =>
+    expect(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop).toBeLessThanOrEqual(1),
+  );
+});
+
+it("keeps the reading position when replies arrive while hidden", async () => {
+  const replies = Array.from({ length: 12 }, (_, index) =>
+    message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const list = (isActive: boolean, rows: typeof replies) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 180,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  fireEvent.wheel(scroll);
+  scroll.scrollTop = Math.round((scroll.scrollHeight - scroll.clientHeight) / 2);
+  fireEvent.scroll(scroll);
+  const before = scroll.scrollTop;
+  const beforeFromBottom = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+  expect(beforeFromBottom).toBeGreaterThan(48);
+
+  view.rerender(list(false, replies));
+  view.rerender(
+    list(false, [
+      ...replies,
+      message({ id: "late", parent_id: "root-1", content: "Late reply\nline" }),
+    ]),
+  );
+  expect(scroll.clientHeight).toBe(0);
+
+  view.rerender(
+    list(true, [
+      ...replies,
+      message({ id: "late", parent_id: "root-1", content: "Late reply\nline" }),
+    ]),
+  );
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  expect(scroll.scrollTop).toBeGreaterThan(0);
+  expect(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop).toBeGreaterThan(48);
+  expect(Math.abs(scroll.scrollTop - before)).toBeLessThanOrEqual(2);
+});
+
+it("does not load older replies from a hidden pane's scroll event", async () => {
+  const onLoadOlder = vi.fn();
+  const replies = [message({ id: "r1", parent_id: "root-1" })];
+  const list = (isActive: boolean) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 240,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies, isActive, hasOlder: true, onLoadOlder })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  view.rerender(list(false));
+  expect(scroll.clientHeight).toBe(0);
+
+  fireEvent.scroll(scroll);
+  expect(onLoadOlder).not.toHaveBeenCalled();
+});
+
 describe("ThreadPane のダイアログ挙動", () => {
   it("狭幅ではダイアログとして開き、Escape で閉じて呼び出し元へフォーカスを戻す", async () => {
     await page.viewport(390, 844);

@@ -670,6 +670,150 @@ const acceptReadStateWrites =
     });
   };
 
+it("writes read state for hidden arrivals on reveal without another browser event", async () => {
+  await startMockServer();
+  const channelId = "reveal-hidden-arrivals";
+  const allMessages = readStateMessages("reveal-hidden-arrivals", 3);
+  allMessages[2] = { ...allMessages[2]!, user_id: "other", display_name: "Alice" };
+  const messages = allMessages.slice(0, 2);
+  const posts: { message_id?: string }[] = [];
+  mockServer.use(
+    http.get(`*/api/channels/${channelId}/read-state`, () =>
+      HttpResponse.json({ last_read_at: "2026-01-02T00:00:10Z" }),
+    ),
+    http.post(`*/api/channels/${channelId}/read-state`, acceptReadStateWrites(posts, allMessages)),
+  );
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const noop = () => {};
+  const list = (isActive: boolean, rows = messages) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          height: 400,
+          width: 360,
+        }}
+      >
+        <MessageList
+          channelId={channelId}
+          messages={rows}
+          isActive={isActive}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+        />
+      </div>
+    </LocaleProvider>
+  );
+  try {
+    const view = render(list(true));
+    await waitFor(() => expect(posts).toHaveLength(1), { timeout: 3_000 });
+    expect(posts[0]?.message_id).toBe(messages.at(-1)!.id);
+    posts.length = 0;
+
+    view.rerender(list(false));
+    await nextFrame();
+    expect(screen.getByTestId("message-scroll").clientHeight).toBe(0);
+    view.rerender(list(false, allMessages));
+    await nextFrame();
+    await nextFrame();
+    expect(posts).toEqual([]);
+
+    // スクロール・focus・visibilitychange を送らず、タブ復帰だけで新着まで既読を進める。
+    view.rerender(list(true, allMessages));
+    await waitFor(() => expect(posts).toHaveLength(1), { timeout: 3_000 });
+    expect(posts[0]?.message_id).toBe(allMessages.at(-1)!.id);
+    await nextFrame();
+    await nextFrame();
+    expect(posts).toHaveLength(1);
+  } finally {
+    focus.mockRestore();
+    visibility.mockRestore();
+  }
+});
+
+it("returns a hidden initial list with no unread to the bottom on reveal", async () => {
+  await startMockServer();
+  const channelId = "hidden-no-unread-bottom";
+  const messages = readStateMessages("hidden-no-unread", 30);
+  const posts: { message_id?: string }[] = [];
+  mockServer.use(
+    http.get(`*/api/channels/${channelId}/read-state`, () =>
+      HttpResponse.json({ last_read_at: "2026-01-02T00:00:39Z", has_unread: false }),
+    ),
+    http.post(`*/api/channels/${channelId}/read-state`, acceptReadStateWrites(posts, messages)),
+  );
+  const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const noop = () => {};
+  const list = (isActive: boolean) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          height: 400,
+          width: 360,
+        }}
+      >
+        <MessageList
+          channelId={channelId}
+          messages={messages}
+          isActive={isActive}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+        />
+      </div>
+    </LocaleProvider>
+  );
+  try {
+    const view = render(list(false));
+    await waitFor(() => expect(posts).toHaveLength(0));
+    const scroller = screen.getByTestId("message-scroll");
+    expect(scroller.clientHeight).toBe(0);
+
+    view.rerender(list(true));
+    await waitFor(() => {
+      const visible = screen.getByTestId("message-scroll");
+      expect(visible.scrollHeight - visible.clientHeight - visible.scrollTop).toBeLessThanOrEqual(
+        1,
+      );
+    });
+  } finally {
+    focus.mockRestore();
+    visibility.mockRestore();
+  }
+});
+
 it.each(["animation frame", "focus", "visibilitychange", "scroll"] as const)(
   "does not write read state from the %s path at zero height",
   async (trigger) => {
@@ -2083,6 +2227,14 @@ it.each([
   { scenario: "drops an arrival deleted with its batch", pendingChange: "deleteBatch" },
   { scenario: "uses a replacement at the tail", pendingChange: "replaceLatest" },
   { scenario: "uses the latest arrival in a batch", pendingChange: "batch" },
+  {
+    scenario: "uses the latest message when the whole hidden window is replaced",
+    pendingChange: "replaceWindow",
+  },
+  {
+    scenario: "ignores an older window that replaces the hidden list",
+    pendingChange: "olderWindow",
+  },
 ] as const)(
   "keeps new messages after returning from the notes view ($scenario)",
   async ({ pendingChange }) => {
@@ -2097,6 +2249,12 @@ it.each([
       parent_id: null,
       created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
       content,
+    });
+    const olderMessage = (index: number): FeedMessage => ({
+      ...message(0),
+      id: `hidden-arrival-old-${index}`,
+      created_at: `2026-01-01 00:00:${String(index % 60).padStart(2, "0")}.000`,
+      content: `Older message ${index}`,
     });
     const firstPage = Array.from({ length: 50 }, (_, index) => message(index));
     const list = (isActive: boolean, messages: FeedMessage[]) => (
@@ -2157,6 +2315,10 @@ it.each([
     let hiddenMessages: FeedMessage[];
     if (pendingChange === "batch") {
       hiddenMessages = [...firstPage, message(50), message(51)];
+    } else if (pendingChange === "replaceWindow") {
+      hiddenMessages = Array.from({ length: 50 }, (_, index) => message(50 + index));
+    } else if (pendingChange === "olderWindow") {
+      hiddenMessages = Array.from({ length: 50 }, (_, index) => olderMessage(index));
     } else {
       hiddenMessages = [...firstPage, message(50)];
       view.rerender(list(false, hiddenMessages));
@@ -2187,20 +2349,28 @@ it.each([
     expect(document.querySelector(liveStatus)).toBeEmptyDOMElement();
 
     view.rerender(list(true, hiddenMessages));
-    if (pendingChange === "delete" || pendingChange === "deleteBatch") {
+    if (
+      pendingChange === "delete" ||
+      pendingChange === "deleteBatch" ||
+      pendingChange === "olderWindow"
+    ) {
       await waitFor(() =>
         expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull(),
       );
-      expect(screen.queryByText(/Message 50|Message 51/, { selector: liveStatus })).toBeNull();
+      expect(
+        screen.queryByText(/Message 50|Message 51|Older message/, { selector: liveStatus }),
+      ).toBeNull();
     } else {
       const expected =
         pendingChange === "edit"
           ? /Edited after the notes view opened/
           : pendingChange === "replaceLatest"
             ? /Message 52/
-            : pendingChange === "batch"
-              ? /Message 51/
-              : /Message 50/;
+            : pendingChange === "replaceWindow"
+              ? /Message 99/
+              : pendingChange === "batch"
+                ? /Message 51/
+                : /Message 50/;
       await waitFor(() => {
         expect(screen.getByRole("button", { name: "新着メッセージ" })).toBeVisible();
         expect(screen.getByText(expected, { selector: liveStatus })).toBeInTheDocument();

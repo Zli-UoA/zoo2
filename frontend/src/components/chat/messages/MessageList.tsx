@@ -615,6 +615,8 @@ function MessageScrollViewport({
   }, [editingId]);
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const previousIdsRef = useRef<string[]>([]);
+  // 直前の窓の最新時刻。共通 ID のない置換が、過去履歴ではなく新しい窓かを判定する。
+  const previousNewestAtRef = useRef<number | null>(null);
   const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
   // メッセージ一覧を隠している間は、表示後に適用するスクロール先だけを記録する。
   const deferredScrollRef = useRef<DeferredScroll | null>(null);
@@ -1169,7 +1171,21 @@ function MessageScrollViewport({
     const previousIds = previousIdsRef.current;
     const previous = snapshot(previousIds);
     const appendedFrom = findAppendedFrom(previousIds, ids);
-    const hasAppendedRange = appendedFrom < items.length;
+    // 50 件の窓が丸ごと入れ替わることもある。共通 ID がない場合でも、新しい窓の
+    // 最も古い行が前の窓の最新行より後なら、新着で押し出されたものとして扱う。
+    // 過去履歴の読み足しや、同じ時間帯の別窓（同期のやり直しなど）は新着にしない。
+    const currentOldestAt = items[0]
+      ? parseUtcTimestamp(items[0].message.created_at).getTime()
+      : Number.NaN;
+    const allNewWindow =
+      previousIds.length > 0 &&
+      ids.length > 0 &&
+      appendedFrom === ids.length &&
+      Number.isFinite(currentOldestAt) &&
+      previousNewestAtRef.current !== null &&
+      currentOldestAt > previousNewestAtRef.current;
+    const appendStart = allNewWindow ? 0 : appendedFrom;
+    const hasAppendedRange = appendStart < items.length;
     const classifiedChange = classifyScrollChange(previous, next, nextIds);
     // 末尾だけの入れ替えを追加として扱い、履歴範囲が切り替わった場合の位置合わせは維持する。
     const change = classifiedChange === "none" && hasAppendedRange ? "append" : classifiedChange;
@@ -1198,7 +1214,7 @@ function MessageScrollViewport({
     const ownAppendedIds =
       tailAppend !== undefined
         ? items
-            .slice(appendedFrom)
+            .slice(appendStart)
             .filter(({ message }) => message.user_id === currentUserId)
             .map(({ message }) => message.id)
         : [];
@@ -1260,7 +1276,7 @@ function MessageScrollViewport({
       for (const id of hiddenArrivalIdsRef.current) {
         if (!nextIds.has(id)) hiddenArrivalIdsRef.current.delete(id);
       }
-      for (const { message } of items.slice(appendedFrom)) {
+      for (const { message } of items.slice(appendStart)) {
         if (message.user_id !== currentUserId) hiddenArrivalIdsRef.current.add(message.id);
       }
       if (followAppend) {
@@ -1415,7 +1431,7 @@ function MessageScrollViewport({
       if (ownFollowIds === null) {
         pendingFollowOtherIdsRef.current.clear();
       } else {
-        for (let index = appendedFrom; index < items.length; index++) {
+        for (let index = appendStart; index < items.length; index++) {
           const { message } = items[index]!;
           if (message.user_id !== currentUserId) {
             pendingFollowOtherIdsRef.current.add(message.id);
@@ -1508,12 +1524,12 @@ function MessageScrollViewport({
     const willFollowBottom =
       followAppend || resumeBottom || (!hidden && change === "replace" && atBottomRef.current);
     const hasHiddenArrivals = hiddenArrivals !== null && hiddenArrivals.size > 0;
-    if (!hidden && !willFollowBottom && (appendedFrom < items.length || hasHiddenArrivals)) {
+    if (!hidden && !willFollowBottom && (appendStart < items.length || hasHiddenArrivals)) {
       for (let index = items.length - 1; index >= 0; index--) {
         const { message } = items[index]!;
         if (
           message.user_id !== currentUserId &&
-          (index >= appendedFrom || hiddenArrivals?.has(message.id))
+          (index >= appendStart || hiddenArrivals?.has(message.id))
         ) {
           setHasNewBelow(true);
           onLiveAnnouncementChange(newMessageAnnouncement(message, t));
@@ -1542,6 +1558,9 @@ function MessageScrollViewport({
     }
 
     previousIdsRef.current = ids;
+    const newest = messages[messages.length - 1];
+    const newestAt = newest ? parseUtcTimestamp(newest.created_at).getTime() : Number.NaN;
+    previousNewestAtRef.current = Number.isFinite(newestAt) ? newestAt : null;
     return () => stopRestoring?.();
   }, [
     items,
@@ -1660,7 +1679,7 @@ function MessageScrollViewport({
 
   // 表示中の対象メッセージへのリンクをもう一度押したとき。URL が変わらず、ルーターは何も変えないので、
   // スクロール済みの印を消して、下の効果をもう一度走らせる。
-  const jumpRequest = useMessageJumpRequest(targetMessageId, scrolledTarget);
+  const jumpRequest = useMessageJumpRequest(targetMessageId, scrolledTarget, isActive);
   // 対象の行へスクロールしたときに、その行の強調（点滅 → 点灯 → フェードアウト）を再生する。
   const { play: playTargetFlash, runFor: targetFlashRun } = useMessageTargetFlash();
 
