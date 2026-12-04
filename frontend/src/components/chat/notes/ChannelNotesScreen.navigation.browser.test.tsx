@@ -670,6 +670,48 @@ it("does not return from notes before a different message link is accepted", asy
   }
 });
 
+it("reveals a channel-only link after discard approval without changing history", async () => {
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => HttpResponse.json({ data: [], txid: null })),
+  );
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const { router, view } = renderChannelLinkRoute(
+    `/channels/${CHANNEL}`,
+    [{ label: "このチャンネルを開く", target: { channelId: CHANNEL, search: {} } }],
+    CHANNEL,
+  );
+  try {
+    await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+    const create = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(create).not.toBeDisabled());
+    await userEvent.click(create);
+    await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Unsaved text");
+    const beforeHref = router.state.location.href;
+    const beforeIndex = router.state.location.state.__TSR_index;
+    const link = screen.getByRole("link", { name: "このチャンネルを開く" });
+    await userEvent.click(link);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Unsaved text");
+    expect(router.state.location.href).toBe(beforeHref);
+    expect(router.state.location.state.__TSR_index).toBe(beforeIndex);
+
+    confirm.mockReturnValue(true);
+    await userEvent.click(link);
+    await waitFor(() =>
+      expect(screen.getByRole("tab", { name: "メッセージ" })).toHaveAttribute(
+        "aria-selected",
+        "true",
+      ),
+    );
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull();
+    expect(router.state.location.href).toBe(beforeHref);
+    expect(router.state.location.state.__TSR_index).toBe(beforeIndex);
+  } finally {
+    view.unmount();
+  }
+});
+
 it("reveals the already-open thread once while preserving its parent history state", async () => {
   mockServer.use(
     http.get("*/api/channels/:channelId/notes", () => HttpResponse.json({ data: [], txid: null })),

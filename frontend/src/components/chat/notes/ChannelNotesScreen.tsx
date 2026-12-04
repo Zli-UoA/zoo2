@@ -1351,7 +1351,7 @@ export function ChannelNotesScreen({
               ...previous,
               saving: false,
               error: canWriteRef.current ? "notFoundUnconfirmed" : null,
-              writeLost: !canWriteRef.current,
+              writeLost: previous.writeLost || !canWriteRef.current,
               writeRecoveryReady: false,
             }
           : previous,
@@ -1372,7 +1372,7 @@ export function ChannelNotesScreen({
                 ...previous,
                 saving: false,
                 error: !isMemberRef.current && canWriteRef.current ? "notFoundUnconfirmed" : null,
-                writeLost: !canWriteRef.current,
+                writeLost: previous.writeLost || !canWriteRef.current,
                 writeRecoveryReady: false,
               }
             : previous,
@@ -1389,11 +1389,17 @@ export function ChannelNotesScreen({
               saving: false,
               error: null,
               deletedSource: deletedNote,
-              writeLost: !canWriteRef.current,
+              writeLost: previous.writeLost || !canWriteRef.current,
               writeRecoveryReady: false,
             }
           : previous,
       );
+      // 削除済みと確認した本文を、有効ノートの詳細へ戻さない。下書きと複製操作は残す。
+      if (selectionRef.current?.kind === "active" && selectionRef.current.id === noteId) {
+        detailRequest.current += 1;
+        detailController.current?.abort();
+        setDetail({ status: "notFound", note: null, deletedNote: null, error: "error.notFound" });
+      }
     } catch (error) {
       if (!isCurrent(epoch)) return;
       if (controller.signal.aborted || !isMemberRef.current) {
@@ -1404,7 +1410,7 @@ export function ChannelNotesScreen({
                 ...previous,
                 saving: false,
                 error: !isMemberRef.current && canWriteRef.current ? "notFoundUnconfirmed" : null,
-                writeLost: !canWriteRef.current,
+                writeLost: previous.writeLost || !canWriteRef.current,
                 writeRecoveryReady: false,
               }
             : previous,
@@ -1427,7 +1433,7 @@ export function ChannelNotesScreen({
                     ? "notFoundUnconfirmed"
                     : "saveFailed",
               // 参加拒否は props の反映前でも、書き込み喪失として保持する。
-              writeLost: status === 403 || !canWriteRef.current,
+              writeLost: previous.writeLost || status === 403 || !canWriteRef.current,
               writeRecoveryReady: false,
             }
           : previous,
@@ -1638,6 +1644,38 @@ export function ChannelNotesScreen({
           setDetail(null);
         }
         setNotice({ tone: "error", key: "restoreUnavailable" });
+      } else if (status === 403) {
+        // 復元は参加者かつ書き込み権限がある場合だけ通る。props の isMember /
+        // canWrite が古いままでも、拒否された削除済みの一覧・本文・選択を
+        // 残さない。閲覧権限が残る有効一覧と下書きはそのまま保持する。
+        // 権限拒否より前の削除確認も失効させる。中断応答は下書きを残すが、
+        // 確定した writeLost は明示的な再開まで解除しない。
+        deletedConfirmController.current?.abort();
+        deletedConfirmController.current = null;
+        deletedRequest.current += 1;
+        deletedRefreshPending.current = false;
+        deletedController.current?.abort();
+        deletedController.current = null;
+        setDeleted({
+          status: "error",
+          items: [],
+          error: listErrorKey(error, true),
+          hasMore: false,
+          loadingMore: false,
+          loadingMoreError: null,
+        });
+        if (selectionRef.current?.kind === "deleted") {
+          setSelection(null);
+          setDetail(null);
+          detailRequest.current += 1;
+          detailController.current?.abort();
+          detailController.current = null;
+        }
+        const previousEditor = editorRef.current;
+        if (previousEditor) {
+          setEditorSync({ ...previousEditor, writeLost: true, writeRecoveryReady: false });
+        }
+        setNotice({ tone: "error", key: "writePermissionLost" });
       } else if (status === 409) {
         setNotice({ tone: "error", key: "restoreLimit" });
         void loadDeleted("reset");

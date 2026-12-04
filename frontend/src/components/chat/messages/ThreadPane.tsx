@@ -35,24 +35,60 @@ import { MessageRow } from "./MessageRow";
 import type { FeedMessage } from "./messageFormat";
 import { useLocalCalendar } from "../../../hooks/useLocalDay";
 import { useMessageItems } from "./messageGrouping";
-import { isNearBottom } from "./messageScroll";
+import {
+  findVisibleMessageAnchors,
+  getAnchorScrollDelta,
+  isNearBottom,
+  type ScrollAnchor,
+} from "./messageScroll";
 import { useMessageJumpRequest, useMessageTargetFlash } from "./messageTarget";
 
 type ReplyListProps = {
   calendar: ReturnType<typeof useLocalCalendar>;
+  /** ノートなど別の表示中は false。非表示中は可視寸法に依存するスクロールを書かない。 */
+  active: boolean;
   onPositionRestored: (scroll: HTMLElement) => void;
   firstReplyId: string;
   lastReplyId: string;
   children: ReactNode;
 };
 
-type ReplyAnchor = "top" | "bottom" | { row: Element; offset: number };
+type ReplyAnchor = "top" | "bottom" | readonly ScrollAnchor[];
 
 // 日付変更や古い返信の追加に先立って、画面上端の返信とその位置を記録する。
 class ThreadReplyList extends Component<ReplyListProps> {
   private list = createRef<HTMLDivElement>();
+  // 非表示になる直前の可視位置。非表示中は更新せず、復帰時に現在の DOM から引き直す。
+  private hiddenAnchor: readonly ScrollAnchor[] | null = null;
+
+  private captureVisibleAnchors(): readonly ScrollAnchor[] | null {
+    const scroll = this.list.current?.parentElement;
+    if (!scroll) return null;
+    const anchors = findVisibleMessageAnchors(scroll);
+    return anchors.length > 0 ? anchors : null;
+  }
 
   getSnapshotBeforeUpdate(previous: ReplyListProps): ReplyAnchor | null {
+    if (previous.active && !this.props.active) {
+      // display:none に切り替わる直前の可視寸法で記録する。末尾付近にいた場合は、
+      // 復帰時の末尾追従をアンカー復元で打ち消さないよう記録しない。
+      const scroll = this.list.current?.parentElement;
+      this.hiddenAnchor =
+        scroll && !isNearBottom(scroll.scrollTop, scroll.scrollHeight, scroll.clientHeight)
+          ? this.captureVisibleAnchors()
+          : null;
+      return null;
+    }
+    if (!this.props.active) {
+      // 非表示中の scrollHeight / clientHeight は 0。ここで末尾や先頭を判定して
+      // 書くと、復帰したときに読書位置が失われる。
+      return null;
+    }
+    if (!previous.active) {
+      const anchor = this.hiddenAnchor;
+      this.hiddenAnchor = null;
+      return anchor;
+    }
     const prepended =
       previous.firstReplyId !== this.props.firstReplyId &&
       previous.lastReplyId === this.props.lastReplyId;
@@ -63,22 +99,35 @@ class ThreadReplyList extends Component<ReplyListProps> {
     const maxScroll = scroll.scrollHeight - scroll.clientHeight;
     if (!prepended && maxScroll > 0 && scroll.scrollTop <= 0) return "top";
     if (maxScroll - scroll.scrollTop <= 1) return "bottom";
-    const top = scroll.getBoundingClientRect().top;
-    for (const row of list.children) {
-      const bounds = row.getBoundingClientRect();
-      if (bounds.bottom > top) return { row, offset: bounds.top - top };
-    }
-    return null;
+    return this.captureVisibleAnchors();
   }
 
   componentDidUpdate(_previous: ReplyListProps, _state: unknown, anchor: ReplyAnchor | null) {
+    if (!this.props.active) return;
     const scroll = this.list.current?.parentElement;
     if (!scroll || !anchor) return;
     if (anchor === "top" || anchor === "bottom") {
       scroll.scrollTop = anchor === "top" ? 0 : scroll.scrollHeight;
-    } else if (scroll.contains(anchor.row)) {
-      const offset = anchor.row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
-      scroll.scrollTop += offset - anchor.offset;
+    } else {
+      // 行が再マウントされても id で引き直す。先頭側の削除でアンカー行が消えた場合は、
+      // 記録時に見えていた次の行を同じ位置へ戻す。どれも残っていなければ触らない。
+      const rows = new Map<string, HTMLElement>();
+      for (const row of scroll.querySelectorAll<HTMLElement>("[data-message-id]")) {
+        if (row.dataset.messageId) rows.set(row.dataset.messageId, row);
+      }
+      let restored = false;
+      for (const candidate of anchor) {
+        const row = rows.get(candidate.id);
+        if (!row) continue;
+        scroll.scrollTop += getAnchorScrollDelta(
+          row.getBoundingClientRect().top,
+          scroll.getBoundingClientRect().top,
+          candidate.offset,
+        );
+        restored = true;
+        break;
+      }
+      if (!restored) return;
     }
     this.props.onPositionRestored(scroll);
   }
@@ -615,6 +664,7 @@ export function ThreadPane({
           <ThreadReplyList
             key={root.id}
             calendar={calendar}
+            active={isActive}
             onPositionRestored={(element) => {
               // 復元による scroll イベントで、停止中の末尾追従を再開しない。
               restoredScrollTop.current = element.scrollTop;

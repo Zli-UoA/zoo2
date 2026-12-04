@@ -337,6 +337,209 @@ it("keeps the reading position when replies arrive while hidden", async () => {
   expect(Math.abs(scroll.scrollTop - before)).toBeLessThanOrEqual(2);
 });
 
+it("keeps the visible reply at the same offset when an older page arrives while hidden", async () => {
+  const replies = Array.from({ length: 30 }, (_, index) =>
+    message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const older = Array.from({ length: 5 }, (_, index) =>
+    message({ id: `old-${index}`, parent_id: "root-1", content: `Older ${index}\nline` }),
+  );
+  const list = (isActive: boolean, rows: typeof replies) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 180,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  const row = scroll.querySelector<HTMLElement>('[data-message-id="r10"]')!;
+  const offset = () => row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+  scroll.scrollTop += offset() - 8;
+  fireEvent.scroll(scroll);
+  await waitFor(() => expect(Math.abs(offset() - 8)).toBeLessThanOrEqual(1));
+  const beforeOffset = offset();
+  const beforeScrollTop = scroll.scrollTop;
+  expect(beforeScrollTop).toBeGreaterThan(0);
+
+  view.rerender(list(false, replies));
+  expect(scroll.clientHeight).toBe(0);
+  const combined = [...older, ...replies];
+  view.rerender(list(false, combined));
+  expect(scroll.querySelector('[data-message-id="old-0"]')).toBeInTheDocument();
+
+  view.rerender(list(true, combined));
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  await waitFor(() => expect(Math.abs(offset() - beforeOffset)).toBeLessThanOrEqual(1));
+  // 先頭に古いページが増えた分だけスクロール位置が進む。絶対値の一致では確かめない。
+  expect(scroll.scrollTop - beforeScrollTop).toBeGreaterThan(50);
+});
+
+it("uses the next visible reply when the anchored reply is removed while hidden", async () => {
+  const replies = Array.from({ length: 30 }, (_, index) =>
+    message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const older = [
+    message({ id: "old-0", parent_id: "root-1", content: "Older 0\nline" }),
+    message({ id: "old-1", parent_id: "root-1", content: "Older 1\nline" }),
+  ];
+  const list = (isActive: boolean, rows: typeof replies) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 180,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  const offsetOf = (id: string) =>
+    scroll.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!.getBoundingClientRect().top -
+    scroll.getBoundingClientRect().top;
+  scroll.scrollTop += offsetOf("r10") - 8;
+  fireEvent.scroll(scroll);
+  await waitFor(() => expect(Math.abs(offsetOf("r10") - 8)).toBeLessThanOrEqual(1));
+  const anchorOffset = offsetOf("r10");
+  // いちばん上に見えている行（r9）が、記録したアンカーになる。
+  const r9 = scroll.querySelector<HTMLElement>('[data-message-id="r9"]')!;
+  const r9Offset = offsetOf("r9");
+  expect(r9Offset).toBeLessThan(0);
+  expect(r9Offset + r9.getBoundingClientRect().height).toBeGreaterThan(0);
+
+  view.rerender(list(false, replies));
+  const withoutAnchor = [...older, ...replies.filter((reply) => reply.id !== "r9")];
+  view.rerender(list(false, withoutAnchor));
+  view.rerender(list(true, withoutAnchor));
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  expect(scroll.querySelector('[data-message-id="r9"]')).toBeNull();
+  // 消えた行を基準にせず、記録時に見えていた次の行を同じ位置へ戻す。
+  await waitFor(() => expect(Math.abs(offsetOf("r10") - anchorOffset)).toBeLessThanOrEqual(1));
+});
+
+it("reveals a target reply after returning from history while hidden", async () => {
+  const replies = Array.from({ length: 20 }, (_, index) =>
+    message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const list = (isActive: boolean, rows: typeof replies) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 180,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive, targetMessageId: "late" })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  fireEvent.wheel(scroll);
+  scroll.scrollTop = Math.round((scroll.scrollHeight - scroll.clientHeight) / 2);
+  fireEvent.scroll(scroll);
+  expect(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop).toBeGreaterThan(48);
+
+  view.rerender(list(false, replies));
+  expect(scroll.clientHeight).toBe(0);
+  view.rerender(
+    list(false, [...replies, message({ id: "late", parent_id: "root-1", content: "Late reply" })]),
+  );
+  view.rerender(
+    list(true, [...replies, message({ id: "late", parent_id: "root-1", content: "Late reply" })]),
+  );
+
+  await waitFor(() => {
+    const target = scroll.querySelector<HTMLElement>('[data-message-id="late"]');
+    expect(target?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+    const viewport = scroll.getBoundingClientRect();
+    const bounds = target!.getBoundingClientRect();
+    expect(bounds.top).toBeGreaterThanOrEqual(viewport.top - 1);
+    expect(bounds.bottom).toBeLessThanOrEqual(viewport.bottom + 1);
+  });
+});
+
+it("keeps the reading position when a date separator moves while hidden", async () => {
+  const replies = [
+    message({ id: "r0", parent_id: "root-1", created_at: "2026-10-19T14:59:00Z" }),
+    ...Array.from({ length: 20 }, (_, index) =>
+      message({
+        id: `r${index + 1}`,
+        parent_id: "root-1",
+        created_at: "2026-10-19T15:01:00Z",
+        content: `Reply ${index}\nline`,
+      }),
+    ),
+  ];
+  const list = (isActive: boolean) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 180,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  try {
+    await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
+    const view = render(list(true));
+    const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+    scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+    await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+    const separators = () => view.container.querySelectorAll('[role="separator"][aria-label]');
+    expect(separators()).toHaveLength(1);
+    const row = scroll.querySelector<HTMLElement>('[data-message-id="r10"]')!;
+    const offset = () => row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    scroll.scrollTop += offset() - 8;
+    fireEvent.scroll(scroll);
+    await waitFor(() => expect(Math.abs(offset() - 8)).toBeLessThanOrEqual(1));
+    const before = offset();
+
+    view.rerender(list(false));
+    expect(scroll.clientHeight).toBe(0);
+    await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Tokyo" });
+    await act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(separators()).toHaveLength(2));
+
+    view.rerender(list(true));
+    await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+    expect(separators()).toHaveLength(2);
+    await waitFor(() => expect(Math.abs(offset() - before)).toBeLessThanOrEqual(1));
+  } finally {
+    await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "" });
+    await act(() => window.dispatchEvent(new Event("focus")));
+  }
+});
+
 it("does not load older replies from a hidden pane's scroll event", async () => {
   const onLoadOlder = vi.fn();
   const replies = [message({ id: "r1", parent_id: "root-1" })];
