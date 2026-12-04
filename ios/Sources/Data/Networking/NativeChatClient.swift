@@ -7,6 +7,12 @@ struct NativeChatClient: ChatClient {
     var serverURL: String { api.settings.server }
     var shapes: ShapeStream { ShapeStream(api: api, sync: sync) }
 
+    func resolveForwards(_ ids: [String]) async throws -> [String: ForwardResolution] {
+        struct Response: Decodable { let items: [String: ForwardResolution] }
+        let response: Response = try await api.write("api/messages/forwards/resolve", body: ["ids": .array(ids.map(JSONValue.string))])
+        return response.items
+    }
+
     func observeLinkedMessages(channelID: String, demand: LinkedMessageDemand, receive: @escaping @MainActor (String, Message?) -> Void) async throws {
         try await LinkedMessageSync(api: api, sync: sync, channelID: segment(channelID)).observe(demand, receive: receive)
     }

@@ -100,6 +100,7 @@ final class ConversationStore {
         EncryptedMentions.extract(from: content, userIDForName: userIDForName)
     }
     @ObservationIgnored var onExpiredSession: (() -> Void)?
+    @ObservationIgnored weak var forwardedMessages: ForwardedMessages?
     @ObservationIgnored var onAccessRevoked: (() -> Void)?
     @ObservationIgnored var onRead: (() -> Void)?
     @ObservationIgnored var onReactionAdded: ((String) -> Void)?
@@ -657,6 +658,7 @@ final class ConversationStore {
             try Task.checkCancellation()
             guard active, !blocked, epoch == accessGeneration, channel.encrypted != true else { return false }
             localWrites[updated.id] = updated
+            forwardedMessages?.messageChanged(updated.id)
             render()
             actionError = nil
             return true
@@ -674,6 +676,7 @@ final class ConversationStore {
             try Task.checkCancellation()
             guard active, epoch == accessGeneration else { return false }
             deletedIDs.insert(message.id)
+            forwardedMessages?.messageChanged(message.id)
             localWrites[message.id] = nil
             messages.removeAll { $0.id == message.id }
             actionError = nil
@@ -720,7 +723,11 @@ final class ConversationStore {
     }
 
     func hasReadableNotificationContent(_ message: Message) -> Bool {
-        !message.content.isEmpty || !attachments(for: message).isEmpty || MessageLinks.emptyBodyLabel(message) != nil
+        if !message.content.isEmpty || !attachments(for: message).isEmpty { return true }
+        if !message.forwardSourceIDs.isEmpty {
+            return message.forwardSourceIDs.allSatisfy { forwardedMessages?.isResolved($0) == true }
+        }
+        return MessageLinks.emptyBodyLabel(message) != nil
     }
 
     func attachments(for message: Message) -> [MessageAttachment] {

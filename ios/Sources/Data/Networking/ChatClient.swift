@@ -24,6 +24,7 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient {
     func attachmentFile(_ attachment: MessageAttachment, channelID: String?) async throws -> AttachmentFile
     func readStates(allowCached: Bool) async throws -> [ChannelReadState]
     func observeMessages(channelID: String, receive: @MainActor ([Message]?) -> Void) async throws
+    func resolveForwards(_ ids: [String]) async throws -> [String: ForwardResolution]
     func observeLinkedMessages(channelID: String, demand: LinkedMessageDemand, receive: @escaping @MainActor (String, Message?) -> Void) async throws
     func observeMessageFeed(channelID: String, request: MessageFeedRequest, receive: @MainActor (MessageFeedSnapshot) -> Void) async throws
     func cachedWorkspace() async throws -> CachedWorkspace?

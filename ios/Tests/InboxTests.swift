@@ -149,14 +149,22 @@ struct InboxTests {
         #expect(counts == [3, 0])
     }
 
-    @Test("本文なしの転送は、転送の表示を読んだら通知を既読にできる")
-    func forwardedMessageHasReadableLabel() {
+    @Test("本文なしの転送は、転送元の確認結果を表示してから通知を既読にできる")
+    func forwardedMessageHasReadableLabel() async throws {
         let channel = Channel(id: "c", channel_name: "会話", is_private: true, is_dm: true)
         let store = ConversationStore(channel: channel, client: PreviewChatClient(), userID: "u")
         var message = Message(id: "m", user_id: "a", channel_id: "c", content: "", created_at: "")
         #expect(!store.hasReadableNotificationContent(message))
         message.forwarded_message_ids = ["original"]
         #expect(MessageLinks.emptyBodyLabel(message) == "メッセージを転送しました")
+        let forwards = ForwardedMessages { _ in ["original": .deleted] }
+        store.forwardedMessages = forwards
+        defer { forwards.close() }
+        #expect(!store.hasReadableNotificationContent(message))
+        let reader = Task { await forwards.watch("original") }
+        defer { reader.cancel() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !forwards.isResolved("original"), .now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(store.hasReadableNotificationContent(message))
         message.epoch = ShapeInteger(1)
         #expect(!store.hasReadableNotificationContent(message))

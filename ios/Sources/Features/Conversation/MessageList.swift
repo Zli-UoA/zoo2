@@ -498,6 +498,7 @@ struct MessageList: View {
         let horizontalPadding = AppDesign.horizontalInset
         let avatarSpacing = AppDesign.spacing
         let attachments = store.attachments(for: message)
+        let forwardIDs = message.forwardSourceIDs
         let renderState = renderCache.state(for: message.id)
         let hasFullWidthImages = attachments.filter(\.isImage).count > 1 || attachments.contains {
             $0.isImage && $0.is_sensitive == true
@@ -534,12 +535,15 @@ struct MessageList: View {
                     .frame(minHeight: message.content.isEmpty && hasFullWidthImages ? AvatarView.size : nil, alignment: .topLeading)
                     .contentShape(Rectangle())
                     .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
-                    if !message.content.isEmpty || (attachments.isEmpty && message.e2eeNotice == nil) {
+                    if !message.content.isEmpty || (attachments.isEmpty && forwardIDs.isEmpty && message.e2eeNotice == nil) {
                         MessageContentView(message: message, workspace: workspace, renderState: renderState, isVisible: isVisible)
                         .font(.body)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityAction(named: "メッセージの操作", showActions)
                         .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
+                    }
+                    ForEach(forwardIDs, id: \.self) { id in
+                        ForwardedMessageCard(sourceID: id, workspace: workspace, isVisible: isVisible)
                     }
                     if let notice = message.e2eeNotice {
                         // 復号できない理由や、送信者についての注意（Web の `e2ee.undecryptable.*`、`e2ee.sender.*` と同じ文言）。

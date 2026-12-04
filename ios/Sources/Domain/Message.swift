@@ -28,6 +28,10 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
     var app_blocks: JSONValue? = nil
     var forwarded_message_ids: [String]? = nil
 
+    var forwardSourceIDs: [String] {
+        ciphertext == nil && epoch == nil ? forwarded_message_ids ?? [] : []
+    }
+
     var date: Date? { ZooDate.parse(created_at) }
 
     enum CodingKeys: String, CodingKey {

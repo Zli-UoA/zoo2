@@ -93,6 +93,7 @@ struct MessageContentView: View {
     let workspace: WorkspaceStore
     @Bindable var renderState: MessageRenderState
     let isVisible: Bool
+    var showsLinkPreviews = true
     @ScaledMetric(relativeTo: .body) private var emojiHeight: CGFloat = 24
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -114,7 +115,9 @@ struct MessageContentView: View {
                     plainBody
                 }
             }.accessibilityIdentifier("message-content-\(message.id)")
-            MessageLinkPreviews(message: message, workspace: workspace, document: renderState.links(content: message.content), isVisible: isVisible)
+            if showsLinkPreviews {
+                MessageLinkPreviews(message: message, workspace: workspace, document: renderState.links(content: message.content), isVisible: isVisible)
+            }
         }
         .environment(\.openURL, OpenURLAction { url in
             if let target = MessageLink.target(url, serverURL: workspace.client.serverURL) {
