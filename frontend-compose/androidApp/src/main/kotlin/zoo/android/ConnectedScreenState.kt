@@ -260,13 +260,14 @@ internal class ConnectedScreenState(
     private sealed interface FeedOrigin {
         data class Surface(val overlay: String?) : FeedOrigin
         data class Post(val id: String, val draft: String, val selection: TextRange?,
-            val focusRequest: Int, val lastSend: String?) : FeedOrigin
+            val focusRequest: Int, val lastSend: String?, val quoteSourceId: String?) : FeedOrigin
         data class Profile(val account: Row) : FeedOrigin
     }
     private val feedBackStack = ArrayDeque<FeedOrigin>()
     var postRevision by mutableIntStateOf(0)
         private set
     private var postDetailRevision by mutableIntStateOf(-1)
+    private var openedQuoteSourceId: String? = null
     val postPending: Boolean get() = postDetailRevision != postRevision
     var postReloadRequest by mutableIntStateOf(0)
         private set
@@ -540,7 +541,7 @@ internal class ConnectedScreenState(
             }
             EntryOperation.Quote -> action.item.quote?.let { quote ->
                 val postId = quote.postId
-                if (postId != null) openPost(postId)
+                if (postId != null) openPost(postId, quoteSourceId = action.item.id)
                 else if (quote.canOpen) platform.action("open:${quote.uri}")
             }
         }
@@ -621,18 +622,36 @@ internal class ConnectedScreenState(
         val screen = feedScreenRevision
         fun isCurrent() = overlay == "post" && openedPostId == id &&
             postRevision == revision && feedScreenRevision == screen
+        val quoteSourceId = openedQuoteSourceId
         val detail = try {
             app.api.request("/api/home/${id.encodeURLParameter()}/thread").rows()
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (failure: Exception) {
+        } catch (failure: ApiException) {
+            if (failure.status != 403 && failure.status != 404) throw failure
+            if (!isCurrent()) return
+            // Some originals are visible only through the quote. Revalidate the
+            // source and use only the embedded post that the server still returns.
+            val quoted = if (failure.status == 404 && quoteSourceId != null) {
+                try {
+                    val row = app.api.request("/api/home/${quoteSourceId.encodeURLParameter()}").jsonObject
+                    val post = row.nested("post").ifEmpty { row }
+                    post.nested("quote").nested("post").takeIf {
+                        post.text("id") == quoteSourceId && it.text("id") == id
+                    }
+                } catch (sourceFailure: ApiException) {
+                    if (sourceFailure.status != 403 && sourceFailure.status != 404) throw sourceFailure
+                    null
+                }
+            } else null
             if (isCurrent()) {
-                if (failure is ApiException && failure.status in setOf(403, 404)) {
-                    closeUnavailablePost(id, failure.status)
-                    return
+                if (quoted == null) closeUnavailablePost(id, failure.status)
+                else {
+                    postDetail = listOf(obj("post" to quoted))
+                    postDetailRevision = revision
                 }
             }
-            throw failure
+            return
         }
         if (isCurrent()) {
             if (detail.isEmpty()) {
@@ -1720,7 +1739,7 @@ internal class ConnectedScreenState(
 
     private fun rememberFeedOrigin(source: String?) {
         val previous = when (source) {
-            "post" -> openedPostId?.let { FeedOrigin.Post(it, replyDraft, replySelection, replyFocusRequest, replyLastSend) }
+            "post" -> openedPostId?.let { FeedOrigin.Post(it, replyDraft, replySelection, replyFocusRequest, replyLastSend, openedQuoteSourceId) }
                 ?: FeedOrigin.Surface(null)
             "profile" -> FeedOrigin.Profile(profile)
             else -> {
@@ -1737,6 +1756,7 @@ internal class ConnectedScreenState(
         when (val previous = feedBackStack.removeLastOrNull()) {
             is FeedOrigin.Post -> {
                 openedPostId = previous.id
+                openedQuoteSourceId = previous.quoteSourceId
                 postDetail = app.cachedHomeDetail("post:${previous.id}")
                 postDetailRevision = -1
                 replyDraft = previous.draft
@@ -1756,7 +1776,7 @@ internal class ConnectedScreenState(
         }
     }
 
-    private fun openPost(id: String, focusReply: Boolean = false) {
+    private fun openPost(id: String, focusReply: Boolean = false, quoteSourceId: String? = null) {
         val source = overlay
         if (source == "post" && openedPostId == id) {
             if (focusReply) replyFocusRequest++
@@ -1770,11 +1790,12 @@ internal class ConnectedScreenState(
         setProfileTimeline(null)
         clearPost()
         openedPostId = id
+        openedQuoteSourceId = quoteSourceId
         val cached = app.cachedHomeDetail("post:$id")
         val cachedRoot = cached.firstOrNull { it.nested("post").ifEmpty { it }.text("id") == id }
         postDetail = if (known == null) cached else {
             val root = cachedRoot?.let { row -> JsonObject(row.nested("post").ifEmpty { row } + known) } ?: known
-            listOf(root) + cached.filterNot { it === cachedRoot }
+            listOf(if (quoteSourceId != null) obj("post" to root) else root) + cached.filterNot { it === cachedRoot }
         }
         replyFocusRequest = if (focusReply) 1 else 0
         overlay = "post"
@@ -1788,6 +1809,7 @@ internal class ConnectedScreenState(
 
     private fun clearPost() {
         openedPostId = null
+        openedQuoteSourceId = null
         postLoadFailed = false
         replyLastSend = null
         postDetail = emptyList()
