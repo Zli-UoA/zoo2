@@ -93,7 +93,10 @@ describe("moveNote", () => {
 
 describe("validateNoteDraft", () => {
   it("accepts a title trimmed to the API limit and content at the limit", () => {
-    expect(validateNoteDraft({ title: "  Runbook  ", content: "x".repeat(100_000) })).toBeNull();
+    // 前後の空白を除いてちょうど 200 文字。201 文字の拒否テストと合わせて上限の両側を確認する。
+    expect(
+      validateNoteDraft({ title: `  ${"x".repeat(200)}  `, content: "x".repeat(100_000) }),
+    ).toBeNull();
   });
 
   it("uses the same Unicode White_Space boundaries as Rust trim", () => {

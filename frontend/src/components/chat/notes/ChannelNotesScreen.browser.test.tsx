@@ -21,6 +21,29 @@ const navigation = vi.hoisted(() => ({
   shouldBlock: null as (() => boolean) | null,
 }));
 
+/**
+ * ヘルパーの最終確認後、呼び出し元の `await` が再開するまでの間へ処理を差し込む。
+ * 実装はそのまま使い、マイクロタスクの境界だけをテストから制御する。
+ */
+const activePagesControl = vi.hoisted(() => ({
+  afterFetchAll: null as (() => void | Promise<void>) | null,
+}));
+vi.mock("./activeNotePages", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./activeNotePages")>();
+  return {
+    ...actual,
+    fetchAllActiveNotePages: async (
+      ...args: Parameters<typeof actual.fetchAllActiveNotePages>
+    ): Promise<Awaited<ReturnType<typeof actual.fetchAllActiveNotePages>>> => {
+      const result = await actual.fetchAllActiveNotePages(...args);
+      const afterFetchAll = activePagesControl.afterFetchAll;
+      activePagesControl.afterFetchAll = null;
+      await afterFetchAll?.();
+      return result;
+    },
+  };
+});
+
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useBlocker: (options?: { shouldBlockFn?: () => boolean }) => {
@@ -999,6 +1022,59 @@ it("offers saving as a new note when an edit 404 is confirmed as deleted", async
   await expectSavedBody("Draft body");
 });
 
+it("clears the deleted source when a conflict loads a restored active note", async () => {
+  let restored = false;
+  const patches: Array<{ title: string; content: string; version: number }> = [];
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
+    http.get("*/api/channels/:channelId/notes/:noteId", () =>
+      envelope(
+        restored
+          ? noteBody("note-0", "Latest body", { title: "Note 0", version: 2 })
+          : noteBody("note-0", "Base body", { title: "Note 0" }),
+      ),
+    ),
+    http.patch("*/api/channels/:channelId/notes/:noteId", async ({ request }) => {
+      patches.push((await request.json()) as { title: string; content: string; version: number });
+      return new HttpResponse(null, { status: patches.length === 1 ? 404 : 409 });
+    }),
+    http.get("*/api/channels/:channelId/notes/deleted/:noteId", () =>
+      envelope(deletedBody("note-0", "Base body")),
+    ),
+  );
+
+  renderNotes();
+  await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
+  await userEvent.click(await screen.findByRole("button", { name: "編集" }));
+  const textarea = screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement;
+  await userEvent.clear(textarea);
+  await userEvent.type(textarea, "Draft body");
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  expect(
+    await screen.findByText("編集中のノートは削除されました。新規ノートとして保存できます。"),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "新規ノートとして保存" })).toBeVisible();
+
+  // 別の参加者がノートを復元して更新したため、次の保存は旧版との競合になる。
+  restored = true;
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  expect(
+    await screen.findByText("他の参加者が先に更新しました。最新の内容と下書きを確認してください。"),
+  ).toBeVisible();
+  expect(await screen.findByText("Latest body")).toBeVisible();
+  // 有効な最新版を読み込めたので、削除済み案内と新規保存は残さない。
+  expect(
+    screen.queryByText("編集中のノートは削除されました。新規ノートとして保存できます。"),
+  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "新規ノートとして保存" })).toBeNull();
+  expect(patches).toEqual([
+    { title: "Note 0", content: "Draft body", version: 1 },
+    { title: "Note 0", content: "Draft body", version: 1 },
+  ]);
+});
+
 it("resends a deleted edit as a new note after an unknown create", async () => {
   let listRequests = 0;
   let posts = 0;
@@ -1611,6 +1687,80 @@ it.each(["success", "unknown"] as const)(
   },
 );
 
+it("does not apply an all-pages result after a newer confirmation starts", async () => {
+  let releaseCreate!: () => void;
+  const pendingCreate = new Promise<void>((resolve) => {
+    releaseCreate = resolve;
+  });
+  let releaseNewCheck!: () => void;
+  const pendingNewCheck = new Promise<void>((resolve) => {
+    releaseNewCheck = resolve;
+  });
+  const firstPage = Array.from({ length: 50 }, (_, index) => summary(index));
+  let listRequests = 0;
+  let posts = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", async ({ request }) => {
+      listRequests += 1;
+      const after = new URL(request.url).searchParams.get("after");
+      // 2 回目は一覧の拒否。5 回目以降は、作成 POST の完了後に始まる新しい確認。
+      if (listRequests === 2) return new HttpResponse(null, { status: 403 });
+      if (listRequests >= 5) {
+        await pendingNewCheck;
+        return after ? envelope([summary(80)]) : envelope(firstPage);
+      }
+      return after ? envelope([summary(50)]) : envelope(firstPage);
+    }),
+    http.post("*/api/channels/:channelId/notes", async ({ request }) => {
+      posts += 1;
+      await request.json();
+      await pendingCreate;
+      return new HttpResponse(null, { status: 503 });
+    }),
+  );
+
+  renderNotes();
+  try {
+    const newNote = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(newNote).not.toBeDisabled());
+    await userEvent.click(newNote);
+    await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+    await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(posts).toBe(1));
+
+    // 一覧の拒否で下書きを失効させ、作成 POST を未確定のまま残す。
+    await userEvent.click(screen.getByRole("button", { name: "ノートを再読み込み" }));
+    const alert = await screen.findByRole("alert");
+    // 全ページ確認が終わった直後、呼び出し元が一覧を反映する前に POST を完了させ、
+    // その finally から新しい確認を始める。
+    activePagesControl.afterFetchAll = async () => {
+      releaseCreate();
+      await waitFor(() => expect(listRequests).toBeGreaterThanOrEqual(5));
+    };
+    await userEvent.click(within(alert).getByRole("button", { name: "再試行" }));
+
+    await waitFor(() => expect(listRequests).toBeGreaterThanOrEqual(5));
+    await flushUpdates();
+    // 呼び出し元の再開と React の反映を待ってから、古い結果が表示されないことを見る。
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    // 新しい確認が終わるまで、古い全ページ結果を ready として表示しない。
+    expect(screen.queryByRole("button", { name: "Note 0" })).toBeNull();
+    const blockedNew = screen.getByRole("button", { name: "新規ノート" });
+    expect(blockedNew).toBeDisabled();
+
+    releaseNewCheck();
+    expect(await screen.findByRole("button", { name: "Note 0" })).toBeVisible();
+    await waitFor(() => expect(blockedNew).not.toBeDisabled());
+  } finally {
+    activePagesControl.afterFetchAll = null;
+    releaseCreate();
+    releaseNewCheck();
+  }
+});
+
 it("keeps creation blocked when the unknown outcome check loses read access", async () => {
   let releaseSecondPage!: () => void;
   const pendingSecondPage = new Promise<void>((resolve) => {
@@ -2054,6 +2204,61 @@ it("refreshes both lists and avoids claiming a reason when restore returns 404",
     .filter((call) => call.method === "GET" && new URL(call.url).pathname.endsWith("/notes"))
     .at(-1)!;
   await settleFetch(activeRefresh);
+});
+
+it("keeps another deleted note open when a list restore returns 404", async () => {
+  const calls = spyFetch();
+  let deletedListRequests = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
+    http.get("*/api/channels/:channelId/notes/deleted", () => {
+      deletedListRequests += 1;
+      return envelope(
+        deletedListRequests === 1
+          ? [deletedSummary("del-1"), deletedSummary("del-2")]
+          : [deletedSummary("del-2")],
+      );
+    }),
+    http.get("*/api/channels/:channelId/notes/deleted/:noteId", ({ params }) =>
+      envelope(
+        deletedBody(
+          String(params.noteId),
+          params.noteId === "del-2" ? "Second body" : "First body",
+        ),
+      ),
+    ),
+    http.post(
+      "*/api/channels/:channelId/notes/:noteId/restore",
+      () => new HttpResponse(null, { status: 404 }),
+    ),
+  );
+
+  renderNotes();
+  await userEvent.click(await screen.findByRole("button", { name: "削除済み" }));
+  // 別のノート B の本文を開いたまま、一覧のノート A を復元する。
+  await userEvent.click(await screen.findByRole("button", { name: /Deleted del-2/ }));
+  expect(await screen.findByText("Second body")).toBeVisible();
+  const firstRow = screen
+    .getByRole("button", { name: /Deleted del-1/ })
+    .closest("li") as HTMLElement;
+  await userEvent.click(within(firstRow).getByRole("button", { name: "復元" }));
+
+  expect(
+    await screen.findByText(
+      "復元できませんでした。期限切れか、既に復元・削除された可能性があります。",
+    ),
+  ).toBeVisible();
+  // 一覧の再取得が終わっても、表示中の B の本文と選択を閉じない。
+  await waitFor(() => expect(deletedListRequests).toBeGreaterThanOrEqual(2));
+  const deletedRefresh = calls
+    .filter(
+      (call) => call.method === "GET" && new URL(call.url).pathname.endsWith("/notes/deleted"),
+    )
+    .at(-1)!;
+  await settleFetch(deletedRefresh);
+  expect(screen.getByText("Second body")).toBeVisible();
+  expect(screen.queryByText("ノートを選択してください。")).toBeNull();
+  expect(screen.getByRole("button", { name: "有効なノート" })).toBeVisible();
 });
 
 it.each(["success", "404"] as const)(

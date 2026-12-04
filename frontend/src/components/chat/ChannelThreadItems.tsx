@@ -113,10 +113,16 @@ export function ChannelThreadItems({
         shell.showChat();
         if (event.button !== 0) return;
         if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        requestChannelLinkRevealIfSameDestination(
-          router?.state.location.href,
-          event.currentTarget.href,
-        );
+        // 同じ対象の再表示では履歴を動かさない。破棄確認を拒否した場合も、
+        // Link の移動（確認のやり直しや履歴追加）を止める。
+        if (
+          requestChannelLinkRevealIfSameDestination(
+            router?.state.location.href,
+            event.currentTarget.href,
+          )
+        ) {
+          event.preventDefault();
+        }
       }}
     >
       <MessageSquareIcon className="size-3 shrink-0" aria-hidden="true" />

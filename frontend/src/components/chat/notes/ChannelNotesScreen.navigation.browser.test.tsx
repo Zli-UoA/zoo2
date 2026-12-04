@@ -20,8 +20,11 @@ import { DEFAULT_CONFIG } from "../../../lib/config";
 import { mockServer, startMockServer } from "../../../test/browser-setup";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
 import { ChannelScreen } from "../ChannelScreen";
+import { ChannelThreadItems } from "../ChannelThreadItems";
 import { ChannelLink } from "../messages/ContentLink";
 import type { ChannelLinkTarget } from "../messages/messageLink";
+import type { ThreadSummary } from "../../../hooks/useThreadIndex";
+import type { ChannelRow } from "../../../lib/electric/types";
 import { ChannelNotesScreen } from "./ChannelNotesScreen";
 
 const channelScreenState = vi.hoisted(() => ({
@@ -60,8 +63,19 @@ vi.mock("../../../hooks/useRealtime", () => ({
 vi.mock("../../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => ({ currentUserId: "alice", isLoading: false, isAdmin: false }),
 }));
+const shellState = vi.hoisted(() => ({ threadRootId: null as string | null }));
 vi.mock("../../layout/shell-context", () => ({
-  useShell: () => ({ showSidebar: vi.fn() }),
+  useShell: () => ({
+    showSidebar: vi.fn(),
+    showChat: vi.fn(),
+    selectedChannelId: "11111111-1111-4111-8111-111111111111",
+    threadRootId: shellState.threadRootId,
+  }),
+}));
+// スレッド一覧のリンクだけを確かめる。親投稿の取得はルーターの状態に影響しない。
+vi.mock("../../../hooks/useThread", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../hooks/useThread")>()),
+  useThreadRoot: () => ({ data: [] }),
 }));
 vi.mock("../ChannelHeader", () => ({
   ChannelHeader: ({ channel }: { channel: { channel_name: string } }) => (
@@ -97,6 +111,7 @@ function renderChannelLinkRoute(
   initialEntry: string,
   links: Array<{ label: string; target: ChannelLinkTarget }>,
   threadParent?: string,
+  threads: ThreadSummary[] = [],
 ) {
   const history = createMemoryHistory({ initialEntries: [initialEntry] });
   if (threadParent) history.replace(initialEntry, { zooThreadParent: threadParent });
@@ -105,6 +120,7 @@ function renderChannelLinkRoute(
     const search = useRouterState({
       select: (state) => state.location.search as { message?: string; thread?: string },
     });
+    shellState.threadRootId = search.thread ?? null;
     return (
       <LocaleProvider>
         <ChannelScreen
@@ -112,6 +128,14 @@ function renderChannelLinkRoute(
           targetMessageId={search.message}
           targetThreadId={search.thread}
         />
+        {threads.length > 0 ? (
+          <aside aria-label="Thread tree">
+            <ChannelThreadItems
+              channel={{ id: CHANNEL, channel_name: "notes" } as ChannelRow}
+              threads={threads}
+            />
+          </aside>
+        ) : null}
         {links.map((link) => (
           <ChannelLink key={link.label} target={link.target}>
             {link.label}
@@ -462,6 +486,55 @@ it("reveals the already-open thread once while preserving its parent history sta
     );
     expect(confirm).toHaveBeenCalledTimes(2);
     expect(router.state.location.state.zooThreadParent).toBe(CHANNEL);
+  } finally {
+    view.unmount();
+  }
+});
+
+it("does not navigate when a sidebar thread link is the current destination", async () => {
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => HttpResponse.json({ data: [], txid: null })),
+  );
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const { router, view } = renderChannelLinkRoute(`/channels/${CHANNEL}?thread=t1`, [], CHANNEL, [
+    {
+      id: "t1",
+      channel_id: CHANNEL,
+      content: "Thread one",
+      thread_archive_at: null,
+      reply_count: 1,
+    },
+  ]);
+  try {
+    await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+    const create = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(create).not.toBeDisabled());
+    await userEvent.click(create);
+    await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Unsaved text");
+    const beforeHref = router.state.location.href;
+    const beforeIndex = router.state.location.state.__TSR_index;
+
+    const link = await screen.findByRole("link", { name: /Thread one/ });
+    await userEvent.click(link);
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    // 拒否した同じ宛先のリンクで移動せず、下書きと履歴位置を保つ。
+    expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Unsaved text");
+    expect(screen.getByRole("tab", { name: "ノート" })).toHaveAttribute("aria-selected", "true");
+    expect(router.state.location.href).toBe(beforeHref);
+    expect(router.state.location.state.zooThreadParent).toBe(CHANNEL);
+    expect(router.state.location.state.__TSR_index).toBe(beforeIndex);
+
+    confirm.mockReturnValue(true);
+    await userEvent.click(link);
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull());
+    expect(screen.getByRole("tab", { name: "メッセージ" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(router.state.location.href).toBe(beforeHref);
+    expect(router.state.location.state.zooThreadParent).toBe(CHANNEL);
+    expect(router.state.location.state.__TSR_index).toBe(beforeIndex);
   } finally {
     view.unmount();
   }

@@ -593,6 +593,12 @@ export function ChannelNotesScreen({
               }
             },
           );
+          // ヘルパーの最終確認と呼び出し元の再開の間に、新しい一覧取得や失効が
+          // 始まることがある。ここで適用すると、新しい確認が終わる前に古い一覧を
+          // ready にして再送・新規作成を許可してしまう。
+          if (!isCurrent(epoch) || request !== activeRequest.current || controller.signal.aborted) {
+            return;
+          }
           // すべてのページを確認できてから、再送・新しい作成を許可する。
           updateListReadDenied(false);
           setActive({
@@ -1269,6 +1275,8 @@ export function ChannelNotesScreen({
                   saving: false,
                   error: "conflict",
                   conflictLatest: latest,
+                  // 有効な最新版を取得できたため、削除済みの印と新規保存は残さない。
+                  deletedSource: null,
                 }
               : previous,
           );
@@ -1606,11 +1614,14 @@ export function ChannelNotesScreen({
         void loadActive("reset");
         void loadDeleted("reset");
         if (!stillOnSameView()) return;
-        // 選択を閉じた後に遅れて届く削除済み本文の取得結果を捨てる。
-        detailRequest.current += 1;
-        detailController.current?.abort();
-        setSelection(null);
-        setDetail(null);
+        // 復元対象を表示している場合だけ、遅れて届く本文の取得結果を捨てて選択を閉じる。
+        // 一覧で別のノート B を開いたまま A の復元が 404 になっても、B は閉じない。
+        if (selectionRef.current?.id === note.id) {
+          detailRequest.current += 1;
+          detailController.current?.abort();
+          setSelection(null);
+          setDetail(null);
+        }
         setNotice({ tone: "error", key: "restoreUnavailable" });
       } else if (status === 409) {
         setNotice({ tone: "error", key: "restoreLimit" });

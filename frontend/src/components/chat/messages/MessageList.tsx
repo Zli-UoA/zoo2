@@ -1222,6 +1222,9 @@ function MessageScrollViewport({
     // ここでアンカー復元を始めると空の DOM のまま rAF を繰り返し、復帰時の
     // 再試行も失うため、読んでいた行と位置だけを保持して表示後に復元する。
     let deferredScroll = deferredScrollRef.current;
+    // 復帰と同じ描画で新しい自分の投稿が届いても、非表示中に保留した自分の投稿 ID を
+    // 引き継ぐ。フレーム実行前に新しい投稿だけが消えても、残った投稿へ追従する。
+    let deferredOwnIdsForFollow: string[] = [];
     if (hidden && deferredScroll?.kind === "own-bottom") {
       // 自分の新着が消えたら、その追随は取り消して非表示前の読書位置へ戻す。
       const remaining = deferredScroll.ownIds.filter((id) => nextIds.has(id));
@@ -1283,6 +1286,9 @@ function MessageScrollViewport({
     } else {
       hiddenArrivals = hiddenArrivalIdsRef.current;
       hiddenArrivalIdsRef.current = new Set();
+      if (deferredScroll?.kind === "own-bottom") {
+        deferredOwnIdsForFollow = deferredScroll.ownIds;
+      }
       deferredScrollRef.current = null;
     }
 
@@ -1396,7 +1402,9 @@ function MessageScrollViewport({
     } else if (!hidden && change === "replace" && atBottomRef.current) {
       scrollToBottom();
     } else if (!hidden && followAppend) {
-      const previousOwnIds = pendingFollowOwnIdsRef.current;
+      const previousOwnIds = [
+        ...new Set([...pendingFollowOwnIdsRef.current, ...deferredOwnIdsForFollow]),
+      ];
       cancelBottomFollow();
       const ownFollowIds = atBottomRef.current
         ? null
