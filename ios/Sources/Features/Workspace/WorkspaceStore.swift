@@ -67,6 +67,7 @@ final class WorkspaceStore {
     let linkPreviews: LinkPreviewStore
     let linkPreviewMeasurements = LinkPreviewMeasurements()
     let linkedMessages: LinkedMessages
+    let forwardedMessages: ForwardedMessages
     let recentEmojis: RecentEmojiStore
     private(set) var channels: [Channel] = []
     private(set) var people: [String: Person] = [:]
@@ -171,6 +172,7 @@ final class WorkspaceStore {
         self.client = client
         self.linkPreviews = LinkPreviewStore(server: client.serverURL, sync: linkPreviewSync)
         self.linkedMessages = LinkedMessages(client: client)
+        self.forwardedMessages = ForwardedMessages(resolve: client.resolveForwards)
         self.user = user
         images = RemoteImageStore(namespace: client.serverURL + "|" + user.id)
         self.calls = calls ?? CallStore(client: client, userID: user.id)
@@ -584,6 +586,7 @@ final class WorkspaceStore {
         let channel = applyingDowngradeCheck(channel)
         if let existing = conversations[channel.id] { return existing }
         let store = ConversationStore(channel: channel, client: client, userID: user.id)
+        store.forwardedMessages = forwardedMessages
         store.e2ee = e2ee
         store.isDowngraded = { [weak self] in self?.downgradedChannelIDs.contains(channel.id) == true }
         store.displayName = { [weak self] id in self?.people[id]?.name ?? "不明なユーザー" }
@@ -875,6 +878,7 @@ final class WorkspaceStore {
         channelGeneration = UUID()
         revocationGeneration = UUID()
         channelRevocationGenerations[id] = UUID()
+        forwardedMessages.invalidate()
         destinationGeneration = UUID()
         readStateRevision = UUID()
         channelReadRevisions[id] = UUID()
@@ -940,6 +944,7 @@ final class WorkspaceStore {
         linkPreviews.close()
         linkPreviewMeasurements.clear()
         linkedMessages.close()
+        forwardedMessages.close()
         calls.shutdown()
         inbox.shutdown()
         channelNotifications.shutdown()

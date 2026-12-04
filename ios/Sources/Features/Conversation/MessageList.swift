@@ -15,6 +15,7 @@ private final class MessageViewport {
     @ObservationIgnored var frames: [String: CGRect] = [:]
     @ObservationIgnored var visibleIDs: Set<String> = []
     var readableIDs: Set<String> = []
+    var viewedForwards: [String: Set<String>] = [:]
     @ObservationIgnored var pendingRevision: Int?
     @ObservationIgnored var pendingAnchor: (id: String, point: UnitPoint)?
 
@@ -123,14 +124,22 @@ struct MessageList: View {
         return messages.last(where: { $0.parent_id == nil })?.id
     }
 
+    private var canReadNotices: Bool {
+        isActiveViewport && !noticesCovered && positionedInitialMessages && !userScrolling && !store.loading &&
+            !store.showingCachedMessages && store.focusedMessageID == nil && workspace.presentedSheet == nil &&
+            !workspace.calls.showingCall && !workspace.showingFiles && !workspace.showingPhotos
+    }
+
+    private func forwardSourceIDs(_ message: Message) -> [String] {
+        message.forwardSourceIDs(inEncryptedChannel: workspace.linkChannelEncrypted(store.channel))
+    }
+
     private var visibleNoticeIDs: Set<String> {
-        guard isActiveViewport, !noticesCovered, positionedInitialMessages, !userScrolling, !store.loading,
-              !store.showingCachedMessages, store.focusedMessageID == nil,
-              workspace.presentedSheet == nil, !workspace.calls.showingCall,
-              !workspace.showingFiles, !workspace.showingPhotos else { return [] }
-        let readable = viewport.readableIDs.filter { id in
+        guard canReadNotices else { return [] }
+        let readable = viewport.readableIDs.union(viewport.viewedForwards.keys).filter { id in
             guard let message = store.message(id: id) else { return false }
-            return store.hasReadableNotificationContent(message)
+            return store.hasReadableNotificationContent(message, bodyVisible: viewport.readableIDs.contains(id),
+                                                        forwardIDs: forwardSourceIDs(message), viewedForwards: viewport.viewedForwards[id] ?? [])
         }
         return workspace.inbox.unreadNoticeIDs(channelID: store.channel.id, visibleMessages: readable)
     }
@@ -353,7 +362,7 @@ struct MessageList: View {
             if targetHighlight?.generation == highlight.generation { targetHighlight = nil }
         }
         .onChange(of: isActiveViewport) { _, allowed in
-            if !allowed { targetHighlight = nil }
+            if !allowed { targetHighlight = nil; viewport.viewedForwards.removeAll() }
             else { startTargetHighlightIfVisible() }
         }
         .background {
@@ -498,6 +507,7 @@ struct MessageList: View {
         let horizontalPadding = AppDesign.horizontalInset
         let avatarSpacing = AppDesign.spacing
         let attachments = store.attachments(for: message)
+        let forwardIDs = forwardSourceIDs(message)
         let renderState = renderCache.state(for: message.id)
         let hasFullWidthImages = attachments.filter(\.isImage).count > 1 || attachments.contains {
             $0.isImage && $0.is_sensitive == true
@@ -534,12 +544,17 @@ struct MessageList: View {
                     .frame(minHeight: message.content.isEmpty && hasFullWidthImages ? AvatarView.size : nil, alignment: .topLeading)
                     .contentShape(Rectangle())
                     .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
-                    if !message.content.isEmpty || (attachments.isEmpty && message.e2eeNotice == nil) {
+                    if !message.content.isEmpty || (attachments.isEmpty && message.forwarded_message_ids?.isEmpty != false && message.e2eeNotice == nil) {
                         MessageContentView(message: message, workspace: workspace, renderState: renderState, isVisible: isVisible)
                         .font(.body)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityAction(named: "メッセージの操作", showActions)
                         .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
+                    }
+                    ForEach(forwardIDs, id: \.self) { id in
+                        ForwardedMessageCard(sourceID: id, workspace: workspace, isVisible: isVisible, canReadNotice: canReadNotices) {
+                            viewport.viewedForwards[message.id, default: []].insert(id)
+                        }
                     }
                     if let notice = message.e2eeNotice {
                         // 復号できない理由や、送信者についての注意（Web の `e2ee.undecryptable.*`、`e2ee.sender.*` と同じ文言）。
@@ -564,7 +579,13 @@ struct MessageList: View {
                     if visible { viewport.readableIDs.insert(message.id) }
                     else { viewport.readableIDs.remove(message.id) }
                 }
-                .onDisappear { viewport.readableIDs.remove(message.id) }
+                .onScrollVisibilityChange(threshold: 0.001) { visible in
+                    if !visible { viewport.viewedForwards[message.id] = nil }
+                }
+                .onDisappear {
+                    viewport.readableIDs.remove(message.id)
+                    viewport.viewedForwards[message.id] = nil
+                }
                 // スタンプの押下を本文の長押し判定から外し、メッセージ全体を暗くしない。
                 ReactionChips(store: store, workspace: workspace, message: message)
                 if parentID == nil {
