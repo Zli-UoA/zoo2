@@ -1798,14 +1798,16 @@ class AndroidSamplesTest {
         val entries = listOf(
             TimelineItem("webhook", "Webhook", "", "12:05", richContent = EntryRichContent(listOf(
                 EntryContentPanel(
-                    blocks = listOf(EntryContentText("**デプロイ完了**\n本番環境への反映が完了しました。")),
+                    blocks = listOf(EntryContentText("本番環境への反映が完了しました。")),
+                    title = "<plain>デプロイ完了 (本番)</plain>",
                     showAccent = true,
                     accent = androidx.compose.ui.graphics.Color(0xff5865f2),
                 ),
             ))),
             TimelineItem("slack", "Slack", "", "12:06", richContent = EntryRichContent(listOf(
                 EntryContentPanel(
-                    blocks = listOf(EntryContentText("**同期に失敗**\nログを確認してください。")),
+                    blocks = emptyList(),
+                    title = "[同期に失敗](https://example.test/logs)",
                     showAccent = true,
                     accent = androidx.compose.ui.graphics.Color(0xffa30200),
                 ),
@@ -1815,8 +1817,11 @@ class AndroidSamplesTest {
             AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", entries, InputState()),
                 dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
         }
-        ui.onNodeWithText("デプロイ完了", substring = true).assertIsDisplayed()
-        ui.onNodeWithText("同期に失敗", substring = true).assertIsDisplayed()
+        ui.onNodeWithText("デプロイ完了 (本番)").assertIsDisplayed()
+        val heading = ui.onNodeWithText("同期に失敗").assertIsDisplayed()
+            .fetchSemanticsNode().config[SemanticsProperties.Text].single()
+        val link = heading.getLinkAnnotations(0, heading.length).single().item as androidx.compose.ui.text.LinkAnnotation.Url
+        assertEquals("https://example.test/logs", link.url)
         for (night in listOf(false, true)) {
             ui.runOnIdle { dark = night }
             capture("webhook-slack-cards-${if (night) "dark" else "light"}")

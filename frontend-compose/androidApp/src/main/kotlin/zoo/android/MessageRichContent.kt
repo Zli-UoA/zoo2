@@ -59,10 +59,11 @@ private fun componentContent(value: JsonElement?): EntryRichContent? {
                 val children = component.array(if (type == "1012" || type == "carousel") "cards" else "components")
                     .flatMap { visit(it, depth + 1) } +
                     component["accessory"]?.let { visit(it, depth + 1) }.orEmpty()
-                if ((type == "17" || type == "container") && children.isNotEmpty()) {
+                val title = component.text("title")
+                if ((type == "17" || type == "container") && (children.isNotEmpty() || title.isNotBlank())) {
                     listOf(EntryContentPanel(
                         blocks = children,
-                        title = component.text("title"),
+                        title = title,
                         showAccent = true,
                         accent = (component["accent_color"] as? JsonPrimitive)
                             ?.takeUnless { it.isString }?.intOrNull

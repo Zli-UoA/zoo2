@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -74,7 +76,7 @@ internal data class EntryRichContent(
 
 internal fun EntryContentBlock.displayedText(): Sequence<String> = when (this) {
     is EntryContentText -> sequenceOf(body)
-    is EntryContentPanel -> blocks.asSequence().flatMap { it.displayedText() }
+    is EntryContentPanel -> sequenceOf(title).filter { it.isNotBlank() } + blocks.asSequence().flatMap { it.displayedText() }
     is EntryCard -> emptySequence()
 }
 
@@ -100,7 +102,9 @@ internal fun EntryBlocks(
             ) {
                 if (block.caption.isNotBlank()) Text(entryLabel(block.caption, block.url, colors.link), color = colors.secondary, fontSize = 12.sp)
                 if (block.title.isNotBlank()) {
-                    Text(block.title, color = colors.foreground, fontSize = entryTextSize, fontWeight = AndroidWeights.emphasis)
+                    ProvideTextStyle(LocalTextStyle.current.copy(fontWeight = AndroidWeights.emphasis)) {
+                        EntryBody(block.title, colors.foreground, entryTextSize, emoji, appLinks = false, mentionColors = colors)
+                    }
                 }
                 EntryBlocks(block.blocks, colors, fontSize, emoji)
             }

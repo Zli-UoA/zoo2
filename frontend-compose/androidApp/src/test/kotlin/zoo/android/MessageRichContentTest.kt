@@ -57,6 +57,21 @@ class MessageRichContentTest {
     }
 
     @Test
+    fun containerWithOnlyATitleSurvivesAlongsideOtherComponents() {
+        val content = messageRichContent(obj("components" to """
+            {"flags":32768,"components":[
+              {"type":10,"content":"Status"},
+              {"type":17,"title":"[Details](https://example.test/)", "components":[{"type":14}]}
+            ]}
+        """.trimIndent()))
+        assertTrue(content.hidesBody)
+        assertEquals(EntryContentText("Status"), content.blocks.first())
+        val panel = content.blocks.last() as EntryContentPanel
+        assertEquals("[Details](https://example.test/)", panel.title)
+        assertTrue(panel.blocks.isEmpty())
+    }
+
+    @Test
     fun knownComponentsReplaceFallbackOnlyWhenTheyCanBeRendered() {
         val content = messageRichContent(obj("components" to """
             {"flags":32768,"components":[{"type":17,"title":"Integration","components":[
