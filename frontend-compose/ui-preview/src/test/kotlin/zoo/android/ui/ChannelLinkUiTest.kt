@@ -95,6 +95,10 @@ class ChannelLinkCardTest {
     )
     private val views = mapOf<String, ChannelLinkView>(
         "reply" to reply,
+        "slack" to ChannelLinkView.Message(
+            "Slackさん: #開発", "Slack", "11/23 16:35", "#開発",
+            ChannelLinkBody("Appのメッセージ", UiIcon.Widgets), parentId = null,
+        ),
         "locked" to reply.copy(channel = "#秘密", body = ChannelLinkBody("このメッセージは暗号化されています", UiIcon.Lock, true),
             parentId = null),
         "gone" to ChannelLinkView.Notice(UiIcon.VisibilityOff, "メッセージを表示できません"),
@@ -170,11 +174,13 @@ class ChannelLinkCardTest {
     fun captureBothThemes() {
         val setDark = show(listOf(
             entry("e1", "こうだと？ ${url("reply")}", listOf(url("reply"))),
+            entry("slack", url("slack"), listOf(url("slack"))),
             entry("e2", "チャンネルは https://zoo.test/channels/dev", listOf("https://zoo.test/channels/dev")),
             entry("e3", "展開できないリンク: ${url("gone")}", listOf(url("gone"))),
             entry("e4", "添付のない外部リンク: https://example.com/document", emptyList())
                 .copy(link = "https://example.com/document"),
         ))
+        ui.onNodeWithText("Appのメッセージ").assertIsDisplayed()
         ui.onNodeWithText("#お知らせ", substring = true).assertIsDisplayed()
         ui.onNodeWithText("全体への連絡").assertDoesNotExist()
         ui.onNodeWithText(url("gone"), substring = true).assertIsDisplayed()

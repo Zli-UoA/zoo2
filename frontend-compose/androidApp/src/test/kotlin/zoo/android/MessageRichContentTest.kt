@@ -9,7 +9,15 @@ import kotlin.test.assertTrue
 import zoo.android.ui.EntryCard
 import zoo.android.ui.EntryContentPanel
 import zoo.android.ui.EntryContentText
+import zoo.ChannelLinkInfo
+import zoo.ChannelLinkTarget
+import zoo.EncryptionRecords
+import zoo.LinkedChannel
+import zoo.LinkedMessageKind
+import zoo.LinkedMessageState
+import zoo.LinkedRow
 import zoo.obj
+import zoo.resolveChannelLink
 
 class MessageRichContentTest {
     @Test
@@ -116,6 +124,31 @@ class MessageRichContentTest {
 
         assertFalse(content.hidesBody)
         assertEquals("監視結果", (content.blocks.single() as EntryContentPanel).title)
+    }
+
+    @Test
+    fun partialAppMessageKeepsFallbackInTimelineButNotInLinkPreview() {
+        val row = obj("id" to "slack", "content" to "監視結果\n調査中", "components" to """
+            {"flags":32768,"components":[
+              {"type":9,"components":[{"type":10,"content":"監視結果"}]},
+              {"type":1009,"rows":[[{"text":"調査中"}]]}
+            ]}
+        """.trimIndent())
+        assertFalse(messageRichContent(row).hidesBody)
+
+        val info = resolveChannelLink(
+            ChannelLinkTarget("dev", messageId = "slack"),
+            LinkedChannel("dev", "開発", "", isPrivate = false, isDm = false, encrypted = false),
+            directoryReady = true,
+            message = LinkedMessageState(LinkedRow.Found(row)),
+            recorded = false,
+            records = EncryptionRecords.Loaded,
+            users = emptyMap(),
+            hidesContent = ::isAppMessage,
+        ) as ChannelLinkInfo.Message
+        assertEquals(LinkedMessageKind.App, info.message.kind)
+        assertEquals("", info.message.excerpt)
+        assertFalse(isAppMessage(obj("app_unfurls" to """[{"name":"Slack","app_id":"slack","card":{"title":"監視結果"}}]""")))
     }
 
     @Test

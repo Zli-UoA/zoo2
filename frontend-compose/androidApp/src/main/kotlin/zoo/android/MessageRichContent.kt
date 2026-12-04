@@ -39,10 +39,23 @@ internal fun messageRichContent(row: Row): EntryRichContent {
     return if (previews.isEmpty()) main else main.copy(blocks = main.blocks + previews)
 }
 
-private fun componentContent(value: JsonElement?): EntryRichContent? {
+internal fun isAppMessage(row: Row): Boolean =
+    componentDocument(row["components"])?.replacesBody() == true || legacyContent(row).hidesBody
+
+private fun componentDocument(value: JsonElement?): JsonObject? {
     val document = decode(value) as? JsonObject ?: return null
     val components = document["components"] as? JsonArray ?: return null
-    if (components.size > 500) return null
+    return document.takeIf { components.size in 1..500 }
+}
+
+private fun JsonObject.replacesBody(): Boolean {
+    val flags = (this["flags"] as? JsonPrimitive)?.intOrNull ?: 0
+    return flags and COMPONENTS_REPLACE_CONTENT != 0
+}
+
+private fun componentContent(value: JsonElement?): EntryRichContent? {
+    val document = componentDocument(value) ?: return null
+    val components = document.array("components")
     var remaining = 500
     var needsFallback = false
     fun visit(raw: JsonElement, depth: Int): List<EntryContentBlock> {
@@ -109,8 +122,7 @@ private fun componentContent(value: JsonElement?): EntryRichContent? {
     }
 
     val blocks = components.flatMap { visit(it, 0) }.takeIf { it.isNotEmpty() } ?: return null
-    val flags = (document["flags"] as? JsonPrimitive)?.intOrNull ?: 0
-    return EntryRichContent(blocks, !needsFallback && flags and COMPONENTS_REPLACE_CONTENT != 0)
+    return EntryRichContent(blocks, hidesBody = !needsFallback && document.replacesBody())
 }
 
 private fun legacyContent(row: Row): EntryRichContent {

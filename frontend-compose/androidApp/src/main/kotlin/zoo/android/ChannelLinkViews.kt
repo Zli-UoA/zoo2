@@ -94,7 +94,7 @@ private fun channelLinkState(
             }
             codes
         },
-        hidesContent = { messageRichContent(it).hidesBody },
+        hidesContent = ::isAppMessage,
     )
     if (info is ChannelLinkInfo.Message && needsWorkspaceEmoji) {
         DisposableEffect(onEmojiDemand, target) {
