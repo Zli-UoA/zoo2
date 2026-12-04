@@ -44,8 +44,12 @@ private fun componentContent(value: JsonElement?): EntryRichContent? {
     val components = document["components"] as? JsonArray ?: return null
     if (components.size > 500) return null
     var remaining = 500
+    var needsFallback = false
     fun visit(raw: JsonElement, depth: Int): List<EntryContentBlock> {
-        if (depth >= 12 || remaining-- <= 0) return emptyList()
+        if (depth >= 12 || remaining-- <= 0) {
+            needsFallback = true
+            return emptyList()
+        }
         val component = raw as? JsonObject ?: return emptyList()
         val type = (component["type"] as? JsonPrimitive)?.content
         return when (type) {
@@ -60,6 +64,9 @@ private fun componentContent(value: JsonElement?): EntryRichContent? {
                     .flatMap { visit(it, depth + 1) } +
                     component["accessory"]?.let { visit(it, depth + 1) }.orEmpty()
                 val title = component.text("title")
+                if ((type == "17" || type == "container") && component.text("subtitle").isNotBlank()) {
+                    needsFallback = true
+                }
                 if ((type == "17" || type == "container") && (children.isNotEmpty() || title.isNotBlank())) {
                     listOf(EntryContentPanel(
                         blocks = children,
@@ -77,18 +84,33 @@ private fun componentContent(value: JsonElement?): EntryRichContent? {
                     safeUrl(media.text("url"))?.let(::EntryContentText)
                 }
             }
+            "1008", "video" -> {
+                val url = safeUrl(component.text("title_url")) ?: safeUrl(component.text("video_url"))
+                if (url == null) {
+                    needsFallback = true
+                    emptyList()
+                } else {
+                    val title = component.text("title")
+                    listOf(EntryContentText(if (title.isBlank()) url else "$title $url"))
+                }
+            }
+            "14", "separator" -> emptyList()
             "2", "button" -> {
                 val url = safeUrl(component.text("url"))
                 val label = component.text("label")
                 if (url != null && label.isNotBlank()) listOf(EntryCard(label, "", url)) else emptyList()
             }
-            else -> emptyList()
+            else -> {
+                // 未対応部品の情報が代替本文に含まれる場合がある。
+                needsFallback = true
+                emptyList()
+            }
         }
     }
 
     val blocks = components.flatMap { visit(it, 0) }.takeIf { it.isNotEmpty() } ?: return null
     val flags = (document["flags"] as? JsonPrimitive)?.intOrNull ?: 0
-    return EntryRichContent(blocks, flags and COMPONENTS_REPLACE_CONTENT != 0)
+    return EntryRichContent(blocks, !needsFallback && flags and COMPONENTS_REPLACE_CONTENT != 0)
 }
 
 private fun legacyContent(row: Row): EntryRichContent {

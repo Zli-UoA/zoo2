@@ -91,6 +91,34 @@ class MessageRichContentTest {
     }
 
     @Test
+    fun imageAndVideoKeepTheirTextAndVideoLink() {
+        val content = messageRichContent(obj("components" to """
+            {"flags":32768,"components":[
+              {"type":12,"items":[{"media":{"url":"https://example.test/graph.png"},"description":"監視結果"}]},
+              {"type":1008,"title":"録画","video_url":"https://example.test/embed","title_url":"https://example.test/video"}
+            ]}
+        """.trimIndent()))
+
+        assertTrue(content.hidesBody)
+        assertEquals(listOf(
+            EntryContentText("監視結果"),
+            EntryContentText("録画 https://example.test/video"),
+        ), content.blocks)
+    }
+
+    @Test
+    fun partiallyRenderedComponentsKeepFallback() {
+        val content = messageRichContent(obj("components" to """
+            {"flags":32768,"components":[{"type":17,"title":"監視結果","components":[
+              {"type":1000,"text":"詳細情報"}
+            ]}]}
+        """.trimIndent()))
+
+        assertFalse(content.hidesBody)
+        assertEquals("監視結果", (content.blocks.single() as EntryContentPanel).title)
+    }
+
+    @Test
     fun knownComponentsReplaceFallbackOnlyWhenTheyCanBeRendered() {
         val content = messageRichContent(obj("components" to """
             {"flags":32768,"components":[{"type":17,"title":"Integration","components":[
