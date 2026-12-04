@@ -61,6 +61,24 @@ const detailHandler = http.get("*/api/channels/:channelId/notes/:noteId", ({ par
   }),
 );
 
+/** 409 の後の最新版取得だけ失敗させ、明示的な再取得の Story を作る。 */
+let latestFetchFails = false;
+const conflictDetailHandler = http.get("*/api/channels/:channelId/notes/:noteId", ({ params }) => {
+  if (latestFetchFails) return new HttpResponse(null, { status: 503 });
+  return HttpResponse.json({
+    data: note(
+      String(params.noteId),
+      summaries.find((item) => item.id === params.noteId)?.title ?? "Note",
+      "本文です。\n\n- 手順 1\n- 手順 2\n\n$[clickable.ev=story 表示専用]",
+    ),
+    txid: null,
+  });
+});
+const conflictPatchHandler = http.patch("*/api/channels/:channelId/notes/:noteId", () => {
+  latestFetchFails = true;
+  return new HttpResponse(null, { status: 409 });
+});
+
 function notesText(localeValue: unknown) {
   const locale = isLocale(localeValue) ? localeValue : DEFAULT_LOCALE;
   return resources[locale].translation.notes;
@@ -219,5 +237,31 @@ export const SaveError: Story = {
     await userEvent.type(await canvas.findByLabelText(t.contentLabel), "\n追記");
     await userEvent.click(canvas.getByRole("button", { name: t.save }));
     await expect(await canvas.findByText(t.saveFailed)).toBeVisible();
+  },
+};
+
+export const ConflictLatestLoadError: Story = {
+  parameters: {
+    msw: {
+      handlers: [listHandler, conflictDetailHandler, conflictPatchHandler],
+    },
+  },
+  play: async ({ canvasElement, globals }) => {
+    latestFetchFails = false;
+    const canvas = within(canvasElement);
+    const t = notesText(globals.locale);
+    await userEvent.click(await canvas.findByRole("button", { name: "Runbook" }));
+    await expect(await canvas.findByText(/手順 1/)).toBeVisible();
+    await userEvent.click(await canvas.findByRole("button", { name: t.edit }));
+    await userEvent.type(await canvas.findByLabelText(t.contentLabel), "\n追記");
+    await userEvent.click(canvas.getByRole("button", { name: t.save }));
+    await expect(await canvas.findByText(t.conflictLatestLoadError)).toBeVisible();
+    await expect(canvas.getByRole("button", { name: t.retryLatest })).toBeVisible();
+    // 取得だけをやり直しても失敗する状態で、下書きと再取得の導線が残ることを確認する。
+    await userEvent.click(canvas.getByRole("button", { name: t.retryLatest }));
+    await expect(await canvas.findByText(t.conflictLatestLoadError)).toBeVisible();
+    await expect((canvas.getByLabelText(t.contentLabel) as HTMLTextAreaElement).value).toContain(
+      "追記",
+    );
   },
 };

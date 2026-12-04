@@ -137,7 +137,17 @@
     },
     {
       "file": "src/components/chat/notes/ChannelNotesScreen.stories.tsx",
-      "states": ["List", "Detail", "Mobile", "Empty", "Loading", "LoadError", "Saving", "SaveError"]
+      "states": [
+        "List",
+        "Detail",
+        "Mobile",
+        "Empty",
+        "Loading",
+        "LoadError",
+        "Saving",
+        "SaveError",
+        "ConflictLatestLoadError"
+      ]
     },
     {
       "file": "src/components/chat/ChannelSidebar.stories.tsx",
@@ -1239,7 +1249,7 @@
         "src/components/chat/notes/ChannelNotesScreen.browser.test.tsx",
         "src/components/chat/notes/ChannelNotesScreen.navigation.browser.test.tsx"
       ],
-      "reason": "List・Empty・Loading・LoadError で一覧の通常/空/読込中/取得失敗、Detail で本文表示と表示専用 clickable、Saving・SaveError で本文保存中/保存失敗、Mobile で一覧と本文の切替と戻る操作を確認する。保存競合・権限変更・ページング・復元・並べ替えはブラウザーテストで検証する。"
+      "reason": "List・Empty・Loading・LoadError で一覧の通常/空/読込中/取得失敗、Detail で本文表示と表示専用 clickable、Saving・SaveError で本文保存中/保存失敗、ConflictLatestLoadError で 409 後の最新版取得失敗と下書きを残したままの再取得、Mobile で一覧と本文の切替と戻る操作を確認する。保存競合の採用/上書き・権限変更・ページング・復元（復元 403 後の狭幅 editor からの明示再開を含む）・並べ替えはブラウザーテストで検証する。"
     },
     {
       "file": "src/components/chat/ChannelPinMenu.tsx",

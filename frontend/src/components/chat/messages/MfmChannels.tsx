@@ -1,7 +1,8 @@
-import { Link } from "@tanstack/react-router";
+import { Link, useRouter } from "@tanstack/react-router";
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 import { noteEncryptedChannel } from "../../../lib/e2ee/encryptionGuard";
 import type { ChannelRow } from "../../../lib/electric/types";
+import { requestChannelLinkRevealIfSameDestination } from "./messageLink";
 
 const MfmChannelsContext = createContext<ReadonlyMap<string, string>>(new Map());
 
@@ -99,9 +100,26 @@ export function useChannelDirectory(): ChannelDirectory | null {
 
 export function ChannelHashtag({ name, className }: { name: string; className?: string }) {
   const channels = useContext(MfmChannelsContext);
+  const router = useRouter({ warn: false });
   const id = channels.get(name);
   return id ? (
-    <Link to="/channels/$channelId" params={{ channelId: id }} className={className}>
+    <Link
+      to="/channels/$channelId"
+      params={{ channelId: id }}
+      className={className}
+      onClick={(event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+          return;
+        if (
+          requestChannelLinkRevealIfSameDestination(
+            router?.state.location.href,
+            event.currentTarget.href,
+          )
+        ) {
+          event.preventDefault();
+        }
+      }}
+    >
       #{name}
     </Link>
   ) : (

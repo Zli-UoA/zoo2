@@ -75,6 +75,7 @@ type NoteErrorSuffix =
 
 type NoteNoticeSuffix =
   | "saved"
+  | "error.forbidden"
   | "loadMoreConflict"
   | "createUnknown"
   | "createUnknownChecking"
@@ -141,6 +142,13 @@ interface EditorState {
    */
   unknownCreate: null | "checking" | "ready" | "error";
   conflictLatest: ChannelNote | null;
+  /**
+   * 409 の後に最新版を取得できなかった状態。`error` は取得失敗（下書きは保持）、
+   * `loading` は利用者が開始した再取得の進行中。null は取得不要または成功。
+   */
+  conflictLatestFetch: null | "loading" | "error";
+  /** 削除されたかの確認が進行中。下書きは残し、保存系の操作だけを止める。 */
+  deletedConfirmPending: boolean;
   /** 編集中に削除されたと確認できたノート。新規ノートとして保存できる。 */
   deletedSource: ChannelNote | null;
   writeLost: boolean;
@@ -313,6 +321,13 @@ export function ChannelNotesScreen({
   const reorderRequest = useRef(0);
   const dragIndex = useRef<number | null>(null);
   const saveInFlight = useRef(false);
+  /** 編集セッションの所有権。編集の開始・終了ごとに進める。 */
+  const editorSession = useRef(0);
+  /** 最新版の再取得ごとの所有権。遅れて届いた古い応答を新しい試行へ適用しない。 */
+  const conflictLatestRetryRequest = useRef(0);
+  const conflictLatestRetryController = useRef<AbortController | null>(null);
+  /** 削除確認ごとの所有権。同じ編集セッションでの重複確認も区別する。 */
+  const deletedConfirmRequest = useRef(0);
   const createAttempt = useRef<CreateAttempt | null>(null);
   const createBlockedRef = useRef(false);
   const listReadDeniedRef = useRef(false);
@@ -336,11 +351,13 @@ export function ChannelNotesScreen({
     deletedController.current?.abort();
     detailController.current?.abort();
     deletedConfirmController.current?.abort();
+    conflictLatestRetryController.current?.abort();
     reorderController.current?.abort();
     activeController.current = null;
     deletedController.current = null;
     detailController.current = null;
     deletedConfirmController.current = null;
+    conflictLatestRetryController.current = null;
     reorderController.current = null;
   }, []);
 
@@ -371,6 +388,27 @@ export function ChannelNotesScreen({
   }, []);
 
   /**
+   * 編集セッションの寿命を区切る。その編集に属する最新版再取得と削除確認を
+   * 中断し、遅れて届いた応答が次の編集へ適用されないようにする。
+   * 入力や取得状態の更新だけでは呼ばない。
+   */
+  const invalidateEditorSession = useCallback(() => {
+    editorSession.current += 1;
+    conflictLatestRetryRequest.current += 1;
+    deletedConfirmRequest.current += 1;
+    conflictLatestRetryController.current?.abort();
+    conflictLatestRetryController.current = null;
+    deletedConfirmController.current?.abort();
+    deletedConfirmController.current = null;
+  }, []);
+
+  /** 編集中の下書きと、その編集に属する要求を閉じる。 */
+  const closeEditor = useCallback(() => {
+    invalidateEditorSession();
+    setEditorSync(null);
+  }, [invalidateEditorSession, setEditorSync]);
+
+  /**
    * 書き込み拒否の後に一覧を取得できたことだけを記録する。閲覧の成功は書き込み
    * 権限の根拠にしないため、writeLost は解除せず、利用者の明示操作を待つ。
    */
@@ -394,7 +432,7 @@ export function ChannelNotesScreen({
   const clearDrafts = useCallback(() => {
     setSelection(null);
     setDetail(null);
-    setEditorSync(null);
+    closeEditor();
     setCheckingListWithDraft(false);
     closeReorder();
     setDeleteTarget(null);
@@ -403,9 +441,7 @@ export function ChannelNotesScreen({
     setNotice(null);
     detailRequest.current += 1;
     detailController.current?.abort();
-    deletedConfirmController.current?.abort();
-    deletedConfirmController.current = null;
-  }, [closeReorder, setEditorSync]);
+  }, [closeEditor, closeReorder]);
 
   const resetSession = useCallback(
     (
@@ -925,10 +961,20 @@ export function ChannelNotesScreen({
     deletedConfirmController.current?.abort();
     deletedConfirmController.current = null;
     // 削除済み本文の確認結果が届かなくなるため、新規ノートとして保存できる印も外す。
+    // 中断した確認が応答を返さなくても、保存待ちの表示を残さない。
     // 下書き自体は閲覧権限が残る間そのまま保持する。
     const previousEditor = editorRef.current;
-    if (previousEditor?.deletedSource) {
-      setEditorSync({ ...previousEditor, deletedSource: null });
+    if (previousEditor) {
+      if (previousEditor.deletedConfirmPending) {
+        setEditorSync({
+          ...previousEditor,
+          saving: false,
+          deletedConfirmPending: false,
+          ...(previousEditor.deletedSource ? { deletedSource: null } : {}),
+        });
+      } else if (previousEditor.deletedSource) {
+        setEditorSync({ ...previousEditor, deletedSource: null });
+      }
     }
     if (selectionRef.current?.kind === "deleted") {
       setSelection(null);
@@ -1002,7 +1048,7 @@ export function ChannelNotesScreen({
     closeReorder();
     setCheckingListWithDraft(false);
     setSelection({ kind: "active", id: note.id });
-    setEditorSync(null);
+    closeEditor();
     setNotice(null);
     void loadDetail("active", note.id);
   }
@@ -1012,7 +1058,7 @@ export function ChannelNotesScreen({
     closeReorder();
     setCheckingListWithDraft(false);
     setSelection({ kind: "deleted", id: note.id });
-    setEditorSync(null);
+    closeEditor();
     setNotice(null);
     void loadDetail("deleted", note.id);
   }
@@ -1033,6 +1079,7 @@ export function ChannelNotesScreen({
     detailRequest.current += 1;
     detailController.current?.abort();
     setNotice(null);
+    invalidateEditorSession();
     setEditorSync({
       mode: "new",
       title: "",
@@ -1045,6 +1092,8 @@ export function ChannelNotesScreen({
       validation: null,
       unknownCreate: null,
       conflictLatest: null,
+      conflictLatestFetch: null,
+      deletedConfirmPending: false,
       deletedSource: null,
       writeLost: false,
       writeRecoveryReady: false,
@@ -1057,6 +1106,7 @@ export function ChannelNotesScreen({
     if (!confirmDiscard()) return;
     closeReorder();
     setCheckingListWithDraft(false);
+    invalidateEditorSession();
     setEditorSync({
       mode: "edit",
       title: note.title,
@@ -1069,6 +1119,8 @@ export function ChannelNotesScreen({
       validation: null,
       unknownCreate: null,
       conflictLatest: null,
+      conflictLatestFetch: null,
+      deletedConfirmPending: false,
       deletedSource: null,
       writeLost: false,
       writeRecoveryReady: false,
@@ -1091,7 +1143,7 @@ export function ChannelNotesScreen({
     const hadUnknownCreate = Boolean(editorRef.current?.unknownCreate);
     if (!confirmDiscard()) return;
     setCheckingListWithDraft(false);
-    setEditorSync(null);
+    closeEditor();
     if (hadUnknownCreate) {
       clearUnknownCreateNotice();
     }
@@ -1107,7 +1159,7 @@ export function ChannelNotesScreen({
     setDeletedOpen(next);
     setSelection(null);
     setDetail(null);
-    setEditorSync(null);
+    closeEditor();
     detailRequest.current += 1;
     detailController.current?.abort();
     setNotice(null);
@@ -1120,13 +1172,13 @@ export function ChannelNotesScreen({
       detailController.current?.abort();
       setSelection({ kind: "active", id: saved.id });
       setDetail({ status: "ready", note: saved, deletedNote: null, error: null });
-      setEditorSync(null);
+      closeEditor();
       setCheckingListWithDraft(false);
       closeReorder();
       setNotice({ tone: "info", key });
       void loadActive("reset");
     },
-    [closeReorder, loadActive, setEditorSync],
+    [closeEditor, closeReorder, loadActive],
   );
 
   async function submitCreate(editorState: EditorState) {
@@ -1279,6 +1331,7 @@ export function ChannelNotesScreen({
                   saving: false,
                   error: "conflict",
                   conflictLatest: latest,
+                  conflictLatestFetch: null,
                   // 有効な最新版を取得できたため、削除済みの印と新規保存は残さない。
                   deletedSource: null,
                 }
@@ -1294,24 +1347,51 @@ export function ChannelNotesScreen({
           }
         } catch (readError) {
           if (!isCurrent(epoch)) return;
+          const readStatus = apiStatus(readError);
+          if (readStatus === 403) {
+            // 最新版の閲覧拒否は書き込み権限の喪失として扱い、下書きを
+            // 読み取り専用で残す。props の権限同期より前に再送可能に見せない。
+            const previous = editorRef.current;
+            if (previous) {
+              setEditorSync({
+                ...previous,
+                saving: false,
+                error: null,
+                conflictLatest: null,
+                conflictLatestFetch: null,
+                writeLost: true,
+                writeRecoveryReady: false,
+              });
+            }
+            void loadActive("reset");
+            return;
+          }
+          // 最新版を取得できていない。古い latest を比較・上書きの根拠に
+          // 残さず、PATCH を再送せず GET だけをやり直せる状態にする。
+          // 409 はノートが有効なまま版だけが変わったことを示すため、以前の
+          // 削除確認に基づく「新規として保存」も残さない。
           setEditor((previous) =>
             previous
               ? {
                   ...previous,
                   saving: false,
-                  error: "conflict",
+                  error: null,
                   conflictLatest: null,
+                  conflictLatestFetch: readStatus === 404 ? null : "error",
+                  deletedSource: null,
                 }
               : previous,
           );
-          if (apiStatus(readError) === 404) {
-            await confirmDeletedDuringEdit(noteId);
+          if (readStatus === 404) {
+            // PATCH は完了済み。以降の読み取り確認は編集セッションが所有し、保存ロックでは待たない。
+            void confirmDeletedDuringEdit(noteId);
           }
         }
         return;
       }
       if (status === 404) {
-        await confirmDeletedDuringEdit(noteId);
+        // 確認中の保存は deletedConfirmPending で止め、破棄・選択による中断は許可する。
+        void confirmDeletedDuringEdit(noteId);
         return;
       }
       if (status === 403) {
@@ -1341,8 +1421,131 @@ export function ChannelNotesScreen({
     }
   }
 
-  async function confirmDeletedDuringEdit(noteId: string) {
+  /**
+   * 409 の後に最新版の取得だけが失敗したとき、PATCH を再送せず GET だけを
+   * やり直す。下書き・タイトル・baseVersion は変えず、取得成功後だけ
+   * 最新版との比較表示と既存の明示操作（採用・上書き）へ戻す。
+   */
+  async function retryConflictLatest() {
+    const current = editorRef.current;
+    const selected = selectionRef.current;
+    if (
+      !current ||
+      current.conflictLatestFetch !== "error" ||
+      current.saving ||
+      current.deletedConfirmPending ||
+      saveInFlight.current ||
+      selected?.kind !== "active"
+    ) {
+      return;
+    }
+    const noteId = selected.id;
     const epoch = sessionEpoch.current;
+    const editorSessionAtStart = editorSession.current;
+    const request = ++conflictLatestRetryRequest.current;
+    const controller = new AbortController();
+    conflictLatestRetryController.current?.abort();
+    conflictLatestRetryController.current = controller;
+    const owned = () =>
+      isCurrent(epoch) &&
+      request === conflictLatestRetryRequest.current &&
+      editorSession.current === editorSessionAtStart &&
+      !controller.signal.aborted;
+    setEditorSync({ ...current, conflictLatestFetch: "loading", error: null });
+    try {
+      const latest = await api.get(channelId, noteId, { signal: controller.signal });
+      if (!owned()) return;
+      const selectedAfter = selectionRef.current;
+      const editorAfter = editorRef.current;
+      if (
+        selectedAfter?.kind !== "active" ||
+        selectedAfter.id !== noteId ||
+        !editorAfter ||
+        editorAfter.conflictLatestFetch !== "loading"
+      ) {
+        return;
+      }
+      setEditorSync({
+        ...editorAfter,
+        conflictLatestFetch: null,
+        error: "conflict",
+        conflictLatest: latest,
+        deletedSource: null,
+      });
+      detailRequest.current += 1;
+      detailController.current?.abort();
+      setDetail({ status: "ready", note: latest, deletedNote: null, error: null });
+    } catch (error) {
+      if (!owned()) return;
+      const selectedAfter = selectionRef.current;
+      const editorAfter = editorRef.current;
+      if (
+        selectedAfter?.kind !== "active" ||
+        selectedAfter.id !== noteId ||
+        !editorAfter ||
+        editorAfter.conflictLatestFetch !== "loading"
+      ) {
+        return;
+      }
+      const status = apiStatus(error);
+      if (status === 403) {
+        // 取得の 403 も書き込み権限の喪失として扱い、下書きを残して
+        // 一覧の再確認後にだけ明示的な再開を出す。
+        setEditorSync({
+          ...editorAfter,
+          conflictLatestFetch: null,
+          conflictLatest: null,
+          error: null,
+          writeLost: true,
+          writeRecoveryReady: false,
+        });
+        void loadActive("reset");
+        return;
+      }
+      if (status === 404) {
+        // 最新版が存在しない場合は既存の削除確認へ渡し、下書きと複製操作を残す。
+        // 確認まで同じ編集セッションの所有権を引き継ぎ、途中で破棄・再編集された
+        // 応答が現在の下書きへ適用されないようにする。
+        setEditorSync({
+          ...editorAfter,
+          conflictLatestFetch: null,
+          conflictLatest: null,
+          error: null,
+        });
+        await confirmDeletedDuringEdit(noteId, {
+          epoch,
+          editorSession: editorSessionAtStart,
+        });
+        return;
+      }
+      setEditorSync({
+        ...editorAfter,
+        conflictLatestFetch: "error",
+        conflictLatest: null,
+        error: null,
+      });
+    } finally {
+      // 中断・破棄で新しい要求へ置き換わった controller は触らない。
+      if (conflictLatestRetryController.current === controller) {
+        conflictLatestRetryController.current = null;
+      }
+    }
+  }
+
+  async function confirmDeletedDuringEdit(
+    noteId: string,
+    ownership?: { epoch: number; editorSession: number },
+  ) {
+    // 409 の再取得から渡された場合は、その要求の所有権をそのまま引き継ぐ。
+    // 単独で始まった確認も、開始時点の編集セッションに固定する。
+    const epoch = ownership?.epoch ?? sessionEpoch.current;
+    const editorSessionAtStart = ownership?.editorSession ?? editorSession.current;
+    const request = ++deletedConfirmRequest.current;
+    const owned = () =>
+      isCurrent(epoch) &&
+      request === deletedConfirmRequest.current &&
+      editorSession.current === editorSessionAtStart;
+    if (!editorRef.current || !owned()) return;
     if (!isMemberRef.current) {
       // 参加状態を失うと削除済み本文は読めない。確認済みにせず、下書きだけ残す。
       setEditor((previous) =>
@@ -1350,9 +1553,10 @@ export function ChannelNotesScreen({
           ? {
               ...previous,
               saving: false,
+              deletedConfirmPending: false,
               error: canWriteRef.current ? "notFoundUnconfirmed" : null,
               writeLost: previous.writeLost || !canWriteRef.current,
-              writeRecoveryReady: false,
+              writeRecoveryReady: previous.writeLost ? previous.writeRecoveryReady : false,
             }
           : previous,
       );
@@ -1362,18 +1566,23 @@ export function ChannelNotesScreen({
     const controller = new AbortController();
     deletedConfirmController.current?.abort();
     deletedConfirmController.current = controller;
+    // 確認中は保存・上書き・新規保存を始めない。キャンセルと選択は妨げない。
+    setEditor((previous) =>
+      previous ? { ...previous, saving: false, deletedConfirmPending: true } : previous,
+    );
     try {
       const deletedNote = await api.getDeleted(channelId, noteId, { signal: controller.signal });
-      if (!isCurrent(epoch)) return;
+      if (!owned()) return;
       if (controller.signal.aborted || !isMemberRef.current) {
         setEditor((previous) =>
           previous
             ? {
                 ...previous,
                 saving: false,
+                deletedConfirmPending: false,
                 error: !isMemberRef.current && canWriteRef.current ? "notFoundUnconfirmed" : null,
                 writeLost: previous.writeLost || !canWriteRef.current,
-                writeRecoveryReady: false,
+                writeRecoveryReady: previous.writeLost ? previous.writeRecoveryReady : false,
               }
             : previous,
         );
@@ -1387,10 +1596,11 @@ export function ChannelNotesScreen({
           ? {
               ...previous,
               saving: false,
+              deletedConfirmPending: false,
               error: null,
               deletedSource: deletedNote,
               writeLost: previous.writeLost || !canWriteRef.current,
-              writeRecoveryReady: false,
+              writeRecoveryReady: previous.writeLost ? previous.writeRecoveryReady : false,
             }
           : previous,
       );
@@ -1400,8 +1610,10 @@ export function ChannelNotesScreen({
         detailController.current?.abort();
         setDetail({ status: "notFound", note: null, deletedNote: null, error: "error.notFound" });
       }
+      // 所有権が続いている確認だけが、現在の一覧を再確認する。
+      void loadActive("reset");
     } catch (error) {
-      if (!isCurrent(epoch)) return;
+      if (!owned()) return;
       if (controller.signal.aborted || !isMemberRef.current) {
         // 中断された確認の失敗は、削除済みと確定していない。下書きは残す。
         setEditor((previous) =>
@@ -1409,9 +1621,10 @@ export function ChannelNotesScreen({
             ? {
                 ...previous,
                 saving: false,
+                deletedConfirmPending: false,
                 error: !isMemberRef.current && canWriteRef.current ? "notFoundUnconfirmed" : null,
                 writeLost: previous.writeLost || !canWriteRef.current,
-                writeRecoveryReady: false,
+                writeRecoveryReady: previous.writeLost ? previous.writeRecoveryReady : false,
               }
             : previous,
         );
@@ -1426,6 +1639,7 @@ export function ChannelNotesScreen({
           ? {
               ...previous,
               saving: false,
+              deletedConfirmPending: false,
               error:
                 status === 403
                   ? "writePermissionLost"
@@ -1434,24 +1648,33 @@ export function ChannelNotesScreen({
                     : "saveFailed",
               // 参加拒否は props の反映前でも、書き込み喪失として保持する。
               writeLost: previous.writeLost || status === 403 || !canWriteRef.current,
-              writeRecoveryReady: false,
+              writeRecoveryReady: previous.writeLost ? previous.writeRecoveryReady : false,
             }
           : previous,
       );
+      void loadActive("reset");
     } finally {
       if (deletedConfirmController.current === controller) {
         deletedConfirmController.current = null;
       }
     }
-    void loadActive("reset");
   }
 
   async function saveEditor() {
     const current = editorRef.current;
-    if (!current || current.saving || !canWrite || saveInFlight.current) return;
+    if (
+      !current ||
+      current.saving ||
+      current.deletedConfirmPending ||
+      !canWrite ||
+      saveInFlight.current
+    )
+      return;
     if (reorderStartInFlight.current) return;
     // 一覧で作成結果を確認できるまでは、同じ下書きを再送しない。
     if (current.unknownCreate === "checking" || current.unknownCreate === "error") return;
+    // 409 の最新版を取得できていない間は、旧版の PATCH を再送しない。
+    if (current.conflictLatestFetch !== null) return;
     const validation = validateNoteDraft({ title: current.title, content: current.content });
     if (validation) {
       setEditor((previous) => (previous ? { ...previous, validation } : previous));
@@ -1472,7 +1695,14 @@ export function ChannelNotesScreen({
 
   async function saveAsNew() {
     const current = editorRef.current;
-    if (!current || current.saving || !canWrite || saveInFlight.current) return;
+    if (
+      !current ||
+      current.saving ||
+      current.deletedConfirmPending ||
+      !canWrite ||
+      saveInFlight.current
+    )
+      return;
     if (reorderStartInFlight.current) return;
     if (current.unknownCreate === "checking" || current.unknownCreate === "error") return;
     const validation = validateNoteDraft({ title: current.title, content: current.content });
@@ -1492,7 +1722,15 @@ export function ChannelNotesScreen({
   async function overwriteLatest() {
     const current = editorRef.current;
     const latest = current?.conflictLatest;
-    if (!current || !latest || current.saving || !canWrite || saveInFlight.current) return;
+    if (
+      !current ||
+      !latest ||
+      current.saving ||
+      current.deletedConfirmPending ||
+      !canWrite ||
+      saveInFlight.current
+    )
+      return;
     if (reorderStartInFlight.current) return;
     // 比較表示を閉じたり PATCH を送る前に、下書きそのものを検証する。
     const validation = validateNoteDraft({ title: current.title, content: current.content });
@@ -1515,7 +1753,8 @@ export function ChannelNotesScreen({
   function useLatest() {
     const current = editorRef.current;
     const latest = current?.conflictLatest;
-    if (!current || !latest || reorderStartInFlight.current) return;
+    if (!current || !latest || current.deletedConfirmPending || reorderStartInFlight.current)
+      return;
     // 最新版を採用したら、編集中に始まった古い本文取得を捨てて表示も最新にする。
     detailRequest.current += 1;
     detailController.current?.abort();
@@ -1561,7 +1800,7 @@ export function ChannelNotesScreen({
       setDeleteTarget(null);
       setSelection(null);
       setDetail(null);
-      setEditorSync(null);
+      closeEditor();
       setNotice({ tone: "info", key: "deletedNotice" });
       void loadActive("reset");
       if (deletedOpenRef.current) void loadDeleted("reset");
@@ -1582,7 +1821,7 @@ export function ChannelNotesScreen({
         setDeleteTarget(null);
         setSelection(null);
         setDetail(null);
-        setEditorSync(null);
+        closeEditor();
         setNotice({ tone: "error", key: "notFoundUnconfirmed" });
         void loadActive("reset");
         if (deletedOpenRef.current) void loadDeleted("reset");
@@ -1626,7 +1865,7 @@ export function ChannelNotesScreen({
       setDeletedOpen(false);
       setSelection({ kind: "active", id: saved.id });
       setDetail({ status: "ready", note: saved, deletedNote: null, error: null });
-      setEditorSync(null);
+      closeEditor();
       setNotice({ tone: "info", key: "restored" });
     } catch (error) {
       if (!isCurrent(epoch)) return;
@@ -1650,6 +1889,7 @@ export function ChannelNotesScreen({
         // 残さない。閲覧権限が残る有効一覧と下書きはそのまま保持する。
         // 権限拒否より前の削除確認も失効させる。中断応答は下書きを残すが、
         // 確定した writeLost は明示的な再開まで解除しない。
+        deletedConfirmRequest.current += 1;
         deletedConfirmController.current?.abort();
         deletedConfirmController.current = null;
         deletedRequest.current += 1;
@@ -1673,9 +1913,20 @@ export function ChannelNotesScreen({
         }
         const previousEditor = editorRef.current;
         if (previousEditor) {
-          setEditorSync({ ...previousEditor, writeLost: true, writeRecoveryReady: false });
+          setEditorSync({
+            ...previousEditor,
+            // 中断した確認の待機表示を残さず、確定した書き込み喪失だけを保持する。
+            saving: previousEditor.deletedConfirmPending ? false : previousEditor.saving,
+            deletedConfirmPending: false,
+            writeLost: true,
+            writeRecoveryReady: false,
+          });
         }
-        setNotice({ tone: "error", key: "writePermissionLost" });
+        setNotice(previousEditor ? null : { tone: "error", key: "error.forbidden" });
+        // 有効一覧を自動で再確認し、成功した場合だけ明示的な「書き込みを再開」を出す。
+        // 狭い画面では一覧ペインが無いため、この再確認をしないと再検証の導線が残らない。
+        // 閲覧の成功は書き込み許可の根拠にしない（再開は利用者の明示操作のまま）。
+        void loadActive("reset");
       } else if (status === 409) {
         setNotice({ tone: "error", key: "restoreLimit" });
         void loadDeleted("reset");
@@ -1744,7 +1995,7 @@ export function ChannelNotesScreen({
       setCheckingListWithDraft(false);
       setSelection(null);
       setDetail(null);
-      setEditorSync(null);
+      closeEditor();
       detailRequest.current += 1;
       detailController.current?.abort();
     } catch (error) {
@@ -2048,7 +2299,7 @@ export function ChannelNotesScreen({
               setCheckingListWithDraft(false);
               setSelection(null);
               setDetail(null);
-              setEditorSync(null);
+              closeEditor();
               if (hadUnknownCreate) {
                 clearUnknownCreateNotice();
               }
@@ -2088,6 +2339,7 @@ export function ChannelNotesScreen({
             onUseLatest={useLatest}
             onCopy={() => void copyDraft()}
             onResumeWrite={resumeWriteAfterLoss}
+            onRetryLatest={() => void retryConflictLatest()}
             onRetryWriteRecovery={
               !wide && editor.writeLost && !editor.unknownCreate && active.status === "error"
                 ? () => void loadActive("reset")
@@ -2462,6 +2714,7 @@ function NoteEditor({
   onUseLatest,
   onCopy,
   onResumeWrite,
+  onRetryLatest,
   onRetryWriteRecovery,
   onRetryUnknownCreateList,
   onCheckListWithDraft,
@@ -2483,6 +2736,7 @@ function NoteEditor({
   onUseLatest: () => void;
   onCopy: () => void;
   onResumeWrite: () => void;
+  onRetryLatest: () => void;
   onRetryWriteRecovery?: () => void;
   onRetryUnknownCreateList: () => void;
   onCheckListWithDraft: () => void;
@@ -2491,6 +2745,8 @@ function NoteEditor({
   const readOnly = !canWrite || editor.writeLost || editor.saving || reorderPreparing;
   const sendBlocked = editor.unknownCreate === "checking" || editor.unknownCreate === "error";
   const dataChangeDisabled = editor.saving || reorderPreparing;
+  // 削除確認中は保存系の操作だけを止める。キャンセルと選択は通常どおり行える。
+  const mutationDisabled = dataChangeDisabled || editor.deletedConfirmPending;
   // 既存ノートの PATCH は許可し、新規作成・新規として保存・再送だけを止める。
   const createBlockedHere =
     createBlocked && (editor.mode === "new" || editor.unknownCreate !== null);
@@ -2595,6 +2851,33 @@ function NoteEditor({
           <MfmContent content={editor.content} clickable="display" />
         </div>
       </section>
+      {editor.conflictLatestFetch === "error" ? (
+        <div
+          role="alert"
+          className="flex flex-col gap-2 rounded border border-destructive/40 p-3 text-sm"
+        >
+          <p className="text-destructive">{t("notes.conflictLatestLoadError")}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            className="self-start"
+            onClick={onRetryLatest}
+            disabled={dataChangeDisabled}
+          >
+            <RefreshCwIcon />
+            {t("notes.retryLatest")}
+          </Button>
+        </div>
+      ) : editor.conflictLatestFetch === "loading" ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("notes.latestLoading")}
+        </p>
+      ) : null}
+      {editor.deletedConfirmPending ? (
+        <p role="status" className="text-sm text-muted-foreground">
+          {t("notes.deletedChecking")}
+        </p>
+      ) : null}
       {editor.error ? (
         <p role="alert" className="text-sm text-destructive">
           {t(`notes.${editor.error}`)}
@@ -2608,7 +2891,7 @@ function NoteEditor({
             size="sm"
             className="self-start"
             onClick={onSaveAsNew}
-            disabled={dataChangeDisabled || sendBlocked || createBlocked}
+            disabled={mutationDisabled || sendBlocked || createBlocked}
           >
             <SaveIcon />
             {t("notes.saveAsNew")}
@@ -2626,14 +2909,10 @@ function NoteEditor({
             <MfmContent content={editor.conflictLatest.content} clickable="display" />
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" onClick={onUseLatest} disabled={dataChangeDisabled}>
+            <Button variant="outline" size="sm" onClick={onUseLatest} disabled={mutationDisabled}>
               {t("notes.useLatest")}
             </Button>
-            <Button
-              size="sm"
-              onClick={onOverwriteLatest}
-              disabled={dataChangeDisabled || !canWrite}
-            >
+            <Button size="sm" onClick={onOverwriteLatest} disabled={mutationDisabled || !canWrite}>
               <SaveIcon />
               {t("notes.overwriteLatest")}
             </Button>
@@ -2644,7 +2923,12 @@ function NoteEditor({
         {canWrite ? (
           <Button
             onClick={onSave}
-            disabled={dataChangeDisabled || sendBlocked || createBlockedHere}
+            disabled={
+              mutationDisabled ||
+              sendBlocked ||
+              createBlockedHere ||
+              editor.conflictLatestFetch !== null
+            }
           >
             <SaveIcon />
             {editor.saving
