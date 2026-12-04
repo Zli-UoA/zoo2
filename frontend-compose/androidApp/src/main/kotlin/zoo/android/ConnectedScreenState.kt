@@ -401,15 +401,17 @@ internal class ConnectedScreenState(
 
     fun postDetailEntries(users: Map<String, Row>): List<TimelineItem> = postDetail.map { row ->
         val item = entry(row, users)
-        val detail = item.copy(quotedOriginalUrl = quotedOriginalUrl(item))
-        if (quoteDetailReadOnly) detail.copy(canReact = false, canRepost = false, canQuoteRenote = false, readOnlyPost = true)
-        else detail
+        if (quoteDetailReadOnly) item.copy(canReact = false, canRepost = false, canQuoteRenote = false, readOnlyPost = true)
+        else item
     }
 
-    private fun quotedOriginalUrl(item: TimelineItem): String? =
-        item.id.takeIf {
-            overlay == "post" && openedQuoteSourceId != null && it == openedPostId && item.postHeader?.remoteServer == true
-        }?.let { publicUrl(it)?.toString() }
+    fun postOriginalUrl(): String? {
+        val id = openedPostId ?: return null
+        if (overlay != "post") return null
+        return postDetail.asSequence().map { it.nested("post").ifEmpty { it } }
+            .firstOrNull { it.text("id") == id && it.flag("remote") }
+            ?.let { publicUrl(id)?.toString() }
+    }
 
     private val operationStates = mutableStateMapOf<Pair<String, EntryOperation>, EntryOperationStatus>()
 
@@ -549,9 +551,6 @@ internal class ConnectedScreenState(
             EntryOperation.Attachment -> attachmentAction = action
             EntryOperation.AttachmentPreview -> openAttachment(action, preview = true)
             EntryOperation.Link -> if (!encrypted && publicUrl(action.value) != null) platform.action("open:${action.value}")
-            EntryOperation.OpenQuotedOriginal -> if (post) {
-                quotedOriginalUrl(action.item)?.let { platform.action("open:$it") }
-            }
             EntryOperation.Media -> if (!encrypted) {
                 val media = if (action.quotedMedia) action.item.quote?.media.orEmpty() else action.item.media
                 selectMediaPreview(media, action.value)?.let {
@@ -1228,6 +1227,9 @@ internal class ConnectedScreenState(
             is AndroidUiAction.UseInputTool -> inputTool(action.tool, screen, channel, draftKey, rows)
             is AndroidUiAction.OpenPost -> openPost(action.id)
             AndroidUiAction.RetryPost -> postReloadRequest++
+            AndroidUiAction.OpenPostOriginal -> if (screen is AndroidScreen.Post) {
+                postOriginalUrl()?.let { platform.action("open:$it") }
+            }
             AndroidUiAction.RetryProfile -> profileReloadRequest++
             AndroidUiAction.RetryProfileViewport -> refreshActiveProfile(includeHead = false)
             AndroidUiAction.RetryProfileAccount -> profileAccountRetry++

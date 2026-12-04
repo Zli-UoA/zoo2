@@ -83,7 +83,7 @@ class QuoteNavigationTest {
             assertFalse(state.postPending)
             val preview = state.postDetailEntries(emptyMap()).single()
             assertTrue(preview.readOnlyPost)
-            assertEquals(originalId, preview.quotedOriginalUrl)
+            assertEquals(originalId, state.postOriginalUrl())
             assertFalse(preview.canReact)
             assertFalse(preview.canRepost)
             assertFalse(preview.canQuoteRenote)
@@ -97,7 +97,7 @@ class QuoteNavigationTest {
             state.reloadActivePost()
             val fullPost = state.postDetailEntries(emptyMap()).single()
             assertFalse(fullPost.readOnlyPost)
-            assertEquals(originalId, fullPost.quotedOriginalUrl)
+            assertEquals(originalId, state.postOriginalUrl())
             assertTrue(fullPost.canReact)
             assertTrue(fullPost.canRepost)
             assertTrue(fullPost.canQuoteRenote)
@@ -109,7 +109,7 @@ class QuoteNavigationTest {
             state.dispatch(AndroidUiAction.ActOnEntry(fullPost, EntryOperation.Link, originalId),
                 detailScreen, channel, emptyList(), null, null) {}
             assertNull(shadowOf(activity).nextStartedActivity)
-            state.dispatch(AndroidUiAction.ActOnEntry(fullPost, EntryOperation.OpenQuotedOriginal),
+            state.dispatch(AndroidUiAction.OpenPostOriginal,
                 detailScreen, channel, emptyList(), null, null) {}
             val browserIntent = assertNotNull(shadowOf(activity).nextStartedActivity)
             assertEquals(Intent.ACTION_VIEW, browserIntent.action)
@@ -131,6 +131,12 @@ class QuoteNavigationTest {
             state.reloadActivePost()
             assertFalse(state.postDetailEntries(emptyMap()).single().readOnlyPost)
             assertNotNull(state.replyOptions(originalId))
+
+            state.closePost()
+            state.dispatch(AndroidUiAction.OpenPost(originalId),
+                AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
+            assertEquals(originalId, state.postOriginalUrl())
+            assertFalse(state.postDetailEntries(emptyMap()).single().readOnlyPost)
         } finally {
             state.close()
             phone.close()

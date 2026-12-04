@@ -113,7 +113,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal enum class EntryOperation { Edit, Delete, React, Repost, QuoteRenote, Attachment, AttachmentPreview, Link, Media, Quote, OpenQuotedOriginal }
+internal enum class EntryOperation { Edit, Delete, React, Repost, QuoteRenote, Attachment, AttachmentPreview, Link, Media, Quote }
 
 internal data class TimelineItem(
     val id: String, val author: String, val body: String, val time: String,
@@ -158,7 +158,6 @@ internal data class TimelineItem(
     val createdAt: String = "",
     val edited: Boolean = false,
     val readOnlyPost: Boolean = false,
-    val quotedOriginalUrl: String? = null,
 )
 internal enum class EntryDelivery { Sending, AwaitingSync, Failed }
 internal enum class EntryOperationStatus { Sending, Offline, Denied, Failed }
@@ -227,6 +226,7 @@ internal sealed interface AndroidScreen {
     data class Post(
         val root: TimelineItem, val replies: List<TimelineItem>, val input: InputState,
         val loadFailed: Boolean = false, val online: Boolean = true, val loading: Boolean = false,
+        val originalAvailable: Boolean = false,
     ) : AndroidScreen
     data class ChannelSettings(val channel: String, val groups: List<SettingsGroup>, val id: String = channel) : AndroidScreen
     data class SettingsDetail(val title: String, val groups: List<SettingsGroup>) : AndroidScreen
@@ -289,6 +289,7 @@ internal sealed interface AndroidUiAction {
     data class OpenChannelSettings(val id: String) : AndroidUiAction
     data class OpenPost(val id: String) : AndroidUiAction
     data object RetryPost : AndroidUiAction
+    data object OpenPostOriginal : AndroidUiAction
     data object RetryProfile : AndroidUiAction
     data object RetryProfileViewport : AndroidUiAction
     data object RetryProfileAccount : AndroidUiAction
@@ -522,7 +523,10 @@ private fun RenderAndroidScreen(
                 }
             }
             is AndroidScreen.Post -> {
-                PageHeader("投稿", colors, onBack = back)
+                PageHeader("投稿", colors, onBack = back) {
+                    if (screen.originalAvailable) UiIconButton(UiIcon.External, "元の投稿を開く", colors.foreground,
+                        { dispatch(AndroidUiAction.OpenPostOriginal) })
+                }
                 if (screen.loadFailed && screen.online) FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors) {
                     dispatch(AndroidUiAction.RetryPost)
                 }
@@ -1555,15 +1559,14 @@ private fun Timeline(
         EntryActionSheet(
             entry = entry,
             colors = colors,
-            posts = posts,
             dismiss = { menuId = null },
             action = { operation, value ->
                 menuId = null
                 dispatch(AndroidUiAction.ActOnEntry(entry, operation, value))
             },
-            open = if (posts || allowThreads) ({
+            openThread = if (allowThreads) ({
                 menuId = null
-                dispatch(if (posts) AndroidUiAction.OpenPost(entry.id) else AndroidUiAction.OpenThread(entry.id))
+                dispatch(AndroidUiAction.OpenThread(entry.id))
             }) else null,
         )
     }

@@ -1084,7 +1084,7 @@ class AndroidSamplesTest {
         ui.onNodeWithText("開発").assertIsDisplayed()
         ui.runOnIdle { screen = AndroidScreen.Home(listOf(root.copy(canRepost = true))); dark = false }
         message.performTouchInput { longClick() }
-        ui.onNodeWithText("投稿を開く").assertIsDisplayed()
+        ui.onNodeWithText("投稿を開く").assertDoesNotExist()
         ui.onNodeWithText("リノート").assertIsDisplayed()
         capture("post-menu-light", withSheet = true)
         ui.runOnIdle { dark = true }
@@ -1096,7 +1096,7 @@ class AndroidSamplesTest {
         val originalId = "https://social.example/notes/42"
         val original = TimelineItem(originalId, "ゆい", "展示は土曜日の10時からです。", "12:05",
             postHeader = PostHeaderData("@yui", "12:05", PostAudience.Public, null, "social.example", remoteServer = true),
-            readOnlyPost = true, quotedOriginalUrl = originalId)
+            readOnlyPost = true)
         val source = TimelineItem("source", "はる", "週末の展示のお知らせです。", "12:10",
             canReact = true, canRepost = true,
             postHeader = PostHeaderData("@haru", "12:10", PostAudience.Public, null, null),
@@ -1104,15 +1104,13 @@ class AndroidSamplesTest {
                 handle = "@yui@social.example"))
         var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Home(listOf(source)))
         var dark by mutableStateOf(false)
-        val openedOriginals = mutableListOf<String>()
+        val actions = mutableListOf<AndroidUiAction>()
         ui.setContent {
             AndroidScreens(screen, dark, true, dispatch = { action ->
                 if (action == AndroidUiAction.ActOnEntry(source, EntryOperation.Quote)) {
-                    screen = AndroidScreen.Post(original, emptyList(), InputState(canSend = false))
+                    screen = AndroidScreen.Post(original, emptyList(), InputState(canSend = false), originalAvailable = true)
                 }
-                if (action is AndroidUiAction.ActOnEntry && action.operation == EntryOperation.OpenQuotedOriginal) {
-                    openedOriginals += action.item.id
-                }
+                actions += action
             }, language = "ja") { _, _ -> }
         }
         capture("activitypub-quote-card-light")
@@ -1126,11 +1124,13 @@ class AndroidSamplesTest {
         ui.runOnIdle { dark = true }
         capture("activitypub-quote-detail-dark")
         ui.runOnIdle { dark = false }
+        ui.onNodeWithContentDescription("元の投稿を開く").performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.OpenPostOriginal, actions.last()) }
         ui.onNodeWithContentDescription("その他の投稿操作").performClick()
-        ui.onNodeWithText("引用元を開く").assertIsDisplayed()
+        ui.onNodeWithText("本文をコピー").assertIsDisplayed()
+        ui.onNodeWithText("投稿を開く").assertDoesNotExist()
+        ui.onNodeWithText("引用元を開く").assertDoesNotExist()
         capture("activitypub-quote-detail-menu-light", withSheet = true)
-        ui.onNodeWithText("引用元を開く").performClick()
-        ui.runOnIdle { assertEquals(listOf(originalId), openedOriginals) }
     }
 
     @Test
