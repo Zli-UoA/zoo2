@@ -8,11 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -79,8 +76,8 @@ internal data class TimelineQuote(
     val avatar: String? = null,
     val postAuthor: zoo.Row? = null,
     val local: Boolean = false,
-    val remotePostAvailable: Boolean = false,
     val handle: String? = null,
+    val authorEmojis: Map<String, TimelineMedia> = emptyMap(),
 ) {
     val canOpen: Boolean get() = postId != null || !local
 }
@@ -168,7 +165,6 @@ internal fun TimelineQuoteCard(
     quote: TimelineQuote, colors: AndroidColors, open: () -> Unit, openMedia: (TimelineMedia) -> Unit,
     openProfile: (() -> Unit)? = null,
 ) {
-    var showOriginal by remember(quote.uri, quote.remotePostAvailable) { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
     Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(shape).background(colors.background)
         .border(1.dp, colors.inputBoundary, shape).padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -177,9 +173,7 @@ internal fun TimelineQuoteCard(
             return@Column
         }
         val quoteFrame = Modifier.heightIn(min = AndroidControlSize.target)
-        val quoteLink = quoteFrame.clickable(role = Role.Button) {
-            if (quote.remotePostAvailable) showOriginal = true else open()
-        }
+        val quoteLink = quoteFrame.clickable(role = Role.Button, onClick = open)
         Column(Modifier.fillMaxWidth().then(quoteLink), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val nameWidth = if (quote.handle == null) maxWidth else maxWidth * .46f
@@ -192,10 +186,9 @@ internal fun TimelineQuoteCard(
                         TimelineAvatar(quote.author, quote.avatar, colors, 20.dp)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(quote.author.ifBlank { android.net.Uri.parse(quote.uri).host ?: "投稿を開く" },
-                            Modifier.widthIn(max = nameWidth).alignByBaseline(), color = colors.foreground,
-                            fontSize = entryTextSize, fontWeight = AndroidWeights.entryAuthor,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        DisplayName(quote.author.ifBlank { android.net.Uri.parse(quote.uri).host ?: "投稿を開く" },
+                            quote.authorEmojis, Modifier.widthIn(max = nameWidth).alignByBaseline(),
+                            colors.foreground, entryTextSize, AndroidWeights.entryAuthor, maxLines = 1)
                         quote.handle?.let { handle ->
                             Text(handle, Modifier.alignByBaseline(), color = colors.secondary, fontSize = 12.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -206,31 +199,6 @@ internal fun TimelineQuoteCard(
             if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, mentionColors = colors, maxLines = 4)
         }
         TimelineMediaGroup(quote.media, colors, apub = true, open = openMedia)
-    }
-    if (showOriginal) {
-        AlertDialog(
-            onDismissRequest = { showOriginal = false },
-            title = { Text(quote.author.ifBlank { android.net.Uri.parse(quote.uri).host.orEmpty() }) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    android.net.Uri.parse(quote.uri).host?.let { Text(it) }
-                    EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, mentionColors = colors)
-                    TimelineMediaGroup(quote.media, colors, apub = true) { media ->
-                        showOriginal = false
-                        openMedia(media)
-                    }
-                }
-            },
-            confirmButton = {
-                DialogAction(androidLabel("common.close", "閉じる"), UiIcon.Close) { showOriginal = false }
-            },
-            dismissButton = {
-                DialogAction("投稿を開く", UiIcon.External) {
-                    showOriginal = false
-                    open()
-                }
-            },
-        )
     }
 }
 

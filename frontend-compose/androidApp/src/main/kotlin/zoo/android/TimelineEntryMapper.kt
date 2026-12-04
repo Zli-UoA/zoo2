@@ -29,15 +29,15 @@ internal class TimelineEntryMapper(
         val quoteUri = publicUrl(quoteRow.text("uri"))?.toString()
         val quote = quoteUri?.let { uri ->
             TimelineQuote(
-                uri, original.text("id").takeIf { it.isNotBlank() && !original.flag("remote") },
+                uri, original.text("id").takeIf { it.isNotBlank() },
                 original.text("display_name").ifBlank { original.text("user_name") },
                 original.text("content"), distinctTimelineMedia(original.array("media").rows().mapNotNull(::postMedia)),
                 displayEmoji(original, original, original.text("content"), isPost = true),
                 avatar = timelineAvatarUrl(base, original, users[original.text("user_id")]),
                 postAuthor = postAuthor(original),
+                authorEmojis = timelineActorEmojis(base, original.array("actor_emojis").rows()),
                 local = quoteRow.flag("local"),
                 handle = quoteHandle(original.text("user_name"), if (original.flag("remote")) original.text("user_id") else uri),
-                remotePostAvailable = original.flag("remote") && original.text("id").isNotBlank(),
             )
         }
         val body = data.text("content").let { content ->

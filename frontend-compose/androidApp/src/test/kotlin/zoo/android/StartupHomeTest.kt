@@ -61,6 +61,24 @@ class StartupHomeTest {
     }
 
     @Test
+    fun remoteQuoteKeepsItsPostIdAndUsesTheSameAuthorEmojiAsTheOriginal() {
+        val uri = "https://social.example/notes/original"
+        val imageId = "a".repeat(64)
+        val original = obj("id" to uri, "remote" to true, "visibility" to "public",
+            "display_name" to "ゆい :star:",
+            "actor_emojis" to JsonArray(listOf(obj("name" to ":star:", "image_id" to imageId))))
+        val quote = obj("uri" to uri, "post" to original)
+        val post = obj("id" to "repost", "visibility" to "public", "quote" to quote)
+        val mapper = TimelineEntryMapper("https://zoo.example", "user", { "" }, { "" })
+
+        val embedded = assertNotNull(mapper.entry(post, emptyMap()).quote)
+        assertEquals(uri, embedded.postId)
+        assertEquals("https://zoo.example/api/activitypub/emoji-images/$imageId", embedded.authorEmojis[":star:"]?.url)
+        assertEquals(mapper.entry(original, emptyMap()).postHeader?.authorEmojis, embedded.authorEmojis)
+        assertEquals(emptyMap(), embedded.emoji)
+    }
+
+    @Test
     fun publicChannelPostReusesTheSignedThumbnailWithoutMakingARequest() = runBlocking {
         val post = obj("id" to "post", "visibility" to "public", "channel_id" to "public-channel",
             "media" to JsonArray(listOf(obj("media_type" to "image/png", "url" to "/api/activitypub/media/picture", "description" to "入口の写真"))))

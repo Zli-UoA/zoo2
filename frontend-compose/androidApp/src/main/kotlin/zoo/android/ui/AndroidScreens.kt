@@ -157,6 +157,7 @@ internal data class TimelineItem(
     val authorId: String = "",
     val createdAt: String = "",
     val edited: Boolean = false,
+    val readOnlyPost: Boolean = false,
 )
 internal enum class EntryDelivery { Sending, AwaitingSync, Failed }
 internal enum class EntryOperationStatus { Sending, Offline, Denied, Failed }
@@ -287,6 +288,7 @@ internal sealed interface AndroidUiAction {
     data class OpenChannelSettings(val id: String) : AndroidUiAction
     data class OpenPost(val id: String) : AndroidUiAction
     data object RetryPost : AndroidUiAction
+    data object OpenPostOriginal : AndroidUiAction
     data object RetryProfile : AndroidUiAction
     data object RetryProfileViewport : AndroidUiAction
     data object RetryProfileAccount : AndroidUiAction
@@ -520,12 +522,16 @@ private fun RenderAndroidScreen(
                 }
             }
             is AndroidScreen.Post -> {
-                PageHeader("投稿", colors, onBack = back)
+                PageHeader("投稿", colors, onBack = back) {
+                    UiIconButton(UiIcon.External, "ブラウザーで投稿を開く", colors.foreground,
+                        { dispatch(AndroidUiAction.OpenPostOriginal) })
+                }
                 if (screen.loadFailed && screen.online) FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors) {
                     dispatch(AndroidUiAction.RetryPost)
                 }
                 ProgressStrip(screen.loading && screen.online && !screen.loadFailed, colors.accent)
-                TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch, posts = true, canResize = false)
+                TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
+                    posts = true, canResize = false, hideComposer = screen.root.readOnlyPost)
             }
             is AndroidScreen.EditEntry -> {
                 PageHeader("編集", colors, onBack = back)
@@ -1552,15 +1558,14 @@ private fun Timeline(
         EntryActionSheet(
             entry = entry,
             colors = colors,
-            posts = posts,
             dismiss = { menuId = null },
             action = { operation, value ->
                 menuId = null
                 dispatch(AndroidUiAction.ActOnEntry(entry, operation, value))
             },
-            open = if (posts || allowThreads) ({
+            openThread = if (allowThreads) ({
                 menuId = null
-                dispatch(if (posts) AndroidUiAction.OpenPost(entry.id) else AndroidUiAction.OpenThread(entry.id))
+                dispatch(AndroidUiAction.OpenThread(entry.id))
             }) else null,
         )
     }
@@ -1632,8 +1637,9 @@ private fun PostActions(
     Layout(
         modifier = Modifier.fillMaxWidth().height(AndroidControlSize.postToolbarHeight),
         content = {
-            UiIconButton(UiIcon.Reply, "返信", colors.secondary,
-                { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = entry.delivery == null && entry.postHeader?.audience != null,
+            val canReply = !entry.readOnlyPost && entry.delivery == null && entry.postHeader?.audience != null
+            UiIconButton(UiIcon.Reply, "返信", colors.secondary.copy(alpha = if (canReply) 1f else .38f),
+                { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = canReply,
                 iconSize = AndroidControlSize.postToolbarIcon)
             UiIconButton(UiIcon.Repost, if (entry.reposted) "リノートを取り消す" else "リノート",
                 if (entry.reposted) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),
