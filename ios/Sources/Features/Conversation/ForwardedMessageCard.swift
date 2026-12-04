@@ -4,11 +4,14 @@ struct ForwardedMessageCard: View {
     let sourceID: String
     let workspace: WorkspaceStore
     let isVisible: Bool
+    let canReadNotice: Bool
+    let onRead: () -> Void
     @State private var onScreen = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         let active = isVisible && onScreen && scenePhase == .active
+        let canRecord = canReadNotice && active && workspace.forwardedMessages.isResolved(sourceID)
         VStack(alignment: .leading, spacing: AppDesign.spacing) {
             switch workspace.forwardedMessages.state(for: sourceID) {
             case .loading:
@@ -33,6 +36,9 @@ struct ForwardedMessageCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(AppDesign.surface, in: RoundedRectangle(cornerRadius: 8))
         .onScrollVisibilityChange(threshold: 0.01) { onScreen = $0 }
+        .onGeometryChange(for: Bool.self) { geometry in
+            canRecord && isMessageContentVisible(size: geometry.size, viewport: geometry.bounds(of: .scrollView(axis: .vertical)))
+        } action: { if $0 { onRead() } }
         .task(id: active) {
             if active { await workspace.forwardedMessages.watch(sourceID) }
         }
@@ -62,7 +68,7 @@ private struct ForwardSourceView: View {
                         Text(date, format: .dateTime.month().day().hour().minute()).font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                Text(source.channelLabel + (message.parent_id == nil ? " への投稿" : " のスレッドへの投稿"))
+                Text(source.channelLabel(for: workspace.user.id) + (message.parent_id == nil ? " への投稿" : " のスレッドへの投稿"))
                     .font(.caption).foregroundStyle(AppDesign.link)
             }
         }

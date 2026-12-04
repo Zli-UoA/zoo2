@@ -119,6 +119,17 @@ final class PreviewChatClient: ChatClient {
             allMessages.append(Message(id: sourceID, user_id: colleague.id, channel_id: "55555555-5555-4555-8555-555555555555",
                                        content: "転送元の本文です。", created_at: "2026-11-17T09:00:00Z"))
         }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-multiple-forwards") {
+            let sources = (1...6).map { index in
+                Message(id: "77777777-7777-4777-8777-77777777777\(index)", user_id: colleague.id,
+                        channel_id: "55555555-5555-4555-8555-555555555555",
+                        content: Array(repeating: "転送元\(index)の本文です。", count: 4).joined(separator: "\n"),
+                        created_at: "2026-11-17T09:00:00Z")
+            }
+            allMessages[0].content = ""
+            allMessages[0].forwarded_message_ids = sources.map(\.id)
+            allMessages.append(contentsOf: sources)
+        }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-mfm-interactions") {
             let target = serverURL + "/channels/55555555-5555-4555-8555-555555555555"
             allMessages[0].content = "# 画像のぼかし\n$[blur :sakura:]\n# 画像リンク\n$[position.x=2 [:sakura:](\(target))]\n# ルビリンク\n$[ruby [漢字](\(target)) かんじ]"

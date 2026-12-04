@@ -5,10 +5,22 @@ struct ForwardSource: Decodable, Sendable {
     let message: Message
     let channelLabel: String
     let hasForwards: Bool
+    struct Participant: Decodable, Sendable {
+        let id: String
+        let user_name: String
+        let display_name: String
+    }
+    var dmParticipants: [Participant] = []
+
+    func channelLabel(for viewerID: String) -> String {
+        let names = dmParticipants.filter { $0.id != viewerID }
+            .map { $0.display_name.isEmpty ? $0.user_name : $0.display_name }.filter { !$0.isEmpty }
+        return names.isEmpty ? channelLabel : "DM（" + names.joined(separator: "、") + "）"
+    }
 }
 
 extension ForwardSource {
-    private enum CodingKeys: String, CodingKey { case channel_name, is_dm, has_forwards }
+    private enum CodingKeys: String, CodingKey { case channel_name, is_dm, has_forwards, dm_participants }
 
     init(from decoder: any Decoder) throws {
         var message = try Message(from: decoder)
@@ -16,8 +28,10 @@ extension ForwardSource {
         message.display_data = try MessageDisplayData(from: decoder)
         self.message = message
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        channelLabel = try values.decode(Bool.self, forKey: .is_dm)
-            ? "ダイレクトメッセージ" : "#" + values.decode(String.self, forKey: .channel_name)
+        if try values.decode(Bool.self, forKey: .is_dm) {
+            channelLabel = "ダイレクトメッセージ"
+            dmParticipants = try values.decodeIfPresent([Participant].self, forKey: .dm_participants) ?? []
+        } else { channelLabel = "#" + (try values.decode(String.self, forKey: .channel_name)) }
         hasForwards = try values.decode(Bool.self, forKey: .has_forwards)
     }
 }

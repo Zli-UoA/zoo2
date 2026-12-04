@@ -149,25 +149,33 @@ struct InboxTests {
         #expect(counts == [3, 0])
     }
 
-    @Test("本文なしの転送は、転送元の確認結果を表示してから通知を既読にできる")
-    func forwardedMessageHasReadableLabel() async throws {
+    @Test("別々に表示した転送元も、その投稿ですべて読めば通知を既読にできる")
+    func forwardedMessageHasReadableLabel() {
         let channel = Channel(id: "c", channel_name: "会話", is_private: true, is_dm: true)
         let store = ConversationStore(channel: channel, client: PreviewChatClient(), userID: "u")
         var message = Message(id: "m", user_id: "a", channel_id: "c", content: "", created_at: "")
         #expect(!store.hasReadableNotificationContent(message))
-        message.forwarded_message_ids = ["original"]
+        message.forwarded_message_ids = ["first", "next"]
         #expect(MessageLinks.emptyBodyLabel(message) == "メッセージを転送しました")
-        let forwards = ForwardedMessages { _ in ["original": .deleted] }
-        store.forwardedMessages = forwards
-        defer { forwards.close() }
-        #expect(!store.hasReadableNotificationContent(message))
-        let reader = Task { await forwards.watch("original") }
-        defer { reader.cancel() }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
-        while !forwards.isResolved("original"), .now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(store.hasReadableNotificationContent(message))
+        let ids = message.forwardSourceIDs(inEncryptedChannel: false)
+        #expect(!store.hasReadableNotificationContent(message, forwardIDs: ids, viewedForwards: ["first"]))
+        #expect(store.hasReadableNotificationContent(message, bodyVisible: false, forwardIDs: ids, viewedForwards: ["first", "next"]))
         message.epoch = ShapeInteger(1)
-        #expect(!store.hasReadableNotificationContent(message))
+        #expect(message.forwardSourceIDs(inEncryptedChannel: false).isEmpty)
+    }
+
+    @Test("暗号化に切り替えた会話の平文履歴から転送元を取得せず、転送だけの通知も既読にしない",
+          arguments: [("会話", true), ("edm:過去の会話", false)])
+    func oldForwardsInEncryptedConversation(name: String, encrypted: Bool) {
+        let channel = Channel(id: "c", channel_name: name, is_private: true, is_dm: true, encrypted: encrypted)
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let store = workspace.conversation(for: channel)
+        let row = Message(id: "m", user_id: "a", channel_id: "c", content: "", created_at: "", forwarded_message_ids: ["source"])
+        let ids = row.forwardSourceIDs(inEncryptedChannel: workspace.linkChannelEncrypted(channel))
+        #expect(ids.isEmpty)
+        #expect(!store.hasReadableNotificationContent(row, forwardIDs: ids, viewedForwards: ["source"]))
     }
 
     @Test("暗号化した投稿は本文か添付を表示できた時点で通知を既読にできる")

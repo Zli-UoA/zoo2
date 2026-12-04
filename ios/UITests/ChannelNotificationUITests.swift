@@ -10,6 +10,24 @@ final class ChannelNotificationUITests: XCTestCase {
         checkViewingMessageBadge(inThread: true)
     }
 
+    func testReadingForwardCardsAcrossScreensDecreasesBadge() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-workspace", "--uitesting-multiple-forwards"]
+        app.launch()
+        let tab = app.tabBars.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "通知")).firstMatch
+        expectBadge("2", on: tab)
+        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let list = app.scrollViews["message-list"]
+        XCTAssertTrue(list.waitForExistence(timeout: 5))
+        expectBadge("2", on: tab)
+        let upper = list.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.3))
+        let lower = list.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.7))
+        for _ in 0..<4 { upper.press(forDuration: 0.1, thenDragTo: lower, withVelocity: .slow, thenHoldForDuration: 0.1) }
+        for _ in 0..<4 { lower.press(forDuration: 0.1, thenDragTo: upper, withVelocity: .slow, thenHoldForDuration: 0.1) }
+        expectBadge("1", on: tab)
+    }
+
     private func checkViewingMessageBadge(inThread: Bool) {
         continueAfterFailure = false
         let app = XCUIApplication()

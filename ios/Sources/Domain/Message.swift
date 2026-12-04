@@ -28,8 +28,10 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
     var app_blocks: JSONValue? = nil
     var forwarded_message_ids: [String]? = nil
 
-    var forwardSourceIDs: [String] {
-        ciphertext == nil && epoch == nil ? forwarded_message_ids ?? [] : []
+    func forwardSourceIDs(inEncryptedChannel encrypted: @autoclosure () -> Bool) -> [String] {
+        guard let ids = forwarded_message_ids, !ids.isEmpty, deleted_at == nil,
+              !e2eeLegacy, ciphertext == nil, epoch == nil, !encrypted() else { return [] }
+        return ids
     }
 
     var date: Date? { ZooDate.parse(created_at) }

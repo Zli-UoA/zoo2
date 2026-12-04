@@ -722,12 +722,13 @@ final class ConversationStore {
         active && !blocked && channel.encrypted != true && messages.contains { $0.display_data == nil }
     }
 
-    func hasReadableNotificationContent(_ message: Message) -> Bool {
-        if !message.content.isEmpty || !attachments(for: message).isEmpty { return true }
-        if !message.forwardSourceIDs.isEmpty {
-            return message.forwardSourceIDs.allSatisfy { forwardedMessages?.isResolved($0) == true }
+    func hasReadableNotificationContent(_ message: Message, bodyVisible: Bool = true,
+                                        forwardIDs: [String] = [], viewedForwards: Set<String> = []) -> Bool {
+        if !message.content.isEmpty || !attachments(for: message).isEmpty { return bodyVisible }
+        if message.forwarded_message_ids?.isEmpty == false {
+            return !forwardIDs.isEmpty && forwardIDs.allSatisfy(viewedForwards.contains)
         }
-        return MessageLinks.emptyBodyLabel(message) != nil
+        return bodyVisible && MessageLinks.emptyBodyLabel(message) != nil
     }
 
     func attachments(for message: Message) -> [MessageAttachment] {

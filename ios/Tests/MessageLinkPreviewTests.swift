@@ -654,16 +654,19 @@ struct MessageLinkPreviewTests {
         #expect(requests.withLock { $0 } == 2)
     }
 
-    @Test("32桁のIDを元の表記で保ち、不正な投稿指定をチャンネルリンクにしない")
-    func compactIDs() throws {
+    @Test("異なる表記のUUIDをそのまま移動先に渡し、不正な投稿指定を拒む", arguments: [
+        "22222222222242228222222222222222", "urn:uuid:22222222-2222-4222-8222-222222222222",
+        "{22222222-2222-4222-8222-222222222222}", "URN:UUID:22222222-2222-4222-8222-222222222222"
+    ])
+    func compactIDs(message: String) throws {
         let channel = "11111111-1111-4111-8111-111111111111"
-        let message = "22222222222242228222222222222222"
         let thread = "33333333333343338333333333333333"
         let url = try #require(MessageLink.url(serverURL: "https://zoo.test", channelID: channel, messageID: message, threadID: thread))
         #expect(MessageLink.target(url, serverURL: "https://zoo.test") == MessageLink.Target(channelID: channel, messageID: message, threadID: thread))
         let malformed = URL(string: "https://zoo.test/channels/\(channel)?message=invalid")!
         #expect(MessageLink.target(malformed, serverURL: "https://zoo.test")?.invalid == true)
         #expect(MessageLinks.validID(String(repeating: "g", count: 32)) == false)
+        #expect(!MessageLinks.validID("urn:uuid:22222222-2222-4222-8222-22222222222/"))
     }
 
     @Test("カードを優先して取得を3件に制限し、表示名付きの残りのリンクを取得しない")

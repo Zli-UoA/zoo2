@@ -12,17 +12,20 @@ struct ForwardedMessageTests {
             #expect(request.url?.path == "/api/messages/forwards/resolve")
             #expect(request.httpMethod == "POST")
             let body = try JSONDecoder().decode([String: [String]].self, from: StubProtocol.body(request))
-            #expect(body["ids"] == ["a", "b", "c"])
+            #expect(body["ids"] == ["a", "b", "c", "d"])
             return (200, [:], Data(#"""
                 {"data":{"items":{
                   "a":{"status":"ok","id":"a","user_id":"u","channel_id":"c","channel_name":"開発","is_dm":false,
                        "content":"元投稿の本文","parent_id":"親","created_at":"2026-11-30 09:00:00","has_forwards":true,
                        "author":{"id":"u","display_name":"さくら","user_name":"sakura","is_bot":false},
                        "attachments":[{"id":"f","file_name":"資料.pdf","content_type":"application/pdf"}]},
-                  "b":{"status":"deleted"},"c":{"status":"unavailable"}}},"txid":null}
+                  "b":{"status":"deleted"},"c":{"status":"unavailable"},
+                  "d":{"status":"ok","id":"d","user_id":"u","channel_id":"dm","is_dm":true,"content":"",
+                       "created_at":"2026-11-30 09:00:00","has_forwards":false,"dm_participants":[
+                         {"id":"u","display_name":"自分","user_name":"me"},{"id":"v","display_name":"","user_name":"sakura"}]}}},"txid":null}
                 """#.utf8))
         }
-        let results = try await harness.client.resolveForwards(["a", "b", "c"])
+        let results = try await harness.client.resolveForwards(["a", "b", "c", "d"])
         guard case .message(let source) = results["a"], case .deleted = results["b"], case .unavailable = results["c"]
         else { Issue.record("転送元の状態が応答と一致しません。"); return }
         #expect(source.message.content == "元投稿の本文")
@@ -31,6 +34,8 @@ struct ForwardedMessageTests {
         #expect(source.message.display_data?.attachments.first?.file_name == "資料.pdf")
         #expect(source.channelLabel == "#開発")
         #expect(source.hasForwards)
+        guard case .message(let dm) = results["d"] else { Issue.record("DMの転送元がありません。"); return }
+        #expect(dm.channelLabel(for: "u") == "DM（sakura）")
     }
 
     @Test("同じ転送元を共有し、異なる転送元は100件ずつ取得する")
