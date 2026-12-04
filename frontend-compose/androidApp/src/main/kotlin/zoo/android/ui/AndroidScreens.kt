@@ -157,6 +157,8 @@ internal data class TimelineItem(
     val authorId: String = "",
     val createdAt: String = "",
     val edited: Boolean = false,
+    val readOnlyPost: Boolean = false,
+    val quotedOriginalUrl: String? = null,
 )
 internal enum class EntryDelivery { Sending, AwaitingSync, Failed }
 internal enum class EntryOperationStatus { Sending, Offline, Denied, Failed }
@@ -525,7 +527,8 @@ private fun RenderAndroidScreen(
                     dispatch(AndroidUiAction.RetryPost)
                 }
                 ProgressStrip(screen.loading && screen.online && !screen.loadFailed, colors.accent)
-                TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch, posts = true, canResize = false)
+                TimelineWithInput(listOf(screen.root) + screen.replies, screen.input, colors, dispatch,
+                    posts = true, canResize = false, hideComposer = screen.root.readOnlyPost)
             }
             is AndroidScreen.EditEntry -> {
                 PageHeader("編集", colors, onBack = back)
@@ -1632,8 +1635,9 @@ private fun PostActions(
     Layout(
         modifier = Modifier.fillMaxWidth().height(AndroidControlSize.postToolbarHeight),
         content = {
-            UiIconButton(UiIcon.Reply, "返信", colors.secondary,
-                { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = entry.delivery == null && entry.postHeader?.audience != null,
+            val canReply = !entry.readOnlyPost && entry.delivery == null && entry.postHeader?.audience != null
+            UiIconButton(UiIcon.Reply, "返信", colors.secondary.copy(alpha = if (canReply) 1f else .38f),
+                { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = canReply,
                 iconSize = AndroidControlSize.postToolbarIcon)
             UiIconButton(UiIcon.Repost, if (entry.reposted) "リノートを取り消す" else "リノート",
                 if (entry.reposted) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),

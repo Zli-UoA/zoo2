@@ -36,6 +36,11 @@ internal fun EntryActionSheet(
                     click = open,
                 )
             }
+            entry.quotedOriginalUrl?.let { url ->
+                SheetAction(UiIcon.External, androidLabel("home.openQuotedPost", "引用元を開く"), colors) {
+                    action(EntryOperation.Link, url)
+                }
+            }
             if (entry.editable) {
                 SheetAction(UiIcon.Format, "編集", colors) { action(EntryOperation.Edit, "") }
                 SheetAction(UiIcon.Delete, "削除", colors) { action(EntryOperation.Delete, "") }

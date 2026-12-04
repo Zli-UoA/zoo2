@@ -268,6 +268,7 @@ internal class ConnectedScreenState(
         private set
     private var postDetailRevision by mutableIntStateOf(-1)
     private var openedQuoteSourceId: String? = null
+    private var quoteDetailReadOnly by mutableStateOf(false)
     val postPending: Boolean get() = postDetailRevision != postRevision
     var postReloadRequest by mutableIntStateOf(0)
         private set
@@ -398,6 +399,16 @@ internal class ConnectedScreenState(
         return withLinkCard(entry)
     }
 
+    fun postDetailEntries(users: Map<String, Row>): List<TimelineItem> = postDetail.map { row ->
+        val item = entry(row, users)
+        val originalUrl = item.id.takeIf {
+            openedQuoteSourceId != null && it == openedPostId && item.postHeader?.remoteServer == true
+        }?.let { publicUrl(it)?.toString() }
+        val detail = item.copy(quotedOriginalUrl = originalUrl)
+        if (quoteDetailReadOnly) detail.copy(canReact = false, canRepost = false, canQuoteRenote = false, readOnlyPost = true)
+        else detail
+    }
+
     private val operationStates = mutableStateMapOf<Pair<String, EntryOperation>, EntryOperationStatus>()
 
     fun operationStatus(action: AndroidUiAction.ActOnEntry) = operationStates[action.item.id to action.operation]
@@ -503,6 +514,9 @@ internal class ConnectedScreenState(
     }
 
     private fun runEntryAction(action: AndroidUiAction.ActOnEntry, post: Boolean, encrypted: Boolean) {
+        if (overlay == "post" && quoteDetailReadOnly && action.item.id == openedPostId &&
+            action.operation in setOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.QuoteRenote)
+        ) return
         val id = action.item.id.encodeURLParameter()
         val path = if (post) "/api/home/$id" else "/api/messages/$id"
         when (action.operation) {
@@ -647,6 +661,7 @@ internal class ConnectedScreenState(
             if (isCurrent()) {
                 if (quoted == null) closeUnavailablePost(id, failure.status)
                 else {
+                    quoteDetailReadOnly = true
                     postDetail = listOf(obj("post" to quoted))
                     postDetailRevision = revision
                 }
@@ -657,6 +672,7 @@ internal class ConnectedScreenState(
             if (detail.isEmpty()) {
                 closeUnavailablePost(id)
             } else {
+                quoteDetailReadOnly = false
                 postDetail = detail
                 app.cacheHomeDetail("post:$id", detail)
                 postDetailRevision = revision
@@ -1215,7 +1231,9 @@ internal class ConnectedScreenState(
             AndroidUiAction.RetryTimeline -> if (home.olderError) home.older()
                 else home.refresh(retain = home.posts.isNotEmpty())
             is AndroidUiAction.OpenProfile -> openProfile(action.author)
-            is AndroidUiAction.ReplyToPost -> openPost(action.id, focusReply = true)
+            is AndroidUiAction.ReplyToPost -> if (!quoteDetailReadOnly || action.id != openedPostId) {
+                openPost(action.id, focusReply = true)
+            }
             is AndroidUiAction.Search -> query = action.query
             is AndroidUiAction.SearchMessages -> searchText = action.text
             AndroidUiAction.SubmitSearch -> {
@@ -1724,6 +1742,7 @@ internal class ConnectedScreenState(
     }
 
     fun replyOptions(id: String): HomeReplyOptions? {
+        if (quoteDetailReadOnly && id == openedPostId) return null
         val saved = savedPostSettings ?: return null
         val parent = postDetail.asSequence().map { it.nested("post").ifEmpty { it } }
             .firstOrNull { it.text("id") == id } ?: return null
@@ -1758,6 +1777,7 @@ internal class ConnectedScreenState(
                 openedPostId = previous.id
                 openedQuoteSourceId = previous.quoteSourceId
                 postDetail = app.cachedHomeDetail("post:${previous.id}")
+                quoteDetailReadOnly = previous.quoteSourceId != null && postDetail.isEmpty()
                 postDetailRevision = -1
                 replyDraft = previous.draft
                 replySelection = previous.selection
@@ -1793,6 +1813,7 @@ internal class ConnectedScreenState(
         openedQuoteSourceId = quoteSourceId
         val cached = app.cachedHomeDetail("post:$id")
         val cachedRoot = cached.firstOrNull { it.nested("post").ifEmpty { it }.text("id") == id }
+        quoteDetailReadOnly = quoteSourceId != null && cachedRoot == null
         postDetail = if (known == null) cached else {
             val root = cachedRoot?.let { row -> JsonObject(row.nested("post").ifEmpty { row } + known) } ?: known
             listOf(if (quoteSourceId != null) obj("post" to root) else root) + cached.filterNot { it === cachedRoot }
@@ -1810,6 +1831,7 @@ internal class ConnectedScreenState(
     private fun clearPost() {
         openedPostId = null
         openedQuoteSourceId = null
+        quoteDetailReadOnly = false
         postLoadFailed = false
         replyLastSend = null
         postDetail = emptyList()

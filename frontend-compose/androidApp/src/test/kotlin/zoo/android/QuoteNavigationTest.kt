@@ -11,6 +11,9 @@ import io.ktor.http.headersOf
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -33,19 +36,21 @@ class QuoteNavigationTest {
     @Test
     fun quoteOnlyOriginalStaysOpenWhenTheSourceStillGrantsAccess() = runTest {
         val originalId = "https://social.example/notes/original"
-        val original = obj("id" to originalId, "remote" to true, "content" to "Original")
+        val original = obj("id" to originalId, "remote" to true, "visibility" to "public", "content" to "Original")
         val source = obj("id" to "source", "visibility" to "public",
             "quote" to obj("uri" to originalId, "post" to original))
         val requests = mutableListOf<String>()
+        var threadAvailable = false
         val http = HttpClient(MockEngine { request ->
             val path = request.url.encodedPath
             val headers = headersOf(HttpHeaders.ContentType, "application/json")
             // The phone host loads its configuration independently of post navigation.
-            if (path == "/api/sip/lines") return@MockEngine respond("[]", headers = headers)
+            if (path == "/api/sip/lines") return@MockEngine respond("""{"enabled":false,"lines":[]}""", headers = headers)
             requests += path
             when (path) {
                 "/api/home/${originalId.encodeURLParameter()}/thread" ->
-                    respond("{}", HttpStatusCode.NotFound, headers)
+                    if (threadAvailable) respond("[${original}]", headers = headers)
+                    else respond("{}", HttpStatusCode.NotFound, headers)
                 "/api/home/source" -> respond(source.toString(), headers = headers)
                 else -> error("Unexpected request: $path")
             }
@@ -61,6 +66,7 @@ class QuoteNavigationTest {
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
         try {
+            state.restorePostSettings()
             val entry = TimelineEntryMapper(config.apiBaseUrl, "me", { "" }, { "" }).entry(source, emptyMap())
             state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote),
                 AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
@@ -72,7 +78,27 @@ class QuoteNavigationTest {
             assertEquals("post", state.overlay)
             assertEquals("Original", state.postDetail.single().nested("post").text("content"))
             assertFalse(state.postPending)
+            val preview = state.postDetailEntries(emptyMap()).single()
+            assertTrue(preview.readOnlyPost)
+            assertEquals(originalId, preview.quotedOriginalUrl)
+            assertFalse(preview.canReact)
+            assertFalse(preview.canRepost)
+            assertFalse(preview.canQuoteRenote)
+            assertNull(state.replyOptions(originalId))
             assertEquals(listOf("/api/home/${originalId.encodeURLParameter()}/thread", "/api/home/source"), requests)
+
+            threadAvailable = true
+            state.closePost()
+            state.dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Quote),
+                AndroidScreen.Home(listOf(entry)), null, emptyList(), null, null) {}
+            state.reloadActivePost()
+            val fullPost = state.postDetailEntries(emptyMap()).single()
+            assertFalse(fullPost.readOnlyPost)
+            assertEquals(originalId, fullPost.quotedOriginalUrl)
+            assertTrue(fullPost.canReact)
+            assertTrue(fullPost.canRepost)
+            assertTrue(fullPost.canQuoteRenote)
+            assertNotNull(state.replyOptions(originalId))
         } finally {
             state.close()
             phone.close()

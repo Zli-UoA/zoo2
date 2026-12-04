@@ -1092,6 +1092,48 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun tappingQuoteShowsReadOnlyPostDetails() {
+        val originalId = "https://social.example/notes/42"
+        val original = TimelineItem(originalId, "ゆい", "展示は土曜日の10時からです。", "12:05",
+            postHeader = PostHeaderData("@yui", "12:05", PostAudience.Public, null, "social.example", remoteServer = true),
+            readOnlyPost = true, quotedOriginalUrl = originalId)
+        val source = TimelineItem("source", "はる", "週末の展示のお知らせです。", "12:10",
+            canReact = true, canRepost = true,
+            postHeader = PostHeaderData("@haru", "12:10", PostAudience.Public, null, null),
+            quote = TimelineQuote(originalId, original.id, original.author, original.body, emptyList(),
+                handle = "@yui@social.example"))
+        var screen by mutableStateOf<AndroidScreen>(AndroidScreen.Home(listOf(source)))
+        var dark by mutableStateOf(false)
+        val openedLinks = mutableListOf<String>()
+        ui.setContent {
+            AndroidScreens(screen, dark, true, dispatch = { action ->
+                if (action == AndroidUiAction.ActOnEntry(source, EntryOperation.Quote)) {
+                    screen = AndroidScreen.Post(original, emptyList(), InputState(canSend = false))
+                }
+                if (action is AndroidUiAction.ActOnEntry && action.operation == EntryOperation.Link) {
+                    openedLinks += action.value
+                }
+            }, language = "ja") { _, _ -> }
+        }
+        capture("activitypub-quote-card-light")
+        ui.onNodeWithText(original.body, useUnmergedTree = true).performTouchInput { click() }
+        ui.onNodeWithText("投稿").assertIsDisplayed()
+        ui.onNodeWithText(original.body, useUnmergedTree = true).assertIsDisplayed()
+        listOf("返信", "リノート", "リアクションを追加").forEach {
+            ui.onNodeWithContentDescription(it).assertIsNotEnabled()
+        }
+        capture("activitypub-quote-detail-light")
+        ui.runOnIdle { dark = true }
+        capture("activitypub-quote-detail-dark")
+        ui.runOnIdle { dark = false }
+        ui.onNodeWithContentDescription("その他の投稿操作").performClick()
+        ui.onNodeWithText("引用元を開く").assertIsDisplayed()
+        capture("activitypub-quote-detail-menu-light", withSheet = true)
+        ui.onNodeWithText("引用元を開く").performClick()
+        ui.runOnIdle { assertEquals(listOf(originalId), openedLinks) }
+    }
+
+    @Test
     fun homeTabsAndAuthorAvatarsDispatchTheirOwnActions() {
         val author = zoo.obj("id" to "haru")
         val quotedAuthor = zoo.obj("id" to "https://social.example/users/yui")
