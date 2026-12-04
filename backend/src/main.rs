@@ -34,6 +34,12 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!(config = ?sfu, "Call SFU enabled");
     }
 
+    if let Some(turn) =
+        backend::call_turn::CallTurnConfig::from_env().map_err(|e| anyhow::anyhow!(e))?
+    {
+        tracing::info!(config = ?turn, "Call TURN enabled");
+    }
+
     // データベース接続初期化 (Toasty ORM)
     let db = init_db(&config.database_url).await?;
 

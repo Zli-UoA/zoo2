@@ -54,6 +54,43 @@
 - `call_invite_end` の TTL は 60 秒。Service Worker は、同じ `tag` の通知を閉じる。
 - Shape の where: `(invitee_id = $me OR inviter_id = $me) AND status = 'pending'` に加え、いま見られるチャンネルに限る。クライアントの where は使わない。
 
+## STUN と TURN
+
+P2P の通話は、端末どうしが直接つながる必要があります。直接つながるかどうかは網によって決まるため、ICE サーバーを 2 種類使います。
+
+- **STUN**：端末に「外から見た自分の IP とポート」を教えるだけで、音声は通しません。既定は Cloudflare の STUN（`stun:stun.cloudflare.com:3478`。無料）です。
+- **TURN**：直接つながらないとき、音声を中継します。対称 NAT（キャリアの CGNAT など）や、UDP を止める網（会社や学校の Wi-Fi など）でも、TCP や TLS の 443 番でつながります。直接つながる人は、今までどおり直接つながります（WebRTC が自動で選びます）。
+
+TURN には Cloudflare Realtime TURN を使います（k8s にグローバル IP がないため、coturn は立てません）。
+
+| 環境変数 | 必須 | 内容 | 本番の置き場所（zoo2-infra） |
+| --- | --- | --- | --- |
+| `WEBRTC_ICE_SERVERS_JSON` | 任意 | ICE サーバーの一覧（JSON）。未設定なら Cloudflare の STUN だけ | backend の env |
+| `CF_TURN_KEY_ID` | 任意 | Cloudflare の TURN キーの ID | Secret `zoo2-cf-turn` のキー `CF_TURN_KEY_ID` |
+| `CF_TURN_API_TOKEN` | 任意 | TURN キーの API トークン | Secret `zoo2-cf-turn` のキー `CF_TURN_API_TOKEN` |
+
+- `CF_TURN_KEY_ID` と `CF_TURN_API_TOKEN` が 2 つとも未設定（空文字を含む）なら、TURN は無効です。片方だけ設定されていると、起動時にエラーにします。Compose（`infra/compose.stack.yaml`）でも、同じ名前の変数を backend に渡します。
+
+### 配る一覧
+
+- **mesh の入室（`room_state` の `ice_servers`）**：`WEBRTC_ICE_SERVERS_JSON` の一覧をそのまま残し、TURN が有効で認証情報があれば、Cloudflare の STUN と TURN を後ろに足します。設定にすでにある URL は重ねません。TURN が無効なときや、認証情報がないときは、設定の一覧だけです。
+- **`GET /api/channels/{id}/call`**：`WEBRTC_ICE_SERVERS_JSON` の一覧をそのまま返し、Cloudflare で発行した認証情報は足しません（入室していなくても読めるため）。設定の一覧に認証付きの TURN（SIP 用など）を入れていれば、その `username` と `credential` は、通話の状態を読める人なら入室前でも受け取れます。
+- **SIP**：`WEBRTC_ICE_SERVERS_JSON` の一覧（既定の `SIP_MEDIA_MODE=relay` で要る、設定済みの TURN を含む）だけを使い、Cloudflare で発行した認証情報は足しません（docs/sip.md）。
+
+### 認証情報の作り方
+
+- backend は、Cloudflare の `generate-ice-servers` で期限 24 時間の認証情報を作り、プロセスのメモリーに置いて使い回します（入室のたびに Cloudflare を呼ばないため）。
+- 残りが 12 時間未満のものは配りません。期限が切れると、使っている中継は切れるためです（Cloudflare の仕様）。配れる 12 時間の半分（作ってから 6 時間）を過ぎたら、手持ちを配りながら裏で作り直します。
+- 作り直しは、別のタスクで同時に 1 つだけ進めます。同時に入室した人は、その結果を共有します。
+- **時間がかかるとき**：配れる手持ちがないときは、入室の処理は作り直しの終わりを 1.5 秒まで待ちます。間に合わなければ、TURN なしで入室を続けます。作り直しは取り消されずに裏で続き、終われば次の入室から TURN を配ります。
+- **失敗したとき**（Cloudflare がエラーを返す、応答が壊れているなど）：警告のログを出し、その後 30 秒は作り直しを試しません。配れる手持ち（残り 12 時間以上）があれば、それを配り続けます。なければ、設定の ICE 一覧だけで入室を続けます。
+- 応答のうち、ブラウザが塞ぐポート 53 の URL と、`username` と `credential` がそろっていない TURN の URL は除きます。TURN が 1 つも残らなければ、失敗として扱います。
+- 結果はメトリクス `zoo_call_turn_credentials_total{result="ok|error|timeout"}` に出ます。
+
+### 費用
+
+中継した分の転送量（Cloudflare から端末へ）に $0.05/GB かかります。月 1,000 GB までは無料です。STUN は無料です。認証情報は在室した人なら取り出せるので、Cloudflare の請求のアラートを設定しておきます。
+
 ## クライアントごとの範囲
 
 - Web（React）: 着信ダイアログ・呼び出し音・招待の UI・Web Push の応答/拒否ボタン（下の「Web の動き」）。バックエンドの PR で、通知一覧の「不在着信」のカードと、Service Worker の `call_invite_end`（出ている通知を閉じる）を先に入れてある。

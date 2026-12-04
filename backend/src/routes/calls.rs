@@ -1212,6 +1212,61 @@ pub(crate) async fn authorize_call_access_on(
     Ok(channel)
 }
 
+/// `WEBRTC_ICE_SERVERS_JSON`（既定は Cloudflare の STUN）。SIP もこの値を使う。
+fn configured_ice_servers(config: &crate::config::Config) -> serde_json::Value {
+    serde_json::from_str(&config.webrtc_ice_servers_json)
+        .unwrap_or_else(|_| serde_json::json!([{"urls": [crate::config::DEFAULT_STUN_URL]}]))
+}
+
+/// 入室した人に配る ICE サーバー。`WEBRTC_ICE_SERVERS_JSON` の一覧に、TURN（Cloudflare）が使えれば
+/// その STUN と TURN を足す（docs/calls.md の「STUN と TURN」）。設定にある URL は重ねない。
+async fn room_ice_servers(state: &AppState) -> serde_json::Value {
+    let configured = configured_ice_servers(&state.config);
+    let Some(turn) = &state.call_turn else {
+        return configured;
+    };
+    let Some(serde_json::Value::Array(extra)) = turn.ice_servers().await else {
+        return configured;
+    };
+    merge_ice_servers(configured, extra)
+}
+
+/// `base` を残し、`extra` のうち `base` にない URL だけを足す。URL が残らない項目は捨てる。
+fn merge_ice_servers(base: serde_json::Value, extra: Vec<serde_json::Value>) -> serde_json::Value {
+    let mut list = match base {
+        serde_json::Value::Array(list) => list,
+        other => vec![other],
+    };
+    let mut seen: std::collections::HashSet<String> = list
+        .iter()
+        .flat_map(|server| match &server["urls"] {
+            serde_json::Value::String(u) => vec![u.clone()],
+            serde_json::Value::Array(urls) => urls
+                .iter()
+                .filter_map(|u| u.as_str().map(str::to_string))
+                .collect(),
+            _ => vec![],
+        })
+        .collect();
+    for mut server in extra {
+        let Some(urls) = server["urls"].as_array() else {
+            continue;
+        };
+        let urls: Vec<serde_json::Value> = urls
+            .iter()
+            .filter_map(|u| u.as_str())
+            .filter(|u| seen.insert(u.to_string()))
+            .map(|u| serde_json::Value::String(u.to_string()))
+            .collect();
+        if urls.is_empty() {
+            continue;
+        }
+        server["urls"] = serde_json::Value::Array(urls);
+        list.push(server);
+    }
+    serde_json::Value::Array(list)
+}
+
 async fn get_call_status(
     State(state): State<AppState>,
     user: AuthUser,
@@ -1220,9 +1275,8 @@ async fn get_call_status(
     let mut db = state.db.clone();
     authorize_call_access(&mut db, &channel_id, &user).await?;
 
-    let ice_servers: serde_json::Value =
-        serde_json::from_str(&state.config.webrtc_ice_servers_json)
-            .unwrap_or_else(|_| serde_json::json!([{"urls": ["stun:stun.l.google.com:19302"]}]));
+    // TURN の認証情報は、入室した人にだけ `room_state` で配る（docs/calls.md）。ここは STUN だけ。
+    let ice_servers = configured_ice_servers(&state.config);
 
     let rows = toasty::sql::query(
         "SELECT json_build_object(
@@ -1663,9 +1717,7 @@ async fn call_stream(
         }
     }
 
-    let ice_servers: serde_json::Value =
-        serde_json::from_str(&state.config.webrtc_ice_servers_json)
-            .unwrap_or_else(|_| serde_json::json!([{"urls": ["stun:stun.l.google.com:19302"]}]));
+    let ice_servers = room_ice_servers(&state).await;
 
     // 8. 新規参加者自身への初期 RoomState イベント送信
     let room_state_event = CallServerEvent::RoomState {
@@ -2262,6 +2314,34 @@ async fn maybe_switch_to_sfu(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn merge_ice_servers_keeps_configured_and_drops_duplicate_urls() {
+        let base = serde_json::json!([
+            {"urls": "stun:stun.cloudflare.com:3478"},
+            {"urls": ["turn:turn.internal:3478"], "username": "a", "credential": "b"}
+        ]);
+        let extra = vec![
+            serde_json::json!({"urls": ["stun:stun.cloudflare.com:3478"]}),
+            serde_json::json!({
+                "urls": ["turn:turn.cloudflare.com:3478?transport=udp"],
+                "username": "u",
+                "credential": "c"
+            }),
+        ];
+        assert_eq!(
+            merge_ice_servers(base, extra),
+            serde_json::json!([
+                {"urls": "stun:stun.cloudflare.com:3478"},
+                {"urls": ["turn:turn.internal:3478"], "username": "a", "credential": "b"},
+                {
+                    "urls": ["turn:turn.cloudflare.com:3478?transport=udp"],
+                    "username": "u",
+                    "credential": "c"
+                }
+            ])
+        );
+    }
 
     #[tokio::test]
     async fn mode_change_reports_the_new_capacity_to_existing_sessions() {
