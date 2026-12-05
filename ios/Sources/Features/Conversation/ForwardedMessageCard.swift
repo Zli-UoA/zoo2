@@ -74,7 +74,9 @@ private struct ForwardSourceView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("forward-source-" + message.id)
-        if MessageLinks.hidesBody(message) {
+        if case .cards(let cards) = MessageLinks.bodySource(message) {
+            MessageCardsView(cards: cards, messageID: message.id)
+        } else if MessageLinks.hidesBody(message) {
             Text("アプリのメッセージ")
         } else if !message.content.isEmpty {
             MessageContentView(message: message, workspace: workspace, renderState: renderState,

@@ -21,6 +21,14 @@ enum MessageLinks {
         return url
     }
 
+    /// カードやリンクボタンなど、アプリが渡す URL。https だけを通し、認証情報つきの URL は通さない（Web の `safeHref`・`safeUrl`）。
+    /// リンクの本文の検証（`safeURL`）は http も通すので、使い分ける。
+    static func httpsURL(_ raw: String?) -> URL? {
+        guard let raw, raw.utf16.count <= 4096, let url = URL(string: raw), url.scheme?.lowercased() == "https",
+              url.host?.isEmpty == false, url.user == nil, url.password == nil else { return nil }
+        return url
+    }
+
     static func urls(in document: MfmDocument, previewsOnly: Bool = true) -> [URL] {
         var found: [URL] = []
         var seen = Set<URL>()
@@ -70,50 +78,49 @@ enum MessageLinks {
         let count = message.display_data?.attachments.count ?? 0
         return count > 0 ? "添付ファイル \(count)件" : ""
     }
-    private static func decoded(_ value: JSONValue?) -> JSONValue? {
-        if case .string(let raw) = value { return try? JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8)) }
-        return value
+    /// 本文（`content`）の代わりに、何を描くか。Web の `messageBodySource` と同じ判定で、本文・カード・部品を決める。
+    /// - `hidden`: 部品か `app_blocks` のカードを、本文の代わりに描く。`content` は出さない。
+    /// - `cards`: 連携カード（`card`）を描く。`content` は出さない。
+    /// - `text`: `content` を本文として描く。
+    enum BodySource: Equatable {
+        case hidden
+        case cards([MessageCardData])
+        case text
     }
 
-    private static func validCard(_ value: JSONValue?) -> Bool {
-        guard case .object(let card) = value, case .string(let title) = card["title"],
-              !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, title.utf16.count <= 2000 else { return false }
-        for key in ["description", "url", "source", "context", "author", "badge"] {
-            if let value = card[key], case .string = value { continue }
-            if card[key] != nil { return false }
-        }
-        if let raw = card["fields"] {
-            guard case .array(let fields) = raw, fields.count <= 10 else { return false }
-            for raw in fields {
-                guard case .object(let field) = raw, case .string(let title) = field["title"], title.utf16.count <= 100,
-                      case .string(let value) = field["value"], value.utf16.count <= 4000 else { return false }
-                if let url = field["url"], case .string = url { } else if field["url"] != nil { return false }
-                for key in ["short", "code"] {
-                    if let flag = field[key], case .bool = flag { continue }
-                    if field[key] != nil { return false }
-                }
-            }
-        }
-        return true
+    /// 暗号化チャンネルの行（暗号文か `epoch` がある行）のカードと部品は、暗号文で確かめられないので、本文の代わりにしない。
+    static func isEncryptedRow(_ message: Message) -> Bool {
+        message.ciphertext != nil || message.epoch != nil
+    }
+
+    static func bodySource(_ message: Message) -> BodySource {
+        guard !isEncryptedRow(message) else { return .text }
+        // 読めない部品（`{}` など）は、ないものとして旧形式の表示に戻す。
+        // 本文を隠すフラグは、部品を描く変更で有効にする（描く前に隠すと、何も出ない）。
+        if componentFlags(message.components) != nil { return .text }
+        if MessageCards.hasCardBlocks(message.app_blocks) { return .hidden }
+        if let cards = MessageCards.parse(message.card.map(JSONValue.string)) { return .cards(cards) }
+        return .text
+    }
+
+    /// 本文のビュー（`content`、空なら代わりの文言）を出すか。本文が空で、添付・転送・アプリの表示・注意書きのどれかがあるときは出さない。
+    static func showsTextBody(_ message: Message, source: BodySource, hasAttachments: Bool, hasAppContent: Bool) -> Bool {
+        guard source == .text else { return false }
+        return !message.content.isEmpty || !(hasAttachments || hasAppContent || message.forwarded_message_ids?.isEmpty == false || message.e2eeNotice != nil)
     }
 
     static func hidesBody(_ message: Message) -> Bool {
-        if case .object(let doc) = decoded(message.components), case .array(let components) = doc["components"],
-           components.count <= 500, components.contains(where: validComponent) {
-            if case .number(let flags) = doc["flags"], let flags = Int(exactly: flags) { return flags & (1 << 15) != 0 }
-            return false
-        }
-        if case .array(let blocks) = decoded(message.app_blocks), blocks.count <= 50,
-           blocks.contains(where: { block in
-               guard case .object(let block) = block, block["type"] == .string("card") else { return false }
-               return validCard(block["card"])
-           }) { return true }
-        let card = decoded(message.card.map(JSONValue.string))
-        if case .object(let object) = card, let cards = object["cards"] {
-            guard case .array(let cards) = cards, !cards.isEmpty, cards.count <= 101 else { return false }
-            return cards.allSatisfy { validCard($0) }
-        }
-        return validCard(card)
+        if let flags = componentFlags(message.components) { return flags & (1 << 15) != 0 }
+        if MessageCards.hasCardBlocks(message.app_blocks) { return true }
+        return MessageCards.parse(message.card.map(JSONValue.string)) != nil
+    }
+
+    /// 部品が読めるときだけ、`flags` を返す。
+    static func componentFlags(_ value: JSONValue?) -> Int? {
+        guard case .object(let doc) = MessageCards.decode(value), case .array(let components) = doc["components"],
+              components.count <= 500, components.contains(where: validComponent) else { return nil }
+        if case .number(let flags) = doc["flags"], let flags = Int(exactly: flags) { return flags }
+        return 0
     }
 
     private static func validComponent(_ value: JSONValue) -> Bool {

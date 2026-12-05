@@ -230,6 +230,26 @@ final class PreviewChatClient: ChatClient {
             allMessages[0].display_data?.attachments = [MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07",
                 file_name: "確認用.csv", content_type: "text/csv")]
         }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-app-cards") {
+            // 本文が空で添付のあるカードの投稿（Webhook）と、本文を隠す app_blocks・展開のある投稿（アプリ）。
+            let longDescription = (1...14).map { "ビルドログの \($0) 行目です。" }.joined(separator: "\\n")
+            allMessages[0].content = ""
+            allMessages[0].card = #"""
+            {"cards":[{"title":"ビルド失敗","description":"\#(longDescription)","url":"https://example.test/build/1","source":"CI","context":"main","badge":"failed","color":"danger","author":"CI bot",
+              "fields":[{"title":"ブランチ","value":"main","short":true},{"title":"コミット","value":"abc1234","short":true,"code":true},{"title":"ログ","value":"全文を見る","url":"https://example.test/log"}]},
+              {"title":"http のリンク","url":"http://insecure.test/build"}]}
+            """#
+            allMessages[0].display_data?.attachments = [MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07",
+                file_name: "確認用.csv", content_type: "text/csv")]
+            allMessages[1].content = "ブロックの本文"
+            allMessages[1].app_origin_id = "99999999-9999-4999-8999-999999999999"
+            allMessages[1].app_blocks = .array([
+                .object(["type": .string("card"), "card": .object(["title": .string("ブロックのカード"), "source": .string("Tracker"), "badge": .string("open")])]),
+                .object(["type": .string("text"), "text": .string("ブロックの説明")]),
+                .object(["type": .string("button"), "action_id": .string("go"), "label": .string("実行")]),
+            ])
+            allMessages[1].app_unfurls = .string(#"[{"app_id":"99999999-9999-4999-8999-999999999999","name":"Tracker","url":"https://example.test/issue/1","card":{"title":"展開のカード"}}]"#)
+        }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-thread-directory") {
             allMessages.append(Message(id: "77777777-7777-4777-8777-777777777777", user_id: currentUser.id,
                                        channel_id: Self.channelID, content: "参加中のスレッドです",
