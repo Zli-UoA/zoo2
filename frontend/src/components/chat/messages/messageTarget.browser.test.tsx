@@ -1,4 +1,5 @@
-import { act, renderHook } from "@testing-library/react";
+import { Suspense, startTransition, useState } from "react";
+import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { requestMessageJump } from "./messageLink";
@@ -108,5 +109,144 @@ describe("useMessageTargetFlash", () => {
       vi.advanceTimersByTime(1000);
     });
     expect(result.current.runFor("m1")).toBeUndefined();
+  });
+});
+
+describe("useMessageJumpRequest committed state", () => {
+  it("ignores a jump for an active render that has not committed", async () => {
+    const scrolled = { current: "m1" as string | undefined };
+    let setNext!: (value: boolean) => void;
+    let attempted = false;
+    let release!: () => void;
+    let pending = true;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    function Probe() {
+      const [active, setActive] = useState(false);
+      setNext = setActive;
+      useMessageJumpRequest("m1", scrolled, active);
+      if (active && pending) {
+        attempted = true;
+        throw gate;
+      }
+      return <div>{active ? "active" : "hidden"}</div>;
+    }
+    const view = render(
+      <Suspense fallback={<div>loading</div>}>
+        <Probe />
+      </Suspense>,
+    );
+    try {
+      // コミット前の表示中の描画が中断されている間は、購読は隠れたままの状態を使う。
+      act(() => {
+        startTransition(() => setNext(true));
+      });
+      await waitFor(() => expect(attempted).toBe(true));
+      act(() => requestMessageJump("m1"));
+      expect(scrolled.current).toBe("m1");
+    } finally {
+      pending = false;
+      release();
+      view.unmount();
+    }
+  });
+
+  it("accepts a jump while a hide render is still suspended", async () => {
+    const scrolled = { current: "m1" as string | undefined };
+    let setNext!: (value: boolean) => void;
+    let attempted = false;
+    let release!: () => void;
+    let pending = true;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    function Probe() {
+      const [active, setActive] = useState(true);
+      setNext = setActive;
+      useMessageJumpRequest("m1", scrolled, active);
+      if (!active && pending) {
+        attempted = true;
+        throw gate;
+      }
+      return <div>{active ? "active" : "hidden"}</div>;
+    }
+    const view = render(
+      <Suspense fallback={<div>loading</div>}>
+        <Probe />
+      </Suspense>,
+    );
+    try {
+      // 非表示にするレンダーが中断しても、画面はまだ表示中のまま。ジャンプは受理する。
+      act(() => {
+        startTransition(() => setNext(false));
+      });
+      await waitFor(() => expect(attempted).toBe(true));
+      act(() => requestMessageJump("m1"));
+      expect(scrolled.current).toBeUndefined();
+
+      pending = false;
+      release();
+      await screen.findByText("hidden");
+      // コミット後は隠れているため、同じ要求を消費しない。
+      scrolled.current = "m1";
+      act(() => requestMessageJump("m1"));
+      expect(scrolled.current).toBe("m1");
+    } finally {
+      pending = false;
+      release();
+      view.unmount();
+    }
+  });
+
+  it("uses the committed target when the target changes during a suspended render", async () => {
+    const scrolled = { current: "m1" as string | undefined };
+    let setNext!: (value: string) => void;
+    let attempted = false;
+    let release!: () => void;
+    let pending = true;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    function Probe() {
+      const [target, setTarget] = useState("m1");
+      setNext = setTarget;
+      useMessageJumpRequest(target, scrolled, true);
+      if (target === "m2" && pending) {
+        attempted = true;
+        throw gate;
+      }
+      return <div>target-{target}</div>;
+    }
+    const view = render(
+      <Suspense fallback={<div>loading</div>}>
+        <Probe />
+      </Suspense>,
+    );
+    try {
+      act(() => {
+        startTransition(() => setNext("m2"));
+      });
+      await waitFor(() => expect(attempted).toBe(true));
+      // 画面上はまだ m1。コミット済みの対象だけを受理する。
+      act(() => requestMessageJump("m1"));
+      expect(scrolled.current).toBeUndefined();
+      scrolled.current = "m1";
+      act(() => requestMessageJump("m2"));
+      expect(scrolled.current).toBe("m1");
+
+      pending = false;
+      release();
+      await screen.findByText("target-m2");
+      // 新しい対象がコミットされた後は、m2 だけを受理する。
+      act(() => requestMessageJump("m1"));
+      expect(scrolled.current).toBe("m1");
+      act(() => requestMessageJump("m2"));
+      expect(scrolled.current).toBeUndefined();
+    } finally {
+      pending = false;
+      release();
+      view.unmount();
+    }
   });
 });

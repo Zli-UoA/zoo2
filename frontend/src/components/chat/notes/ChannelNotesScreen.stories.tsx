@@ -62,22 +62,32 @@ const detailHandler = http.get("*/api/channels/:channelId/notes/:noteId", ({ par
 );
 
 /** 409 の後の最新版取得だけ失敗させ、明示的な再取得の Story を作る。 */
-let latestFetchFails = false;
-const conflictDetailHandler = http.get("*/api/channels/:channelId/notes/:noteId", ({ params }) => {
-  if (latestFetchFails) return new HttpResponse(null, { status: 503 });
-  return HttpResponse.json({
-    data: note(
-      String(params.noteId),
-      summaries.find((item) => item.id === params.noteId)?.title ?? "Note",
-      "本文です。\n\n- 手順 1\n- 手順 2\n\n$[clickable.ev=story 表示専用]",
-    ),
-    txid: null,
+function createConflictHandlers() {
+  let latestFetchFails = false;
+  const detail = http.get("*/api/channels/:channelId/notes/:noteId", ({ params }) => {
+    if (latestFetchFails) return new HttpResponse(null, { status: 503 });
+    return HttpResponse.json({
+      data: note(
+        String(params.noteId),
+        summaries.find((item) => item.id === params.noteId)?.title ?? "Note",
+        "本文です。\n\n- 手順 1\n- 手順 2\n\n$[clickable.ev=story 表示専用]",
+      ),
+      txid: null,
+    });
   });
-});
-const conflictPatchHandler = http.patch("*/api/channels/:channelId/notes/:noteId", () => {
-  latestFetchFails = true;
-  return new HttpResponse(null, { status: 409 });
-});
+  const patch = http.patch("*/api/channels/:channelId/notes/:noteId", () => {
+    latestFetchFails = true;
+    return new HttpResponse(null, { status: 409 });
+  });
+  return {
+    handlers: [listHandler, detail, patch],
+    reset: () => {
+      latestFetchFails = false;
+    },
+  };
+}
+
+const conflictLatestLoadError = createConflictHandlers();
 
 function notesText(localeValue: unknown) {
   const locale = isLocale(localeValue) ? localeValue : DEFAULT_LOCALE;
@@ -243,11 +253,14 @@ export const SaveError: Story = {
 export const ConflictLatestLoadError: Story = {
   parameters: {
     msw: {
-      handlers: [listHandler, conflictDetailHandler, conflictPatchHandler],
+      handlers: conflictLatestLoadError.handlers,
     },
   },
+  // Story の再実行や並列描画で、前回の PATCH 状態を初回 GET へ持ち越さない。
+  beforeEach: () => {
+    conflictLatestLoadError.reset();
+  },
   play: async ({ canvasElement, globals }) => {
-    latestFetchFails = false;
     const canvas = within(canvasElement);
     const t = notesText(globals.locale);
     await userEvent.click(await canvas.findByRole("button", { name: "Runbook" }));

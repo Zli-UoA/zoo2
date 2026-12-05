@@ -1581,6 +1581,7 @@ function MessageScrollViewport({
 
   // Decide the initial unread position before following resized rows.
   useLayoutEffect(() => {
+    if (!isActive || !scrollRef.current || scrollRef.current.clientHeight <= 0) return;
     if (settlingRef.current) {
       realignWhileSettlingRef.current?.();
       return;
@@ -1588,7 +1589,7 @@ function MessageScrollViewport({
     // ResizeObserver can request a bottom adjustment before the sizer grows,
     // which the browser clamps. Reapply after committing the measured height.
     if (atBottomRef.current && editingId === null) scrollToBottom();
-  }, [totalSize, editingId, scrollToBottom]);
+  }, [totalSize, editingId, scrollToBottom, isActive, viewportEpoch]);
 
   // Also capture after measurements commit, not just when the user scrolls.
   useLayoutEffect(() => {

@@ -2,9 +2,15 @@ import { useRouter } from "@tanstack/react-router";
 import { Tabs } from "@base-ui/react/tabs";
 import { useTranslation } from "react-i18next";
 import { ArchiveIcon, ArrowLeftIcon } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { useCurrentUser } from "../../hooks/useCurrentUser";
+import { getAuthSessionGeneration, subscribeAuthSessionEnded } from "../../lib/auth";
+import {
+  isNotesCreateBlocked,
+  setNotesCreateBlocked as setNotesCreateBlockedInStore,
+  subscribeNotesCreateBlocked,
+} from "../../lib/notesCreateGuard";
 import {
   useActiveChannels,
   useAllUsers,
@@ -86,6 +92,38 @@ export function ChannelScreen({
   const [tabState, setTabState] = useState<"messages" | "notes">("messages");
   const [notesDirtyState, setNotesDirtyState] = useState({ channelId, value: false });
   const [notesBusyState, setNotesBusyState] = useState({ channelId, value: false });
+  // 作成結果の確認義務は、ノート画面がタブ切り替えやルート移動で取り外されても
+  // 失わない。認証セッション・アカウント・チャンネルの組ごとに保持し、別のスコープへは
+  // 引き継がない。下書きや本文は持たない。
+  const notesCreateAccountId = currentUserId ?? "";
+  const [notesCreateAuthGeneration, setNotesCreateAuthGeneration] =
+    useState(getAuthSessionGeneration);
+  const notesCreateBlocked = useSyncExternalStore(
+    subscribeNotesCreateBlocked,
+    () => isNotesCreateBlocked(notesCreateAccountId, channelId),
+    () => false,
+  );
+  const setNotesCreateBlocked = useCallback(
+    (blocked: boolean, verificationRevision?: number) => {
+      setNotesCreateBlockedInStore(
+        notesCreateAccountId,
+        channelId,
+        blocked,
+        notesCreateAuthGeneration,
+        verificationRevision,
+      );
+    },
+    [channelId, notesCreateAccountId, notesCreateAuthGeneration],
+  );
+  // 認証セッション終了後に古い子から届く解除通知を、新しいセッションの義務へ
+  // 適用しないよう、画面が観測した世代を更新する。
+  useEffect(() => {
+    return subscribeAuthSessionEnded((reason) => {
+      if (reason === "logout" || reason === "reset") {
+        setNotesCreateAuthGeneration(getAuthSessionGeneration());
+      }
+    });
+  }, []);
   const scopeMatches =
     tabScope.channelId === channelId && tabScope.notesAvailable === notesAvailable;
   // チャンネルや閲覧可否が変わった描画では、移動前のタブを即座に破棄する。
@@ -384,6 +422,8 @@ export function ChannelScreen({
                     canWrite={canWriteNotes}
                     isMember={access.isMember}
                     isArchived={access.isArchived}
+                    initialCreateBlocked={notesCreateBlocked}
+                    onCreateBlockedChange={setNotesCreateBlocked}
                     onDirtyChange={setNotesDirty}
                     onBusyChange={setNotesBusy}
                   />

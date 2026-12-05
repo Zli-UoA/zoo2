@@ -1,5 +1,5 @@
 import "../../../styles.css";
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 import { http, HttpResponse } from "msw";
@@ -823,18 +823,16 @@ it.each(["animation frame", "focus", "visibilitychange", "scroll"] as const)(
     const channelId = `zero-height-${slug}`;
     const messages = readStateMessages(`zero-${slug}`, 3);
     const posts: { message_id?: string }[] = [];
-    let gets = 0;
     mockServer.use(
-      http.get(`*/api/channels/${channelId}/read-state`, () => {
-        gets += 1;
-        return HttpResponse.json({
+      http.get(`*/api/channels/${channelId}/read-state`, () =>
+        HttpResponse.json({
           channel_id: channelId,
           // 最初のメッセージ (10 秒) と同じ位置。未読の読み足しを挟まず、
           // 最新 (12 秒) へ既読を進められる。
           last_read_at: "2026-01-02T00:00:10Z",
           has_unread: false,
-        });
-      }),
+        }),
+      ),
       http.post(`*/api/channels/${channelId}/read-state`, async ({ request }) => {
         posts.push((await request.json()) as { message_id?: string });
         return HttpResponse.json({
@@ -845,16 +843,25 @@ it.each(["animation frame", "focus", "visibilitychange", "scroll"] as const)(
     );
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
     const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const namespace = readPositionsNamespace(config, "me");
     try {
       render(<ReadStateProbe channelId={channelId} messages={messages} height={0} />);
       const scroller = await screen.findByTestId("message-scroll");
       // padding を含めない高さ0にして、レイアウト上の非表示と同じ寸法にする。
       scroller.style.paddingTop = "0";
       scroller.style.paddingBottom = "0";
-      await waitFor(() => expect(gets).toBe(1));
+      // GET ハンドラーに入ったことではなく、保存済みカーソルが画面へ反映されたことを待つ。
+      // 高さ0では未読区切りが DOM にないため、ストレージの読取位置を確認に使う。
+      await waitFor(() =>
+        expect(loadReadPosition(namespace, channelId)?.lastReadAt).toBe(
+          Date.parse("2026-01-02T00:00:10Z"),
+        ),
+      );
       await waitFor(() => expect(scroller.clientHeight).toBe(0));
-      // 読み取りカーソルの反映と初回配置を終わらせてから、入口ごとの通知を起こす。
-      await act(async () => {});
+      // カーソル反映後の React 更新を流してから、入口ごとの通知を起こす。
+      await act(async () => {
+        await Promise.resolve();
+      });
       await nextFrame();
       if (trigger === "focus") window.dispatchEvent(new Event("focus"));
       else if (trigger === "visibilitychange")
@@ -979,10 +986,22 @@ it("keeps the read position while zero height recovers in history and writes aft
     await nextFrame();
     posts.length = 0;
     expect(posts).toEqual([]);
-
     // 高さ0でも isActive のまま。padding を含めない高さ0にして、レイアウト上の非表示と同じ寸法にする。
+    // 位置の基準をそろえるため、行を記録する前に padding を外しておく。
     element.style.paddingTop = "0";
     element.style.paddingBottom = "0";
+    await nextFrame();
+    const viewportBefore = element.getBoundingClientRect();
+    const visibleBefore = Array.from(
+      element.querySelectorAll<HTMLElement>("[data-message-id]"),
+    ).find((row) => {
+      const bounds = row.getBoundingClientRect();
+      return bounds.bottom > viewportBefore.top && bounds.top < viewportBefore.bottom;
+    });
+    expect(visibleBefore).toBeDefined();
+    const anchorId = visibleBefore!.dataset.messageId!;
+    const anchorOffsetBefore = visibleBefore!.getBoundingClientRect().top - viewportBefore.top;
+
     view.rerender(list(0, messages));
     await waitFor(() => expect(element.clientHeight).toBe(0));
     window.dispatchEvent(new Event("focus"));
@@ -998,6 +1017,13 @@ it("keeps the read position while zero height recovers in history and writes aft
     // ResizeObserver が可視寸法の回復を通知しても、履歴の途中では既読を進めない。
     view.rerender(list(400, allMessages));
     await waitFor(() => expect(element.clientHeight).toBeGreaterThan(0));
+    // distanceFromBottom だけでなく、非表示前に見えていた同じ行が同じ位置へ戻ることを確かめる。
+    await waitFor(() => {
+      const restored = element.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
+      expect(restored).toBeTruthy();
+      const offset = restored!.getBoundingClientRect().top - element.getBoundingClientRect().top;
+      expect(Math.abs(offset - anchorOffsetBefore)).toBeLessThanOrEqual(2);
+    });
     await nextFrame();
     await nextFrame();
     expect(distanceFromBottom()).toBeGreaterThan(48);
@@ -1654,6 +1680,120 @@ it("defers following an own message when the notes view opens before the frame",
   }
 });
 
+it("does not follow measured growth while inactive with a positive viewport", async () => {
+  const noop = () => {};
+  const message = (index: number): FeedMessage => ({
+    id: `inactive-measure-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: new Date(Date.UTC(2026, 0, 2) + index * 1000).toISOString(),
+    content: `Message ${index}\nLine one\nLine two`,
+  });
+  const initial = Array.from({ length: 60 }, (_, index) => message(index));
+  const grown = [...initial, ...Array.from({ length: 10 }, (_, index) => message(60 + index))];
+  const list = (isActive: boolean, messages: FeedMessage[], targetMessageId?: string) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          height: 400,
+          width: 360,
+          // display: none にせず、非表示中も正の高さが残るレイアウトを再現する。
+          visibility: isActive ? "visible" : "hidden",
+        }}
+      >
+        <MessageList
+          messages={messages}
+          targetMessageId={targetMessageId}
+          isActive={isActive}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder={false}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(list(true, initial));
+  const scroller = screen.getByTestId("message-scroll");
+  const distanceFromBottom = () =>
+    scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+  await waitFor(() => expect(distanceFromBottom()).toBeLessThanOrEqual(1));
+  await nextFrame();
+  await nextFrame();
+
+  const descriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+  const tailWrites: number[] = [];
+  Object.defineProperty(scroller, "scrollTop", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return descriptor.get!.call(this);
+    },
+    set(this: HTMLElement, value: number) {
+      const maxTop = Math.max(0, this.scrollHeight - this.clientHeight);
+      if (Math.abs(value - maxTop) <= 0.5) tailWrites.push(value);
+      descriptor.set!.call(this, value);
+    },
+  });
+  try {
+    view.rerender(list(false, initial));
+    await nextFrame();
+    expect(scroller.clientHeight).toBeGreaterThan(0);
+    tailWrites.length = 0;
+
+    // 非表示のまま行が増え、計測後の末尾再適用が走る状況でも scrollTop を書かない。
+    view.rerender(list(false, grown));
+    await nextFrame();
+    await nextFrame();
+    expect(tailWrites).toEqual([]);
+    expect(distanceFromBottom()).toBeGreaterThan(48);
+
+    // リンク先がなければ、表示復帰時は保留していた末尾追従を再開する。
+    view.rerender(list(true, grown));
+    await waitFor(() => expect(distanceFromBottom()).toBeLessThanOrEqual(2));
+    expect(tailWrites.length).toBeGreaterThan(0);
+
+    // 再び末尾から非表示にし、新着を足してリンク先も変える。
+    tailWrites.length = 0;
+    view.rerender(list(false, grown));
+    const withTarget = [...grown, message(70)];
+    view.rerender(list(false, withTarget, "inactive-measure-65"));
+    await nextFrame();
+    await nextFrame();
+    expect(tailWrites).toEqual([]);
+
+    // 復帰時は末尾ではなく、コミット済みのリンク先への移動を優先する。
+    view.rerender(list(true, withTarget, "inactive-measure-65"));
+    await waitFor(() => {
+      const target = scroller.querySelector<HTMLElement>('[data-message-id="inactive-measure-65"]');
+      expect(target?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+      const viewport = scroller.getBoundingClientRect();
+      const bounds = target!.getBoundingClientRect();
+      expect(bounds.bottom).toBeGreaterThan(viewport.top);
+      expect(bounds.top).toBeLessThan(viewport.bottom);
+    });
+    expect(distanceFromBottom()).toBeGreaterThan(48);
+  } finally {
+    Reflect.deleteProperty(scroller, "scrollTop");
+  }
+});
+
 it.each([
   {
     scenario: "with the list visible and another arrival",
@@ -1712,12 +1852,9 @@ it.each([
     const firstPage = Array.from({ length: 50 }, (_, index) => message(index));
     const targetId = "priority-follow-20";
     // 自分と他者が同じ append で届く。他者が消えた場合と自分のみの場合も同じ経路で作る。
-    const appended = ownOnly
-      ? [message(50, "me")]
-      : otherRemoved
-        ? [message(50, "me")]
-        : [message(50, "me"), message(51)];
+    const appended = ownOnly ? [message(50, "me")] : [message(50, "me"), message(51)];
     const renderedMessages = [...firstPage, ...appended];
+    const ownMessageOnly = [...firstPage, message(50, "me")];
     const list = (isActive: boolean, messages: FeedMessage[]) => (
       <LocaleProvider>
         <div
@@ -1811,6 +1948,10 @@ it.each([
       try {
         view.rerender(list(true, renderedMessages));
         act(() => requestMessageJump(targetId));
+        if (otherRemoved) {
+          // 予約済みフレームの前に他者の 51 を消す。最初から存在しなかった ownOnly と区別する。
+          view.rerender(list(true, ownMessageOnly));
+        }
         if (hide) view.rerender(list(false, renderedMessages));
         await runFrames();
         if (hide) {
@@ -2472,7 +2613,7 @@ it.each([
       user_id: "other",
       display_name: "Alice",
       parent_id: null,
-      created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+      created_at: new Date(Date.UTC(2026, 0, 2) + index * 1000).toISOString(),
       content,
     });
     const olderMessage = (index: number): FeedMessage => ({
@@ -2960,8 +3101,32 @@ it("resumes an unfinished anchor restoration after the notes view opens mid-rest
     </LocaleProvider>
   );
 
-  const view = render(list(true, firstPage));
+  const frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
+  let scrollerElement: HTMLElement | null = null;
+  let setActive!: (active: boolean) => void;
+  let hideOnNextCommit = false;
+  let reservation = { restoreFrames: 0, scrollTop: 0 };
+  function Harness({ messages }: { messages: FeedMessage[] }) {
+    const [active, setActiveState] = useState(true);
+    setActive = setActiveState;
+    useLayoutEffect(() => {
+      if (!hideOnNextCommit) return;
+      hideOnNextCommit = false;
+      // MessageList のレイアウト効果の後、同じコミットで復元開始と予約を観測してから隠す。
+      reservation = {
+        restoreFrames: Array.from(frames.values()).filter((callback) => callback.name === "restore")
+          .length,
+        scrollTop: scrollerElement?.scrollTop ?? 0,
+      };
+      setActiveState(false);
+    });
+    return list(active, messages);
+  }
+
+  const view = render(<Harness messages={firstPage} />);
   const scroller = screen.getByTestId("message-scroll");
+  scrollerElement = scroller;
   await waitFor(() =>
     expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeLessThanOrEqual(
       1,
@@ -2969,6 +3134,8 @@ it("resumes an unfinished anchor restoration after the notes view opens mid-rest
   );
   await nextFrame();
   await nextFrame();
+  // 初期配置の収束が終わるまで待ち、その後のスクロールをアンカーとして記録させる。
+  for (let frame = 0; frame < 8; frame++) await nextFrame();
 
   fireEvent.wheel(scroller);
   scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
@@ -2984,15 +3151,36 @@ it("resumes an unfinished anchor restoration after the notes view opens mid-rest
   expect(anchor).toBeDefined();
   const anchorId = anchor!.dataset.messageId!;
   const before = anchor!.getBoundingClientRect().top - viewport.top;
+  const scrollTopBeforePrepend = scroller.scrollTop;
 
   // 古い履歴の追加でアンカー復元が始まった直後、rAF が収束する前にノートへ移る。
-  view.rerender(list(true, fullPage));
-  view.rerender(list(false, fullPage));
+  const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    frames.set(++frameId, callback);
+    return frameId;
+  });
+  const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
+  try {
+    hideOnNextCommit = true;
+    view.rerender(<Harness messages={fullPage} />);
+    // 汎用のフレーム待ちではなく、復元関数そのものが予約され、実行前に隠れたことを見る。
+    expect(reservation.restoreFrames).toBeGreaterThan(0);
+    expect(reservation.scrollTop).toBeGreaterThan(scrollTopBeforePrepend);
+    expect(scroller.clientHeight).toBe(0);
+    expect(
+      Array.from(frames.values()).filter((callback) => callback.name === "restore").length,
+    ).toBe(0);
+  } finally {
+    raf.mockRestore();
+    cancel.mockRestore();
+  }
   await nextFrame();
   await nextFrame();
-  expect(scroller.clientHeight).toBe(0);
 
-  view.rerender(list(true, fullPage));
+  await act(async () => {
+    setActive(true);
+  });
   await waitFor(() => {
     const restored = scroller.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
     expect(restored).toBeTruthy();

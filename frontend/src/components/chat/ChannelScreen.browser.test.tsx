@@ -3,6 +3,8 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 
+import { notifyAuthSessionEnded } from "../../lib/auth";
+import { resetNotesCreateBlockedForTests } from "../../lib/notesCreateGuard";
 import { ChannelScreen } from "./ChannelScreen";
 
 function channel(overrides: Record<string, unknown> = {}) {
@@ -41,6 +43,8 @@ const state = vi.hoisted(() => ({
     isError: false,
   },
   access: {} as Record<string, unknown>,
+  currentUserId: "me",
+  notesCreateBlockedChange: null as ((blocked: boolean) => void) | null,
   notesRenders: [] as string[],
   messagePaneMounts: 0,
   messagePaneUnmounts: 0,
@@ -59,7 +63,9 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../i18n/LocaleProvider", () => ({ useLocale: () => ({ locale: "ja" }) }));
 vi.mock("../layout/shell-context", () => ({ useShell: () => ({ showSidebar: vi.fn() }) }));
-vi.mock("../../hooks/useCurrentUser", () => ({ useCurrentUser: () => ({ currentUserId: "me" }) }));
+vi.mock("../../hooks/useCurrentUser", () => ({
+  useCurrentUser: () => ({ currentUserId: state.currentUserId }),
+}));
 vi.mock("../../hooks/useRealtime", () => ({
   useActiveChannels: () => state.query,
   useUsers: () => ({ data: [] }),
@@ -104,16 +110,28 @@ vi.mock("./notes/ChannelNotesScreen", () => ({
     canWrite: boolean;
     isMember: boolean;
     isArchived: boolean;
+    initialCreateBlocked?: boolean;
+    onCreateBlockedChange?: (blocked: boolean) => void;
     onDirtyChange?: (dirty: boolean) => void;
     onBusyChange?: (busy: boolean) => void;
   }) => {
     state.notesRenders.push(props.channelId);
+    state.notesCreateBlockedChange = props.onCreateBlockedChange ?? null;
     return (
       <>
         <p>
           notes:{props.channelId}:{String(props.canRead)}:{String(props.canWrite)}:
           {String(props.isMember)}:{String(props.isArchived)}
         </p>
+        <p>
+          create-blocked:{props.channelId}:{String(props.initialCreateBlocked)}
+        </p>
+        <button type="button" onClick={() => props.onCreateBlockedChange?.(true)}>
+          mark-notes-create-blocked
+        </button>
+        <button type="button" onClick={() => props.onCreateBlockedChange?.(false)}>
+          mark-notes-create-unblocked
+        </button>
         <button type="button" onClick={() => props.onDirtyChange?.(true)}>
           mark-notes-dirty
         </button>
@@ -129,11 +147,14 @@ vi.mock("./notes/ChannelNotesScreen", () => ({
 }));
 
 beforeEach(() => {
+  resetNotesCreateBlockedForTests();
   state.query.data = [channel()];
   state.query.isInitialSyncLoading = true;
   state.query.isLoadingError = false;
   state.query.isCrashed = false;
   state.access = access();
+  state.currentUserId = "me";
+  state.notesCreateBlockedChange = null;
   state.notesRenders = [];
   state.messagePaneMounts = 0;
   state.messagePaneUnmounts = 0;
@@ -340,6 +361,67 @@ it("resets the notes tab after read availability drops and returns", async () =>
   expect(screen.getByRole("tab", { name: "notes.messagesTab" }).getAttribute("aria-selected")).toBe(
     "true",
   );
+});
+
+it("keeps the notes create guard per account and channel across remounts", async () => {
+  state.query.data = [
+    channel({ id: "cached", channel_name: "Cached channel" }),
+    channel({ id: "next", channel_name: "Next channel" }),
+  ];
+  state.query.isInitialSyncLoading = false;
+  const { rerender } = render(<ChannelScreen channelId="cached" />);
+
+  await userEvent.click(screen.getByRole("tab", { name: "notes.title" }));
+  expect(screen.getByText("create-blocked:cached:false")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "mark-notes-create-blocked" }));
+  expect(screen.getByText("create-blocked:cached:true")).toBeTruthy();
+
+  // 別チャンネルへは引き継がない。
+  rerender(<ChannelScreen channelId="next" />);
+  await userEvent.click(screen.getByRole("tab", { name: "notes.title" }));
+  expect(screen.getByText("create-blocked:next:false")).toBeTruthy();
+
+  // 同じチャンネルへ戻り、ノート画面が作り直されても確認義務は残る。
+  rerender(<ChannelScreen channelId="cached" />);
+  await userEvent.click(screen.getByRole("tab", { name: "notes.title" }));
+  expect(screen.getByText("create-blocked:cached:true")).toBeTruthy();
+
+  // 別アカウントへは引き継がず、元のアカウントへ戻れば同じスコープの義務が残る。
+  state.currentUserId = "other";
+  rerender(<ChannelScreen channelId="cached" />);
+  expect(screen.getByText("create-blocked:cached:false")).toBeTruthy();
+
+  state.currentUserId = "me";
+  rerender(<ChannelScreen channelId="cached" />);
+  expect(screen.getByText("create-blocked:cached:true")).toBeTruthy();
+});
+
+it("drops the notes create guard at auth session end and rejects the old session's callback", async () => {
+  state.query.isInitialSyncLoading = false;
+  render(<ChannelScreen channelId="cached" />);
+
+  await userEvent.click(screen.getByRole("tab", { name: "notes.title" }));
+  expect(screen.getByText("create-blocked:cached:false")).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "mark-notes-create-blocked" }));
+  expect(screen.getByText("create-blocked:cached:true")).toBeTruthy();
+  const endedSessionCallback = state.notesCreateBlockedChange;
+
+  act(() => {
+    notifyAuthSessionEnded("reset");
+  });
+  expect(screen.getByText("create-blocked:cached:false")).toBeTruthy();
+
+  // 新しいセッションの画面は確認義務を開始できる。
+  await userEvent.click(screen.getByRole("button", { name: "mark-notes-create-blocked" }));
+  expect(screen.getByText("create-blocked:cached:true")).toBeTruthy();
+
+  // 終了したセッションのコールバックは、新しいセッションの義務を解除できない。
+  act(() => endedSessionCallback?.(false));
+  expect(screen.getByText("create-blocked:cached:true")).toBeTruthy();
+
+  // 現在のセッションのコールバックだけが解除できる。
+  await userEvent.click(screen.getByRole("button", { name: "mark-notes-create-unblocked" }));
+  expect(screen.getByText("create-blocked:cached:false")).toBeTruthy();
 });
 
 it("omits tablist and tabpanel roles when notes are unavailable", () => {

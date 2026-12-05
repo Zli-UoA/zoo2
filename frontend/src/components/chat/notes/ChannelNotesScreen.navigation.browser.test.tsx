@@ -1,7 +1,7 @@
 import "../../../styles.css";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   createBrowserHistory,
   createMemoryHistory,
@@ -17,7 +17,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { http, HttpResponse } from "msw";
 import { page } from "vite-plus/test/browser/context";
 
+import type { ChannelNote, ChannelNoteSummary } from "../../../lib/api/channelNotes";
+
 import { DEFAULT_CONFIG } from "../../../lib/config";
+import {
+  isNotesCreateBlocked,
+  isNotesCreatePending,
+  resetNotesCreateBlockedForTests,
+} from "../../../lib/notesCreateGuard";
 import { mockServer, startMockServer } from "../../../test/browser-setup";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
 import { ChannelScreen } from "../ChannelScreen";
@@ -118,6 +125,40 @@ vi.mock("../../../lib/electric/collections-context", async (importOriginal) => {
 });
 
 const CHANNEL = "11111111-1111-4111-8111-111111111111";
+const TIMESTAMP = "2026-11-28T01:02:03.000";
+
+function noteSummary(
+  index: number,
+  overrides: Partial<ChannelNoteSummary> = {},
+): ChannelNoteSummary {
+  return {
+    id: `note-${index}`,
+    channel_id: CHANNEL,
+    title: `Note ${index}`,
+    position: index,
+    version: 1,
+    created_user_id: "alice",
+    created_at: TIMESTAMP,
+    updated_at: TIMESTAMP,
+    order_token: "token-a",
+    ...overrides,
+  };
+}
+
+function noteBody(id: string, content: string, overrides: Partial<ChannelNote> = {}): ChannelNote {
+  return {
+    id,
+    channel_id: CHANNEL,
+    title: `Note ${id}`,
+    content,
+    position: 0,
+    version: 1,
+    created_user_id: "alice",
+    created_at: TIMESTAMP,
+    updated_at: TIMESTAMP,
+    ...overrides,
+  };
+}
 
 /** 実際の `ChannelLink` を、チャンネル画面のルートと同じ検索パラメーターで描く。 */
 function renderChannelLinkRoute(
@@ -129,7 +170,10 @@ function renderChannelLinkRoute(
   const history = createMemoryHistory({ initialEntries: [initialEntry] });
   if (threadParent) history.replace(initialEntry, { zooThreadParent: threadParent });
   const root = createRootRoute({ component: () => <Outlet /> });
+  let rerenderChannelPage: (() => void) | null = null;
   function ChannelPage() {
+    const [, setRenderGeneration] = useState(0);
+    rerenderChannelPage = () => setRenderGeneration((generation) => generation + 1);
     const search = useRouterState({
       select: (state) => state.location.search as { message?: string; thread?: string },
     });
@@ -166,17 +210,38 @@ function renderChannelLinkRoute(
     }),
     component: ChannelPage,
   });
+  const homeRoute = createRoute({
+    getParentRoute: () => root,
+    path: "/home",
+    component: () => <h1>Home</h1>,
+  });
   const router = createRouter({
-    routeTree: root.addChildren([channelRoute]),
+    routeTree: root.addChildren([channelRoute, homeRoute]),
     history,
   });
   const view = render(<RouterProvider router={router} />);
-  return { router, view };
+  return {
+    router,
+    view,
+    /** ルーターのルートを維持したまま、テスト用の権限 state を描画へ反映する。 */
+    rerenderChannelPage: () => rerenderChannelPage?.(),
+  };
 }
 
 beforeEach(async () => {
+  resetNotesCreateBlockedForTests();
   await startMockServer();
   await page.viewport(1024, 800);
+  channelScreenState.access = {
+    members: [],
+    canRead: true,
+    isMembershipPending: false,
+    isMember: true,
+    isArchived: false,
+    canManageChannel: false,
+    isLoading: false,
+    isSyncing: false,
+  };
   channelScreenState.jumps = [];
 });
 
@@ -921,5 +986,410 @@ it("returns from notes when only the thread changes after acceptance", async () 
     expect(confirm).toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();
+  }
+});
+
+it.each(["tab", "route"])(
+  "keeps the create confirmation duty after leaving and reopening (%s)",
+  async (destination) => {
+    const firstPage = Array.from({ length: 50 }, (_, index) => noteSummary(index));
+    const listRequests: string[] = [];
+    let failSecondPage = true;
+    let saved = false;
+    let posts = 0;
+    mockServer.use(
+      http.get("*/api/channels/:channelId/notes", ({ request }) => {
+        const after = new URL(request.url).searchParams.get("after");
+        listRequests.push(after ?? "");
+        if (!after) return HttpResponse.json({ data: firstPage, txid: null });
+        if (failSecondPage) return new HttpResponse(null, { status: 503 });
+        return HttpResponse.json({
+          data: saved
+            ? [noteSummary(50, { title: "Saved after lost response", order_token: "token-b" })]
+            : [],
+          txid: null,
+        });
+      }),
+      http.post("*/api/channels/:channelId/notes", () => {
+        posts += 1;
+        // 応答を失うが、サーバー側では末尾に保存されている。
+        saved = true;
+        return new HttpResponse(null, { status: 503 });
+      }),
+    );
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { router, view } = renderChannelLinkRoute(`/channels/${CHANNEL}`, []);
+    try {
+      await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+      const create = await screen.findByRole("button", { name: "新規ノート" });
+      await waitFor(() => expect(create).not.toBeDisabled());
+      expect(await screen.findByRole("button", { name: "Note 0" })).toBeVisible();
+
+      await userEvent.click(create);
+      await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+      await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+      await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+      // 保存済みの 51 件目は先頭ページの外にあり、2 ページ目の確認も失敗する。
+      expect(
+        (
+          await screen.findAllByText(
+            "作成結果を確認できませんでした。一覧を再取得できなかったため、確認が終わるまで再送できません。",
+          )
+        ).length,
+      ).toBeGreaterThanOrEqual(1);
+      expect(posts).toBe(1);
+      expect(create).toBeDisabled();
+
+      // 下書きの破棄を承認してメッセージへ移り、ノートへ戻る。子のローカル状態は消える。
+      if (destination === "route") {
+        await router.navigate({ to: "/home" });
+        expect(await screen.findByRole("heading", { name: "Home" })).toBeVisible();
+      } else {
+        await userEvent.click(screen.getByRole("tab", { name: "メッセージ" }));
+      }
+      await waitFor(() => expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull());
+      const requestsBeforeReturn = listRequests.length;
+      if (destination === "route") {
+        await router.navigate({ to: "/channels/$channelId", params: { channelId: CHANNEL } });
+      }
+      await userEvent.click(screen.getByRole("tab", { name: "ノート" }));
+
+      // 戻り先でも全ページ確認をやり直し、失敗している間は新規作成を止める。
+      await waitFor(() => expect(listRequests.length).toBeGreaterThan(requestsBeforeReturn));
+      const alert = await screen.findByRole("alert");
+      expect(within(alert).getByText("ノートを読み込めませんでした。")).toBeVisible();
+      const returnedCreate = screen.getByRole("button", { name: "新規ノート" });
+      expect(returnedCreate).toBeDisabled();
+      expect(posts).toBe(1);
+
+      // 全ページを確認できたときだけ新規作成を明示的に再開できる。自動再送はしない。
+      failSecondPage = false;
+      await userEvent.click(within(alert).getByRole("button", { name: "再試行" }));
+      await waitFor(() => expect(returnedCreate).not.toBeDisabled());
+      expect(
+        await screen.findByRole("button", { name: "Saved after lost response" }),
+      ).toBeVisible();
+      expect(posts).toBe(1);
+    } finally {
+      confirm.mockRestore();
+      view.unmount();
+    }
+  },
+);
+
+it.each(["success", "unknown", "forbidden"] as const)(
+  "keeps a removed screen's pending create guarded until a post-settle all-pages check (%s)",
+  async (postResult) => {
+    let releaseCreate!: () => void;
+    const pendingCreate = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    let releaseMountPage!: () => void;
+    const mountPage = new Promise<void>((resolve) => {
+      releaseMountPage = resolve;
+    });
+    let releasePostSettlePage!: () => void;
+    const postSettlePage = new Promise<void>((resolve) => {
+      releasePostSettlePage = resolve;
+    });
+
+    const firstPage = Array.from({ length: 50 }, (_, index) => noteSummary(index));
+    let saved = false;
+    let posts = 0;
+    let secondPageRequests = 0;
+    let mountPageResponses = 0;
+    mockServer.use(
+      http.get("*/api/channels/:channelId/notes", async ({ request }) => {
+        const after = new URL(request.url).searchParams.get("after");
+        if (!after) return HttpResponse.json({ data: firstPage, txid: null });
+        secondPageRequests += 1;
+        if (secondPageRequests === 1) {
+          // 取り外す前の子が、POST 完了前に始めた全ページ確認。
+          await mountPage;
+          mountPageResponses += 1;
+          return HttpResponse.json({ data: [], txid: null });
+        }
+        // POST が確定した後にだけ始まる全ページ確認。
+        await postSettlePage;
+        return HttpResponse.json({
+          data: saved ? [noteSummary(50, { title: "Runbook", order_token: "token-b" })] : [],
+          txid: null,
+        });
+      }),
+      http.post("*/api/channels/:channelId/notes", async ({ request }) => {
+        posts += 1;
+        const body = (await request.json()) as { title: string; content: string };
+        await pendingCreate;
+        if (postResult === "forbidden") return new HttpResponse(null, { status: 403 });
+        // 応答が失われても、サーバー側では 51 件目として保存されている。
+        saved = true;
+        if (postResult === "unknown") return new HttpResponse(null, { status: 503 });
+        return HttpResponse.json({
+          data: noteBody("saved-51", body.content, { title: body.title, position: 50 }),
+          txid: null,
+        });
+      }),
+    );
+
+    const { rerenderChannelPage } = renderChannelLinkRoute(`/channels/${CHANNEL}`, []);
+    try {
+      await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+      const create = await screen.findByRole("button", { name: "新規ノート" });
+      await waitFor(() => expect(create).not.toBeDisabled());
+      expect(await screen.findByRole("button", { name: "Note 0" })).toBeVisible();
+      await userEvent.click(create);
+      await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+      await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+      await userEvent.click(screen.getByRole("button", { name: "保存" }));
+      await waitFor(() => expect(posts).toBe(1));
+
+      // 実 router のルートを維持したまま閲覧権限を落とし、ノート画面だけを取り外す。
+      // ChannelScreen 自体は残るため、画面外の POST 所有権だけが確認対象になる。
+      const channelHeading = screen.getByRole("heading", { name: "notes" });
+      channelScreenState.access = {
+        ...channelScreenState.access,
+        canRead: false,
+        isMember: false,
+      };
+      await act(async () => {
+        rerenderChannelPage();
+      });
+      await waitFor(() => expect(screen.queryByRole("button", { name: "新規ノート" })).toBeNull());
+      expect(screen.getByRole("heading", { name: "notes" })).toBe(channelHeading);
+
+      // 権限が戻って同じ scope の子が作り直されても、応答待ちの POST 中は作成できない。
+      channelScreenState.access = {
+        ...channelScreenState.access,
+        canRead: true,
+        isMember: true,
+      };
+      await act(async () => {
+        rerenderChannelPage();
+      });
+      await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+      await waitFor(() => expect(secondPageRequests).toBe(1));
+      const returnedCreate = screen.getByRole("button", { name: "新規ノート" });
+      expect(returnedCreate).toBeDisabled();
+
+      // POST の完了前に始まった全ページ確認が成功しても、まだ解除しない。
+      releaseMountPage();
+      await waitFor(() => expect(mountPageResponses).toBe(1));
+      expect(await screen.findByRole("button", { name: "Note 0" })).toBeVisible();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(screen.getByRole("button", { name: "新規ノート" })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Runbook" })).toBeNull();
+
+      // 応答後は、成功・不明・確定失敗のどれでも新しく始めた全ページ確認を待つ。
+      releaseCreate();
+      await waitFor(() => expect(secondPageRequests).toBe(2));
+      expect(screen.getByRole("button", { name: "新規ノート" })).toBeDisabled();
+      expect(screen.queryByRole("button", { name: "Runbook" })).toBeNull();
+
+      releasePostSettlePage();
+      if (postResult === "forbidden") {
+        // 保存されていない確定失敗では、一覧の確認後にだけガードを解放する。
+        await waitFor(() => expect(returnedCreate).not.toBeDisabled());
+        expect(screen.queryByRole("button", { name: "Runbook" })).toBeNull();
+      } else {
+        expect(await screen.findByRole("button", { name: "Runbook" })).toBeVisible();
+        await waitFor(() => expect(returnedCreate).not.toBeDisabled());
+      }
+      // 確認は一覧の再取得だけで、作成 POST を自動で送らない。
+      expect(posts).toBe(1);
+    } finally {
+      releaseMountPage();
+      releaseCreate();
+      releasePostSettlePage();
+    }
+  },
+);
+
+it("ignores a removed screen's all-pages result that crosses the create settle", async () => {
+  let releaseCreate!: () => void;
+  const pendingCreate = new Promise<void>((resolve) => {
+    releaseCreate = resolve;
+  });
+  let releaseOldPage!: () => void;
+  const oldPage = new Promise<void>((resolve) => {
+    releaseOldPage = resolve;
+  });
+  let releaseNewPage!: () => void;
+  const newPage = new Promise<void>((resolve) => {
+    releaseNewPage = resolve;
+  });
+
+  const firstPage = Array.from({ length: 50 }, (_, index) => noteSummary(index));
+  let saved = false;
+  let posts = 0;
+  let secondPageRequests = 0;
+  let oldPageResponses = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", async ({ request }) => {
+      const after = new URL(request.url).searchParams.get("after");
+      if (!after) return HttpResponse.json({ data: firstPage, txid: null });
+      secondPageRequests += 1;
+      if (secondPageRequests === 1) {
+        // 取り外す前の子が POST 完了前に始めた確認。POST の確定をまたいで返す。
+        await oldPage;
+        oldPageResponses += 1;
+        return HttpResponse.json({ data: [], txid: null });
+      }
+      await newPage;
+      return HttpResponse.json({
+        data: saved ? [noteSummary(50, { title: "Runbook", order_token: "token-b" })] : [],
+        txid: null,
+      });
+    }),
+    http.post("*/api/channels/:channelId/notes", async ({ request }) => {
+      posts += 1;
+      await request.json();
+      await pendingCreate;
+      saved = true;
+      return new HttpResponse(null, { status: 503 });
+    }),
+  );
+
+  const { rerenderChannelPage } = renderChannelLinkRoute(`/channels/${CHANNEL}`, []);
+  try {
+    await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+    const create = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(create).not.toBeDisabled());
+    await userEvent.click(create);
+    await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+    await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(posts).toBe(1));
+
+    channelScreenState.access = {
+      ...channelScreenState.access,
+      canRead: false,
+      isMember: false,
+    };
+    await act(async () => {
+      rerenderChannelPage();
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "新規ノート" })).toBeNull());
+    channelScreenState.access = {
+      ...channelScreenState.access,
+      canRead: true,
+      isMember: true,
+    };
+    await act(async () => {
+      rerenderChannelPage();
+    });
+    await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+    await waitFor(() => expect(secondPageRequests).toBe(1));
+
+    // 古い全ページ確認の応答より先に POST が確定し、新しい確認が始まる。
+    releaseCreate();
+    await waitFor(() => expect(secondPageRequests).toBe(2));
+    releaseNewPage();
+    expect(await screen.findByRole("button", { name: "Runbook" })).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "新規ノート" })).not.toBeDisabled(),
+    );
+
+    // 後から届いた古い確認結果は、新しい確認の一覧と解除状態を上書きしない。
+    releaseOldPage();
+    await waitFor(() => expect(oldPageResponses).toBe(1));
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByRole("button", { name: "Runbook" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "新規ノート" })).not.toBeDisabled();
+    expect(posts).toBe(1);
+  } finally {
+    releaseOldPage();
+    releaseCreate();
+    releaseNewPage();
+  }
+});
+
+it("settles a create attempt while its screen is removed and verifies on return", async () => {
+  let releaseCreate!: () => void;
+  const pendingCreate = new Promise<void>((resolve) => {
+    releaseCreate = resolve;
+  });
+  let releaseSecondPage!: () => void;
+  const secondPage = new Promise<void>((resolve) => {
+    releaseSecondPage = resolve;
+  });
+
+  const firstPage = Array.from({ length: 50 }, (_, index) => noteSummary(index));
+  let saved = false;
+  let posts = 0;
+  let secondPageRequests = 0;
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", async ({ request }) => {
+      const after = new URL(request.url).searchParams.get("after");
+      if (!after) return HttpResponse.json({ data: firstPage, txid: null });
+      secondPageRequests += 1;
+      await secondPage;
+      return HttpResponse.json({
+        data: saved ? [noteSummary(50, { title: "Runbook", order_token: "token-b" })] : [],
+        txid: null,
+      });
+    }),
+    http.post("*/api/channels/:channelId/notes", async ({ request }) => {
+      posts += 1;
+      await request.json();
+      await pendingCreate;
+      saved = true;
+      return new HttpResponse(null, { status: 503 });
+    }),
+  );
+
+  const { rerenderChannelPage } = renderChannelLinkRoute(`/channels/${CHANNEL}`, []);
+  try {
+    await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+    const create = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(create).not.toBeDisabled());
+    await userEvent.click(create);
+    await userEvent.type(screen.getByRole("textbox", { name: "タイトル" }), "Runbook");
+    await userEvent.type(screen.getByRole("textbox", { name: "本文" }), "Draft body");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(posts).toBe(1));
+
+    channelScreenState.access = {
+      ...channelScreenState.access,
+      canRead: false,
+      isMember: false,
+    };
+    await act(async () => {
+      rerenderChannelPage();
+    });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "新規ノート" })).toBeNull());
+
+    // ノート画面が存在しない間に POST が不明な結果で完了する。外部所有者が
+    // pending を確認義務へ切り替えるため、戻り先で全ページ確認が必要になる。
+    releaseCreate();
+    await waitFor(() => expect(isNotesCreatePending("alice", CHANNEL)).toBe(false));
+    expect(isNotesCreateBlocked("alice", CHANNEL)).toBe(true);
+
+    channelScreenState.access = {
+      ...channelScreenState.access,
+      canRead: true,
+      isMember: true,
+    };
+    await act(async () => {
+      rerenderChannelPage();
+    });
+    await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+    await waitFor(() => expect(secondPageRequests).toBe(1));
+    const returnedCreate = screen.getByRole("button", { name: "新規ノート" });
+    expect(returnedCreate).toBeDisabled();
+
+    releaseSecondPage();
+    expect(await screen.findByRole("button", { name: "Runbook" })).toBeVisible();
+    await waitFor(() => expect(returnedCreate).not.toBeDisabled());
+    expect(posts).toBe(1);
+  } finally {
+    releaseCreate();
+    releaseSecondPage();
   }
 });

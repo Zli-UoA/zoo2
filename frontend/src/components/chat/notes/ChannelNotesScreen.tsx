@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type DragEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useBlocker } from "@tanstack/react-router";
@@ -17,7 +25,15 @@ import {
   XIcon,
 } from "lucide-react";
 
-import { subscribeAuthSessionEnded } from "../../../lib/auth";
+import { getAuthSessionGeneration, subscribeAuthSessionEnded } from "../../../lib/auth";
+import {
+  beginNotesCreateAttempt,
+  getNotesCreateGuardState,
+  isNotesCreatePending,
+  settleNotesCreateAttempt,
+  subscribeNotesCreateBlocked,
+  type NotesCreateSettleOutcome,
+} from "../../../lib/notesCreateGuard";
 import {
   activeNotesCursor,
   channelNoteTitle,
@@ -244,6 +260,8 @@ export function ChannelNotesScreen({
   canWrite,
   isMember,
   isArchived,
+  initialCreateBlocked = false,
+  onCreateBlockedChange,
   onDirtyChange,
   onBusyChange,
 }: {
@@ -253,6 +271,13 @@ export function ChannelNotesScreen({
   canWrite: boolean;
   isMember: boolean;
   isArchived: boolean;
+  /** タブ移動前の未確定作成など、全ページ確認が終わるまで新規作成を止める。 */
+  initialCreateBlocked?: boolean;
+  /**
+   * 確認義務の開始・解除を、子の寿命から独立した親へ伝える。解除時は、義務が
+   * 発生した後に始めた全ページ確認の revision を渡し、古い結果で解除させない。
+   */
+  onCreateBlockedChange?: (blocked: boolean, verificationRevision?: number) => void;
   onDirtyChange?: (dirty: boolean) => void;
   /** 保存・並べ替え保存の進行中。親のタブ移動などを止める。 */
   onBusyChange?: (busy: boolean) => void;
@@ -262,6 +287,29 @@ export function ChannelNotesScreen({
   const api = useMemo(() => createChannelNotesApi(createConfiguredApiClient(config)), [config]);
   const wide = useMediaQuery("(min-width: 640px)");
   const sessionKey = `${currentUserId ?? ""}:${channelId}`;
+  // 作成 POST の所有権と確認義務は、この子の寿命ではなく共有ストアが持つ。
+  // 子が外れても、同じ認証セッション・アカウント・チャンネルで応答を待ち続ける。
+  const createAccountId = currentUserId ?? "";
+  const createAuthGeneration = getAuthSessionGeneration();
+  const createGuardState = useSyncExternalStore(
+    subscribeNotesCreateBlocked,
+    () => getNotesCreateGuardState(createAccountId, channelId),
+    () => getNotesCreateGuardState(createAccountId, channelId),
+  );
+  const createGuardScope = `${sessionKey}\u0000${createAuthGeneration}`;
+  /** この画面が最後に開始した、完了後の全ページ確認の revision。 */
+  const checkedCreateRevision = useRef({
+    scope: createGuardScope,
+    revision: createGuardState.verificationRevision,
+  });
+  if (checkedCreateRevision.current.scope !== createGuardScope) {
+    checkedCreateRevision.current = {
+      scope: createGuardScope,
+      revision: createGuardState.verificationRevision,
+    };
+  }
+  /** 画面が最後に観測した、同じ scope の POST 応答待ち。 */
+  const previousCreatePending = useRef(createGuardState.pending);
 
   const [active, setActive] = useState<ListState<ChannelNoteSummary>>(emptyList);
   const [deleted, setDeleted] = useState<ListState<DeletedChannelNoteSummary>>(emptyList);
@@ -281,7 +329,7 @@ export function ChannelNotesScreen({
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<NoteErrorSuffix | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
-  const [createBlocked, setCreateBlocked] = useState(false);
+  const [createBlocked, setCreateBlocked] = useState(initialCreateBlocked);
   const [listReadDenied, setListReadDenied] = useState(false);
 
   const activeRef = useRef(active);
@@ -329,7 +377,7 @@ export function ChannelNotesScreen({
   /** 削除確認ごとの所有権。同じ編集セッションでの重複確認も区別する。 */
   const deletedConfirmRequest = useRef(0);
   const createAttempt = useRef<CreateAttempt | null>(null);
-  const createBlockedRef = useRef(false);
+  const createBlockedRef = useRef(initialCreateBlocked);
   const listReadDeniedRef = useRef(false);
   const deleteInFlight = useRef(false);
   const restoreInFlight = useRef(false);
@@ -340,6 +388,8 @@ export function ChannelNotesScreen({
   const navigationGuardRef = useRef(false);
   const onDirtyChangeRef = useRef(onDirtyChange);
   onDirtyChangeRef.current = onDirtyChange;
+  const onCreateBlockedChangeRef = useRef(onCreateBlockedChange);
+  onCreateBlockedChangeRef.current = onCreateBlockedChange;
   const onBusyChangeRef = useRef(onBusyChange);
   onBusyChangeRef.current = onBusyChange;
 
@@ -430,9 +480,11 @@ export function ChannelNotesScreen({
   }, [setEditorSync]);
 
   /** 作成の再開可否はイベント内の同期的な判定にも使うため、ref と state を揃える。 */
-  const updateCreateBlocked = useCallback((blocked: boolean) => {
+  const updateCreateBlocked = useCallback((blocked: boolean, verificationRevision?: number) => {
     createBlockedRef.current = blocked;
     setCreateBlocked(blocked);
+    // 子が外れても確認義務を失わないよう、アカウント・チャンネル単位の親へ伝える。
+    onCreateBlockedChangeRef.current?.(blocked, verificationRevision);
   }, []);
 
   const updateListReadDenied = useCallback((denied: boolean) => {
@@ -469,6 +521,7 @@ export function ChannelNotesScreen({
         updateCreateBlocked(false);
       } else if (
         pendingCreate?.scope === sessionRef.current ||
+        isNotesCreatePending(createAccountId, channelId) ||
         unknownCreate === "checking" ||
         unknownCreate === "error"
       ) {
@@ -511,7 +564,14 @@ export function ChannelNotesScreen({
       clearDrafts();
       setNotice(nextNotice);
     },
-    [abortRequests, clearDrafts, updateCreateBlocked, updateListReadDenied],
+    [
+      abortRequests,
+      channelId,
+      clearDrafts,
+      createAccountId,
+      updateCreateBlocked,
+      updateListReadDenied,
+    ],
   );
 
   // アカウント・チャンネルが変わったら、進行中の応答を捨てて本文と下書きを消す。
@@ -524,6 +584,9 @@ export function ChannelNotesScreen({
   useEffect(() => {
     return subscribeAuthSessionEnded((reason) => {
       if (reason === "logout" || reason === "reset") {
+        // 新しい認証セッションの revision は 0 から始まる。古い画面の確認済み
+        // revision を引き継がず、次の描画で現在の scope から取り直す。
+        checkedCreateRevision.current = { scope: "", revision: 0 };
         resetSession();
       }
     });
@@ -551,8 +614,9 @@ export function ChannelNotesScreen({
   useEffect(() => {
     return () => {
       sessionEpoch.current += 1;
-      // 表示失効をまたぐ作成確認も、画面が閉じた後は開始しない。
-      createAttempt.current = null;
+      // 画面が閉じても開始済みの POST は中断しない。所有権は共有ストアに残し、
+      // POST の finally が自分の token だけを完了させる。ここでは一覧・本文の
+      // 取得だけを止める。
       abortRequests();
     };
   }, [abortRequests]);
@@ -591,8 +655,23 @@ export function ChannelNotesScreen({
       const confirmingCreateBlocked = mode === "reset" && createBlockedRef.current;
       const confirmingAllPages = confirmingUnknownCreate || confirmingCreateBlocked;
       // この取得を始めた時点で POST が未確定なら、成功しても解除しない。
-      // POST の完了後に始まった全ページ取得が成功したときだけ解除する。
-      const createSettledAtStart = createAttempt.current === null;
+      // 画面外の POST も含め、完了後に始まった全ページ取得が成功したときだけ解除する。
+      const guardStateAtStart = getNotesCreateGuardState(createAccountId, channelId);
+      const createSettledAtStart = !guardStateAtStart.pending && createAttempt.current === null;
+      const verificationRevisionAtStart = guardStateAtStart.verificationRevision;
+      if (
+        mode === "reset" &&
+        confirmingAllPages &&
+        createSettledAtStart &&
+        checkedCreateRevision.current.scope === createGuardScope
+      ) {
+        // この確認は完了後の revision を対象にしている。後から別の義務が発生したら
+        // 解除せず、その revision の確認をやり直す。
+        checkedCreateRevision.current = {
+          scope: createGuardScope,
+          revision: verificationRevisionAtStart,
+        };
+      }
       if (mode === "reset") {
         // 最新の一覧確認が終わるまで、再送と書き込みの再開を止める。同じバッチで
         // 削除確認などが予約した editor 更新を、開始前の複製で置き換えない。
@@ -659,8 +738,14 @@ export function ChannelNotesScreen({
             loadingMore: false,
             loadingMoreError: null,
           });
-          if (confirmingCreateBlocked && createSettledAtStart) {
-            updateCreateBlocked(false);
+          const guardStateAtApply = getNotesCreateGuardState(createAccountId, channelId);
+          if (
+            confirmingCreateBlocked &&
+            createSettledAtStart &&
+            !guardStateAtApply.pending &&
+            guardStateAtApply.verificationRevision === verificationRevisionAtStart
+          ) {
+            updateCreateBlocked(false, verificationRevisionAtStart);
           }
           markWriteRecoveryReady();
           if (editorRef.current?.unknownCreate) {
@@ -751,6 +836,8 @@ export function ChannelNotesScreen({
     [
       api,
       channelId,
+      createAccountId,
+      createGuardScope,
       markWriteRecoveryReady,
       resetForListDenial,
       setEditorSync,
@@ -758,6 +845,29 @@ export function ChannelNotesScreen({
       updateListReadDenied,
     ],
   );
+
+  // POST の応答が返った後も画面が残っている場合、完了後に始まる全ページ確認を
+  // 1 回だけ開始する。完了前から走っている確認の成功では解除しない。
+  // 確定失敗でも、先行 POST を待って初期ガードされた画面は一覧を確認してから
+  // 解除する（作成 POST は送らない）。
+  useEffect(() => {
+    const pendingWasObserved = previousCreatePending.current;
+    previousCreatePending.current = createGuardState.pending;
+    if (!createBlockedRef.current || createGuardState.pending) return;
+    const pendingCleared = pendingWasObserved;
+    const dutyAdvanced =
+      createGuardState.blocked &&
+      createGuardState.verificationRevision > checkedCreateRevision.current.revision;
+    if (!pendingCleared && !dutyAdvanced) return;
+    if (!canReadRef.current) return;
+    if (createGuardState.blocked) {
+      checkedCreateRevision.current = {
+        scope: createGuardScope,
+        revision: createGuardState.verificationRevision,
+      };
+    }
+    void loadActive("reset");
+  }, [createGuardScope, createGuardState, loadActive]);
 
   const loadDeleted = useCallback(
     async (mode: "reset" | "more"): Promise<void> => {
@@ -1084,6 +1194,7 @@ export function ChannelNotesScreen({
       !canWrite ||
       reorderStartInFlight.current ||
       createBlockedRef.current ||
+      isNotesCreatePending(createAccountId, channelId) ||
       listReadDeniedRef.current
     )
       return;
@@ -1200,10 +1311,20 @@ export function ChannelNotesScreen({
   async function submitCreate(editorState: EditorState) {
     // 新規・新規として保存・再送のすべてがここを通る。表示失効後は、先行 POST が
     // 完了して一覧を取り直すまで、同じスコープで新しい作成を始めない。
-    if (createBlockedRef.current) return;
+    if (createBlockedRef.current || isNotesCreatePending(createAccountId, channelId)) return;
     const epoch = sessionEpoch.current;
+    // 開始時の認証世代と所有者を固定する。子が外れた後や、親のコールバックが
+    // 新しい scope へ変わった後でも、この POST の finally は自分の token だけを
+    // 完了させる。
+    const attemptToken = beginNotesCreateAttempt(
+      createAccountId,
+      channelId,
+      getAuthSessionGeneration(),
+    );
+    if (!attemptToken) return;
     const attempt: CreateAttempt = { scope: sessionRef.current };
     createAttempt.current = attempt;
+    let settleOutcome: NotesCreateSettleOutcome = "failed";
     setEditor((previous) =>
       previous ? { ...previous, saving: true, error: null, validation: null } : previous,
     );
@@ -1212,10 +1333,22 @@ export function ChannelNotesScreen({
         title: editorState.title,
         content: editorState.content,
       });
-      if (!isCurrent(epoch)) return;
+      if (!isCurrent(epoch)) {
+        // 応答自体は成功しているが、この表示はもう結果を一覧へ反映できない。
+        // 保存済みのノートを取りこぼさないよう、完了後の全ページ確認を要求する。
+        settleOutcome = "needsVerification";
+        return;
+      }
+      settleOutcome = "applied";
       finishMutation(saved);
     } catch (error) {
-      if (!isCurrent(epoch)) return;
+      const unknown = isUnknownCreateOutcome(error);
+      if (!isCurrent(epoch)) {
+        // 画面外では既存 UX を出す相手がいない。成功・不明だけを確認義務にし、
+        // 403/404/409 などの確定失敗では義務を作らない。
+        settleOutcome = unknown ? "needsVerification" : "failed";
+        return;
+      }
       const status = apiStatus(error);
       if (status === 409) {
         setEditor((previous) =>
@@ -1247,37 +1380,26 @@ export function ChannelNotesScreen({
         void loadActive("reset");
         return;
       }
-      if (isUnknownCreateOutcome(error)) {
+      if (unknown) {
         // 作成結果の確認義務は、下書きを破棄しても消えない createBlocked で持つ。
-        // 確認は POST の finally で未確定を片付けた後に 1 回だけ始める。
+        // 確認は自分の token を片付けた後に、新しい revision の全ページ取得で行う。
         updateCreateBlocked(true);
         const previous = editorRef.current;
         if (previous) {
           setEditorSync({ ...previous, saving: false, unknownCreate: "checking", error: null });
         }
         setNotice({ tone: "error", key: "createUnknownChecking" });
+        settleOutcome = "needsVerification";
         return;
       }
       setEditor((previous) =>
         previous ? { ...previous, saving: false, error: "saveFailed" } : previous,
       );
     } finally {
-      if (createAttempt.current === attempt) {
-        createAttempt.current = null;
-        // 一覧の失効で止めていた場合も、応答が確定した後に始まる全ページ取得で
-        // 作成結果を確認する。失敗した場合は手動の再試行まで止めたままにする。
-        // ここで createAttempt を片付けてから始めるため、POST 未確定中の取得で
-        // 誤って解除することはなく、確認取得も 1 回だけになる。
-        if (createBlockedRef.current) {
-          if (sessionRef.current === attempt.scope) {
-            // 失効した表示へ古い本文・下書きを戻さず、一覧の取り直しだけを行う。
-            void loadActive("reset");
-          } else {
-            // スコープが終わったら、前のスコープの確認義務も終える。
-            updateCreateBlocked(false);
-          }
-        }
-      }
+      if (createAttempt.current === attempt) createAttempt.current = null;
+      // 子の epoch が外れていても、自分の token だけを共有ストアで完了させる。
+      // 新しい attempt が残っている場合、その pending は消さない。
+      settleNotesCreateAttempt(attemptToken, settleOutcome);
     }
   }
 
@@ -1570,6 +1692,8 @@ export function ChannelNotesScreen({
               ...previous,
               saving: false,
               deletedConfirmPending: false,
+              conflictLatest: null,
+              conflictLatestFetch: null,
               error: canWriteRef.current ? "notFoundUnconfirmed" : null,
               writeLost: previous.writeLost || !canWriteRef.current,
               writeRecoveryReady: previous.writeLost ? previous.writeRecoveryReady : false,
@@ -1584,7 +1708,15 @@ export function ChannelNotesScreen({
     deletedConfirmController.current = controller;
     // 確認中は保存・上書き・新規保存を始めない。キャンセルと選択は妨げない。
     setEditor((previous) =>
-      previous ? { ...previous, saving: false, deletedConfirmPending: true } : previous,
+      previous
+        ? {
+            ...previous,
+            saving: false,
+            deletedConfirmPending: true,
+            conflictLatest: null,
+            conflictLatestFetch: null,
+          }
+        : previous,
     );
     try {
       const deletedNote = await api.getDeleted(channelId, noteId, { signal: controller.signal });
@@ -2332,6 +2464,8 @@ export function ChannelNotesScreen({
             canWrite={canWrite && !editor.writeLost}
             canResumeWrite={
               canWrite &&
+              !editor.saving &&
+              !saveInFlight.current &&
               editor.writeLost &&
               editor.writeRecoveryReady &&
               editor.unknownCreate !== "checking" &&
@@ -2793,7 +2927,7 @@ function NoteEditor({
                 variant="outline"
                 size="sm"
                 onClick={onResumeWrite}
-                disabled={reorderPreparing}
+                disabled={reorderPreparing || editor.saving}
               >
                 <PencilIcon />
                 {t("notes.resumeWriting")}
