@@ -46,7 +46,9 @@ struct RecentEmojiTests {
     func sharedHistory() async throws {
         let client = PreviewChatClient()
         let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
-        let channel = try await client.channel(id: PreviewChatClient.channelID)
+        defer { workspace.shutdown() }
+        await workspace.refresh()
+        let channel = try #require(workspace.channels.first { $0.id == PreviewChatClient.channelID })
         let store = workspace.conversation(for: channel)
         store.drafts["root"] = "本文"
         await store.send()

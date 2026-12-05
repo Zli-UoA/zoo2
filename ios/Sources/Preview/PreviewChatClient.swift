@@ -68,6 +68,9 @@ final class PreviewChatClient: ChatClient {
     private var failNextPin = ProcessInfo.processInfo.arguments.contains("--uitesting-pin-failure")
     private var pins = ChannelPins(pins: ProcessInfo.processInfo.arguments.contains("--uitesting-chat-details") ? [ChannelPin(channel_id: channelID, position: 0)] : [], version: 0)
     private var memberships: [ChannelMembership] = []
+    private var memberOverrides: [String: [ChannelMembership]] = [:]
+    private var threadMemberships: [String: String] = [:]
+    private var reopenedThreads: Set<String> = []
     private var callInvitations: [CallInvitation] = []
     private var callInvitationsChanged: AsyncStream<[CallInvitation]>.Continuation?
     private var pinsChanged: AsyncStream<Void>.Continuation?
@@ -268,6 +271,15 @@ final class PreviewChatClient: ChatClient {
                 allMessages[index].content += String(repeating: "\n@you @sakura 高さの異なるメッセージのスクロール確認", count: lines)
             }
         }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-channel-preview") {
+            let rootID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1"
+            allMessages.append(Message(id: rootID, user_id: colleague.id, channel_id: discoverableID,
+                                       content: "今週末の予定を教えてください。", created_at: "2026-11-18T10:00:00Z",
+                                       display_data: MessageDisplayData(reply_count: 1)))
+            allMessages.append(Message(id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2", user_id: otherColleague.id,
+                                       channel_id: discoverableID, content: "動物園に行きます。", created_at: "2026-11-18T10:01:00Z",
+                                       parent_id: rootID))
+        }
     }
 
     func observeAttachments(channelID: String, receive: @MainActor ([MessageAttachment]?) -> Void) async throws {
@@ -375,7 +387,11 @@ final class PreviewChatClient: ChatClient {
         return pins
     }
     func members(channelID: String) async throws -> [ChannelMembership] {
-        try await people().map { ChannelMembership(channel_id: channelID, user_id: $0.id) }
+        if let members = memberOverrides[channelID] { return members }
+        let people = ProcessInfo.processInfo.arguments.contains("--uitesting-member-management")
+            ? [currentUser, colleague] : try await people()
+        return people.filter { channelID != discoverableID || joinedPublic || $0.id != currentUser.id }
+            .map { ChannelMembership(channel_id: channelID, user_id: $0.id) }
     }
     func channelNotificationSettings(id: String) async throws -> ChannelNotificationSettings {
         ChannelNotificationSettings(level: notificationLevels[id] ?? .mentions)
@@ -475,7 +491,8 @@ final class PreviewChatClient: ChatClient {
         let rows = allMessages.compactMap { message -> ChannelThreadSummary? in
             guard message.parent_id == nil, message.deleted_at == nil, let children = replies[message.id],
                   allChannels.contains(where: { $0.id == message.channel_id && !$0.is_dm }),
-                  message.user_id == currentUser.id || children.contains(where: { $0.user_id == currentUser.id }) else { return nil }
+                  threadMemberships[message.id] != "left",
+                  threadMemberships[message.id] == "joined" || message.user_id == currentUser.id || children.contains(where: { $0.user_id == currentUser.id }) else { return nil }
             return ChannelThreadSummary(id: message.id, channel_id: message.channel_id, content: message.content,
                                         thread_archive_at: nil, reply_count: children.count)
         }
@@ -607,6 +624,9 @@ final class PreviewChatClient: ChatClient {
     private var encryptedUploads: [String: Data] = [:]
 
     func prepareAttachmentDraft(in workspace: WorkspaceStore) async {
+        let readiness = Observations { workspace.hasLoaded || !workspace.active }
+        for await ready in readiness where ready { break }
+        guard workspace.active, !Task.isCancelled else { return }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
@@ -695,6 +715,50 @@ final class PreviewChatClient: ChatClient {
         return allChannels[index]
     }
     func dmMemberships() async throws -> [ChannelMembership] { memberships }
+
+    func unarchiveChannel(id: String) async throws -> Channel {
+        guard let index = allChannels.firstIndex(where: { $0.id == id }), allChannels[index].canAdminister(by: currentUser) else {
+            throw ZooError.rejected(403, "チャンネルを変更できません。")
+        }
+        allChannels[index].archive_at = nil
+        allChannels[index].updated_at = Date().ISO8601Format()
+        return allChannels[index]
+    }
+
+    func leaveChannel(id: String) async throws {
+        allChannels.removeAll { $0.id == id }
+        memberships.removeAll { $0.channel_id == id && $0.user_id == currentUser.id }
+    }
+
+    func addChannelMember(id: String, userID: String) async throws {
+        var values = try await members(channelID: id)
+        if !values.contains(where: { $0.user_id == userID }) { values.append(ChannelMembership(channel_id: id, user_id: userID)) }
+        memberOverrides[id] = values
+    }
+
+    func removeChannelMember(id: String, userID: String) async throws {
+        memberOverrides[id] = try await members(channelID: id).filter { $0.user_id != userID }
+    }
+
+    func threadDetails(id: String) async throws -> ThreadDetails {
+        guard let root = allMessages.first(where: { $0.id == id }),
+              let channel = allChannels.first(where: { $0.id == root.channel_id }) else { throw ZooError.rejected(404, "スレッドがありません。") }
+        let membership = threadMemberships[id] ?? (ProcessInfo.processInfo.arguments.contains("--uitesting-thread-management") ? "none" : "joined")
+        let participants = membership == "joined" ? [colleague, currentUser] : [colleague]
+        return ThreadDetails(id: id, channel_id: root.channel_id, membership: membership, can_participate: channel.canCall,
+            thread_archive_at: ProcessInfo.processInfo.arguments.contains("--uitesting-archived-thread") && !reopenedThreads.contains(id) ? "2026-11-20T00:00:00Z" : nil,
+            root_deleted: root.deleted_at != nil, participant_count: participants.count,
+            participants: participants.map { ThreadParticipant(id: $0.id, user_name: $0.user_name, display_name: $0.display_name, avatar_url: $0.avatar_url) })
+    }
+
+    func changeThread(id: String, action: ThreadAction) async throws -> ThreadDetails {
+        switch action {
+        case .join: threadMemberships[id] = "joined"
+        case .leave: threadMemberships[id] = "left"
+        case .unarchive: reopenedThreads.insert(id)
+        }
+        return try await threadDetails(id: id)
+    }
 
     func joinChannel(id: String) async throws {
         if id == discoverableID { joinedPublic = true }

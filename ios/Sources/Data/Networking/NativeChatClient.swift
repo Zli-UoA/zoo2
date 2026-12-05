@@ -508,6 +508,38 @@ struct NativeChatClient: ChatClient {
         try await shapes.snapshot("api/shapes/channel_users", as: ChannelMembership.self)
     }
 
+    func unarchiveChannel(id: String) async throws -> Channel {
+        let version = sync?.channelVersion(id)
+        let updated: Channel = try await api.write("api/channels/\(try segment(id))/unarchive")
+        try sync?.check()
+        if let version, sync?.channelVersion(id) != version { throw CancellationError() }
+        return updated
+    }
+
+    func leaveChannel(id: String) async throws {
+        _ = try await api.data("api/channels/\(try segment(id))/leave", method: "POST")
+        // 退出済みの非公開会話を、復帰時のキャッシュから開けないようにする。
+        try await sync?.revokeChannel(id)
+    }
+
+    func addChannelMember(id: String, userID: String) async throws {
+        _ = try await api.data("api/channels/\(try segment(id))/users", method: "POST",
+                               body: ["user_id": .string(try segment(userID))])
+    }
+
+    func removeChannelMember(id: String, userID: String) async throws {
+        _ = try await api.data("api/channels/\(try segment(id))/users/\(try segment(userID))", method: "DELETE")
+    }
+
+    func threadDetails(id: String) async throws -> ThreadDetails {
+        let response: Envelope<ThreadDetails> = try await api.get("api/threads/\(try segment(id))")
+        return response.data
+    }
+
+    func changeThread(id: String, action: ThreadAction) async throws -> ThreadDetails {
+        try await api.write("api/threads/\(try segment(id))/\(action.rawValue)", query: ["participants": "none"])
+    }
+
     func joinChannel(id: String) async throws {
         _ = try await api.data("api/channels/\(try segment(id))/join", method: "POST")
     }

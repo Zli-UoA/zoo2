@@ -2196,13 +2196,53 @@ final class ZooUITests: XCTestCase {
     }
 
     @MainActor
+    func testPreviewPublicChannelBeforeJoining() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-workspace", "--uitesting-channel-preview"]
+        app.launch()
+        let channelID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let rootID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1"
+        let row = app.buttons["browse-channel-\(channelID)"]
+        let join = app.buttons["join-preview-channel"]
+        let input = app.descendants(matching: .any).matching(identifier: "message-input").firstMatch
+        func openPreview() {
+            app.buttons["new-conversation"].tap()
+            app.buttons["チャンネルを探す"].tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.tap()
+            XCTAssertTrue(app.staticTexts["message-content-\(rootID)"].waitForExistence(timeout: 5))
+        }
+        openPreview()
+        XCTAssertTrue(join.exists)
+        XCTAssertFalse(input.exists)
+        XCTAssertFalse(app.buttons["start-call"].exists)
+        app.buttons["thread-replies-\(rootID)"].tap()
+        XCTAssertTrue(app.staticTexts["message-content-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "reply-input").firstMatch.exists)
+        app.navigationBars["スレッド"].buttons.element(boundBy: 0).tap()
+        app.navigationBars["雑談"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["new-conversation"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["channel-\(channelID)"].exists)
+        openPreview()
+        let joinFrame = join.frame
+        join.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        let composerFrame = app.otherElements["message-composer"].frame
+        XCTAssertEqual(joinFrame.width, composerFrame.width, accuracy: 1)
+        XCTAssertEqual(joinFrame.height, composerFrame.height, accuracy: 1)
+        XCTAssertTrue(app.buttons["start-call"].exists)
+        app.navigationBars["雑談"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["channel-\(channelID)"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testJoinChannelAndOpenNotification() {
         let app = launchWorkspace()
         let joined = app.buttons["channel-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]
         XCTAssertFalse(joined.exists)
         app.buttons["new-conversation"].tap()
         app.buttons["チャンネルを探す"].tap()
-        app.buttons["browse-channel-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"].tap()
+        app.buttons["browse-join-channel-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"].tap()
         let bar = app.navigationBars["雑談"]
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
         bar.buttons.element(boundBy: 0).tap()

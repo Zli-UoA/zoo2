@@ -119,13 +119,13 @@ struct MessageList: View {
     }
 
     private var readID: String? {
-        guard isVisible, !userScrolling, parentID == nil, !store.showingCachedMessages, readStateLoaded, initialReadState != nil, positionedInitialMessages, store.focusedMessageID == nil, followingLatest, scenePhase == .active,
+        guard isVisible, !store.isPublicPreview, !userScrolling, parentID == nil, !store.showingCachedMessages, readStateLoaded, initialReadState != nil, positionedInitialMessages, store.focusedMessageID == nil, followingLatest, scenePhase == .active,
               selectedMessage == nil else { return nil }
         return messages.last(where: { $0.parent_id == nil })?.id
     }
 
     private var canReadNotices: Bool {
-        isActiveViewport && !noticesCovered && positionedInitialMessages && !userScrolling && !store.loading &&
+        isActiveViewport && !store.isPublicPreview && !noticesCovered && positionedInitialMessages && !userScrolling && !store.loading &&
             !store.showingCachedMessages && store.focusedMessageID == nil && workspace.presentedSheet == nil &&
             !workspace.calls.showingCall && !workspace.showingFiles && !workspace.showingPhotos
     }
@@ -145,7 +145,7 @@ struct MessageList: View {
     }
 
     private func canOpenThread(for message: Message) -> Bool {
-        store.canPost || (parentID == nil && !store.replies(to: message.id).isEmpty)
+        store.canPost || (parentID == nil && store.replyCount(to: message.id) > 0)
     }
 
     private func hasActions(for message: Message) -> Bool {
@@ -181,6 +181,8 @@ struct MessageList: View {
     }
 
     var body: some View {
+        let readRequest = ReadRequest(retry: readRetry, generation: store.accessGeneration,
+                                      blocked: store.blocked, preview: store.isPublicPreview)
         let messages = self.messages
         let messageIDs = messages.map(\.id)
         let firstUnreadID = parentID == nil
@@ -192,8 +194,12 @@ struct MessageList: View {
                         .font(.caption).foregroundStyle(.secondary).padding(8)
                 }
                 if !store.loading && messages.isEmpty && store.syncError == nil {
-                    ContentUnavailableView("会話を始めましょう", systemImage: "bubble.left.and.bubble.right",
-                                           description: Text("最初のメッセージを送ってみませんか。"))
+                    if store.isPublicPreview {
+                        ContentUnavailableView("まだ投稿はありません", systemImage: "bubble.left.and.bubble.right")
+                    } else {
+                        ContentUnavailableView("会話を始めましょう", systemImage: "bubble.left.and.bubble.right",
+                                               description: Text("最初のメッセージを送ってみませんか。"))
+                    }
                 }
                 if readStateError {
                     HStack {
@@ -422,17 +428,20 @@ struct MessageList: View {
                     .accessibilityIdentifier("read-save-error")
             }
         }
-        .task(id: ReadRequest(retry: readRetry, generation: store.accessGeneration, blocked: store.blocked)) {
+        .task(id: readRequest) {
             guard parentID == nil else { return }
-            let epoch = store.accessGeneration
-            let request = ReadRequest(retry: readRetry, generation: epoch, blocked: store.blocked)
-            guard appliedReadRequest != request || !readStateLoaded else { return }
-            appliedReadRequest = request
+            let epoch = readRequest.generation
+            guard appliedReadRequest != readRequest || !readStateLoaded else { return }
+            appliedReadRequest = readRequest
             initialReadState = nil
             readStateLoaded = false
             positionedInitialMessages = false
             readStateError = false
             guard !store.blocked else { return }
+            if readRequest.preview {
+                readStateLoaded = true
+                return
+            }
             do {
                 let state = try await workspace.client.readState(channelID: store.channel.id)
                 try Task.checkCancellation()
@@ -466,6 +475,7 @@ struct MessageList: View {
         let retry: Int
         let generation: UUID
         let blocked: Bool
+        let preview: Bool
     }
 
     private func timelineDivider(_ title: String, color: Color, symbol: String? = nil) -> some View {
