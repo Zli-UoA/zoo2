@@ -21,7 +21,7 @@ struct MessageAttachmentsView: View {
                         HStack(alignment: .top, spacing: 8) {
                             ForEach(images) { attachment in
                                 let image = renderState.attachment(attachment).image
-                                let aspectRatio = image.map { $0.size.width / $0.size.height } ?? 1
+                                let aspectRatio = image.map { $0.size.width / $0.size.height } ?? attachment.placeholderAspectRatio
                                 attachmentView(attachment, imageGallery: images)
                                     .frame(height: image == nil ? 240 : nil)
                                     .aspectRatio(aspectRatio, contentMode: .fit)
@@ -92,7 +92,11 @@ private struct AttachmentView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if attachment.isImage, let image = state.image {
+            if attachment.isImage, hidden {
+                sensitivePlaceholder
+                if !isInGallery { Text(attachment.file_name).font(.caption).foregroundStyle(.secondary).lineLimit(2) }
+            } else if attachment.isImage, let image = state.image {
+                if attachment.is_sensitive == true { hideButton }
                 if isInGallery {
                     imageButton(image)
                 } else {
@@ -105,15 +109,13 @@ private struct AttachmentView: View {
             } else if let error = state.error {
                 Label(error, systemImage: "exclamationmark.triangle").font(.caption)
                 Button("再読み込み") { state.retryLoading() }
+            } else if attachment.isImage {
+                loadingPlaceholder
             } else if hidden {
-                if attachment.isImage {
-                    ProgressView("添付を読み込み中…").font(.caption)
-                } else {
-                    Button { state.revealed = true } label: {
-                        Label("センシティブな添付を表示", systemImage: "eye.slash")
-                            .padding().frame(maxWidth: .infinity)
-                    }.buttonStyle(.bordered)
-                }
+                Button { state.revealed = true } label: {
+                    Label("センシティブな添付を表示", systemImage: "eye.slash")
+                        .padding().frame(maxWidth: .infinity)
+                }.buttonStyle(.bordered)
             } else if attachment.isVideo {
                 AttachmentVideoView(attachment: attachment, workspace: workspace, channelID: channelID, messageID: messageID,
                                     isVisible: isVisible, thumbnail: state.videoThumbnail)
@@ -143,7 +145,7 @@ private struct AttachmentView: View {
                                  ? "attachment-video-player" : "attachment-\(attachment.id)")
         .modifier(AttachmentSaveModifier(attachment: attachment, workspace: workspace, state: state.saveState,
                                          channelID: channelID, isAvailable: !hidden))
-        .task(id: "\(state.id)-\(attachment.isImage ? false : hidden)-\(state.retry)") {
+        .task(id: "\(state.id)-\(hidden)-\(state.retry)") {
             await state.load(workspace: workspace, channelID: channelID)
         }
         .task(id: opening) {
@@ -176,27 +178,63 @@ private struct AttachmentView: View {
 
     private func imageButton(_ image: UIImage) -> some View {
         Button {
-            if hidden { state.revealed = true }
-            else { fullScreenExpanded = true }
+            fullScreenExpanded = true
         } label: {
             Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 240)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .opacity(hidden ? 0 : 1)
-                .overlay {
-                    if hidden {
-                        ViewThatFits(in: .horizontal) {
-                            Label("センシティブな添付を表示", systemImage: "eye.slash").padding(12)
-                            Image(systemName: "eye.slash").padding(6)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .foregroundStyle(.tint)
-                        .background(.quaternary)
-                    }
-                }
                 .clipShape(RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
                 .contentShape(RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(hidden ? "センシティブな添付を表示" : "画像を拡大：\(attachment.file_name)")
+        .accessibilityLabel("画像を拡大：\(attachment.file_name)")
+    }
+
+    /// 画像の取得前は、寸法から求めた比率の枠に BlurHash を敷く。ギャラリーでは親が枠の大きさを決める。
+    @ViewBuilder
+    private var loadingPlaceholder: some View {
+        let ratio = attachment.placeholderAspectRatio
+        let placeholder = BlurHashPlaceholder(hash: attachment.blurhash)
+            .overlay { ProgressView().controlSize(.small) }
+            .clipShape(RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
+        if isInGallery {
+            placeholder
+        } else {
+            placeholder
+                .aspectRatio(ratio, contentMode: .fit)
+                .containerRelativeFrame(.horizontal) { width, _ in min(240 * ratio, max(1, width - imageWidthInset)) }
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    /// Web の `SensitiveMedia` と同じく、表示操作までは本体を取得しない。比率の枠は高さ80〜384に収める。
+    private var sensitivePlaceholder: some View {
+        Button { state.revealed = true } label: {
+            BlurHashPlaceholder(hash: attachment.blurhash)
+                .overlay {
+                    ViewThatFits(in: .horizontal) {
+                        Label("センシティブな添付を表示", systemImage: "eye.slash").padding(12)
+                        Image(systemName: "eye.slash").padding(6)
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                    .padding(8)
+                }
+                .aspectRatio(attachment.placeholderAspectRatio, contentMode: .fit)
+                .frame(minHeight: isInGallery ? nil : 80, maxHeight: isInGallery ? nil : 384)
+                .frame(maxWidth: .infinity)
+                .clipShape(RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
+                .overlay { RoundedRectangle(cornerRadius: AppDesign.cornerRadius).strokeBorder(.quaternary) }
+                .contentShape(RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("センシティブな添付を表示")
+    }
+
+    private var hideButton: some View {
+        Button { state.revealed = false } label: { Label("画像を隠す", systemImage: "eye.slash").font(.caption) }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .accessibilityLabel("センシティブな画像を隠す")
     }
 }
