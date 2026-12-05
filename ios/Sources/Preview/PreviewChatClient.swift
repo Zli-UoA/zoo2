@@ -58,8 +58,8 @@ final class PreviewChatClient: ChatClient {
     var previewProfile = PublicProfile(display_name: "", default_display_name: "あなた", summary: "")
     private let colleague = Person(id: "44444444-4444-4444-8444-444444444444", user_name: "sakura", display_name: "さくら", avatar_url: "https://ui.test.invalid/stamp.png")
     private let otherColleague = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "aoi", display_name: "あおい")
-    private let discoverableID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-    private var joinedPublic = false
+    private static let discoverableID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    private var unjoinedPublicIDs: Set<String> = [PreviewChatClient.discoverableID]
     private var readPositions: [String: String] = [:]
     private var failedReadOnce = false
     private var failedReadSaveOnce = false
@@ -97,7 +97,7 @@ final class PreviewChatClient: ChatClient {
                 inviter_id: colleague.id, invitee_id: currentUser.id, status: "pending",
                 expires_at: Date.now.addingTimeInterval(30).ISO8601Format())]
         }
-        allChannels.append(Channel(id: discoverableID, channel_name: "雑談", is_private: false, is_dm: false))
+        allChannels.append(Channel(id: Self.discoverableID, channel_name: "雑談", is_private: false, is_dm: false))
         if failNextPin {
             allChannels += (1...30).map { Channel(id: UUID().uuidString.lowercased(), channel_name: "開発\($0)", is_private: false, is_dm: false) }
         }
@@ -273,11 +273,11 @@ final class PreviewChatClient: ChatClient {
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-channel-preview") {
             let rootID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1"
-            allMessages.append(Message(id: rootID, user_id: colleague.id, channel_id: discoverableID,
+            allMessages.append(Message(id: rootID, user_id: colleague.id, channel_id: Self.discoverableID,
                                        content: "今週末の予定を教えてください。", created_at: "2026-11-18T10:00:00Z",
                                        display_data: MessageDisplayData(reply_count: 1)))
             allMessages.append(Message(id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2", user_id: otherColleague.id,
-                                       channel_id: discoverableID, content: "動物園に行きます。", created_at: "2026-11-18T10:01:00Z",
+                                       channel_id: Self.discoverableID, content: "動物園に行きます。", created_at: "2026-11-18T10:01:00Z",
                                        parent_id: rootID))
         }
     }
@@ -305,7 +305,7 @@ final class PreviewChatClient: ChatClient {
     func activeCalls() async throws -> [ActiveCallSummary] {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-unjoined-active-call") {
             return [ActiveCallSummary(channel_id: Self.channelID, participant_count: 2),
-                    ActiveCallSummary(channel_id: discoverableID, participant_count: 3)]
+                    ActiveCallSummary(channel_id: Self.discoverableID, participant_count: 3)]
         }
         return ProcessInfo.processInfo.arguments.contains("--uitesting-active-calls")
             ? [ActiveCallSummary(channel_id: Self.channelID, participant_count: 2)] : []
@@ -390,7 +390,7 @@ final class PreviewChatClient: ChatClient {
         if let members = memberOverrides[channelID] { return members }
         let people = ProcessInfo.processInfo.arguments.contains("--uitesting-member-management")
             ? [currentUser, colleague] : try await people()
-        return people.filter { channelID != discoverableID || joinedPublic || $0.id != currentUser.id }
+        return people.filter { !unjoinedPublicIDs.contains(channelID) || $0.id != currentUser.id }
             .map { ChannelMembership(channel_id: channelID, user_id: $0.id) }
     }
     func channelNotificationSettings(id: String) async throws -> ChannelNotificationSettings {
@@ -514,7 +514,7 @@ final class PreviewChatClient: ChatClient {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-directory-read-error") {
             throw ZooError.rejected(503, "参加状態を取得できませんでした。")
         }
-        return allChannels.filter { $0.id != discoverableID || joinedPublic }
+        return allChannels.filter { !unjoinedPublicIDs.contains($0.id) && $0.archive_at == nil }
             .map { previewReadState($0.id) }
     }
     func emojis() async throws -> [WorkspaceEmoji] {
@@ -726,7 +726,12 @@ final class PreviewChatClient: ChatClient {
     }
 
     func leaveChannel(id: String) async throws {
-        allChannels.removeAll { $0.id == id }
+        if let channel = allChannels.first(where: { $0.id == id }), !channel.is_private && !channel.is_dm {
+            unjoinedPublicIDs.insert(id)
+        } else {
+            allChannels.removeAll { $0.id == id }
+        }
+        memberOverrides[id]?.removeAll { $0.user_id == currentUser.id }
         memberships.removeAll { $0.channel_id == id && $0.user_id == currentUser.id }
     }
 
@@ -761,7 +766,11 @@ final class PreviewChatClient: ChatClient {
     }
 
     func joinChannel(id: String) async throws {
-        if id == discoverableID { joinedPublic = true }
+        unjoinedPublicIDs.remove(id)
+        if var members = memberOverrides[id], !members.contains(where: { $0.user_id == currentUser.id }) {
+            members.append(ChannelMembership(channel_id: id, user_id: currentUser.id))
+            memberOverrides[id] = members
+        }
     }
 
     func directMessage(userIDs: [String], encrypted: Bool) async throws -> Channel {

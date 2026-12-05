@@ -94,11 +94,22 @@ final class ThreadDetailsStore {
             guard isCurrent(request, access: access) else { return }
             self.error = error.localizedDescription
             workspace.report(error)
+            if Self.accessRejected(error) {
+                self.details = nil
+                if !changed {
+                    await refreshDetails(request, access: access, failureMessage: "スレッドの参加状況を読み込めませんでした。")
+                }
+            }
         }
         guard changed, isCurrent(request, access: access) else { return }
         // 書き込みには参加者一覧を付けず、成功後の1回の取得で表示をそろえる。
         await refreshDetails(request, access: access, failureMessage: "操作は反映されましたが、参加者を更新できませんでした。詳細を開き直してください。")
         if isCurrent(request, access: access) { await workspace.threads.refresh() }
+    }
+
+    private static func accessRejected(_ error: Error) -> Bool {
+        guard case ZooError.rejected(let status, _) = error else { return false }
+        return status == 403 || status == 404
     }
 
     private func refreshDetails(_ request: UUID, access: UUID, failureMessage: String) async {
@@ -109,7 +120,7 @@ final class ThreadDetailsStore {
             details = result
         } catch {
             guard isCurrent(request, access: access) else { return }
-            if case ZooError.rejected(let status, _) = error, status == 403 || status == 404 {
+            if Self.accessRejected(error) {
                 details = nil
             }
             self.error = failureMessage

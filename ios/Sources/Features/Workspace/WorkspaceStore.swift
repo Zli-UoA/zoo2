@@ -538,7 +538,10 @@ final class WorkspaceStore {
         readListRevision = UUID()
         // 既読一覧にはアーカイブ済みのチャンネルが含まれないため、その参加状態はメンバー一覧から引き継ぐ。
         archivedIDsAtLastReadList = Set(channels.lazy.filter { $0.archive_at != nil }.map(\.id))
-        joinedChannelIDs = joinedChannelIDs.intersection(archivedIDsAtLastReadList).union(states.map(\.channel_id))
+        // 非公開チャンネルは、サーバーが本人の参加行を確認してから一覧に載せる。
+        let visiblePrivateArchives = channels.lazy.filter { $0.is_private && $0.archive_at != nil }.map(\.id)
+        joinedChannelIDs = joinedChannelIDs.intersection(archivedIDsAtLastReadList)
+            .union(visiblePrivateArchives).union(states.map(\.channel_id))
     }
 
     private func fetchMembers(channelID: String) async {
@@ -790,6 +793,22 @@ final class WorkspaceStore {
         try await client.leaveChannel(id: channel.id)
         guard active else { throw CancellationError() }
         if channels.contains(where: { $0.id == channel.id }) { revokeChannel(channel.id) }
+        guard !current.is_private, !current.is_dm else { return }
+        let revision = channelRevocationGenerations[channel.id]
+        let listRevision = readListRevision
+        // 退出で詳細画面が閉じても、公開チャンネルを探し直せるかはサーバーに確認する。
+        await Task {
+            do {
+                let visible = try await client.channel(id: channel.id)
+                guard active, channelRevocationGenerations[channel.id] == revision, readListRevision == listRevision,
+                      visible.id == channel.id, visible.deleted_at == nil, !visible.is_private, !visible.is_dm,
+                      !channels.contains(where: { $0.id == visible.id }) else { return }
+                channels.append(applyingDowngradeCheck(visible))
+                channels.sort { $0.channel_name.localizedStandardCompare($1.channel_name) == .orderedAscending }
+            } catch {
+                if active, case ZooError.expiredSession = error { report(error) }
+            }
+        }.value
     }
 
     func changeChannelMember(_ channel: Channel, person: Person, adding: Bool) async throws {

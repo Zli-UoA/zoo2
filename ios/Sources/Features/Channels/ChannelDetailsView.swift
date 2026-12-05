@@ -21,12 +21,17 @@ struct ChannelDetailsView: View {
 
     private var leaveMessage: String {
         if currentChannel.isGroupDM { return "退出すると、このグループDMの履歴を開けなくなります。同じメンバーを選び直すと、新しい会話が始まります。" }
-        if currentChannel.is_dm && currentChannel.encrypted == true {
-            return "退出すると通知が止まります。同じ相手を選び、「暗号化」をオンにすると、元の会話を再開できます。"
+        if currentChannel.is_dm {
+            guard let peer = workspace.directMessagePeer(for: currentChannel), !peer.is_bot, !peer.is_deactivated else {
+                return "この相手は現在、iOSの宛先一覧で選べません。退出すると、iOSからこの会話を再開できない場合があります。"
+            }
+            let reopen = currentChannel.encrypted == true
+                ? "同じ相手を選び、「暗号化」をオンにすると、元の会話を再開できます。"
+                : "同じ相手を選ぶと、元の会話を再開できます。"
+            return reopen + "ゲストの場合は、退出後も相手と別の会話を共有している必要があります。"
         }
-        if currentChannel.is_dm { return "退出すると通知が止まります。同じ相手を選ぶと、元の会話を再開できます。" }
         if currentChannel.is_private { return "再び参加するには招待が必要です。" }
-        return "通知を停止し、参加中の一覧から取り除きます。あとから参加し直せます。"
+        return "退出すると通知が止まります。通常のメンバーはあとから参加し直せます。ゲストの再参加には招待が必要です。"
     }
 
     var body: some View {

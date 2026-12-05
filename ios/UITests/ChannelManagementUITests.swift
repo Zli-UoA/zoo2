@@ -101,6 +101,12 @@ final class ChannelManagementUITests: XCTestCase {
         app.buttons["退出"].tap()
         XCTAssertTrue(app.buttons["channel-11111111-1111-4111-8111-111111111111"].waitForExistence(timeout: 5))
         XCTAssertTrue(development.waitForNonExistence(timeout: 5))
+        app.buttons["new-conversation"].tap()
+        app.buttons["チャンネルを探す"].tap()
+        let preview = app.buttons["browse-channel-55555555-5555-4555-8555-555555555555"]
+        XCTAssertTrue(preview.waitForExistence(timeout: 5))
+        preview.tap()
+        XCTAssertTrue(app.buttons["join-preview-channel"].waitForExistence(timeout: 5))
     }
 
     func testEncryptedDMLeaveExplainsHowToReopen() {

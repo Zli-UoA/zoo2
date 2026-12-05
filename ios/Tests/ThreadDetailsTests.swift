@@ -83,6 +83,31 @@ struct ThreadDetailsTests {
         #expect(store.details == nil && !store.canParticipate && store.error != nil)
     }
 
+    @Test("書き込み拒否時は詳細を再取得し、現在の権限で参加者と操作を表示する", arguments: [403, 404], [false, true])
+    func reconcilesRejectedWrite(status: Int, readable: Bool) async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let channel = channel, id = id
+        let reads = Mutex(0)
+        harness.stub { request in
+            if request.httpMethod == "POST" { return (status, [:], Data()) }
+            #expect(request.url?.path == "/api/threads/\(id)")
+            let first = reads.withLock { $0 += 1; return $0 == 1 }
+            if !first, !readable { return (status, [:], Data()) }
+            return (200, [:], try Self.details(id: id, channelID: channel.id, membership: "none", permitted: first))
+        }
+        let workspace = WorkspaceStore(client: harness.client, user: user, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        workspace.addAndOpen(channel)
+        let store = ThreadDetailsStore(threadID: id, conversation: workspace.conversation(for: channel), workspace: workspace)
+        await store.load()
+        try #require(store.canParticipate)
+        await store.change(.join)
+        #expect(reads.withLock { $0 } == 2)
+        #expect((store.details != nil) == readable)
+        #expect(!store.canParticipate && store.error != nil)
+    }
+
     @Test("非参加者の閲覧で参加操作を送らない")
     func readOnly() async throws {
         let harness = try ChatHarness()
