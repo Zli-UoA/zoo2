@@ -53,6 +53,9 @@ class AndroidEmojiCatalogTest {
         val combination = kitchen.combinations(cat).first { it.value == value }
         assertTrue(assertNotNull(combination.image).startsWith("https://www.gstatic.com/android/keyboard/emojikitchen/"))
         assertEquals(combination.image, kitchen.combinations(smile).first { it.value == value }.image)
+        assertEquals(combination.image, kitchen.combination(cat, smile)?.image)
+        assertEquals(combination.image, kitchen.combination(smile, cat)?.image)
+        assertEquals(null, kitchen.combination(cat, cat.copy(value = "ffffff")))
     }
 
     @Test fun standardCategoriesFollowTheAppLocale() = runTest {
