@@ -1037,6 +1037,12 @@ export function ChannelNotesScreen({
       } catch (error) {
         if (!isCurrent(epoch) || request !== detailRequest.current || controller.signal.aborted)
           return;
+        // 有効本文の403も一覧の403と同じ閲覧失効として扱う。
+        // 404や一時障害では、他の取得済みノートと新規作成の状態を失効させない。
+        if (kind === "active" && apiStatus(error) === 403) {
+          resetForListDenial(error);
+          return;
+        }
         const classified = detailErrorKey(error);
         setDetail({
           status: classified.status,
@@ -1073,7 +1079,7 @@ export function ChannelNotesScreen({
         }
       }
     },
-    [api, channelId, invalidateDeletedView, loadDeleted],
+    [api, channelId, invalidateDeletedView, loadDeleted, resetForListDenial],
   );
 
   const refreshCurrentView = useCallback(() => {

@@ -478,6 +478,66 @@ describe("links and threads whose rows are older than the loaded range", () => {
     expect(fixture.openThread).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { targetDeleted: false, expected: "open" },
+    { targetDeleted: true, expected: "close" },
+  ])(
+    "resolves a deleted old thread and a linked reply target on reveal (target deleted: $targetDeleted)",
+    async ({ targetDeleted, expected }) => {
+      fixture.root.id = "thread-b";
+      const threadB = { ...fixture.root, id: "thread-b", content: "Thread B" };
+      const reply = {
+        ...fixture.root,
+        id: "linked-reply",
+        content: "Linked reply",
+        parent_id: "thread-a",
+        deleted_at: targetDeleted ? "2020-01-02 00:00:00.000" : null,
+      };
+      fixture.rootRows = [threadB];
+      fixture.targetRows = [reply];
+      const view = render(pane("linked-reply", false));
+
+      // ノート表示中に、表示していたスレッド B が削除される。
+      fixture.rootRows = [{ ...threadB, deleted_at: "2020-01-02 00:00:00.000" }];
+      view.rerender(pane("linked-reply", false));
+      expect(fixture.closeThread).not.toHaveBeenCalled();
+
+      view.rerender(pane("linked-reply", true));
+      if (expected === "open") {
+        // 対象の返信 R の親 A へ移る処理を、同じ復帰の B の closeThread が打ち消さない。
+        await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("thread-a"));
+        expect(fixture.closeThread).not.toHaveBeenCalled();
+      } else {
+        // 対象の返信が削除されている場合は、従来どおり B を閉じる。
+        await waitFor(() => expect(fixture.closeThread).toHaveBeenCalledTimes(1));
+        expect(fixture.openThread).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("still closes a deleted old thread when the linked reply target was already applied", async () => {
+    const reply = { ...fixture.root, id: "linked-reply", parent_id: "thread-a" };
+    fixture.root.id = "thread-a";
+    fixture.rootRows = [{ ...fixture.root, id: "thread-a", content: "Thread A" }];
+    fixture.targetRows = [reply];
+    const view = render(pane("linked-reply", true));
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("thread-a"));
+    fixture.openThread.mockClear();
+
+    // 利用者が別のスレッド B を開く。適用済みの返信要求は、この復帰では開き直さない。
+    fixture.root.id = "thread-b";
+    const threadB = { ...fixture.root, id: "thread-b", content: "Thread B" };
+    fixture.rootRows = [threadB];
+    view.rerender(pane("linked-reply", true));
+    expect(fixture.openThread).not.toHaveBeenCalled();
+
+    fixture.rootRows = [{ ...threadB, deleted_at: "2020-01-02 00:00:00.000" }];
+    view.rerender(pane("linked-reply", false));
+    view.rerender(pane("linked-reply", true));
+    await waitFor(() => expect(fixture.closeThread).toHaveBeenCalledTimes(1));
+    expect(fixture.openThread).not.toHaveBeenCalled();
+  });
+
   it("does not consume a same-message request delivered while hidden", async () => {
     const reply = { ...fixture.root, id: "linked-reply", parent_id: "thread-a" };
     fixture.root.id = "thread-a";

@@ -1,6 +1,12 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import type { ApiClient, ApiEnvelope } from "./client";
+import {
+  ApiError,
+  createApiClient,
+  type ApiClient,
+  type ApiEnvelope,
+  type FetchLike,
+} from "./client";
 import {
   activeNotesCursor,
   channelNoteExpiresAt,
@@ -11,6 +17,8 @@ import {
   formatRestoreDeadline,
   isUnknownCreateOutcome,
   moveNote,
+  NOTE_CREATE_TIMEOUT_MS,
+  NoteCreateTimeoutError,
   notesPath,
   parseDeletedAtUtc,
   trimNoteTitleWhiteSpace,
@@ -141,6 +149,11 @@ describe("isUnknownCreateOutcome", () => {
     expect(isUnknownCreateOutcome({ status: 403 })).toBe(false);
     expect(isUnknownCreateOutcome({ status: 409 })).toBe(false);
   });
+
+  it("treats a create deadline as unknown but a raw abort as a definite failure", () => {
+    expect(isUnknownCreateOutcome(new NoteCreateTimeoutError())).toBe(true);
+    expect(isUnknownCreateOutcome(new DOMException("Aborted", "AbortError"))).toBe(false);
+  });
 });
 
 describe("createChannelNotesApi", () => {
@@ -195,6 +208,7 @@ describe("createChannelNotesApi", () => {
     expect(requestWithTx).toHaveBeenLastCalledWith("/api/channels/channel-1/notes", {
       method: "POST",
       body: { title: "T", content: "C" },
+      signal: expect.any(AbortSignal),
     });
 
     await api.restore("channel-1", "note 1");
@@ -208,5 +222,163 @@ describe("createChannelNotesApi", () => {
       "/api/channels/channel-1/notes/deleted/note%201",
       { method: "GET" },
     );
+  });
+});
+
+describe("createChannelNotesApi create deadline", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function deadlineApi(fetchMock: FetchLike) {
+    return createChannelNotesApi(
+      createApiClient({ baseUrl: "http://localhost", fetch: fetchMock, telemetry: false }),
+    );
+  }
+
+  it("reports an unknown outcome when headers arrive but the body never completes", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn<FetchLike>(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          // 応答ヘッダーは届いたが本文が終わらない。abort も無視する模擬。
+          controller.enqueue(new TextEncoder().encode('{"data":'));
+        },
+      });
+      return new Response(body, { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+    const api = deadlineApi(fetchMock);
+    const result = api.create("channel-1", { title: "T", content: "C" }).then(
+      () => ({ status: "fulfilled" as const }),
+      (error: unknown) => ({ status: "rejected" as const, error }),
+    );
+
+    // 送信と本文の読み取りが始まってから、期限の直前まで待つ。
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(NOTE_CREATE_TIMEOUT_MS - 1);
+    await expect(Promise.race([result, Promise.resolve("pending" as const)])).resolves.toBe(
+      "pending",
+    );
+
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.advanceTimersByTimeAsync(0);
+    const settled = await Promise.race([result, Promise.resolve("pending" as const)]);
+    if (settled === "pending") throw new Error("create did not settle at the deadline");
+    expect(settled.status).toBe("rejected");
+    if (settled.status !== "rejected") return;
+    expect(settled.error).toBeInstanceOf(NoteCreateTimeoutError);
+    expect(isUnknownCreateOutcome(settled.error)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("aborts the request signal and ignores a late rejection if fetch ignores abort", async () => {
+    vi.useFakeTimers();
+    let requestSignal: AbortSignal | undefined;
+    let rejectFetch!: (error: unknown) => void;
+    const fetchMock = vi.fn<FetchLike>((_input, init) => {
+      requestSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        rejectFetch = reject;
+      });
+    });
+    const api = deadlineApi(fetchMock);
+    const result = api.create("channel-1", { title: "T", content: "C" }).then(
+      () => ({ status: "fulfilled" as const }),
+      (error: unknown) => ({ status: "rejected" as const, error }),
+    );
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requestSignal).toBeInstanceOf(AbortSignal);
+    expect(requestSignal?.aborted).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(NOTE_CREATE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    const settled = await Promise.race([result, Promise.resolve("pending" as const)]);
+    if (settled === "pending") throw new Error("create did not settle at the deadline");
+    expect(settled.status).toBe("rejected");
+    if (settled.status !== "rejected") return;
+    expect(settled.error).toBeInstanceOf(NoteCreateTimeoutError);
+    expect(requestSignal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 期限後に元の要求が拒否されても、abortable が受け取るので未処理の拒否にしない。
+    rejectFetch(new TypeError("late failure"));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it("bounds the authentication wait before the request starts", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn<FetchLike>(async () => new Response("{}", { status: 200 }));
+    const api = createChannelNotesApi(
+      createApiClient({
+        baseUrl: "http://localhost",
+        getToken: () => new Promise<string | null>(() => {}),
+        fetch: fetchMock,
+        telemetry: false,
+      }),
+    );
+    const result = api.create("channel-1", { title: "T", content: "C" }).then(
+      () => ({ status: "fulfilled" as const }),
+      (error: unknown) => ({ status: "rejected" as const, error }),
+    );
+
+    await vi.advanceTimersByTimeAsync(NOTE_CREATE_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(0);
+    const settled = await Promise.race([result, Promise.resolve("pending" as const)]);
+    if (settled === "pending") throw new Error("create did not settle at the deadline");
+    expect(settled.status).toBe("rejected");
+    if (settled.status !== "rejected") return;
+    expect(settled.error).toBeInstanceOf(NoteCreateTimeoutError);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("returns a successful create before the deadline and clears the timer", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn<FetchLike>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: {
+              id: "note-1",
+              channel_id: "channel-1",
+              title: "T",
+              content: "C",
+              position: 1,
+              version: 1,
+              created_user_id: "alice",
+              created_at: "2026-11-28T01:02:03.000",
+              updated_at: "2026-11-28T01:02:03.000",
+            },
+            txid: "1",
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+    const api = deadlineApi(fetchMock);
+    const pending = api.create("channel-1", { title: "T", content: "C" });
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    await expect(pending).resolves.toMatchObject({ id: "note-1" });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("keeps a definitive rejection unchanged and clears the timer", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn<FetchLike>(
+      async () => new Response(JSON.stringify({ error: "conflict" }), { status: 409 }),
+    );
+    const api = deadlineApi(fetchMock);
+    const error = await api.create("channel-1", { title: "T", content: "C" }).then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+
+    expect(error).toBeInstanceOf(ApiError);
+    if (!(error instanceof ApiError)) return;
+    expect(error.status).toBe(409);
+    expect(isUnknownCreateOutcome(error)).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

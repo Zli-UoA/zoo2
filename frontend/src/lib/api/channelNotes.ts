@@ -1,3 +1,4 @@
+import { abortable } from "../abortable";
 import type { ApiClient } from "./client";
 import { apiPath } from "./path";
 
@@ -50,6 +51,23 @@ export const NOTES_PAGE_SIZE = 50;
 export const NOTE_TITLE_MAX = 200;
 export const NOTE_CONTENT_MAX = 100_000;
 export const RESTORE_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 新規作成で、認証待ち・送信・応答本文の読み取りまでを含めて待つ上限。
+ * 応答ヘッダーだけ届いて本文が止まっても、保存の待機と共有トークンを解放する。
+ */
+export const NOTE_CREATE_TIMEOUT_MS = 30_000;
+
+/**
+ * 新規作成の応答が期限までに完了しなかった。サーバーが作成を受け付けた可能性があるため、
+ * 中断 (`AbortError`) による確定失敗と区別し、結果不明として扱う。
+ */
+export class NoteCreateTimeoutError extends Error {
+  constructor() {
+    super("Note creation timed out.");
+    this.name = "NoteCreateTimeoutError";
+  }
+}
 
 const deletedAtPattern = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}$/;
 const edgeWhiteSpacePattern = /^\p{White_Space}+|\p{White_Space}+$/gu;
@@ -167,6 +185,7 @@ export function channelNoteTitle(title: string, fallback: string): string {
  * 受理した可能性があるため、自動再送せず一覧を再取得して利用者に知らせる。
  */
 export function isUnknownCreateOutcome(error: unknown): boolean {
+  if (error instanceof NoteCreateTimeoutError) return true;
   if (error instanceof DOMException && error.name === "AbortError") return false;
   if (typeof error === "object" && error !== null && "status" in error) {
     const status = Number((error as { status: unknown }).status);
@@ -248,9 +267,29 @@ export function createChannelNotesApi(client: ApiClient): ChannelNotesApi {
       ).data;
     },
     async create(channelId, input) {
-      return (
-        await client.requestWithTx<ChannelNote>(base(channelId), { method: "POST", body: input })
-      ).data;
+      // 認証・送信・応答本文の読み取りを一つの期限で区切る。fetch が signal を無視して
+      // 本文の読み取りが止まっても、abortable でこの待機だけを期限どおり終える。
+      // 期限切れは再送せず、呼び出し側が結果不明として一覧を確認する。
+      const controller = new AbortController();
+      const timer = setTimeout(
+        () => controller.abort(new NoteCreateTimeoutError()),
+        NOTE_CREATE_TIMEOUT_MS,
+      );
+      try {
+        return (
+          await abortable(
+            client.requestWithTx<ChannelNote>(base(channelId), {
+              method: "POST",
+              body: input,
+              signal: controller.signal,
+            }),
+            controller.signal,
+          )
+        ).data;
+      } finally {
+        // 成功・確定失敗・期限切れのすべてでタイマーを残さない。
+        clearTimeout(timer);
+      }
     },
     async update(channelId, noteId, input) {
       return (

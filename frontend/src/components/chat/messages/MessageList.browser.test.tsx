@@ -21,8 +21,36 @@ const api = vi.hoisted(() => ({ get: vi.fn() }));
 // 呼び出し時点で観測する。表示状態の取り違えをテスト側で隠さない。
 const readStatePostProbe = vi.hoisted(() => ({
   isActive: false,
-  onStart: null as null | ((path: string, isActive: boolean) => void),
+  onStart: null as null | ((path: string, isActive: boolean, body?: unknown) => void),
 }));
+const virtualizerProbe = vi.hoisted(() => ({
+  calls: [] as { kind: "offset" | "scroll"; index: number; align?: string }[],
+}));
+// 復帰コミットが未読のどの index を、どの align で要求したかを製品側の目印なしで見る。
+vi.mock("@tanstack/react-virtual", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tanstack/react-virtual")>();
+  const probed = new WeakSet<object>();
+  return {
+    ...actual,
+    useVirtualizer: (...args: Parameters<typeof actual.useVirtualizer>) => {
+      const instance = actual.useVirtualizer(...args);
+      if (!probed.has(instance)) {
+        probed.add(instance);
+        const getOffsetForIndex = instance.getOffsetForIndex.bind(instance);
+        instance.getOffsetForIndex = (index, align) => {
+          virtualizerProbe.calls.push({ kind: "offset", index, align });
+          return getOffsetForIndex(index, align);
+        };
+        const scrollToIndex = instance.scrollToIndex.bind(instance);
+        instance.scrollToIndex = (index, options) => {
+          virtualizerProbe.calls.push({ kind: "scroll", index, align: options?.align });
+          return scrollToIndex(index, options);
+        };
+      }
+      return instance;
+    },
+  };
+});
 vi.mock("../../../lib/summaly", () => ({ createSummalyClient: () => api }));
 vi.mock("../../../lib/api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../lib/api/client")>();
@@ -32,7 +60,7 @@ vi.mock("../../../lib/api/client", async (importOriginal) => {
       const client = actual.createConfiguredApiClient(...args);
       const post: typeof client.post = (path, body, options) => {
         if (path.endsWith("/read-state")) {
-          readStatePostProbe.onStart?.(path, readStatePostProbe.isActive);
+          readStatePostProbe.onStart?.(path, readStatePostProbe.isActive, body);
         }
         return client.post(path, body, options);
       };
@@ -49,6 +77,7 @@ afterEach(() => {
   api.get.mockReset();
   readStatePostProbe.isActive = false;
   readStatePostProbe.onStart = null;
+  virtualizerProbe.calls.length = 0;
 });
 
 it("shows a loading indicator without shifting messages while older messages are fetched", () => {
@@ -112,23 +141,13 @@ const nextFrame = () =>
     requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
   );
 
-/** 復帰コミットで未読行の位置がスクロール要求され、その行が上端付近にあることを確かめる。 */
-function expectUnreadAtViewportStart(
-  scroller: HTMLElement,
-  id: string,
-  scrollTopAtReveal: number,
-): void {
+/**
+ * 復帰後に計測補正が入っても、未読行が上端付近に残ることを確かめる。
+ * 復帰コミットのスクロール要求そのものは、virtualizerProbe で index と align を確認する。
+ */
+function expectUnreadAtViewportStart(scroller: HTMLElement, id: string): void {
   const row = scroller.querySelector<HTMLElement>(`[data-message-id="${id}"]`);
   expect(row).toBeTruthy();
-  const itemStart = Number.parseFloat(row!.style.getPropertyValue("--message-row-offset"));
-  expect(Number.isFinite(itemStart)).toBe(true);
-  const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-  // 次フレームの補正ではなく、復帰直後の値が未読行の側を指す。見積もり高さのぶん
-  // 最終位置からずれることはあるが、末尾へ移動しただけの状態とはここで区別する。
-  expect(Math.abs(scrollTopAtReveal - itemStart)).toBeLessThan(
-    Math.abs(scrollTopAtReveal - maxTop),
-  );
-  expect(scrollTopAtReveal).toBeLessThan(maxTop - 48);
   const offset = row!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
   // 日付・未読区切りの高さぶんの余裕だけを許し、末尾へ移動しただけの状態と区別する。
   expect(offset).toBeGreaterThanOrEqual(0);
@@ -871,8 +890,19 @@ it("returns a hidden initial list with no unread to the bottom on reveal", async
     </LocaleProvider>
   );
   try {
+    const namespace = readPositionsNamespace(config, "me");
     const view = render(list(false));
-    await waitFor(() => expect(posts).toHaveLength(0));
+    // posts は空のままでも GET 前なので、保存済みカーソルが 39 秒へ反映されたことを待つ。
+    // ここで待たないと、表示復帰後の通常の初期配置だけで末尾に付き、非表示中の
+    // 「未読なし」確定→復帰の経路を検証できない。
+    await waitFor(() =>
+      expect(loadReadPosition(namespace, channelId)?.lastReadAt).toBe(
+        Date.parse("2026-01-02T00:00:39Z"),
+      ),
+    );
+    // カーソル反映に伴う React 更新を流してから、非表示の寸法を確認する。
+    await act(async () => {});
+    expect(posts).toHaveLength(0);
     const scroller = screen.getByTestId("message-scroll");
     expect(scroller.clientHeight).toBe(0);
 
@@ -957,6 +987,8 @@ it("writes read state after zero height recovers at the bottom", async () => {
   const allMessages = readStateMessages("recovery-bottom", 3);
   const messages = allMessages.slice(0, 2);
   const posts: { message_id?: string }[] = [];
+  const starts: { messageId?: string; height: number }[] = [];
+  const namespace = readPositionsNamespace(config, "me");
   let gets = 0;
   mockServer.use(
     http.get(`*/api/channels/${channelId}/read-state`, () => {
@@ -982,8 +1014,19 @@ it("writes read state after zero height recovers at the bottom", async () => {
     // 可視の初期配置で、高さがあるときは既読を進める。
     await waitFor(() => expect(posts).toHaveLength(1), { timeout: 3_000 });
     expect(posts[0]?.message_id).toBe(messages.at(-1)!.id);
+    // 最初の POST の応答が保存済みカーソルへ反映されてから、高さ0へ切り替える。
+    await waitFor(() =>
+      expect(loadReadPosition(namespace, channelId)?.lastReadAt).toBe(
+        Date.parse("2026-01-02T00:00:11Z"),
+      ),
+    );
     await nextFrame();
     posts.length = 0;
+    // MSW の応答完了ではなく、POST を開始した時点の表示寸法を記録する。
+    readStatePostProbe.onStart = (_path, _isActive, body) => {
+      const messageId = (body as { message_id?: string } | undefined)?.message_id;
+      starts.push({ messageId, height: scroller.clientHeight });
+    };
 
     // 高さ0でも isActive のまま。padding を含めない高さ0にして、レイアウト上の非表示と同じ寸法にする。
     scroller.style.paddingTop = "0";
@@ -992,17 +1035,22 @@ it("writes read state after zero height recovers at the bottom", async () => {
     await waitFor(() => expect(scroller.clientHeight).toBe(0));
     await nextFrame();
     expect(posts).toEqual([]);
+    expect(starts).toEqual([]);
 
     // 非表示中に次のメッセージが届いても、高さ0では既読を進めない。
     view.rerender(list(0, allMessages));
     await nextFrame();
     expect(posts).toEqual([]);
+    expect(starts).toEqual([]);
 
     // 短い一覧のまま末尾に戻る。ResizeObserver の回復で末尾を再評価して既読を進める。
     view.rerender(list(400, allMessages));
     await waitFor(() => expect(scroller.clientHeight).toBeGreaterThan(0));
     await waitFor(() => expect(posts).toHaveLength(1), { timeout: 3_000 });
     expect(posts[0]?.message_id).toBe(allMessages.at(-1)!.id);
+    expect(starts).toHaveLength(1);
+    expect(starts[0]!.messageId).toBe(allMessages.at(-1)!.id);
+    expect(starts[0]!.height).toBeGreaterThan(0);
   } finally {
     focus.mockRestore();
     visibility.mockRestore();
@@ -1199,17 +1247,20 @@ it("keeps the initial unread position until the messages view is visible again (
     const hiddenScroller = screen.getByTestId("message-scroll");
     expect(hiddenScroller.clientHeight).toBe(0);
 
+    // 復帰コミットが未読行 (index 11) を start で要求したことを、後続の補正とは別に見る。
+    virtualizerProbe.calls.length = 0;
     view.rerender(list(true, false));
     // 表示に戻った同じコミットで、未読位置へ一度だけ移動する。次のフレーム任せにしない。
     const visibleScroller = screen.getByTestId("message-scroll");
+    expect(visibleScroller).toBe(hiddenScroller);
     expect(visibleScroller.clientHeight).toBeGreaterThan(0);
-    const scrollTopAtReveal = visibleScroller.scrollTop;
-    expect(scrollTopAtReveal).toBeGreaterThan(50);
+    expect(visibleScroller.scrollTop).toBeGreaterThan(50);
+    expect(virtualizerProbe.calls).toContainEqual({ kind: "offset", index: 11, align: "start" });
     await waitFor(() => {
       const scroller = screen.getByTestId("message-scroll");
       const unreadRow = scroller.querySelector<HTMLElement>('[data-message-id="hidden-11"]');
       expect(unreadRow).toBeTruthy();
-      expectUnreadAtViewportStart(scroller, "hidden-11", scrollTopAtReveal);
+      expectUnreadAtViewportStart(scroller, "hidden-11");
       const viewport = scroller.getBoundingClientRect();
       const row = unreadRow!.getBoundingClientRect();
       expect(row.bottom).toBeGreaterThan(viewport.top + 1);
@@ -1308,17 +1359,21 @@ it("keeps a pending unread jump while older history arrives during the notes vie
     await nextFrame();
     expect(readStatePosts).toHaveLength(0);
 
+    // 復帰コミットが未読行 (index 11) を start で要求したことを、後続の補正とは別に見る。
+    const hiddenScroller = screen.getByTestId("message-scroll");
+    virtualizerProbe.calls.length = 0;
     view.rerender(list(true, withOlderPage, false));
     // 古い履歴の取得待ちで保留した未読移動を、表示に戻った同じコミットで再開する。
     const visibleScroller = screen.getByTestId("message-scroll");
+    expect(visibleScroller).toBe(hiddenScroller);
     expect(visibleScroller.clientHeight).toBeGreaterThan(0);
-    const scrollTopAtReveal = visibleScroller.scrollTop;
-    expect(scrollTopAtReveal).toBeGreaterThan(50);
+    expect(visibleScroller.scrollTop).toBeGreaterThan(50);
+    expect(virtualizerProbe.calls).toContainEqual({ kind: "offset", index: 11, align: "start" });
     await waitFor(() => {
       const scroller = screen.getByTestId("message-scroll");
       const unreadRow = scroller.querySelector<HTMLElement>('[data-message-id="older-11"]');
       expect(unreadRow).toBeTruthy();
-      expectUnreadAtViewportStart(scroller, "older-11", scrollTopAtReveal);
+      expectUnreadAtViewportStart(scroller, "older-11");
       const viewport = scroller.getBoundingClientRect();
       const row = unreadRow!.getBoundingClientRect();
       expect(row.bottom).toBeGreaterThan(viewport.top + 1);
@@ -3200,6 +3255,121 @@ it.each([
   },
 );
 
+it.each([{ restored: true }, { restored: false }])(
+  "announces a hidden arrival rolled back after another hidden arrival is deleted (restored: $restored)",
+  async ({ restored }) => {
+    const noop = () => {};
+    const message = (index: number): FeedMessage => ({
+      id: `hidden-rollback-${index}`,
+      user_id: "other",
+      display_name: "Alice",
+      parent_id: null,
+      created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+      content:
+        index === 30
+          ? "Restored hidden arrival"
+          : index === 31
+            ? "Deleted hidden arrival"
+            : `Message ${index}`,
+    });
+    const base = Array.from({ length: 30 }, (_, index) => message(index));
+    const withB = [...base, message(30)];
+    const withBC = [...withB, message(31)];
+    const withoutB = [...base, message(31)];
+    const list = (isActive: boolean, rows: FeedMessage[]) => (
+      <LocaleProvider>
+        <div
+          style={{
+            display: isActive ? "flex" : "none",
+            flexDirection: "column",
+            height: 400,
+            width: 360,
+          }}
+        >
+          <MessageList
+            messages={rows}
+            isActive={isActive}
+            isLoading={false}
+            isError={false}
+            currentUserId="me"
+            editingId={null}
+            editingText=""
+            onEditingTextChange={noop}
+            onStartEdit={noop}
+            onCancelEdit={noop}
+            onSaveEdit={noop}
+            onRequestDelete={noop}
+            reactions={new Map()}
+            kitchenCatalog={null}
+            canReact={false}
+            onReaction={noop}
+            onPickReaction={noop}
+            onOpenThread={noop}
+            hasOlder={false}
+          />
+        </div>
+      </LocaleProvider>
+    );
+
+    const view = render(list(true, base));
+    const scroller = screen.getByTestId("message-scroll");
+    const distanceFromBottom = () =>
+      scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    await waitFor(() => expect(distanceFromBottom()).toBeLessThanOrEqual(1));
+    await nextFrame();
+    await nextFrame();
+    fireEvent.wheel(scroller);
+    scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+    fireEvent.scroll(scroller);
+    await nextFrame();
+    expect(distanceFromBottom()).toBeGreaterThan(48);
+
+    // 履歴の途中でノートを開き、他者の新着 B, C を非表示中に受け取る。
+    view.rerender(list(false, base));
+    await nextFrame();
+    view.rerender(list(false, withB));
+    await nextFrame();
+    view.rerender(list(false, withBC));
+    await nextFrame();
+    // B を楽観削除する。C が残るため、B は末尾の追加範囲に戻らない。
+    view.rerender(list(false, withoutB));
+    await nextFrame();
+    if (restored) {
+      // B の削除をロールバックし、そのあと C を削除する。
+      view.rerender(list(false, withBC));
+      await nextFrame();
+      view.rerender(list(false, withB));
+      await nextFrame();
+    } else {
+      // B は削除されたまま。C も削除して通知候補が残らないことを確かめる。
+      view.rerender(list(false, base));
+      await nextFrame();
+    }
+    expect(scroller.clientHeight).toBe(0);
+
+    view.rerender(list(true, restored ? withB : base));
+    if (restored) {
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "新着メッセージ" })).toBeVisible();
+        expect(
+          screen.getByText(/Restored hidden arrival/, {
+            selector: '[role="status"][aria-live="polite"]',
+          }),
+        ).toBeInTheDocument();
+      });
+      // 通知のために末尾へ移動しない。
+      expect(distanceFromBottom()).toBeGreaterThan(48);
+    } else {
+      await act(async () => {
+        await nextFrame();
+      });
+      await nextFrame();
+      expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull();
+      expect(document.querySelector('[role="status"][aria-live="polite"]')).toBeEmptyDOMElement();
+    }
+  },
+);
+
 it("moves and highlights a target row that arrives during the notes view", async () => {
   await startMockServer();
   mockServer.use(
@@ -3634,6 +3804,266 @@ it("resumes an unfinished anchor restoration after the notes view opens mid-rest
     const offset = restored!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
     expect(Math.abs(offset - before)).toBeLessThanOrEqual(2);
   });
+});
+
+it("stops a reveal anchor restoration when the same target link is applied", async () => {
+  const noop = () => {};
+  const message = (index: number): FeedMessage => ({
+    id: `target-anchor-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(
+      index % 60,
+    ).padStart(2, "0")}.000`,
+    content: `Message ${index}\nLine one\nLine two`,
+  });
+  const firstPage = Array.from({ length: 50 }, (_, index) => message(index + 20));
+  const older = Array.from({ length: 20 }, (_, index) => message(index));
+  const fullPage = [...older, ...firstPage];
+  const targetId = "target-anchor-50";
+  const list = (isActive: boolean, rows: FeedMessage[]) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          height: 400,
+          width: 360,
+        }}
+      >
+        <MessageList
+          messages={rows}
+          targetMessageId={targetId}
+          isActive={isActive}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder={false}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(list(true, firstPage));
+  const scroller = screen.getByTestId("message-scroll");
+  await waitFor(() =>
+    expect(
+      scroller.querySelector(`[data-message-id="${targetId}"] [data-message-target-highlight]`),
+    ).toBeTruthy(),
+  );
+  await nextFrame();
+  await nextFrame();
+
+  // 対象を一度表示したあと、別の行 A まで戻ってノートを開く。
+  fireEvent.wheel(scroller);
+  scroller.scrollTop = 0;
+  fireEvent.scroll(scroller);
+  await nextFrame();
+  await nextFrame();
+  const viewportBefore = scroller.getBoundingClientRect();
+  const anchor = Array.from(scroller.querySelectorAll<HTMLElement>("[data-message-id]")).find(
+    (row) => {
+      const bounds = row.getBoundingClientRect();
+      return bounds.bottom > viewportBefore.top && bounds.top < viewportBefore.bottom;
+    },
+  );
+  expect(anchor).toBeDefined();
+
+  view.rerender(list(false, firstPage));
+  await nextFrame();
+  // 非表示中に古い履歴が届き、復帰時のアンカー復元が A を対象に始まる。
+  view.rerender(list(false, fullPage));
+  await nextFrame();
+  await nextFrame();
+  expect(scroller.clientHeight).toBe(0);
+
+  const frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
+  const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    frames.set(++frameId, callback);
+    return frameId;
+  });
+  const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
+  try {
+    view.rerender(list(true, fullPage));
+    expect(
+      Array.from(frames.values()).filter((callback) => callback.name === "restore").length,
+    ).toBeGreaterThan(0);
+    // ノート内から同じ対象のリンクを選び直したとき、ChannelScreen が復帰後に送る要求。
+    act(() => requestMessageJump(targetId));
+    for (let round = 0; round < 8; round++) {
+      const batch = [...frames.keys()];
+      if (batch.length === 0) break;
+      await act(async () => {
+        for (const id of batch) {
+          const callback = frames.get(id);
+          if (!callback) continue;
+          frames.delete(id);
+          callback(performance.now());
+        }
+      });
+    }
+  } finally {
+    raf.mockRestore();
+    cancel.mockRestore();
+  }
+  await nextFrame();
+  await nextFrame();
+
+  await waitFor(() => {
+    const target = scroller.querySelector<HTMLElement>(`[data-message-id="${targetId}"]`);
+    expect(target).toBeTruthy();
+    expect(target!.querySelector("[data-message-target-highlight]")).toBeTruthy();
+    const viewport = scroller.getBoundingClientRect();
+    const bounds = target!.getBoundingClientRect();
+    const viewportMid = (viewport.top + viewport.bottom) / 2;
+    const targetMid = (bounds.top + bounds.bottom) / 2;
+    // 復帰時に始まった A の復元フレームが、同じ対象への移動を打ち消していない。
+    expect(Math.abs(targetMid - viewportMid)).toBeLessThan(viewport.height * 0.35);
+  });
+});
+
+it("keeps the reveal anchor restoration while the target row is not in the list", async () => {
+  const noop = () => {};
+  const message = (index: number): FeedMessage => ({
+    id: `target-anchor-${index}`,
+    user_id: "other",
+    display_name: "Alice",
+    parent_id: null,
+    created_at: `2026-01-02 00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(
+      index % 60,
+    ).padStart(2, "0")}.000`,
+    content: `Message ${index}\nLine one\nLine two`,
+  });
+  const firstPage = Array.from({ length: 50 }, (_, index) => message(index + 20));
+  const older = Array.from({ length: 20 }, (_, index) => message(index));
+  const fullPage = [...older, ...firstPage];
+  const list = (isActive: boolean, rows: FeedMessage[]) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          height: 400,
+          width: 360,
+        }}
+      >
+        <MessageList
+          messages={rows}
+          targetMessageId="target-anchor-late"
+          isActive={isActive}
+          isLoading={false}
+          isError={false}
+          currentUserId="me"
+          editingId={null}
+          editingText=""
+          onEditingTextChange={noop}
+          onStartEdit={noop}
+          onCancelEdit={noop}
+          onSaveEdit={noop}
+          onRequestDelete={noop}
+          reactions={new Map()}
+          kitchenCatalog={null}
+          canReact={false}
+          onReaction={noop}
+          onPickReaction={noop}
+          onOpenThread={noop}
+          hasOlder={false}
+        />
+      </div>
+    </LocaleProvider>
+  );
+
+  const view = render(list(true, firstPage));
+  const scroller = screen.getByTestId("message-scroll");
+  await waitFor(() =>
+    expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeLessThanOrEqual(
+      1,
+    ),
+  );
+  await nextFrame();
+  await nextFrame();
+  fireEvent.wheel(scroller);
+  scroller.scrollTop = 0;
+  fireEvent.scroll(scroller);
+  await nextFrame();
+  await nextFrame();
+  const viewportBefore = scroller.getBoundingClientRect();
+  const anchor = Array.from(scroller.querySelectorAll<HTMLElement>("[data-message-id]")).find(
+    (row) => {
+      const bounds = row.getBoundingClientRect();
+      return bounds.bottom > viewportBefore.top && bounds.top < viewportBefore.bottom;
+    },
+  );
+  expect(anchor).toBeDefined();
+  const anchorId = anchor!.dataset.messageId!;
+  const anchorOffsetBefore = anchor!.getBoundingClientRect().top - viewportBefore.top;
+
+  view.rerender(list(false, firstPage));
+  await nextFrame();
+  view.rerender(list(false, fullPage));
+  await nextFrame();
+  await nextFrame();
+  expect(scroller.clientHeight).toBe(0);
+
+  const frames = new Map<number, FrameRequestCallback>();
+  let frameId = 0;
+  const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+    frames.set(++frameId, callback);
+    return frameId;
+  });
+  const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
+  try {
+    view.rerender(list(true, fullPage));
+    expect(
+      Array.from(frames.values()).filter((callback) => callback.name === "restore").length,
+    ).toBeGreaterThan(0);
+    // 対象行がまだ一覧にない。復元を止めず、対象が届くまで A を保つ。
+    act(() => requestMessageJump("target-anchor-late"));
+    for (let round = 0; round < 8; round++) {
+      const batch = [...frames.keys()];
+      if (batch.length === 0) break;
+      await act(async () => {
+        for (const id of batch) {
+          const callback = frames.get(id);
+          if (!callback) continue;
+          frames.delete(id);
+          callback(performance.now());
+        }
+      });
+    }
+  } finally {
+    raf.mockRestore();
+    cancel.mockRestore();
+  }
+  await nextFrame();
+  await nextFrame();
+
+  await waitFor(() => {
+    const restored = scroller.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
+    expect(restored).toBeTruthy();
+    const offset = restored!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    expect(Math.abs(offset - anchorOffsetBefore)).toBeLessThanOrEqual(2);
+  });
+  expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(48);
 });
 
 it("keeps the anchor when an active viewport becomes zero height before the restore frame", async () => {

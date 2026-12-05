@@ -7659,6 +7659,39 @@ it("does not reload the active list after delete 409 if the session is invalidat
   }
 });
 
+it.each([403, 404, 503] as const)(
+  "invalidates cached active titles only for an active body 403 (%s)",
+  async (status) => {
+    const calls = spyFetch();
+    let listRequests = 0;
+    mockServer.use(
+      http.get("*/api/channels/:channelId/notes", () => {
+        listRequests += 1;
+        return envelope([summary(0)]);
+      }),
+      http.get("*/api/channels/:channelId/notes/:noteId", () => new HttpResponse(null, { status })),
+    );
+    const view = renderNotes();
+    try {
+      await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
+      await waitFor(() =>
+        expect(calls.some((call) => call.url.endsWith("/notes/note-0"))).toBe(true),
+      );
+      await settleFetch(calls.find((call) => call.url.endsWith("/notes/note-0"))!);
+      if (status === 403) {
+        await waitFor(() => expect(screen.queryByRole("button", { name: "Note 0" })).toBeNull());
+        expect(screen.getByRole("button", { name: "新規ノート" })).toBeDisabled();
+      } else {
+        expect(screen.getByRole("button", { name: "Note 0" })).toBeVisible();
+        expect(screen.getByRole("button", { name: "新規ノート" })).toBeEnabled();
+      }
+      expect(listRequests).toBe(1);
+    } finally {
+      view.unmount();
+    }
+  },
+);
+
 it("blocks starting a new note after a read-denied list error until a reload succeeds, while allowing it on 503", async () => {
   let listAttempt = 0;
   mockServer.use(

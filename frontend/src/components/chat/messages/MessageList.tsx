@@ -630,6 +630,8 @@ function MessageScrollViewport({
   // 非表示中に届いた他者の新着 ID。スクロール予約とは独立して保持し、復帰時に
   // 現在の一覧に残る行から通知を組み立てる（削除・編集を反映するため本文は持たない）。
   const hiddenArrivalIdsRef = useRef(new Set<string>());
+  // 非表示中に保持した ID を、別チャンネルの復帰通知へ持ち越さないためのスコープ。
+  const hiddenArrivalScopeRef = useRef(channelId);
   // 自分の投稿に伴う末尾追従のフレームが確定する前に取り消されたとき、
   // 同じ追加範囲で抑止していた他者の新着 ID を通知・復帰通知へ戻す。
   const pendingFollowOtherIdsRef = useRef(new Set<string>());
@@ -1267,6 +1269,12 @@ function MessageScrollViewport({
     if (element.clientWidth > 0 && element.clientHeight > 0) {
       latestMetricsRef.current = { width: element.clientWidth, height: element.clientHeight };
     }
+    // スコープが変わったら、前のチャンネルで保持した ID を通知へ持ち越さない。
+    // 同じチャンネルの非表示中は、一覧から一時的に消えた ID も復帰まで保持する。
+    if (hiddenArrivalScopeRef.current !== channelId) {
+      hiddenArrivalIdsRef.current = new Set();
+      hiddenArrivalScopeRef.current = channelId;
+    }
     const ids = items.map((item) => item.message.id);
     const next = snapshot(ids);
     const nextIds = new Set(ids);
@@ -1393,13 +1401,12 @@ function MessageScrollViewport({
         resumeAnchor = deferredScroll.anchor;
       }
     }
-    // 非表示中の新着 ID はスクロール予約の有無にかかわらず保持する。編集は同じ ID の
-    // まま残し、削除された ID だけを落とす。本文は保持せず、復帰時の items から作る。
+    // 非表示中の新着 ID は、いったん一覧から消えても復帰まで保持する。楽観削除の
+    // ロールバックで戻る行を、末尾の追加範囲に入らないという理由で取りこぼさない。
+    // 本文は持たず、復帰時の items と照合して現在の行だけを通知する（削除された
+    // ままなら現在の items にないため通知しない）。
     let hiddenArrivals: Set<string> | null = null;
     if (hidden) {
-      for (const id of hiddenArrivalIdsRef.current) {
-        if (!nextIds.has(id)) hiddenArrivalIdsRef.current.delete(id);
-      }
       for (const { message } of items.slice(appendStart)) {
         if (message.user_id !== currentUserId && newArrivalIds.has(message.id)) {
           hiddenArrivalIdsRef.current.add(message.id);
@@ -1686,6 +1693,7 @@ function MessageScrollViewport({
     items,
     messages,
     isActive,
+    channelId,
     viewportEpoch,
     unreadCovered,
     hasOlder,
@@ -1815,7 +1823,16 @@ function MessageScrollViewport({
     if (!isActive || !element || element.clientHeight === 0) return;
     if (scrolledTarget.current === targetMessageId) return;
     const index = items.findIndex((item) => item.message.id === targetMessageId);
+    // 対象行が見つからないうちは、表示復帰時に始まった読書位置の復元を維持する。
     if (index < 0) return;
+    // 対象行への移動を始める。復帰と同じコミットで始まったアンカー復元が残っていると、
+    // その rAF が中央寄せを打ち消して読書位置 A へ戻すため、ここで止めて保存済み・
+    // 遅延した復元先も消す。リンクを選ばずに戻る場合は、この効果を通らないので A を保つ。
+    stopAnchorRestoreRef.current?.();
+    activeRestoreAnchorRef.current = null;
+    deferredAnchorRestoreStopRef.current?.();
+    deferredAnchorRestoreStopRef.current = null;
+    deferredScrollRef.current = null;
     cancelUnreadJump();
     atBottomRef.current = false;
     pendingUnreadJumpRef.current = false;

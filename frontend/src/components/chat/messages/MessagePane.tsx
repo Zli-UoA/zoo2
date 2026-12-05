@@ -525,36 +525,45 @@ export function MessagePane({
       current && current.targetId === resolvedTargetId ? current : null,
     );
   }, [channelId, resolvedTargetId]);
+  const replyTargetId = target?.id ?? null;
+  const replyTargetParentId =
+    target && !target.deleted_at && target.parent_id ? target.parent_id : null;
+  const replyTargetRequestSequence =
+    replyTargetRequest?.targetId === replyTargetId ? replyTargetRequest.sequence : null;
+  const explicitReplyTargetRequest =
+    replyTargetRequestSequence !== null &&
+    replyTargetRequestSequence !== handledReplyTargetRequestRef.current;
+  const appliedReplyTarget = appliedReplyTargetRef.current;
+  // この効果で対象の返信を親 A のスレッドへ移すか。表示復帰だけの再評価や、
+  // 適用済みの要求（利用者が別スレッド B を開いた場合など）では false のまま。
+  const replyTargetNeedsOpen =
+    isActive &&
+    replyTargetParentId !== null &&
+    !(
+      appliedReplyTarget &&
+      appliedReplyTarget.channelId === channelId &&
+      appliedReplyTarget.targetId === replyTargetId &&
+      appliedReplyTarget.parentId === replyTargetParentId &&
+      !explicitReplyTargetRequest
+    );
   useEffect(() => {
-    if (!isActive) return;
-    if (!target?.parent_id || target.deleted_at) return;
-    const request = replyTargetRequest?.targetId === target.id ? replyTargetRequest.sequence : null;
-    const explicitRequest = request !== null && request !== handledReplyTargetRequestRef.current;
-    const applied = appliedReplyTargetRef.current;
-    if (
-      applied &&
-      applied.channelId === channelId &&
-      applied.targetId === target.id &&
-      applied.parentId === target.parent_id &&
-      !explicitRequest
-    ) {
-      return;
+    if (!replyTargetNeedsOpen || replyTargetId === null || replyTargetParentId === null) return;
+    if (replyTargetRequestSequence !== null) {
+      handledReplyTargetRequestRef.current = replyTargetRequestSequence;
     }
-    if (request !== null) handledReplyTargetRequestRef.current = request;
     appliedReplyTargetRef.current = {
       channelId,
-      targetId: target.id,
-      parentId: target.parent_id,
+      targetId: replyTargetId,
+      parentId: replyTargetParentId,
     };
-    openThread(target.parent_id);
+    openThread(replyTargetParentId);
   }, [
-    isActive,
+    replyTargetNeedsOpen,
     channelId,
-    target?.id,
-    target?.parent_id,
-    target?.deleted_at,
+    replyTargetId,
+    replyTargetParentId,
+    replyTargetRequestSequence,
     openThread,
-    replyTargetRequest,
   ]);
 
   // 対象がトップレベルで、いま読み込んでいる範囲より古いときは、含まれるまで 1 ページずつ古い方へ広げる
@@ -637,6 +646,10 @@ export function MessagePane({
     // 正規化先の root へ移動中は閉じない。同じコミットの openThread を closeThread が
     // 打ち消し、正規化先が表示されなくなる。
     if (canonicalThreadRootId && canonicalThreadRootId !== threadRootId) return;
+    // 対象の返信 R を親 A へ移す効果が同じ復帰で走ったときは、旧スレッド B の
+    // 削除で closeThread() を重ねない。A が B と同じ・対象が削除済み・移行が
+    // 適用済みの場合は、ここを通さず従来どおり閉じる。
+    if (replyTargetNeedsOpen && replyTargetParentId !== threadRootId) return;
     // 検索・リンクの対象（返信）を取り終えるまでは決めない。先に閉じると対象の指定も消え、開き直せない。
     if (resolvedTargetId && targetQuery.isLoading) return;
     closeThread();
@@ -652,6 +665,8 @@ export function MessagePane({
     threadRootQuery.isCrashed,
     deletedRootForTarget,
     canonicalThreadRootId,
+    replyTargetNeedsOpen,
+    replyTargetParentId,
     resolvedTargetId,
     targetQuery.isLoading,
     closeThread,
