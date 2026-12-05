@@ -2371,6 +2371,10 @@ it("keeps a conflict unresolved after membership interrupts deletion confirmatio
 });
 
 it("keeps a 409 conflict unresolved when the latest and deleted checks fail", async () => {
+  let releaseDeleted!: () => void;
+  const pendingDeleted = new Promise<void>((resolve) => {
+    releaseDeleted = resolve;
+  });
   let noteGets = 0;
   let patches = 0;
   let retryStarted = false;
@@ -2394,10 +2398,10 @@ it("keeps a 409 conflict unresolved when the latest and deleted checks fail", as
       patches += 1;
       return new HttpResponse(null, { status: 409 });
     }),
-    http.get(
-      "*/api/channels/:channelId/notes/deleted/:noteId",
-      () => new HttpResponse(null, { status: 503 }),
-    ),
+    http.get("*/api/channels/:channelId/notes/deleted/:noteId", async () => {
+      await pendingDeleted;
+      return new HttpResponse(null, { status: 503 });
+    }),
   );
 
   const view = renderNotes();
@@ -2418,7 +2422,11 @@ it("keeps a 409 conflict unresolved when the latest and deleted checks fail", as
     expect(textarea).toHaveValue("Draft body");
     const save = screen.getByRole("button", { name: "保存" });
     expect(save).toBeDisabled();
-    expect(screen.getByRole("button", { name: "最新の内容を再読み込み" })).toBeVisible();
+    const retry = screen.getByRole("button", { name: "最新の内容を再読み込み" });
+    expect(retry).toBeVisible();
+    expect(retry).toBeDisabled();
+    releaseDeleted();
+    await waitFor(() => expect(retry).toBeEnabled());
     expect(patches).toBe(1);
 
     // 旧版の PATCH ではなく、最新版の GET だけを明示的に再試行する。
@@ -2434,6 +2442,7 @@ it("keeps a 409 conflict unresolved when the latest and deleted checks fail", as
     expect(screen.getByRole("button", { name: "この下書きで上書き保存" })).toBeVisible();
     expect(patches).toBe(1);
   } finally {
+    releaseDeleted();
     releaseRetry();
     view.unmount();
   }

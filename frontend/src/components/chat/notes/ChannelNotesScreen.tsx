@@ -3205,7 +3205,7 @@ function NoteEditor({
             size="sm"
             className="self-start"
             onClick={onRetryLatest}
-            disabled={dataChangeDisabled}
+            disabled={mutationDisabled}
           >
             <RefreshCwIcon />
             {t("notes.retryLatest")}
