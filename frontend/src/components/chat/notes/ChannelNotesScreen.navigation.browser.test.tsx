@@ -160,6 +160,57 @@ function noteBody(id: string, content: string, overrides: Partial<ChannelNote> =
   };
 }
 
+interface FetchCall {
+  method: string;
+  url: string;
+  signal: AbortSignal | null;
+  /** fetch の失敗、またはクライアント側の応答読み取り完了まで解決しない。 */
+  done: Promise<void>;
+}
+
+/** クライアント側の fetch 完了・中断を、MSW の応答開始とは別に観測する。 */
+function spyFetch(): FetchCall[] {
+  const calls: FetchCall[] = [];
+  const original = globalThis.fetch;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const signal = init?.signal ?? (input instanceof Request ? input.signal : null);
+    let settle!: () => void;
+    const done = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    calls.push({
+      method: request.method.toUpperCase(),
+      url: request.url,
+      signal: signal ?? null,
+      done,
+    });
+    let response: Response;
+    try {
+      response = await original(input, init);
+    } catch (error) {
+      settle();
+      throw error;
+    }
+    return new Proxy(response, {
+      get(target, property) {
+        if (property === "text" || property === "json") {
+          return async () => {
+            try {
+              return property === "text" ? await target.text() : await target.json();
+            } finally {
+              settle();
+            }
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as Response;
+  });
+  return calls;
+}
+
 /** 実際の `ChannelLink` を、チャンネル画面のルートと同じ検索パラメーターで描く。 */
 function renderChannelLinkRoute(
   initialEntry: string,
@@ -1208,6 +1259,78 @@ it.each(["success", "unknown", "forbidden"] as const)(
   },
 );
 
+it("lets an accepted route discard a draft while a 409 latest fetch is pending", async () => {
+  let releaseLatest!: () => void;
+  const pendingLatest = new Promise<void>((resolve) => {
+    releaseLatest = resolve;
+  });
+  let patchStarted = false;
+  let latestStarted = false;
+  let noteGets = 0;
+  const calls = spyFetch();
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () =>
+      HttpResponse.json({ data: [noteSummary(0)], txid: null }),
+    ),
+    http.get("*/api/channels/:channelId/notes/:noteId", async () => {
+      noteGets += 1;
+      if (noteGets === 1) {
+        return HttpResponse.json({
+          data: noteBody("note-0", "Base body", { title: "Note 0" }),
+          txid: null,
+        });
+      }
+      latestStarted = true;
+      await pendingLatest;
+      return HttpResponse.json({
+        data: noteBody("note-0", "Latest body", { title: "Note 0", version: 2 }),
+        txid: null,
+      });
+    }),
+    http.patch("*/api/channels/:channelId/notes/:noteId", () => {
+      patchStarted = true;
+      return new HttpResponse(null, { status: 409 });
+    }),
+  );
+
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const { router, view } = renderChannelLinkRoute(`/channels/${CHANNEL}`, []);
+  try {
+    await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
+    await userEvent.click(await screen.findByRole("button", { name: "編集" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "本文" }), " Draft");
+    await userEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(patchStarted).toBe(true));
+    await waitFor(() => expect(latestStarted).toBe(true));
+    const latestCall = calls
+      .filter((call) => call.method === "GET" && call.url.endsWith("/notes/note-0"))
+      .at(-1)!;
+
+    // PATCH が 409 で確定した後、最新版 GET の待機中でも破棄確認を通せば移動できる。
+    void router.navigate({ to: "/home" });
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+    expect(router.state.location.pathname).toBe(`/channels/${CHANNEL}`);
+    expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Base body Draft");
+
+    confirm.mockReturnValue(true);
+    void router.navigate({ to: "/home" });
+    expect(await screen.findByRole("heading", { name: "Home" })).toBeVisible();
+    expect(router.state.location.pathname).toBe("/home");
+    // 画面を離れたら、応答待ちの最新版 GET は中断される。
+    await waitFor(() => expect(latestCall.signal?.aborted).toBe(true));
+    releaseLatest();
+    await act(async () => {
+      await latestCall.done;
+    });
+    expect(router.state.location.pathname).toBe("/home");
+  } finally {
+    releaseLatest();
+    confirm.mockRestore();
+    view.unmount();
+  }
+});
+
 it("ignores a removed screen's all-pages result that crosses the create settle", async () => {
   let releaseCreate!: () => void;
   const pendingCreate = new Promise<void>((resolve) => {
@@ -1227,6 +1350,7 @@ it("ignores a removed screen's all-pages result that crosses the create settle",
   let posts = 0;
   let secondPageRequests = 0;
   let oldPageResponses = 0;
+  const calls = spyFetch();
   mockServer.use(
     http.get("*/api/channels/:channelId/notes", async ({ request }) => {
       const after = new URL(request.url).searchParams.get("after");
@@ -1294,12 +1418,27 @@ it("ignores a removed screen's all-pages result that crosses the create settle",
     );
 
     // 後から届いた古い確認結果は、新しい確認の一覧と解除状態を上書きしない。
+    // MSW の応答開始だけではクライアント側の適用可否を判定できないため、
+    // 古い GET の中断とクライアント側の終了を実境界で待ってから確認する。
     releaseOldPage();
     await waitFor(() => expect(oldPageResponses).toBe(1));
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
+    const oldPageCall = await waitFor(() => {
+      const call = calls.find((candidate) => {
+        const url = new URL(candidate.url);
+        return (
+          candidate.method === "GET" &&
+          url.pathname.endsWith("/notes") &&
+          url.searchParams.has("after") &&
+          candidate.signal?.aborted
+        );
+      });
+      expect(call).toBeDefined();
+      return call!;
     });
+    await act(async () => {
+      await oldPageCall.done;
+    });
+    expect(oldPageCall.signal?.aborted).toBe(true);
     expect(screen.getByRole("button", { name: "Runbook" })).toBeVisible();
     expect(screen.getByRole("button", { name: "新規ノート" })).not.toBeDisabled();
     expect(posts).toBe(1);

@@ -1270,3 +1270,51 @@ describe("ThreadPane の削除された親", () => {
     expect(screen.queryByText("消した親の本文")).toBeNull();
   });
 });
+
+it("follows the thread tail when only the viewport height recovers", async () => {
+  const replies = Array.from({ length: 20 }, (_, index) =>
+    message({ id: `tail-recovery-${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const late = message({ id: "tail-recovery-late", parent_id: "root-1", content: "Late reply" });
+  let viewport: HTMLDivElement | null = null;
+  const list = (isActive: boolean, rows: FeedMessage[]) => (
+    <LocaleProvider>
+      <div
+        ref={(element) => {
+          viewport = element;
+        }}
+        style={{ display: "flex", flexDirection: "column", height: 180, width: 360 }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+  const distance = () => scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  scroll.scrollTop = scroll.scrollHeight;
+  fireEvent.scroll(scroll);
+  await nextFrame();
+  expect(distance()).toBeLessThanOrEqual(1);
+  try {
+    view.rerender(list(false, replies));
+    viewport!.style.display = "none";
+    await nextFrame();
+    view.rerender(list(false, [...replies, late]));
+    view.rerender(list(true, [...replies, late]));
+    await nextFrame();
+    await nextFrame();
+    expect(scroll.clientHeight).toBe(0);
+    viewport!.style.display = "flex";
+    await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+    await waitFor(() => expect(distance()).toBeLessThanOrEqual(1));
+    const last = scroll.querySelector<HTMLElement>('[data-message-id="tail-recovery-late"]')!;
+    expect(last.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      scroll.getBoundingClientRect().bottom + 1,
+    );
+  } finally {
+    view.unmount();
+  }
+});

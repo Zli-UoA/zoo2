@@ -634,6 +634,11 @@ function MessageScrollViewport({
   // 同じ追加範囲で抑止していた他者の新着 ID を通知・復帰通知へ戻す。
   const pendingFollowOtherIdsRef = useRef(new Set<string>());
   const pendingFollowOwnIdsRef = useRef<string[]>([]);
+  // 末尾追従が確定する前に自分の投稿が消えた場合に戻す、予約前の読書位置。
+  // 候補 ID と同じ追従トランザクションとして保持し、取り消し時に一緒に消す。
+  const pendingFollowAnchorRef = useRef<ScrollAnchor | null>(null);
+  // 追従フレームが後から開始するアンカー復元。次の更新では止めて、同じ行から再開する。
+  const deferredAnchorRestoreStopRef = useRef<(() => void) | null>(null);
   const restoringAnchorRef = useRef(false);
   const captureScrollAnchor = useCallback(() => {
     const element = scrollRef.current;
@@ -712,6 +717,7 @@ function MessageScrollViewport({
 
   const cancelBottomFollow = useCallback(() => {
     pendingFollowOwnIdsRef.current = [];
+    pendingFollowAnchorRef.current = null;
     if (bottomFollowFrameRef.current !== null) {
       cancelAnimationFrame(bottomFollowFrameRef.current);
       bottomFollowFrameRef.current = null;
@@ -719,6 +725,91 @@ function MessageScrollViewport({
   }, []);
 
   useEffect(() => cancelBottomFollow, [cancelBottomFollow]);
+
+  /**
+   * 記録した行とビューポート上端からの距離へ戻す。返り値は後続の更新で
+   * 復元だけを止める関数（読書位置の引き継ぎ元は残す）。
+   */
+  const startAnchorRestore = useCallback(
+    (anchor: ScrollAnchor, anchorItems: readonly MessageItem[]): (() => void) | null => {
+      const element = scrollRef.current;
+      if (!element) return null;
+      const index = anchorItems.findIndex((item) => item.message.id === anchor.id);
+      // アンカーが押し出された (index < 0) 場合は、消えた行の実測高さが取れないので
+      // scrollTop を推測で動かさない。描画後の captureScrollAnchor() が次の位置を記録する。
+      if (index < 0) return null;
+      restoringAnchorRef.current = true;
+      activeRestoreAnchorRef.current = anchor;
+      let frame = 0;
+      let stopped = false;
+      let stableFrames = 0;
+      const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
+      const stop = (clearActive = true) => {
+        if (stopped) return;
+        stopped = true;
+        if (clearActive) activeRestoreAnchorRef.current = null;
+        restoringAnchorRef.current = false;
+        stopAnchorRestoreRef.current = null;
+        cancelAnimationFrame(frame);
+        for (const event of events) element.removeEventListener(event, interrupt);
+      };
+      const interrupt = () => stop();
+      stopAnchorRestoreRef.current = () => stop();
+      for (const event of events) element.addEventListener(event, interrupt, { passive: true });
+      const restore = () => {
+        if (
+          stopped ||
+          !element.isConnected ||
+          pendingUnreadJumpRef.current ||
+          unreadJumpFrameRef.current !== null
+        ) {
+          stop();
+          return;
+        }
+        const row = Array.from(element.querySelectorAll<HTMLElement>("[data-message-id]")).find(
+          (entry) => entry.dataset.messageId === anchor.id,
+        );
+        if (row) {
+          const delta = getAnchorScrollDelta(
+            row.getBoundingClientRect().top,
+            element.getBoundingClientRect().top,
+            anchor.offset,
+          );
+          if (Math.abs(delta) > 1) {
+            stableFrames = 0;
+            const previousTop = element.scrollTop;
+            virtualizer.scrollToOffset(previousTop + delta);
+            // A short list or viewport resize can make the requested offset unreachable.
+            if (Math.abs(element.scrollTop - previousTop) < 0.5) {
+              stop();
+              captureScrollAnchor();
+              return;
+            }
+          } else stableFrames++;
+        } else {
+          // Mount the anchor's new virtual range first, then correct its measured position.
+          stableFrames = 0;
+          const offset =
+            typeof virtualizer.getOffsetForIndex === "function"
+              ? virtualizer.getOffsetForIndex(index, "start")
+              : undefined;
+          if (offset)
+            virtualizer.scrollToOffset(
+              offset[0] + parseFloat(getComputedStyle(element).paddingTop) - anchor.offset,
+            );
+        }
+        // ResizeObserver and React can commit new measurements on a later frame.
+        if (stableFrames < 2) frame = requestAnimationFrame(restore);
+        else {
+          stop();
+          captureScrollAnchor();
+        }
+      };
+      restore();
+      return () => stop(false);
+    },
+    [captureScrollAnchor, virtualizer],
+  );
 
   const handleScroll = useCallback(() => {
     const element = scrollRef.current;
@@ -1236,6 +1327,17 @@ function MessageScrollViewport({
       !unreadJumpPending &&
       !targetJumpPending &&
       (atBottomRef.current || ownAppendedIds.length > 0);
+    // 末尾追従のフレームが確定するまでは、他者の新着通知も同じ予約が所有する。
+    // 確定前に個別通知すると、取り消し時に古い候補で新しい通知を上書きしてしまう。
+    const followFramePending = bottomFollowFrameRef.current !== null;
+    if (followFramePending && !followAppend) {
+      for (let index = appendStart; index < items.length; index += 1) {
+        const { message } = items[index]!;
+        if (message.user_id !== currentUserId && newArrivalIds.has(message.id)) {
+          pendingFollowOtherIdsRef.current.add(message.id);
+        }
+      }
+    }
     const slid = appended !== undefined && previous.firstId !== next.firstId && !followAppend;
     let stopRestoring: (() => void) | undefined;
     const preserveReadingOnReplace =
@@ -1256,6 +1358,8 @@ function MessageScrollViewport({
     // 復帰と同じ描画で新しい自分の投稿が届いても、非表示中に保留した自分の投稿 ID を
     // 引き継ぐ。フレーム実行前に新しい投稿だけが消えても、残った投稿へ追従する。
     let deferredOwnIdsForFollow: string[] = [];
+    // 追従候補と一緒に、非表示前の読書位置も引き継ぐ。全件消えた場合はここへ戻す。
+    let deferredOwnFallbackAnchor: ScrollAnchor | null = null;
     if (hidden && deferredScroll?.kind === "own-bottom") {
       // 自分の新着が消えたら、その追随は取り消して非表示前の読書位置へ戻す。
       const remaining = deferredScroll.ownIds.filter((id) => nextIds.has(id));
@@ -1294,21 +1398,42 @@ function MessageScrollViewport({
           hiddenArrivalIdsRef.current.add(message.id);
         }
       }
+      if (followFramePending) {
+        // 確定前のフレームが通知の所有権を持つ。復帰時に最新の候補を選べるよう移す。
+        for (const id of hiddenArrivalIdsRef.current) {
+          pendingFollowOtherIdsRef.current.add(id);
+        }
+      }
       if (followAppend) {
+        // 保留中の追従フレームがあれば、その候補と読書位置をこの非表示予約へ引き継ぐ。
+        const previousFollowAnchor = pendingFollowAnchorRef.current;
+        const previousFollowOwnIds = pendingFollowOwnIdsRef.current;
+        for (const id of pendingFollowOtherIdsRef.current) {
+          if (nextIds.has(id)) hiddenArrivalIdsRef.current.add(id);
+        }
+        pendingFollowOtherIdsRef.current.clear();
+        cancelBottomFollow();
         if (atBottomRef.current || deferredScroll?.kind === "bottom") {
           // 最下部での新着は、復帰時に末尾へ追従する。
           deferredScrollRef.current = { kind: "bottom" };
         } else {
           // 自分の投稿は、その投稿が残っている間だけ末尾へ追従する。
-          const previousOwnIds = deferredScroll?.kind === "own-bottom" ? deferredScroll.ownIds : [];
+          const previousOwnIds = [
+            ...new Set([
+              ...(deferredScroll?.kind === "own-bottom" ? deferredScroll.ownIds : []),
+              ...previousFollowOwnIds,
+              ...ownAppendedIds,
+            ]),
+          ];
           const fallbackAnchor =
+            previousFollowAnchor ??
             (deferredScroll?.kind === "anchor" ? deferredScroll.anchor : null) ??
             (deferredScroll?.kind === "own-bottom" ? deferredScroll.fallbackAnchor : null) ??
             interruptedAnchor ??
             scrollAnchorRef.current;
           deferredScrollRef.current = {
             kind: "own-bottom",
-            ownIds: [...new Set([...previousOwnIds, ...ownAppendedIds])],
+            ownIds: previousOwnIds,
             fallbackAnchor,
           };
         }
@@ -1319,8 +1444,15 @@ function MessageScrollViewport({
     } else {
       hiddenArrivals = hiddenArrivalIdsRef.current;
       hiddenArrivalIdsRef.current = new Set();
+      if (followFramePending && hiddenArrivals) {
+        // 追従の確定前に復帰した他者の新着も、予約が最新の候補を選ぶまで通知しない。
+        for (const id of hiddenArrivals) {
+          pendingFollowOtherIdsRef.current.add(id);
+        }
+      }
       if (deferredScroll?.kind === "own-bottom") {
         deferredOwnIdsForFollow = deferredScroll.ownIds;
+        deferredOwnFallbackAnchor = deferredScroll.fallbackAnchor;
       }
       deferredScrollRef.current = null;
     }
@@ -1338,79 +1470,8 @@ function MessageScrollViewport({
     ) {
       // Estimates for unmounted rows must not decide which message the reader sees.
       const anchor = resumeAnchor ?? interruptedAnchor ?? scrollAnchorRef.current;
-      const index = anchor ? items.findIndex((item) => item.message.id === anchor.id) : -1;
-      // アンカーが押し出された (index < 0) 場合は、消えた行の実測高さが取れないので
-      // scrollTop を推測で動かさない。描画後の captureScrollAnchor() が次の位置を記録する。
-      if (anchor && index >= 0) {
-        restoringAnchorRef.current = true;
-        activeRestoreAnchorRef.current = anchor;
-        let frame = 0;
-        let stopped = false;
-        let stableFrames = 0;
-        const events = ["wheel", "touchstart", "pointerdown", "keydown"] as const;
-        const stop = (clearActive = true) => {
-          if (stopped) return;
-          stopped = true;
-          if (clearActive) activeRestoreAnchorRef.current = null;
-          restoringAnchorRef.current = false;
-          stopAnchorRestoreRef.current = null;
-          cancelAnimationFrame(frame);
-          for (const event of events) element.removeEventListener(event, interrupt);
-        };
-        const interrupt = () => stop();
-        stopRestoring = () => stop(false);
-        stopAnchorRestoreRef.current = () => stop();
-        for (const event of events) element.addEventListener(event, interrupt, { passive: true });
-        const restore = () => {
-          if (
-            stopped ||
-            !element.isConnected ||
-            pendingUnreadJumpRef.current ||
-            unreadJumpFrameRef.current !== null
-          ) {
-            stop();
-            return;
-          }
-          const row = Array.from(element.querySelectorAll<HTMLElement>("[data-message-id]")).find(
-            (entry) => entry.dataset.messageId === anchor.id,
-          );
-          if (row) {
-            const delta = getAnchorScrollDelta(
-              row.getBoundingClientRect().top,
-              element.getBoundingClientRect().top,
-              anchor.offset,
-            );
-            if (Math.abs(delta) > 1) {
-              stableFrames = 0;
-              const previousTop = element.scrollTop;
-              virtualizer.scrollToOffset(previousTop + delta);
-              // A short list or viewport resize can make the requested offset unreachable.
-              if (Math.abs(element.scrollTop - previousTop) < 0.5) {
-                stop();
-                captureScrollAnchor();
-                return;
-              }
-            } else stableFrames++;
-          } else {
-            // Mount the anchor's new virtual range first, then correct its measured position.
-            stableFrames = 0;
-            const offset =
-              typeof virtualizer.getOffsetForIndex === "function"
-                ? virtualizer.getOffsetForIndex(index, "start")
-                : undefined;
-            if (offset)
-              virtualizer.scrollToOffset(
-                offset[0] + parseFloat(getComputedStyle(element).paddingTop) - anchor.offset,
-              );
-          }
-          // ResizeObserver and React can commit new measurements on a later frame.
-          if (stableFrames < 2) frame = requestAnimationFrame(restore);
-          else {
-            stop();
-            captureScrollAnchor();
-          }
-        };
-        restore();
+      if (anchor) {
+        stopRestoring = startAnchorRestore(anchor, items) ?? undefined;
       }
     } else if (change === "replace" && hasTargetInItems && targetMessageId) {
       cancelUnreadJump();
@@ -1435,6 +1496,9 @@ function MessageScrollViewport({
     } else if (!hidden && change === "replace" && atBottomRef.current) {
       scrollToBottom();
     } else if (!hidden && followAppend) {
+      // 追従候補と読書位置は同じ予約として引き継ぐ。取り消し時は候補が全滅した
+      // 場合にだけ読書位置へ戻し、1 件でも残れば従来どおり末尾へ追従する。
+      const previousFollowAnchor = pendingFollowAnchorRef.current;
       const previousOwnIds = [
         ...new Set([...pendingFollowOwnIdsRef.current, ...deferredOwnIdsForFollow]),
       ];
@@ -1443,6 +1507,13 @@ function MessageScrollViewport({
         ? null
         : [...new Set([...previousOwnIds, ...ownAppendedIds])];
       pendingFollowOwnIdsRef.current = ownFollowIds ?? [];
+      pendingFollowAnchorRef.current =
+        ownFollowIds === null
+          ? null
+          : (previousFollowAnchor ??
+            deferredOwnFallbackAnchor ??
+            interruptedAnchor ??
+            scrollAnchorRef.current);
       // 最下部でも、追従が実行されるまでは他者の新着を保持する。
       // リンク・未読移動が追従を取り消した場合は通知へ戻す。
       for (let index = appendStart; index < items.length; index++) {
@@ -1484,13 +1555,20 @@ function MessageScrollViewport({
       };
       bottomFollowFrameRef.current = requestAnimationFrame(() => {
         bottomFollowFrameRef.current = null;
-        pendingFollowOwnIdsRef.current = [];
         const deps = latestMountDepsRef.current;
         const current = scrollRef.current;
+        const followAnchor = pendingFollowAnchorRef.current;
+        const activeFollowAnchor = activeRestoreAnchorRef.current;
+        pendingFollowOwnIdsRef.current = [];
+        pendingFollowAnchorRef.current = null;
+        // 追従フレームが位置決めを引き継ぐ。同じ描画で始まったアンカー復元が
+        // 残っていれば、末尾移動や引き継いだフォールバックと競合させない。
+        stopAnchorRestoreRef.current?.();
         const targetPending =
           deps.targetMessageId !== scrolledTarget.current &&
           deps.items.some((item) => item.message.id === deps.targetMessageId);
         // リンク先や未読ジャンプが待っている間は、末尾追従の予約よりそちらを優先する。
+        // 引き継いだフォールバックアンカーでも、これらの移動を打ち消さない。
         if (targetPending || pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null) {
           movePendingOtherArrivalsToNotice();
           return;
@@ -1502,7 +1580,16 @@ function MessageScrollViewport({
             ? null
             : ownFollowIds.filter((id) => deps.items.some((item) => item.message.id === id));
         if (remainingOwnIds !== null && remainingOwnIds.length === 0) {
+          // 予約した自分の投稿が全滅したら、先頭へ履歴が増える前の読書位置へ戻す。
           movePendingOtherArrivalsToNotice();
+          const cancelAnchor = followAnchor ?? activeFollowAnchor;
+          if (cancelAnchor) {
+            if (!deps.isActive || !current || current.clientHeight === 0) {
+              deferredScrollRef.current = { kind: "anchor", anchor: cancelAnchor };
+            } else {
+              deferredAnchorRestoreStopRef.current = startAnchorRestore(cancelAnchor, deps.items);
+            }
+          }
           return;
         }
         if (!deps.isActive || !current || current.clientHeight === 0) {
@@ -1514,6 +1601,7 @@ function MessageScrollViewport({
             const prev = deferredScrollRef.current;
             const prevOwnIds = prev?.kind === "own-bottom" ? prev.ownIds : [];
             const fallbackAnchor =
+              followAnchor ??
               (prev?.kind === "anchor" ? prev.anchor : null) ??
               (prev?.kind === "own-bottom" ? prev.fallbackAnchor : null) ??
               scrollAnchorRef.current;
@@ -1535,7 +1623,12 @@ function MessageScrollViewport({
     const willFollowBottom =
       followAppend || resumeBottom || (!hidden && change === "replace" && atBottomRef.current);
     const hasHiddenArrivals = hiddenArrivals !== null && hiddenArrivals.size > 0;
-    if (!hidden && !willFollowBottom && (newArrivalIds.size > 0 || hasHiddenArrivals)) {
+    if (
+      !followFramePending &&
+      !hidden &&
+      !willFollowBottom &&
+      (newArrivalIds.size > 0 || hasHiddenArrivals)
+    ) {
       for (let index = items.length - 1; index >= 0; index--) {
         const { message } = items[index]!;
         if (
@@ -1575,7 +1668,13 @@ function MessageScrollViewport({
     const newest = messages[messages.length - 1];
     const newestAt = newest ? parseUtcTimestamp(newest.created_at).getTime() : Number.NaN;
     previousNewestAtRef.current = Number.isFinite(newestAt) ? newestAt : null;
-    return () => stopRestoring?.();
+    return () => {
+      stopRestoring?.();
+      // 追従フレームが開始した復元も、次の更新で止めて同じ行から再開する。
+      // activeRestoreAnchorRef は残すので、非表示を挟んでも読書位置を失わない。
+      deferredAnchorRestoreStopRef.current?.();
+      deferredAnchorRestoreStopRef.current = null;
+    };
   }, [
     items,
     messages,
@@ -1593,7 +1692,7 @@ function MessageScrollViewport({
     firstUnreadId,
     targetMessageId,
     virtualizer,
-    captureScrollAnchor,
+    startAnchorRestore,
     onLiveAnnouncementChange,
   ]);
 

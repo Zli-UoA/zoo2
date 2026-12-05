@@ -422,13 +422,14 @@ export function ThreadPane({
     if (
       !isActive ||
       !element ||
+      element.clientHeight <= 0 ||
       !atBottomRef.current ||
       (hasTargetInReplies && scrolledTarget.current !== targetMessageId)
     ) {
       return;
     }
     element.scrollTop = element.scrollHeight;
-  }, [isActive, lastReplyId, root.id, hasTargetInReplies, targetMessageId]);
+  }, [isActive, lastReplyId, root.id, hasTargetInReplies, targetMessageId, viewportEpoch]);
 
   useLayoutEffect(() => {
     if (!targetMessageId) {

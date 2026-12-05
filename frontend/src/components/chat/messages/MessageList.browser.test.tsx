@@ -2020,28 +2020,71 @@ async function scrollToBottomAndSettle(scroller: HTMLElement) {
 }
 
 it.each([
-  { scenario: "keeps following when the inherited own message remains", keepOwnA: true },
-  { scenario: "keeps the reading position when all own messages disappear", keepOwnA: false },
+  {
+    scenario: "restores the pre-prepend anchor when both own messages disappear",
+    keep: "none",
+    target: false,
+    zeroHeightHidden: false,
+    hideBeforeFrame: false,
+  },
+  {
+    scenario: "restores the pre-prepend anchor after a zero-height hidden period",
+    keep: "none",
+    target: false,
+    zeroHeightHidden: true,
+    hideBeforeFrame: false,
+  },
+  {
+    scenario: "keeps the fallback anchor when the frame runs after hiding again",
+    keep: "none",
+    target: false,
+    zeroHeightHidden: true,
+    hideBeforeFrame: true,
+  },
+  {
+    scenario: "keeps following when the inherited own message A remains",
+    keep: "a",
+    target: false,
+    zeroHeightHidden: false,
+    hideBeforeFrame: false,
+  },
+  {
+    scenario: "keeps following when the new own message B remains",
+    keep: "b",
+    target: false,
+    zeroHeightHidden: false,
+    hideBeforeFrame: false,
+  },
+  {
+    scenario: "gives a link target priority over the fallback anchor",
+    keep: "none",
+    target: true,
+    zeroHeightHidden: false,
+    hideBeforeFrame: false,
+  },
 ] as const)(
   "inherits a deferred own message when another own message arrives on return ($scenario)",
-  async ({ keepOwnA }) => {
+  async ({ keep, target, zeroHeightHidden, hideBeforeFrame }) => {
     const noop = () => {};
     const message = (index: number, userId = "other"): FeedMessage => ({
       id: `inherited-own-${index}`,
       user_id: userId,
       display_name: userId === "me" ? "Me" : "Alice",
       parent_id: null,
-      created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+      created_at: new Date(Date.UTC(2026, 0, 2) + index * 1000).toISOString(),
       content: `Message ${index}\nLine one\nLine two`,
     });
-    const firstPage = Array.from({ length: 50 }, (_, index) => message(index));
-    const ownA = message(50, "me");
-    const ownB = message(51, "me");
-    const list = (isActive: boolean, messages: FeedMessage[]) => (
+    const firstPage = Array.from({ length: 50 }, (_, index) => message(index + 20));
+    const olderPage = Array.from({ length: 20 }, (_, index) => message(index));
+    const ownA = message(70, "me");
+    const ownB = message(71, "me");
+    const targetId = "inherited-own-30";
+    const list = (isActive: boolean, messages: FeedMessage[], targetMessageId?: string) => (
       <LocaleProvider>
         <div
           style={{
-            display: "flex",
+            // 既定では isActive だけで隠し、高さが残る経路も再現する。
+            display: isActive || !zeroHeightHidden ? "flex" : "none",
             flexDirection: "column",
             height: 400,
             width: 360,
@@ -2049,6 +2092,7 @@ it.each([
         >
           <MessageList
             messages={messages}
+            targetMessageId={targetMessageId}
             isActive={isActive}
             isLoading={false}
             isError={false}
@@ -2100,11 +2144,13 @@ it.each([
 
     view.rerender(list(false, firstPage));
     await nextFrame();
-    view.rerender(list(false, [...firstPage, ownA]));
+    // 非表示中に古い履歴が先頭へ追加され、そのあとで自分の投稿 A が届く。
+    view.rerender(list(false, [...olderPage, ...firstPage, ownA]));
     await nextFrame();
-    expect(scroller.clientHeight).toBeGreaterThan(0);
+    if (zeroHeightHidden) expect(scroller.clientHeight).toBe(0);
+    else expect(scroller.clientHeight).toBeGreaterThan(0);
 
-    // 復帰と同じ描画で自分の投稿 B も届き、フレームより先に B だけが取り消される。
+    // 復帰と同じ描画で自分の投稿 B も届き、フレームより先に A と B が取り消される。
     const frames = new Map<number, FrameRequestCallback>();
     let frameId = 0;
     const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
@@ -2114,9 +2160,7 @@ it.each([
     const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
       frames.delete(id);
     });
-    try {
-      view.rerender(list(true, [...firstPage, ownA, ownB]));
-      view.rerender(list(true, keepOwnA ? [...firstPage, ownA] : firstPage));
+    const runFrames = async () => {
       for (let index = 0; index < 8; index++) {
         const batch = [...frames.keys()];
         await act(async () => {
@@ -2128,28 +2172,244 @@ it.each([
           }
         });
       }
+    };
+    const finalMessages =
+      keep === "a"
+        ? [...olderPage, ...firstPage, ownA]
+        : keep === "b"
+          ? [...olderPage, ...firstPage, ownB]
+          : [...olderPage, ...firstPage];
+    try {
+      view.rerender(list(true, [...olderPage, ...firstPage, ownA, ownB]));
+      if (hideBeforeFrame) {
+        // 追従フレームより前に再び隠れ、その中で A と B が取り消される。
+        view.rerender(list(false, [...olderPage, ...firstPage, ownA, ownB]));
+        view.rerender(list(false, finalMessages));
+        await runFrames();
+        raf.mockRestore();
+        cancel.mockRestore();
+        view.rerender(list(true, finalMessages));
+      } else {
+        view.rerender(list(true, finalMessages, target ? targetId : undefined));
+        await runFrames();
+      }
     } finally {
       raf.mockRestore();
       cancel.mockRestore();
     }
 
-    if (keepOwnA) {
-      // A が一覧に残っているため、B の取り消し後も末尾へ追従する。
+    if (target) {
+      // リンク先への移動が優先され、引き継いだフォールバックアンカーで打ち消さない。
       await waitFor(() => {
-        expect(scroller.querySelector('[data-message-id="inherited-own-50"]')).toBeTruthy();
+        const targetRow = scroller.querySelector<HTMLElement>(`[data-message-id="${targetId}"]`);
+        expect(targetRow?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+        const bounds = targetRow!.getBoundingClientRect();
+        const currentViewport = scroller.getBoundingClientRect();
+        expect(bounds.bottom).toBeGreaterThan(currentViewport.top);
+        expect(bounds.top).toBeLessThan(currentViewport.bottom);
+      });
+    } else if (keep === "none") {
+      // 古い履歴が先頭へ追加される前の読書位置を、同じ行とオフセットで保つ。
+      await waitFor(() => {
+        const restored = scroller.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
+        expect(restored).toBeTruthy();
+        const offset = restored!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        expect(Math.abs(offset - before)).toBeLessThanOrEqual(2);
+      });
+      expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(
+        48,
+      );
+    } else {
+      // 自分の投稿が 1 件でも残っている場合は、従来どおり末尾へ追従する。
+      await waitFor(() => {
+        expect(
+          scroller.querySelector(`[data-message-id="${keep === "a" ? ownA.id : ownB.id}"]`),
+        ).toBeTruthy();
         expect(
           scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
         ).toBeLessThanOrEqual(2);
       });
+    }
+  },
+);
+
+it.each([
+  {
+    scenario: "announces the newer surviving other message after the own follow is cancelled",
+    keepOwn: false,
+    otherB: true,
+    hiddenAgain: false,
+    expected: "newer",
+  },
+  {
+    scenario: "suppresses announcements while the own message still follows the tail",
+    keepOwn: true,
+    otherB: true,
+    hiddenAgain: false,
+    expected: "none",
+  },
+  {
+    scenario: "does not announce when every other arrival was deleted",
+    keepOwn: false,
+    otherB: false,
+    hiddenAgain: false,
+    expected: "none",
+  },
+  {
+    scenario: "restores the latest arrival after hiding again before the frame",
+    keepOwn: false,
+    otherB: true,
+    hiddenAgain: true,
+    expected: "newer",
+  },
+] as const)(
+  "keeps the latest surviving other-user arrival when a deferred follow is cancelled ($scenario)",
+  async ({ keepOwn, otherB: includesOtherB, hiddenAgain, expected }) => {
+    const noop = () => {};
+    const message = (index: number, userId = "other", content?: string): FeedMessage => ({
+      id: `pending-follow-${index}`,
+      user_id: userId,
+      display_name: userId === "me" ? "Me" : "Alice",
+      parent_id: null,
+      created_at: new Date(Date.UTC(2026, 0, 2) + index * 1000).toISOString(),
+      content: content ?? `Message ${index}\nLine one\nLine two`,
+    });
+    const basePage = Array.from({ length: 50 }, (_, index) => message(index));
+    const hiddenOtherA = message(50, "other", "Hidden other A");
+    const ownM = message(51, "me", "My own follow");
+    const otherB = message(52, "other", "New other B");
+    const list = (isActive: boolean, messages: FeedMessage[]) => (
+      <LocaleProvider>
+        <div
+          style={{
+            display: isActive ? "flex" : "none",
+            flexDirection: "column",
+            height: 400,
+            width: 360,
+          }}
+        >
+          <MessageList
+            messages={messages}
+            isActive={isActive}
+            isLoading={false}
+            isError={false}
+            currentUserId="me"
+            editingId={null}
+            editingText=""
+            onEditingTextChange={noop}
+            onStartEdit={noop}
+            onCancelEdit={noop}
+            onSaveEdit={noop}
+            onRequestDelete={noop}
+            reactions={new Map()}
+            kitchenCatalog={null}
+            canReact={false}
+            onReaction={noop}
+            onPickReaction={noop}
+            onOpenThread={noop}
+            hasOlder={false}
+          />
+        </div>
+      </LocaleProvider>
+    );
+    const liveStatus = '[role="status"][aria-live="polite"]';
+
+    const view = render(list(true, basePage));
+    const scroller = screen.getByTestId("message-scroll");
+    const distanceFromBottom = () =>
+      scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    await waitFor(() => expect(distanceFromBottom()).toBeLessThanOrEqual(1));
+    await nextFrame();
+    await nextFrame();
+
+    // 履歴の途中を読んでいる状態でノートを開き、他者の投稿 A を非表示中に受け取る。
+    fireEvent.wheel(scroller);
+    scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+    fireEvent.scroll(scroller);
+    await nextFrame();
+    expect(distanceFromBottom()).toBeGreaterThan(48);
+    view.rerender(list(false, [...basePage, hiddenOtherA]));
+    await nextFrame();
+    expect(scroller.clientHeight).toBe(0);
+
+    const frames = new Map<number, FrameRequestCallback>();
+    let frameId = 0;
+    const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+      frames.set(++frameId, callback);
+      return frameId;
+    });
+    const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      frames.delete(id);
+    });
+    const runFrames = async () => {
+      for (let round = 0; round < 8; round++) {
+        const batch = [...frames.keys()];
+        await act(async () => {
+          for (const id of batch) {
+            const callback = frames.get(id);
+            if (!callback) continue;
+            frames.delete(id);
+            callback(performance.now());
+          }
+        });
+      }
+    };
+    try {
+      // 復帰と同じ描画で自分の投稿 M が届き、末尾追従のフレームを予約する。
+      view.rerender(list(true, [...basePage, hiddenOtherA, ownM]));
+
+      if (hiddenAgain) {
+        // フレームより前に再び隠れ、M の削除と新しい他者の投稿 B が非表示中に届く。
+        view.rerender(list(false, [...basePage, hiddenOtherA]));
+        view.rerender(list(false, [...basePage, hiddenOtherA, otherB]));
+        await runFrames();
+        raf.mockRestore();
+        cancel.mockRestore();
+        expect(
+          screen.queryByText(/Hidden other A|New other B/, { selector: liveStatus }),
+        ).toBeNull();
+        view.rerender(list(true, [...basePage, hiddenOtherA, otherB]));
+      } else {
+        const finalMessages = keepOwn
+          ? [...basePage, hiddenOtherA, ownM, otherB]
+          : includesOtherB
+            ? [...basePage, hiddenOtherA, otherB]
+            : basePage;
+        // フレームより前に M が消え、A より新しい他者の投稿 B が通常の更新で届く。
+        view.rerender(list(true, finalMessages));
+        // 追従の確定前には、まだ何も読み上げず新着ボタンも出さない。
+        expect(document.querySelector(liveStatus)).toBeEmptyDOMElement();
+        expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull();
+        await runFrames();
+      }
+    } finally {
+      raf.mockRestore();
+      cancel.mockRestore();
+    }
+
+    if (expected === "newer") {
+      // フレーム確定後は A ではなく、現在の一覧に残る最新の B を案内する。
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "新着メッセージ" })).toBeVisible();
+        expect(screen.getByText(/New other B/, { selector: liveStatus })).toBeInTheDocument();
+      });
+      expect(screen.queryByText(/Hidden other A/, { selector: liveStatus })).toBeNull();
+      expect(distanceFromBottom()).toBeGreaterThan(48);
+    } else if (keepOwn) {
+      // M が残って末尾へ移動する場合は、A も B も通知しない。
+      await waitFor(() => {
+        expect(scroller.querySelector(`[data-message-id="${ownM.id}"]`)).toBeTruthy();
+        expect(distanceFromBottom()).toBeLessThanOrEqual(2);
+      });
+      await nextFrame();
+      expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull();
+      expect(document.querySelector(liveStatus)).toBeEmptyDOMElement();
     } else {
-      // すべて消えた場合は、非表示前の読書位置を保つ。
-      const restored = scroller.querySelector<HTMLElement>(`[data-message-id="${anchorId}"]`);
-      expect(restored).toBeTruthy();
-      const offset = restored!.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-      expect(Math.abs(offset - before)).toBeLessThanOrEqual(2);
-      expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(
-        48,
-      );
+      // A も M も消えて残った新着がないため、通知も新着ボタンも出さない。
+      await nextFrame();
+      await nextFrame();
+      expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull();
+      expect(document.querySelector(liveStatus)).toBeEmptyDOMElement();
     }
   },
 );
