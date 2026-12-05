@@ -41,8 +41,14 @@ Electric の subset snapshot（`subset__where` / `subset__order_by` / `subset__l
   `createBrowserWASQLitePersistence` をコレクションで共有する。
 - DB はユーザー名前空間ごとに分ける（`zoo-offline-<hash>.sqlite`）。wa-sqlite の OPFS VFS が長いファイル名を受け付けないため、
   ユーザー ID は固定長ハッシュにしてファイル名を短く保つ。
-  OIDC のオンライン起動は現在ユーザーの解決を待ってから対象を選ぶ。オフラインでは最後に確認した
-  ユーザーの名前空間を使う。OIDC でユーザーが分からない場合、匿名用の DB は開かない。
+  Web の OIDC では、確認済みのユーザー ID を API と OIDC 設定ごとに端末へ保存する。
+  オフラインでタブや PWA を開き直し、OIDC セッションがなくても、この ID で保存済みの一覧と
+  本文を表示できる。同期は本人確認まで待ち、書き込みは停止する。接続が戻ると
+  通常の OIDC ログインを再開し、認証先への接続に失敗しても保存済み画面を維持する。
+  ログインとログアウトで保存 ID の世代を更新し、別のタブの遅い本人確認による書き戻しを防ぐ。
+  別のタブで世代が変わった場合、セッションなしでの古い表示を閉じる。
+  更新前と同じ OIDC セッションに確認済み ID が残っていれば、回線なしでも移行できる。
+  API と OIDC 設定に結び付いた ID が分からない場合はキャッシュを開かない。
 - 永続化するコレクション: `channels` / `users` / `channel_user` / `notifications` / `messages`（チャンネル単位）。
   リアクションは今回永続化しない（オフラインでは非表示）。
 - `schemaVersion` は `OFFLINE_SCHEMA_VERSION`（`lib/offline/schema.ts`）。スキーマ不一致は `sync-present-reset` で古いキャッシュを破棄し、Electric から取り直す。

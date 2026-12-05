@@ -206,6 +206,59 @@ test("OIDC PKCE ログイン後に API と Shape が Bearer で通る", async ({
   await expect(page.getByPlaceholder("メッセージを送信")).toBeEnabled();
   await expect(page.getByText(newMessage, { exact: true })).toBeVisible();
   await expect.poll(() => openViewRequests.length).toBe(1);
+
+  // The dev server still serves the test document. Simulate a new offline
+  // visit with no tab session and reject any attempted AuthZ or Zoo request.
+  const offlineAttempt = "e2e.offline-without-session";
+  const offlineUrl = new URL(currentUrl);
+  offlineUrl.searchParams.set("offline-test", "1");
+  const offlineRequests: string[] = [];
+  const blockBackend = (url: URL) => url.origin === mockIdpOrigin || url.origin === apiBaseUrl;
+  await page.addInitScript((key) => {
+    if (sessionStorage.getItem(key) === "offline") {
+      Object.defineProperty(navigator, "onLine", {
+        get: () => sessionStorage.getItem(key) !== "offline",
+      });
+    }
+  }, offlineAttempt);
+  await page.evaluate((key) => {
+    sessionStorage.setItem(key, "offline");
+    sessionStorage.removeItem("zoo.oidc.session");
+  }, offlineAttempt);
+  await page.route(blockBackend, async (route) => {
+    // A request from the previous, still authenticated document can arrive
+    // while we navigate away. Count only requests from the offline document.
+    const request = route.request();
+    if (request.frame().url() === offlineUrl.href) {
+      offlineRequests.push(new URL(request.url()).pathname);
+    }
+    await route.abort();
+  });
+  try {
+    await page.goto(offlineUrl.href, { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("status").filter({ hasText: "オフラインです" })).toBeVisible();
+    await expect(pinnedChannel).toBeVisible();
+    await expect(page.getByText(message, { exact: true })).toBeVisible();
+    await expect(page.getByPlaceholder("オフラインのため送信できません")).toBeDisabled();
+    expect(offlineRequests).toEqual([]);
+    await page.evaluate((key) => {
+      sessionStorage.removeItem(key);
+      window.dispatchEvent(new Event("online"));
+    }, offlineAttempt);
+    await expect(
+      page.getByRole("status").filter({ hasText: "同期できませんでした" }),
+    ).toBeVisible();
+    await expect(pinnedChannel).toBeVisible();
+    await expect(page.getByText(message, { exact: true })).toBeVisible();
+    await expect(page.getByPlaceholder("同期できませんでした")).toBeDisabled();
+  } finally {
+    await page.unroute(blockBackend);
+  }
+  await page.getByRole("status").getByRole("button", { name: "再試行" }).click();
+  await expect(page.getByRole("heading", { name: "Mock IdP" })).toBeVisible();
+  await page.getByRole("button", { name: "ログイン", exact: true }).click();
+  await expect(page.getByPlaceholder("メッセージを送信")).toBeEnabled();
+  expect(new URL(page.url()).pathname).toBe(new URL(currentUrl).pathname);
   await page.addStyleTag({
     content: 'button[aria-label="Open TanStack Devtools"]{display:none !important}',
   });

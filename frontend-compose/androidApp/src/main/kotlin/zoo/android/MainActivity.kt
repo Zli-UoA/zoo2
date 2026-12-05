@@ -2,6 +2,7 @@ package zoo.android
 
 import android.content.Intent
 import android.net.Uri
+import android.net.Network
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
@@ -241,6 +242,9 @@ class MainActivity : ComponentActivity() {
         val scope = rememberCoroutineScope()
         var restoring by remember { mutableStateOf(true) }
         var restoreAttempt by remember { mutableIntStateOf(0) }
+        var restoreOnReconnect by remember { mutableStateOf(false) }
+        var failedRestoreNetwork by remember { mutableStateOf<Network?>(null) }
+        var usedRestoreRetry by remember { mutableStateOf(false) }
         var canRestore by remember { mutableStateOf(false) }
         var restoreError by remember { mutableStateOf("") }
         var restoreDiagnostics by remember { mutableStateOf("") }
@@ -331,14 +335,16 @@ class MainActivity : ComponentActivity() {
         }
         DisposableEffect(Unit) { onDispose { active?.close() } }
 
+        suspend fun restoreSavedHome(account: ShareAccount?) {
+            if (account == null || savedHomeDisplay?.home != null) return
+            val cached = withContext(Dispatchers.IO) { readSavedHomeDisplay(this@MainActivity, account) }
+            if (startupAccount == account) savedHomeDisplay = cached
+        }
+
         suspend fun connect(connection: LoginConnection, saved: SavedLogin?, stage: (LoginStage) -> Unit) = coroutineScope {
             val account = startupAccount
             val bitmaps = restoredImages
-            val readHome = launch {
-                if (account == null || savedHomeDisplay?.home != null) return@launch
-                val cached = withContext(Dispatchers.IO) { readSavedHomeDisplay(this@MainActivity, account) }
-                if (startupAccount == account) savedHomeDisplay = cached
-            }
+            val readHome = launch { restoreSavedHome(account) }
             val running = try {
                 openSession(
                     connection, loginStore, systemDark, saved, navigation, stage, bitmaps,
@@ -406,9 +412,11 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(restoreAttempt) {
             restoring = true
+            restoreOnReconnect = false
             restoreError = ""
             restoreDiagnostics = ""
             val stages = mutableListOf(LoginStage.SavedSession)
+            val connectivity = getSystemService(android.net.ConnectivityManager::class.java)
             try {
                 val saved = withContext(Dispatchers.IO) { loginStore.load() }
                 val account = saved?.let { login -> login.userId.takeIf(String::isNotBlank)?.let { ShareAccount(login.connection.base, it) } }
@@ -418,8 +426,16 @@ class MainActivity : ComponentActivity() {
                     if (startupAccount != null) navigation.reset(topPage(navigation.current.path).path())
                 }
                 startupAccount = account
-                if (saved == null) PushBinding(this@MainActivity).forgetAll()
-                else connect(saved.connection, saved) { stages.add(it) }
+                when {
+                    saved == null -> PushBinding(this@MainActivity).forgetAll()
+                    connectivity.activeInternetNetwork() == null -> {
+                        // Keep the saved login and the account-scoped screens while offline.
+                        failedRestoreNetwork = null
+                        restoreOnReconnect = true
+                        restoreSavedHome(account)
+                    }
+                    else -> connect(saved.connection, saved) { stages.add(it) }
+                }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
@@ -427,6 +443,10 @@ class MainActivity : ComponentActivity() {
                 else loginNetworkMessage(failure, captivePortal = false)
                     ?: "自動ログインできませんでした。ネットワークを確認して再試行してください。"
                 restoreDiagnostics = loginDiagnosticLog(stages, failure)
+                failedRestoreNetwork = connectivity.activeInternetNetwork()
+                val networkIssue = loginNetworkIssue(failure)
+                restoreOnReconnect = failedRestoreNetwork == null ||
+                    (networkIssue != null && networkIssue != LoginNetworkIssue.Certificate)
             } finally {
                 canRestore = loginStore.hasSession
                 if (!canRestore) {
@@ -439,6 +459,48 @@ class MainActivity : ComponentActivity() {
                 }
                 if (active == null) pendingDestination = null
                 restoring = false
+            }
+        }
+        if (restoreOnReconnect && !restoring && canRestore) {
+            DisposableEffect(Unit) {
+                val connectivity = getSystemService(android.net.ConnectivityManager::class.java)
+                var retryJob: Job? = null
+                fun resumeRestore(allowSameNetwork: Boolean = false) {
+                    if (!restoreOnReconnect || restoring ||
+                        !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                    ) return
+                    val network = connectivity.activeInternetNetwork()
+                    if (network == null) {
+                        failedRestoreNetwork = null
+                        return
+                    }
+                    if (!allowSameNetwork && network == failedRestoreNetwork) return
+                    if (network != failedRestoreNetwork) usedRestoreRetry = false
+                    restoreOnReconnect = false
+                    restoring = true
+                    restoreAttempt++
+                }
+                val unbind = networkLifecycle.bind(networkLifecycle.reconnectRevision) { visible, returning, _ ->
+                    retryJob?.cancel()
+                    if (visible) {
+                        resumeRestore(returning)
+                        if (restoreOnReconnect && failedRestoreNetwork != null && !usedRestoreRetry) {
+                            retryJob = scope.launch {
+                                // A newly available route may need time before DNS works.
+                                delay(2_000)
+                                usedRestoreRetry = true
+                                resumeRestore(allowSameNetwork = true)
+                            }
+                        }
+                    }
+                }
+                val callback = DefaultNetworkCallback { runOnUiThread { resumeRestore() } }
+                connectivity.registerDefaultNetworkCallback(callback)
+                onDispose {
+                    retryJob?.cancel()
+                    unbind()
+                    connectivity.unregisterNetworkCallback(callback)
+                }
             }
         }
         if (current == null) {
@@ -483,7 +545,7 @@ class MainActivity : ComponentActivity() {
                         is AndroidUiAction.SelectInput -> updateStartupDraft { it.copy(selection = action.range) }
                         AndroidUiAction.UseInputTool(InputTool.Send) -> {
                             if (startupPage == TopPage.Bubble) startupBubbleDraft = InputState()
-                            else if (startupAccount != null && startupChannelId != null) {
+                            else if (startupAccount != null && startupChannelId != null && !restoreOnReconnect) {
                                 val text = startupChannelDrafts[startupChannelId]?.text.orEmpty()
                                 captureStartupAction(action, navigation.revision, startupChannelId, text)?.let {
                                     startupActions.add(it)
@@ -508,7 +570,8 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 draft = when (startupPage) {
-                    TopPage.Channels -> startupChannelDrafts[startupChannelId] ?: InputState()
+                    TopPage.Channels -> (startupChannelDrafts[startupChannelId] ?: InputState())
+                        .copy(canSend = !restoreOnReconnect)
                     TopPage.Bubble -> startupBubbleDraft
                     else -> InputState()
                 },
@@ -523,6 +586,7 @@ class MainActivity : ComponentActivity() {
                 restoredImages = restoredImages,
                 retry = if (canRestore && !restoring) ({
                     if (!restoring) {
+                        usedRestoreRetry = false
                         restoring = true
                         restoreAttempt++
                     }
@@ -530,6 +594,7 @@ class MainActivity : ComponentActivity() {
                 restoreDiagnostics = restoreDiagnostics,
                 connect = { connection, stage ->
                     if (restoring || active != null) throw CancellationException()
+                    restoreOnReconnect = false
                     restoreDiagnostics = ""
                     notifyUnsentStartupMessages()
                     savedHomeDisplay = null

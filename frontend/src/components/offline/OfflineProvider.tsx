@@ -18,6 +18,7 @@ import { CollectionsProvider } from "../../lib/electric/collections-context";
 import {
   clearPendingOfflineDeletion,
   forgetOfflineUserId,
+  forgetOfflineViewer,
   markOfflineDeletionPending,
   rememberOfflineUserId,
   readLastOfflineUserId,
@@ -108,7 +109,7 @@ export function OfflineProvider({
     isRestored,
   } = useSyncExternalStore(subscribe, getUserState, getUserState);
   const waitingForUser = Boolean(config.oidc && isOnline && !currentUserId && currentUserLoading);
-  const retrySession = useCallback(() => void userStore.ensureLoaded(), [userStore]);
+  const retrySession = useCallback(() => userStore.retryVerification(), [userStore]);
   const [retryToken, setRetryToken] = useState(0);
   const [ready, setReady] = useState<ReadyState | null>(null);
   const pendingDeletion = useRef<Promise<void> | null>(null);
@@ -243,6 +244,7 @@ export function OfflineProvider({
     // 画面が残っていても、予約済みの控えの保存が、消した DB を作り直さないようにする。
     blockFeedCache(namespace);
     clearChannelMeasurementCache();
+    if (config.oidc) await forgetOfflineViewer(config, userId);
     await removeOfflineDatabase(namespace);
     clearPendingOfflineDeletion();
   }, [config, currentUserId, namespace]);

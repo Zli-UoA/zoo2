@@ -8,8 +8,16 @@ import {
 } from "./auth";
 import type { AppConfig } from "./config";
 import type { UserRow } from "./electric/types";
-import { forgetOfflineUserId } from "./offline/identity";
+import {
+  forgetOfflineUserId,
+  forgetOfflineViewer,
+  offlineViewerId,
+  offlineViewerKey,
+  readOfflineViewerRecord,
+  rememberOfflineViewer,
+} from "./offline/identity";
 import type { OidcClient } from "./oidc/client";
+import { subscribeStorage } from "./storage";
 
 /**
  * バックエンドの開発用固定管理者。`backend/src/auth.rs` の
@@ -37,7 +45,7 @@ export type CurrentUserProfile = Pick<
 export interface CurrentUserState {
   currentUserId: string | null;
   isLoading: boolean;
-  /** 同じセッションで以前確認した ID を表示に使い、今回の確認を待っている。 */
+  /** 以前確認した ID を保存済み画面の表示に使い、今回の確認を待っている。 */
   isRestored?: boolean;
   /** ワークスペース管理者かどうか（RBAC UI の出し分け用）。 */
   isAdmin: boolean;
@@ -125,6 +133,8 @@ export interface CurrentUserStore {
   /** 起動時の解決を開始する。2 回目以降は進行中の Promise を使い回す。 */
   ensureLoaded(): Promise<void>;
   refresh(): Promise<void>;
+  retryVerification(): void;
+  setOfflineLoginError(error: string | null): void;
   waitForStartupVerification(request?: {
     signal?: AbortSignal;
     write?: boolean;
@@ -139,10 +149,23 @@ export interface CurrentUserStore {
  */
 export function createCurrentUserStore(
   config: AppConfig,
-  options: { fetch?: FetchLike; session?: OidcClient } = {},
+  options: {
+    fetch?: FetchLike;
+    session?: OidcClient;
+    allowOfflineViewer?: boolean;
+    loginRecord?: string;
+    retryOfflineLogin?: () => void;
+  } = {},
 ): CurrentUserStore {
   const session = options.session;
-  const savedId = session?.getSavedViewer(config.apiBaseUrl) ?? null;
+  const isOffline = () => typeof navigator !== "undefined" && navigator.onLine === false;
+  const viewerRecord = session ? readOfflineViewerRecord(config) : null;
+  const sessionViewer = session?.getSavedViewer(config.apiBaseUrl) ?? null;
+  const offlineId =
+    config.oidc && options.allowOfflineViewer && !session?.hasSession
+      ? offlineViewerId(viewerRecord)
+      : null;
+  const savedId = sessionViewer ?? offlineId;
   const loadingState: CurrentUserState = {
     currentUserId: null,
     isLoading: true,
@@ -153,7 +176,9 @@ export function createCurrentUserStore(
   let state: CurrentUserState = config.oidc
     ? savedId
       ? { ...loadingState, currentUserId: savedId, isRestored: true }
-      : loadingState
+      : session && isOffline()
+        ? { ...loadingState, isLoading: false }
+        : loadingState
     : {
         currentUserId: config.devUserId,
         isLoading: false,
@@ -165,6 +190,8 @@ export function createCurrentUserStore(
   let refreshing: Promise<void> | null = null;
   const listeners = new Set<() => void>();
   let authGeneration = getAuthSessionGeneration();
+  const expectedViewerRecord = options.loginRecord ?? viewerRecord;
+  let canPublishViewer = options.loginRecord !== undefined || viewerRecord === null;
   let requestGeneration = 0;
   let verification: Promise<boolean> | null = null;
   let finishVerification: ((verified: boolean) => void) | null = null;
@@ -172,13 +199,37 @@ export function createCurrentUserStore(
     const unsubscribe = subscribeAuthSessionEnded((reason) => {
       if (reason === "logout" || reason === "reset") syncAuthGeneration();
     });
+    const unsubscribeStorage = offlineId
+      ? subscribeStorage(offlineViewerKey(config), () => {
+          if (readOfflineViewerRecord(config) === viewerRecord) return;
+          // Keep requests blocked until AuthGate establishes a new session.
+          finishVerification?.(false);
+          setState({ ...loadingState, isLoading: false });
+        })
+      : undefined;
     verification = new Promise<boolean>((resolve) => {
       finishVerification = (verified) => {
         unsubscribe();
+        unsubscribeStorage?.();
         finishVerification = null;
         resolve(verified);
       };
     });
+  }
+  // An older tab can migrate its already bound viewer while offline.
+  if (sessionViewer && !viewerRecord && isOffline()) {
+    void publishViewer(sessionViewer, authGeneration);
+  }
+
+  async function publishViewer(userId: string, generation: number): Promise<void> {
+    if (!session || !config.oidc || !canPublishViewer) return;
+    canPublishViewer = false;
+    await rememberOfflineViewer(
+      config,
+      userId,
+      expectedViewerRecord,
+      () => generation === getAuthSessionGeneration(),
+    );
   }
 
   function setState(next: CurrentUserState): void {
@@ -196,13 +247,26 @@ export function createCurrentUserStore(
     requestGeneration += 1;
     inflight = null;
     refreshing = null;
+    if (session) void forgetOfflineViewer(config, state.currentUserId);
     finishVerification?.(false);
     verification = null;
     setState(loadingState);
   }
 
   const store: CurrentUserStore = {
-    canRestoreLegacyCache: () => !session?.hasSession,
+    canRestoreLegacyCache: () => !session,
+    retryVerification: () => {
+      if (offlineId && state.isRestored && !session?.hasSession) {
+        options.retryOfflineLogin?.();
+      } else {
+        void store.ensureLoaded();
+      }
+    },
+    setOfflineLoginError: (error) => {
+      if (offlineId && state.isRestored && !session?.hasSession) {
+        setState({ ...state, isLoading: error === null, error });
+      }
+    },
     waitForStartupVerification: (request) => {
       const { signal, write } = request ?? {};
       syncAuthGeneration();
@@ -226,6 +290,7 @@ export function createCurrentUserStore(
     refresh: () => {
       syncAuthGeneration();
       if (state.isRestored) return store.ensureLoaded();
+      if (session && (isOffline() || !session.hasSession)) return Promise.resolve();
       if (!refreshing) {
         const currentAuthGeneration = authGeneration;
         const currentRefresh = resolveCurrentUser(config, options)
@@ -250,7 +315,10 @@ export function createCurrentUserStore(
     ensureLoaded: () => {
       syncAuthGeneration();
       if (!inflight) {
-        if (state.isRestored && typeof navigator !== "undefined" && navigator.onLine === false) {
+        if (
+          (isOffline() && (session || state.isRestored)) ||
+          (session && !session.hasSession && options.allowOfflineViewer)
+        ) {
           return Promise.resolve();
         }
         if (config.oidc) {
@@ -258,7 +326,7 @@ export function createCurrentUserStore(
         }
         const currentRequestGeneration = ++requestGeneration;
         const currentAuthGeneration = authGeneration;
-        inflight = resolveCurrentUser(config, options).then((resolved) => {
+        inflight = resolveCurrentUser(config, options).then(async (resolved) => {
           if (
             currentRequestGeneration !== requestGeneration ||
             (config.oidc && currentAuthGeneration !== getAuthSessionGeneration())
@@ -273,12 +341,19 @@ export function createCurrentUserStore(
           if (state.isRestored && resolved.currentUserId !== savedId) {
             finishVerification?.(false);
             forgetOfflineUserId(savedId);
+            void forgetOfflineViewer(config, savedId);
             session?.resetSession();
             setState({ ...loadingState, isLoading: false });
             return;
           }
           if (resolved.currentUserId) {
             session?.saveViewer(config.apiBaseUrl, resolved.currentUserId);
+            await publishViewer(resolved.currentUserId, currentAuthGeneration);
+            if (
+              currentRequestGeneration !== requestGeneration ||
+              (config.oidc && currentAuthGeneration !== getAuthSessionGeneration())
+            )
+              return;
             finishVerification?.(true);
             verification = null;
           }
@@ -313,11 +388,22 @@ function sessionKey(config: AppConfig): string {
 export function bindBrowserCurrentUser(
   config: AppConfig,
   client: OidcClient,
-  newSession = false,
+  options: {
+    newSession?: boolean;
+    allowOfflineViewer?: boolean;
+    loginRecord?: string;
+    retryOfflineLogin?: () => void;
+  } = {},
 ): CurrentUserStore {
   const key = sessionKey(config);
-  if (newSession || browserSession?.client !== client || browserSession.key !== key) {
-    browserSession = { key, client, store: createCurrentUserStore(config, { session: client }) };
+  if (options.newSession || browserSession?.client !== client || browserSession.key !== key) {
+    const store = createCurrentUserStore(config, {
+      session: client,
+      allowOfflineViewer: options.allowOfflineViewer,
+      loginRecord: options.loginRecord,
+      retryOfflineLogin: options.retryOfflineLogin,
+    });
+    browserSession = { key, client, store };
   }
   return browserSession.store;
 }
