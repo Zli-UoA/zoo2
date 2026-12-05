@@ -17,13 +17,10 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.Lifecycle
 import io.ktor.client.*
 import io.ktor.client.plugins.*
-import io.ktor.client.request.*
-import io.ktor.client.statement.*
 import io.ktor.http.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.serialization.json.*
 import zoo.*
 import zoo.android.phone.AndroidPhoneHost
 import zoo.android.phone.PhonePermissionRequest
@@ -714,16 +711,8 @@ class MainActivity : ComponentActivity() {
             }
             stage(LoginStage.ZooApi)
             val authHeaders = auth.headers()
-            val response = http.get(endpoint(connection.base, "/api/users/me")) {
-                headers { authHeaders.forEach { (key, value) -> append(key, value) } }
-            }
-            if (response.status.value !in 200..299) {
-                if (response.status.value in setOf(401, 403)) auth.forget()
-                throw LoginFailure("Zoo に接続できません (HTTP ${response.status.value})")
-            }
-            val me = json.parseToJsonElement(response.bodyAsText()).jsonObject
+            val me = fetchZooLoginUser(http, connection.base, authHeaders, auth::forget)
             val actualUserId = me.text("id")
-            require(actualUserId.isNotBlank())
             if (userId.isNotBlank() && userId != actualUserId) {
                 withContext(Dispatchers.IO) { auth.forget() }
                 throw LoginFailure("保存したアカウントと一致しません。ログインし直してください。", requiresLogin = true)

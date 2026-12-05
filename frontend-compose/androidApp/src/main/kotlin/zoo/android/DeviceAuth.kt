@@ -187,7 +187,7 @@ internal class DeviceAuth(
 }
 
 /** Only locally constructed messages are safe to show in the login screen. */
-internal class LoginFailure(message: String, val requiresLogin: Boolean = false, cause: Throwable? = null) :
+internal open class LoginFailure(message: String, val requiresLogin: Boolean = false, cause: Throwable? = null) :
     IllegalStateException(message, cause)
 
 internal suspend fun HttpResponse.loginJson(stage: String): Row {
