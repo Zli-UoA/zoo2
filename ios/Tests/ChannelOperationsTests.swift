@@ -220,7 +220,7 @@ struct ChannelOperationsTests {
         if fails { #expect(conversation.drafts["root"] == "下書き") }
     }
 
-    @Test("退出前の一覧が取得中なら、完了後に新しい一覧で参加状態を更新する")
+    @Test("退出前の一覧が取得中なら、完了後に新しい一覧で参加状態を更新する", .timeLimit(.minutes(1)))
     func leavesDuringRefresh() async throws {
         let harness = try ChatHarness()
         defer { harness.close() }
