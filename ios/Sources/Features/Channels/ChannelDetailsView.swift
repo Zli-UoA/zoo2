@@ -1,5 +1,26 @@
 import SwiftUI
 
+extension Channel {
+    func leaveConfirmation(peer: Person?) -> String {
+        if isGroupDM { return "退出すると、このグループDMの履歴を開けなくなります。同じメンバーを選び直すと、新しい会話が始まります。" }
+        if is_dm {
+            guard let peer, !peer.is_bot, !peer.is_deactivated else {
+                return "この相手は現在、iOSの宛先一覧で選べません。退出すると、iOSからこの会話を再開できない場合があります。"
+            }
+            let reopen = encrypted == true
+                ? "同じ相手を選び、「暗号化」をオンにすると、元の会話を再開できます。"
+                : "同じ相手を選ぶと、元の会話を再開できます。"
+            return reopen + "ゲストの場合は、退出後も相手と別の会話を共有している必要があります。"
+        }
+        if archive_at != nil {
+            let reopen = "再参加するには、作成者または管理者によるアーカイブ解除が必要です。"
+            return reopen + (is_private ? "解除後に招待を受けてください。" : "ゲストの再参加には、解除後に招待も必要です。")
+        }
+        if is_private { return "再び参加するには招待が必要です。" }
+        return "退出すると通知が止まります。通常のメンバーはあとから参加し直せます。ゲストの再参加には招待が必要です。"
+    }
+}
+
 struct ChannelDetailsView: View {
     let channel: Channel
     let workspace: WorkspaceStore
@@ -18,21 +39,6 @@ struct ChannelDetailsView: View {
     private var pinned: Bool { workspace.pinnedChannelIDs.contains(channel.id) }
     private var notifications: ChannelNotifications { workspace.channelNotifications }
     private var currentChannel: Channel { workspace.channels.first { $0.id == channel.id } ?? channel }
-
-    private var leaveMessage: String {
-        if currentChannel.isGroupDM { return "退出すると、このグループDMの履歴を開けなくなります。同じメンバーを選び直すと、新しい会話が始まります。" }
-        if currentChannel.is_dm {
-            guard let peer = workspace.directMessagePeer(for: currentChannel), !peer.is_bot, !peer.is_deactivated else {
-                return "この相手は現在、iOSの宛先一覧で選べません。退出すると、iOSからこの会話を再開できない場合があります。"
-            }
-            let reopen = currentChannel.encrypted == true
-                ? "同じ相手を選び、「暗号化」をオンにすると、元の会話を再開できます。"
-                : "同じ相手を選ぶと、元の会話を再開できます。"
-            return reopen + "ゲストの場合は、退出後も相手と別の会話を共有している必要があります。"
-        }
-        if currentChannel.is_private { return "再び参加するには招待が必要です。" }
-        return "退出すると通知が止まります。通常のメンバーはあとから参加し直せます。ゲストの再参加には招待が必要です。"
-    }
 
     var body: some View {
         let channel = currentChannel
@@ -149,7 +155,7 @@ struct ChannelDetailsView: View {
                             .accessibilityIdentifier("leave-channel")
                             .confirmationDialog("この会話から退出しますか？", isPresented: $confirmingLeave, titleVisibility: .visible) {
                                 Button("退出", role: .destructive) { leaving = true }
-                            } message: { Text(leaveMessage) }
+                            } message: { Text(channel.leaveConfirmation(peer: workspace.directMessagePeer(for: channel))) }
                     } footer: {
                         if !channel.is_dm && channel.created_user_id == workspace.user.id { Text("チャンネルの作成者は退出できません。") }
                     }

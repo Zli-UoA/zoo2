@@ -41,6 +41,16 @@ struct ChannelOperationsTests {
         #expect(!channel.canRemoveMember(admin, by: actor))
     }
 
+    @Test("アーカイブ中の退出前に、再参加に必要な解除と招待を案内する", arguments: [false, true])
+    func archivedLeaveConfirmation(isPrivate: Bool) {
+        var archived = channel
+        archived.archive_at = "2026-11-20T00:00:00Z"
+        archived.is_private = isPrivate
+        let message = archived.leaveConfirmation(peer: nil)
+        #expect(message.contains("作成者または管理者によるアーカイブ解除が必要"))
+        #expect(message.contains(isPrivate ? "解除後に招待を受けてください" : "ゲストの再参加には、解除後に招待も必要"))
+    }
+
     @Test("閲覧だけでは参加も既読の保存もせず、参加を再試行して成功したときだけ投稿できる")
     func previewAndJoin() async throws {
         let harness = try ChatHarness()
