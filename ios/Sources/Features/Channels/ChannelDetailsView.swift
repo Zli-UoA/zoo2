@@ -21,6 +21,9 @@ struct ChannelDetailsView: View {
 
     private var leaveMessage: String {
         if currentChannel.isGroupDM { return "退出すると、このグループDMの履歴を開けなくなります。同じメンバーを選び直すと、新しい会話が始まります。" }
+        if currentChannel.is_dm && currentChannel.encrypted == true {
+            return "退出すると通知が止まります。同じ相手を選び、「暗号化」をオンにすると、元の会話を再開できます。"
+        }
         if currentChannel.is_dm { return "退出すると通知が止まります。同じ相手を選ぶと、元の会話を再開できます。" }
         if currentChannel.is_private { return "再び参加するには招待が必要です。" }
         return "通知を停止し、参加中の一覧から取り除きます。あとから参加し直せます。"
