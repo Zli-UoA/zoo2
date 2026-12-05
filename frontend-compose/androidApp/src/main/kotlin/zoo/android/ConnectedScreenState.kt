@@ -135,6 +135,8 @@ internal class ConnectedScreenState(
             attachments.addShare(files)?.let { return it }
         }
         fun append(original: String) = listOf(original, share.text).filter { it.isNotBlank() }.joinToString("\n")
+        // 共有先の下書きを開く。開いていた PDF は閉じる（前面に戻ったときに下書きを覆わないように。取得中なら取り消す）。
+        documentPreview = null
         if (channelId == null) {
             postDraft = append(postDraft)
             postSelection = TextRange(postDraft.length)
@@ -184,7 +186,7 @@ internal class ConnectedScreenState(
     }
 
     /**
-     * 暗号化した添付を取得して復号し、端末の共有で開く（ハッシュが合わなければ開かない）。平文の添付ならサーバーが
+     * 暗号化した添付を取得して復号し、開くか保存する。[preview] で PDF ならアプリ内のビューアー、それ以外は Android の対応ビューアーで開く（ハッシュが合わなければ開かない）。平文の添付ならサーバーが
      * 拒否する種類は、取得も保存もしない（Web の `receivedAttachmentView`）。
      */
     private fun openEncryptedAttachment(raw: String, preview: Boolean) {
@@ -196,21 +198,35 @@ internal class ConnectedScreenState(
             app.toast = app.t("attachments.downloadError")
             return
         }
-        app.scope.launch {
+        val name = view.name.ifBlank { "attachment" }
+        // PDF は押した時点で読み込み中のビューアーを開く。閉じたり別の添付を開いたりしたら取得を取り消し、移動先の画面を覆わない。
+        val pdf = preview && (isPdfAttachment(view.name) || view.mimetype == "application/pdf")
+        val pending = if (pdf) DocumentSource.Decrypting(name).also { documentPreview = it } else null
+        val job = app.scope.launch {
             val bytes = try {
                 fetchEncryptedAttachment(app.api, encryption.attachmentCipher, info)
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 // 取得や照合の失敗。ハッシュが合わない場合も含むので、中身が変わったおそれを伝える。
+                if (pending != null && documentPreview === pending) documentPreview = null
                 app.toast = app.t("e2ee.attachments.decryptFailed")
                 return@launch
             }
             try {
-                if (preview) platform.previewFile(bytes, view.name.ifBlank { "attachment" }, attachmentViewerType(view.name, view.mimetype))
-                else platform.saveFile(bytes, view.name.ifBlank { "attachment" }, view.mimetype)
+                when {
+                    // PDF はアプリ内で開く（iOS と同じ）。保存はプレビューの保存ボタンから行う。
+                    // 置き換えで自分の取得を取り消さないよう、先に job を外す。
+                    pending != null -> if (documentPreview === pending) {
+                        pending.job = null
+                        documentPreview = DocumentSource.Decrypted(bytes, name)
+                    }
+                    preview -> platform.previewFile(bytes, name, attachmentViewerType(view.name, view.mimetype))
+                    else -> platform.saveFile(bytes, name, view.mimetype)
+                }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { app.toast = app.t("attachments.downloadError") }
         }
+        pending?.job = job
     }
 
     var feedScreenRevision by mutableIntStateOf(0)
@@ -247,8 +263,22 @@ internal class ConnectedScreenState(
     var editing by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
         private set
     var mediaPreview by mutableStateOf<TimelineMediaSelection?>(null)
+    /** アプリ内で開いている PDF。 */
+    private var previewSource by mutableStateOf<DocumentSource?>(null)
+    /** 開いている PDF。復号中のものを閉じる・置き換えるときは、その取得を取り消す。 */
+    var documentPreview: DocumentSource?
+        get() = previewSource
+        set(value) {
+            (previewSource as? DocumentSource.Decrypting)?.takeIf { it !== value }?.job?.cancel()
+            previewSource = value
+        }
+    /** 通知から別の画面へ移ったとき。開いていた PDF は移動先を覆わないよう閉じる（復号中なら取得も取り消す）。 */
+    fun openedFromNotification() {
+        documentPreview = null
+    }
     var confirmingEntry by mutableStateOf<AndroidUiAction.ActOnEntry?>(null)
-    private var editingPost = false
+    var editingPost = false
+        private set
     private var returnOverlay: String? = null
     private sealed interface FeedOrigin {
         data class Surface(val overlay: String?) : FeedOrigin
@@ -331,6 +361,41 @@ internal class ConnectedScreenState(
         private set
     var postVisibility by mutableStateOf("unlisted")
         private set
+    /** 自分の公開プロフィール（`GET /api/activitypub/profile`）。読み込むまでは null。 */
+    var publicProfile by mutableStateOf<Row?>(null)
+        private set
+    var publicProfileFailed by mutableStateOf(false)
+        private set
+    var publicProfileSaved by mutableStateOf(false)
+        private set
+    /** 「再試行」で増やす。取得は画面側の効果がこの値を見て行う（画面を離れると取り消される）。 */
+    var publicProfileAttempt by mutableIntStateOf(0)
+        private set
+
+    /** 公開プロフィールの編集を開いたときに読む。編集中の欄は、読み込んだ値で始める。 */
+    suspend fun loadPublicProfile() {
+        publicProfileFailed = false
+        try {
+            val profile = app.api.request("/api/activitypub/profile").jsonObject
+            // 編集欄はチャンネルの作成・編集と共用なので、プロフィールの編集を開いている間だけ書き込む。
+            if (overlay != "public-profile") return
+            publicProfile = profile
+            channelName = profile.text("display_name")
+            channelDescription = profile.text("summary")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            publicProfileFailed = true
+        }
+    }
+
+    /** Web の設定と同じ上限（表示名 100 文字、自己紹介 1000 文字）と、制御文字を含まないこと。 */
+    fun publicProfileValid(): Boolean {
+        val name = channelName.trim()
+        return name.codePointCount() <= 100 && name.none { it.isISOControl() } &&
+            channelDescription.codePointCount() <= 1000 && '\u0000' !in channelDescription
+    }
+
     var postChannelId by mutableStateOf<String?>(null)
         private set
     private var savedPostSettings by mutableStateOf<Row?>(null)
@@ -580,6 +645,11 @@ internal class ConnectedScreenState(
     private fun openAttachment(action: AndroidUiAction.ActOnEntry, preview: Boolean) {
         action.item.encryptedFiles[action.value]?.let { openEncryptedAttachment(it, preview); return }
         val name = action.item.attachments.firstOrNull { it.first == action.value }?.second ?: return
+        // PDF はアプリ内のビューアーで開く（iOS と同じ。名前か content_type で判定する）。ほかは Android の対応ビューアーに渡す。
+        if (preview && (isPdfAttachment(name) || action.value in action.item.pdfAttachments)) {
+            documentPreview = DocumentSource.Signed(action.value, name)
+            return
+        }
         app.scope.launch {
             try {
                 val bytes = app.api.getBytes(app.attachmentLinks.get(action.value))
@@ -1097,6 +1167,12 @@ internal class ConnectedScreenState(
     }
 
     fun settings(env: Environment, fullScreenAllowed: Boolean?): List<SettingsGroup> = listOf(
+        // 自分のプロフィール（iOS のプロフィールタブ）。名前とアイコンは認証基盤の設定で変える。
+        SettingsGroup("プロフィール", buildList {
+            add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile")))
+            if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
+            add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
+        }),
         SettingsGroup("外観", listOf(SettingsEntry.Destination("theme", "テーマ", env.theme),
             SettingsEntry.Destination("language", "言語", env.locale))),
         SettingsGroup("操作", listOf(SettingsEntry.Toggle("swipe", "スワイプで返信", env.swipeReply),
@@ -1159,6 +1235,14 @@ internal class ConnectedScreenState(
         return AndroidScreen.SettingsDetail(title, listOf(SettingsGroup(groupTitle, entries)))
     }
 
+    /** 下部のナビゲーションやレールのタブへ移る（設定の子画面のレールからも使う）。 */
+    fun navigateTab(page: TopPage) {
+        overlay = null
+        if (page == TopPage.Search) searchText = app.globalSearch.query
+        // The search tab reopens the last words and kind; returning keeps the loaded results.
+        platform.navigate(page.path(app.globalSearch))
+    }
+
     fun dispatch(action: AndroidUiAction, screen: AndroidScreen, channel: Row?, rows: List<Row>, callPeerId: String?, callPeerName: String?, enableNotifications: () -> Unit) {
         val channelId = channel?.text("id").orEmpty()
         val draftKey = channelId + (app.thread?.let { ":$it" } ?: "")
@@ -1166,12 +1250,13 @@ internal class ConnectedScreenState(
             is AndroidUiAction.ActOnEntry -> runEntryAction(action,
                 screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile,
                 channelId.isNotBlank() && app.isEncryptedChannel(channelId))
-            is AndroidUiAction.Navigate -> {
+            is AndroidUiAction.Navigate -> navigateTab(action.page)
+            is AndroidUiAction.OpenChannel -> {
                 overlay = null
-                if (action.page == TopPage.Search) searchText = app.globalSearch.query
-                platform.navigate(action.page.path(app.globalSearch))
+                platform.navigate("/channels/${action.id.encodeURLParameter()}")
+                // 分割表示で開いているスレッドの親を選んだときは、パスが変わらないのでスレッドを明示的に閉じる。
+                if (action.id == channelId) app.thread = null
             }
-            is AndroidUiAction.OpenChannel -> { overlay = null; platform.navigate("/channels/${action.id.encodeURLParameter()}") }
             is AndroidUiAction.OpenChannelSettings -> if (action.id == channelId) overlay = "channel-settings"
             is AndroidUiAction.OpenThread -> if (channel != null) app.thread = action.id
             is AndroidUiAction.OpenNotification -> {
@@ -1218,6 +1303,10 @@ internal class ConnectedScreenState(
             }
             AndroidUiAction.LoadMoreThreads -> app.scope.launch { joinedThreads.loadMore() }
             AndroidUiAction.RetryThreads -> app.scope.launch { joinedThreads.retry() }
+            AndroidUiAction.RetryPublicProfile -> if (publicProfile == null && publicProfileFailed) {
+                publicProfileFailed = false
+                publicProfileAttempt++
+            }
             is AndroidUiAction.ToggleFileSensitive -> if (draftKey !in encryptedFileKeys) {
                 channelFiles[draftKey]?.items?.firstOrNull { it.file.text("id") == action.id }?.let { it.sensitive = !it.sensitive }
             }
@@ -1362,6 +1451,18 @@ internal class ConnectedScreenState(
                         }
                     }
                 }
+                action.id == "public-profile" -> {
+                    publicProfile = null
+                    publicProfileSaved = false
+                    channelName = ""
+                    channelDescription = ""
+                    overlay = "public-profile"
+                }
+                action.id == "account-profile" -> platform.issuer?.let { issuer ->
+                    accountProfileUrl(issuer)?.let { platform.action("open:$it") }
+                }
+                action.id == "public-page" ->
+                    platform.action("open:${endpoint(app.config.apiBaseUrl, "/public/users/${app.config.userId.encodeURLParameter()}")}")
                 action.id == "os-notifications" -> enableNotifications()
                 action.id == "logout" -> request { platform.invoke("logout") }
                 action.id.startsWith("theme:") || action.id.startsWith("locale:") -> platform.action(action.id)
@@ -1396,9 +1497,31 @@ internal class ConnectedScreenState(
                 }
                 else -> { query = ""; overlay = action.id }
             }
-            is AndroidUiAction.ChannelNameChanged -> channelName = action.name
-            is AndroidUiAction.ChannelDescriptionChanged -> channelDescription = action.description
-            AndroidUiAction.SubmitChannel -> if (!saving) request {
+            is AndroidUiAction.ChannelNameChanged -> { channelName = action.name; publicProfileSaved = false }
+            is AndroidUiAction.ChannelDescriptionChanged -> { channelDescription = action.description; publicProfileSaved = false }
+            AndroidUiAction.SubmitChannel -> if (overlay == "public-profile") {
+                if (!saving && publicProfile != null && publicProfileValid()) request {
+                    saving = true
+                    publicProfileFailed = false
+                    try {
+                        val sentName = channelName
+                        val sentSummary = channelDescription
+                        val saved = app.api.request("/api/activitypub/profile", "PUT",
+                            obj("display_name" to sentName, "summary" to sentSummary)).jsonObject
+                        // 応答を待つ間に別の編集画面へ移ったら、共用の編集欄には書き込まない。
+                        if (overlay != "public-profile") return@request
+                        publicProfile = saved
+                        // 応答を待つ間に書き足した欄は、そのまま残す（保存済みとは出さない）。
+                        val unchanged = channelName == sentName && channelDescription == sentSummary
+                        if (channelName == sentName) channelName = saved.text("display_name")
+                        if (channelDescription == sentSummary) channelDescription = saved.text("summary")
+                        publicProfileSaved = unchanged
+                    } catch (failure: Exception) {
+                        if (failure is CancellationException) throw failure
+                        publicProfileFailed = true
+                    } finally { saving = false }
+                }
+            } else if (!saving) request {
                 channelSaveError = null
                 saving = true
                 try {
@@ -2039,6 +2162,14 @@ internal class ConnectedScreenState(
         channelFiles.values.forEach { it.close() }
     }
 }
+
+/** 認証サーバーのアカウント設定（Web の `accountProfileUrl`）。issuer のパスは使わず、同じオリジンの `/settings/profile` を開く。 */
+internal fun accountProfileUrl(issuer: String): String? = runCatching {
+    val uri = java.net.URI(issuer.trim())
+    val scheme = uri.scheme?.lowercase()?.takeIf { it == "https" || it == "http" } ?: return null
+    val authority = uri.rawAuthority?.takeIf { it.isNotBlank() } ?: return null
+    "$scheme://$authority/settings/profile"
+}.getOrNull()?.let(::publicUrl)?.toString()
 
 internal fun attachmentViewerType(name: String, declared: String): String {
     val extension = name.trimEnd { it == '.' || it.isWhitespace() }.substringAfterLast('.', "").lowercase()

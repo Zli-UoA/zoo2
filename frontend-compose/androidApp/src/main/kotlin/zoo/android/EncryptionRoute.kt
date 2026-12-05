@@ -28,6 +28,7 @@ internal fun EncryptionRoute(
     session: Session,
     platform: AndroidPlatform,
     back: () -> Unit,
+    navigate: (TopPage) -> Unit,
 ) {
     val manager = platform.e2ee
     val setup = manager?.setup
@@ -95,7 +96,8 @@ internal fun EncryptionRoute(
             if (withTimeoutOrNull(30_000) { reload(); true } != true) failure = true
         }
     }
-    AndroidShell(null, platform.env.dark, {}, platform.env.locale) { colors ->
+    // 幅の広い画面では、ほかの設定の子画面と同じくレールを出し、設定を選択中にする。
+    AndroidShell(null, platform.env.dark, navigate, platform.env.locale, section = TopPage.Settings) { colors ->
         PageHeader("エンドツーエンド暗号化", colors, onBack = back)
         Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {

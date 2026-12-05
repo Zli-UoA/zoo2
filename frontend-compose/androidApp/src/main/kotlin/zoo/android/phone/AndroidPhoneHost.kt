@@ -41,6 +41,12 @@ internal class AndroidPhoneHost(
     private val inviteEvaluation = MutableStateFlow(0L)
     private data class PushedInvite(val invite: DmCallPushAnswer, val answer: Boolean)
     private val pushedInvite = MutableStateFlow<PushedInvite?>(null)
+
+    /**
+     * 通知（DM の着信の「応答」）から、接続を待ってあとで会話へ移った回数。`open` の直後には移らないので、
+     * 呼び出し側は通知から移ったとき（開いていた PDF を閉じるなど）の扱いをこの値の変化でも行う。
+     */
+    val notificationNavigations = MutableStateFlow(0)
     private var pushedInviteExpiry: Job? = null
     private var audioReady: CompletableDeferred<Unit>? = null
     private var audioCallId: String? = null
@@ -315,6 +321,7 @@ internal class AndroidPhoneHost(
         if (controller.ringingInviteId != selection.invite.id || connection?.id != call.id) return
         clearPushedInvite()
         app.navigate("/channels/${call.target.encodeURLPathPart()}")
+        notificationNavigations.value++
         controller.answer()
     }
 

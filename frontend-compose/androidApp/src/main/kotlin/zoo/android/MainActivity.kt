@@ -189,6 +189,8 @@ class MainActivity : ComponentActivity() {
         lifecycle.addObserver(networkLifecycle)
         enableEdgeToEdge()
         receiveLaunchIntent(intent)
+        // 前回のプロセスが PDF の表示中に終わったときの一時ファイル（復号した内容を含みうる）を消す。
+        DocumentPreviewFiles.directory(cacheDir)
         setContent { AndroidApp() }
         // A first draw is queued before any update bookkeeping opens disk-backed stores.
         window.decorView.postOnAnimation {
@@ -267,6 +269,7 @@ class MainActivity : ComponentActivity() {
             controller.isAppearanceLightNavigationBars = lightIconsBackground
         }
         var callPresentation by remember(current) { mutableIntStateOf(0) }
+        var notificationNavigation by remember(current) { mutableIntStateOf(0) }
         LaunchedEffect(current) {
             if (current != null && android.os.Build.VERSION.SDK_INT >= 33 &&
                 !current.notifications.allowed() &&
@@ -274,14 +277,23 @@ class MainActivity : ComponentActivity() {
                 enableNotifications()
             }
         }
+        // 着信の通知で「応答」したときは、通話がつながってから会話へ移る。そのときも通知から移ったものとして扱う。
+        LaunchedEffect(current) {
+            val navigations = current?.phone?.notificationNavigations ?: return@LaunchedEffect
+            var seen = navigations.value
+            navigations.collect { if (it != seen) { seen = it; notificationNavigation++ } }
+        }
         LaunchedEffect(current, notificationIntent) {
             if (current != null) {
                 notificationIntent?.let { intent ->
+                    val before = current.platform.navigations
                     if (!current.phone.open(intent) { callPresentation++ } &&
                         !current.push.open(intent, current.notifications::dismissTag)
                     ) {
                         current.notifications.open(intent)
                     }
+                    // 通知から別の画面へ移ったら、開いていた PDF を閉じる（ふつうの復帰では閉じない）。
+                    if (current.platform.navigations != before) notificationNavigation++
                 }
                 notificationIntent = null
             }
@@ -523,6 +535,7 @@ class MainActivity : ComponentActivity() {
                 enableNotifications = ::enableNotifications,
                 background = { moveTaskToBack(true) },
                 callPresentation = callPresentation,
+                notificationNavigation = notificationNavigation,
                 openIncomingSettings = if (android.os.Build.VERSION.SDK_INT >= 34) ::openIncomingSettings else null,
                 openPictureInPicture = if (packageManager.hasSystemFeature(
                     android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE,

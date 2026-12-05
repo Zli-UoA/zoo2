@@ -320,6 +320,7 @@
     "open": "{{name}}を開く",
     "download": "{{name}}をダウンロード",
     "downloadShort": "ダウンロード",
+    "share": "共有",
     "downloadError": "ダウンロードできませんでした。",
     "previewSaveUnsupported": "このファイルはアプリから保存できません。リンクを別のタブで開いて保存してください。",
     "downloadSaved": "{{name}}を保存しました。",
@@ -1058,7 +1059,8 @@
     "bio": "自己紹介",
     "editProfile": "プロフィールを編集",
     "originalProfile": "元のプロフィール",
-    "post": "投稿"
+    "post": "投稿",
+    "loadError": "プロフィールを読み込めませんでした"
   },
   "slackImport": {
     "tab": "Slack 取り込み",
@@ -1861,6 +1863,10 @@
     "message": {
       "deliveryUnknown": "届いたかを確認できませんでした",
       "recheckDelivery": "確認し直す"
+    },
+    "settings": {
+      "editNameIcon": "名前・アイコンを編集",
+      "viewPublicPage": "公開ページを見る"
     }
   },
   "androidUpdate": {
