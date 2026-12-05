@@ -95,16 +95,6 @@ enum ReactionEmoji {
             }
         }
 
-        func choices(combining first: KitchenChoice?) -> [KitchenChoice] {
-            guard let first else { return components }
-            return components.compactMap { second in
-                guard let url = imageURL(left: first.emoji.replacingOccurrences(of: "\u{FE0F}", with: ""),
-                                         right: second.emoji.replacingOccurrences(of: "\u{FE0F}", with: "")) else { return nil }
-                return KitchenChoice(id: ReactionEmoji.key("kitchen:\(first.id)_\(second.id)"), emoji: first.emoji + second.emoji,
-                                     name: first.emoji + " + " + second.emoji, imageURL: url, searchText: second.searchText)
-            }
-        }
-
         func imageURL(left: String, right: String) -> URL? {
             guard let a = indices[left], let b = indices[right] else { return nil }
             let first = min(a, b), second = max(a, b)

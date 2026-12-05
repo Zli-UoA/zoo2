@@ -970,41 +970,36 @@ final class ZooUITests: XCTestCase {
         let kitchen = app.segmentedControls["reaction-category"].buttons["Kitchen"]
         XCTAssertTrue(kitchen.waitForExistence(timeout: 5))
         kitchen.tap()
-        let search = app.textFields["reaction-search-input"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
-        search.tap()
-        search.typeText("1f431")
-        let cat = app.buttons["pick-kitchen-1f431"]
-        XCTAssertTrue(cat.waitForExistence(timeout: 5))
-        capture(app, name: "Kitchenの最初の絵文字を検索")
-        cat.tap()
+        let first = app.buttons["kitchen-first"], second = app.buttons["kitchen-second"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertEqual(first.value as? String, "😀 grinning")
+        XCTAssertEqual(second.value as? String, "🐱 cat")
         if resetFirst {
-            let grid = app.scrollViews["kitchen-choices"]
-            let topChoice = grid.buttons["pick-kitchen-kitchen:1f431_1f600"]
-            XCTAssertTrue(topChoice.wait(for: \.isHittable, toEqual: true, timeout: 5))
-            for _ in 0..<3 where topChoice.isHittable { grid.swipeUp() }
-            XCTAssertFalse(topChoice.isHittable)
-            capture(app, name: "スクロール後のKitchenの合成候補")
-            for _ in 0..<3 where !topChoice.isHittable { grid.swipeDown() }
-            XCTAssertTrue(topChoice.isHittable)
-            app.buttons["kitchen-reset"].tap()
+            // 初期値（😀 + 🐱）から、2つの選択をどちらも検索して入れ替える。
+            first.tap()
+            let search = app.textFields["kitchen-search-input"]
+            XCTAssertTrue(search.waitForExistence(timeout: 5))
             search.tap()
-            search.typeText("cat")
-            XCTAssertTrue(cat.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            search.typeText("1f431")
+            let cat = app.buttons["pick-kitchen-1f431"]
+            XCTAssertTrue(cat.waitForExistence(timeout: 5))
+            capture(app, name: "Kitchenの1つ目の絵文字を検索")
             cat.tap()
+            second.tap()
+            XCTAssertTrue(search.waitForExistence(timeout: 5))
+            search.tap()
+            search.typeText("ＧＲＩＮＮＩＮＧ")
+            let grin = app.buttons["pick-kitchen-1f600"]
+            XCTAssertTrue(grin.waitForExistence(timeout: 5))
+            grin.tap()
+            XCTAssertEqual(first.value as? String, "🐱 cat")
+            XCTAssertEqual(second.value as? String, "😀 grinning")
         }
-        XCTAssertTrue(app.buttons["kitchen-reset"].waitForExistence(timeout: 5))
-        search.tap()
-        search.typeText("1f60")
-        let combination = app.buttons["pick-kitchen-kitchen:1f431_1f600"]
-        let other = app.buttons["pick-kitchen-kitchen:1f431_1f602"]
-        XCTAssertTrue(combination.waitForExistence(timeout: 5))
-        XCTAssertTrue(other.waitForExistence(timeout: 5))
-        capture(app, name: "Kitchenの合成画像を一覧から選ぶ")
-        search.typeText("0")
-        XCTAssertTrue(other.waitForNonExistence(timeout: 5))
-        XCTAssertEqual(combination.label, "🐱 + 😀")
-        combination.tap()
+        XCTAssertTrue(app.otherElements["kitchen-preview"].waitForExistence(timeout: 5))
+        capture(app, name: "Kitchenの2つの選択とプレビュー")
+        let add = app.buttons["kitchen-add"]
+        XCTAssertTrue(add.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        add.tap()
     }
 
     @MainActor
