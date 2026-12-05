@@ -9,7 +9,7 @@ import { ApiError, createConfiguredApiClient } from "../../../lib/api/client";
 import { forgetForwardIds } from "../../../lib/api/forwards";
 import { DEFAULT_CONFIG } from "../../../lib/config";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { useChannelCommands } from "../../../hooks/useChannelCommands";
@@ -55,6 +55,7 @@ import { Composer } from "./Composer";
 import { ForwardMessageDialog, buildForwardDestinations } from "./ForwardMessageDialog";
 import { JoinPrompt } from "./JoinPrompt";
 import { MessageList } from "./MessageList";
+import { subscribeMessageJump } from "./messageLink";
 import type { FeedMessage } from "./messageFormat";
 import { ReactionPicker } from "./ReactionPicker";
 import { ThreadPane } from "./ThreadPane";
@@ -129,11 +130,14 @@ export function MessagePane({
   membershipEpoch,
   channelName,
   targetMessageId,
+  isActive = true,
 }: {
   channelId: string;
   isMember: boolean;
   canModerate?: boolean;
   readOnly?: boolean;
+  /** ノートなど別の表示中は false。既読の書き込みを止める。 */
+  isActive?: boolean;
   /** 投稿権限がない（`posting_policy=managers` で管理者・作成者ではない）。閲覧はでき、入力欄だけを理由付きで止める。 */
   postingForbidden?: boolean;
   /** 暗号化チャンネル。初期版では添付できないので、添付ボタンを出さない（docs/e2ee.md）。 */
@@ -249,7 +253,11 @@ export function MessagePane({
     !readOnly && canWrite && isMember && !!currentUserId && !!threadRootId,
   );
   const [legacyThreadTarget, setLegacyThreadTarget] = useState<{ root: string; target: string }>();
+  // 非表示中に届いた一過性のスレッド正規化イベント。表示に戻るまで失わず、対象が
+  // 変わっていたら適用しない。
+  const pendingThreadRedirect = useRef<ThreadReplyRedirect | null>(null);
   const threadMembership = useThreadMembership(currentUserId, threadRootId);
+  const canonicalThreadRootId = threadMembership.data?.id;
   const retryMembership = threadMembership.retry;
   // 参加が必要な 403 への対応（平文・暗号化の返信で共通）。表示している参加状態が古かった（ほかの画面・
   // クライアントで退出した、など）ので、参加状態を取り直す。すると入力欄の代わりに参加ボタンが出る。
@@ -277,21 +285,68 @@ export function MessagePane({
   // Legacy links to nested threads resolve to the canonical root. Message IDs
   // themselves remain stable, so navigation can still highlight the old target.
   useEffect(() => {
+    if (!isActive) return;
     const canonical = threadMembership.data?.id;
     if (canonical && canonical !== threadRootId) {
+      pendingThreadRedirect.current = null;
       setLegacyThreadTarget({ root: canonical, target: threadRootId! });
       openThread(canonical);
     }
-  }, [threadMembership.data?.id, threadRootId, openThread]);
+  }, [isActive, threadMembership.data?.id, threadRootId, openThread]);
   // 移行中の子スレッドへ送った返信は最上位へ正規化される。確定した親へ表示を移す。
+  // イベントは一過性なので、非表示中は保持し、表示に戻ってから（対象が同じときだけ）適用する。
   useEffect(() => {
     const onRedirect = (event: Event) => {
-      const { from, to } = (event as CustomEvent<ThreadReplyRedirect>).detail;
-      if (from === threadRootId) openThread(to);
+      const detail = (event as CustomEvent<ThreadReplyRedirect>).detail;
+      if (detail.from !== threadRootId) return;
+      if (!isActive) {
+        pendingThreadRedirect.current = detail;
+        return;
+      }
+      openThread(detail.to);
     };
     window.addEventListener(THREAD_REPLY_REDIRECTED, onRedirect);
     return () => window.removeEventListener(THREAD_REPLY_REDIRECTED, onRedirect);
-  }, [threadRootId, openThread]);
+  }, [isActive, threadRootId, openThread]);
+  useEffect(() => {
+    if (!isActive) return;
+    const pending = pendingThreadRedirect.current;
+    if (!pending) return;
+    if (pending.from !== threadRootId) {
+      pendingThreadRedirect.current = null;
+      return;
+    }
+    // 親の取得中・canonical root の解決中は決めない。取得結果が届いたら再評価する。
+    if (
+      !threadRootRow ||
+      threadRootQuery.isLoading ||
+      threadRootQuery.isLoadingError ||
+      threadRootQuery.isCrashed
+    ) {
+      return;
+    }
+    if (threadRootRow.deleted_at) {
+      pendingThreadRedirect.current = null;
+      return;
+    }
+    const canonical = threadMembership.data?.id;
+    if (canonical && canonical !== threadRootId) {
+      // root の正規化を優先し、古い root 向けのイベントは捨てる。
+      pendingThreadRedirect.current = null;
+      return;
+    }
+    pendingThreadRedirect.current = null;
+    openThread(pending.to);
+  }, [
+    isActive,
+    threadRootId,
+    threadRootRow,
+    threadRootQuery.isLoading,
+    threadRootQuery.isLoadingError,
+    threadRootQuery.isCrashed,
+    threadMembership.data?.id,
+    openThread,
+  ]);
   useEffect(() => {
     if (
       legacyThreadTarget &&
@@ -431,16 +486,84 @@ export function MessagePane({
   const targetQuery = useMessageById(channelId, resolvedTargetId ?? null);
   const target = targetQuery.data?.[0];
 
-  // 対象が返信なら、そのスレッドを開く。
+  // 対象が返信なら、そのスレッドを開く。ノート表示などで隠れている間は、
+  // 非表示のまま履歴を変えず、表示に戻ったときに開く。同じ要求は一度だけ適用し、
+  // ノートから戻っただけの isActive 変更で、利用者が開いた別スレッドを戻さない。
+  const appliedReplyTargetRef = useRef<{
+    channelId: string;
+    targetId: string;
+    parentId: string;
+  } | null>(null);
+  // 同じ `?message=` のリンクを選び直したことを、表示復帰だけの再評価と区別する。
+  // 要求は受理経路の requestMessageJump でだけ受け、非表示中のものは消費しない。
+  const [replyTargetRequest, setReplyTargetRequest] = useState<{
+    targetId: string;
+    sequence: number;
+  } | null>(null);
+  const replyTargetRequestSequenceRef = useRef(0);
+  const handledReplyTargetRequestRef = useRef(0);
+  const committedReplyTargetRef = useRef({ isActive, targetId: resolvedTargetId });
+  useLayoutEffect(() => {
+    committedReplyTargetRef.current = { isActive, targetId: resolvedTargetId };
+  }, [isActive, resolvedTargetId]);
   useEffect(() => {
-    if (target?.parent_id && !target.deleted_at) openThread(target.parent_id);
-  }, [target?.id, target?.parent_id, target?.deleted_at, openThread]);
+    return subscribeMessageJump((messageId) => {
+      const committed = committedReplyTargetRef.current;
+      if (!committed.isActive || committed.targetId !== messageId) return;
+      replyTargetRequestSequenceRef.current += 1;
+      setReplyTargetRequest({
+        targetId: messageId,
+        sequence: replyTargetRequestSequenceRef.current,
+      });
+    });
+  }, []);
+  // 対象の要求そのものが消えた・変わったら、適用済みの記録も捨てる。
+  // 同じメッセージへのリンクを開き直したときは、もう一度スレッドを開く。
+  useEffect(() => {
+    appliedReplyTargetRef.current = null;
+    setReplyTargetRequest((current) =>
+      current && current.targetId === resolvedTargetId ? current : null,
+    );
+  }, [channelId, resolvedTargetId]);
+  useEffect(() => {
+    if (!isActive) return;
+    if (!target?.parent_id || target.deleted_at) return;
+    const request = replyTargetRequest?.targetId === target.id ? replyTargetRequest.sequence : null;
+    const explicitRequest = request !== null && request !== handledReplyTargetRequestRef.current;
+    const applied = appliedReplyTargetRef.current;
+    if (
+      applied &&
+      applied.channelId === channelId &&
+      applied.targetId === target.id &&
+      applied.parentId === target.parent_id &&
+      !explicitRequest
+    ) {
+      return;
+    }
+    if (request !== null) handledReplyTargetRequestRef.current = request;
+    appliedReplyTargetRef.current = {
+      channelId,
+      targetId: target.id,
+      parentId: target.parent_id,
+    };
+    openThread(target.parent_id);
+  }, [
+    isActive,
+    channelId,
+    target?.id,
+    target?.parent_id,
+    target?.deleted_at,
+    openThread,
+    replyTargetRequest,
+  ]);
 
   // 対象がトップレベルで、いま読み込んでいる範囲より古いときは、含まれるまで 1 ページずつ古い方へ広げる
   // (連続した範囲になるので、間のメッセージが欠けない)。広げる回数には上限がある。
+  // 非表示中は開始済みの取得を完了させるだけにして、新しい取得や上限の通知は表示に戻るまで行わない。
   const revealedPages = useRef({ id: "", pages: 0 });
   const { hasOlder, isLoadingOlder, loadOlder } = messagesQuery;
   useEffect(() => {
+    if (!isActive) return;
     if (!target || target.deleted_at || target.parent_id) return;
     if (revealedPages.current.id !== target.id) revealedPages.current = { id: target.id, pages: 0 };
     if (feed.some((row) => row.id === target.id)) return;
@@ -451,13 +574,15 @@ export function MessagePane({
     }
     revealedPages.current.pages += 1;
     void loadOlder();
-  }, [target, feed, hasOlder, isLoadingOlder, loadOlder, t]);
+  }, [isActive, target, feed, hasOlder, isLoadingOlder, loadOlder, t]);
 
   // 対象がスレッドの返信なら、スレッドの範囲も、含まれるまで広げる。
+  // 非表示中はトップレベルと同じく、開始済みの取得の完了だけを待つ。
   const revealedThreadPages = useRef({ id: "", pages: 0 });
   const { hasOlder: threadHasOlder, isLoadingOlder: threadLoadingOlder } = threadQuery;
   const loadOlderReplies = threadQuery.loadOlder;
   useEffect(() => {
+    if (!isActive) return;
     if (!target || target.deleted_at || !target.parent_id || target.parent_id !== threadRootId) {
       return;
     }
@@ -473,6 +598,7 @@ export function MessagePane({
     revealedThreadPages.current.pages += 1;
     void loadOlderReplies();
   }, [
+    isActive,
     target,
     threadRootId,
     threadReplies,
@@ -495,6 +621,9 @@ export function MessagePane({
   // 論理削除なら、返信が残っていることを利用者に伝えてから閉じる。親は、メイン一覧の範囲とは関係なく、
   // ID で取る。取得が終わるまでは判断しない。
   useEffect(() => {
+    // ノート表示などで隠れている間は、親の削除を確定せず、閉じる操作や通知も出さない。
+    // 表示に戻ったときに、その時点の親の状態で判断する。
+    if (!isActive) return;
     if (
       !threadRootId ||
       threadRootQuery.isLoading ||
@@ -505,6 +634,9 @@ export function MessagePane({
     }
     if (threadRootRow && !threadRootRow.deleted_at) return;
     if (deletedRootForTarget) return;
+    // 正規化先の root へ移動中は閉じない。同じコミットの openThread を closeThread が
+    // 打ち消し、正規化先が表示されなくなる。
+    if (canonicalThreadRootId && canonicalThreadRootId !== threadRootId) return;
     // 検索・リンクの対象（返信）を取り終えるまでは決めない。先に閉じると対象の指定も消え、開き直せない。
     if (resolvedTargetId && targetQuery.isLoading) return;
     closeThread();
@@ -512,12 +644,14 @@ export function MessagePane({
       toast.info(t("threads.rootDeleted"), { id: "thread-root-deleted" });
     }
   }, [
+    isActive,
     threadRootId,
     threadRootRow,
     threadRootQuery.isLoading,
     threadRootQuery.isLoadingError,
     threadRootQuery.isCrashed,
     deletedRootForTarget,
+    canonicalThreadRootId,
     resolvedTargetId,
     targetQuery.isLoading,
     closeThread,
@@ -1118,6 +1252,7 @@ export function MessagePane({
                 !messagesQuery.isSyncError
               }
               isError={messagesQuery.isLoadingError || messagesQuery.isCrashed}
+              isActive={isActive}
               currentUserId={readOnly ? null : currentUserId}
               viewerId={isMember ? currentUserId : null}
               canModerate={canModerate}
@@ -1207,6 +1342,7 @@ export function MessagePane({
               commands={commandSuggestions.commands}
               onRequestCommands={commandSuggestions.load}
               targetMessageId={threadTargetMessageId}
+              isActive={isActive}
               mentionUsers={mentionUsers}
               mentionMemberIds={mentionMemberIds}
               key={threadPaneRoot.id}

@@ -11,7 +11,7 @@ vi.mock("@tanstack/react-virtual", () => {
   const virtualizer = {
     scrollToIndex: mocks.scroll,
     getVirtualItems: () => [],
-    getTotalSize: () => 1000,
+    getTotalSize: () => 0,
     measure() {},
   };
   return { useVirtualizer: () => virtualizer };
@@ -27,7 +27,11 @@ vi.mock("./useMessageReadState", () => ({
 
 it("jumps to a notification target once and preserves position when more messages arrive", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame"],
+  });
+  // Happy DOM does not lay out the visible message pane.
+  const clientHeight = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(400);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -68,23 +72,24 @@ it("jumps to a notification target once and preserves position when more message
   try {
     await act(async () => render(first));
     await act(async () => {
-      vi.advanceTimersByTime(20);
+      vi.advanceTimersToNextFrame();
     });
     expect(mocks.scroll).toHaveBeenLastCalledWith(1, { align: "center" });
     mocks.scroll.mockClear();
     await act(async () => render([...first, message("new")]));
     await act(async () => {
-      vi.advanceTimersByTime(20);
+      vi.advanceTimersToNextFrame();
     });
     expect(mocks.scroll).not.toHaveBeenCalled();
     await act(async () => render(first, "older"));
     await act(async () => {
-      vi.advanceTimersByTime(20);
+      vi.advanceTimersToNextFrame();
     });
     expect(mocks.scroll).toHaveBeenLastCalledWith(0, { align: "center" });
   } finally {
     await act(async () => root.unmount());
     container.remove();
+    clientHeight.mockRestore();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }

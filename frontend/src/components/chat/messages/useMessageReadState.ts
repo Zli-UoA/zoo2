@@ -64,6 +64,7 @@ export function useMessageReadState(
   messages: FeedMessage[],
   pending: boolean,
   writePending = false,
+  isActive = true,
 ) {
   const { t } = useTranslation();
   const isOnline = useOnlineStatus();
@@ -257,6 +258,7 @@ export function useMessageReadState(
       : null;
   const markRead = useCallback(() => {
     if (
+      !isActive ||
       !visit ||
       pending ||
       writePending ||
@@ -280,7 +282,7 @@ export function useMessageReadState(
       // A cache hit or a concurrent write can leave a cursor to verify.
       activeControls.verify();
     }
-  }, [visit, current, messages, pending, writePending, sessionSync, lastRead, t]);
+  }, [isActive, visit, current, messages, pending, writePending, sessionSync, lastRead, t]);
   return {
     firstUnreadId,
     lastRead,

@@ -97,16 +97,23 @@ export interface ScrollAnchor {
   offset: number;
 }
 
-/** いま表示されている最初の行をアンカーとして記録する。見つからなければ null。 */
-export function findVisibleMessageAnchor(element: HTMLElement): ScrollAnchor | null {
+/** いま表示されている行を、上から順にアンカーとして記録する。 */
+export function findVisibleMessageAnchors(element: HTMLElement): ScrollAnchor[] {
   const viewport = element.getBoundingClientRect();
+  const anchors: ScrollAnchor[] = [];
   for (const row of element.querySelectorAll<HTMLElement>("[data-message-id]")) {
     const bounds = row.getBoundingClientRect();
-    if (bounds.bottom > viewport.top && bounds.top < viewport.bottom) {
-      return { id: row.dataset.messageId!, offset: bounds.top - viewport.top };
+    if (bounds.top >= viewport.bottom) break;
+    if (bounds.bottom > viewport.top) {
+      anchors.push({ id: row.dataset.messageId!, offset: bounds.top - viewport.top });
     }
   }
-  return null;
+  return anchors;
+}
+
+/** いま表示されている最初の行をアンカーとして記録する。見つからなければ null。 */
+export function findVisibleMessageAnchor(element: HTMLElement): ScrollAnchor | null {
+  return findVisibleMessageAnchors(element)[0] ?? null;
 }
 
 /** アンカー行の現在位置を記録時の位置へ戻すために必要な scrollTop の移動量。 */

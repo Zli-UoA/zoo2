@@ -10,6 +10,11 @@ import { LocaleProvider } from "../../i18n/LocaleProvider";
 import type { FeedMessage } from "./messageFormat";
 import { ThreadPane, type ThreadPaneProps } from "./ThreadPane";
 
+const nextFrame = () =>
+  new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
+
 function message(overrides: Partial<FeedMessage> = {}): FeedMessage {
   return {
     id: "root-1",
@@ -204,6 +209,489 @@ function Harness({ onClose }: { onClose?: () => void }) {
     </LocaleProvider>
   );
 }
+
+it("defers a target reply that arrives while hidden and reveals it once active", async () => {
+  const replies = [
+    message({ id: "r1", parent_id: "root-1" }),
+    message({ id: "r2", parent_id: "root-1" }),
+    message({ id: "late", parent_id: "root-1" }),
+  ];
+  const list = (isActive: boolean, rows: typeof replies) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 320,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, targetMessageId: "late", isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(false, replies.slice(0, 2)));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  expect(scroll.clientHeight).toBe(0);
+
+  view.rerender(list(false, replies));
+  expect(scroll.querySelector("[data-message-target-highlight]")).toBeNull();
+
+  view.rerender(list(true, replies));
+  await waitFor(() => {
+    const target = scroll.querySelector<HTMLElement>('[data-message-id="late"]');
+    expect(target?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+    const viewport = scroll.getBoundingClientRect();
+    const bounds = target!.getBoundingClientRect();
+    expect(bounds.top).toBeGreaterThanOrEqual(viewport.top - 1);
+    expect(bounds.bottom).toBeLessThanOrEqual(viewport.bottom + 1);
+  });
+});
+
+it("follows a new reply after the pane becomes visible again", async () => {
+  const first = message({ id: "r1", parent_id: "root-1", content: "Reply 1\nline" });
+  const second = message({ id: "r2", parent_id: "root-1", content: "Reply 2\nline" });
+  const third = message({ id: "r3", parent_id: "root-1", content: "Reply 3\nline" });
+  const replies = [
+    first,
+    second,
+    message({ id: "r4", parent_id: "root-1", content: "Reply 4\nline" }),
+    message({ id: "r5", parent_id: "root-1", content: "Reply 5\nline" }),
+    message({ id: "r6", parent_id: "root-1", content: "Reply 6\nline" }),
+    message({ id: "r7", parent_id: "root-1", content: "Reply 7\nline" }),
+    message({ id: "r8", parent_id: "root-1", content: "Reply 8\nline" }),
+  ];
+  const list = (isActive: boolean, rows: typeof replies) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 160,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  await waitFor(() => expect(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop).toBe(0));
+  expect(scroll.scrollTop).toBeGreaterThan(0);
+
+  view.rerender(list(false, replies));
+  view.rerender(list(false, [...replies, third]));
+  expect(scroll.clientHeight).toBe(0);
+
+  view.rerender(list(true, [...replies, third]));
+  await waitFor(() =>
+    expect(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop).toBeLessThanOrEqual(1),
+  );
+});
+
+it("keeps the reading position when replies arrive while hidden", async () => {
+  const replies = Array.from({ length: 12 }, (_, index) =>
+    message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const list = (isActive: boolean, rows: typeof replies) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 180,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  fireEvent.wheel(scroll);
+  scroll.scrollTop = Math.round((scroll.scrollHeight - scroll.clientHeight) / 2);
+  fireEvent.scroll(scroll);
+  const before = scroll.scrollTop;
+  const beforeFromBottom = scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+  expect(beforeFromBottom).toBeGreaterThan(48);
+
+  view.rerender(list(false, replies));
+  view.rerender(
+    list(false, [
+      ...replies,
+      message({ id: "late", parent_id: "root-1", content: "Late reply\nline" }),
+    ]),
+  );
+  expect(scroll.clientHeight).toBe(0);
+
+  view.rerender(
+    list(true, [
+      ...replies,
+      message({ id: "late", parent_id: "root-1", content: "Late reply\nline" }),
+    ]),
+  );
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  expect(scroll.scrollTop).toBeGreaterThan(0);
+  expect(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop).toBeGreaterThan(48);
+  expect(Math.abs(scroll.scrollTop - before)).toBeLessThanOrEqual(2);
+});
+
+it("keeps the visible reply at the same offset when an older page arrives while hidden", async () => {
+  const replies = Array.from({ length: 30 }, (_, index) =>
+    message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const older = Array.from({ length: 5 }, (_, index) =>
+    message({ id: `old-${index}`, parent_id: "root-1", content: `Older ${index}\nline` }),
+  );
+  const list = (isActive: boolean, rows: typeof replies) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 180,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  const row = scroll.querySelector<HTMLElement>('[data-message-id="r10"]')!;
+  const offset = () => row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+  scroll.scrollTop += offset() - 8;
+  fireEvent.scroll(scroll);
+  await waitFor(() => expect(Math.abs(offset() - 8)).toBeLessThanOrEqual(1));
+  const beforeOffset = offset();
+  const beforeScrollTop = scroll.scrollTop;
+  expect(beforeScrollTop).toBeGreaterThan(0);
+
+  view.rerender(list(false, replies));
+  expect(scroll.clientHeight).toBe(0);
+  const combined = [...older, ...replies];
+  view.rerender(list(false, combined));
+  expect(scroll.querySelector('[data-message-id="old-0"]')).toBeInTheDocument();
+
+  view.rerender(list(true, combined));
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  await waitFor(() => expect(Math.abs(offset() - beforeOffset)).toBeLessThanOrEqual(1));
+  // 先頭に古いページが増えた分だけスクロール位置が進む。絶対値の一致では確かめない。
+  expect(scroll.scrollTop - beforeScrollTop).toBeGreaterThan(50);
+});
+
+it("uses the next visible reply when the anchored reply is removed while hidden", async () => {
+  const replies = Array.from({ length: 30 }, (_, index) =>
+    message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const older = [
+    message({ id: "old-0", parent_id: "root-1", content: "Older 0\nline" }),
+    message({ id: "old-1", parent_id: "root-1", content: "Older 1\nline" }),
+  ];
+  const list = (isActive: boolean, rows: typeof replies) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 180,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  const offsetOf = (id: string) =>
+    scroll.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!.getBoundingClientRect().top -
+    scroll.getBoundingClientRect().top;
+  scroll.scrollTop += offsetOf("r10") - 8;
+  fireEvent.scroll(scroll);
+  await waitFor(() => expect(Math.abs(offsetOf("r10") - 8)).toBeLessThanOrEqual(1));
+  const anchorOffset = offsetOf("r10");
+  // いちばん上に見えている行（r9）が、記録したアンカーになる。
+  const r9 = scroll.querySelector<HTMLElement>('[data-message-id="r9"]')!;
+  const r9Offset = offsetOf("r9");
+  expect(r9Offset).toBeLessThan(0);
+  expect(r9Offset + r9.getBoundingClientRect().height).toBeGreaterThan(0);
+
+  view.rerender(list(false, replies));
+  const withoutAnchor = [...older, ...replies.filter((reply) => reply.id !== "r9")];
+  view.rerender(list(false, withoutAnchor));
+  view.rerender(list(true, withoutAnchor));
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  expect(scroll.querySelector('[data-message-id="r9"]')).toBeNull();
+  // 消えた行を基準にせず、記録時に見えていた次の行を同じ位置へ戻す。
+  await waitFor(() => expect(Math.abs(offsetOf("r10") - anchorOffset)).toBeLessThanOrEqual(1));
+});
+
+it("reveals a target reply after returning from history while hidden", async () => {
+  const replies = Array.from({ length: 20 }, (_, index) =>
+    message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const list = (isActive: boolean, rows: typeof replies) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 180,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive, targetMessageId: "late" })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  fireEvent.wheel(scroll);
+  scroll.scrollTop = Math.round((scroll.scrollHeight - scroll.clientHeight) / 2);
+  fireEvent.scroll(scroll);
+  expect(scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop).toBeGreaterThan(48);
+
+  view.rerender(list(false, replies));
+  expect(scroll.clientHeight).toBe(0);
+  view.rerender(
+    list(false, [...replies, message({ id: "late", parent_id: "root-1", content: "Late reply" })]),
+  );
+  view.rerender(
+    list(true, [...replies, message({ id: "late", parent_id: "root-1", content: "Late reply" })]),
+  );
+
+  await waitFor(() => {
+    const target = scroll.querySelector<HTMLElement>('[data-message-id="late"]');
+    expect(target?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+    const viewport = scroll.getBoundingClientRect();
+    const bounds = target!.getBoundingClientRect();
+    expect(bounds.top).toBeGreaterThanOrEqual(viewport.top - 1);
+    expect(bounds.bottom).toBeLessThanOrEqual(viewport.bottom + 1);
+  });
+});
+
+it("restores the reading anchor after the viewport regains height", async () => {
+  const replies = Array.from({ length: 30 }, (_, index) =>
+    message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const older = Array.from({ length: 3 }, (_, index) =>
+    message({ id: `older-${index}`, parent_id: "root-1", content: `Older ${index}\nline` }),
+  );
+  let viewport: HTMLDivElement | null = null;
+  const list = (isActive: boolean, rows: FeedMessage[] = replies) => (
+    <LocaleProvider>
+      <div
+        ref={(element) => {
+          viewport = element;
+        }}
+        style={{ display: "flex", flexDirection: "column", height: 180, width: 360 }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  const row = scroll.querySelector<HTMLElement>('[data-message-id="r20"]')!;
+  const offset = () => row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+  scroll.scrollTop += offset() - 8;
+  fireEvent.scroll(scroll);
+  await waitFor(() => expect(Math.abs(offset() - 8)).toBeLessThanOrEqual(1));
+  const before = offset();
+
+  view.rerender(list(false));
+  viewport!.style.display = "none";
+  await act(async () => {
+    await nextFrame();
+  });
+  expect(scroll.clientHeight).toBe(0);
+
+  // 非表示中に古い返信が先頭へ追加される。復帰時のアンカーはこの前の可視位置。
+  view.rerender(list(false, [...older, ...replies]));
+  await act(async () => {
+    await nextFrame();
+  });
+
+  // ノートから戻ったが、レイアウトはまだ高さ0のまま。
+  view.rerender(list(true, [...older, ...replies]));
+  expect(scroll.clientHeight).toBe(0);
+  await act(async () => {
+    await nextFrame();
+  });
+
+  // 高さだけが戻る。React の更新はない。
+  viewport!.style.display = "flex";
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  await waitFor(() => expect(Math.abs(offset() - before)).toBeLessThanOrEqual(1));
+});
+
+it("aligns and flashes a target reply only after the viewport regains height", async () => {
+  const replies = Array.from({ length: 20 }, (_, index) =>
+    message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const late = message({ id: "late", parent_id: "root-1", content: "Late reply" });
+  let viewport: HTMLDivElement | null = null;
+  const list = (isActive: boolean, rows: FeedMessage[]) => (
+    <LocaleProvider>
+      <div
+        ref={(element) => {
+          viewport = element;
+        }}
+        style={{ display: "flex", flexDirection: "column", height: 180, width: 360 }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive, targetMessageId: "late" })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(false, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+  viewport!.style.display = "none";
+  await act(async () => {
+    await nextFrame();
+  });
+
+  // 非表示中に対象が届き、表示に戻っても高さはまだ0。
+  view.rerender(list(true, [...replies, late]));
+  await act(async () => {
+    await nextFrame();
+    await nextFrame();
+  });
+  expect(scroll.clientHeight).toBe(0);
+  const target = () => scroll.querySelector<HTMLElement>('[data-message-id="late"]');
+  expect(target()?.querySelector("[data-message-target-highlight]")).toBeNull();
+  const highlights = new Set<Element>();
+  const observer = new MutationObserver(() => {
+    const element = target()?.querySelector("[data-message-target-highlight]");
+    if (element) highlights.add(element);
+  });
+  observer.observe(scroll, { childList: true, subtree: true });
+
+  // 高さだけが戻ったら、対象の中央寄せと強調をやり直す。
+  try {
+    viewport!.style.display = "flex";
+    await waitFor(() => {
+      const element = target();
+      expect(element?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+      const bounds = element!.getBoundingClientRect();
+      const boundsViewport = scroll.getBoundingClientRect();
+      expect(bounds.top).toBeGreaterThanOrEqual(boundsViewport.top - 1);
+      expect(bounds.bottom).toBeLessThanOrEqual(boundsViewport.bottom + 1);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // 高さの回復で強調を再生し直しても、点滅は一度だけ。
+    expect(highlights.size).toBe(1);
+  } finally {
+    observer.disconnect();
+  }
+});
+
+it("keeps the reading position when a date separator moves while hidden", async () => {
+  const replies = [
+    message({ id: "r0", parent_id: "root-1", created_at: "2026-10-19T14:59:00Z" }),
+    ...Array.from({ length: 20 }, (_, index) =>
+      message({
+        id: `r${index + 1}`,
+        parent_id: "root-1",
+        created_at: "2026-10-19T15:01:00Z",
+        content: `Reply ${index}\nline`,
+      }),
+    ),
+  ];
+  const list = (isActive: boolean) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 180,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  try {
+    await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "UTC" });
+    const view = render(list(true));
+    const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+    scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+    await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+    const separators = () => view.container.querySelectorAll('[role="separator"][aria-label]');
+    expect(separators()).toHaveLength(1);
+    const row = scroll.querySelector<HTMLElement>('[data-message-id="r10"]')!;
+    const offset = () => row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    scroll.scrollTop += offset() - 8;
+    fireEvent.scroll(scroll);
+    await waitFor(() => expect(Math.abs(offset() - 8)).toBeLessThanOrEqual(1));
+    const before = offset();
+
+    view.rerender(list(false));
+    expect(scroll.clientHeight).toBe(0);
+    await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "Asia/Tokyo" });
+    await act(() => window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(separators()).toHaveLength(2));
+
+    view.rerender(list(true));
+    await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+    expect(separators()).toHaveLength(2);
+    await waitFor(() => expect(Math.abs(offset() - before)).toBeLessThanOrEqual(1));
+  } finally {
+    await cdp().send("Emulation.setTimezoneOverride", { timezoneId: "" });
+    await act(() => window.dispatchEvent(new Event("focus")));
+  }
+});
+
+it("does not load older replies from a hidden pane's scroll event", async () => {
+  const onLoadOlder = vi.fn();
+  const replies = [message({ id: "r1", parent_id: "root-1" })];
+  const list = (isActive: boolean) => (
+    <LocaleProvider>
+      <div
+        style={{
+          display: isActive ? "flex" : "none",
+          flexDirection: "column",
+          position: "relative",
+          height: 240,
+          width: 360,
+        }}
+      >
+        <ThreadPane {...paneProps({ replies, isActive, hasOlder: true, onLoadOlder })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  view.rerender(list(false));
+  expect(scroll.clientHeight).toBe(0);
+
+  fireEvent.scroll(scroll);
+  expect(onLoadOlder).not.toHaveBeenCalled();
+});
 
 describe("ThreadPane のダイアログ挙動", () => {
   it("狭幅ではダイアログとして開き、Escape で閉じて呼び出し元へフォーカスを戻す", async () => {
@@ -781,4 +1269,52 @@ describe("ThreadPane の削除された親", () => {
     expect(screen.getByText("残った返信")).toBeTruthy();
     expect(screen.queryByText("消した親の本文")).toBeNull();
   });
+});
+
+it("follows the thread tail when only the viewport height recovers", async () => {
+  const replies = Array.from({ length: 20 }, (_, index) =>
+    message({ id: `tail-recovery-${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const late = message({ id: "tail-recovery-late", parent_id: "root-1", content: "Late reply" });
+  let viewport: HTMLDivElement | null = null;
+  const list = (isActive: boolean, rows: FeedMessage[]) => (
+    <LocaleProvider>
+      <div
+        ref={(element) => {
+          viewport = element;
+        }}
+        style={{ display: "flex", flexDirection: "column", height: 180, width: 360 }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+  const distance = () => scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  scroll.scrollTop = scroll.scrollHeight;
+  fireEvent.scroll(scroll);
+  await nextFrame();
+  expect(distance()).toBeLessThanOrEqual(1);
+  try {
+    view.rerender(list(false, replies));
+    viewport!.style.display = "none";
+    await nextFrame();
+    view.rerender(list(false, [...replies, late]));
+    view.rerender(list(true, [...replies, late]));
+    await nextFrame();
+    await nextFrame();
+    expect(scroll.clientHeight).toBe(0);
+    viewport!.style.display = "flex";
+    await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+    await waitFor(() => expect(distance()).toBeLessThanOrEqual(1));
+    const last = scroll.querySelector<HTMLElement>('[data-message-id="tail-recovery-late"]')!;
+    expect(last.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      scroll.getBoundingClientRect().bottom + 1,
+    );
+  } finally {
+    view.unmount();
+  }
 });
