@@ -1443,6 +1443,32 @@ function MessageScrollViewport({
           }
         }
       }
+      // 末尾追従を取り消したとき、その同じ追加範囲で抑止していた他者の新着を
+      // 捨てず、表示中なら新着ボタン、非表示なら復帰時の通知へ戻す。一覧から
+      // 消えた行や自分の投稿だけなら通知しない。
+      const movePendingOtherArrivalsToNotice = () => {
+        const pendingOthers = pendingFollowOtherIdsRef.current;
+        pendingFollowOtherIdsRef.current = new Set();
+        if (pendingOthers.size === 0) return;
+        const deps = latestMountDepsRef.current;
+        const current = scrollRef.current;
+        if (!deps.isActive || !current || current.clientHeight === 0) {
+          for (const { message } of deps.items) {
+            if (message.user_id !== deps.currentUserId && pendingOthers.has(message.id)) {
+              hiddenArrivalIdsRef.current.add(message.id);
+            }
+          }
+          return;
+        }
+        for (let index = deps.items.length - 1; index >= 0; index--) {
+          const { message } = deps.items[index]!;
+          if (message.user_id !== deps.currentUserId && pendingOthers.has(message.id)) {
+            setHasNewBelow(true);
+            deps.onLiveAnnouncementChange(newMessageAnnouncement(message, deps.t));
+            return;
+          }
+        }
+      };
       bottomFollowFrameRef.current = requestAnimationFrame(() => {
         bottomFollowFrameRef.current = null;
         pendingFollowOwnIdsRef.current = [];
@@ -1453,7 +1479,7 @@ function MessageScrollViewport({
           deps.items.some((item) => item.message.id === deps.targetMessageId);
         // リンク先や未読ジャンプが待っている間は、末尾追従の予約よりそちらを優先する。
         if (targetPending || pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null) {
-          pendingFollowOtherIdsRef.current.clear();
+          movePendingOtherArrivalsToNotice();
           return;
         }
         // 履歴の途中で自分の投稿を追従予約したあと、フレーム実行前にその投稿が消えた場合は
@@ -1463,43 +1489,15 @@ function MessageScrollViewport({
             ? null
             : ownFollowIds.filter((id) => deps.items.some((item) => item.message.id === id));
         if (remainingOwnIds !== null && remainingOwnIds.length === 0) {
-          const pendingOthers = pendingFollowOtherIdsRef.current;
-          pendingFollowOtherIdsRef.current = new Set();
-          if (pendingOthers.size > 0) {
-            if (!deps.isActive || !current || current.clientHeight === 0) {
-              for (const { message } of deps.items) {
-                if (message.user_id !== deps.currentUserId && pendingOthers.has(message.id)) {
-                  hiddenArrivalIdsRef.current.add(message.id);
-                }
-              }
-            } else {
-              for (let index = deps.items.length - 1; index >= 0; index--) {
-                const { message } = deps.items[index]!;
-                if (message.user_id !== deps.currentUserId && pendingOthers.has(message.id)) {
-                  setHasNewBelow(true);
-                  deps.onLiveAnnouncementChange(newMessageAnnouncement(message, deps.t));
-                  break;
-                }
-              }
-            }
-          }
+          movePendingOtherArrivalsToNotice();
           return;
         }
         if (!deps.isActive || !current || current.clientHeight === 0) {
           // フレーム実行までに隠れた場合は、末尾状態を変えず復帰時の効果へ保留する。
+          movePendingOtherArrivalsToNotice();
           if (remainingOwnIds === null) {
-            pendingFollowOtherIdsRef.current.clear();
             deferredScrollRef.current = { kind: "bottom" };
           } else {
-            for (const { message } of deps.items) {
-              if (
-                message.user_id !== deps.currentUserId &&
-                pendingFollowOtherIdsRef.current.has(message.id)
-              ) {
-                hiddenArrivalIdsRef.current.add(message.id);
-              }
-            }
-            pendingFollowOtherIdsRef.current.clear();
             const prev = deferredScrollRef.current;
             const prevOwnIds = prev?.kind === "own-bottom" ? prev.ownIds : [];
             const fallbackAnchor =

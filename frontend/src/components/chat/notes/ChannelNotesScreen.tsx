@@ -381,11 +381,21 @@ export function ChannelNotesScreen({
   /**
    * state と ref を同時に更新する。一覧の確認は `editorRef` を同期的に読むため、
    * `setEditor` の反映を待たずに `unknownCreate` を観測できるようにする。
+   * 関数を渡した場合は、同じバッチで予約済みの editor 更新を stale な複製で
+   * 消さないよう、最新の state へ必要な field だけを合成する。
    */
-  const setEditorSync = useCallback((next: EditorState | null) => {
-    editorRef.current = next;
-    setEditor(next);
-  }, []);
+  const setEditorSync = useCallback(
+    (next: EditorState | null | ((previous: EditorState | null) => EditorState | null)) => {
+      if (typeof next === "function") {
+        editorRef.current = next(editorRef.current);
+        setEditor(next);
+        return;
+      }
+      editorRef.current = next;
+      setEditor(next);
+    },
+    [],
+  );
 
   /**
    * 編集セッションの寿命を区切る。その編集に属する最新版再取得と削除確認を
@@ -413,9 +423,10 @@ export function ChannelNotesScreen({
    * 権限の根拠にしないため、writeLost は解除せず、利用者の明示操作を待つ。
    */
   const markWriteRecoveryReady = useCallback(() => {
-    const current = editorRef.current;
-    if (!current?.writeLost || current.writeRecoveryReady) return;
-    setEditorSync({ ...current, writeRecoveryReady: true });
+    setEditorSync((previous) => {
+      if (!previous?.writeLost || previous.writeRecoveryReady) return previous;
+      return { ...previous, writeRecoveryReady: true };
+    });
   }, [setEditorSync]);
 
   /** 作成の再開可否はイベント内の同期的な判定にも使うため、ref と state を揃える。 */
@@ -582,16 +593,19 @@ export function ChannelNotesScreen({
       // この取得を始めた時点で POST が未確定なら、成功しても解除しない。
       // POST の完了後に始まった全ページ取得が成功したときだけ解除する。
       const createSettledAtStart = createAttempt.current === null;
-      if (mode === "reset" && currentEditor) {
-        const checkingAgain = currentEditor.unknownCreate === "ready";
-        if (checkingAgain || currentEditor.writeRecoveryReady) {
-          // 最新の一覧確認が終わるまで、再送と書き込みの再開を止める。
-          setEditorSync({
-            ...currentEditor,
-            unknownCreate: checkingAgain ? "checking" : currentEditor.unknownCreate,
+      if (mode === "reset") {
+        // 最新の一覧確認が終わるまで、再送と書き込みの再開を止める。同じバッチで
+        // 削除確認などが予約した editor 更新を、開始前の複製で置き換えない。
+        setEditorSync((previous) => {
+          if (!previous) return previous;
+          const checkingAgain = previous.unknownCreate === "ready";
+          if (!checkingAgain && !previous.writeRecoveryReady) return previous;
+          return {
+            ...previous,
+            unknownCreate: checkingAgain ? "checking" : previous.unknownCreate,
             writeRecoveryReady: false,
-          });
-        }
+          };
+        });
       }
       const epoch = sessionEpoch.current;
       const request = ++activeRequest.current;
@@ -649,9 +663,10 @@ export function ChannelNotesScreen({
             updateCreateBlocked(false);
           }
           markWriteRecoveryReady();
-          const previous = editorRef.current;
-          if (previous?.unknownCreate) {
-            setEditorSync({ ...previous, unknownCreate: "ready" });
+          if (editorRef.current?.unknownCreate) {
+            setEditorSync((previous) =>
+              previous?.unknownCreate ? { ...previous, unknownCreate: "ready" } : previous,
+            );
             setNotice({ tone: "error", key: "createUnknown" });
           }
           return;
@@ -706,11 +721,12 @@ export function ChannelNotesScreen({
           }));
           // 確認中の一覧取得にも失敗したら、確認中で止めず再試行できる状態にする。
           // 全ページを確認できるまでは ready にせず、再送・新しい作成も保留する。
-          const current = editorRef.current;
-          if (current?.unknownCreate) {
-            if (current.unknownCreate !== "error") {
-              setEditorSync({ ...current, unknownCreate: "error" });
-            }
+          if (editorRef.current?.unknownCreate) {
+            setEditorSync((previous) =>
+              previous?.unknownCreate && previous.unknownCreate !== "error"
+                ? { ...previous, unknownCreate: "error" }
+                : previous,
+            );
             setNotice({ tone: "error", key: "createUnknownRefreshFailed" });
           }
         } else {
@@ -1599,6 +1615,8 @@ export function ChannelNotesScreen({
               deletedConfirmPending: false,
               error: null,
               deletedSource: deletedNote,
+              conflictLatest: null,
+              conflictLatestFetch: null,
               writeLost: previous.writeLost || !canWriteRef.current,
               writeRecoveryReady: previous.writeLost ? previous.writeRecoveryReady : false,
             }
@@ -1640,12 +1658,7 @@ export function ChannelNotesScreen({
               ...previous,
               saving: false,
               deletedConfirmPending: false,
-              error:
-                status === 403
-                  ? "writePermissionLost"
-                  : status === 404
-                    ? "notFoundUnconfirmed"
-                    : "saveFailed",
+              error: status === 403 ? null : status === 404 ? "notFoundUnconfirmed" : "saveFailed",
               // 参加拒否は props の反映前でも、書き込み喪失として保持する。
               writeLost: previous.writeLost || status === 403 || !canWriteRef.current,
               writeRecoveryReady: previous.writeLost ? previous.writeRecoveryReady : false,

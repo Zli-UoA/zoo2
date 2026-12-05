@@ -11,6 +11,7 @@ import { mockServer, startMockServer } from "../../../test/browser-setup";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
 import { MessageDecryptionsProvider } from "../../../lib/e2ee/messageDecryption";
 import { MessageList } from "./MessageList";
+import { requestMessageJump } from "./messageLink";
 import { clearChannelMeasurementCache } from "./messageScroll";
 import type { FeedMessage } from "./messageFormat";
 
@@ -1652,6 +1653,209 @@ it("defers following an own message when the notes view opens before the frame",
     Reflect.deleteProperty(scroller, "scrollTop");
   }
 });
+
+it.each([
+  {
+    scenario: "with the list visible and another arrival",
+    hide: false,
+    ownOnly: false,
+    otherRemoved: false,
+  },
+  {
+    scenario: "before the list is revealed with another arrival",
+    hide: true,
+    ownOnly: false,
+    otherRemoved: false,
+  },
+  {
+    scenario: "after the other arrival was removed before the frame",
+    hide: false,
+    ownOnly: false,
+    otherRemoved: true,
+  },
+  {
+    scenario: "when only the own message arrived",
+    hide: false,
+    ownOnly: true,
+    otherRemoved: false,
+  },
+] as const)(
+  "handles a target jump that outlives the own-message follow ($scenario)",
+  async ({ hide, ownOnly, otherRemoved }) => {
+    const noop = () => {};
+    const message = (index: number, userId = "other"): FeedMessage => ({
+      id: `priority-follow-${index}`,
+      user_id: userId,
+      display_name: userId === "me" ? "Me" : "Alice",
+      parent_id: null,
+      created_at: `2026-01-02 00:00:${String(index).padStart(2, "0")}.000`,
+      content: `Message ${index}`,
+    });
+    const firstPage = Array.from({ length: 50 }, (_, index) => message(index));
+    const targetId = "priority-follow-20";
+    // 自分と他者が同じ append で届く。他者が消えた場合と自分のみの場合も同じ経路で作る。
+    const appended = ownOnly
+      ? [message(50, "me")]
+      : otherRemoved
+        ? [message(50, "me")]
+        : [message(50, "me"), message(51)];
+    const renderedMessages = [...firstPage, ...appended];
+    const list = (isActive: boolean, messages: FeedMessage[]) => (
+      <LocaleProvider>
+        <div
+          style={{
+            display: isActive ? "flex" : "none",
+            flexDirection: "column",
+            height: 400,
+            width: 360,
+          }}
+        >
+          <MessageList
+            messages={messages}
+            targetMessageId={targetId}
+            isActive={isActive}
+            isLoading={false}
+            isError={false}
+            currentUserId="me"
+            editingId={null}
+            editingText=""
+            onEditingTextChange={noop}
+            onStartEdit={noop}
+            onCancelEdit={noop}
+            onSaveEdit={noop}
+            onRequestDelete={noop}
+            reactions={new Map()}
+            kitchenCatalog={null}
+            canReact={false}
+            onReaction={noop}
+            onPickReaction={noop}
+            onOpenThread={noop}
+            hasOlder={false}
+          />
+        </div>
+      </LocaleProvider>
+    );
+
+    const view = render(list(true, firstPage));
+    const scroller = screen.getByTestId("message-scroll");
+    const targetInView = () => {
+      const row = scroller.querySelector<HTMLElement>(`[data-message-id="${targetId}"]`);
+      if (!row) return false;
+      const viewport = scroller.getBoundingClientRect();
+      const bounds = row.getBoundingClientRect();
+      return bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+    };
+    try {
+      await waitFor(() =>
+        expect(
+          scroller.querySelector(`[data-message-id="${targetId}"] [data-message-target-highlight]`),
+        ).toBeTruthy(),
+      );
+      await nextFrame();
+      await nextFrame();
+
+      // 履歴の途中を読んでいる状態にする。
+      fireEvent.wheel(scroller);
+      scroller.scrollTop = 0;
+      fireEvent.scroll(scroller);
+      await nextFrame();
+      expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(
+        48,
+      );
+
+      // 末尾追従のフレームを実行せずに保持し、その前に同じリンクの再クリックを届かせる。
+      const frames = new Map<number, FrameRequestCallback>();
+      let frameId = 0;
+      const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
+        frames.set(++frameId, callback);
+        return frameId;
+      });
+      const cancel = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+        frames.delete(id);
+      });
+      const runFrames = async () => {
+        for (let round = 0; round < 8; round++) {
+          const batch = [...frames.keys()];
+          if (batch.length === 0) return;
+          await act(async () => {
+            for (const id of batch) {
+              const callback = frames.get(id);
+              if (!callback) continue;
+              frames.delete(id);
+              callback(performance.now());
+            }
+          });
+        }
+      };
+      try {
+        view.rerender(list(true, renderedMessages));
+        act(() => requestMessageJump(targetId));
+        if (hide) view.rerender(list(false, renderedMessages));
+        await runFrames();
+        if (hide) {
+          raf.mockRestore();
+          cancel.mockRestore();
+          view.rerender(list(true, renderedMessages));
+        }
+      } finally {
+        raf.mockRestore();
+        cancel.mockRestore();
+      }
+
+      await waitFor(() => expect(targetInView()).toBe(true));
+      await waitFor(() =>
+        expect(
+          scroller.querySelector(`[data-message-id="${targetId}"] [data-message-target-highlight]`),
+        ).toBeTruthy(),
+      );
+      // 自分と他者の同時 append でも、リンク移動が勝った以上は末尾へ追従しない。
+      expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(
+        48,
+      );
+
+      if (otherRemoved || ownOnly) {
+        await nextFrame();
+        await nextFrame();
+        expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull();
+        expect(
+          screen.queryByText(/Message \d+/, {
+            selector: '[role="status"][aria-live="polite"]',
+          }),
+        ).toBeNull();
+        return;
+      }
+
+      expect(await screen.findByRole("button", { name: "新着メッセージ" })).toBeVisible();
+      expect(
+        screen.getByText(/Message 51/, {
+          selector: '[role="status"][aria-live="polite"]',
+        }),
+      ).toBeInTheDocument();
+
+      // 末尾へ実際に移った後は、同じ新着を二重に案内しない。
+      await scrollToBottomAndSettle(scroller);
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull(),
+      );
+      expect(
+        screen.queryByText(/Message 51/, {
+          selector: '[role="status"][aria-live="polite"]',
+        }),
+      ).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  },
+);
+
+/** 新着ボタンと同じ末尾移動を、スクロールイベントとして再現する。 */
+async function scrollToBottomAndSettle(scroller: HTMLElement) {
+  await act(async () => {
+    scroller.scrollTop = scroller.scrollHeight;
+    fireEvent.scroll(scroller);
+    await Promise.resolve();
+  });
+}
 
 it.each([
   { scenario: "keeps following when the inherited own message remains", keepOwnA: true },
