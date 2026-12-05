@@ -114,6 +114,9 @@ export function ChannelScreen({
   const setTab = useCallback((next: "messages" | "notes") => setTabState(next), []);
   // ノートの破棄を承認してメッセージへ戻った後、対象への再スクロールを一度だけ送る。
   const pendingRevealJump = useRef<string | null>(null);
+  const pendingRevealFocus = useRef<HTMLElement | null>(null);
+  const messagesTabRef = useRef<HTMLButtonElement | null>(null);
+  const notesPanelRef = useRef<HTMLDivElement | null>(null);
   const previousTarget = useRef({ message: targetMessageId, thread: targetThreadId });
   const showMessages = useCallback((): boolean => {
     if (notesBusy) return false;
@@ -136,7 +139,11 @@ export function ChannelScreen({
       );
       if (!current || !sameChannelLinkTarget(current, request)) return;
       if (tab !== "notes") return;
+      const focused = document.activeElement;
+      const focusSource =
+        focused instanceof HTMLElement && notesPanelRef.current?.contains(focused) ? focused : null;
       if (!showMessages()) return;
+      pendingRevealFocus.current = focusSource;
       pendingRevealJump.current = request.search.message ?? null;
     });
   }, [channelId, router, showMessages, tab]);
@@ -146,6 +153,18 @@ export function ChannelScreen({
     pendingRevealJump.current = null;
     // 非表示中の要求は購読側が消費しない。タブ切り替えが反映された後のここで送る。
     if (messageId) requestMessageJump(messageId);
+    const previousFocus = pendingRevealFocus.current;
+    pendingRevealFocus.current = null;
+    // 消えたノート内リンクのフォーカスだけを戻す。スレッド等が既に移した
+    // フォーカスや、画面外に残るリンクのフォーカスは奪わない。
+    if (
+      previousFocus &&
+      (document.activeElement === document.body ||
+        document.activeElement === previousFocus ||
+        !document.activeElement?.isConnected)
+    ) {
+      messagesTabRef.current?.focus();
+    }
   }, [tab]);
   // 同じチャンネル内で新しいメッセージやスレッドを開くルート移動が受理されたら、隠れた
   // メッセージペインのままにせずメッセージタブへ移る。ルートの承認（useBlocker）より
@@ -310,6 +329,7 @@ export function ChannelScreen({
                 className="flex shrink-0 items-center gap-1 border-b px-2 py-1"
               >
                 <Tabs.Tab
+                  ref={messagesTabRef}
                   value="messages"
                   className="rounded px-3 py-1.5 text-sm hover:bg-muted aria-selected:bg-muted aria-selected:font-medium"
                   disabled={notesBusy}
@@ -342,7 +362,11 @@ export function ChannelScreen({
               {messagesContent}
             </Tabs.Panel>
             {notesAvailable ? (
-              <Tabs.Panel value="notes" className="flex min-h-0 flex-1 flex-col">
+              <Tabs.Panel
+                ref={notesPanelRef}
+                value="notes"
+                className="flex min-h-0 flex-1 flex-col"
+              >
                 {tab === "notes" ? (
                   <ChannelNotesScreen
                     key={`${currentUserId ?? ""}:${channel.id}`}

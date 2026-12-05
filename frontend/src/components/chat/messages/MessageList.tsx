@@ -1428,19 +1428,17 @@ function MessageScrollViewport({
         ? null
         : [...new Set([...previousOwnIds, ...ownAppendedIds])];
       pendingFollowOwnIdsRef.current = ownFollowIds ?? [];
-      if (ownFollowIds === null) {
-        pendingFollowOtherIdsRef.current.clear();
-      } else {
-        for (let index = appendStart; index < items.length; index++) {
-          const { message } = items[index]!;
-          if (message.user_id !== currentUserId) {
-            pendingFollowOtherIdsRef.current.add(message.id);
-          }
+      // 最下部でも、追従が実行されるまでは他者の新着を保持する。
+      // リンク・未読移動が追従を取り消した場合は通知へ戻す。
+      for (let index = appendStart; index < items.length; index++) {
+        const { message } = items[index]!;
+        if (message.user_id !== currentUserId) {
+          pendingFollowOtherIdsRef.current.add(message.id);
         }
-        if (hiddenArrivals) {
-          for (const id of hiddenArrivals) {
-            pendingFollowOtherIdsRef.current.add(id);
-          }
+      }
+      if (hiddenArrivals) {
+        for (const id of hiddenArrivals) {
+          pendingFollowOtherIdsRef.current.add(id);
         }
       }
       // 末尾追従を取り消したとき、その同じ追加範囲で抑止していた他者の新着を

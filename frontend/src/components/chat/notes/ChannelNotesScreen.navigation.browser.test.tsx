@@ -712,6 +712,37 @@ it("reveals a channel-only link after discard approval without changing history"
   }
 });
 
+it("keeps keyboard focus after revealing a link inside a discarded note preview", async () => {
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => HttpResponse.json({ data: [], txid: null })),
+  );
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const { router, view } = renderChannelLinkRoute(`/channels/${CHANNEL}?message=m1`, []);
+  try {
+    await userEvent.click(await screen.findByRole("tab", { name: "ノート" }));
+    const create = await screen.findByRole("button", { name: "新規ノート" });
+    await waitFor(() => expect(create).not.toBeDisabled());
+    await userEvent.click(create);
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "本文" }),
+      `${window.location.origin}/channels/${CHANNEL}?message=m1`,
+    );
+    const link = await screen.findByRole("link");
+    link.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(link).toHaveFocus();
+    confirm.mockReturnValue(true);
+    const beforeIndex = router.state.location.state.__TSR_index;
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => expect(screen.getByRole("tab", { name: "メッセージ" })).toHaveFocus());
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(router.state.location.state.__TSR_index).toBe(beforeIndex);
+  } finally {
+    view.unmount();
+  }
+});
+
 it("reveals the already-open thread once while preserving its parent history state", async () => {
   mockServer.use(
     http.get("*/api/channels/:channelId/notes", () => HttpResponse.json({ data: [], txid: null })),

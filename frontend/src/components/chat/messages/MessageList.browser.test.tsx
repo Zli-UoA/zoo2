@@ -1657,31 +1657,49 @@ it("defers following an own message when the notes view opens before the frame",
 it.each([
   {
     scenario: "with the list visible and another arrival",
+    atBottom: false,
     hide: false,
     ownOnly: false,
     otherRemoved: false,
   },
   {
     scenario: "before the list is revealed with another arrival",
+    atBottom: false,
     hide: true,
     ownOnly: false,
     otherRemoved: false,
   },
   {
     scenario: "after the other arrival was removed before the frame",
+    atBottom: false,
     hide: false,
     ownOnly: false,
     otherRemoved: true,
   },
   {
     scenario: "when only the own message arrived",
+    atBottom: false,
     hide: false,
     ownOnly: true,
     otherRemoved: false,
   },
+  {
+    scenario: "at the bottom before a visible target jump",
+    atBottom: true,
+    hide: false,
+    ownOnly: false,
+    otherRemoved: false,
+  },
+  {
+    scenario: "at the bottom before a hidden target jump",
+    atBottom: true,
+    hide: true,
+    ownOnly: false,
+    otherRemoved: false,
+  },
 ] as const)(
   "handles a target jump that outlives the own-message follow ($scenario)",
-  async ({ hide, ownOnly, otherRemoved }) => {
+  async ({ hide, ownOnly, otherRemoved, atBottom }) => {
     const noop = () => {};
     const message = (index: number, userId = "other"): FeedMessage => ({
       id: `priority-follow-${index}`,
@@ -1754,14 +1772,17 @@ it.each([
       await nextFrame();
       await nextFrame();
 
-      // 履歴の途中を読んでいる状態にする。
-      fireEvent.wheel(scroller);
-      scroller.scrollTop = 0;
-      fireEvent.scroll(scroller);
-      await nextFrame();
-      expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(
-        48,
-      );
+      if (atBottom) {
+        await scrollToBottomAndSettle(scroller);
+      } else {
+        fireEvent.wheel(scroller);
+        scroller.scrollTop = 0;
+        fireEvent.scroll(scroller);
+        await nextFrame();
+        expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(
+          48,
+        );
+      }
 
       // 末尾追従のフレームを実行せずに保持し、その前に同じリンクの再クリックを届かせる。
       const frames = new Map<number, FrameRequestCallback>();
