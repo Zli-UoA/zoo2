@@ -168,13 +168,13 @@ final class WorkspaceStore {
     @ObservationIgnored private var channelReadRevisions: [String: UUID] = [:]
 
     init(client: any ChatClient, user: Person, recentEmojiDefaults: UserDefaults? = .standard, calls: CallStore? = nil,
-         linkPreviewSync: SyncSession? = nil) {
+         linkPreviewSync: SyncSession? = nil, imageDisk: RemoteImageDiskCache = .shared, imageSession: URLSession? = nil) {
         self.client = client
         self.linkPreviews = LinkPreviewStore(server: client.serverURL, sync: linkPreviewSync)
         self.linkedMessages = LinkedMessages(client: client)
         self.forwardedMessages = ForwardedMessages(resolve: client.resolveForwards)
         self.user = user
-        images = RemoteImageStore(namespace: client.serverURL + "|" + user.id)
+        images = RemoteImageStore(namespace: client.serverURL + "|" + user.id, disk: imageDisk, session: imageSession)
         self.calls = calls ?? CallStore(client: client, userID: user.id)
         recentEmojis = RecentEmojiStore(server: client.serverURL, userID: user.id, defaults: recentEmojiDefaults)
         inbox = InboxStore(client: client, userID: user.id)
