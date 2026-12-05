@@ -177,12 +177,20 @@ export function ChannelScreen({
       // 破棄確認を通したうえで受理されたもの。前の対象があったときだけ、下書きと
       // 保存中ガードを残したままノートを表示し続けない。
       if (!previous.message && !previous.thread) return;
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && notesPanelRef.current?.contains(focused)) {
+        pendingRevealFocus.current = focused;
+      }
       setNotesDirty(false);
       setNotesBusy(false);
       setTab("messages");
       return;
     }
     if (previous.message === targetMessageId && previous.thread === targetThreadId) return;
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && notesPanelRef.current?.contains(focused)) {
+      pendingRevealFocus.current = focused;
+    }
     setNotesDirty(false);
     setNotesBusy(false);
     setTab("messages");
