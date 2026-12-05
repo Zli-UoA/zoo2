@@ -99,6 +99,7 @@ final class WorkspaceStore {
     private var accountsByName: [String: EmojiAccount] = [:]
     private var accountGeneration = UUID()
     private(set) var loading = false
+    private var refreshAfterLeavePending = false
     private(set) var hasLoaded = false
     var pinsReady: Bool { hasLoadedPins || pinsError != nil }
     var directoryReady: Bool { hasLoaded && pinsReady }
@@ -234,7 +235,13 @@ final class WorkspaceStore {
         let epoch = channelGeneration
         loading = true
         var readRevision = readStateRevision
-        defer { loading = false }
+        defer {
+            loading = false
+            if refreshAfterLeavePending {
+                refreshAfterLeavePending = false
+                Task { await refresh() }
+            }
+        }
         do {
             async let channelResult = client.channels()
             async let peopleResult = client.people()
@@ -794,21 +801,9 @@ final class WorkspaceStore {
         guard active else { throw CancellationError() }
         if channels.contains(where: { $0.id == channel.id }) { revokeChannel(channel.id) }
         guard !current.is_private, !current.is_dm else { return }
-        let revision = channelRevocationGenerations[channel.id]
-        let listRevision = readListRevision
-        // 退出で詳細画面が閉じても、公開チャンネルを探し直せるかはサーバーに確認する。
-        await Task {
-            do {
-                let visible = try await client.channel(id: channel.id)
-                guard active, channelRevocationGenerations[channel.id] == revision, readListRevision == listRevision,
-                      visible.id == channel.id, visible.deleted_at == nil, !visible.is_private, !visible.is_dm,
-                      !channels.contains(where: { $0.id == visible.id }) else { return }
-                channels.append(applyingDowngradeCheck(visible))
-                channels.sort { $0.channel_name.localizedStandardCompare($1.channel_name) == .orderedAscending }
-            } catch {
-                if active, case ZooError.expiredSession = error { report(error) }
-            }
-        }.value
+        // 退出で詳細画面が閉じても、共有の一覧から閲覧可能な公開チャンネルを復元する。
+        if loading { refreshAfterLeavePending = true }
+        else { await Task { await refresh() }.value }
     }
 
     func changeChannelMember(_ channel: Channel, person: Person, adding: Bool) async throws {

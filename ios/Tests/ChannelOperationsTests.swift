@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Synchronization
 import Testing
 @testable import Zoo
@@ -192,8 +193,14 @@ struct ChannelOperationsTests {
         let fails = result == "failed"
         harness.stub { request in
             if request.httpMethod == "GET" {
-                #expect(request.url?.path == "/api/channels/\(channel.id)" && !fails)
-                return result == "restricted" ? (403, [:], Data()) : (200, [:], try JSONEncoder().encode(channel))
+                #expect(!fails)
+                switch request.url?.path {
+                case "/api/channels": return (200, [:], try JSONEncoder().encode(result == "restricted" ? [] : [channel]))
+                case "/api/channel-read-states": return (200, [:], Data("[]".utf8))
+                case "/api/shapes/users":
+                    return (200, ["electric-handle": "users", "electric-offset": "1_0"], Data(#"[{"headers":{"control":"up-to-date"}}]"#.utf8))
+                default: throw ZooError.invalidResponse
+                }
             }
             #expect(request.httpMethod == "POST")
             #expect(request.url?.path == "/api/channels/\(channel.id)/leave")
@@ -213,26 +220,28 @@ struct ChannelOperationsTests {
         if fails { #expect(conversation.drafts["root"] == "下書き") }
     }
 
-    @Test("退出後の遅い単件応答で、一覧から消えた公開チャンネルを復元しない")
-    func latePublicChannelAfterLeave() async throws {
+    @Test("退出前の一覧が取得中なら、完了後に新しい一覧で参加状態を更新する")
+    func leavesDuringRefresh() async throws {
         let harness = try ChatHarness()
         defer { harness.close() }
         var original = channel
         original.created_user_id = peer.id
         let channel = original
         let started = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
-        defer { started.continuation.finish(); release.continuation.finish() }
+        let refreshed = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish(); release.continuation.finish(); refreshed.continuation.finish() }
+        let requests = Mutex(0)
         harness.stub { request in
             switch request.url?.path {
-            case "/api/channels/\(channel.id)/leave":
-                return (200, [:], Data())
-            case "/api/channels/\(channel.id)":
-                started.continuation.yield(())
-                var iterator = release.stream.makeAsyncIterator()
-                _ = await iterator.next()
-                return (200, [:], try JSONEncoder().encode(channel))
-            case "/api/channels", "/api/channel-read-states":
-                return (200, [:], Data("[]".utf8))
+            case "/api/channels/\(channel.id)/leave": return (200, [:], Data())
+            case "/api/channels":
+                if requests.withLock({ $0 += 1; return $0 }) == 1 {
+                    started.continuation.yield(())
+                    var iterator = release.stream.makeAsyncIterator()
+                    _ = await iterator.next()
+                }
+                return (200, [:], try JSONEncoder().encode([channel]))
+            case "/api/channel-read-states": return (200, [:], Data("[]".utf8))
             case "/api/shapes/users":
                 return (200, ["electric-handle": "users", "electric-offset": "1_0"], Data(#"[{"headers":{"control":"up-to-date"}}]"#.utf8))
             default: throw ZooError.invalidResponse
@@ -241,17 +250,18 @@ struct ChannelOperationsTests {
         let workspace = WorkspaceStore(client: harness.client, user: me, recentEmojiDefaults: nil)
         defer { workspace.shutdown() }
         workspace.addAndOpen(channel)
-        let leaving = Task {
-            defer { started.continuation.finish() }
-            try await workspace.leaveChannel(channel)
-        }
-        var iterator = started.stream.makeAsyncIterator()
-        try #require(await iterator.next() != nil)
-        await workspace.refresh()
-        try #require(workspace.hasLoaded)
-        release.continuation.finish()
-        try await leaving.value
+        let first = Task { defer { started.continuation.finish() }; await workspace.refresh() }
+        var beginning = started.stream.makeAsyncIterator()
+        try #require(await beginning.next() != nil)
+        try await workspace.leaveChannel(channel)
         #expect(workspace.channels.isEmpty && workspace.joinedChannelIDs.isEmpty)
+        withObservationTracking { _ = workspace.hasLoaded } onChange: { refreshed.continuation.yield(()) }
+        release.continuation.finish()
+        await first.value
+        var completion = refreshed.stream.makeAsyncIterator()
+        _ = await completion.next()
+        #expect(requests.withLock { $0 } == 2)
+        #expect(workspace.channels.map(\.id) == [channel.id] && workspace.joinedChannelIDs.isEmpty)
     }
 
     @Test("追加・削除を即時反映し、次回取得では別端末の変更を受け入れる")
