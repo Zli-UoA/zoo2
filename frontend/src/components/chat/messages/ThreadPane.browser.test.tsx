@@ -342,53 +342,68 @@ it("keeps the reading position when replies arrive while hidden", async () => {
   expect(Math.abs(scroll.scrollTop - before)).toBeLessThanOrEqual(2);
 });
 
-it("keeps the visible reply at the same offset when an older page arrives while hidden", async () => {
-  const replies = Array.from({ length: 30 }, (_, index) =>
-    message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
-  );
-  const older = Array.from({ length: 5 }, (_, index) =>
-    message({ id: `old-${index}`, parent_id: "root-1", content: `Older ${index}\nline` }),
-  );
-  const list = (isActive: boolean, rows: typeof replies) => (
-    <LocaleProvider>
-      <div
-        style={{
-          display: isActive ? "flex" : "none",
-          flexDirection: "column",
-          position: "relative",
-          height: 180,
-          width: 360,
-        }}
-      >
-        <ThreadPane {...paneProps({ replies: rows, isActive })} />
-      </div>
-    </LocaleProvider>
-  );
-  const view = render(list(true, replies));
-  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
-  scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
-  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
-  const row = scroll.querySelector<HTMLElement>('[data-message-id="r10"]')!;
-  const offset = () => row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
-  scroll.scrollTop += offset() - 8;
-  fireEvent.scroll(scroll);
-  await waitFor(() => expect(Math.abs(offset() - 8)).toBeLessThanOrEqual(1));
-  const beforeOffset = offset();
-  const beforeScrollTop = scroll.scrollTop;
-  expect(beforeScrollTop).toBeGreaterThan(0);
+it.each([undefined, "r20"])(
+  "keeps the reading anchor after an older hidden page with a completed target %s",
+  async (targetMessageId) => {
+    const replies = Array.from({ length: 30 }, (_, index) =>
+      message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+    );
+    const older = Array.from({ length: 5 }, (_, index) =>
+      message({ id: `old-${index}`, parent_id: "root-1", content: `Older ${index}\nline` }),
+    );
+    const list = (isActive: boolean, rows: typeof replies) => (
+      <LocaleProvider>
+        <div
+          style={{
+            display: isActive ? "flex" : "none",
+            flexDirection: "column",
+            position: "relative",
+            height: 180,
+            width: 360,
+          }}
+        >
+          <ThreadPane {...paneProps({ replies: rows, isActive, targetMessageId })} />
+        </div>
+      </LocaleProvider>
+    );
+    const view = render(list(true, replies));
+    const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+    scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+    await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+    if (targetMessageId) {
+      await waitFor(() =>
+        expect(
+          scroll.querySelector(
+            `[data-message-id="${targetMessageId}"] [data-message-target-highlight]`,
+          ),
+        ).toBeTruthy(),
+      );
+      await act(async () => {
+        await nextFrame();
+      });
+    }
+    const row = scroll.querySelector<HTMLElement>('[data-message-id="r10"]')!;
+    const offset = () => row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    scroll.scrollTop += offset() - 8;
+    fireEvent.scroll(scroll);
+    await waitFor(() => expect(Math.abs(offset() - 8)).toBeLessThanOrEqual(1));
+    const beforeOffset = offset();
+    const beforeScrollTop = scroll.scrollTop;
+    expect(beforeScrollTop).toBeGreaterThan(0);
 
-  view.rerender(list(false, replies));
-  expect(scroll.clientHeight).toBe(0);
-  const combined = [...older, ...replies];
-  view.rerender(list(false, combined));
-  expect(scroll.querySelector('[data-message-id="old-0"]')).toBeInTheDocument();
+    view.rerender(list(false, replies));
+    expect(scroll.clientHeight).toBe(0);
+    const combined = [...older, ...replies];
+    view.rerender(list(false, combined));
+    expect(scroll.querySelector('[data-message-id="old-0"]')).toBeInTheDocument();
 
-  view.rerender(list(true, combined));
-  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
-  await waitFor(() => expect(Math.abs(offset() - beforeOffset)).toBeLessThanOrEqual(1));
-  // 先頭に古いページが増えた分だけスクロール位置が進む。絶対値の一致では確かめない。
-  expect(scroll.scrollTop - beforeScrollTop).toBeGreaterThan(50);
-});
+    view.rerender(list(true, combined));
+    await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+    await waitFor(() => expect(Math.abs(offset() - beforeOffset)).toBeLessThanOrEqual(1));
+    // 先頭に古いページが増えた分だけスクロール位置が進む。絶対値の一致では確かめない。
+    expect(scroll.scrollTop - beforeScrollTop).toBeGreaterThan(50);
+  },
+);
 
 it("uses the next visible reply when the anchored reply is removed while hidden", async () => {
   const replies = Array.from({ length: 30 }, (_, index) =>

@@ -147,11 +147,6 @@ class ThreadReplyList extends Component<ReplyListProps> {
     // 非表示から戻った時点で高さが0だった場合も、保存したアンカーは捨てない。
     // 可視寸法が戻った後の更新（親の ResizeObserver）で一度だけ適用する。
     if (!this.hiddenAnchor || scroll.clientHeight === 0) return;
-    if (this.props.targetJumpDone) {
-      // 対象への移動が完了している。古いアンカーを適用しない。
-      this.hiddenAnchor = null;
-      return;
-    }
     const hiddenAnchor = this.hiddenAnchor;
     this.hiddenAnchor = null;
     if (this.applyAnchors(scroll, hiddenAnchor)) this.props.onPositionRestored(scroll);
