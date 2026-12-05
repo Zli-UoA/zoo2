@@ -157,7 +157,10 @@ vi.mock("../../../hooks/useAttachments", async (original) => ({
 }));
 vi.mock("../../../hooks/useThread", async (original) => ({
   ...(await original<typeof import("../../../hooks/useThread")>()),
-  useMessageById: () => ({ data: fixture.targetRows, isLoading: false }),
+  useMessageById: (_channelId: string | null, messageId: string | null) => ({
+    data: messageId ? fixture.targetRows : [],
+    isLoading: false,
+  }),
   useThreadRoot: () => ({
     data: fixture.rootRows,
     isLoading: fixture.rootLoading,
@@ -292,6 +295,7 @@ const pane = (targetMessageId?: string, isActive = true) => (
 );
 
 beforeEach(() => {
+  fixture.root.id = "old-root";
   fixture.root.thread_archive_at = null;
   fixture.replies = [];
   fixture.insert.mockClear();
@@ -408,6 +412,45 @@ describe("links and threads whose rows are older than the loaded range", () => {
     expect(fixture.closeThread).not.toHaveBeenCalled();
   });
 
+  it("does not reopen the linked reply's old thread after returning from notes", async () => {
+    const reply = { ...fixture.root, id: "linked-reply", parent_id: "thread-a" };
+    fixture.root.id = "thread-a";
+    fixture.rootRows = [fixture.root];
+    fixture.targetRows = [reply];
+    const view = render(pane("linked-reply", true));
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("thread-a"));
+    fixture.openThread.mockClear();
+
+    // URL の message=R を残したまま、メッセージ行から別のスレッド B を開く。
+    fixture.root.id = "thread-b";
+    fixture.rootRows = [{ ...fixture.root, id: "thread-b", content: "Thread B" }];
+    view.rerender(pane("linked-reply", true));
+    expect(fixture.openThread).not.toHaveBeenCalled();
+
+    // ノートを開いて戻っても、適用済みの同じ返信要求で B を A に戻さない。
+    view.rerender(pane("linked-reply", false));
+    view.rerender(pane("linked-reply", true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fixture.openThread).not.toHaveBeenCalled();
+  });
+
+  it("applies the linked reply again after its request is closed and opened anew", async () => {
+    const reply = { ...fixture.root, id: "linked-reply", parent_id: "thread-a" };
+    fixture.root.id = "thread-a";
+    fixture.rootRows = [fixture.root];
+    fixture.targetRows = [reply];
+    const view = render(pane("linked-reply", true));
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("thread-a"));
+    fixture.openThread.mockClear();
+
+    // スレッドを閉じて message の指定も消え、同じリンクをもう一度開く。
+    view.rerender(pane(undefined, true));
+    view.rerender(pane("linked-reply", true));
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("thread-a"));
+  });
+
   it("passes targetMessageId to ThreadPane only for replies in the active thread", async () => {
     const { rerender } = render(pane("old-root"));
     const paneEl = await screen.findByTestId("thread-pane-mock");
@@ -492,6 +535,25 @@ describe("links and threads whose rows are older than the loaded range", () => {
 
     view.rerender(pane(undefined, true));
     await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("canonical-root"));
+  });
+
+  it("does not close a missing old root while redirecting to its canonical thread", async () => {
+    fixture.membershipData = { id: "canonical-root" };
+    fixture.rootRows = [];
+    const view = render(pane(undefined, false));
+    expect(fixture.closeThread).not.toHaveBeenCalled();
+
+    view.rerender(pane(undefined, true));
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("canonical-root"));
+    // 同じコミットの closeThread が、正規化先への移動を取り消さない。
+    expect(fixture.closeThread).not.toHaveBeenCalled();
+  });
+
+  it("still closes a deleted root when its canonical thread is itself", async () => {
+    fixture.membershipData = { id: fixture.root.id };
+    fixture.root.deleted_at = "2020-01-02 00:00:00.000";
+    render(pane());
+    await waitFor(() => expect(fixture.closeThread).toHaveBeenCalledTimes(1));
   });
 
   it("keeps a transient thread redirect until the pane becomes active", async () => {

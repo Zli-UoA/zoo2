@@ -2101,6 +2101,7 @@
     "checkListWithDraft": "保留草稿並查看清單",
     "draftPreserved": "草稿仍保留在此頁面。可在清單中確認建立結果。",
     "returnToDraft": "返回草稿",
+    "candidatePreview": "正在顯示建立結果的候選。此頁面無法編輯。",
     "resend": "仍然重新傳送",
     "limit": "有效筆記已達到上限（500 則），無法建立。",
     "conflict": "其他參與者先更新了此筆記。請查看最新內容和草稿。",

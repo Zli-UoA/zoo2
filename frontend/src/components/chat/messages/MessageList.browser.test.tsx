@@ -2720,9 +2720,15 @@ it.each([
       pendingChange === "deleteBatch" ||
       pendingChange === "olderWindow"
     ) {
-      await waitFor(() =>
-        expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull(),
-      );
+      // 復帰時に予約されたフレーム（末尾追従の取り消しなど）を実行し終えてから、
+      // 遅れて新着通知が出ていないことを確かめる。直後の waitFor だけでは、
+      // ボタンがまだ無い時点で通過してしまう。
+      await act(async () => {
+        await nextFrame();
+      });
+      await nextFrame();
+      expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull();
+      expect(document.querySelector(liveStatus)).toBeEmptyDOMElement();
       expect(
         screen.queryByText(/Message 50|Message 51|Older message/, { selector: liveStatus }),
       ).toBeNull();
@@ -2750,6 +2756,109 @@ it.each([
     }
     // 通知のために末尾へ移動していない。
     expect(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop).toBeGreaterThan(48);
+  },
+);
+
+it.each([
+  { scenario: "hidden", appendArrival: false },
+  { scenario: "visible", appendArrival: false },
+  { scenario: "hidden with a same-timestamp arrival", appendArrival: true },
+] as const)(
+  "does not announce a rolled-back deletion as a new message ($scenario)",
+  async ({ scenario, appendArrival }) => {
+    const hidden = scenario.startsWith("hidden");
+    const noop = () => {};
+    const message = (index: number, createdAt?: string): FeedMessage => ({
+      id: `rollback-${index}`,
+      user_id: "other",
+      display_name: "Alice",
+      parent_id: null,
+      created_at: createdAt ?? new Date(Date.UTC(2026, 0, 2) + index * 1000).toISOString(),
+      content: `Message ${index}\nLine one\nLine two`,
+    });
+    const base = Array.from({ length: 20 }, (_, index) => message(index));
+    // B (18) を楽観削除したあと、同じ更新で B を戻し C (19) を削除する。
+    const afterDelete = base.filter((row) => row.id !== "rollback-18");
+    const finalRows = [
+      ...base.slice(0, 18),
+      message(18),
+      ...(appendArrival ? [message(20, base[19]!.created_at)] : []),
+    ];
+    const list = (isActive: boolean, rows: FeedMessage[]) => (
+      <LocaleProvider>
+        <div
+          style={{
+            display: isActive ? "flex" : "none",
+            flexDirection: "column",
+            height: 400,
+            width: 360,
+          }}
+        >
+          <MessageList
+            messages={rows}
+            isActive={isActive}
+            isLoading={false}
+            isError={false}
+            currentUserId="me"
+            editingId={null}
+            editingText=""
+            onEditingTextChange={noop}
+            onStartEdit={noop}
+            onCancelEdit={noop}
+            onSaveEdit={noop}
+            onRequestDelete={noop}
+            reactions={new Map()}
+            kitchenCatalog={null}
+            canReact={false}
+            onReaction={noop}
+            onPickReaction={noop}
+            onOpenThread={noop}
+            hasOlder={false}
+          />
+        </div>
+      </LocaleProvider>
+    );
+    const view = render(list(true, base));
+    const scroller = screen.getByTestId("message-scroll");
+    const liveStatus = '[role="status"][aria-live="polite"]';
+    const distanceFromBottom = () =>
+      scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+    await waitFor(() => expect(distanceFromBottom()).toBeLessThanOrEqual(1));
+    await nextFrame();
+    await nextFrame();
+    fireEvent.wheel(scroller);
+    scroller.scrollTop = Math.round(scroller.scrollHeight * 0.45);
+    fireEvent.scroll(scroller);
+    await nextFrame();
+    expect(distanceFromBottom()).toBeGreaterThan(48);
+
+    view.rerender(list(hidden ? false : true, afterDelete));
+    await nextFrame();
+    if (hidden) {
+      view.rerender(list(false, finalRows));
+      await nextFrame();
+      expect(scroller.clientHeight).toBe(0);
+      view.rerender(list(true, finalRows));
+    } else {
+      view.rerender(list(true, finalRows));
+    }
+
+    if (appendArrival) {
+      await waitFor(() => {
+        expect(screen.getByRole("button", { name: "新着メッセージ" })).toBeVisible();
+        expect(screen.getByText(/Message 20/, { selector: liveStatus })).toBeInTheDocument();
+        // 戻った B は新着ではない。
+        expect(screen.queryByText(/Message 18/, { selector: liveStatus })).toBeNull();
+      });
+    } else {
+      // 復帰時に予約されたフレームを流してから、遅れて通知されないことを確かめる。
+      await act(async () => {
+        await nextFrame();
+      });
+      await nextFrame();
+      expect(screen.queryByRole("button", { name: "新着メッセージ" })).toBeNull();
+      expect(document.querySelector(liveStatus)).toBeEmptyDOMElement();
+    }
   },
 );
 

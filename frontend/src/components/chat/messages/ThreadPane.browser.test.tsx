@@ -10,6 +10,11 @@ import { LocaleProvider } from "../../i18n/LocaleProvider";
 import type { FeedMessage } from "./messageFormat";
 import { ThreadPane, type ThreadPaneProps } from "./ThreadPane";
 
+const nextFrame = () =>
+  new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+  );
+
 function message(overrides: Partial<FeedMessage> = {}): FeedMessage {
   return {
     id: "root-1",
@@ -480,6 +485,126 @@ it("reveals a target reply after returning from history while hidden", async () 
     expect(bounds.top).toBeGreaterThanOrEqual(viewport.top - 1);
     expect(bounds.bottom).toBeLessThanOrEqual(viewport.bottom + 1);
   });
+});
+
+it("restores the reading anchor after the viewport regains height", async () => {
+  const replies = Array.from({ length: 30 }, (_, index) =>
+    message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const older = Array.from({ length: 3 }, (_, index) =>
+    message({ id: `older-${index}`, parent_id: "root-1", content: `Older ${index}\nline` }),
+  );
+  let viewport: HTMLDivElement | null = null;
+  const list = (isActive: boolean, rows: FeedMessage[] = replies) => (
+    <LocaleProvider>
+      <div
+        ref={(element) => {
+          viewport = element;
+        }}
+        style={{ display: "flex", flexDirection: "column", height: 180, width: 360 }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(true));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  const row = scroll.querySelector<HTMLElement>('[data-message-id="r20"]')!;
+  const offset = () => row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+  scroll.scrollTop += offset() - 8;
+  fireEvent.scroll(scroll);
+  await waitFor(() => expect(Math.abs(offset() - 8)).toBeLessThanOrEqual(1));
+  const before = offset();
+
+  view.rerender(list(false));
+  viewport!.style.display = "none";
+  await act(async () => {
+    await nextFrame();
+  });
+  expect(scroll.clientHeight).toBe(0);
+
+  // 非表示中に古い返信が先頭へ追加される。復帰時のアンカーはこの前の可視位置。
+  view.rerender(list(false, [...older, ...replies]));
+  await act(async () => {
+    await nextFrame();
+  });
+
+  // ノートから戻ったが、レイアウトはまだ高さ0のまま。
+  view.rerender(list(true, [...older, ...replies]));
+  expect(scroll.clientHeight).toBe(0);
+  await act(async () => {
+    await nextFrame();
+  });
+
+  // 高さだけが戻る。React の更新はない。
+  viewport!.style.display = "flex";
+  await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+  await waitFor(() => expect(Math.abs(offset() - before)).toBeLessThanOrEqual(1));
+});
+
+it("aligns and flashes a target reply only after the viewport regains height", async () => {
+  const replies = Array.from({ length: 20 }, (_, index) =>
+    message({ id: `r${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+  );
+  const late = message({ id: "late", parent_id: "root-1", content: "Late reply" });
+  let viewport: HTMLDivElement | null = null;
+  const list = (isActive: boolean, rows: FeedMessage[]) => (
+    <LocaleProvider>
+      <div
+        ref={(element) => {
+          viewport = element;
+        }}
+        style={{ display: "flex", flexDirection: "column", height: 180, width: 360 }}
+      >
+        <ThreadPane {...paneProps({ replies: rows, isActive, targetMessageId: "late" })} />
+      </div>
+    </LocaleProvider>
+  );
+  const view = render(list(false, replies));
+  const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+  scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+  viewport!.style.display = "none";
+  await act(async () => {
+    await nextFrame();
+  });
+
+  // 非表示中に対象が届き、表示に戻っても高さはまだ0。
+  view.rerender(list(true, [...replies, late]));
+  await act(async () => {
+    await nextFrame();
+    await nextFrame();
+  });
+  expect(scroll.clientHeight).toBe(0);
+  const target = () => scroll.querySelector<HTMLElement>('[data-message-id="late"]');
+  expect(target()?.querySelector("[data-message-target-highlight]")).toBeNull();
+  const highlights = new Set<Element>();
+  const observer = new MutationObserver(() => {
+    const element = target()?.querySelector("[data-message-target-highlight]");
+    if (element) highlights.add(element);
+  });
+  observer.observe(scroll, { childList: true, subtree: true });
+
+  // 高さだけが戻ったら、対象の中央寄せと強調をやり直す。
+  try {
+    viewport!.style.display = "flex";
+    await waitFor(() => {
+      const element = target();
+      expect(element?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+      const bounds = element!.getBoundingClientRect();
+      const boundsViewport = scroll.getBoundingClientRect();
+      expect(bounds.top).toBeGreaterThanOrEqual(boundsViewport.top - 1);
+      expect(bounds.bottom).toBeLessThanOrEqual(boundsViewport.bottom + 1);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // 高さの回復で強調を再生し直しても、点滅は一度だけ。
+    expect(highlights.size).toBe(1);
+  } finally {
+    observer.disconnect();
+  }
 });
 
 it("keeps the reading position when a date separator moves while hidden", async () => {

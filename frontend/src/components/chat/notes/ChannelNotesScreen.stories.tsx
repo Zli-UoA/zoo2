@@ -64,7 +64,20 @@ const detailHandler = http.get("*/api/channels/:channelId/notes/:noteId", ({ par
 /** 409 の後の最新版取得だけ失敗させ、明示的な再取得の Story を作る。 */
 function createConflictHandlers() {
   let latestFetchFails = false;
-  const detail = http.get("*/api/channels/:channelId/notes/:noteId", ({ params }) => {
+  let patches = 0;
+  let holdNextRetry = false;
+  let releaseRetryGate: (() => void) | null = null;
+  let notifyRetryHeld: (() => void) | null = null;
+  const detail = http.get("*/api/channels/:channelId/notes/:noteId", async ({ params }) => {
+    if (holdNextRetry) {
+      holdNextRetry = false;
+      const gate = new Promise<void>((resolve) => {
+        releaseRetryGate = resolve;
+      });
+      notifyRetryHeld?.();
+      notifyRetryHeld = null;
+      await gate;
+    }
     if (latestFetchFails) return new HttpResponse(null, { status: 503 });
     return HttpResponse.json({
       data: note(
@@ -76,18 +89,55 @@ function createConflictHandlers() {
     });
   });
   const patch = http.patch("*/api/channels/:channelId/notes/:noteId", () => {
+    patches += 1;
     latestFetchFails = true;
     return new HttpResponse(null, { status: 409 });
   });
   return {
     handlers: [listHandler, detail, patch],
+    /** 次の最新版 GET を保留し、保留に入った時点で解決する。 */
+    holdNextRetry: () => {
+      holdNextRetry = true;
+      return new Promise<void>((resolve) => {
+        notifyRetryHeld = resolve;
+      });
+    },
+    releaseRetry: () => {
+      releaseRetryGate?.();
+      releaseRetryGate = null;
+    },
+    patchCount: () => patches,
     reset: () => {
       latestFetchFails = false;
+      patches = 0;
+      holdNextRetry = false;
+      releaseRetryGate?.();
+      releaseRetryGate = null;
+      notifyRetryHeld = null;
     },
   };
 }
 
 const conflictLatestLoadError = createConflictHandlers();
+
+function createUnknownCandidateHandlers() {
+  const candidates = [summary("note-a", "Runbook", 0), summary("note-b", "Runbook", 1)];
+  return [
+    http.get("*/api/channels/:channelId/notes", ({ request }) =>
+      HttpResponse.json({
+        data: new URL(request.url).searchParams.get("after") ? [] : candidates,
+        txid: null,
+      }),
+    ),
+    http.get("*/api/channels/:channelId/notes/:noteId", ({ params }) =>
+      HttpResponse.json({
+        data: note(String(params.noteId), "Runbook", `候補の本文: ${String(params.noteId)}`),
+        txid: null,
+      }),
+    ),
+    http.post("*/api/channels/:channelId/notes", () => new HttpResponse(null, { status: 503 })),
+  ];
+}
 
 function notesText(localeValue: unknown) {
   const locale = isLocale(localeValue) ? localeValue : DEFAULT_LOCALE;
@@ -271,10 +321,51 @@ export const ConflictLatestLoadError: Story = {
     await expect(await canvas.findByText(t.conflictLatestLoadError)).toBeVisible();
     await expect(canvas.getByRole("button", { name: t.retryLatest })).toBeVisible();
     // 取得だけをやり直しても失敗する状態で、下書きと再取得の導線が残ることを確認する。
-    await userEvent.click(canvas.getByRole("button", { name: t.retryLatest }));
-    await expect(await canvas.findByText(t.conflictLatestLoadError)).toBeVisible();
-    await expect((canvas.getByLabelText(t.contentLabel) as HTMLTextAreaElement).value).toContain(
-      "追記",
-    );
+    const retryHeld = conflictLatestLoadError.holdNextRetry();
+    try {
+      await userEvent.click(canvas.getByRole("button", { name: t.retryLatest }));
+      await expect(await canvas.findByText(t.latestLoading)).toBeVisible();
+      await expect(canvas.queryByText(t.conflictLatestLoadError)).toBeNull();
+      await retryHeld;
+      conflictLatestLoadError.releaseRetry();
+      await expect(await canvas.findByText(t.conflictLatestLoadError)).toBeVisible();
+      await expect(canvas.getByRole("button", { name: t.retryLatest })).toBeVisible();
+      const draft = (await canvas.findByLabelText(t.contentLabel)) as HTMLTextAreaElement;
+      await expect(draft.value).toContain("追記");
+      await expect(conflictLatestLoadError.patchCount()).toBe(1);
+    } finally {
+      conflictLatestLoadError.releaseRetry();
+    }
+  },
+};
+
+export const CreateResultCandidate: Story = {
+  parameters: {
+    msw: {
+      handlers: createUnknownCandidateHandlers(),
+    },
+  },
+  play: async ({ canvasElement, globals }) => {
+    const canvas = within(canvasElement);
+    const t = notesText(globals.locale);
+    await expect((await canvas.findAllByRole("button", { name: "Runbook" })).length).toBe(2);
+    await userEvent.click(await canvas.findByRole("button", { name: t.new }));
+    await userEvent.type(await canvas.findByLabelText(t.titleLabel), "Runbook");
+    await userEvent.type(await canvas.findByLabelText(t.contentLabel), "下書き本文");
+    await userEvent.click(canvas.getByRole("button", { name: t.save }));
+    await expect(await canvas.findByRole("button", { name: t.resend })).toBeVisible();
+
+    // 同じタイトルで本文が違う候補を開き、下書きを残したまま本文を確認する。
+    const candidates = await canvas.findAllByRole("button", { name: "Runbook" });
+    await userEvent.click(candidates[1]!);
+    await expect(await canvas.findByText("候補の本文: note-b")).toBeVisible();
+    await expect(await canvas.findByText(t.candidatePreview)).toBeVisible();
+    await expect(canvas.queryByRole("textbox", { name: t.contentLabel })).toBeNull();
+    await expect(canvas.queryByRole("button", { name: t.edit })).toBeNull();
+    await expect(canvas.queryByRole("button", { name: t.delete })).toBeNull();
+
+    await userEvent.click(await canvas.findByRole("button", { name: t.returnToDraft }));
+    const draft = (await canvas.findByLabelText(t.contentLabel)) as HTMLTextAreaElement;
+    await expect(draft.value).toBe("下書き本文");
   },
 };

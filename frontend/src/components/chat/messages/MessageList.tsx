@@ -615,6 +615,10 @@ function MessageScrollViewport({
   }, [editingId]);
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const previousIdsRef = useRef<string[]>([]);
+  // 表示中（と初回の一覧）に現れた ID。楽観削除のロールバックなどで直前の一覧に
+  // 一時的に無かった行を、新着として通知しないために使う。非表示中に初めて届いた
+  // 行は、いったん消えて戻っても新着のままにする。
+  const seenIdsRef = useRef(new Set<string>());
   // 直前の窓の最新時刻。共通 ID のない置換が、過去履歴ではなく新しい窓かを判定する。
   const previousNewestAtRef = useRef<number | null>(null);
   const scrollAnchorRef = useRef<ScrollAnchor | null>(null);
@@ -1186,6 +1190,13 @@ function MessageScrollViewport({
       currentOldestAt > previousNewestAtRef.current;
     const appendStart = allNewWindow ? 0 : appendedFrom;
     const hasAppendedRange = appendStart < items.length;
+    // 直前の一覧に無いだけでは新着と決めない。以前に表示した行の復帰
+    // （楽観削除のロールバックなど）を除き、同じ時刻の本物の新着は残す。
+    const newArrivalIds = new Set<string>();
+    for (let index = appendStart; index < items.length; index += 1) {
+      const id = items[index]!.message.id;
+      if (!seenIdsRef.current.has(id)) newArrivalIds.add(id);
+    }
     const classifiedChange = classifyScrollChange(previous, next, nextIds);
     // 末尾だけの入れ替えを追加として扱い、履歴範囲が切り替わった場合の位置合わせは維持する。
     const change = classifiedChange === "none" && hasAppendedRange ? "append" : classifiedChange;
@@ -1215,7 +1226,9 @@ function MessageScrollViewport({
       tailAppend !== undefined
         ? items
             .slice(appendStart)
-            .filter(({ message }) => message.user_id === currentUserId)
+            .filter(
+              ({ message }) => message.user_id === currentUserId && newArrivalIds.has(message.id),
+            )
             .map(({ message }) => message.id)
         : [];
     const followAppend =
@@ -1277,7 +1290,9 @@ function MessageScrollViewport({
         if (!nextIds.has(id)) hiddenArrivalIdsRef.current.delete(id);
       }
       for (const { message } of items.slice(appendStart)) {
-        if (message.user_id !== currentUserId) hiddenArrivalIdsRef.current.add(message.id);
+        if (message.user_id !== currentUserId && newArrivalIds.has(message.id)) {
+          hiddenArrivalIdsRef.current.add(message.id);
+        }
       }
       if (followAppend) {
         if (atBottomRef.current || deferredScroll?.kind === "bottom") {
@@ -1432,7 +1447,7 @@ function MessageScrollViewport({
       // リンク・未読移動が追従を取り消した場合は通知へ戻す。
       for (let index = appendStart; index < items.length; index++) {
         const { message } = items[index]!;
-        if (message.user_id !== currentUserId) {
+        if (message.user_id !== currentUserId && newArrivalIds.has(message.id)) {
           pendingFollowOtherIdsRef.current.add(message.id);
         }
       }
@@ -1520,12 +1535,12 @@ function MessageScrollViewport({
     const willFollowBottom =
       followAppend || resumeBottom || (!hidden && change === "replace" && atBottomRef.current);
     const hasHiddenArrivals = hiddenArrivals !== null && hiddenArrivals.size > 0;
-    if (!hidden && !willFollowBottom && (appendStart < items.length || hasHiddenArrivals)) {
+    if (!hidden && !willFollowBottom && (newArrivalIds.size > 0 || hasHiddenArrivals)) {
       for (let index = items.length - 1; index >= 0; index--) {
         const { message } = items[index]!;
         if (
           message.user_id !== currentUserId &&
-          (index >= appendStart || hiddenArrivals?.has(message.id))
+          (newArrivalIds.has(message.id) || hiddenArrivals?.has(message.id))
         ) {
           setHasNewBelow(true);
           onLiveAnnouncementChange(newMessageAnnouncement(message, t));
@@ -1553,6 +1568,9 @@ function MessageScrollViewport({
       }
     }
 
+    if (!hidden || previousIds.length === 0) {
+      for (const id of ids) seenIdsRef.current.add(id);
+    }
     previousIdsRef.current = ids;
     const newest = messages[messages.length - 1];
     const newestAt = newest ? parseUtcTimestamp(newest.created_at).getTime() : Number.NaN;

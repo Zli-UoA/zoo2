@@ -2101,6 +2101,7 @@
     "checkListWithDraft": "Check the list and keep this draft",
     "draftPreserved": "Your draft is kept on this screen. Check the list for the create result.",
     "returnToDraft": "Return to draft",
+    "candidatePreview": "Showing a create-result candidate. You cannot edit it on this screen.",
     "resend": "Resend anyway",
     "limit": "The active note limit (500) has been reached, so this note can't be created.",
     "conflict": "Another member updated this note first. Review the latest content and your draft.",

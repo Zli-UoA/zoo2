@@ -256,6 +256,7 @@ export function MessagePane({
   // 変わっていたら適用しない。
   const pendingThreadRedirect = useRef<ThreadReplyRedirect | null>(null);
   const threadMembership = useThreadMembership(currentUserId, threadRootId);
+  const canonicalThreadRootId = threadMembership.data?.id;
   const retryMembership = threadMembership.retry;
   // 参加が必要な 403 への対応（平文・暗号化の返信で共通）。表示している参加状態が古かった（ほかの画面・
   // クライアントで退出した、など）ので、参加状態を取り直す。すると入力欄の代わりに参加ボタンが出る。
@@ -485,11 +486,37 @@ export function MessagePane({
   const target = targetQuery.data?.[0];
 
   // 対象が返信なら、そのスレッドを開く。ノート表示などで隠れている間は、
-  // 非表示のまま履歴を変えず、表示に戻ったときに開く。
+  // 非表示のまま履歴を変えず、表示に戻ったときに開く。同じ要求は一度だけ適用し、
+  // ノートから戻っただけの isActive 変更で、利用者が開いた別スレッドを戻さない。
+  const appliedReplyTargetRef = useRef<{
+    channelId: string;
+    targetId: string;
+    parentId: string;
+  } | null>(null);
+  // 対象の要求そのものが消えた・変わったら、適用済みの記録も捨てる。
+  // 同じメッセージへのリンクを開き直したときは、もう一度スレッドを開く。
+  useEffect(() => {
+    appliedReplyTargetRef.current = null;
+  }, [channelId, resolvedTargetId]);
   useEffect(() => {
     if (!isActive) return;
-    if (target?.parent_id && !target.deleted_at) openThread(target.parent_id);
-  }, [isActive, target?.id, target?.parent_id, target?.deleted_at, openThread]);
+    if (!target?.parent_id || target.deleted_at) return;
+    const applied = appliedReplyTargetRef.current;
+    if (
+      applied &&
+      applied.channelId === channelId &&
+      applied.targetId === target.id &&
+      applied.parentId === target.parent_id
+    ) {
+      return;
+    }
+    appliedReplyTargetRef.current = {
+      channelId,
+      targetId: target.id,
+      parentId: target.parent_id,
+    };
+    openThread(target.parent_id);
+  }, [isActive, channelId, target?.id, target?.parent_id, target?.deleted_at, openThread]);
 
   // 対象がトップレベルで、いま読み込んでいる範囲より古いときは、含まれるまで 1 ページずつ古い方へ広げる
   // (連続した範囲になるので、間のメッセージが欠けない)。広げる回数には上限がある。
@@ -568,6 +595,9 @@ export function MessagePane({
     }
     if (threadRootRow && !threadRootRow.deleted_at) return;
     if (deletedRootForTarget) return;
+    // 正規化先の root へ移動中は閉じない。同じコミットの openThread を closeThread が
+    // 打ち消し、正規化先が表示されなくなる。
+    if (canonicalThreadRootId && canonicalThreadRootId !== threadRootId) return;
     // 検索・リンクの対象（返信）を取り終えるまでは決めない。先に閉じると対象の指定も消え、開き直せない。
     if (resolvedTargetId && targetQuery.isLoading) return;
     closeThread();
@@ -582,6 +612,7 @@ export function MessagePane({
     threadRootQuery.isLoadingError,
     threadRootQuery.isCrashed,
     deletedRootForTarget,
+    canonicalThreadRootId,
     resolvedTargetId,
     targetQuery.isLoading,
     closeThread,

@@ -321,6 +321,11 @@ export function ChannelNotesScreen({
   const [reorder, setReorder] = useState<ReorderState | null>(null);
   const [reorderLoading, setReorderLoading] = useState(false);
   const [checkingListWithDraft, setCheckingListWithDraft] = useState(false);
+  /**
+   * 作成結果が不明な間、一覧の候補を下書きを保持したまま読み取り専用で
+   * 表示している。true の間は editor を隠し、候補の詳細だけを出す。
+   */
+  const [previewingCandidate, setPreviewingCandidate] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<{
     id: string;
     title: string;
@@ -497,6 +502,7 @@ export function ChannelNotesScreen({
     setDetail(null);
     closeEditor();
     setCheckingListWithDraft(false);
+    setPreviewingCandidate(false);
     closeReorder();
     setDeleteTarget(null);
     setDeleteError(null);
@@ -643,6 +649,7 @@ export function ChannelNotesScreen({
       mode: "reset" | "more",
       attempt = 0,
       onReadyNotice?: NoteNoticeSuffix,
+      forceAllPages = false,
     ): Promise<void> => {
       if (!canReadRef.current) return;
       // 新規ノートは末尾（MAX(position) + 1）に入るため、既存が 50 件以上あると
@@ -653,7 +660,10 @@ export function ChannelNotesScreen({
       const confirmingUnknownCreate = mode === "reset" && Boolean(currentEditor?.unknownCreate);
       // 一覧の拒否で作成を止めている間も、作成結果不明と同じ全ページ確認を使う。
       const confirmingCreateBlocked = mode === "reset" && createBlockedRef.current;
-      const confirmingAllPages = confirmingUnknownCreate || confirmingCreateBlocked;
+      const verifyingCreate = confirmingUnknownCreate || confirmingCreateBlocked;
+      // 確認直後に予約された更新は、確認で成立した末尾を先頭 50 件へ戻さない。
+      // 通常の一覧更新は 50 件ずつのままにする。
+      const confirmingAllPages = verifyingCreate || (mode === "reset" && forceAllPages);
       // この取得を始めた時点で POST が未確定なら、成功しても解除しない。
       // 画面外の POST も含め、完了後に始まった全ページ取得が成功したときだけ解除する。
       const guardStateAtStart = getNotesCreateGuardState(createAccountId, channelId);
@@ -661,7 +671,7 @@ export function ChannelNotesScreen({
       const verificationRevisionAtStart = guardStateAtStart.verificationRevision;
       if (
         mode === "reset" &&
-        confirmingAllPages &&
+        verifyingCreate &&
         createSettledAtStart &&
         checkedCreateRevision.current.scope === createGuardScope
       ) {
@@ -828,7 +838,9 @@ export function ChannelNotesScreen({
           const refresh = activeRefreshPending.current;
           activeRefreshPending.current = false;
           if (refresh && isCurrent(epoch) && !controller.signal.aborted && canReadRef.current) {
-            void loadActive("reset");
+            // 確認で全ページを取得した直後の予約更新も、同じ範囲を引き継ぐ。
+            // ここで先頭ページだけに戻すと、確認した末尾のノートが一覧から消える。
+            void loadActive("reset", 0, undefined, confirmingAllPages);
           }
         }
       }
@@ -917,9 +929,16 @@ export function ChannelNotesScreen({
         if (!isCurrent(epoch) || request !== deletedRequest.current || controller.signal.aborted)
           return;
         const status = apiStatus(error);
-        if (status === 403 || status === 404) {
-          // 権限・対象が変わった削除済み一覧は、前回の項目を残さず対象外にする。
-          // 遅れて届く選択中の削除済み本文も破棄する。
+        if (status === 404) {
+          // 削除済み一覧の 404 は、有効一覧の 404 と同じくチャンネル全体を
+          // 閲覧できない状態として扱う。選択中の本文・下書き・遅延 GET も
+          // 同じ境界で失効させる。
+          resetForListDenial(error);
+          return;
+        }
+        if (status === 403) {
+          // 参加だけを失った公開チャンネルでは、閲覧権限が残る有効一覧と
+          // 下書きを保持する。削除済み一覧と選択中の削除済み本文だけを外す。
           setDeleted({
             status: "error",
             items: [],
@@ -967,7 +986,7 @@ export function ChannelNotesScreen({
         }
       }
     },
-    [api, channelId],
+    [api, channelId, resetForListDenial],
   );
 
   const loadDetail = useCallback(
@@ -1170,9 +1189,22 @@ export function ChannelNotesScreen({
   });
 
   function selectActive(note: ChannelNoteSummary) {
-    if (reorderStartInFlight.current || !confirmDiscard()) return;
+    if (reorderStartInFlight.current) return;
+    // 作成結果が不明な間は、同じタイトルの候補を本文まで確認できるよう、
+    // 下書きを破棄せず読み取り専用の詳細を開く。通常の選択は従来どおり
+    // 破棄確認を通り、editor を閉じる。
+    if (editorRef.current?.unknownCreate) {
+      closeReorder();
+      setSelection({ kind: "active", id: note.id });
+      setPreviewingCandidate(true);
+      setNotice(null);
+      void loadDetail("active", note.id);
+      return;
+    }
+    if (!confirmDiscard()) return;
     closeReorder();
     setCheckingListWithDraft(false);
+    setPreviewingCandidate(false);
     setSelection({ kind: "active", id: note.id });
     closeEditor();
     setNotice(null);
@@ -1183,6 +1215,7 @@ export function ChannelNotesScreen({
     if (!isMember || reorderStartInFlight.current || !confirmDiscard()) return;
     closeReorder();
     setCheckingListWithDraft(false);
+    setPreviewingCandidate(false);
     setSelection({ kind: "deleted", id: note.id });
     closeEditor();
     setNotice(null);
@@ -1201,6 +1234,7 @@ export function ChannelNotesScreen({
     if (!confirmDiscard()) return;
     closeReorder();
     setCheckingListWithDraft(false);
+    setPreviewingCandidate(false);
     setSelection(null);
     setDetail(null);
     detailRequest.current += 1;
@@ -1233,6 +1267,7 @@ export function ChannelNotesScreen({
     if (!confirmDiscard()) return;
     closeReorder();
     setCheckingListWithDraft(false);
+    setPreviewingCandidate(false);
     invalidateEditorSession();
     setEditorSync({
       mode: "edit",
@@ -1281,6 +1316,7 @@ export function ChannelNotesScreen({
     if (!confirmDiscard()) return;
     closeReorder();
     setCheckingListWithDraft(false);
+    setPreviewingCandidate(false);
     const next = !deletedOpen;
     viewGeneration.current += 1;
     setDeletedOpen(next);
@@ -1292,6 +1328,16 @@ export function ChannelNotesScreen({
     setNotice(null);
   }
 
+  /** 作成結果の候補プレビューを閉じ、同じ下書きへ戻る。 */
+  function returnToDraft() {
+    detailRequest.current += 1;
+    detailController.current?.abort();
+    setSelection(null);
+    setDetail(null);
+    setPreviewingCandidate(false);
+    setCheckingListWithDraft(false);
+  }
+
   const finishMutation = useCallback(
     (saved: ChannelNote, key: NoteNoticeSuffix = "saved") => {
       // 保存前に始まった無通知の本文取得が、保存済みの本文・版を古い内容で上書きしないようにする。
@@ -1301,6 +1347,7 @@ export function ChannelNotesScreen({
       setDetail({ status: "ready", note: saved, deletedNote: null, error: null });
       closeEditor();
       setCheckingListWithDraft(false);
+      setPreviewingCandidate(false);
       closeReorder();
       setNotice({ tone: "info", key });
       void loadActive("reset");
@@ -1496,7 +1543,9 @@ export function ChannelNotesScreen({
                 saving: false,
                 error: null,
                 conflictLatest: null,
-                conflictLatestFetch: null,
+                // 403 でも最新版の再取得が必要な状態は残す。一覧の取得成功は
+                // 本文・版の確認ではないため、再開後は PATCH ではなく GET をやり直す。
+                conflictLatestFetch: "error",
                 writeLost: true,
                 writeRecoveryReady: false,
               });
@@ -1631,7 +1680,7 @@ export function ChannelNotesScreen({
         // 一覧の再確認後にだけ明示的な再開を出す。
         setEditorSync({
           ...editorAfter,
-          conflictLatestFetch: null,
+          conflictLatestFetch: "error",
           conflictLatest: null,
           error: null,
           writeLost: true,
@@ -1684,9 +1733,18 @@ export function ChannelNotesScreen({
       request === deletedConfirmRequest.current &&
       editorSession.current === editorSessionAtStart;
     if (!editorRef.current || !owned()) return;
+    // 有効本文の 404 は、削除済み本文の確認結果を待たずに対象の詳細と旧 GET を
+    // 無効にする。下書きは保持し、削除済みと確定する表示・新規保存は
+    // getDeleted が成功したときだけ出す。
+    const selectedAtStart = selectionRef.current;
+    if (selectedAtStart?.kind === "active" && selectedAtStart.id === noteId) {
+      detailRequest.current += 1;
+      detailController.current?.abort();
+      setDetail({ status: "notFound", note: null, deletedNote: null, error: "error.notFound" });
+    }
     if (!isMemberRef.current) {
       // 参加状態を失うと削除済み本文は読めない。確認済みにせず、下書きだけ残す。
-      setEditor((previous) =>
+      setEditorSync((previous) =>
         previous
           ? {
               ...previous,
@@ -1707,7 +1765,9 @@ export function ChannelNotesScreen({
     deletedConfirmController.current?.abort();
     deletedConfirmController.current = controller;
     // 確認中は保存・上書き・新規保存を始めない。キャンセルと選択は妨げない。
-    setEditor((previous) =>
+    // 同じバッチで復元拒否などが続いても、予約した saving 解除を stale な
+    // editorRef の複製で上書きしないよう、関数更新で ref と state を揃える。
+    setEditorSync((previous) =>
       previous
         ? {
             ...previous,
@@ -1722,7 +1782,7 @@ export function ChannelNotesScreen({
       const deletedNote = await api.getDeleted(channelId, noteId, { signal: controller.signal });
       if (!owned()) return;
       if (controller.signal.aborted || !isMemberRef.current) {
-        setEditor((previous) =>
+        setEditorSync((previous) =>
           previous
             ? {
                 ...previous,
@@ -1739,7 +1799,7 @@ export function ChannelNotesScreen({
         }
         return;
       }
-      setEditor((previous) =>
+      setEditorSync((previous) =>
         previous
           ? {
               ...previous,
@@ -1766,7 +1826,7 @@ export function ChannelNotesScreen({
       if (!owned()) return;
       if (controller.signal.aborted || !isMemberRef.current) {
         // 中断された確認の失敗は、削除済みと確定していない。下書きは残す。
-        setEditor((previous) =>
+        setEditorSync((previous) =>
           previous
             ? {
                 ...previous,
@@ -1784,7 +1844,7 @@ export function ChannelNotesScreen({
         return;
       }
       const status = apiStatus(error);
-      setEditor((previous) =>
+      setEditorSync((previous) =>
         previous
           ? {
               ...previous,
@@ -1945,6 +2005,7 @@ export function ChannelNotesScreen({
       setDeleteTarget(null);
       setSelection(null);
       setDetail(null);
+      setPreviewingCandidate(false);
       closeEditor();
       setNotice({ tone: "info", key: "deletedNotice" });
       void loadActive("reset");
@@ -1966,6 +2027,7 @@ export function ChannelNotesScreen({
         setDeleteTarget(null);
         setSelection(null);
         setDetail(null);
+        setPreviewingCandidate(false);
         closeEditor();
         setNotice({ tone: "error", key: "notFoundUnconfirmed" });
         void loadActive("reset");
@@ -2008,6 +2070,7 @@ export function ChannelNotesScreen({
       detailRequest.current += 1;
       detailController.current?.abort();
       setDeletedOpen(false);
+      setPreviewingCandidate(false);
       setSelection({ kind: "active", id: saved.id });
       setDetail({ status: "ready", note: saved, deletedNote: null, error: null });
       closeEditor();
@@ -2058,14 +2121,19 @@ export function ChannelNotesScreen({
         }
         const previousEditor = editorRef.current;
         if (previousEditor) {
-          setEditorSync({
-            ...previousEditor,
-            // 中断した確認の待機表示を残さず、確定した書き込み喪失だけを保持する。
-            saving: previousEditor.deletedConfirmPending ? false : previousEditor.saving,
-            deletedConfirmPending: false,
-            writeLost: true,
-            writeRecoveryReady: false,
-          });
+          setEditorSync((latestEditor) =>
+            latestEditor
+              ? {
+                  ...latestEditor,
+                  // 中断した確認の待機表示を残さず、確定した書き込み喪失だけを保持する。
+                  // PATCH 404 が予約した saving:false を、古い複製で上書きしない。
+                  saving: latestEditor.deletedConfirmPending ? false : latestEditor.saving,
+                  deletedConfirmPending: false,
+                  writeLost: true,
+                  writeRecoveryReady: false,
+                }
+              : latestEditor,
+          );
         }
         setNotice(previousEditor ? null : { tone: "error", key: "error.forbidden" });
         // 有効一覧を自動で再確認し、成功した場合だけ明示的な「書き込みを再開」を出す。
@@ -2138,6 +2206,7 @@ export function ChannelNotesScreen({
         error: null,
       });
       setCheckingListWithDraft(false);
+      setPreviewingCandidate(false);
       setSelection(null);
       setDetail(null);
       closeEditor();
@@ -2300,7 +2369,7 @@ export function ChannelNotesScreen({
       aria-label={t("notes.title")}
       className="flex min-h-0 w-full flex-col border-r bg-background sm:w-80 sm:shrink-0"
     >
-      {!wide && checkingListWithDraft && editor ? (
+      {!wide && checkingListWithDraft && editor && !previewingCandidate ? (
         <div className="flex shrink-0 flex-col items-start gap-2 border-b bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
           <p>{t("notes.draftPreserved")}</p>
           <Button variant="outline" size="sm" onClick={() => setCheckingListWithDraft(false)}>
@@ -2428,7 +2497,9 @@ export function ChannelNotesScreen({
   );
 
   const showContent =
-    wide || (!checkingListWithDraft && (Boolean(visibleSelection) || Boolean(editor)));
+    wide ||
+    previewingCandidate ||
+    (!checkingListWithDraft && (Boolean(visibleSelection) || Boolean(editor)));
   const contentPane = (
     <section aria-label={t("notes.contentTitle")} className="flex min-h-0 min-w-0 flex-1 flex-col">
       {!wide ? (
@@ -2442,6 +2513,7 @@ export function ChannelNotesScreen({
               if (!confirmDiscard()) return;
               closeReorder();
               setCheckingListWithDraft(false);
+              setPreviewingCandidate(false);
               setSelection(null);
               setDetail(null);
               closeEditor();
@@ -2458,7 +2530,7 @@ export function ChannelNotesScreen({
         </div>
       ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        {editor ? (
+        {editor && !previewingCandidate ? (
           <NoteEditor
             editor={editor}
             canWrite={canWrite && !editor.writeLost}
@@ -2495,6 +2567,35 @@ export function ChannelNotesScreen({
             onRetryUnknownCreateList={retryUnknownCreateList}
             onCheckListWithDraft={() => setCheckingListWithDraft(true)}
           />
+        ) : previewingCandidate ? (
+          <div className="mx-auto flex max-w-4xl flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" onClick={returnToDraft}>
+                <ArrowLeftIcon />
+                {t("notes.returnToDraft")}
+              </Button>
+              <p className="text-xs text-muted-foreground">{t("notes.candidatePreview")}</p>
+            </div>
+            <NoteDetailView
+              detail={
+                visibleDetail ?? {
+                  status: "loading",
+                  note: null,
+                  deletedNote: null,
+                  error: null,
+                }
+              }
+              canWrite={false}
+              disabled={deleting || reorderLoading || reorderSaving}
+              backLabel={t("notes.returnToDraft")}
+              onEdit={() => {}}
+              onDelete={() => {}}
+              onRetry={() => {
+                if (selection) void loadDetail(selection.kind, selection.id);
+              }}
+              onBack={returnToDraft}
+            />
+          </div>
         ) : visibleDetail ? (
           <NoteDetailView
             detail={visibleDetail}
@@ -2765,6 +2866,7 @@ function NoteDetailView({
   detail,
   canWrite,
   disabled,
+  backLabel,
   onEdit,
   onDelete,
   onRetry,
@@ -2773,6 +2875,8 @@ function NoteDetailView({
   detail: DetailState;
   canWrite: boolean;
   disabled?: boolean;
+  /** 画面下部の戻る操作の文言。作成結果の候補プレビューでは下書きへ戻る。 */
+  backLabel?: string;
   onEdit: () => void;
   onDelete: () => void;
   onRetry: () => void;
@@ -2793,7 +2897,7 @@ function NoteDetailView({
       <div className="flex flex-col items-start gap-2 text-sm">
         <p className="text-muted-foreground">{t("notes.error.notFound")}</p>
         <Button variant="outline" size="sm" onClick={onBack}>
-          {t("notes.backToList")}
+          {backLabel ?? t("notes.backToList")}
         </Button>
       </div>
     );
@@ -2998,7 +3102,7 @@ function NoteEditor({
           <MfmContent content={editor.content} clickable="display" />
         </div>
       </section>
-      {editor.conflictLatestFetch === "error" ? (
+      {editor.conflictLatestFetch === "error" && !editor.writeLost ? (
         <div
           role="alert"
           className="flex flex-col gap-2 rounded border border-destructive/40 p-3 text-sm"
