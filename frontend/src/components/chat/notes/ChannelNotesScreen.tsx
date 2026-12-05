@@ -43,6 +43,7 @@ import {
   isUnknownCreateOutcome,
   moveNote,
   NOTES_PAGE_SIZE,
+  NoteUpdateTimeoutError,
   validateNoteDraft,
   type ChannelNote,
   type ChannelNoteSummary,
@@ -79,6 +80,7 @@ type NoteErrorSuffix =
   | "error.notFound"
   | "error.forbidden"
   | "saveFailed"
+  | "saveUnknown"
   | "limit"
   | "conflict"
   | "notFoundUnconfirmed"
@@ -1548,6 +1550,14 @@ export function ChannelNotesScreen({
       finishMutation(saved);
     } catch (error) {
       if (!isCurrent(epoch)) return;
+      if (error instanceof NoteUpdateTimeoutError) {
+        // 期限切れの PATCH は適用済みかもしれない。下書きと版を残し、保存ロックを
+        // 解除して、自動再送はせず結果を確定できないことだけを伝える。
+        setEditor((previous) =>
+          previous ? { ...previous, saving: false, error: "saveUnknown" } : previous,
+        );
+        return;
+      }
       const status = apiStatus(error);
       if (status === 409) {
         // PATCH は確定して拒否された。最新版の GET は送信ロックの寿命に含めず、
@@ -3232,7 +3242,7 @@ function NoteEditor({
           {t(`notes.${editor.error}`)}
         </p>
       ) : null}
-      {editor.deletedSource && canWrite ? (
+      {editor.deletedSource && canWrite && editor.unknownCreate === null ? (
         <div className="flex flex-col gap-2 rounded border p-3">
           <p className="text-sm">{t("notes.deletedDuringEdit")}</p>
           <Button
@@ -3240,12 +3250,7 @@ function NoteEditor({
             size="sm"
             className="self-start"
             onClick={onSaveAsNew}
-            disabled={
-              mutationDisabled ||
-              sendBlocked ||
-              createBlocked ||
-              editor.conflictLatestFetch !== null
-            }
+            disabled={mutationDisabled || createBlocked || editor.conflictLatestFetch !== null}
           >
             <SaveIcon />
             {t("notes.saveAsNew")}

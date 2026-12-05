@@ -2093,6 +2093,7 @@
     "save": "Save",
     "saving": "Saving…",
     "saveFailed": "Couldn't save. Your draft is still here.",
+    "saveUnknown": "The save result couldn't be confirmed. It wasn't retried automatically. Your draft is still here.",
     "saved": "Note saved.",
     "createUnknown": "The result of the create request couldn't be confirmed. It wasn't retried automatically. The list was reloaded.",
     "createUnknownChecking": "The result of the create request couldn't be confirmed. Checking the list for the note…",

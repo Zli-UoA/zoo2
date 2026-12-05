@@ -2093,6 +2093,7 @@
     "save": "儲存",
     "saving": "正在儲存…",
     "saveFailed": "無法儲存。草稿仍保留在這裡。",
+    "saveUnknown": "無法確認儲存結果。未自動重試，草稿仍保留在這裡。",
     "saved": "已儲存筆記。",
     "createUnknown": "無法確認建立結果。未自動重試，已重新載入清單。",
     "createUnknownChecking": "無法確認建立結果。正在清單中尋找筆記…",

@@ -713,6 +713,53 @@ describe("links and threads whose rows are older than the loaded range", () => {
     expect(fixture.openThread).toHaveBeenCalledTimes(1);
   });
 
+  it("opens a committed redirect target even when the old root was deleted while hidden", async () => {
+    const view = render(pane(undefined, false));
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(THREAD_REPLY_REDIRECTED, {
+          detail: { from: fixture.root.id, to: "new-root" },
+        }),
+      );
+    });
+    expect(fixture.openThread).not.toHaveBeenCalled();
+
+    // 非表示中に、移動元の親 B が削除される。
+    fixture.rootRows = [{ ...fixture.root, deleted_at: "2020-01-02 00:00:00.000" }];
+    view.rerender(pane(undefined, false));
+    expect(fixture.closeThread).not.toHaveBeenCalled();
+
+    // 確定済みの移動先 A を表示する。同じ復帰コミットの B の削除処理で
+    // closeThread を重ねて A を消さない。
+    view.rerender(pane(undefined, true));
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("new-root"));
+    expect(fixture.openThread).toHaveBeenCalledTimes(1);
+    expect(fixture.closeThread).not.toHaveBeenCalled();
+  });
+
+  it("drops a pending redirect whose source thread was replaced while hidden", async () => {
+    const view = render(pane(undefined, false));
+    act(() => {
+      window.dispatchEvent(
+        new CustomEvent(THREAD_REPLY_REDIRECTED, {
+          detail: { from: fixture.root.id, to: "new-root" },
+        }),
+      );
+    });
+    expect(fixture.openThread).not.toHaveBeenCalled();
+
+    // 非表示の間に、利用者が別のスレッド B を開いていた。古い A 向けのイベントは適用しない。
+    fixture.root.id = "thread-b";
+    fixture.rootRows = [{ ...fixture.root, id: "thread-b", content: "Thread B" }];
+    view.rerender(pane(undefined, false));
+    view.rerender(pane(undefined, true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fixture.openThread).not.toHaveBeenCalled();
+    expect(fixture.closeThread).not.toHaveBeenCalled();
+  });
+
   it("closes the reaction picker of a reply and does not write once its root is deleted", async () => {
     const reply = {
       ...fixture.root,

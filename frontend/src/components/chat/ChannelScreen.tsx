@@ -152,6 +152,9 @@ export function ChannelScreen({
   const setTab = useCallback((next: "messages" | "notes") => setTabState(next), []);
   // ノートの破棄を承認してメッセージへ戻った後、対象への再スクロールを一度だけ送る。
   const pendingRevealJump = useRef<string | null>(null);
+  // 受理済みの移動先を、非表示から戻る最初のコミットで MessageList へ渡す。
+  // 拒否・保存中の要求では更新しない。
+  const [revealJumpMessageId, setRevealJumpMessageId] = useState<string | undefined>(undefined);
   const pendingRevealFocus = useRef<HTMLElement | null>(null);
   const messagesTabRef = useRef<HTMLButtonElement | null>(null);
   const notesPanelRef = useRef<HTMLDivElement | null>(null);
@@ -182,13 +185,16 @@ export function ChannelScreen({
         focused instanceof HTMLElement && notesPanelRef.current?.contains(focused) ? focused : null;
       if (!showMessages()) return;
       pendingRevealFocus.current = focusSource;
-      pendingRevealJump.current = request.search.message ?? null;
+      const messageId = request.search.message ?? null;
+      pendingRevealJump.current = messageId;
+      setRevealJumpMessageId(messageId ?? undefined);
     });
   }, [channelId, router, showMessages, tab]);
   useEffect(() => {
     if (tab !== "messages") return;
     const messageId = pendingRevealJump.current;
     pendingRevealJump.current = null;
+    setRevealJumpMessageId(undefined);
     // 非表示中の要求は購読側が消費しない。タブ切り替えが反映された後のここで送る。
     if (messageId) requestMessageJump(messageId);
     const previousFocus = pendingRevealFocus.current;
@@ -330,6 +336,7 @@ export function ChannelScreen({
             <div className="min-h-0 flex-1">
               <MessagePane
                 targetMessageId={targetMessageId}
+                revealJumpMessageId={revealJumpMessageId}
                 key={channelId}
                 channelId={channelId}
                 isMember={access.isMember}

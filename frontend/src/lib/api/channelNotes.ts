@@ -52,11 +52,19 @@ export const NOTE_TITLE_MAX = 200;
 export const NOTE_CONTENT_MAX = 100_000;
 export const RESTORE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
+const NOTE_REQUEST_TIMEOUT_MS = 30_000;
+
 /**
  * 新規作成で、認証待ち・送信・応答本文の読み取りまでを含めて待つ上限。
  * 応答ヘッダーだけ届いて本文が止まっても、保存の待機と共有トークンを解放する。
  */
-export const NOTE_CREATE_TIMEOUT_MS = 30_000;
+export const NOTE_CREATE_TIMEOUT_MS = NOTE_REQUEST_TIMEOUT_MS;
+
+/**
+ * 編集保存で、送信・応答本文の読み取りまでを含めて待つ上限。
+ * PATCH は結果を確認できなくても自動再送しない。
+ */
+export const NOTE_UPDATE_TIMEOUT_MS = NOTE_REQUEST_TIMEOUT_MS;
 
 /**
  * 新規作成の応答が期限までに完了しなかった。サーバーが作成を受け付けた可能性があるため、
@@ -66,6 +74,37 @@ export class NoteCreateTimeoutError extends Error {
   constructor() {
     super("Note creation timed out.");
     this.name = "NoteCreateTimeoutError";
+  }
+}
+
+/**
+ * 編集保存の応答が期限までに完了しなかった。PATCH が適用された可能性があるため、
+ * 確定失敗とは区別し、自動再送せず下書きを残して結果不明として扱う。
+ */
+export class NoteUpdateTimeoutError extends Error {
+  constructor() {
+    super("Note update timed out.");
+    this.name = "NoteUpdateTimeoutError";
+  }
+}
+
+/**
+ * Note の書き込みを、認証待ち・送信・応答本文の読み取りまで含めて期限で区切る。
+ * fetch が signal を無視して本文の読み取りが止まっても、abortable でこの待機だけを
+ * 期限どおり終える。期限後の完了・失敗はここで受け取り、呼び出し側へは伝えない。
+ */
+async function withNoteRequestDeadline<T>(
+  request: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  timeoutError: () => Error,
+): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(timeoutError()), timeoutMs);
+  try {
+    return await abortable(request(controller.signal), controller.signal);
+  } finally {
+    // 成功・確定失敗・期限切れのすべてでタイマーを残さない。
+    clearTimeout(timer);
   }
 }
 
@@ -267,36 +306,35 @@ export function createChannelNotesApi(client: ApiClient): ChannelNotesApi {
       ).data;
     },
     async create(channelId, input) {
-      // 認証・送信・応答本文の読み取りを一つの期限で区切る。fetch が signal を無視して
-      // 本文の読み取りが止まっても、abortable でこの待機だけを期限どおり終える。
-      // 期限切れは再送せず、呼び出し側が結果不明として一覧を確認する。
-      const controller = new AbortController();
-      const timer = setTimeout(
-        () => controller.abort(new NoteCreateTimeoutError()),
-        NOTE_CREATE_TIMEOUT_MS,
-      );
-      try {
-        return (
-          await abortable(
+      // 認証・送信・応答本文の読み取りを一つの期限で区切る。期限切れは再送せず、
+      // 呼び出し側が結果不明として一覧を確認する。
+      return (
+        await withNoteRequestDeadline(
+          (signal) =>
             client.requestWithTx<ChannelNote>(base(channelId), {
               method: "POST",
               body: input,
-              signal: controller.signal,
+              signal,
             }),
-            controller.signal,
-          )
-        ).data;
-      } finally {
-        // 成功・確定失敗・期限切れのすべてでタイマーを残さない。
-        clearTimeout(timer);
-      }
+          NOTE_CREATE_TIMEOUT_MS,
+          () => new NoteCreateTimeoutError(),
+        )
+      ).data;
     },
     async update(channelId, noteId, input) {
+      // 作成と同じ期限で、送信・応答本文の読み取りを区切る。期限切れは再送せず、
+      // 呼び出し側が下書きを残して結果不明を知らせる。
       return (
-        await client.requestWithTx<ChannelNote>(noteUrl(channelId, noteId), {
-          method: "PATCH",
-          body: input,
-        })
+        await withNoteRequestDeadline(
+          (signal) =>
+            client.requestWithTx<ChannelNote>(noteUrl(channelId, noteId), {
+              method: "PATCH",
+              body: input,
+              signal,
+            }),
+          NOTE_UPDATE_TIMEOUT_MS,
+          () => new NoteUpdateTimeoutError(),
+        )
       ).data;
     },
     async remove(channelId, noteId, version) {

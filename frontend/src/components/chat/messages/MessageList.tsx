@@ -89,6 +89,11 @@ type DeferredScroll =
 
 interface MessageListProps {
   targetMessageId?: string;
+  /**
+   * ノート表示中に受理された、同じ対象メッセージへの再表示。最初の復帰コミットで
+   * 末尾追従より優先し、非表示中の新着を通知できるようにする。拒否・保存中は渡さない。
+   */
+  revealJumpMessageId?: string;
   channelId?: string;
   messages: FeedMessage[];
   isLoading: boolean;
@@ -177,6 +182,7 @@ function MessageState({
 interface MessageScrollViewportProps {
   channelId?: string;
   targetMessageId?: string;
+  revealJumpMessageId?: string;
   messages: FeedMessage[];
   items: MessageItem[];
   isActive: boolean;
@@ -218,6 +224,7 @@ interface MessageScrollViewportProps {
  */
 export function MessageList({
   targetMessageId,
+  revealJumpMessageId,
   channelId,
   messages,
   isLoading,
@@ -395,6 +402,7 @@ export function MessageList({
           key={channelId ?? ""}
           channelId={channelId}
           targetMessageId={targetMessageId}
+          revealJumpMessageId={revealJumpMessageId}
           messages={messages}
           items={items}
           isActive={isActive}
@@ -444,6 +452,7 @@ export function MessageList({
 function MessageScrollViewport({
   channelId,
   targetMessageId,
+  revealJumpMessageId,
   messages,
   items,
   isActive,
@@ -1310,9 +1319,14 @@ function MessageScrollViewport({
     const hasTargetInItems = Boolean(
       targetMessageId && items.some((item) => item.message.id === targetMessageId),
     );
+    // ノート表示中の同じリンクの受理は、復帰コミットの時点でまだ requestMessageJump が
+    // 届いていない。このコミットで末尾追従へ O を消費させず、リンク先への移動を待つ。
+    const revealJumpPending =
+      !!revealJumpMessageId && revealJumpMessageId === targetMessageId && hasTargetInItems;
     const hidden = !isActive || element.clientHeight === 0;
     const targetJumpPending =
-      hasTargetInItems && (change === "replace" || scrolledTarget.current !== targetMessageId);
+      hasTargetInItems &&
+      (change === "replace" || scrolledTarget.current !== targetMessageId || revealJumpPending);
     // 未読移動を予約済みなら、履歴と新着が同時に届いてもスクロール位置を上書きしない。
     const unreadJumpPending = pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null;
     // リンク先に移動する間は、行高補正による末尾追従も止める。
@@ -1706,6 +1720,7 @@ function MessageScrollViewport({
     t,
     firstUnreadId,
     targetMessageId,
+    revealJumpMessageId,
     virtualizer,
     startAnchorRestore,
     onLiveAnnouncementChange,

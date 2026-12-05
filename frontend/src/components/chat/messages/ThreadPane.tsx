@@ -47,6 +47,8 @@ type ReplyListProps = {
   calendar: ReturnType<typeof useLocalCalendar>;
   /** ノートなど別の表示中は false。非表示中は可視寸法に依存するスクロールを書かない。 */
   active: boolean;
+  /** 対象の返信への移動が完了した。非表示前のアンカーより対象を優先する。 */
+  targetJumpDone: boolean;
   onPositionRestored: (scroll: HTMLElement) => void;
   firstReplyId: string;
   lastReplyId: string;
@@ -69,6 +71,11 @@ class ThreadReplyList extends Component<ReplyListProps> {
   }
 
   getSnapshotBeforeUpdate(previous: ReplyListProps): ReplyAnchor | null {
+    if (!previous.targetJumpDone && this.props.targetJumpDone) {
+      // 対象への位置合わせが完了した。この時点で読み上げ位置のアンカーは消費し、
+      // 高さ回復などの後続更新で対象の位置を上書きしない。
+      this.hiddenAnchor = null;
+    }
     if (previous.active && !this.props.active) {
       // display:none に切り替わる直前の可視寸法で記録する。末尾付近にいた場合は、
       // 復帰時の末尾追従をアンカー復元で打ち消さないよう記録しない。
@@ -140,6 +147,11 @@ class ThreadReplyList extends Component<ReplyListProps> {
     // 非表示から戻った時点で高さが0だった場合も、保存したアンカーは捨てない。
     // 可視寸法が戻った後の更新（親の ResizeObserver）で一度だけ適用する。
     if (!this.hiddenAnchor || scroll.clientHeight === 0) return;
+    if (this.props.targetJumpDone) {
+      // 対象への移動が完了している。古いアンカーを適用しない。
+      this.hiddenAnchor = null;
+      return;
+    }
     const hiddenAnchor = this.hiddenAnchor;
     this.hiddenAnchor = null;
     if (this.applyAnchors(scroll, hiddenAnchor)) this.props.onPositionRestored(scroll);
@@ -403,6 +415,7 @@ export function ThreadPane({
   // 表示中の対象の返信へのリンクをもう一度押したとき。URL が変わらないので、スクロール済みの印を消して、
   // 下の効果をもう一度走らせる。対象の行へスクロールしたときには、強調（点滅 → 点灯 → フェードアウト）を再生する。
   const jumpRequest = useMessageJumpRequest(targetMessageId, scrolledTarget, isActive);
+  const targetJumpDone = hasTargetInReplies && scrolledTarget.current === targetMessageId;
   const { play: playTargetFlash, runFor: targetFlashRun } = useMessageTargetFlash();
   const prevRootIdRef = useRef(root.id);
   // 件数が上限のままでも、新着で末尾の返信が変わったら、最下部にいるときは追従する。
@@ -419,16 +432,23 @@ export function ThreadPane({
 
   useLayoutEffect(() => {
     const element = scrollRef.current;
-    if (
-      !isActive ||
-      !element ||
-      element.clientHeight <= 0 ||
-      !atBottomRef.current ||
-      (hasTargetInReplies && scrolledTarget.current !== targetMessageId)
-    ) {
-      return;
+    if (!isActive || !element) return;
+    const targetPending = hasTargetInReplies && scrolledTarget.current !== targetMessageId;
+    if (!atBottomRef.current || targetPending) return;
+    const follow = () => {
+      const current = scrollRef.current;
+      if (!current || current.clientHeight <= 0) return;
+      if (!atBottomRef.current) return;
+      if (hasTargetInReplies && scrolledTarget.current !== targetMessageId) return;
+      current.scrollTop = current.scrollHeight;
+    };
+    if (element.clientHeight <= 0) {
+      // 表示に戻った時点で高さ0でも、Observer が高さ0を通知しないまま元の寸法へ
+      // 戻ることがある。次の1フレームだけ再確認し、0のままなら Observer に任せる。
+      const frame = requestAnimationFrame(follow);
+      return () => cancelAnimationFrame(frame);
     }
-    element.scrollTop = element.scrollHeight;
+    follow();
   }, [isActive, lastReplyId, root.id, hasTargetInReplies, targetMessageId, viewportEpoch]);
 
   useLayoutEffect(() => {
@@ -698,6 +718,7 @@ export function ThreadPane({
             key={root.id}
             calendar={calendar}
             active={isActive}
+            targetJumpDone={targetJumpDone}
             onPositionRestored={(element) => {
               // 復元による scroll イベントで、停止中の末尾追従を再開しない。
               restoredScrollTop.current = element.scrollTop;

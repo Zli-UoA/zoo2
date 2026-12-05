@@ -1318,3 +1318,227 @@ it("follows the thread tail when only the viewport height recovers", async () =>
     view.unmount();
   }
 });
+
+/**
+ * ResizeObserver の通知を手動で送れるようにする。実 DOM の寸法だけを変え、
+ * 「高さ0を観測しないまま元の寸法へ戻る」タイミングを決定的に再現する。
+ */
+function installControlledResizeObserver() {
+  const observers: ControlledResizeObserver[] = [];
+  class ControlledResizeObserver implements ResizeObserver {
+    readonly targets = new Set<Element>();
+    constructor(private readonly callback: ResizeObserverCallback) {
+      observers.push(this);
+    }
+    observe(target: Element) {
+      this.targets.add(target);
+    }
+    unobserve(target: Element) {
+      this.targets.delete(target);
+    }
+    disconnect() {
+      this.targets.clear();
+    }
+    deliver() {
+      const entries = [...this.targets].map(
+        (target) =>
+          ({
+            target,
+            contentRect: target.getBoundingClientRect(),
+          }) as unknown as ResizeObserverEntry,
+      );
+      this.callback(entries, this);
+    }
+  }
+  vi.stubGlobal("ResizeObserver", ControlledResizeObserver);
+  return {
+    observers,
+    restore() {
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+it.each(["one-frame retry", "observer recovery"] as const)(
+  "follows the thread tail when the height returns before ResizeObserver reports zero (%s)",
+  async (recovery) => {
+    const controlled = installControlledResizeObserver();
+    const replies = Array.from({ length: 20 }, (_, index) =>
+      message({ id: `tail-early-${index}`, parent_id: "root-1", content: `Reply ${index}\nline` }),
+    );
+    const late = message({ id: "tail-early-late", parent_id: "root-1", content: "Late reply" });
+    let viewport: HTMLDivElement | null = null;
+    const list = (isActive: boolean, rows: FeedMessage[]) => (
+      <LocaleProvider>
+        <div
+          ref={(element) => {
+            viewport = element;
+          }}
+          style={{ display: "flex", flexDirection: "column", height: 180, width: 360 }}
+        >
+          <ThreadPane {...paneProps({ replies: rows, isActive })} />
+        </div>
+      </LocaleProvider>
+    );
+    const view = render(list(true, replies));
+    const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+    scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+    const distance = () => scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+    try {
+      await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+      scroll.scrollTop = scroll.scrollHeight;
+      fireEvent.scroll(scroll);
+      await nextFrame();
+      expect(distance()).toBeLessThanOrEqual(1);
+
+      view.rerender(list(false, replies));
+      viewport!.style.display = "none";
+      await nextFrame();
+      expect(scroll.clientHeight).toBe(0);
+      view.rerender(list(false, [...replies, late]));
+      await nextFrame();
+
+      // 表示に戻った時点ではまだ高さ0。このコミットで高さの再確認を予約する。
+      view.rerender(list(true, [...replies, late]));
+      expect(scroll.clientHeight).toBe(0);
+      const observer = controlled.observers.find((candidate) => candidate.targets.has(scroll));
+      expect(observer).toBeDefined();
+
+      if (recovery === "observer recovery") {
+        // 高さ0を観測させ、そのあと可視寸法の回復を Observer が通知する従来経路。
+        observer!.deliver();
+        await nextFrame();
+        expect(scroll.clientHeight).toBe(0);
+        viewport!.style.display = "flex";
+        observer!.deliver();
+      } else {
+        // Observer が高さ0を通知する前に元の寸法へ戻る。次のフレームで再確認する。
+        viewport!.style.display = "flex";
+      }
+
+      await waitFor(() => expect(distance()).toBeLessThanOrEqual(1));
+      const last = scroll.querySelector<HTMLElement>('[data-message-id="tail-early-late"]')!;
+      expect(last.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        scroll.getBoundingClientRect().bottom + 1,
+      );
+    } finally {
+      controlled.restore();
+      view.unmount();
+    }
+  },
+);
+
+it.each([
+  { scenario: "without a link", target: undefined },
+  { scenario: "with a missing target", target: "missing-reply" },
+  { scenario: "with a completed target", target: "late-reply" },
+] as const)(
+  "consumes the zero-height reading anchor only when the target jump completed ($scenario)",
+  async ({ target }) => {
+    const controlled = installControlledResizeObserver();
+    const replies = Array.from({ length: 30 }, (_, index) =>
+      message({
+        id: `anchor-target-${index}`,
+        parent_id: "root-1",
+        content: `Reply ${index}\nline`,
+      }),
+    );
+    const older = Array.from({ length: 2 }, (_, index) =>
+      message({
+        id: `anchor-target-older-${index}`,
+        parent_id: "root-1",
+        content: `Older ${index}`,
+      }),
+    );
+    const late = message({ id: "late-reply", parent_id: "root-1", content: "Late reply" });
+    let viewport: HTMLDivElement | null = null;
+    const list = (isActive: boolean, rows: FeedMessage[]) => (
+      <LocaleProvider>
+        <div
+          ref={(element) => {
+            viewport = element;
+          }}
+          style={{ display: "flex", flexDirection: "column", height: 180, width: 360 }}
+        >
+          <ThreadPane {...paneProps({ replies: rows, isActive, targetMessageId: target })} />
+        </div>
+      </LocaleProvider>
+    );
+    const view = render(list(true, replies));
+    const scroll = view.container.querySelector<HTMLElement>("[data-scroll-restoration-id]")!;
+    scroll.style.cssText = "height: 180px; flex: none; overflow-anchor: none";
+    const offsetOf = (id: string) =>
+      scroll.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!.getBoundingClientRect().top -
+      scroll.getBoundingClientRect().top;
+    try {
+      await waitFor(() => expect(scroll.clientHeight).toBeGreaterThan(0));
+      scroll.scrollTop += offsetOf("anchor-target-10") - 8;
+      fireEvent.scroll(scroll);
+      await waitFor(() =>
+        expect(Math.abs(offsetOf("anchor-target-10") - 8)).toBeLessThanOrEqual(1),
+      );
+      const anchorOffset = offsetOf("anchor-target-10");
+
+      // 非表示の直前にアンカーを記録し、高さ0のまま表示へ戻る。
+      view.rerender(list(false, replies));
+      viewport!.style.display = "none";
+      await act(async () => {
+        await nextFrame();
+      });
+      expect(scroll.clientHeight).toBe(0);
+      // 非表示中に対象が届く。表示復帰時はまだ高さ0なので位置合わせは保留される。
+      const withTarget = [...replies, late];
+      view.rerender(list(false, withTarget));
+      await act(async () => {
+        await nextFrame();
+      });
+      const observer = controlled.observers.find((candidate) => candidate.targets.has(scroll));
+      expect(observer).toBeDefined();
+      // Observer に高さ0を観測させる。可視寸法の回復は対象の移動より後に通知する。
+      act(() => observer!.deliver());
+      view.rerender(list(true, withTarget));
+      await act(async () => {
+        await nextFrame();
+      });
+      expect(scroll.clientHeight).toBe(0);
+
+      // 高さの回復と、古い履歴の先頭追加を同じ描画で反映する。対象はすでに届いている。
+      viewport!.style.display = "flex";
+      view.rerender(list(true, [...older, ...withTarget]));
+      // 対象の追従フレームより先に、高さの回復を Observer が通知する。
+      // この更新が追従フレームを取り消しても、完了した対象を古いアンカーで上書きしない。
+      act(() => observer!.deliver());
+      await waitFor(() => {
+        if (target === "late-reply") {
+          const targetRow = scroll.querySelector<HTMLElement>('[data-message-id="late-reply"]');
+          expect(targetRow?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+          const bounds = targetRow!.getBoundingClientRect();
+          const currentViewport = scroll.getBoundingClientRect();
+          expect(bounds.top).toBeGreaterThanOrEqual(currentViewport.top - 1);
+          expect(bounds.bottom).toBeLessThanOrEqual(currentViewport.bottom + 1);
+        } else {
+          // リンク先がない・一覧にない場合は、非表示前の読書位置を復元する。
+          expect(Math.abs(offsetOf("anchor-target-10") - anchorOffset)).toBeLessThanOrEqual(2);
+        }
+      });
+      // 計測補正が入っても、完了した対象を古いアンカーで上書きしない。
+      await act(async () => {
+        await nextFrame();
+        await nextFrame();
+      });
+      if (target === "late-reply") {
+        const targetRow = scroll.querySelector<HTMLElement>('[data-message-id="late-reply"]');
+        expect(targetRow?.querySelector("[data-message-target-highlight]")).toBeTruthy();
+        const bounds = targetRow!.getBoundingClientRect();
+        const currentViewport = scroll.getBoundingClientRect();
+        expect(bounds.top).toBeGreaterThanOrEqual(currentViewport.top - 1);
+        expect(bounds.bottom).toBeLessThanOrEqual(currentViewport.bottom + 1);
+      } else {
+        expect(Math.abs(offsetOf("anchor-target-10") - anchorOffset)).toBeLessThanOrEqual(2);
+      }
+    } finally {
+      controlled.restore();
+      view.unmount();
+    }
+  },
+);

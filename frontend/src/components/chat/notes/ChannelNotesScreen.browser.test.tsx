@@ -6,11 +6,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { http, HttpResponse } from "msw";
 import { page } from "vite-plus/test/browser/context";
 
-import type {
-  ChannelNote,
-  ChannelNoteSummary,
-  DeletedChannelNote,
-  DeletedChannelNoteSummary,
+import {
+  NoteUpdateTimeoutError,
+  type ChannelNote,
+  type ChannelNoteSummary,
+  type DeletedChannelNote,
+  type DeletedChannelNoteSummary,
 } from "../../../lib/api/channelNotes";
 import { DEFAULT_CONFIG } from "../../../lib/config";
 import { resetNotesCreateBlockedForTests } from "../../../lib/notesCreateGuard";
@@ -52,6 +53,8 @@ vi.mock("./activeNotePages", async (importOriginal) => {
  */
 const notesApiControl = vi.hoisted(() => ({
   onGetDeleted: null as (() => void) | null,
+  updateError: null as Error | null,
+  updates: 0,
 }));
 vi.mock("../../../lib/api/channelNotes", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../lib/api/channelNotes")>();
@@ -64,6 +67,15 @@ vi.mock("../../../lib/api/channelNotes", async (importOriginal) => {
         getDeleted: (...args: Parameters<typeof api.getDeleted>) => {
           notesApiControl.onGetDeleted?.();
           return api.getDeleted(...args);
+        },
+        update: (...args: Parameters<typeof api.update>) => {
+          notesApiControl.updates += 1;
+          const error = notesApiControl.updateError;
+          if (error) {
+            notesApiControl.updateError = null;
+            return Promise.reject(error);
+          }
+          return api.update(...args);
         },
       };
     },
@@ -314,6 +326,8 @@ function MembershipCommitProbe({
 beforeEach(async () => {
   resetNotesCreateBlockedForTests();
   notesApiControl.onGetDeleted = null;
+  notesApiControl.updateError = null;
+  notesApiControl.updates = 0;
   authGate.enabled = false;
   authGate.started = 0;
   authGate.released = false;
@@ -331,6 +345,8 @@ beforeEach(async () => {
 afterEach(() => {
   activePagesControl.afterFetchAll = null;
   notesApiControl.onGetDeleted = null;
+  notesApiControl.updateError = null;
+  notesApiControl.updates = 0;
   releaseAuthGate();
   authGate.enabled = false;
   vi.restoreAllMocks();
@@ -3077,6 +3093,122 @@ it("resends a deleted edit as a new note after an unknown create", async () => {
   await expectSavedBody("Draft body");
   expect(screen.queryByRole("textbox", { name: "本文" })).toBeNull();
   expect(posts).toBe(2);
+});
+
+it("shows only resend after saving a deleted edit as new has an unknown outcome", async () => {
+  const listRequests: string[] = [];
+  let posts = 0;
+  let patches = 0;
+  const firstPage = Array.from({ length: 50 }, (_, index) => summary(index));
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", ({ request }) => {
+      const after = new URL(request.url).searchParams.get("after");
+      listRequests.push(after ?? "");
+      return envelope(after ? [summary(50, { order_token: "token-b" })] : firstPage);
+    }),
+    http.get("*/api/channels/:channelId/notes/:noteId", () =>
+      envelope(noteBody("note-0", "Base body", { title: "Note 0" })),
+    ),
+    http.patch("*/api/channels/:channelId/notes/:noteId", async ({ request }) => {
+      patches += 1;
+      await request.json();
+      return new HttpResponse(null, { status: 404 });
+    }),
+    http.get("*/api/channels/:channelId/notes/deleted/:noteId", () =>
+      envelope(deletedBody("note-0", "Base body")),
+    ),
+    http.post("*/api/channels/:channelId/notes", async ({ request }) => {
+      posts += 1;
+      const body = (await request.json()) as { title: string; content: string };
+      if (posts === 1) return new HttpResponse(null, { status: 503 });
+      return envelope(noteBody("created", body.content, { title: body.title }));
+    }),
+  );
+
+  renderNotes();
+  await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
+  expect(await screen.findByText("Base body")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "編集" }));
+  const textarea = screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement;
+  await userEvent.clear(textarea);
+  await userEvent.type(textarea, "Draft body");
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  expect(
+    await screen.findByText("編集中のノートは削除されました。新規ノートとして保存できます。"),
+  ).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "新規ノートとして保存" }));
+
+  expect(
+    await screen.findByText(
+      "作成結果を確認できませんでした。自動では再送しません。一覧を再取得しました。",
+    ),
+  ).toBeVisible();
+  // 結果不明の確認は先頭 50 件で止めず、新規ノートが入る末尾のページまで読む。
+  expect(listRequests.filter(Boolean)).toEqual(["token-a 49 note-49"]);
+  expect(await screen.findByRole("button", { name: "Note 50" })).toBeVisible();
+
+  // 結果不明になった後は、複製操作ではなく既存の再送操作だけを残す。
+  expect(screen.queryByRole("button", { name: "新規ノートとして保存" })).toBeNull();
+  const resend = screen.getByRole("button", { name: "重複を承知で再送" });
+  await waitFor(() => expect(resend).not.toBeDisabled());
+  expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Draft body");
+  expect(posts).toBe(1);
+  expect(patches).toBe(1);
+
+  await userEvent.click(resend);
+  await expectSavedBody("Draft body");
+  expect(posts).toBe(2);
+});
+
+it("keeps the draft and does not retry a PATCH whose result timed out", async () => {
+  const patches: Array<{ title: string; content: string; version: number }> = [];
+  mockServer.use(
+    http.get("*/api/channels/:channelId/notes", () => envelope([summary(0)])),
+    http.get("*/api/channels/:channelId/notes/:noteId", () =>
+      envelope(noteBody("note-0", "Base body", { title: "Note 0" })),
+    ),
+    http.patch("*/api/channels/:channelId/notes/:noteId", async ({ request }) => {
+      const body = (await request.json()) as {
+        title: string;
+        content: string;
+        version: number;
+      };
+      patches.push(body);
+      return envelope(noteBody("note-0", body.content, { title: body.title, version: 2 }));
+    }),
+  );
+  notesApiControl.updateError = new NoteUpdateTimeoutError();
+
+  renderNotes();
+  await userEvent.click(await screen.findByRole("button", { name: "Note 0" }));
+  expect(await screen.findByText("Base body")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "編集" }));
+  const textarea = screen.getByRole("textbox", { name: "本文" }) as HTMLTextAreaElement;
+  await userEvent.clear(textarea);
+  await userEvent.type(textarea, "Draft body");
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+
+  expect(
+    await screen.findByText(
+      "保存結果を確認できませんでした。自動では再送していません。下書きは残っています。",
+    ),
+  ).toBeVisible();
+  expect(screen.getByRole("textbox", { name: "本文" })).toHaveValue("Draft body");
+  expect(screen.getByRole("button", { name: "保存" })).not.toBeDisabled();
+  expect(notesApiControl.updates).toBe(1);
+  expect(patches).toEqual([]);
+
+  // 時間が経っても自動では PATCH を送らない。
+  await flushUpdates();
+  expect(notesApiControl.updates).toBe(1);
+  expect(patches).toEqual([]);
+
+  // 保存ロックは解除され、利用者の明示操作では同じ版のまま再保存できる。
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+  await expectSavedBody("Draft body");
+  expect(notesApiControl.updates).toBe(2);
+  expect(patches).toEqual([{ title: "Note 0", content: "Draft body", version: 1 }]);
 });
 
 it("keeps resending a deleted edit as a create POST even after leaving and rejoining", async () => {

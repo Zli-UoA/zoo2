@@ -130,6 +130,7 @@ export function MessagePane({
   membershipEpoch,
   channelName,
   targetMessageId,
+  revealJumpMessageId,
   isActive = true,
 }: {
   channelId: string;
@@ -147,6 +148,8 @@ export function MessagePane({
   /** チャンネル名（`edm:` の暗号化 DM を、`encrypted` の値にかかわらず暗号化として扱うため）。 */
   channelName?: string;
   targetMessageId?: string;
+  /** ノート表示中に受理された同じメッセージへの移動。最初の復帰コミットで一覧へ渡す。 */
+  revealJumpMessageId?: string;
 }) {
   const { t } = useTranslation();
   const { messages, channelUsers, config } = useCollections();
@@ -256,6 +259,9 @@ export function MessagePane({
   // 非表示中に届いた一過性のスレッド正規化イベント。表示に戻るまで失わず、対象が
   // 変わっていたら適用しない。
   const pendingThreadRedirect = useRef<ThreadReplyRedirect | null>(null);
+  // 保留中の移動を適用した移動元。同じ復帰コミットの「親が削除された」処理が
+  // closeThread を重ねて、確定済みの移動先を消さないようにする。
+  const appliedPendingRedirectFrom = useRef<string | null>(null);
   const threadMembership = useThreadMembership(currentUserId, threadRootId);
   const canonicalThreadRootId = threadMembership.data?.id;
   const retryMembership = threadMembership.retry;
@@ -325,17 +331,16 @@ export function MessagePane({
     ) {
       return;
     }
-    if (threadRootRow.deleted_at) {
-      pendingThreadRedirect.current = null;
-      return;
-    }
     const canonical = threadMembership.data?.id;
     if (canonical && canonical !== threadRootId) {
       // root の正規化を優先し、古い root 向けのイベントは捨てる。
       pendingThreadRedirect.current = null;
       return;
     }
+    // 移動元の親が論理削除されても、確定済みの移動先は表示する。表示中の
+    // THREAD_REPLY_REDIRECTED と同じく、削除だけでは移動を取り消さない。
     pendingThreadRedirect.current = null;
+    appliedPendingRedirectFrom.current = threadRootId;
     openThread(pending.to);
   }, [
     isActive,
@@ -347,6 +352,15 @@ export function MessagePane({
     threadMembership.data?.id,
     openThread,
   ]);
+  // 移動先のスレッドへ切り替わったら、同じ復帰コミット用の印を消す。
+  useEffect(() => {
+    if (
+      appliedPendingRedirectFrom.current !== null &&
+      appliedPendingRedirectFrom.current !== threadRootId
+    ) {
+      appliedPendingRedirectFrom.current = null;
+    }
+  }, [threadRootId]);
   useEffect(() => {
     if (
       legacyThreadTarget &&
@@ -652,6 +666,8 @@ export function MessagePane({
     if (replyTargetNeedsOpen && replyTargetParentId !== threadRootId) return;
     // 検索・リンクの対象（返信）を取り終えるまでは決めない。先に閉じると対象の指定も消え、開き直せない。
     if (resolvedTargetId && targetQuery.isLoading) return;
+    // この復帰コミットで確定済みの移動先を開いた。移動元の削除処理で閉じない。
+    if (appliedPendingRedirectFrom.current === threadRootId) return;
     closeThread();
     if (threadRootRow?.deleted_at) {
       toast.info(t("threads.rootDeleted"), { id: "thread-root-deleted" });
@@ -1252,6 +1268,7 @@ export function MessagePane({
 
             <MessageList
               targetMessageId={targetMessageId}
+              revealJumpMessageId={revealJumpMessageId}
               key={`${channelId}:${currentUserId}`}
               channelId={channelId}
               messages={feed}

@@ -48,9 +48,10 @@ const state = vi.hoisted(() => ({
   notesRenders: [] as string[],
   messagePaneMounts: 0,
   messagePaneUnmounts: 0,
+  messagePaneRevealRenders: [] as { isActive: boolean; reveal: string | null }[],
   jumps: [] as string[],
   linkReveal: null as
-    | ((request: { channelId: string; search?: { message?: string } }) => void)
+    | ((request: { channelId: string; search?: { message?: string; thread?: string } }) => void)
     | null,
 }));
 
@@ -82,14 +83,29 @@ vi.mock("./messages/messageLink", () => ({
   sameChannelLinkTarget: () => true,
   requestMessageJump: (messageId: string) => state.jumps.push(messageId),
   subscribeChannelLinkReveal: (
-    listener: (request: { channelId: string; search?: { message?: string } }) => void,
+    listener: (request: {
+      channelId: string;
+      search?: { message?: string; thread?: string };
+    }) => void,
   ) => {
     state.linkReveal = listener;
     return () => {};
   },
 }));
 vi.mock("./messages/MessagePane", () => ({
-  MessagePane: ({ channelId, isActive }: { channelId: string; isActive?: boolean }) => {
+  MessagePane: ({
+    channelId,
+    isActive,
+    revealJumpMessageId,
+  }: {
+    channelId: string;
+    isActive?: boolean;
+    revealJumpMessageId?: string;
+  }) => {
+    state.messagePaneRevealRenders.push({
+      isActive: isActive ?? false,
+      reveal: revealJumpMessageId ?? null,
+    });
     useEffect(() => {
       state.messagePaneMounts += 1;
       return () => {
@@ -158,6 +174,7 @@ beforeEach(() => {
   state.notesRenders = [];
   state.messagePaneMounts = 0;
   state.messagePaneUnmounts = 0;
+  state.messagePaneRevealRenders = [];
   state.jumps = [];
   state.linkReveal = null;
 });
@@ -461,15 +478,72 @@ it("does not request a message jump when notes are still saving", async () => {
   const notes = screen.getByRole("tab", { name: "notes.title" });
   await userEvent.click(notes);
   await userEvent.click(screen.getByRole("button", { name: "mark-notes-busy" }));
+  state.messagePaneRevealRenders = [];
 
   act(() => state.linkReveal?.({ channelId: "cached", search: { message: "target" } }));
   expect(notes.getAttribute("aria-selected")).toBe("true");
   expect(state.jumps).toEqual([]);
+  expect(state.messagePaneRevealRenders.every((render) => render.reveal === null)).toBe(true);
 
   await userEvent.click(screen.getByRole("button", { name: "mark-notes-idle" }));
   act(() => state.linkReveal?.({ channelId: "cached", search: { message: "target" } }));
   expect(messages.getAttribute("aria-selected")).toBe("true");
   expect(state.jumps).toEqual(["target"]);
+});
+
+it("delivers an accepted same-message reveal to the message pane in the first messages commit", async () => {
+  state.query.isInitialSyncLoading = false;
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(<ChannelScreen channelId="cached" />);
+
+  await userEvent.click(screen.getByRole("tab", { name: "notes.title" }));
+  await userEvent.click(screen.getByRole("button", { name: "mark-notes-dirty" }));
+  state.messagePaneRevealRenders = [];
+
+  act(() => state.linkReveal?.({ channelId: "cached", search: { message: "target" } }));
+  expect(screen.getByRole("tab", { name: "notes.messagesTab" }).getAttribute("aria-selected")).toBe(
+    "true",
+  );
+  expect(state.jumps).toEqual(["target"]);
+  // 表示に戻る最初のコミットで、受理済みの飛び先を MessageList へ渡す。
+  expect(state.messagePaneRevealRenders.find((render) => render.isActive)).toEqual({
+    isActive: true,
+    reveal: "target",
+  });
+  // 再スクロール要求を送った後は、次の通常の復帰に持ち越さない。
+  expect(state.messagePaneRevealRenders.at(-1)).toEqual({ isActive: true, reveal: null });
+});
+
+it("does not deliver a jump intent when the draft discard is refused", async () => {
+  state.query.isInitialSyncLoading = false;
+  vi.spyOn(window, "confirm").mockReturnValue(false);
+  render(<ChannelScreen channelId="cached" />);
+
+  const notes = screen.getByRole("tab", { name: "notes.title" });
+  await userEvent.click(notes);
+  await userEvent.click(screen.getByRole("button", { name: "mark-notes-dirty" }));
+  state.messagePaneRevealRenders = [];
+
+  act(() => state.linkReveal?.({ channelId: "cached", search: { message: "target" } }));
+  expect(notes.getAttribute("aria-selected")).toBe("true");
+  expect(state.jumps).toEqual([]);
+  expect(state.messagePaneRevealRenders.every((render) => render.reveal === null)).toBe(true);
+});
+
+it("reveals channel-only and thread-only links without delivering a message jump", async () => {
+  state.query.isInitialSyncLoading = false;
+  render(<ChannelScreen channelId="cached" />);
+  const notes = screen.getByRole("tab", { name: "notes.title" });
+  const messages = screen.getByRole("tab", { name: "notes.messagesTab" });
+
+  for (const search of [{}, { thread: "thread-root" }]) {
+    await userEvent.click(notes);
+    state.messagePaneRevealRenders = [];
+    act(() => state.linkReveal?.({ channelId: "cached", search }));
+    expect(messages.getAttribute("aria-selected")).toBe("true");
+    expect(state.jumps).toEqual([]);
+    expect(state.messagePaneRevealRenders.every((render) => render.reveal === null)).toBe(true);
+  }
 });
 
 it("moves to messages when a new target message arrives on the notes tab", async () => {
