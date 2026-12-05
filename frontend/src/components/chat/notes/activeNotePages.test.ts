@@ -24,18 +24,23 @@ it("deduplicates rows and continues from each page cursor", async () => {
 });
 
 it("restarts from the first page for at most two cursor conflicts", async () => {
+  const restartedPage = page.map((note, index) => ({
+    ...note,
+    id: `restarted-${index}`,
+    order_token: "token-b",
+  }));
   const fetchPage = vi
     .fn()
     .mockResolvedValueOnce(page)
     .mockRejectedValueOnce({ status: 409 })
-    .mockResolvedValueOnce(page)
+    .mockResolvedValueOnce(restartedPage)
     .mockResolvedValueOnce([]);
-  expect(await fetchAllActiveNotePages(fetchPage, () => {})).toHaveLength(50);
+  expect(await fetchAllActiveNotePages(fetchPage, () => {})).toEqual(restartedPage);
   expect(fetchPage.mock.calls).toEqual([
     [undefined],
     ["token-a 49 note-49"],
     [undefined],
-    ["token-a 49 note-49"],
+    ["token-b 49 restarted-49"],
   ]);
   const failing = vi.fn().mockRejectedValue({ status: 409 });
   await expect(fetchAllActiveNotePages(failing, () => {})).rejects.toEqual({ status: 409 });

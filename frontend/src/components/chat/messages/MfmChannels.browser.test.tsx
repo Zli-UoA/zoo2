@@ -72,11 +72,15 @@ it.each([
       // テスト中の既定の再読み込みを止める。記録は呼び出し側の preventDefault の後。
       event.preventDefault();
     };
-    document.addEventListener("click", observe);
+    const eventType = _name === "middle" ? "auxclick" : "click";
+    document.addEventListener(eventType, observe);
     try {
-      fireEvent.click(link, { button: 0, ...init });
+      fireEvent(
+        link,
+        new MouseEvent(eventType, { bubbles: true, cancelable: true, button: 0, ...init }),
+      );
     } finally {
-      document.removeEventListener("click", observe);
+      document.removeEventListener(eventType, observe);
     }
     // 修飾キー・中クリックは現在と同じ URL でも再表示の合図を送らず、既定動作を残す。
     expect(reveals).toEqual([]);

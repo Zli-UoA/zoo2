@@ -7,6 +7,7 @@ import { LOCALE_STORAGE_KEY } from "../../../lib/i18n/locale";
 import { ApiError } from "../../../lib/api/client";
 import { THREAD_REPLY_REDIRECTED } from "../../../lib/electric/threads";
 import { MessagePane } from "./MessagePane";
+import { requestMessageJump } from "./messageLink";
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), info: vi.fn(), success: vi.fn() } }));
 
@@ -73,6 +74,8 @@ const fixture = vi.hoisted(() => {
     collectionRows: [] as { id: string; parent_id: string | null; deleted_at: string | null }[],
     /** モックの ReactionPicker が受け取った最新の選択。 */
     pickReaction: null as ((emoji: string) => void) | null,
+    /** `useMessageById` に渡された要求。チャンネル・ID の取り違えを検出する。 */
+    messageByIdCalls: [] as { channelId: string | null; messageId: string | null }[],
   };
 });
 const collection = {
@@ -157,10 +160,15 @@ vi.mock("../../../hooks/useAttachments", async (original) => ({
 }));
 vi.mock("../../../hooks/useThread", async (original) => ({
   ...(await original<typeof import("../../../hooks/useThread")>()),
-  useMessageById: (_channelId: string | null, messageId: string | null) => ({
-    data: messageId ? fixture.targetRows : [],
-    isLoading: false,
-  }),
+  useMessageById: (channelId: string | null, messageId: string | null) => {
+    fixture.messageByIdCalls.push({ channelId, messageId });
+    return {
+      data: messageId
+        ? fixture.targetRows.filter((row) => row.channel_id === channelId && row.id === messageId)
+        : [],
+      isLoading: false,
+    };
+  },
   useThreadRoot: () => ({
     data: fixture.rootRows,
     isLoading: fixture.rootLoading,
@@ -329,6 +337,7 @@ beforeEach(() => {
   fixture.sendEncrypted.mockReset();
   fixture.collectionRows = [];
   fixture.pickReaction = null;
+  fixture.messageByIdCalls = [];
   vi.mocked(toast.error).mockClear();
   vi.mocked(toast.info).mockClear();
   vi.mocked(toast.success).mockClear();
@@ -409,6 +418,10 @@ describe("links and threads whose rows are older than the loaded range", () => {
     fixture.targetRows = [reply];
     rerender(pane("old-reply"));
     await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("old-root"));
+    expect(fixture.messageByIdCalls).toContainEqual({
+      channelId: "general",
+      messageId: "old-reply",
+    });
     expect(fixture.closeThread).not.toHaveBeenCalled();
   });
 
@@ -434,6 +447,65 @@ describe("links and threads whose rows are older than the loaded range", () => {
       await Promise.resolve();
     });
     expect(fixture.openThread).not.toHaveBeenCalled();
+  });
+
+  it("reopens the linked reply's parent after the same message link is selected while another thread is open", async () => {
+    const reply = { ...fixture.root, id: "linked-reply", parent_id: "thread-a" };
+    fixture.root.id = "thread-a";
+    fixture.rootRows = [fixture.root];
+    fixture.targetRows = [reply];
+    const view = render(pane("linked-reply", true));
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("thread-a"));
+    fixture.openThread.mockClear();
+
+    // URL の message=R を残したまま、利用者が別のスレッド B を開く。
+    fixture.root.id = "thread-b";
+    fixture.rootRows = [{ ...fixture.root, id: "thread-b", content: "Thread B" }];
+    view.rerender(pane("linked-reply", true));
+    expect(fixture.openThread).not.toHaveBeenCalled();
+
+    // 同じ message のリンクを通常クリックすると、受理経路が requestMessageJump を送る。
+    act(() => requestMessageJump("linked-reply"));
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("thread-a"));
+    expect(fixture.openThread).toHaveBeenCalledTimes(1);
+
+    // その後の表示復帰だけでは、利用者が開いた B を A に戻さない。
+    view.rerender(pane("linked-reply", false));
+    view.rerender(pane("linked-reply", true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fixture.openThread).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not consume a same-message request delivered while hidden", async () => {
+    const reply = { ...fixture.root, id: "linked-reply", parent_id: "thread-a" };
+    fixture.root.id = "thread-a";
+    fixture.rootRows = [fixture.root];
+    fixture.targetRows = [reply];
+    const view = render(pane("linked-reply", true));
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("thread-a"));
+    fixture.openThread.mockClear();
+
+    fixture.root.id = "thread-b";
+    fixture.rootRows = [{ ...fixture.root, id: "thread-b", content: "Thread B" }];
+    view.rerender(pane("linked-reply", true));
+    expect(fixture.openThread).not.toHaveBeenCalled();
+
+    // ノート表示中に届いた要求は保持も適用もしない。破棄確認の承認後に送り直された
+    // 要求だけを、表示に戻ったあとで一度適用する。
+    view.rerender(pane("linked-reply", false));
+    act(() => requestMessageJump("linked-reply"));
+    expect(fixture.openThread).not.toHaveBeenCalled();
+    view.rerender(pane("linked-reply", true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fixture.openThread).not.toHaveBeenCalled();
+
+    act(() => requestMessageJump("linked-reply"));
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("thread-a"));
+    expect(fixture.openThread).toHaveBeenCalledTimes(1);
   });
 
   it("applies the linked reply again after its request is closed and opened anew", async () => {
@@ -570,6 +642,15 @@ describe("links and threads whose rows are older than the loaded range", () => {
     view.rerender(pane(undefined, true));
     await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("new-root"));
     expect(fixture.openThread).toHaveBeenCalledTimes(1);
+
+    // 同じ旧 root のまま、新しいイベントを送らずにもう一度隠して戻す。
+    // 適用済みの保留要求が消えていなければ、ここで同じ移動を繰り返してしまう。
+    view.rerender(pane(undefined, false));
+    view.rerender(pane(undefined, true));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(fixture.openThread).toHaveBeenCalledTimes(1);
   });
 
   it("closes the reaction picker of a reply and does not write once its root is deleted", async () => {
@@ -676,17 +757,45 @@ describe("links and threads whose rows are older than the loaded range", () => {
     expect(fixture.loadOlder).toHaveBeenCalledTimes(2);
   });
 
-  it("does not announce the reveal limit while hidden", async () => {
+  it("suppresses the reveal limit while hidden after reaching the cap and announces on reveal", async () => {
     fixture.targetRows = [{ ...fixture.root, id: "too-old" }];
     fixture.hasOlder = true;
-    const view = render(pane("too-old", false));
-    // 表示中なら上限に達する回数だけ、より新しいページの更新を届ける。
-    for (let index = 0; index < 201; index += 1) {
-      fixture.feed = [{ ...fixture.root, id: `newer-${index}` }];
-      view.rerender(pane("too-old", false));
+    const view = render(pane("too-old", true));
+    await waitFor(() => expect(fixture.loadOlder).toHaveBeenCalledTimes(1));
+    // 表示中のまま上限まで探索し、最後の取得を完了させない。
+    for (let page = 1; page < 200; page += 1) {
+      fixture.isLoadingOlder = true;
+      view.rerender(pane("too-old", true));
+      fixture.isLoadingOlder = false;
+      fixture.feed = [{ ...fixture.root, id: `newer-${page}` }];
+      view.rerender(pane("too-old", true));
+      expect(fixture.loadOlder).toHaveBeenCalledTimes(page + 1);
     }
+    expect(fixture.loadOlder).toHaveBeenCalledTimes(200);
     expect(toast.info).not.toHaveBeenCalled();
-    expect(fixture.loadOlder).not.toHaveBeenCalled();
+
+    // 最後の取得が完了する前に隠し、非表示中に対象なしで完了させる。
+    fixture.isLoadingOlder = true;
+    view.rerender(pane("too-old", true));
+    view.rerender(pane("too-old", false));
+    fixture.isLoadingOlder = false;
+    fixture.feed = [{ ...fixture.root, id: "newer-final" }];
+    view.rerender(pane("too-old", false));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(fixture.loadOlder).toHaveBeenCalledTimes(200);
+
+    // 対象が入らないまま表示に戻ったときだけ、上限を通知する。
+    view.rerender(pane("too-old", true));
+    await waitFor(() =>
+      expect(toast.info).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ id: "target-too-old" }),
+      ),
+    );
+    expect(fixture.loadOlder).toHaveBeenCalledTimes(200);
   });
 
   it("defers opening a linked reply until visible and opens it once", async () => {

@@ -9,7 +9,7 @@ import { ApiError, createConfiguredApiClient } from "../../../lib/api/client";
 import { forgetForwardIds } from "../../../lib/api/forwards";
 import { DEFAULT_CONFIG } from "../../../lib/config";
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { useChannelCommands } from "../../../hooks/useChannelCommands";
@@ -55,6 +55,7 @@ import { Composer } from "./Composer";
 import { ForwardMessageDialog, buildForwardDestinations } from "./ForwardMessageDialog";
 import { JoinPrompt } from "./JoinPrompt";
 import { MessageList } from "./MessageList";
+import { subscribeMessageJump } from "./messageLink";
 import type { FeedMessage } from "./messageFormat";
 import { ReactionPicker } from "./ReactionPicker";
 import { ThreadPane } from "./ThreadPane";
@@ -493,30 +494,68 @@ export function MessagePane({
     targetId: string;
     parentId: string;
   } | null>(null);
+  // 同じ `?message=` のリンクを選び直したことを、表示復帰だけの再評価と区別する。
+  // 要求は受理経路の requestMessageJump でだけ受け、非表示中のものは消費しない。
+  const [replyTargetRequest, setReplyTargetRequest] = useState<{
+    targetId: string;
+    sequence: number;
+  } | null>(null);
+  const replyTargetRequestSequenceRef = useRef(0);
+  const handledReplyTargetRequestRef = useRef(0);
+  const committedReplyTargetRef = useRef({ isActive, targetId: resolvedTargetId });
+  useLayoutEffect(() => {
+    committedReplyTargetRef.current = { isActive, targetId: resolvedTargetId };
+  }, [isActive, resolvedTargetId]);
+  useEffect(() => {
+    return subscribeMessageJump((messageId) => {
+      const committed = committedReplyTargetRef.current;
+      if (!committed.isActive || committed.targetId !== messageId) return;
+      replyTargetRequestSequenceRef.current += 1;
+      setReplyTargetRequest({
+        targetId: messageId,
+        sequence: replyTargetRequestSequenceRef.current,
+      });
+    });
+  }, []);
   // 対象の要求そのものが消えた・変わったら、適用済みの記録も捨てる。
   // 同じメッセージへのリンクを開き直したときは、もう一度スレッドを開く。
   useEffect(() => {
     appliedReplyTargetRef.current = null;
+    setReplyTargetRequest((current) =>
+      current && current.targetId === resolvedTargetId ? current : null,
+    );
   }, [channelId, resolvedTargetId]);
   useEffect(() => {
     if (!isActive) return;
     if (!target?.parent_id || target.deleted_at) return;
+    const request = replyTargetRequest?.targetId === target.id ? replyTargetRequest.sequence : null;
+    const explicitRequest = request !== null && request !== handledReplyTargetRequestRef.current;
     const applied = appliedReplyTargetRef.current;
     if (
       applied &&
       applied.channelId === channelId &&
       applied.targetId === target.id &&
-      applied.parentId === target.parent_id
+      applied.parentId === target.parent_id &&
+      !explicitRequest
     ) {
       return;
     }
+    if (request !== null) handledReplyTargetRequestRef.current = request;
     appliedReplyTargetRef.current = {
       channelId,
       targetId: target.id,
       parentId: target.parent_id,
     };
     openThread(target.parent_id);
-  }, [isActive, channelId, target?.id, target?.parent_id, target?.deleted_at, openThread]);
+  }, [
+    isActive,
+    channelId,
+    target?.id,
+    target?.parent_id,
+    target?.deleted_at,
+    openThread,
+    replyTargetRequest,
+  ]);
 
   // 対象がトップレベルで、いま読み込んでいる範囲より古いときは、含まれるまで 1 ページずつ古い方へ広げる
   // (連続した範囲になるので、間のメッセージが欠けない)。広げる回数には上限がある。

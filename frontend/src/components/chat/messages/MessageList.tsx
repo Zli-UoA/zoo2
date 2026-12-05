@@ -757,12 +757,19 @@ function MessageScrollViewport({
       stopAnchorRestoreRef.current = () => stop();
       for (const event of events) element.addEventListener(event, interrupt, { passive: true });
       const restore = () => {
-        if (
-          stopped ||
-          !element.isConnected ||
-          pendingUnreadJumpRef.current ||
-          unreadJumpFrameRef.current !== null
-        ) {
+        if (stopped) return;
+        if (!element.isConnected) {
+          stop();
+          return;
+        }
+        // 予約後・実行前に非表示や高さ0へ変わることがある。そのまま位置を書き込むと
+        // スクロールが動かず stop() がアンカーを消費するため、ここではアンカーを残して
+        // フレームだけを止め、可視寸法が戻ったときの viewportEpoch で再開する。
+        if (!latestMountDepsRef.current.isActive || element.clientHeight === 0) {
+          stop(false);
+          return;
+        }
+        if (pendingUnreadJumpRef.current || unreadJumpFrameRef.current !== null) {
           stop();
           return;
         }
