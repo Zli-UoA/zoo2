@@ -46,6 +46,12 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient {
     func createChannel(id: String, name: String, description: String, isPrivate: Bool, encrypted: Bool) async throws -> Channel
     func updateChannel(id: String, name: String?, description: String) async throws -> Channel
     func archiveChannel(id: String) async throws -> Channel
+    func unarchiveChannel(id: String) async throws -> Channel
+    func leaveChannel(id: String) async throws
+    func addChannelMember(id: String, userID: String) async throws
+    func removeChannelMember(id: String, userID: String) async throws
+    func threadDetails(id: String) async throws -> ThreadDetails
+    func changeThread(id: String, action: ThreadAction) async throws -> ThreadDetails
     func directMessage(userIDs: [String], encrypted: Bool) async throws -> Channel
     func dmMemberships() async throws -> [ChannelMembership]
     func joinChannel(id: String) async throws

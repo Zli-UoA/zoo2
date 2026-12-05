@@ -11,6 +11,7 @@ final class ConversationStore {
     let userID: String
     let typing: TypingStore
     private let client: any ChatClient
+    private let isJoined: () -> Bool
     private(set) var messages: [Message] = [] {
         didSet { indexMessages() }
     }
@@ -133,10 +134,11 @@ final class ConversationStore {
         var messageAttempted = false
     }
 
-    init(channel: Channel, client: any ChatClient, userID: String) {
+    init(channel: Channel, client: any ChatClient, userID: String, isJoined: @escaping () -> Bool = { true }) {
         self.channel = channel
         self.client = client
         self.userID = userID
+        self.isJoined = isJoined
         typing = TypingStore(client: client, channelID: channel.id, userID: userID)
         typing.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
     }
@@ -149,7 +151,8 @@ final class ConversationStore {
         guard channel.encrypted == true else { return channel.canPost }
         return channel.archive_at == nil && channel.deleted_at == nil && e2ee?.isReady == true
     }
-    var canPost: Bool { active && !blocked && !showingCachedMessages && channelAllowsPosting }
+    var isPublicPreview: Bool { !channel.is_dm && !channel.is_private && channel.archive_at == nil && !isJoined() }
+    var canPost: Bool { active && !blocked && !isPublicPreview && !showingCachedMessages && channelAllowsPosting }
     var postingRestrictionMessage: String? {
         if channel.encrypted == true {
             guard e2ee != nil else { return "暗号化された会話には送信できません" }
@@ -159,7 +162,7 @@ final class ConversationStore {
         if channel.archive_at != nil { return "アーカイブ済みのチャンネルです" }
         return nil
     }
-    var canCall: Bool { active && !blocked && channel.canCall }
+    var canCall: Bool { active && !blocked && !isPublicPreview && channel.canCall }
     func message(id: String) -> Message? { messagesByID[id] }
     var focusedThreadID: String? {
         guard let focusedMessageID, let parent = messagesByID[focusedMessageID]?.parent_id,
@@ -693,7 +696,7 @@ final class ConversationStore {
     func markRead(through messageID: String) async {
         let epoch = accessGeneration
         var delay = 2
-        while active, !blocked, epoch == accessGeneration, !Task.isCancelled,
+        while active, !blocked, !isPublicPreview, epoch == accessGeneration, !Task.isCancelled,
               lastReadID != messageID {
             do {
                 try await client.markRead(channelID: channel.id, messageID: messageID)
