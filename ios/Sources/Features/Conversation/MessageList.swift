@@ -590,7 +590,7 @@ struct MessageList: View {
                             }
                         }
                     if !appContent.isEmpty {
-                        MessageAppContentView(content: appContent, messageID: message.id)
+                        MessageAppContentView(content: appContent, message: message, workspace: workspace, isVisible: isVisible)
                             .accessibilityAction(named: "メッセージの操作", showActions)
                             .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
                     }

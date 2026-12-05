@@ -1,0 +1,118 @@
+import SwiftUI
+
+/// 操作部品（ボタン・選択・入力・ピッカー）。操作は未対応（#877）なので、押せない状態で、アプリが渡した値だけを見せる。
+/// リンクボタン（`style` 5）だけは、`url` を開ける。
+struct ComponentControlView: View {
+    let component: Component
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        let c = component
+        switch c.type {
+        case ComponentType.button: button(c)
+        case ComponentType.stringSelect, ComponentType.overflow, ComponentType.radioGroup:
+            if c.type == ComponentType.radioGroup {
+                choices(c, selected: "largecircle.fill.circle", unselected: "circle")
+            } else if c.type == ComponentType.stringSelect, (c.int("max_values") ?? 1) > 1 {
+                choices(c, selected: "checkmark.square.fill", unselected: "square")
+            } else {
+                field(c.type == ComponentType.overflow ? "…" : selectedLabel(c) ?? placeholder(c) ?? "選択してください", symbol: "chevron.up.chevron.down")
+            }
+        case ComponentType.checkboxGroup:
+            choices(c, selected: "checkmark.square.fill", unselected: "square")
+        case ComponentType.checkbox:
+            Image(systemName: c.bool("default") == true ? "checkmark.square.fill" : "square")
+                .foregroundStyle(.secondary).opacity(0.6).accessibilityLabel("チェックボックス")
+                .accessibilityValue(c.bool("default") == true ? "オン" : "オフ").accessibilityHint("操作は Web 版で行えます")
+        case ComponentType.textInput:
+            field(c.string("value").flatMap { $0.isEmpty ? nil : $0 } ?? placeholder(c) ?? "", symbol: nil, tall: c.int("style") == 2 || c.string("format") == "rich")
+        case ComponentType.datePicker, ComponentType.timePicker, ComponentType.dateTimePicker:
+            let fallback = c.type == ComponentType.datePicker ? "日付" : c.type == ComponentType.timePicker ? "時刻" : "日時"
+            field(c.string("initial_value").flatMap { $0.isEmpty ? nil : $0 } ?? placeholder(c) ?? fallback, symbol: "calendar")
+        case ComponentType.userSelect, ComponentType.channelSelect, ComponentType.mentionableSelect:
+            field(placeholder(c) ?? "選択してください", symbol: "chevron.up.chevron.down")
+        case ComponentType.roleSelect:
+            Text("この部品にはまだ対応していません").font(.caption).foregroundStyle(.secondary)
+        case ComponentType.externalSelect:
+            field(selectedLabel(c) ?? placeholder(c) ?? "検索", symbol: "magnifyingglass")
+        case ComponentType.fileUpload:
+            field("ファイルを選択", symbol: "paperclip")
+        default:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder private func button(_ c: Component) -> some View {
+        let label = c.buttonLabel
+        if c.int("style") == 5 {
+            // 押せない状態（disabled）のリンクボタンは、リンクにせず押せないボタンで出す
+            if c.bool("disabled") == true {
+                Button(label) {}.buttonStyle(.bordered).controlSize(.small).disabled(true)
+            } else if let url = MessageLinks.httpsURL(c.string("url")) {
+                Button(label) { openURL(url) }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .accessibilityAddTraits(.isLink)
+            }
+        } else {
+            Button(label, role: c.int("style") == 4 ? .destructive : nil) {}
+                .buttonStyle(.bordered).controlSize(.small).disabled(true)
+                .accessibilityHint("操作は Web 版で行えます")
+        }
+    }
+
+    private func placeholder(_ c: Component) -> String? {
+        c.string("placeholder").flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    }
+
+    /// 最初から選ばれている候補の名前。
+    private func selectedLabel(_ c: Component) -> String? {
+        guard case .array(let list) = c.fields["options"] else { return c.initialOptions.first?.label }
+        for raw in list {
+            if case .object(let object) = raw, case .bool(true) = object["default"], case .string(let label) = object["label"] { return label }
+        }
+        return c.initialOptions.first?.label
+    }
+
+    private func isSelected(_ option: SelectOption, in c: Component) -> Bool {
+        guard case .array(let list) = c.fields["options"] else { return false }
+        return list.contains { raw in
+            if case .object(let object) = raw, case .string(let value) = object["value"], value == option.value,
+               case .bool(true) = object["default"] { return true }
+            return false
+        }
+    }
+
+    private func choices(_ c: Component, selected: String, unselected: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(c.options.enumerated()), id: \.offset) { _, option in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: isSelected(option, in: c) ? selected : unselected).foregroundStyle(.secondary).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text([option.emoji, option.label].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")).font(.subheadline)
+                        if let description = option.description, !description.isEmpty {
+                            Text(description).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .opacity(0.6)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("操作は Web 版で行えます")
+    }
+
+    private func field(_ text: String, symbol: String?, tall: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(text).font(.subheadline).foregroundStyle(.secondary).lineLimit(tall ? 4 : 1)
+                .frame(maxWidth: .infinity, minHeight: tall ? 56 : nil, alignment: .topLeading)
+            if let symbol { Image(systemName: symbol).imageScale(.small).foregroundStyle(.secondary).accessibilityHidden(true) }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .frame(maxWidth: 320, alignment: .leading)
+        .background(AppDesign.surface.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary.opacity(0.25)))
+        .opacity(0.6)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("操作は Web 版で行えます")
+    }
+}

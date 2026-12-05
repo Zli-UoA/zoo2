@@ -39,8 +39,9 @@ struct AppUnfurl: Hashable, Sendable {
     var appID: String
     var name: String
     var url: String?
+    /// `document` が読めるときは、`card` は使わない。
     var card: MessageCardData?
-    var components: JSONValue?
+    var document: ComponentDocument?
 }
 
 struct AppFile: Hashable, Sendable {
@@ -50,19 +51,21 @@ struct AppFile: Hashable, Sendable {
 
 /// 投稿に付くアプリの表示（`app_blocks`・`app_unfurls`・`app_attachments`）。暗号化チャンネルの行には出さない。
 struct MessageAppContent: Sendable {
+    var document: ComponentDocument?
     var blocks: [AppBlock] = []
     var unfurls: [AppUnfurl] = []
     var files: [AppFile] = []
 
     init(_ message: Message) {
         guard !MessageLinks.isEncryptedRow(message) else { return }
+        document = MessageComponents.parse(message.components)
         // 部品が読めるときは、旧形式のブロックを使わない（Web の `MessageAppContent`）。
-        if MessageLinks.componentFlags(message.components) == nil { blocks = MessageCards.blocks(message.app_blocks) }
-        unfurls = MessageCards.unfurls(message.app_unfurls).filter { $0.card != nil }
+        if document == nil { blocks = MessageCards.blocks(message.app_blocks) }
+        unfurls = MessageCards.unfurls(message.app_unfurls).filter { $0.card != nil || $0.document != nil }
         files = MessageCards.files(message.app_attachments)
     }
 
-    var isEmpty: Bool { blocks.isEmpty && unfurls.isEmpty && files.isEmpty }
+    var isEmpty: Bool { document == nil && blocks.isEmpty && unfurls.isEmpty && files.isEmpty }
 }
 
 enum MessageCards {
@@ -175,7 +178,8 @@ enum MessageCards {
                   case .string(let name) = object["name"] else { return nil }
             var url: String?
             if case .string(let text) = object["url"] { url = text }
-            return AppUnfurl(appID: id, name: name, url: url, card: parseCard(object["card"]), components: object["components"])
+            let document = MessageComponents.parse(object["components"])
+            return AppUnfurl(appID: id, name: name, url: url, card: document == nil ? parseCard(object["card"]) : nil, document: document)
         }
     }
 

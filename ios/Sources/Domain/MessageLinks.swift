@@ -96,8 +96,7 @@ enum MessageLinks {
     static func bodySource(_ message: Message) -> BodySource {
         guard !isEncryptedRow(message) else { return .text }
         // 読めない部品（`{}` など）は、ないものとして旧形式の表示に戻す。
-        // 本文を隠すフラグは、部品を描く変更で有効にする（描く前に隠すと、何も出ない）。
-        if componentFlags(message.components) != nil { return .text }
+        if let document = MessageComponents.parse(message.components) { return document.hidesContent ? .hidden : .text }
         if MessageCards.hasCardBlocks(message.app_blocks) { return .hidden }
         if let cards = MessageCards.parse(message.card.map(JSONValue.string)) { return .cards(cards) }
         return .text
@@ -110,28 +109,9 @@ enum MessageLinks {
     }
 
     static func hidesBody(_ message: Message) -> Bool {
-        if let flags = componentFlags(message.components) { return flags & (1 << 15) != 0 }
+        if let document = MessageComponents.parse(message.components) { return document.hidesContent }
         if MessageCards.hasCardBlocks(message.app_blocks) { return true }
         return MessageCards.parse(message.card.map(JSONValue.string)) != nil
-    }
-
-    /// 部品が読めるときだけ、`flags` を返す。
-    static func componentFlags(_ value: JSONValue?) -> Int? {
-        guard case .object(let doc) = MessageCards.decode(value), case .array(let components) = doc["components"],
-              components.count <= 500, components.contains(where: validComponent) else { return nil }
-        if case .number(let flags) = doc["flags"], let flags = Int(exactly: flags) { return flags }
-        return 0
-    }
-
-    private static func validComponent(_ value: JSONValue) -> Bool {
-        guard case .object(let component) = value else { return false }
-        if case .number(let type) = component["type"] { return Int(exactly: type) != nil }
-        if case .string(let type) = component["type"] {
-            return ["action_row", "button", "string_select", "text_input", "user_select", "role_select", "mentionable_select",
-                    "channel_select", "section", "text_display", "thumbnail", "media_gallery", "file", "separator", "container",
-                    "label", "file_upload", "radio_group", "checkbox_group", "checkbox"].contains(type)
-        }
-        return false
     }
 
 }
