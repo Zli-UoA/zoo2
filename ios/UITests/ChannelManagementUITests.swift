@@ -103,6 +103,38 @@ final class ChannelManagementUITests: XCTestCase {
         XCTAssertTrue(development.waitForNonExistence(timeout: 5))
     }
 
+    func testEncryptedDMLeaveExplainsHowToReopen() {
+        checkDMLeaveMessage(group: false, expected: "「暗号化」をオンにすると、元の会話を再開できます")
+    }
+
+    func testGroupDMLeaveExplainsLossOfHistory() {
+        checkDMLeaveMessage(group: true, expected: "このグループDMの履歴を開けなくなります")
+    }
+
+    private func checkDMLeaveMessage(group: Bool, expected: String) {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-workspace", "--uitesting-e2ee"]
+        app.launch()
+        let dm = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != 'BackButton'", "DM")).firstMatch
+        XCTAssertTrue(dm.waitForExistence(timeout: 10))
+        dm.tap()
+        app.buttons["new-dm"].tap()
+        app.buttons["dm-recipient-44444444-4444-4444-8444-444444444444"].tap()
+        if group { app.buttons["dm-recipient-99999999-9999-4999-8999-999999999999"].tap() }
+        else {
+            let encryption = app.switches["dm-encrypted"]
+            encryption.switches.firstMatch.tap()
+            XCTAssertEqual(encryption.value as? String, "1")
+        }
+        app.buttons["start-dm"].tap()
+        app.buttons["channel-details"].tap()
+        let leave = app.buttons["leave-channel"]
+        reveal(leave, in: app)
+        leave.tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", expected)).firstMatch.waitForExistence(timeout: 5))
+    }
+
     func testJoinAndLeaveThread() { threadMembership(archived: false) }
     func testReopenAndJoinThread() { threadMembership(archived: true) }
 
