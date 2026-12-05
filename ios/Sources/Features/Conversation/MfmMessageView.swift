@@ -49,6 +49,17 @@ struct MfmMessageView: View {
                 ForEach(blocks) { block in
                     HStack(alignment: .top, spacing: 8) {
                         if block.quoted { Rectangle().fill(.secondary).frame(width: 2) }
+                        if block.isCode {
+                            // Web の `.mfm-code`: 角丸 0.25rem・余白 0.5rem・折り返さず横スクロール。
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                block.text
+                                    .fixedSize(horizontal: true, vertical: true)
+                                    .padding(8)
+                                    .textSelection(.enabled)
+                            }
+                            .background(colorScheme == .dark ? Color(white: 0.15) : Color(white: 0.95), in: RoundedRectangle(cornerRadius: 4))
+                            .accessibilityLabel(Text(verbatim: block.accessibilityLabel))
+                        } else {
                         block.text
                             .multilineTextAlignment(block.alignment)
                             .textRenderer(MfmNativeEffects(time: timeline.date.timeIntervalSince(state.animationStart), reducedMotion: reducedMotion, interactions: block.interactions))
@@ -70,6 +81,7 @@ struct MfmMessageView: View {
                             })
                             .coordinateSpace(name: ObjectIdentifier(block.interactions))
                             .id(ObjectIdentifier(block.interactions))
+                        }
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }

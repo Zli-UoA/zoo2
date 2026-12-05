@@ -572,4 +572,94 @@ struct MfmTests {
         let text = String(repeating: "😀日本語\n", count: 6_000)
         #expect(MfmDocument(text).nodes.map(\.plainText).joined() == text)
     }
+
+    @Test("見出しの末尾の # と空白は文字に含めず、本文中の # は残す", arguments: [
+        ("# 見出し #", "見出し"), ("## 見出し ###  ", "見出し"), ("### 見出し", "見出し"), ("# C# 入門", "C# 入門"), ("# a#", "a#"), ("# #", "#"), ("# **太** ##", "太")
+    ])
+    func headingTrailingHashes(_ source: String, _ expected: String) throws {
+        let heading = try #require(MfmDocument(source).nodes.first)
+        #expect(heading.kind == .heading)
+        #expect(heading.children.map(\.plainText).joined() == expected)
+    }
+
+    @Test("unixtimeの表示にタイムゾーン名を付ける")
+    func unixtimeTimeZone() throws {
+        let state = MfmNativeState(content: "$[unixtime 1700000000]")
+        let block = try #require(state.prepare(key: key(), images: [:]).first)
+        #expect(block.accessibilityLabel.contains("JST"))
+    }
+
+    @Test("x2〜x4の累積は8倍で止める")
+    func scaleAccumulation() {
+        var scale = 1.0
+        for name in ["x4", "x4", "x2", "x3"] { scale *= MfmFunction.scaleStep(name, inherited: scale) }
+        #expect(scale == 8)
+        #expect(MfmFunction.scaleStep("x3", inherited: 1) == 3)
+        #expect(MfmFunction.scaleStep("x4", inherited: 2) == 4)
+        #expect(MfmFunction.scaleStep("x4", inherited: 4) == 2)
+    }
+
+    @Test("scale・rotate・border・positionの数値を範囲内に収め、不正値は既定値にする")
+    func effectNumberRanges() throws {
+        func function(_ source: String) throws -> MfmFunction { MfmFunction(try #require(MfmDocument(source).nodes.first)) }
+        let scale = try function("$[scale.x=99,y=-99 文字]")
+        #expect(scale.number("x", fallback: 1, range: -5...5) == 5)
+        #expect(scale.number("y", fallback: 1, range: -5...5) == -5)
+        let rotate = try function("$[rotate.deg=99999 文字]")
+        #expect(rotate.number("deg", fallback: 90, range: -36000...36000) == 36000)
+        #expect(try function("$[rotate 文字]").number("deg", fallback: 90, range: -36000...36000) == 90)
+        #expect(try function("$[rotate.deg=abc 文字]").number("deg", fallback: 90, range: -36000...36000) == 90)
+        let position = try function("$[position.x=9,y=-9 文字]")
+        #expect(position.number("x", fallback: 0, range: -2...2) == 2)
+        #expect(position.number("y", fallback: 0, range: -2...2) == -2)
+        let border = try function("$[border.width=500,radius=5000 文字]")
+        #expect(border.number("width", fallback: 1, range: 0...100) == 100)
+        #expect(border.number("radius", fallback: 0, range: 0...1000) == 1000)
+        #expect(try function("$[border 文字]").number("width", fallback: 1, range: 0...100) == 1)
+    }
+
+    @Test("色は3・4・6・8桁の16進だけを受け付ける", arguments: [
+        ("f00", 1.0, 0.0, 0.0, 1.0), ("f008", 1.0, 0.0, 0.0, 0x88 / 255.0), ("00ff00", 0.0, 1.0, 0.0, 1.0), ("0000ff80", 0.0, 0.0, 1.0, 0x80 / 255.0)
+    ])
+    func colorDigits(_ raw: String, _ red: Double, _ green: Double, _ blue: Double, _ alpha: Double) throws {
+        let color = try #require(MfmFunction.rgba(raw))
+        #expect(color.red == red && color.green == green && color.blue == blue)
+        #expect(abs(color.alpha - alpha) < 0.0001)
+    }
+
+    @Test("5桁・7桁・16進でない文字・#付きの色は無効", arguments: ["", "f", "ff", "fffff", "fffffff", "ggg", "#fff", "ff00ff00f"])
+    func invalidColor(_ raw: String) {
+        #expect(MfmFunction.rgba(raw) == nil)
+    }
+
+    @Test("コードの言語は highlight.js common の別名を受け付け、未知の言語は色分けしない", arguments: [
+        ("yaml", true), ("yml", true), ("css", true), ("html", true), ("ruby", true), ("rb", true), ("php", true), ("diff", true), ("golang", true), ("c++", true), ("cs", true), ("toml", true), ("tsx", true), ("zsh", true),
+        ("nope", false), ("", false)
+    ])
+    func codeLanguages(_ language: String, _ known: Bool) {
+        #expect((MfmCodeSyntax.tokens(in: "x", language: language) != nil) == known)
+    }
+
+    private func codeTokens(_ source: String, _ language: String) -> [String] {
+        let ns = source as NSString
+        return (MfmCodeSyntax.tokens(in: source, language: language) ?? []).map { "\($0.kind):\(ns.substring(with: $0.range))" }
+    }
+
+    @Test("# はハッシュコメントの言語だけコメントにする")
+    func hashComments() {
+        #expect(codeTokens("int x; // c\n#include <a>", "c").contains("comment:// c"))
+        #expect(!codeTokens("#include <a>", "c").contains { $0.hasPrefix("comment:") })
+        #expect(codeTokens("let a = 1 // c # d", "swift") == ["keyword:let", "value:1", "comment:// c # d"])
+        #expect(codeTokens("x = 1 # c", "python").contains("comment:# c"))
+        #expect(codeTokens("a: 1 # c", "yaml").contains("comment:# c"))
+        #expect(!codeTokens("a = \"#x\" // y", "go").contains { $0.hasPrefix("comment:#") })
+    }
+
+    @Test("diff・HTML・CSS・YAMLを言語固有の規則で色分けする")
+    func extendedLanguages() {
+        #expect(codeTokens("+ add\n- del\n@@ -1 +1 @@", "diff") == ["string:+ add", "keyword:- del", "symbol:@@ -1 +1 @@"])
+        #expect(codeTokens("<!-- c --><a href=\"x\">", "html") == ["comment:<!-- c -->", "symbol:<a", "value:href", "string:\"x\""])
+        #expect(codeTokens("a { color: #fff; } /* c */", "css").contains("value:#fff"))
+        #expect(codeTokens("name: true", "yml") == ["keyword:name", "value:true"])
+    }
 }

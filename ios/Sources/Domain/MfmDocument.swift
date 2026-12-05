@@ -98,6 +98,12 @@ private final class MfmScanner {
         patterns[pattern] = regex
         return regex.firstMatch(in: source, options: [.anchored, .withTransparentBounds], range: NSRange(location: at, length: end - at))
     }
+    /// `at` 以降で最初に一致する箇所（先頭固定なし）。
+    private func match(_ pattern: String, from: Int, end: Int) -> NSTextCheckingResult? {
+        let regex = patterns[pattern] ?? (try! NSRegularExpression(pattern: pattern))
+        patterns[pattern] = regex
+        return regex.firstMatch(in: source, options: [.withTransparentBounds], range: NSRange(location: from, length: end - from))
+    }
     private func emojiCode(at: Int, end: Int) -> (code: String, end: Int)? {
         guard units[at] == 58, let shortcode = match(#":[^\s:]+:"#, at: at, end: min(end, at + 256)) else { return nil }
         let stop = NSMaxRange(shortcode.range)
@@ -225,7 +231,11 @@ private final class MfmScanner {
                 if headings, let heading = match(#" {0,3}(#{1,6})[ \t]+(?=\S)"#, at: at, end: lineEnd) {
                     appendText(until: at)
                     let begin = NSMaxRange(heading.range)
-                    let children = parse(from: begin, end: lineEnd, depth: depth + 1, blocks: false)
+                    // Web と同じく、末尾の ` ##`（空白に続く # の並び）と行末の空白は見出しの文字に含めない。
+                    var bodyEnd = lineEnd
+                    if let closing = match(#"[ \t]+#+[ \t]*$"#, from: begin, end: lineEnd) { bodyEnd = closing.range.location }
+                    while bodyEnd > begin && (units[bodyEnd - 1] == 32 || units[bodyEnd - 1] == 9) { bodyEnd -= 1 }
+                    let children = parse(from: begin, end: bodyEnd, depth: depth + 1, blocks: false)
                     append(node(.heading, "", argument: String(heading.range(at: 1).length), children: children, start: at, end: lineEnd), stop: lineEnd)
                     textStart = at; continue
                 }
@@ -370,6 +380,21 @@ struct MfmFunction: Hashable {
             let pair = part.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
             if let key = pair.first { result[key] = pair.count == 2 ? pair[1] : "true" }
         }
+    }
+
+    /// `$[x2]`〜`$[x4]` を重ねたときの倍率。累積が 8 倍を超えないよう、直前までの倍率 `inherited` から上限を引く。
+    static func scaleStep(_ name: String, inherited: Double) -> Double {
+        min(Double(name.dropFirst()) ?? 1, 8 / inherited)
+    }
+
+    /// `fg`・`bg`・`border` の色（3・4・6・8 桁の 16 進、`#` なし）。4・8 桁の末尾は不透明度。
+    static func rgba(_ raw: String?) -> (red: Double, green: Double, blue: Double, alpha: Double)? {
+        guard let raw, raw.range(of: #"^(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$"#, options: .regularExpression) != nil else { return nil }
+        let expanded = raw.count < 5 ? raw.map { "\($0)\($0)" }.joined() : raw
+        guard let number = UInt64(expanded, radix: 16) else { return nil }
+        let hasAlpha = expanded.count == 8
+        let rgb = hasAlpha ? number >> 8 : number
+        return (Double((rgb >> 16) & 255) / 255, Double((rgb >> 8) & 255) / 255, Double(rgb & 255) / 255, hasAlpha ? Double(number & 255) / 255 : 1)
     }
 
     func number(_ key: String, fallback: Double, range: ClosedRange<Double>) -> Double {
