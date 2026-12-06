@@ -937,7 +937,8 @@ final class ZooUITests: XCTestCase {
     @MainActor
     func testComposerCreatesKitchenCombination() {
         let app = launchWorkspace(dark: true)
-        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let channel = app.buttons["channel-11111111-1111-4111-8111-111111111111"]
+        channel.tap()
         let field = composer(app)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
@@ -948,8 +949,14 @@ final class ZooUITests: XCTestCase {
         XCTAssertTrue(app.buttons["send-message"].wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertEqual(field.value as? String, "合成 :kitchen_1f431_1f600:")
         app.buttons["send-message"].tap()
-        XCTAssertTrue(app.staticTexts["合成 🐱 + 😀"].waitForExistence(timeout: 8))
+        let sentBody = app.staticTexts["合成 🐱 + 😀"]
+        XCTAssertTrue(sentBody.waitForExistence(timeout: 8))
         capture(app, name: "Kitchenの合成絵文字を送信した本文")
+
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(channel.waitForExistence(timeout: 5))
+        channel.tap()
+        XCTAssertTrue(sentBody.waitForExistence(timeout: 8))
     }
 
     @MainActor
