@@ -98,7 +98,8 @@ final class AttachmentPreviewUITests: XCTestCase {
             let authorFrame = author.frame
             XCTAssertEqual(authorFrame.minX, app.frame.minX + 58, accuracy: 1, "画像の幅で投稿者情報の位置を変えません")
             XCTAssertEqual(reveal.frame.minX, authorFrame.minX, accuracy: 1)
-            XCTAssertEqual(reveal.frame.width / reveal.frame.height, ratio, accuracy: 0.01)
+            // 非表示時の高さは max(80, 幅/比率)。横長で幅/比率が80pt未満なら最低高80ptになる。
+            XCTAssertEqual(reveal.frame.height, max(80, reveal.frame.width / ratio), accuracy: 1)
             if ratio > 1 { XCTAssertEqual(reveal.frame.maxX, app.frame.maxX, accuracy: 1) }
             else { XCTAssertEqual(reveal.frame.height, 240, accuracy: 1) }
             XCTAssertFalse(app.buttons["画像を拡大：\(name)"].exists)

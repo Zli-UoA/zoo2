@@ -195,13 +195,13 @@ private struct AttachmentView: View {
     /// 画像の取得前は、寸法から求めた比率の枠に BlurHash を敷く。取得後の画像と同じ大きさ（高さ最大240）にそろえ、
     /// 表示時に位置や大きさが跳ねないようにする。ギャラリーでは親が枠の大きさを決める。
     @ViewBuilder
-    private func framedPlaceholder(_ content: some View) -> some View {
+    private func framedPlaceholder(minHeight: CGFloat = 0, _ content: some View) -> some View {
         let ratio = attachment.placeholderAspectRatio
         if isInGallery {
             content
         } else {
-            // 幅を決めたうえで高さを max(80, 幅/比率) にし、背景・ラベル・枠線・タップ領域を同じ寸法にそろえる。
-            PlaceholderFrameLayout(ratio: ratio, minHeight: Self.placeholderMinHeight) { content }
+            // 幅を決めたうえで高さを max(最低高, 幅/比率) にし、背景・ラベル・枠線・タップ領域を同じ寸法にそろえる。
+            PlaceholderFrameLayout(ratio: ratio, minHeight: minHeight) { content }
                 .containerRelativeFrame(.horizontal) { width, _ in min(240 * ratio, max(1, width - imageWidthInset)) }
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -217,7 +217,8 @@ private struct AttachmentView: View {
     /// Web の `SensitiveMedia` と同じく、表示操作までは本体を取得せず、BlurHash と比率の枠だけを出す。
     private var sensitivePlaceholder: some View {
         Button { state.revealed = true } label: {
-            framedPlaceholder(
+            // 最低高は表示ボタンの操作領域を確保するため、非表示時のセンシティブ画像にだけ適用する。
+            framedPlaceholder(minHeight: Self.placeholderMinHeight,
                 BlurHashPlaceholder(hash: attachment.blurhash)
                     .overlay {
                         ViewThatFits(in: .horizontal) {
