@@ -86,6 +86,8 @@ final class WorkspaceStore {
     private var hasLoadedPins = false
     private(set) var channelMembers: [String: [Person]] = [:]
     private(set) var memberErrors: [String: String] = [:]
+    /// 追加・削除した直後の、メンバー一覧の補正（ユーザー ID → 参加しているはず）。同期の結果が追いついたら消す。
+    private var pendingMemberChanges: [String: [String: Bool]] = [:]
     private var memberRequests: [String: Task<Void, Never>] = [:]
     private var groupMembers: [String: [String]] = [:]
     private(set) var emojis: [WorkspaceEmoji] = []
@@ -538,7 +540,12 @@ final class WorkspaceStore {
         do {
             let members = try await client.members(channelID: channelID)
             var resolved: [Person] = []
-            for id in Set(members.map(\.user_id)).sorted() {
+            var ids = Set(members.map(\.user_id))
+            for (userID, present) in pendingMemberChanges[channelID] ?? [:] {
+                if ids.contains(userID) == present { pendingMemberChanges[channelID]?[userID] = nil }
+                else if present { ids.insert(userID) } else { ids.remove(userID) }
+            }
+            for id in ids.sorted() {
                 if let person = people[id] { resolved.append(person) }
                 else { resolved.append(try await client.person(id: id)) }
             }
@@ -720,8 +727,69 @@ final class WorkspaceStore {
         try await mutateChannel(channel) { try await client.archiveChannel(id: channel.id) }
     }
 
-    private func mutateChannel(_ channel: Channel, write: () async throws -> Channel) async throws {
-        guard active, let current = channels.first(where: { $0.id == channel.id }), current.canManage(by: user),
+    func unarchiveChannel(_ channel: Channel) async throws {
+        try await mutateChannel(channel, allowed: { [user] in $0.canUnarchive(by: user) }) { try await client.unarchiveChannel(id: channel.id) }
+    }
+
+    func leaveChannel(_ channel: Channel) async throws {
+        guard active, let current = channels.first(where: { $0.id == channel.id }),
+              current.canLeave(by: user, isMember: joinedChannelIDs.contains(channel.id)) else {
+            throw ZooError.rejected(403, "このチャンネルから退出できません。")
+        }
+        guard updatingChannels.insert(channel.id).inserted else {
+            throw ZooError.rejected(409, "このチャンネルの変更が完了するまでお待ちください。")
+        }
+        defer { updatingChannels.remove(channel.id) }
+        try await client.leaveChannel(current)
+        try Task.checkCancellation()
+        // 退出はサーバーで確定している。同期の失効を通らないクライアントでも、画面を必ず片付ける。
+        if calls.channel?.id == channel.id { calls.finish() }
+        revokeChannel(channel.id, retaining: current.is_private || current.is_dm ? nil : current)
+    }
+
+    func addMember(_ person: Person, to channel: Channel) async throws {
+        try await changeMembers(of: channel, allowed: { [user, joinedChannelIDs] in $0.canAddMember(by: user, isMember: joinedChannelIDs.contains($0.id)) }) {
+            try await client.addMember(channelID: channel.id, userID: person.id)
+            pendingMemberChanges[channel.id, default: [:]][person.id] = true
+            var list = channelMembers[channel.id] ?? []
+            if !list.contains(where: { $0.id == person.id }) { list.append(person) }
+            channelMembers[channel.id] = sortedMembers(list)
+        }
+    }
+
+    func removeMember(_ person: Person, from channel: Channel) async throws {
+        try await changeMembers(of: channel, allowed: { [user] in $0.canRemoveMember(person, by: user) }) {
+            try await client.removeMember(channelID: channel.id, userID: person.id)
+            pendingMemberChanges[channel.id, default: [:]][person.id] = false
+            channelMembers[channel.id]?.removeAll { $0.id == person.id }
+        }
+    }
+
+    /// 追加・削除の応答でローカルの一覧を更新する。Electric の snapshot は REST より遅れるので、
+    /// 反映されるまでは `pendingMemberChanges` で取得結果を補正する。
+    private func changeMembers(of channel: Channel, allowed: (Channel) -> Bool, write: () async throws -> Void) async throws {
+        guard active, let current = channels.first(where: { $0.id == channel.id }), allowed(current) else {
+            throw ZooError.rejected(403, "メンバーを変更する権限がありません。")
+        }
+        guard updatingChannels.insert(channel.id).inserted else {
+            throw ZooError.rejected(409, "このチャンネルの変更が完了するまでお待ちください。")
+        }
+        defer { updatingChannels.remove(channel.id) }
+        let accessVersion = channelRevocationGenerations[channel.id]
+        memberRequests[channel.id]?.cancel()
+        memberRequests[channel.id] = nil
+        try await write()
+        guard active, channelRevocationGenerations[channel.id] == accessVersion else { throw CancellationError() }
+    }
+
+    private func sortedMembers(_ people: [Person]) -> [Person] {
+        people.filter { !$0.is_deactivated }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private func mutateChannel(_ channel: Channel, allowed: ((Channel) -> Bool)? = nil,
+                               write: () async throws -> Channel) async throws {
+        guard active, let current = channels.first(where: { $0.id == channel.id }),
+              allowed?(current) ?? current.canManage(by: user),
               conversations[channel.id]?.blocked != true else {
             throw ZooError.rejected(403, "このチャンネルを変更する権限がありません。")
         }
@@ -898,6 +966,7 @@ final class WorkspaceStore {
         pinnedChannelIDs.removeAll { $0 == id }
         pinsVersion = nil
         memberRequests[id]?.cancel()
+        pendingMemberChanges[id] = nil
         channelMembers[id] = nil
         memberErrors[id] = nil
         groupMembers[id] = nil
@@ -950,7 +1019,7 @@ final class WorkspaceStore {
         channelNotifications.shutdown()
         threads.shutdown()
         search.shutdown()
-        pinnedChannelIDs = []; pinsError = nil; channelMembers = [:]; memberErrors = [:]
+        pinnedChannelIDs = []; pinsError = nil; channelMembers = [:]; pendingMemberChanges = [:]; memberErrors = [:]
         pinsVersion = nil; pinUpdateError = nil
         channels = []
         channelWrites = [:]

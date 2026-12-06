@@ -44,3 +44,12 @@ extension Person {
         is_deactivated = try flag(.is_deactivated) ?? false
     }
 }
+
+extension Person {
+    /// DM の宛先やメンバー追加の候補にできる（アプリと無効化したユーザーは除く）。
+    var isSelectable: Bool { !is_bot && !is_deactivated }
+
+    func matches(search: String) -> Bool {
+        search.isEmpty || name.localizedStandardContains(search) || user_name.localizedStandardContains(search)
+    }
+}

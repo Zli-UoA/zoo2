@@ -60,6 +60,9 @@ final class PreviewChatClient: ChatClient {
     private let otherColleague = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "aoi", display_name: "あおい")
     private let discoverableID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     private var joinedPublic = false
+    private var leftChannels: Set<String> = []
+    private var removedMembers: [String: Set<String>] = [:]
+    private var threadStates: [String: ThreadDetail] = [:]
     private var readPositions: [String: String] = [:]
     private var failedReadOnce = false
     private var failedReadSaveOnce = false
@@ -375,7 +378,8 @@ final class PreviewChatClient: ChatClient {
         return pins
     }
     func members(channelID: String) async throws -> [ChannelMembership] {
-        try await people().map { ChannelMembership(channel_id: channelID, user_id: $0.id) }
+        try await people().filter { removedMembers[channelID]?.contains($0.id) != true }
+            .map { ChannelMembership(channel_id: channelID, user_id: $0.id) }
     }
     func channelNotificationSettings(id: String) async throws -> ChannelNotificationSettings {
         ChannelNotificationSettings(level: notificationLevels[id] ?? .mentions)
@@ -497,7 +501,7 @@ final class PreviewChatClient: ChatClient {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-directory-read-error") {
             throw ZooError.rejected(503, "参加状態を取得できませんでした。")
         }
-        return allChannels.filter { $0.id != discoverableID || joinedPublic }
+        return allChannels.filter { ($0.id != discoverableID || joinedPublic) && !leftChannels.contains($0.id) }
             .map { previewReadState($0.id) }
     }
     func emojis() async throws -> [WorkspaceEmoji] {
@@ -698,6 +702,47 @@ final class PreviewChatClient: ChatClient {
 
     func joinChannel(id: String) async throws {
         if id == discoverableID { joinedPublic = true }
+        leftChannels.remove(id)
+    }
+
+    func leaveChannel(_ channel: Channel) async throws {
+        leftChannels.insert(channel.id)
+    }
+
+    func unarchiveChannel(id: String) async throws -> Channel {
+        guard let index = allChannels.firstIndex(where: { $0.id == id }), !allChannels[index].is_dm else {
+            throw ZooError.rejected(403, "チャンネルを変更できません。")
+        }
+        allChannels[index].archive_at = nil
+        allChannels[index].updated_at = Date().ISO8601Format()
+        return allChannels[index]
+    }
+
+    func addMember(channelID: String, userID: String) async throws {
+        removedMembers[channelID]?.remove(userID)
+    }
+
+    func removeMember(channelID: String, userID: String) async throws {
+        removedMembers[channelID, default: []].insert(userID)
+    }
+
+    func thread(id: String, operation: ThreadOperation?) async throws -> ThreadDetail {
+        var state = threadStates[id] ?? ThreadDetail(membership: "joined", can_participate: true, thread_archive_at: nil, root_deleted: false)
+        switch operation {
+        case .join: state = ThreadDetail(membership: "joined", can_participate: true, thread_archive_at: state.thread_archive_at, root_deleted: false)
+        case .leave: state = ThreadDetail(membership: "left", can_participate: true, thread_archive_at: state.thread_archive_at, root_deleted: false)
+        case .unarchive: state = ThreadDetail(membership: state.membership, can_participate: true, thread_archive_at: nil, root_deleted: false)
+        case nil: break
+        }
+        let others = [colleague, otherColleague].map {
+            ThreadParticipant(id: $0.id, user_name: $0.user_name, display_name: $0.display_name, avatar_url: $0.avatar_url)
+        }
+        let me = ThreadParticipant(id: currentUser.id, user_name: currentUser.user_name, display_name: currentUser.display_name, avatar_url: nil)
+        let participants = state.joined ? [me] + others : others
+        state.participants = participants
+        state.participant_count = participants.count
+        threadStates[id] = state
+        return state
     }
 
     func directMessage(userIDs: [String], encrypted: Bool) async throws -> Channel {

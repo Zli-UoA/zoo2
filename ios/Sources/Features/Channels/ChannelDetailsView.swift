@@ -8,6 +8,11 @@ struct ChannelDetailsView: View {
     @State private var editing = false
     @State private var confirmingArchive = false
     @State private var archiving = false
+    @State private var confirmingUnarchive = false
+    @State private var confirmingLeave = false
+    @State private var addingMember = false
+    @State private var memberToRemove: Person?
+    @State private var busy = false
     @State private var error: String?
 
     private var pinned: Bool { workspace.pinnedChannelIDs.contains(channel.id) }
@@ -89,6 +94,34 @@ struct ChannelDetailsView: View {
                     }
                     .disabled(workspace.updatingChannels.contains(channel.id))
                 }
+                if channel.canUnarchive(by: workspace.user) {
+                    Section("チャンネルの管理") {
+                        Button("アーカイブを解除", systemImage: "tray.and.arrow.up") { confirmingUnarchive = true }
+                            .accessibilityIdentifier("unarchive-channel")
+                            .confirmationDialog("このチャンネルのアーカイブを解除しますか？", isPresented: $confirmingUnarchive, titleVisibility: .visible) {
+                                Button("アーカイブを解除") {
+                                    perform { try await workspace.unarchiveChannel(channel) }
+                                }
+                            } message: {
+                                Text("新しい投稿と通話を再開できます。")
+                            }
+                    }
+                    .disabled(busy || workspace.updatingChannels.contains(channel.id))
+                }
+                if channel.canLeave(by: workspace.user, isMember: workspace.joinedChannelIDs.contains(channel.id)) {
+                    Section {
+                        Button("チャンネルから退出", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { confirmingLeave = true }
+                            .accessibilityIdentifier("leave-channel")
+                            .confirmationDialog("チャンネルから退出しますか？", isPresented: $confirmingLeave, titleVisibility: .visible) {
+                                Button("退出", role: .destructive) {
+                                    perform(closesOnSuccess: true) { try await workspace.leaveChannel(channel) }
+                                }
+                            } message: {
+                                Text("「\(workspace.name(for: channel))」が参加中の一覧から外れます。\(channel.is_private ? "非公開チャンネルなので、招待されるまで戻れません。" : "あとで参加し直せます。")")
+                            }
+                    }
+                    .disabled(busy || workspace.updatingChannels.contains(channel.id))
+                }
                 if let error { Text(error).foregroundStyle(.red).accessibilityIdentifier("channel-management-error") }
                 Section("メンバー") {
                     if let error = workspace.memberErrors[channel.id] {
@@ -96,7 +129,20 @@ struct ChannelDetailsView: View {
                         Button("再読み込み") { Task { await workspace.loadMembers(channelID: channel.id) } }
                     } else if let members = workspace.channelMembers[channel.id] {
                         Text("\(members.count)人").foregroundStyle(.secondary)
-                        ForEach(members) { PersonRow(person: $0) }
+                        if channel.canAddMember(by: workspace.user, isMember: workspace.joinedChannelIDs.contains(channel.id)) {
+                            Button("メンバーを追加", systemImage: "person.badge.plus") { addingMember = true }
+                                .accessibilityIdentifier("add-member")
+                        }
+                        ForEach(members) { member in
+                            PersonRow(person: member)
+                                .swipeActions(edge: .trailing) {
+                                    if channel.canRemoveMember(member, by: workspace.user) {
+                                        Button("削除", role: .destructive) { memberToRemove = member }
+                                            .accessibilityIdentifier("remove-member-\(member.id)")
+                                    }
+                                }
+                                .accessibilityIdentifier("member-\(member.id)")
+                        }
                     } else { ProgressView("メンバーを読み込み中…").frame(maxWidth: .infinity) }
                 }
             }
@@ -104,6 +150,15 @@ struct ChannelDetailsView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() }.disabled(archiving) } }
             .task { await workspace.loadMembers(channelID: channel.id) }
             .sheet(isPresented: $editing) { ChannelEditor(channel: currentChannel, workspace: workspace) }
+            .sheet(isPresented: $addingMember) { ChannelMemberPicker(channel: currentChannel, workspace: workspace) }
+            .confirmationDialog("チャンネルから削除しますか？", isPresented: Binding(get: { memberToRemove != nil }, set: { if !$0 { memberToRemove = nil } }),
+                                titleVisibility: .visible, presenting: memberToRemove) { member in
+                Button("削除", role: .destructive) {
+                    perform { try await workspace.removeMember(member, from: channel) }
+                }
+            } message: { member in
+                Text("\(member.name)をこのチャンネルから外します。")
+            }
             .task(id: archiving) {
                 guard archiving else { return }
                 defer { archiving = false }
@@ -115,7 +170,24 @@ struct ChannelDetailsView: View {
                     if case ZooError.expiredSession = error { workspace.report(error) }
                 }
             }
-            .interactiveDismissDisabled(archiving)
+            .interactiveDismissDisabled(archiving || busy)
+        }
+    }
+
+    private func perform(closesOnSuccess: Bool = false, _ work: @escaping () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        error = nil
+        Task {
+            defer { busy = false }
+            do {
+                try await work()
+                if closesOnSuccess { dismiss() }
+            } catch {
+                if error is CancellationError { return }
+                self.error = ChannelOperationMessage.text(for: error)
+                if case ZooError.expiredSession = error { workspace.report(error) }
+            }
         }
     }
 }

@@ -18,6 +18,11 @@ struct ConversationView: View {
     @State private var navigationContentWidth: CGFloat?
     @State private var callButtonWidth = AppDesign.minimumControlSize
     @State private var overlayPresented = false
+    @State private var threadMembership: ThreadMembershipModel?
+    @State private var showingParticipants = false
+    @State private var confirmingThreadLeave = false
+    @State private var threadActionError: String?
+    @Environment(\.scenePhase) private var scenePhase
 
     private var parentID: String? {
         if case .thread(_, let parent, _) = route { return parent }
@@ -29,6 +34,51 @@ struct ConversationView: View {
     private var focusComposerOnAppear: Bool {
         if case .thread(_, _, true) = route { return true }
         return false
+    }
+
+    @ViewBuilder
+    private var threadMembershipActions: some View {
+        if let detail = threadMembership?.detail {
+            let canOperate = workspace.joinedChannelIDs.contains(store.channel.id) && store.channel.archive_at == nil &&
+                store.channel.deleted_at == nil && !store.blocked && detail.can_participate && detail.root_deleted != true
+            if canOperate {
+                if detail.archived {
+                    Button("スレッドを再開", systemImage: "arrow.uturn.backward") { performThread(.unarchive) }
+                        .accessibilityIdentifier("thread-unarchive")
+                } else if detail.joined {
+                    Button("スレッドから退出", systemImage: "rectangle.portrait.and.arrow.right") { confirmingThreadLeave = true }
+                        .accessibilityIdentifier("thread-leave")
+                } else {
+                    Button("スレッドに参加", systemImage: "plus.bubble") { performThread(.join) }
+                        .accessibilityIdentifier("thread-join")
+                }
+            }
+            Button("参加者（\(detail.participant_count ?? detail.participants?.count ?? 0)人）", systemImage: "person.2") {
+                showingParticipants = true
+            }
+            .disabled(detail.participants == nil)
+            .accessibilityIdentifier("thread-participants")
+        }
+    }
+
+    private func runThreadMembership() async {
+        guard isVisible, let parentID else { return }
+        let model: ThreadMembershipModel
+        if let existing = threadMembership, existing.rootID == parentID { model = existing }
+        else {
+            model = ThreadMembershipModel(client: workspace.client, channelID: store.channel.id, rootID: parentID)
+            model.onExpiredSession = { [weak workspace] in workspace?.report(ZooError.expiredSession) }
+            threadMembership = model
+        }
+        await model.run()
+    }
+
+    private func performThread(_ operation: ThreadOperation) {
+        guard let model = threadMembership else { return }
+        Task {
+            if await model.perform(operation) { await workspace.threads.refresh() }
+            else if let message = model.error { threadActionError = message }
+        }
     }
 
     private var threadUnavailable: Bool {
@@ -46,6 +96,12 @@ struct ConversationView: View {
             } else {
                 if store.channel.encrypted == true, let e2ee = workspace.e2ee, !e2ee.isReady {
                     EncryptionUnlockBanner(e2ee: e2ee) { workspace.presentedSheet = .encryption }
+                }
+                if parentID != nil, threadMembership?.detail?.archived == true {
+                    Label("このスレッドはアーカイブ済みです。", systemImage: "archivebox")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 8)
+                        .accessibilityIdentifier("thread-archived-banner")
                 }
                 if let summary = store.recipientSummary {
                     VStack(alignment: .leading, spacing: 6) {
@@ -97,6 +153,27 @@ struct ConversationView: View {
         .background(AppDesign.background.ignoresSafeArea())
         .navigationTitle(parentID == nil ? workspace.name(for: store.channel) : "スレッド")
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: isVisible && parentID != nil) { await runThreadMembership() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, isVisible { Task { await threadMembership?.refresh() } }
+        }
+        .onChange(of: store.sending.isEmpty) { _, idle in
+            // 自分の返信や、送信時の自動再参加で、参加状態が変わる。
+            if idle, isVisible { Task { await threadMembership?.refresh() } }
+        }
+        .sheet(isPresented: $showingParticipants) {
+            if let detail = threadMembership?.detail { ThreadParticipantsView(detail: detail) }
+        }
+        .confirmationDialog("スレッドから退出しますか？", isPresented: $confirmingThreadLeave, titleVisibility: .visible) {
+            Button("退出", role: .destructive) { performThread(.leave) }
+        } message: {
+            Text("このスレッドの通知を終了します。チャンネルには引き続き参加します。")
+        }
+        .alert("操作に失敗しました", isPresented: Binding(get: { threadActionError != nil }, set: { if !$0 { threadActionError = nil } })) {
+            Button("閉じる", role: .cancel) {}
+        } message: {
+            Text(threadActionError ?? "")
+        }
         .onChange(of: workspace.composerFocusRequest?.id, initial: true) { _, _ in
             consumeFocusRequest()
         }
@@ -147,6 +224,7 @@ struct ConversationView: View {
                         }
                         .disabled(!store.active || store.blocked)
                         .accessibilityIdentifier("copy-thread-link")
+                        threadMembershipActions
                     }
                     .accessibilityIdentifier("thread-link-actions")
                 }

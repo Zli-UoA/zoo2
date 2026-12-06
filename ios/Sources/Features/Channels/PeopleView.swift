@@ -11,14 +11,12 @@ struct PeopleView: View {
     @State private var error: String?
 
     private var eligibleIDs: Set<String> {
-        Set(workspace.people.values.filter { $0.id != workspace.user.id && !$0.is_bot && !$0.is_deactivated }.map(\.id))
+        Set(workspace.people.values.filter { $0.id != workspace.user.id && $0.isSelectable }.map(\.id))
     }
 
     private var candidates: [Person] {
         workspace.people.values.filter {
-            $0.id != workspace.user.id && !$0.is_bot && !$0.is_deactivated &&
-            (recipients.contains($0.id) || search.isEmpty || $0.name.localizedStandardContains(search) ||
-             $0.user_name.localizedStandardContains(search))
+            $0.id != workspace.user.id && $0.isSelectable && (recipients.contains($0.id) || $0.matches(search: search))
         }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 

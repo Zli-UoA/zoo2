@@ -47,6 +47,32 @@ struct Channel: Codable, Identifiable, Hashable, Sendable {
         !is_dm && deleted_at == nil && archive_at == nil && !user.is_deactivated &&
         (created_user_id == user.id || user.is_admin == true)
     }
+
+    private func isManager(_ user: Person) -> Bool {
+        !user.is_deactivated && (created_user_id == user.id || user.is_admin == true)
+    }
+
+    /// アーカイブ済みのチャンネルを元に戻せる人（作成者か管理者）。
+    func canUnarchive(by user: Person) -> Bool {
+        !is_dm && deleted_at == nil && archive_at != nil && isManager(user)
+    }
+
+    /// メンバーを追加できる人。公開チャンネルはメンバーも追加できる（サーバーの規則に合わせる）。
+    func canAddMember(by user: Person, isMember: Bool) -> Bool {
+        guard !is_dm, deleted_at == nil, archive_at == nil, !user.is_deactivated else { return false }
+        return isManager(user) || (!is_private && isMember)
+    }
+
+    /// メンバーを外せる人。対象が管理者かどうかは端末では分からないので、サーバーの 403 に任せる。
+    func canRemoveMember(_ target: Person, by user: Person) -> Bool {
+        !is_dm && deleted_at == nil && archive_at == nil && isManager(user) &&
+        target.id != user.id && target.id != created_user_id
+    }
+
+    /// 自分で退出できる。作成者は退出できない（DM を除く）。
+    func canLeave(by user: Person, isMember: Bool) -> Bool {
+        !is_dm && deleted_at == nil && archive_at == nil && isMember && !user.is_deactivated && created_user_id != user.id
+    }
 }
 
 struct ChannelReadState: Codable, Sendable {

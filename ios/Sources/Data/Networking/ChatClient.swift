@@ -49,6 +49,13 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient {
     func directMessage(userIDs: [String], encrypted: Bool) async throws -> Channel
     func dmMemberships() async throws -> [ChannelMembership]
     func joinChannel(id: String) async throws
+    /// 作成者以外が、参加中のチャンネルから退出する。
+    func leaveChannel(_ channel: Channel) async throws
+    func unarchiveChannel(id: String) async throws -> Channel
+    func addMember(channelID: String, userID: String) async throws
+    func removeMember(channelID: String, userID: String) async throws
+    /// スレッドの参加状態と参加者。`operation` が nil なら読み取りだけを行う。
+    func thread(id: String, operation: ThreadOperation?) async throws -> ThreadDetail
 }
 
 struct CachedWorkspace: Sendable {

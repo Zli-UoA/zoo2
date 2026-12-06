@@ -512,9 +512,75 @@ struct NativeChatClient: ChatClient {
         _ = try await api.data("api/channels/\(try segment(id))/join", method: "POST")
     }
 
+    func leaveChannel(_ channel: Channel) async throws {
+        _ = try await api.data("api/channels/\(try segment(channel.id))/leave", method: "POST", body: [String: JSONValue]())
+        // 退出はサーバーで確定済み。公開チャンネルは退出後も閲覧・再参加できるので一覧に残し、
+        // 非公開チャンネルは端末のキャッシュも消す。
+        try await sync?.revokeChannel(channel.id, retaining: channel.is_private || channel.is_dm ? nil : channel)
+    }
+
+    func unarchiveChannel(id: String) async throws -> Channel {
+        let version = sync?.channelVersion(id)
+        let updated: Channel = try await api.write("api/channels/\(try segment(id))/unarchive", body: [String: JSONValue]())
+        try sync?.check()
+        if let version, sync?.channelVersion(id) != version { throw CancellationError() }
+        return updated
+    }
+
+    func addMember(channelID: String, userID: String) async throws {
+        guard MessageLinks.validID(userID) else { throw ZooError.invalidResponse }
+        _ = try await api.data("api/channels/\(try segment(channelID))/users", method: "POST", body: ["user_id": .string(userID)])
+    }
+
+    func removeMember(channelID: String, userID: String) async throws {
+        _ = try await api.data("api/channels/\(try segment(channelID))/users/\(try segment(userID))", method: "DELETE")
+    }
+
+    func thread(id: String, operation: ThreadOperation?) async throws -> ThreadDetail {
+        guard UUID(uuidString: id) != nil else { throw ZooError.invalidResponse }
+        let path = "api/threads/\(id)" + (operation.map { "/\($0.rawValue)" } ?? "")
+        let data = try await api.data(path, method: operation == nil ? "GET" : "POST")
+        return try JSONDecoder().decode(Envelope<ThreadDetail>.self, from: data).data
+    }
+
     private func segment(_ id: String) throws -> String {
         guard MessageLinks.validID(id) else { throw ZooError.invalidResponse }
         return id
+    }
+}
+
+enum ThreadOperation: String, Sendable {
+    case join, leave, unarchive
+}
+
+struct ThreadParticipant: Decodable, Sendable, Equatable, Identifiable {
+    let id: String
+    let user_name: String
+    let display_name: String?
+    let avatar_url: String?
+
+    var name: String { display_name.flatMap { $0.isEmpty ? nil : $0 } ?? user_name }
+    var avatarURL: URL? { Person(id: id, user_name: user_name, display_name: display_name ?? "", avatar_url: avatar_url).avatarURL }
+}
+
+/// スレッドの操作画面用の状態。参加者の項目は、サーバーが省いた応答（読み取りの失敗など）では nil になる。
+struct ThreadDetail: Decodable, Sendable, Equatable {
+    let membership: String
+    let can_participate: Bool
+    let thread_archive_at: String?
+    let root_deleted: Bool?
+    var participant_count: Int?
+    var participants: [ThreadParticipant]?
+
+    var joined: Bool { membership == "joined" }
+    var archived: Bool { thread_archive_at != nil }
+
+    /// 応答に参加者がなければ、前の一覧と件数を保つ。
+    func keepingParticipants(of previous: ThreadDetail?) -> ThreadDetail {
+        var next = self
+        if next.participants == nil { next.participants = previous?.participants }
+        if next.participant_count == nil { next.participant_count = previous?.participant_count }
+        return next
     }
 }
 

@@ -105,6 +105,10 @@ SSEは未確定バッチの64MiBまたは10,000イベント超過でフォール
 | 既読 | `POST /api/channels/{id}/read-state` |
 | チャンネル・DM の作成 | `POST /api/channels`、`POST /api/dms` |
 | チャンネルの編集・アーカイブ | `PATCH /api/channels/{id}`、`POST /api/channels/{id}/archive` |
+| チャンネルのアーカイブ解除 | `POST /api/channels/{id}/unarchive` |
+| チャンネルからの退出 | `POST /api/channels/{id}/leave`（成功後に `SyncSession.revokeChannel`。公開チャンネルは一覧に残し、非公開はキャッシュも消す） |
+| メンバーの追加・削除 | `POST /api/channels/{id}/users`、`DELETE /api/channels/{id}/users/{user_id}`（応答で一覧を更新し、同期が追いつくまで取得結果を補正） |
+| スレッドの参加状態・参加者 | `GET /api/threads/{id}`、`POST /api/threads/{id}/join`・`/leave`・`/unarchive`（表示中は60秒ごとに取得） |
 | ピン留めの取得・追加・解除 | `GET /api/channel-pins`、`POST /api/channel-pins`、`DELETE /api/channel-pins/{id}` |
 | 入力中状態の取得・更新 | `GET /api/channels/{id}/typing`、`POST /api/channels/{id}/typing` |
 | 添付のアップロード準備・取得 | `POST /api/attachments/presign`、`GET /api/attachments/{id}/url` |
