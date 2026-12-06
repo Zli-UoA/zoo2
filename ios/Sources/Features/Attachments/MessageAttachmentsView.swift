@@ -87,6 +87,7 @@ private struct AttachmentView: View {
     @State private var openedFile: DownloadedAttachment?
     @State private var fullScreenExpanded = false
 
+    static let placeholderMinHeight: CGFloat = 80
     private var hidden: Bool { attachment.is_sensitive == true && !state.revealed }
     private var isInGallery: Bool { imageGallery.count > 1 }
 
@@ -107,9 +108,11 @@ private struct AttachmentView: View {
                     Text(attachment.file_name).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }
             } else if let error = state.error {
+                if attachment.isImage, attachment.is_sensitive == true { hideButton }
                 Label(error, systemImage: "exclamationmark.triangle").font(.caption)
                 Button("再読み込み") { state.retryLoading() }
             } else if attachment.isImage {
+                if attachment.is_sensitive == true { hideButton }
                 loadingPlaceholder
             } else if hidden {
                 Button { state.revealed = true } label: {
@@ -197,10 +200,9 @@ private struct AttachmentView: View {
         if isInGallery {
             content
         } else {
-            content
-                .aspectRatio(ratio, contentMode: .fit)
+            // 幅を決めたうえで高さを max(80, 幅/比率) にし、背景・ラベル・枠線・タップ領域を同じ寸法にそろえる。
+            PlaceholderFrameLayout(ratio: ratio, minHeight: Self.placeholderMinHeight) { content }
                 .containerRelativeFrame(.horizontal) { width, _ in min(240 * ratio, max(1, width - imageWidthInset)) }
-                .frame(minHeight: 80)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -240,5 +242,26 @@ private struct AttachmentView: View {
             .buttonStyle(.bordered)
             .controlSize(.small)
             .accessibilityLabel("センシティブな画像を隠す")
+    }
+}
+
+/// 提案された幅に対し、高さを `max(minHeight, 幅 / ratio)` にして子へそのまま渡す。
+struct PlaceholderFrameLayout: Layout {
+    let ratio: Double
+    let minHeight: CGFloat
+
+    static func height(width: CGFloat, ratio: Double, minHeight: CGFloat) -> CGFloat {
+        max(minHeight, width / max(0.01, CGFloat(ratio)))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? 240 * ratio
+        return CGSize(width: width, height: Self.height(width: width, ratio: ratio, minHeight: minHeight))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews {
+            subview.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+        }
     }
 }

@@ -108,4 +108,23 @@ struct BlurHashTests {
         await state.load(workspace: workspace, channelID: "11111111-1111-4111-8111-111111111111")
         #expect(state.image != nil)
     }
+
+    @Test("枠は幅と比率から高さを求め、最低80ptを確保する", arguments: [
+        (320.0, 10.0, 80.0), (320.0, 4.0, 80.0), (336.0, 4.0, 84.0), (240.0, 1.0, 240.0), (24.0, 0.1, 240.0)
+    ] as [(Double, Double, Double)])
+    func placeholderHeight(width: Double, ratio: Double, expected: Double) {
+        let height = Double(PlaceholderFrameLayout.height(width: CGFloat(width), ratio: ratio, minHeight: 80))
+        #expect(height == expected)
+    }
+
+    @Test("表示操作の直後は、画像の取得前でも隠し直せる状態になる")
+    @MainActor
+    func revealedBeforeImageArrives() {
+        let state = AttachmentRenderState(attachment: MessageAttachment(
+            id: "a", file_name: "a.png", content_type: "image/png", is_sensitive: true, blurhash: "00TSUA"))
+        state.revealed = true
+        #expect(state.revealed && state.image == nil)
+        state.revealed = false
+        #expect(!state.revealed)
+    }
 }

@@ -102,7 +102,8 @@ struct BlurHashPlaceholder: View {
         Color.clear
             .overlay {
                 if let image {
-                    Image(uiImage: image).resizable().interpolation(.medium).scaledToFill()
+                    // 32×32 の全体を枠の寸法へ伸縮し、縦長・横長でも上下左右の色を切り落とさない。
+                    Image(uiImage: image).resizable().interpolation(.medium)
                 } else {
                     Rectangle().fill(.quaternary)
                 }
