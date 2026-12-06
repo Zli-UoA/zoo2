@@ -201,10 +201,15 @@ async fn sync_profile_picture(
 
 /// AuthZ の表示名を `users.display_name` へ同期する。
 ///
-/// `oidc_display_name` は前回 AuthZ から取り込んだ値。本人が zoo2 で別の名前に編集した場合は
-/// `display_name` と食い違うため上書きしない。`oidc_display_name` が未記録の既存ユーザーは、
-/// 未編集 (`updated_at` が NULL) のときだけ上書きする。判定は UPDATE の条件にも含め、
-/// 読み取り後の `PATCH /api/users/me` を上書きしないようにする。同期では `updated_at` を立てない。
+/// 前回 AuthZ から取り込んだ名前は、公開しない `user_oidc_names` に記録する (`users` の Shape に
+/// 載せないため、別テーブルにしている)。本人が zoo2 で別の名前に編集した場合は `display_name` と
+/// 食い違うため上書きしない。記録が無い既存ユーザーは、未編集 (`updated_at` が NULL) のときだけ
+/// 上書きする。判定は UPDATE の条件にも含め、読み取り後の `PATCH /api/users/me` を上書きしない。
+/// 同期では `updated_at` を立てず、記録だけが変わるときは `users` を更新しない。
+///
+/// 通常の同期は、`profile` scope があり UserInfo を取得できたときに、その応答の名前だけを使う
+/// (トークンの `name` は古い可能性がある)。旧フォールバック表示名の補正だけは従来どおり
+/// トークンの名前も使う。
 async fn sync_display_name_from_oidc(
     db: &toasty::Db,
     user_cache: &UserResolutionCache,
@@ -212,31 +217,50 @@ async fn sync_display_name_from_oidc(
     user: User,
     user_info: Option<&OidcUserInfo>,
 ) -> Result<User, AppError> {
-    // UserInfo が取れていない (失敗・未取得) ときは、claims だけで判断せず次回に回す
-    if user_info.is_none() && claims.name.is_none() {
-        return Ok(user);
-    }
-    let Some(candidate) = display_name_candidate(claims, user_info) else {
-        if user_info.is_some() {
+    let legacy = user.display_name == FALLBACK_USER_NAME && user.updated_at.is_none();
+    let candidate = match user_info {
+        Some(info) if claims.has_scope("profile") => info
+            .name
+            .as_deref()
+            .or_else(|| info.preferred_username.as_deref()?.split('@').next()),
+        _ if legacy => display_name_candidate(claims, user_info),
+        _ => None,
+    };
+    let Some(candidate) = candidate else {
+        // UserInfo が成功しても名前が無い場合は、しばらく再試行を抑止する
+        if user_info.is_some() && legacy {
             user_cache.mark_profile_repair_attempted(&user.id).await;
         }
         return Ok(user);
     };
     let new_display_name = sanitize_for_display_name(candidate, &user.user_name);
-    if new_display_name == FALLBACK_USER_NAME {
+
+    let mut db_client = db.clone();
+    // 記録済みの名前と同じなら何も書かない (本人が別名を使い続けても、同期のたびに書き込まない)
+    let recorded = toasty::sql::query("SELECT display_name FROM user_oidc_names WHERE user_id=$1")
+        .bind(user.id.as_str())
+        .exec(&mut db_client)
+        .await?;
+    if let Some(toasty::stmt::Value::Record(record)) = recorded.first()
+        && let Some(toasty::stmt::Value::String(value)) = record.fields.first()
+        && *value == new_display_name
+    {
         return Ok(user);
     }
 
-    let mut db_client = db.clone();
     let mut tx = db_client.transaction().await?;
-    // 主キー1行のみを更新する。差分が無ければ0行で、書き込みは発生しない。
+    // 1つの文で、記録の確認・`users` の更新・記録の保存を同じスナップショットで行う。
     toasty::sql::statement(
-        "UPDATE users SET \
-         display_name = CASE WHEN (oidc_display_name IS NOT NULL AND display_name = oidc_display_name) \
-                               OR (oidc_display_name IS NULL AND updated_at IS NULL) \
-                             THEN $2 ELSE display_name END, \
-         oidc_display_name = $2 \
-         WHERE id = $1 AND (oidc_display_name IS DISTINCT FROM $2 OR display_name IS DISTINCT FROM $2)",
+        "WITH prev AS (SELECT display_name FROM user_oidc_names WHERE user_id = $1), \
+         upd AS ( \
+           UPDATE users SET display_name = $2 \
+           WHERE id = $1 AND display_name IS DISTINCT FROM $2 \
+             AND (EXISTS (SELECT 1 FROM prev WHERE prev.display_name = users.display_name) \
+                  OR (NOT EXISTS (SELECT 1 FROM prev) AND users.updated_at IS NULL)) \
+           RETURNING id) \
+         INSERT INTO user_oidc_names (user_id, display_name) VALUES ($1, $2) \
+         ON CONFLICT (user_id) DO UPDATE SET display_name = EXCLUDED.display_name \
+         WHERE user_oidc_names.display_name IS DISTINCT FROM EXCLUDED.display_name",
     )
     .bind(user.id.as_str())
     .bind(new_display_name.as_str())
@@ -456,11 +480,13 @@ pub async fn resolve_or_provision_user(
 
         // 作成時の AuthZ の名前を記録する (以後の同期で本人の編集と区別するため)
         if display_name_candidate(claims, user_info.as_ref()).is_some() {
-            toasty::sql::statement("UPDATE users SET oidc_display_name=$2 WHERE id=$1")
-                .bind(created_user.id.as_str())
-                .bind(display_name.as_str())
-                .exec(&mut tx)
-                .await?;
+            toasty::sql::statement(
+                "INSERT INTO user_oidc_names (user_id, display_name) VALUES ($1, $2)",
+            )
+            .bind(created_user.id.as_str())
+            .bind(display_name.as_str())
+            .exec(&mut tx)
+            .await?;
         }
 
         let create_identity_res = toasty::create!(UserIdentity {

@@ -880,7 +880,10 @@ ALTER TABLE users ADD COLUMN status_text text NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN status_emoji text NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN status_expires_at timestamptz;
 ALTER TABLE users ADD COLUMN profile_fields text NOT NULL DEFAULT '{}';
-ALTER TABLE users ADD COLUMN oidc_display_name varchar(255);
+CREATE TABLE user_oidc_names (
+  user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  display_name varchar(255) NOT NULL
+);
 ALTER TABLE channels ADD COLUMN topic text NOT NULL DEFAULT '';
 ALTER TABLE channels ADD COLUMN posting_policy text NOT NULL DEFAULT 'members' CHECK(posting_policy IN('members','managers'));
 ALTER TABLE messages ADD COLUMN message_kind text NOT NULL DEFAULT 'message' CHECK(message_kind IN('message','emote'));
