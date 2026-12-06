@@ -319,7 +319,11 @@ pub async fn resolve_or_provision_user(
 
     if let Some(identity) = existing_identity {
         let user = User::get_by_id(&mut db_client, &identity.user_id).await?;
-        let user_info = if claims.has_scope("profile") {
+        // 旧フォールバック表示名 ("user") は、`profile` scope が無くても UserInfo で補正する
+        let needs_name_repair = user.display_name == FALLBACK_USER_NAME
+            && user.updated_at.is_none()
+            && user_cache.should_attempt_profile_repair(&user.id).await;
+        let user_info = if claims.has_scope("profile") || needs_name_repair {
             fetch_userinfo_for_profile(
                 jwks_verifier,
                 oidc_config,

@@ -1355,7 +1355,7 @@ async fn test_userinfo_subject_mismatch_prevents_new_user_creation() -> anyhow::
 }
 
 #[tokio::test]
-async fn test_legacy_display_name_repaired_once_without_overwriting_edits() -> anyhow::Result<()> {
+async fn test_legacy_display_name_repaired_and_follows_idp_rename() -> anyhow::Result<()> {
     let mock_server = MockServer::start().await;
     let jwks_path = "/.well-known/jwks.json";
     let userinfo_path = "/oauth2/openid/zoo-client/userinfo";
@@ -1426,7 +1426,7 @@ async fn test_legacy_display_name_repaired_once_without_overwriting_edits() -> a
     assert_eq!(user_json2["id"].as_str(), Some(user_id.as_str()));
     assert_eq!(user_json2["display_name"], "Recovered User");
 
-    // 3. 補正後は UserInfo の名前が変わっても上書きしない (ユーザー編集との競合回避)
+    // 3. 補正後は本人が編集していないため、AuthZ の表示名変更に追従する
     mock_server.reset().await;
     mount_jwks(&mock_server, jwks_path).await;
     mount_discovery(&mock_server, jwks_path, userinfo_path).await;
@@ -1440,6 +1440,18 @@ async fn test_legacy_display_name_repaired_once_without_overwriting_edits() -> a
         .mount(&mock_server)
         .await;
 
+    // `profile` scope のあるトークンでだけ UserInfo の名前を同期する
+    let token = generate_token(
+        TEST_KEY1_PEM,
+        "test-key-1",
+        &oidc_cfg.issuer,
+        &oidc_cfg.audience,
+        &sub,
+        None,
+        None,
+        Some("openid profile"),
+        3600,
+    );
     let state3 = AppState::new(state.db.clone(), state.config.clone());
     let app3 = create_router(state3);
     let req3 = Request::builder()
@@ -1450,7 +1462,7 @@ async fn test_legacy_display_name_repaired_once_without_overwriting_edits() -> a
     assert_eq!(resp3.status(), StatusCode::OK);
     let body3 = to_bytes(resp3.into_body(), usize::MAX).await?;
     let user_json3: Value = serde_json::from_slice(&body3)?;
-    assert_eq!(user_json3["display_name"], "Recovered User");
+    assert_eq!(user_json3["display_name"], "Renamed At IdP");
 
     Ok(())
 }
@@ -2213,5 +2225,203 @@ async fn test_userinfo_rate_limit_keeps_existing_profile_and_retries_new_registr
         .is_empty()
     );
     server.verify().await;
+    Ok(())
+}
+
+/// 表示名同期のテスト用に、表示名と `oidc_display_name` を指定して既存ユーザーを作る。
+async fn seed_synced_identity(
+    state: &AppState,
+    config: &OidcConfig,
+    sub: &str,
+    display_name: &str,
+    oidc_display_name: Option<&str>,
+    edited: bool,
+) -> anyhow::Result<String> {
+    let id = uuid::Uuid::new_v4().to_string();
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let now = backend::models::now_utc_millis();
+    toasty::create!(User {
+        id: id.as_str(),
+        user_name: format!("sync_{}", uuid::Uuid::new_v4().simple()),
+        display_name,
+        is_bot: false,
+        created_at: now,
+        updated_at: if edited { Some(now) } else { None }
+    })
+    .exec(&mut tx)
+    .await?;
+    toasty::create!(UserIdentity {
+        id: uuid::Uuid::new_v4().to_string(),
+        user_id: id.as_str(),
+        iss: config.issuer.as_str(),
+        sub,
+        created_at: now,
+        updated_at: None
+    })
+    .exec(&mut tx)
+    .await?;
+    if let Some(oidc) = oidc_display_name {
+        toasty::sql::statement("UPDATE users SET oidc_display_name=$2 WHERE id=$1")
+            .bind(id.as_str())
+            .bind(oidc)
+            .exec(&mut tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// UserInfo が `name` を返す状態で、キャッシュの無い新しいルーターから本人の情報を取得する。
+async fn login_with_idp_name(
+    server: &MockServer,
+    state: &AppState,
+    config: &OidcConfig,
+    sub: &str,
+    idp_name: &str,
+) -> anyhow::Result<Value> {
+    server.reset().await;
+    mount_jwks(server, "/jwks").await;
+    mount_discovery(server, "/jwks", "/userinfo").await;
+    Mock::given(method("GET"))
+        .and(path("/userinfo"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"sub": sub, "name": idp_name})),
+        )
+        .mount(server)
+        .await;
+    let token = generate_token(
+        TEST_KEY1_PEM,
+        "test-key-1",
+        &config.issuer,
+        &config.audience,
+        sub,
+        None,
+        None,
+        Some("openid profile"),
+        3600,
+    );
+    let app = create_router(AppState::new(state.db.clone(), state.config.clone()));
+    fetch_current_user(&app, &token).await
+}
+
+/// `(display_name, oidc_display_name, updated_at が NULL か)` を返す。
+async fn stored_name_state(
+    state: &AppState,
+    id: &str,
+) -> anyhow::Result<(String, Option<String>, bool)> {
+    let mut db = state.db.clone();
+    let rows = toasty::sql::query(
+        "SELECT display_name, COALESCE(oidc_display_name,'<null>'), (updated_at IS NULL)::text FROM users WHERE id=$1",
+    )
+    .bind(id)
+    .exec(&mut db)
+    .await?;
+    let toasty::stmt::Value::Record(record) = &rows[0] else {
+        anyhow::bail!("expected record")
+    };
+    let text = |index: usize| match &record.fields[index] {
+        toasty::stmt::Value::String(value) => value.clone(),
+        other => panic!("expected string, got {other:?}"),
+    };
+    let oidc = text(1);
+    Ok((
+        text(0),
+        (oidc != "<null>").then_some(oidc),
+        text(2) == "true",
+    ))
+}
+
+#[tokio::test]
+async fn test_display_name_follows_idp_rename_until_user_edits() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (_app, state, config) = setup_test_app(&server, false).await;
+    let sub = format!("follow-{}", uuid::Uuid::new_v4());
+    // 前回 AuthZ から取り込んだ名前のまま、ステータス編集などで updated_at だけ立っているユーザー
+    let id =
+        seed_synced_identity(&state, &config, &sub, "Old Name", Some("Old Name"), true).await?;
+
+    // 1. 本人が名前を変えていないので AuthZ の変更に追従し、updated_at は立てない
+    let user = login_with_idp_name(&server, &state, &config, &sub, "New Name").await?;
+    assert_eq!(user["display_name"], "New Name");
+    assert_eq!(
+        stored_name_state(&state, &id).await?,
+        ("New Name".into(), Some("New Name".into()), false)
+    );
+
+    // 2. 本人が zoo2 で別名に編集した後は、AuthZ の変更で上書きしない
+    let mut db = state.db.clone();
+    User::update_by_id(id.as_str())
+        .display_name("My Own Name")
+        .exec(&mut db)
+        .await?;
+    let user = login_with_idp_name(&server, &state, &config, &sub, "Newer Name").await?;
+    assert_eq!(user["display_name"], "My Own Name");
+    // 取り込み元の記録だけは最新にする
+    assert_eq!(
+        stored_name_state(&state, &id).await?,
+        ("My Own Name".into(), Some("Newer Name".into()), false)
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_display_name_without_recorded_idp_name_syncs_only_when_never_edited()
+-> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (_app, state, config) = setup_test_app(&server, false).await;
+
+    // oidc_display_name が未記録で未編集: 上書きする
+    let sub = format!("unedited-{}", uuid::Uuid::new_v4());
+    let id = seed_synced_identity(&state, &config, &sub, "Created Name", None, false).await?;
+    let user = login_with_idp_name(&server, &state, &config, &sub, "Renamed At IdP").await?;
+    assert_eq!(user["display_name"], "Renamed At IdP");
+    assert_eq!(
+        stored_name_state(&state, &id).await?,
+        ("Renamed At IdP".into(), Some("Renamed At IdP".into()), true)
+    );
+
+    // oidc_display_name が未記録で編集済み: 上書きせず、記録だけ残す
+    let sub = format!("edited-{}", uuid::Uuid::new_v4());
+    let id = seed_synced_identity(&state, &config, &sub, "Edited Name", None, true).await?;
+    let user = login_with_idp_name(&server, &state, &config, &sub, "IdP Name").await?;
+    assert_eq!(user["display_name"], "Edited Name");
+    assert_eq!(
+        stored_name_state(&state, &id).await?,
+        ("Edited Name".into(), Some("IdP Name".into()), false)
+    );
+
+    // 記録後に本人の名前が AuthZ の名前と同じなら、以降の変更に追従する
+    let user = login_with_idp_name(&server, &state, &config, &sub, "Edited Name").await?;
+    assert_eq!(user["display_name"], "Edited Name");
+    let user = login_with_idp_name(&server, &state, &config, &sub, "Edited Name 2").await?;
+    assert_eq!(user["display_name"], "Edited Name 2");
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_new_user_records_idp_display_name() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (app, state, config) = setup_test_app(&server, false).await;
+    mount_jwks(&server, "/jwks").await;
+    mount_discovery(&server, "/jwks", "/userinfo").await;
+    let sub = format!("record-{}", uuid::Uuid::new_v4());
+    let token = generate_token(
+        TEST_KEY1_PEM,
+        "test-key-1",
+        &config.issuer,
+        &config.audience,
+        &sub,
+        Some("record_user"),
+        Some("Recorded Name"),
+        Some("openid profile"),
+        3600,
+    );
+    let user = fetch_current_user(&app, &token).await?;
+    let id = user["id"].as_str().unwrap();
+    assert_eq!(
+        stored_name_state(&state, id).await?,
+        ("Recorded Name".into(), Some("Recorded Name".into()), true)
+    );
     Ok(())
 }
