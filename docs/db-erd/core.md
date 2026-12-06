@@ -590,6 +590,7 @@ erDiagram
       text status_emoji
       timestamptz status_expires_at
       text profile_fields
+      character_varying(255) oidc_display_name
     }
     users }o--o| apps : users_app_id_fkey
     workspace_emojis {

@@ -199,56 +199,47 @@ async fn sync_profile_picture(
     Ok(())
 }
 
-/// 修正前に JIT で作成された `display_name = "user"` のユーザーを UserInfo から補正する。
+/// AuthZ の表示名を `users.display_name` へ同期する。
 ///
-/// ユーザー本人が `PATCH /api/users/me` で編集した表示名を上書きしないよう、
-/// 未編集 (`updated_at` が NULL) かつ旧フォールバック値のままの場合だけ更新する。
-async fn repair_legacy_display_name(
+/// `oidc_display_name` は前回 AuthZ から取り込んだ値。本人が zoo2 で別の名前に編集した場合は
+/// `display_name` と食い違うため上書きしない。`oidc_display_name` が未記録の既存ユーザーは、
+/// 未編集 (`updated_at` が NULL) のときだけ上書きする。判定は UPDATE の条件にも含め、
+/// 読み取り後の `PATCH /api/users/me` を上書きしないようにする。同期では `updated_at` を立てない。
+async fn sync_display_name_from_oidc(
     db: &toasty::Db,
     user_cache: &UserResolutionCache,
     claims: &OidcClaims,
     user: User,
     user_info: Option<&OidcUserInfo>,
 ) -> Result<User, AppError> {
-    if user.display_name != FALLBACK_USER_NAME || user.updated_at.is_some() {
+    // UserInfo が取れていない (失敗・未取得) ときは、claims だけで判断せず次回に回す
+    if user_info.is_none() && claims.name.is_none() {
         return Ok(user);
     }
-
-    if !user_cache.should_attempt_profile_repair(&user.id).await {
-        return Ok(user);
-    }
-
     let Some(candidate) = display_name_candidate(claims, user_info) else {
-        // UserInfo が成功しても名前が無い場合は、しばらく再試行を抑止する
         if user_info.is_some() {
             user_cache.mark_profile_repair_attempted(&user.id).await;
         }
         return Ok(user);
     };
-
     let new_display_name = sanitize_for_display_name(candidate, &user.user_name);
-    if new_display_name == user.display_name || new_display_name == FALLBACK_USER_NAME {
-        if user_info.is_some() {
-            user_cache.mark_profile_repair_attempted(&user.id).await;
-        }
+    if new_display_name == FALLBACK_USER_NAME {
         return Ok(user);
     }
 
     let mut db_client = db.clone();
     let mut tx = db_client.transaction().await?;
-    let now = crate::models::now_utc_millis();
-    // 読み取り後に本人が PATCH /api/users/me で編集している可能性があるため、
-    // 旧フォールバックのまま未編集であることを UPDATE の条件にも含める。
-    User::filter(
-        User::fields()
-            .id()
-            .eq(user.id.as_str())
-            .and(User::fields().display_name().eq(FALLBACK_USER_NAME))
-            .and(User::fields().updated_at().is_none()),
+    // 主キー1行のみを更新する。差分が無ければ0行で、書き込みは発生しない。
+    toasty::sql::statement(
+        "UPDATE users SET \
+         display_name = CASE WHEN (oidc_display_name IS NOT NULL AND display_name = oidc_display_name) \
+                               OR (oidc_display_name IS NULL AND updated_at IS NULL) \
+                             THEN $2 ELSE display_name END, \
+         oidc_display_name = $2 \
+         WHERE id = $1 AND (oidc_display_name IS DISTINCT FROM $2 OR display_name IS DISTINCT FROM $2)",
     )
-    .update()
-    .display_name(new_display_name.as_str())
-    .updated_at(Some(now))
+    .bind(user.id.as_str())
+    .bind(new_display_name.as_str())
     .exec(&mut tx)
     .await?;
     let updated_user = User::get_by_id(&mut tx, user.id.as_str()).await?;
@@ -328,10 +319,7 @@ pub async fn resolve_or_provision_user(
 
     if let Some(identity) = existing_identity {
         let user = User::get_by_id(&mut db_client, &identity.user_id).await?;
-        let needs_name_repair = user.display_name == FALLBACK_USER_NAME
-            && user.updated_at.is_none()
-            && user_cache.should_attempt_profile_repair(&user.id).await;
-        let user_info = if claims.has_scope("profile") || needs_name_repair {
+        let user_info = if claims.has_scope("profile") {
             fetch_userinfo_for_profile(
                 jwks_verifier,
                 oidc_config,
@@ -345,7 +333,7 @@ pub async fn resolve_or_provision_user(
         };
         sync_profile_picture(db, &user.id, claims, user_info.as_ref(), false).await?;
         let user =
-            repair_legacy_display_name(db, user_cache, claims, user, user_info.as_ref()).await?;
+            sync_display_name_from_oidc(db, user_cache, claims, user, user_info.as_ref()).await?;
 
         let auth_user = AuthUser {
             id: user.id,
@@ -461,6 +449,15 @@ pub async fn resolve_or_provision_user(
                 continue;
             }
         };
+
+        // 作成時の AuthZ の名前を記録する (以後の同期で本人の編集と区別するため)
+        if display_name_candidate(claims, user_info.as_ref()).is_some() {
+            toasty::sql::statement("UPDATE users SET oidc_display_name=$2 WHERE id=$1")
+                .bind(created_user.id.as_str())
+                .bind(display_name.as_str())
+                .exec(&mut tx)
+                .await?;
+        }
 
         let create_identity_res = toasty::create!(UserIdentity {
             id: identity_id.as_str(),
