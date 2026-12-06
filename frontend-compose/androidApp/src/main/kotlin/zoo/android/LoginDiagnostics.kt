@@ -4,9 +4,14 @@ import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import java.io.IOException
 import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.cert.CertificateException
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import zoo.crypto.ReauthException
 
 internal enum class LoginStage(val label: String) {
@@ -31,21 +36,23 @@ internal enum class LoginNetworkIssue(val label: String) {
 }
 
 internal fun loginNetworkIssue(failure: Throwable): LoginNetworkIssue? {
+    var fallback: LoginNetworkIssue? = null
     for (cause in generateSequence(failure) { it.cause }.take(8)) {
         when (cause) {
             is UnknownHostException -> return LoginNetworkIssue.Dns
             is SSLException -> return LoginNetworkIssue.Certificate
             is ConnectTimeoutException, is HttpRequestTimeoutException, is SocketTimeoutException ->
                 return LoginNetworkIssue.Timeout
-            is ConnectException -> return LoginNetworkIssue.Connection
+            is ConnectException, is NoRouteToHostException -> return LoginNetworkIssue.Connection
+            is IOException -> fallback = LoginNetworkIssue.Io
         }
     }
-    return if (failure is IOException) LoginNetworkIssue.Io else null
+    return fallback
 }
 
 private val httpStatus = Regex("""\(HTTP ([1-5][0-9]{2})\)""")
 
-/** Only allowlisted stage names and error codes may be shown or copied. */
+/** Keep diagnostics shareable by limiting them to the Zoo endpoint and known error details. */
 internal fun loginDiagnosticLog(stages: List<LoginStage>, failure: Throwable): String {
     val network = loginNetworkIssue(failure)
     val category = when {
@@ -57,6 +64,7 @@ internal fun loginDiagnosticLog(stages: List<LoginStage>, failure: Throwable): S
         else -> "UNEXPECTED"
     }
     val status = when (failure) {
+        is ZooLoginApiFailure -> failure.status?.toString()
         is LoginFailure, is ReauthException -> httpStatus.find(failure.message.orEmpty())?.groupValues?.get(1)
         else -> null
     }
@@ -66,5 +74,34 @@ internal fun loginDiagnosticLog(stages: List<LoginStage>, failure: Throwable): S
             appendLine("${index + 1}. ${stage.label} — ${if (index == stages.lastIndex) "失敗" else "完了"}")
         }
         append("エラー分類: $codes")
+        if (failure is ZooLoginApiFailure) {
+            append("\nリクエスト: GET ${failure.endpoint}")
+            if (failure.status == null) append("\nHTTP 応答を受信できませんでした。")
+            if (failure.cause != null) {
+                if (failure.status != null) append("\nHTTP 応答の読み取りに失敗しました。")
+                val exceptions = generateSequence(failure.cause) { it.cause }.take(8)
+                    .mapNotNull(::knownNetworkExceptionName).distinct().joinToString(" → ")
+                if (exceptions.isNotEmpty()) append("\n通信例外: $exceptions")
+            } else if (failure.responseProblem != null) {
+                append("\n${failure.responseProblem.label}")
+            }
+        }
     }
 }
+
+private fun knownNetworkExceptionName(failure: Throwable): String? =
+    when (failure) {
+        is UnknownHostException -> "UnknownHostException"
+        is SSLHandshakeException -> "SSLHandshakeException"
+        is SSLPeerUnverifiedException -> "SSLPeerUnverifiedException"
+        is SSLException -> "SSLException"
+        is CertificateException -> "CertificateException"
+        is ConnectTimeoutException -> "ConnectTimeoutException"
+        is HttpRequestTimeoutException -> "HttpRequestTimeoutException"
+        is SocketTimeoutException -> "SocketTimeoutException"
+        is NoRouteToHostException -> "NoRouteToHostException"
+        is ConnectException -> "ConnectException"
+        is SocketException -> "SocketException"
+        is IOException -> "IOException"
+        else -> null
+    }
