@@ -177,6 +177,31 @@ final class ZooUITests: XCTestCase {
     }
 
     @MainActor
+    func testChannelHeaderStaysBetweenButtonsAfterCancelledBackSwipe() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "iPhone の戻るスワイプを検証する")
+        let app = launchWorkspace(dark: true)
+        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let back = app.navigationBars["一般"].buttons["BackButton"]
+        let call = app.buttons["start-call"]
+        let header = app.buttons["channel-details"]
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        let frame = header.frame
+
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
+        let partialSwipe = app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+        edge.press(forDuration: 0.05, thenDragTo: partialSwipe, withVelocity: .slow, thenHoldForDuration: 1)
+
+        XCTAssertEqual(header.frame.midX, frame.midX, accuracy: 1)
+        XCTAssertGreaterThan(header.frame.minX, back.frame.maxX)
+        XCTAssertLessThan(header.frame.maxX, call.frame.minX)
+        header.tap()
+        XCTAssertTrue(app.navigationBars["チャンネル詳細"].waitForExistence(timeout: 5))
+        app.buttons["閉じる"].tap()
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
+        XCTAssertTrue(app.buttons["channel-11111111-1111-4111-8111-111111111111"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testChannelHeaderSupportsAccessibilityTextSize() {
         let app = launchWorkspace(dark: true, largeText: true, activeCalls: true)
         app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
