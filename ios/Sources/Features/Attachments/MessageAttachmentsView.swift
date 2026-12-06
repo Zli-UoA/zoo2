@@ -189,43 +189,47 @@ private struct AttachmentView: View {
         .accessibilityLabel("画像を拡大：\(attachment.file_name)")
     }
 
-    /// 画像の取得前は、寸法から求めた比率の枠に BlurHash を敷く。ギャラリーでは親が枠の大きさを決める。
+    /// 画像の取得前は、寸法から求めた比率の枠に BlurHash を敷く。取得後の画像と同じ大きさ（高さ最大240）にそろえ、
+    /// 表示時に位置や大きさが跳ねないようにする。ギャラリーでは親が枠の大きさを決める。
     @ViewBuilder
-    private var loadingPlaceholder: some View {
+    private func framedPlaceholder(_ content: some View) -> some View {
         let ratio = attachment.placeholderAspectRatio
-        let placeholder = BlurHashPlaceholder(hash: attachment.blurhash)
-            .overlay { ProgressView().controlSize(.small) }
-            .clipShape(RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
         if isInGallery {
-            placeholder
+            content
         } else {
-            placeholder
+            content
                 .aspectRatio(ratio, contentMode: .fit)
                 .containerRelativeFrame(.horizontal) { width, _ in min(240 * ratio, max(1, width - imageWidthInset)) }
+                .frame(minHeight: 80)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    /// Web の `SensitiveMedia` と同じく、表示操作までは本体を取得しない。比率の枠は高さ80〜384に収める。
+    private var loadingPlaceholder: some View {
+        framedPlaceholder(
+            BlurHashPlaceholder(hash: attachment.blurhash)
+                .overlay { ProgressView().controlSize(.small) }
+                .clipShape(RoundedRectangle(cornerRadius: AppDesign.cornerRadius)))
+    }
+
+    /// Web の `SensitiveMedia` と同じく、表示操作までは本体を取得せず、BlurHash と比率の枠だけを出す。
     private var sensitivePlaceholder: some View {
         Button { state.revealed = true } label: {
-            BlurHashPlaceholder(hash: attachment.blurhash)
-                .overlay {
-                    ViewThatFits(in: .horizontal) {
-                        Label("センシティブな添付を表示", systemImage: "eye.slash").padding(12)
-                        Image(systemName: "eye.slash").padding(6)
+            framedPlaceholder(
+                BlurHashPlaceholder(hash: attachment.blurhash)
+                    .overlay {
+                        ViewThatFits(in: .horizontal) {
+                            Label("センシティブな添付を表示", systemImage: "eye.slash").padding(12)
+                            Image(systemName: "eye.slash").padding(6)
+                        }
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+                        .padding(4)
                     }
-                    .font(.footnote)
-                    .foregroundStyle(.primary)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
-                    .padding(8)
-                }
-                .aspectRatio(attachment.placeholderAspectRatio, contentMode: .fit)
-                .frame(minHeight: isInGallery ? nil : 80, maxHeight: isInGallery ? nil : 384)
-                .frame(maxWidth: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
-                .overlay { RoundedRectangle(cornerRadius: AppDesign.cornerRadius).strokeBorder(.quaternary) }
-                .contentShape(RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
+                    .clipShape(RoundedRectangle(cornerRadius: AppDesign.cornerRadius))
+                    .overlay { RoundedRectangle(cornerRadius: AppDesign.cornerRadius).strokeBorder(.quaternary) }
+                    .contentShape(RoundedRectangle(cornerRadius: AppDesign.cornerRadius)))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("センシティブな添付を表示")
