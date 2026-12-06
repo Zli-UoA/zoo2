@@ -163,6 +163,104 @@ struct MessageComponentsTests {
         #expect(counts.withLock { $0["/media-proxy-endpoint"] } == 2)
     }
 
+    @Test("画像だけの表示と外部リンクの表示は、画像プロクシ設定の進行中の要求を共有する")
+    func mediaEndpointSharedWithLinkPreview() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let counts = Mutex<[String: Int]>([:])
+        harness.stub { request in
+            let path = request.url!.path
+            counts.withLock { $0[path, default: 0] += 1 }
+            if path.hasSuffix("-endpoint") {
+                return (200, ["Content-Type": "text/plain"], Data("https://api.test.invalid/\(path == "/summaly-endpoint" ? "summaly" : "proxy")".utf8))
+            }
+            return (200, [:], Data(#"{"title":"資料"}"#.utf8))
+        }
+        let store = LinkPreviewStore(server: harness.client.serverURL, transport: harness.api.transport, retryDelay: .milliseconds(10))
+        defer { store.close() }
+        let url = URL(string: "https://example.test/doc")!
+        let link = Task { await store.watch(url) }
+        defer { link.cancel() }
+        async let image: Void = store.loadMediaEndpoint()
+        await image
+        try await wait { store.state(for: url).mediaEndpoint != nil }
+        #expect(counts.withLock { $0["/media-proxy-endpoint"] } == 1)
+        #expect(counts.withLock { $0["/summaly-endpoint"] } == 1)
+    }
+
+    @Test("表示元がなくなったら、画像プロクシ設定の再試行を止める")
+    func mediaEndpointRetryStopsWithoutReaders() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let count = Mutex(0)
+        harness.stub { request in
+            if request.url!.path == "/media-proxy-endpoint" { count.withLock { $0 += 1 }; return (503, [:], Data()) }
+            return (200, [:], Data())
+        }
+        let store = LinkPreviewStore(server: harness.client.serverURL, transport: harness.api.transport, retryDelay: .milliseconds(100))
+        defer { store.close() }
+        let first = Task { await store.loadMediaEndpoint() }
+        let second = Task { await store.loadMediaEndpoint() }
+        try await wait { count.withLock { $0 } == 1 }
+        // 1 つ目が離れても、残りの表示元がある間は続ける。
+        first.cancel()
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(count.withLock { $0 } >= 2)
+        second.cancel()
+        await first.value; await second.value
+        let stopped = count.withLock { $0 }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(count.withLock { $0 } == stopped)
+        #expect(store.media.status == .unknown)
+        // 次に表示された画像が、取り直す。
+        let third = Task { await store.loadMediaEndpoint() }
+        try await wait { count.withLock { $0 } > stopped }
+        third.cancel(); await third.value
+    }
+
+    @Test("グラフは、サーバーが受け付ける 12 系列まで読む")
+    func chartSeriesLimit() throws {
+        let series: [JSONValue] = (0..<14).map { .object(["name": .string("s\($0)"), "data": .array([.object(["label": .string("x"), "value": .number(1)])])]) }
+        let chart: JSONValue = .object(["type": .number(1013), "chart_type": .string("bar"), "series": .array(series)])
+        let parsed = try #require(MessageComponents.parse(document([chart])))
+        #expect(parsed.components[0].series.count == 12)
+        #expect(parsed.components[0].series.last?.name == "s11")
+    }
+
+    @Test("円グラフの分母は、正の合計をそのまま使う")
+    func pieTotal() {
+        #expect(ComponentChartView.pieTotal([.init(label: "a", value: 0.2), .init(label: "b", value: 0.3)]) == 0.5)
+        #expect(ComponentChartView.pieTotal([.init(label: "a", value: -1), .init(label: "b", value: 0)]) == 0)
+        #expect(ComponentChartView.pieTotal([.init(label: "a", value: 2), .init(label: "b", value: 3)]) == 5)
+    }
+
+    @Test("部品内の空文字は空欄で、投稿用の代替文を出さない。表の見出しも MFM で描く")
+    func emptyTextAndMarkupHeader() throws {
+        let client = PreviewChatClient()
+        let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let message = Message(id: "m", user_id: "u", channel_id: "c", content: "", created_at: "2026-11-29T00:00:00Z")
+        func size(_ view: some View, in context: ComponentContext) -> CGSize {
+            let controller = UIHostingController(rootView: view.environment(\.componentContext, context))
+            return controller.sizeThatFits(in: CGSize(width: 48, height: 10_000))
+        }
+        let context = ComponentContext(message: message, workspace: workspace, isVisible: false, files: [])
+        // 代替文が出ると、狭い幅では複数行に折り返す。空欄は 1 行を超えない。
+        let line = size(ComponentText(content: "値", path: "0"), in: context).height
+        #expect(line > 10)
+        #expect(size(ComponentText(content: "", path: "0"), in: context).height <= line)
+        func header(_ title: String) throws -> CGSize {
+            let table: JSONValue = .object(["type": .number(1009), "header": .bool(true), "rows": .array([
+                .array([.object(["text": .string(title)])]), .array([.object(["text": .string("")])]),
+            ])])
+            let document = try #require(MessageComponents.parse(document([table])))
+            let tree = ComponentTreeView(document: document, message: message, workspace: workspace, isVisible: false)
+            return UIHostingController(rootView: tree).sizeThatFits(in: CGSize(width: 390, height: 10_000))
+        }
+        let markup = try header("**合計**"), plain = try header("合計")
+        #expect(abs(markup.width - plain.width) < 4)
+    }
+
     @Test("画像のプロクシが使えないと分かったときは、直接取らずにリンクだけにする")
     func mediaEndpointUnavailable() async throws {
         let harness = try ChatHarness()

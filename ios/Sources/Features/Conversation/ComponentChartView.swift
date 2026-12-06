@@ -36,12 +36,12 @@ struct ComponentChartView: View {
 
     private func pie(_ c: Component) -> some View {
         let segments = c.segments
-        let total = max(1, segments.reduce(0) { $0 + max(0, $1.value) })
+        let total = Self.pieTotal(segments)
         return VStack(alignment: .leading, spacing: 4) {
             GeometryReader { geometry in
                 HStack(spacing: 0) {
                     ForEach(Array(segments.enumerated()), id: \.offset) { index, segment in
-                        Rectangle().fill(color(index)).frame(width: geometry.size.width * max(0, segment.value) / total)
+                        Rectangle().fill(color(index)).frame(width: total > 0 ? geometry.size.width * max(0, segment.value) / total : 0)
                     }
                 }
             }
@@ -49,6 +49,9 @@ struct ComponentChartView: View {
             legend(segments.enumerated().map { ($0.offset, "\($0.element.label): \(Self.format($0.element.value))") })
         }
     }
+
+    /// 円グラフの分母。正の値の合計をそのまま使い、1 未満でも切り上げない。正の値がなければ 0。
+    static func pieTotal(_ segments: [ChartPoint]) -> Double { segments.reduce(0) { $0 + max(0, $1.value) } }
 
     private func legend(_ items: [(Int, String)]) -> some View {
         ComponentFlow(spacing: 12) {

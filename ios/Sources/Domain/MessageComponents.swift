@@ -140,9 +140,11 @@ struct Component: Hashable, Sendable {
         guard case .array(let values) = fields["categories"] else { return [] }
         return values.prefix(200).compactMap { if case .string(let value) = $0 { value } else { nil } }
     }
+    /// サーバー（`crates/zoo-components/src/validate.rs`）が受け付ける系列の最大数。
+    static let maximumChartSeries = 12
     var series: [ChartSeries] {
         guard case .array(let list) = fields["series"] else { return [] }
-        return list.prefix(10).compactMap { raw in
+        return list.prefix(Self.maximumChartSeries).compactMap { raw in
             guard case .object(let object) = raw else { return nil }
             var name = ""
             if case .string(let value) = object["name"] { name = value }

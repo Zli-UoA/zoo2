@@ -193,15 +193,20 @@ struct ComponentText: View {
     let content: String
     var small = false
     var weight: Font.Weight = .regular
+    /// 指定すると、`small`・`weight` の代わりに使う。
+    var font: Font?
     let path: String
     @Environment(\.componentContext) private var context
     @State private var renderState = MessageRenderState()
 
     var body: some View {
-        if let context {
+        if content.isEmpty {
+            // 部品の空文字は空欄のまま。投稿用の代替文（「添付ファイルまたはアプリのメッセージ」）を出さない。
+            Text("").frame(maxWidth: .infinity, alignment: .leading)
+        } else if let context {
             MessageContentView(message: context.text(content, path: path), workspace: context.workspace, renderState: renderState,
                                isVisible: context.isVisible, showsLinkPreviews: false)
-                .font(small ? .caption.weight(weight) : .body.weight(weight))
+                .font(font ?? (small ? .caption.weight(weight) : .body.weight(weight)))
                 .foregroundStyle(small ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
@@ -309,9 +314,13 @@ struct ComponentImage: View {
     var spoiler = false
     var shape: Shape = .wide
     @Environment(\.componentContext) private var context
+    @Environment(\.scenePhase) private var scenePhase
+    /// この画像が、いちばん近いスクロールの表示範囲に入っているか。Carousel の画面外のカードを取らない。
+    @State private var onScreen = false
 
     var body: some View {
         let safe = MessageLinks.httpsURL(url)
+        let loading = context?.isVisible == true && onScreen && scenePhase == .active
         Group {
             if let safe, let context {
                 switch context.workspace.linkPreviews.media.status {
@@ -321,7 +330,7 @@ struct ComponentImage: View {
                     if let source = LinkPreviewStore.proxyURL(endpoint: endpoint, source: safe) {
                         ComponentSpoiler(spoiler: spoiler) {
                             shaped {
-                                CachedRemoteImage(url: context.isVisible ? source : nil) { image in
+                                CachedRemoteImage(url: loading ? source : nil, redirects: .sameHost) { image in
                                     if let image { image.resizable().scaledToFill() } else { Rectangle().fill(AppDesign.surface) }
                                 }
                             }
@@ -335,8 +344,9 @@ struct ComponentImage: View {
                 link(safe)
             }
         }
-        .task(id: context?.isVisible) {
-            guard let context, context.isVisible, safe != nil else { return }
+        .onScrollVisibilityChange(threshold: 0.01) { onScreen = $0 }
+        .task(id: loading) {
+            guard let context, loading, safe != nil else { return }
             await context.workspace.linkPreviews.loadMediaEndpoint()
         }
     }
@@ -476,7 +486,10 @@ private struct ComponentTableView: View {
                             ForEach(Array(head.enumerated()), id: \.offset) { column, cell in
                                 Button { sort = (column, sort?.column == column ? !(sort?.ascending ?? true) : true) } label: {
                                     HStack(spacing: 2) {
-                                        Text(cell.text).font(.subheadline.weight(.medium))
+                                        ComponentText(content: cell.text, font: .subheadline.weight(.medium), path: path + ".h." + String(column))
+                                            .frame(maxWidth: 320)
+                                            .fixedSize(horizontal: true, vertical: false)
+                                            .allowsHitTesting(false)
                                         if sort?.column == column {
                                             Image(systemName: sort?.ascending == true ? "chevron.up" : "chevron.down").imageScale(.small)
                                         }
