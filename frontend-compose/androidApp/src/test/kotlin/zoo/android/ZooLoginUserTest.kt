@@ -3,6 +3,7 @@ package zoo.android
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.http.HttpStatusCode
 import java.io.IOException
 import java.net.ConnectException
@@ -12,6 +13,9 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 
 class ZooLoginUserTest {
     @Test
@@ -31,6 +35,29 @@ class ZooLoginUserTest {
             assertFalse(message.contains("private"))
         } finally {
             http.close()
+        }
+    }
+
+    @Test
+    fun interruptedResponseBodyRetainsHttpStatusAndIoClassification() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse().setBody("""{"id":"private response"}""")
+                    .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY),
+            )
+            val http = HttpClient(OkHttp)
+            try {
+                val failure = assertFailsWith<ZooLoginApiFailure> {
+                    fetchZooLoginUser(http, server.url("/").toString(), emptyMap()) { error("unexpected logout") }
+                }
+                val message = loginDiagnosticLog(listOf(LoginStage.ZooApi), failure)
+                assertContains(message, "エラー分類: IO · HTTP 200")
+                assertContains(message, "HTTP 応答の読み取りに失敗しました")
+                assertFalse(message.contains("HTTP 応答を受信できませんでした"))
+                assertFalse(message.contains("private response"))
+            } finally {
+                http.close()
+            }
         }
     }
 

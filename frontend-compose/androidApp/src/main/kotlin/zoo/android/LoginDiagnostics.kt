@@ -36,6 +36,7 @@ internal enum class LoginNetworkIssue(val label: String) {
 }
 
 internal fun loginNetworkIssue(failure: Throwable): LoginNetworkIssue? {
+    var fallback: LoginNetworkIssue? = null
     for (cause in generateSequence(failure) { it.cause }.take(8)) {
         when (cause) {
             is UnknownHostException -> return LoginNetworkIssue.Dns
@@ -43,9 +44,10 @@ internal fun loginNetworkIssue(failure: Throwable): LoginNetworkIssue? {
             is ConnectTimeoutException, is HttpRequestTimeoutException, is SocketTimeoutException ->
                 return LoginNetworkIssue.Timeout
             is ConnectException, is NoRouteToHostException -> return LoginNetworkIssue.Connection
+            is IOException -> fallback = LoginNetworkIssue.Io
         }
     }
-    return if (failure is IOException) LoginNetworkIssue.Io else null
+    return fallback
 }
 
 private val httpStatus = Regex("""\(HTTP ([1-5][0-9]{2})\)""")

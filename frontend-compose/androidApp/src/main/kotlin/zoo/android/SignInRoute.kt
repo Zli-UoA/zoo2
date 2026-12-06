@@ -99,6 +99,9 @@ internal fun SignInRoute(
                 } catch (failure: Exception) {
                     signInDiagnostics = loginDiagnosticLog(stages, failure)
                     signInError = when (failure) {
+                        is ZooLoginApiFailure ->
+                            if (failure.cause != null && wifiNeedsSignIn(context)) wifiSignInMessage
+                            else failure.message.orEmpty()
                         is zoo.crypto.ReauthException, is LoginFailure, is IllegalArgumentException -> failure.message.orEmpty()
                         else -> loginNetworkMessage(failure, wifiNeedsSignIn(context))
                             ?: "ログインできません。接続先とネットワークを確認してください。"

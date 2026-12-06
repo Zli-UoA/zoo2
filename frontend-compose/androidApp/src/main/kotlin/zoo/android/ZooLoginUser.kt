@@ -1,7 +1,7 @@
 package zoo.android
 
 import io.ktor.client.HttpClient
-import io.ktor.client.request.get
+import io.ktor.client.request.prepareGet
 import io.ktor.client.request.headers
 import io.ktor.client.statement.bodyAsText
 import java.io.IOException
@@ -40,33 +40,32 @@ internal suspend fun fetchZooLoginUser(
 ): Row {
     // The caller has validated base as an HTTPS origin.
     val url = endpoint(base, "/api/users/me")
-    val response = try {
-        http.get(url) {
+    var receivedStatus: Int? = null
+    return try {
+        http.prepareGet(url) {
             headers { authHeaders.forEach { (key, value) -> append(key, value) } }
-        }
-    } catch (failure: IOException) {
-        throw zooTransportFailure(url, failure)
-    }
+        }.execute { response ->
+            val status = response.status.value
+            receivedStatus = status
+            if (status !in 200..299) throw ZooLoginApiFailure(url, status)
 
-    val status = response.status.value
-    if (status !in 200..299) {
-        if (status == 401 || status == 403) onUnauthorized()
-        throw ZooLoginApiFailure(url, status)
-    }
-    val raw = try {
-        response.bodyAsText()
+            val raw = response.bodyAsText()
+            val user = try {
+                json.parseToJsonElement(raw) as? JsonObject
+            } catch (_: SerializationException) {
+                null
+            } ?: throw ZooLoginApiFailure(url, status, ZooLoginResponseProblem.InvalidJson)
+            if (user.text("id").isBlank()) {
+                throw ZooLoginApiFailure(url, status, ZooLoginResponseProblem.MissingUserId)
+            }
+            user
+        }
+    } catch (failure: ZooLoginApiFailure) {
+        if (failure.status == 401 || failure.status == 403) onUnauthorized()
+        throw failure
     } catch (failure: IOException) {
-        throw zooTransportFailure(url, failure, status)
+        throw zooTransportFailure(url, failure, receivedStatus)
     }
-    val user = try {
-        json.parseToJsonElement(raw) as? JsonObject
-    } catch (_: SerializationException) {
-        null
-    } ?: throw ZooLoginApiFailure(url, status, ZooLoginResponseProblem.InvalidJson)
-    if (user.text("id").isBlank()) {
-        throw ZooLoginApiFailure(url, status, ZooLoginResponseProblem.MissingUserId)
-    }
-    return user
 }
 
 private fun zooTransportFailure(url: String, failure: IOException, status: Int? = null): ZooLoginApiFailure {
