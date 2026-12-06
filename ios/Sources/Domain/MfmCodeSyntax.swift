@@ -165,7 +165,7 @@ enum MfmCodeSyntax {
             if name == "python-repl" { options.insert(.anchorsMatchLines) }
         case "markdown":
             rules = [(#"^[ \t]*(?:```|~~~)[\s\S]*?(?:^[ \t]*(?:```|~~~)[^\n]*$|\z)"#, .comment), (#"^ {0,3}#{1,6}[ \t][^\n]*"#, .keyword),
-                (#"`[^`\n]+`"#, .comment), (#"!?\[[^\[\]\n]*\]\([^()\n]*\)"#, .string),
+                (#"`[^`\n]+`"#, .comment), (#"!?\[[^\[\]\n]*\]\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)"#, .string),
                 (#"(?:\*\*|__)[^*_\n]+(?:\*\*|__)|(?<![\w*_])[*_][^*_\n]+[*_](?![\w*_])"#, .symbol),
                 (#"^[ \t]*(?:[*+-]|\d+\.)[ \t]"#, .value), (#"^[ \t]*>[^\n]*"#, .comment)]
             options.insert(.anchorsMatchLines)
@@ -200,7 +200,9 @@ enum MfmCodeSyntax {
         case "yaml":
             // 引用符で囲んだキー（`: ` が続くもの）は、一般の文字列より先に値の色にする。
             let quotedKey = #"(?=[ \t]*:(?:\s|$))"#
-            rules = hashComment + [(doubleQuoted.pattern + quotedKey, .value), (singleQuoted.pattern + quotedKey, .value), doubleQuoted, singleQuoted, (#"^[ \t-]*[\w./][\w.\-/ ]*(?=:(?:\s|$))"#, .value), number,
+            // YAML の単一引用符は `\` ではなく `''` でエスケープする。
+            let yamlSingle = #"'(?:''|[^'\n])*'"#
+            rules = hashComment + [(doubleQuoted.pattern + quotedKey, .value), (yamlSingle + quotedKey, .value), doubleQuoted, (yamlSingle, .string), (#"^[ \t-]*[\w./][\w.\-/ ]*(?=:(?:\s|$))"#, .value), number,
                 words("true false null yes no on off", kind: .value)]
             options.insert(.anchorsMatchLines)
         case "ini":
@@ -214,7 +216,7 @@ enum MfmCodeSyntax {
             if name != "css" { rules.append((#"//[^\n]*"#, .comment)) }
             rules += [doubleQuoted, singleQuoted,
                 (#"@[\w-]+"#, .keyword), (#"#[0-9a-fA-F]{3,8}\b"#, .value), (#"\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|deg|fr)?\b"#, .value),
-                (#"[.#][A-Za-z_][\w-]*+(?=[^{};]{0,128}\{)"#, .value), (#"[\w-]+(?=\s*:)"#, .symbol)]
+                (#"[.#][A-Za-z_][\w-]*+(?=[^{};]{0,128}\{)"#, .value), (#"(?<![\w-])[\w-]+(?=\s*:)"#, .symbol)]
         case "xml":
             rules = [(#"<!--[\s\S]*?-->"#, .comment), (#"<!\[CDATA\[[\s\S]*?\]\]>"#, .string), (#"<[!?][^>]*>"#, .value),
                 (#"</?[A-Za-z][\w:.-]*"#, .symbol), doubleQuoted, singleQuoted, (#"(?<![\w:.-])[\w:.-]+(?==)"#, .value)]

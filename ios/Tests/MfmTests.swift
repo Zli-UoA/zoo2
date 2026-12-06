@@ -664,6 +664,9 @@ struct MfmTests {
         #expect(codeTokens(".name {\n  color: red;\n}", "css").contains("value:.name"))
         #expect(codeTokens("name: true", "yml") == ["value:name", "value:true"])
         #expect(codeTokens("\"name\": \"zoo\"\n'k': 'v'\nx: \"a:b\"", "yaml") == ["value:\"name\"", "string:\"zoo\"", "value:'k'", "string:'v'", "value:x", "string:\"a:b\""])
+        #expect(codeTokens("'user''s name': zoo\nk: 'it''s'", "yaml") == ["value:'user''s name'", "value:k", "string:'it''s'"])
+        #expect(codeTokens("[解説](docs/guide_(ja).md) [b](c)", "markdown") == ["string:[解説](docs/guide_(ja).md)", "string:[b](c)"])
+        #expect(codeTokens("a { color: red }", "css").contains("symbol:color"))
         #expect(codeTokens(">>> a = 1\n... b = \"x\"\nout\n>>> c", "python-repl") == ["value:>>>", "value:1", "value:...", "string:\"x\"", "value:>>>"])
         #expect(codeTokens("[a [b](c) d](e)", "markdown") == ["string:[b](c)"])
         #expect(codeTokens("{\"name\": \"zoo\"}", "json") == ["value:\"name\"", "string:\"zoo\""])
@@ -702,6 +705,9 @@ struct MfmTests {
             ("markdown [a](", { _ = self.codeTokens(String(repeating: "[a](", count: 25_000), "markdown") }),
             ("css .word", { _ = self.codeTokens("." + word, "css") }),
             ("css .a", { _ = self.codeTokens(String(repeating: ".a", count: 30_000), "css") }),
+            ("css prop", { _ = self.codeTokens(word, "css") }),
+            ("markdown [a]((", { _ = self.codeTokens(String(repeating: "[a]((", count: 20_000), "markdown") }),
+            ("yaml ''", { _ = self.codeTokens(String(repeating: "'", count: 100_000), "yaml") }),
             ("scss #a", { _ = self.codeTokens(String(repeating: "#a ", count: 33_000), "scss") }),
         ]
         for (label, body) in cases {
