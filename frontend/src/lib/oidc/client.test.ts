@@ -1048,6 +1048,7 @@ describe("OidcClient.getAccessToken", () => {
     });
     await completeLogin(login);
     login.client.saveViewer("https://api.example", "viewer");
+    login.client.saveOfflineViewerRecord("pending-viewer-record");
     const restored = createHarness({
       storage: login.storage,
       now: 1_011_000,
@@ -1059,8 +1060,10 @@ describe("OidcClient.getAccessToken", () => {
     });
     expect(restored.refreshCalls()).toHaveLength(0);
     expect(restored.client.getSavedViewer("https://api.example")).toBe("viewer");
+    expect(restored.client.offlineViewerRecord).toBe("pending-viewer-record");
     expect(restored.reauthorizeCalls).toEqual([]);
     await expect(restored.client.getAccessToken()).resolves.toBe("access-2");
+    expect(restored.client.offlineViewerRecord).toBe("pending-viewer-record");
     expect(restored.refreshCalls()).toHaveLength(1);
   });
 

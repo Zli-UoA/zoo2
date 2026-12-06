@@ -60,6 +60,20 @@ it("reports local revocation failure and keeps the server registration", async (
   expect(request).not.toHaveBeenCalled();
 });
 
+it("revokes delivery without requiring a server request during offline logout", async () => {
+  const unsubscribe = vi.fn(async () => true);
+  vi.stubGlobal("navigator", {
+    serviceWorker: {
+      getRegistration: async () => ({
+        pushManager: { getSubscription: async () => ({ unsubscribe }) },
+      }),
+    },
+  });
+  await disablePush(DEFAULT_CONFIG, { localOnly: true });
+  expect(unsubscribe).toHaveBeenCalledOnce();
+  expect(request).not.toHaveBeenCalled();
+});
+
 it("does nothing for a browser without a subscription", async () => {
   vi.stubGlobal("navigator", { serviceWorker: { getRegistration: async () => undefined } });
   await disablePush(DEFAULT_CONFIG);
