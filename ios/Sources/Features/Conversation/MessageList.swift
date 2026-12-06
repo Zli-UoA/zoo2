@@ -519,6 +519,8 @@ struct MessageList: View {
         let attachments = store.attachments(for: message)
         let forwardIDs = forwardSourceIDs(message)
         let renderState = renderCache.state(for: message.id)
+        let bodySource = MessageLinks.bodySource(message)
+        let appContent = MessageAppContent(message)
         let hasFullWidthImages = attachments.filter(\.isImage).count > 1 || attachments.contains {
             $0.isImage && $0.is_sensitive == true
         }
@@ -554,7 +556,12 @@ struct MessageList: View {
                     .frame(minHeight: message.content.isEmpty && hasFullWidthImages ? AvatarView.size : nil, alignment: .topLeading)
                     .contentShape(Rectangle())
                     .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
-                    if !message.content.isEmpty || (attachments.isEmpty && message.forwarded_message_ids?.isEmpty != false && message.e2eeNotice == nil) {
+                    if case .cards(let cards) = bodySource {
+                        // 連携カードの投稿は、本文（`content`）の代わりにカードを出す。本文が空で添付があっても消えない。
+                        MessageCardsView(cards: cards, messageID: message.id)
+                            .accessibilityAction(named: "メッセージの操作", showActions)
+                            .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
+                    } else if MessageLinks.showsTextBody(message, source: bodySource, hasAttachments: !attachments.isEmpty, hasAppContent: !appContent.isEmpty) {
                         MessageContentView(message: message, workspace: workspace, renderState: renderState, isVisible: isVisible)
                         .font(.body)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -582,6 +589,11 @@ struct MessageList: View {
                                 Button("メッセージの操作", action: showActions)
                             }
                         }
+                    if !appContent.isEmpty {
+                        MessageAppContentView(content: appContent, message: message, workspace: workspace, isVisible: isVisible)
+                            .accessibilityAction(named: "メッセージの操作", showActions)
+                            .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
+                    }
                 }
                 .onGeometryChange(for: Bool.self) { geometry in
                     isMessageContentVisible(size: geometry.size, viewport: geometry.bounds(of: .scrollView(axis: .vertical)))

@@ -221,6 +221,13 @@ struct NativeChatClient: ChatClient {
         return url
     }
 
+    func appFileURL(id: String) async throws -> URL {
+        struct Download: Decodable, Sendable { let url: String }
+        let result: Download = try await api.get("api/app-files/\(try segment(id))/download")
+        guard let url = MessageLinks.httpsURL(result.url) else { throw ZooError.invalidResponse }
+        return url
+    }
+
     func attachmentData(from url: URL) async throws -> Data {
         guard DisplayEmoji.assetURL(url.absoluteString) != nil else { throw ZooError.invalidResponse }
         // 署名付きURLにはAPIの認証トークンを付けず、ストレージの401でログアウトさせない。

@@ -27,6 +27,12 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
     var components: JSONValue? = nil
     var app_blocks: JSONValue? = nil
     var forwarded_message_ids: [String]? = nil
+    /// アプリが付けたリンクの展開（`[{app_id, name, url, card, components}]`）と添付ファイル（`[{id, name}]`）。
+    /// Shape は text の列で、JSON の文字列を配る。表示専用で、暗号化チャンネルの行には入らない。
+    var app_unfurls: JSONValue? = nil
+    var app_attachments: JSONValue? = nil
+    /// 部品の操作を送るアプリ。Webhook と Slack の取り込みにはなく、その場合の操作部品は押せない状態で出す。
+    var app_origin_id: String? = nil
 
     func forwardSourceIDs(inEncryptedChannel encrypted: @autoclosure () -> Bool) -> [String] {
         guard let ids = forwarded_message_ids, !ids.isEmpty, deleted_at == nil,
@@ -40,6 +46,7 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
         case id, user_id, channel_id, content, created_at, updated_at, deleted_at, parent_id, card, display_data
         case ciphertext, epoch, revision, kind
         case components, app_blocks, forwarded_message_ids
+        case app_unfurls, app_attachments, app_origin_id
     }
 }
 
@@ -63,6 +70,9 @@ extension Message {
         revision = try values.decodeIfPresent(ShapeInteger.self, forKey: .revision)
         components = try values.decodeIfPresent(JSONValue.self, forKey: .components)
         app_blocks = try values.decodeIfPresent(JSONValue.self, forKey: .app_blocks)
+        app_unfurls = try values.decodeIfPresent(JSONValue.self, forKey: .app_unfurls)
+        app_attachments = try values.decodeIfPresent(JSONValue.self, forKey: .app_attachments)
+        app_origin_id = try values.decodeIfPresent(String.self, forKey: .app_origin_id)
         if let raw = try? values.decode(String.self, forKey: .forwarded_message_ids) {
             forwarded_message_ids = try JSONDecoder().decode([String]?.self, from: Data(raw.utf8))
         } else { forwarded_message_ids = try values.decodeIfPresent([String].self, forKey: .forwarded_message_ids) }

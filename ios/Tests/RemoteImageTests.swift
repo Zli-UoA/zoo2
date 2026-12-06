@@ -463,6 +463,60 @@ struct RemoteImageTests {
         #expect(store.state(for: url).image != nil)
     }
 
+    @Test("全ての表示元がキャンセルされたら通信もキャンセルし、1つでも残れば続ける")
+    func cancelsRequestWhenNoViewerRemains() async throws {
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let requested = AsyncStream<Void>.makeStream()
+        defer { requested.continuation.finish() }
+        let cancelled = Mutex(false)
+        harness.stub { _ in
+            requested.continuation.yield(())
+            do { try await Task.sleep(for: .seconds(60)) } catch { cancelled.withLock { $0 = true }; throw error }
+            return (200, [:], Data())
+        }
+        let store = RemoteImageStore(namespace: "利用者", disk: RemoteImageDiskCache(directory: folder.url), session: harness.api.transport.session)
+        defer { store.close() }
+        let joined = Mutex(0)
+        store.onRequestJoined = { joined.withLock { $0 += 1 } }
+        let first = Task { await store.load(url) }
+        var iterator = requested.stream.makeAsyncIterator()
+        try #require(await iterator.next() != nil)
+        let second = Task { await store.load(url) }
+        while joined.withLock({ $0 }) == 0 { await Task.yield() }
+        // 1 つ残っている間は止めない。
+        first.cancel()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!cancelled.withLock { $0 })
+        second.cancel()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !cancelled.withLock({ $0 }), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(cancelled.withLock { $0 })
+        await first.value; await second.value
+        #expect(store.state(for: url).image == nil)
+    }
+
+    @Test("保存画像の確認後にキャンセルされたら、ダウンロードを始めない")
+    func cancelAfterDiskCheckDoesNotDownload() async throws {
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let requests = Mutex(0)
+        harness.stub { _ in requests.withLock { $0 += 1 }; return (200, [:], Data()) }
+        let store = RemoteImageStore(namespace: "利用者", disk: RemoteImageDiskCache(directory: folder.url), session: harness.api.transport.session)
+        defer { store.close() }
+        let work = Task { await store.load(url) }
+        await Task.yield()
+        work.cancel()
+        await work.value
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(requests.withLock { $0 } == 0)
+        #expect(store.state(for: url).image == nil)
+    }
+
     @Test("ログアウト後の取得結果は表示状態とディスクに戻さない")
     func closesPendingLoad() async throws {
         let folder = try folder()
@@ -550,6 +604,37 @@ struct RemoteImageTests {
         await store.load(url)
         #expect(store.state(for: url).image == nil)
         #expect(await disk.load(url, namespace: "利用者") == nil)
+    }
+
+    @Test("画像プロクシ経由の取得は、プロクシの外へのリダイレクトに追従しない", arguments: [RemoteImageRedirects.sameHost, .follow])
+    func redirectsStayOnProxyHost(redirects: RemoteImageRedirects) async throws {
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let bytes = try #require(PreviewImage.data(for: "/stamp.png"))
+        let hosts = Mutex<[String]>([])
+        harness.stub { request in
+            let host = try #require(request.url?.host)
+            hosts.withLock { $0.append(host + request.url!.path) }
+            switch request.url!.path {
+            case "/proxy": return (302, ["Location": "/same"], Data())
+            case "/away": return (302, ["Location": "https://origin.test.invalid/image.png"], Data())
+            default: return (200, [:], bytes)
+            }
+        }
+        let store = RemoteImageStore(namespace: "利用者", disk: RemoteImageDiskCache(directory: folder.url),
+                                     session: harness.api.transport.session)
+        defer { store.close() }
+        // 同じホストの https への転送には追従する。
+        let same = URL(string: "https://proxy.test.invalid/proxy")!
+        await store.load(same, redirects: redirects)
+        #expect(store.state(for: same).image != nil)
+        // 別のホストへの転送は、プロクシ経由の取得では止める。
+        let away = URL(string: "https://proxy.test.invalid/away")!
+        await store.load(away, redirects: redirects)
+        #expect((store.state(for: away).image != nil) == (redirects == .follow))
+        #expect(hosts.withLock { $0.contains("origin.test.invalid/image.png") } == (redirects == .follow))
     }
 
     @Test("保存件数と容量を制限し、最近参照した画像を残す")
