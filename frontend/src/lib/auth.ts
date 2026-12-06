@@ -19,7 +19,7 @@ export type UnauthorizedHandler = () => void;
 /** 認証付きリクエストが成功した通知。再ログイン試行のカウンタ消去に使う。 */
 export type AuthorizedHandler = () => void;
 
-export type AuthSessionEndReason = "logout" | "reset";
+export type AuthSessionEndReason = "logout" | "reset" | "expired";
 export type AuthSessionLifecycleEvent = AuthSessionEndReason | "reauthorize" | "logoutBlocked";
 export type AuthSessionEndListener = (reason: AuthSessionLifecycleEvent) => boolean | void;
 

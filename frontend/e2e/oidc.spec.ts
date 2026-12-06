@@ -221,10 +221,7 @@ test("OIDC PKCE ログイン後に API と Shape が Bearer で通る", async ({
       });
     }
   }, offlineAttempt);
-  await page.evaluate((key) => {
-    sessionStorage.setItem(key, "offline");
-    sessionStorage.removeItem("zoo.oidc.session");
-  }, offlineAttempt);
+  await page.evaluate(() => sessionStorage.removeItem("zoo.oidc.session"));
   await page.route(blockBackend, async (route) => {
     // A request from the previous, still authenticated document can arrive
     // while we navigate away. Count only requests from the offline document.
@@ -235,6 +232,13 @@ test("OIDC PKCE ログイン後に API と Shape が Bearer で通る", async ({
     await route.abort();
   });
   try {
+    // With no tab session, an online start must wait for login even if the
+    // browser has cached data and the IdP cannot be reached.
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("button", { name: "再ログイン" })).toBeVisible();
+    await expect(page.getByText(message, { exact: true })).toHaveCount(0);
+    await expect(pinnedChannel).toHaveCount(0);
+    await page.evaluate((key) => sessionStorage.setItem(key, "offline"), offlineAttempt);
     await page.goto(offlineUrl.href, { waitUntil: "domcontentloaded" });
     await expect(page.getByRole("status").filter({ hasText: "オフラインです" })).toBeVisible();
     await expect(pinnedChannel).toBeVisible();

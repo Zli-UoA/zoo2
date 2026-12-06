@@ -260,6 +260,7 @@ function WebAuthGate({ children }: { children: ReactNode }) {
         } else {
           void forgetPushRecipient().catch(() => undefined);
           authRecoveryPending.current = true;
+          if (reason === "expired" && userStore?.getState().isRestored) return;
           setError(describeAuthError(new OidcError("session_reset", "セッションが破棄されました")));
           setPhase("error");
         }
@@ -404,9 +405,10 @@ function WebAuthGate({ children }: { children: ReactNode }) {
             }
             const loginRecord = await beginOfflineViewerLogin(config);
             if (cancelled || callbackAuthSessionGeneration !== getAuthSessionGeneration()) return;
+            if (loginRecord) activeClient.saveOfflineViewerRecord(loginRecord);
             userStore = bindBrowserCurrentUser(config, activeClient, {
               newSession: true,
-              loginRecord,
+              retryOfflineLogin: () => startLogin(activeClient, currentReturnTo()),
             });
             userStoreRef.current = userStore;
             authRecoveryPending.current = false;

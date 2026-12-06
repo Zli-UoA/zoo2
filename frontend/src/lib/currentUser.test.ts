@@ -492,7 +492,10 @@ it("does not overwrite a new session when the old user refresh finishes last", a
   expect(store.getState()).toMatchObject({ currentUserId: "new-user", isAdmin: false });
 });
 
-function restoredSession(hasSession = true) {
+function restoredSession(
+  hasSession = true,
+  options: { now?: () => number; offlineViewerRecord?: string; unverified?: boolean } = {},
+) {
   const values = new Map<string, string>();
   const storage = {
     getItem: (key: string) => values.get(key) ?? null,
@@ -508,7 +511,7 @@ function restoredSession(hasSession = true) {
     href: "https://app.example/channels",
     assign: vi.fn(),
     replaceUrl: vi.fn(),
-    now: Date.now,
+    now: options.now ?? Date.now,
     storage,
     fetch: vi.fn(),
   };
@@ -525,7 +528,10 @@ function restoredSession(hasSession = true) {
       refreshToken: null,
       idToken: null,
       expiresAt: Date.now() + 60_000,
-      viewer: { apiBaseUrl: OIDC_CONFIG.apiBaseUrl, id: "cached-user" },
+      viewer: options.unverified
+        ? undefined
+        : { apiBaseUrl: OIDC_CONFIG.apiBaseUrl, id: "cached-user" },
+      offlineViewerRecord: options.offlineViewerRecord,
     });
   }
   return new OidcClient({ ...binding, resource: undefined, environment });
@@ -550,6 +556,7 @@ function offlineBrowser() {
 
 it("reopens the verified account's cache offline without a session or any API requests", async () => {
   const { browser, network } = offlineBrowser();
+  const retryOfflineLogin = vi.fn();
   setTokenProvider(() => "token");
   const fetchMock = vi.fn<FetchLike>(async () => jsonResponse(userResponse("cached-user", true)));
   const verified = createCurrentUserStore(OIDC_CONFIG, {
@@ -559,10 +566,17 @@ it("reopens the verified account's cache offline without a session or any API re
   await verified.ensureLoaded();
   expect(readOfflineViewer(OIDC_CONFIG)).toBe("cached-user");
 
+  const online = createCurrentUserStore(OIDC_CONFIG, {
+    session: restoredSession(false),
+    allowOfflineViewer: true,
+  });
+  expect(online.getState().currentUserId).toBeNull();
+
   network.onLine = false;
   const reopened = createCurrentUserStore(OIDC_CONFIG, {
     session: restoredSession(false),
     allowOfflineViewer: true,
+    retryOfflineLogin,
     fetch: fetchMock,
   });
   await reopened.ensureLoaded();
@@ -588,7 +602,40 @@ it("reopens the verified account's cache offline without a session or any API re
     Object.assign(new Event("storage"), { key: offlineViewerKey(OIDC_CONFIG) }),
   );
   expect(reopened.getState().currentUserId).toBeNull();
+  reopened.retryVerification();
+  expect(retryOfflineLogin).toHaveBeenCalledOnce();
   await expect(waitingRead).rejects.toHaveProperty("name", "AbortError");
+});
+
+it("keeps a restored viewer read-only after the tab's access token expires", async () => {
+  const { network } = offlineBrowser();
+  const loginRecord = await beginOfflineViewerLogin(OIDC_CONFIG);
+  await rememberOfflineViewer(OIDC_CONFIG, "cached-user", loginRecord!, () => true);
+  network.onLine = false;
+  let now = Date.now();
+  const session = restoredSession(true, { now: () => now, offlineViewerRecord: loginRecord });
+  const store = createCurrentUserStore(OIDC_CONFIG, { session, allowOfflineViewer: true });
+  now += 120_000;
+  network.onLine = true;
+  expect(await session.getAccessToken()).toBeNull();
+  expect(session.hasSession).toBe(false);
+  expect(store.getState()).toMatchObject({ currentUserId: "cached-user", isRestored: true });
+  expect(readOfflineViewer(OIDC_CONFIG)).toBe("cached-user");
+  await expect(store.waitForStartupVerification({ write: true })).rejects.toHaveProperty(
+    "name",
+    "SessionVerificationError",
+  );
+});
+
+it("publishes the viewer after reloading an unverified callback session", async () => {
+  offlineBrowser();
+  setTokenProvider(() => "token");
+  const loginRecord = await beginOfflineViewerLogin(OIDC_CONFIG);
+  const session = restoredSession(true, { offlineViewerRecord: loginRecord, unverified: true });
+  const fetchMock = vi.fn<FetchLike>(async () => jsonResponse(userResponse("cached-user")));
+  const store = createCurrentUserStore(OIDC_CONFIG, { session, fetch: fetchMock });
+  await store.ensureLoaded();
+  expect(readOfflineViewer(OIDC_CONFIG)).toBe("cached-user");
 });
 
 it("clears the offline account on logout and does not reuse it for another API", async () => {

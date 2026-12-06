@@ -494,7 +494,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                val callback = DefaultNetworkCallback { runOnUiThread { resumeRestore() } }
+                val callback = DefaultNetworkCallback { unblockedNetwork ->
+                    runOnUiThread {
+                        resumeRestore(allowSameNetwork = unblockedNetwork != null &&
+                            unblockedNetwork == connectivity.activeInternetNetwork())
+                    }
+                }
                 connectivity.registerDefaultNetworkCallback(callback)
                 onDispose {
                     retryJob?.cancel()

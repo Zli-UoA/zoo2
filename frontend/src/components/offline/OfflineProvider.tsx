@@ -269,14 +269,11 @@ export function OfflineProvider({
   const queryClient = useMemo(() => new DbClient(), [active?.bundle]);
 
   if (userUnavailable) {
-    if (renderStatus)
-      return renderStatus("error", () => {
-        void userStore.ensureLoaded();
-      });
+    if (renderStatus) return renderStatus("error", retrySession);
     return (
       <div role="alert" className="flex h-dvh flex-col items-center justify-center gap-3 p-6">
         <p>{t("offline.userErrorTitle")}</p>
-        <Button onClick={() => void userStore.ensureLoaded()}>{t("offline.retry")}</Button>
+        <Button onClick={retrySession}>{t("offline.retry")}</Button>
       </div>
     );
   }
