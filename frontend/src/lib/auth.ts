@@ -27,12 +27,17 @@ let tokenProvider: TokenProvider = () => null;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
 let authorizedHandler: AuthorizedHandler | null = null;
 let authSessionGeneration = 0;
+let authSessionEndReason: AuthSessionEndReason | undefined;
 let authRequestGeneration = 0;
 let tokenProviderGeneration = 0;
 const authSessionEndListeners = new Set<AuthSessionEndListener>();
 
 export function getAuthSessionGeneration(): number {
   return authSessionGeneration;
+}
+
+export function getAuthSessionEndReason(): AuthSessionEndReason | undefined {
+  return authSessionEndReason;
 }
 
 export function getTokenProviderGeneration(): number {
@@ -76,6 +81,7 @@ export function subscribeAuthSessionEnded(listener: AuthSessionEndListener): () 
 /** 認証セッションが破棄された共通経路。遅延レスポンスの世代判定にも使う。 */
 export function notifyAuthSessionEnded(reason: AuthSessionEndReason): boolean {
   authSessionGeneration += 1;
+  authSessionEndReason = reason;
   authRequestGeneration += 1;
   return notifyAuthSessionListeners(reason);
 }

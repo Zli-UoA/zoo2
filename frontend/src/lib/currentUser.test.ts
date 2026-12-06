@@ -627,6 +627,45 @@ it("keeps a restored viewer read-only after the tab's access token expires", asy
   );
 });
 
+it("closes a legacy tab's cached view at expiry when the durable viewer belongs to another account", async () => {
+  const { network } = offlineBrowser();
+  const loginRecord = await beginOfflineViewerLogin(OIDC_CONFIG);
+  await rememberOfflineViewer(OIDC_CONFIG, "another-user", loginRecord!, () => true);
+  network.onLine = false;
+  let now = Date.now();
+  const session = restoredSession(true, { now: () => now });
+  const store = createCurrentUserStore(OIDC_CONFIG, { session, allowOfflineViewer: true });
+  expect(store.getState().currentUserId).toBe("cached-user");
+
+  now += 120_000;
+  network.onLine = true;
+  expect(await session.getAccessToken()).toBeNull();
+  expect(store.getState().currentUserId).toBeNull();
+  expect(readOfflineViewer(OIDC_CONFIG)).toBe("another-user");
+});
+
+it("keeps the durable viewer after expiry once startup verification has finished", async () => {
+  const { network } = offlineBrowser();
+  setTokenProvider(() => "token");
+  let now = Date.now();
+  const session = restoredSession(true, { now: () => now });
+  const fetchMock = vi.fn<FetchLike>(async () => jsonResponse(userResponse("cached-user")));
+  const store = createCurrentUserStore(OIDC_CONFIG, { session, fetch: fetchMock });
+  await store.ensureLoaded();
+  expect(store.getState().isRestored).toBeUndefined();
+  expect(store.waitForStartupVerification()).toBeUndefined();
+
+  now += 120_000;
+  expect(await session.getAccessToken()).toBeNull();
+  expect(store.getState().currentUserId).toBeNull();
+  network.onLine = false;
+  const reopened = createCurrentUserStore(OIDC_CONFIG, {
+    session: restoredSession(false),
+    allowOfflineViewer: true,
+  });
+  expect(reopened.getState().currentUserId).toBe("cached-user");
+});
+
 it("publishes the viewer after reloading an unverified callback session", async () => {
   offlineBrowser();
   setTokenProvider(() => "token");

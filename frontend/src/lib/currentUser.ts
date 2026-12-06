@@ -2,10 +2,10 @@ import { ApiError, createConfiguredApiClient, type FetchLike } from "./api/clien
 import type { UserResponse } from "./api/types";
 import { abortable } from "./abortable";
 import {
+  getAuthSessionEndReason,
   getAuthSessionGeneration,
   SessionVerificationError,
   subscribeAuthSessionEnded,
-  type AuthSessionEndReason,
 } from "./auth";
 import type { AppConfig } from "./config";
 import type { UserRow } from "./electric/types";
@@ -202,7 +202,7 @@ export function createCurrentUserStore(
   if (savedId) {
     const unsubscribe = subscribeAuthSessionEnded((reason) => {
       if (reason === "logout" || reason === "reset" || reason === "expired") {
-        syncAuthGeneration(reason);
+        syncAuthGeneration();
       }
     });
     const unsubscribeStorage =
@@ -248,7 +248,7 @@ export function createCurrentUserStore(
     }
   }
 
-  function syncAuthGeneration(reason?: AuthSessionEndReason): void {
+  function syncAuthGeneration(): void {
     if (!config.oidc) return;
     const next = getAuthSessionGeneration();
     if (next === authGeneration) return;
@@ -256,9 +256,11 @@ export function createCurrentUserStore(
     requestGeneration += 1;
     inflight = null;
     refreshing = null;
+    const reason = getAuthSessionEndReason();
     if (
       reason === "expired" &&
       state.isRestored &&
+      offlineViewerId(expectedViewerRecord) === state.currentUserId &&
       readOfflineViewerRecord(config) === expectedViewerRecord
     ) {
       return;
