@@ -28,8 +28,14 @@ enum ReactionEmoji {
     }
 
     @MainActor static func kitchenCatalog() async -> KitchenCatalog? {
-        let catalog = await catalogTask.value
-        resolvedCatalog = catalog
+        let task = catalogTask ?? makeCatalogTask()
+        catalogTask = task
+        let catalog = await task.value
+        if catalog == nil {
+            catalogTask = nil
+        } else {
+            resolvedCatalog = catalog
+        }
         return catalog
     }
 
@@ -45,9 +51,16 @@ enum ReactionEmoji {
 
     @MainActor private static var resolvedCatalog: KitchenCatalog?
 
-    private static let catalogTask = Task { @concurrent () -> KitchenCatalog? in
-        guard let url = Bundle.main.url(forResource: "emoji-kitchen", withExtension: "json") else { return nil }
-        return try? KitchenCatalog(data: Data(contentsOf: url))
+    @MainActor private static var catalogTask: Task<KitchenCatalog?, Never>?
+
+    /// 失敗(nil)したタスクは保持せず、次の呼び出しで読み込み直す。
+    @MainActor static func makeCatalogTask(
+        resource: String = "emoji-kitchen", bundle: Bundle = .main
+    ) -> Task<KitchenCatalog?, Never> {
+        Task { @concurrent () -> KitchenCatalog? in
+            guard let url = bundle.url(forResource: resource, withExtension: "json") else { return nil }
+            return try? KitchenCatalog(data: Data(contentsOf: url))
+        }
     }
 
     struct KitchenChoice: Identifiable, Sendable {

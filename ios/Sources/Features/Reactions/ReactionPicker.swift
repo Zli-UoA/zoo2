@@ -202,6 +202,7 @@ private struct KitchenPicker: View {
                         Text("この組み合わせを追加").frame(maxWidth: .infinity, minHeight: AppDesign.minimumControlSize)
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(AppDesign.primary).foregroundStyle(AppDesign.primaryForeground)
                     .disabled(!previewLoaded)
                     .accessibilityIdentifier("kitchen-add")
                 } else if loaded {
@@ -325,6 +326,7 @@ private struct KitchenChoiceSheet: View {
                                 }
                                 .buttonStyle(.plain)
                                 .accessibilityLabel("\(choice.emoji) \(choice.name)")
+                                .accessibilityAddTraits(choice.id == selected ? .isSelected : [])
                                 .accessibilityIdentifier("pick-kitchen-\(choice.id)")
                             }
                         }

@@ -57,6 +57,14 @@ struct ReactionEmojiTests {
         #expect(ReactionEmoji.kitchenShortcode(value) == value)
     }
 
+    @Test("読み込みに失敗したあとでも、新しいタスクで再試行して成功できる")
+    @MainActor func catalogTaskRetriesAfterFailure() async throws {
+        let failed = await ReactionEmoji.makeCatalogTask(resource: "missing-kitchen-catalog").value
+        #expect(failed == nil)
+        let retried = await ReactionEmoji.makeCatalogTask().value
+        #expect(retried != nil)
+    }
+
     @Test("2つの選択からプレビュー画像と挿入値を作り、未配信の組み合わせは画像なしにする")
     @MainActor func creationPreview() async throws {
         let catalog = try #require(await ReactionEmoji.kitchenCatalog())
