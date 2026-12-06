@@ -43,6 +43,7 @@ internal suspend fun fetchZooLoginUser(
     var receivedStatus: Int? = null
     return try {
         http.prepareGet(url) {
+            attributes.put(ZooLoginRouteFallback, Unit)
             headers { authHeaders.forEach { (key, value) -> append(key, value) } }
         }.execute { response ->
             val status = response.status.value
