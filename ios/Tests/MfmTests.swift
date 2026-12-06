@@ -574,7 +574,7 @@ struct MfmTests {
     }
 
     @Test("見出しの末尾の # と空白は文字に含めず、本文中の # は残す", arguments: [
-        ("# 見出し #", "見出し"), ("## 見出し ###  ", "見出し"), ("### 見出し", "見出し"), ("# C# 入門", "C# 入門"), ("# a#", "a#"), ("# #", "#"), ("# **太** ##", "太")
+        ("# 見出し #", "見出し"), ("## 見出し ###  ", "見出し"), ("### 見出し", "見出し"), ("# C# 入門", "C# 入門"), ("# a#", "a#"), ("# #", "#"), ("# **太** ##", "太"), ("# a ##  ## ", "a ##")
     ])
     func headingTrailingHashes(_ source: String, _ expected: String) throws {
         let heading = try #require(MfmDocument(source).nodes.first)
@@ -634,6 +634,7 @@ struct MfmTests {
 
     @Test("コードの言語は highlight.js common の別名を受け付け、未知の言語は色分けしない", arguments: [
         ("yaml", true), ("yml", true), ("css", true), ("html", true), ("ruby", true), ("rb", true), ("php", true), ("diff", true), ("golang", true), ("c++", true), ("cs", true), ("toml", true), ("tsx", true), ("zsh", true),
+        ("markdown", true), ("md", true), ("python-repl", true), ("pycon", true), ("php-template", true), ("wasm", true),
         ("nope", false), ("", false)
     ])
     func codeLanguages(_ language: String, _ known: Bool) {
@@ -660,6 +661,37 @@ struct MfmTests {
         #expect(codeTokens("+ add\n- del\n@@ -1 +1 @@", "diff") == ["string:+ add", "keyword:- del", "symbol:@@ -1 +1 @@"])
         #expect(codeTokens("<!-- c --><a href=\"x\">", "html") == ["comment:<!-- c -->", "symbol:<a", "value:href", "string:\"x\""])
         #expect(codeTokens("a { color: #fff; } /* c */", "css").contains("value:#fff"))
-        #expect(codeTokens("name: true", "yml") == ["keyword:name", "value:true"])
+        #expect(codeTokens("name: true", "yml") == ["value:name", "value:true"])
+        #expect(codeTokens("{\"name\": \"zoo\"}", "json") == ["value:\"name\"", "string:\"zoo\""])
+    }
+
+    @Test("markdown・python-repl・php-template・wasm は代表的な入力で色分けする", arguments: [
+        ("# 見出し\n`code` [link](https://example.com)", "markdown", ["keyword:# 見出し", "comment:`code`", "string:[link](https://example.com)"]),
+        (">>> x = \"a\" # c\n3", "python-repl", ["value:>>>", "string:\"a\"", "comment:# c"]),
+        ("<?php echo \"a\"; // c\n$x ?>", "php-template", ["keyword:<?php", "keyword:echo", "string:\"a\"", "comment:// c", "value:$x", "keyword:?>"]),
+        ("(module ;; c\n (func $f (result i32) (i32.const 1)))", "wasm", ["keyword:module", "comment:;; c", "keyword:func", "value:$f", "keyword:result", "keyword:i32", "keyword:i32.const", "value:1"])
+    ])
+    func newlyColoredLanguages(_ source: String, _ language: String, _ expected: [String]) {
+        let tokens = codeTokens(source, language)
+        #expect(!tokens.isEmpty)
+        for token in expected { #expect(tokens.contains(token), "\(language): \(token) in \(tokens)") }
+    }
+
+    @Test("長い空白・英数字の入力でも見出しと色分けは線形時間で終わる")
+    func linearTimeOnLongInput() {
+        let spaces = String(repeating: " ", count: 100_000)
+        let word = String(repeating: "a", count: 100_000)
+        let elapsed = ContinuousClock().measure {
+            #expect(MfmDocument("# 見出し" + spaces).nodes.first?.kind == .heading)
+            #expect(MfmDocument("# 見出し" + spaces + "#" + spaces).nodes.first?.kind == .heading)
+            _ = codeTokens("<a " + word + ">", "xml")
+            _ = codeTokens(word, "xml")
+            _ = codeTokens(spaces, "yaml")
+            _ = codeTokens(String(repeating: "-", count: 100_000), "yaml")
+            _ = codeTokens(spaces + word, "yaml")
+            _ = codeTokens(word, "markdown")
+            _ = codeTokens(spaces, "markdown")
+        }
+        #expect(elapsed < .seconds(5))
     }
 }

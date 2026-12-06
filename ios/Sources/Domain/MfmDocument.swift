@@ -232,9 +232,16 @@ private final class MfmScanner {
                     appendText(until: at)
                     let begin = NSMaxRange(heading.range)
                     // Web と同じく、末尾の ` ##`（空白に続く # の並び）と行末の空白は見出しの文字に含めない。
+                    // 行末から一度だけ逆方向に調べる（先頭側から検索すると、長い空白で入力長の二乗の走査になる）。
+                    func isBlank(_ index: Int) -> Bool { units[index - 1] == 32 || units[index - 1] == 9 }
                     var bodyEnd = lineEnd
-                    if let closing = match(#"[ \t]+#+[ \t]*$"#, from: begin, end: lineEnd) { bodyEnd = closing.range.location }
-                    while bodyEnd > begin && (units[bodyEnd - 1] == 32 || units[bodyEnd - 1] == 9) { bodyEnd -= 1 }
+                    while bodyEnd > begin && isBlank(bodyEnd) { bodyEnd -= 1 }
+                    var hashStart = bodyEnd
+                    while hashStart > begin && units[hashStart - 1] == 35 { hashStart -= 1 }
+                    if hashStart < bodyEnd && hashStart > begin && isBlank(hashStart) {
+                        bodyEnd = hashStart
+                        while bodyEnd > begin && isBlank(bodyEnd) { bodyEnd -= 1 }
+                    }
                     let children = parse(from: begin, end: bodyEnd, depth: depth + 1, blocks: false)
                     append(node(.heading, "", argument: String(heading.range(at: 1).length), children: children, start: at, end: lineEnd), stop: lineEnd)
                     textStart = at; continue

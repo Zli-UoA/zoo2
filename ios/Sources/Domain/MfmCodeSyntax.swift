@@ -116,7 +116,7 @@ enum MfmCodeSyntax {
         var rules: [Rule] = []
         var options: NSRegularExpression.Options = []
         switch name {
-        case "plaintext", "markdown", "python-repl", "php-template", "wasm":
+        case "plaintext":
             return nil
         case "javascript", "typescript":
             rules = slashComments + [doubleQuoted, singleQuoted, backQuoted, number,
@@ -152,14 +152,26 @@ enum MfmCodeSyntax {
             rules = slashComments + [doubleQuoted, number,
                 words("true false nil", kind: .value),
                 words("actor any as associatedtype async await break case catch class continue convenience default defer deinit do else enum extension fallthrough fileprivate final for func guard if import in indirect init inout internal is lazy let mutating nonisolated open operator override precedencegroup private protocol public repeat rethrows return self Self set some static struct subscript super switch throw throws try typealias var weak where while willSet didSet get", kind: .keyword)]
-        case "php":
-            rules = slashComments + hashComment + [doubleQuoted, singleQuoted, (#"\$\w+"#, .value), number,
+        case "php", "php-template":
+            rules = []
+            if name == "php-template" { rules.append((#"<\?(?:php|=)|\?>"#, .keyword)) }
+            rules += slashComments + hashComment + [doubleQuoted, singleQuoted, (#"\$\w+"#, .value), number,
                 words("true false null TRUE FALSE NULL", kind: .value),
                 words("abstract and as break case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile extends final finally fn for foreach function global if implements include include_once instanceof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield", kind: .keyword)]
-        case "python":
-            rules = hashComment + [(#"(?:\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?''')"#, .string), doubleQuoted, singleQuoted, number,
+        case "python", "python-repl":
+            rules = (name == "python-repl" ? [(#"^(?:>>>|\.\.\.)(?=[ \t]|$)"#, .value)] : []) + hashComment + [(#"(?:\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?''')"#, .string), doubleQuoted, singleQuoted, number,
                 words("True False None", kind: .value),
                 words("and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case self", kind: .keyword)]
+        case "markdown":
+            rules = [(#"^[ \t]*(?:```|~~~)[\s\S]*?(?:^[ \t]*(?:```|~~~)[^\n]*$|\z)"#, .comment), (#"^ {0,3}#{1,6}[ \t][^\n]*"#, .keyword),
+                (#"`[^`\n]+`"#, .comment), (#"!?\[[^\]\n]*\]\([^)\n]*\)"#, .string),
+                (#"(?:\*\*|__)[^*_\n]+(?:\*\*|__)|(?<![\w*_])[*_][^*_\n]+[*_](?![\w*_])"#, .symbol),
+                (#"^[ \t]*(?:[*+-]|\d+\.)[ \t]"#, .value), (#"^[ \t]*>[^\n]*"#, .comment)]
+            options.insert(.anchorsMatchLines)
+        case "wasm":
+            rules = [(#";;[^\n]*"#, .comment), (#"\(;[\s\S]*?;\)"#, .comment), doubleQuoted, (#"\$[\w.$!%&'*+/:<=>?@\\^`|~-]+"#, .value), number,
+                (#"\b(?:i32|i64|f32|f64|v128)\.[a-z_0-9]+(?:/[a-z0-9_]+)?"#, .keyword),
+                words("module func param result local global memory table type import export start elem data call call_indirect block loop if then else end br br_if br_table return drop select unreachable nop i32 i64 f32 f64 mut offset align", kind: .keyword)]
         case "ruby":
             rules = [(#"^=begin[\s\S]*?^=end"#, .comment)] + hashComment + [doubleQuoted, singleQuoted, (#":[A-Za-z_]\w*[?!]?"#, .symbol), number,
                 words("true false nil self", kind: .value),
@@ -185,7 +197,7 @@ enum MfmCodeSyntax {
                 words("true false null", kind: .value, ignoreCase: true),
                 words("select from where join inner left right full outer cross on group by order having limit offset insert into values update set delete create alter drop table index view database schema primary key foreign references unique default not and or in is like between exists as distinct union all case when then else end begin commit rollback transaction with returning using asc desc int integer varchar text boolean timestamp date", kind: .keyword, ignoreCase: true)]
         case "yaml":
-            rules = hashComment + [doubleQuoted, singleQuoted, (#"^[ \t-]*[\w.\-/ ]+(?=:(?:\s|$))"#, .keyword), number,
+            rules = hashComment + [doubleQuoted, singleQuoted, (#"^[ \t-]*[\w./][\w.\-/ ]*(?=:(?:\s|$))"#, .value), number,
                 words("true false null yes no on off", kind: .value)]
             options.insert(.anchorsMatchLines)
         case "ini":
@@ -193,7 +205,7 @@ enum MfmCodeSyntax {
                 words("true false", kind: .value)]
             options.insert(.anchorsMatchLines)
         case "json":
-            rules = slashComments + [(#""(?:\\.|[^"\\\n])*"(?=\s*:)"#, .keyword), doubleQuoted, number, words("true false null", kind: .value)]
+            rules = slashComments + [(#""(?:\\.|[^"\\\n])*"(?=\s*:)"#, .value), doubleQuoted, number, words("true false null", kind: .value)]
         case "css", "scss", "less":
             rules = [(#"/\*[\s\S]*?\*/"#, .comment)]
             if name != "css" { rules.append((#"//[^\n]*"#, .comment)) }
@@ -202,7 +214,7 @@ enum MfmCodeSyntax {
                 (#"[.#][A-Za-z_][\w-]*(?=[^{};]*\{)"#, .value), (#"[\w-]+(?=\s*:)"#, .symbol)]
         case "xml":
             rules = [(#"<!--[\s\S]*?-->"#, .comment), (#"<!\[CDATA\[[\s\S]*?\]\]>"#, .string), (#"<[!?][^>]*>"#, .value),
-                (#"</?[A-Za-z][\w:.-]*"#, .symbol), doubleQuoted, singleQuoted, (#"[\w:.-]+(?==)"#, .value)]
+                (#"</?[A-Za-z][\w:.-]*"#, .symbol), doubleQuoted, singleQuoted, (#"(?<![\w:.-])[\w:.-]+(?==)"#, .value)]
         case "diff":
             rules = [(#"^(?:---|\+\+\+)[^\n]*"#, .comment), (#"^@@[^\n]*"#, .symbol), (#"^\+[^\n]*"#, .string), (#"^-[^\n]*"#, .keyword), (#"^(?:diff|index)[^\n]*"#, .value)]
             options.insert(.anchorsMatchLines)
