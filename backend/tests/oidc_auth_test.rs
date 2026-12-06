@@ -2577,3 +2577,110 @@ async fn test_display_name_sync_does_not_rewrite_unchanged_rows() -> anyhow::Res
     assert_ne!(after.1, before.1);
     Ok(())
 }
+
+/// UserInfo の本文をそのまま返してログインする (`None` は取得失敗)。
+async fn login_with_userinfo_body(
+    server: &MockServer,
+    state: &AppState,
+    config: &OidcConfig,
+    sub: &str,
+    token_name: &str,
+    scope: &str,
+    body: Option<Value>,
+) -> anyhow::Result<Value> {
+    server.reset().await;
+    mount_jwks(server, "/jwks").await;
+    mount_discovery(server, "/jwks", "/userinfo").await;
+    let response = match body {
+        Some(body) => ResponseTemplate::new(200).set_body_json(body),
+        None => ResponseTemplate::new(503),
+    };
+    Mock::given(method("GET"))
+        .and(path("/userinfo"))
+        .respond_with(response)
+        .mount(server)
+        .await;
+    let token = generate_token(
+        TEST_KEY1_PEM,
+        "test-key-1",
+        &config.issuer,
+        &config.audience,
+        sub,
+        None,
+        Some(token_name),
+        Some(scope),
+        3600,
+    );
+    let app = create_router(AppState::new(state.db.clone(), state.config.clone()));
+    fetch_current_user(&app, &token).await
+}
+
+#[tokio::test]
+async fn test_legacy_repair_skips_users_with_recorded_idp_name() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (_app, state, config) = setup_test_app(&server, false).await;
+    let sub = format!("renamed-user-{}", uuid::Uuid::new_v4());
+    // AuthZ が明示的に "user" を返して取り込み済み (本人は未編集)
+    let id = seed_synced_identity(&state, &config, &sub, "user", Some("user"), false).await?;
+
+    // 旧名を含むトークンで、profile scope が無い・UserInfo 失敗のときも旧名に戻さない
+    for (scope, body) in [
+        ("openid", None),
+        ("openid", Some(json!({"sub": sub, "name": "Old Name"}))),
+        ("openid profile", None),
+    ] {
+        let user =
+            login_with_userinfo_body(&server, &state, &config, &sub, "Old Name", scope, body)
+                .await?;
+        assert_eq!(user["display_name"], "user");
+        assert_eq!(
+            stored_name_state(&state, &id).await?,
+            ("user".into(), Some("user".into()), true)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn test_blank_userinfo_names_keep_stored_display_name() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (_app, state, config) = setup_test_app(&server, false).await;
+    let sub = format!("blank-{}", uuid::Uuid::new_v4());
+    let id = seed_synced_identity(&state, &config, &sub, "花子", Some("花子"), false).await?;
+
+    for body in [
+        json!({"sub": sub, "preferred_username": "   "}),
+        json!({"sub": sub, "name": " ", "preferred_username": "@example.com"}),
+        json!({"sub": sub}),
+    ] {
+        let user = login_with_userinfo_body(
+            &server,
+            &state,
+            &config,
+            &sub,
+            "花子",
+            "openid profile",
+            Some(body),
+        )
+        .await?;
+        assert_eq!(user["display_name"], "花子");
+        assert_eq!(
+            stored_name_state(&state, &id).await?,
+            ("花子".into(), Some("花子".into()), true)
+        );
+    }
+
+    // 空白を除いて値がある `preferred_username` のローカル部は採用する
+    let user = login_with_userinfo_body(
+        &server,
+        &state,
+        &config,
+        &sub,
+        "花子",
+        "openid profile",
+        Some(json!({"sub": sub, "name": " ", "preferred_username": " hanako@example.com "})),
+    )
+    .await?;
+    assert_eq!(user["display_name"], "hanako");
+    Ok(())
+}

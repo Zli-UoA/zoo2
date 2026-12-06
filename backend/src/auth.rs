@@ -199,6 +199,35 @@ async fn sync_profile_picture(
     Ok(())
 }
 
+/// UserInfo から表示名の候補を選ぶ。空白だけの値は除外し、どちらも空なら `None`。
+fn userinfo_display_name(info: &OidcUserInfo) -> Option<&str> {
+    fn non_empty(value: &str) -> Option<&str> {
+        let value = value.trim();
+        (!value.is_empty()).then_some(value)
+    }
+    info.name.as_deref().and_then(non_empty).or_else(|| {
+        info.preferred_username
+            .as_deref()
+            .and_then(|name| non_empty(name.split('@').next()?))
+    })
+}
+
+/// AuthZ から取り込んだ名前の記録を返す。
+async fn recorded_oidc_name(db: &toasty::Db, user_id: &str) -> Result<Option<String>, AppError> {
+    let mut db_client = db.clone();
+    let rows = toasty::sql::query("SELECT display_name FROM user_oidc_names WHERE user_id=$1")
+        .bind(user_id)
+        .exec(&mut db_client)
+        .await?;
+    Ok(match rows.first() {
+        Some(toasty::stmt::Value::Record(record)) => match record.fields.first() {
+            Some(toasty::stmt::Value::String(value)) => Some(value.clone()),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
 /// AuthZ の表示名を `users.display_name` へ同期する。
 ///
 /// 前回 AuthZ から取り込んだ名前は、公開しない `user_oidc_names` に記録する (`users` の Shape に
@@ -217,12 +246,13 @@ async fn sync_display_name_from_oidc(
     user: User,
     user_info: Option<&OidcUserInfo>,
 ) -> Result<User, AppError> {
-    let legacy = user.display_name == FALLBACK_USER_NAME && user.updated_at.is_none();
+    let recorded = recorded_oidc_name(db, &user.id).await?;
+    // 旧フォールバック名の補正は、AuthZ の名前を一度も取り込んでいないユーザーだけが対象。
+    // 取り込み済みの `user` (AuthZ が返した名前) を、古いトークンの名前で戻さない。
+    let legacy =
+        user.display_name == FALLBACK_USER_NAME && user.updated_at.is_none() && recorded.is_none();
     let candidate = match user_info {
-        Some(info) if claims.has_scope("profile") => info
-            .name
-            .as_deref()
-            .or_else(|| info.preferred_username.as_deref()?.split('@').next()),
+        Some(info) if claims.has_scope("profile") => userinfo_display_name(info),
         _ if legacy => display_name_candidate(claims, user_info),
         _ => None,
     };
@@ -235,19 +265,12 @@ async fn sync_display_name_from_oidc(
     };
     let new_display_name = sanitize_for_display_name(candidate, &user.user_name);
 
-    let mut db_client = db.clone();
     // 記録済みの名前と同じなら何も書かない (本人が別名を使い続けても、同期のたびに書き込まない)
-    let recorded = toasty::sql::query("SELECT display_name FROM user_oidc_names WHERE user_id=$1")
-        .bind(user.id.as_str())
-        .exec(&mut db_client)
-        .await?;
-    if let Some(toasty::stmt::Value::Record(record)) = recorded.first()
-        && let Some(toasty::stmt::Value::String(value)) = record.fields.first()
-        && *value == new_display_name
-    {
+    if recorded.as_deref() == Some(new_display_name.as_str()) {
         return Ok(user);
     }
 
+    let mut db_client = db.clone();
     let mut tx = db_client.transaction().await?;
     // 1つの文で、記録の確認・`users` の更新・記録の保存を同じスナップショットで行う。
     toasty::sql::statement(
@@ -346,7 +369,8 @@ pub async fn resolve_or_provision_user(
         // 旧フォールバック表示名 ("user") は、`profile` scope が無くても UserInfo で補正する
         let needs_name_repair = user.display_name == FALLBACK_USER_NAME
             && user.updated_at.is_none()
-            && user_cache.should_attempt_profile_repair(&user.id).await;
+            && user_cache.should_attempt_profile_repair(&user.id).await
+            && recorded_oidc_name(db, &user.id).await?.is_none();
         let user_info = if claims.has_scope("profile") || needs_name_repair {
             fetch_userinfo_for_profile(
                 jwks_verifier,
