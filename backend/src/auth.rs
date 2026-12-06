@@ -252,7 +252,12 @@ async fn sync_display_name_from_oidc(
     let legacy =
         user.display_name == FALLBACK_USER_NAME && user.updated_at.is_none() && recorded.is_none();
     let candidate = match user_info {
-        Some(info) if claims.has_scope("profile") => userinfo_display_name(info),
+        Some(info) if claims.has_scope("profile") => userinfo_display_name(info).or_else(|| {
+            // 旧フォールバック名の補正では、UserInfo に候補が無ければ従来どおりトークンの名前も使う
+            legacy
+                .then(|| display_name_candidate(claims, user_info))
+                .flatten()
+        }),
         _ if legacy => display_name_candidate(claims, user_info),
         _ => None,
     };
@@ -272,6 +277,12 @@ async fn sync_display_name_from_oidc(
 
     let mut db_client = db.clone();
     let mut tx = db_client.transaction().await?;
+    // 別レプリカの同時解決と直列化する。ロック取得後の文は最新のコミット済みの記録を読むため、
+    // `users.display_name` と `user_oidc_names` が食い違ったまま残らない。
+    toasty::sql::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+        .bind(user.id.as_str())
+        .exec(&mut tx)
+        .await?;
     // 1つの文で、記録の確認・`users` の更新・記録の保存を同じスナップショットで行う。
     toasty::sql::statement(
         "WITH prev AS (SELECT display_name FROM user_oidc_names WHERE user_id = $1), \

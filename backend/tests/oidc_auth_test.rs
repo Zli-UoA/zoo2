@@ -2684,3 +2684,84 @@ async fn test_blank_userinfo_names_keep_stored_display_name() -> anyhow::Result<
     assert_eq!(user["display_name"], "hanako");
     Ok(())
 }
+
+#[tokio::test]
+async fn test_legacy_repair_falls_back_to_token_name_when_userinfo_has_no_name()
+-> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (_app, state, config) = setup_test_app(&server, false).await;
+    let sub = format!("legacy-token-{}", uuid::Uuid::new_v4());
+    seed_legacy_identity(&state, &config, &sub).await?;
+    let user = login_with_userinfo_body(
+        &server,
+        &state,
+        &config,
+        &sub,
+        "Token Name",
+        "openid profile",
+        Some(json!({"sub": sub})),
+    )
+    .await?;
+    assert_eq!(user["display_name"], "Token Name");
+    Ok(())
+}
+
+/// 呼ばれるたびに別の名前を返す UserInfo。
+struct AlternatingNames {
+    sub: String,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl wiremock::Respond for AlternatingNames {
+    fn respond(&self, _request: &wiremock::Request) -> ResponseTemplate {
+        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ResponseTemplate::new(200)
+            .set_body_json(json!({"sub": self.sub, "name": format!("Name {call}")}))
+    }
+}
+
+#[tokio::test]
+async fn test_concurrent_display_name_sync_keeps_display_and_record_consistent()
+-> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (_app, state, config) = setup_test_app(&server, false).await;
+    for round in 0..5 {
+        let sub = format!("race-{round}-{}", uuid::Uuid::new_v4());
+        let id = seed_synced_identity(&state, &config, &sub, "Old Name", Some("Old Name"), false)
+            .await?;
+        server.reset().await;
+        mount_jwks(&server, "/jwks").await;
+        mount_discovery(&server, "/jwks", "/userinfo").await;
+        Mock::given(method("GET"))
+            .and(path("/userinfo"))
+            .respond_with(AlternatingNames {
+                sub: sub.clone(),
+                calls: std::sync::atomic::AtomicUsize::new(0),
+            })
+            .mount(&server)
+            .await;
+        let token = generate_token(
+            TEST_KEY1_PEM,
+            "test-key-1",
+            &config.issuer,
+            &config.audience,
+            &sub,
+            None,
+            None,
+            Some("openid profile"),
+            3600,
+        );
+        // 同じ記録 (Old Name) を読んだ2つの解決が、別々の名前を同時に同期する
+        let app_a = create_router(AppState::new(state.db.clone(), state.config.clone()));
+        let app_b = create_router(AppState::new(state.db.clone(), state.config.clone()));
+        let (a, b) = tokio::join!(
+            fetch_current_user(&app_a, &token),
+            fetch_current_user(&app_b, &token)
+        );
+        a?;
+        b?;
+        let (display, recorded, _) = stored_name_state(&state, &id).await?;
+        assert_eq!(Some(display), recorded, "round {round}");
+    }
+    Ok(())
+}
