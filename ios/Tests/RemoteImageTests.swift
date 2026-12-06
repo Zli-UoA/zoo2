@@ -495,6 +495,60 @@ struct RemoteImageTests {
         #expect(store.state(for: url).image != nil)
     }
 
+    @Test("全ての表示元がキャンセルされたら通信もキャンセルし、1つでも残れば続ける")
+    func cancelsRequestWhenNoViewerRemains() async throws {
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let requested = AsyncStream<Void>.makeStream()
+        defer { requested.continuation.finish() }
+        let cancelled = Mutex(false)
+        harness.stub { _ in
+            requested.continuation.yield(())
+            do { try await Task.sleep(for: .seconds(60)) } catch { cancelled.withLock { $0 = true }; throw error }
+            return (200, [:], Data())
+        }
+        let store = RemoteImageStore(namespace: "利用者", disk: RemoteImageDiskCache(directory: folder.url), session: harness.api.transport.session)
+        defer { store.close() }
+        let joined = Mutex(0)
+        store.onRequestJoined = { joined.withLock { $0 += 1 } }
+        let first = Task { await store.load(url) }
+        var iterator = requested.stream.makeAsyncIterator()
+        try #require(await iterator.next() != nil)
+        let second = Task { await store.load(url) }
+        while joined.withLock({ $0 }) == 0 { await Task.yield() }
+        // 1 つ残っている間は止めない。
+        first.cancel()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!cancelled.withLock { $0 })
+        second.cancel()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !cancelled.withLock({ $0 }), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(cancelled.withLock { $0 })
+        await first.value; await second.value
+        #expect(store.state(for: url).image == nil)
+    }
+
+    @Test("保存画像の確認後にキャンセルされたら、ダウンロードを始めない")
+    func cancelAfterDiskCheckDoesNotDownload() async throws {
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let requests = Mutex(0)
+        harness.stub { _ in requests.withLock { $0 += 1 }; return (200, [:], Data()) }
+        let store = RemoteImageStore(namespace: "利用者", disk: RemoteImageDiskCache(directory: folder.url), session: harness.api.transport.session)
+        defer { store.close() }
+        let work = Task { await store.load(url) }
+        await Task.yield()
+        work.cancel()
+        await work.value
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(requests.withLock { $0 } == 0)
+        #expect(store.state(for: url).image == nil)
+    }
+
     @Test("ログアウト後の取得結果は表示状態とディスクに戻さない")
     func closesPendingLoad() async throws {
         let folder = try folder()

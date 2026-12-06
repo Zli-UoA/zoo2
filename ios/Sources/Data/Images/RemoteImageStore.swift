@@ -57,7 +57,15 @@ final class RemoteImageStore {
         init(_ value: RemoteImageState) { self.value = value }
     }
     private var liveStates: [URL: WeakState] = [:]
-    private var pending: [URL: Task<Void, Never>] = [:]
+    /// 進行中の取得と、その結果を待つ表示元の数。表示元が 0 になれば取得を止める。
+    @MainActor private final class Pending {
+        let url: URL
+        var task: Task<Void, Never>?
+        var viewers = 0
+        init(url: URL) { self.url = url }
+    }
+    @MainActor private final class Viewer { var released = false }
+    private var pending: [URL: Pending] = [:]
     #if DEBUG
     var onRequestJoined: (() -> Void)?
     #endif
@@ -111,11 +119,11 @@ final class RemoteImageStore {
 
     func load(_ url: URL, policy: RemoteImagePolicy = .refreshing, redirects: RemoteImageRedirects = .follow) async {
         guard active, !Task.isCancelled, Self.isValid(url) else { return }
-        while let request = pending[url] {
+        while let entry = pending[url] {
             #if DEBUG
             onRequestJoined?()
             #endif
-            await request.value
+            await wait(for: entry)
             guard active, !Task.isCancelled else { return }
             if policy == .cachedOnly { return }
         }
@@ -124,14 +132,37 @@ final class RemoteImageStore {
         let time = uptime()
         guard state.retryAfter.map({ time >= $0 }) ?? true,
               state.image == nil || (policy == .refreshing && time >= state.refreshAfter) else { return }
-        // 行の消滅で共有リクエストを止めず、同じ画像を待つ別の行へも結果を渡す。
-        let request = Task { [weak self] in
+        // 待っている表示元が残る間は取得を続け、全員が離れたら止める。結果は同じ画像を待つ別の行へも渡す。
+        let entry = Pending(url: url)
+        entry.task = Task { [weak self, weak entry] in
             guard let self else { return }
-            defer { pending[url] = nil }
+            defer { if let entry, pending[url] === entry { pending[url] = nil } }
             await fetch(url, state: state, policy: policy, redirects: redirects)
         }
-        pending[url] = request
-        await request.value
+        pending[url] = entry
+        await wait(for: entry)
+    }
+
+    /// 取得の完了を待つ。待っている側がキャンセルされたら表示元から外し、最後の 1 つなら取得を止める。
+    private func wait(for entry: Pending) async {
+        guard let task = entry.task else { return }
+        entry.viewers += 1
+        let viewer = Viewer()
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.release(viewer, from: entry) }
+        }
+        release(viewer, from: entry)
+    }
+
+    private func release(_ viewer: Viewer, from entry: Pending) {
+        guard !viewer.released else { return }
+        viewer.released = true
+        entry.viewers -= 1
+        guard entry.viewers == 0 else { return }
+        entry.task?.cancel()
+        if pending[entry.url] === entry { pending[entry.url] = nil }
     }
 
     func watch(_ displayed: [URL: RemoteImageState], policy: RemoteImagePolicy = .refreshing,
@@ -166,6 +197,7 @@ final class RemoteImageStore {
     private func fetch(_ url: URL, state: RemoteImageState, policy: RemoteImagePolicy, redirects: RemoteImageRedirects) async {
         do {
             var saved = state.image == nil || state.hasValidators ? await disk.load(url, namespace: namespace) : nil
+            try Task.checkCancellation()
             if state.image == nil, let cached = saved {
                 if let decoded = try? await Self.decode(cached.bytes) {
                     try Task.checkCancellation()
@@ -179,6 +211,7 @@ final class RemoteImageStore {
             guard policy != .cachedOnly else { return }
             // 保存が失敗した場合は、古いディスク画像の確認結果で現在の画像を上書きしない。
             if state.image == nil || state.digest != saved?.bodyDigest { saved = nil }
+            try Task.checkCancellation()
             let (data, validators) = try await Self.download(url, session: session, validators: saved?.validators, redirects: redirects)
             let decoded: Decoded?
             if let data { decoded = try await Self.decode(data) }
@@ -215,7 +248,7 @@ final class RemoteImageStore {
 
     func close() {
         active = false
-        for request in pending.values { request.cancel() }
+        for entry in pending.values { entry.task?.cancel() }
         pending.removeAll()
         liveStates.removeAll()
         states.removeAllObjects()

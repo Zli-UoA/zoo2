@@ -188,6 +188,35 @@ struct MessageComponentsTests {
         #expect(counts.withLock { $0["/summaly-endpoint"] } == 1)
     }
 
+    @Test("Summaly の応答を待たずに画像プロクシ設定を保存し、取り直さない")
+    func mediaEndpointSettledBeforeSummaly() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let counts = Mutex<[String: Int]>([:])
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        harness.stub { request in
+            let path = request.url!.path
+            counts.withLock { $0[path, default: 0] += 1 }
+            if path == "/summaly-endpoint" {
+                for await _ in release.stream { break }
+                return (200, ["Content-Type": "text/plain"], Data("https://api.test.invalid/summaly".utf8))
+            }
+            if path == "/media-proxy-endpoint" { return (200, ["Content-Type": "text/plain"], Data("https://api.test.invalid/proxy".utf8)) }
+            return (200, [:], Data(#"{"title":"資料"}"#.utf8))
+        }
+        let store = LinkPreviewStore(server: harness.client.serverURL, transport: harness.api.transport, retryDelay: .milliseconds(10))
+        defer { store.close() }
+        let link = Task { await store.watch(URL(string: "https://example.test/doc")!) }
+        defer { link.cancel() }
+        try await wait { counts.withLock { $0["/summaly-endpoint"] } == 1 }
+        try await wait { store.media.status == .ready(URL(string: "https://api.test.invalid/proxy")) }
+        await store.loadMediaEndpoint()
+        await store.loadMediaEndpoint()
+        #expect(counts.withLock { $0["/media-proxy-endpoint"] } == 1)
+        release.continuation.finish()
+    }
+
     @Test("表示元がなくなったら、画像プロクシ設定の再試行を止める")
     func mediaEndpointRetryStopsWithoutReaders() async throws {
         let harness = try ChatHarness()

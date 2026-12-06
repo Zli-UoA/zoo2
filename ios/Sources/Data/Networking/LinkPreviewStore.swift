@@ -159,13 +159,25 @@ final class LinkPreviewStore {
     /// 画像プロクシの設定の読み取り。進行中の要求は、画像だけの取得と外部プレビューの設定取得で共有する。
     private func readMedia() async -> (URL?, Bool) {
         if mediaSource.1 { return mediaSource }
-        if let mediaRead { return await mediaRead.value }
+        if let mediaRead {
+            let result = await mediaRead.value
+            return settle(result)
+        }
         let task = Task { [server, transport, mediaSource] in
             await Self.readEndpoint("media-proxy-endpoint", server: server, transport: transport, cached: mediaSource)
         }
         mediaRead = task
         let result = await task.value
         if mediaRead == task { mediaRead = nil }
+        return settle(result)
+    }
+
+    /// 取れた設定は、Summaly の応答を待たずに保存して公開する。以後の呼び出しが取り直さない。
+    private func settle(_ result: (URL?, Bool)) -> (URL?, Bool) {
+        if active, !Task.isCancelled, result.1, !mediaSource.1 {
+            mediaSource = result
+            publishMedia()
+        }
         return result
     }
 
