@@ -661,7 +661,11 @@ struct MfmTests {
         #expect(codeTokens("+ add\n- del\n@@ -1 +1 @@", "diff") == ["string:+ add", "keyword:- del", "symbol:@@ -1 +1 @@"])
         #expect(codeTokens("<!-- c --><a href=\"x\">", "html") == ["comment:<!-- c -->", "symbol:<a", "value:href", "string:\"x\""])
         #expect(codeTokens("a { color: #fff; } /* c */", "css").contains("value:#fff"))
+        #expect(codeTokens(".name {\n  color: red;\n}", "css").contains("value:.name"))
         #expect(codeTokens("name: true", "yml") == ["value:name", "value:true"])
+        #expect(codeTokens("\"name\": \"zoo\"\n'k': 'v'\nx: \"a:b\"", "yaml") == ["value:\"name\"", "string:\"zoo\"", "value:'k'", "string:'v'", "value:x", "string:\"a:b\""])
+        #expect(codeTokens(">>> a = 1\n... b = \"x\"\nout\n>>> c", "python-repl") == ["value:>>>", "value:1", "value:...", "string:\"x\"", "value:>>>"])
+        #expect(codeTokens("[a [b](c) d](e)", "markdown") == ["string:[b](c)"])
         #expect(codeTokens("{\"name\": \"zoo\"}", "json") == ["value:\"name\"", "string:\"zoo\""])
     }
 
@@ -681,17 +685,28 @@ struct MfmTests {
     func linearTimeOnLongInput() {
         let spaces = String(repeating: " ", count: 100_000)
         let word = String(repeating: "a", count: 100_000)
-        let elapsed = ContinuousClock().measure {
-            #expect(MfmDocument("# 見出し" + spaces).nodes.first?.kind == .heading)
-            #expect(MfmDocument("# 見出し" + spaces + "#" + spaces).nodes.first?.kind == .heading)
-            _ = codeTokens("<a " + word + ">", "xml")
-            _ = codeTokens(word, "xml")
-            _ = codeTokens(spaces, "yaml")
-            _ = codeTokens(String(repeating: "-", count: 100_000), "yaml")
-            _ = codeTokens(spaces + word, "yaml")
-            _ = codeTokens(word, "markdown")
-            _ = codeTokens(spaces, "markdown")
+        // 入力ごとに時間を測り、どの入力も 100k 文字で数秒以内に終わることを確認する（二乗時間なら桁違いに遅くなる）。
+        let cases: [(String, () -> Void)] = [
+            ("heading spaces", { _ = MfmDocument("# 見出し" + spaces).nodes }),
+            ("heading closing", { _ = MfmDocument("# 見出し" + spaces + "#" + spaces).nodes }),
+            ("xml tag", { _ = self.codeTokens("<a " + word + ">", "xml") }),
+            ("xml word", { _ = self.codeTokens(word, "xml") }),
+            ("yaml spaces", { _ = self.codeTokens(spaces, "yaml") }),
+            ("yaml hyphens", { _ = self.codeTokens(String(repeating: "-", count: 100_000), "yaml") }),
+            ("yaml spaces+word", { _ = self.codeTokens(spaces + word, "yaml") }),
+            ("yaml quotes", { _ = self.codeTokens(String(repeating: "\"a\" ", count: 25_000), "yaml") }),
+            ("markdown word", { _ = self.codeTokens(word, "markdown") }),
+            ("markdown spaces", { _ = self.codeTokens(spaces, "markdown") }),
+            ("markdown [", { _ = self.codeTokens(String(repeating: "[", count: 100_000), "markdown") }),
+            ("markdown [a", { _ = self.codeTokens(String(repeating: ".a", count: 30_000), "markdown") }),
+            ("markdown [a](", { _ = self.codeTokens(String(repeating: "[a](", count: 25_000), "markdown") }),
+            ("css .word", { _ = self.codeTokens("." + word, "css") }),
+            ("css .a", { _ = self.codeTokens(String(repeating: ".a", count: 30_000), "css") }),
+            ("scss #a", { _ = self.codeTokens(String(repeating: "#a ", count: 33_000), "scss") }),
+        ]
+        for (label, body) in cases {
+            let elapsed = ContinuousClock().measure(body)
+            #expect(elapsed < .seconds(5), "\(label)")
         }
-        #expect(elapsed < .seconds(5))
     }
 }

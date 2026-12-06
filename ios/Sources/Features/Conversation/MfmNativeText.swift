@@ -85,6 +85,8 @@ private final class MfmTextBuilder {
         var italic = false
         var strike = false
         var code = false
+        /// 表示側（MfmMessageView）が背景を付けるトップレベルのコードブロック。
+        var blockCode = false
         var family = ""
         var foreground: Color?
         var background: Color?
@@ -182,7 +184,8 @@ private final class MfmTextBuilder {
                 result += blocks(node.children, alignment: node.kind == .center ? .center : alignment, quoted: quoted || node.kind == .quote)
             case .codeBlock, .mathBlock, .search:
                 flush()
-                var value = block(node.id, text: render(node, style: Style(size: key.fontSize)), alignment: alignment, quoted: quoted)
+                var codeStyle = Style(size: key.fontSize); codeStyle.blockCode = node.kind == .codeBlock
+                var value = block(node.id, text: render(node, style: codeStyle), alignment: alignment, quoted: quoted)
                 value.isCode = node.kind == .codeBlock
                 result.append(value)
             default: pending.append(node)
@@ -304,8 +307,8 @@ private final class MfmTextBuilder {
         case .small: style.size *= 0.83
         case .code, .codeBlock:
             style.code = true
-            // コードブロックの背景・角丸・余白は表示側（MfmMessageView）で付ける。インラインコードだけ文字の背景にする。
-            if node.kind == .code { style.background = key.dark ? Color(white: 0.15) : Color(white: 0.95) }
+            // トップレベルのコードブロックの背景・角丸・余白は表示側（MfmMessageView）で付ける。インラインコードと、関数内に入れ子になったコードブロックは文字の背景にする。
+            if node.kind == .code || !inherited.blockCode { style.background = key.dark ? Color(white: 0.15) : Color(white: 0.95) }
             return node.kind == .codeBlock ? highlighted(node.value, language: node.argument, style: style) : literal(node.value, style: style)
         case .link:
             if style.link == nil {

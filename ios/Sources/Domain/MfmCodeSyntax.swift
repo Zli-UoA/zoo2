@@ -162,9 +162,10 @@ enum MfmCodeSyntax {
             rules = (name == "python-repl" ? [(#"^(?:>>>|\.\.\.)(?=[ \t]|$)"#, .value)] : []) + hashComment + [(#"(?:\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?''')"#, .string), doubleQuoted, singleQuoted, number,
                 words("True False None", kind: .value),
                 words("and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case self", kind: .keyword)]
+            if name == "python-repl" { options.insert(.anchorsMatchLines) }
         case "markdown":
             rules = [(#"^[ \t]*(?:```|~~~)[\s\S]*?(?:^[ \t]*(?:```|~~~)[^\n]*$|\z)"#, .comment), (#"^ {0,3}#{1,6}[ \t][^\n]*"#, .keyword),
-                (#"`[^`\n]+`"#, .comment), (#"!?\[[^\]\n]*\]\([^)\n]*\)"#, .string),
+                (#"`[^`\n]+`"#, .comment), (#"!?\[[^\[\]\n]*\]\([^()\n]*\)"#, .string),
                 (#"(?:\*\*|__)[^*_\n]+(?:\*\*|__)|(?<![\w*_])[*_][^*_\n]+[*_](?![\w*_])"#, .symbol),
                 (#"^[ \t]*(?:[*+-]|\d+\.)[ \t]"#, .value), (#"^[ \t]*>[^\n]*"#, .comment)]
             options.insert(.anchorsMatchLines)
@@ -197,7 +198,9 @@ enum MfmCodeSyntax {
                 words("true false null", kind: .value, ignoreCase: true),
                 words("select from where join inner left right full outer cross on group by order having limit offset insert into values update set delete create alter drop table index view database schema primary key foreign references unique default not and or in is like between exists as distinct union all case when then else end begin commit rollback transaction with returning using asc desc int integer varchar text boolean timestamp date", kind: .keyword, ignoreCase: true)]
         case "yaml":
-            rules = hashComment + [doubleQuoted, singleQuoted, (#"^[ \t-]*[\w./][\w.\-/ ]*(?=:(?:\s|$))"#, .value), number,
+            // 引用符で囲んだキー（`: ` が続くもの）は、一般の文字列より先に値の色にする。
+            let quotedKey = #"(?=[ \t]*:(?:\s|$))"#
+            rules = hashComment + [(doubleQuoted.pattern + quotedKey, .value), (singleQuoted.pattern + quotedKey, .value), doubleQuoted, singleQuoted, (#"^[ \t-]*[\w./][\w.\-/ ]*(?=:(?:\s|$))"#, .value), number,
                 words("true false null yes no on off", kind: .value)]
             options.insert(.anchorsMatchLines)
         case "ini":
@@ -211,7 +214,7 @@ enum MfmCodeSyntax {
             if name != "css" { rules.append((#"//[^\n]*"#, .comment)) }
             rules += [doubleQuoted, singleQuoted,
                 (#"@[\w-]+"#, .keyword), (#"#[0-9a-fA-F]{3,8}\b"#, .value), (#"\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|deg|fr)?\b"#, .value),
-                (#"[.#][A-Za-z_][\w-]*(?=[^{};]*\{)"#, .value), (#"[\w-]+(?=\s*:)"#, .symbol)]
+                (#"[.#][A-Za-z_][\w-]*+(?=[^{};]{0,128}\{)"#, .value), (#"[\w-]+(?=\s*:)"#, .symbol)]
         case "xml":
             rules = [(#"<!--[\s\S]*?-->"#, .comment), (#"<!\[CDATA\[[\s\S]*?\]\]>"#, .string), (#"<[!?][^>]*>"#, .value),
                 (#"</?[A-Za-z][\w:.-]*"#, .symbol), doubleQuoted, singleQuoted, (#"(?<![\w:.-])[\w:.-]+(?==)"#, .value)]
