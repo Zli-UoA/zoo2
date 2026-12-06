@@ -1,5 +1,26 @@
 import SwiftUI
 
+extension Channel {
+    func leaveConfirmation(peer: Person?) -> String {
+        if isGroupDM { return "退出すると、このグループDMの履歴を開けなくなります。同じメンバーを選び直すと、新しい会話が始まります。" }
+        if is_dm {
+            guard let peer, !peer.is_bot, !peer.is_deactivated else {
+                return "この相手は現在、iOSの宛先一覧で選べません。退出すると、iOSからこの会話を再開できない場合があります。"
+            }
+            let reopen = encrypted == true
+                ? "同じ相手を選び、「暗号化」をオンにすると、元の会話を再開できます。"
+                : "同じ相手を選ぶと、元の会話を再開できます。"
+            return reopen + "ゲストの場合は、退出後も相手と別の会話を共有している必要があります。"
+        }
+        if archive_at != nil {
+            let reopen = "再参加するには、作成者または管理者によるアーカイブ解除が必要です。"
+            return reopen + (is_private ? "解除後に招待を受けてください。" : "ゲストの再参加には、解除後に招待も必要です。")
+        }
+        if is_private { return "再び参加するには招待が必要です。" }
+        return "退出すると通知が止まります。通常のメンバーはあとから参加し直せます。ゲストの再参加には招待が必要です。"
+    }
+}
+
 struct ChannelDetailsView: View {
     let channel: Channel
     let workspace: WorkspaceStore
@@ -8,6 +29,11 @@ struct ChannelDetailsView: View {
     @State private var editing = false
     @State private var confirmingArchive = false
     @State private var archiving = false
+    @State private var showingAddMember = false
+    @State private var confirmingLeave = false
+    @State private var leaving = false
+    @State private var memberToRemove: Person?
+    @State private var removingMember: Person?
     @State private var error: String?
 
     private var pinned: Bool { workspace.pinnedChannelIDs.contains(channel.id) }
@@ -28,10 +54,7 @@ struct ChannelDetailsView: View {
                     LabeledContent("種類", value: channel.is_dm ? "ダイレクトメッセージ" : channel.is_private ? "非公開チャンネル" : "公開チャンネル")
                     if channel.archive_at != nil { Label("アーカイブ済み", systemImage: "archivebox") }
                     if channel.encrypted == true { Label("暗号化された会話", systemImage: "lock.shield") }
-                    if let url = MessageLink.url(serverURL: workspace.client.serverURL, channelID: channel.id), channel.deleted_at == nil {
-                        Button("チャンネルリンクをコピー", systemImage: "link") { UIPasteboard.general.string = url.absoluteString }
-                            .accessibilityIdentifier("copy-channel-link")
-                    }
+                    ChannelLinkCopyButton(channel: channel, serverURL: workspace.client.serverURL)
                     Toggle("ピン留め", isOn: Binding(get: { requestedPin ?? pinned }, set: { value in
                         requestedPin = value
                         Task {
@@ -75,16 +98,20 @@ struct ChannelDetailsView: View {
                     }
                     .task { await notifications.load(channel.id) }
                 }
-                if channel.canManage(by: workspace.user) {
+                if channel.canAdminister(by: workspace.user) {
                     Section("チャンネルの管理") {
-                        Button("名前と説明を編集", systemImage: "pencil") { editing = true }
-                            .accessibilityIdentifier("edit-channel")
-                        Button("チャンネルをアーカイブ", systemImage: "archivebox", role: .destructive) { confirmingArchive = true }
-                            .accessibilityIdentifier("archive-channel")
-                            .confirmationDialog("このチャンネルをアーカイブしますか？", isPresented: $confirmingArchive, titleVisibility: .visible) {
-                                Button("アーカイブ", role: .destructive) { archiving = true }
+                        if channel.archive_at == nil {
+                            Button("名前と説明を編集", systemImage: "pencil") { editing = true }
+                                .accessibilityIdentifier("edit-channel")
+                        }
+                        Button(channel.archive_at == nil ? "チャンネルをアーカイブ" : "アーカイブを解除",
+                               systemImage: "archivebox", role: channel.archive_at == nil ? .destructive : nil) { confirmingArchive = true }
+                            .accessibilityIdentifier(channel.archive_at == nil ? "archive-channel" : "unarchive-channel")
+                            .confirmationDialog(channel.archive_at == nil ? "このチャンネルをアーカイブしますか？" : "アーカイブを解除しますか？",
+                                                isPresented: $confirmingArchive, titleVisibility: .visible) {
+                                Button(channel.archive_at == nil ? "アーカイブ" : "解除", role: channel.archive_at == nil ? .destructive : nil) { archiving = true }
                             } message: {
-                                Text("新しい投稿と通話を停止します。過去のメッセージは引き続き閲覧できます。")
+                                Text(channel.archive_at == nil ? "新しい投稿と通話を停止します。過去のメッセージは引き続き閲覧できます。" : "メンバーが再び投稿・通話できるようになります。")
                             }
                     }
                     .disabled(workspace.updatingChannels.contains(channel.id))
@@ -96,26 +123,85 @@ struct ChannelDetailsView: View {
                         Button("再読み込み") { Task { await workspace.loadMembers(channelID: channel.id) } }
                     } else if let members = workspace.channelMembers[channel.id] {
                         Text("\(members.count)人").foregroundStyle(.secondary)
-                        ForEach(members) { PersonRow(person: $0) }
+                        ForEach(members) { person in
+                            HStack {
+                                PersonRow(person: person)
+                                if channel.canRemoveMember(person, by: workspace.user) {
+                                    Spacer()
+                                    Button("\(person.name)を削除", systemImage: "person.badge.minus", role: .destructive) {
+                                        memberToRemove = person
+                                    }
+                                    .labelStyle(.iconOnly)
+                                    .accessibilityIdentifier("remove-channel-member-\(person.id)")
+                                    .confirmationDialog("\(person.name)をチャンネルから削除しますか？", isPresented: Binding(
+                                        get: { memberToRemove?.id == person.id },
+                                        set: { if !$0 { memberToRemove = nil } }
+                                    ), titleVisibility: .visible) {
+                                        Button("削除", role: .destructive) { removingMember = person }
+                                    } message: { Text("このメンバーはチャンネルから退出します。") }
+                                }
+                            }
+                        }
+                        if channel.canAddMembers(by: workspace.user, joined: workspace.joinedChannelIDs.contains(channel.id)) {
+                            Button("メンバーを追加", systemImage: "person.badge.plus") { showingAddMember = true }
+                                .accessibilityIdentifier("add-channel-member")
+                        }
                     } else { ProgressView("メンバーを読み込み中…").frame(maxWidth: .infinity) }
                 }
+                if workspace.joinedChannelIDs.contains(channel.id) {
+                    Section {
+                        Button("会話から退出", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) { confirmingLeave = true }
+                            .disabled(!channel.canLeave(by: workspace.user, joined: true))
+                            .accessibilityIdentifier("leave-channel")
+                            .confirmationDialog("この会話から退出しますか？", isPresented: $confirmingLeave, titleVisibility: .visible) {
+                                Button("退出", role: .destructive) { leaving = true }
+                            } message: { Text(channel.leaveConfirmation(peer: workspace.directMessagePeer(for: channel))) }
+                    } footer: {
+                        if !channel.is_dm && channel.created_user_id == workspace.user.id { Text("チャンネルの作成者は退出できません。") }
+                    }
+                }
+                if archiving || leaving || removingMember != nil { ProgressView("変更中…") }
             }
+            .disabled(!workspace.active || workspace.updatingChannels.contains(channel.id) || archiving || leaving || removingMember != nil)
             .navigationTitle("チャンネル詳細").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() }.disabled(archiving) } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() }.disabled(archiving || leaving || removingMember != nil) } }
             .task { await workspace.loadMembers(channelID: channel.id) }
             .sheet(isPresented: $editing) { ChannelEditor(channel: currentChannel, workspace: workspace) }
+            .sheet(isPresented: $showingAddMember) { AddChannelMemberView(channel: currentChannel, workspace: workspace) }
             .task(id: archiving) {
                 guard archiving else { return }
+                error = nil
                 defer { archiving = false }
                 do {
-                    try await workspace.archiveChannel(channel)
+                    if channel.archive_at == nil { try await workspace.archiveChannel(channel) }
+                    else { try await workspace.unarchiveChannel(channel) }
                     dismiss()
                 } catch {
                     if !Task.isCancelled { self.error = error.localizedDescription }
                     if case ZooError.expiredSession = error { workspace.report(error) }
                 }
             }
-            .interactiveDismissDisabled(archiving)
+            .task(id: leaving) {
+                guard leaving else { return }
+                error = nil
+                defer { leaving = false }
+                do { try await workspace.leaveChannel(channel); dismiss() }
+                catch {
+                    if !Task.isCancelled { self.error = error.localizedDescription }
+                    if case ZooError.expiredSession = error { workspace.report(error) }
+                }
+            }
+            .task(id: removingMember?.id) {
+                guard let person = removingMember else { return }
+                error = nil
+                defer { removingMember = nil }
+                do { try await workspace.changeChannelMember(channel, person: person, adding: false) }
+                catch {
+                    if !Task.isCancelled { self.error = error.localizedDescription }
+                    if case ZooError.expiredSession = error { workspace.report(error) }
+                }
+            }
+            .interactiveDismissDisabled(archiving || leaving || removingMember != nil)
         }
     }
 }
@@ -181,6 +267,20 @@ private struct ChannelEditor: View {
                 }
             }
             .interactiveDismissDisabled(saving)
+        }
+    }
+}
+
+struct ChannelLinkCopyButton: View {
+    let channel: Channel
+    let serverURL: String
+
+    var body: some View {
+        if channel.deleted_at == nil, let url = MessageLink.url(serverURL: serverURL, channelID: channel.id) {
+            Button("チャンネルリンクをコピー", systemImage: "link") {
+                UIPasteboard.general.string = url.absoluteString
+            }
+            .accessibilityIdentifier("copy-channel-link")
         }
     }
 }

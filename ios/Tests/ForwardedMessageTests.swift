@@ -94,7 +94,8 @@ struct ForwardedMessageTests {
         let client = PreviewChatClient()
         let workspace = WorkspaceStore(client: client, user: client.currentUser, recentEmojiDefaults: nil)
         defer { workspace.shutdown() }
-        let channel = try await client.channel(id: PreviewChatClient.channelID)
+        await workspace.refresh()
+        let channel = try #require(workspace.channels.first { $0.id == PreviewChatClient.channelID })
         let conversation = workspace.conversation(for: channel)
         let forwards = workspace.forwardedMessages
         let id = "66666666-6666-4666-8666-666666666666"

@@ -55,6 +55,7 @@ vi.mock("../../lib/currentUser", () => ({
     },
     ensureLoaded: mocks.ensureLoaded,
     canRestoreLegacyCache: () => true,
+    retryVerification: () => void mocks.ensureLoaded(),
   }),
 }));
 vi.mock("../../lib/electric/collections", () => ({ getCollections: () => ({}) }));
@@ -419,7 +420,7 @@ it.each([false, true])(
     );
     const button = await screen.findByRole("button", { name: "Log out" });
     await act(async () => button.click());
-    expect(mocks.remove).toHaveBeenCalledExactlyOnceWith("user-user-a");
+    await vi.waitFor(() => expect(mocks.remove).toHaveBeenCalledExactlyOnceWith("user-user-a"));
     expect(localStorage.getItem("zoo-compose:user-a:draft:private:")).toBeNull();
     expect(localStorage.getItem("zoo-compose:user-ab:draft:private:")).toBe("other user's draft");
     expect(getChannelMeasurementCache(scrollCacheKey)).toBeUndefined();

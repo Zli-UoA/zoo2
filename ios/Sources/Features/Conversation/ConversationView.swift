@@ -17,6 +17,7 @@ struct ConversationView: View {
     @State private var threadDidAppear = false
     @State private var navigationContentWidth: CGFloat?
     @State private var callButtonWidth = AppDesign.minimumControlSize
+    @State private var showingThreadDetails = false
     @State private var overlayPresented = false
 
     private var parentID: String? {
@@ -78,7 +79,7 @@ struct ConversationView: View {
                     }.padding(12).background(.orange.opacity(0.12))
                 }
                 MessageList(store: store, workspace: workspace, parentID: parentID, isVisible: isVisible,
-                            noticesCovered: overlayPresented,
+                            noticesCovered: showingThreadDetails || overlayPresented,
                             focusComposerOnAppear: focusComposerOnAppear,
                             composerFocused: $composerFocused) { id in
                     if parentID == nil {
@@ -140,6 +141,12 @@ struct ConversationView: View {
             if let parentID {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("スレッドの操作", systemImage: "ellipsis") {
+                        Button("参加状況と参加者", systemImage: "person.2") {
+                            composerFocused = false
+                            showingThreadDetails = true
+                        }
+                        .disabled(!store.active || store.blocked)
+                        .accessibilityIdentifier("show-thread-details")
                         Button("スレッドリンクをコピー", systemImage: "link") {
                             guard store.active, !store.blocked,
                                   let url = MessageLink.url(serverURL: workspace.client.serverURL, channelID: store.channel.id, threadID: parentID) else { return }
@@ -170,6 +177,9 @@ struct ConversationView: View {
             ComposerView(store: store, workspace: workspace, parentID: parentID, focused: $composerFocused)
         }
         .onPreferenceChange(ConversationOverlayPresented.self) { overlayPresented = $0 }
+        .sheet(isPresented: $showingThreadDetails) {
+            if let parentID { ThreadDetailsView(threadID: parentID, conversation: store, workspace: workspace) }
+        }
         .background {
             if focusComposerOnAppear {
                 ThreadAppearanceObserver {

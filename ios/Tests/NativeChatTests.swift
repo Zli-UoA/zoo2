@@ -946,6 +946,7 @@ struct NativeChatTests {
         }
         let user = Person(id: Self.userID, user_name: "you", display_name: "あなた")
         let workspace = WorkspaceStore(client: harness.client, user: user)
+        workspace.addAndOpen(channel)
         let store = workspace.conversation(for: channel)
         store.drafts["root"] = "親メッセージ"
         await store.send()
