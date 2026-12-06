@@ -13,6 +13,7 @@ import zoo.array
 import zoo.text
 import zoo.android.ui.EmojiChoice
 import zoo.android.ui.KitchenChoices
+import zoo.android.ui.kitchenComponentCode
 
 internal class AndroidEmojiCatalog(
     locale: String = "ja",
@@ -93,9 +94,6 @@ internal fun accountEmojiChoices(rows: List<Row>, category: String): List<EmojiC
     val label = "@$username"
     EmojiChoice(":$label:", "", label, row.text("avatar_url").ifBlank { null }, row.text("display_name"), category = category)
 }
-
-private fun kitchenComponentCode(value: String) =
-    value.lowercase().split('-').map { it.trimStart('0').ifEmpty { "0" } }.filterNot { it == "fe0f" }.joinToString("-")
 
 private fun parseKitchen(data: JsonObject): KitchenChoices {
     val components = data.array("emojis").map { row ->
