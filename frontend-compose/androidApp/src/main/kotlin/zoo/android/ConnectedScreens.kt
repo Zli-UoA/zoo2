@@ -1225,9 +1225,16 @@ internal fun ConnectedScreens(
             confirmButton = { DialogAction(session.t("common.close"), UiIcon.Close, click = phone::clearError) },
         )
     }
-    val recentEmojis = remember(session) { mutableStateListOf<String>() }
     if (pickerOpen) {
+        val checkingChannel = insertingEmoji && screen !is AndroidScreen.NewPost
+        LaunchedEffect(session, checkingChannel) {
+            if (checkingChannel) session.encryptionRecords().first { it != EncryptionRecords.Loading }
+        }
+        LaunchedEffect(session) { session.updateEmojiHistory() }
         val unicode by produceState(emptyList<EmojiChoice>(), emojiCatalog) { value = emojiCatalog.unicode() }
+        val recentKitchen by produceState(emptyMap<String, EmojiChoice>(), session.recentEmojis, emojiCatalog) {
+            value = session.recentEmojis.filter { it.startsWith("kitchen:") }.mapNotNull { raw -> emojiCatalog.kitchenChoice(raw)?.let { raw to it } }.toMap()
+        }
         val dismiss = { state.inputMenu = null; state.confirmingEntry = null }
         EmojiPicker(
             title = if (reaction == null) "絵文字" else "リアクション",
@@ -1237,7 +1244,8 @@ internal fun ConnectedScreens(
                 workspaceEmojiChoices(session.workspaceEmojis, uncategorizedEmoji) +
                     (if (allowAccountEmoji) accountEmojiChoices(session.accountProfiles, session.t("reactions.accountEmojiCategory")) else emptyList())
             },
-            recent = recentEmojis.toList(),
+            recent = session.recentEmojis,
+            recentKitchen = recentKitchen,
             recentCategory = session.t("reactions.recent"),
             customLoading = session.workspaceEmojiLoading,
             customError = session.workspaceEmojiError,
@@ -1254,10 +1262,9 @@ internal fun ConnectedScreens(
             },
             dismiss = dismiss,
         ) { choice ->
-            if (choice.image == null && choice.glyph.isNotBlank()) {
-                recentEmojis.remove(choice.value)
-                recentEmojis.add(0, choice.value)
-                if (recentEmojis.size > 24) recentEmojis.removeAt(recentEmojis.lastIndex)
+            if (reaction != null || screen is AndroidScreen.NewPost ||
+                (channel != null && session.currentEncryptionRecords == EncryptionRecords.Loaded && !session.isEncryptedChannel(channel.text("id")))) {
+                session.updateEmojiHistory(choice.value)
             }
             if (reaction != null) {
                 dismiss()

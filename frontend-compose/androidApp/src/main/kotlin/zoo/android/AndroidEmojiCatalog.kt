@@ -64,16 +64,14 @@ internal class AndroidEmojiCatalog(
 
     suspend fun kitchen(): KitchenChoices = withContext(Dispatchers.IO) { kitchen }
 
-    suspend fun kitchenReaction(value: String): String? {
+    suspend fun kitchenReaction(value: String): String? = kitchenChoice(value)?.image
+
+    suspend fun kitchenChoice(value: String): EmojiChoice? {
         if (!value.startsWith("kitchen:")) return null
         val parts = value.removePrefix("kitchen:").split('_')
         if (parts.size != 2) return null
         val normalized = parts.map(::kitchenComponentCode).sorted()
-        val first = normalized.first()
-        val key = "kitchen:" + normalized.joinToString("_")
-        val catalog = kitchen()
-        val component = catalog.components.firstOrNull { kitchenComponentCode(it.value) == first } ?: return null
-        return catalog.combinations(component).firstOrNull { it.value == key }?.image
+        return kitchen().pair(normalized[0], normalized[1])
     }
 
     private fun read(name: String): JsonObject = Json.parseToJsonElement(readAsset(name)).jsonObject
@@ -104,21 +102,28 @@ private fun parseKitchen(data: JsonObject): KitchenChoices {
     }
     val dates = data.array("dates").map { it.jsonPrimitive.content }
     val pairs = data["pairs"]?.jsonObject.orEmpty()
-    val index = components.mapIndexed { index, choice -> choice.value to index }.toMap()
-    return KitchenChoices(components) { first ->
-        val firstIndex = index.getValue(first.value)
-        components.mapIndexedNotNull { secondIndex, second ->
-            val low = minOf(firstIndex, secondIndex)
-            val high = maxOf(firstIndex, secondIndex)
-            val packed = pairs["${low}_${high}"]?.jsonPrimitive?.int ?: return@mapIndexedNotNull null
-            val date = dates[packed / 2]
-            val (left, right) = (if (packed % 2 == 0) listOf(low, high) else listOf(high, low)).map { i ->
-                components[i].value.split('-').joinToString("-") { "u$it" }
-            }
-            val code = listOf(first.value, second.value).map(::kitchenComponentCode).sorted().joinToString("_")
-            second.copy(value = "kitchen:$code", glyph = first.glyph + second.glyph,
-                image = "https://www.gstatic.com/android/keyboard/emojikitchen/$date/$left/${left}_$right.png")
+    val index = components.mapIndexed { i, choice -> kitchenComponentCode(choice.value) to i }.toMap()
+    fun pair(firstIndex: Int, secondIndex: Int): EmojiChoice? {
+        val low = minOf(firstIndex, secondIndex)
+        val high = maxOf(firstIndex, secondIndex)
+        val packed = pairs["${low}_${high}"]?.jsonPrimitive?.int ?: return null
+        val date = dates[packed / 2]
+        val (left, right) = (if (packed % 2 == 0) listOf(low, high) else listOf(high, low)).map { i ->
+            components[i].value.split('-').joinToString("-") { "u$it" }
         }
+        val first = components[firstIndex]
+        val second = components[secondIndex]
+        val code = listOf(first.value, second.value).map(::kitchenComponentCode).sorted().joinToString("_")
+        return second.copy(value = "kitchen:$code", glyph = first.glyph + second.glyph,
+            image = "https://www.gstatic.com/android/keyboard/emojikitchen/$date/$left/${left}_$right.png")
+    }
+    return KitchenChoices(components, pair = { left, right ->
+        val i = index[left]
+        val j = index[right]
+        if (i == null || j == null) null else pair(i, j)
+    }) { first ->
+        val i = index.getValue(kitchenComponentCode(first.value))
+        components.indices.mapNotNull { pair(i, it) }
     }
 }
 
