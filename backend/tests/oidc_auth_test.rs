@@ -2765,3 +2765,36 @@ async fn test_concurrent_display_name_sync_keeps_display_and_record_consistent()
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn test_legacy_repair_uses_token_candidates_when_userinfo_name_is_blank() -> anyhow::Result<()>
+{
+    let server = MockServer::start().await;
+    let (_app, state, config) = setup_test_app(&server, false).await;
+    let sub = format!("legacy-blank-{}", uuid::Uuid::new_v4());
+    seed_legacy_identity(&state, &config, &sub).await?;
+    server.reset().await;
+    mount_jwks(&server, "/jwks").await;
+    mount_discovery(&server, "/jwks", "/userinfo").await;
+    Mock::given(method("GET"))
+        .and(path("/userinfo"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"sub": sub, "name": " "})))
+        .mount(&server)
+        .await;
+    // トークンに name は無く、preferred_username だけがある
+    let token = generate_token(
+        TEST_KEY1_PEM,
+        "test-key-1",
+        &config.issuer,
+        &config.audience,
+        &sub,
+        Some("hanako@example.com"),
+        None,
+        Some("openid profile"),
+        3600,
+    );
+    let app = create_router(AppState::new(state.db.clone(), state.config.clone()));
+    let user = fetch_current_user(&app, &token).await?;
+    assert_eq!(user["display_name"], "hanako");
+    Ok(())
+}

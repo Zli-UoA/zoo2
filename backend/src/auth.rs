@@ -212,6 +212,17 @@ fn userinfo_display_name(info: &OidcUserInfo) -> Option<&str> {
     })
 }
 
+/// 検証済みトークンから表示名の候補を選ぶ。空白だけの値は除外する。
+fn claims_display_name(claims: &OidcClaims) -> Option<&str> {
+    fn non_empty(value: &str) -> Option<&str> {
+        let value = value.trim();
+        (!value.is_empty()).then_some(value)
+    }
+    claims.name.as_deref().and_then(non_empty).or_else(|| {
+        preferred_username(claims, None).and_then(|name| non_empty(name.split('@').next()?))
+    })
+}
+
 /// AuthZ から取り込んだ名前の記録を返す。
 async fn recorded_oidc_name(db: &toasty::Db, user_id: &str) -> Result<Option<String>, AppError> {
     let mut db_client = db.clone();
@@ -245,22 +256,21 @@ async fn sync_display_name_from_oidc(
     claims: &OidcClaims,
     user: User,
     user_info: Option<&OidcUserInfo>,
+    // 旧フォールバック名の判定で既に読んだ記録 (`None` は未読)。同じ行を読み直さない。
+    recorded_hint: Option<Option<String>>,
 ) -> Result<User, AppError> {
-    let recorded = recorded_oidc_name(db, &user.id).await?;
     // 旧フォールバック名の補正は、AuthZ の名前を一度も取り込んでいないユーザーだけが対象。
     // 取り込み済みの `user` (AuthZ が返した名前) を、古いトークンの名前で戻さない。
-    let legacy =
-        user.display_name == FALLBACK_USER_NAME && user.updated_at.is_none() && recorded.is_none();
-    let candidate = match user_info {
-        Some(info) if claims.has_scope("profile") => userinfo_display_name(info).or_else(|| {
-            // 旧フォールバック名の補正では、UserInfo に候補が無ければ従来どおりトークンの名前も使う
-            legacy
-                .then(|| display_name_candidate(claims, user_info))
-                .flatten()
-        }),
-        _ if legacy => display_name_candidate(claims, user_info),
+    let legacy = user.display_name == FALLBACK_USER_NAME
+        && user.updated_at.is_none()
+        && matches!(recorded_hint, Some(None));
+    let from_userinfo = match user_info {
+        Some(info) if claims.has_scope("profile") || legacy => userinfo_display_name(info),
         _ => None,
     };
+    // 通常の同期は UserInfo の名前だけを使う。補正だけは、UserInfo に有効な候補が無ければ
+    // トークンの名前も使う。
+    let candidate = from_userinfo.or_else(|| legacy.then(|| claims_display_name(claims)).flatten());
     let Some(candidate) = candidate else {
         // UserInfo が成功しても名前が無い場合は、しばらく再試行を抑止する
         if user_info.is_some() && legacy {
@@ -269,6 +279,10 @@ async fn sync_display_name_from_oidc(
         return Ok(user);
     };
     let new_display_name = sanitize_for_display_name(candidate, &user.user_name);
+    let recorded = match recorded_hint {
+        Some(recorded) => recorded,
+        None => recorded_oidc_name(db, &user.id).await?,
+    };
 
     // 記録済みの名前と同じなら何も書かない (本人が別名を使い続けても、同期のたびに書き込まない)
     if recorded.as_deref() == Some(new_display_name.as_str()) {
@@ -378,10 +392,14 @@ pub async fn resolve_or_provision_user(
     if let Some(identity) = existing_identity {
         let user = User::get_by_id(&mut db_client, &identity.user_id).await?;
         // 旧フォールバック表示名 ("user") は、`profile` scope が無くても UserInfo で補正する
-        let needs_name_repair = user.display_name == FALLBACK_USER_NAME
-            && user.updated_at.is_none()
-            && user_cache.should_attempt_profile_repair(&user.id).await
-            && recorded_oidc_name(db, &user.id).await?.is_none();
+        let legacy_possible = user.display_name == FALLBACK_USER_NAME && user.updated_at.is_none();
+        let recorded_hint = if legacy_possible {
+            Some(recorded_oidc_name(db, &user.id).await?)
+        } else {
+            None
+        };
+        let needs_name_repair = matches!(recorded_hint, Some(None))
+            && user_cache.should_attempt_profile_repair(&user.id).await;
         let user_info = if claims.has_scope("profile") || needs_name_repair {
             fetch_userinfo_for_profile(
                 jwks_verifier,
@@ -395,8 +413,15 @@ pub async fn resolve_or_provision_user(
             None
         };
         sync_profile_picture(db, &user.id, claims, user_info.as_ref(), false).await?;
-        let user =
-            sync_display_name_from_oidc(db, user_cache, claims, user, user_info.as_ref()).await?;
+        let user = sync_display_name_from_oidc(
+            db,
+            user_cache,
+            claims,
+            user,
+            user_info.as_ref(),
+            recorded_hint,
+        )
+        .await?;
 
         let auth_user = AuthUser {
             id: user.id,
