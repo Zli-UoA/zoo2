@@ -53,7 +53,7 @@ internal object AndroidControlSize {
     val compactTextInset = 8.dp
     val compactTextVerticalInset = 4.dp
     val compactTextCorner = 8.dp
-    val kitchenPreviewHeight = 160.dp
+    val kitchenPreviewHeight = 104.dp
     val kitchenPreviewImage = 80.dp
     val kitchenChoiceListHeight = 240.dp
 }
