@@ -12,6 +12,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import zoo.android.ui.combination
 import zoo.android.ui.rankEmojiChoices
 import zoo.obj
 

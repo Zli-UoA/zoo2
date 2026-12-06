@@ -40,6 +40,15 @@ internal class KitchenChoices(
     val combinations: (EmojiChoice) -> List<EmojiChoice>,
 )
 
+internal fun kitchenComponentCode(value: String) =
+    value.lowercase().split('-').map { it.trimStart('0').ifEmpty { "0" } }.filterNot { it == "fe0f" }.joinToString("-")
+
+/** 2つの絵文字の組み合わせ（順不同）。カタログに無ければ null。 */
+internal fun KitchenChoices.combination(first: EmojiChoice, second: EmojiChoice): EmojiChoice? {
+    val key = "kitchen:" + listOf(first.value, second.value).map(::kitchenComponentCode).sorted().joinToString("_")
+    return combinations(first).firstOrNull { it.value == key }
+}
+
 /**
  * Keeps only the choices matching every word of [query]. With a query, ranks (lower first):
  * 0 exact name, 1 name prefix, 2 name substring (including the localized name), then
