@@ -706,6 +706,50 @@ class RestoredSendReconnectTest {
         }
     }
 
+    /**
+     * 平文と確認する前に送り直し、応答を待っている間に確認したら、下書きと元の ID の記録を消す書き込みで、応答待ちの本文を
+     * 元の ID の送信待ちとして一緒に書く（その後に終了しても、本文と送信 ID を戻せる）。送れなければ戻せ、送れたら消す。
+     */
+    @Test fun aSendInFlightAtConfirmationIsSavedWithItsId() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath == "/api/messages") {
+                    if (gate.await()) respond("{}", headers = json) else respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                } else respond("[]", headers = json)
+            }
+        })
+        withState(engine, confirmed = null) { platform, state ->
+            platform.saveRecovered("戻す本文", "original")
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            repeat(100) {
+                runCurrent()
+                if (state.withOutgoing("room", emptyList()).isNotEmpty()) return@repeat
+                Thread.sleep(20)
+            }
+            // 応答を待っている間に、平文と確認した。
+            val edits = platform.inputEdits
+            state.confirmDraftChannels(listOf(obj("id" to "room")))
+            assertEquals(edits + 1, platform.inputEdits)
+            assertEquals("", platform.readDraft("room"))
+            assertNull(platform.readRecoveredSend("room"))
+            assertEquals("戻す本文", platform.readPendingSends().getValue("original").text("text"))
+
+            gate.complete(false)
+            repeat(100) {
+                runCurrent()
+                if (state.withOutgoing("room", emptyList()).singleOrNull()?.delivery == EntryDelivery.Failed) return@repeat
+                Thread.sleep(20)
+            }
+            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            assertTrue(platform.readPendingSends().isEmpty())
+            assertEquals("戻す本文", platform.readDraft("room"))
+            assertEquals("original", platform.readRecoveredSend("room")?.text("id"))
+        }
+    }
+
     /** 起動画面の入力を、ログイン前に端末から読む（[readSavedRecoveredSend]）。 */
     private fun startupRecovered(): StartupRecoveredSends {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()

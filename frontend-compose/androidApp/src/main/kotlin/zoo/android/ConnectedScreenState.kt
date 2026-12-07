@@ -589,21 +589,26 @@ internal class ConnectedScreenState(
         heldPendingSends.entries.removeAll { (sendId, key) ->
             (channelOf(key) in plain).also { if (it) { pendingRemovals += sendId; draftWrites[key] = draft(key).text } }
         }
-        // 送れなかった本文（起動中に送った本文も含む）は、送信待ちとして書く。
+        // 確認前に送った本文は、応答を待っているものも送れなかったものも（起動中に送った本文も含む）、元の ID の送信待ちとして
+        // 同じ書き込みで書く（下書きを消したあとに終了しても、本文と送信 ID を失わない）。送れたら、送信の処理が消す。
         val pendingWrites = deferredPendingSends.filter { (_, deferred) ->
-            channelOf(deferred.key) in plain && deferred.failed && !deferred.written && persistable(deferred.key)
+            channelOf(deferred.key) in plain && !deferred.written && persistable(deferred.key)
         }.mapValues { (_, deferred) -> deferred.record }
         platform.writeConfirmed(draftWrites, recoveredWrites, pendingWrites, pendingRemovals)
         pendingWrites.keys.forEach { deferredPendingSends[it]?.written = true }
     }
 
     /**
-     * 平文と確認する前のチャンネル（[confirmedPlainChannels] に無いもの）へ送った本文。送信待ちとしては端末に書かず、
-     * 送れなかったものだけ、通常の平文チャンネルと確認できてから送信待ちとして書く（アプリを閉じても戻せる）。
+     * 平文と確認する前のチャンネル（[confirmedPlainChannels] に無いもの）へ送った本文。確認するまでは端末に書かず、
+     * 通常の平文チャンネルと確認したら、応答を待っているものも送れなかったものも送信待ちとして書く（アプリを閉じても戻せる）。
+     * 確認後に送れなかったものは、その時点で書く（[persistDeferredSend]）。
      */
-    private class DeferredPendingSend(val key: String, val record: JsonObject) {
+    private class DeferredPendingSend(val key: String, private val base: JsonObject) {
         var failed = false
         var written = false
+        /** 登録済みスラッシュコマンドの API の要求を始めた（元の ID では実行を確かめられない）。 */
+        var command = false
+        val record: JsonObject get() = if (command) JsonObject(base + ("command" to JsonPrimitive(true))) else base
     }
     private val deferredPendingSends = mutableMapOf<String, DeferredPendingSend>().apply {
         // 起動中に送った本文は、入力欄から消えている。平文と確認して下書きを消す書き込みで、送信待ちとして一緒に書く
@@ -2193,7 +2198,8 @@ internal class ConnectedScreenState(
             // 応答を待つ間に暗号化と分かった（端末の本文を消した）チャンネルには、本文を書き戻さない。
             fun unmarkCommand() {
                 commandRequested = false
-                if (persisted && !memoryOnlyDraft(key)) platform.writePendingSend(id, pendingRecord)
+                deferred?.command = false
+                if ((persisted || deferred?.written == true) && !memoryOnlyDraft(key)) platform.writePendingSend(id, pendingRecord)
             }
             try {
                 suspend fun submit() {
@@ -2222,7 +2228,9 @@ internal class ConnectedScreenState(
                         // 使わないので、以後に応答を失ったものは、再起動後も元の ID では実行を確かめられない（二度実行させない）。
                         // 印を端末に書けなければ要求を始めない（送れなかった失敗として、本文を戻せる）。
                         onCommandRequest = {
-                            if (persisted && !memoryOnlyDraft(key) &&
+                            // 確認前の送信は、確認の書き込みで印の付いた記録を書く。すでに書いていれば、ここで印を付ける。
+                            deferred?.command = true
+                            if ((persisted || deferred?.written == true) && !memoryOnlyDraft(key) &&
                                 !platform.writePendingSend(id, JsonObject(pendingRecord + ("command" to JsonPrimitive(true))), durable = true)) {
                                 // 書き込みに失敗しても、メモリ上の値には印が入っている。印のない記録に戻してから、要求を始めずに終える。
                                 unmarkCommand()
