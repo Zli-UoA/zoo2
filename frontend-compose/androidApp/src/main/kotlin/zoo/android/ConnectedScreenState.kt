@@ -2230,6 +2230,13 @@ internal class ConnectedScreenState(
                         onCommandRequest = {
                             // 確認前の送信は、確認の書き込みで印の付いた記録を書く。すでに書いていれば、ここで印を付ける。
                             deferred?.command = true
+                            // まだ書いていない（平文と確認していない）ときは、本文を端末に書けないので、端末に残る元の下書きを
+                            // 書き終えるまで待って消してから要求を始める（確認前に終了しても、再起動後に下書きから再実行させない）。
+                            // 消せなければ要求を始めない（送れなかった失敗として、本文を戻せる）。
+                            if (deferred != null && !deferred.written && !platform.clearDraftDurably(key)) {
+                                unmarkCommand()
+                                throw IllegalStateException("Draft could not be cleared before the command")
+                            }
                             if ((persisted || deferred?.written == true) && !memoryOnlyDraft(key) &&
                                 !platform.writePendingSend(id, JsonObject(pendingRecord + ("command" to JsonPrimitive(true))), durable = true)) {
                                 // 書き込みに失敗しても、メモリ上の値には印が入っている。印のない記録に戻してから、要求を始めずに終える。

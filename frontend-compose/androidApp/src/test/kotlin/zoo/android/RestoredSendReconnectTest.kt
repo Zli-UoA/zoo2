@@ -750,6 +750,76 @@ class RestoredSendReconnectTest {
         }
     }
 
+    /**
+     * 平文と確認する前に、端末に残っている下書きのスラッシュコマンドを送ったら、要求を始める前に端末の下書きを消す
+     * （本文はまだ端末に書けない）。確認前に終了して開き直しても、下書きからも送信待ちからもコマンドを再実行させない。
+     */
+    @Test fun aCommandStartedBeforeConfirmationIsNotOfferedAgainAfterARestart() = runTest {
+        val commands = mutableListOf<String>()
+        val command = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath == "/api/apps/commands/deploy") {
+                    commands += request.url.encodedPath
+                    command.await()
+                    respond("{}", headers = json)
+                } else respond("[]", headers = json)
+            }
+        })
+        withState(engine, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "/deploy production")
+            assertEquals("/deploy production", state.draftText("room"))
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            repeat(100) {
+                runCurrent()
+                if (commands.isNotEmpty()) return@repeat
+                Thread.sleep(20)
+            }
+            // 要求を始めた時点で、端末の下書きは消えている（本文は書かない）。
+            assertEquals(listOf("/api/apps/commands/deploy"), commands)
+            assertEquals("", platform.readDraft("room"))
+            assertTrue(platform.readPendingSends().isEmpty())
+        }
+        // 確認する前に終了して、開き直した。
+        withState(engine, confirmed = null) { platform, state ->
+            assertEquals("", state.draftText("room"))
+            state.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+            assertTrue(state.withOutgoing("room", emptyList()).isEmpty())
+            assertTrue(platform.readPendingSends().isEmpty())
+            assertEquals(1, commands.size)
+        }
+    }
+
+    /** 端末の下書きを消せなければ、コマンドの要求を始めない（送れなかった失敗として本文を戻せる）。 */
+    @Test fun aCommandIsNotStartedWhenTheDraftCannotBeCleared() = runTest {
+        val commands = mutableListOf<String>()
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath.startsWith("/api/apps/commands/")) commands += request.url.encodedPath
+                respond("[]", headers = json)
+            }
+        })
+        withState(engine, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "/deploy production")
+            platform.commitPendingSend = { it.apply(); false }
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            repeat(100) {
+                runCurrent()
+                if (state.withOutgoing("room", emptyList()).singleOrNull()?.delivery == EntryDelivery.Failed) return@repeat
+                Thread.sleep(20)
+            }
+            assertTrue(commands.isEmpty())
+            val failed = state.withOutgoing("room", emptyList()).single()
+            assertEquals(EntryDelivery.Failed, failed.delivery)
+            assertNotNull(failed.recoverDraft)
+        }
+    }
+
     /** 起動画面の入力を、ログイン前に端末から読む（[readSavedRecoveredSend]）。 */
     private fun startupRecovered(): StartupRecoveredSends {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
