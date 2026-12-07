@@ -450,6 +450,13 @@ internal class ConnectedScreenState(
     private val drafts = mutableStateMapOf<String, InputState>().apply { putAll(startupChannelDrafts) }
 
     /**
+     * 下書きを、まだ端末に保存しないチャンネル。セッションの復元中に書いた下書きと、送信先を確認できずに戻した本文は、
+     * 同期した一覧で通常の平文チャンネル（DM・暗号化でない）と確認できてから保存する（[purgeEncryptedDrafts]）。
+     * DM や暗号化チャンネルと分かったら、メモリにだけ持つ。
+     */
+    private val unconfirmedDraftChannels = startupChannelDrafts.keys.mapTo(mutableSetOf()) { it.substringBefore(':') }
+
+    /**
      * 会話とスレッドの下書き。本文だけを端末（アカウント単位の保存先）にも残し、アプリを閉じても戻せるようにする
      * （iOS と同じ）。まだ触っていない会話は、保存した本文から始める。送信すると消す。
      * 暗号化チャンネル・DM の下書きは平文で端末に残さず、メモリにだけ持つ（docs/e2ee.md の「平文を残さない」）。
@@ -476,7 +483,7 @@ internal class ConnectedScreenState(
         drafts[key] = value
         val channel = key.substringBefore(':')
         if (memoryOnlyDraft(key)) { if (purgedDraftChannels.add(channel)) purgeChannelDrafts(channel) }
-        else if (persist && value.text != previous) platform.writeDraft(key, value.text)
+        else if (persist && channel !in unconfirmedDraftChannels && value.text != previous) platform.writeDraft(key, value.text)
     }
 
     /** 送信待ちの本文を入力欄へ戻す。端末の記録は 1 回の書き込みで移す。 */
@@ -497,7 +504,7 @@ internal class ConnectedScreenState(
      * 平文のときに端末へ保存した下書きを、暗号化に切り替わったと分かった時点で、チャンネル本体と配下の全スレッドの分まで消す。
      * 開いていないスレッドの下書きも残さない。チャンネル一覧が変わるたびに呼ぶ。
      */
-    fun purgeEncryptedDrafts(channels: List<Row>) {
+    fun purgeEncryptedDrafts(channels: List<Row>, synced: List<Row>? = app.repo.channels.synchronizedRows.value) {
         // 暗号化の判定は一覧を 1 回だけ走査して求める（行ごとに isEncryptedChannel を呼ぶと一覧の長さの 2 乗になる）。
         val encrypted = app.encryptedChannelIds(channels)
         channels.forEach { row ->
@@ -505,6 +512,29 @@ internal class ConnectedScreenState(
             if (id.isBlank()) return@forEach
             if (id in encrypted || row.flag("is_dm")) memoryOnlyDraftChannels.add(id)
             if (id in memoryOnlyDraftChannels && purgedDraftChannels.add(id)) purgeChannelDrafts(id)
+        }
+        confirmDraftChannels(synced)
+    }
+
+    /**
+     * 保存を待っている下書きのチャンネルを、今の接続で同期した一覧で確かめる。通常の平文チャンネルなら、メモリの下書き
+     * （空にした・送ったものは空として）を端末に書く。DM・暗号化ならメモリにだけ残す。一覧に無いものは待ち続ける。
+     */
+    private fun confirmDraftChannels(synced: List<Row>?) {
+        if (unconfirmedDraftChannels.isEmpty() || synced == null) return
+        val encrypted = app.encryptedChannelIds(synced)
+        synced.forEach { row ->
+            val id = row.text("id")
+            if (id !in unconfirmedDraftChannels) return@forEach
+            unconfirmedDraftChannels.remove(id)
+            if (id in encrypted || row.flag("is_dm")) {
+                memoryOnlyDraftChannels.add(id)
+                if (purgedDraftChannels.add(id)) purgeChannelDrafts(id)
+            } else if (!memoryOnlyDraft(id)) {
+                drafts.forEach { (key, value) ->
+                    if (key.substringBefore(':') == id && value.text != platform.readDraft(key)) platform.writeDraft(key, value.text)
+                }
+            }
         }
     }
 
@@ -651,6 +681,8 @@ internal class ConnectedScreenState(
                 channels.firstOrNull { it.text("id") == send.channelId && !it.present("archive_at") && !it.present("deleted_at") }
             }
             if (channel == null) {
+                // 今の一覧で送信先を確認できなかった（DM かもしれない）。戻した本文は、確認できるまで端末に書かない。
+                unconfirmedDraftChannels.add(send.channelId)
                 restoreUnsentMessage(send)
                 return
             }

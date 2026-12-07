@@ -364,10 +364,76 @@ class RestoredSendReconnectTest {
         }
     }
 
+    /**
+     * 復元中に送った本文の送信先が今の一覧に無い（キャッシュから開いた DM など）ときは、戻した本文を端末に書かない。
+     * 同期した一覧で通常の平文チャンネルと確認できてから保存する。DM と分かったら、メモリにだけ持つ。
+     */
+    @Test fun textRestoredForAnUnconfirmedDestinationStaysInMemory() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
+        })
+        val sends = listOf(StartupAction.Send("cached-dm", "復元中の本文", id = "s1"), StartupAction.Send("cached-room", "部屋の本文", id = "s2"))
+        withState(engine, startupSends = sends) { platform, state ->
+            sends.forEach { state.replaySend(it) }
+            assertEquals("復元中の本文", state.draftText("cached-dm"))
+            assertEquals("", platform.readDraft("cached-dm"))
+            assertEquals("", platform.readDraft("cached-room"))
+
+            val rows = listOf(obj("id" to "cached-dm", "is_dm" to true), obj("id" to "cached-room", "channel_name" to "room"))
+            state.purgeEncryptedDrafts(rows, synced = rows)
+            // DM と分かったら端末に残さない。通常の平文チャンネルと確認できたら保存する。
+            assertEquals("", platform.readDraft("cached-dm"))
+            assertEquals("復元中の本文", state.draftText("cached-dm"))
+            assertEquals("部屋の本文", platform.readDraft("cached-room"))
+        }
+    }
+
+    /**
+     * 復元中に書いた下書きは、接続後に通常の平文チャンネルと確認できたら、追加の入力がなくても保存する
+     * （再起動で消えない）。確認できるまでは端末に書かない。空にした下書きは、保存値も消す。
+     */
+    @Test fun aDraftTypedDuringRestoreIsSavedOnceTheChannelIsConfirmed() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
+        })
+        val drafts = mapOf("room" to InputState("復元中に書いた本文"), "cleared" to InputState())
+        withState(engine, startupDrafts = drafts) { platform, state ->
+            platform.writeDraft("cleared", "前回の下書き")
+            assertEquals("復元中に書いた本文", state.draftText("room"))
+            assertEquals("", platform.readDraft("room"))
+            // 同期していない一覧では確定しない。
+            state.purgeEncryptedDrafts(listOf(obj("id" to "room")), synced = null)
+            assertEquals("", platform.readDraft("room"))
+
+            val rows = listOf(obj("id" to "room"), obj("id" to "cleared"))
+            state.purgeEncryptedDrafts(rows, synced = rows)
+            assertEquals("復元中に書いた本文", platform.readDraft("room"))
+            assertEquals("", platform.readDraft("cleared"))
+        }
+    }
+
+    /** 復元中の入力欄は、ログイン前でも同じアカウントで保存した下書きを読める（接続後の会話と同じ保存先）。 */
+    @Test fun theStartupInputReadsTheSameAccountsSavedDraft() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
+        })
+        withState(engine) { platform, _ ->
+            platform.writeDraft("room", "保存した下書き")
+            val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+            assertEquals("保存した下書き", readSavedDraft(activity, ShareAccount("https://zoo.test", "me"), "room"))
+            assertEquals("", readSavedDraft(activity, ShareAccount("https://zoo.test", "other"), "room"))
+        }
+    }
+
     private suspend fun TestScope.withState(
         engine: MockEngine,
         headers: suspend () -> Map<String, String> = { emptyMap() },
         joinedNow: () -> Set<String>? = { null },
+        startupDrafts: Map<String, InputState> = emptyMap(),
+        startupSends: List<StartupAction.Send> = emptyList(),
         block: suspend (AndroidPlatform, ConnectedScreenState) -> Unit,
     ) {
         val scope = backgroundScope
@@ -381,7 +447,8 @@ class RestoredSendReconnectTest {
         }
         val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller, currentJoinedChannels = joinedNow)
+        val state = ConnectedScreenState(session, platform, phone.controller,
+            startupChannelDrafts = startupDrafts, startupSends = startupSends, currentJoinedChannels = joinedNow)
         try { block(platform, state) }
         finally {
             state.close()

@@ -41,6 +41,15 @@ internal fun androidFormatTimestamp(timestamp: String, pattern: String, locale: 
 internal fun accountCacheDirectory(context: android.content.Context, base: String, user: String) =
     context.cacheDir.resolve("accounts/${AttachmentImageDiskCache.digest("$base:$user")}")
 
+/** アカウント単位の、端末だけに置く入力の状態（会話の下書き、最近使った絵文字）の保存先。 */
+internal fun accountInputPreferences(context: android.content.Context, cacheDirectory: java.io.File) =
+    context.getSharedPreferences("account-input-${cacheDirectory.name}", 0)
+
+/** ログイン前（セッションの復元中）に、そのアカウントで保存した会話の下書きを読む。 */
+internal fun readSavedDraft(context: android.content.Context, account: ShareAccount, key: String): String =
+    accountInputPreferences(context, accountCacheDirectory(context, account.server, account.userId))
+        .getString("draft:$key", "").orEmpty()
+
 internal fun accountImageDirectory(context: android.content.Context, base: String, user: String) =
     context.noBackupFilesDir.resolve("image-cache/${AttachmentImageDiskCache.digest("$base:$user")}/images")
 
@@ -196,7 +205,7 @@ internal class AndroidPlatform(
     private val dictionaries = mutableMapOf<String, Row>()
 
     /** アカウント単位の、端末だけに置く入力の状態（会話の下書き、最近使った絵文字）。ログアウトで消す。 */
-    private val accountInput = activity.getSharedPreferences("account-input-${cacheDirectory.name}", 0)
+    private val accountInput = accountInputPreferences(activity, cacheDirectory)
 
     fun readDraft(key: String): String = accountInput.getString("draft:$key", "").orEmpty()
 
