@@ -576,8 +576,18 @@ struct RemoteImageTests {
         harness.stub { _ in requests.withLock { $0 += 1 }; return (200, [:], Data()) }
         let store = RemoteImageStore(namespace: "利用者", disk: RemoteImageDiskCache(directory: folder.url), session: harness.api.transport.session)
         defer { store.close() }
+        // ディスクの読み取り直後で止め、表示元をキャンセルしてから再開する。
+        let read = AsyncStream<Void>.makeStream()
+        defer { read.continuation.finish() }
+        store.afterDiskRead = {
+            read.continuation.yield(())
+            // 取得 Task がキャンセルされるまで待つ（上限 5 秒）。
+            let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+            while !Task.isCancelled, ContinuousClock.now < deadline { await Task.yield() }
+        }
         let work = Task { await store.load(url) }
-        await Task.yield()
+        var iterator = read.stream.makeAsyncIterator()
+        try #require(await iterator.next() != nil)
         work.cancel()
         await work.value
         try await Task.sleep(for: .milliseconds(300))

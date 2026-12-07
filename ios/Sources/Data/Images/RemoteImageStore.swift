@@ -70,6 +70,8 @@ final class RemoteImageStore {
     private var pending: [PendingKey: Pending] = [:]
     #if DEBUG
     var onRequestJoined: (() -> Void)?
+    /// ディスクの読み取り直後に呼ぶ。テストが、読み取り後のキャンセルを決まった順序で起こすために使う。
+    var afterDiskRead: (@MainActor () async -> Void)?
     #endif
     private var active = true
     nonisolated private static let refreshInterval: TimeInterval = 5 * 60
@@ -200,6 +202,9 @@ final class RemoteImageStore {
     private func fetch(_ url: URL, state: RemoteImageState, policy: RemoteImagePolicy, redirects: RemoteImageRedirects) async {
         do {
             var saved = state.image == nil || state.hasValidators ? await disk.load(url, namespace: namespace) : nil
+            #if DEBUG
+            await afterDiskRead?()
+            #endif
             try Task.checkCancellation()
             if state.image == nil, let cached = saved {
                 if let decoded = try? await Self.decode(cached.bytes) {
