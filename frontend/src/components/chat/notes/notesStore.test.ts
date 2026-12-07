@@ -2027,27 +2027,70 @@ describe("notesStore — cross-collection mutations, visibility refresh, and aut
     expect(activeStore.activeSummaries.size).toBe(0);
     expect(activeStore.activeDetails.size).toBe(0);
 
-    const listDeletedNotes = vi
+    const listActiveFor403 = vi
+      .fn<ChannelNotesApi["listNotes"]>()
+      .mockResolvedValueOnce([makeSummary("a1", 0)]);
+    const listDeletedNotes403 = vi
       .fn<ChannelNotesApi["listDeletedNotes"]>()
       .mockResolvedValueOnce([makeDeletedSummary("d1", 0), makeDeletedSummary("d2", 1)])
       .mockRejectedValueOnce(new ApiError(403, "Forbidden"));
-    const getDeletedNote = vi
+    const getDeletedNote403 = vi
       .fn<ChannelNotesApi["getDeletedNote"]>()
       .mockResolvedValueOnce(makeDetail("d1", { deleted_at: "2026-12-06T00:00:00.000" }))
-      .mockRejectedValueOnce(new ApiError(404, "Channel forbidden"));
+      .mockRejectedValueOnce(new ApiError(404, "Deleted forbidden"));
 
-    const deletedStore = acquireNotesStore(
-      makeScope({ channelId: "ch-deleted-detail-404-revoked" }),
-      makeMockApi({ listDeletedNotes, getDeletedNote }),
+    const deleted403Store = acquireNotesStore(
+      makeScope({ channelId: "ch-deleted-detail-404-probe-403" }),
+      makeMockApi({
+        listNotes: listActiveFor403,
+        listDeletedNotes: listDeletedNotes403,
+        getDeletedNote: getDeletedNote403,
+      }),
     );
-    await deletedStore.refreshDeleted();
-    await deletedStore.loadDeletedDetail("d1");
-    await deletedStore.loadDeletedDetail("d1", { force: true });
+    await deleted403Store.refreshActive();
+    await deleted403Store.refreshDeleted();
+    await deleted403Store.loadDeletedDetail("d1");
+    await deleted403Store.loadDeletedDetail("d1", { force: true });
 
-    expect(deletedStore.getSnapshot().deletedAccessRevoked).toBe(true);
-    expect(deletedStore.getSnapshot().deletedOrderIds).toEqual([]);
-    expect(deletedStore.deletedSummaries.size).toBe(0);
-    expect(deletedStore.deletedDetails.size).toBe(0);
+    expect(deleted403Store.getSnapshot().deletedAccessRevoked).toBe(true);
+    expect(deleted403Store.getSnapshot().accessRevoked).toBe(false);
+    expect(deleted403Store.getSnapshot().activeOrderIds).toEqual(["a1"]);
+    expect(deleted403Store.getSnapshot().deletedOrderIds).toEqual([]);
+    expect(deleted403Store.deletedSummaries.size).toBe(0);
+    expect(deleted403Store.deletedDetails.size).toBe(0);
+
+    const listActiveFor404 = vi
+      .fn<ChannelNotesApi["listNotes"]>()
+      .mockResolvedValueOnce([makeSummary("a1", 0)]);
+    const listDeletedNotes404 = vi
+      .fn<ChannelNotesApi["listDeletedNotes"]>()
+      .mockResolvedValueOnce([makeDeletedSummary("d1", 0), makeDeletedSummary("d2", 1)])
+      .mockRejectedValueOnce(new ApiError(404, "Channel not found"));
+    const getDeletedNote404 = vi
+      .fn<ChannelNotesApi["getDeletedNote"]>()
+      .mockResolvedValueOnce(makeDetail("d1", { deleted_at: "2026-12-06T00:00:00.000" }))
+      .mockRejectedValueOnce(new ApiError(404, "Channel not found"));
+
+    const deleted404Store = acquireNotesStore(
+      makeScope({ channelId: "ch-deleted-detail-404-probe-404" }),
+      makeMockApi({
+        listNotes: listActiveFor404,
+        listDeletedNotes: listDeletedNotes404,
+        getDeletedNote: getDeletedNote404,
+      }),
+    );
+    await deleted404Store.refreshActive();
+    await deleted404Store.refreshDeleted();
+    await deleted404Store.loadDeletedDetail("d1");
+    await deleted404Store.loadDeletedDetail("d1", { force: true });
+
+    expect(deleted404Store.getSnapshot().accessRevoked).toBe(true);
+    expect(deleted404Store.getSnapshot().deletedAccessRevoked).toBe(true);
+    expect(deleted404Store.getSnapshot().activeOrderIds).toEqual([]);
+    expect(deleted404Store.getSnapshot().deletedOrderIds).toEqual([]);
+    expect(deleted404Store.activeSummaries.size).toBe(0);
+    expect(deleted404Store.deletedSummaries.size).toBe(0);
+    expect(deleted404Store.deletedDetails.size).toBe(0);
   });
 
   it("deduplicates IDs in collectAllActivePagesWithStatus and aborts without overwriting when list generation changes mid-scan", async () => {

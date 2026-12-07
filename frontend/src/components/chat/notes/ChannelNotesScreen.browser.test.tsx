@@ -9,7 +9,7 @@ import {
   type NoteSummary,
 } from "../../../lib/api/channelNotes";
 import { ApiError } from "../../../lib/api/client";
-import { getAuthSessionGeneration } from "../../../lib/auth";
+import { getAuthSessionGeneration, notifyAuthSessionEnded } from "../../../lib/auth";
 import { createI18n } from "../../../lib/i18n";
 import { resetAllNotesCreateGuards } from "./notesCreateGuard";
 import { acquireNotesStore, resetAllNotesStores } from "./notesStore";
@@ -1854,6 +1854,54 @@ describe("ChannelNotesScreen", () => {
     });
 
     expect(screen.queryByText(/SECRET_LATEST_BODY/)).toBeNull();
+    view.unmount();
+  });
+
+  it("re-acquires an active createGuard after an expired auth session so duplicate create protection stays enforced", async () => {
+    const i18n = createI18n("en");
+    const createNote = vi.fn<ChannelNotesApi["createNote"]>(async () => {
+      throw new Error("network timeout");
+    });
+    const api = makeMockApi({ createNote });
+
+    const view = render(
+      <I18nextProvider i18n={i18n}>
+        <ChannelNotesScreen
+          channelId="ch-expired-create-guard"
+          userId="user-1"
+          apiBaseUrl="https://zoo.example"
+          api={api}
+          tab="active"
+          selectedNoteId={undefined}
+          canRead={true}
+          isMember={true}
+          isArchived={false}
+          onNavigateTab={vi.fn()}
+          onBackToChat={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /New note/i })).toBeTruthy());
+
+    // Simulate auth session expiration that leaves the mounted screen in place
+    act(() => {
+      notifyAuthSessionEnded("expired");
+    });
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /New note/i })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /New note/i }));
+    fireEvent.change(screen.getByLabelText(/Title/i), { target: { value: "After Expiry Note" } });
+    fireEvent.change(screen.getByLabelText(/Content/i), { target: { value: "Body" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /Confirm list/i })).toBeTruthy());
+    expect(createNote).toHaveBeenCalledTimes(1);
+
+    // Save remains blocked until list confirmation succeeds
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+    expect(createNote).toHaveBeenCalledTimes(1);
+
     view.unmount();
   });
 });

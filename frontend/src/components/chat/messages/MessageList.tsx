@@ -610,6 +610,7 @@ function MessageScrollViewport({
   }, [editingId]);
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const snapshotRef = useRef<ScrollSnapshot>({ firstId: null, lastId: null });
+  const pendingHiddenNewMessageRef = useRef<FeedMessage | null>(null);
   const scrollAnchorRef = useRef<{ id: string; offset: number } | null>(null);
   const restoringAnchorRef = useRef(false);
   const captureScrollAnchor = useCallback(() => {
@@ -1096,9 +1097,18 @@ function MessageScrollViewport({
     const ids = items.map((item) => item.message.id);
     const next = snapshot(ids);
     if (!isActive) {
+      const hiddenChange = classifyScrollChange(snapshotRef.current, next, new Set(ids));
+      if (hiddenChange === "append") {
+        const lastHiddenItem = items[items.length - 1];
+        if (lastHiddenItem && lastHiddenItem.message.user_id !== currentUserId) {
+          pendingHiddenNewMessageRef.current = lastHiddenItem.message;
+        }
+      }
       snapshotRef.current = next;
       return;
     }
+    const hiddenNewMessage = pendingHiddenNewMessageRef.current;
+    pendingHiddenNewMessageRef.current = null;
     if (element.clientWidth > 0 && element.clientHeight > 0) {
       latestMetricsRef.current = { width: element.clientWidth, height: element.clientHeight };
     }
@@ -1113,6 +1123,7 @@ function MessageScrollViewport({
       // 自分の送信は、上にスクロールしていても最下部へ追従する (下の append の処理)。
       lastItem?.message.user_id !== currentUserId;
     let stopRestoring: (() => void) | undefined;
+    let notifiedNewBelow = false;
     const awaitingUnread = pendingUnreadJumpRef.current && change === "prepend";
     const hasTargetInItems = Boolean(
       targetMessageId && items.some((item) => item.message.id === targetMessageId),
@@ -1196,6 +1207,7 @@ function MessageScrollViewport({
         restore();
       }
       if (slid) {
+        notifiedNewBelow = true;
         setHasNewBelow(true);
         if (lastItem) onLiveAnnouncementChange(newMessageAnnouncement(lastItem.message, t));
       }
@@ -1230,11 +1242,17 @@ function MessageScrollViewport({
       if (appended && appended.message.user_id === currentUserId) {
         requestAnimationFrame(() => scrollToBottom());
       } else {
+        notifiedNewBelow = true;
         setHasNewBelow(true);
         if (appended) {
           onLiveAnnouncementChange(newMessageAnnouncement(appended.message, t));
         }
       }
+    }
+
+    if (hiddenNewMessage && !notifiedNewBelow && !atBottomRef.current) {
+      setHasNewBelow(true);
+      onLiveAnnouncementChange(newMessageAnnouncement(hiddenNewMessage, t));
     }
 
     if (pendingUnreadJumpRef.current && change !== "initial" && unreadCovered && !isLoadingOlder) {

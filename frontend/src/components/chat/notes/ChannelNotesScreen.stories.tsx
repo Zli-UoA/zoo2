@@ -1,6 +1,6 @@
 import { playForImplementation } from "../../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { expect, fn, userEvent, within } from "storybook/test";
+import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 import { useCallback, useState } from "react";
 
 import {
@@ -234,6 +234,7 @@ const conflictApi = createMockApi({
 });
 
 let reorderSummaries = ACTIVE_SUMMARIES;
+const reorderListNotes = fn(async () => reorderSummaries);
 const reorderNotes = fn(async (_channelId: string, input: ReorderNotesInput) => {
   const byId = new Map(reorderSummaries.map((item) => [item.id, item]));
   reorderSummaries = input.note_ids
@@ -245,7 +246,7 @@ const reorderNotes = fn(async (_channelId: string, input: ReorderNotesInput) => 
   return { updated: true as const };
 });
 const reorderApi = createMockApi({
-  listNotes: async () => reorderSummaries,
+  listNotes: reorderListNotes,
   reorderNotes,
 });
 
@@ -428,6 +429,7 @@ export const Reorder: Story = {
   args: { api: reorderApi },
   beforeEach: () => {
     reorderSummaries = ACTIVE_SUMMARIES;
+    reorderListNotes.mockClear();
     reorderNotes.mockClear();
   },
   play: playForImplementation(async ({ canvasElement }) => {
@@ -438,6 +440,7 @@ export const Reorder: Story = {
     const items = canvas.getAllByRole("listitem");
     await expect(within(items[0]!).getByText(ONCALL_TITLE)).toBeVisible();
     await expect(within(items[1]!).getByText(DEPLOY_TITLE)).toBeVisible();
+    const listCallsBeforeSave = reorderListNotes.mock.calls.length;
     await userEvent.click(canvas.getByRole("button", { name: "順番を保存" }));
     await expect(reorderNotes).toHaveBeenCalledWith(
       CHANNEL_ID,
@@ -448,6 +451,12 @@ export const Reorder: Story = {
       {},
     );
     await canvas.findByRole("button", { name: "並べ替え" });
+    await waitFor(() => expect(reorderListNotes).toHaveBeenCalledTimes(listCallsBeforeSave + 1));
+    const refreshResult = reorderListNotes.mock.results[listCallsBeforeSave];
+    if (refreshResult?.type === "return") {
+      await refreshResult.value;
+    }
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const refreshedItems = canvas.getAllByRole("listitem");
     await expect(
       within(refreshedItems[0]!).getByRole("button", { name: ONCALL_TITLE }),

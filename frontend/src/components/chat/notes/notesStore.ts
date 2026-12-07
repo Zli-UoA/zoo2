@@ -622,8 +622,12 @@ class MutableNotesStore implements NotesStore {
         await this.refreshDeleted();
         return;
       }
-      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
-        this.handleDeletedAccessRevoked(error.status);
+      if (error instanceof ApiError && error.status === 404) {
+        this.handleActiveAccessRevoked(404);
+        return;
+      }
+      if (error instanceof ApiError && error.status === 403) {
+        this.handleDeletedAccessRevoked(403);
         return;
       }
       const mapped = toNotesStoreError(error);
@@ -1284,8 +1288,12 @@ class MutableNotesStore implements NotesStore {
       this.publish();
     } catch (error) {
       if (epoch !== this.deletedEpoch) return;
-      if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
-        this.handleDeletedAccessRevoked(error.status);
+      if (error instanceof ApiError && error.status === 404) {
+        this.handleActiveAccessRevoked(404);
+        return;
+      }
+      if (error instanceof ApiError && error.status === 403) {
+        this.handleDeletedAccessRevoked(403);
         return;
       }
       if (listGeneration !== this.deletedListGeneration) {
@@ -1441,11 +1449,12 @@ class MutableNotesStore implements NotesStore {
             this.publish();
             return null;
           }
-          if (
-            verifyError instanceof ApiError &&
-            (verifyError.status === 403 || verifyError.status === 404)
-          ) {
-            this.handleDeletedAccessRevoked(verifyError.status);
+          if (verifyError instanceof ApiError && verifyError.status === 404) {
+            this.handleActiveAccessRevoked(404);
+            return null;
+          }
+          if (verifyError instanceof ApiError && verifyError.status === 403) {
+            this.handleDeletedAccessRevoked(403);
             return null;
           }
           this.setDeletedDetailState(noteId, {

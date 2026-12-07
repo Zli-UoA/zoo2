@@ -2024,4 +2024,101 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
     expect(getChannelMeasurementCache(aliceKey)).toBeUndefined();
     expect(getChannelMeasurementCache(bobKey)).toBeUndefined();
   });
+
+  it("shows the new-messages button when another user appends a message while inactive and scrolled up", async () => {
+    const initial = Array.from({ length: 40 }, (_, index) =>
+      makeMessage(`hid-${index}`, index, 2, "chan-hidden-new"),
+    );
+
+    const view = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-new", initial, {
+                currentUserId: "viewer",
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await waitFor(() => {
+      const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]');
+      expect(scroller?.querySelector('[data-message-id="hid-39"]')).toBeTruthy();
+    });
+
+    const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]')!;
+    scroller.dispatchEvent(new Event("wheel"));
+    scroller.scrollTop = 200;
+    scroller.dispatchEvent(new Event("scroll"));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+    // Hide MessageList (e.g. switch to Notes tab) and receive a new message from another user
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-new", initial, {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    const appended = [
+      ...initial,
+      {
+        ...makeMessage("hid-40", 40, 2, "chan-hidden-new"),
+        user_id: "other-user",
+      },
+    ];
+
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-new", appended, {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    // Return to Chat tab -> saved position stays away from bottom and new-messages button appears
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-new", appended, {
+                currentUserId: "viewer",
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await waitFor(() => {
+      const btn = Array.from(document.querySelectorAll("button")).find((el) =>
+        /新着メッセージ|New messages/i.test(el.textContent ?? ""),
+      );
+      expect(btn).toBeTruthy();
+    });
+    expect(scroller.scrollTop).toBeLessThan(scroller.scrollHeight - scroller.clientHeight - 100);
+
+    view.unmount();
+  });
 });

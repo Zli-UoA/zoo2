@@ -25,7 +25,7 @@ import {
   type NoteSummary,
 } from "../../../lib/api/channelNotes";
 import { ApiError } from "../../../lib/api/client";
-import { getAuthSessionGeneration } from "../../../lib/auth";
+import { getAuthSessionGeneration, subscribeAuthSessionEnded } from "../../../lib/auth";
 import { Button } from "../../ui/button";
 import { ConfirmActionDialog } from "../../ui/confirm-action-dialog";
 import { Input } from "../../ui/input";
@@ -580,7 +580,11 @@ export function ChannelNotesScreen({
   onNavigationCancel,
 }: ChannelNotesScreenProps) {
   const { t, i18n } = useTranslation();
-  const [authSessionGeneration] = useState(() => getAuthSessionGeneration());
+  const authSessionGeneration = useSyncExternalStore(
+    subscribeAuthSessionEnded,
+    getAuthSessionGeneration,
+    getAuthSessionGeneration,
+  );
   const scope = useMemo<NotesScopeKey>(
     () => ({
       apiBaseUrl,
@@ -841,8 +845,9 @@ export function ChannelNotesScreen({
     }
     if (draft.kind === "creating") {
       if (createGuard.isBlocked()) return;
-      dispatchDraft({ type: "SUBMIT_SAVE", requestId });
       const token = createGuard.beginCreate(trimRustWhitespace(draft.title));
+      if (token.id === 0) return;
+      dispatchDraft({ type: "SUBMIT_SAVE", requestId });
       let created: NoteDetail;
       try {
         created = await api.createNote(
