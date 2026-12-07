@@ -820,6 +820,77 @@ class RestoredSendReconnectTest {
         }
     }
 
+    /**
+     * 確認前に「下書きに戻す」で入力欄へ戻した送信待ち（端末には送信待ちのまま残る）をコマンドとして送ったら、
+     * 要求を始める前に、その送信待ちも下書きと同じ書き込みで消す。確認前に終了して開き直しても、再実行させない。
+     * 消せなければ要求を始めず、送信待ちは端末に残る。
+     */
+    @Test fun aCommandFromAHeldPendingSendIsNotOfferedAgainAfterARestart() = runTest {
+        val commands = mutableListOf<String>()
+        val command = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (request.url.encodedPath) {
+                    "/api/messages/forwards/resolve" -> respond("""{"data":{"items":{"p1":{"status":"unavailable"}}}}""", headers = json)
+                    "/api/apps/commands/deploy" -> {
+                        commands += request.url.encodedPath
+                        command.await()
+                        respond("{}", headers = json)
+                    }
+                    else -> respond("[]", headers = json)
+                }
+            }
+        })
+        suspend fun TestScope.hold(platform: AndroidPlatform, state: ConnectedScreenState) {
+            platform.writePendingSend("p1", obj("key" to "room", "text" to "/deploy production", "created_at" to "2026-11-30T00:00:00Z"))
+            state.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            assertEquals("/deploy production", state.draftText("room"))
+            assertEquals(setOf("p1"), platform.readPendingSends().keys)
+        }
+        // 消せなければ、要求を始めない。送信待ちは端末に残る。
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            hold(platform, state)
+            platform.commitPendingSend = { false }
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            repeat(100) {
+                runCurrent()
+                if (state.withOutgoing("room", emptyList()).singleOrNull()?.delivery == EntryDelivery.Failed) return@repeat
+                Thread.sleep(20)
+            }
+            assertTrue(commands.isEmpty())
+            assertEquals(EntryDelivery.Failed, state.withOutgoing("room", emptyList()).single().delivery)
+            assertEquals(setOf("p1"), platform.readPendingSends().keys)
+        }
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            hold(platform, state)
+            val edits = platform.inputEdits
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            repeat(100) {
+                runCurrent()
+                if (commands.isNotEmpty()) return@repeat
+                Thread.sleep(20)
+            }
+            // 要求を始めた時点で、下書きも送信待ちも、1 回の書き込みで消えている。
+            assertEquals(listOf("/api/apps/commands/deploy"), commands)
+            assertEquals(edits + 1, platform.inputEdits)
+            assertTrue(platform.readPendingSends().isEmpty())
+            assertEquals("", platform.readDraft("room"))
+        }
+        // 確認する前に終了して、開き直した。
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            assertEquals("", state.draftText("room"))
+            state.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+            assertTrue(state.withOutgoing("room", emptyList()).isEmpty())
+            assertTrue(platform.readPendingSends().isEmpty())
+            assertEquals(1, commands.size)
+        }
+    }
+
     /** 起動画面の入力を、ログイン前に端末から読む（[readSavedRecoveredSend]）。 */
     private fun startupRecovered(): StartupRecoveredSends {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()

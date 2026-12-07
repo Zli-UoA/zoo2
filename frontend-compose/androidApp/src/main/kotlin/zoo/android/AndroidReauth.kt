@@ -206,6 +206,15 @@ private val reauthHttpStatus = Regex("""\(HTTP ([1-5][0-9]{2})\)""")
  * ReauthException は共通コードの型なので、この画面で投げる文言ごとに対応させる。知らない文言はそのまま出す。
  */
 internal fun reauthMessage(failure: ReauthException, text: LoginText): String {
+    // ID トークンの検証の失敗は、理由の型から選ぶ（Web と同じ `auth.oidcErrors.*`）。
+    when (failure.idTokenProblem) {
+        ReauthException.IdTokenProblem.MALFORMED -> return text.t("auth.oidcErrors.invalid_id_token")
+        ReauthException.IdTokenProblem.ISSUER_MISMATCH -> return text.t("auth.oidcErrors.id_token_issuer_mismatch")
+        ReauthException.IdTokenProblem.AUDIENCE_MISMATCH -> return text.t("auth.oidcErrors.id_token_audience_mismatch")
+        ReauthException.IdTokenProblem.EXPIRED -> return text.t("auth.oidcErrors.id_token_expired")
+        ReauthException.IdTokenProblem.NONCE_MISMATCH -> return text.t("auth.oidcErrors.nonce_mismatch")
+        null -> Unit
+    }
     val message = failure.message.orEmpty()
     val status = reauthHttpStatus.find(message)?.groupValues?.get(1).orEmpty()
     return when {

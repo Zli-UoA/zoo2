@@ -35,27 +35,66 @@ import zoo.android.ui.TopPage
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class SignInLocaleCaptureTest {
     @Test fun signInUsesTheDeviceLanguageWhenNoAppLanguageIsSaved() {
+        val activity = englishActivity()
+        assertEquals("Log in", activity.appText("auth.login"))
+        val texts = capture(activity, "", "sign-in-device-english-light.png")
+        val japanese = Regex("[\\u3040-\\u30ff]")
+        assertTrue(texts.none { japanese.containsMatchIn(it) }, texts.toString())
+        assertTrue(texts.isNotEmpty())
+    }
+
+    /**
+     * ID トークンの検証の失敗（aud・iss・exp・nonce の不一致など）は、ログイン画面の表示言語で出す（Web と同じ
+     * `auth.oidcErrors.*`）。共通コードの日本語の文言をそのまま出さない。
+     */
+    @Test fun idTokenValidationErrorsUseTheDisplayLanguage() {
+        val activity = englishActivity()
+        val text = activity.loginText()
+        fun shown(problem: zoo.crypto.ReauthException.IdTokenProblem) = loginErrorText(
+            zoo.crypto.ReauthException(zoo.crypto.ReauthException.Reason.INVALID_ID_TOKEN, "日本語の診断文", problem), text)
+        assertEquals("The ID token audience does not match", shown(zoo.crypto.ReauthException.IdTokenProblem.AUDIENCE_MISMATCH))
+        assertEquals("The ID token issuer does not match", shown(zoo.crypto.ReauthException.IdTokenProblem.ISSUER_MISMATCH))
+        assertEquals("The ID token has expired", shown(zoo.crypto.ReauthException.IdTokenProblem.EXPIRED))
+        assertEquals("The ID token nonce does not match", shown(zoo.crypto.ReauthException.IdTokenProblem.NONCE_MISMATCH))
+        assertEquals("The ID token is missing or cannot be decoded", shown(zoo.crypto.ReauthException.IdTokenProblem.MALFORMED))
+        // 検証の関数が投げる失敗にも、理由が付いている。
+        val failure = assertFailsWith<zoo.crypto.ReauthException> {
+            zoo.crypto.validateIdToken("x.${java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                """{"iss":"https://auth.test","aud":"other","exp":9999999999,"nonce":"n"}""".toByteArray())}.y",
+                "https://auth.test", "client", "n", 0)
+        }
+        assertEquals("The ID token audience does not match", loginErrorText(failure, text))
+
+        val error = checkNotNull(loginErrorText(failure, text))
+        val texts = capture(activity, error, "sign-in-id-token-error-english-light.png")
+        assertTrue(texts.any { error in it }, texts.toString())
+        val japanese = Regex("[\\u3040-\\u30ff]")
+        assertTrue(texts.none { japanese.containsMatchIn(it) }, texts.toString())
+    }
+
+    private fun englishActivity(): ComponentActivity {
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         val activity = controller.setup().get()
         val prefs = activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE)
         prefs.edit().remove("locale").commit()
-
-        val language = androidLanguage(prefs, deviceLanguageTags(activity))
-        assertEquals("en", language)
+        assertEquals("en", androidLanguage(prefs, deviceLanguageTags(activity)))
         assertEquals("en", AppTranslator(activity).locale)
         assertEquals("en", phoneDictionaryLocale(activity))
-        assertEquals("Log in", activity.appText("auth.login"))
+        return activity
+    }
 
+    /** ログイン画面を描いて `build/reports/ui` に残し、画面の文言を返す。 */
+    private fun capture(activity: ComponentActivity, error: String, name: String): List<String> {
         val translator = AppTranslator(activity)
         activity.setContent {
             CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> translator.t(key, *args) }) {
                 SignInRoute(
-                    dark = false, language = language, restoring = false, savedHomeDisplay = null,
+                    dark = false, language = "en", restoring = false, savedHomeDisplay = null,
                     selectedPage = TopPage.Home, selectPage = {}, channelId = null, dispatch = {},
                     draft = InputState(), startupSends = emptyList(), searchText = "",
                     searchType = zoo.GlobalSearchType.entries.first(), cachedLinkPreviews = emptyMap(), restoreLinkPreview = {},
-                    error = "", homeScroll = HomeScrollState(), startupAccount = null, restoredImages = null,
+                    error = error, homeScroll = HomeScrollState(), startupAccount = null, restoredImages = null,
                     retry = null, restoreDiagnostics = "", connect = { _, _ -> },
                 )
             }
@@ -70,16 +109,13 @@ class SignInLocaleCaptureTest {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         root.draw(Canvas(bitmap))
         val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
-        val file = File(directory, "sign-in-device-english-light.png")
+        val file = File(directory, name)
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertTrue(file.length() > 0)
 
         fun find(view: View): ViewRootForTest? = view as? ViewRootForTest
             ?: (view as? ViewGroup)?.let { group -> (0 until group.childCount).firstNotNullOfOrNull { find(group.getChildAt(it)) } }
-        val texts = checkNotNull(find(root)).semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+        return checkNotNull(find(root)).semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
             .flatMap { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } }
-        val japanese = Regex("[\\u3040-\\u30ff]")
-        assertTrue(texts.none { japanese.containsMatchIn(it) }, texts.toString())
-        assertTrue(texts.isNotEmpty())
     }
 }

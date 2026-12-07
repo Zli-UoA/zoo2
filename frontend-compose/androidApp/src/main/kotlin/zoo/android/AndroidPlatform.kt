@@ -281,10 +281,13 @@ internal class AndroidPlatform(
 
     /**
      * 下書き（と戻した送信の記録）を、書き終えるまで待って消す。平文と確認する前のチャンネルでコマンドの要求を始める前に、
-     * 端末に残っている元の下書きから再起動後に再実行させないために使う（本文は端末に書かない）。消せたかを返す。
+     * 端末に残っている元の下書きから再起動後に再実行させないために使う（本文は端末に書かない）。[pendingSends] は、
+     * 「下書きに戻す」で入力欄に戻したが、確認前なので端末に残していた送信待ち（同じ書き込みで消す）。消せたかを返す。
      */
-    fun clearDraftDurably(key: String): Boolean =
-        commitPendingSend(editInput().remove("draft:$key").remove(RecoveredSendPrefix + key))
+    fun clearDraftDurably(key: String, pendingSends: Collection<String> = emptyList()): Boolean =
+        commitPendingSend(editInput().remove("draft:$key").remove(RecoveredSendPrefix + key).apply {
+            pendingSends.forEach { remove(PendingSendPrefix + it) }
+        })
 
     /** 送信待ちの記録を書き終えるまで待つ書き込み。テストで書き込みの失敗を再現するために差し替える。 */
     internal var commitPendingSend: (android.content.SharedPreferences.Editor) -> Boolean = { it.commit() }
