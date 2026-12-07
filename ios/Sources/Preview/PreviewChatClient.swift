@@ -200,7 +200,9 @@ final class PreviewChatClient: ChatClient {
             let wide = ProcessInfo.processInfo.arguments.contains("--uitesting-wide-image")
             allMessages[0].display_data?.attachments = [MessageAttachment(id: wide ? "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa06" : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa04",
                 file_name: wide ? "横長画像.png" : "縦長画像.png", content_type: "image/png",
-                is_sensitive: ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-image"))]
+                width: wide ? 1600 : 240, height: wide ? 400 : 1600,
+                is_sensitive: ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-image"),
+                blurhash: Self.previewBlurHash)]
             if ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-image") { allMessages[0].content = "" }
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-multiple-images") {
@@ -208,8 +210,8 @@ final class PreviewChatClient: ChatClient {
             allMessages[0].display_data?.attachments = [
                 MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01", file_name: "さくら.png", content_type: "image/png"),
                 MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03", file_name: "確認資料.pdf", content_type: "application/pdf"),
-                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa04", file_name: "縦長画像.png", content_type: "image/png"),
-                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa06", file_name: "横長画像.png", content_type: "image/png"),
+                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa04", file_name: "縦長画像.png", content_type: "image/png", width: 240, height: 1600),
+                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa06", file_name: "横長画像.png", content_type: "image/png", width: 1600, height: 400),
                 MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa05", file_name: "センシティブ画像.png", content_type: "image/png", is_sensitive: true)
             ]
             if ProcessInfo.processInfo.arguments.contains("--uitesting-short-image-gallery") {
@@ -428,7 +430,14 @@ final class PreviewChatClient: ChatClient {
         ChannelReadState(channel_id: channelID, has_unread: channelID == Self.channelID && readPositions[channelID] == nil,
                          last_read_at: readPositions[channelID])
     }
+    /// UI テスト用の BlurHash。実際の画像とは無関係で、枠の表示確認にだけ使う。
+    static let previewBlurHash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+
     func attachmentData(from url: URL) async throws -> Data {
+        // 読み込み中の枠を確認するため、画像だけ完了させない（キャンセルで終了する）。
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-slow-image"), url.pathExtension == "png" {
+            try await Task.sleep(for: .seconds(3600))
+        }
         if url.host == "ui.test.invalid", url.path.hasPrefix("/encrypted/") {
             guard let data = encryptedUploads[url.lastPathComponent] else { throw ZooError.invalidResponse }
             return data
