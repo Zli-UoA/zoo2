@@ -1229,6 +1229,7 @@ internal fun ConnectedScreens(
     if (pickerOpen) {
         val unicode by produceState(emptyList<EmojiChoice>(), emojiCatalog) { value = emojiCatalog.unicode() }
         val dismiss = { state.inputMenu = null; state.confirmingEntry = null }
+        CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
         EmojiPicker(
             title = if (reaction == null) "絵文字" else "リアクション",
             colors = AndroidColors(env.dark),
@@ -1266,6 +1267,7 @@ internal fun ConnectedScreens(
                 val value = if (choice.value.startsWith("kitchen:")) ":kitchen_${choice.value.removePrefix("kitchen:")}:" else choice.value
                 state.insertText(screen, channelId.orEmpty(), value)
             }
+        }
         }
     }
     if (state.inputMenu == InputTool.Format) {

@@ -59,7 +59,7 @@ internal fun KitchenChoices.combination(first: EmojiChoice, second: EmojiChoice)
  * original order. An empty query keeps the original order.
  */
 internal fun rankEmojiChoices(choices: List<EmojiChoice>, query: String): List<EmojiChoice> {
-    val words = query.trim().replace('_', ' ').split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val words = java.text.Normalizer.normalize(query, java.text.Normalizer.Form.NFKC).trim().replace('_', ' ').split(Regex("\\s+")).filter { it.isNotEmpty() }
     if (words.isEmpty()) return choices
     val whole = words.joinToString(" ")
     return choices.withIndex().mapNotNull { (index, choice) ->
