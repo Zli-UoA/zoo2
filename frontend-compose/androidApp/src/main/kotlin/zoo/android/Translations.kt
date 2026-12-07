@@ -54,9 +54,13 @@ internal fun matchAppLocale(tag: String): String? {
 internal fun resolveAppLocale(saved: String?, deviceLanguages: List<String>): String =
     saved?.takeIf { it in appLocales } ?: deviceLanguages.firstNotNullOfOrNull(::matchAppLocale) ?: DefaultAppLocale
 
-/** 端末の言語設定（優先順）。 */
+/**
+ * 端末の言語設定（優先順）。アプリの `resources` の言語リストは、APK に言語別リソース（`res/values-ja` など）が
+ * あるとその言語を先頭に並べ替えられるので使わず、並べ替えを受けていないシステムの言語リストを読む。
+ */
+@Suppress("UNUSED_PARAMETER")
 internal fun deviceLanguageTags(context: Context): List<String> {
-    val locales = context.resources.configuration.locales
+    val locales = android.content.res.Resources.getSystem().configuration.locales
     return (0 until locales.size()).map { locales[it].toLanguageTag() }
 }
 

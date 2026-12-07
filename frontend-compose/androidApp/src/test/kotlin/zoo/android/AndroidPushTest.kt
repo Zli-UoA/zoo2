@@ -249,7 +249,18 @@ class AndroidPushTest {
         store.setPhoneLocale(binding, "ja")
         store.setPhoneLocale("stale-binding", "en")
         assertEquals("ja", PushBinding(context).phoneLocale())
-        assertEquals("ja", phoneDictionaryLocale(context))
+    }
+
+    /** 着信の言語は、接続時に保存した言語ではなく、着信の時点のアプリの言語（未選択なら端末の言語）で決める。 */
+    @Test fun phoneLabelsFollowTheCurrentLanguageNotTheBindingsSavedOne() {
+        val store = PushBinding(context)
+        val binding = store.bind("https://zoo.example", user)
+        store.setPhoneLocale(binding, "ja")
+        val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putString("locale", "en").commit()
+        assertEquals("en", phoneDictionaryLocale(context))
+        prefs.edit().remove("locale").commit()
+        assertEquals(zoo.android.appLocale(context), phoneDictionaryLocale(context))
     }
 
     /** ロック画面の着信（IncomingCallActivity）に渡す翻訳。表示言語が英語なら、チャンネルの招待文も英語になる。 */

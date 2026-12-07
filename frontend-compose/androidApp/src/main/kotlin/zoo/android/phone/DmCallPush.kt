@@ -106,8 +106,11 @@ private fun showBoundDmCallPush(context: Context, store: PushBinding, user: Stri
 }
 
 
-internal fun phoneDictionaryLocale(context: Context): String =
-    PushBinding(context).phoneLocale() ?: zoo.android.appLocale(context)
+/**
+ * 着信の表示言語。ログイン画面と同じ規則（[zoo.android.appLocale]）で、着信の時点の設定から決める
+ * （接続時に保存した言語を使うと、その後に端末の言語を変えても前の言語のまま出るため）。
+ */
+internal fun phoneDictionaryLocale(context: Context): String = zoo.android.appLocale(context)
 
 internal fun phoneLabel(context: Context, key: String, fallback: String): String =
     phoneText(context, key, emptyMap()) ?: fallback
