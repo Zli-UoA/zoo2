@@ -286,10 +286,16 @@ class MainActivity : ComponentActivity() {
         val startupPage = topPage(navigation.current.path)
         val startupChannelId = navigation.current.path.substringBefore('?').takeIf { it.startsWith("/channels/") }
             ?.substringAfter("/channels/")?.decodeURLPart()?.takeIf(String::isNotBlank)
+        // 復元中の入力欄は、同じアカウントで保存した下書きから始める（接続後の会話と同じ本文）。
+        fun savedStartupDraft(channelId: String): String =
+            startupAccount?.let { readSavedDraft(this@MainActivity, it, channelId) }.orEmpty()
+        fun startupDraft(channelId: String): InputState =
+            startupChannelDrafts[channelId] ?: InputState(text = savedStartupDraft(channelId))
         fun updateStartupDraft(update: (InputState) -> InputState) {
             if (startupChannelId != null) {
-                val draft = update(startupChannelDrafts[startupChannelId] ?: InputState())
-                if (draft.text.isEmpty()) startupChannelDrafts.remove(startupChannelId)
+                val draft = update(startupDraft(startupChannelId))
+                // 保存した下書きを空にした・送ったときは、空の編集として残す（接続後に保存値を消す）。
+                if (draft.text.isEmpty() && savedStartupDraft(startupChannelId).isEmpty()) startupChannelDrafts.remove(startupChannelId)
                 else startupChannelDrafts[startupChannelId] = draft
             } else if (startupPage == TopPage.Bubble) startupBubbleDraft = update(startupBubbleDraft)
         }
@@ -569,10 +575,10 @@ class MainActivity : ComponentActivity() {
                         AndroidUiAction.UseInputTool(InputTool.Send) -> {
                             if (startupPage == TopPage.Bubble) startupBubbleDraft = InputState()
                             else if (startupAccount != null && startupChannelId != null && !restoreOnReconnect) {
-                                val text = startupChannelDrafts[startupChannelId]?.text.orEmpty()
+                                val text = startupDraft(startupChannelId).text
                                 captureStartupAction(action, navigation.revision, startupChannelId, text)?.let {
                                     startupActions.add(it)
-                                    startupChannelDrafts.remove(startupChannelId)
+                                    updateStartupDraft { InputState() }
                                 }
                             }
                         }
@@ -593,7 +599,7 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 draft = when (startupPage) {
-                    TopPage.Channels -> (startupChannelDrafts[startupChannelId] ?: InputState())
+                    TopPage.Channels -> (startupChannelId?.let(::startupDraft) ?: InputState())
                         .copy(canSend = !restoreOnReconnect)
                     TopPage.Bubble -> startupBubbleDraft
                     else -> InputState()
