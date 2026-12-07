@@ -2139,6 +2139,9 @@ internal class ConnectedScreenState(
             restoredSend.reusesId && encrypted -> platform.uuid()
             else -> restoredSend.id
         }
+        // この送信の復元元（確認前に「下書きに戻す」で戻し、端末に残している前回の送信待ち）。戻した本文を変えずに送ったときだけ
+        // 元の ID を使うので、その ID が復元元になる。新しく入力した本文には復元元がない。
+        val heldSource = id.takeIf { heldPendingSends[it] == key }
         val authorId = app.config.userId
         val author = app.repo.users.rows.value.firstOrNull { it.text("id") == authorId }
         val row = obj(
@@ -2233,9 +2236,10 @@ internal class ConnectedScreenState(
                             // まだ書いていない（平文と確認していない）ときは、本文を端末に書けないので、端末に残る元の下書きを
                             // 書き終えるまで待って消してから要求を始める（確認前に終了しても、再起動後に下書きから再実行させない）。
                             // 消せなければ要求を始めない（送れなかった失敗として、本文を戻せる）。
-                            // 「下書きに戻す」で戻した前回の送信待ち（確認前なので端末に残している）も、同じ書き込みで消す
-                            // （コマンドの API は送信 ID を使わないので、残すと再起動後に戻して再実行できてしまう）。
-                            val held = heldPendingSends.filterValues { it == key }.keys.toSet()
+                            // このコマンドの復元元の送信待ち（「下書きに戻す」で戻したが、確認前なので端末に残している）も、同じ書き込みで
+                            // 消す（コマンドの API は送信 ID を使わないので、残すと再起動後に戻して再実行できてしまう）。同じ入力欄の
+                            // ほかの送信待ち（送り直して失敗した別の投稿など）は消さない。
+                            val held = setOfNotNull(heldSource?.takeIf { heldPendingSends[it] == key })
                             if (deferred != null && !deferred.written && !platform.clearDraftDurably(key, held)) {
                                 unmarkCommand()
                                 throw IllegalStateException("Draft could not be cleared before the command")

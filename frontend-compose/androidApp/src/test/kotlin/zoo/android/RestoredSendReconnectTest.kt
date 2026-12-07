@@ -891,6 +891,71 @@ class RestoredSendReconnectTest {
         }
     }
 
+    /**
+     * 確認前に戻した通常の投稿を変えずに送り直して失敗したあと、同じ入力欄で新しく入力したコマンドを送っても、
+     * 失敗した投稿の送信待ちは消さない（コマンドの復元元ではない）。確認前に終了しても、再起動後に本文を戻せる。
+     */
+    @Test fun aNewCommandKeepsAnotherHeldPendingSend() = runTest {
+        val commands = mutableListOf<String>()
+        val sent = mutableListOf<String>()
+        val command = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (request.url.encodedPath) {
+                    "/api/messages/forwards/resolve" -> respond("""{"data":{"items":{"p1":{"status":"unavailable"}}}}""", headers = json)
+                    "/api/messages" -> {
+                        sent += request.url.encodedPath
+                        respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                    }
+                    "/api/apps/commands/deploy" -> {
+                        commands += request.url.encodedPath
+                        command.await()
+                        respond("{}", headers = json)
+                    }
+                    else -> respond("[]", headers = json)
+                }
+            }
+        })
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            platform.writePendingSend("p1", obj("key" to "room", "text" to "前回の本文", "created_at" to "2026-11-30T00:00:00Z"))
+            state.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            // 変えずに送り直したが、失敗した。送信待ちは端末に残る。
+            state.dispatch(sendTool, conversation, room, emptyList(), null, null) {}
+            repeat(100) {
+                runCurrent()
+                if (state.withOutgoing("room", emptyList()).singleOrNull()?.delivery == EntryDelivery.Failed) return@repeat
+                Thread.sleep(20)
+            }
+            assertEquals(1, sent.size)
+            assertEquals(EntryDelivery.Failed, state.withOutgoing("room", emptyList()).single().delivery)
+            assertEquals(setOf("p1"), platform.readPendingSends().keys)
+            // 同じ入力欄で、新しく入力したコマンドを送る。
+            state.dispatch(AndroidUiAction.TextChanged("/deploy production"), conversation, room, emptyList(), null, null) {}
+            state.dispatch(sendTool, conversation, room, emptyList(), null, null) {}
+            repeat(100) {
+                runCurrent()
+                if (commands.isNotEmpty()) return@repeat
+                Thread.sleep(20)
+            }
+            assertEquals(listOf("/api/apps/commands/deploy"), commands)
+            assertEquals("前回の本文", platform.readPendingSends().getValue("p1").text("text"))
+        }
+        // 確認する前に終了して、開き直した。失敗した投稿は戻せる。
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            state.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+            val restored = state.withOutgoing("room", emptyList()).single()
+            assertEquals(EntryDelivery.Failed, restored.delivery)
+            assertNotNull(restored.recoverDraft)
+            assertEquals(setOf("p1"), platform.readPendingSends().keys)
+            assertEquals(1, commands.size)
+        }
+    }
+
     /** 起動画面の入力を、ログイン前に端末から読む（[readSavedRecoveredSend]）。 */
     private fun startupRecovered(): StartupRecoveredSends {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
