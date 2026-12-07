@@ -11,14 +11,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
@@ -108,18 +112,69 @@ internal fun CallPortrait(call: AndroidScreen.Call, colors: AndroidColors, size:
     val modifier = Modifier.size(size).clip(CircleShape).testTag("call-avatar")
     if (call.avatar != null || call.hasUser) UserAvatar(call.caller, call.avatar, modifier,
         colors.headerLight, colors.foreground, (size.value * .36f).sp, AndroidWeights.userName)
-    else ZooBadge(colors, modifier)
+    else if (call.channelRoom) Box(modifier.background(colors.headerLight), contentAlignment = Alignment.Center) {
+        UiGlyph(UiIcon.Channels, colors.foreground, size * .48f)
+    } else ZooBadge(colors, modifier)
+}
+
+internal data class CallPeer(val name: String, val state: String?, val muted: Boolean = false)
+internal data class CallConnection(val serverConnected: Boolean, val peers: List<CallPeer>)
+internal data class CallInviteOption(val id: String, val name: String)
+internal data class CallInvites(
+    val candidates: List<CallInviteOption>,
+    val pending: List<CallInviteOption>,
+    val slots: Int,
+    val busy: Boolean,
+    val error: Boolean,
+)
+
+private enum class CallSheet { Connection, Invites }
+
+/**
+ * ロック画面の着信（IncomingCallActivity）の外枠。MainActivity の翻訳と文字スタイルは別の Activity に届かないので、
+ * 表示言語の翻訳と localeList（[ProvideAppTextStyle]、通常の画面の [AndroidShell] と同じ）をここで渡す。
+ */
+@Composable
+internal fun IncomingCallFrame(
+    language: String,
+    translate: (String, Array<out Pair<String, String>>) -> String,
+    colors: AndroidColors,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(LocalAndroidTranslation provides translate) {
+        ProvideAppTextStyle(language) {
+            Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) { content() }
+        }
+    }
 }
 
 @Composable
 internal fun CallPage(
     call: AndroidScreen.Call, colors: AndroidColors, motion: Boolean,
     remoteAudioLevel: () -> Float, dispatch: (AndroidUiAction) -> Unit,
-    answerLabel: String = "応答", dismissLabel: String = "拒否",
+    answerLabel: String = androidLabel("call.accept", "応答"), dismissLabel: String = androidLabel("call.decline", "拒否"),
 ) {
+    var sheet by remember(call.incoming) { mutableStateOf<CallSheet?>(null) }
+    val status = call.participantCount?.let {
+        androidLabel("call.participantCount", "${it}人が参加中", "count" to it.toString())
+    } ?: call.status ?: if (call.incoming) androidLabel("sip.status.incoming", "着信中") else androidLabel("call.inCall", "通話中")
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        BrandPage(call.status ?: if (call.incoming) "着信中" else "通話中", call.caller, colors,
-            detailWeight = AndroidWeights.userName, compact = maxHeight < 360.dp, badge = { CallAvatar(call, colors, motion, remoteAudioLevel) }) {
+        val detail = if (call.incomingChannel.isBlank()) call.caller else {
+            val caller = androidLabel("call.incomingChannel", "${call.caller} さんが通話に招待しています", "name" to call.caller)
+            "#${call.incomingChannel}\n$caller"
+        }
+        val channel = call.channelRoom && !call.incoming
+        val showMenu = !call.incoming && (call.minimize || call.pictureInPicture || call.connection != null || call.invites != null)
+        BrandPage(
+            if (channel) call.caller else status, if (channel) status else detail, colors,
+            detailWeight = AndroidWeights.userName,
+            compact = maxHeight < 360.dp || (call.connection != null && LocalDensity.current.fontScale >= 1.5f),
+            badge = { CallAvatar(call, colors, motion, remoteAudioLevel) },
+            scrollHeight = maxHeight,
+            headerAction = if (showMenu) {
+                { CallMenu(call, colors, dispatch) { sheet = it } }
+            } else null,
+        ) {
             if (call.incoming) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -129,22 +184,127 @@ internal fun CallPage(
                     IncomingCallAction(dismissLabel, UiIcon.PhoneOff, Color(0xffbc3037), colors) { dispatch(AndroidUiAction.HangUp) }
                 }
             } else Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (call.minimize || call.pictureInPicture) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    if (call.minimize) UiIconButton(UiIcon.Minimize, "通話画面をしまう", colors.foreground,
-                        { dispatch(AndroidUiAction.MinimizeCall) })
-                    if (call.pictureInPicture) UiIconButton(UiIcon.Float, "通話を小窓で表示", colors.foreground,
-                        { dispatch(AndroidUiAction.FloatCall) })
-                }
                 if (call.active) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally)) {
-                    CallToggle("ミュート", if (call.muted) UiIcon.MicOff else UiIcon.Mic, call.muted, colors) {
+                    CallToggle(androidLabel("call.mute", "ミュート"), if (call.muted) UiIcon.MicOff else UiIcon.Mic, call.muted, colors) {
                         dispatch(AndroidUiAction.MuteCall)
                     }
-                    CallToggle("スピーカー", if (call.speaker) UiIcon.Speaker else UiIcon.SpeakerOff, call.speaker, colors) {
+                    CallToggle(androidLabel("call.speakerLabel", "スピーカー"), if (call.speaker) UiIcon.Speaker else UiIcon.SpeakerOff, call.speaker, colors) {
                         dispatch(AndroidUiAction.SpeakerCall)
                     }
                 }
-                TextAction("通話を終了", colors, style = TextActionStyle.Neutral, modifier = Modifier.fillMaxWidth(),
+                TextAction(androidLabel("android.call.end", "通話を終了"), colors, style = TextActionStyle.Neutral, modifier = Modifier.fillMaxWidth(),
                     icon = UiIcon.PhoneOff, labelWeight = AndroidWeights.emphasis) { dispatch(AndroidUiAction.HangUp) }
+            }
+        }
+    }
+
+    val close = { sheet = null }
+    when (sheet) {
+        CallSheet.Connection -> call.connection?.let { ConnectionSheet(it, call.muted, colors, close) }
+        CallSheet.Invites -> call.invites?.let { InviteSheet(it, colors, close, dispatch) }
+        null -> Unit
+    }
+}
+
+@Composable
+private fun CallMenu(
+    call: AndroidScreen.Call,
+    colors: AndroidColors,
+    dispatch: (AndroidUiAction) -> Unit,
+    openSheet: (CallSheet) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        UiIconButton(UiIcon.More, androidLabel("messages.more", "その他の操作"), colors.foreground, { expanded = true })
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
+            if (call.invites != null) MenuOption(androidLabel("call.inviteButton", "メンバーを招待"), colors, UiIcon.Person) {
+                expanded = false
+                openSheet(CallSheet.Invites)
+            }
+            if (call.connection != null) MenuOption(androidLabel("call.statusButton", "通信状況"), colors) {
+                expanded = false
+                openSheet(CallSheet.Connection)
+            }
+            if (call.minimize) MenuOption(androidLabel("android.call.minimize", "通話画面をしまう"), colors, UiIcon.Minimize) {
+                expanded = false
+                dispatch(AndroidUiAction.MinimizeCall)
+            }
+            if (call.pictureInPicture) MenuOption(androidLabel("android.call.pictureInPicture", "通話を小窓で表示"), colors, UiIcon.Float) {
+                expanded = false
+                dispatch(AndroidUiAction.FloatCall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallSheetTitle(title: String, colors: AndroidColors, close: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.emphasis, fontSize = 22.sp)
+        UiIconButton(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary, close)
+    }
+}
+
+@Composable
+private fun ConnectionSheet(connection: CallConnection, muted: Boolean, colors: AndroidColors, close: () -> Unit) {
+    val title = androidLabel("call.statusButton", "通信状況")
+    val connected = androidLabel("call.diagConnected", "接続済み")
+    val connecting = androidLabel("call.connecting", "接続中…")
+    val disconnected = androidLabel("call.diagDisconnected", "切断")
+    val server = androidLabel("call.diagServerConn", "通話サーバー")
+    val self = androidLabel("call.diagMe", "自分")
+    val mic = androidLabel("call.diagMuted", "ミュート")
+    val mutedLabel = androidLabel("call.muted", "ミュート中")
+    val micState = if (muted) androidLabel("call.diagYes", "あり") else androidLabel("call.diagNo", "なし")
+    val peers = androidLabel("call.diagPeers", "参加者との通信")
+    val empty = androidLabel("call.diagNoPeers", "接続中の参加者はいません")
+    ActionSheet(colors, close, skipPartial = true) {
+        LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
+            item { CallSheetTitle(title, colors, close) }
+            item { LabeledRow(server, if (connection.serverConnected) connected else connecting, colors) }
+            item { LabeledRow(self, "$mic · $micState", colors) }
+            item { LabeledRow(peers, empty.takeIf { connection.peers.isEmpty() }, colors, titleWeight = AndroidWeights.emphasis) }
+            items(connection.peers) { peer ->
+                val state = when (peer.state) {
+                    "connected" -> connected
+                    "disconnected", "failed", "closed" -> disconnected
+                    else -> connecting
+                }
+                LabeledRow(peer.name, if (peer.muted) "$state · $mutedLabel" else state, colors)
+            }
+        }
+    }
+}
+
+@Composable
+private fun InviteSheet(
+    invites: CallInvites,
+    colors: AndroidColors,
+    close: () -> Unit,
+    dispatch: (AndroidUiAction) -> Unit,
+) {
+    val title = androidLabel("call.inviteButton", "メンバーを招待")
+    val full = androidLabel("call.inviteFull", "通話は満員です")
+    val nobody = androidLabel("call.inviteNobody", "招待できるメンバーはいません")
+    val error = androidLabel("call.inviteFailed", "招待を更新できませんでした")
+    ActionSheet(colors, close, skipPartial = true) {
+        LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
+            item { CallSheetTitle(title, colors, close) }
+            if (invites.error) item { LabeledRow(error, null, colors) }
+            items(invites.pending, key = { "pending-${it.id}" }) { option ->
+                LabeledRow(androidLabel("call.calling", "${option.name}さんを呼び出し中…", "name" to option.name), null, colors) {
+                    UiIconButton(UiIcon.Close, androidLabel("call.cancelInvite", "招待を取り消す", "name" to option.name),
+                        colors.secondary, { dispatch(AndroidUiAction.CancelCallInvite(option.id)) }, enabled = !invites.busy)
+                }
+            }
+            when {
+                invites.slots == 0 -> item { LabeledRow(full, null, colors) }
+                invites.candidates.isEmpty() -> item { LabeledRow(nobody, null, colors) }
+                else -> items(invites.candidates, key = { "candidate-${it.id}" }) { option ->
+                    LabeledRow(option.name, null, colors, Modifier.clickable(enabled = !invites.busy, role = Role.Button) {
+                        dispatch(AndroidUiAction.InviteToCall(option.id))
+                    }, leading = { UiGlyph(UiIcon.Person, colors.secondary, AndroidControlSize.inlineIcon) })
+                }
             }
         }
     }

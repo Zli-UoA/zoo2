@@ -63,8 +63,8 @@ internal fun rankEmojiChoices(choices: List<EmojiChoice>, query: String): List<E
     }.sortedWith(compareBy({ it.first.first }, { it.first.second }, { it.first.third })).map { it.second }
 }
 
-private enum class EmojiTab(val title: String) {
-    Unicode("絵文字"), Custom("カスタム"), Kitchen("Emoji Kitchen"),
+private enum class EmojiTab(val title: String, val translationKey: String) {
+    Unicode("絵文字", "reactions.tabEmoji"), Custom("カスタム", "android.emoji.customTab"), Kitchen("Emoji Kitchen", "reactions.tabKitchen"),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -75,17 +75,25 @@ internal fun EmojiPicker(
     unicode: List<EmojiChoice>,
     custom: List<EmojiChoice>,
     recent: List<String> = emptyList(),
-    recentCategory: String = "最近使った絵文字",
+    recentCategory: String = androidLabel("reactions.recent", "最近使った絵文字"),
     customLoading: Boolean = false,
     customError: Boolean = false,
     retryCustom: (() -> Unit)? = null,
     loadKitchen: suspend () -> KitchenChoices?,
     loadImage: suspend (String) -> ImageBitmap?,
     dismiss: () -> Unit,
+    prefetchCustomImages: suspend (List<String>) -> Unit = {},
     select: (EmojiChoice) -> Unit,
 ) {
     var tab by remember { mutableStateOf(EmojiTab.Unicode) }
+    val searchLabel = androidLabel("reactions.searchEmoji", "絵文字を検索")
     var query by remember { mutableStateOf("") }
+    var prefetchCustom by remember { mutableStateOf(false) }
+    val prefetch by rememberUpdatedState(prefetchCustomImages)
+    val customImageUrls = remember(custom) { custom.mapNotNull { it.image }.distinct() }
+    LaunchedEffect(prefetchCustom, customImageUrls) {
+        if (prefetchCustom && customImageUrls.isNotEmpty()) prefetch(customImageUrls)
+    }
     var first by remember { mutableStateOf<EmojiChoice?>(null) }
     var kitchen by remember { mutableStateOf<KitchenChoices?>(null) }
     var kitchenFailed by remember { mutableStateOf(false) }
@@ -101,16 +109,20 @@ internal fun EmojiPicker(
         val catalog = unicode.associateBy { it.value }
         recent.mapNotNull(catalog::get)
     }
-    val choices = remember(tab, unicode, custom, recentUnicode, kitchen, first) {
+    val recentCustom = remember(recent, custom) {
+        val catalog = custom.associateBy { it.value }
+        recent.mapNotNull(catalog::get)
+    }
+    val choices = remember(tab, unicode, custom, recentUnicode, recentCustom, kitchen, first) {
         when (tab) {
             EmojiTab.Unicode -> (recentUnicode + unicode)
                 .distinctBy { it.value }
-            EmojiTab.Custom -> custom
+            EmojiTab.Custom -> (recentCustom + custom).distinctBy { it.value }
             EmojiTab.Kitchen -> kitchen?.let { catalog -> first?.let(catalog.combinations) ?: catalog.components }.orEmpty()
         }
     }
     val filtered = remember(choices, query) { rankEmojiChoices(choices, query) }
-    val sections = remember(filtered, tab, query, unicode, recentUnicode, recentCategory) {
+    val sections = remember(filtered, tab, query, unicode, custom, recentUnicode, recentCustom, recentCategory) {
         when {
             tab == EmojiTab.Unicode && query.isNotBlank() -> {
                 val matchesByCategory = filtered.groupBy { it.category }
@@ -123,7 +135,10 @@ internal fun EmojiPicker(
                 if (recentUnicode.isNotEmpty()) add(recentCategory to recentUnicode)
                 addAll(unicode.groupBy { it.category }.toList())
             }
-            else -> filtered.groupBy { it.category }.toList()
+            else -> buildList {
+                if (recentCustom.isNotEmpty()) add(recentCategory to recentCustom)
+                addAll(custom.groupBy { it.category }.toList())
+            }
         }
     }
     ActionSheet(colors, dismiss, Modifier.semantics { paneTitle = title }, maxWidth = Dp.Unspecified,
@@ -137,29 +152,33 @@ internal fun EmojiPicker(
                 },
             ) {
                 EmojiTab.entries.forEach { choice ->
-                    Tab(selected = choice == tab, onClick = { tab = choice; query = "" },
-                        text = { Text(choice.title, fontSize = 14.sp, maxLines = 1) }, selectedContentColor = colors.foreground, unselectedContentColor = colors.secondary)
+                    Tab(selected = choice == tab, onClick = {
+                        if (choice == EmojiTab.Custom) prefetchCustom = true
+                        tab = choice
+                        query = ""
+                    },
+                        text = { Text(androidLabel(choice.translationKey, choice.title), fontSize = 14.sp, maxLines = 1) }, selectedContentColor = colors.foreground, unselectedContentColor = colors.secondary)
                 }
             }
-            SearchInput(query, { query = it }, "絵文字を検索", colors,
+            SearchInput(query, { query = it }, searchLabel, colors,
                 Modifier.padding(vertical = 8.dp).testTag("emoji-search"))
             if (tab == EmojiTab.Kitchen) {
                 val prefix = first
-                if (prefix == null) Text("最初の絵文字を選ぶ", color = colors.secondary)
-                else TextAction("${prefix.glyph}  組み合わせを選ぶ", colors, style = TextActionStyle.Plain,
+                if (prefix == null) Text(androidLabel("android.emoji.pickFirst", "最初の絵文字を選ぶ"), color = colors.secondary)
+                else TextAction("${prefix.glyph}  ${androidLabel("android.emoji.pickCombination", "組み合わせを選ぶ")}", colors, style = TextActionStyle.Plain,
                     icon = UiIcon.Back) { first = null; query = "" }
             }
             if (filtered.isEmpty()) {
                 val message = when {
-                    tab == EmojiTab.Kitchen && kitchenFailed -> "組み合わせを取得できませんでした"
-                    tab == EmojiTab.Custom && customLoading || tab == EmojiTab.Kitchen && kitchen == null -> "絵文字を読み込み中"
-                    tab == EmojiTab.Custom && customError -> "カスタム絵文字の読み込みに失敗しました"
-                    query.isNotBlank() -> "一致する絵文字がありません"
-                    else -> "選べる絵文字がありません"
+                    tab == EmojiTab.Kitchen && kitchenFailed -> androidLabel("android.emoji.kitchenLoadError", "組み合わせを取得できませんでした")
+                    tab == EmojiTab.Custom && customLoading || tab == EmojiTab.Kitchen && kitchen == null -> androidLabel("android.emoji.loading", "絵文字を読み込み中")
+                    tab == EmojiTab.Custom && customError -> androidLabel("android.emoji.customLoadError", "カスタム絵文字の読み込みに失敗しました")
+                    query.isNotBlank() -> androidLabel("reactions.noSearchResults", "一致する絵文字がありません")
+                    else -> androidLabel("android.emoji.empty", "選べる絵文字がありません")
                 }
                 Text(message, Modifier.padding(vertical = 20.dp), color = colors.secondary)
-                if (tab == EmojiTab.Kitchen && kitchenFailed) TextAction("再試行", colors, icon = UiIcon.Refresh) { attempt++ }
-                if (tab == EmojiTab.Custom && customError && retryCustom != null) TextAction("再試行", colors, icon = UiIcon.Refresh, click = retryCustom)
+                if (tab == EmojiTab.Kitchen && kitchenFailed) TextAction(androidLabel("reactions.retry", "再試行"), colors, icon = UiIcon.Refresh) { attempt++ }
+                if (tab == EmojiTab.Custom && customError && retryCustom != null) TextAction(androidLabel("reactions.retry", "再試行"), colors, icon = UiIcon.Refresh, click = retryCustom)
             } else key(tab, first, query) {
                 LazyVerticalGrid(GridCells.Adaptive(AndroidControlSize.target), Modifier.weight(1f, fill = false),
                     contentPadding = PaddingValues(bottom = 16.dp)) {

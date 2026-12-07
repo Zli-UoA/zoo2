@@ -11,16 +11,11 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
-import java.net.URI
 import java.util.UUID
 import zoo.*
 import zoo.phone.PhoneMedia
 
-internal fun phoneOrigin(value: String): String {
-    val uri = URI(value)
-    require(uri.scheme == "https" && uri.host != null && uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null && uri.path.orEmpty() in listOf("", "/"))
-    return "https://${uri.rawAuthority}"
-}
+internal const val PHONE_ORIGIN = "https://zoo-phone.invalid"
 internal fun phoneAsset(origin: String, url: String): String? {
     val uri = Uri.parse(url)
     if (uri.scheme != "https" || uri.encodedAuthority != Uri.parse(origin).encodedAuthority || uri.query != null || uri.fragment != null) return null
@@ -34,11 +29,10 @@ class PhoneJavascriptBridge(private val receive: (String) -> Unit) {
 @Suppress("SetJavaScriptEnabled")
 internal class PhoneWebView(
     context: Context,
-    base: String,
     private val mayCapture: () -> Boolean,
     private val event: (String, Row) -> Unit,
 ) : PhoneMedia {
-    private val origin = phoneOrigin(base)
+    private val origin = PHONE_ORIGIN
     private val main = Handler(Looper.getMainLooper())
     private val token = UUID.randomUUID().toString()
     private val loaded = CompletableDeferred<Unit>()

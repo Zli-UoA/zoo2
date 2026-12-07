@@ -30,6 +30,7 @@ internal class AndroidPhoneHost(
     private val manager = context.getSystemService(TelecomManager::class.java)
     private val handle = PhoneAccountHandle(ComponentName(context, ZooConnectionService::class.java), "zoo.calls")
     private var available = false
+    val telecomAvailable: Boolean get() = available
     private var connection: ZooConnection? = null
     private var connectionReady: CompletableDeferred<Unit>? = null
     private var inviteTable: SyncedTable? = null
@@ -40,6 +41,12 @@ internal class AndroidPhoneHost(
     private val inviteEvaluation = MutableStateFlow(0L)
     private data class PushedInvite(val invite: DmCallPushAnswer, val answer: Boolean)
     private val pushedInvite = MutableStateFlow<PushedInvite?>(null)
+
+    /**
+     * 通知（DM の着信の「応答」）から、接続を待ってあとで会話へ移った回数。`open` の直後には移らないので、
+     * 呼び出し側は通知から移ったとき（開いていた PDF を閉じるなど）の扱いをこの値の変化でも行う。
+     */
+    val notificationNavigations = MutableStateFlow(0)
     private var pushedInviteExpiry: Job? = null
     private var audioReady: CompletableDeferred<Unit>? = null
     private var audioCallId: String? = null
@@ -53,7 +60,7 @@ internal class AndroidPhoneHost(
         request = { path, method, body -> app.api.request(path, method, body) },
         stream = app.api::streamCall,
         phoneStream = app.api::streamPhone,
-        media = { kind, events -> PhoneWebView(context, app.config.apiBaseUrl, { mayCapture(kind) }, events) },
+        media = { kind, events -> PhoneWebView(context, { mayCapture(kind) }, events) },
         telecom = this,
         prepare = { check(available); prepare() },
         waiting = ::waiting,
@@ -77,16 +84,22 @@ internal class AndroidPhoneHost(
                     connection?.setActive()
                     pendingMute?.let { mute -> pendingMute = null; controller.mute(mute) }
                 }
+                updateInviteSubscription()
                 service?.refresh()
             }
         }
-        if (available && pushBinding.dmCallsEnabled(app.config.userId)) controller.restoreDmWaiting()
+        if (available) controller.startDmWaiting()
     }
     private fun mayCapture(kind: String) =
         service != null && audioCallId == controller.call?.id && controller.call?.kind == kind &&
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
     override fun valid(id: String) = matches(token, id)
-    override fun answer(id: String) { if (valid(id)) controller.answer() }
+    override fun answer(id: String) {
+        if (!valid(id)) return
+        // The notification can open the Activity to request permission while the invite is ringing.
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        controller.answer()
+    }
     override fun end(id: String) { if (valid(id)) controller.hangup() }
     override fun tone(id: String, tone: String) { if (valid(id)) controller.dtmf(tone) }
     override fun incomingUi(id: String) = showIncoming(id)
@@ -119,7 +132,7 @@ internal class AndroidPhoneHost(
             return Connection.createFailedConnection(DisconnectCause(DisconnectCause.CANCELED))
         }
         val native = ZooConnection(this, call.id, incoming)
-        native.setCallerDisplayName(call.label.ifBlank { "Zoo" }, TelecomManager.PRESENTATION_ALLOWED)
+        native.setCallerDisplayName(call.presentationLabel.ifBlank { "Zoo" }, TelecomManager.PRESENTATION_ALLOWED)
         address?.let { native.setAddress(it, TelecomManager.PRESENTATION_ALLOWED) }
         connection = native; connectionReady?.complete(Unit)
         if (incoming && pushedInvite.value?.answer == true) app.scope.launch {
@@ -178,7 +191,6 @@ internal class AndroidPhoneHost(
         })
     }
     private fun waiting(enabled: Boolean) {
-        if (current === this) pushBinding.setDmCallsEnabled(app.config.userId, enabled)
         if (!enabled) {
             clearPushedInvite()
             currentInviteRows = emptyList()
@@ -192,27 +204,31 @@ internal class AndroidPhoneHost(
     }
 
     private fun updateInviteSubscription() {
-        if (!controller.dmWaiting && ringback == null) {
+        if (!controller.dmWaiting && ringback == null && controller.call?.kind != "channel") {
             invites?.cancel(); invites = null; inviteTable?.close(); inviteTable = null
         } else if (inviteTable == null) {
             val table = SyncedTable("call_invites", app.config, app.platform, http, app.scope, persist = false)
             inviteTable = table
             invites = app.scope.launch {
                 val inviteRows = table.synchronizedRows.filterNotNull().onEach(::updateRingbackInvites)
-                val dmRows = combine(inviteRows, app.repo.channels.replicatedRows, app.repo.users.replicatedRows) { rows, channels, users ->
-                    val dmIds = channels.filter { it.flag("is_dm") }.map { it.text("id") }.toSet()
-                    rows.filter { it.text("channel_id") in dmIds }.map { row ->
+                val callRows = combine(inviteRows, app.repo.channels.replicatedRows, app.repo.users.replicatedRows) { rows, channels, users ->
+                    rows.mapNotNull { row ->
+                        val channel = channels.find { it.text("id") == row.text("channel_id") } ?: return@mapNotNull null
                         val user = users.find { it.text("id") == row.text("inviter_id") }
-                        kotlinx.serialization.json.JsonObject(row + ("inviter_name" to kotlinx.serialization.json.JsonPrimitive(user?.text("display_name").orEmpty().ifBlank { "Zoo" })))
+                        val dm = channel.flag("is_dm")
+                        kotlinx.serialization.json.JsonObject(row + obj(
+                            "inviter_name" to user?.text("display_name").orEmpty().ifBlank { user?.text("user_name").orEmpty() },
+                            "call_kind" to if (dm) "dm" else "channel",
+                            "channel_label" to if (dm) "" else channel.text("channel_name"),
+                        ))
                     }
                 }
-                combine(dmRows, pushedInvite, inviteEvaluation) { rows, selection, _ -> rows to selection }
+                combine(callRows, pushedInvite, inviteEvaluation) { rows, selection, _ -> rows to selection }
                     .collect { (rows, selection) ->
-                        if (!controller.dmWaiting) return@collect
-                        currentInviteRows = rows
+                        if (controller.dmWaiting) currentInviteRows = rows
                         val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
                         val target = selection?.invite?.takeIf {
-                            it.remainingMillis() > 0 && !pushBinding.dmInviteEnded(it.id)
+                            controller.dmWaiting && it.remainingMillis() > 0 && !pushBinding.dmInviteEnded(it.id)
                         }?.id
                         if (target != null && selection?.answer == false) {
                             val row = rows.firstOrNull {
@@ -222,6 +238,8 @@ internal class AndroidPhoneHost(
                             if (row != null) {
                                 clearPushedInvite()
                                 app.navigate("/channels/${row.text("channel_id").encodeURLPathPart()}")
+                                // 応答の経路と同じく、通知から移ったことを画面に伝える（開いていた PDF などを閉じる）。
+                                notificationNavigations.value++
                             }
                         }
                         controller.invites(rows, app.config.userId, now,
@@ -305,6 +323,7 @@ internal class AndroidPhoneHost(
         if (controller.ringingInviteId != selection.invite.id || connection?.id != call.id) return
         clearPushedInvite()
         app.navigate("/channels/${call.target.encodeURLPathPart()}")
+        notificationNavigations.value++
         controller.answer()
     }
 
@@ -313,7 +332,7 @@ internal class AndroidPhoneHost(
             val invite = DmCallPushAnswer.fromIntent(intent) ?: return true
             val remaining = invite.remainingMillis()
             if (available && pushBinding.matches(invite.binding, app.config.userId) &&
-                pushBinding.dmCallsEnabled(app.config.userId) && !pushBinding.dmInviteEnded(invite.id) &&
+                !pushBinding.dmInviteEnded(invite.id) &&
                 remaining > 0
             ) {
                 pushedInviteExpiry?.cancel()
@@ -324,7 +343,6 @@ internal class AndroidPhoneHost(
                     pushedInviteExpiry = null
                 }
                 present()
-                controller.restoreDmWaiting()
                 openPushedInviteIfReady()
             }
             return true
@@ -334,7 +352,7 @@ internal class AndroidPhoneHost(
         val call = controller.call ?: return true
         present()
         if (intent.action == "zoo.phone.ANSWER") controller.answer()
-        app.navigate(if (call.kind == "dm") "/channels/${call.target.encodeURLPathPart()}" else "/settings?tab=sip")
+        app.navigate(if (call.kind != "sip") "/channels/${call.target.encodeURLPathPart()}" else "/settings?tab=sip")
         return true
     }
     fun serviceDestroyed(instance: PhoneService) {

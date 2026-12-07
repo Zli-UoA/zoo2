@@ -4,6 +4,18 @@ import Foundation
 struct RemoteImageData: Codable, Sendable {
     let bytes: Data
     let checkedAt: Date
+    var validators: RemoteImageValidators? = nil
+    var bodyDigest: Data? = nil
+}
+
+struct RemoteImageValidators: Codable, Sendable {
+    let urlDigest: Data
+    let etag: String?
+    let lastModified: String?
+
+    static func digest(_ url: URL) -> Data {
+        Data(SHA256.hash(data: Data(url.absoluteString.utf8)))
+    }
 }
 
 actor RemoteImageDiskCache {

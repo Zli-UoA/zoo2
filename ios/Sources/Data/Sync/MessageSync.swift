@@ -90,12 +90,14 @@ struct MessageSyncState: Codable, Sendable, Equatable {
     var shape = ShapeState(offset: "now")
     var windows: [String: MessageWindow] = [:]
     var boundaries: [SnapshotBoundary] = []
+    /// 最後に確認できた行は表示に使い、失効した同期位置は再開に使わない。
+    var needsRefetch: Bool?
 
     var query: [String: String] {
         shape.query.merging(["log": "changes_only", "replica": "full"]) { _, value in value }
     }
 
-    mutating func apply(_ data: Data, response: HTTPURLResponse) throws {
+    mutating func apply(_ data: Data, response: HTTPURLResponse, onEncrypted: (() -> Void)? = nil) throws {
         if response.statusCode == 409 {
             self = MessageSyncState()
             shape.reset(handle: response.value(forHTTPHeaderField: "electric-handle"))
@@ -114,6 +116,7 @@ struct MessageSyncState: Codable, Sendable, Equatable {
         shape.cursor = response.value(forHTTPHeaderField: "electric-cursor") ?? shape.cursor
         guard shape.handle != nil, shape.offset != "now" else { throw ZooError.invalidResponse }
         for event in events {
+            if Self.encryptedRow(event.value) { onEncrypted?() }
             try shape.applyMove(event.headers)
             if let lsn = event.headers.lsn.flatMap(UInt64.init) {
                 boundaries.removeAll { (UInt64($0.database_lsn) ?? .max) <= lsn }
@@ -148,6 +151,10 @@ struct MessageSyncState: Codable, Sendable, Equatable {
         if response.statusCode == 204 || response.value(forHTTPHeaderField: "electric-up-to-date") != nil { shape.isLive = true }
     }
 
+    private static func encryptedRow(_ row: [String: JSONValue]?) -> Bool {
+        ["ciphertext", "epoch"].contains { key in row?[key].map { $0 != .null } ?? false }
+    }
+
     private func includes(_ row: [String: JSONValue]) -> Bool {
         let parent = row["parent_id"]?.text
         guard let window = windows[parent ?? "root"] else { return false }
@@ -156,7 +163,7 @@ struct MessageSyncState: Codable, Sendable, Equatable {
         return date > oldest || (date == oldest && id >= (window.oldestID ?? ""))
     }
 
-    mutating func addSnapshot(_ data: Data, response: HTTPURLResponse) throws -> [[String: JSONValue]] {
+    mutating func addSnapshot(_ data: Data, response: HTTPURLResponse, onEncrypted: (() -> Void)? = nil) throws -> [[String: JSONValue]] {
         struct Subset: Decodable { let data: [ShapeEvent]; var metadata: SnapshotBoundary }
         try HTTPTransport.check(data, response)
         guard response.value(forHTTPHeaderField: "electric-handle") == shape.handle else { throw MessageSyncError.reset }
@@ -166,6 +173,7 @@ struct MessageSyncState: Codable, Sendable, Equatable {
         var values: [[String: JSONValue]] = []
         for event in subset.data {
             guard let key = event.key, let value = event.value, event.headers.operation == "insert" else { throw ZooError.invalidResponse }
+            if Self.encryptedRow(value) { onEncrypted?() }
             shape.rows[key] = value
             shape.recordTags(event.headers, key: key)
             subset.metadata.keys.insert(key)
@@ -195,25 +203,62 @@ struct MessageSync {
         let memory = request.encrypted ? request.memory : nil
         let (reader, retained) = memory?.begin(channelID: channelID, version: version) ?? (UUID(), nil)
         // 暗号化履歴は表示中のメモリーだけを使い、以前の平文キャッシュは読まない。
-        let restored = request.encrypted ? retained : try await sync.load(key, as: MessageSyncState.self)
-        var state = restored ?? MessageSyncState()
+        var restored = retained
+        if !request.encrypted {
+            do { restored = try await sync.load(key, as: MessageSyncState.self) }
+            catch {
+                try sync.check(channelID: channelID, channelVersion: version)
+                if error is CancellationError || error is SyncInvalidation { throw error }
+            }
+        }
+        var state = restored.flatMap { $0.needsRefetch == true ? nil : $0 } ?? MessageSyncState()
+        var windowRequest = request
+        windowRequest.limit = max(request.limit, restored?.windows[request.key]?.limit ?? 0)
         var savedState = restored
+        var retrySaveAfter = ContinuousClock.now
         @MainActor func persist(_ value: MessageSyncState) async throws {
             try sync.check(channelID: channelID, channelVersion: version)
             if request.encrypted {
                 try memory?.store(value, reader: reader)
                 return
             }
-            guard savedState != value else { return }
-            try await sync.store(value, key: key, channelID: channelID, channelVersion: version)
-            savedState = value
+            guard savedState != value, .now >= retrySaveAfter else { return }
+            if try await sync.storeRecovery(value, key: key, channelID: channelID, channelVersion: version) {
+                savedState = value
+            } else {
+                retrySaveAfter = .now + .seconds(1)
+            }
         }
-        if state.shape.isLive {
-            let messages = try await decodeShapeRows(state.shape.rows, as: Message.self)
+        var committedState: MessageSyncState?
+        var visibleSnapshot: MessageFeedSnapshot?
+        @MainActor func publish(_ value: MessageSyncState, fromCache: Bool) async throws {
+            let messages = try await decodeShapeRows(value.shape.rows, as: Message.self)
             try sync.check(channelID: channelID, channelVersion: version)
-            receive(MessageFeedSnapshot(messages: messages, fromCache: true,
-                                        hasMore: state.windows[request.key]?.hasMore ?? true,
-                                        loadedLimit: state.windows[request.key]?.limit ?? 0))
+            if !fromCache { try await persist(value) }
+            let snapshot = MessageFeedSnapshot(messages: messages, fromCache: fromCache,
+                                               hasMore: value.windows[request.key]?.hasMore ?? true,
+                                               loadedLimit: value.windows[request.key]?.limit ?? 0)
+            committedState = value
+            visibleSnapshot = snapshot
+            receive(snapshot)
+        }
+        @MainActor func refetch(_ reset: MessageSyncState) async throws {
+            if !request.encrypted, var committedState, var snapshot = visibleSnapshot {
+                if !snapshot.fromCache {
+                    snapshot.fromCache = true
+                    visibleSnapshot = snapshot
+                    receive(snapshot)
+                }
+                windowRequest.limit = max(windowRequest.limit, snapshot.loadedLimit)
+                committedState.needsRefetch = true
+                try await persist(committedState)
+            } else {
+                try await persist(reset)
+                receive(MessageFeedSnapshot(messages: nil))
+            }
+        }
+        if let restored, restored.shape.isLive {
+            try await publish(restored, fromCache: true)
         }
         state.shape.isLive = false
         var sseFailures = 0
@@ -222,7 +267,7 @@ struct MessageSync {
         var lookupHandle = state.shape.handle
         do {
             while !Task.isCancelled {
-                try sync.check(channelID: channelID)
+                try sync.check(channelID: channelID, channelVersion: version)
                 if state.shape.handle == nil || state.shape.offset == "now" {
                     let request = try await api.request("api/shapes/messages", query: state.query.merging(["channel_id": channelID]) { _, new in new })
                     let (data, response) = try await api.transport.send(request)
@@ -233,7 +278,7 @@ struct MessageSync {
                     }
                 }
                 do {
-                    try await loadWindow(request, state: &state)
+                    try await loadWindow(windowRequest, state: &state)
                     if lookupHandle != state.shape.handle {
                         lookedUpMessages.removeAll()
                         lookupHandle = state.shape.handle
@@ -244,13 +289,12 @@ struct MessageSync {
                     }
                 } catch MessageSyncError.reset {
                     state = MessageSyncState()
+                    catchingUp = true
                     lookedUpMessages.removeAll()
-                    try await persist(state)
-                    receive(MessageFeedSnapshot(messages: nil))
+                    try await refetch(state)
                     try await Task.sleep(for: .milliseconds(500))
                     continue
                 }
-                if state.shape.isLive { try await persist(state) }
                 var query = state.query
                 query["channel_id"] = channelID
                 if catchingUp { query["live"] = nil; query["cursor"] = nil }
@@ -259,15 +303,14 @@ struct MessageSync {
                 do {
                     let transportResult = try await ElectricTransport(api: api).read("api/shapes/messages", query: query, sse: useSSE) { data, response in
                         let next = try await updateMessageState(state, data: data, response: response)
-                        let messages = next.shape.isLive ? try await decodeShapeRows(next.shape.rows, as: Message.self) : nil
-                        if next.shape.isLive || next.shape.offset == "now" {
-                            try await persist(next)
+                        try sync.check(channelID: channelID, channelVersion: version)
+                        if next.shape.isLive {
+                            try await publish(next, fromCache: false)
+                        } else if next.shape.offset == "now" {
+                            lookedUpMessages.removeAll()
+                            try await refetch(next)
                         }
                         state = next
-                        if messages != nil || state.shape.offset == "now" {
-                            receive(MessageFeedSnapshot(messages: messages, hasMore: state.windows[request.key]?.hasMore ?? true,
-                                                        loadedLimit: state.windows[request.key]?.limit ?? 0))
-                        }
                     }
                     if case .longPolling = transportResult { sseFailures = 3 }
                 } catch where useSSE && isSSETransportFailure(error) && !Task.isCancelled {
@@ -295,7 +338,7 @@ struct MessageSync {
             var parameters: [String: String] = [:]
             var predicates = ["deleted_at IS NULL"]
             if let parent = request.parentID {
-                guard UUID(uuidString: parent) != nil else { throw ZooError.invalidResponse }
+                guard MessageLinks.validID(parent) else { throw ZooError.invalidResponse }
                 parameters["1"] = parent
                 predicates.append("parent_id = $1")
             } else { predicates.append("parent_id IS NULL") }
@@ -323,7 +366,7 @@ struct MessageSync {
     }
 
     private func loadMessage(_ id: String, state: inout MessageSyncState) async throws {
-        guard UUID(uuidString: id) != nil else { throw ZooError.invalidResponse }
+        guard MessageLinks.validID(id) else { throw ZooError.invalidResponse }
         if state.shape.rows.values.contains(where: { $0["id"]?.text == id }) { return }
         let rows = try await subset(where: "id = $1", parameters: ["1": id], limit: 1, state: &state)
         if let parent = rows.first?["parent_id"]?.text, parent != id,

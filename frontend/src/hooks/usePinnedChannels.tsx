@@ -234,7 +234,7 @@ function usePinnedChannelsState(): {
   announcementId: number;
 } {
   const { t } = useTranslation();
-  const { currentUserId } = useCurrentUser();
+  const { currentUserId, isRestored } = useCurrentUser();
   const collections = useCollections();
   const config = collections.config;
   const collectionFactory = collections.userPinnedChannels;
@@ -249,10 +249,10 @@ function usePinnedChannelsState(): {
         : null,
     [collectionFactory, currentUserId],
   );
-  const live = useLiveQuery(
-    (q) => (collection ? q.from({ pin: collection }) : undefined),
-    [collection],
-  );
+  const live = useLiveQuery({
+    query: (q) => (collection ? q.from({ pin: collection }) : undefined),
+    queryKey: [collection?.id ?? null],
+  });
 
   const [pins, setPins] = useState<UserPinnedChannelResponse[]>([]);
   const pinsRef = useRef(pins);
@@ -392,8 +392,11 @@ function usePinnedChannelsState(): {
       return;
     }
     setLoading(true);
-    void fetchAuthoritativeRef.current();
   }, [collection, currentUserId]);
+
+  useEffect(() => {
+    if (currentUserId && collection && !isRestored) void fetchAuthoritativeRef.current();
+  }, [collection, currentUserId, isRestored]);
 
   const livePins = useMemo(
     () => (live.data ? sortPins(live.data as UserPinnedChannelRow[]) : null),
@@ -408,8 +411,9 @@ function usePinnedChannelsState(): {
     if (!livePins || !currentUserId || liveSignature === null) {
       return;
     }
-    // 同期前の空配列で初回取得を完了扱いにしない。保存済みのピンは先に表示する。
-    if (live.isLoading && !(live.isPersistedReady && livePins.length > 0)) {
+    // 同期前の空配列で初回取得を完了扱いにしない。
+    // RC の isLoading は initialRender の締め切りを織り込むため、保存済み行での上書きは不要。
+    if (live.isLoading) {
       return;
     }
     if (liveSignature === lastLiveSignature.current) {
@@ -430,7 +434,7 @@ function usePinnedChannelsState(): {
       void fetchAuthoritativeRef.current();
     }, 250);
     return () => clearTimeout(timer);
-  }, [currentUserId, livePins, liveSignature, live.isLoading, live.isPersistedReady, pending]);
+  }, [currentUserId, livePins, liveSignature, live.isLoading, pending]);
 
   const fail = useCallback(
     (cause: unknown, fallbackSuffix?: "conflict" | "reorderConflict") => {

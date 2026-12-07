@@ -5,10 +5,24 @@ import http from "node:http";
 import { chromium, firefox } from "@playwright/test";
 
 const warm = process.argv.includes("--warm");
+// RC の OPFS worker は opener と同じパッケージビルドかを init で検証する。
+const persistencePackage = JSON.parse(
+  await readFile(
+    new URL(
+      "../node_modules/@tanstack/browser-db-sqlite-persistence/package.json",
+      import.meta.url,
+    ),
+    "utf8",
+  ),
+);
+const openerVersion = `@tanstack/browser-db-sqlite-persistence@${persistencePackage.version}`;
 const assets = new URL("../dist/client/assets/", import.meta.url);
 const workerName = (await readdir(assets)).find((name) => /^opfs-worker-.*\.js$/.test(name));
 assert.ok(workerName, "Run pnpm build before this test");
+const wasmName = (await readdir(assets)).find((name) => /^wa-sqlite-.*\.wasm$/.test(name));
+assert.ok(wasmName, "Run pnpm build before this test");
 const workerSource = await readFile(new URL(workerName, assets));
+const wasmSource = await readFile(new URL(wasmName, assets));
 const sw = await readFile(new URL("../public/sw.js", import.meta.url), "utf8");
 // Simulate the already-deployed version: Cache API versioning without HTTP cache busting.
 const previousSW = sw
@@ -39,6 +53,8 @@ const originalHtml =
 let html = originalHtml;
 let servedWorkerName = workerName;
 let failEntryPrecache = false;
+const unopenedChunk = "/assets/Dialog-before-update.js";
+let serveUnopenedChunk = false;
 let caseLabel = "";
 let caseStarted = performance.now();
 let requestLog = [];
@@ -78,13 +94,24 @@ const server = http.createServer((request, response) => {
     response.end(
       JSON.stringify({
         entry: html.match(/\/assets\/index-[^"'?#]+\.js/)[0],
-        assets: [html.match(/\/assets\/index-[^"'?#]+\.js/)[0], `/assets/${servedWorkerName}`],
+        assets: [
+          html.match(/\/assets\/index-[^"'?#]+\.js/)[0],
+          `/assets/${servedWorkerName}`,
+          `/assets/${wasmName}`,
+          ...(serveUnopenedChunk ? [unopenedChunk] : []),
+        ],
       }),
     );
   else if (path === "/sw.js") response.end(swSource);
   else if (path === "/assets/registration.js") response.end(registrationSource);
-  else if (path === `/assets/${servedWorkerName}`) response.end(workerSource);
-  else if (path === `/assets/${workerName}`) response.writeHead(404).end();
+  else if (path === unopenedChunk) {
+    if (serveUnopenedChunk) response.end('export default "old dialog";');
+    else response.writeHead(404).end();
+  } else if (path === `/assets/${servedWorkerName}`) response.end(workerSource);
+  else if (path === `/assets/${wasmName}`) {
+    response.setHeader("Content-Type", "application/wasm");
+    response.end(wasmSource);
+  } else if (path === `/assets/${workerName}`) response.writeHead(404).end();
   else response.end("");
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -154,7 +181,12 @@ async function registerAndWaitForControl(page, legacy) {
   );
   return scriptURL;
 }
-const sqliteProbe = async (workerName) => {
+const sqliteProbe = async ({
+  workerName,
+  openerVersion,
+  wasmName,
+  databaseName = "csp-test.sqlite",
+}) => {
   async function connect() {
     const worker = new Worker(`/assets/${workerName}`);
     let sequence = 0;
@@ -183,7 +215,13 @@ const sqliteProbe = async (workerName) => {
       });
     }
     try {
-      await request({ type: "init", databaseName: "csp-test.sqlite", vfsName: "opfs" });
+      await request({
+        type: "init",
+        databaseName,
+        vfsName: "opfs",
+        wasmUrl: `/assets/${wasmName}`,
+        packageVersion: openerVersion,
+      });
       return { worker, request };
     } catch (error) {
       // The warm-cache test deliberately starts a CSP-blocked worker. It must
@@ -235,6 +273,7 @@ try {
         html = originalHtml;
         servedWorkerName = workerName;
         failEntryPrecache = false;
+        serveUnopenedChunk = mode === "same-policy-update" || mode === "versioned";
         console.log(`${engine.name()}: starting ${mode} CSP check`);
         const legacy = mode === "legacy";
         swSource = mode === "same-policy-update" ? previousSW : sw;
@@ -252,7 +291,10 @@ try {
           await page.goto(origin);
           if (warm) {
             const oldURL = await registerAndControl(page, legacy);
-            await assert.rejects(page.evaluate(sqliteProbe, workerName), /Aborted|blocked by CSP/);
+            await assert.rejects(
+              page.evaluate(sqliteProbe, { workerName, openerVersion, wasmName }),
+              /Aborted|blocked by CSP/,
+            );
             await page.waitForFunction(
               async (path) => !!(await caches.match(path)),
               `/assets/${workerName}`,
@@ -265,6 +307,15 @@ try {
               oldPolicy,
             );
             const oldCaches = await page.evaluate(() => caches.keys());
+            const oldPolicyTab = mode === "versioned" ? await context.newPage() : null;
+            if (oldPolicyTab) {
+              await oldPolicyTab.goto(origin);
+              await oldPolicyTab.waitForFunction(
+                (url) => navigator.serviceWorker.controller?.scriptURL === url,
+                oldURL,
+              );
+              serveUnopenedChunk = false;
+            }
             policy = policies[0];
             await page.reload();
             const newURL = await registerAndControl(page);
@@ -273,8 +324,56 @@ try {
               oldURL,
               "CSP-only deployments must replace the SW registration",
             );
+            if (mode === "versioned") {
+              await page.evaluate(
+                async ({ path, scriptURL }) => {
+                  const policy = new URL(scriptURL).searchParams.get("v");
+                  const names = await caches.keys();
+                  for (const name of names.filter((name) =>
+                    name.startsWith(`zoo-shell-v3-${policy}-`),
+                  )) {
+                    await (await caches.open(name)).delete(path);
+                  }
+                },
+                { path: `/assets/${workerName}`, scriptURL: newURL },
+              );
+              assert.deepEqual(
+                await page.evaluate(sqliteProbe, {
+                  workerName,
+                  openerVersion,
+                  wasmName,
+                  databaseName: "csp-first-open.sqlite",
+                }),
+                [{ content: "保存確認" }],
+                "SQLite opens before reloading under the updated policy",
+              );
+            }
+            if (oldPolicyTab) {
+              await oldPolicyTab.waitForFunction(
+                (url) => navigator.serviceWorker.controller?.scriptURL === url,
+                newURL,
+              );
+              await context.setOffline(true);
+              try {
+                assert.equal(
+                  await oldPolicyTab.evaluate(
+                    async (path) => (await import(path)).default,
+                    unopenedChunk,
+                  ),
+                  "old dialog",
+                  "The old document can import its cached page chunk offline after a CSP update",
+                );
+              } finally {
+                await context.setOffline(false);
+                await oldPolicyTab.close();
+              }
+            }
             await page.reload();
             await registerAndControl(page);
+            await page.evaluate(async () => {
+              const { reloadIfShellUpdated } = await import("/assets/registration.js");
+              await reloadIfShellUpdated();
+            });
             await page.waitForFunction(async (oldNames) => {
               const names = await caches.keys();
               return oldNames.every((name) => !names.includes(name));
@@ -282,12 +381,22 @@ try {
           }
           if (mode === "same-policy-update") {
             // The previous PR updates the SW/CSP, yet immutable HTTP responses still carry old CSP.
-            await assert.rejects(page.evaluate(sqliteProbe, workerName), /Aborted|blocked by CSP/);
+            await assert.rejects(
+              page.evaluate(sqliteProbe, { workerName, openerVersion, wasmName }),
+              /Aborted|blocked by CSP/,
+            );
             const previousURL = await page.evaluate(
               () => navigator.serviceWorker.controller.scriptURL,
             );
+            const oldTab = await context.newPage();
+            await oldTab.goto(origin);
+            await oldTab.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+            await oldTab.evaluate(() => {
+              window.previousController = navigator.serviceWorker.controller;
+            });
             html = originalHtml.replace("index-fixture.js", "index-updated.js");
             servedWorkerName = "opfs-worker-updated.js";
+            serveUnopenedChunk = false;
             swSource = sw;
             await page.goto(`${origin}/channels/updated`);
             const updatedURL = await registerAndControl(page);
@@ -296,6 +405,34 @@ try {
               await page.locator('script[type="module"]').getAttribute("src"),
               "/assets/index-fixture.js",
             );
+            await oldTab.waitForFunction(
+              () => navigator.serviceWorker.controller !== window.previousController,
+            );
+            const oldAsset = await oldTab.evaluate(async (path) => {
+              const cachesInfo = await Promise.all(
+                (await caches.keys()).map(async (name) => {
+                  const cache = await caches.open(name);
+                  return {
+                    name,
+                    asset: !!(await cache.match(path)),
+                    retired: await (await cache.match("/__zoo_shell_retired__"))?.json(),
+                  };
+                }),
+              );
+              return { status: (await fetch(path)).status, cachesInfo };
+            }, `/assets/${workerName}`);
+            if (oldAsset.status !== 200) console.error(caseLabel, oldAsset, requestLog.slice(-8));
+            assert.equal(
+              oldAsset.status,
+              200,
+              "The old document can still fetch its cached asset after the origin removes it",
+            );
+            assert.equal(
+              await oldTab.evaluate(async (path) => (await import(path)).default, unopenedChunk),
+              "old dialog",
+              "The old document can first import a lazy chunk after the deployment",
+            );
+            await oldTab.close();
             const reloading = page.waitForNavigation({ waitUntil: "domcontentloaded" });
             await page
               .evaluate(async () => {
@@ -340,6 +477,10 @@ try {
               await page.locator('script[type="module"]').getAttribute("src"),
               "/assets/index-reloaded.js",
             );
+            await page.waitForFunction(async () => {
+              const index = await caches.match("/index.html");
+              return index && (await index.text()).includes("index-reloaded.js");
+            });
             await context.setOffline(true);
             await page.reload();
             assert.equal(
@@ -352,17 +493,6 @@ try {
             failEntryPrecache = true;
             await page.reload();
             await registerAndControl(page);
-            const reloading = page.waitForNavigation({ waitUntil: "domcontentloaded" });
-            await page
-              .evaluate(async () => {
-                const { reloadIfShellUpdated } = await import("/assets/registration.js");
-                await reloadIfShellUpdated();
-              })
-              .catch((error) => {
-                if (!error.message.includes("Execution context was destroyed")) throw error;
-              });
-            await reloading;
-            await registerAndControl(page);
             assert.equal(
               await page.locator('script[type="module"]').getAttribute("src"),
               "/assets/index-failed.js",
@@ -373,20 +503,31 @@ try {
                 return reloadIfShellUpdated();
               }),
               false,
-              "A failed precache must not loop reloading the network document",
+              "A failed precache must leave the current network document open",
             );
             assert.match(
               await page.evaluate(async () => (await caches.match("/index.html")).text()),
               /index-fixture/,
             );
           }
-          const rows = await page.evaluate(sqliteProbe, servedWorkerName);
+          const rows = await page.evaluate(sqliteProbe, {
+            workerName: servedWorkerName,
+            openerVersion,
+            wasmName,
+          });
           assert.deepEqual(rows, [{ content: "保存確認" }]);
           if (warm) {
-            const cachedPolicy = await page.evaluate(
-              async (path) => (await caches.match(path))?.headers.get("content-security-policy"),
-              `/assets/${servedWorkerName}`,
-            );
+            const cachedPolicy = await page.evaluate(async (path) => {
+              const policy = new URL(navigator.serviceWorker.controller.scriptURL).searchParams.get(
+                "v",
+              );
+              for (const cacheName of await caches.keys()) {
+                if (!cacheName.startsWith(`zoo-shell-v3-${policy}-`)) continue;
+                const response = await caches.match(path, { cacheName });
+                if (response) return response.headers.get("content-security-policy");
+              }
+              return null;
+            }, `/assets/${servedWorkerName}`);
             assert.equal(cachedPolicy, policies[0], "Cached Worker must retain the new CSP");
             await context.setOffline(true);
             await page.reload();

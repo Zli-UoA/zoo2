@@ -1,13 +1,23 @@
+import CoreText
 import SwiftUI
+
+struct ConversationOverlayPresented: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
 
 struct ConversationView: View {
     @Bindable var store: ConversationStore
     let workspace: WorkspaceStore
     let route: ChatRoute
-    @FocusState private var composerFocused: Bool
+    @State private var composerFocused = false
     @State private var didRequestInitialFocus = false
     @State private var threadDidAppear = false
     @State private var navigationContentWidth: CGFloat?
+    @State private var showingThreadDetails = false
+    @State private var overlayPresented = false
 
     private var parentID: String? {
         if case .thread(_, let parent, _) = route { return parent }
@@ -29,11 +39,6 @@ struct ConversationView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if parentID == nil, let description = store.channel.description, !description.isEmpty {
-                Text(description).font(.caption).foregroundStyle(.secondary)
-                    .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, AppDesign.horizontalInset).padding(.bottom, AppDesign.spacing)
-            }
             if store.channel.encrypted == true && !store.supportsEncryption {
                 ContentUnavailableView("暗号化された会話", systemImage: "lock.shield",
                                        description: Text("この iOS 版では暗号化された会話をまだ開けません。対応済みの Zoo クライアントをご利用ください。"))
@@ -72,6 +77,7 @@ struct ConversationView: View {
                     }.padding(12).background(.orange.opacity(0.12))
                 }
                 MessageList(store: store, workspace: workspace, parentID: parentID, isVisible: isVisible,
+                            noticesCovered: showingThreadDetails || overlayPresented,
                             focusComposerOnAppear: focusComposerOnAppear,
                             composerFocused: $composerFocused) { id in
                     if parentID == nil {
@@ -90,32 +96,36 @@ struct ConversationView: View {
         .background(AppDesign.background.ignoresSafeArea())
         .navigationTitle(parentID == nil ? workspace.name(for: store.channel) : "スレッド")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: parentID == nil ? .title : nil)
         .onChange(of: workspace.composerFocusRequest?.id, initial: true) { _, _ in
             consumeFocusRequest()
         }
         .toolbar {
             if parentID == nil {
-                ToolbarItem(placement: .principal) {
-                    Button { composerFocused = false; workspace.presentedSheet = .channelDetails(store.channel) } label: {
-                        HStack(spacing: 4) {
-                            Text(workspace.name(for: store.channel)).font(.headline).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.caption2)
+                // 戻るスワイプ中も詳細ボタンと通話ボタンが重ならないよう、同じツールバー項目に置く。
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: AppDesign.spacing) {
+                        channelDetailsButton
+                        if isVisible && composerFocused {
+                            dismissKeyboardButton
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.glass)
+                                .buttonBorderShape(.circle)
+                                .controlSize(.large)
+                        } else if store.canCall && !composerFocused {
+                            ChannelCallButton(store: workspace.calls, channel: store.channel)
+                                .glassEffect(.regular.interactive(), in: Capsule())
+                        } else {
+                            Spacer().frame(width: AppDesign.minimumControlSize)
                         }
-                        .padding(.horizontal, 16)
-                        // タイトル欄自身は内容幅へ縮むため、本文の安全領域内の幅から左右のボタンと余白を引く。
-                        .frame(width: navigationContentWidth.map { width in
-                            max(0, width - 2 * (AppDesign.minimumControlSize + 16 + 12))
-                        })
-                        .frame(height: AppDesign.minimumControlSize)
-                        .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: Capsule())
-                    .foregroundStyle(.primary)
-                    .tint(.primary)
-                    .accessibilityLabel("\(workspace.name(for: store.channel))の詳細")
-                    .accessibilityIdentifier("channel-details")
+                    .frame(width: navigationContentWidth.map { width in
+                        // 左右のバー余白と、戻るボタンからの間隔を確保する。
+                        let barMargin: CGFloat = 20
+                        return max(0, width - 2 * barMargin - AppDesign.minimumControlSize - AppDesign.spacing)
+                    })
                 }
+                .sharedBackgroundVisibility(.hidden)
             } else {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 2) {
@@ -126,25 +136,36 @@ struct ConversationView: View {
                     }
                 }
             }
-            if parentID == nil, store.canCall, !composerFocused {
+            if let parentID {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("音声通話", systemImage: "headphones") {
-                        if workspace.calls.channel == nil { workspace.calls.start(channel: store.channel) }
-                        else { workspace.calls.showingCall = true }
-                    }.accessibilityIdentifier("start-call")
+                    Menu("スレッドの操作", systemImage: "ellipsis") {
+                        Button("参加状況と参加者", systemImage: "person.2") {
+                            composerFocused = false
+                            showingThreadDetails = true
+                        }
+                        .disabled(!store.active || store.blocked)
+                        .accessibilityIdentifier("show-thread-details")
+                        Button("スレッドリンクをコピー", systemImage: "link") {
+                            guard store.active, !store.blocked,
+                                  let url = MessageLink.url(serverURL: workspace.client.serverURL, channelID: store.channel.id, threadID: parentID) else { return }
+                            UIPasteboard.general.string = url.absoluteString
+                        }
+                        .disabled(!store.active || store.blocked)
+                        .accessibilityIdentifier("copy-thread-link")
+                    }
+                    .accessibilityIdentifier("thread-link-actions")
                 }
             }
-            if isVisible && composerFocused {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("キーボードを閉じる", systemImage: "keyboard.chevron.compact.down") {
-                        composerFocused = false
-                    }
-                    .accessibilityIdentifier("dismiss-composer-keyboard")
-                }
+            if parentID != nil, isVisible && composerFocused {
+                ToolbarItem(placement: .topBarTrailing) { dismissKeyboardButton }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ComposerView(store: store, workspace: workspace, parentID: parentID, focused: $composerFocused)
+        }
+        .onPreferenceChange(ConversationOverlayPresented.self) { overlayPresented = $0 }
+        .sheet(isPresented: $showingThreadDetails) {
+            if let parentID { ThreadDetailsView(threadID: parentID, conversation: store, workspace: workspace) }
         }
         .background {
             if focusComposerOnAppear {
@@ -155,7 +176,9 @@ struct ConversationView: View {
                 .frame(width: 0, height: 0)
             }
         }
-        .onChange(of: isVisible && store.canPost) { _, _ in
+        .onDisappear { composerFocused = false }
+        .onChange(of: isVisible && store.canPost) { _, allowed in
+            if !allowed { composerFocused = false }
             requestInitialFocus()
             consumeFocusRequest()
         }
@@ -166,6 +189,35 @@ struct ConversationView: View {
             if unavailable { workspace.closeThread(route) }
         }
     }
+
+    private var channelDetailsButton: some View {
+        let memberSummary = workspace.channelMembers[store.channel.id].map { "\($0.count)人のメンバー" }
+        return Button { composerFocused = false; workspace.presentedSheet = .channelDetails(store.channel) } label: {
+            ViewThatFits(in: .vertical) {
+                ChannelHeaderLabel(channel: store.channel, title: workspace.name(for: store.channel),
+                                   summary: memberSummary ?? "チャンネル詳細")
+                ChannelHeaderLabel(channel: store.channel, title: workspace.name(for: store.channel), summary: nil)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: AppDesign.minimumControlSize)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .foregroundStyle(.primary)
+        .tint(.primary)
+        .accessibilityLabel("\(workspace.name(for: store.channel))の詳細")
+        .accessibilityValue(memberSummary ?? "")
+        .accessibilityIdentifier("channel-details")
+    }
+
+    private var dismissKeyboardButton: some View {
+        Button("キーボードを閉じる", systemImage: "keyboard.chevron.compact.down") {
+            composerFocused = false
+        }
+        .accessibilityIdentifier("dismiss-composer-keyboard")
+    }
+
     private func consumeFocusRequest() {
         guard let request = workspace.composerFocusRequest, isVisible, store.canPost,
               request.channelID == store.channel.id, request.parentID == parentID else { return }
@@ -179,4 +231,74 @@ struct ConversationView: View {
         composerFocused = true
     }
 
+}
+
+private struct ChannelHeaderLabel: View {
+    let channel: Channel
+    let title: String
+    let summary: String?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        let traits = UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(dynamicTypeSize))
+        let preferredTitle = UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits)
+        let titleFont = summary == nil
+            ? preferredTitle.withSize(preferredTitle.pointSize * min(1, AppDesign.minimumControlSize / preferredTitle.lineHeight))
+            : preferredTitle
+        if let summary {
+            let summaryFont = UIFont.preferredFont(forTextStyle: .caption1, compatibleWith: traits)
+            let firstBounds = glyphBounds(title, font: titleFont)
+            let lastBounds = glyphBounds(summary, font: summaryFont)
+            ChannelHeaderGlyphLayout(firstBounds: firstBounds, lastBounds: lastBounds) {
+                Image(systemName: channel.symbol)
+                    .resizable().scaledToFit().accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).font(Font(titleFont)).lineLimit(1)
+                        .offset(x: -firstBounds.minX)
+                    Text(summary).font(Font(summaryFont)).foregroundStyle(.secondary).lineLimit(1)
+                        .offset(x: -lastBounds.minX)
+                }
+            }
+        } else {
+            Text(title).font(Font(titleFont)).lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func glyphBounds(_ text: String, font: UIFont) -> CGRect {
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        // 行高の余白を含めず、実際に描かれる文字の範囲へアイコンを合わせる。
+        return CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+    }
+}
+
+private struct ChannelHeaderGlyphLayout: Layout {
+    let firstBounds: CGRect
+    let lastBounds: CGRect
+    private let iconScale: CGFloat = 0.8
+
+    private func geometry(proposal: ProposedViewSize, subviews: Subviews) -> (text: ViewDimensions, top: CGFloat, height: CGFloat) {
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+        let text = subviews[1].dimensions(in: ProposedViewSize(width: width, height: nil))
+        let top = text[.firstTextBaseline] - firstBounds.maxY
+        let bottom = text[.lastTextBaseline] - lastBounds.minY
+        return (text, top, max(0, bottom - top))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let layout = geometry(proposal: proposal, subviews: subviews)
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil }
+            ?? (layout.height * iconScale + AppDesign.spacing + layout.text.width)
+        return CGSize(width: width, height: layout.text.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = geometry(proposal: ProposedViewSize(width: bounds.width, height: bounds.height), subviews: subviews)
+        let iconSize = layout.height * iconScale
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY + layout.top + (layout.height - iconSize) / 2), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: iconSize, height: iconSize))
+        subviews[1].place(at: CGPoint(x: bounds.minX + iconSize + AppDesign.spacing, y: bounds.minY), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: max(0, bounds.width - iconSize - AppDesign.spacing),
+                                                     height: layout.text.height))
+    }
 }

@@ -1,4 +1,17 @@
-export type TokenProvider = () => Promise<string | null> | string | null;
+export class SessionVerificationError extends Error {
+  constructor(readonly verificationFailed: boolean) {
+    super(
+      verificationFailed ? "Session verification failed." : "Session verification is in progress.",
+    );
+    this.name = "SessionVerificationError";
+  }
+}
+
+export type TokenProvider = (request?: {
+  signal?: AbortSignal;
+  verifyViewer?: boolean;
+  write?: boolean;
+}) => Promise<string | null> | string | null;
 
 /** 401 を受けたときの再ログイン導線。OIDC 有効時のみ AuthGate が登録する。 */
 export type UnauthorizedHandler = () => void;
@@ -6,7 +19,7 @@ export type UnauthorizedHandler = () => void;
 /** 認証付きリクエストが成功した通知。再ログイン試行のカウンタ消去に使う。 */
 export type AuthorizedHandler = () => void;
 
-export type AuthSessionEndReason = "logout" | "reset";
+export type AuthSessionEndReason = "logout" | "reset" | "expired";
 export type AuthSessionLifecycleEvent = AuthSessionEndReason | "reauthorize" | "logoutBlocked";
 export type AuthSessionEndListener = (reason: AuthSessionLifecycleEvent) => boolean | void;
 
@@ -14,12 +27,17 @@ let tokenProvider: TokenProvider = () => null;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
 let authorizedHandler: AuthorizedHandler | null = null;
 let authSessionGeneration = 0;
+let authSessionEndReason: AuthSessionEndReason | undefined;
 let authRequestGeneration = 0;
 let tokenProviderGeneration = 0;
 const authSessionEndListeners = new Set<AuthSessionEndListener>();
 
 export function getAuthSessionGeneration(): number {
   return authSessionGeneration;
+}
+
+export function getAuthSessionEndReason(): AuthSessionEndReason | undefined {
+  return authSessionEndReason;
 }
 
 export function getTokenProviderGeneration(): number {
@@ -63,6 +81,7 @@ export function subscribeAuthSessionEnded(listener: AuthSessionEndListener): () 
 /** 認証セッションが破棄された共通経路。遅延レスポンスの世代判定にも使う。 */
 export function notifyAuthSessionEnded(reason: AuthSessionEndReason): boolean {
   authSessionGeneration += 1;
+  authSessionEndReason = reason;
   authRequestGeneration += 1;
   return notifyAuthSessionListeners(reason);
 }
@@ -105,8 +124,8 @@ export function resetTokenProvider(): void {
   tokenProvider = () => null;
 }
 
-export async function getToken(): Promise<string | null> {
-  return await tokenProvider();
+export async function getToken(request?: Parameters<TokenProvider>[0]): Promise<string | null> {
+  return await tokenProvider(request);
 }
 
 export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {

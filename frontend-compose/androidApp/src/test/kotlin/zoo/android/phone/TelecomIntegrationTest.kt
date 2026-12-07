@@ -109,7 +109,6 @@ class TelecomIntegrationTest {
 
     @Test fun pictureInPictureRejectsUnconnectedAndMismatchedCalls() = runTest {
         Fixture(backgroundScope).use { f ->
-            f.host.controller.receiveDmCalls(true)
             runCurrent()
             f.ring()
             val id = assertNotNull(f.host.controller.call).id
@@ -175,9 +174,8 @@ class TelecomIntegrationTest {
         }
     }
 
-    @Test fun enablingDmWaitingDoesNotStartAServiceOrPostANotification() = runTest {
+    @Test fun automaticDmWaitingDoesNotStartAServiceOrPostANotification() = runTest {
         Fixture(backgroundScope).use {
-            it.host.controller.receiveDmCalls(true)
             runCurrent()
             assertTrue(it.host.controller.dmWaiting)
             assertNull(it.shadow.nextStartedService)
@@ -187,12 +185,13 @@ class TelecomIntegrationTest {
 
     @Test fun incomingNotificationOpensDmAndAnswerPromotesOneServiceUntilHangup() = runTest {
         Fixture(backgroundScope).use {
-            it.host.controller.receiveDmCalls(true)
             runCurrent()
             val call = it.ring()
             assertNull(it.shadow.nextStartedService)
             val incoming = it.notifications.activeNotifications.single().notification
             assertEquals(2, incoming.actions.size)
+            assertEquals(0, incoming.flags and Notification.FLAG_ONLY_ALERT_ONCE)
+            assertTrue(incoming.flags and Notification.FLAG_INSISTENT != 0)
             var presented = 0
             assertTrue(it.host.open(Intent("zoo.phone.OPEN")) { presented++ })
             assertEquals(0, presented)
@@ -227,7 +226,7 @@ class TelecomIntegrationTest {
 
     @Test fun hangupBeforeServiceDeliveryAcknowledgesStartWithoutMicrophone() = runTest {
         Fixture(backgroundScope).use {
-            it.host.controller.receiveDmCalls(true)
+            it.shadow.grantPermissions(android.Manifest.permission.RECORD_AUDIO)
             runCurrent()
             val call = it.ring()
             call.onAnswer()
@@ -265,7 +264,7 @@ class TelecomIntegrationTest {
     @Config(sdk = [35], shadows = [MicrophoneDeniedServiceShadow::class])
     fun nativeMicrophonePromotionFailureAcknowledgesStartAndEndsCall() = runTest {
         Fixture(backgroundScope).use {
-            it.host.controller.receiveDmCalls(true)
+            it.shadow.grantPermissions(android.Manifest.permission.RECORD_AUDIO)
             runCurrent()
             it.ring().onAnswer()
             runCurrent()
@@ -281,9 +280,28 @@ class TelecomIntegrationTest {
         }
     }
 
+    @Test fun headsetAnswerWithoutMicrophoneLeavesTheNotificationAvailableForAnswering() = runTest {
+        Fixture(backgroundScope).use {
+            it.shadow.denyPermissions(android.Manifest.permission.RECORD_AUDIO)
+            runCurrent()
+            val call = it.ring()
+            call.onAnswer()
+            runCurrent()
+            assertEquals("incoming", it.host.controller.call?.status)
+            assertFalse(it.host.controller.error)
+            assertNull(it.shadow.nextStartedService)
+
+            val answer = it.notifications.activeNotifications.single().notification.actions.single { action ->
+                shadowOf(action.actionIntent).savedIntent.action == "zoo.phone.ANSWER"
+            }
+            assertTrue(it.host.open(shadowOf(answer.actionIntent).savedIntent))
+            runCurrent()
+            assertNotNull(it.shadow.nextStartedService)
+        }
+    }
+
     @Test fun notificationAnswerWithDeniedMicrophoneDoesNotStartService() = runTest {
         Fixture(backgroundScope).use {
-            it.host.controller.receiveDmCalls(true)
             runCurrent()
             it.ring()
             it.microphoneAllowed = false
@@ -303,7 +321,6 @@ class TelecomIntegrationTest {
         Fixture(backgroundScope).use {
             val store = PushBinding(it.context)
             val binding = store.bind("https://zoo.test", "alice")
-            store.setDmCallsEnabled("alice", true)
             val id = "5f3d960a-49bd-4ebf-beae-4090a7e96950"
             val answer = Intent(DM_PUSH_ANSWER_ACTION).putExtra("invite", id)
                 .putExtra("binding", binding).putExtra("expiresAt", System.currentTimeMillis() / 1000L + 30)
@@ -311,10 +328,13 @@ class TelecomIntegrationTest {
             runCurrent()
             assertNull(it.shadow.nextStartedService)
             assertTrue(it.routes.isEmpty())
+            assertEquals(0, it.host.notificationNavigations.value)
 
             it.ring(id)
             runCurrent()
             assertEquals(listOf("/channels/target-dm"), it.routes)
+            // 接続を待ってから移ったものも、通知から移ったものとして知らせる（開いていた PDF を閉じる）。
+            assertEquals(1, it.host.notificationNavigations.value)
             assertNotNull(it.shadow.nextStartedService)
         }
     }
@@ -431,19 +451,11 @@ class TelecomIntegrationTest {
         }
     }
 
-    @Test fun enablingWaitingReevaluatesTheLatestSnapshotOnTheRetainedRingbackSubscription() = runTest {
+    @Test fun automaticWaitingSharesTheInviteSubscriptionWithRingback() = runTest {
         Fixture(backgroundScope, holdDmStream = true).use { f ->
+            val table = assertNotNull(ReflectionHelpers.getField<SyncedTable?>(f.host, "inviteTable"))
             val service = startOutgoingService(f)
             try {
-                f.host.controller.receiveDmCalls(true)
-                runCurrent()
-                val table = assertNotNull(ReflectionHelpers.getField<SyncedTable?>(f.host, "inviteTable"))
-                f.host.controller.receiveDmCalls(false)
-                runCurrent()
-                Snapshot.sendApplyNotifications()
-                runCurrent()
-                assertSame(table, ReflectionHelpers.getField<SyncedTable>(f.host, "inviteTable"))
-
                 val channels = ReflectionHelpers.getField<MutableStateFlow<List<Row>>>(f.session.repo.channels, "serverRows")
                 val invites = ReflectionHelpers.getField<MutableStateFlow<List<Row>?>>(table, "successfulSnapshot")
                 channels.value = listOf(obj("id" to "other-dm", "is_dm" to true))
@@ -452,12 +464,6 @@ class TelecomIntegrationTest {
                     "expires_at" to "2099-01-01T00:00:00Z"))
                 runCurrent()
                 val seen = ReflectionHelpers.getField<Set<String>>(f.host.controller, "seenInvites")
-                assertFalse("pending" in seen)
-
-                f.host.controller.receiveDmCalls(true)
-                runCurrent()
-                Snapshot.sendApplyNotifications()
-                runCurrent()
                 assertSame(table, ReflectionHelpers.getField<SyncedTable>(f.host, "inviteTable"))
                 assertTrue("pending" in seen)
             } finally {
@@ -492,6 +498,18 @@ class TelecomIntegrationTest {
         call.onAnswer(); call.onReject(); call.onDisconnect(); call.onPlayDtmfTone('1')
         assertEquals(4, actions.calls.size)
     }
+    @Test fun phoneWebViewOnlyLoadsPackagedAudioEngineAssets() {
+        val origin = PHONE_ORIGIN
+        assertEquals("index.html", phoneAsset(origin, "$origin/__zoo_phone__/index.html"))
+        assertEquals("engine.js", phoneAsset(origin, "$origin/__zoo_phone__/engine.js"))
+        for (url in listOf(
+            "https://zoo-phone.invalid.example/__zoo_phone__/engine.js",
+            "$origin/api/users/me",
+            "$origin/__zoo_phone__/engine.js?secret=x",
+            "file:///engine.js",
+        )) assertNull(phoneAsset(origin, url))
+    }
+
     @Suppress("DEPRECATION")
     @Test fun nativeSpeakerAndMuteChangesAreForwarded() {
         val actions = Actions(); val call = ZooConnection(actions, "call", false)
@@ -501,13 +519,6 @@ class TelecomIntegrationTest {
         actions.current = "other"
         call.onCallAudioStateChanged(CallAudioState(false, CallAudioState.ROUTE_EARPIECE, CallAudioState.ROUTE_SPEAKER or CallAudioState.ROUTE_EARPIECE))
         assertEquals(1, actions.calls.size)
-    }
-    @Test fun onlyPackagedAssetsAtTheAuthenticatedHttpsOriginCanLoad() {
-        val origin = phoneOrigin("https://zli.chat/")
-        assertEquals("https://zli.chat", origin)
-        assertEquals("engine.js", phoneAsset(origin, "$origin/__zoo_phone__/engine.js"))
-        for (url in listOf("https://zli.chat.evil/__zoo_phone__/engine.js", "$origin/api/users/me", "$origin/__zoo_phone__/%2e%2e/engine.js", "$origin/__zoo_phone__/engine.js?secret=x", "file:///engine.js", "http://zli.chat/__zoo_phone__/engine.js")) assertNull(phoneAsset(origin, url))
-        for (url in listOf("http://zli.chat", "https://user@zli.chat", "https://zli.chat/path", "https://zli.chat?x=y")) assertFails { phoneOrigin(url) }
     }
     @Suppress("DEPRECATION")
     @Test fun routeNotificationsDoNotUndoAppMuteAndNextCallsResetNativeMute() {
@@ -529,6 +540,7 @@ class TelecomIntegrationTest {
         val answer=android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?,"Answer",intent).build()
         val end=android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?,"End",intent).build()
         val builder=android.app.Notification.Builder(context,"calls").setSmallIcon(android.R.drawable.ic_menu_call)
+            .setOnlyAlertOnce(true)
         if (android.os.Build.VERSION.SDK_INT>=31) builder.setStyle(android.app.Notification.CallStyle.forIncomingCall(android.app.Person.Builder().setName("Caller").build(),intent,intent))
         else builder.setActions(answer,end)
         val posted=mutableListOf<android.app.Notification>(); var attempts=0
@@ -539,6 +551,7 @@ class TelecomIntegrationTest {
         }
         assertEquals(if (android.os.Build.VERSION.SDK_INT>=31) 2 else 1,attempts)
         assertEquals(listOf("Answer","End"),posted.single().actions.map {it.title.toString()})
+        assertEquals(0, posted.single().flags and Notification.FLAG_ONLY_ALERT_ONCE)
         assertTrue(posted.single().flags and android.app.Notification.FLAG_INSISTENT != 0)
     }
 

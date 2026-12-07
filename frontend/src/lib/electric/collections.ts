@@ -5,6 +5,7 @@ import {
 } from "@tanstack/db-sqlite-persistence-core";
 import { electricCollectionOptions } from "@tanstack/electric-db-collection";
 
+import { getAuthSessionGeneration } from "../auth";
 import { createConfiguredApiClient } from "../api/client";
 import { resolveConfig, type AppConfig } from "../config";
 import { getCurrentUserStore } from "../currentUser";
@@ -12,7 +13,6 @@ import { OFFLINE_SCHEMA_VERSION } from "../offline/schema";
 import { createShapeFetch, type ShapeFetchSource } from "./headers";
 import { MESSAGE_INDEX_COMPARE_OPTIONS } from "./messageOrder";
 import { buildShapeRequestUrl, resolveShapeUrl, type ShapeQueryOptions } from "./query";
-import { asElectricOptions, asPersistedOptions } from "./rowTypes";
 import { SHAPE_META, coerceElectricRow, type ShapeName } from "./schema";
 import type {
   AttachmentRow,
@@ -51,9 +51,20 @@ export function shapeAuthSource(config: AppConfig): ShapeFetchSource {
       devUserId: config.devUserId,
       apiBaseUrl: config.apiBaseUrl,
       telemetry: config.telemetryEnabled,
+      ...(config.oidc ? { authSessionGeneration: getAuthSessionGeneration() } : {}),
     };
   }
-  return { auth: false, telemetry: config.telemetryEnabled };
+  return {
+    auth: false,
+    telemetry: config.telemetryEnabled,
+    ...(config.oidc
+      ? {
+          authSessionGeneration: getAuthSessionGeneration(),
+          waitForVerification: (signal?: AbortSignal) =>
+            getCurrentUserStore(config).waitForStartupVerification({ signal }),
+        }
+      : {}),
+  };
 }
 
 function shapeOptions(shape: ShapeName, config: AppConfig, options: ShapeQueryOptions = {}) {
@@ -86,7 +97,12 @@ type PersistentRow =
  *
  * `schemaMismatchPolicy` は永続化側の設定（`sync-present-reset`）に任せ、
  * スキーマ変更時は古いキャッシュを捨てて Electric から取り直す。
- * `initialRender` を付けると、ネットワークより先に復元済みの行を描画できる。
+ * `initialRender` は eager と on-demand の両方で使える。on-demand では、要求
+ * (filter / order / limit) ごとの coverage がオンラインで確定したときだけ、
+ * オフラインで SQLite の行から load を settle させる (docs/offline-windowed-messages.md)。
+ * networkTimeoutMs は 0 にする。coverage が有効な要求は保存済み行から即座に settle し、
+ * ネットワーク取得は裏で続く。2 秒待つと保存済み行が見えている間も isLoading が落ちず、
+ * 送信欄と既読境界が遅れるため待たない。
  */
 function withPersistence<
   T extends PersistentRow,
@@ -96,28 +112,19 @@ function withPersistence<
   options: TOptions,
   persistence: PersistedCollectionPersistence | null | undefined,
   getKey: (row: T) => TKey,
-  /** 初回の描画で、ネットワークより先に復元済みの行を出すか。on-demand の同期では使えない。 */
-  networkFirst = true,
 ): TOptions {
   if (!persistence) {
     return options;
   }
-  // 永続化ラッパーは型に schema / utils を足すが、アプリ側の公開型は
-  // 従来の Electric コレクションのまま扱う。境界キャストは rowTypes.ts に集約する。
-  return asElectricOptions<TOptions>(
-    persistedCollectionOptions(
-      asPersistedOptions({
-        ...options,
-        getKey,
-        persistence,
-        schemaVersion: OFFLINE_SCHEMA_VERSION,
-        // `initialRender` は eager の同期でだけ使える (on-demand では、永続化の設定がエラーにする)。
-        ...(networkFirst
-          ? { initialRender: { strategy: "network-first", networkTimeoutMs: 2_000 } }
-          : {}),
-      }),
-    ),
-  );
+  // RC の永続化オプションは Electric のオプションと直接揃う。キャストは汎用ヘルパの
+  // 型引数 TOptions を呼び出し側へ戻すためだけに残し、値は一切触らない。
+  return persistedCollectionOptions({
+    ...options,
+    getKey,
+    persistence,
+    schemaVersion: OFFLINE_SCHEMA_VERSION,
+    initialRender: { strategy: "network-first", networkTimeoutMs: 0 },
+  }) as TOptions;
 }
 
 function channelsCollection(
@@ -334,7 +341,6 @@ function messagesCollection(
       }),
       persistence,
       (row: MessageRow) => row.id,
-      false,
     ),
   );
   collection.createIndex((row) => row.id);
@@ -451,6 +457,7 @@ export function isBrowser(): boolean {
 
 let resolvedConfig: AppConfig | null = null;
 interface CachedBundle {
+  authSessionGeneration: number | null;
   config: AppConfig;
   persistence: PersistedCollectionPersistence | null;
   bundle: CollectionsBundle;
@@ -488,8 +495,13 @@ export function getCollections(
   const resolved = config ?? defaultConfig();
   const persistence = options.persistence ?? null;
   const namespace = options.namespace ?? "default";
+  const authSessionGeneration = resolved.oidc ? getAuthSessionGeneration() : null;
   const cached = bundles.get(namespace);
-  if (cached && cached.config === resolved && cached.persistence === persistence) {
+  if (
+    cached?.config === resolved &&
+    cached.persistence === persistence &&
+    cached.authSessionGeneration === authSessionGeneration
+  ) {
     return cached.bundle;
   }
 
@@ -592,7 +604,7 @@ export function getCollections(
       return collection;
     },
   };
-  bundles.set(namespace, { config: resolved, persistence, bundle });
+  bundles.set(namespace, { authSessionGeneration, config: resolved, persistence, bundle });
   return bundle;
 }
 

@@ -35,14 +35,16 @@ internal fun SettingsPage(
     colors: AndroidColors,
     open: (String) -> Unit,
     toggle: (String, Boolean) -> Unit,
-    title: String = "設定",
+    title: String = androidLabel("settings.navTitle", "設定"),
     onBack: (() -> Unit)? = null,
+    sessionActions: (@Composable () -> Unit)? = null,
 ) {
     PageHeader(title, colors, onBack = onBack)
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(24.dp),
     ) {
+        sessionActions?.invoke()
         for (group in groups) {
             val choices = group.entries.any { it is SettingsEntry.Choice }
             Column(if (choices) Modifier.selectableGroup() else Modifier) {
@@ -79,7 +81,7 @@ internal fun SettingsPage(
                             .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             UiGlyph(UiIcon.Bubble, colors.secondary, AndroidControlSize.inlineIcon)
-                            Text(if (tried) "返信ジェスチャーを認識しました" else "ここを左にスワイプして試す",
+                            Text(if (tried) androidLabel("android.settings.swipeRecognized", "返信ジェスチャーを認識しました") else androidLabel("android.settings.swipeTry", "ここを左にスワイプして試す"),
                                 color = colors.secondary, fontSize = 14.sp)
                         }
                     }

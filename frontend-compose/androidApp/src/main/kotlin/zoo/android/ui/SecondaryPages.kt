@@ -40,6 +40,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -58,11 +59,11 @@ internal fun DraftAttachment(name: String, failed: Boolean, colors: AndroidColor
         preview(Modifier.fillMaxSize())
         if (failed) {
             Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.38f)))
-            UiIconButton(UiIcon.Refresh, "${name}のアップロードを再試行", Color.White, retry,
+            UiIconButton(UiIcon.Refresh, androidLabel("android.attachments.retryUpload", "${name}のアップロードを再試行", "name" to name), Color.White, retry,
                 fill = Color.Black.copy(alpha = 0.76f), iconSize = 22.dp,
                 modifier = Modifier.align(Alignment.Center).offset(x = (-16).dp).size(40.dp))
         }
-        UiIconButton(UiIcon.Close, "${name}を添付から外す", Color.White, remove,
+        UiIconButton(UiIcon.Close, androidLabel("android.attachments.removeNamed", "${name}を添付から外す", "name" to name), Color.White, remove,
             fill = Color.Black.copy(alpha = 0.76f), iconSize = 16.dp,
             modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(26.dp))
     }
@@ -78,7 +79,7 @@ internal fun DirectoryPage(
 ) {
     PageHeader(title, colors, onBack = back)
     Column(Modifier.fillMaxSize().padding(vertical = 16.dp)) {
-        SearchInput(query, search, "検索", colors, Modifier.padding(horizontal = 16.dp))
+        SearchInput(query, search, androidLabel("search.action", "検索"), colors, Modifier.padding(horizontal = 16.dp))
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp)) {
             items(results, key = { it.id }) { item ->
                 LabeledRow(item.title, item.detail, colors, Modifier.clickable(enabled = item.unavailable == null, role = Role.Button) { select(item.id) },
@@ -93,7 +94,7 @@ internal fun DirectoryPage(
         if (encryption != null) {
             Row(Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target).clickable(onClick = onEncryption).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text("エンドツーエンド暗号化", Modifier.weight(1f), color = colors.foreground)
+                Text(androidLabel("e2ee.title", "エンドツーエンド暗号化"), Modifier.weight(1f), color = colors.foreground)
                 androidx.compose.material3.Switch(encryption, onCheckedChange = null)
             }
         }
@@ -111,13 +112,26 @@ internal fun NewPostPage(
 ) {
     val input = screen.input
     var describing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-    PageHeader(if (screen.quoting != null) "引用リノート" else "新しい投稿", colors, onBack = { dispatch(AndroidUiAction.Back) }) {
+    PageHeader(if (screen.quoting != null) androidLabel("android.post.quoteRenote", "引用リノート") else androidLabel("android.post.new", "新しい投稿"), colors, onBack = { dispatch(AndroidUiAction.Back) }) {
         screen.visibility?.let { PostAudienceButton(it, colors, dispatch) }
         screen.federate?.let { enabled ->
             FederationButton(enabled, colors) { dispatch(AndroidUiAction.OpenSetting("toggle-federation")) }
         }
     }
     Column(Modifier.fillMaxSize().imePadding()) {
+        if (screen.visibility != null && screen.visibility != "followers") {
+            PostChannelSelector(screen, colors, dispatch)
+        }
+        if (screen.federationPending) {
+            Text(
+                androidLabel(
+                    "home.federationPending",
+                    "ActivityPubの利用可否を確認できていません。配信をオフにすると投稿できます。",
+                ),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                color = colors.secondary,
+            )
+        }
         var editing by remember { mutableStateOf(TextFieldValue(input.text, input.selection ?: TextRange(input.text.length))) }
         val value = if (editing.text == input.text && (input.selection == null || input.selection == editing.selection)) {
             editing
@@ -133,7 +147,7 @@ internal fun NewPostPage(
             cursorBrush = SolidColor(colors.inputText),
             decorationBox = { field ->
                 Box {
-                    if (input.text.isEmpty()) Text(if (screen.quoting == null) "いま何してる？" else "コメントを追加", color = colors.inputHint)
+                    if (input.text.isEmpty()) Text(if (screen.quoting == null) androidLabel("android.post.placeholder", "いま何してる？") else androidLabel("android.post.quoteComment", "コメントを追加"), color = colors.inputHint)
                     field()
                 }
             },
@@ -144,9 +158,9 @@ internal fun NewPostPage(
                 .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TimelineAvatar(entry.author, entry.avatar, colors, 20.dp)
-                    Text(entry.author, Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.entryAuthor,
-                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    UiIconButton(UiIcon.Close, "引用元を外す", colors.secondary, { dispatch(AndroidUiAction.RemoveQuote) },
+                    DisplayName(entry.author, entry.postHeader?.authorEmojis.orEmpty(), Modifier.weight(1f),
+                        colors.foreground, entryTextSize, AndroidWeights.entryAuthor, maxLines = 1)
+                    UiIconButton(UiIcon.Close, androidLabel("android.post.removeQuote", "引用元を外す"), colors.secondary, { dispatch(AndroidUiAction.RemoveQuote) },
                         iconSize = 16.dp, modifier = Modifier.size(32.dp))
                 }
                 EntryBody(entry.body, colors.foreground, entryTextSize, entry.emoji, maxLines = 3, mentionColors = colors)
@@ -155,8 +169,8 @@ internal fun NewPostPage(
         CharacterCount(input.text, 1000, colors)
         if (screen.showPhotos) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("最近の写真", Modifier.weight(1f), color = colors.secondary, fontSize = 13.sp)
-                TextAction("写真を選択", colors, icon = UiIcon.Photo, style = TextActionStyle.Plain) {
+                Text(androidLabel("attachments.recentPhotos", "最近の写真"), Modifier.weight(1f), color = colors.secondary, fontSize = 13.sp)
+                TextAction(androidLabel("android.post.selectPhotos", "写真を選択"), colors, icon = UiIcon.Photo, style = TextActionStyle.Plain) {
                     dispatch(AndroidUiAction.SystemPhotos)
                 }
             }
@@ -182,10 +196,11 @@ internal fun NewPostPage(
                         photo(item, modifier)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        UiIconButton(UiIcon.Create, "${item.label}の説明を編集", colors.secondary,
+                        UiIconButton(UiIcon.Create, androidLabel("android.attachments.editDescription", "${item.label}の説明を編集", "name" to item.label), colors.secondary,
                             { describing = item.id }, iconSize = 18.dp, modifier = Modifier.size(44.dp, 36.dp))
                         UiIconButton(if (item.sensitive) UiIcon.EyeOff else UiIcon.Eye,
-                            item.label + if (item.sensitive) "のセンシティブ指定を解除" else "をセンシティブに指定",
+                            if (item.sensitive) androidLabel("android.attachments.unmarkSensitive", "${item.label}のセンシティブ指定を解除", "name" to item.label)
+                            else androidLabel("android.attachments.markSensitive", "${item.label}をセンシティブに指定", "name" to item.label),
                             colors.secondary, { dispatch(AndroidUiAction.SetPhotoSensitive(item.id, !item.sensitive)) },
                             iconSize = 18.dp, modifier = Modifier.size(44.dp, 36.dp))
                     }
@@ -196,11 +211,11 @@ internal fun NewPostPage(
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
-                    LabeledField("画像の説明 · ${item.label}", item.description, colors, singleLine = false) { text ->
+                    LabeledField(androidLabel("android.attachments.descriptionOf", "画像の説明 · ${item.label}", "name" to item.label), item.description, colors, singleLine = false) { text ->
                         if (text.codePointCount(0, text.length) <= 1000) dispatch(AndroidUiAction.DescribePhoto(item.id, text))
                     }
                 }
-                TextAction("完了", colors, style = TextActionStyle.Plain) { describing = null }
+                TextAction(androidLabel("android.common.done", "完了"), colors, style = TextActionStyle.Plain) { describing = null }
             }
         }
         Row(
@@ -208,33 +223,11 @@ internal fun NewPostPage(
                 .padding(AndroidControlSize.postActionInset),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            UiIconButton(UiIcon.Attach, "写真", colors.inputText, { dispatch(AndroidUiAction.UseInputTool(InputTool.Attach)) })
-            UiIconButton(UiIcon.Emoji, "絵文字", colors.inputText, { dispatch(AndroidUiAction.UseInputTool(InputTool.Emoji)) })
+            UiIconButton(UiIcon.Attach, androidLabel("android.post.photo", "写真"), colors.inputText, { dispatch(AndroidUiAction.UseInputTool(InputTool.Attach)) })
+            UiIconButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors.inputText, { dispatch(AndroidUiAction.UseInputTool(InputTool.Emoji)) })
             Spacer(Modifier.weight(1f))
             val enabled = input.canSend && input.text.codePointCount(0, input.text.length) <= 1000 && (input.text.isNotBlank() || screen.attached.isNotEmpty())
-            TextAction("投稿", colors, enabled, icon = UiIcon.Send) { dispatch(AndroidUiAction.UseInputTool(InputTool.Send)) }
-        }
-    }
-}
-
-/** Paint immediately; show the current operation only when restoration outlasts a short startup. */
-@Composable
-internal fun RestorationPage(dark: Boolean, stage: String, cancel: (() -> Unit)?) {
-    var showProgress by androidx.compose.runtime.remember { mutableStateOf(false) }
-    androidx.compose.runtime.LaunchedEffect(Unit) {
-        kotlinx.coroutines.delay(400)
-        showProgress = true
-    }
-    AndroidShell(null, dark, {}, tintedHeader = false) { colors ->
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ZooBadge(colors, Modifier.size(72.dp))
-                if (showProgress) {
-                    Text(stage, color = colors.secondary, fontSize = 14.sp)
-                    if (cancel != null) TextAction("キャンセル", colors, style = TextActionStyle.Plain, click = cancel)
-                }
-            }
+            TextAction(androidLabel("home.post", "投稿"), colors, enabled, icon = UiIcon.Send) { dispatch(AndroidUiAction.UseInputTool(InputTool.Send)) }
         }
     }
 }
@@ -245,14 +238,21 @@ internal fun BrandPage(
     detailWeight: FontWeight = AndroidWeights.body,
     compact: Boolean = false,
     badge: @Composable () -> Unit = { ZooBadge(colors, Modifier.size(88.dp)) },
+    headerAction: (@Composable () -> Unit)? = null,
+    scrollHeight: Dp? = null,
     actions: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(colors.headerLight, colors.background), endY = 680f))
-            .then(if (compact) Modifier.verticalScroll(rememberScrollState()).padding(8.dp) else Modifier.padding(24.dp)),
+            .then(when {
+                compact -> Modifier.verticalScroll(rememberScrollState()).padding(8.dp)
+                scrollHeight != null -> Modifier.verticalScroll(rememberScrollState()).heightIn(min = scrollHeight).padding(24.dp)
+                else -> Modifier.padding(24.dp)
+            }),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (headerAction != null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { headerAction() }
         if (!compact) {
             Spacer(Modifier.weight(2f))
             badge()
@@ -273,17 +273,33 @@ internal fun ChannelEditorPage(
 ) {
     PageHeader(screen.title, colors, onBack = { dispatch(AndroidUiAction.Back) })
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        LabeledField("チャンネル名", screen.name, colors, singleLine = true) {
-            dispatch(AndroidUiAction.ChannelNameChanged(it))
-        }
-        LabeledField("説明", screen.description, colors, singleLine = false) {
-            dispatch(AndroidUiAction.ChannelDescriptionChanged(it))
+        screen.description2?.let { Text(it, color = colors.secondary, fontSize = 14.sp) }
+        if (screen.offline) {
+            Text(androidLabel("offline.bannerTitle", "オフラインです"), Modifier.testTag("editor-offline"), color = colors.secondary, fontSize = 14.sp)
+        } else if (screen.loading) {
+            androidx.compose.material3.CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally), color = colors.accent)
+        } else if (screen.loadFailed) {
+            Row(Modifier.fillMaxWidth().testTag("editor-load-failed"), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(androidLabel("activitypubSettings.loadError", "プロフィールを読み込めませんでした"), Modifier.weight(1f), color = colors.secondary, fontSize = 14.sp)
+                TextAction(androidLabel("offline.retry", "再試行"), colors, icon = UiIcon.Refresh) {
+                    dispatch(AndroidUiAction.RetryPublicProfile)
+                }
+            }
+        } else {
+            LabeledField(screen.nameLabel ?: androidLabel("android.channelEditor.name", "チャンネル名"), screen.name, colors, singleLine = true, hint = screen.nameHint) {
+                dispatch(AndroidUiAction.ChannelNameChanged(it))
+            }
+            LabeledField(screen.descriptionLabel ?: androidLabel("android.channelEditor.description", "説明"), screen.description, colors, singleLine = false) {
+                dispatch(AndroidUiAction.ChannelDescriptionChanged(it))
+            }
         }
         screen.saveError?.let { Text(it, color = colors.unread, fontSize = 14.sp) }
+        screen.notice?.let { Text(it, Modifier.testTag("editor-notice"), color = colors.secondary, fontSize = 13.sp) }
         val options = listOf(
-            Triple("channel-private", "非公開", screen.privateChannel),
-            Triple("channel-encrypted", "エンドツーエンド暗号化", screen.encrypted),
-            Triple("channel-sensitive", "センシティブな内容を含む", screen.sensitive),
+            Triple("channel-private", androidLabel("slackImport.private", "非公開"), screen.privateChannel),
+            Triple("channel-encrypted", androidLabel("e2ee.title", "エンドツーエンド暗号化"), screen.encrypted),
+            Triple("channel-sensitive", androidLabel("android.channelEditor.sensitive", "センシティブな内容を含む"), screen.sensitive),
         )
         options.forEach { (id, label, selection) ->
             if (selection != null) Row(
@@ -294,15 +310,53 @@ internal fun ChannelEditorPage(
                 Text(label, Modifier.weight(1f), color = colors.foreground)
                 androidx.compose.material3.Switch(selection, onCheckedChange = null)
             }
-            if (id == "channel-encrypted" && screen.privateChannel != null && screen.submitLabel == "作成") {
-                Text(if (selection == true) "公開に切り替えると暗号化は解除されます。" else "暗号化を利用するにはチャンネルを非公開にします。",
+            if (id == "channel-encrypted" && screen.privateChannel != null && screen.creating) {
+                Text(if (selection == true) androidLabel("android.channelEditor.publicRemovesEncryption", "公開に切り替えると暗号化は解除されます。") else androidLabel("android.channelEditor.encryptionNeedsPrivate", "暗号化を利用するにはチャンネルを非公開にします。"),
                     color = colors.secondary, fontSize = 13.sp)
             }
         }
         Spacer(Modifier.weight(1f))
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
             TextAction(screen.submitLabel, colors, screen.canSubmit,
-                icon = if (screen.submitLabel == "保存") UiIcon.Save else UiIcon.Add) { dispatch(AndroidUiAction.SubmitChannel) }
+                icon = if (screen.creating) UiIcon.Add else UiIcon.Save) { dispatch(AndroidUiAction.SubmitChannel) }
+        }
+    }
+}
+
+@Composable
+private fun PostChannelSelector(
+    screen: AndroidScreen.NewPost, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val label = androidLabel("home.channel", "連携先チャンネル")
+    val none = androidLabel("home.noChannel", "紐づけなし")
+    val selected = screen.channels.firstOrNull { it.id == screen.channelId }
+    val value = when {
+        selected != null -> selected.title
+        screen.channelPending -> androidLabel("home.loading", "読み込み中")
+        else -> none
+    }
+    Box(Modifier.padding(horizontal = 16.dp)) {
+        TextAction(
+            value,
+            colors,
+            style = TextActionStyle.Plain,
+            modifier = Modifier.semantics { contentDescription = "$label：$value" },
+            icon = UiIcon.Channels,
+        ) { expanded = true }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
+            Column(Modifier.selectableGroup()) {
+                MenuOption(none, colors, chosen = selected == null && !screen.channelPending) {
+                    expanded = false
+                    dispatch(AndroidUiAction.SelectPostChannel(null))
+                }
+                for (channel in screen.channels) {
+                    MenuOption("#${channel.title}", colors, chosen = channel.id == selected?.id) {
+                        expanded = false
+                        dispatch(AndroidUiAction.SelectPostChannel(channel.id))
+                    }
+                }
+            }
         }
     }
 }
@@ -328,10 +382,11 @@ private fun PostAudienceButton(visibility: String, colors: AndroidColors, dispat
 
 @Composable
 private fun FederationButton(enabled: Boolean, colors: AndroidColors, onToggle: () -> Unit) {
+    val federateLabel = androidLabel("android.post.federate", "ActivityPub で配信")
     Box(
         Modifier.size(AndroidControlSize.target).clip(CircleShape)
             .toggleable(value = enabled, role = Role.Switch, onValueChange = { onToggle() })
-            .semantics { contentDescription = "ActivityPub で配信" },
+            .semantics { contentDescription = federateLabel },
         contentAlignment = Alignment.Center,
     ) {
         // ActivityPub mark by mray, CC0. https://activitypub.rocks/images/ActivityPub-logo.svg
@@ -351,9 +406,31 @@ private fun FederationButton(enabled: Boolean, colors: AndroidColors, onToggle: 
 }
 
 @Composable
-internal fun AttachmentExportDialog(name: String, size: String?, cancel: () -> Unit, export: (Boolean) -> Unit) {
-    androidx.compose.material3.AlertDialog(onDismissRequest = cancel, title = { Text(name) },
-        text = { if (size != null) Text(size) },
-        confirmButton = { DialogAction("保存", UiIcon.Save) { export(false) } },
-        dismissButton = { DialogAction("共有", UiIcon.Share) { export(true) } })
+internal fun AttachmentDownloadDialog(
+    name: String, size: String?, colors: AndroidColors, cancel: () -> Unit, download: () -> Unit,
+) {
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = cancel,
+        shape = RoundedCornerShape(12.dp),
+        containerColor = colors.background,
+        titleContentColor = colors.foreground,
+        textContentColor = colors.secondary,
+        title = {
+            Text(androidLabel("attachments.downloadShort", "ダウンロード"), fontWeight = AndroidWeights.emphasis)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(name, color = colors.foreground, fontSize = entryTextSize)
+                size?.let { Text(it, color = colors.secondary) }
+            }
+        },
+        confirmButton = {
+            TextAction(androidLabel("attachments.downloadShort", "ダウンロード"), colors,
+                icon = UiIcon.Download, click = download)
+        },
+        dismissButton = {
+            TextAction(androidLabel("common.cancel", "キャンセル"), colors,
+                style = TextActionStyle.Plain, click = cancel)
+        },
+    )
 }

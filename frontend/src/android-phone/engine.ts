@@ -9,27 +9,42 @@ declare global {
 }
 let token = "";
 let media: AudioCallMedia | null = null;
-// SFU モード（docs/calls-sfu.md）。切り替えたら、mesh の media にはイベントを渡さない。
+// SFU 移行中も、既存メッシュのネゴシエーションは完了させる。
 let sfu: AndroidSfuCall | null = null;
 let sfuMode = false;
 let session = "";
+let peerUserId: string | undefined;
+let keepRoomOpen = false;
+let latestSfuTracks: Record<string, unknown> | undefined;
+const localSfuReady = new Set<string>();
+const remoteSfuReady = new Set<string>();
+const SFU_AUDIO_READY = "sfu_audio_ready";
 const participants = new Map<string, { session_id: string }>();
 let audioLevelTimer: ReturnType<typeof setTimeout> | undefined;
 const emit = (event: string, payload?: unknown) =>
   window.ZooNativePhone.postMessage(JSON.stringify({ token, event, payload }));
-function watchRemoteAudio(current: AudioCallMedia | AndroidSfuCall, userId?: string) {
+function watchRemoteAudio(current: AudioCallMedia, userId?: string) {
   let previous = 0;
   async function sample() {
-    const level =
-      current instanceof AudioCallMedia
-        ? Math.round((await current.remoteAudioLevel(userId)) * 100) / 100
-        : Math.round((await current.remoteAudioLevel()) * 100) / 100;
-    if (media !== current && sfu !== current) return;
+    const levels = await Promise.all([
+      current.remoteAudioLevel(userId),
+      sfu?.remoteAudioLevel() ?? 0,
+    ]);
+    if (media !== current) return;
+    const level = Math.round(Math.max(...levels) * 100) / 100;
     if (level !== previous) emit("remote_audio_level", { level });
     previous = level;
     audioLevelTimer = setTimeout(() => void sample(), 100);
   }
   audioLevelTimer = setTimeout(() => void sample(), 100);
+}
+function emitMedia(event: string, payload?: unknown) {
+  emit(event, payload);
+  if (event === "connected" && media && audioLevelTimer === undefined)
+    watchRemoteAudio(media, peerUserId);
+}
+function finishMeshHandoff(id: string) {
+  if (localSfuReady.has(id) && remoteSfuReady.has(id)) media?.retirePeer(id);
 }
 function trackParticipants(event: string, data: Record<string, unknown>) {
   if (event === "room_state" && Array.isArray(data.participants)) {
@@ -43,12 +58,14 @@ function trackParticipants(event: string, data: Record<string, unknown>) {
       participants.set(p.session_id, { session_id: p.session_id });
   } else if (event === "participant_left" && typeof data.session_id === "string") {
     participants.delete(data.session_id);
+    localSfuReady.delete(data.session_id);
+    remoteSfuReady.delete(data.session_id);
   }
 }
 async function switchToSfu() {
   if (sfuMode) return;
   sfuMode = true;
-  // mesh のマイクを複製して使い、SFU につながったら mesh を閉じる。
+  // 参加者ごとに SFU の再生を開始し、双方の準備ができるまでメッシュを維持する。
   const source = media?.micTrack();
   const mic = source?.clone();
   if (!source || !mic) {
@@ -57,8 +74,28 @@ async function switchToSfu() {
   }
   // 複製にもミュートの状態を引き継ぐ。
   mic.enabled = source.enabled;
-  const next = new AndroidSfuCall(session, mic, emit, [...participants.values()]);
+  const next = new AndroidSfuCall(
+    session,
+    mic,
+    emitMedia,
+    [...participants.values()],
+    keepRoomOpen,
+    (id) => {
+      emit("peer_state", { session_id: id, state: "connected" });
+      if (localSfuReady.has(id) || !media?.setPeerPlayback(id, false)) return;
+      localSfuReady.add(id);
+      emit("signal", { target_session_id: id, signal: { type: SFU_AUDIO_READY } });
+      finishMeshHandoff(id);
+    },
+    (id) => {
+      if (localSfuReady.delete(id)) media?.setPeerPlayback(id, true);
+      // Closing the SFU during teardown must not emit events for a finished call.
+      if (sfu === next) emit("peer_state", { session_id: id, state: "disconnected" });
+    },
+    () => remoteSfuReady.clear(),
+  );
   sfu = next;
+  if (latestSfuTracks) next.event("sfu_tracks", latestSfuTracks);
   try {
     await next.start();
   } catch {
@@ -66,21 +103,40 @@ async function switchToSfu() {
     if (sfu === next) emit("failed");
     return;
   }
-  if (sfu !== next) return;
-  if (audioLevelTimer !== undefined) clearTimeout(audioLevelTimer);
-  media?.close();
-  media = null;
-  watchRemoteAudio(next);
 }
 async function dispatch(event: string, data: Record<string, unknown>) {
   trackParticipants(event, data);
+  if (event === "sfu_tracks" && Number(data.version) > Number(latestSfuTracks?.version ?? -1))
+    latestSfuTracks = data;
   if ((event === "room_state" || event === "mode_changed") && data.mode === "sfu") {
     // 接続の成立まで待つので、ここでは待たない（Kotlin の rtc.event の時間制限と、後続のイベントを止めないため）。
-    void switchToSfu();
+    if (sfu) sfu.event(event, data);
+    else void switchToSfu();
     return;
   }
-  if (sfuMode) sfu?.event(event, data);
-  else if (media) await media.event(event, data);
+  if (
+    event === "signal" &&
+    (data.signal as { type?: string } | undefined)?.type === SFU_AUDIO_READY
+  ) {
+    const id = data.from_session_id;
+    if (typeof id === "string" && id !== session && participants.has(id)) {
+      remoteSfuReady.add(id);
+      finishMeshHandoff(id);
+    }
+    return;
+  }
+  if (!sfuMode) {
+    await media?.event(event, data);
+    return;
+  }
+  sfu?.event(event, data);
+  if (event === "participant_left") await media?.event(event, data);
+  if (event === "signal") {
+    const id = data.from_session_id;
+    const type = (data.signal as { type?: unknown } | undefined)?.type;
+    if (typeof id === "string" && (type === "answer" || type === "candidate"))
+      await media?.signalExistingPeer(id, data);
+  }
 }
 window.ZooPhone = {
   execute(id, nextToken, method, payload) {
@@ -90,25 +146,38 @@ window.ZooPhone = {
       const value = payload as Record<string, unknown>;
       if (method === "rtc.start") {
         if (audioLevelTimer !== undefined) clearTimeout(audioLevelTimer);
+        audioLevelTimer = undefined;
         media?.close();
-        sfu?.close();
+        const previousSfu = sfu;
         sfu = null;
+        previousSfu?.close();
         sfuMode = false;
+        latestSfuTracks = undefined;
         participants.clear();
+        localSfuReady.clear();
+        remoteSfuReady.clear();
+        keepRoomOpen = value.keep_room_open === true;
         session = value.session_id as string;
+        peerUserId = typeof value.peer_user_id === "string" ? value.peer_user_id : undefined;
         const next = new AudioCallMedia(
           value.session_id as string,
           value.ice_servers as RTCIceServer[],
           (event, payload) => {
-            emit(event, payload);
-            if (event === "connected" && media === next)
-              watchRemoteAudio(
-                next,
-                typeof value.peer_user_id === "string" ? value.peer_user_id : undefined,
-              );
+            if (media !== next) return;
+            if (!sfuMode) emitMedia(event, payload);
+            else if (event === "signal")
+              emit("signal", { ...(payload as Record<string, unknown>), advisory: true });
           },
           undefined,
           value.relay === true,
+          undefined,
+          {
+            keepRoomOpen,
+            onPeerState: (id, state) => {
+              if (media === next && !localSfuReady.has(id))
+                emit("peer_state", { session_id: id, state });
+            },
+          },
         );
         media = next;
         await next.start();
@@ -123,10 +192,12 @@ window.ZooPhone = {
         sfu?.mute(value.muted === true);
       } else if (method === "close") {
         if (audioLevelTimer !== undefined) clearTimeout(audioLevelTimer);
+        audioLevelTimer = undefined;
         media?.close();
         media = null;
-        sfu?.close();
+        const previousSfu = sfu;
         sfu = null;
+        previousSfu?.close();
       } else throw new Error("Unknown phone command");
       emit("result", { id, ok: true });
     })().catch(() => emit("result", { id, ok: false }));

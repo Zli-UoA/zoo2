@@ -7,10 +7,10 @@ import { apiPath, isUuid } from "../lib/api/path";
 /** Only a visible authenticated client renews the short presence lease. */
 export function usePresence() {
   const { config } = useCollections();
-  const { currentUserId } = useCurrentUser();
+  const { currentUserId, isRestored } = useCurrentUser();
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
   useEffect(() => {
-    if (!currentUserId) return;
+    if (!currentUserId || isRestored) return;
     const controller = new AbortController();
     const heartbeat = () => {
       if (document.visibilityState === "visible")
@@ -30,15 +30,15 @@ export function usePresence() {
       clearInterval(timer);
       document.removeEventListener("visibilitychange", heartbeat);
     };
-  }, [client, currentUserId]);
+  }, [client, currentUserId, isRestored]);
 }
 
 export function useConversationView(channelId: string | null) {
   const { config } = useCollections();
-  const { currentUserId } = useCurrentUser();
+  const { currentUserId, isRestored } = useCurrentUser();
   const client = useMemo(() => createConfiguredApiClient(config), [config]);
   useEffect(() => {
-    if (!isUuid(channelId) || !currentUserId) return;
+    if (!isUuid(channelId) || !currentUserId || isRestored) return;
     void client
       .request(apiPath`/api/channels/${channelId}/view`, { method: "POST", body: { open: true } })
       .catch(() => {});
@@ -51,5 +51,5 @@ export function useConversationView(channelId: string | null) {
         })
         .catch(() => {});
     };
-  }, [channelId, client, currentUserId]);
+  }, [channelId, client, currentUserId, isRestored]);
 }

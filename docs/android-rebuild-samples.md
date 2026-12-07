@@ -10,6 +10,7 @@
 | チャンネルの画像・動画 | [ライト](images/android-design/rebuild/channel-media-light.png) | [ダーク](images/android-design/rebuild/channel-media-dark.png) |
 | APub の MFM・絵文字・リンクカード | [ライト](images/android-design/rebuild/home-rich-light.png) | [ダーク](images/android-design/rebuild/home-rich-dark.png) |
 | チャンネルの連携カード | [ライト](images/android-design/rebuild/channel-rich-light.png) | [ダーク](images/android-design/rebuild/channel-rich-dark.png) |
+| Webhook・Slack のカード | [ライト](images/android-design/rebuild/webhook-slack-cards-light.png) | [ダーク](images/android-design/rebuild/webhook-slack-cards-dark.png) |
 | チャンネル一覧 | [ライト](images/android-design/rebuild/channels-light.png) | [ダーク](images/android-design/rebuild/channels-dark.png) |
 | 通知 | [ライト](images/android-design/rebuild/notifications-light.png) | [ダーク](images/android-design/rebuild/notifications-dark.png) |
 | Bubble | [ライト](images/android-design/rebuild/bubble-light.png) | [ダーク](images/android-design/rebuild/bubble-dark.png) |
@@ -23,10 +24,13 @@
 | 投稿詳細 | [ライト](images/android-design/rebuild/post-light.png) | [ダーク](images/android-design/rebuild/post-dark.png) |
 | 新しい投稿・ActivityPub配信オン | [ライト](images/android-design/rebuild/post-compose-light.png) | [ダーク](images/android-design/rebuild/post-compose-dark.png) |
 | 新しい投稿・ActivityPub配信オフ | [ライト](images/android-design/rebuild/post-compose-federation-off-light.png) | [ダーク](images/android-design/rebuild/post-compose-federation-off-dark.png) |
+| 新しい投稿・同期先チャンネル選択済み | [ライト](images/android-design/rebuild/post-compose-channel-light.png) | [ダーク](images/android-design/rebuild/post-compose-channel-dark.png) |
+| 同期先チャンネルのメニュー | [ライト](images/android-design/rebuild/post-compose-channel-menu-light.png) | [ダーク](images/android-design/rebuild/post-compose-channel-menu-dark.png) |
 | 投稿の絵文字ピッカー・標準 | [ライト](images/android-design/rebuild/emoji-picker-light.png) | [ダーク](images/android-design/rebuild/emoji-picker-dark.png) |
 | 絵文字ピッカー・カスタム | [ライト](images/android-design/rebuild/emoji-picker-custom-light.png) | [ダーク](images/android-design/rebuild/emoji-picker-custom-dark.png) |
 | 絵文字ピッカー・Emoji Kitchen | [ライト](images/android-design/rebuild/emoji-picker-kitchen-light.png) | [ダーク](images/android-design/rebuild/emoji-picker-kitchen-dark.png) |
 | プロフィール | [ライト](images/android-design/rebuild/profile-light.png) | [ダーク](images/android-design/rebuild/profile-dark.png) |
+| プロフィールの過去投稿を再試行 | [ライト](images/android-design/rebuild/profile-history-retry-light.png) | [ダーク](images/android-design/rebuild/profile-history-retry-dark.png) |
 | チャンネル検索 | [ライト](images/android-design/rebuild/directory-light.png) | [ダーク](images/android-design/rebuild/directory-dark.png) |
 | チャンネル作成 | [ライト](images/android-design/rebuild/channel-edit-light.png) | [ダーク](images/android-design/rebuild/channel-edit-dark.png) |
 | チャンネル設定 | [ライト](images/android-design/rebuild/channel-settings-light.png) | [ダーク](images/android-design/rebuild/channel-settings-dark.png) |
@@ -53,6 +57,9 @@
 | 全文検索・エラー | [ライト](images/android-design/rebuild/search-error-light.png) | [ダーク](images/android-design/rebuild/search-error-dark.png) |
 | 外部記事のプレビュー | [ライト](images/android-design/rebuild/article-preview-light.png) | [ダーク](images/android-design/rebuild/article-preview-dark.png) |
 | チャンネル内の投稿リンク | [ライト](images/android-design/rebuild/channel-link-light.png) | [ダーク](images/android-design/rebuild/channel-link-dark.png) |
+| チャンネルの連携カード・添付・メンション | [ライト](images/android-design/rebuild/channel-cards-attachments-mention-light.png) | [ダーク](images/android-design/rebuild/channel-cards-attachments-mention-dark.png) |
+| チャンネルのリアクションなし | [ライト](images/android-design/rebuild/channel-without-reactions-light.png) | [ダーク](images/android-design/rebuild/channel-without-reactions-dark.png) |
+| ファイルのダウンロード確認 | [ライト](images/android-design/rebuild/attachment-download-light.png) | [ダーク](images/android-design/rebuild/attachment-download-dark.png) |
 | チャンネル設定の保存エラー | [ライト](images/android-design/rebuild/channel-save-error-light.png) | [ダーク](images/android-design/rebuild/channel-save-error-dark.png) |
 | チャンネル添付の再試行 | [ライト](images/android-design/rebuild/chat-attachment-retry-light.png) | [ダーク](images/android-design/rebuild/chat-attachment-retry-dark.png) |
 | 投稿の文字数上限 | [ライト](images/android-design/rebuild/composer-limit-light.png) | [ダーク](images/android-design/rebuild/composer-limit-dark.png) |
@@ -70,6 +77,7 @@
 | ホームのリアクション・選択済み | [ライト](images/android-design/rebuild/reaction-home-light-after.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-after.png) |
 | ホームのリアクション・既存 | [ライト](images/android-design/rebuild/reaction-home-light-before.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-before.png) |
 | ホームのリアクション・追加前 | [ライト](images/android-design/rebuild/reaction-home-light-empty.png) | [ダーク](images/android-design/rebuild/reaction-home-dark-empty.png) |
+| セッション復元中のホーム | [ライト](images/android-design/rebuild/startup-home-light.png) | [ダーク](images/android-design/rebuild/startup-home-dark.png) |
 | オフラインのリアクション | [ライト](images/android-design/rebuild/reaction-offline-light.png) | [ダーク](images/android-design/rebuild/reaction-offline-dark.png) |
 | リノート処理中 | [ライト](images/android-design/rebuild/repost-pending-light.png) | [ダーク](images/android-design/rebuild/repost-pending-dark.png) |
 | 検索条件の選択 | [ライト](images/android-design/rebuild/search-filter-sheet-light.png) | [ダーク](images/android-design/rebuild/search-filter-sheet-dark.png) |
@@ -82,7 +90,9 @@
 | 共有された投稿へのリンク | [ライト](images/android-design/rebuild/shared-post-link-light.png) | [ダーク](images/android-design/rebuild/shared-post-link-dark.png) |
 | チャンネルの入力中表示 | [ライト](images/android-design/rebuild/typing-channel-light.png) | [ダーク](images/android-design/rebuild/typing-channel-dark.png) |
 
-[添付の保存と共有](images/android-design/rebuild/attachment-save-share.png) · [絵文字の完全一致検索](images/android-design/rebuild/emoji-picker-search-exact-first.png) · [会話を開けない場合・拡大文字](images/android-design/rebuild/opening-conversation-error-large.png) · [オフラインでの投稿・拡大文字](images/android-design/rebuild/post-offline-large.png)
+他のアプリから共有したときは、ログイン復元中も同じ共有先シートで保存済みのチャンネルとDMを選べる。復元したアカウントと共有先を確認できたら、共有内容を下書きに入れる。
+
+[絵文字の完全一致検索](images/android-design/rebuild/emoji-picker-search-exact-first.png) · [会話を開けない場合・拡大文字](images/android-design/rebuild/opening-conversation-error-large.png) · [オフラインでの投稿・拡大文字](images/android-design/rebuild/post-offline-large.png)
 
 [公開範囲のメニュー](images/android-design/rebuild/post-audience-menu.png) · [検索対象のメニュー](images/android-design/rebuild/search-type-menu.png)
 

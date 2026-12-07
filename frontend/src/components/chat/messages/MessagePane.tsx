@@ -231,9 +231,14 @@ export function MessagePane({
   const channelsQuery = useActiveChannels();
   const myMemberships = useMyChannelMemberships();
   const commandSuggestions = useChannelCommands(channelId, currentUserId);
-  const { isOnline } = useOfflineStatus();
-  const typing = useTyping(channelId, null, !readOnly && isMember && !!currentUserId);
-  const { error, errorCause, setError, run, isPending: isWritePending } = useWriteRunner();
+  const { isOnline, sessionSync, persistenceStatus } = useOfflineStatus();
+  const canWrite = isOnline && !sessionSync;
+  const syncStatus =
+    sessionSync && isOnline
+      ? t(sessionSync === "error" ? "offline.syncError" : "offline.syncing")
+      : undefined;
+  const typing = useTyping(channelId, null, !readOnly && canWrite && isMember && !!currentUserId);
+  const { error, errorCause, setError, run, isPending: isWritePending } = useWriteRunner(channelId);
 
   const { threadRootId, openThread, closeThread } = useShell();
   const threadQuery = useThreadFeed(channelId, threadRootId);
@@ -241,7 +246,7 @@ export function MessagePane({
   const threadTyping = useTyping(
     channelId,
     threadRootId,
-    !readOnly && isMember && !!currentUserId && !!threadRootId,
+    !readOnly && canWrite && isMember && !!currentUserId && !!threadRootId,
   );
   const [legacyThreadTarget, setLegacyThreadTarget] = useState<{ root: string; target: string }>();
   const threadMembership = useThreadMembership(currentUserId, threadRootId);
@@ -490,7 +495,12 @@ export function MessagePane({
   // 論理削除なら、返信が残っていることを利用者に伝えてから閉じる。親は、メイン一覧の範囲とは関係なく、
   // ID で取る。取得が終わるまでは判断しない。
   useEffect(() => {
-    if (!threadRootId || threadRootQuery.isLoading || threadRootQuery.isError) {
+    if (
+      !threadRootId ||
+      threadRootQuery.isLoading ||
+      threadRootQuery.isLoadingError ||
+      threadRootQuery.isCrashed
+    ) {
       return;
     }
     if (threadRootRow && !threadRootRow.deleted_at) return;
@@ -505,7 +515,8 @@ export function MessagePane({
     threadRootId,
     threadRootRow,
     threadRootQuery.isLoading,
-    threadRootQuery.isError,
+    threadRootQuery.isLoadingError,
+    threadRootQuery.isCrashed,
     deletedRootForTarget,
     resolvedTargetId,
     targetQuery.isLoading,
@@ -772,101 +783,104 @@ export function MessagePane({
     setEditingText("");
   }, []);
 
-  const handleSaveEdit = useCallback(async () => {
-    const id = editingId;
-    const content = editingText.trim();
-    if (!id || isArchivedMessage(id) || isUnderDeletedRoot(id) || sendBlocked) {
-      return;
-    }
-    const row =
-      messagesCollection.get(id) ??
-      feed.find((item) => item.id === id) ??
-      (threadRoot?.id === id ? threadRoot : undefined) ??
-      threadReplies.find((item) => item.id === id);
-    const rowAttachments = row?.display_data?.attachments ?? attachmentsByMessage.get(id) ?? [];
-    const allowEmpty =
-      !cryptoDeps && (rowAttachments.length > 0 || (row?.forwarded_message_ids?.length ?? 0) > 0);
-    if (!content && !allowEmpty) {
-      return;
-    }
-    if (cryptoDeps) {
-      const targetRow = messagesCollection.get(id);
-      const decrypted = decryptions.get(id);
-      if (!targetRow || decrypted?.status !== "decrypted" || savingEdit.current) return;
-      // 送れるまで編集中の本文を残す（失敗したら、そのまま直して保存し直せる）。
-      savingEdit.current = true;
-      try {
-        await editEncryptedMessage(cryptoDeps, {
-          channelId,
-          shapeEpoch: membershipEpoch,
-          messageId: id,
-          parentId: targetRow.parent_id,
-          revision: editingRevision + 1,
-          body: content,
-          kind: decrypted.kind,
-          mentions: encryptedMentions(content, usersQuery.data ?? []),
-          // 編集では添付を変えられないので、元の版の添付をそのまま入れる（#364）。
-          attachments: decrypted.attachments,
-        });
-        // 保存中に別のメッセージの編集を始めた、または本文を書き足したら、編集欄を閉じない。
-        if (editingIdRef.current === id && editingTextRef.current.trim() === content) {
-          setEditingId(null);
-          setEditingText("");
-        } else if (editingIdRef.current === id) {
-          // 書き足した本文を保存し直すときは、今送った版の次の版で送る。
-          setEditingRevision(editingRevision + 1);
-        }
-      } catch (cause) {
-        // 応答をなくして保存し直したときは、今の版が自分の送った本文なら済んだものとして扱う。
-        const shown = decryptionsRef.current.get(id);
-        if (editAlreadyApplied(cause, shown, content)) {
+  const handleSaveEdit = useCallback(
+    async (overrideText?: string) => {
+      const id = editingId;
+      const content = (overrideText ?? editingText).trim();
+      if (!id || isArchivedMessage(id) || isUnderDeletedRoot(id) || sendBlocked) {
+        return;
+      }
+      const row =
+        messagesCollection.get(id) ??
+        feed.find((item) => item.id === id) ??
+        (threadRoot?.id === id ? threadRoot : undefined) ??
+        threadReplies.find((item) => item.id === id);
+      const rowAttachments = row?.display_data?.attachments ?? attachmentsByMessage.get(id) ?? [];
+      const allowEmpty =
+        !cryptoDeps && (rowAttachments.length > 0 || (row?.forwarded_message_ids?.length ?? 0) > 0);
+      if (!content && !allowEmpty) {
+        return;
+      }
+      if (cryptoDeps) {
+        const targetRow = messagesCollection.get(id);
+        const decrypted = decryptions.get(id);
+        if (!targetRow || decrypted?.status !== "decrypted" || savingEdit.current) return;
+        // 送れるまで編集中の本文を残す（失敗したら、そのまま直して保存し直せる）。
+        savingEdit.current = true;
+        try {
+          await editEncryptedMessage(cryptoDeps, {
+            channelId,
+            shapeEpoch: membershipEpoch,
+            messageId: id,
+            parentId: targetRow.parent_id,
+            revision: editingRevision + 1,
+            body: content,
+            kind: decrypted.kind,
+            mentions: encryptedMentions(content, usersQuery.data ?? []),
+            // 編集では添付を変えられないので、元の版の添付をそのまま入れる（#364）。
+            attachments: decrypted.attachments,
+          });
+          // 保存中に別のメッセージの編集を始めた、または本文を書き足したら、編集欄を閉じない。
           if (editingIdRef.current === id && editingTextRef.current.trim() === content) {
             setEditingId(null);
             setEditingText("");
-          } else if (editingIdRef.current === id && shown?.status === "decrypted") {
-            setEditingRevision(shown.rowRevision ?? editingRevision + 1);
+          } else if (editingIdRef.current === id) {
+            // 書き足した本文を保存し直すときは、今送った版の次の版で送る。
+            setEditingRevision(editingRevision + 1);
           }
-        } else {
-          reportEncryptedFailure(cause);
+        } catch (cause) {
+          // 応答をなくして保存し直したときは、今の版が自分の送った本文なら済んだものとして扱う。
+          const shown = decryptionsRef.current.get(id);
+          if (editAlreadyApplied(cause, shown, content)) {
+            if (editingIdRef.current === id && editingTextRef.current.trim() === content) {
+              setEditingId(null);
+              setEditingText("");
+            } else if (editingIdRef.current === id && shown?.status === "decrypted") {
+              setEditingRevision(shown.rowRevision ?? editingRevision + 1);
+            }
+          } else {
+            reportEncryptedFailure(cause);
+          }
+        } finally {
+          savingEdit.current = false;
         }
-      } finally {
-        savingEdit.current = false;
+        return;
       }
-      return;
-    }
-    setEditingId(null);
-    setEditingText("");
-    await run(() =>
-      messagesCollection.update(id, (message) => {
-        message.content = content;
-      }),
-    );
-    forgetForwardIds(
-      { apiBaseUrl: config?.apiBaseUrl ?? DEFAULT_CONFIG.apiBaseUrl, currentUserId },
-      [id],
-    );
-  }, [
-    editingId,
-    editingText,
-    editingRevision,
-    run,
-    messagesCollection,
-    feed,
-    threadRoot,
-    threadReplies,
-    attachmentsByMessage,
-    isArchivedMessage,
-    isUnderDeletedRoot,
-    sendBlocked,
-    cryptoDeps,
-    decryptions,
-    channelId,
-    membershipEpoch,
-    usersQuery.data,
-    reportEncryptedFailure,
-    config?.apiBaseUrl,
-    currentUserId,
-  ]);
+      setEditingId(null);
+      setEditingText("");
+      await run(() =>
+        messagesCollection.update(id, (message) => {
+          message.content = content;
+        }),
+      );
+      forgetForwardIds(
+        { apiBaseUrl: config?.apiBaseUrl ?? DEFAULT_CONFIG.apiBaseUrl, currentUserId },
+        [id],
+      );
+    },
+    [
+      editingId,
+      editingText,
+      editingRevision,
+      run,
+      messagesCollection,
+      feed,
+      threadRoot,
+      threadReplies,
+      attachmentsByMessage,
+      isArchivedMessage,
+      isUnderDeletedRoot,
+      sendBlocked,
+      cryptoDeps,
+      decryptions,
+      channelId,
+      membershipEpoch,
+      usersQuery.data,
+      reportEncryptedFailure,
+      config?.apiBaseUrl,
+      currentUserId,
+    ],
+  );
 
   const handleConfirmDelete = useCallback(async () => {
     const id = pendingDeleteId;
@@ -1059,8 +1073,9 @@ export function MessagePane({
         <section className="relative flex h-full min-h-0">
           <div className="flex min-w-0 flex-1 flex-col">
             {channelReactions.isError ||
-            messagesQuery.isError ||
-            messagesQuery.persistedStatus === "error" ? (
+            messagesQuery.isLoadingError ||
+            messagesQuery.isCrashed ||
+            messagesQuery.isSyncError ? (
               <div
                 role="status"
                 className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b px-4 py-2"
@@ -1068,7 +1083,8 @@ export function MessagePane({
                 {channelReactions.isError ? (
                   <span className="text-xs text-destructive">{t("reactions.fetchError")}</span>
                 ) : null}
-                {messagesQuery.isError ? (
+                {/* 同期が失敗しても保存済みの行は隠さない。RC の health は query.isSyncError に出る。 */}
+                {messagesQuery.isLoadingError || messagesQuery.isSyncError ? (
                   <span
                     className={
                       feed.length > 0 ? "text-xs text-muted-foreground" : "text-xs text-destructive"
@@ -1077,7 +1093,7 @@ export function MessagePane({
                     {feed.length > 0 ? t("offline.cached") : t("messages.fetchError")}
                   </span>
                 ) : null}
-                {messagesQuery.persistedStatus === "error" ? (
+                {messagesQuery.isCrashed ? (
                   <span className="text-xs text-destructive">
                     {t("offline.persistenceErrorTitle")}
                   </span>
@@ -1092,7 +1108,16 @@ export function MessagePane({
               messages={feed}
               isWritePending={isWritePending}
               isLoading={messagesQuery.isLoading}
-              isError={messagesQuery.isError}
+              isInitialSyncLoading={messagesQuery.isInitialSyncLoading}
+              isSyncing={
+                isOnline &&
+                persistenceStatus === "ready" &&
+                !sessionSync &&
+                !channelsQuery.isInitialSyncLoading &&
+                messagesQuery.isInitialSyncLoading &&
+                !messagesQuery.isSyncError
+              }
+              isError={messagesQuery.isLoadingError || messagesQuery.isCrashed}
               currentUserId={readOnly ? null : currentUserId}
               viewerId={isMember ? currentUserId : null}
               canModerate={canModerate}
@@ -1107,7 +1132,7 @@ export function MessagePane({
               reactions={channelReactions.reactionGroups}
               attachments={attachmentsByMessage}
               kitchenCatalog={channelReactions.kitchenCatalog}
-              canReact={channelReactions.canReact}
+              canReact={!sessionSync && channelReactions.canReact}
               onReaction={channelReactions.handleReaction}
               onPickReaction={channelReactions.openReactionPicker}
               onOpenThread={openThread}
@@ -1153,7 +1178,7 @@ export function MessagePane({
                     readOnly ||
                     postingForbidden ||
                     sendBlocked ||
-                    !isOnline ||
+                    !canWrite ||
                     messagesQuery.isLoading
                   }
                   placeholder={
@@ -1165,9 +1190,7 @@ export function MessagePane({
                           ? t("e2ee.checking")
                           : sendBlocked
                             ? t("e2ee.deviceNotReady")
-                            : isOnline
-                              ? undefined
-                              : t("offline.composeDisabled")
+                            : (syncStatus ?? (isOnline ? undefined : t("offline.composeDisabled")))
                   }
                 />
               </>
@@ -1175,7 +1198,7 @@ export function MessagePane({
               <JoinToPostPrompt
                 onJoin={() => void handleJoin()}
                 joining={isJoining}
-                disabled={!currentUserId || !isOnline}
+                disabled={!currentUserId || !canWrite}
               />
             )}
           </div>
@@ -1217,7 +1240,7 @@ export function MessagePane({
                 })()
               }
               isLoading={threadQuery.isLoading}
-              isError={threadQuery.isError}
+              isError={threadQuery.isLoadingError || threadQuery.isCrashed}
               currentUserId={readOnly || threadIsArchived || !threadRoot ? null : currentUserId}
               viewerId={currentUserId}
               mentionUserId={isMember ? currentUserId : null}
@@ -1226,7 +1249,9 @@ export function MessagePane({
               attachments={attachmentsByMessage}
               onUploadAttachment={uploadAttachment}
               kitchenCatalog={channelReactions.kitchenCatalog}
-              canReact={channelReactions.canReact && !threadIsArchived && !!threadRoot}
+              canReact={
+                !sessionSync && channelReactions.canReact && !threadIsArchived && !!threadRoot
+              }
               onReaction={channelReactions.handleReaction}
               onPickReaction={channelReactions.openReactionPicker}
               editingId={editingId}
@@ -1240,7 +1265,8 @@ export function MessagePane({
               onOpenThread={openThread}
               onForward={!treatAsEncrypted && currentUserId ? handleOpenForward : undefined}
               composeDisabledReason={
-                postingForbidden
+                syncStatus ??
+                (postingForbidden
                   ? t("channels.postingManagersOnly")
                   : downgraded
                     ? t("e2ee.downgraded")
@@ -1248,7 +1274,7 @@ export function MessagePane({
                       ? t("e2ee.checking")
                       : sendBlocked
                         ? t("e2ee.deviceNotReady")
-                        : undefined
+                        : undefined)
               }
               postingForbidden={postingForbidden}
               hasOlder={threadQuery.hasOlder}
@@ -1257,9 +1283,12 @@ export function MessagePane({
               onRetry={() => window.location.reload()}
               onClose={closeThread}
             />
-          ) : threadRootId && (threadRootQuery.isLoading || threadRootQuery.isError) ? (
+          ) : threadRootId &&
+            (threadRootQuery.isLoading ||
+              threadRootQuery.isLoadingError ||
+              threadRootQuery.isCrashed) ? (
             <ThreadPaneStatus
-              isError={!!threadRootQuery.isError}
+              isError={!!(threadRootQuery.isLoadingError || threadRootQuery.isCrashed)}
               onRetry={() => window.location.reload()}
               onClose={closeThread}
             />

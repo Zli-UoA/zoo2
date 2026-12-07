@@ -24,8 +24,11 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient {
     func attachmentFile(_ attachment: MessageAttachment, channelID: String?) async throws -> AttachmentFile
     func readStates(allowCached: Bool) async throws -> [ChannelReadState]
     func observeMessages(channelID: String, receive: @MainActor ([Message]?) -> Void) async throws
+    func resolveForwards(_ ids: [String]) async throws -> [String: ForwardResolution]
+    func observeLinkedMessages(channelID: String, demand: LinkedMessageDemand, receive: @escaping @MainActor (String, Message?) -> Void) async throws
     func observeMessageFeed(channelID: String, request: MessageFeedRequest, receive: @MainActor (MessageFeedSnapshot) -> Void) async throws
     func cachedWorkspace() async throws -> CachedWorkspace?
+    func cachedPeople() async throws -> [Person]?
     func observeAttachments(channelID: String, receive: @MainActor ([MessageAttachment]?) -> Void) async throws
     func observeReactions(channelID: String, receive: @MainActor ([MessageReaction]?) -> Void) async throws
     func addReaction(messageID: String, emoji: String) async throws -> MessageReaction
@@ -43,6 +46,12 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient {
     func createChannel(id: String, name: String, description: String, isPrivate: Bool, encrypted: Bool) async throws -> Channel
     func updateChannel(id: String, name: String?, description: String) async throws -> Channel
     func archiveChannel(id: String) async throws -> Channel
+    func unarchiveChannel(id: String) async throws -> Channel
+    func leaveChannel(id: String) async throws
+    func addChannelMember(id: String, userID: String) async throws
+    func removeChannelMember(id: String, userID: String) async throws
+    func threadDetails(id: String) async throws -> ThreadDetails
+    func changeThread(id: String, action: ThreadAction) async throws -> ThreadDetails
     func directMessage(userIDs: [String], encrypted: Bool) async throws -> Channel
     func dmMemberships() async throws -> [ChannelMembership]
     func joinChannel(id: String) async throws
@@ -52,9 +61,17 @@ struct CachedWorkspace: Sendable {
     let channels: [Channel]
     let people: [Person]
     let readStates: [ChannelReadState]
+    var pins: ChannelPins? = nil
 }
 
 extension ChatClient {
+    func observeLinkedMessages(channelID: String, demand: LinkedMessageDemand, receive: @escaping @MainActor (String, Message?) -> Void) async throws {
+        try await observeMessageFeed(channelID: channelID, request: MessageFeedRequest(limit: 0)) { snapshot in
+            if let rows = snapshot.messages {
+                for id in demand.ids { receive(id, rows.first { $0.id == id }) }
+            }
+        }
+    }
     func channelPins() async throws -> ChannelPins { try await channelPins(allowOfflineFallback: true) }
     func readState(channelID: String) async throws -> ChannelReadState {
         try await readState(channelID: channelID, allowCached: true)
@@ -73,6 +90,7 @@ extension ChatClient {
         return plaintext
     }
     func cachedWorkspace() async throws -> CachedWorkspace? { nil }
+    func cachedPeople() async throws -> [Person]? { nil }
     func attachmentFile(_ attachment: MessageAttachment, channelID: String?) async throws -> AttachmentFile {
         try await AttachmentFile.write(attachmentData(attachment, channelID: channelID, reload: false))
     }

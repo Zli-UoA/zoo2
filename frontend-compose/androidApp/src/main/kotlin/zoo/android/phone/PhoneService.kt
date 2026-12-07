@@ -18,7 +18,7 @@ internal const val INCOMING_NOTIFICATION = 604
 private const val CALL_NOTIFICATION = 600
 internal const val INCOMING_CHANNEL = "zoo.phone.incoming"
 // Reuse the existing channel to preserve notification settings across upgrades.
-private const val CALL_CHANNEL = "zoo.phone.waiting"
+internal const val CALL_CHANNEL = "zoo.phone.waiting"
 
 /** The foreground service exists only while a call needs access to the microphone. */
 class PhoneService : Service() {
@@ -119,7 +119,7 @@ internal fun showIncomingCall(context: Context, host: AndroidPhoneHost, call: Ph
     val endAction = action(host.app.t("sip.hangup"), end)
     val builder = callNotification(context, host, call, INCOMING_CHANNEL)
     incomingPresentation(context, builder, tag, call.id, answer, end, endAction.title.toString(),
-        callerName = call.label.takeIf { call.kind == "dm" }, nativeSession = host.token)
+        callerName = call.label.takeIf { call.kind != "sip" }, nativeSession = host.token, incomingChannel = call.channelLabel)
     if (Build.VERSION.SDK_INT >= 31) {
         builder.setStyle(Notification.CallStyle.forIncomingCall(person(call), end, answer))
     } else builder.setActions(answerAction, endAction)
@@ -136,7 +136,7 @@ internal fun dismissIncomingCall(context: Context, tag: String? = null) {
 }
 
 @RequiresApi(28)
-private fun person(call: PhoneCall) = Person.Builder().setName(call.label.ifBlank { "Zoo" }).build()
+private fun person(call: PhoneCall) = Person.Builder().setName(call.presentationLabel.ifBlank { "Zoo" }).build()
 
 private fun action(label: String, intent: PendingIntent) =
     Notification.Action.Builder(null as Icon?, label, intent).build()
@@ -144,7 +144,7 @@ private fun action(label: String, intent: PendingIntent) =
 private fun callNotification(context: Context, host: AndroidPhoneHost, call: PhoneCall, channel: String) =
     Notification.Builder(context, channel)
         .setSmallIcon(R.drawable.ic_notification)
-        .setContentTitle(call.label.ifBlank { "Zoo" })
+        .setContentTitle(call.presentationLabel.ifBlank { "Zoo" })
         .setContentText(host.app.t("sip.status.${call.status}"))
         .setContentIntent(callActivity(context, host, call.id, "OPEN"))
         .setCategory(Notification.CATEGORY_CALL)
@@ -183,6 +183,8 @@ class PhoneActionReceiver : BroadcastReceiver() {
 
 /** Some Android builds reject a separate CallStyle notification without a full-screen intent. */
 internal fun postIncomingNotification(builder: Notification.Builder, answer: Notification.Action, end: Notification.Action, post: (Notification) -> Unit) {
+    // A silent update (such as replacing a push alert with the live call) stops an insistent alert.
+    builder.setOnlyAlertOnce(false)
     fun notification() = builder.build().apply { flags = flags or Notification.FLAG_INSISTENT }
     try { post(notification()) }
     catch (failure: IllegalArgumentException) {

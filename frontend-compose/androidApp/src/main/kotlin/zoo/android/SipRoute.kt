@@ -58,7 +58,8 @@ private fun dialNumber(value: String) = Regex("\\+?[0-9]{1,32}").matches(value)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row>, back: () -> Unit) {
+internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row>, back: () -> Unit,
+    navigate: (TopPage) -> Unit) {
     val online = app.env.online
     var refreshStarted by remember(controller, online) { mutableStateOf(false) }
     LaunchedEffect(controller, online) {
@@ -73,7 +74,8 @@ internal fun SipRoute(app: Session, controller: PhoneController, users: List<Row
     var deleting by remember { mutableStateOf<Row?>(null) }
     var number by remember { mutableStateOf("") }
     val canDial = controller.registration.status == "ready" && controller.call == null && !controller.busy
-    AndroidShell(null, app.env.dark, {}, app.env.locale) { colors ->
+    // 幅の広い画面では、ほかの設定の子画面と同じくレールを出し、設定を選択中にする。
+    AndroidShell(null, app.env.dark, navigate, app.env.locale, section = TopPage.Settings) { colors ->
         PageHeader(app.t("sip.title"), colors, onBack = back) {
             UiIconButton(UiIcon.Refresh, app.t("sip.refresh"), colors.foreground,
                 { controller.refresh() }, enabled = online && !controller.loading)

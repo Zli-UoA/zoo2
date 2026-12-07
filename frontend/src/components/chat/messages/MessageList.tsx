@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -21,7 +22,7 @@ import { Button } from "../../ui/button";
 import { Skeleton } from "../../ui/skeleton";
 import { newMessageAnnouncement, type FeedMessage } from "./messageFormat";
 import { useMessageJumpRequest, useMessageTargetFlash } from "./messageTarget";
-import { buildMessageItems } from "./messageGrouping";
+import { useMessageItems, type MessageItem } from "./messageGrouping";
 import { MessageRow } from "./MessageRow";
 import {
   isPlaintextBeforeEncryption,
@@ -68,6 +69,9 @@ interface MessageListProps {
   channelId?: string;
   messages: FeedMessage[];
   isLoading: boolean;
+  /** 初回ネットワーク同期が未完了か。控えを表示中は未読位置への移動と既読更新を保留する。 */
+  isInitialSyncLoading?: boolean;
+  isSyncing?: boolean;
   isWritePending?: boolean;
   isError: boolean;
   currentUserId: string | null;
@@ -79,7 +83,7 @@ interface MessageListProps {
   onEditingTextChange: (value: string) => void;
   onStartEdit: (id: string, content: string) => void;
   onCancelEdit: () => void;
-  onSaveEdit: () => void;
+  onSaveEdit: (overrideText?: string) => void;
   onRequestDelete: (id: string) => void;
   reactions: Map<string, ReactionGroup[]>;
   kitchenCatalog: KitchenCatalog | null;
@@ -145,8 +149,6 @@ function MessageState({
   );
 }
 
-type MessageItem = ReturnType<typeof buildMessageItems>[number];
-
 interface MessageScrollViewportProps {
   channelId?: string;
   targetMessageId?: string;
@@ -165,7 +167,7 @@ interface MessageScrollViewportProps {
   onEditingTextChange: (value: string) => void;
   onStartEdit: (id: string, content: string) => void;
   onCancelEdit: () => void;
-  onSaveEdit: () => void;
+  onSaveEdit: (overrideText?: string) => void;
   onRequestDelete: (id: string) => void;
   reactions: Map<string, ReactionGroup[]>;
   kitchenCatalog: KitchenCatalog | null;
@@ -193,6 +195,8 @@ export function MessageList({
   channelId,
   messages,
   isLoading,
+  isInitialSyncLoading = false,
+  isSyncing = false,
   isWritePending = false,
   isError,
   currentUserId,
@@ -230,7 +234,13 @@ export function MessageList({
     markRead,
     isLoading: readStateLoading,
     isError: readStateError,
-  } = useMessageReadState(channelId, currentUserId, messages, isLoading || isError, isWritePending);
+  } = useMessageReadState(
+    channelId,
+    currentUserId,
+    messages,
+    isInitialSyncLoading || isLoading || isError,
+    isWritePending,
+  );
   // 古いページを取っている最中や、古いメッセージがないときは、要求しない (同じ要求を重ねない)。
   const loadOlder = useCallback(() => {
     if (hasOlder && !isLoadingOlder) onLoadOlder?.();
@@ -243,11 +253,18 @@ export function MessageList({
     readStateLoading,
     readStateError,
   );
-  const items = useMemo(
-    () => buildMessageItems(messages, undefined, boundaryId),
-    [messages, boundaryId],
-  );
+  const items = useMessageItems(messages, boundaryId);
   const readBoundary = unreadBoundaryAt ?? lastRead;
+  // 控えを先に出している間は、未読位置への移動と既読更新を両方保留する。
+  const readStatePending =
+    unreadBoundaryId === undefined &&
+    Boolean(channelId && currentUserId) &&
+    (isInitialSyncLoading ||
+      isLoading ||
+      isError ||
+      readStateLoading ||
+      readStateError ||
+      lastRead === null);
   // 暗号化チャンネルで、読み込んだうちで最初の暗号化したメッセージ（#367）。ここに「ここから暗号化されています」の
   // 区切りを出す。これより後ろの暗号文のない行は、正しいサーバーが作れないので警告の印を付ける。
   const firstEncryptedIndex = useMemo(
@@ -306,6 +323,10 @@ export function MessageList({
               />
               <span className="sr-only">{t("messages.loadingOlder")}</span>
             </>
+          ) : isSyncing ? (
+            <span className="rounded-full border bg-background px-2 py-0.5">
+              {t("offline.syncing")}
+            </span>
           ) : null}
         </div>
       ) : null}
@@ -350,11 +371,7 @@ export function MessageList({
           items={items}
           firstUnreadId={boundaryId}
           lastRead={readBoundary}
-          readStatePending={
-            unreadBoundaryId === undefined &&
-            Boolean(channelId && currentUserId) &&
-            (isLoading || isError || readStateLoading || readStateError || lastRead === null)
-          }
+          readStatePending={readStatePending}
           markRead={markRead}
           firstEncryptedIndex={firstEncryptedIndex}
           currentUserId={currentUserId}
@@ -1305,7 +1322,12 @@ function MessageScrollViewport({
         data-scroll-restoration-id={channelId ? `message-scroll:${channelId}` : "message-scroll"}
         className="h-full overflow-y-auto overscroll-contain px-2 py-3 [overflow-anchor:none]"
       >
-        <div role="list" ref={listRef} className="relative w-full" style={{ height: totalSize }}>
+        <div
+          role="list"
+          ref={listRef}
+          className="relative h-(--message-list-height) w-full"
+          style={{ "--message-list-height": `${totalSize}px` } as CSSProperties}
+        >
           {virtualizer.getVirtualItems().map((virtualRow) => {
             const item = items[virtualRow.index];
             if (!item) {
@@ -1318,8 +1340,8 @@ function MessageScrollViewport({
                 data-index={virtualRow.index}
                 data-message-id={item.message.id}
                 role="listitem"
-                className="absolute left-0 top-0 w-full"
-                style={{ transform: `translateY(${virtualRow.start}px)` }}
+                className="absolute left-0 top-0 w-full translate-y-(--message-row-offset)"
+                style={{ "--message-row-offset": `${virtualRow.start}px` } as CSSProperties}
               >
                 {virtualRow.index > 0 && virtualRow.index === firstEncryptedIndex ? (
                   // 暗号化に切り替える前と後の境目（#367）。上は平文、下は暗号化したメッセージ。
@@ -1400,14 +1422,12 @@ function MessageScrollViewport({
       </div>
 
       {hasNewBelow ? (
-        <Button
-          size="sm"
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-md"
-          onClick={() => scrollToBottom("smooth")}
-        >
-          <ArrowDownIcon />
-          {t("messages.new")}
-        </Button>
+        <div className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full shadow-md">
+          <Button shape="circle" size="sm" onClick={() => scrollToBottom("smooth")}>
+            <ArrowDownIcon />
+            {t("messages.new")}
+          </Button>
+        </div>
       ) : null}
     </>
   );

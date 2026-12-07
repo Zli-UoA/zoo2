@@ -29,7 +29,7 @@ internal enum class PostAudience(val apiValue: String, val icon: UiIcon, val lab
     @Composable
     fun localizedLabel(): String = when (this) {
         Followers -> androidLabel("home.followersAudience", label)
-        Direct -> label
+        Direct -> androidLabel("android.post.visibility.direct", label)
         else -> androidLabel("home.visibility.$apiValue", label)
     }
 
@@ -48,6 +48,7 @@ internal data class PostHeaderData(
     val server: String?,
     val remoteServer: Boolean = false,
     val serverRgb: Int? = null,
+    val authorEmojis: Map<String, TimelineMedia> = emptyMap(),
 )
 
 @Composable
@@ -61,8 +62,8 @@ internal fun PostHeader(author: String, data: PostHeaderData, colors: AndroidCol
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.weight(1f).then(profileAction), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(author, Modifier.weight(1f, fill = false), color = colors.foreground,
-                    fontSize = entryTextSize, fontWeight = AndroidWeights.entryAuthor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                DisplayName(author, data.authorEmojis, Modifier.weight(1f, fill = false),
+                    colors.foreground, entryTextSize, AndroidWeights.entryAuthor, maxLines = 1)
                 data.handle?.let {
                     Text(it, Modifier.widthIn(max = 72.dp), color = colors.secondary,
                         fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -78,6 +78,7 @@ pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
         ranges: Vec::new(),
         links: Vec::new(),
     };
+    let today = Zoned::now().date();
     let mut last_date = None;
     // 暗号化チャンネルで、読み込んだうちの暗号化したメッセージを見たか（#367）。
     // 最初のものの前に「ここから暗号化されています」の区切りを出し、それより後ろの、切り替える前の形の行
@@ -116,6 +117,7 @@ pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
         let (lines, targets) = message_lines(
             message,
             created.as_ref(),
+            today,
             ctx,
             unencrypted_after_encrypted,
             width - INDENT,
@@ -138,12 +140,13 @@ pub fn build(messages: &[&Message], ctx: &Context, width: u16) -> Timeline {
 fn message_lines(
     message: &Message,
     created: Option<&Zoned>,
+    today: jiff::civil::Date,
     ctx: &Context,
     unencrypted_after_encrypted: bool,
     width: usize,
 ) -> (Vec<Line<'static>>, Vec<LinkTarget>) {
     let time = created
-        .map(|zoned| zoned.strftime("%H:%M").to_string())
+        .map(|at| zoo2_client_core::timestamps::message_timestamp(at.datetime(), today))
         .unwrap_or_default();
     let author = ctx.store.user(&message.user_id);
     let mut header = vec![
@@ -207,6 +210,15 @@ fn message_lines(
                 &ctx.store.account_profiles,
                 &links.inline,
             ));
+            if !ctx.encrypted
+                && message
+                    .forwarded_message_ids
+                    .as_ref()
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|ids| !ids.is_empty())
+            {
+                lines.push(Line::from(Span::styled("メッセージを転送しました", DIM)));
+            }
             // ボタン・select・入力欄は文字にならない（ボタンだけの部品では何も出ない）ので、Web 版で操作できることを示す
             if doc
                 .as_ref()

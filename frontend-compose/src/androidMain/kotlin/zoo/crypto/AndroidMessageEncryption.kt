@@ -284,30 +284,42 @@ class AndroidMessageEncryption(
         backups.trySend(Unit)
     }
 
-    override suspend fun decrypt(message: Row): DecryptedBody = try {
-        val store = ready.value
-        if (store == null) DecryptedBody(notice = "e2ee.undecryptable.locked")
-        else {
-            val value = message["ciphertext"]
-            val ciphertext = if (value is JsonPrimitive && value.isString) value.content else value.toString()
-            val decrypted = crypto { store.decrypt(EncryptedMessage(
-                message.text("channel_id"), message.text("id"), message.text("parent_id").ifEmpty { null },
-                message.text("user_id"), message.text("kind").ifEmpty { "message" },
-                message.text("epoch").toULong(), message.text("revision").toULong(), ciphertext)) }
-            if (decrypted.revision is RevisionStatus.Stale) DecryptedBody(revision = MessageRevision.STALE)
-            else if (decrypted.revision == RevisionStatus.Conflict) DecryptedBody(revision = MessageRevision.CONFLICT)
-            else DecryptedBody(decrypted.payload.content.body, when {
-                decrypted.origin == SessionOrigin.BACKUP -> "e2ee.sender.unauthenticated"
-                !decrypted.senderVerified -> "e2ee.sender.unverified"
-                else -> null
-            }, attachments = decrypted.payload.attachments.map(::attachmentJson),
-                mentions = decrypted.payload.mentions.let { EncryptedMentions(it.userIds.sorted(), it.channel, it.here) })
-        }
-    } catch (failure: CancellationException) { throw failure }
-    catch (_: ZooCryptoException.MissingRoomKey) { DecryptedBody(notice = "e2ee.undecryptable.keyMissing") }
-    catch (_: ZooCryptoException.Rejected) { DecryptedBody(notice = "e2ee.undecryptable.invalid") }
-    catch (_: Exception) { DecryptedBody(notice = "e2ee.undecryptable.failed") }
+    override suspend fun decrypt(message: Row): DecryptedBody = crypto { decryptMessage(ready.value, message) }
 }
+
+/** Reads only an existing device store and releases it before the signed-in session takes over. */
+fun decryptCachedMessages(files: CryptoStoreFiles, userId: String, messages: List<Row>): Map<Row, DecryptedBody> {
+    if (messages.isEmpty()) return emptyMap()
+    val opened = try {
+        CryptoStore.open(files, userId, create = false) { _, _ -> error("Saved device key unavailable") }
+    } catch (_: Exception) {
+        null
+    }
+    return opened?.store.use { store -> messages.associateWith { decryptMessage(store, it) } }
+}
+
+private fun decryptMessage(store: CryptoStore?, message: Row): DecryptedBody = try {
+    if (store == null) DecryptedBody(notice = "e2ee.undecryptable.locked")
+    else {
+        val value = message["ciphertext"]
+        val ciphertext = if (value is JsonPrimitive && value.isString) value.content else value.toString()
+        val decrypted = store.decrypt(EncryptedMessage(
+            message.text("channel_id"), message.text("id"), message.text("parent_id").ifEmpty { null },
+            message.text("user_id"), message.text("kind").ifEmpty { "message" },
+            message.text("epoch").toULong(), message.text("revision").toULong(), ciphertext))
+        if (decrypted.revision is RevisionStatus.Stale) DecryptedBody(revision = MessageRevision.STALE)
+        else if (decrypted.revision == RevisionStatus.Conflict) DecryptedBody(revision = MessageRevision.CONFLICT)
+        else DecryptedBody(decrypted.payload.content.body, when {
+            decrypted.origin == SessionOrigin.BACKUP -> "e2ee.sender.unauthenticated"
+            !decrypted.senderVerified -> "e2ee.sender.unverified"
+            else -> null
+        }, attachments = decrypted.payload.attachments.map(::attachmentJson),
+            mentions = decrypted.payload.mentions.let { EncryptedMentions(it.userIds.sorted(), it.channel, it.here) })
+    }
+} catch (failure: CancellationException) { throw failure }
+catch (_: ZooCryptoException.MissingRoomKey) { DecryptedBody(notice = "e2ee.undecryptable.keyMissing") }
+catch (_: ZooCryptoException.Rejected) { DecryptedBody(notice = "e2ee.undecryptable.invalid") }
+catch (_: Exception) { DecryptedBody(notice = "e2ee.undecryptable.failed") }
 
 /** 送信を止めずに配布先を判定し直す回数（ピンを置いたあと。Web の `MAX_PIN_ROUNDS`）。 */
 private const val MAX_PIN_ROUNDS = 2

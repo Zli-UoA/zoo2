@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadTypeScript, parseHunks, selectChangedCases } from './browser-test-selection.mjs';
+import { parseHunks, selectChangedCases } from './browser-test-selection.mjs';
 import { runTests, testArguments } from './frontend-test-selection.mjs';
 import { runPlaywright, playwrightArguments } from './playwright-test-selection.mjs';
 import { selectNodeTests } from './node-test-selection.mjs';
 import { caseDependencies, selectSourceCases } from './vitest-test-selection.mjs';
 
-const compiler = loadTypeScript();
 const before = `import { test, expect } from 'runner';
 const shared = 42;
 test('first [case]', () => {
@@ -22,7 +21,7 @@ const base = 'a'.repeat(40);
 const event = { pull_request: { base: { sha: base } } };
 
 test('AST selection narrows an edited body and retains title/line identity', () => {
-  const cases = selectChangedCases(before, after, hunks, compiler);
+  const cases = selectChangedCases(before, after, hunks);
   assert.deepEqual(cases, [{ start: 3, end: 5, title: 'first [case]' }]);
   const args = testArguments('browser', { mode: 'related', files: ['src/example.browser.test.tsx'], titles: cases.map(c => c.title) });
   const pattern = new RegExp(args[args.indexOf('--testNamePattern') + 1]);
@@ -33,19 +32,19 @@ test('AST selection narrows an edited body and retains title/line identity', () 
 });
 
 test('shared helpers, imports, hooks, removal, ambiguous lines and serial suites use full tests', () => {
-  for (const line of [1, 2]) assert.equal(selectChangedCases(before, after, parseHunks(`@@ -${line} +${line} @@`), compiler), null);
-  assert.equal(selectChangedCases(before, after, [], compiler), null);
-  assert.equal(selectChangedCases(before, after, parseHunks('@@ -3,3 +2,0 @@'), compiler), null);
-  assert.equal(selectChangedCases('test("a", () => 1); test("b", () => 2);', 'test("a", () => 1); test("b", () => 3);', parseHunks('@@ -1 +1 @@'), compiler), null);
+  for (const line of [1, 2]) assert.equal(selectChangedCases(before, after, parseHunks(`@@ -${line} +${line} @@`)), null);
+  assert.equal(selectChangedCases(before, after, []), null);
+  assert.equal(selectChangedCases(before, after, parseHunks('@@ -3,3 +2,0 @@')), null);
+  assert.equal(selectChangedCases('test("a", () => 1); test("b", () => 2);', 'test("a", () => 1); test("b", () => 3);', parseHunks('@@ -1 +1 @@')), null);
   const serial = `test.describe.configure({mode:'serial'});\n`;
-  assert.equal(selectChangedCases(serial + before, serial + after, parseHunks('@@ -5 +5 @@'), compiler), null);
-  assert.equal(selectChangedCases(before, 'invalid ({', hunks, compiler), null);
+  assert.equal(selectChangedCases(serial + before, serial + after, parseHunks('@@ -5 +5 @@')), null);
+  assert.equal(selectChangedCases(before, 'invalid ({', hunks), null);
 });
 
 test('parameterized cases use Playwright location, but unknown Vitest titles remain full', () => {
   const source = before.replace("'first [case]'", '`case ${language}`');
-  assert.equal(selectChangedCases(source, source, hunks, compiler), null);
-  assert.deepEqual(selectChangedCases(source, source, hunks, compiler, { requireTitle: false }), [{ start: 3, end: 5, title: null }]);
+  assert.equal(selectChangedCases(source, source, hunks), null);
+  assert.deepEqual(selectChangedCases(source, source, hunks, { requireTitle: false }), [{ start: 3, end: 5, title: null }]);
 });
 
 test('deleting a line in a later duplicate title selects its position, not the first title', () => {
@@ -61,7 +60,7 @@ describe('two', () => {
   });
 });
 `;
-  const result = selectChangedCases(source, source.replace('    const removed = 1;\n', ''), parseHunks('@@ -8 +7,0 @@'), compiler, { requireTitle: false });
+  const result = selectChangedCases(source, source.replace('    const removed = 1;\n', ''), parseHunks('@@ -8 +7,0 @@'), { requireTitle: false });
   assert.deepEqual(result, [{ start: 7, end: 9, title: 'same' }]);
 });
 
@@ -74,7 +73,7 @@ const gitFor = (path, diff = '@@ -4 +4 @@') => (command, args) => {
 
 test('Vitest executes only changed cases and propagates the actual failure', () => {
   let calls = 0;
-  const code = runTests({ project: 'browser', eventName: 'pull_request', event, compiler,
+  const code = runTests({ project: 'browser', eventName: 'pull_request', event,
     git: gitFor('frontend/src/example.browser.test.tsx'), log() {},
     run(command, args) { calls++; assert.ok(args.includes('--testNamePattern')); return { status: 1 }; },
   });
@@ -84,7 +83,7 @@ test('Vitest executes only changed cases and propagates the actual failure', () 
 
 test('Playwright selects case locations; main and helper edits retain the full suite', () => {
   for (const [eventName, diff, selected] of [['pull_request', '@@ -4 +4 @@', true], ['pull_request', '@@ -2 +2 @@', false], ['merge_group', '@@ -4 +4 @@', true], ['push', '', false]]) {
-    const code = runPlaywright({ suite: 'layout', eventName, event: eventName === 'merge_group' ? { merge_group: { base_sha: base } } : event, compiler,
+    const code = runPlaywright({ suite: 'layout', eventName, event: eventName === 'merge_group' ? { merge_group: { base_sha: base } } : event,
       git: gitFor('frontend/e2e/layout.spec.ts', diff), log() {},
       run(command, args) { assert.equal(args.includes('e2e/layout.spec.ts:3'), selected); return { status: 1 }; },
     });
@@ -102,7 +101,7 @@ test('Node test dependency analysis follows transitive imports, cycles and re-ex
     'src/shared.ts': 'import "./a.ts"; export const value=42;',
   };
   const entries = ['test/a.test.ts', 'test/b.test.ts'];
-  const options = { compiler, read: path => sources[path], exists: path => Object.hasOwn(sources, path) };
+  const options = { read: path => sources[path], exists: path => Object.hasOwn(sources, path) };
   assert.deepEqual(selectNodeTests(entries, [{ status: 'M', path: 'src/shared.ts' }], options), ['test/a.test.ts']);
   assert.deepEqual(selectNodeTests(entries, [{ status: 'M', path: 'src/unrelated.ts' }], options), []);
   assert.deepEqual(selectNodeTests(entries, [{ status: 'M', path: 'package.json' }], options), entries);
@@ -126,7 +125,7 @@ test('second component', () => {
 });
 `;
   const sources = { [path]: 'export function First(){return "new";}', 'frontend/src/Second.tsx': 'export function Second(){return 2;}', [testPath]: testSource };
-  const options = { compiler, files: [testPath], read: path => sources[path], exists: path => Object.hasOwn(sources, path), git: () => 'export function First(){return "old";}' };
+  const options = { files: [testPath], read: path => sources[path], exists: path => Object.hasOwn(sources, path), git: () => 'export function First(){return "old";}' };
   const related = { mode: 'related', files: ['src/First.tsx'] };
   assert.deepEqual(selectSourceCases('vrt', related, [{ status: 'M', path }], base, options).patterns, ['(?:^| )first component$']);
   sources[testPath] = testSource.replace("test('first component'", "beforeEach(() => { firstHelper(); });\ntest('first component'");
@@ -136,13 +135,13 @@ test('second component', () => {
   assert.deepEqual(selectSourceCases('vrt', related, [{ status: 'M', path }], base, options).patterns, ['(?:^| )first component$', '(?:^| )second component$']);
   sources[path] = 'initializeGlobalState(); export function First(){return "new";}';
   assert.equal(selectSourceCases('vrt', related, [{ status: 'M', path }], base, options).patterns, undefined);
-  assert.equal(caseDependencies('it.each([1,2])("case %s", () => {});', compiler), null);
-  assert.equal(caseDependencies('import {it as spec} from "vitest"; spec("unknown",()=>{});', compiler), null);
+  assert.equal(caseDependencies('it.each([1,2])("case %s", () => {});'), null);
+  assert.equal(caseDependencies('import {it as spec} from "vitest"; spec("unknown",()=>{});'), null);
 });
 
 test('Vite URL resources and frontend aliases resolve to file dependencies; type imports add no runtime edge', () => {
   const sources = { 'frontend/test.ts': 'import {data} from "#/data"; import type {Unused} from "./unused";', 'frontend/src/data.ts': 'import url from "./image.png?url"; export const data=url;', 'frontend/src/image.png': 'image' };
-  const options = { compiler, frontendAliases: true, read: path => sources[path], exists: path => Object.hasOwn(sources, path) };
+  const options = { frontendAliases: true, read: path => sources[path], exists: path => Object.hasOwn(sources, path) };
   assert.deepEqual(selectNodeTests(['frontend/test.ts'], [{ status: 'M', path: 'frontend/src/data.ts' }], options), ['frontend/test.ts']);
   assert.deepEqual(selectNodeTests(['frontend/test.ts'], [{ status: 'M', path: 'frontend/unused.ts' }], options), []);
 });
@@ -150,7 +149,7 @@ test('Vite URL resources and frontend aliases resolve to file dependencies; type
 test('empty named imports retain their runtime side-effect dependency', () => {
   const sources = { 'test.mjs': 'import {} from "./shared.mjs";', 'shared.mjs': 'globalThis.loaded = true;' };
   assert.deepEqual(selectNodeTests(['test.mjs'], [{ status: 'M', path: 'shared.mjs' }], {
-    compiler, read: path => sources[path], exists: path => Object.hasOwn(sources, path),
+    read: path => sources[path], exists: path => Object.hasOwn(sources, path),
   }), ['test.mjs']);
 });
 
@@ -168,7 +167,7 @@ test('first', () => {
 `,
   };
   const related = { mode: 'related', files: ['src/First.tsx'] };
-  const options = { compiler, files: [testPath], read: path => sources[path], exists: path => Object.hasOwn(sources, path), git: () => 'export function First(){return "old";}' };
+  const options = { files: [testPath], read: path => sources[path], exists: path => Object.hasOwn(sources, path), git: () => 'export function First(){return "old";}' };
   assert.deepEqual(selectSourceCases('vrt', related, [{ status: 'M', path }], base, options).patterns, ['(?:^| )first$']);
   for (const expression of ['{ [initialize()]: 0 }', '{ [initialize()]() { return 0; } }']) {
     sources[path] = `export const state = ${expression}; export function First(){return "new";}`;
@@ -181,7 +180,7 @@ test('independent Playwright spec and fixture edits keep case-level selection', 
     ? 'M\0frontend/e2e/layout.spec.ts\0M\0frontend/e2e/frontend-api.mjs\0M\0frontend/e2e/i18n.spec.ts\0'
     : gitFor('frontend/e2e/layout.spec.ts')(command, args);
   const code = runPlaywright({
-    suite: 'layout', eventName: 'pull_request', event, compiler, git, log() {},
+    suite: 'layout', eventName: 'pull_request', event, git, log() {},
     run(command, args) {
       assert.ok(args.includes('e2e/layout.spec.ts:3'));
       return { status: 0 };
@@ -203,7 +202,7 @@ test('first case', () => first());
 test('second case', () => second());`,
   };
   const result = selectSourceCases('unit', { mode: 'related', files: ['src/First.ts'] }, [{ path, status: 'M' }], base, {
-    compiler, files: [spec, 'frontend/src/fallback.test.ts'], git: () => 'export function first() { return 0; }',
+    files: [spec, 'frontend/src/fallback.test.ts'], git: () => 'export function first() { return 0; }',
     read: path => sources[path], exists: path => Object.hasOwn(sources, path),
   });
   assert.deepEqual(result.patterns, ['(?:^| )first case$']);
@@ -220,7 +219,7 @@ test('case dependencies trace nested destructured aliases back to imports', () =
     test('affected', () => expect(fn()).toBe(1));
     test('independent', () => expect(execute()).toBe(2));
   `;
-  assert.deepEqual(caseDependencies(source, compiler)?.map(testCase => testCase.modules), [['./First'], ['./Second']]);
+  assert.deepEqual(caseDependencies(source)?.map(testCase => testCase.modules), [['./First'], ['./Second']]);
 });
 
 test('case dependencies include literal dynamic imports and retain computed imports in full', () => {
@@ -228,6 +227,6 @@ test('case dependencies include literal dynamic imports and retain computed impo
     test('affected', async () => (await import('./First')).first());
     test('independent', async () => (await import('./Second')).second());
   `;
-  assert.deepEqual(caseDependencies(source, compiler)?.map(testCase => testCase.modules), [['./First'], ['./Second']]);
-  assert.equal(caseDependencies(source.replace("'./First'", "name"), compiler), null);
+  assert.deepEqual(caseDependencies(source)?.map(testCase => testCase.modules), [['./First'], ['./Second']]);
+  assert.equal(caseDependencies(source.replace("'./First'", "name")), null);
 });

@@ -187,9 +187,13 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
   async function buildHeaders(
     explicit: Record<string, string> | undefined,
     hasBody: boolean,
+    authentication: Parameters<TokenProvider>[0],
   ): Promise<{ headers: Headers; authHeaders: Headers }> {
     const headers = new Headers(explicit);
-    const authHeaders = await buildAuthHeaders({ getToken: tokenProvider, devUserId });
+    const authHeaders = await buildAuthHeaders({
+      getToken: () => tokenProvider(authentication),
+      devUserId,
+    });
     authHeaders.forEach((value, key) => headers.set(key, value));
     headers.set("Accept", "application/json");
     if (hasBody) {
@@ -224,7 +228,17 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
     const hasBody = requestOptions.body !== undefined;
     const method = requestOptions.method ?? "GET";
     const requestRoute = telemetry ? normalizeRouteGroup() : undefined;
-    const { headers, authHeaders } = await buildHeaders(requestOptions.headers, hasBody);
+    const { headers, authHeaders } = await abortable(
+      buildHeaders(requestOptions.headers, hasBody, {
+        signal: requestOptions.signal,
+        verifyViewer: path === "/api/users/me" && method === "GET",
+        write:
+          method !== "GET" &&
+          method !== "HEAD" &&
+          !(method === "POST" && path === "/api/messages/forwards/resolve"),
+      }),
+      requestOptions.signal,
+    );
     assertRequestStillValid(requestOptions.signal, authSessionGeneration, tokenProviderGeneration);
     lastAuthHeaders = new Headers(authHeaders);
     const url = joinUrl(baseUrl, path);

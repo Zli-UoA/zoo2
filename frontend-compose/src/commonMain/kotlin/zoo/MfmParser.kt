@@ -12,7 +12,7 @@ private val accountEmoji = Regex(accountEmojiPattern)
 fun accountEmojiName(code: String): String? = accountEmoji.matchEntire(code)?.groupValues?.get(1)
 
 private val atoms = Regex(
-    "https?://[^\\s<>]+|$accountEmojiPattern|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?|#[^\\s#.,!?:;<>]+|:[a-zA-Z0-9_+-]+:"
+    "https?://[^\\s<>]+|$accountEmojiPattern|@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?|#[^\\s#.,!?:;<>]+|:[a-zA-Z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:"
 )
 // Shared emoji aliases may include Unicode and spaces. Only registered candidates become tokens.
 private val customEmojiShortcode = Regex(""":[^:\p{Cc}]{1,100}:""")
@@ -193,10 +193,14 @@ private class MfmScanner(length: Int) {
                 val fence = source.startsWith("```", at)
                 val open = if (plain) 7 else if (math) 2 else if (fence) 3 else 1
                 val close = if (plain) 8 else open
-                token = Inline(
-                    source.substring(at + open, literal - close),
-                    if (plain) "plain" else if (math) "math" else "code",
-                )
+                val value = source.substring(at + open, literal - close)
+                token = when {
+                    math && (source.startsWith("\\[", at) || value.isEmpty() || '\n' in value || '\r' in value) ->
+                        Inline(source.substring(at, literal), "mathLiteral")
+                    math -> Inline(value, "math")
+                    plain -> Inline(value, "plain")
+                    else -> Inline(value, "code")
+                }
                 end = literal
             } else if (source[at] == '<' &&
                 (source.startsWith("https://", at + 1) || source.startsWith("http://", at + 1))) {

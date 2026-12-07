@@ -7,7 +7,15 @@ import {
 } from "../../lib/homePreferences";
 import { ActivityPubText, ActivityPubContent, type CustomEmoji } from "./ActivityPubEmoji";
 import { flushSync } from "react-dom";
-import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import { cn } from "cn";
+import {
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type CSSProperties,
+  type Ref,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   ImagePlusIcon,
@@ -24,6 +32,7 @@ import {
 } from "lucide-react";
 import { canPostInChannel } from "../../hooks/channelPermissions";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
+import { useMunhwaoInputFilter } from "../../hooks/useMunhwaoInputFilter";
 import { useActiveChannels, useMyChannelMemberships } from "../../hooks/useRealtime";
 import { useVisualViewport } from "../layout/useVisualViewport";
 import { useMediaQuery } from "../layout/useMediaQuery";
@@ -241,6 +250,18 @@ export function HomeComposer({
   const inFlight = useRef(false);
   const composingRef = useRef(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const { filterInput, finalizeText, resetBypassed } = useMunhwaoInputFilter(inputRef, {
+    maxLength: 1000,
+    onRestore: setContent,
+  });
+  const updateContent = (element: HTMLTextAreaElement, isComposing: boolean, finalize = false) => {
+    if (isComposing) {
+      setContent(element.value);
+      return;
+    }
+    const filtered = filterInput(element.value, element.selectionStart, { finalize });
+    setContent(filtered.value);
+  };
   const federated = federationEnabled && replyTo?.apub !== false && federatePreference;
   const length = Array.from(content).length;
   const AudienceIcon =
@@ -263,6 +284,11 @@ export function HomeComposer({
       length > 1000
     )
       return;
+    const finalizedContent = finalizeText(content);
+    if (finalizedContent !== content && Array.from(finalizedContent).length > 1000) {
+      setContent(finalizedContent);
+      return;
+    }
     inFlight.current = true;
     setSending(true);
     setFailed(false);
@@ -273,7 +299,7 @@ export function HomeComposer({
         channel_id: selectedChannelId || null,
       };
       await onPost({
-        content,
+        content: finalizedContent,
         ...(images.length
           ? {
               image_ids: images.map((image) => image.id!),
@@ -295,6 +321,7 @@ export function HomeComposer({
       setChannelId(settings.channel_id ?? "");
       setReplyTo(null);
       setContent("");
+      resetBypassed();
       images.forEach((image) => URL.revokeObjectURL(image.preview));
       setImages([]);
       imagesRef.current = [];
@@ -347,40 +374,31 @@ export function HomeComposer({
         } else setOpen(next);
       }}
     >
-      <DialogTrigger
-        render={
-          <Button
-            size="icon-lg"
-            className="absolute right-5 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-20 size-14 rounded-full shadow-lg transition-transform hover:-translate-y-0.5 md:right-8 md:bottom-8"
-            aria-label={t("home.openComposer")}
-            title={t("home.openComposer")}
-          />
-        }
-      >
-        <SquarePenIcon className="size-6" aria-hidden="true" />
-      </DialogTrigger>
+      <div className="absolute right-5 bottom-[max(1.25rem,env(safe-area-inset-bottom))] z-20 inline-flex rounded-full shadow-lg transition-transform hover:-translate-y-0.5 md:right-8 md:bottom-8">
+        <DialogTrigger
+          render={
+            <Button
+              size="icon-lg"
+              shape="circle"
+              className="size-14 hover:-translate-y-0.5"
+              aria-label={t("home.openComposer")}
+              title={t("home.openComposer")}
+            />
+          }
+        >
+          <SquarePenIcon className="size-6" aria-hidden="true" />
+        </DialogTrigger>
+      </div>
       {open ? (
         <DialogContent
           ref={viewportRef}
           showCloseButton={false}
           initialFocus={isDesktop ? inputRef : false}
-          className="flex flex-col gap-0 overflow-hidden p-0 max-md:top-0 max-md:h-dvh max-md:animate-none sm:max-w-xl"
-          style={
-            isDesktop
-              ? undefined
-              : {
-                  top: 0,
-                  left: 0,
-                  translate: "none",
-                  transform: "none",
-                  width: "100%",
-                  maxWidth: "none",
-                  height: "100dvh",
-                  maxHeight: "none",
-                  borderRadius: 0,
-                  animation: "none",
-                }
-          }
+          className={cn(
+            "flex flex-col gap-0 overflow-hidden p-0 max-md:top-0 max-md:h-dvh max-md:animate-none md:max-w-xl",
+            !isDesktop &&
+              "top-0 left-0 w-full h-dvh max-h-none max-w-none sm:max-w-none translate-none transform-none rounded-none animate-none",
+          )}
         >
           <form
             className="flex h-full min-h-0 flex-col"
@@ -389,7 +407,12 @@ export function HomeComposer({
               void submit();
             }}
           >
-            <header className="flex shrink-0 items-center gap-2 border-b px-3 py-2 pt-[max(.5rem,env(safe-area-inset-top))]">
+            <header
+              className="flex shrink-0 items-center gap-2 border-b px-3 py-2 pt-(--composer-safe-top)"
+              style={
+                { "--composer-safe-top": "max(.5rem, env(safe-area-inset-top))" } as CSSProperties
+              }
+            >
               <Button
                 type="button"
                 variant="ghost"
@@ -514,7 +537,14 @@ export function HomeComposer({
                 </Button>
               </div>
             </header>
-            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))]">
+            <div
+              className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 pb-(--composer-safe-bottom)"
+              style={
+                {
+                  "--composer-safe-bottom": "max(1rem, env(safe-area-inset-bottom))",
+                } as CSSProperties
+              }
+            >
               {replyTo ? (
                 <div className="flex items-start gap-2 rounded-lg bg-muted p-3 text-xs">
                   <div className="min-w-0 flex-1">
@@ -548,11 +578,20 @@ export function HomeComposer({
                 onCompositionStart={() => {
                   composingRef.current = true;
                 }}
-                onCompositionEnd={() => {
+                onCompositionEnd={(e) => {
                   composingRef.current = false;
+                  updateContent(e.currentTarget, false);
                 }}
                 value={content}
-                onChange={(e) => setContent(e.target.value)}
+                onChange={(e) => {
+                  const native = e.nativeEvent as Partial<InputEvent>;
+                  const isComposing = composingRef.current || Boolean(native.isComposing);
+                  updateContent(
+                    e.currentTarget,
+                    isComposing,
+                    native.inputType === "insertFromPaste",
+                  );
+                }}
                 onPaste={(event) => {
                   const files = attachmentFilesFromClipboard(event.clipboardData).filter((file) =>
                     resolveAttachmentContentType(file)?.startsWith("image/"),
@@ -623,7 +662,7 @@ export function HomeComposer({
                             );
                         }}
                       />
-                      <label className="flex items-center gap-1 text-[11px]">
+                      <label className="flex items-center gap-1 text-micro">
                         <Input
                           type="checkbox"
                           checked={image.is_sensitive ?? false}

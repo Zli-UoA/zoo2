@@ -102,6 +102,34 @@ it.each([true, false])(
   },
 );
 
+it("保存済み行だけが見えている間は保存済み投稿先を消さない", async () => {
+  // 新クエリの isLoading は保存済み行で落ちているが、Shape の初回同期はまだ途中。
+  fixture.channels = [
+    { id: "other", channel_name: "other", is_private: false, is_dm: false, archive_at: null },
+  ];
+  fixture.joined = new Set(["other"]);
+  fixture.syncing = true;
+  const view = () => (
+    <LocaleProvider>
+      <HomeComposer settingsKey="posting-target-test" federationEnabled={false} onPost={vi.fn()} />
+    </LocaleProvider>
+  );
+  const rendered = render(view());
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "投稿を書く" }));
+  await user.type(await screen.findByRole("textbox", { name: "近況を投稿" }), "saved target");
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  // 同期前なので、保存済み投稿先は残る（ただし送信は保留する）。
+  expect(loadHomePostSettings("posting-target-test").channel_id).toBe("saved");
+  expect(screen.getByRole("button", { name: "投稿" }).hasAttribute("disabled")).toBe(true);
+
+  fixture.syncing = false;
+  rendered.rerender(view());
+  await waitFor(() => expect(loadHomePostSettings("posting-target-test").channel_id).toBeNull());
+});
+
 it("preserves a per-image label selected during upload and submits only that image ID", async () => {
   await startMockServer();
   let completeUpload!: () => void;

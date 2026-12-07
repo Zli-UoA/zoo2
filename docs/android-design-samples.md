@@ -16,6 +16,8 @@
 | Bubble・設定 | [Bubble](images/android-design/bubble.png)・[設定トップ](images/android-design/settings.png) | 下部ナビから直接開けるトップ |
 | 投稿詳細・会話・スレッド | [会話](images/android-design/channel-editor-idle.png)・[スレッド](images/android-design/thread.png) | 子画面ではタブを隠し、入力操作は下に置く |
 
+転送カードのスレッド表示（転送元の抜粋と閲覧不可の案内） [ライト](images/android-design/forwarded-message-light.png) · [ダーク](images/android-design/forwarded-message-dark.png)
+
 [Bubble・設定のモック](images/android-design/reference/bubble-settings.png) · [投稿詳細・会話・スレッドのモック](images/android-design/reference/detail.png) · [初回のチャンネル一覧とスレッドの比較](images/android-design/agreed-comparison.png)
 
 チャンネル一覧の現在のデザインは上表の実キャプチャを参照する。初回比較には2行だった頃の一覧が含まれる。
@@ -23,6 +25,8 @@
 ## チャンネルヘッダーと入力欄
 
 ![チャンネルで入力中の画面](images/android-design/rebuild/conversation-light.png)
+
+古い未読が履歴の範囲外にある場合の、保存済み履歴と「未読へ移動」の表示。[ライト](images/android-design/channel-cached-history-light.png) · [ダーク](images/android-design/channel-cached-history-dark.png) · [未読付近の表示](images/android-design/channel-unread-window.png)
 
 | 状態 | デザインモック | Compose 実キャプチャ |
 | --- | --- | --- |

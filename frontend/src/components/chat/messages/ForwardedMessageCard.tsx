@@ -1,3 +1,4 @@
+import { PostTimestamp } from "./PostTimestamp";
 import { Suspense, lazy, type ReactNode } from "react";
 import { useRouter } from "@tanstack/react-router";
 import type { TFunction } from "i18next";
@@ -16,7 +17,6 @@ import {
 } from "../../../hooks/useForwardedMessages";
 import type { ResolvedForwardMessage } from "../../../lib/api/types";
 import type { Locale } from "../../../lib/i18n/locale";
-import { normalizeUtcTimestamp } from "../../../lib/timestamps";
 import { useLocale } from "../../i18n/LocaleProvider";
 import { Button } from "../../ui/button";
 import { Skeleton } from "../../ui/skeleton";
@@ -26,7 +26,6 @@ import { formatDmDisplayName, resolveDmDisplayName } from "../dm";
 import { ChannelLink } from "./ContentLink";
 import { EditedIndicator, MessageBody } from "./MessageBody";
 import { MessageAttachments } from "./MessageAttachments";
-import { formatTime, fullTimestamp } from "./messageFormat";
 import { messageLinkTarget, messageLinkUrl } from "./messageLink";
 
 const ComponentTree = lazy(() =>
@@ -115,7 +114,7 @@ export function ForwardedMessageCard({
   if (resolved.status === "loading") {
     return (
       <div
-        className="mt-1.5 max-w-2xl rounded-r-lg border border-l-[3px] border-l-muted-foreground/40 bg-muted/30 px-3 py-2"
+        className="mt-1.5 max-w-2xl rounded-r-lg border border-l-4 border-l-muted-foreground/40 bg-muted/30 px-3 py-2"
         aria-busy="true"
         aria-label={t("messages.forwardLoading")}
       >
@@ -130,7 +129,7 @@ export function ForwardedMessageCard({
 
   if (resolved.status === "deleted") {
     return (
-      <div className="mt-1.5 flex max-w-2xl items-center gap-2 rounded-r-lg border border-l-[3px] border-l-muted-foreground/40 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+      <div className="mt-1.5 flex max-w-2xl items-center gap-2 rounded-r-lg border border-l-4 border-l-muted-foreground/40 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
         <CircleSlash2Icon className="size-3.5 shrink-0" aria-hidden="true" />
         <span>{t("messages.forwardDeleted")}</span>
       </div>
@@ -139,7 +138,7 @@ export function ForwardedMessageCard({
 
   if (resolved.status === "unavailable") {
     return (
-      <div className="mt-1.5 flex max-w-2xl items-center gap-2 rounded-r-lg border border-l-[3px] border-l-muted-foreground/40 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+      <div className="mt-1.5 flex max-w-2xl items-center gap-2 rounded-r-lg border border-l-4 border-l-muted-foreground/40 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
         <LockKeyholeIcon className="size-3.5 shrink-0" aria-hidden="true" />
         <span>{t("messages.forwardUnavailable")}</span>
       </div>
@@ -148,7 +147,7 @@ export function ForwardedMessageCard({
 
   if (resolved.status === "error") {
     return (
-      <div className="mt-1.5 flex max-w-2xl flex-wrap items-center justify-between gap-2 rounded-r-lg border border-l-[3px] border-destructive/40 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+      <div className="mt-1.5 flex max-w-2xl flex-wrap items-center justify-between gap-2 rounded-r-lg border border-l-4 border-destructive/40 bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
         <span>{t("messages.forwardLoadError")}</span>
         <Button type="button" variant="ghost" size="xs" onClick={() => handleRetry(messageId)}>
           <RefreshCwIcon className="size-3" aria-hidden="true" />
@@ -169,7 +168,7 @@ export function ForwardedMessageCard({
 
   return (
     <blockquote
-      className="mt-1.5 max-w-2xl rounded-r-lg border border-l-[3px] border-l-brand/60 bg-muted/30 px-3 py-2"
+      className="mt-1.5 max-w-2xl rounded-r-lg border border-l-4 border-l-brand/60 bg-muted/30 px-3 py-2"
       aria-label={t("messages.forwardQuoteLabel", { author: authorName })}
     >
       <div className="flex items-start gap-2">
@@ -194,17 +193,14 @@ export function ForwardedMessageCard({
               <span className="truncate font-semibold text-foreground">{authorName}</span>
             )}
             {resolved.author?.is_bot ? (
-              <span className="rounded bg-muted px-1 py-0.5 text-[9px] font-semibold text-muted-foreground">
+              <span className="rounded bg-muted px-1 py-0.5 text-3xs font-semibold text-muted-foreground">
                 APP
               </span>
             ) : null}
-            <time
-              className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
-              dateTime={normalizeUtcTimestamp(resolved.created_at)}
-              title={fullTimestamp(resolved.created_at, locale)}
-            >
-              {formatTime(resolved.created_at, locale)}
-            </time>
+            <PostTimestamp
+              createdAt={resolved.created_at}
+              className="shrink-0 text-micro text-muted-foreground tabular-nums"
+            />
           </div>
           <div className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
             {resolved.is_private && !resolved.is_dm ? (

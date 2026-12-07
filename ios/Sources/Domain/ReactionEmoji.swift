@@ -13,9 +13,36 @@ enum ReactionEmoji {
         kitchenParts(value)?.joined(separator: " + ")
     }
 
+    static func kitchenReaction(from shortcode: String) -> String? {
+        guard shortcode.utf8.count <= 256, shortcode.hasPrefix(":kitchen_"), shortcode.hasSuffix(":") else { return nil }
+        let pair = shortcode.dropFirst(9).dropLast()
+        // Web の `/^kitchen_([a-f0-9]+...)$/` に合わせ、大文字の 16 進は受け付けない。
+        // `Character` は複数の Unicode スカラーを含みうる（`1️⃣` など）ため、UTF-8 のバイトで判定する。
+        guard pair.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) || $0 == 0x2D || $0 == 0x5F }) else { return nil }
+        let value = "kitchen:" + pair
+        guard kitchenParts(value) != nil else { return nil }
+        return key(value)
+    }
+
+    static func kitchenShortcode(_ value: String) -> String {
+        guard kitchenParts(value) != nil else { return value }
+        return ":kitchen_" + key(value).dropFirst(8) + ":"
+    }
+
+    @MainActor static func kitchenCatalog() async -> KitchenCatalog? {
+        let task = catalogTask ?? makeCatalogTask()
+        catalogTask = task
+        let catalog = await task.value
+        if catalog == nil {
+            catalogTask = nil
+        } else {
+            resolvedCatalog = catalog
+        }
+        return catalog
+    }
+
     @MainActor static func kitchenImageURL(_ value: String) async -> URL? {
-        guard let parts = kitchenParts(value), let catalog = await catalogTask.value else { return nil }
-        resolvedCatalog = catalog
+        guard let parts = kitchenParts(value), let catalog = await kitchenCatalog() else { return nil }
         return catalog.imageURL(left: parts[0], right: parts[1])
     }
 
@@ -26,12 +53,37 @@ enum ReactionEmoji {
 
     @MainActor private static var resolvedCatalog: KitchenCatalog?
 
-    private static let catalogTask = Task { @concurrent () -> KitchenCatalog? in
-        guard let url = Bundle.main.url(forResource: "emoji-kitchen", withExtension: "json") else { return nil }
-        return try? KitchenCatalog(data: Data(contentsOf: url))
+    @MainActor private static var catalogTask: Task<KitchenCatalog?, Never>?
+
+    /// 失敗(nil)したタスクは保持せず、次の呼び出しで読み込み直す。
+    @MainActor static func makeCatalogTask(
+        resource: String = "emoji-kitchen", bundle: Bundle = .main
+    ) -> Task<KitchenCatalog?, Never> {
+        Task { @concurrent () -> KitchenCatalog? in
+            guard let url = bundle.url(forResource: resource, withExtension: "json") else { return nil }
+            return try? KitchenCatalog(data: Data(contentsOf: url))
+        }
     }
 
-    private struct KitchenCatalog: Sendable {
+    struct KitchenChoice: Identifiable, Sendable {
+        let id: String
+        let emoji: String
+        let name: String
+        let imageURL: URL?
+        let searchText: String
+
+        func matches(_ query: String) -> Bool {
+            func normalize(_ text: String) -> String {
+                text.precomposedStringWithCompatibilityMapping.lowercased()
+                    .replacingOccurrences(of: "_", with: " ")
+                    .replacingOccurrences(of: "\u{FE0F}", with: "")
+            }
+            let text = normalize(searchText)
+            return normalize(query).split(whereSeparator: \.isWhitespace).allSatisfy { text.contains($0) }
+        }
+    }
+
+    struct KitchenCatalog: Sendable {
         struct Metadata: Decodable {
             let emojis: [[String]]
             let dates: [String]
@@ -40,6 +92,7 @@ enum ReactionEmoji {
 
         let metadata: Metadata
         let indices: [String: Int]
+        let components: [KitchenChoice]
 
         init(data: Data) throws {
             metadata = try JSONDecoder().decode(Metadata.self, from: data)
@@ -50,6 +103,11 @@ enum ReactionEmoji {
                 }
             }
             indices = lookup
+            components = metadata.emojis.compactMap { row in
+                guard row.count == 3 else { return nil }
+                return KitchenChoice(id: row[0], emoji: row[1], name: row[2].replacingOccurrences(of: "_", with: " "),
+                                     imageURL: nil, searchText: row.joined(separator: " "))
+            }
         }
 
         func imageURL(left: String, right: String) -> URL? {

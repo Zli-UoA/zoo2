@@ -3,11 +3,14 @@ package zoo.android.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -17,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -51,7 +55,7 @@ internal enum class TopPage(val title: String, val icon: UiIcon, val translation
     Settings("設定", UiIcon.Settings, "settings.navTitle"),
 }
 
-internal class AndroidColors(dark: Boolean) {
+internal class AndroidColors(internal val dark: Boolean) {
     val background = if (dark) Color.Black else Color.White
     val foreground = if (dark) Color(0xfffaf9f7) else Color(0xff191816)
     val secondary = if (dark) Color(0xffaaa79b) else Color(0xff66635a)
@@ -68,6 +72,8 @@ internal class AndroidColors(dark: Boolean) {
     val mentionBackground = if (dark) Color(0xff303030) else Color(0xfffff6cc)
     val suggestionSelected = if (dark) Color(0xff2e2e2e) else Color(0xfffffbe8)
     val messageMention = if (dark) Color(0xffffc033) else Color(0xffac6100)
+    val messageMentionBackground = if (dark) Color(0xff2d2313) else Color(0xfffff6e0)
+    val link = if (dark) Color(0xff91baff) else Color(0xff1d4ed8)
     val messageTarget = if (dark) Color(0xff6ea8ff) else Color(0xff3b82f6)
     /** Search terms in results (Web's `--highlight`): a paler yellow than [accent], readable on both themes. */
     val searchHighlight = if (dark) Color(0xff5c4a00) else Color(0xffffe680)
@@ -88,17 +94,65 @@ internal object AndroidWeights {
 }
 
 @Composable
+internal fun StartupNavigation(
+    page: TopPage?,
+    dark: Boolean,
+    language: String,
+    onSelect: (TopPage) -> Unit,
+    label: (String, Array<out Pair<String, String>>) -> String,
+    /** 幅の広い画面のナビゲーションレールで選択中にする項目。 */
+    section: TopPage? = page,
+    /** 幅の広い画面でナビゲーションレールを出すか（接続先の設定では出さない）。 */
+    allowRail: Boolean = true,
+    homeHeader: CollapsingHeaderState? = null,
+    cachedLinkPreviews: Map<String, zoo.PreviewData?> = emptyMap(),
+    restoreLinkPreview: (suspend (String) -> Unit)? = null,
+    content: @Composable ColumnScope.(AndroidColors) -> Unit,
+) {
+    CompositionLocalProvider(
+        LocalAndroidTranslation provides label,
+        LocalSavedLinkPreviews provides cachedLinkPreviews,
+        LocalRestoreLinkPreview provides restoreLinkPreview,
+    ) {
+        AndroidShell(page, dark, onSelect, language, section = section, allowRail = allowRail, homeHeader = homeHeader, screen = content)
+    }
+}
+
+/**
+ * 本文の文字スタイル（SansSerif と、表示言語の localeList）を渡す。localeList で、共通する漢字の字形と
+ * フォントのフォールバックを表示言語に合わせる（`docs/android-design.md` の「フォントと言語」）。
+ * [AndroidShell] と、MainActivity の外で描く画面（ロック画面の着信）で共通に使う。null なら端末の言語。
+ */
+@Composable
+internal fun ProvideAppTextStyle(language: String?, content: @Composable () -> Unit) {
+    val locale = when (language) {
+        null -> Locale.current
+        "yue" -> Locale("yue-Hant-HK")
+        else -> Locale(language)
+    }
+    ProvideTextStyle(MaterialTheme.typography.bodyLarge.copy(
+        fontFamily = FontFamily.SansSerif,
+        localeList = LocaleList(locale),
+    ), content)
+}
+
+@Composable
 internal fun AndroidShell(
     selected: TopPage?,
     dark: Boolean,
     onSelect: (TopPage) -> Unit,
     language: String? = null,
+    /** 幅の広い画面のナビゲーションレールで選択中にする項目（子画面では親のトップ）。 */
+    section: TopPage? = selected,
+    /** 幅の広い画面でナビゲーションレールを出すか（全画面のプレビューなどでは出さない）。 */
+    allowRail: Boolean = true,
     tintedHeader: Boolean = true,
+    homeHeader: CollapsingHeaderState? = null,
     screen: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
     val colors = AndroidColors(dark)
-    val headerVisible = remember { mutableStateOf(true) }
-    val reportHeader = remember { { visible: Boolean -> headerVisible.value = visible } }
+    val headerVisible = remember(homeHeader) { mutableStateOf(homeHeader?.visible ?: true) }
+    val reportHeader = remember(headerVisible) { { visible: Boolean -> headerVisible.value = visible } }
     val background = if (selected == TopPage.Notifications) {
         val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val fadeHeight = with(LocalDensity.current) { (statusBar + 144.dp).toPx() }
@@ -117,16 +171,12 @@ internal fun AndroidShell(
         outline = colors.inputHint,
         outlineVariant = colors.inputBoundary,
     )
-    val locale = when (language) {
-        null -> Locale.current
-        "yue" -> Locale("yue-Hant-HK")
-        else -> Locale(language)
-    }
     MaterialTheme(colorScheme = scheme) {
-        ProvideTextStyle(MaterialTheme.typography.bodyLarge.copy(
-            fontFamily = FontFamily.SansSerif,
-            localeList = LocaleList(locale),
-        )) {
+        ProvideAppTextStyle(language) {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+            // 幅の広い画面（タブレット・開いた折りたたみ端末）では、下部のナビゲーションの代わりに左のレールを
+            // 常に出す（iPad の左の列と同じ）。子画面でも親のトップを選択中にする。
+            val rail = allowRail && maxWidth >= AndroidLayout.railMinWidth
             Column(Modifier.fillMaxSize()
                 .then(if (background != null) Modifier.background(background) else Modifier.background(colors.background))
             ) {
@@ -134,12 +184,17 @@ internal fun AndroidShell(
                     .then(if (background == null) Modifier.background(
                         if (tintedHeader && headerVisible.value) colors.headerLight else colors.background
                     ) else Modifier))
-                Column(Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).windowInsetsPadding(WindowInsets.safeDrawing.only(
+                Row(Modifier.fillMaxSize().consumeWindowInsets(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).windowInsetsPadding(WindowInsets.safeDrawing.only(
                     WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))) {
+                if (rail) NavigationRailColumn(section, colors, onSelect)
+                Column(Modifier.weight(1f).fillMaxHeight()) {
                 CompositionLocalProvider(LocalHeaderVisibility provides reportHeader) {
                     Column(Modifier.weight(1f).fillMaxWidth()) { screen(colors) }
                 }
-                if (selected != null) {
+                if (selected != null && !rail) {
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    // タブは同じ幅に分ける。文字の大きさは、すべてのタブの名前が入る大きさにそろえる。
+                    val labelFit = rememberNavigationLabelFit(maxWidth / TopPage.entries.size)
                     Row(Modifier.fillMaxWidth().background(colors.quietSurface).selectableGroup()) {
                         for (page in TopPage.entries) {
                             val active = page == selected
@@ -156,18 +211,119 @@ internal fun AndroidShell(
                                 ) {
                                     UiGlyph(page.icon, if (active) colors.foreground else colors.secondary)
                                 }
-                                Text(
-                                    androidLabel(page.translationKey, page.title), color = if (active) colors.foreground else colors.secondary, fontSize = 11.sp,
-                                    fontWeight = if (active) AndroidWeights.label else AndroidWeights.body,
-                                )
+                                NavigationLabel(androidLabel(page.translationKey, page.title), active, colors, labelFit)
                             }
                         }
                     }
+                    }
+                }
                 }
                 }
             }
+            }
         }
     }
+}
+
+/** 幅の広い画面の基準（Material のウィンドウサイズクラスの medium と expanded）。 */
+internal object AndroidLayout {
+    /** これ以上の幅で、下部のナビゲーションを左のレールにする。 */
+    val railMinWidth = 600.dp
+    /** レールを除いた幅がこれ以上で、チャンネル一覧と会話を並べる（ウィンドウ幅 840dp − レール 80dp）。 */
+    val listDetailMinWidth = 760.dp
+    val railWidth = 80.dp
+    val listPaneWidth = 320.dp
+}
+
+@Composable
+private fun NavigationRailColumn(section: TopPage?, colors: AndroidColors, onSelect: (TopPage) -> Unit) {
+    Column(
+        // 横向きのスマートフォンなど高さが足りないときも、すべてのタブに届くよう縦にスクロールできるようにする。
+        Modifier.width(AndroidLayout.railWidth).fillMaxHeight().background(colors.quietSurface)
+            .verticalScroll(androidx.compose.foundation.rememberScrollState())
+            .padding(vertical = 12.dp).selectableGroup().testTag("navigation-rail"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ZooBadge(colors, Modifier.padding(bottom = 12.dp).size(32.dp))
+        val labelFit = rememberNavigationLabelFit(AndroidLayout.railWidth)
+        for (page in TopPage.entries) {
+            val active = page == section
+            Column(
+                Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.navigationHeight)
+                    .selectable(active, role = Role.Tab) { onSelect(page) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Box(
+                    Modifier.background(if (active) colors.headerLight else Color.Transparent, CircleShape)
+                        .size(width = AndroidControlSize.target, height = AndroidControlSize.navigationIndicatorHeight),
+                    contentAlignment = Alignment.Center,
+                ) { UiGlyph(page.icon, if (active) colors.foreground else colors.secondary) }
+                NavigationLabel(androidLabel(page.translationKey, page.title), active, colors, labelFit)
+            }
+        }
+    }
+}
+
+/** タブの名前の左右の余白。 */
+private val navigationLabelPadding = 2.dp
+private val navigationLabelMaxSize = 11.sp
+private val navigationLabelMinSize = 8.sp
+
+/**
+ * 下のタブ（または左のレール）の名前の大きさ。[fontSize] はすべてのタブで共通にし、[wrap] の名前だけを折り返す。
+ */
+internal class NavigationLabelFit(val fontSize: TextUnit, val wrap: Set<String>)
+
+/**
+ * タブの名前の文字の形。文字の形を表示言語に合わせるため、外側の LocalTextStyle（localeList を持つ）を引き継ぐ。
+ * 行の高さと字間は本文用の値を持ち込まず、指定なしに戻す。折り返すときは単語の区切りで改行し、長い単語はハイフンで分ける。
+ */
+@Composable
+private fun navigationLabelStyle() = LocalTextStyle.current.copy(
+    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+    lineHeight = TextUnit.Unspecified,
+    letterSpacing = TextUnit.Unspecified,
+    lineBreak = androidx.compose.ui.text.style.LineBreak.Heading,
+    hyphens = androidx.compose.ui.text.style.Hyphens.Auto,
+)
+
+/**
+ * 1 つのタブの幅 [tabWidth] に対して、すべてのタブの名前が 1 行に入る最も大きい文字（11sp から 0.5sp ずつ 8sp まで）を選ぶ。
+ * タブごとに大きさが変わると不ぞろいに見えるので、全体を最も小さく済む名前に合わせる。文字倍率が大きく 8sp でも
+ * 1 行に入らない名前は、8sp のまま折り返して全文を出す（末尾を切らない）。選択中の太さで測り、選択を変えても大きさを変えない。
+ */
+@Composable
+private fun rememberNavigationLabelFit(tabWidth: androidx.compose.ui.unit.Dp): NavigationLabelFit {
+    val labels = TopPage.entries.map { androidLabel(it.translationKey, it.title) }
+    val style = navigationLabelStyle().copy(fontWeight = AndroidWeights.label)
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    // 余白を引き、行の幅の丸めで 1 行に入らなくならないよう 1px の余裕を持たせる。
+    val width = with(density) { (tabWidth - navigationLabelPadding * 2).roundToPx() - 1 }.coerceAtLeast(1)
+    return remember(labels, style, width, density) {
+        fun fits(text: String, size: TextUnit) = !measurer.measure(text, style.copy(fontSize = size), maxLines = 1,
+            constraints = androidx.compose.ui.unit.Constraints(maxWidth = width), density = density).hasVisualOverflow
+        val steps = generateSequence(navigationLabelMaxSize.value) { it - 0.5f }
+            .takeWhile { it >= navigationLabelMinSize.value }.map { it.sp }
+        val size = steps.firstOrNull { size -> labels.all { fits(it, size) } }
+        if (size != null) NavigationLabelFit(size, emptySet())
+        else NavigationLabelFit(navigationLabelMinSize, labels.filterNot { fits(it, navigationLabelMinSize) }.toSet())
+    }
+}
+
+/** タブの名前。大きさは [fit] でタブ全体にそろえ、[NavigationLabelFit.wrap] の名前だけを折り返す。 */
+@Composable
+private fun NavigationLabel(text: String, active: Boolean, colors: AndroidColors, fit: NavigationLabelFit) {
+    val wrap = text in fit.wrap
+    androidx.compose.foundation.text.BasicText(
+        text, Modifier.padding(horizontal = navigationLabelPadding),
+        style = navigationLabelStyle().copy(color = if (active) colors.foreground else colors.secondary,
+            fontWeight = if (active) AndroidWeights.label else AndroidWeights.body, fontSize = fit.fontSize),
+        // 1 行の名前も softWrap にする（false だと中央ぞろえの配置の幅が広がり、はみ出しの判定が狂う）。行数は maxLines で決める。
+        maxLines = if (wrap) Int.MAX_VALUE else 1,
+    )
 }
 
 @Composable
@@ -191,9 +347,10 @@ internal fun PageHeader(
         if (onBack != null) {
             UiIconButton(UiIcon.Back, androidLabel("home.back", "戻る"), colors.foreground, onBack)
         } else ZooBadge(colors, Modifier.size(26.dp))
+        val openSettingsLabel = androidLabel("android.channel.openSettings", "チャンネル設定を開く")
         val titleAction = if (onOpen == null) Modifier else Modifier
             .heightIn(min = AndroidControlSize.target)
-            .clickable(role = Role.Button, onClickLabel = "チャンネル設定を開く", onClick = onOpen)
+            .clickable(role = Role.Button, onClickLabel = openSettingsLabel, onClick = onOpen)
         Row(
             Modifier.weight(1f).then(titleAction),
             verticalAlignment = Alignment.CenterVertically,

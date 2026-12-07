@@ -39,13 +39,31 @@ struct Channel: Codable, Identifiable, Hashable, Sendable {
         try values.encodeIfPresent(updated_at, forKey: .updated_at)
     }
 
+    var isGroupDM: Bool { is_dm && channel_name.hasPrefix("dm:group:") }
     var canPost: Bool { archive_at == nil && deleted_at == nil && encrypted != true }
     var canCall: Bool { archive_at == nil && deleted_at == nil }
     var symbol: String { encrypted == true ? "lock.shield" : is_dm ? "bubble.left.and.bubble.right" : is_private ? "lock" : "number" }
 
     func canManage(by user: Person) -> Bool {
-        !is_dm && deleted_at == nil && archive_at == nil && !user.is_deactivated &&
+        archive_at == nil && canAdminister(by: user)
+    }
+
+    func canAdminister(by user: Person) -> Bool {
+        !is_dm && deleted_at == nil && !user.is_deactivated &&
         (created_user_id == user.id || user.is_admin == true)
+    }
+
+    func canAddMembers(by user: Person, joined: Bool) -> Bool {
+        !is_dm && deleted_at == nil && archive_at == nil && !user.is_deactivated &&
+        (encrypted != true || joined) && (canAdminister(by: user) || (!is_private && joined))
+    }
+
+    func canRemoveMember(_ member: Person, by user: Person) -> Bool {
+        canManage(by: user) && member.id != user.id && member.id != created_user_id && member.is_admin != true
+    }
+
+    func canLeave(by user: Person, joined: Bool) -> Bool {
+        joined && deleted_at == nil && !user.is_deactivated && (is_dm || created_user_id != user.id)
     }
 }
 

@@ -11,20 +11,31 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 
-data class ChannelReadPosition(val timestamp: Long, val hasUnread: Boolean)
+data class ChannelReadPosition(val timestamp: Long, val hasUnread: Boolean, val cursor: String? = null)
 
 private fun Row.channelReadPosition() = ChannelReadPosition(
     timestampMillis(text("last_read_at")) ?: Long.MIN_VALUE,
     flag("has_unread"),
+    text("last_read_at").ifEmpty { null },
 )
 
-class Session(val repo: Repository, val scope: CoroutineScope, initial: Environment) {
+class Session(
+    val repo: Repository,
+    val scope: CoroutineScope,
+    initial: Environment,
+    private val restoredBitmaps: DecodedImageCache? = null,
+) {
     internal val homeTimelines = HomeTimelineCache()
-    internal val startupTimeline = StartupTimeline(repo.platform)
+    internal val homeTimelineDiskCache = HomeTimelineDiskCache(repo.platform)
 
-    internal fun clearStartupTimeline() {
-        val version = startupTimeline.invalidate()
-        scope.launch { startupTimeline.replace(version, "", emptyList()) }
+    internal fun clearHomeTimelineDiskCache() {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { homeTimelineDiskCache.clear() }
+    }
+
+    internal fun saveHomeTimelineWindow(timeline: String, window: List<Row>) {
+        if (homeTimelines.limit > 0) scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            homeTimelineDiskCache.replace(timeline, window)
+        }
     }
 
     var navigationCacheRevision by mutableIntStateOf(0)
@@ -32,7 +43,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
 
     fun clearNavigationCache() {
         homeTimelines.clear()
-        clearStartupTimeline()
+        clearHomeTimelineDiskCache()
         val limit = repo.navigationCacheLimit
         repo.navigationCacheLimit = 0
         repo.navigationCacheLimit = limit
@@ -40,7 +51,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
     }
 
     fun setNavigationCacheLimit(limit: Int) {
-        if (limit == 0) clearStartupTimeline()
+        if (limit == 0) clearHomeTimelineDiskCache()
         homeTimelines.limit = limit.coerceIn(0, 16)
         repo.navigationCacheLimit = limit
     }
@@ -71,10 +82,15 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
     var activityPubAvailable by mutableStateOf<Boolean?>(null)
         private set
 
+    internal var activityPubActor by mutableStateOf<String?>(null)
+        private set
+
     private suspend fun loadActivityPubAvailability() {
         if (!env.online || activityPubAvailable != null) return
         activityPubAvailable = try {
-            (api.request("/api/activitypub/status") as Row).flag("enabled")
+            val status = api.request("/api/activitypub/status") as Row
+            activityPubActor = status.text("actor").takeIf { it.isNotBlank() }
+            status.flag("enabled")
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -201,24 +217,61 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         toastController.setHovered(serial, hovered)
 
     var pending by mutableStateOf<Set<String>>(emptySet())
+    private val readPositionsCacheKey = "zoo-channel-read-positions:v1:${config.apiBaseUrl}:${config.userId}"
+    private val recentConversationIds = linkedSetOf<String>()
+
+    fun noteConversationVisit(id: String) {
+        recentConversationIds.remove(id)
+        recentConversationIds.add(id)
+        if (recentConversationIds.size > 8) recentConversationIds.remove(recentConversationIds.first())
+    }
+
+    suspend fun prefetchConversations(memberIds: Set<String>) {
+        val candidates = recentConversationIds.toList().asReversed() +
+            channelReadPositions.filterValues { it.hasUnread }.keys
+        candidates.asSequence().distinct()
+            .filter { it != channelId && it in memberIds && repo.canPrefetchChannel(it) }
+            .take(3).forEach {
+                repo.prefetchChannel(it) { channelId }
+            }
+    }
+
+    private suspend fun persistChannelReadPositions() {
+        val data = buildJsonObject {
+            channelReadPositions.forEach { (id, position) ->
+                put(id, buildJsonObject {
+                    put("timestamp", position.timestamp)
+                    put("unread", position.hasUnread)
+                    position.cursor?.let { put("cursor", it) }
+                })
+            }
+        }
+        try { platform.writeCache(readPositionsCacheKey, data.toString()) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { }
+    }
+
     var channelReadPositionsChecked by mutableStateOf(false)
         private set
     var channelReadPositions by mutableStateOf<Map<String, ChannelReadPosition>>(emptyMap())
         private set
     private val channelReadMutex = Mutex()
+    var hasVerifiedReadPositions by mutableStateOf(false)
+        private set
 
     suspend fun markChannelRead(channelId: String, messageId: String, timestamp: Long) {
         channelReadMutex.withLock {
             val saved = channelReadPositions[channelId] ?: return@withLock
-            if (timestamp <= saved.timestamp || !env.online || !env.visible || !env.focused ||
-                this.channelId != channelId || thread != null
-            ) return@withLock
+            if (!hasVerifiedReadPositions || timestamp <= saved.timestamp) return@withLock
+            if (!env.online || !env.visible || !env.focused) return@withLock
+            if (this.channelId != channelId || thread != null) return@withLock
             val result = api.request(
                 "/api/channels/${channelId.encodeURLPathPart()}/read-state",
                 "POST",
                 obj("message_id" to messageId),
             ).jsonObject.getValue("data").jsonObject.channelReadPosition()
             channelReadPositions = channelReadPositions + (channelId to result)
+            persistChannelReadPositions()
         }
     }
     var admins by mutableStateOf<Set<String>>(emptySet())
@@ -329,10 +382,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
                 .also { assets[path] = it }
 
     private val imageCache = ImageCache(scope)
-    private val bitmapCache = AssetCache<androidx.compose.ui.graphics.ImageBitmap>(scope, maxBytes = 64 * 1024 * 1024) {
-        (it.width.toLong() * it.height * 4).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    }
-
+    private val bitmapCache = restoredBitmaps ?: DecodedImageCache(scope)
     suspend fun image(url: String, signedAttachment: Boolean = false, cacheKey: String? = null): ByteArray {
         val resolved = if (url.startsWith("/")) endpoint(config.assetsBaseUrl, url) else url
         val key = imageCacheKey(url, signedAttachment, cacheKey)
@@ -347,20 +397,23 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         return bytes
     }
 
-    fun cachedImageBitmap(url: String, signedAttachment: Boolean = false, cacheKey: String? = null): androidx.compose.ui.graphics.ImageBitmap? {
+    fun cachedImageBitmap(
+        url: String, signedAttachment: Boolean = false, cacheKey: String? = null, includeRestoredPreview: Boolean = true,
+    ): androidx.compose.ui.graphics.ImageBitmap? {
         if (signedAttachment && cacheKey != null && attachmentLinks.isDenied(cacheKey.substringBeforeLast(':'))) return null
         val key = imageCacheKey(url, signedAttachment, cacheKey)
         return bitmapCache.getIfPresent(key)
-            ?: cacheKey?.takeIf { signedAttachment }?.let { bitmapCache.getIfPresent("preview:$key") }
+            ?: bitmapCache.getPreviewIfPresent(key)
+            ?: if (includeRestoredPreview) bitmapCache.getRestoredPreviewIfPresent(key) else null
     }
 
     private class AttachmentPreviewMiss : Exception()
 
     suspend fun cachedAttachmentBitmap(cacheKey: String): androidx.compose.ui.graphics.ImageBitmap? {
-        cachedImageBitmap("", signedAttachment = true, cacheKey = cacheKey)?.let { return it }
+        cachedImageBitmap("", signedAttachment = true, cacheKey = cacheKey, includeRestoredPreview = false)?.let { return it }
         val key = imageCacheKey("", true, cacheKey)
         return try {
-            val bitmap = bitmapCache.get("preview:$key") {
+            val bitmap = bitmapCache.preview(key) {
                 requireCurrentImageAccess("", true, cacheKey, key)
                 val bytes = platform.cachedAttachmentPreview(cacheKey) ?: throw AttachmentPreviewMiss()
                 decodeImage("", cacheKey, bytes)
@@ -386,7 +439,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         val resolved = if (url.startsWith("/")) endpoint(config.assetsBaseUrl, url) else url
         if (!signedAttachment) return resolved
         val version = cacheKey?.let { attachmentLinks.accessVersion(it.substringBeforeLast(':')) } ?: 0L
-        return if (cacheKey == null) "attachment:$resolved" else "attachment:$version:$cacheKey"
+        return if (cacheKey == null) "attachment:$resolved" else DecodedImageCache.attachmentKey(version, cacheKey)
     }
 
     private fun requireCurrentImageAccess(url: String, signedAttachment: Boolean, cacheKey: String?, key: String) {
@@ -441,7 +494,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         }
         if (next.online && (reconnect || !old.online || (!old.visible && next.visible))) {
             networkRevision++
-            repo.refresh(reconnect = true)
+            repo.refresh(reconnect = true, activeChannelId = channelId)
         }
     }
 
@@ -504,19 +557,18 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         check(row.flag("encrypted")) { "e2ee.downgraded" }
     }
 
-    suspend fun start() {
+    fun start() {
         if (isPublicProfilePath(env.path)) return
-        val initialActivityPubRead = CompletableDeferred<Unit>()
         scope.launch {
+            var initialCheck = true
             snapshotFlow { env.online to env.visible }.first { (online, visible) ->
-                if (online && (!initialActivityPubRead.isCompleted || visible)) {
+                if (online && (initialCheck || visible)) {
                     loadActivityPubAvailability()
                 }
-                initialActivityPubRead.complete(Unit)
+                initialCheck = false
                 activityPubAvailable != null
             }
         }
-        withTimeoutOrNull(3_000) { initialActivityPubRead.await() }
         scope.launch {
             repo.channels.rows.collect { rows ->
                 try { encryptedChannels.remember(rows.filter { it.flag("encrypted") }.map { it.text("id") }) }
@@ -536,6 +588,20 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
                 "chat"
             else "sidebar"
         scope.launch {
+            try {
+                val cached = platform.readCache(readPositionsCacheKey)?.let { json.parseToJsonElement(it).jsonObject }
+                if (cached != null) channelReadMutex.withLock {
+                    channelReadPositions = cached.mapNotNull { (id, value) ->
+                        val position = value.jsonObject
+                        val timestamp = position["timestamp"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+                        id to ChannelReadPosition(
+                            timestamp, position["unread"]?.jsonPrimitive?.booleanOrNull == true,
+                            position["cursor"]?.jsonPrimitive?.contentOrNull,
+                        )
+                    }.toMap() + channelReadPositions
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { }
             pollWhileVisible(
                 snapshotFlow { env.online && env.visible },
                 interval = 10_000,
@@ -543,8 +609,12 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
             ) {
                 try {
                     channelReadMutex.withLock {
-                        channelReadPositions = api.request("/api/channel-read-states").rows()
+                        val positions = api.request("/api/channel-read-states").rows()
                             .associate { it.text("channel_id") to it.channelReadPosition() }
+                        val changed = positions != channelReadPositions
+                        channelReadPositions = positions
+                        hasVerifiedReadPositions = true
+                        if (changed) persistChannelReadPositions()
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -598,6 +668,19 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         encryptedAttachments: List<JsonObject> = emptyList(),
         messageId: String = platform.uuid(),
         onAccepted: (() -> Unit)? = null,
+        /**
+         * 登録済みスラッシュコマンドの API の要求を始める直前（認証ヘッダーを得たあと）に呼ぶ。以後に応答を失うと、コマンドが
+         * 実行されたかは分からない。ここで投げると要求は送らない（送れなかった失敗として扱う）。
+         */
+        onCommandRequest: (suspend () -> Unit)? = null,
+        /**
+         * コマンドの API が 4xx（404 で通常の投稿へ切り替える場合を除く）を返したときに呼ぶ。サーバーはアプリへの配信を
+         * 1 つのトランザクションの最後に積むので、4xx はコマンドを実行する前に断ったもの（同名コマンドの競合の 409 など）。
+         * [onCommandRequest] を待つ間にチャンネルが暗号化と分かり、要求を始めなかったときも呼ぶ（コマンドは実行されていない）。
+         */
+        onCommandRejected: (suspend () -> Unit)? = null,
+        /** スラッシュコマンドが見つからず（404）、同じ本文を `messageId` の通常の投稿として送り直す直前に呼ぶ。 */
+        onCommandFallback: (suspend () -> Unit)? = null,
     ): Boolean {
         try { encryptedChannels.remember() }
         catch (failure: CancellationException) { throw failure }
@@ -624,7 +707,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
             }
         }
         if (encryptedAttachments.isNotEmpty()) { toast = t("common.writeError"); return false }
-        val command = Regex("^/([a-zA-Z0-9_-]+)(?:\\s+([\\s\\S]*))?$").matchEntire(content.trim())
+        val command = slashCommand(content)
         if (command != null && attachmentIds.isEmpty()) {
             try {
                 val body = buildJsonObject {
@@ -641,14 +724,33 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
                     else "/api/apps/${commandAppId.encodeURLParameter()}/invoke",
                     "POST",
                     body,
+                    beforeSend = {
+                        onCommandRequest?.invoke()
+                        // 待つ間（端末への書き込みなど）に暗号化と分かったチャンネルへは、平文のコマンドを送らない。
+                        // 最後に待ったあと、要求を始める直前に確かめる。要求を始めなかったので、実行されていないと知らせる。
+                        if (isEncryptedChannel(channel)) {
+                            onCommandRejected?.invoke()
+                            throw ChannelEncryptedBeforeRequest()
+                        }
+                    },
                 )
                 invalidateSurfaces()
                 return true
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ChannelEncryptedBeforeRequest) {
+                toast = t("apps.actionError")
+                return false
             } catch (e: Exception) {
                 if (commandAppId != null || (e as? ApiException)?.status != 404) {
+                    if ((e as? ApiException)?.status in 400..499) onCommandRejected?.invoke()
                     toast = t("apps.actionError")
+                    return false
+                }
+                onCommandFallback?.invoke()
+                // 待つ間に暗号化と分かったチャンネルへは、平文の通常の投稿として送らない（送り直すと暗号化して送る）。
+                if (isEncryptedChannel(channel)) {
+                    toast = t("common.writeError")
                     return false
                 }
             }
@@ -674,7 +776,10 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
             if (sensitiveAttachmentIds.isNotEmpty()) put("sensitive_attachment_ids", JsonArray(sensitiveAttachmentIds.map(::JsonPrimitive)))
         }
         return try {
-            val result = repo.messages(channel).write(api, "/api/messages", "POST", body, row, onAccepted = onAccepted)
+            val result = repo.messages(channel).write(api, "/api/messages", "POST", body, row, onAccepted = onAccepted,
+                // 初回の同期・認証ヘッダーを待つ間に暗号化と分かったチャンネルへは、平文の本文を送らない。最後に待ったあと、
+                // 要求を始める直前に確かめる（送り直すと暗号化して送る）。
+                beforeSend = { if (isEncryptedChannel(channel)) throw ChannelEncryptedBeforeRequest() })
             // 移行中、未移行の子スレッドへの返信はサーバーで最上位の親へ正規化される。
             // 開いているスレッドを確定した親へ移し、送った返信が画面から外れないようにする。
             val resolved = ((result as? JsonObject)?.get("data") as? JsonObject)
@@ -683,6 +788,9 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
             true
         } catch (e: CancellationException) {
             throw e
+        } catch (_: ChannelEncryptedBeforeRequest) {
+            toast = t("common.writeError")
+            false
         } catch (e: Exception) {
             // 参加が必要なスレッドへの返信は、参加（スレッドの「参加する」）を案内する。
             toast = t(sendFailureKey(parent, e, encrypted = false))
@@ -690,7 +798,20 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         }
     }
 
+    /** コマンドの要求・平文の投稿を始める直前に、チャンネルが暗号化と分かった（平文の要求を送らない）。 */
+    private class ChannelEncryptedBeforeRequest : Exception()
+
     /** 暗号化チャンネルか。Channels の Shape の行の `encrypted` で決める。 */
+    /**
+     * チャンネル一覧から暗号化チャンネルの ID を 1 回の走査で求める（行の `encrypted` と、これまでに確認した ID）。
+     * 一覧の全行に [isEncryptedChannel] を呼ぶと、行ごとに一覧を走査することになる。
+     */
+    fun encryptedChannelIds(channels: List<Row>): Set<String> = channels.mapNotNullTo(mutableSetOf()) { row ->
+        val id = row.text("id")
+        if (row.flag("encrypted")) encryptedChannels.observe(id)
+        id.takeIf { it.isNotBlank() && encryptedChannels.contains(it) }
+    }
+
     fun isEncryptedChannel(channel: String): Boolean {
         if (isEncryptedChannel(repo.channels.rows.value, channel)) encryptedChannels.observe(channel)
         return encryptedChannels.contains(channel)
@@ -763,7 +884,7 @@ class Session(val repo: Repository, val scope: CoroutineScope, initial: Environm
         homeTimelines.clear()
         notificationContexts.clear()
         accountDetails.clear()
-        bitmapCache.close()
+        if (restoredBitmaps == null) bitmapCache.close()
         imageCache.close()
         assetClient.close()
         repo.close()
@@ -785,3 +906,11 @@ internal fun sendFailureKey(parent: String?, failure: Exception, encrypted: Bool
 
 /** 件数に合う複数形のキー (`key_one` / `key_other`) */
 fun pluralKey(key: String, count: Int): String = "${key}_${if (count == 1) "one" else "other"}"
+
+private val slashCommandPattern = Regex("^/([a-zA-Z0-9_-]+)(?:\\s+([\\s\\S]*))?$")
+
+/**
+ * `/name 引数` の形の本文。添付がなければ [Session.send] は登録済みスラッシュコマンドとして送る（`groupValues[1]` が名前、
+ * `groupValues[2]` が引数）。コマンドの API は送信 ID を使わないので、元の ID ではサーバーで実行されたかを確かめられない。
+ */
+fun slashCommand(content: String): MatchResult? = slashCommandPattern.matchEntire(content.trim())

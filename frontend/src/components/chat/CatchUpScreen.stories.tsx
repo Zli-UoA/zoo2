@@ -88,6 +88,29 @@ type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
 
+export const AuthorWithoutUserRow: Story = {
+  parameters: {
+    collections: {
+      ...collections,
+      users: storyUsers.filter((user) => user.id !== "user-bob"),
+      messages: collections.messages.map((row) => ({
+        ...row,
+        display_data: {
+          author: storyUsers.find((user) => user.id === row.user_id),
+          emojis: {},
+          attachments: [],
+          reactions: [],
+          reply_count: 0,
+        },
+      })),
+    },
+  },
+  play: async () => {
+    await expect(await screen.findByText("今日のリリースは 18:00 です。")).toBeVisible();
+    await expect(await screen.findByText("Bob", { exact: true })).toBeVisible();
+  },
+};
+
 export const LongUnread: Story = {
   parameters: {
     msw: {
@@ -143,6 +166,7 @@ export const Complete: Story = {
   play: async () => {
     await screen.findByText("レビューをお願いします。");
     const markRead = await screen.findByRole("button", { name: "既読にする" });
+    await waitFor(() => expect(markRead).toBeEnabled());
     await userEvent.click(markRead);
     await waitFor(() => expect(screen.getByText("2 / 2")).toBeVisible());
     const keepUnread = await screen.findByRole("button", { name: "未読のまま次へ" });

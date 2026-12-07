@@ -11,6 +11,7 @@ final class ConversationStore {
     let userID: String
     let typing: TypingStore
     private let client: any ChatClient
+    private let isJoined: () -> Bool
     private(set) var messages: [Message] = [] {
         didSet { indexMessages() }
     }
@@ -100,6 +101,7 @@ final class ConversationStore {
         EncryptedMentions.extract(from: content, userIDForName: userIDForName)
     }
     @ObservationIgnored var onExpiredSession: (() -> Void)?
+    @ObservationIgnored weak var forwardedMessages: ForwardedMessages?
     @ObservationIgnored var onAccessRevoked: (() -> Void)?
     @ObservationIgnored var onRead: (() -> Void)?
     @ObservationIgnored var onReactionAdded: ((String) -> Void)?
@@ -132,10 +134,11 @@ final class ConversationStore {
         var messageAttempted = false
     }
 
-    init(channel: Channel, client: any ChatClient, userID: String) {
+    init(channel: Channel, client: any ChatClient, userID: String, isJoined: @escaping () -> Bool = { true }) {
         self.channel = channel
         self.client = client
         self.userID = userID
+        self.isJoined = isJoined
         typing = TypingStore(client: client, channelID: channel.id, userID: userID)
         typing.onExpiredSession = { [weak self] in self?.onExpiredSession?() }
     }
@@ -148,7 +151,8 @@ final class ConversationStore {
         guard channel.encrypted == true else { return channel.canPost }
         return channel.archive_at == nil && channel.deleted_at == nil && e2ee?.isReady == true
     }
-    var canPost: Bool { active && !blocked && !showingCachedMessages && channelAllowsPosting }
+    var isPublicPreview: Bool { !channel.is_dm && !channel.is_private && channel.archive_at == nil && !isJoined() }
+    var canPost: Bool { active && !blocked && !isPublicPreview && !showingCachedMessages && channelAllowsPosting }
     var postingRestrictionMessage: String? {
         if channel.encrypted == true {
             guard e2ee != nil else { return "暗号化された会話には送信できません" }
@@ -158,7 +162,7 @@ final class ConversationStore {
         if channel.archive_at != nil { return "アーカイブ済みのチャンネルです" }
         return nil
     }
-    var canCall: Bool { active && !blocked && channel.canCall }
+    var canCall: Bool { active && !blocked && !isPublicPreview && channel.canCall }
     func message(id: String) -> Message? { messagesByID[id] }
     var focusedThreadID: String? {
         guard let focusedMessageID, let parent = messagesByID[focusedMessageID]?.parent_id,
@@ -657,6 +661,7 @@ final class ConversationStore {
             try Task.checkCancellation()
             guard active, !blocked, epoch == accessGeneration, channel.encrypted != true else { return false }
             localWrites[updated.id] = updated
+            forwardedMessages?.messageChanged(updated.id)
             render()
             actionError = nil
             return true
@@ -674,6 +679,7 @@ final class ConversationStore {
             try Task.checkCancellation()
             guard active, epoch == accessGeneration else { return false }
             deletedIDs.insert(message.id)
+            forwardedMessages?.messageChanged(message.id)
             localWrites[message.id] = nil
             messages.removeAll { $0.id == message.id }
             actionError = nil
@@ -690,7 +696,7 @@ final class ConversationStore {
     func markRead(through messageID: String) async {
         let epoch = accessGeneration
         var delay = 2
-        while active, !blocked, epoch == accessGeneration, !Task.isCancelled,
+        while active, !blocked, !isPublicPreview, epoch == accessGeneration, !Task.isCancelled,
               lastReadID != messageID {
             do {
                 try await client.markRead(channelID: channel.id, messageID: messageID)
@@ -717,6 +723,15 @@ final class ConversationStore {
 
     var needsAttachmentStream: Bool {
         active && !blocked && channel.encrypted != true && messages.contains { $0.display_data == nil }
+    }
+
+    func hasReadableNotificationContent(_ message: Message, bodyVisible: Bool = true,
+                                        forwardIDs: [String] = [], viewedForwards: Set<String> = []) -> Bool {
+        if !message.content.isEmpty || !attachments(for: message).isEmpty { return bodyVisible }
+        if message.forwarded_message_ids?.isEmpty == false {
+            return !forwardIDs.isEmpty && forwardIDs.allSatisfy(viewedForwards.contains)
+        }
+        return bodyVisible && MessageLinks.emptyBodyLabel(message) != nil
     }
 
     func attachments(for message: Message) -> [MessageAttachment] {
@@ -845,17 +860,19 @@ extension ConversationStore {
     }
 
     func toggleReaction(messageID: String, emoji: String) async {
-        guard canReact(to: messageID), !emoji.isEmpty, !emoji.hasPrefix("apub:"),
+        guard canReact(to: messageID), !emoji.isEmpty,
               !isReactionPending(messageID: messageID, emoji: emoji) else { return }
+        let matching = visibleReactions(for: messageID).filter { canonicalEmoji($0.emoji) == canonicalEmoji(emoji) }
+        let own = matching.first { $0.user_id == userID }
+        guard own != nil || !emoji.hasPrefix("apub:") else { return }
         let epoch = accessGeneration
         let target = ReactionTarget(messageID: messageID, emoji: emoji)
         pendingReactions.insert(target)
         reactionErrors[messageID] = nil
         defer { if accessGeneration == epoch { pendingReactions.remove(target) } }
-        let matching = visibleReactions(for: messageID).filter { canonicalEmoji($0.emoji) == canonicalEmoji(emoji) }
         do {
             let write: ReactionWrite
-            if let own = matching.first(where: { $0.user_id == userID }) {
+            if let own {
                 let seen = syncedReactions(for: messageID)?.contains { $0.id == own.id } == true
                 try await client.removeReaction(messageID: messageID, emoji: own.emoji)
                 write = ReactionWrite(row: own, isRemoval: true, sawRemoteRow: seen)

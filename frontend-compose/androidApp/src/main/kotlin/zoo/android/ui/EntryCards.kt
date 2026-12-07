@@ -5,19 +5,31 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -25,7 +37,9 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal data class EntryCardField(val title: String, val value: String, val code: Boolean = false, val url: String? = null)
+internal data class EntryCardField(
+    val title: String, val value: String, val code: Boolean = false, val url: String? = null, val short: Boolean = false,
+)
 
 internal sealed interface EntryContentBlock
 
@@ -35,6 +49,9 @@ internal data class EntryContentPanel(
     val blocks: List<EntryContentBlock>,
     val caption: String = "",
     val url: String? = null,
+    val title: String = "",
+    val showAccent: Boolean = false,
+    val accent: Color? = null,
 ) : EntryContentBlock
 
 internal data class EntryCard(
@@ -46,6 +63,10 @@ internal data class EntryCard(
     val image: TimelineMedia? = null,
     val formatted: Boolean = true,
     val summaly: Boolean = false,
+    val author: String = "",
+    val badge: String = "",
+    val accent: Color? = null,
+    val player: zoo.PreviewPlayer? = null,
 ) : EntryContentBlock
 
 internal data class EntryRichContent(
@@ -55,9 +76,14 @@ internal data class EntryRichContent(
 
 internal fun EntryContentBlock.displayedText(): Sequence<String> = when (this) {
     is EntryContentText -> sequenceOf(body)
-    is EntryContentPanel -> blocks.asSequence().flatMap { it.displayedText() }
+    is EntryContentPanel -> sequenceOf(title).filter { it.isNotBlank() } + blocks.asSequence().flatMap { it.displayedText() }
     is EntryCard -> emptySequence()
 }
+
+internal fun Modifier.entryCardSurface(colors: AndroidColors, accent: Color? = null): Modifier =
+    clip(RoundedCornerShape(12.dp)).background(colors.inputSurface).drawBehind {
+        if (accent != null) drawRect(accent, size = Size(4.dp.toPx(), size.height))
+    }
 
 @Composable
 internal fun EntryBlocks(
@@ -70,10 +96,16 @@ internal fun EntryBlocks(
             is EntryContentText -> EntryBody(block.body, colors.foreground, fontSize, emoji, appLinks = false, mentionColors = colors)
             is EntryContentPanel -> Column(
                 Modifier.padding(vertical = 4.dp).fillMaxWidth()
-                    .background(colors.inputSurface, RoundedCornerShape(12.dp)).padding(12.dp),
+                    .entryCardSurface(colors, if (block.showAccent) block.accent ?: colors.accent else null)
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (block.caption.isNotBlank()) Text(entryLabel(block.caption, block.url), color = colors.secondary, fontSize = 12.sp)
+                if (block.caption.isNotBlank()) Text(entryLabel(block.caption, block.url, colors.link), color = colors.secondary, fontSize = 12.sp)
+                if (block.title.isNotBlank()) {
+                    ProvideTextStyle(LocalTextStyle.current.copy(fontWeight = AndroidWeights.emphasis)) {
+                        EntryBody(block.title, colors.foreground, entryTextSize, emoji, appLinks = false, mentionColors = colors)
+                    }
+                }
                 EntryBlocks(block.blocks, colors, fontSize, emoji)
             }
         }
@@ -83,34 +115,92 @@ internal fun EntryBlocks(
 @Composable
 internal fun EntryCards(cards: List<EntryCard>, colors: AndroidColors, open: ((String) -> Unit)? = null) {
     if (cards.isEmpty()) return
-    Column(Modifier.padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.padding(vertical = AndroidControlSize.entryCardVerticalInset), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         cards.forEach { card ->
             if (card.summaly) SummalyCard(card, colors, open)
-            else Column(
-                Modifier.fillMaxWidth().background(colors.inputSurface, RoundedCornerShape(12.dp)).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                card.image?.let { media ->
-                    rememberTimelineImage(media)?.let {
-                        Image(it, contentDescription = null, Modifier.fillMaxWidth().heightIn(max = 128.dp),
-                            contentScale = ContentScale.Crop)
+            else IntegrationCard(card, colors)
+        }
+    }
+}
+
+@Composable
+private fun IntegrationCard(card: EntryCard, colors: AndroidColors) {
+    Column(
+        Modifier.fillMaxWidth().entryCardSurface(colors, card.accent)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        card.image?.let { media ->
+            rememberTimelineImage(media)?.let {
+                Image(it, null, Modifier.fillMaxWidth().heightIn(max = 128.dp), contentScale = ContentScale.Crop)
+            }
+        }
+        if (card.caption.isNotBlank() || card.badge.isNotBlank()) {
+            Text(listOf(card.caption, card.badge).filter { it.isNotBlank() }.joinToString(" · "),
+                color = colors.secondary, fontSize = metadataTextSize)
+        }
+        Text(entryLabel(card.title, card.url, colors.link), color = if (card.url == null) colors.foreground else colors.link,
+            fontSize = entryTextSize, fontWeight = AndroidWeights.emphasis)
+        if (card.description.isNotBlank()) {
+            val description = remember(card.description, card.formatted, colors.link) {
+                if (card.formatted) formatEntry(card.description, linkColor = colors.link) else entryLabel(card.description, null)
+            }
+            var expanded by remember(description) { mutableStateOf(false) }
+            var overflows by remember(description) { mutableStateOf(false) }
+            Text(rememberEntryCodeHighlighting(description, colors), modifier = Modifier.entryTextSemantics(description), color = colors.secondary, fontSize = entryTextSize,
+                maxLines = if (expanded) Int.MAX_VALUE else 8, overflow = TextOverflow.Ellipsis,
+                onTextLayout = { if (!expanded) overflows = it.didOverflowHeight })
+            if (expanded || overflows) {
+                val label = if (expanded) androidLabel("cards.showLess", "折りたたむ")
+                    else androidLabel("cards.showMore", "もっと見る")
+                TextAction(label, colors, style = TextActionStyle.Plain) { expanded = !expanded }
+            }
+        }
+        if (card.fields.isNotEmpty()) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val twoColumns = maxWidth >= 384.dp
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    var index = 0
+                    while (index < card.fields.size) {
+                        val field = card.fields[index++]
+                        if (twoColumns && field.short) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                IntegrationField(field, colors, Modifier.weight(1f))
+                                val next = card.fields.getOrNull(index)
+                                if (next?.short == true) {
+                                    IntegrationField(next, colors, Modifier.weight(1f))
+                                    index++
+                                } else Spacer(Modifier.weight(1f))
+                            }
+                        } else IntegrationField(field, colors, Modifier.fillMaxWidth())
                     }
-                }
-                if (card.caption.isNotBlank()) Text(card.caption, color = colors.secondary, fontSize = 12.sp)
-                Text(entryLabel(card.title, card.url), color = colors.foreground,
-                    fontSize = 15.sp, fontWeight = AndroidWeights.emphasis)
-                if (card.description.isNotBlank()) {
-                    val description = if (card.formatted) formatEntry(card.description) else entryLabel(card.description, null)
-                    Text(description, color = colors.foreground, fontSize = 14.sp)
-                }
-                card.fields.forEach { field ->
-                    if (field.title.isNotBlank()) Text(entryLabel(field.title, field.url), color = colors.secondary,
-                        fontSize = 12.sp, fontWeight = AndroidWeights.emphasis)
-                    val value = if (field.code) entryCode(field.value) else formatEntry(field.value)
-                    Text(value, color = colors.foreground, fontSize = 14.sp)
                 }
             }
         }
+        if (card.author.isNotBlank()) Text(card.author, color = colors.secondary, fontSize = metadataTextSize)
+    }
+}
+
+@Composable
+private fun IntegrationField(field: EntryCardField, colors: AndroidColors, modifier: Modifier) {
+    Column(modifier) {
+        val titleUrl = field.url.takeIf { field.value.isBlank() }
+        if (field.title.isNotBlank()) {
+            Text(
+                entryLabel(field.title, titleUrl, colors.link),
+                color = if (titleUrl == null) colors.foreground else colors.link,
+                fontSize = 14.sp,
+                fontWeight = AndroidWeights.emphasis,
+            )
+        }
+        if (field.value.isBlank()) return@Column
+        val value = when {
+            field.url != null -> entryLabel(field.value, field.url, colors.link)
+            field.code -> entryCode(field.value)
+            else -> formatEntry(field.value, linkColor = colors.link)
+        }
+        Text(rememberEntryCodeHighlighting(value, colors), modifier = Modifier.entryTextSemantics(value), color = if (field.url == null) colors.secondary else colors.link, fontSize = 14.sp,
+            fontFamily = if (field.code) FontFamily.Monospace else null)
     }
 }
 
@@ -119,8 +209,9 @@ private fun SummalyCard(card: EntryCard, colors: AndroidColors, open: ((String) 
     val url = card.url?.let({ zoo.publicUrlString(it) })
     val host = url?.let { android.net.Uri.parse(it).host }.orEmpty()
     val shape = RoundedCornerShape(12.dp)
+    val openArticleLabel = androidLabel("android.post.openArticle", "記事を開く")
     Column(Modifier.fillMaxWidth().clip(shape).background(colors.background).border(1.dp, colors.inputBoundary, shape)
-        .then(if (url != null && open != null) Modifier.clickable(role = Role.Button, onClickLabel = "記事を開く") {
+        .then(if (url != null && open != null) Modifier.clickable(role = Role.Button, onClickLabel = openArticleLabel) {
             open(url)
         } else Modifier)) {
         card.image?.let { media ->
@@ -135,7 +226,8 @@ private fun SummalyCard(card: EntryCard, colors: AndroidColors, open: ((String) 
                 Text(listOf(card.caption, host).filter { it.isNotBlank() }.distinctBy { it.lowercase() }.joinToString(" · "),
                     color = colors.secondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Text(card.title.ifBlank { host }, color = colors.foreground, fontSize = 16.sp,
+            Text(card.title.ifBlank { host }, color = if (url != null && open != null) colors.link else colors.foreground,
+                fontSize = entryTextSize,
                 fontWeight = AndroidWeights.emphasis, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (card.description.isNotBlank()) Text(card.description, color = colors.secondary, fontSize = 14.sp,
                 maxLines = 3, overflow = TextOverflow.Ellipsis)
@@ -147,7 +239,10 @@ internal sealed interface PostPreview {
     data object Loading : PostPreview
     data object Unavailable : PostPreview
     data object Failed : PostPreview
-    data class Loaded(val author: String, val body: String, val avatar: String?, val media: List<TimelineMedia>, val handle: String? = null) : PostPreview
+    data class Loaded(
+        val author: String, val body: String, val avatar: String?, val media: List<TimelineMedia>,
+        val handle: String? = null, val authorEmojis: Map<String, TimelineMedia> = emptyMap(),
+    ) : PostPreview
 }
 
 internal interface PostPreviewSource {
@@ -168,20 +263,30 @@ internal fun PostLinkCard(url: String, id: String, colors: AndroidColors, open: 
     }
     when (val preview = source?.read(id) ?: PostPreview.Loading) {
         is PostPreview.Loaded -> TimelineQuoteCard(
-            TimelineQuote(url, id, preview.author, preview.body, preview.media, avatar = preview.avatar, local = true, handle = preview.handle),
+            TimelineQuote(url, id, preview.author, preview.body, preview.media, avatar = preview.avatar, local = true,
+                handle = preview.handle, authorEmojis = preview.authorEmojis),
             colors, open, openMedia = { open() },
         )
-        else -> {
-            val shape = RoundedCornerShape(12.dp)
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(shape).border(1.dp, colors.inputBoundary, shape)
-                .padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(when (preview) {
-                    PostPreview.Unavailable -> "この投稿は表示できません"
-                    PostPreview.Failed -> "投稿を読み込めませんでした"
-                    else -> "投稿を読み込み中"
-                }, Modifier.weight(1f), color = colors.secondary, fontSize = 14.sp)
-                if (preview == PostPreview.Failed) TextAction("再試行", colors, style = TextActionStyle.Plain) { source?.retry(id) }
-            }
-        }
+        else -> Unit
+    }
+}
+
+internal val LocalSavedLinkPreviews = androidx.compose.runtime.staticCompositionLocalOf<Map<String, zoo.PreviewData?>> { emptyMap() }
+
+internal fun summalyCard(url: String, preview: zoo.PreviewData, attachedImages: Set<String>): EntryCard {
+    val image = zoo.publicUrlString(preview.image)?.takeUnless { it in attachedImages }
+        ?.let { TimelineMedia(it, "", TimelineMediaKind.Image, url = it) }
+    return EntryCard(preview.title, preview.description, url, preview.site, image = image,
+        formatted = false, summaly = true, player = preview.player)
+}
+
+internal val LocalRestoreLinkPreview =
+    androidx.compose.runtime.staticCompositionLocalOf<(suspend (String) -> Unit)?> { null }
+
+@Composable
+internal fun RestoreLinkPreview(url: String?) {
+    val restore = LocalRestoreLinkPreview.current
+    if (url != null && restore != null) {
+        androidx.compose.runtime.LaunchedEffect(url, restore) { restore(url) }
     }
 }

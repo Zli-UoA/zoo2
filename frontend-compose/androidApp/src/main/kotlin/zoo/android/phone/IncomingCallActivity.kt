@@ -19,9 +19,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
-import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
@@ -33,6 +30,7 @@ import zoo.android.ui.AndroidColors
 import zoo.android.ui.AndroidScreen
 import zoo.android.ui.AndroidUiAction
 import zoo.android.ui.CallPage
+import zoo.android.ui.IncomingCallFrame
 
 internal const val INCOMING_CLOSED_ACTION = "zoo.phone.INCOMING_CLOSED"
 
@@ -59,6 +57,7 @@ internal fun incomingPresentation(
     timeoutMillis: Long = 0,
     callerName: String? = null,
     nativeSession: String? = null,
+    incomingChannel: String = "",
 ) {
     builder.setOngoing(true)
     val screen = Intent(context, IncomingCallActivity::class.java)
@@ -66,6 +65,7 @@ internal fun incomingPresentation(
         .putExtra("tag", tag).putExtra("answer", answer).putExtra("dismiss", dismiss)
         .putExtra("dismissLabel", dismissLabel)
         .putExtra("callerName", callerName)
+        .putExtra("incomingChannel", incomingChannel)
         .putExtra(PHONE_CALL, callId).putExtra(PHONE_SESSION, nativeSession)
         .putExtra("deadline", if (timeoutMillis > 0) System.currentTimeMillis() + timeoutMillis else 0L)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_USER_ACTION)
@@ -118,16 +118,21 @@ class IncomingCallActivity : ComponentActivity() {
         val callId = intent.getStringExtra(PHONE_CALL)
         val host = AndroidPhoneHost.current?.takeIf { it.matches(intent.getStringExtra(PHONE_SESSION), callId) }
         val caller = callId?.let { host?.incomingCaller(it) }
+        // MainActivity の翻訳と文字スタイルはこの Activity に届かないので、応答ボタンと同じ表示言語の辞書と
+        // localeList を渡す（招待文などを表示言語にし、漢字の字形も表示言語に合わせる）。
+        val translate = phoneTranslation(this)
+        val language = phoneDictionaryLocale(this)
         setContent {
             val avatar = rememberCallImage(host?.app, caller?.text("avatar_url"))
             val colors = AndroidColors(dark = true)
             val motion = android.provider.Settings.Global.getFloat(
                 contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
             ) != 0f
-            Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) {
+            IncomingCallFrame(language, translate, colors) {
                 CallPage(
                     AndroidScreen.Call(callerName ?: "Zoo", incoming = true, avatar = avatar,
-                        hasUser = callerName != null, status = title),
+                        hasUser = callerName != null, status = title,
+                        incomingChannel = intent.getStringExtra("incomingChannel").orEmpty()),
                     colors, motion, { 0f }, dispatch = { action ->
                         when (action) {
                             AndroidUiAction.Answer -> answerWhenUnlocked(answer)

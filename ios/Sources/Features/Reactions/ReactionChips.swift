@@ -42,11 +42,12 @@ struct ReactionChips: View {
             .sheet(isPresented: Binding(get: { selectedEmoji != nil }, set: { if !$0 { selectedEmoji = nil } })) {
                 if let selectedEmoji { ReactionPeopleView(store: store, workspace: workspace, message: message, emoji: selectedEmoji) }
             }
+            .preference(key: ConversationOverlayPresented.self, value: selectedEmoji != nil)
         }
     }
 
     private func toggle(_ emoji: String) {
-        guard store.canReact(to: message.id), !emoji.hasPrefix("apub:"), !store.isReactionPending(messageID: message.id, emoji: emoji) else { return }
+        guard store.canReact(to: message.id), !store.isReactionPending(messageID: message.id, emoji: emoji) else { return }
         Task { await store.toggleReaction(messageID: message.id, emoji: emoji) }
     }
 }

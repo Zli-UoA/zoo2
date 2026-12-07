@@ -95,12 +95,22 @@ erDiagram
       jsonb emoji
     }
     apub_notifications }o--o| users : apub_notifications_user_id_fkey
+    apub_post_reaction_emojis {
+      text post_id PK,FK
+      jsonb emojis
+    }
+    apub_post_reaction_emojis |o--o| apub_remote_posts : apub_post_reaction_emojis_post_id_fkey
     apub_profiles {
       text user_id PK,FK
       text summary
       text display_name
     }
     apub_profiles |o--o| users : apub_profiles_user_id_fkey
+    apub_public_reply_counts {
+      text parent_id PK
+      text actor_id PK
+      bigint n
+    }
     apub_quote_grants {
       text post_id PK,FK
       text user_id PK,FK
@@ -147,6 +157,9 @@ erDiagram
       jsonb emojis
       boolean origin_verified
       jsonb media
+      timestamptz origin_narrowed_at
+      boolean audience_hidden
+      timestamptz origin_unlisted_at
     }
     apub_remote_posts }o--o| apub_actors : apub_remote_posts_actor_id_fkey
     apub_remote_recipients {
@@ -157,6 +170,7 @@ erDiagram
       timestamptz published
       boolean reply_to_user
       boolean post_deleted
+      boolean public_reply
     }
     apub_remote_recipients }o--o| apub_remote_posts : apub_remote_recipients_post_id_fkey
     apub_remote_recipients }o--o| users : apub_remote_recipients_user_id_fkey
@@ -171,6 +185,7 @@ erDiagram
       text parent_id PK
       text actor_id PK
       bigint n
+      bigint public_n
     }
     apub_reply_counts }o--o| users : apub_reply_counts_user_id_fkey
     apub_repost_recipients {

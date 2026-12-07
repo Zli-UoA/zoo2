@@ -1,5 +1,6 @@
 package zoo.android
 
+import androidx.compose.ui.graphics.Color
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -38,13 +39,30 @@ internal fun messageRichContent(row: Row): EntryRichContent {
     return if (previews.isEmpty()) main else main.copy(blocks = main.blocks + previews)
 }
 
-private fun componentContent(value: JsonElement?): EntryRichContent? {
+internal fun isAppMessage(row: Row): Boolean =
+    componentDocument(row["components"])?.replacesBody() == true || legacyContent(row).hidesBody
+
+private fun componentDocument(value: JsonElement?): JsonObject? {
     val document = decode(value) as? JsonObject ?: return null
     val components = document["components"] as? JsonArray ?: return null
-    if (components.size > 500) return null
+    return document.takeIf { components.size in 1..500 }
+}
+
+private fun JsonObject.replacesBody(): Boolean {
+    val flags = (this["flags"] as? JsonPrimitive)?.intOrNull ?: 0
+    return flags and COMPONENTS_REPLACE_CONTENT != 0
+}
+
+private fun componentContent(value: JsonElement?): EntryRichContent? {
+    val document = componentDocument(value) ?: return null
+    val components = document.array("components")
     var remaining = 500
+    var needsFallback = false
     fun visit(raw: JsonElement, depth: Int): List<EntryContentBlock> {
-        if (depth >= 12 || remaining-- <= 0) return emptyList()
+        if (depth >= 12 || remaining-- <= 0) {
+            needsFallback = true
+            return emptyList()
+        }
         val component = raw as? JsonObject ?: return emptyList()
         val type = (component["type"] as? JsonPrimitive)?.content
         return when (type) {
@@ -58,22 +76,53 @@ private fun componentContent(value: JsonElement?): EntryRichContent? {
                 val children = component.array(if (type == "1012" || type == "carousel") "cards" else "components")
                     .flatMap { visit(it, depth + 1) } +
                     component["accessory"]?.let { visit(it, depth + 1) }.orEmpty()
-                if ((type == "17" || type == "container") && children.isNotEmpty()) {
-                    listOf(EntryContentPanel(children))
+                val title = component.text("title")
+                if ((type == "17" || type == "container") && component.text("subtitle").isNotBlank()) {
+                    needsFallback = true
+                }
+                if ((type == "17" || type == "container") && (children.isNotEmpty() || title.isNotBlank())) {
+                    listOf(EntryContentPanel(
+                        blocks = children,
+                        title = title,
+                        showAccent = true,
+                        accent = (component["accent_color"] as? JsonPrimitive)
+                            ?.takeUnless { it.isString }?.intOrNull
+                            ?.takeIf { it in 0..0xffffff }
+                            ?.let { Color(it or 0xff000000.toInt()) },
+                    ))
                 } else children
             }
+            "12", "media_gallery" -> component.array("items").rows().take(10).mapNotNull { item ->
+                item.contentText("description") ?: (item["media"] as? JsonObject)?.let { media ->
+                    safeUrl(media.text("url"))?.let(::EntryContentText)
+                }
+            }
+            "1008", "video" -> {
+                val url = safeUrl(component.text("title_url")) ?: safeUrl(component.text("video_url"))
+                if (url == null) {
+                    needsFallback = true
+                    emptyList()
+                } else {
+                    val title = component.text("title")
+                    listOf(EntryContentText(if (title.isBlank()) url else "$title $url"))
+                }
+            }
+            "14", "separator" -> emptyList()
             "2", "button" -> {
                 val url = safeUrl(component.text("url"))
                 val label = component.text("label")
                 if (url != null && label.isNotBlank()) listOf(EntryCard(label, "", url)) else emptyList()
             }
-            else -> emptyList()
+            else -> {
+                // 未対応部品の情報が代替本文に含まれる場合がある。
+                needsFallback = true
+                emptyList()
+            }
         }
     }
 
     val blocks = components.flatMap { visit(it, 0) }.takeIf { it.isNotEmpty() } ?: return null
-    val flags = (document["flags"] as? JsonPrimitive)?.intOrNull ?: 0
-    return EntryRichContent(blocks, flags and COMPONENTS_REPLACE_CONTENT != 0)
+    return EntryRichContent(blocks, hidesBody = !needsFallback && document.replacesBody())
 }
 
 private fun legacyContent(row: Row): EntryRichContent {
@@ -109,8 +158,22 @@ private fun Row.toEntryCard() = EntryCard(
     title = text("title"),
     description = text("description").ifBlank { text("body") }.ifBlank { text("content") },
     url = safeUrl(text("url").ifBlank { text("title_url") }),
-    caption = listOf("source", "context", "author", "badge", "subtitle", "subtext").map(::text).filter(String::isNotBlank).joinToString(" · "),
+    caption = listOf("source", "context", "subtitle", "subtext").map(::text).filter(String::isNotBlank).joinToString(" · "),
     fields = array("fields").rows().take(10).map {
-        EntryCardField(it.text("title"), it.text("value"), it.flag("code"), safeUrl(it.text("url")))
+        EntryCardField(it.text("title"), it.text("value"), it.flag("code"), safeUrl(it.text("url")), it.flag("short"))
     },
+    author = text("author"),
+    badge = text("badge"),
+    accent = cardAccent(text("color")),
 )
+
+private fun cardAccent(value: String): Color? {
+    val hex = when (value) {
+        "good" -> "2eb886"
+        "warning" -> "daa038"
+        "danger" -> "a30200"
+        else -> value.removePrefix("#")
+    }
+    return hex.takeIf { it.length == 6 && it.all { char -> char.digitToIntOrNull(16) != null } }
+        ?.toIntOrNull(16)?.let { Color((0xff000000L or it.toLong()).toInt()) }
+}

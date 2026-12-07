@@ -32,7 +32,7 @@ internal fun encryptedEntry(
         if (isPlaintextBeforeEncryption(row)) return entry.copy(editable = false)
         // epoch があるのに暗号文のない行は、正しいサーバーは作らない。本文を出さない（Web の `withUnencryptedRows`）。
         return entry.copy(body = "", notice = t("e2ee.undecryptable.unencrypted"), editable = false,
-            attachments = emptyList(), media = emptyList(), link = null, linkCard = null, channelLinks = emptyList())
+            attachments = emptyList(), media = emptyList(), link = null, linkCard = null, channelLinks = emptyList(), postLinks = emptyList())
     }
     val marks = listOfNotNull(
         decrypted.notice?.takeIf { decrypted.senderWarning }?.let(t),
@@ -46,6 +46,7 @@ internal fun encryptedEntry(
         // 復号できない行と、古い版を返された行は編集させない（古い本文から作った版で上書きしないため）。
         editable = entry.editable && decrypted.body != null && decrypted.revisionNotice == null,
         attachments = files.map { (id, info) -> id to receivedAttachment(info).name.ifBlank { id } },
+        attachmentSizes = files.mapValues { it.value.text("size") },
         encryptedFiles = files.mapValues { it.value.toString() },
         media = emptyList(),
         link = null,

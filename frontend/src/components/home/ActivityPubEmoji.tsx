@@ -1,7 +1,8 @@
+import { splitEmojiShortcodes } from "../../lib/emoji/shortcodes";
 import { MfmContent } from "../chat/messages/MfmContent";
-import { useState } from "react";
-import { useCollections } from "../../lib/electric/collections-context";
-import { joinUrl } from "../../lib/config";
+import { useState, type CSSProperties } from "react";
+import { useOptionalCollections } from "../../lib/electric/collections-context";
+import { joinUrl, resolvePublicConfig } from "../../lib/config";
 import { emojiImageStyle } from "../../lib/emoji/dimensions";
 export interface CustomEmoji {
   width?: number | null;
@@ -14,6 +15,25 @@ export interface CustomEmoji {
   category?: string;
   aliases?: string[];
 }
+function findEmoji(emojis: CustomEmoji[], code: string): CustomEmoji | undefined {
+  const exact = emojis.find((emoji) => emoji.name === code);
+  if (exact) return exact;
+  const qualified = /^:([A-Za-z0-9_+-]+)@([A-Za-z0-9.-]+):$/.exec(code);
+  if (!qualified) return undefined;
+  const [, name, host] = qualified;
+  const matches = emojis.filter((emoji) => {
+    if (emoji.name !== `:${name}:` || !emoji.id) return false;
+    try {
+      return new URL(emoji.id).hostname === host?.toLowerCase();
+    } catch {
+      return false;
+    }
+  });
+  const first = matches[0];
+  return first && matches.every((emoji) => emoji.image_id === first.image_id)
+    ? { ...first, name: code }
+    : undefined;
+}
 export function ActivityPubEmoji({
   emoji,
   className = "inline-block size-[1.3em] align-middle",
@@ -23,20 +43,29 @@ export function ActivityPubEmoji({
   className?: string;
   size?: string | number;
 }) {
-  const { config } = useCollections();
+  const apiBaseUrl =
+    useOptionalCollections()?.config.apiBaseUrl ?? resolvePublicConfig().apiBaseUrl;
   const [failed, setFailed] = useState<string | null>(null);
-  const style = { ...emojiImageStyle(emoji, size), maxWidth: "8em" };
+  const dimensions = emojiImageStyle(emoji, size);
+  // カスタムプロパティは React が数値に px を付けないので、ここで文字列に直す。
+  const px = (value: string | number | undefined) =>
+    typeof value === "number" ? `${value}px` : value;
+  const style = {
+    "--emoji-height": px(dimensions.height),
+    "--emoji-width": px(dimensions.width),
+    "--emoji-max-width": px(dimensions.maxWidth),
+  } as CSSProperties;
   const local = emoji.local && (/^https?:\/\//.test(emoji.url) || /^\/(?!\/)/.test(emoji.url));
   if (!local && !/^[a-f0-9]{64}$/.test(emoji.image_id)) return <span>{emoji.name}</span>;
   const src = local
     ? emoji.url.startsWith("/")
-      ? joinUrl(config.apiBaseUrl, emoji.url)
+      ? joinUrl(apiBaseUrl, emoji.url)
       : emoji.url
-    : joinUrl(config.apiBaseUrl, `/api/activitypub/emoji-images/${emoji.image_id}`);
+    : joinUrl(apiBaseUrl, `/api/activitypub/emoji-images/${emoji.image_id}`);
   return (
     <span
-      className={`inline-block ${className}`}
-      style={{ ...style, overflow: "hidden", whiteSpace: "nowrap" }}
+      className={`inline-block ${className} h-(--emoji-height) w-(--emoji-width) max-w-(--emoji-max-width) overflow-hidden whitespace-nowrap`}
+      style={style}
       title={emoji.name}
     >
       {failed === emoji.image_id ? (
@@ -45,7 +74,7 @@ export function ActivityPubEmoji({
         <img
           src={src}
           alt={emoji.name}
-          style={{ display: "block", width: "100%", height: "100%", objectFit: "contain" }}
+          className="block h-full w-full object-contain"
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
@@ -66,7 +95,7 @@ export function ActivityPubContent({ text, emojis }: { text: string; emojis?: Cu
           : Object.fromEntries(emojis.map((emoji) => [emoji.name.replace(/^:|:$/g, ""), emoji]))
       }
       renderEmoji={(name) => {
-        const emoji = emojis?.find((value) => value.name === `:${name}:`);
+        const emoji = findEmoji(emojis ?? [], `:${name}:`);
         return emoji ? (
           <ActivityPubEmoji emoji={emoji} className="mfm-custom-emoji" size="1.5em" />
         ) : undefined;
@@ -77,8 +106,8 @@ export function ActivityPubContent({ text, emojis }: { text: string; emojis?: Cu
 export function ActivityPubText({ text, emojis = [] }: { text: string; emojis?: CustomEmoji[] }) {
   return (
     <>
-      {text.split(/(:[A-Za-z0-9_+-]+:)/g).map((part, index) => {
-        const emoji = emojis.find((e) => e.name === part);
+      {splitEmojiShortcodes(text).map((part, index) => {
+        const emoji = findEmoji(emojis, part);
         return emoji ? <ActivityPubEmoji key={`${index}:${emoji.image_id}`} emoji={emoji} /> : part;
       })}
     </>

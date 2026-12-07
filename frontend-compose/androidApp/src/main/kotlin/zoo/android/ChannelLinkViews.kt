@@ -94,7 +94,7 @@ private fun channelLinkState(
             }
             codes
         },
-        hidesContent = { messageRichContent(it).hidesBody },
+        hidesContent = ::isAppMessage,
     )
     if (info is ChannelLinkInfo.Message && needsWorkspaceEmoji) {
         DisposableEffect(onEmojiDemand, target) {
@@ -102,9 +102,12 @@ private fun channelLinkState(
             onDispose { onEmojiDemand(false) }
         }
     }
-    return channelLinkView(info, { key, args -> session.t(key, *args) }) { createdAt ->
+    val view = channelLinkView(info, { key, args -> session.t(key, *args) }) { createdAt ->
         channelLinkTime(createdAt, platform.now(), platform::day, platform::time)
     }
+    return if (view is ChannelLinkView.Message && info is ChannelLinkInfo.Message) {
+        view.copy(avatar = timelineAvatarUrl(session.config.apiBaseUrl, zoo.obj("avatar_url" to info.message.avatar)))
+    } else view
 }
 
 /** 埋め込みに添える日時。検索結果と同じく「月/日 時:分」で、今年でなければ年も付ける。 */

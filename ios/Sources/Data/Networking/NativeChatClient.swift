@@ -7,6 +7,16 @@ struct NativeChatClient: ChatClient, RecentEmojiRemote {
     var serverURL: String { api.settings.server }
     var shapes: ShapeStream { ShapeStream(api: api, sync: sync) }
 
+    func resolveForwards(_ ids: [String]) async throws -> [String: ForwardResolution] {
+        struct Response: Decodable { let items: [String: ForwardResolution] }
+        let response: Response = try await api.write("api/messages/forwards/resolve", body: ["ids": .array(ids.map(JSONValue.string))])
+        return response.items
+    }
+
+    func observeLinkedMessages(channelID: String, demand: LinkedMessageDemand, receive: @escaping @MainActor (String, Message?) -> Void) async throws {
+        try await LinkedMessageSync(api: api, sync: sync, channelID: segment(channelID)).observe(demand, receive: receive)
+    }
+
     func channels() async throws -> [Channel] {
         guard let sync else { return try await api.get("api/channels") }
         var version = sync.revocationVersion(for: "workspace:channels")
@@ -105,12 +115,17 @@ struct NativeChatClient: ChatClient, RecentEmojiRemote {
         let version = sync.revocationVersion(for: "workspace:channels")
         let knownRevision = sync.knownChannelsRevision
         guard let channels = try await sync.load("workspace:channels", as: [Channel].self),
-              let people = try await sync.load("workspace:people", as: [Person].self) else { return nil }
-        let states = try await sync.load("rest:api/channel-read-states", as: [ChannelReadState].self) ?? []
+              let people = try await sync.load("workspace:people", as: [Person].self),
+              let states = try await sync.load("rest:api/channel-read-states", as: [ChannelReadState].self) else { return nil }
+        let pins = try await sync.load("rest:api/channel-pins", as: ChannelPins.self)
         try sync.checkRevocationVersion(version)
         try sync.checkKnownChannelsRevision(knownRevision)
         sync.rememberChannels(channels)
-        return CachedWorkspace(channels: channels, people: people, readStates: states)
+        return CachedWorkspace(channels: channels, people: people, readStates: states, pins: pins)
+    }
+
+    func cachedPeople() async throws -> [Person]? {
+        try await sync?.load("workspace:people", as: [Person].self)
     }
 
     func cachedGet<T: Codable & Sendable>(_ path: String, query: [String: String] = [:],
@@ -162,10 +177,15 @@ struct NativeChatClient: ChatClient, RecentEmojiRemote {
     }
     func setChannelPinned(id: String, pinned: Bool, expectedVersion: Int64) async throws -> ChannelPins {
         let id = try segment(id)
+        let revocationVersion = sync?.revocationVersion(for: "rest:api/channel-pins")
+        let result: ChannelPins
         if pinned {
-            return try await api.write("api/channel-pins", body: ["channel_id": .string(id), "expected_version": .number(Double(expectedVersion))])
+            result = try await api.write("api/channel-pins", body: ["channel_id": .string(id), "expected_version": .number(Double(expectedVersion))])
+        } else {
+            result = try await api.write("api/channel-pins/\(id)", method: "DELETE", query: ["expected_version": String(expectedVersion)])
         }
-        return try await api.write("api/channel-pins/\(id)", method: "DELETE", query: ["expected_version": String(expectedVersion)])
+        try await sync?.storeRecovery(result, key: "rest:api/channel-pins", revocationVersion: revocationVersion)
+        return result
     }
     func members(channelID: String) async throws -> [ChannelMembership] {
         try await shapes.snapshot("api/shapes/channel_users", query: ["channel_id": try segment(channelID)], as: ChannelMembership.self)
@@ -217,10 +237,14 @@ struct NativeChatClient: ChatClient, RecentEmojiRemote {
             // 暗号化した添付：暗号文を取り、ハッシュを確かめて復号する。平文はキャッシュに書かない。
             let version = channelID.flatMap { sync?.channelVersion($0) }
             try sync?.check()
-            if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
-            let url = try await attachmentURL(id: attachment.id)
-            try Task.checkCancellation()
-            let ciphertext = try await attachmentData(from: url)
+            let ciphertext: Data
+            if let sync, let channelID, let version {
+                ciphertext = try await sync.shareAttachment(attachment, channelID: channelID, version: version, reload: false) {
+                    try await downloadAttachment(id: attachment.id)
+                }
+            } else {
+                ciphertext = try await downloadAttachment(id: attachment.id)
+            }
             try sync?.check()
             if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
             guard let data = EncryptedAttachmentFiles.shared.decrypt(ciphertext, id: fileID) else {
@@ -231,16 +255,26 @@ struct NativeChatClient: ChatClient, RecentEmojiRemote {
         guard let sync, let channelID, attachment.isImage || attachment.isPDF else {
             let version = channelID.flatMap { sync?.channelVersion($0) }
             if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
-            let url = try await attachmentURL(id: attachment.id)
-            try Task.checkCancellation()
-            let data = try await attachmentData(from: url)
+            let data = try await downloadAttachment(id: attachment.id)
             if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
             return data
         }
         _ = try segment(attachment.id)
         _ = try segment(channelID)
         let version = sync.channelVersion(channelID)
-        try sync.check(channelID: channelID, channelVersion: version)
+        return try await sync.shareAttachment(attachment, channelID: channelID, version: version, reload: reload) {
+            try await cachedAttachmentData(attachment, channelID: channelID, sync: sync, version: version, reload: reload)
+        }
+    }
+
+    private func downloadAttachment(id: String) async throws -> Data {
+        let url = try await attachmentURL(id: id)
+        try Task.checkCancellation()
+        return try await attachmentData(from: url)
+    }
+
+    private func cachedAttachmentData(_ attachment: MessageAttachment, channelID: String, sync: SyncSession,
+                                      version: UUID, reload: Bool) async throws -> Data {
         let cached = try await sync.loadAttachment(attachment, channelID: channelID, version: version, reload: reload)
         try sync.check(channelID: channelID, channelVersion: version)
         if let cached { return cached }
@@ -482,12 +516,44 @@ struct NativeChatClient: ChatClient, RecentEmojiRemote {
         try await shapes.snapshot("api/shapes/channel_users", as: ChannelMembership.self)
     }
 
+    func unarchiveChannel(id: String) async throws -> Channel {
+        let version = sync?.channelVersion(id)
+        let updated: Channel = try await api.write("api/channels/\(try segment(id))/unarchive")
+        try sync?.check()
+        if let version, sync?.channelVersion(id) != version { throw CancellationError() }
+        return updated
+    }
+
+    func leaveChannel(id: String) async throws {
+        _ = try await api.data("api/channels/\(try segment(id))/leave", method: "POST")
+        // 退出済みの非公開会話を、復帰時のキャッシュから開けないようにする。
+        try await sync?.revokeChannel(id)
+    }
+
+    func addChannelMember(id: String, userID: String) async throws {
+        _ = try await api.data("api/channels/\(try segment(id))/users", method: "POST",
+                               body: ["user_id": .string(try segment(userID))])
+    }
+
+    func removeChannelMember(id: String, userID: String) async throws {
+        _ = try await api.data("api/channels/\(try segment(id))/users/\(try segment(userID))", method: "DELETE")
+    }
+
+    func threadDetails(id: String) async throws -> ThreadDetails {
+        let response: Envelope<ThreadDetails> = try await api.get("api/threads/\(try segment(id))")
+        return response.data
+    }
+
+    func changeThread(id: String, action: ThreadAction) async throws -> ThreadDetails {
+        try await api.write("api/threads/\(try segment(id))/\(action.rawValue)", query: ["participants": "none"])
+    }
+
     func joinChannel(id: String) async throws {
         _ = try await api.data("api/channels/\(try segment(id))/join", method: "POST")
     }
 
     private func segment(_ id: String) throws -> String {
-        guard UUID(uuidString: id) != nil else { throw ZooError.invalidResponse }
+        guard MessageLinks.validID(id) else { throw ZooError.invalidResponse }
         return id
     }
 }

@@ -146,6 +146,127 @@ test("OIDC PKCE ログイン後に API と Shape が Bearer で通る", async ({
     )
     .toContain(message);
 
+  // The confirmed page has reached the cache. A warm navigation must display
+  // it while /me is still held, with the composer disabled until verification.
+  const pinnedChannel = page
+    .getByRole("region", { name: "ピン留め", exact: true })
+    .getByRole("link", { name: new RegExp(channelName) });
+  const pinned = await page.request.post(`${apiBaseUrl}/api/channel-pins`, {
+    headers: { Authorization: bearer! },
+    data: { channel_id: channelId },
+  });
+  expect(pinned.ok()).toBe(true);
+  await expect(pinnedChannel).toBeVisible();
+
+  const newMessage = `posted during verification ${channelName}`;
+  const mePattern = `${apiBaseUrl}/api/users/me`;
+  let releaseVerification!: () => void;
+  const held = new Promise<void>((resolve) => {
+    releaseVerification = resolve;
+  });
+  await page.route(
+    mePattern,
+    async (route) => {
+      await held;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const openViewRequests: string[] = [];
+  page.on("request", (request) => {
+    if (
+      request.url() === `${apiBaseUrl}/api/channels/${channelId}/view` &&
+      request.method() === "POST" &&
+      request.postDataJSON()?.open === true
+    ) {
+      openViewRequests.push(request.url());
+    }
+  });
+  try {
+    const verifying = page.waitForRequest(mePattern);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await verifying;
+    await expect(page.getByText(message, { exact: true })).toBeVisible();
+    await expect(pinnedChannel).toBeVisible();
+    await expect(page.getByRole("status").filter({ hasText: "同期中" })).toBeVisible();
+    await expect(page.getByPlaceholder("同期中…")).toBeDisabled();
+    await page.getByRole("button", { name: "ピン留めを解除", exact: true }).click();
+    await expect(page.locator("[data-sonner-toast]").filter({ hasText: "同期中…" })).toBeVisible();
+    await expect(pinnedChannel).toBeVisible();
+    const posted = await page.request.post(`${apiBaseUrl}/api/messages`, {
+      headers: { Authorization: bearer! },
+      data: { channel_id: channelId, content: newMessage },
+    });
+    expect(posted.ok()).toBe(true);
+    await expect(page.getByText(newMessage, { exact: true })).toHaveCount(0);
+    expect(openViewRequests).toHaveLength(0);
+  } finally {
+    releaseVerification();
+  }
+  await expect(page.getByPlaceholder("メッセージを送信")).toBeEnabled();
+  await expect(page.getByText(newMessage, { exact: true })).toBeVisible();
+  await expect.poll(() => openViewRequests.length).toBe(1);
+
+  // The dev server still serves the test document. Simulate a new offline
+  // visit with no tab session and reject any attempted AuthZ or Zoo request.
+  const offlineAttempt = "e2e.offline-without-session";
+  const offlineUrl = new URL(currentUrl);
+  offlineUrl.searchParams.set("offline-test", "1");
+  const offlineRequests: string[] = [];
+  const blockBackend = (url: URL) => url.origin === mockIdpOrigin || url.origin === apiBaseUrl;
+  await page.addInitScript((key) => {
+    if (sessionStorage.getItem(key) === "offline") {
+      Object.defineProperty(navigator, "onLine", {
+        get: () => sessionStorage.getItem(key) !== "offline",
+      });
+    }
+  }, offlineAttempt);
+  await page.evaluate(() => sessionStorage.removeItem("zoo.oidc.session"));
+  await page.route(blockBackend, async (route) => {
+    // A request from the previous, still authenticated document can arrive
+    // while we navigate away. Count only requests from the offline document.
+    const request = route.request();
+    if (request.frame().url() === offlineUrl.href) {
+      offlineRequests.push(new URL(request.url()).pathname);
+    }
+    await route.abort();
+  });
+  try {
+    // With no tab session, an online start must wait for login even if the
+    // browser has cached data and the IdP cannot be reached.
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("button", { name: "再ログイン" })).toBeVisible();
+    await expect(page.getByText(message, { exact: true })).toHaveCount(0);
+    await expect(pinnedChannel).toHaveCount(0);
+    await page.evaluate((key) => sessionStorage.setItem(key, "offline"), offlineAttempt);
+    await page.goto(offlineUrl.href, { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("status").filter({ hasText: "オフラインです" })).toBeVisible();
+    await expect(pinnedChannel).toBeVisible();
+    await expect(page.getByText(message, { exact: true })).toBeVisible();
+    await expect(page.getByPlaceholder("オフラインのため送信できません")).toBeDisabled();
+    expect(offlineRequests).toEqual([]);
+    await page.evaluate((key) => {
+      sessionStorage.removeItem(key);
+      window.dispatchEvent(new Event("online"));
+    }, offlineAttempt);
+    await expect(
+      page.getByRole("status").filter({ hasText: "同期できませんでした" }),
+    ).toBeVisible();
+    await expect(pinnedChannel).toBeVisible();
+    await expect(page.getByText(message, { exact: true })).toBeVisible();
+    await expect(page.getByPlaceholder("同期できませんでした")).toBeDisabled();
+  } finally {
+    await page.unroute(blockBackend);
+  }
+  await page.getByRole("status").getByRole("button", { name: "再試行" }).click();
+  await expect(page.getByRole("heading", { name: "Mock IdP" })).toBeVisible();
+  await page.getByRole("button", { name: "ログイン", exact: true }).click();
+  await expect(page.getByPlaceholder("メッセージを送信")).toBeEnabled();
+  expect(new URL(page.url()).pathname).toBe(new URL(currentUrl).pathname);
+  await page.addStyleTag({
+    content: 'button[aria-label="Open TanStack Devtools"]{display:none !important}',
+  });
+
   // 現在ユーザー（/api/users/me）が解決され、自分のメッセージには編集/削除が出る。
   const ownRow = page.getByRole("listitem").filter({ hasText: message });
   await ownRow.hover();

@@ -5,7 +5,7 @@
 | SFU | 使う人 | つなぎ方 |
 | --- | --- | --- |
 | LiveKit（zoo2 の k8s） | k8s と同じ LAN にいる人 | シグナリングは Cloudflare Tunnel の `wss`。メディアは LAN のプライベート IP（UDP 7882・TCP 7881） |
-| Cloudflare Realtime（SFU API） | それ以外の全員、Android の WebView | Cloudflare の anycast。API は backend が代わりに呼ぶ |
+| Cloudflare Realtime（SFU API） | それ以外の全員、Android | Cloudflare の anycast。API は backend が代わりに呼ぶ |
 
 同じ通話に両方の参加者がいるときは、`sfu-bridge`（`sfu-bridge/`、Go）が 2 つの SFU の音声を中継します。kubecamp は HTTP Ingress しかなく、メディアを入れられないので使いません。
 
@@ -23,7 +23,7 @@
 - iOS は SFU の部屋に入れない。そのため、`sfu` の部屋への呼び出しでは、iOS の着信（VoIP）を送らない（`apns/calls.rs`。送る時点の mode で判定する）。Web・Android への通知は送る。呼び出しのあとで部屋が `sfu` に切り替わった場合は、iOS には着信が届いていて、応答して入ろうとすると 409 になる。
 - iOS がフォアグラウンドのときは、呼び出しを Electric の shape から読み、アプリが自分で着信を出す（zoo2-ios の `SystemCallController`）。呼び出しの行は Web・Android と共通なので、この経路の着信は止められず、応答すると 409 になる。iOS が SFU に対応するまでの既知の制約で、iOS 側で 409 `CALL_SFU_UNSUPPORTED` を受けたときの案内は、iOS の対応と合わせて行う。
 - 定員は `capacity(mode)`。`mesh` は 6、`sfu` は `CALL_SFU_MAX_PARTICIPANTS`（既定 50、6 以上）。呼び出しの空きの計算も同じ定員を使う。SFU の定員を mesh 以上にするのは、mesh のときに予約した呼び出しの席が、切り替えで足りなくならないようにするため。
-- 入室した人の SSE には、`room_state` の `mode` と `epoch` が入る。自分の入室で切り替わったときは、`mode_changed` が `room_state` より先に届くことがある。
+- 入室した人の SSE には、`room_state` の `mode` と `epoch` が入る。`mode_changed` の `max_participants` は切り替え後の定員で、在室中のクライアントが招待枠の更新に使う。自分の入室で切り替わったときは、`mode_changed` が `room_state` より先に届くことがある。
 
 ## SFU の割り当て
 
@@ -71,8 +71,8 @@
 - 失敗したものは、15 秒あけて試し直す。試すのは初回を含めて 5 回まで（`MAX_DEPARTURE_ATTEMPTS`）。5 回目も失敗したら、警告をログに出して行を消す。消した行は、あとで SFU が直っても処理しない（障害が長引いたときに、試し直しを待ち続けない）。
 - 全件が失敗したバッチのあとも、worker は続けて次のまだ確保していない行を処理する（失敗した行は 15 秒先まで確保したままなので、選ばれない）。
 - Cloudflare の操作（push・pull）が処理中のあいだに後始末が走ると、`GET` に操作の結果がまだ載っておらず、閉じ漏れる（https://developers.cloudflare.com/realtime/sfu/api/）。そのため backend は、push・pull の応答を受け取ったあとに、そのセッションがまだ割り当てのままかを確かめる。違えば（そのあいだに退出・割り当ての変更があった）、同じセッションの行を記録し直して 409 を返す。worker の次の `GET` には操作の結果が載っている。
-- push・pull が失敗した、または応答がなかった（タイムアウトや 5xx。backend は 502 を返す）ときは、結果がわからない。Cloudflare では操作が済んでいる、またはこのあと済むことがある（応答を待つのをやめても、Cloudflare 側の処理は取り消されない）。そのため backend は、30 秒後（Cloudflare への要求のタイムアウト 10 秒より長い）と 5 分後に処理する行を、そのセッションについて記録する（`claimed_until` を先にする）。Cloudflare は処理時間の上限を示していないので、遅れて済んだ場合に備えて 2 回閉じ直す。worker は、その時点でセッションがまだその人の割り当てなら閉じずに行を消し、割り当てでなければ（退出・割り当ての変更のあと）閉じる。通話を続けている人のトラックは切らず、退出した人の分は、操作の結果が決まったあとの `GET` で閉じる。5 分より遅れて済んだ操作は閉じ直さない（既知の制約）。ただし、結果のわからない失敗のあと、このリポジトリのクライアント（Web・Android）はその PeerConnection を閉じて接続し直すので、遅れてできた購読の音声を受け取る相手はいない。PeerConnection を閉じない独自のクライアントでも、退出の後始末のあとに遅れて済んだ pull（応答の SDP を受け取っていない）の音声は、6 分のあいだ届かなかった（段階 1 で実際の Cloudflare で測った。下の「段階 1 の確認の結果」）。そのため、5 分より後の閉じ直しは足さない。
-- クライアントは、結果のわからない pull のあと、同じセッションで pull し直さない（購読が重なることがある。https://developers.cloudflare.com/realtime/sfu/concepts/negotiation/ ）。そのセッションを捨てて、新しい PeerConnection とセッションで接続し直す。トラックごとの失敗（`errorCode`）と、Cloudflare に送る前に backend が断った要求（400・403・404）だけは、同じセッションで間隔をあけて pull し直す。409 は送ったあと（そのあいだに割り当てが変わった）にも返るので、接続し直す。Android は Kotlin が HTTP の状態を渡さないので、pull の要求の失敗はすべて接続し直す。sfu-bridge も同じで、結果のわからない pull のあとは Cloudflare のセッションを作り直す。
+- push・pull が失敗した、または応答がなかった（タイムアウトや 5xx。backend は 502 を返す）ときは、結果がわからない。Cloudflare では操作が済んでいる、またはこのあと済むことがある（応答を待つのをやめても、Cloudflare 側の処理は取り消されない）。そのため backend は、30 秒後（Cloudflare への要求のタイムアウト 10 秒より長い）と 5 分後に処理する行を、そのセッションについて記録する（`claimed_until` を先にする）。Cloudflare は処理時間の上限を示していないので、遅れて済んだ場合に備えて 2 回閉じ直す。worker は、その時点でセッションがまだその人の割り当てなら閉じずに行を消し、割り当てでなければ（退出・割り当ての変更のあと）閉じる。通話を続けている人のトラックは切らず、退出した人の分は、操作の結果が決まったあとの `GET` で閉じる。5 分より遅れて済んだ操作は閉じ直さない（既知の制約）。ただし、結果のわからない pull のあと、Web・Android はその PeerConnection を閉じるので、遅れてできた購読の音声を受け取る相手はいない。PeerConnection を閉じない独自のクライアントでも、退出の後始末のあとに遅れて済んだ pull（応答の SDP を受け取っていない）の音声は、6 分のあいだ届かなかった（段階 1 で実際の Cloudflare で測った。下の「段階 1 の確認の結果」）。そのため、5 分より後の閉じ直しは足さない。
+- クライアントは、結果のわからない pull のあと、同じセッションで pull し直さない（購読が重なることがある。https://developers.cloudflare.com/realtime/sfu/concepts/negotiation/ ）。Web はそのセッションを捨て、新しい PeerConnection とセッションで接続し直す。トラックごとの失敗（`errorCode`）と、Cloudflare に送る前に backend が断った要求（400・403・404）だけは、同じセッションで間隔をあけて pull し直す。409 は送ったあと（そのあいだに割り当てが変わった）にも返るので、接続し直す。Android はトラックごとの失敗と HTTP 400・403・404 を同じセッションで再試行する。Android は `cf/publish` に失敗した場合、通話を終了する。`cf/pull` が 409 を返した場合や、タイムアウトなどで結果がわからない場合は、通話を維持したまま新しい Cloudflare セッションに一度だけ接続し直す。再接続にも失敗した場合は通話を終了する。Android は購読を最大64本ずつ直列に処理し、失敗したトラックだけ間隔をあけて再試行する。sfu-bridge も同じで、結果のわからない pull のあとは Cloudflare のセッションを作り直す。
 - LiveKit の設定がないときは、LiveKit の行を確保しない（消さずに残す）。設定を戻せば処理する。
 
 ## sfu-bridge
@@ -94,12 +94,12 @@
 | クライアント | SFU |
 | --- | --- |
 | Web・Tauri | LiveKit と Cloudflare（`frontend/src/lib/call/sfu/`）。`livekit-client` は LiveKit に割り当てられたときだけ読み込む |
-| Android | Cloudflare だけ（`frontend/src/android-phone/sfu-call.ts`）。WebView の CSP は外へ接続させない（`connect-src 'none'`）ので、API は Kotlin が代わりに呼ぶ（`sfu_request` → `rtc.sfu.reply`。操作は 4 つに限る） |
+| Android | 専用 WebView の WebRTC で Cloudflare に接続する。API は既存の Kotlin の認証済み HTTP 経路で呼ぶ（`sfu_request` → `rtc.sfu.reply`。操作は 4 つに限る） |
 | iOS | 未対応。`sfu=1` を付けないので、iOS がいる部屋は mesh のまま |
 | TUI | 通話の機能がない |
 
-- mesh の部屋で `mode_changed` を受けたら、SFU につないでから mesh を閉じる。
-- `rtc-audio.ts` と `audio-media.ts` は SIP と共有している。SFU の処理は、別のファイルに分けて置いた。`AudioCallMedia` に足したのは、マイクのトラックを読む `micTrack()` だけ。
+- mesh の部屋で `mode_changed` を受けたら SFU に接続する。Android は SFU 受信の準備ができた相手について mesh の再生を止め、既存の通話シグナルで受信準備を通知する。互いの受信準備が確認できた相手との mesh 接続を閉じる。通知に対応していない相手へは、相手の退出または通話終了まで mesh の送信経路を維持する。
+- `rtc-audio.ts` と `audio-media.ts` は SIP と共有している。SFU の処理は、別のファイルに分けて置いた。Android は `AudioCallMedia` でメッシュのマイクと参加者ごとの音声経路を管理する。
 
 ## 設定
 

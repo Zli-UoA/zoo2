@@ -12,17 +12,19 @@ import zoo.android.ui.EntryContentText
 import zoo.android.ui.displayedText
 import zoo.android.ui.TimelineMedia
 import zoo.android.ui.TimelineMediaKind
+import zoo.android.ui.translatedTimelineMediaName
 import zoo.messageExcerptNeedsWorkspaceEmoji
 import zoo.obj
 
 class TimelineImageSourcesTest {
     private val base = "https://zoo.example"
     private val imageId = "a".repeat(64)
+    private val name: (TimelineMediaKind) -> String = { kind -> translatedTimelineMediaName(kind) { it } }
 
     @Test fun retainsRemovalOfSelectedPostReactionsButDisablesUnsupportedReactions() {
         assertFalse(timelineReactionCanToggle(":star:", selected = false, canReact = false, post = true))
         assertTrue(timelineReactionCanToggle(":star:", selected = true, canReact = false, post = true))
-        assertFalse(timelineReactionCanToggle("apub:$imageId::star:", selected = true, canReact = true, post = false))
+        assertFalse(timelineReactionCanToggle("apub:$imageId::star:", selected = false, canReact = true, post = false))
     }
 
     @Test
@@ -34,6 +36,16 @@ class TimelineImageSourcesTest {
         assertEquals(":party:" to proxy, timelineReactionEmoji(base, "apub:$imageId::party:", emptyMap()))
         assertEquals("$base/api/emoji-images/party", timelineAvatarUrl(base, obj("avatar_url" to "/api/emoji-images/party")))
         assertNull(timelineImageUrl(base, "//remote.example/emoji.png"))
+    }
+
+    @Test
+    fun displayNameUsesBareAndQualifiedActorEmojiDescriptors() {
+        val names = listOf(":party:", ":party@remote.example:")
+        val descriptors = names.map { obj("name" to it, "image_id" to imageId) }
+        val proxy = "$base/api/activitypub/emoji-images/$imageId"
+
+        assertEquals(names.associateWith { proxy }, timelineActorEmojis(base, descriptors).mapValues { it.value.url })
+        assertEquals(names.last() to proxy, timelineReactionEmoji(base, "apub:$imageId:${names.last()}", emptyMap()))
     }
 
     @Test
@@ -132,19 +144,32 @@ class TimelineImageSourcesTest {
     fun registeredMediaUsesTheProxyEvenWhenTheOriginalIsNotHttps() {
         val media = timelinePostMedia(base, obj(
             "url" to "http://remote.example/old.png", "media_type" to "image/png", "image_id" to imageId,
-        ))
+        ), name)
         assertEquals("$base/api/activitypub/media-images/$imageId", media?.previewUrl)
         assertEquals(media?.previewUrl, media?.url)
-        assertNull(timelinePostMedia(base, obj("url" to "https://remote.example/unregistered.png", "media_type" to "image/png")))
+        assertNull(timelinePostMedia(base, obj("url" to "https://remote.example/unregistered.png", "media_type" to "image/png"), name))
     }
 
     @Test
     fun localPostMediaKeepsAnOriginalAndASeparateThumbnail() {
         val path = "/api/home/images/abc-123"
-        val media = timelinePostMedia(base, obj("url" to path, "media_type" to "image/png"))
+        val media = timelinePostMedia(base, obj("url" to path, "media_type" to "image/png"), name)
         assertEquals("$base$path", media?.url)
         assertEquals("$base$path?thumbnail=true", media?.thumbnailUrl)
         assertNull(media?.previewUrl)
+    }
+
+    @Test
+    fun unregisteredPostImageCanUseBlurhashWithoutLoadingTheRemoteUrl() {
+        val hash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+        val media = checkNotNull(timelinePostMedia(base, obj(
+            "url" to "https://remote.example/unregistered.png", "media_type" to "image/png",
+            "blurhash" to hash, "is_sensitive" to true,
+        ), name))
+        assertEquals(hash, media.blurhash)
+        assertTrue(media.sensitive)
+        assertNull(media.url)
+        assertNull(media.previewUrl)
     }
 
     @Test
@@ -153,17 +178,17 @@ class TimelineImageSourcesTest {
         val post = timelinePostMedia(base, obj(
             "url" to "https://remote.example/photo.png", "media_type" to "image/png", "image_id" to imageId,
             "width" to 1200, "height" to 600, "blurhash" to hash,
-        ))
+        ), name)
         val attachment = timelineAttachmentMedia(obj(
             "id" to "123", "content_type" to "image/png", "width" to "600", "height" to "1200", "blurhash" to hash,
-        ))
+        ), name)
         assertEquals(2f, post?.imageAspectRatio)
         assertEquals(0.5f, attachment?.imageAspectRatio)
         assertEquals(hash, post?.blurhash)
         assertEquals(hash, attachment?.blurhash)
         assertNull(timelineAttachmentMedia(obj(
             "id" to "123", "content_type" to "image/png", "width" to 600, "height" to 0,
-        ))?.imageAspectRatio)
+        ), name)?.imageAspectRatio)
         assertEquals(2f, distinctTimelineMedia(listOf(
             checkNotNull(post).copy(imageAspectRatio = null), post,
         )).single().imageAspectRatio)
@@ -171,9 +196,18 @@ class TimelineImageSourcesTest {
 
     @Test
     fun linkedPostsUseAttachmentPresentationOnce() {
-        val post = TimelineMedia("https://zoo.example/api/home/images/123", "photo", TimelineMediaKind.Image)
-        val attachment = TimelineMedia("123", "photo", TimelineMediaKind.Image, attachmentId = "123")
-        assertEquals(listOf(attachment), selectTimelineMedia(listOf(post), listOf(attachment), preferAttachments = true))
+        val post = obj("id" to "post", "visibility" to "public", "media" to JsonArray(listOf(
+            obj("url" to "/api/home/images/123", "media_type" to "image/png", "width" to 600, "height" to 400),
+        )))
+        val entry = obj("post" to post, "display" to obj("attachments" to JsonArray(listOf(
+            obj("id" to "123", "file_name" to "photo", "content_type" to "image/png"),
+        ))))
+        val mapper = TimelineEntryMapper(base, "user", { "" }, { "" }, mediaName = testMediaName)
+        assertEquals(
+            listOf(TimelineMedia("123", "photo", TimelineMediaKind.Image, attachmentId = "123", imageAspectRatio = 1.5f,
+                cachedPublicUrls = listOf("$base/api/home/images/123?thumbnail=true", "$base/api/home/images/123"))),
+            mapper.entry(entry, emptyMap()).media,
+        )
     }
 
     @Test

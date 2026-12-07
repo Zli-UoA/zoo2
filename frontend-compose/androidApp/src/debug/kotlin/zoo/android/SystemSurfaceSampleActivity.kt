@@ -17,6 +17,34 @@ import zoo.obj
 class SystemSurfaceSampleActivity : ComponentActivity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        if (intent.action == "zoo.sample.MFM") {
+            val dark = intent.getBooleanExtra("dark", false)
+            val body = """
+                # MFM と数式
+                本文の途中に \(E = mc^2\) を入れられます。
+
+                > **引用**には *斜体* や ~~取り消し線~~ も使えます。
+
+                \[
+                \int_{-\infty}^{\infty} e^{-x^2}\,dx = \sqrt{\pi}
+                \]
+
+                <center>行列の例</center>
+                \[A = \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}\]
+
+                ```kotlin
+                val energy = mass * c * c
+                ```
+            """.trimIndent()
+            val post = TimelineItem("mfm-sample", "はる", body, "10:00",
+                canReact = true, canRepost = true,
+                postHeader = PostHeaderData("@haru", "11/28 10:00", PostAudience.Public, null, "zli.chat"))
+            setContent {
+                AndroidScreens(AndroidScreen.Home(listOf(post), timeline = "home"),
+                    dark, true, dispatch = {}, language = "ja") { _, _ -> }
+            }
+            return
+        }
         if (intent.action == "zoo.sample.STATUS_BAR") {
             val dark = intent.getBooleanExtra("dark", false)
             val clear = android.graphics.Color.TRANSPARENT
@@ -27,7 +55,7 @@ class SystemSurfaceSampleActivity : ComponentActivity() {
                     canReact = true, canRepost = true, postHeader = PostHeaderData("@haru", "11/28 10:00", PostAudience.Public, null, "zli.chat"))
             }
             setContent {
-                AndroidScreens(AndroidScreen.Home(entries, timeline = "home", showingSavedHead = true), dark, true,
+                AndroidScreens(AndroidScreen.Home(entries, timeline = "home"), dark, true,
                     dispatch = {}, language = "ja") { _, _ -> }
             }
             return

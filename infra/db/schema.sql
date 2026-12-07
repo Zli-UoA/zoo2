@@ -880,6 +880,10 @@ ALTER TABLE users ADD COLUMN status_text text NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN status_emoji text NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN status_expires_at timestamptz;
 ALTER TABLE users ADD COLUMN profile_fields text NOT NULL DEFAULT '{}';
+CREATE TABLE user_oidc_names (
+  user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  display_name varchar(255) NOT NULL
+);
 ALTER TABLE channels ADD COLUMN topic text NOT NULL DEFAULT '';
 ALTER TABLE channels ADD COLUMN posting_policy text NOT NULL DEFAULT 'members' CHECK(posting_policy IN('members','managers'));
 ALTER TABLE messages ADD COLUMN message_kind text NOT NULL DEFAULT 'message' CHECK(message_kind IN('message','emote'));
@@ -1903,6 +1907,10 @@ ALTER TABLE apub_reactions ADD COLUMN emoji jsonb;
 CREATE TABLE apub_emoji_images (
   id text PRIMARY KEY,
   url text NOT NULL UNIQUE CHECK(length(url)<=2048)
+);
+CREATE TABLE apub_post_reaction_emojis (
+  post_id text PRIMARY KEY REFERENCES apub_remote_posts(id) ON DELETE CASCADE,
+  emojis jsonb NOT NULL CHECK (jsonb_typeof(emojis) = 'array' AND jsonb_array_length(emojis) <= 128)
 );
 CREATE TABLE apub_emoji_catalog (
   origin text PRIMARY KEY,
@@ -4842,7 +4850,365 @@ CREATE TRIGGER apub_quote_grants_home_live AFTER INSERT OR UPDATE OR DELETE ON a
   FOR EACH STATEMENT EXECUTE FUNCTION notify_home_timeline();
 
 ALTER TABLE home_posts ADD COLUMN quote_uri text;
+
+-- Ordered public history for a single remote profile.
+CREATE INDEX apub_remote_public_profile_order ON apub_remote_posts(actor_id,published DESC,id DESC)
+  WHERE origin_verified AND visibility='public' AND deleted_at IS NULL;
+
+ALTER TABLE apub_remote_posts ADD COLUMN origin_narrowed_at timestamptz;
+ALTER TABLE apub_remote_posts ADD COLUMN public_reply_initialized boolean NOT NULL DEFAULT false;
+ALTER TABLE apub_remote_posts ADD COLUMN audience_hidden boolean NOT NULL DEFAULT false;
+ALTER TABLE apub_remote_recipients ADD COLUMN public_reply boolean NOT NULL DEFAULT false;
+
+CREATE TABLE apub_public_reply_counts (
+  parent_id text NOT NULL,
+  actor_id text NOT NULL,
+  n bigint NOT NULL,
+  PRIMARY KEY(parent_id,actor_id)
+);
+ALTER TABLE apub_reply_counts ADD COLUMN public_n bigint NOT NULL DEFAULT 0;
+
+CREATE FUNCTION apub_project_post_audience() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='UPDATE' AND NEW.updated_at>OLD.updated_at AND NEW.updated_at>NEW.origin_narrowed_at THEN
+    NEW.origin_narrowed_at:=NULL;
+  END IF;
+  NEW.public_reply_initialized:=true;
+  NEW.audience_hidden:=NEW.origin_verified AND NEW.visibility='public' AND (
+    COALESCE(NEW.origin_narrowed_at>=NEW.updated_at,false) OR EXISTS(
+      SELECT 1 FROM apub_quote_originals q WHERE q.id=NEW.id AND q.actor_id=NEW.actor_id
+        AND (q.updated_at>NEW.updated_at OR (q.updated_at=NEW.updated_at AND NOT q.superseded_by_public))
+    )
+  );
+  RETURN NEW;
+END $$;
+CREATE TRIGGER apub_post_audience BEFORE INSERT OR UPDATE
+  ON apub_remote_posts FOR EACH ROW EXECUTE FUNCTION apub_project_post_audience();
+
+CREATE FUNCTION apub_sync_quote_audience() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='DELETE' THEN
+    UPDATE apub_remote_posts SET audience_hidden=false WHERE id=OLD.id AND origin_verified AND visibility='public';
+  ELSE
+    UPDATE apub_remote_posts p SET audience_hidden=false WHERE p.id=NEW.id AND p.origin_verified AND p.visibility='public'
+      AND p.audience_hidden IS DISTINCT FROM (
+        COALESCE(p.origin_narrowed_at>=p.updated_at,false) OR (
+          p.actor_id=NEW.actor_id AND (NEW.updated_at>p.updated_at OR (NEW.updated_at=p.updated_at AND NOT NEW.superseded_by_public))
+        )
+      );
+  END IF;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER apub_quote_audience AFTER INSERT OR DELETE OR UPDATE OF actor_id,updated_at,superseded_by_public
+  ON apub_quote_originals FOR EACH ROW EXECUTE FUNCTION apub_sync_quote_audience();
+
+CREATE OR REPLACE FUNCTION set_apub_recipient_order() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE p apub_remote_posts%ROWTYPE;
+BEGIN
+  SELECT * INTO p FROM apub_remote_posts WHERE id=NEW.post_id FOR SHARE;
+  IF p.parent_id IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(20880,(hashtextextended(p.parent_id,0) & 1023)::integer);
+  END IF;
+  NEW.parent_id:=p.parent_id;
+  NEW.actor_id:=p.actor_id;
+  NEW.published:=p.published;
+  NEW.post_deleted:=p.deleted_at IS NOT NULL OR p.audience_hidden;
+  NEW.public_reply:=p.origin_verified AND p.visibility='public' AND NOT NEW.post_deleted;
+  NEW.reply_to_user:=EXISTS(SELECT 1 FROM home_posts WHERE id=p.parent_id AND user_id=NEW.user_id);
+  RETURN NEW;
+END $$;
+
+CREATE OR REPLACE FUNCTION sync_apub_recipient_order() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE stripe integer; hidden boolean; is_public boolean;
+BEGIN
+  FOR stripe IN SELECT DISTINCT (hashtextextended(parent,0) & 1023)::integer
+    FROM (VALUES(OLD.parent_id),(NEW.parent_id)) parents(parent) WHERE parent IS NOT NULL ORDER BY 1
+  LOOP
+    PERFORM pg_advisory_xact_lock(20880,stripe);
+  END LOOP;
+  hidden:=NEW.deleted_at IS NOT NULL OR NEW.audience_hidden;
+  is_public:=NEW.origin_verified AND NEW.visibility='public' AND NOT hidden;
+  UPDATE apub_remote_recipients r SET parent_id=NEW.parent_id,actor_id=NEW.actor_id,published=NEW.published,
+    post_deleted=hidden,public_reply=is_public,
+    reply_to_user=EXISTS(SELECT 1 FROM home_posts WHERE id=NEW.parent_id AND user_id=r.user_id)
+  WHERE r.post_id=NEW.id AND (r.parent_id,r.actor_id,r.published,r.post_deleted,r.public_reply,r.reply_to_user) IS DISTINCT FROM
+    (NEW.parent_id,NEW.actor_id,NEW.published,hidden,is_public,
+      EXISTS(SELECT 1 FROM home_posts WHERE id=NEW.parent_id AND user_id=r.user_id));
+  RETURN NULL;
+END $$;
+DROP TRIGGER apub_post_recipient_order ON apub_remote_posts;
+CREATE TRIGGER apub_post_recipient_order AFTER UPDATE ON apub_remote_posts FOR EACH ROW
+  WHEN ((OLD.actor_id,OLD.published,OLD.parent_id,OLD.deleted_at IS NOT NULL,OLD.audience_hidden,OLD.origin_verified,OLD.visibility,OLD.public_reply_initialized)
+    IS DISTINCT FROM (NEW.actor_id,NEW.published,NEW.parent_id,NEW.deleted_at IS NOT NULL,NEW.audience_hidden,NEW.origin_verified,NEW.visibility,NEW.public_reply_initialized))
+  EXECUTE FUNCTION sync_apub_recipient_order();
+
+CREATE OR REPLACE FUNCTION maintain_apub_reply_counts() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE old_user text; old_parent text; old_actor text; old_public integer:=0;
+        new_user text; new_parent text; new_actor text; new_public integer:=0; item record;
+BEGIN
+  IF TG_OP<>'INSERT' AND OLD.parent_id IS NOT NULL AND NOT OLD.post_deleted THEN
+    old_user:=OLD.user_id; old_parent:=OLD.parent_id; old_actor:=OLD.actor_id; old_public:=OLD.public_reply::integer;
+  END IF;
+  IF TG_OP<>'DELETE' AND NEW.parent_id IS NOT NULL AND NOT NEW.post_deleted THEN
+    new_user:=NEW.user_id; new_parent:=NEW.parent_id; new_actor:=NEW.actor_id; new_public:=NEW.public_reply::integer;
+  END IF;
+  IF (old_user,old_parent,old_actor,old_public) IS NOT DISTINCT FROM (new_user,new_parent,new_actor,new_public) THEN RETURN NULL; END IF;
+  FOR item IN SELECT u,p,a,sum(delta)::bigint AS delta,sum(public_delta)::bigint AS public_delta FROM
+    (VALUES(old_user,old_parent,old_actor,-1,-old_public),(new_user,new_parent,new_actor,1,new_public)) changes(u,p,a,delta,public_delta)
+    WHERE u IS NOT NULL GROUP BY u,p,a ORDER BY u,p,a
+  LOOP
+    IF EXISTS(SELECT 1 FROM users WHERE id=item.u) THEN
+      INSERT INTO apub_reply_counts(user_id,parent_id,actor_id,n,public_n) VALUES(item.u,item.p,item.a,item.delta,item.public_delta)
+      ON CONFLICT(user_id,parent_id,actor_id) DO UPDATE
+      SET n=apub_reply_counts.n+EXCLUDED.n,public_n=apub_reply_counts.public_n+EXCLUDED.public_n;
+    END IF;
+  END LOOP;
+  RETURN NULL;
+END $$;
+DROP TRIGGER apub_reply_counts_change ON apub_remote_recipients;
+CREATE TRIGGER apub_reply_counts_change AFTER INSERT OR DELETE OR UPDATE OF user_id,parent_id,actor_id,post_deleted,public_reply
+  ON apub_remote_recipients FOR EACH ROW EXECUTE FUNCTION maintain_apub_reply_counts();
+
+CREATE FUNCTION apub_count_public_replies() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE old_parent text; old_actor text; new_parent text; new_actor text; item record; stripe integer;
+BEGIN
+  IF TG_OP<>'INSERT' AND OLD.public_reply_initialized AND OLD.origin_verified AND OLD.visibility='public' AND OLD.deleted_at IS NULL AND NOT OLD.audience_hidden THEN
+    old_parent:=OLD.parent_id; old_actor:=OLD.actor_id;
+  END IF;
+  IF TG_OP<>'DELETE' AND NEW.public_reply_initialized AND NEW.origin_verified AND NEW.visibility='public' AND NEW.deleted_at IS NULL AND NOT NEW.audience_hidden THEN
+    new_parent:=NEW.parent_id; new_actor:=NEW.actor_id;
+  END IF;
+  IF (old_parent,old_actor) IS NOT DISTINCT FROM (new_parent,new_actor) THEN RETURN NULL; END IF;
+  FOR stripe IN SELECT DISTINCT (hashtextextended(parent,0) & 1023)::integer
+    FROM (VALUES(old_parent),(new_parent)) parents(parent) WHERE parent IS NOT NULL ORDER BY 1
+  LOOP
+    PERFORM pg_advisory_xact_lock(20880,stripe);
+  END LOOP;
+  FOR item IN SELECT p,a,sum(delta)::bigint AS delta FROM
+    (VALUES(old_parent,old_actor,-1),(new_parent,new_actor,1)) changes(p,a,delta)
+    WHERE p IS NOT NULL GROUP BY p,a HAVING sum(delta)<>0 ORDER BY p,a
+  LOOP
+    INSERT INTO apub_public_reply_counts(parent_id,actor_id,n) VALUES(item.p,item.a,item.delta)
+    ON CONFLICT(parent_id,actor_id) DO UPDATE SET n=apub_public_reply_counts.n+EXCLUDED.n;
+    DELETE FROM apub_public_reply_counts WHERE parent_id=item.p AND actor_id=item.a AND n=0;
+  END LOOP;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER apub_post_public_counts AFTER INSERT OR DELETE OR UPDATE
+  ON apub_remote_posts FOR EACH ROW EXECUTE FUNCTION apub_count_public_replies();
+DROP INDEX apub_remote_public_profile_order;
+CREATE INDEX apub_remote_public_profile_order_visible ON apub_remote_posts(actor_id,published DESC,id DESC)
+  WHERE origin_verified AND visibility='public' AND deleted_at IS NULL AND NOT audience_hidden;
+DROP TRIGGER apub_post_public_counts ON apub_remote_posts;
+DROP FUNCTION apub_count_public_replies();
+
+CREATE FUNCTION apub_count_public_reply_changes() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE changes text; item record;
+BEGIN
+  -- Transition tables collapse bulk changes before touching the same counter.
+  IF TG_OP='INSERT' THEN
+    changes:='SELECT parent_id,actor_id,1 AS delta FROM new_posts
+      WHERE origin_verified AND visibility=''public'' AND deleted_at IS NULL AND NOT audience_hidden';
+  ELSIF TG_OP='DELETE' THEN
+    changes:='SELECT parent_id,actor_id,-1 AS delta FROM old_posts
+      WHERE origin_verified AND visibility=''public'' AND deleted_at IS NULL AND NOT audience_hidden';
+  ELSE
+    changes:='SELECT parent_id,actor_id,1 AS delta FROM new_posts
+      WHERE origin_verified AND visibility=''public'' AND deleted_at IS NULL AND NOT audience_hidden
+      UNION ALL
+      SELECT parent_id,actor_id,-1 AS delta FROM old_posts
+      WHERE origin_verified AND visibility=''public'' AND deleted_at IS NULL AND NOT audience_hidden';
+  END IF;
+  FOR item IN EXECUTE 'SELECT parent_id,actor_id,sum(delta)::bigint AS delta
+    FROM (' || changes || ') posts WHERE parent_id IS NOT NULL
+    GROUP BY parent_id,actor_id HAVING sum(delta)<>0
+    ORDER BY (hashtextextended(parent_id,0) & 1023),parent_id,actor_id'
+  LOOP
+    PERFORM pg_advisory_xact_lock(20880,(hashtextextended(item.parent_id,0) & 1023)::integer);
+    INSERT INTO apub_public_reply_counts(parent_id,actor_id,n)
+    VALUES(item.parent_id,item.actor_id,item.delta)
+    ON CONFLICT(parent_id,actor_id) DO UPDATE SET n=apub_public_reply_counts.n+EXCLUDED.n;
+    DELETE FROM apub_public_reply_counts
+    WHERE parent_id=item.parent_id AND actor_id=item.actor_id AND n=0;
+  END LOOP;
+  RETURN NULL;
+END $$;
+CREATE TRIGGER apub_post_public_counts_insert AFTER INSERT ON apub_remote_posts
+  REFERENCING NEW TABLE AS new_posts FOR EACH STATEMENT EXECUTE FUNCTION apub_count_public_reply_changes();
+CREATE TRIGGER apub_post_public_counts_update AFTER UPDATE ON apub_remote_posts
+  REFERENCING OLD TABLE AS old_posts NEW TABLE AS new_posts
+  FOR EACH STATEMENT EXECUTE FUNCTION apub_count_public_reply_changes();
+CREATE TRIGGER apub_post_public_counts_delete AFTER DELETE ON apub_remote_posts
+  REFERENCING OLD TABLE AS old_posts FOR EACH STATEMENT EXECUTE FUNCTION apub_count_public_reply_changes();
+
+DROP TRIGGER apub_post_audience ON apub_remote_posts;
+CREATE OR REPLACE FUNCTION apub_project_post_audience() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='UPDATE' AND NEW.updated_at>OLD.updated_at AND NEW.updated_at>NEW.origin_narrowed_at THEN
+    NEW.origin_narrowed_at:=NULL;
+  END IF;
+  NEW.audience_hidden:=NEW.origin_verified AND NEW.visibility='public' AND (
+    COALESCE(NEW.origin_narrowed_at>=NEW.updated_at,false) OR EXISTS(
+      SELECT 1 FROM apub_quote_originals q WHERE q.id=NEW.id AND q.actor_id=NEW.actor_id
+        AND (q.updated_at>NEW.updated_at OR (q.updated_at=NEW.updated_at AND NOT q.superseded_by_public))
+    )
+  );
+  RETURN NEW;
+END $$;
+CREATE TRIGGER apub_post_audience BEFORE INSERT OR UPDATE OF origin_verified,visibility,updated_at,origin_narrowed_at,audience_hidden,actor_id
+  ON apub_remote_posts FOR EACH ROW EXECUTE FUNCTION apub_project_post_audience();
+
+DROP TRIGGER apub_post_recipient_order ON apub_remote_posts;
+CREATE TRIGGER apub_post_recipient_order AFTER UPDATE ON apub_remote_posts FOR EACH ROW
+  WHEN ((OLD.actor_id,OLD.published,OLD.parent_id,OLD.deleted_at IS NOT NULL,OLD.audience_hidden,OLD.origin_verified,OLD.visibility)
+    IS DISTINCT FROM (NEW.actor_id,NEW.published,NEW.parent_id,NEW.deleted_at IS NOT NULL,NEW.audience_hidden,NEW.origin_verified,NEW.visibility))
+  EXECUTE FUNCTION sync_apub_recipient_order();
+
+ALTER TABLE apub_remote_posts DROP COLUMN public_reply_initialized;
+
+CREATE OR REPLACE FUNCTION apub_project_post_audience() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='UPDATE' AND NEW.updated_at>OLD.updated_at AND NEW.updated_at>NEW.origin_narrowed_at THEN
+    NEW.origin_narrowed_at:=NULL;
+  END IF;
+  NEW.audience_hidden:=NEW.origin_verified AND (
+    (NEW.visibility IN ('public','unlisted') AND COALESCE(NEW.origin_narrowed_at>=NEW.updated_at,false)) OR (NEW.visibility='public' AND EXISTS(
+      SELECT 1 FROM apub_quote_originals q WHERE q.id=NEW.id AND q.actor_id=NEW.actor_id
+        AND (q.updated_at>NEW.updated_at OR (q.updated_at=NEW.updated_at AND NOT q.superseded_by_public))
+    ))
+  );
+  RETURN NEW;
+END $$;
+
+CREATE OR REPLACE FUNCTION apub_project_post_audience() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='UPDATE' AND NEW.updated_at>OLD.updated_at AND NEW.updated_at>NEW.origin_narrowed_at THEN
+    NEW.origin_narrowed_at:=NULL;
+  END IF;
+  NEW.audience_hidden:=NEW.origin_verified AND NEW.visibility IN ('public','unlisted') AND (
+    COALESCE(NEW.origin_narrowed_at>=NEW.updated_at,false) OR EXISTS(
+      SELECT 1 FROM apub_quote_originals q WHERE q.id=NEW.id AND q.actor_id=NEW.actor_id
+        AND (q.updated_at>NEW.updated_at OR (q.updated_at=NEW.updated_at AND NOT q.superseded_by_public))
+    )
+  );
+  RETURN NEW;
+END $$;
+
+CREATE OR REPLACE FUNCTION apub_sync_quote_audience() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='DELETE' THEN
+    UPDATE apub_remote_posts SET audience_hidden=false WHERE id=OLD.id AND origin_verified AND visibility IN ('public','unlisted');
+  ELSE
+    UPDATE apub_remote_posts p SET audience_hidden=false WHERE p.id=NEW.id AND p.origin_verified AND p.visibility IN ('public','unlisted')
+      AND p.audience_hidden IS DISTINCT FROM (
+        COALESCE(p.origin_narrowed_at>=p.updated_at,false) OR (
+          p.actor_id=NEW.actor_id AND (NEW.updated_at>p.updated_at OR (NEW.updated_at=p.updated_at AND NOT NEW.superseded_by_public))
+        )
+      );
+  END IF;
+  RETURN NULL;
+END $$;
+
+ALTER TABLE apub_remote_posts ADD COLUMN origin_unlisted_at timestamptz;
+
+CREATE FUNCTION apub_quote_conflicts_with_post(p apub_remote_posts, q apub_quote_originals)
+RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT p.actor_id=q.actor_id AND (
+    q.updated_at>p.updated_at OR (
+      q.updated_at=p.updated_at AND NOT q.superseded_by_public
+      AND NOT (
+        p.visibility='unlisted' AND COALESCE(q.observed_audience='unlisted',false)
+        AND (p.content,p.published,p.parent_id,p.emojis)
+            IS NOT DISTINCT FROM (q.content,q.published,q.parent_id,q.emojis)
+        AND ARRAY(SELECT item - 'blurhash' FROM jsonb_array_elements(p.media) WITH ORDINALITY AS m(item,ord) ORDER BY ord)
+          = ARRAY(SELECT item - 'blurhash' FROM jsonb_array_elements(q.media) WITH ORDINALITY AS m(item,ord) ORDER BY ord)
+      )
+    )
+  )
+$$;
+
+CREATE OR REPLACE FUNCTION apub_project_post_audience() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='UPDATE' AND NEW.updated_at>OLD.updated_at AND NEW.updated_at>NEW.origin_narrowed_at THEN
+    NEW.origin_narrowed_at:=NULL;
+  END IF;
+  NEW.audience_hidden:=NEW.origin_verified AND NEW.visibility IN ('public','unlisted') AND (
+    COALESCE(NEW.origin_narrowed_at>=NEW.updated_at,false)
+    OR (NEW.visibility='public' AND COALESCE(NEW.origin_unlisted_at>=NEW.updated_at,false)) OR EXISTS(
+      SELECT 1 FROM apub_quote_originals q WHERE q.id=NEW.id AND apub_quote_conflicts_with_post(NEW,q)
+    )
+  );
+  RETURN NEW;
+END $$;
+
+CREATE OR REPLACE FUNCTION apub_sync_quote_audience() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='DELETE' THEN
+    UPDATE apub_remote_posts SET audience_hidden=false
+    WHERE id=OLD.id AND origin_verified AND visibility IN ('public','unlisted') AND audience_hidden;
+  ELSE
+    UPDATE apub_remote_posts p SET audience_hidden=false
+    WHERE p.id=NEW.id AND p.origin_verified AND p.visibility IN ('public','unlisted')
+      AND p.audience_hidden IS DISTINCT FROM (
+        COALESCE(p.origin_narrowed_at>=p.updated_at,false)
+        OR (p.visibility='public' AND COALESCE(p.origin_unlisted_at>=p.updated_at,false))
+        OR apub_quote_conflicts_with_post(p,NEW)
+      );
+  END IF;
+  RETURN NULL;
+END $$;
+
+DROP TRIGGER apub_post_audience ON apub_remote_posts;
+CREATE TRIGGER apub_post_audience BEFORE INSERT OR UPDATE OF origin_verified,visibility,updated_at,origin_narrowed_at,origin_unlisted_at,audience_hidden,actor_id
+  ON apub_remote_posts FOR EACH ROW EXECUTE FUNCTION apub_project_post_audience();
+
+DROP TRIGGER apub_quote_audience ON apub_quote_originals;
+CREATE TRIGGER apub_quote_audience AFTER INSERT OR DELETE OR UPDATE OF actor_id,updated_at,superseded_by_public,observed_audience,content,published,parent_id,emojis,media
+  ON apub_quote_originals FOR EACH ROW EXECUTE FUNCTION apub_sync_quote_audience();
+
+CREATE OR REPLACE FUNCTION apub_project_post_audience() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='UPDATE' AND NEW.updated_at>OLD.updated_at AND NEW.updated_at>NEW.origin_narrowed_at THEN
+    NEW.origin_narrowed_at:=NULL;
+  END IF;
+  NEW.audience_hidden:=NEW.origin_verified AND NEW.visibility IN ('public','unlisted') AND (
+    COALESCE(NEW.origin_narrowed_at>=NEW.updated_at,false)
+    OR (COALESCE(NEW.origin_unlisted_at>NEW.updated_at,false)
+      OR (NEW.visibility='public' AND COALESCE(NEW.origin_unlisted_at=NEW.updated_at,false))) OR EXISTS(
+      SELECT 1 FROM apub_quote_originals q WHERE q.id=NEW.id AND apub_quote_conflicts_with_post(NEW,q)
+    )
+  );
+  RETURN NEW;
+END $$;
+
+CREATE OR REPLACE FUNCTION apub_sync_quote_audience() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP='DELETE' THEN
+    UPDATE apub_remote_posts SET audience_hidden=false
+    WHERE id=OLD.id AND origin_verified AND visibility IN ('public','unlisted') AND audience_hidden;
+  ELSE
+    UPDATE apub_remote_posts p SET audience_hidden=false
+    WHERE p.id=NEW.id AND p.origin_verified AND p.visibility IN ('public','unlisted')
+      AND p.audience_hidden IS DISTINCT FROM (
+        COALESCE(p.origin_narrowed_at>=p.updated_at,false)
+        OR (COALESCE(p.origin_unlisted_at>p.updated_at,false)
+          OR (p.visibility='public' AND COALESCE(p.origin_unlisted_at=p.updated_at,false)))
+        OR apub_quote_conflicts_with_post(p,NEW)
+      );
+  END IF;
+  RETURN NULL;
+END $$;
+
+CREATE INDEX apub_pending_unlisted_recheck ON apub_remote_posts(actor_id,origin_unlisted_at,id)
+WHERE origin_verified AND deleted_at IS NULL AND audience_hidden
+  AND (origin_narrowed_at IS NULL OR origin_narrowed_at<origin_unlisted_at)
+  AND (origin_unlisted_at>updated_at AND visibility IN ('public','unlisted')
+    OR origin_unlisted_at=updated_at AND visibility='public');
+
 CREATE TABLE user_recent_emojis (
     user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     emojis text[] NOT NULL CHECK (cardinality(emojis) <= 16)
 );
+
+CREATE INDEX workspace_emojis_aliases_idx ON workspace_emojis USING gin (aliases);
+CREATE INDEX shared_emojis_aliases_idx ON shared_emojis USING gin (aliases);

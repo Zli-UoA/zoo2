@@ -525,6 +525,108 @@ struct ElectricProtocolTests {
 @MainActor
 @Suite("永続同期の通信経路", .timeLimit(.minutes(1)))
 struct PersistentSyncIntegrationTests {
+    @Test("ピン操作直後の再起動でも確定済み一覧を復元し、遅れたGETで保存を巻き戻さない",
+          arguments: [false, true])
+    func pinWritesPersistAcrossRestart(pinned: Bool) async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        let channel = Channel(id: syncChannel, channel_name: "保存済み", is_private: false, is_dm: false)
+        let oldPins = ChannelPins(pins: pinned ? [] : [ChannelPin(channel_id: syncChannel, position: 0)], version: 1)
+        let newPins = ChannelPins(pins: pinned ? [ChannelPin(channel_id: syncChannel, position: 0)] : [], version: 2)
+        try await sync.store([channel], key: "workspace:channels")
+        try await sync.store([syncUser], key: "workspace:people")
+        try await sync.store([ChannelReadState(channel_id: syncChannel, has_unread: false, last_read_at: nil)], key: "rest:api/channel-read-states")
+        try await sync.store(oldPins, key: "rest:api/channel-pins")
+        let started = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish(); release.continuation.finish() }
+        let requests = Mutex(0)
+        harness.stub { request in
+            requests.withLock { $0 += 1 }
+            if request.httpMethod == "GET" {
+                #expect(request.url?.path == "/api/channel-pins")
+                started.continuation.yield(())
+                for await _ in release.stream { break }
+                return (200, [:], try JSONEncoder().encode(oldPins))
+            }
+            #expect(request.httpMethod == (pinned ? "POST" : "DELETE"))
+            return (200, [:], try JSONEncoder().encode(["data": newPins]))
+        }
+        let client = NativeChatClient(api: harness.api, sync: sync)
+        let pending = Task { try await client.channelPins(allowOfflineFallback: false) }
+        defer { pending.cancel() }
+        var iterator = started.stream.makeAsyncIterator()
+        try #require(await iterator.next() != nil)
+        _ = try await client.setChannelPinned(id: syncChannel, pinned: pinned, expectedVersion: 1)
+        #expect(try await sync.load("rest:api/channel-pins", as: ChannelPins.self)?.version == 2)
+        release.continuation.finish()
+        _ = try await pending.value
+        let restored = try #require(try await client.cachedWorkspace())
+        #expect(restored.pins?.version == 2)
+        #expect(restored.pins?.pins == newPins.pins)
+        #expect(requests.withLock { $0 } == 2)
+    }
+
+    @Test("参加状態が未保存・破損なら空の参加一覧として復元しない", arguments: [false, true])
+    func incompleteWorkspaceCache(corrupt: Bool) async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        try await sync.store([Channel(id: syncChannel, channel_name: "参加済み", is_private: false, is_dm: false)], key: "workspace:channels")
+        try await sync.store([syncUser], key: "workspace:people")
+        if corrupt { try await sync.store("旧形式", key: "rest:api/channel-read-states") }
+        let requests = Mutex(0)
+        harness.stub { _ in
+            requests.withLock { $0 += 1 }
+            throw URLError(.notConnectedToInternet)
+        }
+        let client = NativeChatClient(api: harness.api, sync: sync)
+        #expect(try await client.cachedWorkspace() == nil)
+        #expect(requests.withLock { $0 } == 0)
+        let workspace = WorkspaceStore(client: client, user: syncUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        await workspace.refresh()
+        #expect(!workspace.hasLoaded)
+        #expect(workspace.error != nil)
+    }
+
+    @Test("参加状態とピンを通信前に一緒に復元し、未取得と空のピンを区別する",
+          arguments: [false, true], [nil, false, true] as [Bool?])
+    func completeWorkspaceCache(joined: Bool, pinned: Bool?) async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        let channel = Channel(id: syncChannel, channel_name: "保存済み", is_private: false, is_dm: false)
+        let states = joined ? [ChannelReadState(channel_id: syncChannel, has_unread: true, last_read_at: nil)] : []
+        try await sync.store([channel], key: "workspace:channels")
+        try await sync.store([syncUser], key: "workspace:people")
+        try await sync.store(states, key: "rest:api/channel-read-states")
+        if let pinned {
+            try await sync.store(ChannelPins(pins: pinned ? [ChannelPin(channel_id: syncChannel, position: 0)] : [], version: 3),
+                                 key: "rest:api/channel-pins")
+        }
+        let started = AsyncStream<Void>.makeStream()
+        defer { started.continuation.finish() }
+        harness.stub { _ in
+            started.continuation.yield(())
+            throw URLError(.notConnectedToInternet)
+        }
+        let workspace = WorkspaceStore(client: NativeChatClient(api: harness.api, sync: sync), user: syncUser, recentEmojiDefaults: nil)
+        defer { workspace.shutdown() }
+        let running = Task { await workspace.run() }
+        defer { running.cancel() }
+        var iterator = started.stream.makeAsyncIterator()
+        try #require(await iterator.next() != nil)
+        #expect(workspace.hasLoaded)
+        #expect(workspace.directoryReady == (pinned != nil))
+        #expect(workspace.pinnedChannelIDs == (pinned == true ? [syncChannel] : []))
+        #expect(workspace.channels == [channel])
+        #expect(workspace.joinedChannelIDs == (joined ? [syncChannel] : []))
+        #expect(workspace.unread == (joined ? [syncChannel] : []))
+        running.cancel()
+        await running.value
+    }
+
     @Test("保存を省略する204応答でも待機中の権限失効後にはキャッシュを再配信しない")
     func unchangedMessageResponseRespectsRevocation() async throws {
         let harness = try ChatHarness()
@@ -704,14 +806,15 @@ struct PersistentSyncIntegrationTests {
         #expect(saved.offset == "100_0")
     }
 
-    @Test("オフラインで会話を繰り返し開いても確定済みの履歴が残る")
-    func preservesOfflineMessages() async throws {
+    @Test("オフラインで会話を繰り返し開いても通常文とMFMの履歴が残る", arguments: ["投稿1", "**太字** $[spin 回転] \\(x^2\\) :smile:"])
+    func preservesOfflineMessages(content: String) async throws {
         let harness = try ChatHarness()
         defer { harness.close() }
         let sync = try await session(harness)
         var state = MessageSyncState()
         state.shape.handle = "h"; state.shape.offset = "100_0"; state.shape.isLive = true
         _ = try state.addSnapshot(subsetData([1]), response: syncResponse())
+        state.shape.rows["k1"]?["content"] = .string(content)
         state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: false)
         let key = "messages-v1:" + syncChannel
         try await sync.store(state, key: key, channelID: syncChannel)
@@ -726,9 +829,131 @@ struct PersistentSyncIntegrationTests {
             }
             #expect(snapshots.count == 1)
             #expect(snapshots.first?.fromCache == true)
-            #expect(snapshots.first?.messages?.first?.content == "投稿1")
+            #expect(snapshots.first?.messages?.first?.content == content)
             #expect(try await sync.load(key, as: MessageSyncState.self)?.shape.isLive == true)
         }
+    }
+
+    @Test("同期位置の失効後も保存済み投稿を表示し、オフライン復元後は新しい結果で置き換える",
+          arguments: ["409", "must-refetch", "subset"])
+    func restoresMessagesWhileRefetching(reset: String) async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        let key = "messages-v1:" + syncChannel
+        var state = MessageSyncState()
+        state.shape.handle = "h"
+        state.shape.offset = "100_0"
+        state.shape.isLive = true
+        state.shape.rows = Dictionary(uniqueKeysWithValues: (1...100).map { ("k\($0)", syncRow($0)) })
+        state.windows["root"] = MessageWindow(parentID: nil, limit: 100, hasMore: true,
+                                               oldestDate: syncRow(1)["created_at"]?.text, oldestID: syncRow(1)["id"]?.text)
+        try await sync.store(state, key: key, channelID: syncChannel)
+        let queries = Mutex<[[String: String]]>([])
+        harness.stub { request in
+            let query = Dictionary(uniqueKeysWithValues: (URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+                .map { ($0.name, $0.value ?? "") })
+            queries.withLock { $0.append(query) }
+            if query["offset"] == "now" { throw URLError(.notConnectedToInternet) }
+            if reset == "must-refetch", query["live"] != "true" {
+                return (204, ["electric-handle": "h", "electric-offset": "100_0"], Data())
+            }
+            if reset == "must-refetch" {
+                return (200, ["electric-handle": "h"], Data(#"[{"headers":{"control":"must-refetch"}}]"#.utf8))
+            }
+            #expect((query["subset__where"] != nil) == (reset == "subset"))
+            return (409, [:], Data())
+        }
+        let messageSync = MessageSync(api: harness.api, sync: sync, channelID: syncChannel)
+        for attempt in 1...2 {
+            var snapshots: [MessageFeedSnapshot] = []
+            let request = MessageFeedRequest(limit: reset == "subset" && attempt == 1 ? 150 : 50)
+            await #expect(throws: URLError.self) {
+                try await messageSync.observe(request) { snapshots.append($0) }
+            }
+            #expect(snapshots.allSatisfy { $0.messages?.count == 100 && $0.loadedLimit == 100 })
+            #expect(snapshots.first?.fromCache == true)
+            #expect(snapshots.last?.fromCache == true)
+            if reset == "must-refetch", attempt == 1 { #expect(snapshots.contains { !$0.fromCache }) }
+            #expect(try await sync.load(key, as: MessageSyncState.self)?.needsRefetch == true)
+        }
+        #expect(queries.withLock { $0.suffix(2).map { $0["offset"] } } == ["now", "now"])
+        #expect(queries.withLock { $0.last?["handle"] } == nil)
+
+        let pages = Mutex(0)
+        harness.stub { request in
+            #expect(request.url?.path == "/api/shapes/messages")
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            queries.withLock { $0.append(Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })) }
+            #expect(!query.contains { $0.name == "handle" && $0.value == "h" })
+            if let predicate = query.first(where: { $0.name == "subset__where" })?.value {
+                let page = pages.withLock { $0 += 1; return $0 }
+                #expect(predicate.contains("created_at <") == (page == 2))
+                let rows = reset == "409" ? [] : (page == 1 ? Array(53...102) : Array(3...52))
+                return (200, ["electric-handle": "fresh", "electric-offset": "200_0"], try subsetData(rows))
+            }
+            return (200, ["electric-handle": "fresh", "electric-offset": "200_0", "electric-up-to-date": "true"], Data("[]".utf8))
+        }
+        let client = NativeChatClient(api: harness.api, sync: sync)
+        let fresh: MessageFeedSnapshot
+        do { fresh = try await feed(client, request: MessageFeedRequest()) }
+        catch {
+            Issue.record("再取得の要求: \(queries.withLock { $0 })、エラー: \(String(reflecting: error))")
+            throw error
+        }
+        #expect(fresh.messages?.count == (reset == "409" ? 0 : 100))
+        #expect(pages.withLock { $0 } == (reset == "409" ? 1 : 2))
+        let replaced = try #require(await sync.load(key, as: MessageSyncState.self))
+        #expect(replaced.needsRefetch == nil)
+        #expect(replaced.shape.rows["k1"] == nil)
+    }
+
+    @Test("SwiftDataへの保存失敗後も新着を表示し、変更のない応答でも保存を再試行する")
+    func messagePersistenceFailureDoesNotStopLiveUpdates() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let fail = Mutex(false)
+        let cache = try await SyncCache.open(inMemory: true, beforeSave: {
+            if fail.withLock({ $0 }) { throw CocoaError(.fileWriteOutOfSpace) }
+        })
+        let lease = try await cache.activate(connection: "connection", user: syncUser)
+        let sync = SyncSession(cache: cache, lease: lease)
+        let key = "messages-v1:" + syncChannel
+        var state = MessageSyncState()
+        state.shape.handle = "h"
+        state.shape.offset = "100_0"
+        state.shape.isLive = true
+        state.shape.rows = ["k1": syncRow(1)]
+        state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: false)
+        try await sync.store(state, key: key, channelID: syncChannel)
+        let requests = Mutex(0)
+        harness.stub { request in
+            let count = requests.withLock { $0 += 1; return $0 }
+            if count == 3 { throw URLError(.cancelled) }
+            #expect(count == 1 || request.value(forHTTPHeaderField: "Accept") == "text/event-stream")
+            fail.withLock { $0 = count == 1 }
+            let headers = ["electric-handle": "h", "electric-offset": "101_0", "electric-up-to-date": "true"]
+            if count == 2 {
+                try await Task.sleep(for: .seconds(1))
+                return (204, headers, Data())
+            }
+            let data = try JSONEncoder().encode([JSONValue.object([
+                "key": .string("k2"), "headers": .object(["operation": .string("insert")]),
+                "value": .object(syncRow(2))
+            ])])
+            return (200, headers, data)
+        }
+        var received: [Int] = []
+        await #expect(throws: URLError.self) {
+            try await MessageSync(api: harness.api, sync: sync, channelID: syncChannel).observe(MessageFeedRequest()) {
+                received.append($0.messages?.count ?? -1)
+            }
+        }
+        #expect(received == [1, 2, 2])
+        #expect(requests.withLock { $0 } == 3)
+        let saved = try #require(await sync.load(key, as: MessageSyncState.self))
+        #expect(saved.shape.offset == "101_0")
+        #expect(saved.shape.rows.count == 2)
     }
 
     @Test("キャッシュ失効の削除が失敗しても403と404で表示中の会話を消す", arguments: [403, 404])
@@ -823,6 +1048,7 @@ struct PersistentSyncIntegrationTests {
         sync.onChannelRevoked = { [weak workspace] id, channel in workspace?.revokeChannel(id, retaining: channel) }
         try await sync.store([channel], key: "workspace:channels")
         try await sync.store([syncUser], key: "workspace:people")
+        try await sync.store([ChannelReadState](), key: "rest:api/channel-read-states")
         #expect(try await client.cachedWorkspace()?.channels == [channel])
         let oldVersion = sync.revocationVersion(for: "workspace:channels")
         let started = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
@@ -870,6 +1096,7 @@ struct PersistentSyncIntegrationTests {
         #expect(try await sync.load("snapshot:api/shapes/channels", as: ShapeState.self) == nil)
         harness.stub { _ in (200, ["electric-handle": "fresh", "electric-offset": "2_0", "electric-up-to-date": "true"], Data("[]".utf8)) }
         #expect(try await client.channels().isEmpty)
+        _ = try await client.readStates()
         #expect(try await client.cachedWorkspace()?.channels == [])
     }
 
@@ -1124,6 +1351,7 @@ struct PersistentSyncIntegrationTests {
         let channel = Channel(id: syncChannel, channel_name: "復元した会話", is_private: true, is_dm: false)
         try await sync.store([channel], key: "workspace:channels")
         try await sync.store([syncUser], key: "workspace:people")
+        try await sync.store([ChannelReadState](), key: "rest:api/channel-read-states")
         let client = NativeChatClient(api: harness.api, sync: sync)
         #expect(try await client.cachedWorkspace()?.channels == [channel])
         try await sync.revokeChannel("別の会話")
@@ -1783,6 +2011,7 @@ struct PersistentSyncIntegrationTests {
         defer { UserDefaults.standard.removeObject(forKey: preferenceKey) }
         try await sync.store([Channel(id: syncChannel, channel_name: "保存済み", is_private: false, is_dm: false)], key: "workspace:channels")
         try await sync.store([syncUser], key: "workspace:people")
+        try await sync.store([ChannelReadState(channel_id: syncChannel, has_unread: false, last_read_at: nil)], key: "rest:api/channel-read-states")
         harness.stub { _ in throw URLError(.notConnectedToInternet) }
         let app = AppSession(settings: harness.api.settings, transport: harness.api.transport,
                              notificationStore: PreviewPushReceiptStore(), previewKeys: InMemoryNotificationPreviewKeys(), syncCache: sync.cache, voipStore: PreviewPushReceiptStore())

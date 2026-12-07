@@ -10,7 +10,7 @@ enum MessageContent {
 
     private static let links = try! NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
     private static let codes = try! NSRegularExpression(pattern: #"(?=(:[^\s:]+:))"#)
-    private static let literalCode = try! NSRegularExpression(pattern: #"(?s)```.*?```|`[^`\n]*`"#)
+    private static let literalCode = try! NSRegularExpression(pattern: #"(?s)```.*?```|`[^`\n]*`|<plain>.*?</plain>"#)
     // Web 版と同じ標準短縮名を同梱し、通信できない場合も本文を読めるようにする。
     private static let shortcodes: [String: String] = {
         guard let url = Bundle.main.url(forResource: "emoji-shortcodes", withExtension: "json"),
@@ -21,14 +21,60 @@ enum MessageContent {
 
     private static let mentions = try! NSRegularExpression(pattern: #"(?:^|[\s(\[{<（「『"'。、])(@[A-Za-z0-9._-]+)(?![@A-Za-z0-9._-])"#)
 
-    static func parse(_ text: String, mention: (String) -> Bool? = { _ in nil }, emojiURL: (String) -> URL?) -> [Part] {
+    static func requiresMfm(_ text: String) -> Bool {
+        text.rangeOfCharacter(from: CharacterSet(charactersIn: "*_~`<>[]\\#")) != nil ||
+        text.contains("$[") || text.contains(":@") ||
+        text.range(of: #"@[A-Za-z0-9._-]+@|(?im)^.+ (?:検索|search)$"#, options: .regularExpression) != nil
+    }
+
+    static func emojiCandidates(in text: String) -> [String] {
+        emojiRanges(in: text).compactMap {
+            Range($0, in: text).map { String(text[$0]) }
+        }
+    }
+
+    static func emojiRanges(in text: String, range: NSRange? = nil) -> [NSRange] {
+        codes.matches(in: text, range: range ?? NSRange(text.startIndex..., in: text)).map { $0.range(at: 1) }
+    }
+
+    static func linkMatches(in text: String) -> [NSTextCheckingResult] {
+        links.matches(in: text, range: NSRange(text.startIndex..., in: text))
+    }
+
+    static func isStandardEmoji(_ code: String) -> Bool {
+        code.hasPrefix(":") && code.hasSuffix(":") && shortcodes[String(code.dropFirst().dropLast())] != nil
+    }
+
+    static func emojiLabel(_ name: String) -> String {
+        guard let reaction = ReactionEmoji.kitchenReaction(from: name) else { return name }
+        return ReactionEmoji.kitchenLabel(reaction) ?? name
+    }
+
+    static func mfmMentions(in text: String, resolve: (String) -> Bool?) -> [String: Bool] {
+        let pattern = try! NSRegularExpression(pattern: #"@([A-Za-z0-9._-]+)"#)
+        var result: [String: Bool] = [:]
+        for match in pattern.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let range = Range(match.range(at: 1), in: text) else { continue }
+            var name = String(text[range])
+            var identity = resolve(name)
+            while identity == nil, name.hasSuffix(".") {
+                name.removeLast()
+                identity = resolve(name)
+            }
+            result[name] = identity
+        }
+        return result
+    }
+
+    static func parse(_ text: String, mention: (String) -> Bool? = { _ in nil }, detectsLinks: Bool = true, emojiURL: (String) -> URL?) -> [Part] {
         let full = NSRange(text.startIndex..., in: text)
         var protected = literalCode.matches(in: text, range: full).map(\.range)
         var replacements: [(NSRange, Part)] = []
         func overlaps(_ range: NSRange) -> Bool {
             protected.contains { NSIntersectionRange($0, range).length > 0 }
         }
-        for match in links.matches(in: text, range: full) where !overlaps(match.range) {
+        let detectedLinks = detectsLinks ? linkMatches(in: text) : []
+        for match in detectedLinks where !overlaps(match.range) {
             guard let range = Range(match.range, in: text) else { continue }
             // URL 内の :名前: はリンク先の一部なので、スタンプへ置き換えない。
             protected.append(match.range)

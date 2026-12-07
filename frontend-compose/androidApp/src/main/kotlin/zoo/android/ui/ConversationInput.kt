@@ -53,6 +53,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -65,6 +67,12 @@ internal data class InputState(val text: String = "", val expanded: Boolean = fa
     /** 暗号化チャンネルの送信画面の表示（増えた配布先と、鍵を配れない相手。#565）。何もなければ空。 */
     val notices: List<String> = emptyList(),
     val lastSend: String? = null,
+    /** 「○○が入力中…」。誰も入力していなければ null。 */
+    val typing: String? = null,
+    /** センシティブにした添付の ID。添付ごとに指定できない場面（暗号化チャンネルなど）では null。 */
+    val sensitiveFiles: Set<String>? = null,
+    /** NSFW チャンネルなど、チャンネルの設定で全添付がセンシティブになり、添付ごとに解除できないとき true。 */
+    val sensitiveLocked: Boolean = false,
     val thumbnails: Map<String, androidx.compose.ui.graphics.ImageBitmap> = emptyMap(),
     val failedFiles: Set<String> = emptySet(),
     val characterLimit: Int = 40_000,
@@ -82,6 +90,7 @@ internal fun ConversationInput(
     onSelection: (TextRange) -> Unit = {},
     onRetryFile: (String) -> Unit = {},
     onRemoveFile: (String) -> Unit = {},
+    onToggleFileSensitive: (String) -> Unit = {},
     hideIdleHandle: Boolean = false,
     canResize: Boolean = true,
     onResizeChanged: (Boolean) -> Unit = {},
@@ -160,7 +169,7 @@ internal fun ConversationInput(
                 maxLines = if (adjustable) Int.MAX_VALUE else if (showTools) 6 else 1,
                 decorationBox = { inner ->
                     Box {
-                        if (state.text.isEmpty()) Text(if (state.live) "入力中の内容を参加者に共有" else "メッセージを送信", color = colors.inputHint, fontSize = 16.sp)
+                        if (state.text.isEmpty()) Text(if (state.live) androidLabel("android.composer.liveHint", "入力中の内容を参加者に共有") else androidLabel("messages.compose", "メッセージを送信"), color = colors.inputHint, fontSize = 16.sp)
                         inner()
                     }
                 },
@@ -175,11 +184,20 @@ internal fun ConversationInput(
             .background(colors.inputSurface).padding(bottom = AndroidControlSize.inputEdgeInset),
             contents = listOf(
                 {
-                    if (state.notices.isNotEmpty()) {
-                        Column(Modifier.fillMaxWidth().testTag("encryption-recipients").verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)
-                            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-                            verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            state.notices.forEach { Text(it, color = colors.inputHint, fontSize = 12.sp) }
+                    if (state.notices.isNotEmpty() || state.typing != null) Column(Modifier.fillMaxWidth()) {
+                        if (state.notices.isNotEmpty()) {
+                            Column(Modifier.fillMaxWidth().testTag("encryption-recipients").verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)
+                                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                                verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                state.notices.forEach { Text(it, color = colors.inputHint, fontSize = 12.sp) }
+                            }
+                        }
+                        state.typing?.let { typing ->
+                            Text(typing, Modifier.fillMaxWidth().testTag("typing-indicator")
+                                .padding(horizontal = 16.dp).padding(top = 6.dp)
+                                .semantics { liveRegion = LiveRegionMode.Polite },
+                                color = colors.inputHint, fontSize = 12.sp, maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                         }
                     }
                 },
@@ -219,6 +237,8 @@ internal fun ConversationInput(
                     }
                 },
                 {
+                    val handleAction = if (full) androidLabel("android.composer.shrink", "入力欄を縮める")
+                        else androidLabel("android.composer.grow", "入力欄を広げる")
                     if (canResize && (!hideIdleHandle || showTools)) Box(
                         Modifier.fillMaxWidth().height(AndroidControlSize.inputHandleHeight)
                             .pointerInput(full) {
@@ -249,7 +269,7 @@ internal fun ConversationInput(
                                     true
                                 } else false
                             }.focusable().semantics {
-                                val action = if (full) "入力欄を縮める" else "入力欄を広げる"
+                                val action = handleAction
                                 contentDescription = action
                                 customActions = listOf(CustomAccessibilityAction(action) { expand(); true })
                             },
@@ -264,7 +284,7 @@ internal fun ConversationInput(
                             .padding(horizontal = if (showTools) 0.dp else AndroidControlSize.inputEdgeInset),
                         verticalAlignment = if (adjustable) Alignment.Top else Alignment.CenterVertically,
                     ) {
-                        if (!showTools && !state.live) UiIconButton(UiIcon.Attach, "添付", colors.inputText, { onTool(InputTool.Attach) })
+                        if (!showTools && !state.live) UiIconButton(UiIcon.Attach, androidLabel("android.composer.attach", "添付"), colors.inputText, { onTool(InputTool.Attach) })
                         field(Modifier.weight(1f).then(if (adjustable) Modifier.fillMaxHeight() else Modifier))
                         if (!showTools) SendAction(state, colors, onTool)
                     }
@@ -274,16 +294,33 @@ internal fun ConversationInput(
                         CharacterCount(state.text, state.characterLimit, colors)
                         if (state.files.isNotEmpty()) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)
-                                .horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(if (state.sensitiveFiles != null) 20.dp else 8.dp)) {
                                 state.files.forEach { (id, name) ->
-                                    DraftAttachment(name, id in state.failedFiles, colors, { onRetryFile(id) }, { onRemoveFile(id) }) { modifier ->
-                                        val bitmap = state.thumbnails[id]
-                                        if (bitmap != null) androidx.compose.foundation.Image(bitmap, name, modifier,
-                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop)
-                                        else Column(modifier.padding(6.dp), verticalArrangement = Arrangement.Bottom) {
-                                            UiGlyph(UiIcon.Document, colors.secondary, iconSize = 20.dp)
-                                            Text(name, color = colors.inputText, fontSize = 12.sp, maxLines = 1,
-                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    // 目のボタンはサムネイルの左に置き、添付どうしの間を広げて、どの添付の指定か分かるようにする。
+                                    Row(verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        state.sensitiveFiles?.let { sensitive ->
+                                            val hidden = id in sensitive
+                                            // 読み上げは「添付名: センシティブ」と、スイッチのオン・オフ（言語は翻訳辞書に従う）。
+                                            UiIconButton(if (hidden) UiIcon.EyeOff else UiIcon.Eye,
+                                                "$name: ${androidLabel("attachments.sensitiveShort", "センシティブ")}",
+                                                if (hidden) colors.foreground else colors.inputHint, { onToggleFileSensitive(id) },
+                                                enabled = !state.sensitiveLocked,
+                                                modifier = Modifier.testTag("file-sensitive").semantics {
+                                                    toggleableState = androidx.compose.ui.state.ToggleableState(hidden)
+                                                    role = androidx.compose.ui.semantics.Role.Switch
+                                                })
+                                        }
+                                        DraftAttachment(name, id in state.failedFiles, colors, { onRetryFile(id) }, { onRemoveFile(id) }) { modifier ->
+                                            val bitmap = state.thumbnails[id]
+                                            if (bitmap != null) androidx.compose.foundation.Image(bitmap, name, modifier,
+                                                contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                                            else Column(modifier.padding(6.dp), verticalArrangement = Arrangement.Bottom) {
+                                                UiGlyph(UiIcon.Document, colors.secondary, iconSize = 20.dp)
+                                                Text(name, color = colors.inputText, fontSize = 12.sp, maxLines = 1,
+                                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                            }
                                         }
                                     }
                                 }
@@ -295,9 +332,9 @@ internal fun ConversationInput(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (!state.live) {
-                                    UiIconButton(UiIcon.Attach, "添付", colors.inputText, { onTool(InputTool.Attach) })
-                                    UiIconButton(UiIcon.Format, "書式", colors.inputText, { onTool(InputTool.Format) }, enabled = value.composition == null)
-                                    UiIconButton(UiIcon.Emoji, "絵文字", colors.inputText, { onTool(InputTool.Emoji) }, enabled = value.composition == null)
+                                    UiIconButton(UiIcon.Attach, androidLabel("android.composer.attach", "添付"), colors.inputText, { onTool(InputTool.Attach) })
+                                    UiIconButton(UiIcon.Format, androidLabel("android.composer.format", "書式"), colors.inputText, { onTool(InputTool.Format) }, enabled = value.composition == null)
+                                    UiIconButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors.inputText, { onTool(InputTool.Emoji) }, enabled = value.composition == null)
                                 }
                                 Spacer(Modifier.weight(1f))
                                 SendAction(state, colors, onTool)
@@ -359,7 +396,7 @@ private fun SendAction(state: InputState, colors: AndroidColors, onTool: (InputT
     val enabled = (state.text.isNotBlank() || state.hasAttachments) && state.canSend && (state.live || state.text.codePointCount() <= state.characterLimit)
     UiIconButton(
         if (state.live) UiIcon.Delete else UiIcon.Send,
-        if (state.live) "入力を消去" else "送信", if (enabled) Color.Black else colors.inputHint,
+        if (state.live) androidLabel("android.composer.clearLive", "入力を消去") else androidLabel("messages.send", "送信"), if (enabled) Color.Black else colors.inputHint,
         action = { onTool(InputTool.Send) },
         enabled = enabled,
         fill = if (enabled) colors.accent else Color.Transparent,
@@ -369,10 +406,15 @@ private fun SendAction(state: InputState, colors: AndroidColors, onTool: (InputT
 
 @Composable
 internal fun FormattingDialog(onDismiss: () -> Unit, onSelect: (String) -> Unit) {
-    val options = listOf("B" to "**太字**", "I" to "*斜体*", "‹/›" to "`コード`", "❝" to "\n> 引用")
+    val options = listOf(
+        "B" to "**${androidLabel("composer.bold", "太字")}**",
+        "I" to "*${androidLabel("composer.italic", "斜体")}*",
+        "‹/›" to "`${androidLabel("android.composer.codeSample", "コード")}`",
+        "❝" to "\n> ${androidLabel("android.composer.quoteSample", "引用")}",
+    )
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("文字装飾") },
+        title = { Text(androidLabel("android.composer.formattingTitle", "文字装飾")) },
         text = {
             Row {
                 options.forEach { (label, value) ->
@@ -388,6 +430,6 @@ internal fun FormattingDialog(onDismiss: () -> Unit, onSelect: (String) -> Unit)
 internal fun CharacterCount(text: String, limit: Int, colors: AndroidColors) {
     if (text.length < limit - 100) return
     val remaining = limit - text.codePointCount()
-    if (remaining <= 100) Text(if (remaining < 0) "${-remaining}文字超過" else "残り${remaining}文字",
+    if (remaining <= 100) Text(if (remaining < 0) androidLabel("android.composer.overLimit", "${-remaining}文字超過", "count" to (-remaining).toString()) else androidLabel("android.composer.remaining", "残り${remaining}文字", "count" to remaining.toString()),
         Modifier.padding(horizontal = 12.dp), color = if (remaining < 0) colors.unread else colors.secondary, fontSize = 12.sp)
 }

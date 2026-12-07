@@ -31,6 +31,7 @@ struct MessageDisplayData: Codable, Hashable, Sendable {
     var emojis: [String: DisplayEmoji] = [:]
     var attachments: [MessageAttachment] = []
     var reply_count: Int? = nil
+    var author: Person? = nil
 }
 
 extension MessageDisplayData {
@@ -39,8 +40,9 @@ extension MessageDisplayData {
         var emojis: [String: DisplayEmoji]?
         var attachments: [MessageAttachment]?
         var reply_count: Int?
+        var author: Person?
 
-        private enum CodingKeys: String, CodingKey { case reactions, emojis, attachments, reply_count }
+        private enum CodingKeys: String, CodingKey { case reactions, emojis, attachments, reply_count, author }
 
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -48,6 +50,7 @@ extension MessageDisplayData {
             emojis = try? container.decodeIfPresent([String: DisplayEmoji].self, forKey: .emojis)
             attachments = try? container.decodeIfPresent([MessageAttachment].self, forKey: .attachments)
             reply_count = try? container.decodeIfPresent(Int.self, forKey: .reply_count)
+            author = try? container.decodeIfPresent(Person.self, forKey: .author)
         }
     }
 
@@ -60,6 +63,7 @@ extension MessageDisplayData {
             fields = try? Fields(from: decoder)
         }
         self.init(reactions: fields?.reactions, emojis: fields?.emojis ?? [:], attachments: fields?.attachments ?? [], reply_count: fields?.reply_count)
+        author = fields?.author
     }
 }
 

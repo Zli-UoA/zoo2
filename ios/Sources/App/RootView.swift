@@ -2,6 +2,12 @@ import SwiftUI
 
 struct RootView: View {
     @Bindable var session: AppSession
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var iconBadgeCount: Int? {
+        guard let inbox = session.workspace?.inbox else { return nil }
+        return session.notifications.enabled ? inbox.iconBadgeCount : 0
+    }
 
     var body: some View {
         Group {
@@ -27,8 +33,19 @@ struct RootView: View {
             }
         }
         #if DEBUG
+        .environment(\.openURL, OpenURLAction { url in
+            if AppSession.isUITesting, ProcessInfo.processInfo.arguments.contains("--uitesting-preview-link-taps") {
+                PreviewTestControl.shared.openedURL = url.absoluteString
+                return .handled
+            }
+            return .systemAction
+        })
         .overlay(alignment: .topTrailing) {
             if AppSession.isUITesting {
+                if ProcessInfo.processInfo.arguments.contains("--uitesting-preview-link-taps") {
+                    Text(PreviewTestControl.shared.openedURL ?? "リンク未選択")
+                        .accessibilityIdentifier("preview-opened-url")
+                }
                 if ProcessInfo.processInfo.arguments.contains("--uitesting-paged-history") {
                     Button("取得を再開") { PreviewTestControl.releaseHistory() }
                         .disabled(!PreviewTestControl.shared.waitingForHistory)
@@ -51,6 +68,12 @@ struct RootView: View {
             }
         }
         #endif
+        .onChange(of: iconBadgeCount, initial: true) { _, count in
+            if let count { session.notifications.setIconBadge(count) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, let count = iconBadgeCount { session.notifications.setIconBadge(count) }
+        }
         .background(AppDesign.background.ignoresSafeArea())
     }
 

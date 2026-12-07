@@ -9,11 +9,14 @@ enum AppDesign {
     static let navigationTint = adaptiveColor(light: 0x424242, dark: 0xD9D9D9)
     static let link = adaptiveColor(light: 0x1D4ED8, dark: 0x8AB4FF)
     static let externalLink = Color(uiColor: .link)
+    static let messageTarget = primary
     // 背景・カード・選択状態に明度差をつけ、真っ黒の強い対比を和らげる。
     static let background = Color("AppBackground")
     static let surface = adaptiveColor(light: .secondarySystemBackground, dark: 0x242427)
     static let selectionBackground = adaptiveColor(light: 0xFFF6CC, dark: 0x36363A)
     static let selectionForeground = adaptiveColor(light: 0x000000, dark: 0xE5E5E5)
+    static let unreadConversationForeground = adaptiveColor(light: .label, dark: 0xFFFFFF)
+    static let readConversationForeground = adaptiveColor(light: .secondaryLabel, dark: 0x909095)
     static let accentBackground = adaptiveColor(light: 0xFFFBE8, dark: 0x303034)
     static let horizontalInset: CGFloat = 12
     static let spacing: CGFloat = 8
@@ -93,6 +96,35 @@ extension View {
     }
 }
 
+struct AppSearchField: View {
+    @Binding var text: String
+    let prompt: LocalizedStringKey
+    let identifier: String
+    @FocusState.Binding var focused: Bool
+
+    var body: some View {
+        HStack(spacing: AppDesign.spacing) {
+            Image(systemName: "magnifyingglass").font(.system(size: 17))
+                .foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField(prompt, text: $text)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .submitLabel(.search).focused($focused)
+                .accessibilityIdentifier("\(identifier)-search-input")
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 17)).foregroundStyle(.secondary)
+                        .frame(width: AppDesign.minimumControlSize, height: AppDesign.minimumControlSize)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("検索語を消去")
+                .accessibilityIdentifier("clear-\(identifier)-search")
+            }
+        }
+        .padding(.horizontal, AppDesign.horizontalInset).frame(minHeight: AppDesign.minimumControlSize)
+        .glassEffect(.regular, in: Capsule())
+    }
+}
+
 private struct AppSearch<Actions: View>: ViewModifier {
     @Binding var text: String
     let prompt: LocalizedStringKey
@@ -125,25 +157,7 @@ private struct AppSearch<Actions: View>: ViewModifier {
             : AnyLayout(HStackLayout(spacing: AppDesign.spacing))
         return GlassEffectContainer(spacing: AppDesign.spacing) {
             layout {
-                HStack(spacing: AppDesign.spacing) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 17))
-                        .foregroundStyle(.secondary).accessibilityHidden(true)
-                    TextField(prompt, text: $text)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .submitLabel(.search).focused($focused)
-                        .accessibilityIdentifier("\(identifier)-search-input")
-                    if !text.isEmpty {
-                        Button { text = "" } label: {
-                            Image(systemName: "xmark.circle.fill").font(.system(size: 17)).foregroundStyle(.secondary)
-                                .frame(width: AppDesign.minimumControlSize, height: AppDesign.minimumControlSize)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("検索語を消去")
-                        .accessibilityIdentifier("clear-\(identifier)-search")
-                    }
-                }
-                .padding(.horizontal, AppDesign.horizontalInset).frame(minHeight: AppDesign.minimumControlSize)
-                .glassEffect(.regular, in: Capsule())
+                AppSearchField(text: $text, prompt: prompt, identifier: identifier, focused: $focused)
                 Button {
                     focused = false
                     text = ""

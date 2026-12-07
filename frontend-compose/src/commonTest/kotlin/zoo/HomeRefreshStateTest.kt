@@ -4,6 +4,8 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.*
 import kotlin.test.*
 import androidx.compose.runtime.snapshotFlow
@@ -172,11 +174,10 @@ class HomeRefreshStateTest {
             override suspend fun writeCache(key: String, value: String) { disk[key] = value }
             override suspend fun removeCache(key: String) { disk.remove(key) }
         }
-        val cache = StartupTimeline(platform)
+        val cache = HomeTimelineDiskCache(platform)
         val public = obj("id" to "open", "visibility" to "public", "content" to "受付を開始")
         val privatePost = obj("id" to "private", "visibility" to "followers", "content" to "非公開")
-        val version = cache.invalidate()
-        cache.replace(version, "home", listOf(public, privatePost))
+        cache.replace("home", listOf(privatePost, public))
         val response = CompletableDeferred<Unit>()
         val http = HttpClient(MockEngine) {
             engine {
@@ -186,20 +187,278 @@ class HomeRefreshStateTest {
         }
         val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
             platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
-        val feed = HomeTimeline(app, backgroundScope)
+        val startup = readSavedHome("home", disk[homeTimelineCacheKey("home")])
+        val feed = HomeTimeline(app, backgroundScope, startupHome = startup)
         try {
             assertTrue(cache.read("local").isEmpty())
+            assertEquals(listOf(privatePost, public), feed.posts)
+            assertTrue(feed.showingSavedHead)
             feed.restoreSelection()
+            assertEquals(listOf(privatePost, public), feed.posts)
             feed.refresh(retain = true)
             runCurrent()
-            assertEquals(listOf(public), feed.posts)
+            assertEquals(listOf(privatePost, public), feed.posts)
             assertTrue(feed.showingSavedHead)
             response.complete(Unit)
             runCurrent()
             assertTrue(feed.posts.isEmpty())
             assertFalse(feed.showingSavedHead)
-            assertTrue(cache.read("home").isEmpty())
+            assertTrue(app.homeTimelineDiskCache.read("home").isEmpty())
         } finally { feed.close(); http.close() }
+    }
+
+    @Test
+    fun newNotesAreSavedWithoutReplacingTheVisibleWindowUntilRequested() = runTest {
+        val disk = mutableMapOf<String, String>()
+        val platform = object : Platform by TestPlatform() {
+            override suspend fun readCache(key: String) = disk[key]
+            override suspend fun writeCache(key: String, value: String) { disk[key] = value }
+        }
+        val saved = obj("id" to "saved", "content" to "before")
+        val edited = obj("id" to "saved", "content" to "updated")
+        val fresh = obj("id" to "fresh", "content" to "new note")
+        val http = HttpClient(MockEngine {
+            respond(JsonArray(listOf(fresh, edited)).toString())
+        })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", listOf(saved)),
+            deferNewNotes = true)
+        try {
+            feed.refresh(retain = true)
+            feed.awaitUpdate()
+            assertEquals(listOf(edited), feed.posts)
+            assertEquals(1, feed.newNoteCount)
+            assertEquals(listOf(fresh, edited), app.homeTimelineDiskCache.read("home"))
+            app.update(app.env.copy(online = false))
+            feed.select("local")
+            feed.select("home")
+            assertEquals(1, feed.newNoteCount)
+            feed.showNewNotes()
+            assertEquals(listOf(fresh, edited), feed.posts)
+            assertEquals(0, feed.newNoteCount)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
+    fun theReposterDeterminesWhetherANewEntryIsOwn() = runTest {
+        val saved = obj("id" to "saved", "user_id" to "alice")
+        val repost = obj("post" to obj("id" to "saved", "user_id" to "alice", "reposter_actor" to "local:bob"),
+            "display" to obj("entry_id" to "repost:another"))
+        val mine = obj("post" to obj("id" to "other", "user_id" to "bob",
+            "reposter_actor" to "https://public.example/api/activitypub/users/alice"),
+            "display" to obj("entry_id" to "repost:mine"))
+        var head = listOf(repost, saved)
+        val statusResponse = CompletableDeferred<Unit>()
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    when (request.url.encodedPath) {
+                        "/api/activitypub/status" -> {
+                            statusResponse.await()
+                            respond("""{"enabled":true,"actor":"https://public.example/api/activitypub/users/alice"}""")
+                        }
+                        "/api/home" -> respond(JsonArray(head).toString())
+                        else -> respond("{}", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", listOf(saved)), deferNewNotes = true)
+        try {
+            feed.refresh(retain = true)
+            feed.awaitUpdate()
+            assertEquals(listOf(saved), feed.posts)
+            assertEquals(1, feed.newNoteCount)
+
+            head = listOf(mine, repost, saved)
+            app.start()
+            runCurrent()
+            feed.refresh(retain = true)
+            feed.awaitUpdate()
+            assertEquals(listOf(saved), feed.posts)
+            assertEquals(2, feed.newNoteCount)
+
+            statusResponse.complete(Unit)
+            runCurrent()
+            Snapshot.sendApplyNotifications()
+            runCurrent()
+            assertEquals(head, feed.posts)
+            assertEquals(0, feed.newNoteCount)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
+    fun pendingNotesDoNotKeepRemovedOrPreviouslyAuthorizedPostsVisible() = runTest {
+        val cached = (50 downTo 1).map { obj("id" to it.toString()) }
+        val removed = cached[1]
+        val newer = obj("id" to "51")
+        val head = listOf(newer) + cached.filterNot { it == removed }
+        var failRefresh = false
+        val http = HttpClient(MockEngine {
+            if (failRefresh) respond("", HttpStatusCode.InternalServerError)
+            else respond(JsonArray(head).toString())
+        })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", cached), deferNewNotes = true)
+        try {
+            feed.refresh(retain = true)
+            feed.awaitUpdate()
+            assertEquals(cached.filterNot { it == removed }, feed.posts)
+            assertEquals(1, feed.newNoteCount)
+
+            failRefresh = true
+            feed.reloadAfterAudienceChange()
+            feed.awaitUpdate()
+            feed.showNewNotes()
+            assertTrue(feed.posts.isEmpty())
+            assertEquals(0, feed.newNoteCount)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
+    fun scrollingToNewNotesConnectsMissingPagesBeforeReplacingTheVisibleWindow() = runTest {
+        fun rows(start: Int, end: Int) = (start downTo end).map { obj("id" to it.toString()) }
+        val visible = rows(100, 51)
+        val head = rows(200, 154)
+        val deleted = listOf("gone3", "gone2", "gone1").map { obj("id" to it) }
+        val missing = rows(153, 101)
+        val cursors = mutableListOf<String>()
+        var failFirstPage = true
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val cursor = request.url.parameters["before"].orEmpty()
+                    cursors += cursor
+                    if (cursor == "gone1" && failFirstPage) {
+                        failFirstPage = false
+                        return@addHandler respond("", HttpStatusCode.ServiceUnavailable)
+                    }
+                    val page = when (cursor) {
+                        "gone1", "gone2", "gone3" -> emptyList()
+                        "154" -> rows(153, 104)
+                        "104" -> rows(103, 54)
+                        else -> head + deleted
+                    }
+                    respond(JsonArray(page).toString())
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", visible), deferNewNotes = true)
+        try {
+            feed.refresh(retain = true)
+            feed.awaitUpdate()
+            feed.scrollToNewNotes()
+            runCurrent()
+            assertTrue(feed.newNotesError)
+            assertEquals(visible, feed.posts)
+            feed.scrollToNewNotes()
+            runCurrent()
+            assertTrue(feed.newNotesError)
+            assertEquals(visible, feed.posts)
+            assertEquals(listOf("", "gone1", "gone1", "gone2", "gone3"), cursors)
+            feed.scrollToNewNotes()
+            runCurrent()
+            assertFalse(feed.newNotesError)
+            assertEquals(head + missing + visible, feed.posts)
+            assertEquals(0, feed.newNoteCount)
+            assertEquals(listOf("", "gone1", "gone1", "gone2", "gone3", "154", "104"), cursors)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
+    fun earlierPagesDoNotJoinADisjointNewHead() = runTest {
+        fun rows(start: Int, end: Int) = (start downTo end).map { obj("id" to it.toString()) }
+        val cached = rows(100, 51)
+        val newer = rows(200, 151)
+        val older = rows(50, 1)
+        val middle = rows(150, 101)
+        val http = HttpClient(MockEngine { request ->
+            val page = when (request.url.parameters["before"]) {
+                "51" -> older
+                "151" -> middle
+                else -> newer
+            }
+            respond(JsonArray(page).toString())
+        })
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", cached), deferNewNotes = true)
+        try {
+            feed.refresh(retain = true)
+            feed.awaitUpdate()
+            feed.older()
+            withTimeout(5_000) { while (feed.loadingOlder) delay(1) }
+            assertEquals(cached + older, feed.posts)
+            feed.showNewNotes()
+            assertEquals(newer, feed.posts)
+            feed.older()
+            withTimeout(5_000) { while (feed.loadingOlder) delay(1) }
+            assertEquals(newer + middle, feed.posts)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
+    fun theSameSavedWindowIncludesRepostsAndAttachmentsRegardlessOfAge() {
+        val post = obj("post" to obj("id" to "public", "visibility" to "public", "reposted_by" to "Alice"),
+            "display" to obj("entry_id" to "repost:public", "attachments" to JsonArray(listOf(obj("id" to "image")))))
+        val old = obj("timeline" to "home", "time" to 0, "posts" to JsonArray(listOf(post))).toString()
+        assertEquals(listOf(post), readSavedHome("home", old).posts)
+        assertTrue(readSavedHome("local", old).posts.isEmpty())
+    }
+
+    @Test
+    fun diskCacheKeepsEntirePagedWindowsApart() = runTest {
+        val disk = mutableMapOf<String, String>()
+        val platform = object : Platform by TestPlatform() {
+            override suspend fun readCache(key: String) = disk[key]
+            override suspend fun writeCache(key: String, value: String) { disk[key] = value }
+            override suspend fun removeCache(key: String) { disk.remove(key) }
+        }
+        val cache = HomeTimelineDiskCache(platform)
+        fun post(id: String) = obj("id" to id, "visibility" to "public",
+            "attachments" to JsonArray(listOf(obj("id" to "image-$id"))))
+        val home = (1..210).map { post("home-$it") }
+        val local = listOf(post("local"))
+        cache.replace("home", home.take(50))
+        cache.replace("local", local)
+        cache.replace("home", home)
+        val restored = readSavedHome("home", disk[homeTimelineCacheKey("home")])
+        assertEquals(home, restored.posts)
+        assertEquals(local, cache.read("local"))
+        cache.replace("home", emptyList())
+        assertTrue(cache.read("home").isEmpty())
+        assertEquals(local, cache.read("local"))
+        cache.clear()
+        assertTrue(disk.isEmpty())
+    }
+
+    @Test
+    fun switchingToAnOfflineTimelineReadsItsOwnDiskWindow() = runTest {
+        val local = obj("id" to "local", "visibility" to "public")
+        val raw = obj("timeline" to "local", "time" to 0, "posts" to JsonArray(listOf(local))).toString()
+        val platform = object : Platform by TestPlatform() {
+            override suspend fun readCache(key: String): String? = raw.takeIf { key == homeTimelineCacheKey("local") }
+        }
+        val http = HttpClient(MockEngine) { engine { addHandler { error("Offline tab must not make a request") } } }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            platform, http, backgroundScope, synchronize = false), backgroundScope, Environment(online = false))
+        val feed = HomeTimeline(app, this)
+        try {
+            feed.select("local")
+            runCurrent()
+            app.homeTimelineDiskCache.read("local")
+            runCurrent()
+            assertEquals(listOf(local), feed.posts)
+            assertTrue(feed.showingSavedHead)
+        } finally { feed.close(); app.close(); http.close() }
     }
 
     private class TestPlatform : Platform {
@@ -355,6 +614,116 @@ class HomeRefreshStateTest {
             assertFalse(feed.canLoadOlder)
             fail = false
             feed.older(); runCurrent()
+            assertFalse(feed.olderError)
+            assertFalse(feed.hasMore)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
+    fun profilePagesKeepTheActorAndCursorAcrossRetryAndReopen() = runTest {
+        val actor = "https://example.org/users/alice"
+        val cursors = mutableListOf<String?>()
+        var fail = true
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    assertEquals("social", request.url.parameters["timeline"])
+                    assertEquals(actor, request.url.parameters["author"])
+                    val before = request.url.parameters["before"]
+                    cursors += before
+                    when {
+                        before == null -> respond(JsonArray((60 downTo 11).map { obj("id" to "$it") }).toString())
+                        fail -> respond("{}", HttpStatusCode.ServiceUnavailable)
+                        else -> respond(JsonArray((10 downTo 1).map { obj("id" to "$it") }).toString())
+                    }
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false), TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, actorId = actor)
+        try {
+            feed.refresh(); runCurrent(); feed.older(); runCurrent()
+            assertTrue(feed.olderError)
+            assertFalse(feed.canLoadOlder)
+            fail = false
+            feed.older(); runCurrent()
+            assertFalse(feed.olderError)
+            assertFalse(feed.hasMore)
+            assertEquals(listOf(null, "11", "11"), cursors)
+            assertEquals((60 downTo 1).map(Int::toString), feed.posts.map(HomeTimeline::key))
+            feed.close()
+            val reopened = HomeTimeline(app, backgroundScope, actorId = actor)
+            reopened.restoreCachedWindow()
+            assertEquals(feed.posts, reopened.posts)
+            assertFalse(reopened.canLoadOlder)
+            reopened.close()
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
+    fun liveProfileRefreshCoalescesViewportWorkAndAllowsRetryingTheTail() = runTest {
+        var olderImported = false
+        var headRequests = 0
+        var viewportRequests = 0
+        var tailProbes = 0
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val ids = when {
+                        request.url.encodedPath.endsWith("/entries") -> {
+                            viewportRequests++
+                            listOf(55)
+                        }
+                        request.url.parameters["before"] == null -> {
+                            headRequests++
+                            (1..50).toList()
+                        }
+                        request.url.parameters["limit"] == "1" -> {
+                            tailProbes++
+                            return@addHandler respond("{}", HttpStatusCode.ServiceUnavailable)
+                        }
+                        else -> when (request.url.parameters["before"]) {
+                            "50" -> (51..60).toList()
+                            "60" -> if (olderImported) listOf(61) else emptyList()
+                            else -> error("Unexpected cursor")
+                        }
+                    }
+                    respond(JsonArray(ids.map { obj("id" to "$it") }).toString())
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false), TestPlatform(), http,
+            backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, actorId = "https://example.org/users/alice")
+        try {
+            feed.requestProfileRefresh(includeHead = true)
+            runCurrent()
+            feed.older()
+            runCurrent()
+            assertFalse(feed.hasMore)
+            feed.viewport(listOf("55"), top = false)
+            feed.requestProfileRefresh(includeHead = false)
+            feed.requestProfileRefresh(includeHead = true)
+            feed.requestProfileRefresh(includeHead = false)
+            olderImported = true
+            advanceTimeBy(4999)
+            runCurrent()
+            assertEquals(1, headRequests)
+            assertEquals(0, tailProbes)
+            advanceTimeBy(1)
+            runCurrent()
+            assertEquals(2, headRequests)
+            assertEquals(1, viewportRequests)
+            assertEquals(1, tailProbes)
+            assertTrue(feed.olderError)
+            assertFalse(feed.error)
+            assertFalse(feed.canLoadOlder)
+            assertEquals("60", feed.posts.last().text("id"))
+            feed.older()
+            runCurrent()
+            assertEquals("61", feed.posts.last().text("id"))
             assertFalse(feed.olderError)
             assertFalse(feed.hasMore)
         } finally { feed.close(); app.close(); http.close() }

@@ -2,8 +2,7 @@ SELECT candidate.*, a.user_name, a.display_name, a.emojis AS actor_emojis, a.ava
 FROM (
   SELECT p.id,p.actor_id,p.content,p.published,p.emojis,p.media
   FROM apub_remote_posts p
-  WHERE p.id=target.id AND p.origin_verified AND p.deleted_at IS NULL AND p.visibility IN ('public','unlisted')
-    AND NOT EXISTS(SELECT 1 FROM apub_quote_originals q WHERE q.id=p.id AND q.actor_id=p.actor_id AND (q.updated_at>p.updated_at OR (q.updated_at=p.updated_at AND NOT q.superseded_by_public)) OFFSET 0)
+  WHERE p.id=target.id AND p.origin_verified AND NOT p.audience_hidden AND p.deleted_at IS NULL AND p.visibility IN ('public','unlisted')
   UNION ALL
   SELECT q.id,q.actor_id,q.content,q.published,q.emojis,q.media
   FROM apub_quote_originals q
@@ -19,7 +18,8 @@ FROM (
       ORDER BY f.user_id,f.actor_id,f.direction LIMIT 1
     )
     AND NOT EXISTS(SELECT 1 FROM apub_remote_posts p WHERE p.id=q.id AND (
-      (p.actor_id<>q.actor_id AND p.origin_verified) OR (p.actor_id=q.actor_id AND (
+      (p.origin_verified AND (p.actor_id<>q.actor_id
+        OR (NOT p.audience_hidden AND p.deleted_at IS NULL AND p.visibility IN ('public','unlisted')))) OR (p.actor_id=q.actor_id AND (
         p.deleted_at IS NOT NULL OR p.updated_at>q.updated_at OR
         (p.updated_at=q.updated_at AND p.visibility='followers' AND q.observed_audience IS NULL AND (
           (p.content,p.published,p.parent_id,p.emojis) IS DISTINCT FROM (q.content,q.published,q.parent_id,q.emojis) OR

@@ -32,7 +32,15 @@
     },
     {
       "file": "src/components/call/IncomingCallCard.stories.tsx",
-      "states": ["DirectMessage", "ChannelInvite", "LongNames", "Busy", "Ended"]
+      "states": [
+        "DirectMessage",
+        "ChannelInvite",
+        "InviterWithoutUserRow",
+        "InviterWithoutUserRowDecline",
+        "LongNames",
+        "Busy",
+        "Ended"
+      ]
     },
     {
       "file": "src/components/chat/AppBlocks.stories.tsx",
@@ -206,6 +214,7 @@
       "file": "src/components/chat/CatchUpScreen.stories.tsx",
       "states": [
         "Default",
+        "AuthorWithoutUserRow",
         "LongUnread",
         "Empty",
         "Loading",
@@ -230,6 +239,7 @@
         "Prompt",
         "SubmitQuery",
         "All",
+        "DmAuthorWithoutUserRow",
         "Highlight",
         "OpenFromRow",
         "TooManyTerms",
@@ -355,6 +365,7 @@
         "Empty",
         "Loading",
         "LoadingOlder",
+        "SyncingSavedMessages",
         "Error",
         "UnreadSeparator",
         "LongMessages",
@@ -404,6 +415,7 @@
         "ActivityPubUnlisted",
         "ActivityPubGrouped",
         "Grouped",
+        "GroupedToday",
         "SensitiveAttachments",
         "EncryptedDecrypted",
         "EncryptedUnverifiedSender",
@@ -493,6 +505,7 @@
         "RootLoadError",
         "NotParticipating",
         "Participating",
+        "VerifyingSession",
         "LeftThread",
         "MembershipPending",
         "MembershipFailed",
@@ -520,6 +533,7 @@
         "Reaction",
         "Read",
         "DirectMessage",
+        "ActorWithoutUserRow",
         "GroupDirectMessage",
         "DmMetadataPending",
         "GroupedReactions",
@@ -540,6 +554,8 @@
     {
       "file": "src/components/layout/AppShell.stories.tsx",
       "states": [
+        "Startup",
+        "MobileStartup",
         "Welcome",
         "Channel",
         "MobileChannel",
@@ -562,7 +578,14 @@
     },
     {
       "file": "src/components/layout/LeftRail.stories.tsx",
-      "states": ["Default", "Mobile", "UserAvatar", "AboutZoo", "AboutZooUnknownVersion"]
+      "states": [
+        "Default",
+        "Mobile",
+        "UserAvatar",
+        "ProfileWithoutUserRow",
+        "AboutZoo",
+        "AboutZooUnknownVersion"
+      ]
     },
     {
       "file": "src/components/layout/ShellSkeleton.stories.tsx",
@@ -646,7 +669,7 @@
     },
     {
       "file": "src/components/offline/OfflineBanner.stories.tsx",
-      "states": ["Online", "Offline", "PersistenceError", "Mobile"]
+      "states": ["Online", "Offline", "Syncing", "SyncError", "PersistenceError", "Mobile"]
     },
     {
       "file": "src/components/desktop/DesktopNotificationSelect.stories.tsx",
@@ -789,7 +812,14 @@
     },
     {
       "file": "src/components/chat/BubbleChatScreen.stories.tsx",
-      "states": ["ActiveConversation", "Empty", "Mobile", "Participants", "MobileParticipants"]
+      "states": [
+        "ActiveConversation",
+        "Empty",
+        "Mobile",
+        "Participants",
+        "ParticipantsWithoutUserRows",
+        "MobileParticipants"
+      ]
     },
     {
       "file": "src/components/home/HomeScreen.stories.tsx",
@@ -1150,7 +1180,9 @@
     },
     {
       "file": "src/components/call/IncomingCallDialog.tsx",
-      "reason": "着信の表示（IncomingCallCard）と、招待の購読・応答・拒否・着信音・Web Push からの起動を結ぶ制御層。表示と操作は IncomingCallCard のStoryで確認し、招待の絞り込み・期限・API・起動パラメーターは call-invites.test.ts、着信音は call-sounds.test.ts で検証する。",
+      "story": "src/components/call/IncomingCallCard.stories.tsx",
+      "composed": true,
+      "reason": "InviterWithoutUserRow で既存の通話一覧から発信者名を表示し、InviterWithoutUserRowDecline で拒否後に着信カードが閉じることを検証する。招待の絞り込み・期限・API・起動パラメーターは call-invites.test.ts、着信音は call-sounds.test.ts で検証する。",
       "checks": ["src/lib/call/call-invites.test.ts", "src/lib/call/call-sounds.test.ts"]
     },
     {
@@ -1261,7 +1293,7 @@
       "file": "src/components/chat/CatchUpMessagePage.tsx",
       "story": "src/components/chat/CatchUpScreen.stories.tsx",
       "composed": true,
-      "reason": "Default・LongUnread・Dark・Mobile・WithReactions で未読メッセージ一覧、未読区切り、リアクションの追加・解除を確認する。"
+      "reason": "Default・LongUnread・Dark・Mobile・WithReactions で未読メッセージ一覧、未読区切り、リアクションの追加・解除を確認する。AuthorWithoutUserRow で共有ユーザー行が無い投稿者の表示を確認する。"
     },
     {
       "file": "src/components/chat/CatchUpScreen.tsx",
@@ -1286,7 +1318,7 @@
       "file": "src/components/chat/search/SearchResultRow.tsx",
       "story": "src/components/chat/search/SearchScreen.stories.tsx",
       "composed": true,
-      "reason": "AllとFilesでメッセージ・スレッドの返信・DM・Appの投稿者・ファイルの各行、LongJapaneseで長い名前と本文の折り返しを実描画する。"
+      "reason": "AllとFilesでメッセージ・スレッドの返信・DM・Appの投稿者・ファイルの各行、LongJapaneseで長い名前と本文の折り返しを実描画する。DmAuthorWithoutUserRow で投稿者の埋め込みデータから DM 名を表示する。"
     },
     {
       "file": "src/components/chat/NotificationsScreen.tsx",
@@ -1466,13 +1498,25 @@
     {
       "file": "src/components/layout/LeftRail.tsx",
       "story": "src/components/layout/LeftRail.stories.tsx",
-      "reason": "DefaultとMobileで実験版切り替えボタンが表示されないこと、AboutZooで版情報の表示と開閉、AboutZooUnknownVersionで版情報がない場合の表示を確認する。"
+      "reason": "ProfileWithoutUserRow で共有ユーザー行が無い本人の名前とアバターを確認する。DefaultとMobileで実験版切り替えボタンが表示されないこと、AboutZooで版情報の表示と開閉、AboutZooUnknownVersionで版情報がない場合の表示を確認する。"
     },
     {
       "file": "src/components/layout/PaneHeader.tsx",
       "story": "src/components/layout/AppShell.stories.tsx",
       "composed": true,
       "reason": "Notifications・BubbleChat・Channelとモバイルの各Storyで、共通ヘッダーのアイコン・見出し・説明・操作と左レールの境界線の一致を確認する。"
+    },
+    {
+      "file": "src/components/layout/RailNavigation.tsx",
+      "story": "src/components/layout/LeftRail.stories.tsx",
+      "composed": true,
+      "reason": "通常のレールは LeftRail、起動時のリンクは Pages/Shell の Startup と MobileStartup で確認する。"
+    },
+    {
+      "file": "src/components/layout/StartupShell.tsx",
+      "story": "src/components/layout/AppShell.stories.tsx",
+      "composed": true,
+      "reason": "Startup と MobileStartup でデータの準備中に使えるナビゲーションを確認する。"
     },
     {
       "file": "src/components/layout/ShellSkeleton.tsx",
@@ -1705,7 +1749,7 @@
       "file": "src/components/home/ActivityPubEmoji.tsx",
       "story": "src/components/home/HomeScreen.stories.tsx",
       "composed": true,
-      "reason": "MisskeyCustomEmoji/MobileMisskeyで本文・表示名・リアクションの絵文字とID表記を、EmojiFallbackで画像取得失敗とチャンネル紐付け未登録絵文字の操作無効を確認する。MfmDecoratedPost/MfmSinglePostで共通MFM描画とコード内絵文字の非展開、MfmUserProfileで自己紹介の装飾を確認する。"
+      "reason": "MisskeyCustomEmoji/MobileMisskeyで本文・表示名・リアクションの絵文字とID表記を、EmojiFallbackで画像取得に失敗した場合のショートコードとリアクション操作を確認する。MfmDecoratedPost/MfmSinglePostで共通MFM描画とコード内絵文字の非展開、MfmUserProfileで自己紹介の装飾を確認する。"
     },
     {
       "file": "src/components/home/HomeReactionPicker.tsx",
@@ -1911,6 +1955,13 @@
       "file": "src/components/sip/SipProvider.tsx",
       "reason": "アカウント単位の一覧取得・認証終了・チャンネル通話との排他を所有する制御層。ブラウザー統合テストで通信数と破棄を確認する。",
       "checks": ["src/components/sip/SipProvider.browser.test.tsx"]
+    },
+    {
+      "file": "src/components/chat/messages/PostTimestamp.tsx",
+      "story": "src/components/chat/messages/MessageRow.stories.tsx",
+      "composed": true,
+      "reason": "転送カードの投稿日時を ForwardedMessage で確認する。通知・検索・引用も同じ部品を使う。",
+      "checks": ["src/components/chat/messages/messageFormat.test.ts"]
     },
     {
       "file": "src/components/chat/messages/MessageBody.tsx",

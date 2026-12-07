@@ -6,6 +6,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  type CSSProperties,
   type ReactNode,
 } from "react";
 import { parse, toString, type MfmNode } from "mfm-js";
@@ -13,10 +14,9 @@ import katex from "katex";
 import hljs from "highlight.js/lib/common";
 import { useWorkspaceEmojis } from "../../../lib/emoji/workspace";
 import type { DisplayEmoji } from "../../../lib/electric/types";
-import { emojiImageStyle } from "../../../lib/emoji/dimensions";
 import { useKitchenCatalog } from "../../../hooks/useKitchenCatalog";
 import { kitchenFromShortcode, kitchenImageUrl, kitchenLabel } from "../../../lib/emoji/kitchen";
-import { useShortcodes } from "../../../lib/emoji/shortcodes";
+import { splitEmojiShortcodes, useShortcodes } from "../../../lib/emoji/shortcodes";
 import { inlineLinkClassName } from "../../ui/external-link";
 import { highlightText } from "../../ui/highlighted-text";
 import { ContentLink } from "./ContentLink";
@@ -115,8 +115,7 @@ function KitchenCode({ value }: { value: string }) {
       src={url}
       alt={label}
       title={label}
-      className="mfm-custom-emoji"
-      style={{ width: "1.5em", height: "1.5em" }}
+      className="mfm-custom-emoji size-[1.5em]"
       loading="lazy"
       referrerPolicy="no-referrer"
       onError={() => setFailedUrl(url)}
@@ -149,11 +148,19 @@ function EmojiCode({
   }, [emojiUrls]);
   const urls = emojiUrls ?? registry;
   const url = Object.hasOwn(urls, name) ? urls[name] : undefined;
+  const emoji = emojis?.[name];
+  const ratio = emoji?.width && emoji.height ? emoji.width / emoji.height : 1;
   if (url && (/^\/(?!\/)/.test(url) || /^https?:\/\//.test(url)))
     return (
       <img
-        className="mfm-custom-emoji"
-        style={emojiImageStyle(emojis?.[name], "1.5em")}
+        className="mfm-custom-emoji h-(--mfm-emoji-height) w-(--mfm-emoji-width) max-w-(--mfm-emoji-max-width) object-contain"
+        style={
+          {
+            "--mfm-emoji-height": "1.5em",
+            "--mfm-emoji-width": `calc(1.5em * ${ratio})`,
+            "--mfm-emoji-max-width": "8em",
+          } as CSSProperties
+        }
         src={url}
         alt={`:${name}:`}
         loading="lazy"
@@ -446,7 +453,7 @@ export function MfmContent({ content, ...options }: MfmContentProps) {
         : undefined,
   };
   const blocks = useMemo(
-    () => messageBlocks(accountEmojiNodes(parse(content, { nestLimit: 20 }))),
+    () => messageBlocks(customEmojiNodes(parse(content, { nestLimit: 20 }))),
     [content],
   );
   return (
@@ -468,11 +475,11 @@ export function MfmContent({ content, ...options }: MfmContentProps) {
   );
 }
 
-/** mfm-js parses :@name: as text + mention + text. Preserve protected subtrees. */
-function accountEmojiNodes(input: MfmNode[]): MfmNode[] {
+/** Recover shortcode forms that mfm-js leaves as text or as a mention. */
+function customEmojiNodes(input: MfmNode[]): MfmNode[] {
   const nodes = input.map((node) => {
     if ("children" in node && !["plain", "link"].includes(node.type))
-      return { ...node, children: accountEmojiNodes(node.children ?? []) } as MfmNode;
+      return { ...node, children: customEmojiNodes(node.children ?? []) } as MfmNode;
     return node;
   });
   const out: MfmNode[] = [];
@@ -491,6 +498,16 @@ function accountEmojiNodes(input: MfmNode[]): MfmNode[] {
       out[out.length - 1] = { type: "text", props: { text: previous.props.text.slice(0, -1) } };
       out.push({ type: "emojiCode", props: { name: `@${node.props.username}` } });
       nodes[i + 1] = { type: "text", props: { text: next.props.text.slice(1) } };
+    } else if (node.type === "text") {
+      const parts = splitEmojiShortcodes(node.props.text);
+      // Keep the last text node available for the account-emoji boundary check.
+      parts.forEach((part, index) => {
+        out.push(
+          index % 2 === 1
+            ? { type: "emojiCode", props: { name: part.slice(1, -1) } }
+            : { type: "text", props: { text: part } },
+        );
+      });
     } else out.push(node);
   }
   return out;

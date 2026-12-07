@@ -18,7 +18,8 @@ struct ConversationDirectory: View {
     private var canReopenChannel: Bool { !isSidebar && !directMessages && workspace.resumableChannel != nil }
 
     private var visible: [Channel] {
-        workspace.channels.filter {
+        guard workspace.pinsReady else { return [] }
+        return workspace.channels.filter {
             $0.is_dm == directMessages && $0.archive_at == nil && (workspace.joinedChannelIDs.contains($0.id) || workspace.pinnedChannelIDs.contains($0.id)) &&
             (!unreadOnly || workspace.unread.contains($0.id)) &&
             (search.isEmpty || workspace.name(for: $0).localizedStandardContains(search) ||
@@ -28,11 +29,11 @@ struct ConversationDirectory: View {
 
     var body: some View {
         AppList {
-            if let error = workspace.error {
+            if let error = workspace.error, !workspace.loading || workspace.hasLoaded {
                 Label(error, systemImage: "wifi.exclamationmark")
             }
             let channels = visible
-            if channels.isEmpty && (workspace.hasLoaded || !workspace.loading) {
+            if channels.isEmpty && workspace.directoryReady {
                 Group {
                     if !search.isEmpty { ContentUnavailableView.search(text: search) }
                     else if unreadOnly { ContentUnavailableView("未読の会話はありません", systemImage: "checkmark.circle") }
@@ -64,8 +65,9 @@ struct ConversationDirectory: View {
                     .listRowSeparator(.hidden)
             }
         }
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .overlay {
-            if !workspace.hasLoaded && workspace.loading {
+            if workspace.directoryLoading {
                 ProgressView("読み込み中…")
                     .accessibilityIdentifier("directory-loading")
             }
@@ -130,8 +132,6 @@ struct ConversationDirectory: View {
                                 isExpanded: Binding<Bool>) -> some View {
         let expanded = isExpanded.wrappedValue || !search.isEmpty
         return Section {
-            if expanded { channelRows(channels) }
-        } header: {
             Button {
                 withAnimation(.snappy) { isExpanded.wrappedValue.toggle() }
             } label: {
@@ -149,9 +149,12 @@ struct ConversationDirectory: View {
             }
             .buttonStyle(.plain)
             .disabled(!search.isEmpty)
+            .accessibilityAddTraits(.isHeader)
             .accessibilityValue(expanded ? "展開中" : "折り畳み中")
             .accessibilityIdentifier("channel-section-\(id)")
+            .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+            if expanded { channelRows(channels) }
         }
         .listSectionSeparator(.hidden)
     }
@@ -185,6 +188,10 @@ struct ConversationDirectory: View {
             let title = HStack(alignment: .firstTextBaseline, spacing: 4) {
                 Text(workspace.name(for: channel))
                     .fontWeight(workspace.unread.contains(channel.id) ? .semibold : .regular)
+                    .foregroundStyle(isSidebar && workspace.path.first?.channelID == channel.id
+                                     ? AppDesign.selectionForeground
+                                     : workspace.unread.contains(channel.id)
+                                        ? AppDesign.unreadConversationForeground : AppDesign.readConversationForeground)
                 if directMessages, channel.encrypted == true {
                     Image(systemName: "lock.shield")
                         .font(.caption).foregroundStyle(.secondary)
@@ -208,12 +215,11 @@ struct ConversationDirectory: View {
                 labels
             }
             Spacer(minLength: 4)
-            if workspace.calls.hasActiveCall(in: channel.id) {
-                Image(systemName: "headphones")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.green)
-                    .fixedSize()
+            let participantCount = workspace.calls.participantCount(in: channel.id)
+            if participantCount > 0 {
+                CallCountLabel(count: participantCount)
                     .accessibilityLabel("通話中")
+                    .accessibilityValue("\(participantCount)人が参加中")
                     .accessibilityIdentifier("channel-active-call-\(channel.id)")
             }
             if workspace.unread.contains(channel.id) {
@@ -239,9 +245,10 @@ struct ConversationDirectory: View {
                         .accessibilityIdentifier("mark-channel-read-\(channel.id)")
                     }
                     ChannelPinButton(channel: channel, workspace: workspace)
+                    ChannelLinkCopyButton(channel: channel, serverURL: workspace.client.serverURL)
                 }
                 .accessibilityHint(!directMessages && channel.encrypted != true
-                    ? "長押しで既読やピン留めを変更できます" : "長押しでピン留めを変更できます")
+                    ? "長押しで既読への変更、ピン留め、リンクのコピーができます" : "長押しでピン留めやリンクのコピーができます")
             if !directMessages, channel.encrypted != true {
                 ChannelThreadRows(store: workspace.threads, channelID: channel.id) { parentID in
                     workspace.openListedThread(parentID, in: channel)

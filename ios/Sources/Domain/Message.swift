@@ -24,12 +24,22 @@ struct Message: Codable, Identifiable, Hashable, Sendable {
     var e2eeMentions: DecryptedMentions? = nil
     /// 暗号化に切り替える前の平文のメッセージ（暗号文も `epoch` もない行）。本文はそのまま出し、編集させない。表示専用。
     var e2eeLegacy = false
+    var components: JSONValue? = nil
+    var app_blocks: JSONValue? = nil
+    var forwarded_message_ids: [String]? = nil
+
+    func forwardSourceIDs(inEncryptedChannel encrypted: @autoclosure () -> Bool) -> [String] {
+        guard let ids = forwarded_message_ids, !ids.isEmpty, deleted_at == nil,
+              !e2eeLegacy, ciphertext == nil, epoch == nil, !encrypted() else { return [] }
+        return ids
+    }
 
     var date: Date? { ZooDate.parse(created_at) }
 
     enum CodingKeys: String, CodingKey {
         case id, user_id, channel_id, content, created_at, updated_at, deleted_at, parent_id, card, display_data
         case ciphertext, epoch, revision, kind
+        case components, app_blocks, forwarded_message_ids
     }
 }
 
@@ -51,6 +61,11 @@ extension Message {
         ciphertext = try values.decodeIfPresent(CiphertextText.self, forKey: .ciphertext)
         epoch = try values.decodeIfPresent(ShapeInteger.self, forKey: .epoch)
         revision = try values.decodeIfPresent(ShapeInteger.self, forKey: .revision)
+        components = try values.decodeIfPresent(JSONValue.self, forKey: .components)
+        app_blocks = try values.decodeIfPresent(JSONValue.self, forKey: .app_blocks)
+        if let raw = try? values.decode(String.self, forKey: .forwarded_message_ids) {
+            forwarded_message_ids = try JSONDecoder().decode([String]?.self, from: Data(raw.utf8))
+        } else { forwarded_message_ids = try values.decodeIfPresent([String].self, forKey: .forwarded_message_ids) }
         let shape = try decoder.container(keyedBy: ShapeCodingKeys.self)
         kind = try shape.decodeIfPresent(String.self, forKey: .message_kind)
             ?? values.decodeIfPresent(String.self, forKey: .kind)

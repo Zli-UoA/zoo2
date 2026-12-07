@@ -39,11 +39,18 @@ export async function createAudioOffer(pc: RTCPeerConnection) {
   await pc.setLocalDescription(offer);
   return offer;
 }
+export async function addAudioCandidate(pc: RTCPeerConnection, candidate: RTCIceCandidateInit) {
+  try {
+    await pc.addIceCandidate(candidate);
+  } catch {
+    // A rejected candidate must not prevent other candidates from being tried.
+  }
+}
 export async function flushAudioCandidates(
   pc: RTCPeerConnection,
   candidates: RTCIceCandidateInit[],
 ) {
-  for (const candidate of candidates.splice(0)) await pc.addIceCandidate(candidate);
+  for (const candidate of candidates.splice(0)) await addAudioCandidate(pc, candidate);
 }
 export async function answerAudioOffer(
   pc: RTCPeerConnection,

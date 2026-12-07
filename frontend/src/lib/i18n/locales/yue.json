@@ -1,4 +1,8 @@
 {
+  "linkEmbed": {
+    "open": "開啟嵌入內容",
+    "unavailable": "顯示唔到嵌入內容。"
+  },
   "a11y": {
     "skipToContent": "跳去主要內容"
   },
@@ -73,7 +77,8 @@
     "descriptionCounter": "{{length}}/{{max}}",
     "creating": "開緊…",
     "create": "建立頻道",
-    "nsfw": "NSFW 頻道"
+    "nsfw": "NSFW 頻道",
+    "selectPrompt": "揀一個頻道"
   },
   "sync": {
     "title": "同步狀態",
@@ -85,6 +90,7 @@
     "description": "Electric Shape 訂閱同 REST 寫入嘅測試介面已經搬咗去首頁同頻道畫面。呢度只會顯示連線設定。"
   },
   "auth": {
+    "restoringPage": "登入後就會顯示。",
     "logout": "登出",
     "profile": "編輯個人資料",
     "loggedOut": "你已經登出咗",
@@ -212,7 +218,8 @@
       "server": "伺服器出錯。請等一陣再試。",
       "network": "連唔到伺服器。請檢查網絡再試。",
       "unexpected": "操作失敗。請再試一次。"
-    }
+    },
+    "ok": "確定"
   },
   "welcome": {
     "title": "歡迎嚟到 Zoo",
@@ -315,6 +322,7 @@
     "open": "開啟{{name}}",
     "download": "下載{{name}}",
     "downloadShort": "下載",
+    "share": "分享",
     "downloadError": "下載唔到檔案。",
     "previewSaveUnsupported": "呢個檔案唔可以由 app 儲存入。開連結喺新分頁再存。",
     "downloadSaved": "已存成 {{name}}。",
@@ -354,6 +362,16 @@
     "downloadDestinationUnsupportedAskEveryTimeOff": "呢個位置存唔到檔案。請喺設定嘅「下載」改儲存位置，或者開返「每次儲存都確認」。"
   },
   "threads": {
+    "loadingDetails": {
+      "channel": "載入緊頻道資料",
+      "sync": "等緊訊息開始同步",
+      "messages": "載入緊第一頁訊息",
+      "readPosition": "檢查緊上次睇到邊度",
+      "unread": "載入緊較早嘅未讀訊息",
+      "position": "還原緊對話入面嘅位置",
+      "pageRetry": "載入唔到第一頁訊息，重試緊…",
+      "syncError": "同步訊息嗰陣出現錯誤"
+    },
     "title": "子討論",
     "close": "閂咗個子討論",
     "open": "開子討論",
@@ -376,6 +394,7 @@
     "archiveForChannel": "{{channel}}嘅已封存討論串",
     "untitled": "未命名子討論",
     "targetTooOld": "呢則訊息太舊，喺度載入唔到",
+    "jumpToUnread": "跳去未讀訊息",
     "unreadTooOld": "更早嘅未讀訊息未載入",
     "join": "加入討論串",
     "leave": "退出討論串",
@@ -442,11 +461,19 @@
   },
   "language": {
     "switch": "切換語言",
+    "system": "跟裝置語言",
     "title": "語言"
   },
   "dates": {
     "today": "今日",
     "yesterday": "尋日"
+  },
+  "munhwaoFilter": {
+    "converted": "已經轉做文化語：{{pairs}}",
+    "oppaNotice": "「오빠」只可以叫親阿哥，已經改做「동지」。",
+    "undo": "還原",
+    "settingLabel": "文化語自動轉換過濾器",
+    "settingDescription": "輸入嗰陣自動將南韓用語同拼寫轉做文化語"
   },
   "composer": {
     "editorTitle": "編輯訊息",
@@ -560,7 +587,9 @@
     "userErrorTitle": "未能確認而家登入嘅使用者，請再試一次。",
     "persistenceErrorTitle": "呢部裝置儲存唔到訊息",
     "persistenceErrorDescription": "請檢查瀏覽器嘅儲存設定。一樣可以繼續傾偈。",
-    "deleteFailed": "刪除唔到呢部裝置儲存咗嘅資料。下次啟動會再試。"
+    "deleteFailed": "刪除唔到呢部裝置儲存咗嘅資料。下次啟動會再試。",
+    "syncing": "同步緊…",
+    "syncError": "同步唔到"
   },
   "pwa": {
     "install": "安裝 Zoo",
@@ -975,6 +1004,7 @@
     "postOptions": "發佈設定",
     "federationOn": "開啟聯合",
     "federationOff": "關閉聯合",
+    "federationPending": "未能確認可唔可以用 ActivityPub。關閉聯邦發佈就可以出帖。",
     "localAudienceHint": {
       "public": "喺 Zoo 首頁同本機時間線顯示，唔會傳送去其他伺服器。",
       "unlisted": "只喺自己嘅首頁顯示，唔會列入本機時間線，亦唔會傳送去其他伺服器。",
@@ -1034,7 +1064,8 @@
     "bio": "自我介紹",
     "editProfile": "編輯個人檔案",
     "originalProfile": "原本嘅個人檔案",
-    "post": "帖文"
+    "post": "帖文",
+    "loadError": "載入唔到個人檔案"
   },
   "slackImport": {
     "tab": "Slack 匯入",
@@ -1954,13 +1985,11 @@
   "androidPhone": {
     "description": "透過裝置嘅通話功能使用個人或共用SIP線路同私訊語音通話。",
     "nativeCalls": "裝置通話整合",
-    "nativeHelp": "有來電嗰陣會顯示通話通知。允許通知之後，支援嘅裝置喺背景都可以收到私訊來電。等 SIP 來電，或者喺用唔到 FCM 嘅裝置等私訊來電嗰陣，請保持 Zoo 喺前景。可以用裝置嘅通話控制接聽、掛斷同切換音訊輸出，需要咪高峰權限。",
     "minimizeCall": "最小化",
     "expandCall": "開啟通話",
     "floatCall": "浮動視窗",
     "pipUnavailable": "請喺 Android 設定入面檢查子母畫面。",
     "incomingScreenSettings": "全螢幕來電設定",
-    "receiveDm": "接收私訊來電",
     "callError": "準備或操作通話失敗，請檢查咪高峰權限、裝置通話支援、網絡同線路設定。",
     "speaker": "揚聲器",
     "waiting": "正在等候來電",
@@ -2001,6 +2030,7 @@
       "after": "開始日期",
       "before": "結束日期",
       "reversed": "開始日期唔可以遲過結束日期。",
+      "apply": "套用",
       "reset": "重設條件",
       "me": "{{name}}（我）",
       "searchPeople": "用名搵",
@@ -2038,5 +2068,357 @@
     "unreadTooOld": "部分較舊嘅未讀訊息仲喺讀取範圍外。請先載入更多再標為已讀。",
     "loadMore": "載入更多",
     "unreadChanged": "閱讀期間有新的未讀訊息。請保持呢個對話未讀並繼續。"
+  },
+  "android": {
+    "thread": {
+      "reopen": "重新開",
+      "settingsTitle": "子討論設定",
+      "participantsTitle": "子討論參加者",
+      "archivedNotice": "呢個子討論已經封存。"
+    },
+    "channel": {
+      "unarchive": "取消封存",
+      "editNameDescription": "編輯名同描述",
+      "notifyAllPosts": "所有帖文",
+      "notifyMentionsOnly": "淨係提到你先通知",
+      "openSettings": "開啟頻道設定",
+      "create": "建立",
+      "archivedNotice": "已封存，仍然可以睇返記錄。",
+      "notifyAllPostsDetail": "普通頻道帖文都會收到",
+      "notifyMentionsDetail": "回覆你同埋對你嘅心情都會收到",
+      "notifyMentionsOnlyDetail": "淨係明確提到你先會收到"
+    },
+    "settings": {
+      "profile": "個人檔案",
+      "editNameIcon": "編輯名同頭像",
+      "viewPublicPage": "睇公開頁面",
+      "receiveDmCalls": "接收 DM 來電",
+      "themeSystem": "跟裝置設定",
+      "openOsNotifications": "打開 Android 通知設定",
+      "allowed": "已允許",
+      "appNotifications": "應用程式通知",
+      "enabled": "開啟",
+      "permissionNeeded": "需要權限",
+      "stopped": "已停用",
+      "swipeRecognized": "認到回覆手勢",
+      "swipeTry": "喺度向左掃試吓"
+    },
+    "bubble": {
+      "self": "自己",
+      "description": "打緊嘅內容會即時顯示"
+    },
+    "dm": {
+      "createTitle": "開新私訊",
+      "start": "開始"
+    },
+    "entry": {
+      "deleteConfirmTitle": "要刪除嗎？",
+      "deleteDenied": "你冇權限刪除呢篇帖文",
+      "deleteFailed": "刪除唔到，可以再試",
+      "deleteOffline": "連線之後再試",
+      "operationDenied": "你冇{{name}}嘅權限",
+      "operationFailed": "{{name}}失敗",
+      "operationOffline": "要改{{name}}請先連線",
+      "operationSending": "套用緊{{name}}…"
+    },
+    "members": {
+      "removeTitle": "由頻道移除",
+      "alreadyJoined": "已經加入",
+      "cannotInvite": "冇邀請權限"
+    },
+    "post": {
+      "title": "帖文",
+      "new": "新帖文",
+      "placeholder": "而家做緊乜？",
+      "selectPhotos": "揀相",
+      "photo": "相片",
+      "federate": "經 ActivityPub 發佈",
+      "moreActions": "更多帖文操作",
+      "open": "開啟帖文",
+      "visibility": {
+        "direct": "只限提及嘅人"
+      },
+      "openArticle": "開啟文章",
+      "previewFailed": "載入唔到帖文",
+      "previewLoading": "載入緊帖文",
+      "previewUnavailable": "呢篇帖文顯示唔到",
+      "quoteComment": "加評論",
+      "quoteRenote": "引用轉發",
+      "removeQuote": "移除引用",
+      "openInBrowser": "喺瀏覽器開啟帖文"
+    },
+    "profile": {
+      "title": "個人檔案",
+      "openOriginal": "開啟公開個人檔案",
+      "posts": "帖文",
+      "noPosts": "冇帖文可以顯示",
+      "unfollow": "取消追蹤",
+      "cancelFollowRequest": "取消申請",
+      "followBusy": "處理緊"
+    },
+    "signIn": {
+      "description": "喺瀏覽器完成驗證之後，就會返去 Zoo。",
+      "openLoginPage": "開啟登入畫面",
+      "connectionSettings": "連線目標設定",
+      "setUpConnection": "設定連線目標",
+      "serverUrl": "Zoo 伺服器 URL",
+      "clientId": "Android 用嘅 public client ID",
+      "viewDiagnostics": "睇診斷記錄",
+      "diagnosticsTitle": "登入診斷記錄",
+      "diagnosticsCopied": "已經複製診斷記錄",
+      "tryAnyway": "照試",
+      "browserHint": "喺瀏覽器完成認證之後，就會返嚟 Zoo。",
+      "retryAutoLogin": "再試自動登入"
+    },
+    "channels": {
+      "addMenu": "搵或者建立頻道",
+      "createDm": "建立私訊"
+    },
+    "channelEditor": {
+      "name": "頻道名稱",
+      "description": "簡介",
+      "sensitive": "包含敏感內容",
+      "encryptionNeedsPrivate": "要用加密，請將頻道設為私人。",
+      "publicRemovesEncryption": "轉做公開之後會取消加密。",
+      "saveFailed": "儲存唔到。請檢查連線再儲存多次。"
+    },
+    "message": {
+      "actions": "訊息操作",
+      "beforeEdit": "編輯之前",
+      "restoreDraft": "放返做草稿",
+      "sending": "傳送緊",
+      "sent": "已傳送",
+      "unconfirmed": "確認唔到有冇傳送到",
+      "deliveryUnknown": "確認唔到有冇送達",
+      "recheckDelivery": "再確認",
+      "pendingNotSent": "因為連唔到，未發出嘅訊息冇傳送",
+      "retryAfterConnect": "連線之後請再試一次",
+      "retryAfterReconnect": "請重新連線之後再試"
+    },
+    "emoji": {
+      "customTab": "自訂",
+      "pickFirst": "揀第一個表情",
+      "pickCombination": "揀組合",
+      "loading": "載入緊表情",
+      "customLoadError": "載入唔到自訂表情",
+      "empty": "冇表情可以揀",
+      "kitchenLoadError": "攞唔到組合"
+    },
+    "composer": {
+      "liveHint": "同參加者分享打緊嘅內容",
+      "shrink": "縮細輸入欄",
+      "grow": "放大輸入欄",
+      "attach": "附加",
+      "format": "格式",
+      "clearLive": "清除輸入",
+      "formattingTitle": "文字格式",
+      "codeSample": "程式碼",
+      "quoteSample": "引用",
+      "overLimit_one": "超出 {{count}} 個字",
+      "overLimit_other": "超出 {{count}} 個字",
+      "remaining_one": "仲可以打 {{count}} 個字",
+      "remaining_other": "仲可以打 {{count}} 個字",
+      "sendDraftFirst": "請先送出編輯緊嘅草稿"
+    },
+    "call": {
+      "minimize": "收埋通話畫面",
+      "pictureInPicture": "用細視窗顯示通話",
+      "end": "結束通話"
+    },
+    "notifications": {
+      "accountChanged": "收到呢個通知嗰陣嘅登入資料已經改咗。請睇吓通知列表",
+      "followAccepted": "已批准",
+      "followRejected": "已拒絕",
+      "followRetry": "可以再試",
+      "olderLoadError": "攞唔到之前嘅通知"
+    },
+    "media": {
+      "playVideo": "播放影片",
+      "video": "影片",
+      "previewFailed": "顯示唔到預覽"
+    },
+    "login": {
+      "issuerHttps": "認證提供者請用 HTTPS",
+      "issuerUrlHttps": "認證提供者請填 HTTPS 嘅 issuer URL",
+      "serverHttps": "伺服器請填 HTTPS 嘅 origin URL",
+      "clientRequired": "請填 Public client ID",
+      "discoveryFailed": "攞唔到認證提供者嘅設定 (HTTP {{status}})",
+      "issuerMismatch": "issuer 唔一致",
+      "refreshUnreachable": "連唔到認證提供者。請檢查網絡連線再試。",
+      "refreshUnconfirmed": "確認唔到更新權杖嘅結果。請重新登入。",
+      "noAccessToken": "由認證伺服器攞唔到權杖。請重新登入",
+      "step": {
+        "discovery": "攞認證提供者嘅設定",
+        "token": "攞權杖"
+      },
+      "invalidResponse": "{{stage}}失敗 (HTTP {{status}})。請檢查認證伺服器嘅回應",
+      "stepFailed": "{{stage}}失敗 ({{details}})。{{hint}}",
+      "oauthHint": {
+        "unauthorizedClient": "請喺 AuthZ 容許 Public client 用授權碼同 refresh_token 認證",
+        "invalidTarget": "請檢查 Resource / audience，同埋 AuthZ 嘅 API 設定同用戶端嘅連結",
+        "invalidScope": "請檢查係咪容許用 openid profile offline_access",
+        "invalidClient": "請檢查 Client ID，同埋用戶端係咪有效嘅 Public client",
+        "accessDenied": "瀏覽器拒絕咗登入。請再登入一次",
+        "invalidGrant": "認證資料無效或者已經過期。請再登入一次",
+        "checkServer": "請檢查認證伺服器嘅設定"
+      },
+      "wifiSignIn": "要登入 Wi-Fi。請喺 Android 嘅 Wi-Fi 設定完成連線，再試一次。",
+      "network": {
+        "dns": "解析唔到連線目標嘅名稱。請檢查 Wi-Fi 連線狀態。",
+        "certificate": "確認唔到連線目標嘅證書。請檢查裝置嘅日期時間同 Wi-Fi 連線狀態。",
+        "timeout": "連線目標喺時限內冇回應。請轉過網絡或者再試。",
+        "connection": "連唔到連線目標。請檢查 Wi-Fi 連線狀態。"
+      },
+      "reauth": {
+        "noAuthorizationEndpoint": "呢個 IdP 唔支援授權碼流程",
+        "browserUnavailable": "開唔到瀏覽器",
+        "timeout": "認證喺時限內冇完成",
+        "cancelled": "認證已經取消咗",
+        "noTokenEndpoint": "冇權杖端點",
+        "invalidCallback": "確認唔到認證嘅返回位置",
+        "callbackVerificationFailed": "瀏覽器驗證唔到認證嘅返回位置",
+        "noIdToken": "收唔到 ID 權杖 (HTTP {{status}})"
+      },
+      "store": {
+        "changed": "儲存咗嘅認證資料改變咗。請再試自動登入",
+        "superseded": "已經開始咗另一個登入。請由登入畫面重新嚟過",
+        "removeOldFailed": "刪除唔到更新前嘅認證資料。請檢查裝置嘅可用空間",
+        "saveFailed": "儲存唔到認證資料。請檢查裝置嘅可用空間同鎖定設定",
+        "removeFailed": "刪除唔到儲存咗嘅認證資料。請檢查裝置嘅可用空間同鎖定設定"
+      },
+      "failedGeneric": "登入唔到。請檢查連線目標同網絡。",
+      "sessionExpired": "認證資料已經過期。請重新登入。",
+      "autoLoginFailed": "自動登入唔到。請檢查網絡再試。",
+      "zooApiFailed": "連唔到 Zoo (HTTP {{status}})",
+      "stage": {
+        "browserCallback": "由瀏覽器返嚟",
+        "configuration": "檢查連線設定",
+        "exchange": "交換同核實認證結果",
+        "network": "檢查網絡",
+        "openBrowser": "開啟瀏覽器",
+        "restore": "更新已儲存嘅認證",
+        "savedSession": "載入已儲存嘅工作階段",
+        "session": "初始化應用程式工作階段",
+        "zooApi": "連線去 Zoo API"
+      },
+      "accountMismatch": "同儲存咗嘅帳戶唔一致。請重新登入。",
+      "zooApiUnreachable": "同 Zoo API 通訊唔到。",
+      "userResponseNotJson": "用戶資料嘅回應唔係 JSON 物件。",
+      "userResponseMissingId": "用戶資料嘅回應冇 ID。"
+    },
+    "encryption": {
+      "preparing": "準備緊呢部裝置嘅加密",
+      "saveRecoveryKey": "請將復原金鑰抄低，放喺安全嘅地方",
+      "recoveryKeyNoted": "已經抄低金鑰",
+      "recoveryKeySaved": "已儲存",
+      "passkeyAdded": "已經新增通行金鑰",
+      "continueSetup": "繼續初始設定",
+      "setUp": "設定加密",
+      "uploadBackup": "備份鎖匙",
+      "restoreBackup": "還原鎖匙備份",
+      "operationFailed": "完成唔到加密操作",
+      "reload": "重新載入狀態",
+      "revocation": {
+        "noteLine": "{{name}}：{{reasons}}",
+        "reasonSeparator": "、",
+        "deviceLine": "{{name}}（{{id}}）"
+      },
+      "deviceName": "裝置名稱"
+    },
+    "update": {
+      "installing": "做緊 {{version}} 嘅安裝",
+      "installed": "已經更新到 {{version}}",
+      "notChecked": "未檢查過更新",
+      "previousUntranslated": "之前嘅檢查結果翻譯唔到：{{detail}}",
+      "releaseOnly": "自動更新只可以喺有簽署嘅 release 版用",
+      "shizukuRequired": "請開咗 Shizuku，再俾 Zoo 用",
+      "checking": "檢查緊 main 嘅更新",
+      "upToDate": "已經係最新 ({{version}})",
+      "downloading": "下載緊 {{version}}",
+      "apkHttpError": "攞唔到 APK (HTTP {{status}})",
+      "apkSizeMismatch": "APK 嘅大細唔一致",
+      "apkChecksumMismatch": "APK 嘅校驗碼唔一致",
+      "apkUnreadable": "解析唔到 APK",
+      "failed": "更新唔到：{{reason}}",
+      "channelMismatch": "更新頻道唔一致",
+      "sourceMismatch": "更新來源唔一致",
+      "otherApp": "呢個係另一個 App 嘅 APK",
+      "versionMismatch": "APK 嘅版本唔一致",
+      "signerMismatch": "簽署密鑰唔一致。更新要用同現時 App 一樣嘅密鑰簽署",
+      "feedHttpError": "攞唔到更新資料 (HTTP {{status}})",
+      "feedTooLarge": "更新資料太大",
+      "noResultFromShizuku": "攞唔到 Shizuku 安裝程式嘅結果。請重新開 Shizuku 再試",
+      "installerMismatch": "Shizuku 安裝程式嘅連接對象唔一致：{{descriptor}}",
+      "shizukuDisconnected": "同 Shizuku 嘅連接斷咗",
+      "installerConnectFailed": "連接唔到 Shizuku 安裝程式。請重新開 Shizuku 再試",
+      "installFailed": "安裝唔到：{{detail}}",
+      "permissionDenied": "冇俾權限用 Shizuku",
+      "version": "版本 {{version}}",
+      "description": "自動更新會喺 Wi-Fi 之類唔計流量嘅連接檢查。安裝完之後 Zoo 會重新開。",
+      "shizukuGranted": "已經俾權限用 Shizuku",
+      "debugBuild": "自動更新只可以喺有簽署嘅發佈版用。",
+      "grantShizuku": "俾權限用 Shizuku",
+      "startShizukuFirst": "請先開 Shizuku 服務，再俾權限",
+      "shizukuGuide": "點樣裝 Shizuku",
+      "browserFailed": "開唔到瀏覽器",
+      "autoUpdate": "自動更新",
+      "checkNow": "即刻檢查更新",
+      "downloadLatest": "下載最新嘅 APK",
+      "feedFailed": "攞唔到更新資料",
+      "manualInstall": "唔用 Shizuku 嘅話，請下載 APK 打開，自己手動安裝。",
+      "shizukuPermissionNeeded": "需要允許使用 Shizuku",
+      "shizukuStopped": "Shizuku 服務停咗"
+    },
+    "attachments": {
+      "descriptionOf": "圖片說明 · {{name}}",
+      "editDescription": "編輯 {{name}} 嘅說明",
+      "file": "附件",
+      "markSensitive": "將 {{name}} 標示為敏感內容",
+      "unmarkSensitive": "取消 {{name}} 嘅敏感內容標示",
+      "removeNamed": "將 {{name}} 由附件移除",
+      "retryUpload": "重試上載 {{name}}"
+    },
+    "common": {
+      "done": "完成"
+    },
+    "home": {
+      "previousView": "上次睇到"
+    },
+    "leave": {
+      "channelDescription": "「{{name}}」會由已加入列表移除。",
+      "channelTitle": "退出頻道",
+      "confirm": "退出",
+      "threadDescription": "會停止呢個子討論嘅通知，你仍然會留喺頻道。",
+      "threadTitle": "退出子討論"
+    },
+    "navigationCache": {
+      "clear": "清除頁面切換快取",
+      "clearDetail": "主頁同之前開過嘅頁面嘅儲存內容",
+      "cleared": "已經清除頁面切換快取",
+      "reloadHint": "數量減少之後，返去舊頁面時會重新載入。"
+    },
+    "search": {
+      "clear": "清除搜尋"
+    },
+    "share": {
+      "imageCount_one": "{{count}} 張圖片",
+      "imageCount_other": "{{count}} 張圖片",
+      "imageNumber": "圖片 {{number}}",
+      "noMatches": "搵唔到分享對象",
+      "openDraft": "開啟草稿",
+      "openFailed": "開唔到分享內容",
+      "scopeDirect": "私訊",
+      "search": "搜尋分享對象",
+      "title": "分享去",
+      "destinationUnverified": "確認唔到分享去邊度。請再試一次",
+      "destinationUnavailable": "呢個分享目標用唔到"
+    },
+    "notificationChannel": {
+      "mentions": "提到你",
+      "replies": "回覆",
+      "directMessages": "私人訊息",
+      "channelMessages": "頻道訊息",
+      "reactions": "表情回應"
+    }
   }
 }

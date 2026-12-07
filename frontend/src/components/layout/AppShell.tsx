@@ -1,4 +1,4 @@
-import { ShellSkeleton } from "./ShellSkeleton";
+import { StartupShell } from "./StartupShell";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { OnboardingProvider } from "./OnboardingTour";
 import "./navigation";
@@ -22,6 +22,7 @@ import { ChannelSidebar } from "../chat/ChannelSidebar";
 import { ChannelMembersDialog } from "../chat/ChannelMembersDialog";
 import { SearchPreferencesProvider } from "../preferences/SearchPreferences";
 import { PwaProvider } from "../pwa/PwaControls";
+import { useOfflineStatus } from "../../lib/offline/offline-context";
 import { OfflineBanner } from "../offline/OfflineBanner";
 import { AppUpdateNotice } from "../pwa/AppUpdateNotice";
 import { LeftRail } from "./LeftRail";
@@ -59,6 +60,7 @@ function AppShellContent({ children }: { children: ReactNode }) {
   const call = useCall();
   const isCallActive = Boolean(call.currentChannelId && call.connectionState !== "idle");
 
+  const { persistenceStatus } = useOfflineStatus();
   const channelsQuery = useActiveChannels();
   const channels = channelsQuery.data ?? [];
 
@@ -196,7 +198,15 @@ function AppShellContent({ children }: { children: ReactNode }) {
                 >
                   {t("a11y.skipToContent")}
                 </a>
-                <OfflineBanner />
+                <OfflineBanner
+                  syncing={
+                    persistenceStatus === "ready" &&
+                    channels.length > 0 &&
+                    channelsQuery.isInitialSyncLoading &&
+                    !channelsQuery.isSyncError &&
+                    !channelsQuery.isCrashed
+                  }
+                />
                 <AppUpdateNotice />
                 <AppSurfaceHost />
                 <div className={isSettings ? "hidden" : "contents"}>
@@ -212,7 +222,7 @@ function AppShellContent({ children }: { children: ReactNode }) {
                   <ChannelSidebar
                     channels={channels}
                     loading={channelsQuery.isLoading}
-                    error={channelsQuery.isError}
+                    error={channelsQuery.isLoadingError || channelsQuery.isCrashed}
                     className={
                       isChannelView ? (sidebarVisible ? "flex" : "hidden md:flex") : "hidden"
                     }
@@ -262,7 +272,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (channelId) lastChannel.current = channelId;
   }, [channelId]);
   const { currentUserId, isLoading } = useCurrentUser();
-  if (isLoading && currentUserId === null) return <ShellSkeleton />;
+  if (isLoading && currentUserId === null) return <StartupShell />;
   return (
     <OnboardingProvider
       key={currentUserId ?? "anonymous"}

@@ -5,7 +5,7 @@
       SELECT p.id,p.actor_id,a.user_name || '@' || split_part(a.id,'/',3),a.display_name,p.content,p.published,p.updated_at,true,p.visibility,NULL,NULL,true,p.id,p.parent_id,p.emojis,a.emojis,false,
         (/* remote_original_audience */),a.avatar,NULL::text,p.media
       FROM /* remote_posts */ p JOIN apub_actors a ON a.id=p.actor_id
-      WHERE p.deleted_at IS NULL AND NOT a.blocked AND (
+      WHERE p.deleted_at IS NULL AND NOT a.blocked AND NOT p.audience_hidden AND (
         (/* remote_original_audience */)
         OR (p.visibility IN ('public','unlisted') AND EXISTS(
           SELECT 1 FROM apub_reposts r WHERE r.post_id=p.id AND (

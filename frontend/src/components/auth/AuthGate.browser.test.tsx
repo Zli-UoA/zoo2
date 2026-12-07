@@ -3,6 +3,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { AuthGate } from "./AuthGate";
 import { notifyUnauthorized } from "../../lib/auth";
+import { resolvePublicConfig } from "../../lib/config";
+import {
+  clearReadPositions,
+  loadReadPosition,
+  readPositionsNamespace,
+  saveReadPosition,
+} from "../../lib/offline/readPositions";
 import { resetDesktopForTest } from "../../lib/desktop";
 import { markLoggedOut } from "../../lib/oidc/pending";
 import { readPushRecipient, rememberPushRecipient } from "../../lib/e2ee/push/recipient";
@@ -10,6 +17,7 @@ import { readPushRecipient, rememberPushRecipient } from "../../lib/e2ee/push/re
 const mocks = vi.hoisted(() => ({
   client: {
     hasSession: true,
+    getSavedViewer: () => null,
     isCallbackUrl: () => false,
     getAccessToken: vi.fn<() => Promise<string | null>>(),
     setReauthorizeHandler: vi.fn(),
@@ -122,4 +130,39 @@ it("forgets the push recipient when the session expires (401) so the next user n
   });
   await waitFor(() => expect(mocks.client.login).toHaveBeenCalledOnce());
   await waitFor(async () => expect(await readPushRecipient()).toBeNull());
+});
+
+it("clears only the desktop session's saved read positions before logging out on 401", async () => {
+  const win = window as unknown as { __TAURI_INTERNALS__?: unknown };
+  const scope = readPositionsNamespace(resolvePublicConfig(), "desktop-user");
+  const otherScope = readPositionsNamespace(resolvePublicConfig(), "another-user");
+  saveReadPosition(scope, "private-channel", 1);
+  saveReadPosition(otherScope, "private-channel", 2);
+  const invoke = vi.fn(async (command: string) => {
+    if (command === "zoo_session") {
+      return { protocol: 1, ui: "remote", state: { state: "ready", me: { id: "desktop-user" } } };
+    }
+    expect(command).toBe("zoo_logout");
+    expect(loadReadPosition(scope, "private-channel")).toBeNull();
+    expect(loadReadPosition(otherScope, "private-channel")?.lastReadAt).toBe(2);
+  });
+  win.__TAURI_INTERNALS__ = { invoke, transformCallback: vi.fn() };
+  resetDesktopForTest();
+  try {
+    render(
+      <LocaleProvider>
+        <AuthGate>
+          <button>Desktop session</button>
+        </AuthGate>
+      </LocaleProvider>,
+    );
+    await screen.findByRole("button", { name: "Desktop session" });
+    await act(async () => notifyUnauthorized());
+    expect(invoke).toHaveBeenCalledWith("zoo_logout", undefined);
+  } finally {
+    delete win.__TAURI_INTERNALS__;
+    resetDesktopForTest();
+    clearReadPositions(scope);
+    clearReadPositions(otherScope);
+  }
 });

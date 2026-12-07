@@ -63,7 +63,7 @@ private fun showBoundDmCallPush(context: Context, store: PushBinding, user: Stri
         dismissIncomingCall(context, tag)
         return
     }
-    if (!store.dmCallsEnabled(user) || store.dmInviteEnded(id) || !notificationsAllowed(context)) return
+    if (!store.telecomAvailable() || store.dmInviteEnded(id) || !notificationsAllowed(context)) return
     val answer = DmCallPushAnswer(id, binding, data["expiresAt"]?.toLongOrNull() ?: return)
     val timeout = answer.remainingMillis()
     if (timeout == 0L || manager.activeNotifications.any { it.tag == tag && it.id == INCOMING_NOTIFICATION }) return
@@ -106,26 +106,31 @@ private fun showBoundDmCallPush(context: Context, store: PushBinding, user: Stri
 }
 
 
-internal fun phoneDictionaryLocale(context: Context): String {
-    PushBinding(context).phoneLocale()?.let { return it }
-    val locale = context.resources.configuration.locales[0] ?: return "en"
-    return when (locale.language) {
-        "ja", "yue" -> locale.language
-        "ko" -> if (locale.country == "KP") "ko-KP" else "ko-KR"
-        "zh" -> if (locale.script == "Hant" || locale.country in setOf("TW", "HK", "MO")) "zh-Hant" else "zh-Hans"
-        else -> "en"
-    }
-}
+/**
+ * 着信の表示言語。ログイン画面と同じ規則（[zoo.android.appLocale]）で、着信の時点の設定から決める
+ * （接続時に保存した言語を使うと、その後に端末の言語を変えても前の言語のまま出るため）。
+ */
+internal fun phoneDictionaryLocale(context: Context): String = zoo.android.appLocale(context)
 
-internal fun phoneLabel(context: Context, key: String, fallback: String): String {
+internal fun phoneLabel(context: Context, key: String, fallback: String): String =
+    phoneText(context, key, emptyMap()) ?: fallback
+
+/**
+ * 着信の画面（別の Activity）で `LocalAndroidTranslation` に渡す翻訳。応答ボタンと同じ表示言語の辞書を引き、
+ * 辞書を読めないときはキーを返す（`androidLabel` が既定の文言を使う）。
+ */
+internal fun phoneTranslation(context: Context): (String, Array<out Pair<String, String>>) -> String =
+    { key, args -> phoneText(context, key, args.toMap()) ?: key }
+
+private fun phoneText(context: Context, key: String, args: Map<String, String>): String? {
     val dictionaryLocale = phoneDictionaryLocale(context)
     return runCatching {
         val dictionary = phoneDictionaries.getOrPut(dictionaryLocale) {
             context.assets.open("locales/$dictionaryLocale.json")
                 .bufferedReader().use { zoo.json.parseToJsonElement(it.readText()) as zoo.Row }
         }
-        zoo.android.translateDictionary(dictionary, dictionaryLocale, key, emptyMap())
-    }.getOrDefault(fallback)
+        zoo.android.translateDictionary(dictionary, dictionaryLocale, key, args)
+    }.getOrNull()
 }
 
 private val phoneDictionaries = java.util.concurrent.ConcurrentHashMap<String, zoo.Row>()

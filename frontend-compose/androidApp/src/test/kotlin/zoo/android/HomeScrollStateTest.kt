@@ -1,0 +1,42 @@
+package zoo.android
+
+import androidx.compose.runtime.saveable.SaverScope
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
+
+class HomeScrollStateTest {
+    @Test
+    fun switchingTimelinesAndRecreatingTheActivityRetainsEachViewportForTheSameAccount() {
+        val saver = HomeScrollState.Saver
+        val original = checkNotNull(saver.restore(listOf("account-a", "home", 5, 24)))
+        val legacyHeader = original.header("account-a", "home")
+        assertEquals(true, legacyHeader.visible)
+        legacyHeader.visible = false
+        legacyHeader.height = 144
+        val saved = with(saver) { SaverScope { true }.save(original) }
+        val restored = checkNotNull(saver.restore(checkNotNull(saved)))
+
+        val home = restored.open("account-a", "home")
+        assertEquals(5, home.firstVisibleItemIndex)
+        assertEquals(24, home.firstVisibleItemScrollOffset)
+        assertEquals(false, restored.header("account-a", "home").visible)
+        assertEquals(144, restored.header("account-a", "home").height)
+        assertSame(home, restored.open("account-a", "home"))
+
+        val local = restored.open("account-a", "local")
+        assertNotSame(home, local)
+        assertEquals(0, local.firstVisibleItemIndex)
+        assertEquals(0, local.firstVisibleItemScrollOffset)
+        assertSame(home, restored.open("account-a", "home"))
+        assertSame(local, restored.open("account-a", "local"))
+        assertEquals(5, restored.open("account-a", "home").firstVisibleItemIndex)
+
+        val otherAccount = restored.open("account-b", "home")
+        assertNotSame(home, otherAccount)
+        assertEquals(0, otherAccount.firstVisibleItemIndex)
+        assertEquals(true, restored.header("account-b", "home").visible)
+        assertEquals(0, restored.open("account-a", "home").firstVisibleItemIndex)
+    }
+}

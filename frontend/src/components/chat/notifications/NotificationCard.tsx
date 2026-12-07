@@ -1,3 +1,4 @@
+import { PostTimestamp } from "../messages/PostTimestamp";
 import { Link } from "@tanstack/react-router";
 import {
   useEffect,
@@ -24,15 +25,17 @@ import {
 import { useKitchenCatalog } from "../../../hooks/useKitchenCatalog";
 import { kitchenLabel, kitchenParts } from "../../../lib/emoji/kitchen";
 import { ReactionEmoji } from "../messages/ReactionEmoji";
-import type { ChannelRow, ChannelUserRow, UserRow } from "../../../lib/electric/types";
-import { INTL_LOCALES } from "../../../lib/i18n/locale";
-import { normalizeUtcTimestamp, parseUtcTimestamp } from "../../../lib/timestamps";
+import type {
+  ChannelRow,
+  ChannelUserRow,
+  MessageDisplayData,
+  UserRow,
+} from "../../../lib/electric/types";
 import { useLocale } from "../../i18n/LocaleProvider";
 import { useShell } from "../../layout/shell-context";
 import { formatDmDisplayName, isGroupDm, resolveDmDisplayName } from "../dm";
 import { AppAvatar } from "../AppIdentity";
 import { MfmContent } from "../messages/MfmContent";
-import { fullTimestamp } from "../messages/messageFormat";
 import {
   quotePreview,
   notificationReactionGroups,
@@ -109,12 +112,20 @@ export function NotificationCard({
     ? notificationReactionGroups(context.data?.reactions ?? [], [group.actorIds[0]!])[0]?.emoji
     : undefined;
   const { catalog } = useKitchenCatalog(!!avatarReaction && kitchenParts(avatarReaction) !== null);
+  const embeddedActors = useMemo(() => {
+    const actors = new Map<string, NonNullable<MessageDisplayData["author"]>>();
+    for (const row of group.notifications) {
+      const actor = row.display_data?.actor;
+      if (actor?.id === row.actor_id && !actors.has(actor.id)) actors.set(actor.id, actor);
+    }
+    return actors;
+  }, [group.notifications]);
+  const getActor = (id: string) => embeddedActors.get(id) ?? users.get(id);
   const name = (id: string) => {
-    const user =
-      group.notifications.find((row) => row.display_data?.actor?.id === id)?.display_data?.actor ??
-      users.get(id);
+    const user = getActor(id);
     return user?.display_name || user?.user_name || id;
   };
+  const primaryActor = getActor(group.actorIds[0]!);
   const actor = name(group.actorIds[0]!);
   // 不在着信にはメッセージがない。チャンネルへのリンクだけを出す。
   const isMissedCall = notification.notification_type === "missed_call";
@@ -153,6 +164,7 @@ export function NotificationCard({
           channelName: channel.channel_name,
           members,
           users: [...users.values()],
+          embeddedUsers: [...embeddedActors.values()],
           currentUserId: notification.user_id,
           locale,
         }),
@@ -252,8 +264,8 @@ export function NotificationCard({
           <AppAvatar
             label={actor}
             title={actor}
-            isBot={users.get(group.actorIds[0]!)?.is_bot}
-            src={users.get(group.actorIds[0]!)?.avatar_url}
+            isBot={primaryActor?.is_bot}
+            src={primaryActor?.avatar_url}
           />
         </NotificationAvatar>
         <div className="min-w-0 flex-1 space-y-2 sm:space-y-1">
@@ -265,8 +277,8 @@ export function NotificationCard({
               >
                 {actorSummary}
               </p>
-              {users.get(group.actorIds[0]!)?.is_bot ? (
-                <span className="rounded bg-muted px-1 text-[10px] font-medium text-muted-foreground">
+              {primaryActor?.is_bot ? (
+                <span className="rounded bg-muted px-1 text-2xs font-medium text-muted-foreground">
                   APP
                 </span>
               ) : null}
@@ -355,26 +367,11 @@ export function NotificationAvatar({ children, badge }: { children: ReactNode; b
 }
 
 export function NotificationTimestamp({ createdAt }: { createdAt: string }) {
-  const { locale } = useLocale();
-  const formatter = useMemo(
-    () =>
-      new Intl.DateTimeFormat(INTL_LOCALES[locale], {
-        month: "short",
-        day: "numeric",
-        hour: "2-digit",
-        minute: "2-digit",
-        hourCycle: "h23",
-      }),
-    [locale],
-  );
   return (
-    <time
-      className="shrink-0 text-[11px] text-muted-foreground tabular-nums"
-      dateTime={normalizeUtcTimestamp(createdAt)}
-      title={fullTimestamp(createdAt, locale)}
-    >
-      {formatter.format(parseUtcTimestamp(createdAt))}
-    </time>
+    <PostTimestamp
+      createdAt={createdAt}
+      className="shrink-0 text-micro text-muted-foreground tabular-nums"
+    />
   );
 }
 

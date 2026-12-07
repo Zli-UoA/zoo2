@@ -68,8 +68,16 @@ export function useChannelReactions({
     reactionRows.some((row) => row.emoji.startsWith("kitchen:")),
   );
 
+  // 通信断 (isSyncError) では保存済みのリアクション行を隠さず、赤字のエラー表示も出さない。
+  // 取得失敗 (isLoadingError / isCrashed) だけをエラー表示に回す。
+  // Shape 停止中に追加・解除すると同期確認が届かずタイムアウトし得るため、操作だけ止める。
+  const isError = reactionsQuery.isLoadingError || reactionsQuery.isCrashed;
   const canReact =
-    !readOnly && !!currentUserId && !reactionsQuery.isLoading && !reactionsQuery.isError;
+    !readOnly &&
+    !!currentUserId &&
+    !reactionsQuery.isLoading &&
+    !isError &&
+    !reactionsQuery.isSyncError;
 
   const isBlocked = useCallback(
     (messageId: string) => {
@@ -179,7 +187,9 @@ export function useChannelReactions({
     kitchenCatalog,
     canReact,
     isLoading: reactionsQuery.isLoading,
-    isError: reactionsQuery.isError,
+    // 取得済みの行は `reactionGroups` から表示し続ける。ここでは取得失敗の通知だけを出す
+    // （同期停止は isSyncError で別に扱い、行もエラー表示も変えない）。
+    isError,
     reactionMessageId,
     openReactionPicker,
     closeReactionPicker,

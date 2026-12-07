@@ -1,3 +1,4 @@
+import { PostTimestamp } from "../chat/messages/PostTimestamp";
 import { Link } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -14,6 +15,7 @@ export interface PublicProfileData {
     actor_id: string;
     url: string;
     avatar_url?: string | null;
+    emojis?: import("../home/ActivityPubEmoji").CustomEmoji[];
   };
   posts: {
     id: string;
@@ -27,7 +29,7 @@ export interface PublicProfileData {
 }
 
 export function PublicProfile({ userId, before }: { userId: string; before?: string }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [data, setData] = useState<PublicProfileData | null>(null);
   const [error, setError] = useState<number | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -77,7 +79,7 @@ export function PublicProfile({ userId, before }: { userId: string; before?: str
         <Link
           to="/"
           aria-label="Zoo"
-          className="inline-flex items-center gap-2.5 text-[2.5rem] font-extrabold leading-none tracking-[-.06em] text-foreground"
+          className="inline-flex items-center gap-2.5 text-4xl font-extrabold leading-none tracking-tighter text-foreground"
         >
           <img src="/icons/zoo.svg" alt="" width={40} height={40} className="size-10 rounded-xl" />
           <span>
@@ -142,9 +144,7 @@ export function PublicProfile({ userId, before }: { userId: string; before?: str
                     href={`#post-${post.id}`}
                     className="text-sm text-muted-foreground underline-offset-4 hover:underline"
                   >
-                    <time dateTime={post.created_at}>
-                      {new Date(post.created_at).toLocaleString(i18n.language)}
-                    </time>
+                    <PostTimestamp createdAt={post.created_at} />
                   </a>
                   <HomePostContent
                     content={post.content}

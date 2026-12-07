@@ -4,7 +4,11 @@
  * WebView は外へ接続できない（CSP の connect-src 'none'）ので、LiveKit は使わず Cloudflare Realtime だけを使う。
  * backend の API は Kotlin が代わりに呼ぶ（`sfu_request` を出し、`rtc.sfu.reply` で結果を受け取る）。
  */
-import { CfRealtimeAdapter, type CfTracksResponse } from "../lib/call/sfu/cf-realtime-adapter";
+import {
+  CfRealtimeAdapter,
+  CloudflareStartFailure,
+  type CfTracksResponse,
+} from "../lib/call/sfu/cf-realtime-adapter";
 import { isSfuJoinResponse, isSfuTrackInfo, type SfuTrackInfo } from "../lib/call/sfu/types";
 
 type Emit = (event: string, payload?: unknown) => void;
@@ -23,6 +27,7 @@ export class AndroidSfuCall {
   private others = new Set<string>();
   private hadRemote = false;
   private closed = false;
+  private reconnected = false;
   private latest: { tracks: SfuTrackInfo[]; version: number } | null = null;
 
   constructor(
@@ -30,6 +35,10 @@ export class AndroidSfuCall {
     private readonly mic: MediaStreamTrack,
     private readonly emit: Emit,
     participants: { session_id: string }[],
+    private readonly keepRoomOpen: boolean,
+    private readonly remoteReady: (sid: string) => void,
+    private readonly remoteLost: (sid: string) => void,
+    private readonly restarting: () => void = () => {},
   ) {
     for (const p of participants) if (p.session_id !== session) this.others.add(p.session_id);
     this.hadRemote = this.others.size > 0;
@@ -50,7 +59,7 @@ export class AndroidSfuCall {
     if (!pending) return;
     this.replies.delete(id);
     if (value.ok === true) pending.resolve(value.data);
-    else pending.reject(new Error("SFU request failed"));
+    else pending.reject(Object.assign(new Error("SFU request failed"), { status: value.status }));
   }
 
   async start() {
@@ -74,18 +83,39 @@ export class AndroidSfuCall {
       },
       {
         onRemoteAudio: (sid, stream) => this.attach(sid, stream),
-        onRemoteGone: (sid) => this.detach(sid),
-        onFailed: () => {
-          if (!this.closed) this.emit("failed");
+        onRemoteGone: (sid) => {
+          this.detach(sid);
+          this.remoteLost(sid);
+        },
+        onFailed: (reason) => {
+          void this.recover(reason).catch(() => {
+            if (!this.closed) this.emit("failed");
+          });
         },
       },
       initial,
       // join の応答待ちのあいだのミュートは mic.enabled に入っている。
-      { muted: !this.mic.enabled },
+      { muted: !this.mic.enabled, maxPullTracks: 64 },
     );
     // start() は Cloudflare と ICE・DTLS までつながってから終わる（つながらなければ reject）。
-    await this.adapter.start();
+    try {
+      await this.adapter.start();
+    } catch (failure) {
+      if (!(failure instanceof CloudflareStartFailure)) throw failure;
+      await this.recover(failure.reason);
+      return;
+    }
     if (!this.closed) this.emit("connected");
+  }
+
+  private async recover(reason: string) {
+    if (this.closed) return;
+    if (reason !== "cloudflare_pull_failed" || this.reconnected) throw new Error(reason);
+    this.reconnected = true;
+    this.restarting();
+    this.adapter?.close();
+    this.adapter = null;
+    await this.start();
   }
 
   private attach(sid: string, stream: MediaStream) {
@@ -94,7 +124,12 @@ export class AndroidSfuCall {
     audio.srcObject = stream;
     audio.autoplay = true;
     this.audios.set(sid, audio);
-    void audio.play().catch(() => {});
+    void audio
+      .play()
+      .then(() => {
+        if (this.audios.get(sid) === audio) this.remoteReady(sid);
+      })
+      .catch(() => {});
   }
 
   private detach(sid: string) {
@@ -107,7 +142,13 @@ export class AndroidSfuCall {
 
   /** SSE のイベント（room_state 以外）。 */
   event(event: string, data: Record<string, unknown>) {
-    if (event === "sfu_tracks") {
+    if (event === "room_state" && Array.isArray(data.participants)) {
+      this.others.clear();
+      for (const p of data.participants as { session_id?: string }[])
+        if (typeof p.session_id === "string" && p.session_id !== this.session)
+          this.others.add(p.session_id);
+      this.hadRemote ||= this.others.size > 0;
+    } else if (event === "sfu_tracks") {
       const version = typeof data.version === "number" ? data.version : -1;
       const tracks = Array.isArray(data.tracks) ? data.tracks.filter(isSfuTrackInfo) : [];
       if (!this.latest || version > this.latest.version) this.latest = { tracks, version };
@@ -123,7 +164,7 @@ export class AndroidSfuCall {
       this.others.delete(id);
       this.detach(id);
       // DM で相手が全員抜けたら、通話を終える（mesh と同じ）。
-      if (this.hadRemote && this.others.size === 0) this.emit("ended");
+      if (!this.keepRoomOpen && this.hadRemote && this.others.size === 0) this.emit("ended");
     }
   }
 
@@ -150,6 +191,7 @@ export class AndroidSfuCall {
     } catch {
       return 0;
     }
+    if (this.adapter?.peerConnections()[0] !== pc || pc.connectionState !== "connected") return 0;
     return Math.min(1, level);
   }
 

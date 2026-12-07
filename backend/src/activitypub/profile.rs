@@ -76,7 +76,8 @@ pub(super) async fn queue_next_update(state: &AppState) -> Result<bool, AppError
     if pending.is_empty() {
         return Ok(false);
     }
-    let account = routes::local_user_in(&mut tx, user).await?;
+    let mut account = routes::local_user_in(&mut tx, user).await?;
+    routes::add_name_emojis(&mut tx, &mut account, false).await?;
     let actor = actor_id(user)?;
     let followers = query(&mut tx,"SELECT json_build_object('id',f.actor_id)::text FROM apub_follows f JOIN apub_actors a ON a.id=f.actor_id WHERE f.user_id=$1 AND f.direction='incoming' AND f.accepted AND NOT a.blocked",&[user]).await?;
     let activity = json!({"@context":CONTEXT,"id":format!("{}/api/activitypub/activities/{}",base_url()?,uuid::Uuid::new_v4()),"type":"Update","actor":actor,"object":routes::actor_value(&account,&key,&actor),"to":[format!("{actor}/followers")]});
@@ -136,12 +137,22 @@ async fn account(
             .into_iter()
             .next()
         };
+        let mut discovered_outbox = None;
         let remote = match cached {
             Some(actor) if actor["blocked"] == true => {
                 return Err(AppError::Forbidden("Actor is blocked".into()));
             }
             Some(actor) => actor,
-            None => remote_actor(&state, Some(&user.id), id, false).await?,
+            None => {
+                let (mut actor, fetched) =
+                    load_remote_actor(&state, Some(&user.id), id, false).await?;
+                if fetched {
+                    discovered_outbox = Some(actor["outbox"].take());
+                    save_remote_actor(&state, &actor).await?
+                } else {
+                    actor
+                }
+            }
         };
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
@@ -158,12 +169,16 @@ async fn account(
         .await?;
         let follow = query(&mut tx,"SELECT json_build_object('accepted',accepted)::text FROM apub_follows WHERE user_id=$1 AND actor_id=$2 AND direction='outgoing'",&[&user.id,id]).await?;
         tx.commit().await?;
+        outbox::schedule(state, user.id, id, discovered_outbox);
         return Ok(Json(
             json!({"id":id,"user_name":remote["user_name"],"display_name":remote["display_name"],"summary":remote["summary"],"avatar":remote["avatar"],"emojis":remote["emojis"],"remote":true,"url":id,"following":follow.first().map(|v|v["accepted"].clone())}),
         ));
     }
-    let local = routes::local_user(&state, id.trim_start_matches("local:")).await?;
+    let mut db = state.db.clone();
+    let mut tx = db.transaction().await?;
+    let mut local = routes::local_user_in(&mut tx, id.trim_start_matches("local:")).await?;
+    routes::add_name_emojis(&mut tx, &mut local, true).await?;
     Ok(Json(
-        json!({"id":id.trim_start_matches("local:"),"user_name":local["user_name"],"display_name":local["display_name"],"summary":local["summary"],"avatar_url":local["avatar_url"],"remote":false,"url":actor_id(id).ok()}),
+        json!({"id":id.trim_start_matches("local:"),"user_name":local["user_name"],"display_name":local["display_name"],"summary":local["summary"],"avatar_url":local["avatar_url"],"remote":false,"emojis":local["emojis"],"url":actor_id(id).ok()}),
     ))
 }

@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
@@ -122,6 +123,46 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun cachedHistoryIsVisibleWhileTheUnreadPositionIsStillPending() {
+        var positioned = false
+        val reported = mutableListOf<String>()
+        var screen by mutableStateOf(channel.copy(
+            entries = entries.take(20),
+            unreadPositionPending = true,
+            showPendingHistory = true,
+            onUnreadPositioned = { positioned = true },
+            onReadThrough = { id -> if (id != null) reported.add(id) },
+        ))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e20").assertIsDisplayed()
+        ui.runOnIdle {
+            assertTrue(!positioned && reported.isEmpty())
+            screen = screen.copy(
+                entries = entries.map { if (it.id == "e21") it.copy(unreadDivider = "新着") else it },
+                unreadPositionPending = false,
+            )
+        }
+        ui.onNodeWithTag("timeline-entry-e21").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(positioned && reported.isEmpty()) }
+    }
+
+    @Test
+    fun readingCachedHistoryKeepsTheScrollPositionAfterInitialSync() {
+        var screen by mutableStateOf(channel.copy(
+            unreadPositionPending = true,
+            showPendingHistory = true,
+            onUnreadPositioned = {},
+        ))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        val list = ui.onNodeWithTag("conversation-timeline")
+        repeat(2) { list.performTouchInput { swipeDown(startY = height * .25f) } }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
+        ui.runOnIdle { screen = screen.copy(unreadPositionPending = false) }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsNotDisplayed()
+    }
+
+    @Test
     fun aCachedNotificationTargetWaitsForTheHeaderMeasurement() {
         var headerMeasured by mutableStateOf(false)
         ui.setContent {
@@ -197,6 +238,28 @@ class ConversationScrollTest {
         val last = ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed().fetchSemanticsNode()
         assertTrue(last.size.height > list.size.height)
         assertEquals(list.boundsInRoot.bottom, last.positionInRoot.y + last.size.height, 1f)
+    }
+
+    @Test
+    fun openingAChannelMarksUnreadWhenTheWholeUnreadRangeFits() {
+        val reported = mutableListOf<String>()
+        var screen by mutableStateOf(channel.copy(
+            entries = entries.map { if (it.id == "e38") it.copy(unreadDivider = "新着") else it },
+            unreadPositionPending = true,
+            onReadThrough = { id -> if (id != null) reported.add(id) },
+        ))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+
+        ui.runOnIdle {
+            assertTrue(reported.isEmpty())
+            screen = screen.copy(unreadPositionPending = false, onUnreadPositioned = {
+                screen = screen.copy(onUnreadPositioned = null)
+            })
+        }
+
+        ui.onNodeWithText("新着").assertIsDisplayed()
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(listOf("e40"), reported) }
     }
 
     @Test
@@ -287,14 +350,107 @@ class ConversationScrollTest {
     }
 
     @Test
-    fun incompleteUnreadHistoryIsShownBelowTheConversationHeader() {
+    fun olderUnreadHistoryOffersAFloatingShortcutWithoutBlockingTheTimeline() {
+        var jumpRequests = 0
         ui.setContent {
-            AndroidScreens(channel.copy(unreadHistoryIncomplete = true), false, true, dispatch = {}) { _, _ -> }
+            AndroidScreens(
+                channel.copy(unreadHistoryIncomplete = true, jumpToUnread = { jumpRequests++ }),
+                false, true, dispatch = {},
+            ) { _, _ -> }
         }
         val title = ui.onNodeWithText("開発")
-        val notice = ui.onNodeWithText("これより古い未読は読み込まれていません")
-        notice.assertIsDisplayed()
-        assertTrue(notice.fetchSemanticsNode().boundsInRoot.top > title.fetchSemanticsNode().boundsInRoot.bottom)
+        ui.onNodeWithText("これより古い未読は読み込まれていません").assertDoesNotExist()
+        val shortcut = ui.onNodeWithText("未読へ移動")
+        shortcut.assertIsDisplayed()
+        assertTrue(shortcut.fetchSemanticsNode().boundsInRoot.top > title.fetchSemanticsNode().boundsInRoot.bottom)
+        ui.onNodeWithTag("conversation-timeline").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(0, jumpRequests) }
+        shortcut.performClick()
+        ui.runOnIdle { assertEquals(1, jumpRequests) }
+    }
+
+    @Test
+    fun olderUnreadHistoryIsIndicatedByADisabledShortcutOffline() {
+        ui.setContent {
+            AndroidScreens(
+                channel.copy(unreadHistoryIncomplete = true, unreadJumpOffline = true),
+                false, true, dispatch = {},
+            ) { _, _ -> }
+        }
+        ui.onNodeWithTag("conversation-timeline").assertIsDisplayed()
+        ui.onNodeWithText("未読へ移動").assertIsDisplayed().assertIsNotEnabled()
+        ui.onNodeWithText("これより古い未読は読み込まれていません").assertDoesNotExist()
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(3)
+        ui.onNodeWithText("未読へ移動").assertIsDisplayed().assertIsNotEnabled()
+        ui.onNodeWithText("末尾へ移動").assertDoesNotExist()
+    }
+
+    @Test
+    fun unreadShortcutJumpsToABoundaryLoadedAfterTheInitialPosition() {
+        val reported = mutableListOf<String>()
+        var screen by mutableStateOf(channel)
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.runOnIdle {
+            screen = screen.copy(
+                entries = entries.map { if (it.id == "e6") it.copy(unreadDivider = "新着") else it },
+                onReadThrough = { id -> if (id != null) reported.add(id) },
+            )
+        }
+        ui.onNodeWithText("未読へ移動").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(reported.isEmpty()) }
+        ui.onNodeWithText("未読へ移動").performClick()
+        ui.onNodeWithTag("timeline-entry-e6").assertIsDisplayed()
+        ui.onNodeWithText("新着").assertIsDisplayed()
+        ui.onNodeWithTag("conversation-timeline").performScrollToIndex(entries.lastIndex)
+        ui.runOnIdle { assertEquals("e40", reported.lastOrNull()) }
+    }
+
+    @Test
+    fun reopeningFromANotificationDoesNotReuseThePreviousSeenUnreadBoundary() {
+        val reported = mutableListOf<String>()
+        var screen by mutableStateOf<AndroidScreen.Conversation?>(channel.copy(
+            entries = entries.map { if (it.id == "e6") it.copy(unreadDivider = "以前の未読") else it },
+        ))
+        ui.setContent {
+            val holder = rememberSaveableStateHolder()
+            screen?.let { current ->
+                holder.SaveableStateProvider("conversation") {
+                    AndroidScreens(current, false, true, dispatch = {}) { _, _ -> }
+                }
+            }
+        }
+
+        ui.onNodeWithText("以前の未読").assertIsDisplayed()
+        ui.runOnIdle { screen = null }
+        ui.waitForIdle()
+        ui.runOnIdle {
+            screen = channel.copy(
+                entries = entries.map { if (it.id == "e10") it.copy(unreadDivider = "新しい未読") else it },
+                focusMessage = "e40",
+                focusRequest = "notification-e40",
+                onReadThrough = { id -> if (id != null) reported.add(id) },
+            )
+        }
+
+        ui.onNodeWithTag("timeline-entry-e40").assertIsDisplayed()
+        ui.onNodeWithText("未読へ移動").assertIsDisplayed()
+        ui.runOnIdle { assertTrue(reported.isEmpty()) }
+    }
+
+    @Test
+    fun unreadShortcutRemainsWhenOnlyTheBodyIsVisible() {
+        val longEntries = entries.map {
+            if (it.id == "e6") it.copy(body = "長い本文\n".repeat(60), unreadDivider = "新着") else it
+        }
+        ui.setContent {
+            AndroidScreens(channel.copy(entries = longEntries), false, true, dispatch = {}) { _, _ -> }
+        }
+        ui.onNodeWithText("新着").assertIsDisplayed()
+        ui.onNodeWithTag("conversation-timeline").performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 280f) }
+        ui.onNodeWithTag("timeline-entry-e6").assertIsDisplayed()
+        ui.onNodeWithText("未読へ移動").assertIsDisplayed().performClick()
+        ui.onNodeWithText("新着").assertIsDisplayed()
     }
 
     @Test
@@ -360,15 +516,39 @@ class ConversationScrollTest {
     }
 
     @Test
+    fun threadReplyWithoutReactionsOpensItsMenuFromTheKeyboard() {
+        val reply = entries[1].copy(canReact = true)
+        var picked = false
+        ui.setContent {
+            AndroidScreens(
+                AndroidScreen.Thread("開発", entries.first(), listOf(reply), InputState()),
+                false, true, dispatch = { action ->
+                    if (action is AndroidUiAction.ActOnEntry &&
+                        action.item.id == reply.id && action.operation == EntryOperation.React
+                    ) picked = true
+                },
+            ) { _, _ -> }
+        }
+        val row = ui.onNodeWithTag("timeline-entry-${reply.id}")
+        row.performSemanticsAction(SemanticsActions.RequestFocus)
+        row.performKeyInput { pressKey(Key.Enter) }
+        ui.onNodeWithText("リアクション").performClick()
+        ui.runOnIdle { assertTrue(picked) }
+    }
+
+    @Test
     fun expandingRemovesTheCoveredAttachmentFromKeyboardFocus() {
         val item = entries.first().copy(attachments = listOf("file" to "添付ファイル"))
         var screen by mutableStateOf(channel.copy(entries = listOf(item), input = InputState("下書き")))
         ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
 
-        val attachment = ui.onNodeWithText("添付ファイル", useUnmergedTree = true)
-        attachment.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))
+        val preview = ui.onNodeWithText("添付ファイル")
+        val download = ui.onNodeWithContentDescription("添付ファイル をダウンロード")
+        preview.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))
+        download.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus))
         ui.runOnIdle { screen = screen.copy(input = screen.input.copy(expanded = true)) }
-        attachment.assertDoesNotExist()
+        preview.assertDoesNotExist()
+        download.assertDoesNotExist()
     }
 
     @Test
@@ -715,6 +895,28 @@ class ConversationScrollTest {
         parent.assertIsDisplayed()
         ui.runOnIdle { screen = screen.copy(replies = entries, historyReady = true) }
         parent.assertIsDisplayed()
+    }
+
+    @Test
+    fun focusedHistoryRequestsPagesAtBothEdges() {
+        var older = 0
+        var newer = 0
+        var screen by mutableStateOf(channel.copy(
+            entries = entries.subList(10, 30), focusMessage = "e20", focusRequest = "open-e20", historicalWindow = true,
+            loadEarlierHistory = { older++ }, loadLaterHistory = { newer++ },
+        ))
+        ui.setContent { AndroidScreens(screen, false, true, dispatch = {}) { _, _ -> } }
+
+        val list = ui.onNodeWithTag("conversation-timeline")
+        ui.onNodeWithTag("timeline-entry-e20").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(0 to 0, older to newer) }
+        list.performScrollToIndex(0)
+        ui.runOnIdle {
+            assertEquals(1 to 0, older to newer)
+            screen = screen.copy(entries = entries.take(30), loadEarlierHistory = null)
+        }
+        list.performScrollToIndex(screen.entries.size)
+        ui.runOnIdle { assertEquals(1 to 1, older to newer) }
     }
 
     @Test

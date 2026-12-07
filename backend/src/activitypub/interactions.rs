@@ -74,7 +74,7 @@ pub(crate) async fn target(state: &AppState, user: &AuthUser, id: &str) -> Resul
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
     let guest = crate::apps::events::guest(&mut tx, &user.id).await?;
-    one(&mut tx,"SELECT json_build_object('id',p.id,'author',p.user_id,'apub',p.apub,'visibility',p.visibility,'remote',false,'channel_id',p.channel_id)::text FROM home_posts p LEFT JOIN channels c ON c.id=p.channel_id WHERE p.id=$1 AND p.deleted_at IS NULL AND (p.visibility IN ('local','public') OR p.user_id=$2 OR p.reply_user_id=$2) AND (p.channel_id IS NULL OR NOT c.is_private AND NOT c.is_dm AND c.deleted_at IS NULL) AND (NOT $3::boolean OR p.user_id=$2 OR p.reply_user_id=$2 OR EXISTS(SELECT 1 FROM channel_user WHERE channel_id=p.channel_id AND user_id=$2)) UNION ALL SELECT json_build_object('id',p.id,'author',p.actor_id,'apub',true,'visibility',p.visibility,'remote',true)::text FROM apub_remote_posts p JOIN apub_actors a ON a.id=p.actor_id WHERE p.id=$1 AND p.deleted_at IS NULL AND NOT a.blocked AND ((EXISTS(SELECT 1 FROM apub_remote_recipients WHERE post_id=p.id AND user_id=$2) AND (EXISTS(SELECT 1 FROM apub_follows WHERE user_id=$2 AND actor_id=p.actor_id AND direction='outgoing' AND accepted) OR EXISTS(SELECT 1 FROM home_posts parent WHERE parent.id=p.parent_id AND parent.user_id=$2))) OR (p.visibility IN ('public','unlisted') AND EXISTS(SELECT 1 FROM apub_reposts r WHERE r.post_id=p.id AND ((r.user_id IS NOT NULL AND r.visibility IN ('public','local') AND (NOT $3::boolean OR r.user_id=$2)) OR (r.user_id IS NULL AND EXISTS(SELECT 1 FROM apub_repost_recipients WHERE activity_id=r.activity_id AND user_id=$2) AND EXISTS(SELECT 1 FROM apub_follows WHERE user_id=$2 AND actor_id=r.actor_id AND direction='outgoing' AND accepted))))))", &[id,&user.id,if guest{"true"}else{"false"}]).await
+    one(&mut tx,"SELECT json_build_object('id',p.id,'author',p.user_id,'apub',p.apub,'visibility',p.visibility,'remote',false,'channel_id',p.channel_id)::text FROM home_posts p LEFT JOIN channels c ON c.id=p.channel_id WHERE p.id=$1 AND p.deleted_at IS NULL AND (p.visibility IN ('local','public') OR p.user_id=$2 OR p.reply_user_id=$2) AND (p.channel_id IS NULL OR NOT c.is_private AND NOT c.is_dm AND c.deleted_at IS NULL) AND (NOT $3::boolean OR p.user_id=$2 OR p.reply_user_id=$2 OR EXISTS(SELECT 1 FROM channel_user WHERE channel_id=p.channel_id AND user_id=$2)) UNION ALL SELECT json_build_object('id',p.id,'author',p.actor_id,'apub',true,'visibility',p.visibility,'remote',true)::text FROM apub_remote_posts p JOIN apub_actors a ON a.id=p.actor_id WHERE p.id=$1 AND p.deleted_at IS NULL AND NOT a.blocked AND NOT p.audience_hidden AND ((p.origin_verified AND p.visibility='public') OR (EXISTS(SELECT 1 FROM apub_remote_recipients WHERE post_id=p.id AND user_id=$2) AND (EXISTS(SELECT 1 FROM apub_follows WHERE user_id=$2 AND actor_id=p.actor_id AND direction='outgoing' AND accepted) OR EXISTS(SELECT 1 FROM home_posts parent WHERE parent.id=p.parent_id AND parent.user_id=$2))) OR (p.visibility IN ('public','unlisted') AND EXISTS(SELECT 1 FROM apub_reposts r WHERE r.post_id=p.id AND ((r.user_id IS NOT NULL AND r.visibility IN ('public','local') AND (NOT $3::boolean OR r.user_id=$2)) OR (r.user_id IS NULL AND EXISTS(SELECT 1 FROM apub_repost_recipients WHERE activity_id=r.activity_id AND user_id=$2) AND EXISTS(SELECT 1 FROM apub_follows WHERE user_id=$2 AND actor_id=r.actor_id AND direction='outgoing' AND accepted))))))", &[id,&user.id,if guest{"true"}else{"false"}]).await
 }
 pub(super) async fn undo_reaction(
     tx: &mut toasty::Transaction<'_>,
@@ -106,35 +106,46 @@ async fn like(
 ) -> Result<Json<Value>, AppError> {
     let target = target(&state, &user, &body.post_id).await?;
     if target["channel_id"].is_string() {
-        let reaction = body.reaction.as_deref().unwrap_or("❤️");
+        let mut reaction = body.reaction.as_deref().unwrap_or("❤️").to_owned();
+        let mut remote_emoji = false;
         if reaction.starts_with(':')
             && let Some(image) = &body.emoji_id
         {
             let mut db = state.db.clone();
             let mut tx = db.transaction().await?;
             let registered = emoji::workspace_options(&mut tx).await?;
-            if !registered.iter().any(|e| {
-                e["image_id"] == image.as_str()
-                    && (e["name"] == reaction
-                        || e["aliases"].as_array().is_some_and(|aliases| {
-                            aliases
-                                .iter()
-                                .any(|a| a.as_str() == Some(reaction.trim_matches(':')))
-                        }))
-            }) {
-                return Err(AppError::BadRequest(
-                    "Unknown or unavailable custom emoji".into(),
-                ));
+            if !registered
+                .iter()
+                .any(|e| workspace_reaction_matches(e, image, &reaction))
+            {
+                let received = emoji::received_options(&mut tx, &body.post_id).await?;
+                if !received
+                    .iter()
+                    .any(|e| e["image_id"] == image.as_str() && e["name"] == reaction)
+                {
+                    return Err(AppError::BadRequest(
+                        "Unknown or unavailable custom emoji".into(),
+                    ));
+                }
+                if let Some(local) = registered.iter().find(|e| e["image_id"] == image.as_str()) {
+                    reaction = string(local, "name")?.to_owned();
+                } else {
+                    reaction = emoji::channel_reaction_key(image, &reaction).ok_or_else(|| {
+                        AppError::BadRequest("Unknown or unavailable custom emoji".into())
+                    })?;
+                    remote_emoji = true;
+                }
             }
         }
-        let _ = crate::routes::messages::add_reaction(
+        let _ = crate::routes::messages::add_reaction_with_validated_remote_emoji(
             State(state),
             user,
             axum::extract::Path(body.post_id),
-            Json(crate::routes::messages::AddReactionRequest {
+            crate::routes::messages::AddReactionRequest {
                 id: None,
-                emoji: reaction.to_owned(),
-            }),
+                emoji: reaction,
+            },
+            remote_emoji,
         )
         .await?;
         return Ok(Json(json!({"ok":true})));
@@ -148,7 +159,6 @@ async fn like(
     };
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    query(&mut tx,"SELECT '{}'::text FROM (SELECT pg_advisory_xact_lock(hashtextextended($1||':'||$2,0))) locked",&[&user.id,&body.post_id]).await?;
     let requested = body.reaction.as_deref().unwrap_or("❤️");
     // An explicit image ID identifies a custom/received image even when its
     // name happens to match a Kitchen shortcode.
@@ -196,6 +206,7 @@ async fn like(
             .as_str()
             .to_owned()
     };
+    query(&mut tx,"SELECT '{}'::text FROM (SELECT pg_advisory_xact_lock(hashtextextended($1||':'||$2,0))) locked",&[&user.id,&body.post_id]).await?;
     let old=query(&mut tx,"SELECT row_to_json(r)::text FROM apub_reactions r WHERE post_id=$1 AND user_id=$2 FOR UPDATE",&[&body.post_id,&user.id]).await?;
     if let Some(old) = old.first() {
         if old["reaction"] == normalized && old["emoji"] == json!(selected) {
@@ -215,7 +226,13 @@ async fn like(
     };
     let mut activity = json!({"@context":[CONTEXT,{"Emoji":"http://joinmastodon.org/ns#Emoji","_misskey_reaction":"https://misskey-hub.net/ns#_misskey_reaction"}],"id":id,"type":"Like","actor":actor,"object":body.post_id,"content":normalized,"_misskey_reaction":normalized,"to":[target["author"]]});
     if let Some(e) = &selected {
-        activity["tag"] = json!([emoji::as_tag(e)]);
+        let mut tag = emoji::as_tag(e);
+        if remote && let Some(name) = emoji::forwarded_reaction_name(e) {
+            activity["content"] = json!(name);
+            activity["_misskey_reaction"] = json!(name);
+            tag["name"] = json!(name);
+        }
+        activity["tag"] = json!([tag]);
     }
     toasty::sql::statement("INSERT INTO apub_reactions(post_id,actor_id,user_id,activity_id,activity_json,reaction,emoji) VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)").bind(body.post_id.as_str()).bind(actor).bind(user.id.as_str()).bind(id.as_str()).bind(activity.to_string()).bind(normalized.as_str()).bind(json!(selected).to_string()).exec(&mut tx).await?;
     if remote {
@@ -242,6 +259,28 @@ async fn like(
     tx.commit().await?;
     Ok(Json(json!({"ok":true})))
 }
+fn workspace_reaction_matches(emoji: &Value, image_id: &str, reaction: &str) -> bool {
+    emoji["image_id"] == image_id
+        && super::channel_reactions::workspace_name_matches(emoji, reaction)
+}
+
+async fn owned_channel_reactions(
+    tx: &mut toasty::Transaction<'_>,
+    post_id: &str,
+    user_id: &str,
+) -> Result<Vec<String>, AppError> {
+    let rows = query(
+        tx,
+        "SELECT to_json(emoji)::text FROM message_reactions WHERE message_id=$1 AND user_id=$2",
+        &[post_id, user_id],
+    )
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| row.as_str().map(str::to_owned))
+        .collect())
+}
+
 async fn unlike(
     State(state): State<AppState>,
     user: AuthUser,
@@ -256,20 +295,41 @@ async fn unlike(
     )
     .await?;
     if !linked.is_empty() {
-        let reactions = if let Some(reaction) = &body.reaction {
-            vec![json!({"emoji":reaction})]
+        let (reactions, stored_keys) = if let Some(reaction) = &body.reaction {
+            if let Some(image_id) = body.emoji_id.as_deref()
+                && let Some(key) = emoji::channel_reaction_key(image_id, reaction)
+            {
+                let registered = emoji::workspace_options(&mut tx).await?;
+                if registered.iter().any(|e| e["image_id"] == image_id) {
+                    // Home groups by image even across multiple registered
+                    // names and older remote keys. Delete the stored keys.
+                    let mut keys =
+                        owned_channel_reactions(&mut tx, &body.post_id, &user.id).await?;
+                    keys.retain(|key| {
+                        super::channel_reactions::stored_reaction_image(&registered, key)
+                            == Some(image_id)
+                    });
+                    (keys, true)
+                } else {
+                    (vec![key], true)
+                }
+            } else {
+                (vec![reaction.clone()], false)
+            }
         } else {
-            query(&mut tx,"SELECT json_build_object('emoji',emoji)::text FROM message_reactions WHERE message_id=$1 AND user_id=$2",&[&body.post_id,&user.id]).await?
+            (
+                owned_channel_reactions(&mut tx, &body.post_id, &user.id).await?,
+                true,
+            )
         };
         drop(tx);
         for reaction in reactions {
-            let result = crate::routes::messages::delete_reaction(
-                State(state.clone()),
+            let result = crate::routes::messages::delete_channel_reaction(
+                state.clone(),
                 user.clone(),
-                axum::extract::Path(body.post_id.clone()),
-                axum::extract::Query(crate::routes::messages::DeleteReactionQuery {
-                    emoji: string(&reaction, "emoji")?.to_owned(),
-                }),
+                body.post_id.clone(),
+                reaction,
+                stored_keys,
             )
             .await;
             if let Err(e) = result
