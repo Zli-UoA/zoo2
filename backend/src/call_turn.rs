@@ -447,7 +447,9 @@ fn is_ice_url(url: &str) -> bool {
                 && !label.ends_with('-')
                 && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
         };
-        if host.is_empty() || host.len() > 253 || !host.split('.').all(valid_label) {
+        // 完全修飾の末尾の `.`（`turn.cloudflare.com.`）は 1 つだけ許す。途中の空のラベルは許さない。
+        let name = host.strip_suffix('.').unwrap_or(host);
+        if name.is_empty() || name.len() > 253 || !name.split('.').all(valid_label) {
             return false;
         }
         (host, port)
@@ -597,6 +599,8 @@ mod tests {
             "TURNS:turn.cloudflare.com:443?transport=tcp",
             "turn:[2606:4700::1]:3478",
             "turn:192.0.2.1:80?transport=tcp",
+            "turn:turn.cloudflare.com.:3478?transport=udp",
+            "stun:stun.cloudflare.com.",
         ] {
             assert!(is_ice_url(ok), "{ok}");
         }
@@ -610,6 +614,9 @@ mod tests {
             "turn:bad host:3478",
             "turn:-bad.example",
             "turn:a..b",
+            "turn:.",
+            "turn:host..:3478",
+            "turn:.host:3478",
             "turn:[not-ipv6]:3478",
             "turn:host:3478?transport=sctp",
             "stun:host:3478?transport=udp",
