@@ -239,7 +239,7 @@ class MainActivity : ComponentActivity() {
         val systemDark = isSystemInDarkTheme()
         val prefs = remember { getSharedPreferences("preferences", MODE_PRIVATE) }
         val dark = androidDark(androidTheme(prefs), systemDark)
-        val language = androidLanguage(prefs)
+        val language = androidLanguage(prefs, deviceLanguageTags(this))
         val loginStore = remember { AndroidLoginStore(this) }
         val scope = rememberCoroutineScope()
         var restoring by remember { mutableStateOf(true) }

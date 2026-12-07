@@ -106,16 +106,8 @@ private fun showBoundDmCallPush(context: Context, store: PushBinding, user: Stri
 }
 
 
-internal fun phoneDictionaryLocale(context: Context): String {
-    PushBinding(context).phoneLocale()?.let { return it }
-    val locale = context.resources.configuration.locales[0] ?: return "en"
-    return when (locale.language) {
-        "ja", "yue" -> locale.language
-        "ko" -> if (locale.country == "KP") "ko-KP" else "ko-KR"
-        "zh" -> if (locale.script == "Hant" || locale.country in setOf("TW", "HK", "MO")) "zh-Hant" else "zh-Hans"
-        else -> "en"
-    }
-}
+internal fun phoneDictionaryLocale(context: Context): String =
+    PushBinding(context).phoneLocale() ?: zoo.android.appLocale(context)
 
 internal fun phoneLabel(context: Context, key: String, fallback: String): String =
     phoneText(context, key, emptyMap()) ?: fallback

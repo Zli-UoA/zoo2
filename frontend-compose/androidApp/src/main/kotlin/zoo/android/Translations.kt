@@ -24,14 +24,55 @@ internal fun translateDictionary(dictionary: Row, locale: String, key: String, a
     return text
 }
 
+/** 辞書のある表示言語（`frontend/src/lib/i18n/locale.ts` の `LOCALES` と同じ）。 */
+internal val appLocales = listOf("ja", "en", "zh-Hant", "zh-Hans", "yue", "ko-KR", "ko-KP")
+
+/** アプリの言語も端末の言語も対応辞書に当たらないときの言語（Web の `DEFAULT_LOCALE` と同じ）。 */
+internal const val DefaultAppLocale = "ja"
+
 /**
- * ログイン前の画面、通知、更新の処理など、Session がない所の翻訳。アプリの表示言語（設定の `locale`）の辞書を
- * assets から読む。ログイン後の画面は Session の `t` を使う（同じ辞書と同じ言語）。
+ * 端末の言語タグ（`zh-Hant-TW`、`ko_KP` など）を対応辞書の言語に当てる。Web の `matchLocale` と同じ規則で、
+ * 文字体系の指定を地域より優先し、文字体系も地域もない中国語は簡体字にする。対応しない言語は null。
+ */
+internal fun matchAppLocale(tag: String): String? {
+    val parts = tag.lowercase(Locale.ROOT).replace('_', '-').split('-')
+    val language = parts.first()
+    val subtags = parts.drop(1)
+    return when {
+        language == "ja" || language == "en" || language == "yue" -> language
+        language == "ko" -> if ("kp" in subtags) "ko-KP" else "ko-KR"
+        language != "zh" -> null
+        "yue" in subtags -> "yue"
+        "hant" in subtags -> "zh-Hant"
+        "hans" in subtags -> "zh-Hans"
+        subtags.any { it in setOf("tw", "hk", "mo") } -> "zh-Hant"
+        else -> "zh-Hans"
+    }
+}
+
+/** アプリで選んだ言語を優先し、未選択なら端末の言語を優先順に対応辞書へ当てる（Web の `resolveLocale` と同じ）。 */
+internal fun resolveAppLocale(saved: String?, deviceLanguages: List<String>): String =
+    saved?.takeIf { it in appLocales } ?: deviceLanguages.firstNotNullOfOrNull(::matchAppLocale) ?: DefaultAppLocale
+
+/** 端末の言語設定（優先順）。 */
+internal fun deviceLanguageTags(context: Context): List<String> {
+    val locales = context.resources.configuration.locales
+    return (0 until locales.size()).map { locales[it].toLanguageTag() }
+}
+
+/** 表示言語。ログイン前の画面、ログイン後の Session、通知・Worker のどこでもこれを使う。 */
+internal fun appLocale(context: Context): String = resolveAppLocale(
+    context.getSharedPreferences("preferences", Context.MODE_PRIVATE).getString("locale", null),
+    deviceLanguageTags(context),
+)
+
+/**
+ * ログイン前の画面、通知、更新の処理など、Session がない所の翻訳。表示言語（[appLocale]。アプリで選んだ言語、
+ * 未選択なら端末の言語）の辞書を assets から読む。ログイン後の画面は Session の `t` を使う（同じ辞書と同じ言語）。
  */
 internal class AppTranslator(context: android.content.Context) {
     private val context = context.applicationContext
-    private val prefs = this.context.getSharedPreferences("preferences", 0)
-    val locale: String get() = prefs.getString("locale", "ja")?.takeIf { it in appLocales } ?: "ja"
+    val locale: String get() = appLocale(context)
 
     fun t(key: String, vararg args: Pair<String, String>): String {
         val current = locale
@@ -47,7 +88,6 @@ internal class AppTranslator(context: android.content.Context) {
 
     private companion object {
         val dictionaries = mutableMapOf<String, Row>()
-        val appLocales = setOf("ja", "en", "ko-KP", "ko-KR", "yue", "zh-Hans", "zh-Hant")
     }
 }
 

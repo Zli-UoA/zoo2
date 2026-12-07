@@ -36,6 +36,9 @@ Android ターゲットは `zoo.android=true` で明示的に有効にします�
 画面の文言は日本語を直接書かず、Composable では `androidLabel("キー", "日本語")`、
 Session のある所では `t("キー")`、通知や更新の処理など Context しかない所では `context.appText("キー")` で引きます。
 ログイン前の画面も、`MainActivity` が設定の表示言語の辞書（`AppTranslator`）を渡すので翻訳されます。
+表示言語は `appLocale` で決めます。アプリで選んだ言語を優先し、未選択なら端末の言語設定を優先順に 7 言語へ当てます
+（Web の `matchLocale` と同じ規則。`zh-TW`・`zh-HK`・`zh-MO` と `Hant` は繁体字、`yue` は広東語、`ko-KP` は文化語）。
+どれにも当たらなければ Web と同じく日本語にします。ログイン後の Session、通知、着信、Worker も同じ規則を使います。
 Android だけの文言は `android.*` に置き、7 言語すべてに入れます。
 `TranslationKeysTest` が、コードで使うキーが 7 言語の辞書にそろっているかを確かめます。
 CI Android はビルド・テスト・lint を実行し、debug APK を artifact に保存します。

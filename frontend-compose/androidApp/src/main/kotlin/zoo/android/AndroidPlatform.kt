@@ -57,8 +57,9 @@ internal fun readSavedHomeForAccount(context: android.content.Context, account: 
 internal fun androidTheme(prefs: android.content.SharedPreferences): String =
     prefs.getString("theme", "system") ?: "system"
 
-internal fun androidLanguage(prefs: android.content.SharedPreferences): String =
-    prefs.getString("locale", "ja") ?: "ja"
+/** 表示言語。アプリで選んだ言語、未選択なら端末の言語（[resolveAppLocale]）。 */
+internal fun androidLanguage(prefs: android.content.SharedPreferences, deviceLanguages: List<String>): String =
+    resolveAppLocale(prefs.getString("locale", null), deviceLanguages)
 
 internal fun androidDark(theme: String, systemDark: Boolean): Boolean =
     theme == "dark" || theme == "system" && systemDark
@@ -114,7 +115,7 @@ internal class AndroidPlatform(
 
     var env by mutableStateOf(Environment(path = history.current.path, historyState = history.current.state, touch = true, oidc = true,
         theme = savedTheme,
-        locale = androidLanguage(prefs),
+        locale = androidLanguage(prefs, deviceLanguageTags(activity)),
         dark = androidDark(savedTheme, (activity.resources.configuration.uiMode and 48) == 32),
         reducedMotion = reducedMotion(),
         swipeReply = prefs.getBoolean("swipe-reply", true),

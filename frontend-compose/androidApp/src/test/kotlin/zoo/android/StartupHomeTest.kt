@@ -28,7 +28,7 @@ class StartupHomeTest {
         val prefs = context.getSharedPreferences("startup-test-appearance", Context.MODE_PRIVATE)
         prefs.edit().putString("theme", "dark").putString("locale", "en").apply()
         assertTrue(androidDark(androidTheme(prefs), systemDark = false))
-        val language = androidLanguage(prefs)
+        val language = androidLanguage(prefs, listOf("ja-JP"))
         assertEquals("en", language)
         val dictionary = readAndroidDictionary(context, language)
         assertEquals("Home", translateDictionary(dictionary, language, "home.title", emptyMap()))
