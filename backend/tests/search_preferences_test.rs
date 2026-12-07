@@ -177,6 +177,16 @@ async fn emoji_history_is_shared_by_account_and_merges_concurrent_selections() -
         assert_eq!(status, StatusCode::OK);
         assert_eq!(result["data"], json!([canonical]));
     }
+    for selection in [":thumbsup:", "👍"] {
+        let (status, result) =
+            request(&app, "POST", path, &bob, json!({"emoji":selection})).await?;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(result["data"], json!(["👍", canonical]));
+    }
+    let remote = format!("apub:{}::wave@example.org:", "a".repeat(64));
+    let (status, result) = request(&app, "POST", path, &bob, json!({"emoji":remote})).await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["data"], json!([remote, "👍", canonical]));
     for invalid in ["hello", ":未登録の別名:", "apub:bad::cat:", "kitchen:hello"] {
         assert_eq!(
             request(&app, "POST", path, &alice, json!({"emoji":invalid}))

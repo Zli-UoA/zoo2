@@ -2606,7 +2606,7 @@ impl App {
                         self.touch_typing();
                         let api = self.api.clone();
                         if !self.current.as_ref().is_some_and(|id| {
-                            self.store.channel(id).is_some()
+                            self.store.channel(id).is_some_and(|channel| !channel.is_dm)
                                 && !self.channel_encryption(id).treat_as_encrypted()
                         }) || (self.known_encrypted_unreadable && !self.known_encrypted_loaded)
                         {

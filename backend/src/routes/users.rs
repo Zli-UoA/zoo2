@@ -315,22 +315,8 @@ async fn record_recent_emoji(
     }
     let mut db = state.db.clone();
     let mut tx = db.transaction().await?;
-    let emoji = if let Some(remote) = input.emoji.strip_prefix("apub:") {
-        let valid = remote.split_once(':').is_some_and(|(id, name)| {
-            id.len() == 64
-                && id
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-                && name
-                    .strip_prefix(':')
-                    .and_then(|v| v.strip_suffix(':'))
-                    .is_some_and(|v| {
-                        !v.is_empty()
-                            && v.bytes()
-                                .all(|c| c.is_ascii_alphanumeric() || b"_+-".contains(&c))
-                    })
-        });
-        if input.emoji.len() > 256 || !valid {
+    let emoji = if input.emoji.starts_with("apub:") {
+        if crate::activitypub::emoji::channel_reaction_parts(&input.emoji).is_none() {
             return Err(AppError::BadRequest("Invalid remote emoji".into()));
         }
         input.emoji
@@ -344,10 +330,7 @@ async fn record_recent_emoji(
         // Workspace names take precedence over Unicode shortcodes of the same name.
         match crate::apps::resources::resolve_workspace_emoji(&mut tx, name).await? {
             Some(emoji) => format!(":{}:", emoji["name"].as_str().unwrap()),
-            None => {
-                crate::validation::normalize_and_validate_emoji(&input.emoji)?;
-                input.emoji
-            }
+            None => crate::validation::normalize_and_validate_emoji(&input.emoji)?,
         }
     } else {
         crate::validation::normalize_and_validate_emoji(&input.emoji)?
