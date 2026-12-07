@@ -776,7 +776,10 @@ class Session(
             if (sensitiveAttachmentIds.isNotEmpty()) put("sensitive_attachment_ids", JsonArray(sensitiveAttachmentIds.map(::JsonPrimitive)))
         }
         return try {
-            val result = repo.messages(channel).write(api, "/api/messages", "POST", body, row, onAccepted = onAccepted)
+            val result = repo.messages(channel).write(api, "/api/messages", "POST", body, row, onAccepted = onAccepted,
+                // 初回の同期・認証ヘッダーを待つ間に暗号化と分かったチャンネルへは、平文の本文を送らない。最後に待ったあと、
+                // 要求を始める直前に確かめる（送り直すと暗号化して送る）。
+                beforeSend = { if (isEncryptedChannel(channel)) throw ChannelEncryptedBeforeRequest() })
             // 移行中、未移行の子スレッドへの返信はサーバーで最上位の親へ正規化される。
             // 開いているスレッドを確定した親へ移し、送った返信が画面から外れないようにする。
             val resolved = ((result as? JsonObject)?.get("data") as? JsonObject)
@@ -785,6 +788,9 @@ class Session(
             true
         } catch (e: CancellationException) {
             throw e
+        } catch (_: ChannelEncryptedBeforeRequest) {
+            toast = t("common.writeError")
+            false
         } catch (e: Exception) {
             // 参加が必要なスレッドへの返信は、参加（スレッドの「参加する」）を案内する。
             toast = t(sendFailureKey(parent, e, encrypted = false))
@@ -792,7 +798,7 @@ class Session(
         }
     }
 
-    /** コマンドの要求を始める直前に、チャンネルが暗号化と分かった（平文の要求を送らない）。 */
+    /** コマンドの要求・平文の投稿を始める直前に、チャンネルが暗号化と分かった（平文の要求を送らない）。 */
     private class ChannelEncryptedBeforeRequest : Exception()
 
     /** 暗号化チャンネルか。Channels の Shape の行の `encrypted` で決める。 */

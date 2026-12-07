@@ -18,7 +18,13 @@ class ParityTransportTest {
         val exits = mutableListOf<Row>()
         private var sequence = 0
 
-        override suspend fun headers() = mapOf("X-Dev-User" to "alice")
+        /** 認証ヘッダーを得る間に起きること（テストで、待つ間の状態の変化を再現する）。 */
+        var onHeaders: suspend () -> Unit = {}
+
+        override suspend fun headers(): Map<String, String> {
+            onHeaders()
+            return mapOf("X-Dev-User" to "alice")
+        }
 
         override suspend fun readCache(key: String): String? = if (":channels:" in key) channelCache else cache[key]
 
@@ -213,6 +219,55 @@ class ParityTransportTest {
         assertEquals(writes.indices.map { it + 1 }, writes.map { it.text("seq").toInt() })
         assertTrue(platform.exits.last().flag("clear"))
         assertFalse(controller.sharing.value)
+        app.close()
+    }
+
+    /**
+     * 平文の投稿は、初回の同期・認証ヘッダーを待ったあと、要求を始める直前にも暗号化を確かめる。待つ間に暗号化と分かった
+     * チャンネルへは、通常の投稿も、コマンドが無く切り替えた投稿も、本文を送らない（送れなかったとして終える）。
+     */
+    @Test
+    fun aPlaintextPostIsNotSentOnceTheChannelTurnsOutEncryptedWhileWaiting() = runTest {
+        val platform = Browser()
+        val requests = mutableListOf<String>()
+        val http =
+            HttpClient(
+                MockEngine { request ->
+                    if (request.method == HttpMethod.Get) awaitCancellation()
+                    requests += request.url.encodedPath
+                    if (request.url.encodedPath == "/api/apps/commands/unknown") respond("{}", HttpStatusCode.NotFound)
+                    else respond("{}")
+                }
+            )
+        fun session(synchronize: Boolean) = Session(
+            Repository(Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none"), platform, http, backgroundScope,
+                synchronize = synchronize),
+            backgroundScope, Environment())
+        val app = session(synchronize = true)
+        // 待たなければ送る。
+        assertTrue(app.send("plain", "hello", null))
+        assertEquals(listOf("/api/messages"), requests)
+        requests.clear()
+        // 初回の同期を待つ間（最大 10 秒）に暗号化と分かった。
+        val marked = backgroundScope.launch {
+            delay(1_000)
+            app.rememberEncryptedChannel("synced")
+        }
+        assertFalse(app.send("synced", "secret", null))
+        assertTrue(marked.isCompleted)
+        assertTrue(requests.isEmpty())
+        // 同期を待たない（購読しない）ときの、認証ヘッダーを得る間。
+        val unsynced = session(synchronize = false)
+        platform.onHeaders = { unsynced.rememberEncryptedChannel("auth") }
+        assertFalse(unsynced.send("auth", "secret", null))
+        assertTrue(requests.isEmpty())
+        // コマンドが無く（404）通常の投稿へ切り替えたあと、投稿の認証ヘッダーを得る間に暗号化と分かった。
+        var headers = 0
+        platform.onHeaders = { if (++headers == 2) unsynced.rememberEncryptedChannel("fallback") }
+        assertFalse(unsynced.send("fallback", "/unknown secret", null))
+        assertEquals(listOf("/api/apps/commands/unknown"), requests)
+        assertEquals(2, headers)
+        unsynced.close()
         app.close()
     }
 

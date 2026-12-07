@@ -984,6 +984,8 @@ class SyncedTable(
         row: Row? = null,
         key: String? = row?.let(::rowKey),
         onAccepted: (() -> Unit)? = null,
+        /** 初回の同期と認証ヘッダーを待ったあと、HTTP の要求を始める直前に呼ぶ（[ZooApi.request] の `beforeSend`）。 */
+        beforeSend: (suspend () -> Unit)? = null,
     ): JsonElement {
         // changes_only は購読を始めた時点より前の変更を送らない。最初のページが反映されるまで待つ。
         // 待った後で、キーの保留を検査してから登録する（間に中断点を置かない）。
@@ -991,7 +993,7 @@ class SyncedTable(
         check(key == null || !optimistic.value.containsKey(key)) { "Write already pending" }
         if (key != null) optimistic.update { it + (key to row) }
         try {
-            val result = api.request(path, method, body)
+            val result = api.request(path, method, body, beforeSend = beforeSend)
             // Android renders a server-acknowledged row until replicatedRows confirms its ID.
             if (onAccepted != null) {
                 onAccepted()
