@@ -59,13 +59,15 @@ final class RemoteImageStore {
     private var liveStates: [URL: WeakState] = [:]
     /// 進行中の取得と、その結果を待つ表示元の数。表示元が 0 になれば取得を止める。
     @MainActor private final class Pending {
-        let url: URL
+        let key: PendingKey
         var task: Task<Void, Never>?
         var viewers = 0
-        init(url: URL) { self.url = url }
+        init(key: PendingKey) { self.key = key }
     }
     @MainActor private final class Viewer { var released = false }
-    private var pending: [URL: Pending] = [:]
+    /// 進行中の取得の合流キー。リダイレクトの扱いが違う要求は合流させず、別の取得にする。
+    private struct PendingKey: Hashable { let url: URL; let redirects: RemoteImageRedirects }
+    private var pending: [PendingKey: Pending] = [:]
     #if DEBUG
     var onRequestJoined: (() -> Void)?
     #endif
@@ -119,7 +121,8 @@ final class RemoteImageStore {
 
     func load(_ url: URL, policy: RemoteImagePolicy = .refreshing, redirects: RemoteImageRedirects = .follow) async {
         guard active, !Task.isCancelled, Self.isValid(url) else { return }
-        while let entry = pending[url] {
+        let key = PendingKey(url: url, redirects: redirects)
+        while let entry = pending[key] {
             #if DEBUG
             onRequestJoined?()
             #endif
@@ -133,13 +136,13 @@ final class RemoteImageStore {
         guard state.retryAfter.map({ time >= $0 }) ?? true,
               state.image == nil || (policy == .refreshing && time >= state.refreshAfter) else { return }
         // 待っている表示元が残る間は取得を続け、全員が離れたら止める。結果は同じ画像を待つ別の行へも渡す。
-        let entry = Pending(url: url)
+        let entry = Pending(key: key)
         entry.task = Task { [weak self, weak entry] in
             guard let self else { return }
-            defer { if let entry, pending[url] === entry { pending[url] = nil } }
+            defer { if let entry, pending[key] === entry { pending[key] = nil } }
             await fetch(url, state: state, policy: policy, redirects: redirects)
         }
-        pending[url] = entry
+        pending[key] = entry
         await wait(for: entry)
     }
 
@@ -162,7 +165,7 @@ final class RemoteImageStore {
         entry.viewers -= 1
         guard entry.viewers == 0 else { return }
         entry.task?.cancel()
-        if pending[entry.url] === entry { pending[entry.url] = nil }
+        if pending[entry.key] === entry { pending[entry.key] = nil }
     }
 
     func watch(_ displayed: [URL: RemoteImageState], policy: RemoteImagePolicy = .refreshing,

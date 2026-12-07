@@ -530,6 +530,42 @@ struct RemoteImageTests {
         #expect(store.state(for: url).image == nil)
     }
 
+    @Test("リダイレクトの扱いが違う取得は合流せず、先に始まった .follow に .sameHost が乗らない", arguments: [true, false])
+    func redirectsDoNotShareRequests(followFirst: Bool) async throws {
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let bytes = try #require(PreviewImage.data(for: "/stamp.png"))
+        let requested = AsyncStream<Void>.makeStream(), release = AsyncStream<Void>.makeStream()
+        defer { requested.continuation.finish(); release.continuation.finish() }
+        let origin = Mutex(0), proxy = Mutex(0)
+        harness.stub { request in
+            if request.url?.host == "origin.test.invalid" { origin.withLock { $0 += 1 }; return (200, [:], bytes) }
+            proxy.withLock { $0 += 1 }
+            requested.continuation.yield(())
+            for await _ in release.stream { break }
+            return (302, ["Location": "https://origin.test.invalid/image.png"], Data())
+        }
+        let store = RemoteImageStore(namespace: "利用者", disk: RemoteImageDiskCache(directory: folder.url),
+                                     session: harness.api.transport.session)
+        defer { store.close() }
+        let target = URL(string: "https://proxy.test.invalid/image")!
+        let firstMode: RemoteImageRedirects = followFirst ? .follow : .sameHost
+        let secondMode: RemoteImageRedirects = followFirst ? .sameHost : .follow
+        let first = Task { await store.load(target, redirects: firstMode) }
+        var iterator = requested.stream.makeAsyncIterator()
+        try #require(await iterator.next() != nil)
+        let second = Task { await store.load(target, redirects: secondMode) }
+        // 2 つ目は合流せず、自分でプロクシへ要求を出す。
+        try #require(await iterator.next() != nil)
+        #expect(proxy.withLock { $0 } == 2)
+        release.continuation.yield(()); release.continuation.yield(())
+        await first.value; await second.value
+        // 別ホストへ行ったのは .follow の要求だけ。
+        #expect(origin.withLock { $0 } == 1)
+    }
+
     @Test("保存画像の確認後にキャンセルされたら、ダウンロードを始めない")
     func cancelAfterDiskCheckDoesNotDownload() async throws {
         let folder = try folder()
