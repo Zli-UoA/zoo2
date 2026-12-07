@@ -27,7 +27,7 @@ class ForwardedMessagesTest {
         val source = "12345678-1234-1234-1234-123456789abc"
         val ids = json.parseToJsonElement("""["$source"]""")
         val row = obj("id" to "forward", "content" to "", "forwarded_message_ids" to ids)
-        val mapper = TimelineEntryMapper("https://zoo.example", "viewer", { it }, { it })
+        val mapper = TimelineEntryMapper("https://zoo.example", "viewer", { it }, { it }, mediaName = testMediaName)
 
         assertEquals(listOf(source), mapper.entry(row, emptyMap()).forwardedIds)
         assertEquals(emptyList(), mapper.entry(row, emptyMap(), allowPreview = false).forwardedIds)

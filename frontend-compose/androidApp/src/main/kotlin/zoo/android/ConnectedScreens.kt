@@ -76,11 +76,14 @@ internal fun ConnectedScreens(
 ) {
     val activityContext = androidx.compose.ui.platform.LocalContext.current
     val manager = remember(activityContext) { activityContext.getSystemService(android.app.NotificationManager::class.java) }
-    val notificationOptions = remember(settingsVersion, manager) {
-        listOf(SettingsEntry.Destination("os-notifications", "アプリの通知", if (manager.areNotificationsEnabled()) "許可" else "停止中")) +
+    // 行は表示言語で訳して持つので、アプリ内で言語を変えたら作り直す。
+    val notificationOptions = remember(settingsVersion, manager, platform.env.locale) {
+        listOf(SettingsEntry.Destination("os-notifications", session.t("android.settings.appNotifications"), if (manager.areNotificationsEnabled()) session.t("android.settings.allowed") else session.t("android.settings.stopped"))) +
             manager.notificationChannels.filterNot { it.id == "sample" }.map { channel ->
-                SettingsEntry.Destination("os-channel/" + channel.id, channel.name.toString(),
-                    if (channel.importance == android.app.NotificationManager.IMPORTANCE_NONE) "停止中" else "有効")
+                // Android に登録した名前は端末の言語なので、既知の通知チャンネルはアプリの辞書で引く。
+                SettingsEntry.Destination("os-channel/" + channel.id,
+                    notificationChannelLabelKey(channel.id)?.let { session.t(it) } ?: channel.name.toString(),
+                    if (channel.importance == android.app.NotificationManager.IMPORTANCE_NONE) session.t("android.settings.stopped") else session.t("android.settings.enabled"))
             }
     }
     val fullScreenAllowed = remember(settingsVersion, manager) {
@@ -168,7 +171,7 @@ internal fun ConnectedScreens(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                error = "共有内容を開けませんでした"
+                error = session.t("android.share.openFailed")
             } finally {
                 busy = false
             }
@@ -183,12 +186,14 @@ internal fun ConnectedScreens(
                 }
             }
         }
-        IncomingShareSheet(incoming, destinations, env.dark, busy, error, finishShare, state = shareList) { destination ->
-            if (!busy) {
-                busy = true
-                // Cache hydration clears loading before the first server snapshots arrive.
-                scope.launch {
-                    openDraft(destination, verify = shareReceivedWithoutSession)
+        SessionTranslation(session) {
+            IncomingShareSheet(env.locale, incoming, destinations, env.dark, busy, error, finishShare, state = shareList) { destination ->
+                if (!busy) {
+                    busy = true
+                    // Cache hydration clears loading before the first server snapshots arrive.
+                    scope.launch {
+                        openDraft(destination, verify = shareReceivedWithoutSession)
+                    }
                 }
             }
         }
@@ -327,8 +332,8 @@ internal fun ConnectedScreens(
     var threadRetry by remember(channelId, currentThread) { mutableIntStateOf(0) }
     val threadDetail = state.threadDetails.takeIf { it.text("id") == currentThread } ?: obj()
     val recipientLines = encryptionLines + listOfNotNull(when {
-        channel?.present("archive_at") == true -> "アーカイブ済み。履歴を閲覧できます。"
-        currentThread != null && threadDetail.present("thread_archive_at") -> "このスレッドはアーカイブ済みです。"
+        channel?.present("archive_at") == true -> session.t("android.channel.archivedNotice")
+        currentThread != null && threadDetail.present("thread_archive_at") -> session.t("android.thread.archivedNotice")
         else -> null
     })
     val mainOldest = pageStates[PageScope.Main]?.oldest
@@ -596,9 +601,9 @@ internal fun ConnectedScreens(
     val showFullCall = callScreen != null && (!minimized || callScreen.incoming || phone.error)
     val bubbleDraft by state.bubble.input.collectAsState()
     val bubbles by state.bubble.entries.collectAsState()
-    val bubbleParticipants = remember(bubbles, usersById, session.config.userId) {
-        val self = usersById[session.config.userId]?.let(::author).orEmpty().ifBlank { "自分" }
-        listOf(SelectionItem(session.config.userId, self, "自分", isUserName = true)) +
+    val bubbleParticipants = remember(bubbles, usersById, session.config.userId, env.locale) {
+        val self = usersById[session.config.userId]?.let(::author).orEmpty().ifBlank { session.t("android.bubble.self") }
+        listOf(SelectionItem(session.config.userId, self, session.t("android.bubble.self"), isUserName = true)) +
             bubbles.filter { it.text("user_id") != session.config.userId }.map {
                 SelectionItem(it.text("user_id"), author(it), isUserName = true)
             }
@@ -774,7 +779,7 @@ internal fun ConnectedScreens(
     }
     val screen = when {
         showFullCall -> checkNotNull(callScreen)
-        state.overlay == "people" -> AndroidScreen.Directory("ユーザーを検索", state.query, parent = TopPage.Home, results =
+        state.overlay == "people" -> AndroidScreen.Directory(session.t("home.userSearch"), state.query, parent = TopPage.Home, results =
             state.people.map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) })
         state.overlay == "profile" -> AndroidScreen.Profile(
             author(profile), profile.text("summary"),
@@ -793,36 +798,36 @@ internal fun ConnectedScreens(
             accountLoadFailed = state.profileAccountLoadFailed, followBusy = state.followBusy,
             parent = postParent,
         )
-        state.overlay == "bubble-participants" -> AndroidScreen.Directory("参加者", state.query,
+        state.overlay == "bubble-participants" -> AndroidScreen.Directory(session.t("bubbleChat.participants"), state.query,
             bubbleParticipants.filter { it.title.contains(state.query, true) }, parent = TopPage.Bubble)
-        state.overlay == "browse" -> AndroidScreen.Directory("チャンネルを探す", state.query,
+        state.overlay == "browse" -> AndroidScreen.Directory(session.t("channels.browseTitle"), state.query,
             visibleChannels(channels).filterNot { it.flag("is_dm") }
                 .filter { it.text("channel_name").contains(state.query, ignoreCase = true) }
                 .map { SelectionItem(it.text("id"), it.text("channel_name"), it.text("description")) })
-        state.overlay == "dm" -> AndroidScreen.Directory("ダイレクトメッセージを作成", state.query,
+        state.overlay == "dm" -> AndroidScreen.Directory(session.t("android.dm.createTitle"), state.query,
             users.filter { it.text("id") != session.config.userId && author(it).contains(state.query, ignoreCase = true) }
                 .map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true, selected = it.text("id") in state.dmTargets) },
-            "開始", env.online && !state.saving && state.dmTargets.isNotEmpty(), state.encryptedDm)
+            session.t("android.dm.start"), env.online && !state.saving && state.dmTargets.isNotEmpty(), state.encryptedDm)
         state.overlay == "thread-settings" && currentThread != null ->
-            AndroidScreen.SettingsDetail("スレッド設定", state.threadSettings(currentThread, canPost, member), parent = TopPage.Channels)
-        state.overlay == "thread-members" -> AndroidScreen.Directory("スレッドの参加者", state.query,
+            AndroidScreen.SettingsDetail(session.t("android.thread.settingsTitle"), state.threadSettings(currentThread, canPost, member), parent = TopPage.Channels)
+        state.overlay == "thread-members" -> AndroidScreen.Directory(session.t("android.thread.participantsTitle"), state.query,
             state.threadDetails.array("participants").rows().filter { author(it).contains(state.query, true) }
                 .map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) }, scopeId = currentThread)
         state.overlay == "add-member" -> {
             val existing = channelMembers.mapTo(mutableSetOf()) { it.text("user_id") }
             val canInvite = channel != null && state.canEditMembers(channel)
-            AndroidScreen.Directory("メンバーを追加", state.query, users.filter {
+            AndroidScreen.Directory(session.t("members.addLabel"), state.query, users.filter {
                 author(it).contains(state.query, true) || it.text("user_name").contains(state.query, true)
             }.map { user ->
                 val id = user.text("id")
                 SelectionItem(id, author(user), user.text("user_name"), isUserName = true, unavailable = when {
-                    id in existing -> "参加済み"
-                    !canInvite -> "招待権限なし"
+                    id in existing -> session.t("android.members.alreadyJoined")
+                    !canInvite -> session.t("android.members.cannotInvite")
                     else -> null
                 })
             }.sortedBy { it.unavailable != null }, scopeId = channelId)
         }
-        state.overlay == "members" -> AndroidScreen.Directory("メンバー", state.query,
+        state.overlay == "members" -> AndroidScreen.Directory(session.t("members.title"), state.query,
             users.filter { u -> channelMembers.any { it.text("user_id") == u.text("id") } && author(u).contains(state.query, true) }
                 .map { SelectionItem(it.text("id"), author(it), it.text("user_name"), isUserName = true) }, scopeId = channelId)
         state.overlay == "public-profile" -> AndroidScreen.EditChannel(
@@ -844,10 +849,10 @@ internal fun ConnectedScreens(
             parent = TopPage.Settings,
         )
         state.overlay == "create" || state.overlay == "rename" -> AndroidScreen.EditChannel(
-            if (state.overlay == "create") "チャンネルを作成" else "チャンネルを編集",
-            state.channelName, state.channelDescription, if (state.overlay == "create") "作成" else "保存",
-            env.online && state.channelName.isNotBlank() && !state.saving,
-            creates = state.overlay == "create",
+            if (state.overlay == "create") session.t("channels.createTitle") else session.t("channels.editTitle"),
+            state.channelName, state.channelDescription,
+            if (state.overlay == "create") session.t("android.channel.create") else session.t("common.save"),
+            env.online && state.channelName.isNotBlank() && !state.saving, creating = state.overlay == "create",
             privateChannel = state.channelPrivate.takeUnless { state.overlay == "rename" && encrypted },
             saveError = state.channelSaveError,
             sensitive = state.channelSensitive,
@@ -1337,7 +1342,7 @@ internal fun ConnectedScreens(
         val unicode by produceState(emptyList<EmojiChoice>(), emojiCatalog) { value = emojiCatalog.unicode() }
         val dismiss = { state.inputMenu = null; state.confirmingEntry = null }
         EmojiPicker(
-            title = if (reaction == null) "絵文字" else "リアクション",
+            title = if (reaction == null) session.t("reactions.tabEmoji") else session.t("reactions.picker"),
             colors = AndroidColors(env.dark),
             unicode = unicode,
             custom = remember(session.workspaceEmojis, session.accountProfiles, allowAccountEmoji, env.locale) {
@@ -1387,25 +1392,25 @@ internal fun ConnectedScreens(
         val sending = status == EntryOperationStatus.Sending
         AlertDialog(
             onDismissRequest = { if (!sending) state.confirmingEntry = null },
-            title = { Text("削除しますか？") },
+            title = { Text(session.t("android.entry.deleteConfirmTitle")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(action.item.body, maxLines = 3)
                     when (status) {
-                        EntryOperationStatus.Sending -> Text("削除中…")
-                        EntryOperationStatus.Offline -> Text("接続してから再試行してください")
-                        EntryOperationStatus.Denied -> Text("この投稿を削除する権限がありません")
-                        EntryOperationStatus.Failed -> Text("削除できませんでした。再試行できます")
+                        EntryOperationStatus.Sending -> Text(session.t("moderation.deleting"))
+                        EntryOperationStatus.Offline -> Text(session.t("android.entry.deleteOffline"))
+                        EntryOperationStatus.Denied -> Text(session.t("android.entry.deleteDenied"))
+                        EntryOperationStatus.Failed -> Text(session.t("android.entry.deleteFailed"))
                         null -> Unit
                     }
                 }
             },
             confirmButton = {
-                DialogAction("削除", UiIcon.Delete, enabled = !sending) {
+                DialogAction(session.t("messages.delete"), UiIcon.Delete, enabled = !sending) {
                     state.confirmDelete(screen is AndroidScreen.Home || screen is AndroidScreen.Post || screen is AndroidScreen.Profile)
                 }
             },
-            dismissButton = { DialogAction("キャンセル", UiIcon.Close, enabled = !sending) { state.confirmingEntry = null } },
+            dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close, enabled = !sending) { state.confirmingEntry = null } },
         )
     }
     state.attachmentAction?.let { action ->
@@ -1419,31 +1424,31 @@ internal fun ConnectedScreens(
     state.memberToRemove?.let { user ->
         AlertDialog(
             onDismissRequest = { state.memberToRemove = null },
-            title = { Text("チャンネルから削除") },
+            title = { Text(session.t("android.members.removeTitle")) },
             text = { Text(user.title) },
-            confirmButton = { DialogAction("削除", UiIcon.Delete) { channel?.let { state.removeMember(it, user.id) } } },
-            dismissButton = { DialogAction("キャンセル", UiIcon.Close) { state.memberToRemove = null } },
+            confirmButton = { DialogAction(session.t("messages.delete"), UiIcon.Delete) { channel?.let { state.removeMember(it, user.id) } } },
+            dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.memberToRemove = null } },
         )
     }
     state.leaveTarget?.let { target ->
         AlertDialog(
             onDismissRequest = { state.leaveTarget = null },
-            title = { Text(if (target.second == null) "チャンネルから退出" else "スレッドから退出") },
-            text = { Text(if (target.second == null) "「${channel?.text("channel_name").orEmpty()}」が参加中の一覧から外れます。"
-                else "このスレッドの通知を終了します。チャンネルには引き続き参加します。") },
-            confirmButton = { DialogAction("退出", UiIcon.Back) { state.leave(channelId, currentThread) } },
-            dismissButton = { DialogAction("キャンセル", UiIcon.Close) { state.leaveTarget = null } },
+            title = { Text(if (target.second == null) session.t("android.leave.channelTitle") else session.t("android.leave.threadTitle")) },
+            text = { Text(if (target.second == null) session.t("android.leave.channelDescription", "name" to channel?.text("channel_name").orEmpty())
+                else session.t("android.leave.threadDescription")) },
+            confirmButton = { DialogAction(session.t("android.leave.confirm"), UiIcon.Back) { state.leave(channelId, currentThread) } },
+            dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.leaveTarget = null } },
         )
     }
     val archive = state.overlay?.takeIf { it == "archive" || it == "unarchive" }
     if (archive != null && channel != null) {
-        val label = if (archive == "archive") "アーカイブ" else "アーカイブを解除"
+        val label = if (archive == "archive") session.t("moderation.archive") else session.t("android.channel.unarchive")
         AlertDialog(
             onDismissRequest = { state.overlay = "channel-settings" },
             title = { Text(label) },
             text = { Text(channel.text("channel_name")) },
             confirmButton = { DialogAction(label, if (archive == "archive") UiIcon.Archive else UiIcon.Refresh) { state.archiveChannel(channel, archive) } },
-            dismissButton = { DialogAction("キャンセル", UiIcon.Close) { state.overlay = "channel-settings" } },
+            dismissButton = { DialogAction(session.t("common.cancel"), UiIcon.Close) { state.overlay = "channel-settings" } },
         )
     }
 }

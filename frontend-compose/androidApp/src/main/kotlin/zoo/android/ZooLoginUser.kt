@@ -13,9 +13,15 @@ import zoo.endpoint
 import zoo.json
 import zoo.text
 
+/** [label] は診断ログに残す日本語。画面には [text] で表示言語の文言を出す。 */
 internal enum class ZooLoginResponseProblem(val label: String) {
     InvalidJson("ユーザー情報の応答が JSON オブジェクトではありません。"),
-    MissingUserId("ユーザー情報の応答に ID がありません。"),
+    MissingUserId("ユーザー情報の応答に ID がありません。");
+
+    fun text(text: LoginText): String = when (this) {
+        InvalidJson -> text.t("android.login.userResponseNotJson")
+        MissingUserId -> text.t("android.login.userResponseMissingId")
+    }
 }
 
 internal class ZooLoginApiFailure(
@@ -30,6 +36,13 @@ internal class ZooLoginApiFailure(
         else -> "Zoo に接続できません (HTTP $status)"
     },
     cause = cause,
+    display = { text ->
+        when {
+            cause != null -> loginNetworkText(cause, captivePortal = false, text) ?: text.t("android.login.zooApiUnreachable")
+            responseProblem != null -> responseProblem.text(text)
+            else -> text.t("android.login.zooApiFailed", "status" to "$status")
+        }
+    },
 )
 
 internal suspend fun fetchZooLoginUser(

@@ -136,10 +136,10 @@ internal class ConnectedScreenState(
             val (channels, members) = withTimeoutOrNull(10_000) {
                 combine(app.repo.channels.synchronizedRows, app.repo.members.synchronizedRows, ::Pair)
                     .first { (channels, members) -> channels != null && members != null }
-            } ?: return "共有先を確認できませんでした。もう一度お試しください"
+            } ?: return app.t("android.share.destinationUnverified")
             val channel = channels.orEmpty().firstOrNull { it.text("id") == channelId }
             if (channel == null || !shareChannelAvailable(channel, members.orEmpty(), app.config.userId)) {
-                return "この共有先は利用できません"
+                return app.t("android.share.destinationUnavailable")
             }
             return receiveShare(share, channelId, channel)
         }
@@ -348,12 +348,12 @@ internal class ConnectedScreenState(
         private set
     var profileReloadRequest by mutableIntStateOf(0)
         private set
-    private val followStates = mutableStateMapOf<String, String>()
+    private val followStates = mutableStateMapOf<String, FollowState>()
     private val followRevisions = mutableMapOf<String, Int>()
     private val pendingFollows = mutableStateMapOf<String, Boolean>()
     val followBusy get() = profile.text("id") in pendingFollows
-    val followResponses = mutableStateMapOf<String, String>()
-    val followState: String? get() = followStates[profile.text("id")]
+    val followResponses = mutableStateMapOf<String, FollowResponse>()
+    val followState: FollowState? get() = followStates[profile.text("id")]
     var federatePost by mutableStateOf(false)
         private set
     val federationAvailable: Boolean
@@ -677,6 +677,7 @@ internal class ConnectedScreenState(
     ): TimelineItem {
         val mapper = TimelineEntryMapper(
             app.config.apiBaseUrl, app.config.userId, platform::time, platform::day, workspaceEmojiIndex, instanceColors,
+            mediaName,
         )
         val entry = mapper.entry(row, users, attachments, reactions, writable, allowPreview)
         if (entry.postHeader == null) searchPreviewLinks.remember(row, entry.link.takeUnless { row.present("deleted_at") })
@@ -745,6 +746,8 @@ internal class ConnectedScreenState(
     ): Map<String, TimelineMedia> =
         timelineBodyEmojis(app.config.apiBaseUrl, data, metadata, body, isPost, workspaceEmojiIndex, displayedBlocks)
 
+    /** 名前のない添付の表示名（「画像」「動画」）。 */
+    private val mediaName: (TimelineMediaKind) -> String = { kind -> translatedTimelineMediaName(kind) { app.t(it) } }
     private fun changeReaction(action: AndroidUiAction.ActOnEntry, post: Boolean): Job? = changeEntry(action) {
         val selectedReaction = action.item.reactions.firstOrNull {
             it.selected && it.value == action.value &&
@@ -1103,9 +1106,9 @@ internal class ConnectedScreenState(
         if (id !in pendingFollows && followRevisions[id] == followRevision) {
             if (!profile.flag("remote") || id == app.config.userId) followStates.remove(id)
             else followStates[id] = when {
-                !account.present("following") -> "フォロー"
-                account.flag("following") -> "フォローを解除"
-                else -> "申請を取り消す"
+                !account.present("following") -> FollowState.Follow
+                account.flag("following") -> FollowState.Unfollow
+                else -> FollowState.CancelRequest
             }
         }
     }
@@ -1124,12 +1127,12 @@ internal class ConnectedScreenState(
         followRevisions[id] = revision
         request {
             try {
-                if (state == "フォロー") {
+                if (state == FollowState.Follow) {
                     app.api.request("/api/activitypub/follows", "POST", obj("actor" to actor))
                     followStates[id] = updateFollowState(actor)
                 } else {
                     app.api.request("/api/activitypub/follows", "DELETE", obj("actor" to actor))
-                    followStates[id] = "フォロー"
+                    followStates[id] = FollowState.Follow
                     revalidateAfterUnfollow()
                 }
             } finally {
@@ -1139,13 +1142,13 @@ internal class ConnectedScreenState(
         }
     }
 
-    private suspend fun updateFollowState(actor: String): String {
+    private suspend fun updateFollowState(actor: String): FollowState {
         val follows = app.api.request("/api/activitypub/follows").rows()
         val followed = follows.firstOrNull { it.text("actor_id") == actor && it.text("direction") == "outgoing" }
         return when {
-            followed == null -> "フォロー"
-            followed.flag("accepted") -> "フォローを解除"
-            else -> "申請を取り消す"
+            followed == null -> FollowState.Follow
+            followed.flag("accepted") -> FollowState.Unfollow
+            else -> FollowState.CancelRequest
         }
     }
 
@@ -1194,11 +1197,11 @@ internal class ConnectedScreenState(
         val detail = threadDetails.takeIf { it.text("id") == threadId } ?: return emptyList()
         val joined = detail.text("membership") == "joined"
         val archived = detail.present("thread_archive_at")
-        return listOf(SettingsGroup("スレッド", buildList {
-            if (archived && canManage) add(SettingsEntry.Destination("thread-unarchive", "再開"))
+        return listOf(SettingsGroup(app.t("threads.title"), buildList {
+            if (archived && canManage) add(SettingsEntry.Destination("thread-unarchive", app.t("android.thread.reopen")))
             else if (!archived && member)
-                add(SettingsEntry.Destination(if (joined) "thread-leave" else "thread-join", if (joined) "退出" else "参加"))
-            add(SettingsEntry.Destination("thread-members", "参加者", detail.text("participant_count").ifBlank { null }))
+                add(SettingsEntry.Destination(if (joined) "thread-leave" else "thread-join", if (joined) app.t("members.leave") else app.t("members.join")))
+            add(SettingsEntry.Destination("thread-members", app.t("bubbleChat.participants"), detail.text("participant_count").ifBlank { null }))
         }))
     }
 
@@ -1211,7 +1214,7 @@ internal class ConnectedScreenState(
                     ChannelThreadItem(it.id, it.content.lineSequence().firstOrNull { line -> line.isNotBlank() }?.trim()
                         ?: app.t("threads.untitled"), it.replies)
                 }
-            })
+            }, translate = { app.t(it) })
     }
 
     private val searchPreviewLinks = SearchPreviewLinks()
@@ -1334,7 +1337,7 @@ internal class ConnectedScreenState(
     }
 
     private fun searchImage(row: Row, channel: Row): TimelineMedia? =
-        timelineAttachmentMedia(row)?.takeIf { it.kind == TimelineMediaKind.Image }
+        timelineAttachmentMedia(row, mediaName)?.takeIf { it.kind == TimelineMediaKind.Image }
             ?.let { it.copy(sensitive = it.sensitive || channel.flag("is_nsfw")) }
 
     /** Web's picker choices: the user first, then names in order; channels that search can reach (no DMs or encrypted ones). */
@@ -1397,27 +1400,27 @@ internal class ConnectedScreenState(
         val archived = channel.present("archive_at")
         val entries = buildList {
             if (channel.text("description").isNotBlank()) add(SettingsEntry.Information("description", channel.text("description")))
-            if (encrypted) add(SettingsEntry.Information("encrypted", "暗号化チャンネル"))
-            add(SettingsEntry.Destination("members", "メンバー"))
+            if (encrypted) add(SettingsEntry.Information("encrypted", app.t("channelLink.encryptedChannel")))
+            add(SettingsEntry.Destination("members", app.t("members.title")))
             if (member && !archived) {
                 val pinned = channel.text("id") in pins
-                add(SettingsEntry.Destination(if (pinned) "unpin" else "pin", if (pinned) "ピン留めを解除" else "ピン留め"))
+                add(SettingsEntry.Destination(if (pinned) "unpin" else "pin", if (pinned) app.t("channelPins.unpin") else app.t("channelPins.pin")))
             }
-            if (canEditMembers(channel)) add(SettingsEntry.Destination("add-member", "メンバーを追加"))
+            if (canEditMembers(channel)) add(SettingsEntry.Destination("add-member", app.t("members.addLabel")))
             if (canManage(channel, app.config.userId, app.config.isAdmin) && !channel.flag("is_dm")) {
                 add(SettingsEntry.Destination(if (archived) "unarchive" else "archive",
-                    if (archived) "アーカイブを解除" else "アーカイブ"))
+                    if (archived) app.t("android.channel.unarchive") else app.t("moderation.archive")))
             }
             if (canManage(channel, app.config.userId, app.config.isAdmin) &&
                 !archived && !channel.flag("is_dm")) {
-                add(SettingsEntry.Destination("rename", "名前と説明を編集"))
+                add(SettingsEntry.Destination("rename", app.t("android.channel.editNameDescription")))
             }
             if (!channel.flag("is_dm") && !archived) {
-                if (member) add(SettingsEntry.Destination("leave", "退出"))
-                else if (!channel.flag("is_private")) add(SettingsEntry.Destination("join", "参加"))
+                if (member) add(SettingsEntry.Destination("leave", app.t("members.leave")))
+                else if (!channel.flag("is_private")) add(SettingsEntry.Destination("join", app.t("members.join")))
             }
         }
-        val groups = mutableListOf(SettingsGroup("チャンネル", entries))
+        val groups = mutableListOf(SettingsGroup(app.t("channels.title"), entries))
         // 参加中だけ設定できる。値は channel_notification_settings の Shape の行から渡され、
         // 書き込み後も同じ行の更新で選択状態が変わる（設定ごとの REST 取得は増やさない）。
         // 行が届く前は現在値が分からないので、誤って「メンション」が選択済みに見えないよう
@@ -1425,9 +1428,9 @@ internal class ConnectedScreenState(
         if (member && !archived) {
             val notificationEntries = notificationLevel?.let { level ->
                 listOf(
-                    SettingsEntry.Choice("notification:all", "すべての投稿", level == "all", "通常のチャンネル投稿も届きます"),
-                    SettingsEntry.Choice("notification:mentions", "メンション", level == "mentions", "自分への返信やリアクションも届きます"),
-                    SettingsEntry.Choice("notification:mute", "メンション以外を通知しない", level == "mute", "自分への明示的なメンションだけ届きます"),
+                    SettingsEntry.Choice("notification:all", app.t("android.channel.notifyAllPosts"), level == "all", app.t("android.channel.notifyAllPostsDetail")),
+                    SettingsEntry.Choice("notification:mentions", app.t("notifications.filterMentions"), level == "mentions", app.t("android.channel.notifyMentionsDetail")),
+                    SettingsEntry.Choice("notification:mute", app.t("android.channel.notifyMentionsOnly"), level == "mute", app.t("android.channel.notifyMentionsOnlyDetail")),
                 )
             } ?: listOf(
                 SettingsEntry.Information(
@@ -1435,7 +1438,7 @@ internal class ConnectedScreenState(
                     app.t("notifications.levelLoading")
                 )
             )
-            groups += SettingsGroup("通知", notificationEntries)
+            groups += SettingsGroup(app.t("notifications.title"), notificationEntries)
         }
         return groups
     }
@@ -1447,25 +1450,30 @@ internal class ConnectedScreenState(
             if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
             add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
         }),
-        SettingsGroup("外観", listOf(SettingsEntry.Destination("theme", "テーマ", env.theme),
-            SettingsEntry.Destination("language", "言語", env.locale))),
-        SettingsGroup("操作", listOf(SettingsEntry.Toggle("swipe", "スワイプで返信", env.swipeReply),
-            SettingsEntry.Toggle("haptics", "触覚フィードバック", env.operationHaptics))),
-        SettingsGroup("Zoo", listOf(SettingsEntry.Destination("search-engine", "検索エンジン", app.searchEngine),
-            SettingsEntry.Destination("notifications", "通知"),
+        SettingsGroup(app.t("settings.appearance"), listOf(SettingsEntry.Destination("theme", app.t("theme.title"),
+            themeChoices().firstOrNull { it.first == env.theme }?.second ?: env.theme),
+            SettingsEntry.Destination("language", app.t("language.title"),
+                if (platform.savedLocale == null) app.t("language.system") else appLanguageNames[env.locale] ?: env.locale))),
+        SettingsGroup(app.t("settings.interaction"), listOf(SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
+            SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
+        SettingsGroup("Zoo", listOf(SettingsEntry.Destination("search-engine", app.t("search.engine"), app.searchEngine),
+            SettingsEntry.Destination("notifications", app.t("notifications.title")),
             SettingsEntry.Destination("navigation-cache", app.t("androidNavigationCache.title"), cacheLimitLabel(platform.navigationCacheLimit)),
             SettingsEntry.Destination("attachment-cache", app.t("androidAttachmentCache.title"),
                 attachmentCacheSizeLabel(platform.attachmentCacheSizeMiB)),
-            SettingsEntry.Destination("app-update", "アプリの更新"),
-            SettingsEntry.Destination("encryption", "エンドツーエンド暗号化"),
-            SettingsEntry.Destination("logout", "ログアウト"))),
-        SettingsGroup("通話", buildList {
+            SettingsEntry.Destination("app-update", app.t("androidUpdate.title")),
+            SettingsEntry.Destination("encryption", app.t("e2ee.title")),
+            SettingsEntry.Destination("logout", app.t("auth.logout")))),
+        SettingsGroup(app.t("call.settingsTab"), buildList {
             add(SettingsEntry.Destination("sip", app.t("sip.title")))
             if (fullScreenAllowed != null) {
-                add(SettingsEntry.Destination("incoming-screen", app.t("androidPhone.incomingScreenSettings"), if (fullScreenAllowed) "許可" else "許可が必要"))
+                add(SettingsEntry.Destination("incoming-screen", app.t("androidPhone.incomingScreenSettings"), if (fullScreenAllowed) app.t("android.settings.allowed") else app.t("android.settings.permissionNeeded")))
             }
         }),
     )
+
+    /** テーマの値と表示名。設定トップの現在値とテーマの選択画面で同じ表記にする。 */
+    private fun themeChoices() = listOf("system" to app.t("android.settings.themeSystem"), "light" to app.t("theme.light"), "dark" to app.t("theme.dark"))
 
     private fun cacheLimitLabel(limit: Int) = if (limit == 0) app.t("androidNavigationCache.off")
         else app.t("androidNavigationCache.entries", "count" to limit.toString())
@@ -1479,15 +1487,19 @@ internal class ConnectedScreenState(
 
     fun settingsDetail(env: Environment, notificationOptions: List<SettingsEntry>): AndroidScreen {
         val (title, entries) = when (overlay) {
-            "theme" -> "テーマ" to listOf("system" to "端末に従う", "light" to "ライト", "dark" to "ダーク")
-                .map { SettingsEntry.Destination("theme:${it.first}", it.second, if (env.theme == it.first) "選択中" else null) }
-            "language" -> "言語" to listOf("ja" to "日本語", "en" to "English", "ko-KR" to "한국어", "ko-KP" to "조선말",
-                "zh-Hans" to "简体中文", "zh-Hant" to "繁體中文", "yue" to "粵語").map {
-                SettingsEntry.Destination("locale:${it.first}", it.second, if (env.locale == it.first) "選択中" else null)
+            "theme" -> app.t("theme.title") to themeChoices()
+                .map { SettingsEntry.Destination("theme:${it.first}", it.second, if (env.theme == it.first) app.t("dms.selected") else null) }
+            // 先頭の「端末の言語に従う」は、言語を選んでいないときに選択中にし、端末の言語から決めた言語を添える。
+            // 言語を選んだら、その言語だけを選択中にする（自動で決めた言語と、選んだ言語を区別する）。
+            "language" -> app.t("language.title") to buildList<SettingsEntry> {
+                val saved = platform.savedLocale
+                add(SettingsEntry.Choice("locale:system", app.t("language.system"), saved == null,
+                    appLanguageNames[platform.deviceLocale()]))
+                appLanguageNames.forEach { (locale, name) -> add(SettingsEntry.Choice("locale:$locale", name, saved == locale)) }
             }
             "navigation-cache" -> app.t("androidNavigationCache.title") to buildList<SettingsEntry> {
-                add(SettingsEntry.Information("navigation-cache-info", app.t("androidNavigationCache.description") + " 件数を減らすと、古い画面に戻った際に再読み込みします。"))
-                add(SettingsEntry.Destination("clear-navigation-cache", "画面キャッシュを消去", "ホームと過去に開いた画面の保存内容"))
+                add(SettingsEntry.Information("navigation-cache-info", app.t("androidNavigationCache.description") + " " + app.t("android.navigationCache.reloadHint")))
+                add(SettingsEntry.Destination("clear-navigation-cache", app.t("android.navigationCache.clear"), app.t("android.navigationCache.clearDetail")))
                 navigationCacheLimits.forEach { limit ->
                     add(SettingsEntry.Choice("navigation-cache:$limit", cacheLimitLabel(limit),
                         platform.navigationCacheLimit == limit))
@@ -1500,10 +1512,10 @@ internal class ConnectedScreenState(
                         platform.attachmentCacheSizeMiB == sizeMiB))
                 }
             }
-            "search-engine" -> "検索エンジン" to searchEngines.map {
-                SettingsEntry.Destination("engine:${it.key}", it.value, if (app.searchEngine == it.key) "選択中" else null)
+            "search-engine" -> app.t("search.engine") to searchEngines.map {
+                SettingsEntry.Destination("engine:${it.key}", it.value, if (app.searchEngine == it.key) app.t("dms.selected") else null)
             }
-            else -> "通知" to notificationOptions
+            else -> app.t("notifications.title") to notificationOptions
         }
         val groupTitle = if (overlay in setOf("navigation-cache", "attachment-cache")) "" else title
         return AndroidScreen.SettingsDetail(title, listOf(SettingsGroup(groupTitle, entries)))
@@ -1537,16 +1549,16 @@ internal class ConnectedScreenState(
                 if (action.path.startsWith("post:")) openPost(action.path.removePrefix("post:"))
                 else platform.navigate(action.path)
             }
-            is AndroidUiAction.RespondFollow -> if (followResponses[action.activity] in listOf(null, "再試行できます")) request {
-                if (followResponses[action.activity] !in listOf(null, "再試行できます")) return@request
-                followResponses[action.activity] = "処理中"
+            is AndroidUiAction.RespondFollow -> if (followResponses[action.activity].canRespond) request {
+                if (!followResponses[action.activity].canRespond) return@request
+                followResponses[action.activity] = FollowResponse.Sending
                 try {
                     app.api.request("/api/activitypub/follows/respond", "POST",
                         obj("actor" to action.actor, "activity_id" to action.activity, "accept" to action.accept))
-                    followResponses[action.activity] = if (action.accept) "承認済み" else "拒否済み"
+                    followResponses[action.activity] = if (action.accept) FollowResponse.Accepted else FollowResponse.Rejected
                     app.activityPubNotifications.refresh()
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { followResponses[action.activity] = "再試行できます" }
+                catch (_: Exception) { followResponses[action.activity] = FollowResponse.Retry }
             }
             is AndroidUiAction.SelectInput -> when (screen) {
                 is AndroidScreen.EditEntry -> editSelection = action.range
@@ -1747,7 +1759,7 @@ internal class ConnectedScreenState(
                 action.id.startsWith("theme:") || action.id.startsWith("locale:") -> platform.action(action.id)
                 action.id == "clear-navigation-cache" -> {
                     app.clearNavigationCache()
-                    app.toast = "画面キャッシュを消去しました"
+                    app.toast = app.t("android.navigationCache.cleared")
                 }
                 action.id.startsWith("navigation-cache:") ->
                     action.id.substringAfter(':').toIntOrNull()?.takeIf { it in navigationCacheLimits }?.let { limit ->
@@ -1812,7 +1824,7 @@ internal class ConnectedScreenState(
                     } else app.createChannel(kotlinx.serialization.json.JsonObject(payload + ("encrypted" to JsonPrimitive(channelEncrypted))))
                     overlay = null
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { channelSaveError = "保存できませんでした。接続を確認して、もう一度保存してください。" }
+                catch (_: Exception) { channelSaveError = app.t("android.channelEditor.saveFailed") }
                 finally { saving = false }
             }
             AndroidUiAction.Browse -> { query = ""; overlay = "browse" }
@@ -1903,10 +1915,10 @@ internal class ConnectedScreenState(
         val selection = draft.text.substring(start, end)
         val inserted = when {
             selection.isEmpty() -> value
-            value == "**太字**" -> "**$selection**"
-            value == "*斜体*" -> "*$selection*"
-            value == "`コード`" -> "`$selection`"
-            value == "\n> 引用" -> "\n" + selection.lineSequence().joinToString("\n") { "> $it" }
+            value.length > 4 && value.startsWith("**") && value.endsWith("**") -> "**$selection**"
+            value.length > 2 && value.startsWith("*") && value.endsWith("*") -> "*$selection*"
+            value.length > 2 && value.startsWith("`") && value.endsWith("`") -> "`$selection`"
+            value.startsWith("\n> ") -> "\n" + selection.lineSequence().joinToString("\n") { "> $it" }
             else -> value
         }
         val text = draft.text.replaceRange(start, end, inserted)
@@ -2047,7 +2059,7 @@ internal class ConnectedScreenState(
                     recoverDraft = {
                         // 入力欄に本文か添付があるときは戻さない（別の投稿用の添付が、戻した本文に付かないように）。
                         if (draft(key).text.isNotEmpty() || !channelFiles[key]?.items.isNullOrEmpty()) {
-                            app.toast = "編集中の下書きを先に送信してください"
+                            app.toast = app.t("android.composer.sendDraftFirst")
                         } else {
                             outgoing.removeAll { it.entry.id == id }
                             recoverPendingSend(id, key, text, persisted = true, recovered)
@@ -2253,7 +2265,7 @@ internal class ConnectedScreenState(
                 else outgoing[index] = pending.copy(onConfirmed = { files?.release(sent) }, entry = entry.copy(delivery = EntryDelivery.Failed,
                     recoverDraft = {
                         val current = if (homePost) postDraft else draft(key).text
-                        if (current.isNotEmpty() || (homePost && quoteDraft != null) || !files?.items.isNullOrEmpty()) app.toast = "編集中の下書きを先に送信してください"
+                        if (current.isNotEmpty() || (homePost && quoteDraft != null) || !files?.items.isNullOrEmpty()) app.toast = app.t("android.composer.sendDraftFirst")
                         else {
                             if (homePost) {
                                 quoteDraft = quoted

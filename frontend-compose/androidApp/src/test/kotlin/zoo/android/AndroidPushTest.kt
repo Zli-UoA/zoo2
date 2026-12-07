@@ -22,6 +22,8 @@ import zoo.android.phone.DmCallPushAnswer
 import zoo.android.phone.IncomingCallActivity
 import zoo.android.phone.incomingCallerInitials
 import zoo.android.phone.phoneDictionaryLocale
+import zoo.android.phone.phoneLabel
+import zoo.android.phone.phoneTranslation
 import zoo.obj
 
 @RunWith(RobolectricTestRunner::class)
@@ -247,7 +249,32 @@ class AndroidPushTest {
         store.setPhoneLocale(binding, "ja")
         store.setPhoneLocale("stale-binding", "en")
         assertEquals("ja", PushBinding(context).phoneLocale())
-        assertEquals("ja", phoneDictionaryLocale(context))
+    }
+
+    /** 着信の言語は、接続時に保存した言語ではなく、着信の時点のアプリの言語（未選択なら端末の言語）で決める。 */
+    @Test fun phoneLabelsFollowTheCurrentLanguageNotTheBindingsSavedOne() {
+        val store = PushBinding(context)
+        val binding = store.bind("https://zoo.example", user)
+        store.setPhoneLocale(binding, "ja")
+        val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putString("locale", "en").commit()
+        assertEquals("en", phoneDictionaryLocale(context))
+        prefs.edit().remove("locale").commit()
+        assertEquals(zoo.android.appLocale(context), phoneDictionaryLocale(context))
+    }
+
+    /** ロック画面の着信（IncomingCallActivity）に渡す翻訳。表示言語が英語なら、チャンネルの招待文も英語になる。 */
+    @Test fun incomingCallTranslationUsesTheSavedLocaleWithArguments() {
+        val store = PushBinding(context)
+        store.setPhoneLocale(store.bind("https://zoo.example", user), "en")
+        // 着信の言語はアプリの表示言語で決まるので、端末の既定の言語に頼らずアプリの設定を英語にする。
+        context.getSharedPreferences("preferences", Context.MODE_PRIVATE).edit().putString("locale", "en").commit()
+        val translate = phoneTranslation(context)
+        assertEquals("Alice is inviting you to a call", translate("call.incomingChannel", arrayOf("name" to "Alice")))
+        assertEquals(phoneLabel(context, "sip.answer", "応答"), translate("sip.answer", emptyArray()))
+        assertEquals("Answer", translate("sip.answer", emptyArray()))
+        // 辞書にないキーはキーのまま返し、androidLabel の既定の文言に任せる。
+        assertEquals("missing.key", translate("missing.key", emptyArray()))
     }
 
     @Test fun initialsPreserveWholeEmoji() {
