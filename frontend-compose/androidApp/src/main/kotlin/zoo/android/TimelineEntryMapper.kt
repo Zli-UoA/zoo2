@@ -10,6 +10,8 @@ internal class TimelineEntryMapper(
     private val dayLabel: (String) -> String,
     private val workspaceEmojiIndex: Map<String, String> = emptyMap(),
     private val instanceColors: Map<String, Int?> = emptyMap(),
+    /** 名前のない添付・メディアの表示名（表示言語の「画像」「動画」。`translatedTimelineMediaName`）。 */
+    private val mediaName: (TimelineMediaKind) -> String,
 ) {
     fun entry(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
@@ -73,10 +75,12 @@ internal class TimelineEntryMapper(
                 reactionImage, canToggle = timelineReactionCanToggle(value, selected = rows.any { it.text("user_id") == userId }, canReact = true, post = false))
         }
         val fileRows = (attachments + metadata.array("attachments").rows()).distinctBy { it.text("id") }
-        val attachmentMedia = if (allowPreview && !data.present("ciphertext")) fileRows.mapNotNull(::timelineAttachmentMedia)
+        val attachmentMedia = if (allowPreview && !data.present("ciphertext")) fileRows.mapNotNull { timelineAttachmentMedia(it, mediaName) }
         else emptyList()
         val previewIds = attachmentMedia.mapNotNull { it.attachmentId }.toSet()
         val files = fileRows.filterNot { it.text("id") in previewIds }.map { it.text("id") to it.text("file_name") }
+        val pdfFiles = fileRows.filter { it.text("content_type").substringBefore(';').trim().equals("application/pdf", true) }
+            .mapTo(mutableSetOf()) { it.text("id") }
         val postMedia = data.array("media").rows().mapNotNull(::postMedia)
         // A channel-linked post exposes its attachments through both representations.
         val media = if (isPost && fileRows.isNotEmpty()) {
@@ -131,7 +135,7 @@ internal class TimelineEntryMapper(
             reposted = metadata.flag("reposted"),
             repostCount = metadata.text("reposts").toLongOrNull()?.takeIf { it > 0 },
             reactionCount = metadata.text("likes").toLongOrNull()?.takeIf { it > 0 },
-            reactions = badges, attachments = files, link = url,
+            reactions = badges, attachments = files, pdfAttachments = pdfFiles, link = url,
             attachmentTypes = fileRows.associate { it.text("id") to it.text("content_type") },
             attachmentSizes = fileRows.associate { it.text("id") to it.text("file_size") },
             forwardedIds = if (!isPost && allowPreview && !data.present("ciphertext") && !data.present("deleted_at"))
@@ -164,5 +168,5 @@ internal class TimelineEntryMapper(
     ): Map<String, TimelineMedia> =
         timelineBodyEmojis(base, data, metadata, body, isPost, workspaceEmojiIndex, displayedBlocks)
 
-    private fun postMedia(row: Row): TimelineMedia? = timelinePostMedia(base, row)
+    private fun postMedia(row: Row): TimelineMedia? = timelinePostMedia(base, row, mediaName)
 }

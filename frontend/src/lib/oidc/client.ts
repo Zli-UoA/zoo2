@@ -84,6 +84,7 @@ export interface OidcTokens {
   refreshSessionId?: string;
   idToken: string | null;
   viewer?: { apiBaseUrl: string; id: string };
+  offlineViewerRecord?: string;
   /** epoch ミリ秒。 */
   expiresAt: number;
 }
@@ -261,6 +262,18 @@ export class OidcClient {
   saveViewer(apiBaseUrl: string, id: string): void {
     if (!this.tokens) return;
     this.tokens.viewer = { apiBaseUrl, id };
+    writeStoredSession(this.environment.storage, this.sessionBinding, this.tokens);
+  }
+
+  get offlineViewerRecord(): string | undefined {
+    return typeof this.tokens?.offlineViewerRecord === "string"
+      ? this.tokens.offlineViewerRecord
+      : undefined;
+  }
+
+  saveOfflineViewerRecord(record: string): void {
+    if (!this.tokens) return;
+    this.tokens.offlineViewerRecord = record;
     writeStoredSession(this.environment.storage, this.sessionBinding, this.tokens);
   }
 
@@ -645,7 +658,7 @@ export class OidcClient {
         return tokens.accessToken;
       }
       if (this.generation === generation && this.tokens === tokens) {
-        this.resetSession();
+        this.resetSession("expired");
         this.requestReauthorization();
       }
 
@@ -660,7 +673,7 @@ export class OidcClient {
       return refreshed.expiresAt > this.environment.now() ? refreshed.accessToken : null;
     } catch {
       if (this.generation === generation && this.tokens === tokens) {
-        this.resetSession();
+        this.resetSession("expired");
         this.requestReauthorization();
       }
 
@@ -668,7 +681,7 @@ export class OidcClient {
     }
   }
 
-  resetSession(): void {
+  resetSession(reason: "reset" | "expired" = "reset"): void {
     const refreshSessionId = this.tokens?.refreshSessionId;
     if (refreshSessionId && this.environment.authWorker) {
       // ローカル状態の破棄は同期で行い、保存先の資格情報も終了する。
@@ -687,7 +700,7 @@ export class OidcClient {
     this.callbackRequest = null;
 
     this.reauthorizeRequested = false;
-    notifyAuthSessionEnded("reset");
+    notifyAuthSessionEnded(reason);
   }
 
   /**
@@ -755,6 +768,8 @@ export class OidcClient {
     // a new session and does not inherit this account's cache association.
     const viewer = this.tokens?.viewer;
     if (viewer) tokens.viewer = viewer;
+    const offlineViewerRecord = this.offlineViewerRecord;
+    if (offlineViewerRecord) tokens.offlineViewerRecord = offlineViewerRecord;
     this.tokens = tokens;
     writeStoredSession(this.environment.storage, this.sessionBinding, tokens);
     return tokens;

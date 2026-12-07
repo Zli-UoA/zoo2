@@ -9,6 +9,13 @@ import {
 } from "./auth";
 import { resolveConfig } from "./config";
 import { createCurrentUserStore, resolveCurrentUser, type CurrentUserState } from "./currentUser";
+import {
+  beginOfflineViewerLogin,
+  forgetOfflineViewer,
+  offlineViewerKey,
+  readOfflineViewer,
+  rememberOfflineViewer,
+} from "./offline/identity";
 import { OidcClient } from "./oidc/client";
 import { writeStoredSession } from "./oidc/stored-session";
 
@@ -23,6 +30,7 @@ const OIDC_CONFIG = resolveConfig({
   VITE_SHAPE_MODE: "proxy",
   VITE_OIDC_ISSUER: "https://id.example",
   VITE_OIDC_CLIENT_ID: "zoo",
+  VITE_TELEMETRY_ENABLED: "false",
 });
 
 const DIRECT_DEV_CONFIG = resolveConfig({
@@ -51,6 +59,7 @@ function userResponse(id: string, isAdmin = false): Record<string, unknown> {
 afterEach(() => {
   resetTokenProvider();
   setUnauthorizedHandler(null);
+  vi.unstubAllGlobals();
 });
 
 describe("resolveCurrentUser", () => {
@@ -483,7 +492,10 @@ it("does not overwrite a new session when the old user refresh finishes last", a
   expect(store.getState()).toMatchObject({ currentUserId: "new-user", isAdmin: false });
 });
 
-function restoredSession() {
+function restoredSession(
+  hasSession = true,
+  options: { now?: () => number; offlineViewerRecord?: string; unverified?: boolean } = {},
+) {
   const values = new Map<string, string>();
   const storage = {
     getItem: (key: string) => values.get(key) ?? null,
@@ -499,7 +511,7 @@ function restoredSession() {
     href: "https://app.example/channels",
     assign: vi.fn(),
     replaceUrl: vi.fn(),
-    now: Date.now,
+    now: options.now ?? Date.now,
     storage,
     fetch: vi.fn(),
   };
@@ -510,15 +522,217 @@ function restoredSession() {
     scope: OIDC_CONFIG.oidc!.scope,
     resource: null,
   };
-  writeStoredSession(storage, JSON.stringify(binding), {
-    accessToken: "saved-access",
-    refreshToken: null,
-    idToken: null,
-    expiresAt: Date.now() + 60_000,
-    viewer: { apiBaseUrl: OIDC_CONFIG.apiBaseUrl, id: "cached-user" },
-  });
+  if (hasSession) {
+    writeStoredSession(storage, JSON.stringify(binding), {
+      accessToken: "saved-access",
+      refreshToken: null,
+      idToken: null,
+      expiresAt: Date.now() + 60_000,
+      viewer: options.unverified
+        ? undefined
+        : { apiBaseUrl: OIDC_CONFIG.apiBaseUrl, id: "cached-user" },
+      offlineViewerRecord: options.offlineViewerRecord,
+    });
+  }
   return new OidcClient({ ...binding, resource: undefined, environment });
 }
+
+function offlineBrowser() {
+  const network = {
+    onLine: true,
+    locks: { request: async <T>(_key: string, update: () => T) => update() },
+  };
+  const entries = new Map<string, string>();
+  const localStorage = {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+  };
+  const browser = Object.assign(new EventTarget(), { localStorage });
+  vi.stubGlobal("navigator", network);
+  vi.stubGlobal("window", browser);
+  return { browser, network };
+}
+
+it("reopens the verified account's cache offline without a session or any API requests", async () => {
+  const { browser, network } = offlineBrowser();
+  const retryOfflineLogin = vi.fn();
+  setTokenProvider(() => "token");
+  const fetchMock = vi.fn<FetchLike>(async () => jsonResponse(userResponse("cached-user", true)));
+  const verified = createCurrentUserStore(OIDC_CONFIG, {
+    session: restoredSession(),
+    fetch: fetchMock,
+  });
+  await verified.ensureLoaded();
+  expect(readOfflineViewer(OIDC_CONFIG)).toBe("cached-user");
+
+  const online = createCurrentUserStore(OIDC_CONFIG, {
+    session: restoredSession(false),
+    allowOfflineViewer: true,
+  });
+  expect(online.getState().currentUserId).toBeNull();
+
+  network.onLine = false;
+  const reopened = createCurrentUserStore(OIDC_CONFIG, {
+    session: restoredSession(false),
+    allowOfflineViewer: true,
+    retryOfflineLogin,
+    fetch: fetchMock,
+  });
+  await reopened.ensureLoaded();
+  await reopened.refresh();
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(reopened.getState()).toMatchObject({
+    currentUserId: "cached-user",
+    isRestored: true,
+    isAdmin: false,
+  });
+  await expect(reopened.waitForStartupVerification({ write: true })).rejects.toHaveProperty(
+    "name",
+    "SessionVerificationError",
+  );
+  const waitingRead = reopened.waitForStartupVerification();
+  network.onLine = true;
+  await reopened.ensureLoaded();
+  expect(fetchMock).toHaveBeenCalledOnce();
+
+  const loginRecord = await beginOfflineViewerLogin(OIDC_CONFIG);
+  await rememberOfflineViewer(OIDC_CONFIG, "another-user", loginRecord!, () => true);
+  browser.dispatchEvent(
+    Object.assign(new Event("storage"), { key: offlineViewerKey(OIDC_CONFIG) }),
+  );
+  expect(reopened.getState().currentUserId).toBeNull();
+  reopened.retryVerification();
+  expect(retryOfflineLogin).toHaveBeenCalledOnce();
+  await expect(waitingRead).rejects.toHaveProperty("name", "AbortError");
+});
+
+it("keeps a restored viewer read-only after the tab's access token expires", async () => {
+  const { network } = offlineBrowser();
+  const loginRecord = await beginOfflineViewerLogin(OIDC_CONFIG);
+  await rememberOfflineViewer(OIDC_CONFIG, "cached-user", loginRecord!, () => true);
+  network.onLine = false;
+  let now = Date.now();
+  const session = restoredSession(true, { now: () => now, offlineViewerRecord: loginRecord });
+  const store = createCurrentUserStore(OIDC_CONFIG, { session, allowOfflineViewer: true });
+  now += 120_000;
+  network.onLine = true;
+  expect(await session.getAccessToken()).toBeNull();
+  expect(session.hasSession).toBe(false);
+  expect(store.getState()).toMatchObject({ currentUserId: "cached-user", isRestored: true });
+  expect(readOfflineViewer(OIDC_CONFIG)).toBe("cached-user");
+  await expect(store.waitForStartupVerification({ write: true })).rejects.toHaveProperty(
+    "name",
+    "SessionVerificationError",
+  );
+});
+
+it("closes a legacy tab's cached view at expiry when the durable viewer belongs to another account", async () => {
+  const { network } = offlineBrowser();
+  const loginRecord = await beginOfflineViewerLogin(OIDC_CONFIG);
+  await rememberOfflineViewer(OIDC_CONFIG, "another-user", loginRecord!, () => true);
+  network.onLine = false;
+  let now = Date.now();
+  const session = restoredSession(true, { now: () => now });
+  const store = createCurrentUserStore(OIDC_CONFIG, { session, allowOfflineViewer: true });
+  expect(store.getState().currentUserId).toBe("cached-user");
+
+  now += 120_000;
+  network.onLine = true;
+  expect(await session.getAccessToken()).toBeNull();
+  expect(store.getState().currentUserId).toBeNull();
+  expect(readOfflineViewer(OIDC_CONFIG)).toBe("another-user");
+});
+
+it("keeps the durable viewer after expiry once startup verification has finished", async () => {
+  const { network } = offlineBrowser();
+  setTokenProvider(() => "token");
+  let now = Date.now();
+  const session = restoredSession(true, { now: () => now });
+  const fetchMock = vi.fn<FetchLike>(async () => jsonResponse(userResponse("cached-user")));
+  const store = createCurrentUserStore(OIDC_CONFIG, { session, fetch: fetchMock });
+  await store.ensureLoaded();
+  expect(store.getState().isRestored).toBeUndefined();
+  expect(store.waitForStartupVerification()).toBeUndefined();
+
+  now += 120_000;
+  expect(await session.getAccessToken()).toBeNull();
+  expect(store.getState().currentUserId).toBeNull();
+  network.onLine = false;
+  const reopened = createCurrentUserStore(OIDC_CONFIG, {
+    session: restoredSession(false),
+    allowOfflineViewer: true,
+  });
+  expect(reopened.getState().currentUserId).toBe("cached-user");
+});
+
+it("publishes the viewer after reloading an unverified callback session", async () => {
+  offlineBrowser();
+  setTokenProvider(() => "token");
+  const loginRecord = await beginOfflineViewerLogin(OIDC_CONFIG);
+  const session = restoredSession(true, { offlineViewerRecord: loginRecord, unverified: true });
+  const fetchMock = vi.fn<FetchLike>(async () => jsonResponse(userResponse("cached-user")));
+  const store = createCurrentUserStore(OIDC_CONFIG, { session, fetch: fetchMock });
+  await store.ensureLoaded();
+  expect(readOfflineViewer(OIDC_CONFIG)).toBe("cached-user");
+});
+
+it("clears the offline account on logout and does not reuse it for another API", async () => {
+  const { network } = offlineBrowser();
+  setTokenProvider(() => "token");
+  const session = restoredSession();
+  const fetchMock = vi.fn<FetchLike>(async () => jsonResponse(userResponse("cached-user")));
+  const verified = createCurrentUserStore(OIDC_CONFIG, { session, fetch: fetchMock });
+  await verified.ensureLoaded();
+  expect(readOfflineViewer(OIDC_CONFIG)).toBe("cached-user");
+  network.onLine = false;
+  const otherConfig = { ...OIDC_CONFIG, apiBaseUrl: "https://another-api.example" };
+  const other = createCurrentUserStore(otherConfig, {
+    session: restoredSession(false),
+    allowOfflineViewer: true,
+  });
+  expect(other.getState().currentUserId).toBeNull();
+  notifyAuthSessionEnded("logout");
+  expect(verified.getState().currentUserId).toBeNull();
+  await vi.waitFor(() => expect(readOfflineViewer(OIDC_CONFIG)).toBeNull());
+});
+
+it.each(["logout", "switch"] as const)(
+  "does not restore the previous account after a cross-tab %s",
+  async (action) => {
+    offlineBrowser();
+    setTokenProvider(() => "token");
+    let complete!: (response: Response) => void;
+    const fetchMock = vi.fn<FetchLike>(
+      () =>
+        new Promise((resolve) => {
+          complete = resolve;
+        }),
+    );
+    const previousTab = createCurrentUserStore(OIDC_CONFIG, {
+      session: restoredSession(),
+      fetch: fetchMock,
+    });
+    const pending = previousTab.ensureLoaded();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    if (action === "logout") {
+      await forgetOfflineViewer(OIDC_CONFIG, "cached-user");
+    } else {
+      const loginRecord = await beginOfflineViewerLogin(OIDC_CONFIG);
+      await rememberOfflineViewer(OIDC_CONFIG, "another-user", loginRecord!, () => true);
+    }
+    complete(jsonResponse(userResponse("cached-user")));
+    await pending;
+    expect(readOfflineViewer(OIDC_CONFIG)).toBe(action === "logout" ? null : "another-user");
+  },
+);
+
+it("migrates an existing configuration-bound viewer while offline", async () => {
+  const { network } = offlineBrowser();
+  network.onLine = false;
+  createCurrentUserStore(OIDC_CONFIG, { session: restoredSession() });
+  await vi.waitFor(() => expect(readOfflineViewer(OIDC_CONFIG)).toBe("cached-user"));
+});
 
 it("serves the same session's cache through a failure and releases reads only after verification", async () => {
   const session = restoredSession();

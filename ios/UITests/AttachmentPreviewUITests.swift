@@ -98,7 +98,8 @@ final class AttachmentPreviewUITests: XCTestCase {
             let authorFrame = author.frame
             XCTAssertEqual(authorFrame.minX, app.frame.minX + 58, accuracy: 1, "画像の幅で投稿者情報の位置を変えません")
             XCTAssertEqual(reveal.frame.minX, authorFrame.minX, accuracy: 1)
-            XCTAssertEqual(reveal.frame.width / reveal.frame.height, ratio, accuracy: 0.01)
+            // 非表示時の高さは max(80, 幅/比率)。横長で幅/比率が80pt未満なら最低高80ptになる。
+            XCTAssertEqual(reveal.frame.height, max(80, reveal.frame.width / ratio), accuracy: 1)
             if ratio > 1 { XCTAssertEqual(reveal.frame.maxX, app.frame.maxX, accuracy: 1) }
             else { XCTAssertEqual(reveal.frame.height, 240, accuracy: 1) }
             XCTAssertFalse(app.buttons["画像を拡大：\(name)"].exists)
@@ -108,14 +109,24 @@ final class AttachmentPreviewUITests: XCTestCase {
             hiddenScreenshot.lifetime = .keepAlways
             add(hiddenScreenshot)
             reveal.tap()
+            // 表示後に取得する仕様のため、画像の出現を待つ。「画像を隠す」の分だけ上端は下がる。
             let image = app.buttons["画像を拡大：\(name)"]
-            XCTAssertTrue(image.exists, "読み込み済み画像へ待ち時間なく切り替えます")
+            XCTAssertTrue(image.waitForExistence(timeout: 10))
+            let hide = app.buttons["センシティブな画像を隠す"]
+            XCTAssertTrue(hide.exists, "表示後は「画像を隠す」を出します")
+            XCTAssertEqual(image.frame.width / image.frame.height, ratio, accuracy: 0.01)
             XCTAssertEqual(image.frame.minX, hiddenFrame.minX, accuracy: 1)
-            XCTAssertEqual(image.frame.minY, hiddenFrame.minY, accuracy: 1)
             XCTAssertEqual(image.frame.width, hiddenFrame.width, accuracy: 1)
-            XCTAssertEqual(image.frame.height, hiddenFrame.height, accuracy: 1)
             XCTAssertEqual(author.frame.minX, authorFrame.minX, accuracy: 1)
-            XCTAssertEqual(author.frame.minY, authorFrame.minY, accuracy: 1)
+            hide.tap()
+            XCTAssertTrue(reveal.waitForExistence(timeout: 5), "「画像を隠す」で元の状態へ戻ります")
+            XCTAssertEqual(reveal.frame.minX, hiddenFrame.minX, accuracy: 1)
+            XCTAssertEqual(reveal.frame.minY, hiddenFrame.minY, accuracy: 1)
+            XCTAssertEqual(reveal.frame.width, hiddenFrame.width, accuracy: 1)
+            XCTAssertEqual(reveal.frame.height, hiddenFrame.height, accuracy: 1)
+            XCTAssertFalse(image.exists)
+            reveal.tap()
+            XCTAssertTrue(image.waitForExistence(timeout: 10))
             image.tap()
             XCTAssertTrue(app.images["attachment-preview-image"].waitForExistence(timeout: 5))
             app.terminate()

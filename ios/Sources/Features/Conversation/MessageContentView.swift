@@ -128,10 +128,12 @@ struct MessageContentView: View {
             openURL(url)
             return .handled
         })
-        .task(id: isVisible && scenePhase == .active ? message.content : nil) {
-            guard isVisible, scenePhase == .active else { return }
+        .task(id: message.content) {
+            guard message.content.contains(":kitchen_") else { return }
             await workspace.loadKitchenEmojis(renderState.links(content: message.content).emojiCodes)
         }
+        // 同じ本文でも、ワークスペースを復元したら新しいストアで絵文字の解決と画像の監視を始める。
+        .id(ObjectIdentifier(workspace))
     }
 
     @ViewBuilder private var plainBody: some View {

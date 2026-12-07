@@ -83,36 +83,56 @@ struct RemoteImageTests {
         func advance(_ seconds: TimeInterval) { value.addTimeInterval(seconds); uptime += seconds }
     }
 
-    @Test("合成候補は読み込み中に素材を表示せず、取得に失敗したときだけペアを表示する")
-    func kitchenChoiceImage() async throws {
+    @Test("履歴から開いた本文で保存済みの合成画像を読み直す")
+    func restoredKitchenBody() async throws {
+        let code = ReactionEmoji.kitchenShortcode("kitchen:1f431_1f600")
+        let client = PreviewChatClient()
         let folder = try folder()
         defer { withExtendedLifetime(folder) {} }
+        let disk = RemoteImageDiskCache(directory: folder.url)
         let harness = try ChatHarness()
         defer { harness.close() }
-        let clock = Clock()
-        let store = RemoteImageStore(namespace: "候補画像", disk: RemoteImageDiskCache(directory: folder.url),
-                                     session: harness.api.transport.session, uptime: { clock.uptime })
-        defer { store.close() }
-        let bytes = try #require(PreviewImage.data(for: "/stamp.png"))
-        let choice = ReactionEmoji.KitchenChoice(id: "kitchen:1f431_1f600", emoji: "🐱😀", name: "🐱 + 😀",
-                                                 imageURL: url, searchText: "grinning")
-        let cell = KitchenChoiceButton(choice: choice, select: {}).environment(\.remoteImages, store)
-        func snapshot(_ view: some View) throws -> Data {
-            try #require(ImageRenderer(content: view.frame(width: 48, height: 48)).uiImage?.pngData())
+        harness.stub { _ in
+            Issue.record("保存済みの合成画像の表示中に通信が発生しました")
+            throw URLError(.notConnectedToInternet)
         }
-        let placeholder = try snapshot(Circle().fill(.quaternary).frame(width: 32, height: 32))
-        #expect(try snapshot(cell) == placeholder)
-        harness.stub { _ in throw URLError(.notConnectedToInternet) }
-        await store.load(url, policy: .stored)
-        let pair = Text(choice.emoji).font(.title2).lineLimit(1).minimumScaleFactor(0.5)
-        #expect(try snapshot(cell) == snapshot(pair))
-
-        clock.advance(30)
-        harness.stub { _ in (200, [:], bytes) }
-        await store.load(url, policy: .stored)
-        let image = try #require(UIImage(data: bytes))
-        let expected = try snapshot(Image(uiImage: image).resizable().scaledToFit().frame(width: 32, height: 32))
-        #expect(try snapshot(cell) == expected)
+        let user = client.currentUser
+        func makeWorkspace() -> WorkspaceStore {
+            WorkspaceStore(client: client, user: user, recentEmojiDefaults: nil, imageDisk: disk, imageSession: harness.api.transport.session)
+        }
+        let url = try #require(URL(string: "https://www.gstatic.com/android/keyboard/emojikitchen/20230301/u1f600/u1f600_u1f431.png"))
+        let bytes = try #require(PreviewImage.data(for: "/stamp.png"))
+        try await disk.store(RemoteImageData(bytes: bytes, checkedAt: .distantPast), for: url, namespace: client.serverURL + "|" + user.id)
+        let message = Message(id: "履歴", user_id: user.id, channel_id: "一般", content: code, created_at: "")
+        let cache = MessageRenderState()
+        let state = cache.mfm(content: code, scope: client.serverURL + "|" + user.id)
+        func body(_ workspace: WorkspaceStore) -> some View {
+            MessageContentView(message: message, workspace: workspace, renderState: cache, isVisible: true)
+                .environment(\.scenePhase, .active)
+        }
+        func waitForImage(in workspace: WorkspaceStore) async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while workspace.images.state(for: url).image == nil || state.cachedKey?.emojis.first?.image == nil {
+                if ContinuousClock.now >= deadline { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(workspace.images.state(for: url).image != nil)
+            #expect(state.cachedKey?.emojis.first?.image != nil)
+            #expect(state.cachedKey?.emojis.first?.label == "🐱 + 😀")
+        }
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let first = makeWorkspace()
+        let host = UIHostingController(rootView: body(first))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        try await waitForImage(in: first)
+        first.shutdown()
+        let reopened = makeWorkspace()
+        defer { reopened.shutdown() }
+        host.rootView = body(reopened)
+        try await waitForImage(in: reopened)
     }
 
     @Test("端末時計を戻しても更新間隔と再試行間隔は延びない")

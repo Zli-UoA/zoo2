@@ -668,6 +668,19 @@ class Session(
         encryptedAttachments: List<JsonObject> = emptyList(),
         messageId: String = platform.uuid(),
         onAccepted: (() -> Unit)? = null,
+        /**
+         * 登録済みスラッシュコマンドの API の要求を始める直前（認証ヘッダーを得たあと）に呼ぶ。以後に応答を失うと、コマンドが
+         * 実行されたかは分からない。ここで投げると要求は送らない（送れなかった失敗として扱う）。
+         */
+        onCommandRequest: (suspend () -> Unit)? = null,
+        /**
+         * コマンドの API が 4xx（404 で通常の投稿へ切り替える場合を除く）を返したときに呼ぶ。サーバーはアプリへの配信を
+         * 1 つのトランザクションの最後に積むので、4xx はコマンドを実行する前に断ったもの（同名コマンドの競合の 409 など）。
+         * [onCommandRequest] を待つ間にチャンネルが暗号化と分かり、要求を始めなかったときも呼ぶ（コマンドは実行されていない）。
+         */
+        onCommandRejected: (suspend () -> Unit)? = null,
+        /** スラッシュコマンドが見つからず（404）、同じ本文を `messageId` の通常の投稿として送り直す直前に呼ぶ。 */
+        onCommandFallback: (suspend () -> Unit)? = null,
     ): Boolean {
         try { encryptedChannels.remember() }
         catch (failure: CancellationException) { throw failure }
@@ -694,7 +707,7 @@ class Session(
             }
         }
         if (encryptedAttachments.isNotEmpty()) { toast = t("common.writeError"); return false }
-        val command = Regex("^/([a-zA-Z0-9_-]+)(?:\\s+([\\s\\S]*))?$").matchEntire(content.trim())
+        val command = slashCommand(content)
         if (command != null && attachmentIds.isEmpty()) {
             try {
                 val body = buildJsonObject {
@@ -711,14 +724,33 @@ class Session(
                     else "/api/apps/${commandAppId.encodeURLParameter()}/invoke",
                     "POST",
                     body,
+                    beforeSend = {
+                        onCommandRequest?.invoke()
+                        // 待つ間（端末への書き込みなど）に暗号化と分かったチャンネルへは、平文のコマンドを送らない。
+                        // 最後に待ったあと、要求を始める直前に確かめる。要求を始めなかったので、実行されていないと知らせる。
+                        if (isEncryptedChannel(channel)) {
+                            onCommandRejected?.invoke()
+                            throw ChannelEncryptedBeforeRequest()
+                        }
+                    },
                 )
                 invalidateSurfaces()
                 return true
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ChannelEncryptedBeforeRequest) {
+                toast = t("apps.actionError")
+                return false
             } catch (e: Exception) {
                 if (commandAppId != null || (e as? ApiException)?.status != 404) {
+                    if ((e as? ApiException)?.status in 400..499) onCommandRejected?.invoke()
                     toast = t("apps.actionError")
+                    return false
+                }
+                onCommandFallback?.invoke()
+                // 待つ間に暗号化と分かったチャンネルへは、平文の通常の投稿として送らない（送り直すと暗号化して送る）。
+                if (isEncryptedChannel(channel)) {
+                    toast = t("common.writeError")
                     return false
                 }
             }
@@ -744,7 +776,10 @@ class Session(
             if (sensitiveAttachmentIds.isNotEmpty()) put("sensitive_attachment_ids", JsonArray(sensitiveAttachmentIds.map(::JsonPrimitive)))
         }
         return try {
-            val result = repo.messages(channel).write(api, "/api/messages", "POST", body, row, onAccepted = onAccepted)
+            val result = repo.messages(channel).write(api, "/api/messages", "POST", body, row, onAccepted = onAccepted,
+                // 初回の同期・認証ヘッダーを待つ間に暗号化と分かったチャンネルへは、平文の本文を送らない。最後に待ったあと、
+                // 要求を始める直前に確かめる（送り直すと暗号化して送る）。
+                beforeSend = { if (isEncryptedChannel(channel)) throw ChannelEncryptedBeforeRequest() })
             // 移行中、未移行の子スレッドへの返信はサーバーで最上位の親へ正規化される。
             // 開いているスレッドを確定した親へ移し、送った返信が画面から外れないようにする。
             val resolved = ((result as? JsonObject)?.get("data") as? JsonObject)
@@ -753,6 +788,9 @@ class Session(
             true
         } catch (e: CancellationException) {
             throw e
+        } catch (_: ChannelEncryptedBeforeRequest) {
+            toast = t("common.writeError")
+            false
         } catch (e: Exception) {
             // 参加が必要なスレッドへの返信は、参加（スレッドの「参加する」）を案内する。
             toast = t(sendFailureKey(parent, e, encrypted = false))
@@ -760,7 +798,20 @@ class Session(
         }
     }
 
+    /** コマンドの要求・平文の投稿を始める直前に、チャンネルが暗号化と分かった（平文の要求を送らない）。 */
+    private class ChannelEncryptedBeforeRequest : Exception()
+
     /** 暗号化チャンネルか。Channels の Shape の行の `encrypted` で決める。 */
+    /**
+     * チャンネル一覧から暗号化チャンネルの ID を 1 回の走査で求める（行の `encrypted` と、これまでに確認した ID）。
+     * 一覧の全行に [isEncryptedChannel] を呼ぶと、行ごとに一覧を走査することになる。
+     */
+    fun encryptedChannelIds(channels: List<Row>): Set<String> = channels.mapNotNullTo(mutableSetOf()) { row ->
+        val id = row.text("id")
+        if (row.flag("encrypted")) encryptedChannels.observe(id)
+        id.takeIf { it.isNotBlank() && encryptedChannels.contains(it) }
+    }
+
     fun isEncryptedChannel(channel: String): Boolean {
         if (isEncryptedChannel(repo.channels.rows.value, channel)) encryptedChannels.observe(channel)
         return encryptedChannels.contains(channel)
@@ -855,3 +906,11 @@ internal fun sendFailureKey(parent: String?, failure: Exception, encrypted: Bool
 
 /** 件数に合う複数形のキー (`key_one` / `key_other`) */
 fun pluralKey(key: String, count: Int): String = "${key}_${if (count == 1) "one" else "other"}"
+
+private val slashCommandPattern = Regex("^/([a-zA-Z0-9_-]+)(?:\\s+([\\s\\S]*))?$")
+
+/**
+ * `/name 引数` の形の本文。添付がなければ [Session.send] は登録済みスラッシュコマンドとして送る（`groupValues[1]` が名前、
+ * `groupValues[2]` が引数）。コマンドの API は送信 ID を使わないので、元の ID ではサーバーで実行されたかを確かめられない。
+ */
+fun slashCommand(content: String): MatchResult? = slashCommandPattern.matchEntire(content.trim())

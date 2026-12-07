@@ -18,9 +18,10 @@ import {
   hasDesktopBridge,
 } from "../../lib/desktop";
 import { resolveConfig, type AppConfig } from "../../lib/config";
-import { bindBrowserCurrentUser } from "../../lib/currentUser";
+import { bindBrowserCurrentUser, type CurrentUserStore } from "../../lib/currentUser";
 import { forgetPushRecipient } from "../../lib/e2ee/push/recipient";
 import { OidcClient, OidcError } from "../../lib/oidc/client";
+import { beginOfflineViewerLogin } from "../../lib/offline/identity";
 import {
   MAX_REDIRECT_ATTEMPTS,
   clearAuthorizeRedirectPending,
@@ -123,6 +124,7 @@ function WebAuthGate({ children }: { children: ReactNode }) {
   const [initializationAttempt, setInitializationAttempt] = useState(0);
   const [logoutRetrying, setLogoutRetrying] = useState(false);
   const clientRef = useRef<OidcClient | null>(null);
+  const userStoreRef = useRef<CurrentUserStore | null>(null);
   const authRecoveryPending = useRef(false);
   const failedRedirectAt = useRef<number | null>(null);
   const loginInProgress = useRef(false);
@@ -132,16 +134,26 @@ function WebAuthGate({ children }: { children: ReactNode }) {
 
   const startLogin = useCallback((client: OidcClient, returnTo: string) => {
     if (loginInProgress.current) return;
+    const cachedStore =
+      !client.hasSession && userStoreRef.current?.getState().isRestored
+        ? userStoreRef.current
+        : null;
+    const showError = (cause: unknown) => {
+      if (cachedStore?.getState().isRestored) {
+        cachedStore.setOfflineLoginError(cause instanceof Error ? cause.message : String(cause));
+        return;
+      }
+      setError(describeAuthError(cause));
+      setPhase("error");
+    };
     if (typeof navigator !== "undefined" && !navigator.onLine) {
       authRecoveryPending.current = true;
-      setError(describeAuthError(new OidcError("session_reset", "セッションが破棄されました")));
-      setPhase("error");
+      showError(new OidcError("session_reset", "セッションが破棄されました"));
       return;
     }
     if (!notifyAuthSessionReauthorizationStarted()) {
       authRecoveryPending.current = true;
-      setError(describeAuthError(new OidcError("session_reset", "セッションが破棄されました")));
-      setPhase("error");
+      showError(new OidcError("session_reset", "セッションが破棄されました"));
       return;
     }
     const authSessionGeneration = getAuthSessionGeneration();
@@ -149,7 +161,12 @@ function WebAuthGate({ children }: { children: ReactNode }) {
     loginInProgress.current = true;
     authRecoveryPending.current = false;
     setError(null);
-    setPhase("checking");
+    if (cachedStore) {
+      cachedStore.setOfflineLoginError(null);
+      setPhase("ready");
+    } else {
+      setPhase("checking");
+    }
     const now = Date.now();
     const failLogin = (cause: unknown) => {
       if (
@@ -173,8 +190,7 @@ function WebAuthGate({ children }: { children: ReactNode }) {
       } catch {
         // A stale marker must not disable retry if sessionStorage is unavailable.
       }
-      setError(describeAuthError(cause));
-      setPhase("error");
+      showError(cause);
     };
     try {
       const storage = window.sessionStorage;
@@ -208,9 +224,16 @@ function WebAuthGate({ children }: { children: ReactNode }) {
 
       const activeClient = client;
       const isCallback = activeClient.isCallbackUrl();
-      let userStore = isCallback ? null : bindBrowserCurrentUser(config, activeClient);
+      let userStore = isCallback
+        ? null
+        : bindBrowserCurrentUser(config, activeClient, {
+            allowOfflineViewer: !loggedOut,
+            retryOfflineLogin: () => startLogin(activeClient, currentReturnTo()),
+          });
+      userStoreRef.current = userStore;
       unsubscribeAuthSession = subscribeAuthSessionEnded((reason) => {
         if (reason === "reauthorize") return;
+        if (reason !== "logoutBlocked") userStore?.getState();
         loginAttempt.current += 1;
         loginInProgress.current = false;
         if (reason === "logoutBlocked") {
@@ -237,6 +260,7 @@ function WebAuthGate({ children }: { children: ReactNode }) {
         } else {
           void forgetPushRecipient().catch(() => undefined);
           authRecoveryPending.current = true;
+          if (reason === "expired" && userStore?.getState().isRestored) return;
           setError(describeAuthError(new OidcError("session_reset", "セッションが破棄されました")));
           setPhase("error");
         }
@@ -379,7 +403,14 @@ function WebAuthGate({ children }: { children: ReactNode }) {
             if (cancelled || callbackAuthSessionGeneration !== getAuthSessionGeneration()) {
               return;
             }
-            userStore = bindBrowserCurrentUser(config, activeClient, true);
+            const loginRecord = await beginOfflineViewerLogin(config);
+            if (cancelled || callbackAuthSessionGeneration !== getAuthSessionGeneration()) return;
+            if (loginRecord) activeClient.saveOfflineViewerRecord(loginRecord);
+            userStore = bindBrowserCurrentUser(config, activeClient, {
+              newSession: true,
+              retryOfflineLogin: () => startLogin(activeClient, currentReturnTo()),
+            });
+            userStoreRef.current = userStore;
             authRecoveryPending.current = false;
             loginInProgress.current = false;
             router.history.replace(returnTo);
@@ -452,6 +483,7 @@ function WebAuthGate({ children }: { children: ReactNode }) {
       if (clientRef.current === client) {
         resetTokenProvider();
         clientRef.current = null;
+        userStoreRef.current = null;
       }
     };
   }, [initializationAttempt, router, startLogin]);
@@ -511,7 +543,6 @@ function WebAuthGate({ children }: { children: ReactNode }) {
         return;
       }
       if (loggedOut) return;
-      setPhase("checking");
       startLogin(client, currentReturnTo());
     };
     window.addEventListener("online", handleOnline);
