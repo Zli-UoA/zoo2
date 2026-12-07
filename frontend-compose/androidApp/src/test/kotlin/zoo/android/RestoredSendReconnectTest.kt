@@ -956,6 +956,226 @@ class RestoredSendReconnectTest {
         }
     }
 
+    /**
+     * 確認前のチャンネルの送信を試す模擬サーバー。`p1` の照合は届いていない（`unavailable`）と答え、投稿とコマンドの応答は
+     * [messages]・[command] が決める（待たせると、応答を待つ間を再現できる）。
+     */
+    private fun TestScope.heldEngine(
+        sent: MutableList<String>, commands: MutableList<String>,
+        messages: suspend () -> HttpStatusCode = { HttpStatusCode.OK },
+        command: suspend () -> HttpStatusCode = { kotlinx.coroutines.awaitCancellation() },
+    ) = MockEngine(MockEngineConfig().apply {
+        dispatcher = StandardTestDispatcher(testScheduler)
+        addHandler { request ->
+            val json = headersOf(HttpHeaders.ContentType, "application/json")
+            when (request.url.encodedPath) {
+                "/api/messages/forwards/resolve" -> respond("""{"data":{"items":{"p1":{"status":"unavailable"}}}}""", headers = json)
+                "/api/messages" -> {
+                    val body = kotlinx.serialization.json.Json.parseToJsonElement((request.body as io.ktor.http.content.TextContent).text)
+                    sent += (body as kotlinx.serialization.json.JsonObject).text("id")
+                    respond("{}", messages(), json)
+                }
+                "/api/apps/commands/deploy" -> {
+                    commands += request.url.encodedPath
+                    respond("{}", command(), json)
+                }
+                else -> respond("[]", headers = json)
+            }
+        }
+    })
+
+    /** 確認前に、端末の送信待ち `p1` を「下書きに戻す」で入力欄へ戻す（端末には送信待ちのまま残る）。 */
+    private suspend fun TestScope.holdP1(platform: AndroidPlatform, state: ConnectedScreenState, text: String) {
+        platform.writePendingSend("p1", obj("key" to "room", "text" to text, "created_at" to "2026-11-30T00:00:00Z"))
+        state.restorePendingSends(setOf("room"), membershipSynced = true)
+        runCurrent()
+        checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+        assertEquals(text, state.draftText("room"))
+        assertEquals(setOf("p1"), platform.readPendingSends().keys)
+    }
+
+    private fun ConnectedScreenState.type(text: String) =
+        dispatch(AndroidUiAction.TextChanged(text), conversation, room, emptyList(), null, null) {}
+
+    private fun ConnectedScreenState.sendInput() = dispatch(sendTool, conversation, room, emptyList(), null, null) {}
+
+    private fun TestScope.awaitUntil(done: () -> Boolean) {
+        repeat(100) {
+            runCurrent()
+            if (done()) return
+            Thread.sleep(20)
+        }
+    }
+
+    private fun ConnectedScreenState.lastDelivery() = withOutgoing("room", emptyList()).lastOrNull()?.delivery
+
+    /** 再起動後に、端末の送信待ちから戻せるものと、入力欄の本文。 */
+    private suspend fun TestScope.afterRestart(engine: MockEngine, check: (List<TimelineItem>, String, AndroidPlatform) -> Unit) =
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            state.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+            check(state.withOutgoing("room", emptyList()), state.draftText("room"), platform)
+        }
+
+    /** 確認前に戻した `/deploy production` を [edits] のとおり編集して送っても、要求の前に復元元の送信待ちを消す。 */
+    private suspend fun TestScope.commandAfterEdits(edits: List<String>) {
+        val commands = mutableListOf<String>()
+        val engine = heldEngine(mutableListOf(), commands)
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            holdP1(platform, state, "/deploy production")
+            edits.forEach { state.type(it) }
+            state.sendInput()
+            awaitUntil { commands.isNotEmpty() }
+            assertEquals(listOf("/api/apps/commands/deploy"), commands)
+            assertTrue(platform.readPendingSends().isEmpty())
+        }
+        // 確認する前に終了して、開き直した。元のコマンドは戻らない。
+        afterRestart(engine) { offered, draft, platform ->
+            assertTrue(offered.isEmpty())
+            assertEquals("", draft)
+            assertTrue(platform.readPendingSends().isEmpty())
+        }
+        assertEquals(1, commands.size)
+    }
+
+    /** 末尾に空白を足したコマンドも、同じコマンドとして実行される（`slashCommand` は前後の空白を除く）。 */
+    @Test fun aCommandWithATrailingSpaceDeletesItsHeldSource() = runTest { commandAfterEdits(listOf("/deploy production ")) }
+
+    @Test fun aCommandEditedAndRevertedDeletesItsHeldSource() = runTest {
+        commandAfterEdits(listOf("/deploy productio", "/deploy production"))
+    }
+
+    /** 入力欄を空にしてから入力したコマンドは、新しく書いたものとして扱い、前回の送信待ちを消さない（再起動後も戻せる）。 */
+    @Test fun aCommandTypedAfterClearingTheInputKeepsTheHeldPendingSend() = runTest {
+        val commands = mutableListOf<String>()
+        val engine = heldEngine(mutableListOf(), commands)
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            holdP1(platform, state, "前回の本文")
+            state.type("")
+            state.type("/deploy production")
+            state.sendInput()
+            awaitUntil { commands.isNotEmpty() }
+            assertEquals(setOf("p1"), platform.readPendingSends().keys)
+        }
+        afterRestart(engine) { offered, _, _ -> assertNotNull(offered.single().recoverDraft) }
+    }
+
+    /**
+     * 確認前に戻した投稿を編集して送り、失敗したら戻してさらに編集して送る。復元元は送信と一緒に移り、届いたら前回の送信待ちを
+     * 消す（再起動後に古い本文を未送信として戻さない）。
+     */
+    @Test fun anEditedMessageFromAHeldPendingSendReplacesItWhenDelivered() = runTest {
+        val sent = mutableListOf<String>()
+        var status = HttpStatusCode.ServiceUnavailable
+        val engine = heldEngine(sent, mutableListOf(), messages = { status })
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            holdP1(platform, state, "前回の本文")
+            state.type("前回の本文です")
+            state.sendInput()
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            assertEquals(1, sent.size)
+            // 送れなかったあいだは、前回の送信待ちを残す（確認前に終了しても本文を失わない）。
+            assertEquals(setOf("p1"), platform.readPendingSends().keys)
+            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            state.type("前回の本文です！")
+            status = HttpStatusCode.OK
+            state.sendInput()
+            awaitUntil { sent.size == 2 && state.withOutgoing("room", emptyList()).none { it.delivery == EntryDelivery.Sending } }
+            assertTrue(platform.readPendingSends().isEmpty())
+        }
+        afterRestart(engine) { offered, draft, _ ->
+            assertTrue(offered.isEmpty())
+            assertEquals("", draft)
+        }
+    }
+
+    /**
+     * 確認前のコマンドが実行される前に断られたら（4xx）、要求の前に消した端末の記録（下書き・復元元の送信待ち）を書き戻す
+     * （送れなかった本文を、確認前に終了しても失わない）。
+     */
+    @Test fun aRejectedCommandRestoresWhatItClearedBeforeTheRequest() = runTest {
+        val commands = mutableListOf<String>()
+        val engine = heldEngine(mutableListOf(), commands, command = { HttpStatusCode.Conflict })
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            holdP1(platform, state, "/deploy production")
+            state.type("/deploy production ")
+            state.sendInput()
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            assertEquals(1, commands.size)
+            assertEquals("/deploy production", platform.readPendingSends().getValue("p1").text("text"))
+        }
+        afterRestart(engine) { offered, _, platform ->
+            assertNotNull(offered.single().recoverDraft)
+            assertEquals(setOf("p1"), platform.readPendingSends().keys)
+        }
+        // 端末に残っていた下書きから送ったコマンドも、断られたら下書きを書き戻す。
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "/deploy staging")
+            state.sendInput()
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            assertEquals(2, commands.size)
+            assertEquals("/deploy staging", platform.readDraft("room"))
+        }
+    }
+
+    /**
+     * 確認前に、端末に残る下書きのまま送った本文は、その下書きに送信 ID を付けておく（応答の前に終了しても、変えずに送り直せば
+     * 同じ ID になる）。届いたら下書きを消す（再起動後に未送信として戻さない）。
+     */
+    @Test fun aDraftSentBeforeConfirmationIsNotRestoredAfterItIsDelivered() = runTest {
+        val sent = mutableListOf<String>()
+        val gate = kotlinx.coroutines.CompletableDeferred<HttpStatusCode>()
+        val engine = heldEngine(sent, mutableListOf(), messages = { if (sent.size == 1) kotlinx.coroutines.awaitCancellation() else gate.await() })
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "保存した下書き")
+            state.sendInput()
+            awaitUntil { sent.isNotEmpty() }
+            assertEquals("保存した下書き", platform.readDraft("room"))
+            assertEquals(sent.single(), platform.readRecoveredSend("room")?.text("id"))
+        }
+        // 応答の前に終了した。開き直して変えずに送ると、同じ ID で送る。届いたら下書きを消す。
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            assertEquals("保存した下書き", state.draftText("room"))
+            state.sendInput()
+            awaitUntil { sent.size == 2 }
+            assertEquals(sent[0], sent[1])
+            gate.complete(HttpStatusCode.OK)
+            awaitUntil { state.withOutgoing("room", emptyList()).none { it.delivery == EntryDelivery.Sending } }
+            assertEquals("", platform.readDraft("room"))
+            assertNull(platform.readRecoveredSend("room"))
+        }
+        afterRestart(engine) { offered, draft, _ ->
+            assertTrue(offered.isEmpty())
+            assertEquals("", draft)
+        }
+    }
+
+    /**
+     * 確認前に、端末に残る下書きから送って失敗した本文は、メモリのほかには端末の下書きにしか無い。あとから新しく入力して送った
+     * 投稿が届いても、コマンドを送っても、その下書きは消さない（確認前に終了しても、再起動後に戻せる）。
+     */
+    @Test fun aLaterSendKeepsTheDiskDraftOfAFailedSend() = runTest {
+        val sent = mutableListOf<String>()
+        val commands = mutableListOf<String>()
+        var status = HttpStatusCode.ServiceUnavailable
+        val engine = heldEngine(sent, commands, messages = { status })
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "保存した下書き")
+            state.sendInput()
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            status = HttpStatusCode.OK
+            state.type("別の投稿")
+            state.sendInput()
+            awaitUntil { sent.size == 2 && state.lastDelivery() != EntryDelivery.Sending }
+            state.type("/deploy production")
+            state.sendInput()
+            awaitUntil { commands.isNotEmpty() }
+            assertEquals(1, commands.size)
+            assertEquals("保存した下書き", platform.readDraft("room"))
+        }
+        afterRestart(engine) { _, draft, _ -> assertEquals("保存した下書き", draft) }
+    }
+
     /** 起動画面の入力を、ログイン前に端末から読む（[readSavedRecoveredSend]）。 */
     private fun startupRecovered(): StartupRecoveredSends {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()

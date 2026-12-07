@@ -282,12 +282,42 @@ internal class AndroidPlatform(
     /**
      * 下書き（と戻した送信の記録）を、書き終えるまで待って消す。平文と確認する前のチャンネルでコマンドの要求を始める前に、
      * 端末に残っている元の下書きから再起動後に再実行させないために使う（本文は端末に書かない）。[pendingSends] は、
-     * 「下書きに戻す」で入力欄に戻したが、確認前なので端末に残していた送信待ち（同じ書き込みで消す）。消せたかを返す。
+     * 「下書きに戻す」で入力欄に戻したが、確認前なので端末に残していた、このコマンドの復元元の送信待ち（同じ書き込みで消す）。
+     * [draft] が false なら、下書きは消さない（端末の下書きは、先に送った別の送信のもの）。
+     * 消せたら、消す前の記録を返す（コマンドが実行前に断られたら [restoreClearedDraft] で書き戻す）。消せなければ null。
      */
-    fun clearDraftDurably(key: String, pendingSends: Collection<String> = emptyList()): Boolean =
-        commitPendingSend(editInput().remove("draft:$key").remove(RecoveredSendPrefix + key).apply {
+    fun clearDraftDurably(key: String, pendingSends: Collection<String> = emptyList(), draft: Boolean = true): ClearedDraft? {
+        val cleared = ClearedDraft(key, accountInput.getString("draft:$key", null)?.takeIf { draft },
+            accountInput.getString(RecoveredSendPrefix + key, null)?.takeIf { draft },
+            pendingSends.mapNotNull { id -> accountInput.getString(PendingSendPrefix + id, null)?.let { id to it } }.toMap())
+        val committed = commitPendingSend(editInput().apply {
+            if (draft) remove("draft:$key").remove(RecoveredSendPrefix + key)
             pendingSends.forEach { remove(PendingSendPrefix + it) }
         })
+        return cleared.takeIf { committed }
+    }
+
+    /** [clearDraftDurably] で消した記録を、消す前のとおりに書き戻す（端末にあった本文だけを戻し、新しい本文は書かない）。 */
+    fun restoreClearedDraft(cleared: ClearedDraft) {
+        editInput().apply {
+            cleared.draft?.let { putString("draft:${cleared.key}", it) }
+            cleared.recovered?.let { putString(RecoveredSendPrefix + cleared.key, it) }
+            cleared.pendingSends.forEach { (id, value) -> putString(PendingSendPrefix + id, value) }
+        }.apply()
+    }
+
+    /**
+     * 平文と確認する前に送った入力欄の本文が届いたら、その入力欄の端末の記録（確認前から残る下書きと戻した送信の記録）と、
+     * 復元元の送信待ち（[pendingSends]）を 1 回で消す（届いた本文が再起動後に未送信として戻り、二重に送られないように）。
+     * [draft] が false なら、下書きは消さない（端末の下書きは、先に送った別の送信のもの）。
+     */
+    fun clearSentDraft(key: String, pendingSends: Collection<String>, draft: Boolean) {
+        if (!draft && pendingSends.isEmpty()) return
+        editInput().apply {
+            if (draft) remove("draft:$key").remove(RecoveredSendPrefix + key)
+            pendingSends.forEach { remove(PendingSendPrefix + it) }
+        }.apply()
+    }
 
     /** 送信待ちの記録を書き終えるまで待つ書き込み。テストで書き込みの失敗を再現するために差し替える。 */
     internal var commitPendingSend: (android.content.SharedPreferences.Editor) -> Boolean = { it.commit() }
@@ -337,6 +367,11 @@ internal class AndroidPlatform(
     }
 
     /** 入力欄に戻した送信の記録（[movePendingSendToDraft]）。下書きと同じく、平文と確認したチャンネルだけ端末に置く。 */
+    /** [clearDraftDurably] が消す前の、入力欄の端末の記録。 */
+    class ClearedDraft internal constructor(
+        val key: String, internal val draft: String?, internal val recovered: String?, internal val pendingSends: Map<String, String>,
+    )
+
     fun readRecoveredSend(draftKey: String): JsonObject? = pendingSend(accountInput.getString(RecoveredSendPrefix + draftKey, null))
 
     fun writeRecoveredSend(draftKey: String, value: JsonObject?) {
