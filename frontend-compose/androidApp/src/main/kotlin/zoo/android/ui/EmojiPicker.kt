@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -62,7 +64,7 @@ internal fun rankEmojiChoices(choices: List<EmojiChoice>, query: String): List<E
     val whole = words.joinToString(" ")
     return choices.withIndex().mapNotNull { (index, choice) ->
         val names = listOf(choice.name, choice.localizedName).map { it.replace('_', ' ').trim(':', ' ') }
-        val searchable = "${choice.name} ${choice.localizedName} ${choice.glyph} ${choice.keywords.replace('_', ' ')}"
+        val searchable = "${choice.name} ${choice.localizedName} ${choice.glyph} ${choice.value} ${choice.keywords.replace('_', ' ')}"
         if (!words.all { searchable.contains(it, ignoreCase = true) }) return@mapNotNull null
         val keywords = choice.keywords.replace('_', ' ').split(',', ' ').filter { it.isNotEmpty() }
         val rank = when {
@@ -110,6 +112,8 @@ internal fun EmojiPicker(
     }
     var kitchen by remember { mutableStateOf<KitchenChoices?>(null) }
     var kitchenFailed by remember { mutableStateOf(false) }
+    var kitchenLeft by remember { mutableStateOf("1f600") }
+    var kitchenRight by remember { mutableStateOf("1f431") }
     var attempt by remember { mutableIntStateOf(0) }
     LaunchedEffect(tab, attempt) {
         if (tab == EmojiTab.Kitchen && kitchen == null) {
@@ -167,7 +171,9 @@ internal fun EmojiPicker(
                 }
             }
             if (tab == EmojiTab.Kitchen) {
-                KitchenPane(colors, kitchen, kitchenFailed, loadImage, { attempt++ }, select)
+                KitchenPane(colors, kitchen, kitchenFailed, loadImage, { attempt++ }, select,
+                    kitchenLeft, kitchenRight, { kitchenLeft = it }, { kitchenRight = it },
+                    Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()))
                 return@Column
             }
             SearchInput(query, { query = it }, "絵文字を検索", colors,
@@ -235,9 +241,14 @@ private fun KitchenPane(
     loadImage: suspend (String) -> ImageBitmap?,
     retry: () -> Unit,
     select: (EmojiChoice) -> Unit,
+    leftValue: String,
+    rightValue: String,
+    setLeft: (String) -> Unit,
+    setRight: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    var left by remember(kitchen) { mutableStateOf(kitchen?.components?.firstOrNull { it.value == "1f600" }) }
-    var right by remember(kitchen) { mutableStateOf(kitchen?.components?.firstOrNull { it.value == "1f431" }) }
+    val left = remember(kitchen, leftValue) { kitchen?.components?.firstOrNull { it.value == leftValue } }
+    val right = remember(kitchen, rightValue) { kitchen?.components?.firstOrNull { it.value == rightValue } }
     var picking by remember { mutableStateOf<KitchenSlot?>(null) }
     var query by remember { mutableStateOf("") }
     val combination = remember(kitchen, left, right) {
@@ -245,16 +256,19 @@ private fun KitchenPane(
         val b = right
         if (kitchen != null && a != null && b != null) kitchen.combination(a, b) else null
     }
-    val preview by produceState<KitchenPreview>(KitchenPreview.Loading, combination?.image) {
-        val url = combination?.image ?: return@produceState
-        value = KitchenPreview.Loading
-        value = loadImage(url)?.let { KitchenPreview.Loaded(it) } ?: KitchenPreview.Failed
+    val url = combination?.image
+    val loaded by produceState<Pair<String?, KitchenPreview>>(null to KitchenPreview.Loading, url) {
+        val target = url ?: return@produceState
+        value = target to (loadImage(target)?.let { KitchenPreview.Loaded(it) } ?: KitchenPreview.Failed)
     }
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    // 読み込み結果は取得した URL と現在の URL が一致するときだけ使う(切り替え直後に前の画像を使わない)。
+    val preview = if (loaded.first == url) loaded.second else KitchenPreview.Loading
+    Column(modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             KitchenSlot.entries.forEach { slot ->
                 val choice = if (slot == KitchenSlot.First) left else right
-                val label = if (slot == KitchenSlot.First) "1つ目の絵文字" else "2つ目の絵文字"
+                val label = if (slot == KitchenSlot.First) androidLabel("reactions.firstEmoji", "1つ目の絵文字")
+                    else androidLabel("reactions.secondEmoji", "2つ目の絵文字")
                 KitchenSelector(label, choice, picking == slot, kitchen != null, colors, Modifier.weight(1f)) {
                     picking = if (picking == slot) null else slot
                     query = ""
@@ -263,16 +277,16 @@ private fun KitchenPane(
         }
         val slot = picking
         if (kitchen != null && slot != null) {
-            SearchInput(query, { query = it }, "絵文字を検索", colors, Modifier.testTag("emoji-search"))
+            SearchInput(query, { query = it }, androidLabel("reactions.searchEmoji", "絵文字を検索"), colors, Modifier.testTag("emoji-search"))
             val matches = remember(kitchen, query) { rankEmojiChoices(kitchen.components, query) }
-            if (matches.isEmpty()) Text("一致する絵文字がありません", Modifier.padding(vertical = 8.dp), color = colors.secondary)
+            if (matches.isEmpty()) Text(androidLabel("reactions.noSearchResults", "一致する絵文字がありません"), Modifier.padding(vertical = 8.dp), color = colors.secondary)
             else key(slot, query) {
                 LazyVerticalGrid(GridCells.Adaptive(AndroidControlSize.target),
                     Modifier.heightIn(max = AndroidControlSize.kitchenChoiceListHeight),
                     contentPadding = PaddingValues(bottom = 8.dp)) {
                     items(matches, key = { "kitchen:${it.value}" }) { choice ->
                         Box(Modifier.fillMaxWidth().height(AndroidControlSize.target).clickable(role = Role.Button) {
-                            if (slot == KitchenSlot.First) left = choice else right = choice
+                            if (slot == KitchenSlot.First) setLeft(choice.value) else setRight(choice.value)
                             picking = null
                             query = ""
                         }.semantics { contentDescription = choice.name }, contentAlignment = Alignment.Center) {
@@ -291,26 +305,26 @@ private fun KitchenPane(
             ) {
                 when {
                     kitchen == null && failed -> {
-                        Text("絵文字の一覧を読み込めませんでした。", color = colors.unread)
-                        TextAction("再試行", colors, icon = UiIcon.Refresh, click = retry)
+                        Text(androidLabel("reactions.kitchenLoadError", "絵文字の一覧を読み込めませんでした。"), color = colors.unread)
+                        TextAction(androidLabel("reactions.retry", "再試行"), colors, icon = UiIcon.Refresh, click = retry)
                     }
-                    kitchen == null -> Text("絵文字を読み込み中…", color = colors.secondary)
+                    kitchen == null -> Text(androidLabel("reactions.kitchenLoading", "絵文字を読み込み中…"), color = colors.secondary)
                     combination?.image == null -> {
                         Text(left?.glyph.orEmpty() + right?.glyph.orEmpty(), fontSize = 40.sp)
-                        Text("この組み合わせは未対応です。", color = colors.secondary, fontSize = 12.sp)
+                        Text(androidLabel("reactions.unsupported", "この組み合わせは未対応です。"), color = colors.secondary, fontSize = 12.sp)
                     }
                     else -> when (val state = preview) {
-                        KitchenPreview.Loading -> Text("プレビューを読み込み中…", color = colors.secondary, fontSize = 12.sp)
-                        KitchenPreview.Failed -> Text("画像を読み込めませんでした。別の組み合わせをお試しください。",
+                        KitchenPreview.Loading -> Text(androidLabel("reactions.previewLoading", "プレビューを読み込み中…"), color = colors.secondary, fontSize = 12.sp)
+                        KitchenPreview.Failed -> Text(androidLabel("reactions.previewError", "画像を読み込めませんでした。別の組み合わせをお試しください。"),
                             Modifier.padding(horizontal = 16.dp), color = colors.unread, fontSize = 12.sp)
-                        is KitchenPreview.Loaded -> Image(state.image, "組み合わせのプレビュー",
+                        is KitchenPreview.Loaded -> Image(state.image, androidLabel("reactions.previewAlt", "組み合わせのプレビュー"),
                             Modifier.size(AndroidControlSize.kitchenPreviewImage))
                     }
                 }
             }
-            TextAction("この組み合わせを追加", colors, enabled = preview is KitchenPreview.Loaded && combination?.image != null,
+            TextAction(androidLabel("reactions.addCombination", "この組み合わせを追加"), colors, enabled = preview is KitchenPreview.Loaded && combination?.image != null,
                 modifier = Modifier.fillMaxWidth()) { combination?.let(select) }
-            Text("Emoji Kitchenの画像はGoogleから読み込みます。", color = colors.secondary, fontSize = 12.sp)
+            Text(androidLabel("reactions.kitchenImageNotice", "Emoji Kitchenの画像はGoogleから読み込みます。"), color = colors.secondary, fontSize = 12.sp)
         }
     }
 }

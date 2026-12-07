@@ -33,4 +33,10 @@ class EmojiRankTest {
         val choices = listOf(choice("longer_name"), choice("a"), choice("mid"))
         assertEquals(listOf("longer_name", "a", "mid"), rankEmojiChoices(choices, "  ").map { it.name })
     }
+
+    @Test
+    fun matchesCodepointValue() {
+        val choices = listOf(EmojiChoice("1f602", "😂", "face with tears of joy"), EmojiChoice("1f600", "😀", "grinning face"))
+        assertEquals(listOf("face with tears of joy"), rankEmojiChoices(choices, "1f602").map { it.name })
+    }
 }
