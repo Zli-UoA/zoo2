@@ -488,6 +488,8 @@ internal class ConnectedScreenState(
     private fun putDraft(key: String, value: InputState, persist: Boolean = true) {
         val previous = draft(key).text
         drafts[key] = value
+        // 下書きを空にしたら、戻した送信も使わない（後で同じ文面を別件として送ったときに、古い ID を使わない）。
+        if (value.text.isEmpty()) recoveredSends[key] = null
         val channel = key.substringBefore(':')
         if (memoryOnlyDraft(key)) { if (purgedDraftChannels.add(channel)) purgeChannelDrafts(setOf(channel)) }
         else if (persist && persistable(key) && value.text != previous) platform.writeDraft(key, value.text)
@@ -569,7 +571,8 @@ internal class ConnectedScreenState(
         drafts.forEach { (key, value) ->
             if (channelOf(key) in plain && value.text != platform.readDraft(key)) platform.writeDraft(key, value.text)
         }
-        recoveredSends.forEach { (key, recovered) -> if (channelOf(key) in plain) platform.writeRecoveredSend(key, recovered.json()) }
+        // 戻した送信の記録も、メモリの状態（使った・消したものは null）に合わせる。
+        recoveredSends.forEach { (key, recovered) -> if (channelOf(key) in plain) platform.writeRecoveredSend(key, recovered?.json()) }
         // 戻すまで端末に残していた前回の送信待ちは、今の下書きへ移す（1 回の書き込みで、両方に残さず失わない）。
         heldPendingSends.entries.removeAll { (sendId, key) ->
             (channelOf(key) in plain).also {
@@ -592,7 +595,15 @@ internal class ConnectedScreenState(
     private val deferredPendingSends = mutableMapOf<String, DeferredPendingSend>()
 
     /** 送信に失敗して入力欄に戻した送信（入力欄 → 送信）。平文と確認したチャンネルでは、下書きと一緒に端末にも置く。 */
-    private val recoveredSends = mutableMapOf<String, RecoveredSend>()
+    // 値が null のものは、戻した送信を使った・下書きを消した印（端末の記録がまだ残っていても読まない）。
+    private val recoveredSends = mutableMapOf<String, RecoveredSend?>()
+
+    /** 入力欄に戻した送信を取り出す（メモリに無ければ端末から読む）。取り出したあとは使えない印を付ける。 */
+    private fun takeRecoveredSend(key: String): RecoveredSend? {
+        val saved = if (key in recoveredSends) recoveredSends[key] else platform.readRecoveredSend(key)?.let(RecoveredSend::from)
+        recoveredSends[key] = null
+        return saved
+    }
 
     /**
      * 平文と確認する前に「下書きに戻す」を押した、前回の送信待ち（送信 ID → 入力欄）。戻した本文はメモリにだけ置き、
@@ -2063,12 +2074,10 @@ internal class ConnectedScreenState(
         // 入力欄に戻した送信を、本文・添付・センシティブ指定を変えずに送り直すときは、元の送信 ID を使う（サーバーは同じ ID の
         // 投稿を返すので、元の送信が届いていても二重にならない）。添付が違えば 409 になり、センシティブ指定はサーバーが照合しないので、
         // どちらかを変えたら新しい ID で送る。暗号文は送るたびに変わるので、暗号化チャンネルでは使わない。
-        val recovered = if (homePost || restoredSend != null) null else {
-            val saved = recoveredSends.remove(key) ?: platform.readRecoveredSend(key)?.let(RecoveredSend::from)
-            if (saved != null) platform.writeRecoveredSend(key, null)
-            saved?.takeIf { !encrypted && it.matches(text, attachmentIds, sensitiveIds) }?.id
-        }
-        val id = restoredSend?.id ?: recovered ?: platform.uuid()
+        // 起動中に送った本文（restoredSend）も、前回戻した送信と同じ内容なら元の ID を引き継ぐ。
+        // 使った記録はメモリでは消した印（null）にし、端末の記録は、平文と確認して下書きを消す（送信待ちへ移す）書き込みで一緒に消す。
+        val recovered = if (homePost) null else takeRecoveredSend(key)?.takeIf { !encrypted && it.matches(text, attachmentIds, sensitiveIds) }?.id
+        val id = recovered ?: restoredSend?.id ?: platform.uuid()
         val authorId = app.config.userId
         val author = app.repo.users.rows.value.firstOrNull { it.text("id") == authorId }
         val row = obj(
@@ -2102,7 +2111,7 @@ internal class ConnectedScreenState(
         val deferred = if (plainText && !persisted) DeferredPendingSend(key, pendingRecord).also { deferredPendingSends[id] = it } else null
         fun forgetDeferred() { if (deferredPendingSends.remove(id)?.written == true) platform.removePendingSend(id) }
         val pending = Outgoing(destination, entry)
-        val reservedIndex = if (restoredSend == null) -1 else outgoing.indexOfFirst { it.entry.id == id }
+        val reservedIndex = if (restoredSend == null) -1 else outgoing.indexOfFirst { it.entry.id == restoredSend.id }
         if (reservedIndex < 0) outgoing.add(pending) else outgoing[reservedIndex] = pending
         files?.items?.clear()
         if (homePost) {
