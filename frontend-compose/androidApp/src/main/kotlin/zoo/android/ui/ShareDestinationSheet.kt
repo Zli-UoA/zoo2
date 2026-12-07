@@ -19,16 +19,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal enum class ShareScope(val label: String) { All("すべて"), Channels("チャンネル"), Direct("DM") }
+internal enum class ShareScope(val key: String, val label: String) {
+    All("globalSearch.kinds.all", "すべて"), Channels("channels.title", "チャンネル"), Direct("android.share.scopeDirect", "DM")
+}
 
 internal class ShareDestinationListState(val list: LazyListState = LazyListState()) {
     var query by mutableStateOf("")
     var scope by mutableStateOf(ShareScope.All)
 }
 
+/**
+ * 他のアプリから共有したときの共有先のシート。[AndroidShell] の外で描くので、表示言語 [language] の文字スタイルを
+ * ここで渡す（共通する漢字の字形を表示言語に合わせる。null なら端末の言語）。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ShareDestinationSheet(
+    language: String?,
     text: String, imageCount: Int, sections: List<ChannelSection>, colors: AndroidColors, busy: Boolean, error: String?,
     cancel: () -> Unit, preview: @Composable () -> Unit = {}, allowCancelWhileBusy: Boolean = false,
     state: ShareDestinationListState = remember { ShareDestinationListState() }, allowSelection: Boolean = true,
@@ -40,7 +47,8 @@ internal fun ShareDestinationSheet(
     val hasBothTypes = searchable && sections.any { it.channels.any(ChannelItem::direct) } &&
         sections.any { section -> section.channels.any { !it.direct } }
     val scope = if (hasBothTypes) state.scope else ShareScope.All
-    val showHome = allowSelection && scope == ShareScope.All && "ホーム".contains(term)
+    val homeLabel = androidLabel("home.navTitle", "ホーム")
+    val showHome = allowSelection && scope == ShareScope.All && homeLabel.contains(term, ignoreCase = true)
     val matches = remember(sections, term, scope) {
         sections.map { section -> section.copy(channels = section.channels.filter {
             (scope == ShareScope.All || it.direct == (scope == ShareScope.Direct)) &&
@@ -49,21 +57,21 @@ internal fun ShareDestinationSheet(
     }
     val list = state.list
     val canCancel = !busy || allowCancelWhileBusy
-    ActionSheet(colors, { if (canCancel) cancel() }, skipPartial = true) {
+    ActionSheet(colors, { if (canCancel) cancel() }, skipPartial = true) { ProvideAppTextStyle(language) {
         LazyColumn(Modifier.fillMaxWidth().then(if (searchable) Modifier.fillMaxHeight() else Modifier)
             .imePadding().testTag("share-targets"), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("共有先", Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.emphasis, fontSize = 22.sp)
-                        UiIconButton(UiIcon.Close, "閉じる", colors.secondary, cancel, enabled = canCancel, modifier = Modifier.size(36.dp))
+                        Text(androidLabel("android.share.title", "共有先"), Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.emphasis, fontSize = 22.sp)
+                        UiIconButton(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary, cancel, enabled = canCancel, modifier = Modifier.size(36.dp))
                     }
                     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)
                         .background(colors.inputSurface, RoundedCornerShape(12.dp)).padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (imageCount > 0) preview()
                         if (text.isNotBlank()) Text(text, color = colors.foreground, fontSize = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                        if (imageCount > 0) Text("画像 $imageCount 件", color = colors.secondary, fontSize = 12.sp)
+                        if (imageCount > 0) Text(androidLabel("android.share.imageCount", "画像 $imageCount 件", "count" to imageCount.toString()), color = colors.secondary, fontSize = 12.sp)
                     }
                     if (!searchable) {
                         error?.let { Text(it, color = colors.unread, fontSize = 14.sp) }
@@ -76,11 +84,11 @@ internal fun ShareDestinationSheet(
                     SearchInput(query, {
                         state.query = it
                         list.requestScrollToItem(1)
-                    }, "共有先を検索", colors, Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("share-search"))
+                    }, androidLabel("android.share.search", "共有先を検索"), colors, Modifier.padding(horizontal = 16.dp, vertical = 4.dp).testTag("share-search"))
                     if (hasBothTypes) Row(Modifier.selectableGroup().padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         ShareScope.entries.forEach { option ->
-                            ScopeTab(option.label, scope == option, colors) {
+                            ScopeTab(androidLabel(option.key, option.label), scope == option, colors) {
                                 state.scope = option
                                 list.requestScrollToItem(1)
                             }
@@ -91,7 +99,7 @@ internal fun ShareDestinationSheet(
                 }
             }
             if (showHome) item("home") {
-                ShareTarget("ホーム", UiIcon.Home, colors, busy) { select(null) }
+                ShareTarget(homeLabel, UiIcon.Home, colors, busy) { select(null) }
             }
             for (section in matches) {
                 item { Text(section.label, Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp), color = colors.secondary, fontSize = 13.sp) }
@@ -100,15 +108,16 @@ internal fun ShareDestinationSheet(
                 }
             }
             if (term.isNotEmpty() && matches.isEmpty() && !showHome)
-                item { Text("共有先が見つかりません", Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = colors.secondary) }
+                item { Text(androidLabel("android.share.noMatches", "共有先が見つかりません"), Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = colors.secondary) }
         }
-    }
+    } }
 }
 
 @Composable
 private fun ShareTarget(label: String, icon: UiIcon, colors: AndroidColors, busy: Boolean, handle: String? = null, click: () -> Unit) {
+    val openDraftLabel = androidLabel("android.share.openDraft", "下書きを開く")
     LabeledRow(label, handle?.takeIf { it != label }, colors,
-        Modifier.clickable(enabled = !busy, role = Role.Button, onClickLabel = "下書きを開く", onClick = click),
+        Modifier.clickable(enabled = !busy, role = Role.Button, onClickLabel = openDraftLabel, onClick = click),
         leading = {
             Box(Modifier.size(32.dp).background(if (icon == UiIcon.Home) colors.headerLight else colors.inputSurface,
                 if (icon == UiIcon.Person) CircleShape else RoundedCornerShape(9.dp)), contentAlignment = Alignment.Center) {
