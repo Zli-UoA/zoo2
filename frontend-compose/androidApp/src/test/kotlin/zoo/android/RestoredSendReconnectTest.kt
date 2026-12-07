@@ -1355,6 +1355,72 @@ class RestoredSendReconnectTest {
     }
 
     /**
+     * コマンドの前の下書きの削除を端末へ書けず、待つ間にそのチャンネルが DM（暗号化）と分かって消去済みになっても、端末に
+     * 平文が残りうるので、書き終えるまで同期のたびに確かめ直す（readDraft はメモリ上の値なので、確かめた回数で検証する）。
+     */
+    @Test fun aFailedClearOfAPurgedChannelIsFlushedAgainOnTheNextSync() = runTest {
+        val commands = mutableListOf<String>()
+        val dm = obj("id" to "room", "is_dm" to true)
+        withState(heldEngine(mutableListOf(), commands), joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "/deploy production")
+            var flushes = 0
+            var durable = false
+            platform.flushInputHook = {
+                // 1 回目は送信 ID の記録（書ける）、2 回目は下書きの削除（待つ間に DM と分かり、書けない）。
+                when (++flushes) {
+                    1 -> true
+                    2 -> { state.confirmDraftChannels(listOf(dm)); false }
+                    else -> durable
+                }
+            }
+            state.sendInput()
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            runCurrent()
+            assertEquals(2, flushes)
+            assertTrue(commands.isEmpty())
+            assertTrue(platform.inputUnflushed)
+            // 次の同期で確かめ直す（まだ書けない）。
+            state.confirmDraftChannels(listOf(dm))
+            runCurrent()
+            assertEquals(3, flushes)
+            assertTrue(platform.inputUnflushed)
+            // 暗号化の確認からの同期でも確かめ直し、書けたら止める。
+            durable = true
+            state.purgeEncryptedDrafts(listOf(dm), listOf(dm))
+            runCurrent()
+            assertEquals(4, flushes)
+            assertFalse(platform.inputUnflushed)
+            state.confirmDraftChannels(listOf(dm))
+            runCurrent()
+            assertEquals(4, flushes)
+        }
+    }
+
+    /** DM・暗号化と分かって消した平文の下書きも、端末へ書き終えたかを確かめ、書けなければ次の同期で確かめ直す。 */
+    @Test fun aFailedPurgeIsFlushedAgainOnTheNextSync() = runTest {
+        val dm = obj("id" to "room", "is_dm" to true)
+        withState(heldEngine(mutableListOf(), mutableListOf())) { platform, state ->
+            platform.writeDraft("room", "平文の下書き")
+            var flushes = 0
+            var durable = false
+            platform.flushInputHook = { flushes++; durable }
+            state.purgeEncryptedDrafts(listOf(dm), listOf(dm))
+            runCurrent()
+            assertEquals(1, flushes)
+            assertEquals("", platform.readDraft("room"))
+            assertTrue(platform.inputUnflushed)
+            durable = true
+            state.confirmDraftChannels(listOf(dm))
+            runCurrent()
+            assertEquals(2, flushes)
+            assertFalse(platform.inputUnflushed)
+            state.confirmDraftChannels(listOf(dm))
+            runCurrent()
+            assertEquals(2, flushes)
+        }
+    }
+
+    /**
      * DM・暗号化のチャンネルへの送信は、端末に何も書かないので、ほかの書き込みの失敗（空き容量の不足など）で止めない。
      * 起動中に送った本文も、送信先が DM と分かったら同じ。
      */

@@ -484,7 +484,8 @@ internal class ConnectedScreenState(
     private fun purgeChannelDrafts(channels: Set<String>) {
         if (channels.isEmpty()) return
         platform.readChannelDrafts(channels).forEach { (key, text) -> loadedDrafts.putIfAbsent(key, text) }
-        platform.clearChannelDrafts(channels)
+        // 平文を端末から消したら、書き終えたかを確かめる（書けなければ、次の同期で確かめ直す）。
+        if (platform.clearChannelDrafts(channels)) flushInputLater()
         heldPendingSends.entries.removeAll { it.value.substringBefore(':') in channels }
     }
 
@@ -553,6 +554,9 @@ internal class ConnectedScreenState(
      * （空にした・送ったものは空として）を端末に書く。DM・暗号化ならメモリにだけ残す。一覧に無いものは待ち続ける。
      */
     fun confirmDraftChannels(synced: List<Row>?) {
+        // 前に端末へ書けなかった書き込み（確認・下書きの削除・暗号化と分かったチャンネルの消去）は、書き終えるまで同期のたびに
+        // 確かめ直す（メモリ上の値は書いてあるので、書き終えるのを待つだけでよい）。
+        if (platform.inputUnflushed) flushInputLater()
         if (synced == null) return
         // 暗号化は一覧から 1 回で求めた集合で判定し、保存を待っているものは、新しく確認したチャンネルの分だけまとめて照合する
         // （チャンネルごとに一覧や下書きを走査しない）。
@@ -580,8 +584,6 @@ internal class ConnectedScreenState(
                 (channelOf(key) in memoryOnly).also { if (it) platform.removePendingSend(sendId) }
             }
         }
-        // 前の確認の書き込みを端末へ書けなかったら、次に同期した一覧で書き直す（メモリ上の値は書いてあるので、書き終えるのを待つ）。
-        if (confirmationUnflushed) flushConfirmation()
         if (plain.isEmpty()) return
         // 下書き・戻した送信の記録・送信待ちは、まとめて 1 回の編集で書く（途中で終了しても、本文と元の ID を失わず、
         // 下書きと送信待ちの両方にも残らない）。
@@ -605,15 +607,12 @@ internal class ConnectedScreenState(
         heldPendingSends.keys.removeAll(pendingRemovals)
         pendingWrites.keys.forEach { deferredPendingSends[it]?.written = true }
         // 送れなかった送信待ちは、このあと要求を始めないので、ここで端末へ書き終えたかを確かめる（IO のスレッドで待つ）。
-        if (pendingWrites.isNotEmpty()) flushConfirmation()
+        if (pendingWrites.isNotEmpty()) flushInputLater()
     }
 
-    /** 確認の書き込みを、端末へ書き終えていない（次に同期した一覧で、書き終えるのを待ち直す）。 */
-    private var confirmationUnflushed = false
-
-    private fun flushConfirmation() {
-        confirmationUnflushed = false
-        app.scope.launch { if (!platform.flushInput()) confirmationUnflushed = true }
+    /** 要求を伴わない書き込みを、端末へ書き終えたか確かめる（IO のスレッドで待つ。書けなければ次の同期で確かめ直す）。 */
+    private fun flushInputLater() {
+        app.scope.launch { platform.flushInput() }
     }
 
     /**

@@ -255,8 +255,9 @@ internal class AndroidPlatform(
     }
 
     /** チャンネル本体と、その配下の全スレッドの下書きと送信待ちの本文を消す（暗号化に切り替わったチャンネル・DM）。保存値を 1 回だけ走査する。 */
-    fun clearChannelDrafts(channelIds: Set<String>) {
-        if (channelIds.isEmpty()) return
+    /** 消したものがあったかを返す（あれば、呼び出し元が端末へ書き終えたかを確かめる）。 */
+    fun clearChannelDrafts(channelIds: Set<String>): Boolean {
+        if (channelIds.isEmpty()) return false
         val keys = accountInput.all.filter { (key, value) ->
             val channel = when {
                 key.startsWith("draft:") -> key.removePrefix("draft:").substringBefore(':')
@@ -267,6 +268,7 @@ internal class AndroidPlatform(
             channel in channelIds
         }.keys
         if (keys.isNotEmpty()) editInput().apply { keys.forEach(::remove) }.apply()
+        return keys.isNotEmpty()
     }
 
     /**
@@ -289,8 +291,18 @@ internal class AndroidPlatform(
      */
     internal var flushInputHook: () -> Boolean = { accountInput.edit().commit() }
 
-    /** それまでの入力の書き込みを端末へ書き終えたか（IO のスレッドで待つ）。書けなければ、それに頼る要求を始めない。 */
-    suspend fun flushInput(): Boolean = withContext(inputWriteContext) { flushInputHook() }
+    /**
+     * それまでの入力の書き込みを端末へ書き終えたか（IO のスレッドで待つ）。書けなければ、それに頼る要求を始めない。
+     * 結果は [inputUnflushed] にも残す（書けなかった削除・確認の書き込みを、次の同期で確かめ直す）。
+     */
+    suspend fun flushInput(): Boolean = withContext(inputWriteContext) { flushInputHook() }.also { inputUnflushed = !it }
+
+    /**
+     * 最後の [flushInput] で、端末へ書けなかった（メモリ上の値が端末より新しい）。下書きの削除・暗号化と分かったチャンネルの
+     * 消去・確認の書き込みなど、要求を伴わない書き込みも、書き終えるまで次の同期で確かめ直す。
+     */
+    @Volatile var inputUnflushed = false
+        private set
 
     /** [writePendingSend] のあと、端末へ書き終えるまで待つ。書けたかを返す。 */
     suspend fun writePendingSendDurably(id: String, value: JsonObject): Boolean {
