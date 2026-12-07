@@ -663,17 +663,65 @@ class RestoredSendReconnectTest {
         writeRecoveredSend("room", RecoveredSend(id, text, emptyList(), emptySet()).json())
     }
 
-    /** 起動中（接続の復元中）に送った本文も、前回戻した送信と同じ内容なら、起動画面が付けた ID ではなく元の ID で送る。 */
+    /** 起動画面の入力を、ログイン前に端末から読む（[readSavedRecoveredSend]）。 */
+    private fun startupRecovered(): StartupRecoveredSends {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        return StartupRecoveredSends { readSavedRecoveredSend(activity, ShareAccount("https://zoo.test", "me"), it) }
+    }
+
+    private val sendTool = AndroidUiAction.UseInputTool(InputTool.Send)
+
+    /**
+     * 起動中（接続の復元中）に、戻した送信を変えずに送ると、起動画面が受け付けた時点で元の ID を送信に持たせる。
+     * 接続後は、送る前に同期した一覧で平文と確かめて下書き（と元の ID の記録）を端末から消すが、送信は元の ID で送る。
+     */
     @Test fun aSendDuringStartupInheritsTheRecoveredId() = runTest {
         val sent = mutableListOf<String>()
-        val send = StartupAction.Send("room", "戻す本文", id = "startup")
-        withState(recordingEngine(sent), startupSends = listOf(send), startupDrafts = mapOf("room" to InputState())) { platform, state ->
-            platform.saveRecovered("戻す本文", "original")
-            val job = backgroundScope.launch { state.sendRestored(send, room) }
-            runCurrent()
-            job.join()
+        val engine = recordingEngine(sent)
+        withState(engine) { platform, _ -> platform.saveRecovered("戻す本文", "original") }
+        // 起動画面: 保存した下書きのまま送る。
+        val recovered = startupRecovered()
+        val send = checkNotNull(captureStartupAction(sendTool, 0, "room", "戻す本文", recovered)) as StartupAction.Send
+        assertEquals("original", send.id)
+        val synced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(listOf(room))
+        withState(engine, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
+            startupRecovered = recovered.values.toMap(), confirmed = null, syncedChannels = synced) { platform, state ->
+            state.replaySend(send)
             assertEquals(listOf("original"), sent)
+            // 送る前の確認で、下書きと元の ID の記録は端末から消え、送れなかった本文は元の ID の送信待ちとして残る。
+            assertEquals("", platform.readDraft("room"))
+            assertNull(platform.readRecoveredSend("room"))
+            assertEquals(setOf("original"), platform.readPendingSends().keys)
             assertEquals(listOf("original"), state.withOutgoing("room", emptyList()).map { it.id })
+        }
+    }
+
+    /** 起動画面で戻した下書きを消して同じ文面を書き直したら、元の ID は使わない（別件の返答が届かなくならない）。 */
+    @Test fun clearingTheDraftOnTheStartupScreenForgetsTheRecoveredId() = runTest {
+        val engine = recordingEngine(mutableListOf())
+        withState(engine) { platform, _ -> platform.saveRecovered("了解です", "original") }
+        val recovered = startupRecovered()
+        recovered.edited("room", "了解です", "")
+        recovered.edited("room", "", "了解です")
+        val send = checkNotNull(captureStartupAction(sendTool, 0, "room", "了解です", recovered)) as StartupAction.Send
+        assertNotEquals("original", send.id)
+        assertFalse(send.reusesId)
+        // 接続後の画面にも、使わない印を引き継ぐ（端末に記録が残っていても読まない）。
+        assertEquals(mapOf("room" to null), recovered.values.toMap())
+        // 本文を変えなかった入力欄は、元の ID を持たせる。一度使ったら使わない。
+        val other = startupRecovered().apply { edited("room", "了解です", "了解です") }
+        assertEquals("original", (captureStartupAction(sendTool, 0, "room", "了解です", other) as StartupAction.Send).id)
+        assertNotEquals("original", (captureStartupAction(sendTool, 0, "room", "了解です", other) as StartupAction.Send).id)
+    }
+
+    /** 接続後の画面は、起動画面から引き継いだ使わない印を守る（端末の記録が残っていても読まない）。 */
+    @Test fun theConnectedScreenHonoursTheStartupScreensClear() = runTest {
+        val sent = mutableListOf<String>()
+        withState(recordingEngine(sent), startupRecovered = mapOf("room" to null)) { platform, state ->
+            platform.saveRecovered("了解です", "original")
+            send(state, "了解です")
+            runCurrent()
+            assertNotEquals("original", sent.single())
         }
     }
 
@@ -769,6 +817,8 @@ class RestoredSendReconnectTest {
         startupSends: List<StartupAction.Send> = emptyList(),
         // 同期した一覧で通常の平文チャンネルと確認したもの（null なら、まだ確認していない）。
         confirmed: List<kotlinx.serialization.json.JsonObject>? = listOf(obj("id" to "room"), obj("id" to "private")),
+        startupRecovered: Map<String, RecoveredSend?> = emptyMap(),
+        syncedChannels: kotlinx.coroutines.flow.StateFlow<List<kotlinx.serialization.json.JsonObject>?>? = null,
         block: suspend (AndroidPlatform, ConnectedScreenState) -> Unit,
     ) {
         val scope = backgroundScope
@@ -783,7 +833,9 @@ class RestoredSendReconnectTest {
         val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller,
-            startupChannelDrafts = startupDrafts, startupSends = startupSends, currentJoinedChannels = joinedNow)
+            startupChannelDrafts = startupDrafts, startupSends = startupSends, currentJoinedChannels = joinedNow,
+            startupRecoveredSends = startupRecovered,
+            syncedChannelRows = syncedChannels ?: session.repo.channels.synchronizedRows)
         confirmed?.let(state::confirmDraftChannels)
         try { block(platform, state) }
         finally {

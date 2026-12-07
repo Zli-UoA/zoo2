@@ -267,6 +267,10 @@ class MainActivity : ComponentActivity() {
             load
         }
         val startupChannelDrafts = remember(startupAccount) { mutableStateMapOf<String, InputState>() }
+        // 起動画面で扱った、入力欄に戻した送信。接続後の画面へ引き継ぐ。
+        val startupRecoveredSends = remember(startupAccount) {
+            StartupRecoveredSends { channelId -> startupAccount?.let { readSavedRecoveredSend(this@MainActivity, it, channelId) } }
+        }
         var startupBubbleDraft by remember(startupAccount) { mutableStateOf(InputState()) }
         var bubbleEditRevision by remember(startupAccount) { mutableStateOf<Long?>(null) }
         fun notifyUnsentStartupMessages() {
@@ -293,7 +297,9 @@ class MainActivity : ComponentActivity() {
             startupChannelDrafts[channelId] ?: InputState(text = savedStartupDraft(channelId))
         fun updateStartupDraft(update: (InputState) -> InputState) {
             if (startupChannelId != null) {
-                val draft = update(startupDraft(startupChannelId))
+                val previous = startupDraft(startupChannelId)
+                val draft = update(previous)
+                startupRecoveredSends.edited(startupChannelId, previous.text, draft.text)
                 // 保存した下書きを空にした・送ったときは、空の編集として残す（接続後に保存値を消す）。
                 if (draft.text.isEmpty() && savedStartupDraft(startupChannelId).isEmpty()) startupChannelDrafts.remove(startupChannelId)
                 else startupChannelDrafts[startupChannelId] = draft
@@ -576,7 +582,7 @@ class MainActivity : ComponentActivity() {
                             if (startupPage == TopPage.Bubble) startupBubbleDraft = InputState()
                             else if (startupAccount != null && startupChannelId != null && !restoreOnReconnect) {
                                 val text = startupDraft(startupChannelId).text
-                                captureStartupAction(action, navigation.revision, startupChannelId, text)?.let {
+                                captureStartupAction(action, navigation.revision, startupChannelId, text, startupRecoveredSends)?.let {
                                     startupActions.add(it)
                                     updateStartupDraft { InputState() }
                                 }
@@ -696,11 +702,13 @@ class MainActivity : ComponentActivity() {
                     startupAccount == ShareAccount(current.session.config.apiBaseUrl, current.session.config.userId)
                 },
                 startupChannelDrafts = startupChannelDrafts.toMap(),
+                startupRecoveredSends = startupRecoveredSends.values.toMap(),
                 startupBubbleDraft = startupBubbleDraft.text,
                 shareStartupBubbleDraft = startupPage == TopPage.Bubble && bubbleEditRevision == navigation.revision,
                 startupSearchInput = startupSearchText.takeIf { startupPage == TopPage.Search && it.isNotEmpty() },
                 consumeStartupInputs = {
                     startupChannelDrafts.clear()
+                    startupRecoveredSends.values.clear()
                     startupBubbleDraft = InputState()
                     startupSearchText = ""
                     startupSearchType = GlobalSearchType.All

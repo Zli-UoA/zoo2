@@ -50,6 +50,13 @@ internal fun readSavedDraft(context: android.content.Context, account: ShareAcco
     accountInputPreferences(context, accountCacheDirectory(context, account.server, account.userId))
         .getString("draft:$key", "").orEmpty()
 
+/** 同じアカウントの、入力欄に戻した送信の記録（ログイン前の起動画面から読む）。 */
+internal fun readSavedRecoveredSend(context: android.content.Context, account: ShareAccount, key: String): RecoveredSend? =
+    accountInputPreferences(context, accountCacheDirectory(context, account.server, account.userId))
+        .getString(RecoveredSendPrefix + key, null)
+        ?.let { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        ?.let(RecoveredSend::from)
+
 internal fun accountImageDirectory(context: android.content.Context, base: String, user: String) =
     context.noBackupFilesDir.resolve("image-cache/${AttachmentImageDiskCache.digest("$base:$user")}/images")
 
