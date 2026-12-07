@@ -988,6 +988,8 @@ internal fun ConnectedScreens(
         }
     }
     LaunchedEffect(state, channels) { state.purgeEncryptedDrafts(channels) }
+    // 表示用の一覧（キャッシュ）と同期した一覧が同じでも、同期が済んだ時点で保存を待っている下書きを確定する。
+    LaunchedEffect(state) { session.repo.channels.synchronizedRows.collect(state::confirmDraftChannels) }
     // 前回の送信待ちは、一覧が届いてから戻し、サーバーに届いたかを確かめる
     // （通信が戻ったとき・参加しているチャンネルが変わったとき・会話を開いたときも確かめ直す）。
     // 参加情報は、端末に保存した前回の分や切断前の分ではなく、今の接続で同期し終えたものだけで「届いていない」を決める

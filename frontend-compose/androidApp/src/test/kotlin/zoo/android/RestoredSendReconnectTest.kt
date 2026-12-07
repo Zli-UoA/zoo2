@@ -414,6 +414,61 @@ class RestoredSendReconnectTest {
         }
     }
 
+    /**
+     * 表示用の一覧（キャッシュ）と同期した一覧が同じで、表示の一覧が変わらなくても、同期が済んだら保存を待っている下書きを確定する
+     * （画面は `synchronizedRows` を直接購読して [ConnectedScreenState.confirmDraftChannels] を呼ぶ）。確定後の編集も保存する。
+     */
+    @Test fun pendingDraftsAreConfirmedWhenTheSyncedListMatchesTheCache() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
+        })
+        withState(engine, startupDrafts = mapOf("room" to InputState("復元中の本文"))) { platform, state ->
+            val rows = listOf(obj("id" to "room"))
+            // キャッシュの一覧を表示した時点では、まだ同期していない。
+            state.purgeEncryptedDrafts(rows, synced = null)
+            assertEquals("", platform.readDraft("room"))
+            // 同じ内容の一覧で同期が済んだ。
+            state.confirmDraftChannels(rows)
+            assertEquals("復元中の本文", platform.readDraft("room"))
+            state.dispatch(AndroidUiAction.TextChanged("続きの本文"), conversation, room, emptyList(), null, null) {}
+            assertEquals("続きの本文", platform.readDraft("room"))
+        }
+    }
+
+    /**
+     * 平文と確認する前のチャンネルへ送った本文は、送信待ちとして端末に書かない。送れなかったものは、通常の平文チャンネルと
+     * 確認できてから送信待ちとして書き、DM・暗号化と分かったらメモリにだけ残す。
+     */
+    @Test fun aSendBeforeTheChannelIsConfirmedIsNotPersistedUntilConfirmed() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath == "/api/messages") respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                else respond("[]", headers = json)
+            }
+        })
+        withState(engine, startupDrafts = mapOf("room" to InputState("復元中の本文"))) { platform, state ->
+            val failed = sendAll(state, "確認前に送った本文").getValue("確認前に送った本文")
+            assertEquals(EntryDelivery.Failed, failed.delivery)
+            assertTrue(platform.readPendingSends().isEmpty())
+
+            state.confirmDraftChannels(listOf(obj("id" to "room")))
+            assertEquals("確認前に送った本文", platform.readPendingSends().getValue(failed.id).text("text"))
+            // 戻すと、端末の記録も下書きへ移る。
+            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            assertTrue(platform.readPendingSends().isEmpty())
+            assertEquals("確認前に送った本文", platform.readDraft("room"))
+        }
+        withState(engine, startupDrafts = mapOf("room" to InputState("復元中の本文"))) { platform, state ->
+            sendAll(state, "暗号化と分かる本文")
+            state.confirmDraftChannels(listOf(obj("id" to "room", "is_dm" to true)))
+            assertTrue(platform.readPendingSends().isEmpty())
+            assertEquals("", platform.readDraft("room"))
+        }
+    }
+
     /** 復元中の入力欄は、ログイン前でも同じアカウントで保存した下書きを読める（接続後の会話と同じ保存先）。 */
     @Test fun theStartupInputReadsTheSameAccountsSavedDraft() = runTest {
         val engine = MockEngine(MockEngineConfig().apply {

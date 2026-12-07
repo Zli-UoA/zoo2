@@ -520,7 +520,7 @@ internal class ConnectedScreenState(
      * 保存を待っている下書きのチャンネルを、今の接続で同期した一覧で確かめる。通常の平文チャンネルなら、メモリの下書き
      * （空にした・送ったものは空として）を端末に書く。DM・暗号化ならメモリにだけ残す。一覧に無いものは待ち続ける。
      */
-    private fun confirmDraftChannels(synced: List<Row>?) {
+    fun confirmDraftChannels(synced: List<Row>?) {
         if (unconfirmedDraftChannels.isEmpty() || synced == null) return
         val encrypted = app.encryptedChannelIds(synced)
         synced.forEach { row ->
@@ -530,12 +530,33 @@ internal class ConnectedScreenState(
             if (id in encrypted || row.flag("is_dm")) {
                 memoryOnlyDraftChannels.add(id)
                 if (purgedDraftChannels.add(id)) purgeChannelDrafts(id)
+                // 確認前に送った本文も、端末には書かずにメモリにだけ残す。
+                deferredPendingSends.entries.removeAll { it.value.key.substringBefore(':') == id }
             } else if (!memoryOnlyDraft(id)) {
                 drafts.forEach { (key, value) ->
                     if (key.substringBefore(':') == id && value.text != platform.readDraft(key)) platform.writeDraft(key, value.text)
                 }
+                deferredPendingSends.forEach { (sendId, deferred) ->
+                    if (deferred.key.substringBefore(':') == id) persistDeferredSend(sendId, deferred)
+                }
             }
         }
+    }
+
+    /**
+     * 下書きの保存を待っているチャンネル（[unconfirmedDraftChannels]）へ送った本文。送信待ちとしては端末に書かず、
+     * 送れなかったものだけ、通常の平文チャンネルと確認できてから送信待ちとして書く（アプリを閉じても戻せる）。
+     */
+    private class DeferredPendingSend(val key: String, val record: JsonObject) {
+        var failed = false
+        var written = false
+    }
+    private val deferredPendingSends = mutableMapOf<String, DeferredPendingSend>()
+
+    private fun persistDeferredSend(id: String, deferred: DeferredPendingSend) {
+        val channel = deferred.key.substringBefore(':')
+        if (!deferred.failed || deferred.written || channel in unconfirmedDraftChannels || memoryOnlyDraft(deferred.key)) return
+        deferred.written = platform.writePendingSend(id, deferred.record)
     }
 
     /** 下書きを端末に保存しないチャンネル（暗号化を確認したチャンネルと DM）。暗号化は解除されないので、一度入れたら外さない。 */
@@ -2012,8 +2033,12 @@ internal class ConnectedScreenState(
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()
         // 平文チャンネルの本文は、サーバーが受け付けるまで送信 ID ごとに端末へ残す（失敗のあとにアプリを閉じても戻せる）。
         // 起動中に送った本文（restoredSend）は、前回の送信待ちの読み込みと重ならないよう、メモリにだけ持つ。
-        val persisted = restoredSend == null && !homePost && text.isNotBlank() && !memoryOnlyDraft(key)
+        // 平文と確認できていないチャンネル（復元中の下書きの保存を待っているもの）は、確認できるまで端末に書かない。
+        val plainText = restoredSend == null && !homePost && text.isNotBlank() && !memoryOnlyDraft(key)
+        val persisted = plainText && key.substringBefore(':') !in unconfirmedDraftChannels
         val pendingRecord = obj("key" to key, "text" to text, "created_at" to row.text("created_at"))
+        val deferred = if (plainText && !persisted) DeferredPendingSend(key, pendingRecord).also { deferredPendingSends[id] = it } else null
+        fun forgetDeferred() { if (deferredPendingSends.remove(id)?.written == true) platform.removePendingSend(id) }
         val pending = Outgoing(destination, entry)
         val reservedIndex = if (restoredSend == null) -1 else outgoing.indexOfFirst { it.entry.id == id }
         if (reservedIndex < 0) outgoing.add(pending) else outgoing[reservedIndex] = pending
@@ -2088,6 +2113,7 @@ internal class ConnectedScreenState(
                     submit()
                 }
                 if (persisted) platform.removePendingSend(id)
+                forgetDeferred()
                 files?.release(sent)
                 val index = outgoing.indexOf(pending)
                 if (serverAccepted && index >= 0) outgoing[index] = pending.copy(entry = entry.copy(delivery = EntryDelivery.AwaitingSync))
@@ -2095,6 +2121,12 @@ internal class ConnectedScreenState(
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) {
                 val index = outgoing.indexOf(pending)
+                if (index < 0 || commandRequested) forgetDeferred()
+                else deferred?.let {
+                    // 送れなかった本文は、平文と確認できたら（確認済みなら今）送信待ちとして端末に残す。
+                    it.failed = true
+                    persistDeferredSend(id, it)
+                }
                 if (index < 0) files?.release(sent)
                 // 実行されたかを確かめられないコマンド。二度実行させないよう、前回のアプリから戻したときと同じく本文は戻さない。
                 else if (commandRequested) {
@@ -2114,7 +2146,7 @@ internal class ConnectedScreenState(
                                 federatePost = federationPreference
                                 postChannelId = linkedChannelId
                                 overlay = "new-post"
-                            } else recoverPendingSend(id, key, text, persisted)
+                            } else recoverPendingSend(id, key, text, persisted || deferredPendingSends.remove(id)?.written == true)
                             files?.items?.addAll(sent)
                             outgoing.removeAll { it.entry.id == id }
                         }
