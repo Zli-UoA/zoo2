@@ -132,7 +132,7 @@ class SettingsChildRailCaptureTest {
             assertEnglishRail(render("settings-sip-tablet-rail-en-light") {
                 SessionTranslation(session) { SipRoute(session, phone.controller, emptyList(), {}) {} }
             })
-            // 旧版が文のまま保存した更新結果は、確認したことがない場合と区別して「表示できない」と伝える。
+            // 旧版が文のまま（日本語で）保存した更新結果は、「翻訳できない」と添えて元の文を出す。
             zoo.android.update.UpdatePreferences(activity).values.edit().clear().putString("status", "最新です (1.0.0)").commit()
             val update = render("settings-app-update-tablet-rail-en-light") {
                 SessionTranslation(session) {
@@ -141,8 +141,7 @@ class SettingsChildRailCaptureTest {
             }
             assertEnglishRail(update)
             val texts = update.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
-            assertTrue("The previous check result can't be shown. Check for updates again." in texts, texts.toString())
-            assertFalse(texts.any { "最新です" in it }, texts.toString())
+            assertTrue("The previous check result can't be translated: 最新です (1.0.0)" in texts, texts.toString())
         } finally {
             phone.close()
             scope.cancel()
@@ -202,6 +201,82 @@ class SettingsChildRailCaptureTest {
             http.close()
         }
     }
+
+    /**
+     * 言語の一覧の先頭に「端末の言語に従う」を置き、言語を選んでいないときはそれを選択中にする（端末の言語から決めた
+     * 言語を添える）。言語を選ぶとその言語だけを選択中にし、「端末の言語に従う」に戻すと保存した言語を消して
+     * 端末の言語から決め直す。
+     */
+    private fun assertLanguageList(device: String, deviceName: String, chosen: String, capture: String) {
+        val http = HttpClient(MockEngine { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) })
+        val scope = CoroutineScope(SupervisorJob())
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val prefs = activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE)
+        prefs.edit().remove("locale").commit()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
+            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        platform.online(false)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        fun choices() = (state.settingsDetail(platform.env, emptyList()) as zoo.android.ui.AndroidScreen.SettingsDetail)
+            .groups.single().entries.map { it as zoo.android.ui.SettingsEntry.Choice }
+        fun selected() = choices().filter { it.selected }.map { it.id }
+        try {
+            assertNull(platform.savedLocale)
+            assertEquals(device, platform.env.locale)
+            state.overlay = "language"
+            val system = choices().first()
+            assertEquals("locale:system", system.id)
+            assertEquals(session.t("language.system"), system.title)
+            assertEquals(deviceName, system.description)
+            assertEquals(listOf("locale:system"), selected())
+            assertEquals(session.t("language.system"), state.settings(platform.env, null)
+                .flatMap { it.entries }.filterIsInstance<zoo.android.ui.SettingsEntry.Destination>().single { it.id == "language" }.value)
+            val nodes = render(capture) {
+                SessionTranslation(session) {
+                    zoo.android.ui.AndroidScreens(state.settingsDetail(platform.env, emptyList()), false, true,
+                        dispatch = {}, language = platform.env.locale) { _, _ -> }
+                }
+            }
+            val row = nodes.single { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == session.t("language.system") } == true }
+            assertEquals(true, row.config.getOrNull(SemanticsProperties.Selected))
+
+            // 言語を選ぶと、その言語だけを選択中にして保存する。
+            platform.action("locale:$chosen")
+            assertEquals(chosen, prefs.getString("locale", null))
+            assertEquals(chosen, platform.savedLocale)
+            assertEquals(chosen, platform.env.locale)
+            assertEquals(listOf("locale:$chosen"), selected())
+
+            // 「端末の言語に従う」に戻すと、保存した言語を消して端末の言語に戻す。
+            platform.action("locale:system")
+            assertFalse(prefs.contains("locale"))
+            assertNull(platform.savedLocale)
+            assertEquals(device, platform.env.locale)
+            assertEquals(device, appLocale(activity))
+            assertEquals(listOf("locale:system"), selected())
+        } finally {
+            state.close()
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
+    fun languageListFollowsTheDeviceLanguageInJapanese() =
+        assertLanguageList("ja", "日本語", "en", "settings-language-system-ja-light")
+
+    @Test
+    @Config(qualifiers = "en-rUS-w360dp-h760dp-xhdpi")
+    fun languageListFollowsTheDeviceLanguageInEnglish() =
+        assertLanguageList("en", "English", "ko-KR", "settings-language-system-en-light")
 
     @Test fun appUpdateKeepsTheRailWithSettingsSelected() {
         val navigated = mutableListOf<TopPage>()

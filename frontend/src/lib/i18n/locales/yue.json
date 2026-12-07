@@ -461,6 +461,7 @@
   },
   "language": {
     "switch": "切換語言",
+    "system": "跟裝置語言",
     "title": "語言"
   },
   "dates": {
@@ -2328,7 +2329,7 @@
       "installing": "做緊 {{version}} 嘅安裝",
       "installed": "已經更新到 {{version}}",
       "notChecked": "未檢查過更新",
-      "previousUnavailable": "顯示唔到之前嘅檢查結果，請再檢查一次。",
+      "previousUntranslated": "之前嘅檢查結果翻譯唔到：{{detail}}",
       "releaseOnly": "自動更新只可以喺有簽署嘅 release 版用",
       "shizukuRequired": "請開咗 Shizuku，再俾 Zoo 用",
       "checking": "檢查緊 main 嘅更新",

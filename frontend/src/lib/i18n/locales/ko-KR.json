@@ -461,6 +461,7 @@
   },
   "language": {
     "switch": "언어 전환",
+    "system": "기기 언어에 따름",
     "title": "언어"
   },
   "dates": {
@@ -2328,7 +2329,7 @@
       "installing": "{{version}}을(를) 설치하고 있습니다",
       "installed": "{{version}}(으)로 업데이트했습니다",
       "notChecked": "아직 업데이트를 확인하지 않았습니다",
-      "previousUnavailable": "이전 확인 결과를 표시할 수 없습니다. 다시 확인해 주세요.",
+      "previousUntranslated": "이전 확인 결과를 번역할 수 없습니다: {{detail}}",
       "releaseOnly": "자동 업데이트는 서명된 release 빌드에서 사용할 수 있습니다",
       "shizukuRequired": "Shizuku를 실행하고 Zoo의 사용을 허용해 주세요",
       "checking": "main 업데이트를 확인하고 있습니다",

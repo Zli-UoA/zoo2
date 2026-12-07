@@ -130,6 +130,24 @@ internal data class CallInvites(
 
 private enum class CallSheet { Connection, Invites }
 
+/**
+ * ロック画面の着信（IncomingCallActivity）の外枠。MainActivity の翻訳と文字スタイルは別の Activity に届かないので、
+ * 表示言語の翻訳と localeList（[ProvideAppTextStyle]、通常の画面の [AndroidShell] と同じ）をここで渡す。
+ */
+@Composable
+internal fun IncomingCallFrame(
+    language: String,
+    translate: (String, Array<out Pair<String, String>>) -> String,
+    colors: AndroidColors,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(LocalAndroidTranslation provides translate) {
+        ProvideAppTextStyle(language) {
+            Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) { content() }
+        }
+    }
+}
+
 @Composable
 internal fun CallPage(
     call: AndroidScreen.Call, colors: AndroidColors, motion: Boolean,

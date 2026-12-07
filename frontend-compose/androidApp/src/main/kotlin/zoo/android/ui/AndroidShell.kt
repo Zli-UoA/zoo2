@@ -117,6 +117,24 @@ internal fun StartupNavigation(
     }
 }
 
+/**
+ * 本文の文字スタイル（SansSerif と、表示言語の localeList）を渡す。localeList で、共通する漢字の字形と
+ * フォントのフォールバックを表示言語に合わせる（`docs/android-design.md` の「フォントと言語」）。
+ * [AndroidShell] と、MainActivity の外で描く画面（ロック画面の着信）で共通に使う。null なら端末の言語。
+ */
+@Composable
+internal fun ProvideAppTextStyle(language: String?, content: @Composable () -> Unit) {
+    val locale = when (language) {
+        null -> Locale.current
+        "yue" -> Locale("yue-Hant-HK")
+        else -> Locale(language)
+    }
+    ProvideTextStyle(MaterialTheme.typography.bodyLarge.copy(
+        fontFamily = FontFamily.SansSerif,
+        localeList = LocaleList(locale),
+    ), content)
+}
+
 @Composable
 internal fun AndroidShell(
     selected: TopPage?,
@@ -152,16 +170,8 @@ internal fun AndroidShell(
         outline = colors.inputHint,
         outlineVariant = colors.inputBoundary,
     )
-    val locale = when (language) {
-        null -> Locale.current
-        "yue" -> Locale("yue-Hant-HK")
-        else -> Locale(language)
-    }
     MaterialTheme(colorScheme = scheme) {
-        ProvideTextStyle(MaterialTheme.typography.bodyLarge.copy(
-            fontFamily = FontFamily.SansSerif,
-            localeList = LocaleList(locale),
-        )) {
+        ProvideAppTextStyle(language) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
             // 幅の広い画面（タブレット・開いた折りたたみ端末）では、下部のナビゲーションの代わりに左のレールを
             // 常に出す（iPad の左の列と同じ）。子画面でも親のトップを選択中にする。

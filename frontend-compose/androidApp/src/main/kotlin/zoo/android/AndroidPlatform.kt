@@ -148,6 +148,13 @@ internal class AndroidPlatform(
         prefs.edit().putInt("navigation-cache-limit", limit).apply()
     }
     private val savedTheme = androidTheme(prefs)
+
+    /** アプリで選んだ言語。null なら端末の言語に従う（設定の言語一覧で「端末の言語に従う」を選択中にする）。 */
+    var savedLocale by mutableStateOf(prefs.getString("locale", null)?.takeIf { it in appLocales })
+        private set
+
+    /** 端末の言語から決めた表示言語（アプリで言語を選んでいないときの言語）。 */
+    fun deviceLocale(): String = resolveAppLocale(null, deviceLanguageTags(activity))
     private fun reducedMotion() = android.provider.Settings.Global.getFloat(
         activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
     ) == 0f
@@ -421,9 +428,16 @@ internal class AndroidPlatform(
                         dark = androidDark(theme, (activity.resources.configuration.uiMode and 48) == 32),
                     )
             }
+            // 「端末の言語に従う」。保存した言語を消し、端末の言語から決め直す。
+            name == "locale:system" -> {
+                prefs.edit().remove("locale").apply()
+                savedLocale = null
+                env = env.copy(locale = deviceLocale())
+            }
             name.startsWith("locale:") -> {
-                val locale = name.removePrefix("locale:")
+                val locale = name.removePrefix("locale:").takeIf { it in appLocales } ?: return
                 prefs.edit().putString("locale", locale).apply()
+                savedLocale = locale
                 env = env.copy(locale = locale)
             }
             name.startsWith("fileRelease:") -> files.remove(name.removePrefix("fileRelease:"))

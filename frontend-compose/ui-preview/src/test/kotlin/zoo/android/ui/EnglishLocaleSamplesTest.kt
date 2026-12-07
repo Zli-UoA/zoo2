@@ -160,6 +160,32 @@ class EnglishLocaleSamplesTest {
         capture("en-channel-call-incoming")
     }
 
+    /**
+     * ロック画面の着信（IncomingCallActivity と同じ IncomingCallFrame）。端末が日本語でアプリが繁体字中国語なら、
+     * 招待文を繁体字中国語に訳し、文字の localeList も繁体字中国語にする（共通する漢字を日本語の字形で描かない）。
+     */
+    @Test
+    @Config(qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
+    fun incomingChannelCallKeepsTheTraditionalChineseLocale() {
+        val chinese = dictionary("zh-Hant")
+        val none = emptyArray<Pair<String, String>>()
+        ui.setContent {
+            IncomingCallFrame("zh-Hant", { key, args -> lookup(key, args, chinese) }, AndroidColors(dark = true)) {
+                CallPage(AndroidScreen.Call("haru", incoming = true, hasUser = true,
+                    status = lookup("sip.status.incoming", none, chinese), incomingChannel = "random"),
+                    AndroidColors(dark = true), motion = false, remoteAudioLevel = { 0f }, dispatch = {},
+                    answerLabel = lookup("sip.answer", none, chinese), dismissLabel = lookup("common.close", none, chinese))
+            }
+        }
+        val invite = "#random\n" + lookup("call.incomingChannel", arrayOf("name" to "haru"), chinese)
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        ui.onNodeWithText(invite, useUnmergedTree = true)
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(androidx.compose.ui.text.intl.LocaleList("zh-Hant"), layouts.single().layoutInput.style.localeList)
+        ui.onAllNodesWithText("招待", substring = true).assertCountEquals(0)
+        capture("zh-hant-channel-call-incoming")
+    }
+
     @Test fun oneImageIsSingular() {
         ui.setContent {
             CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {

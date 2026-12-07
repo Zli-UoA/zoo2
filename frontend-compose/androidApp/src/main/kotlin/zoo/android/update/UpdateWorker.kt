@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
 import works.zli.zoo.BuildConfig
+import zoo.android.appLocale
 import zoo.android.appText
 
 internal class UpdatePreferences(context: Context) {
@@ -42,12 +43,15 @@ internal class UpdatePreferences(context: Context) {
 
     /**
      * 前回の更新の状態。翻訳キーと引数で保存し、読むときの表示言語で文にする（言語を切り替えても前の言語で残らない）。
-     * 旧版が文のまま保存した `status` は訳し直せないので、文は出さず「以前の確認結果を表示できない」と伝え、
-     * 確認したことがない場合と区別する（次に状態を書くときに消す）。
+     * 旧版が文のまま（日本語で）保存した `status` は訳し直せないので、日本語の表示ではそのまま出し、ほかの言語では
+     * 「翻訳できない」と添えて元の文を出す（失敗の理由を読めるようにする。次に状態を書くときに消す）。
      */
     val status: String
         get() = UpdateStatus.decode(values.getString(STATUS, null))?.text(context)
-            ?: context.appText(if (values.contains(LEGACY_STATUS)) "android.update.previousUnavailable" else "android.update.notChecked")
+            ?: values.getString(LEGACY_STATUS, null)?.let { legacy ->
+                if (appLocale(context) == "ja") legacy else context.appText("android.update.previousUntranslated", "detail" to legacy)
+            }
+            ?: context.appText("android.update.notChecked")
 
     fun status(key: String, vararg args: Pair<String, String>) = setStatus(UpdateStatus(key, args.toMap()))
 

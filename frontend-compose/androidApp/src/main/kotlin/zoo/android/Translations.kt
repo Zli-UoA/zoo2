@@ -27,6 +27,10 @@ internal fun translateDictionary(dictionary: Row, locale: String, key: String, a
 /** 辞書のある表示言語（`frontend/src/lib/i18n/locale.ts` の `LOCALES` と同じ）。 */
 internal val appLocales = listOf("ja", "en", "zh-Hant", "zh-Hans", "yue", "ko-KR", "ko-KP")
 
+/** 設定の言語一覧に出す名前と並び。名前はそれぞれの言語で書く。 */
+internal val appLanguageNames = linkedMapOf("ja" to "日本語", "en" to "English", "ko-KR" to "한국어", "ko-KP" to "조선말",
+    "zh-Hans" to "简体中文", "zh-Hant" to "繁體中文", "yue" to "粵語")
+
 /** アプリの言語も端末の言語も対応辞書に当たらないときの言語（Web の `DEFAULT_LOCALE` と同じ）。 */
 internal const val DefaultAppLocale = "ja"
 

@@ -1351,7 +1351,8 @@ internal class ConnectedScreenState(
             add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
         }),
         SettingsGroup(app.t("settings.appearance"), listOf(SettingsEntry.Destination("theme", app.t("theme.title"), env.theme),
-            SettingsEntry.Destination("language", app.t("language.title"), env.locale))),
+            SettingsEntry.Destination("language", app.t("language.title"),
+                if (platform.savedLocale == null) app.t("language.system") else appLanguageNames[env.locale] ?: env.locale))),
         SettingsGroup(app.t("settings.interaction"), listOf(SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
             SettingsEntry.Toggle("haptics", app.t("settings.operationHaptics"), env.operationHaptics))),
         SettingsGroup("Zoo", listOf(SettingsEntry.Destination("search-engine", app.t("search.engine"), app.searchEngine),
@@ -1384,9 +1385,13 @@ internal class ConnectedScreenState(
         val (title, entries) = when (overlay) {
             "theme" -> app.t("theme.title") to listOf("system" to app.t("android.settings.themeSystem"), "light" to app.t("theme.light"), "dark" to app.t("theme.dark"))
                 .map { SettingsEntry.Destination("theme:${it.first}", it.second, if (env.theme == it.first) app.t("dms.selected") else null) }
-            "language" -> app.t("language.title") to listOf("ja" to "日本語", "en" to "English", "ko-KR" to "한국어", "ko-KP" to "조선말",
-                "zh-Hans" to "简体中文", "zh-Hant" to "繁體中文", "yue" to "粵語").map {
-                SettingsEntry.Destination("locale:${it.first}", it.second, if (env.locale == it.first) app.t("dms.selected") else null)
+            // 先頭の「端末の言語に従う」は、言語を選んでいないときに選択中にし、端末の言語から決めた言語を添える。
+            // 言語を選んだら、その言語だけを選択中にする（自動で決めた言語と、選んだ言語を区別する）。
+            "language" -> app.t("language.title") to buildList<SettingsEntry> {
+                val saved = platform.savedLocale
+                add(SettingsEntry.Choice("locale:system", app.t("language.system"), saved == null,
+                    appLanguageNames[platform.deviceLocale()]))
+                appLanguageNames.forEach { (locale, name) -> add(SettingsEntry.Choice("locale:$locale", name, saved == locale)) }
             }
             "navigation-cache" -> app.t("androidNavigationCache.title") to buildList<SettingsEntry> {
                 add(SettingsEntry.Information("navigation-cache-info", app.t("androidNavigationCache.description") + " " + app.t("android.navigationCache.reloadHint")))
