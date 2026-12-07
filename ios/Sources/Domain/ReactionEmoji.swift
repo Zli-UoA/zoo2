@@ -16,7 +16,9 @@ enum ReactionEmoji {
     static func kitchenReaction(from shortcode: String) -> String? {
         guard shortcode.utf8.count <= 256, shortcode.hasPrefix(":kitchen_"), shortcode.hasSuffix(":") else { return nil }
         let pair = shortcode.dropFirst(9).dropLast()
-        guard pair.allSatisfy({ $0.isASCII && ($0.isHexDigit || $0 == "-" || $0 == "_") }) else { return nil }
+        // Web の `/^kitchen_([a-f0-9]+...)$/` に合わせ、大文字の 16 進は受け付けない。
+        // `Character` は複数の Unicode スカラーを含みうる（`1️⃣` など）ため、UTF-8 のバイトで判定する。
+        guard pair.utf8.allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) || $0 == 0x2D || $0 == 0x5F }) else { return nil }
         let value = "kitchen:" + pair
         guard kitchenParts(value) != nil else { return nil }
         return key(value)

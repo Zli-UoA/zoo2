@@ -88,7 +88,7 @@ struct ReactionEmojiTests {
     }
 
     @Test("本文のKitchen短縮名をリアクションと同じ識別値へ変換する", arguments: [
-        ":kitchen_1f431_1f600:", ":kitchen_01F600_1f431:"
+        ":kitchen_1f431_1f600:", ":kitchen_01f600_1f431:"
     ])
     func bodyShortcode(_ value: String) {
         #expect(ReactionEmoji.kitchenReaction(from: value) == "kitchen:1f431_1f600")
@@ -98,7 +98,8 @@ struct ReactionEmojiTests {
         ":kitchen_😀_🐱:", ":kitchen_1f600:", ":kitchen_1f600_1f431_extra:",
         ":kitchen_110000_1f431:", ":kitchen_d800_1f431:", ":kitchen_1f600--fe0f_1f431:",
         ":kitchen__1f431:", ":kitchen_1f600_1f431", "kitchen:1f600_1f431", ":smile:",
-        ":kitchen_https://example.com_1f431:", ":kitchen_" + String(repeating: "1", count: 256) + "_1f431:"
+        ":kitchen_https://example.com_1f431:", ":kitchen_1F600_1f431:", ":kitchen_1f600_1F431:", ":kitchen_1f600_1f43G:",
+        ":kitchen_1️⃣_1f600:", ":kitchen_1f600_1️⃣:", ":kitchen_１f600_1f431:", ":kitchen_1f600_1f431\u{301}:", ":kitchen_1\u{301}f600_1f431:", ":kitchen_" + String(repeating: "1", count: 256) + "_1f431:"
     ])
     func invalidBodyShortcode(_ value: String) {
         #expect(ReactionEmoji.kitchenReaction(from: value) == nil)
