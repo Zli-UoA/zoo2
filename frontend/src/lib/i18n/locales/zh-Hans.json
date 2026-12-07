@@ -32,7 +32,7 @@
     "contentCounter": "{{length}}/{{max}} 个字符",
     "empty": "还没有笔记。",
     "deletedEmpty": "没有已删除的笔记。",
-    "deletedExpires": "将于 {{date}} 永久删除。",
+    "deletedExpires": "可在 {{date}} 前恢复。",
     "readOnlyArchived": "此频道已归档，笔记为只读。",
     "readOnlyMembersOnly": "只有频道成员才能编辑笔记。",
     "notFound": "找不到笔记。",

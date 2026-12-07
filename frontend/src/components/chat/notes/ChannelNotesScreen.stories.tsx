@@ -233,10 +233,21 @@ const conflictApi = createMockApi({
   },
 });
 
-const reorderNotes = fn(async (_channelId: string, _input: ReorderNotesInput) => ({
-  updated: true as const,
-}));
-const reorderApi = createMockApi({ reorderNotes });
+let reorderSummaries = ACTIVE_SUMMARIES;
+const reorderNotes = fn(async (_channelId: string, input: ReorderNotesInput) => {
+  const byId = new Map(reorderSummaries.map((item) => [item.id, item]));
+  reorderSummaries = input.note_ids
+    .map((id, position) => {
+      const existing = byId.get(id);
+      return existing ? { ...existing, position } : null;
+    })
+    .filter((item): item is NoteSummary => item !== null);
+  return { updated: true as const };
+});
+const reorderApi = createMockApi({
+  listNotes: async () => reorderSummaries,
+  reorderNotes,
+});
 
 const restoreNote = fn(async (_channelId: string, noteId: string) => {
   const note = DELETED_NOTES[noteId];
@@ -399,7 +410,7 @@ export const DeletedAndRestore: Story = {
     await userEvent.click(await canvas.findByRole("tab", { name: "削除済み" }));
     await userEvent.click(await canvas.findByRole("button", { name: DELETED_TITLE }));
     await expect(canvas.getByRole("heading", { level: 2, name: DELETED_TITLE })).toBeVisible();
-    await expect(canvas.getByText(/に完全に削除されます。/)).toBeVisible();
+    await expect(canvas.getByText(/まで復元できます。/)).toBeVisible();
     await userEvent.click(canvas.getByRole("button", { name: "復元" }));
     await expect(canvas.getByRole("tab", { name: "有効" })).toHaveAttribute(
       "aria-selected",
@@ -416,6 +427,7 @@ export const DeletedAndRestore: Story = {
 export const Reorder: Story = {
   args: { api: reorderApi },
   beforeEach: () => {
+    reorderSummaries = ACTIVE_SUMMARIES;
     reorderNotes.mockClear();
   },
   play: playForImplementation(async ({ canvasElement }) => {
@@ -435,6 +447,14 @@ export const Reorder: Story = {
       },
       {},
     );
+    await canvas.findByRole("button", { name: "並べ替え" });
+    const refreshedItems = canvas.getAllByRole("listitem");
+    await expect(
+      within(refreshedItems[0]!).getByRole("button", { name: ONCALL_TITLE }),
+    ).toBeVisible();
+    await expect(
+      within(refreshedItems[1]!).getByRole("button", { name: DEPLOY_TITLE }),
+    ).toBeVisible();
   }),
 };
 

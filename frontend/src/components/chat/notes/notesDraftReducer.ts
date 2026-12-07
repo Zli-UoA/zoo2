@@ -285,7 +285,13 @@ export function notesDraftReducer(
       };
 
     case "CONFLICT_FETCH_SUCCEEDED":
-      if (state.kind !== "conflict" || state.requestId !== action.requestId) return state;
+      if (
+        state.kind !== "conflict" ||
+        state.latestStatus !== "loading" ||
+        state.requestId !== action.requestId
+      ) {
+        return state;
+      }
       return {
         ...state,
         latestStatus: "ready",
@@ -294,11 +300,23 @@ export function notesDraftReducer(
       };
 
     case "CONFLICT_FETCH_NOT_FOUND":
-      if (state.kind !== "conflict" || state.requestId !== action.requestId) return state;
+      if (
+        state.kind !== "conflict" ||
+        state.latestStatus !== "loading" ||
+        state.requestId !== action.requestId
+      ) {
+        return state;
+      }
       return { ...state, latestStatus: "notFound", latestNote: null, error: null };
 
     case "CONFLICT_FETCH_FAILED":
-      if (state.kind !== "conflict" || state.requestId !== action.requestId) return state;
+      if (
+        state.kind !== "conflict" ||
+        state.latestStatus !== "loading" ||
+        state.requestId !== action.requestId
+      ) {
+        return state;
+      }
       return { ...state, latestStatus: "error", latestNote: null, error: action.error };
 
     case "CONFLICT_APPLY_LATEST":

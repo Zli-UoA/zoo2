@@ -460,7 +460,9 @@ class MutableNotesStore implements NotesStore {
     try {
       if (controller.signal.aborted) return { completed: false, notes: [] };
       for (let attempt = 0; attempt <= 2; attempt += 1) {
+        const listGeneration = this.activeListGeneration;
         const collected: NoteSummary[] = [];
+        const seen = new Set<string>();
         let cursor: string | null = null;
         let restart = false;
         for (let pageIndex = 0; pageIndex < 10; pageIndex += 1) {
@@ -476,23 +478,35 @@ class MutableNotesStore implements NotesStore {
               return { completed: false, notes: [] };
             }
             if (isAbortError(error)) return { completed: false, notes: [] };
-            if (error instanceof ApiError && error.status === 409) {
-              restart = true;
-              break;
-            }
             if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
               this.handleActiveAccessRevoked(error.status);
               return { completed: false, notes: [] };
+            }
+            if (listGeneration !== this.activeListGeneration) {
+              return { completed: false, notes: [] };
+            }
+            if (error instanceof ApiError && error.status === 409) {
+              restart = true;
+              break;
             }
             this.activeStatus = "error";
             this.activeError = toNotesStoreError(error);
             this.publish();
             return { completed: false, notes: [] };
           }
-          if (epoch !== this.activeEpoch || controller.signal.aborted) {
+          if (
+            epoch !== this.activeEpoch ||
+            controller.signal.aborted ||
+            listGeneration !== this.activeListGeneration
+          ) {
             return { completed: false, notes: [] };
           }
-          collected.push(...page);
+          for (const item of page) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              collected.push(item);
+            }
+          }
           if (
             page.length < MAX_NOTES_PAGE_LIMIT ||
             collected.length >= MAX_ACTIVE_NOTES_PER_CHANNEL
@@ -502,7 +516,9 @@ class MutableNotesStore implements NotesStore {
           cursor = buildActiveCursor(page[page.length - 1]!);
         }
         if (restart) continue;
-        if (epoch !== this.activeEpoch) return { completed: false, notes: [] };
+        if (epoch !== this.activeEpoch || listGeneration !== this.activeListGeneration) {
+          return { completed: false, notes: [] };
+        }
         const all = collected.slice(0, MAX_ACTIVE_NOTES_PER_CHANNEL);
         this.invalidateActiveListRequests();
         replaceRows(this.activeSummaries, all);
@@ -1323,6 +1339,33 @@ class MutableNotesStore implements NotesStore {
         return null;
       }
       if (error instanceof ApiError && error.status === 404) {
+        try {
+          await this.api.listNotes(this.scope.channelId, {
+            limit: 1,
+            signal: controller.signal,
+          });
+        } catch (verifyError) {
+          if (epoch !== this.activeEpoch || controller.signal.aborted) return null;
+          if (isAbortError(verifyError)) {
+            this.setActiveDetailState(noteId, { status: "error", error: "network" });
+            this.publish();
+            return null;
+          }
+          if (
+            verifyError instanceof ApiError &&
+            (verifyError.status === 403 || verifyError.status === 404)
+          ) {
+            this.handleActiveAccessRevoked(verifyError.status);
+            return null;
+          }
+          this.setActiveDetailState(noteId, {
+            status: "error",
+            error: toNotesStoreError(verifyError),
+          });
+          this.publish();
+          return null;
+        }
+        if (epoch !== this.activeEpoch || controller.signal.aborted) return null;
         this.invalidateActiveListRequests();
         removeRow(this.activeSummaries, noteId);
         this.removeActiveDetail(noteId);
@@ -1386,6 +1429,33 @@ class MutableNotesStore implements NotesStore {
         return null;
       }
       if (error instanceof ApiError && error.status === 404) {
+        try {
+          await this.api.listDeletedNotes(this.scope.channelId, {
+            limit: 1,
+            signal: controller.signal,
+          });
+        } catch (verifyError) {
+          if (epoch !== this.deletedEpoch || controller.signal.aborted) return null;
+          if (isAbortError(verifyError)) {
+            this.setDeletedDetailState(noteId, { status: "error", error: "network" });
+            this.publish();
+            return null;
+          }
+          if (
+            verifyError instanceof ApiError &&
+            (verifyError.status === 403 || verifyError.status === 404)
+          ) {
+            this.handleDeletedAccessRevoked(verifyError.status);
+            return null;
+          }
+          this.setDeletedDetailState(noteId, {
+            status: "error",
+            error: toNotesStoreError(verifyError),
+          });
+          this.publish();
+          return null;
+        }
+        if (epoch !== this.deletedEpoch || controller.signal.aborted) return null;
         this.invalidateDeletedListRequests();
         removeRow(this.deletedSummaries, noteId);
         this.removeDeletedDetail(noteId);

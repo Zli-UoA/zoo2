@@ -70,12 +70,13 @@ export function useMessageReadState(
   const { t } = useTranslation();
   const isOnline = useOnlineStatus();
   const { sessionSync } = useOfflineStatus();
-  const enabled = !!channelId && !!userId && isPaneActive;
+  const hasConversation = !!channelId && !!userId;
+  const enabled = hasConversation && isPaneActive;
   const injected = useOptionalCollections();
-  const config = injected?.config ?? (enabled ? getCollections().config : null);
+  const config = injected?.config ?? (hasConversation ? getCollections().config : null);
   const client = useMemo(
-    () => (enabled && config ? createConfiguredApiClient(config) : null),
-    [config, enabled],
+    () => (hasConversation && config ? createConfiguredApiClient(config) : null),
+    [config, hasConversation],
   );
   const visit = useMemo(() => {
     if (!client || !config || !channelId || !userId) return null;
@@ -101,6 +102,13 @@ export function useMessageReadState(
   const fallback = visit && (visit.fresh || !isOnline) ? visit.cached?.lastReadAt : null;
   const lastRead = current ? current.lastRead : (fallback ?? null);
   const isError = current?.isError ?? false;
+  const visitStateRef = useRef<{
+    visit: typeof visit;
+    confirmed: boolean;
+    saved: number | null;
+    resetObserved: boolean;
+    lastAutomaticWrite: number | null;
+  } | null>(null);
   const controls = useRef<{
     visit: typeof visit;
     verify: () => void;
@@ -108,7 +116,7 @@ export function useMessageReadState(
   } | null>(null);
 
   useEffect(() => {
-    if (!client || !visit) return;
+    if (!isPaneActive || !client || !visit) return;
     const controller = new AbortController();
     const cacheGeneration = getReadPositionsGeneration(visit.namespace);
     const authGeneration = getAuthSessionGeneration();
@@ -122,16 +130,23 @@ export function useMessageReadState(
       cacheGeneration === getReadPositionsGeneration(visit.namespace) &&
       authGeneration === getAuthSessionGeneration();
     const isActive = () => !controller.signal.aborted && sameSession();
+    const visitState =
+      visitStateRef.current?.visit === visit
+        ? visitStateRef.current
+        : {
+            visit,
+            confirmed: false,
+            saved: null,
+            resetObserved: false,
+            lastAutomaticWrite: null,
+          };
+    visitStateRef.current = visitState;
     let loading = false;
-    let confirmed = false;
-    let saved: number | null = null;
-    let resetObserved = false;
-    let needsVerification = !visit.fresh;
-    let lastAutomaticWrite: number | null = null;
+    let needsVerification = !visitState.confirmed && !visit.fresh;
 
     const verify = async () => {
       needsVerification = true;
-      if (!isActive() || loading || confirmed || !canRequestReadState()) return;
+      if (!isActive() || loading || visitState.confirmed || !canRequestReadState()) return;
       loading = true;
       const requests = trackReadStateRequests(requestKey);
       requests.reads += 1;
@@ -163,24 +178,24 @@ export function useMessageReadState(
           });
           return;
         }
-        confirmed = true;
+        visitState.confirmed = true;
         const baseline = Math.max(
           written?.timestamp ?? cached?.lastReadAt ?? 0,
           visit.cached?.lastReadAt ?? 0,
         );
         // A regressed cursor can be an explicit reset. Do not advance it based
         // on a scroll position we initialized from the old cache.
-        resetObserved ||= timestamp < baseline;
-        saved = resetObserved ? null : timestamp;
+        visitState.resetObserved ||= timestamp < baseline;
+        visitState.saved = visitState.resetObserved ? null : timestamp;
         saveReadPosition(visit.namespace, visit.channelId, timestamp);
         setResult((previous) => ({
           visit,
           lastRead:
-            timestamp === lastAutomaticWrite && previous?.visit === visit
+            timestamp === visitState.lastAutomaticWrite && previous?.visit === visit
               ? previous.lastRead
               : timestamp,
           isError: false,
-          saved,
+          saved: visitState.saved,
         }));
       } catch {
         if (!isActive()) return;
@@ -198,18 +213,20 @@ export function useMessageReadState(
     };
 
     const resume = () => {
-      if (needsVerification || !isFreshReadPosition(visit.cached)) void verify();
+      if (needsVerification || (!visitState.confirmed && !isFreshReadPosition(visit.cached))) {
+        void verify();
+      }
     };
     const reconnect = () => {
-      confirmed = false;
-      saved = null;
+      visitState.confirmed = false;
+      visitState.saved = null;
       void verify();
     };
     controls.current = {
       visit,
       verify: () => void verify(),
       write: (id, timestamp, onError) => {
-        if (!isActive() || saved === null || timestamp <= saved) return;
+        if (!isActive() || visitState.saved === null || timestamp <= visitState.saved) return;
         const requests = trackReadStateRequests(requestKey);
         if (requests.write) return;
         requests.write = client
@@ -220,8 +237,8 @@ export function useMessageReadState(
               ? parseUtcTimestamp(data.last_read_at).getTime()
               : timestamp;
             if (!Number.isFinite(response)) throw new Error("Invalid read position");
-            saved = response;
-            lastAutomaticWrite = response;
+            visitState.saved = response;
+            visitState.lastAutomaticWrite = response;
             requests.lastWrite = { timestamp: response };
             saveReadPosition(visit.namespace, visit.channelId, response);
             window.dispatchEvent(new Event(READ_STATE_CHANGED));
@@ -251,14 +268,15 @@ export function useMessageReadState(
       window.removeEventListener("online", reconnect);
       document.removeEventListener("visibilitychange", resume);
     };
-  }, [client, visit]);
+  }, [isPaneActive, client, visit]);
 
   const firstUnreadId =
-    enabled && userId && !pending && lastRead !== null
+    hasConversation && userId && !pending && lastRead !== null
       ? firstUnreadMessage(messages, userId, lastRead)
       : null;
   const markRead = useCallback(() => {
     if (
+      !isPaneActive ||
       !visit ||
       pending ||
       writePending ||
@@ -282,7 +300,7 @@ export function useMessageReadState(
       // A cache hit or a concurrent write can leave a cursor to verify.
       activeControls.verify();
     }
-  }, [visit, current, messages, pending, writePending, sessionSync, lastRead, t]);
+  }, [isPaneActive, visit, current, messages, pending, writePending, sessionSync, lastRead, t]);
   return {
     firstUnreadId,
     lastRead,

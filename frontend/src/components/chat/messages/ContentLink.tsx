@@ -34,7 +34,7 @@ export function useChannelLinkTarget(href: string): ChannelLinkTarget | null {
  * 履歴に残す移動先の識別子。同じメッセージへのリンクを続けて押しても、
  * 一覧がそれぞれ一度だけ処理できるよう、履歴の状態ごとに増やす。
  */
-let jumpNonce = 0;
+let jumpNonce = Date.now() * 1000;
 function nextJumpNonce(): number {
   jumpNonce += 1;
   return jumpNonce;

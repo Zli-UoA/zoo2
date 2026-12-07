@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { I18nextProvider } from "react-i18next";
 
@@ -1654,13 +1654,206 @@ describe("ChannelNotesScreen", () => {
     expect(prepareSignal?.aborted).toBe(true);
 
     // Even if the in-flight request later rejects with a 500 error, active list stays intact
-    rejectPrepare(new ApiError(500, "Late scan failure"));
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Deploy Runbook/i })).toBeTruthy();
-      expect(screen.getByRole("button", { name: /On-call Checklist/i })).toBeTruthy();
+    await act(async () => {
+      rejectPrepare(new ApiError(500, "Late scan failure"));
+      await Promise.resolve();
+      await Promise.resolve();
     });
+    expect(screen.getByRole("button", { name: /Deploy Runbook/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /On-call Checklist/i })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Retry/i })).toBeNull();
 
+    view.unmount();
+  });
+
+  it("matches unknown-outcome create confirmation against the submitted title even if the draft title changes", async () => {
+    const i18n = createI18n("en");
+    let confirmScanDeferred!: (notes: NoteSummary[]) => void;
+    let listCalls = 0;
+    const listNotes = vi.fn<ChannelNotesApi["listNotes"]>(async () => {
+      listCalls += 1;
+      if (listCalls === 1) return [makeSummary("n1", 0, { title: "Deploy Runbook" })];
+      return await new Promise<NoteSummary[]>((resolve) => {
+        confirmScanDeferred = resolve;
+      });
+    });
+    const createNote = vi.fn<ChannelNotesApi["createNote"]>(async () => {
+      throw new Error("network timeout");
+    });
+
+    const onNavigateTab = vi.fn();
+    const view = render(
+      <I18nextProvider i18n={i18n}>
+        <ChannelNotesScreen
+          channelId="ch-create-submitted-title"
+          userId="user-1"
+          apiBaseUrl="https://zoo.example"
+          api={makeMockApi({ listNotes, createNote })}
+          tab="active"
+          selectedNoteId={undefined}
+          canRead={true}
+          isMember={true}
+          isArchived={false}
+          onNavigateTab={onNavigateTab}
+          onBackToChat={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /New note/i })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /New note/i }));
+    fireEvent.change(screen.getByLabelText(/Title/i), { target: { value: "Incident Report" } });
+    fireEvent.change(screen.getByLabelText(/Content/i), { target: { value: "Details" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /Confirm list/i })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Confirm list/i }));
+    await waitFor(() => expect(listCalls).toBe(2));
+
+    // Edit draft title while confirmation scan is in flight
+    fireEvent.change(screen.getByLabelText(/Title/i), { target: { value: "Handover Notes" } });
+
+    await act(async () => {
+      confirmScanDeferred([
+        makeSummary("n1", 0, { title: "Deploy Runbook" }),
+        makeSummary("note-incident", 1, { title: "Incident Report" }),
+      ]);
+      await Promise.resolve();
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Open existing note/i })).toBeTruthy(),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Open existing note/i }));
+    expect(onNavigateTab).toHaveBeenCalledWith("active", "note-incident", { internal: true });
+    view.unmount();
+  });
+
+  it("hides cached note titles in ReorderPanel when read access is lost", async () => {
+    const i18n = createI18n("en");
+    const api = makeMockApi();
+    const view = render(
+      <I18nextProvider i18n={i18n}>
+        <ChannelNotesScreen
+          channelId="ch-reorder-read-loss"
+          userId="user-1"
+          apiBaseUrl="https://zoo.example"
+          api={api}
+          tab="active"
+          selectedNoteId={undefined}
+          canRead={true}
+          isMember={true}
+          isArchived={false}
+          onNavigateTab={vi.fn()}
+          onBackToChat={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /Reorder/i })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Reorder/i }));
+    await waitFor(() => expect(screen.getByText(/Deploy Runbook/i)).toBeTruthy());
+
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <ChannelNotesScreen
+          channelId="ch-reorder-read-loss"
+          userId="user-1"
+          apiBaseUrl="https://zoo.example"
+          api={api}
+          tab="active"
+          selectedNoteId={undefined}
+          canRead={false}
+          isMember={false}
+          isMembershipSyncing={false}
+          isArchived={false}
+          onNavigateTab={vi.fn()}
+          onBackToChat={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText(/do not have access to notes in this channel/i)).toBeTruthy(),
+    );
+    expect(screen.queryByText(/Deploy Runbook/i)).toBeNull();
+    expect(screen.queryByText(/On-call Checklist/i)).toBeNull();
+    view.unmount();
+  });
+
+  it("does not display late conflict latest note body after read access is lost", async () => {
+    const i18n = createI18n("en");
+    const detailA = makeDetail("n1", { title: "Deploy Runbook", content: "Initial body" });
+    let resolveLatest!: (detail: NoteDetail) => void;
+    let getCalls = 0;
+    const getNote = vi.fn<ChannelNotesApi["getNote"]>(async () => {
+      getCalls += 1;
+      if (getCalls === 1) return detailA;
+      return await new Promise<NoteDetail>((resolve) => {
+        resolveLatest = resolve;
+      });
+    });
+    const updateNote = vi.fn<ChannelNotesApi["updateNote"]>(async () => {
+      throw new ApiError(409, "Conflict");
+    });
+    const api = makeMockApi({ getNote, updateNote });
+
+    const view = render(
+      <I18nextProvider i18n={i18n}>
+        <ChannelNotesScreen
+          channelId="ch-conflict-read-loss"
+          userId="user-1"
+          apiBaseUrl="https://zoo.example"
+          api={api}
+          tab="active"
+          selectedNoteId={detailA.id}
+          canRead={true}
+          isMember={true}
+          isArchived={false}
+          onNavigateTab={vi.fn()}
+          onBackToChat={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Edit$/i })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /^Edit$/i }));
+    fireEvent.change(screen.getByLabelText(/Content/i), { target: { value: "My edit" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+    await waitFor(() => expect(getCalls).toBe(2));
+
+    // Lose read access while latest note fetch is in flight
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <ChannelNotesScreen
+          channelId="ch-conflict-read-loss"
+          userId="user-1"
+          apiBaseUrl="https://zoo.example"
+          api={api}
+          tab="active"
+          selectedNoteId={detailA.id}
+          canRead={false}
+          isMember={false}
+          isMembershipSyncing={false}
+          isArchived={false}
+          onNavigateTab={vi.fn()}
+          onBackToChat={vi.fn()}
+        />
+      </I18nextProvider>,
+    );
+
+    // Late server response resolves after read access loss
+    await act(async () => {
+      resolveLatest({
+        ...detailA,
+        version: 4,
+        content: "SECRET_LATEST_BODY",
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText(/SECRET_LATEST_BODY/)).toBeNull();
     view.unmount();
   });
 });

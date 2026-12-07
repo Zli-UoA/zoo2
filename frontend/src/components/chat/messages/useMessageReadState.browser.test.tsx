@@ -252,11 +252,23 @@ it("suppresses read-state GET and POST while isActive is false and resumes when 
   await waitFor(() => expect(requests.get).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(result.current.firstUnreadId).toBe("last"));
 
+  // Automatic markRead advances the saved cursor while keeping the visit's unread boundary
+  requests.post.mockResolvedValueOnce({ data: cursor(last) });
+  await act(async () => {
+    result.current.markRead();
+  });
+  expect(requests.post).toHaveBeenCalledTimes(1);
+  expect(result.current.firstUnreadId).toBe("last");
+
   // Switching back to inactive (e.g. Notes tab) prevents markRead POST
   rerender({ isActive: false });
   requests.post.mockResolvedValueOnce({ data: cursor(last) });
   await act(async () => {
     result.current.markRead();
   });
-  expect(requests.post).not.toHaveBeenCalled();
+  expect(requests.post).toHaveBeenCalledTimes(1);
+
+  // Returning to active preserves the original visit unread boundary instead of clearing it
+  rerender({ isActive: true });
+  expect(result.current.firstUnreadId).toBe("last");
 });

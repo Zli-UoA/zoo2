@@ -23,12 +23,13 @@ export interface CreateAttemptToken {
 export interface ConfirmScanToken {
   readonly confirmGeneration: number;
   readonly scanId: number;
+  readonly unknownTitles: readonly string[];
 }
 
 export interface NotesCreateGuard {
   getSnapshot(): NotesCreateGuardSnapshot;
   isBlocked(): boolean;
-  beginCreate(): CreateAttemptToken;
+  beginCreate(normalizedTitle?: string): CreateAttemptToken;
   finishKnown(token: CreateAttemptToken): void;
   finishUnknown(token: CreateAttemptToken): void;
   beginConfirmScan(): ConfirmScanToken | null;
@@ -68,7 +69,8 @@ class MutableNotesCreateGuard implements NotesCreateGuard {
     confirmGeneration: 0,
     confirming: false,
   };
-  private readonly activeTokens = new Set<number>();
+  private readonly activeTokens = new Map<number, string | null>();
+  private readonly unknownTitles = new Set<string>();
   private readonly listeners = new Set<() => void>();
 
   constructor(key: string) {
@@ -85,10 +87,14 @@ class MutableNotesCreateGuard implements NotesCreateGuard {
     !this.needsFullPageConfirm &&
     !this.confirming;
 
-  beginCreate = (): CreateAttemptToken => {
+  beginCreate = (normalizedTitle?: string): CreateAttemptToken => {
+    if (!this.active) return { id: 0 };
     const id = nextCreateTokenId;
     nextCreateTokenId += 1;
-    this.activeTokens.add(id);
+    this.activeTokens.set(
+      id,
+      normalizedTitle && normalizedTitle.length > 0 ? normalizedTitle : null,
+    );
     this.pendingCount += 1;
     this.publish();
     return { id };
@@ -101,8 +107,11 @@ class MutableNotesCreateGuard implements NotesCreateGuard {
   };
 
   finishUnknown = (token: CreateAttemptToken): void => {
-    if (!this.activeTokens.delete(token.id)) return;
+    if (!this.activeTokens.has(token.id)) return;
+    const title = this.activeTokens.get(token.id) ?? null;
+    this.activeTokens.delete(token.id);
     this.pendingCount -= 1;
+    if (title !== null) this.unknownTitles.add(title);
     this.needsFullPageConfirm = true;
     this.confirmGeneration += 1;
     this.publish();
@@ -115,7 +124,11 @@ class MutableNotesCreateGuard implements NotesCreateGuard {
     this.confirming = true;
     this.activeScanId = scanId;
     this.publish();
-    return { confirmGeneration: this.confirmGeneration, scanId };
+    return {
+      confirmGeneration: this.confirmGeneration,
+      scanId,
+      unknownTitles: [...this.unknownTitles],
+    };
   };
 
   completeConfirmScan = (token: ConfirmScanToken, succeeded: boolean): boolean => {
@@ -127,6 +140,7 @@ class MutableNotesCreateGuard implements NotesCreateGuard {
       succeeded && this.pendingCount === 0 && token.confirmGeneration === this.confirmGeneration;
     if (valid && this.needsFullPageConfirm) {
       this.needsFullPageConfirm = false;
+      this.unknownTitles.clear();
     }
     this.publish();
     return valid;
@@ -143,6 +157,7 @@ class MutableNotesCreateGuard implements NotesCreateGuard {
   reset(): void {
     this.active = false;
     this.activeTokens.clear();
+    this.unknownTitles.clear();
     this.pendingCount = 0;
     this.needsFullPageConfirm = false;
     this.confirming = false;

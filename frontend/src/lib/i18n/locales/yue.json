@@ -32,7 +32,7 @@
     "contentCounter": "{{length}}/{{max}} 個字",
     "empty": "仲未有筆記。",
     "deletedEmpty": "冇已刪除嘅筆記。",
-    "deletedExpires": "會喺 {{date}} 永久刪除。",
+    "deletedExpires": "可以喺 {{date}} 之前還原。",
     "readOnlyArchived": "呢個頻道已經封存，筆記只可以睇。",
     "readOnlyMembersOnly": "只有頻道成員先可以編輯筆記。",
     "notFound": "搵唔到筆記。",

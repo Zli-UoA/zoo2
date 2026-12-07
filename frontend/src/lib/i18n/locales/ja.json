@@ -32,7 +32,7 @@
     "contentCounter": "{{length}}/{{max}}文字",
     "empty": "ノートはまだありません。",
     "deletedEmpty": "削除済みのノートはありません。",
-    "deletedExpires": "{{date}}に完全に削除されます。",
+    "deletedExpires": "{{date}}まで復元できます。",
     "readOnlyArchived": "このチャンネルはアーカイブ済みです。ノートは読み取り専用です。",
     "readOnlyMembersOnly": "ノートを編集できるのはチャンネルのメンバーだけです。",
     "notFound": "ノートが見つかりません。",

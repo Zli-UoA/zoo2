@@ -32,7 +32,7 @@
     "contentCounter": "{{length}}/{{max}}자",
     "empty": "아직 노트가 없습니다.",
     "deletedEmpty": "삭제된 노트가 없습니다.",
-    "deletedExpires": "{{date}}에 완전히 삭제됩니다.",
+    "deletedExpires": "{{date}}까지 복원할수 있습니다.",
     "readOnlyArchived": "이 통로는 보관되였습니다. 노트는 읽기만 할수 있습니다.",
     "readOnlyMembersOnly": "노트를 편집할수 있는 사람은 통로 성원뿐입니다.",
     "notFound": "노트를 찾을수 없습니다.",

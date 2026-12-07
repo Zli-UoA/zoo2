@@ -288,4 +288,35 @@ describe("notesCreateGuard", () => {
     );
     unsub();
   });
+
+  it("tracks submitted normalized titles for unknown outcomes and clears them on confirmed scan", () => {
+    const guard = acquireNotesCreateGuard(makeScope({ channelId: "ch-unknown-titles" }));
+    const t1 = guard.beginCreate("障害対応");
+    guard.finishUnknown(t1);
+
+    const scan1 = guard.beginConfirmScan();
+    expect(scan1?.unknownTitles).toEqual(["障害対応"]);
+    expect(guard.completeConfirmScan(scan1!, false)).toBe(false);
+
+    // Titles persist across failed scan until a scan succeeds
+    const scan2 = guard.beginConfirmScan();
+    expect(scan2?.unknownTitles).toEqual(["障害対応"]);
+    expect(guard.completeConfirmScan(scan2!, true)).toBe(true);
+
+    const scan3 = guard.beginConfirmScan();
+    expect(scan3?.unknownTitles).toEqual([]);
+    expect(guard.completeConfirmScan(scan3!, true)).toBe(true);
+  });
+
+  it("ignores beginCreate and finishUnknown after auth session reset so guard cannot stay permanently blocked", () => {
+    const guard = acquireNotesCreateGuard(makeScope({ channelId: "ch-after-expired" }));
+    notifyAuthSessionEnded("expired");
+
+    const token = guard.beginCreate("期限切れ後の作成");
+    guard.finishUnknown(token);
+
+    expect(guard.getSnapshot().pendingCount).toBe(0);
+    expect(guard.getSnapshot().needsFullPageConfirm).toBe(false);
+    expect(guard.isBlocked()).toBe(false);
+  });
 });

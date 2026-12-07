@@ -790,11 +790,22 @@ describe("notesStore — cross-collection mutations, visibility refresh, and aut
     expect(store.getSnapshot().activeOrderIds).toHaveLength(51);
     expect(store.activeSummaries.get("a-50")?.id).toBe("a-50");
 
-    // loadMoreActive AbortError leaves state clean
-    await store.refreshActive();
-    await store.loadMoreActive();
-    expect(store.getSnapshot().activeError).toBeNull();
-    expect(store.getSnapshot().activeLoadingMore).toBe(false);
+    // loadMoreActive AbortError leaves state clean (separate 50-item store so loadMore actually runs)
+    const abortListNotes = vi
+      .fn()
+      .mockResolvedValueOnce(page1)
+      .mockRejectedValueOnce(new DOMException("aborted", "AbortError"));
+    const abortStore = acquireNotesStore(
+      makeScope({ channelId: "ch-load-more-active-abort" }),
+      makeMockApi({ listNotes: abortListNotes }),
+    );
+    await abortStore.refreshActive();
+    expect(abortStore.getSnapshot().activeHasMore).toBe(true);
+    await abortStore.loadMoreActive();
+    expect(abortListNotes).toHaveBeenCalledTimes(2);
+    expect(abortListNotes.mock.calls[1]?.[1]?.after).toBeDefined();
+    expect(abortStore.getSnapshot().activeError).toBeNull();
+    expect(abortStore.getSnapshot().activeLoadingMore).toBe(false);
 
     // loadMoreDeleted happy path + deduplication
     await store.refreshDeleted();
@@ -804,18 +815,37 @@ describe("notesStore — cross-collection mutations, visibility refresh, and aut
     expect(store.getSnapshot().deletedHasMore).toBe(false);
     expect(store.getSnapshot().deletedLoadingMore).toBe(false);
 
-    // loadMoreDeleted empty page sets deletedHasMore = false
-    await store.refreshDeleted();
-    await store.loadMoreDeleted();
-    expect(store.getSnapshot().deletedHasMore).toBe(false);
+    // loadMoreDeleted empty page sets deletedHasMore = false (isolated 50-item store)
+    const emptyDeletedList = vi.fn().mockResolvedValueOnce(dPage1).mockResolvedValueOnce([]);
+    const emptyDeletedStore = acquireNotesStore(
+      makeScope({ channelId: "ch-load-more-deleted-empty" }),
+      makeMockApi({ listDeletedNotes: emptyDeletedList }),
+    );
+    await emptyDeletedStore.refreshDeleted();
+    expect(emptyDeletedStore.getSnapshot().deletedHasMore).toBe(true);
+    await emptyDeletedStore.loadMoreDeleted();
+    expect(emptyDeletedList).toHaveBeenCalledTimes(2);
+    expect(emptyDeletedList.mock.calls[1]?.[1]?.after).toBeDefined();
+    expect(emptyDeletedStore.getSnapshot().deletedHasMore).toBe(false);
 
-    // loadMoreDeleted 403 revokes deleted access only
-    await store.refreshDeleted();
-    await store.loadMoreDeleted();
-    expect(store.getSnapshot().deletedAccessRevoked).toBe(true);
-    expect(store.getSnapshot().deletedOrderIds).toEqual([]);
-    expect(store.getSnapshot().deletedHasMore).toBe(false);
-    expect(store.getSnapshot().deletedLoadingMore).toBe(false);
+    // loadMoreDeleted 403 revokes deleted access only (isolated 50-item store)
+    const forbiddenDeletedList = vi
+      .fn()
+      .mockResolvedValueOnce(dPage1)
+      .mockRejectedValueOnce(new ApiError(403, "forbidden"));
+    const forbiddenDeletedStore = acquireNotesStore(
+      makeScope({ channelId: "ch-load-more-deleted-403" }),
+      makeMockApi({ listDeletedNotes: forbiddenDeletedList }),
+    );
+    await forbiddenDeletedStore.refreshDeleted();
+    expect(forbiddenDeletedStore.getSnapshot().deletedHasMore).toBe(true);
+    await forbiddenDeletedStore.loadMoreDeleted();
+    expect(forbiddenDeletedList).toHaveBeenCalledTimes(2);
+    expect(forbiddenDeletedList.mock.calls[1]?.[1]?.after).toBeDefined();
+    expect(forbiddenDeletedStore.getSnapshot().deletedAccessRevoked).toBe(true);
+    expect(forbiddenDeletedStore.getSnapshot().deletedOrderIds).toEqual([]);
+    expect(forbiddenDeletedStore.getSnapshot().deletedHasMore).toBe(false);
+    expect(forbiddenDeletedStore.getSnapshot().deletedLoadingMore).toBe(false);
   });
 
   it("deduplicates/aborts deleted detail loads, updates equal-version details, and links external AbortSignal in collectAllActivePages", async () => {
@@ -1970,5 +2000,93 @@ describe("notesStore — cross-collection mutations, visibility refresh, and aut
     await store.refreshActive();
     expect(store.getSnapshot().activeStatus).toBe("ready");
     expect(store.getSnapshot().activeOrderIds).toEqual(["existing-1", "new-1"]);
+  });
+
+  it("revokes channel cache when active or deleted detail 404 is confirmed as channel access loss via list API", async () => {
+    const listNotes = vi
+      .fn<ChannelNotesApi["listNotes"]>()
+      .mockResolvedValueOnce([makeSummary("a1", 0), makeSummary("a2", 1)])
+      .mockRejectedValueOnce(new ApiError(404, "Channel not found"));
+    const getNote = vi
+      .fn<ChannelNotesApi["getNote"]>()
+      .mockResolvedValueOnce(makeDetail("a1"))
+      .mockResolvedValueOnce(makeDetail("a2"))
+      .mockRejectedValueOnce(new ApiError(404, "Channel not found"));
+
+    const activeStore = acquireNotesStore(
+      makeScope({ channelId: "ch-detail-404-channel-revoked" }),
+      makeMockApi({ listNotes, getNote }),
+    );
+    await activeStore.refreshActive();
+    await activeStore.loadActiveDetail("a1");
+    await activeStore.loadActiveDetail("a2");
+
+    await activeStore.loadActiveDetail("a1", { force: true });
+    expect(activeStore.getSnapshot().accessRevoked).toBe(true);
+    expect(activeStore.getSnapshot().activeOrderIds).toEqual([]);
+    expect(activeStore.activeSummaries.size).toBe(0);
+    expect(activeStore.activeDetails.size).toBe(0);
+
+    const listDeletedNotes = vi
+      .fn<ChannelNotesApi["listDeletedNotes"]>()
+      .mockResolvedValueOnce([makeDeletedSummary("d1", 0), makeDeletedSummary("d2", 1)])
+      .mockRejectedValueOnce(new ApiError(403, "Forbidden"));
+    const getDeletedNote = vi
+      .fn<ChannelNotesApi["getDeletedNote"]>()
+      .mockResolvedValueOnce(makeDetail("d1", { deleted_at: "2026-12-06T00:00:00.000" }))
+      .mockRejectedValueOnce(new ApiError(404, "Channel forbidden"));
+
+    const deletedStore = acquireNotesStore(
+      makeScope({ channelId: "ch-deleted-detail-404-revoked" }),
+      makeMockApi({ listDeletedNotes, getDeletedNote }),
+    );
+    await deletedStore.refreshDeleted();
+    await deletedStore.loadDeletedDetail("d1");
+    await deletedStore.loadDeletedDetail("d1", { force: true });
+
+    expect(deletedStore.getSnapshot().deletedAccessRevoked).toBe(true);
+    expect(deletedStore.getSnapshot().deletedOrderIds).toEqual([]);
+    expect(deletedStore.deletedSummaries.size).toBe(0);
+    expect(deletedStore.deletedDetails.size).toBe(0);
+  });
+
+  it("deduplicates IDs in collectAllActivePagesWithStatus and aborts without overwriting when list generation changes mid-scan", async () => {
+    const page1 = Array.from({ length: 200 }, (_, i) => makeSummary(`dup-${i}`, i));
+    const page2 = [makeSummary("dup-199", 199), makeSummary("dup-200", 200)];
+    const dedupListNotes = vi
+      .fn<ChannelNotesApi["listNotes"]>()
+      .mockResolvedValueOnce(page1)
+      .mockResolvedValueOnce(page2);
+    const dedupStore = acquireNotesStore(
+      makeScope({ channelId: "ch-collect-dedup" }),
+      makeMockApi({ listNotes: dedupListNotes }),
+    );
+
+    const dedupResult = await dedupStore.collectAllActivePagesWithStatus();
+    expect(dedupResult.completed).toBe(true);
+    expect(dedupResult.notes).toHaveLength(201);
+    expect(dedupStore.getSnapshot().activeOrderIds).toHaveLength(201);
+
+    // Mid-scan local deletion advances activeListGeneration: stale scan must NOT resurrect deleted note
+    const scanDeferred = createDeferred<NoteSummary[]>();
+    const genListNotes = vi
+      .fn<ChannelNotesApi["listNotes"]>()
+      .mockResolvedValueOnce([makeSummary("n1", 0), makeSummary("n2", 1)])
+      .mockReturnValueOnce(scanDeferred.promise);
+    const genStore = acquireNotesStore(
+      makeScope({ channelId: "ch-collect-gen-guard" }),
+      makeMockApi({ listNotes: genListNotes }),
+    );
+    await genStore.refreshActive();
+
+    const scanPromise = genStore.collectAllActivePagesWithStatus();
+    genStore.applyDeletedNote("n1");
+    expect(genStore.getSnapshot().activeOrderIds).toEqual(["n2"]);
+
+    scanDeferred.resolve([makeSummary("n1", 0), makeSummary("n2", 1)]);
+    const scanResult = await scanPromise;
+    expect(scanResult).toEqual({ completed: false, notes: [] });
+    expect(genStore.getSnapshot().activeOrderIds).toEqual(["n2"]);
+    expect(genStore.activeSummaries.has("n1")).toBe(false);
   });
 });

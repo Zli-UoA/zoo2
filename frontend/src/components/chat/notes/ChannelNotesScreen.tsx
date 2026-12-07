@@ -281,6 +281,7 @@ function NoteEditor({
 
 function ConflictPanel({
   state,
+  canRead = true,
   canWrite,
   accessRevoked = false,
   readOnlyHint,
@@ -290,6 +291,7 @@ function ConflictPanel({
   onDiscard,
 }: {
   state: ConflictState;
+  canRead?: boolean;
   canWrite: boolean;
   accessRevoked?: boolean;
   readOnlyHint?: string | null;
@@ -299,8 +301,10 @@ function ConflictPanel({
   onDiscard: () => void;
 }) {
   const { t } = useTranslation();
-  const latest = state.latestStatus === "ready" ? state.latestNote : null;
-  const canOverwrite = canSubmitConflictOverwrite(state) && canWrite;
+  const canShowLatest = canRead && !accessRevoked;
+  const latest = canShowLatest && state.latestStatus === "ready" ? state.latestNote : null;
+  const canOverwrite = canSubmitConflictOverwrite(state) && canWrite && canShowLatest;
+  const canApplyLatest = canSubmitConflictOverwrite(state) && canShowLatest;
   return (
     <div className="flex flex-col gap-4 p-4">
       <div className="flex flex-col gap-1">
@@ -317,7 +321,11 @@ function ConflictPanel({
         </section>
         <section className="flex min-w-0 flex-col gap-2 rounded-lg border border-border p-3">
           <h3 className="text-sm font-medium">{t("notes.latestVersion")}</h3>
-          {state.latestStatus === "loading" ? (
+          {!canShowLatest ? (
+            <p className="text-sm text-muted-foreground">
+              {t("notes.conflictStaleAfterAccessLoss")}
+            </p>
+          ) : state.latestStatus === "loading" ? (
             <p className="text-sm text-muted-foreground">{t("notes.conflictLoading")}</p>
           ) : state.latestStatus === "notFound" ? (
             <p className="text-sm text-muted-foreground">{t("notes.conflictNotFound")}</p>
@@ -351,14 +359,10 @@ function ConflictPanel({
         <Button onClick={() => void onOverwrite()} disabled={!canOverwrite}>
           {t("notes.overwrite")}
         </Button>
-        <Button
-          variant="outline"
-          onClick={onApplyLatest}
-          disabled={!canSubmitConflictOverwrite(state)}
-        >
+        <Button variant="outline" onClick={onApplyLatest} disabled={!canApplyLatest}>
           {t("notes.applyLatest")}
         </Button>
-        {!accessRevoked &&
+        {canShowLatest &&
         (state.latestStatus === "staleAfterAccessLoss" || state.latestStatus === "error") ? (
           <Button variant="outline" onClick={() => void onReloadLatest()}>
             {t("notes.reloadLatest")}
@@ -621,8 +625,6 @@ export function ChannelNotesScreen({
   const redirectedDeletedRef = useRef(false);
   const confirmNavigationRef = useRef(false);
   const reorderPrepareAbortRef = useRef<AbortController | null>(null);
-  const draftRef = useRef(draft);
-  draftRef.current = draft;
   const selectionRef = useRef<{ tab: ChannelNotesTab; noteId: string | undefined }>({
     tab,
     noteId: selectedNoteId,
@@ -840,7 +842,7 @@ export function ChannelNotesScreen({
     if (draft.kind === "creating") {
       if (createGuard.isBlocked()) return;
       dispatchDraft({ type: "SUBMIT_SAVE", requestId });
-      const token = createGuard.beginCreate();
+      const token = createGuard.beginCreate(trimRustWhitespace(draft.title));
       let created: NoteDetail;
       try {
         created = await api.createNote(
@@ -1112,19 +1114,12 @@ export function ChannelNotesScreen({
       notes = result.notes;
     } finally {
       const confirmed = createGuard.completeConfirmScan(token, completed);
-      if (confirmed && mountedRef.current) {
-        const currentDraft = draftRef.current;
-        if (currentDraft.kind === "creating") {
-          const trimmedDraftTitle = trimRustWhitespace(currentDraft.title);
-          if (trimmedDraftTitle.length > 0) {
-            const matches = notes.filter(
-              (note) => trimRustWhitespace(note.title) === trimmedDraftTitle,
-            );
-            setCreateConfirmResult(
-              matches.length > 0 ? { status: "matched", matches } : { status: "noMatch" },
-            );
-          }
-        }
+      if (confirmed && mountedRef.current && token.unknownTitles.length > 0) {
+        const targetTitles = new Set(token.unknownTitles);
+        const matches = notes.filter((note) => targetTitles.has(trimRustWhitespace(note.title)));
+        setCreateConfirmResult(
+          matches.length > 0 ? { status: "matched", matches } : { status: "noMatch" },
+        );
       }
     }
   };
@@ -1657,6 +1652,20 @@ export function ChannelNotesScreen({
 
   const renderContent = () => {
     if (isNotesReorderActive(reorder)) {
+      if (snapshot.accessRevoked) {
+        return (
+          <p role="alert" className="p-4 text-sm text-destructive">
+            {t("notes.accessRevoked")}
+          </p>
+        );
+      }
+      if (!canRead && !isMembershipSyncing) {
+        return (
+          <p role="alert" className="p-4 text-sm text-destructive">
+            {t("notes.noAccess")}
+          </p>
+        );
+      }
       return (
         <ReorderPanel
           state={reorder}
@@ -1699,6 +1708,7 @@ export function ChannelNotesScreen({
       return (
         <ConflictPanel
           state={draft}
+          canRead={canRead}
           canWrite={effectiveCanWrite}
           accessRevoked={snapshot.accessRevoked}
           readOnlyHint={editorReadOnlyHint}

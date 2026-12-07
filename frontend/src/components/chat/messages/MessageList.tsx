@@ -1093,11 +1093,15 @@ function MessageScrollViewport({
     if (!element) {
       return;
     }
+    const ids = items.map((item) => item.message.id);
+    const next = snapshot(ids);
+    if (!isActive) {
+      snapshotRef.current = next;
+      return;
+    }
     if (element.clientWidth > 0 && element.clientHeight > 0) {
       latestMetricsRef.current = { width: element.clientWidth, height: element.clientHeight };
     }
-    const ids = items.map((item) => item.message.id);
-    const next = snapshot(ids);
     const change = classifyScrollChange(snapshotRef.current, next, new Set(ids));
 
     // 件数の上限で、新着の分だけ最古の行が外れたとき (先頭が変わる append)。最下部にいなければ、
@@ -1248,6 +1252,7 @@ function MessageScrollViewport({
     snapshotRef.current = next;
     return () => stopRestoring?.();
   }, [
+    isActive,
     items,
     messages,
     unreadCovered,
@@ -1268,6 +1273,7 @@ function MessageScrollViewport({
 
   // Decide the initial unread position before following resized rows.
   useLayoutEffect(() => {
+    if (!isActive) return;
     if (settlingRef.current) {
       realignWhileSettlingRef.current?.();
       return;
@@ -1275,7 +1281,7 @@ function MessageScrollViewport({
     // ResizeObserver can request a bottom adjustment before the sizer grows,
     // which the browser clamps. Reapply after committing the measured height.
     if (atBottomRef.current && editingId === null) scrollToBottom();
-  }, [totalSize, editingId, scrollToBottom]);
+  }, [isActive, totalSize, editingId, scrollToBottom]);
 
   // Also capture after measurements commit, not just when the user scrolls.
   useLayoutEffect(() => {

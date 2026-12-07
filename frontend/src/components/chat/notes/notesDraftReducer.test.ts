@@ -268,6 +268,17 @@ describe("notesDraftReducer — 409 conflict & mid-flow write-access loss", () =
     expect(Object.is(notesDraftReducer(state, { type: "SUBMIT_SAVE", requestId: 3 }), state)).toBe(
       true,
     );
+    // Late conflict fetch completion with the pre-loss requestId must be ignored
+    expect(
+      Object.is(
+        notesDraftReducer(state, {
+          type: "CONFLICT_FETCH_SUCCEEDED",
+          requestId: 2,
+          latestNote: makeNote({ version: 5, content: "late server v5" }),
+        }),
+        state,
+      ),
+    ).toBe(true);
 
     // Re-fetching latest after access returns unlocks overwrite with fresh version 6
     state = notesDraftReducer(state, { type: "CONFLICT_FETCH_STARTED", requestId: 5 });
