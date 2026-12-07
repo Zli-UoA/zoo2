@@ -216,10 +216,15 @@ internal class AndroidPlatform(
 
     fun readDraft(key: String): String = accountInput.getString("draft:$key", "").orEmpty()
 
-    /** 空にしたら、その入力欄に戻した送信の記録（[movePendingSendToDraft]）も一緒に消す。 */
+    /**
+     * 下書きを書き換えると、その入力欄に戻した送信の記録（[movePendingSendToDraft]）も同じ書き込みで消す
+     * （本文を変えたら元の ID は使わない。編集して元の文面に戻しても、再起動後に古い ID を使わない）。
+     * 戻した送信を残すときは、このあとに [writeRecoveredSend] で書き直す。
+     */
     fun writeDraft(key: String, text: String) {
         accountInput.edit().apply {
-            if (text.isEmpty()) remove("draft:$key").remove(RecoveredSendPrefix + key) else putString("draft:$key", text)
+            if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text)
+            remove(RecoveredSendPrefix + key)
         }.apply()
     }
 

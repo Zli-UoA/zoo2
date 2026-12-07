@@ -658,6 +658,15 @@ class RestoredSendReconnectTest {
         }
     })
 
+    /** 送信は、暗号化の記録を端末から読む（IO のスレッド）のを待ってから始まる。実時間で少し待って進める。 */
+    private fun TestScope.awaitSent(sent: List<String>) {
+        repeat(100) {
+            runCurrent()
+            if (sent.isNotEmpty()) return
+            Thread.sleep(20)
+        }
+    }
+
     private fun AndroidPlatform.saveRecovered(text: String, id: String) {
         writeDraft("room", text)
         writeRecoveredSend("room", RecoveredSend(id, text, emptyList(), emptySet()).json())
@@ -712,6 +721,65 @@ class RestoredSendReconnectTest {
         val other = startupRecovered().apply { edited("room", "了解です", "了解です") }
         assertEquals("original", (captureStartupAction(sendTool, 0, "room", "了解です", other) as StartupAction.Send).id)
         assertNotEquals("original", (captureStartupAction(sendTool, 0, "room", "了解です", other) as StartupAction.Send).id)
+    }
+
+    /**
+     * 接続後に戻した下書きを編集したら、元の文面に戻しても、端末の元の ID は本文の保存と同じ書き込みで消す
+     * （アプリを開き直して送っても、古い投稿として扱わない）。平文と確認する前の編集も、確認の書き込みで消す。
+     */
+    @Test fun editingARecoveredDraftDropsTheSavedIdAcrossARestart() = runTest {
+        val sent = mutableListOf<String>()
+        val engine = recordingEngine(sent)
+        withState(engine) { platform, state ->
+            platform.saveRecovered("了解です", "original")
+            assertEquals("了解です", state.draftText("room"))
+            state.dispatch(AndroidUiAction.TextChanged("了解です！"), conversation, room, emptyList(), null, null) {}
+            state.dispatch(AndroidUiAction.TextChanged("了解です"), conversation, room, emptyList(), null, null) {}
+            assertEquals("了解です", platform.readDraft("room"))
+            assertNull(platform.readRecoveredSend("room"))
+        }
+        // アプリを開き直して、そのまま送る。
+        withState(engine) { _, state ->
+            assertEquals("了解です", state.draftText("room"))
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            runCurrent()
+            assertNotEquals("original", sent.single())
+        }
+        withState(engine, confirmed = null) { platform, state ->
+            platform.saveRecovered("了解です", "original")
+            state.dispatch(AndroidUiAction.TextChanged("了解です！"), conversation, room, emptyList(), null, null) {}
+            state.dispatch(AndroidUiAction.TextChanged("了解です"), conversation, room, emptyList(), null, null) {}
+            state.confirmDraftChannels(listOf(obj("id" to "room")))
+            assertNull(platform.readRecoveredSend("room"))
+        }
+    }
+
+    /**
+     * 起動中に元の ID で送り直した本文が、同期を待って時間切れになり入力欄に戻ったら、元の ID も戻す（次の送り直しで二重にしない）。
+     * 待っている間に書いた本文と合わせて戻したときは、別の投稿として新しい ID で送る。
+     */
+    @Test fun aStartupResendThatTimesOutKeepsItsOriginalId() = runTest {
+        val sent = mutableListOf<String>()
+        val engine = recordingEngine(sent)
+        val send = StartupAction.Send("room", "戻す本文", id = "original", reusesId = true)
+        val notSynced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(null)
+        withState(engine, startupSends = listOf(send), confirmed = null, syncedChannels = notSynced) { _, state ->
+            state.replaySend(send)
+            assertEquals("戻す本文", state.draftText("room"))
+            assertTrue(sent.isEmpty())
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            awaitSent(sent)
+            assertEquals(listOf("original"), sent)
+        }
+        sent.clear()
+        withState(engine, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState("待つ間に書いた本文")),
+            confirmed = null, syncedChannels = notSynced) { _, state ->
+            state.replaySend(send)
+            assertEquals("待つ間に書いた本文\n戻す本文", state.draftText("room"))
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            awaitSent(sent)
+            assertNotEquals("original", sent.single())
+        }
     }
 
     /** 接続後の画面は、起動画面から引き継いだ使わない印を守る（端末の記録が残っていても読まない）。 */

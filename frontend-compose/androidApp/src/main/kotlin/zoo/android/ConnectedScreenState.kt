@@ -795,6 +795,13 @@ internal class ConnectedScreenState(
         val draft = draft(send.channelId)
         val text = listOf(draft.text, send.text).filter(String::isNotEmpty).joinToString("\n")
         putDraft(send.channelId, draft.copy(text = text, selection = null))
+        // 戻した送信を起動中に送り直した本文（元の ID を持つ）は、本文だけを戻したなら元の ID も戻す（次の送り直しで二重にしない）。
+        // 待っている間に書いた本文と合わせたときは、別の投稿として新しい ID で送る。
+        if (send.reusesId && text == send.text) {
+            val recovered = RecoveredSend(send.id, send.text, emptyList(), emptySet())
+            recoveredSends[send.channelId] = recovered
+            if (persistable(send.channelId)) platform.writeRecoveredSend(send.channelId, recovered.json())
+        }
         app.toast = app.t("common.writeError")
     }
 
