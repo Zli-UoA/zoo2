@@ -29,6 +29,9 @@ final class ComponentUITests: XCTestCase {
         let next = app.buttons["次のページ"]
         XCTAssertTrue(next.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["1 / 2 ページ"].exists)
+        // 見出し `<plain>名前</plain>` は MFM として描かれ、記法が見出しボタンのラベルに残らない。
+        XCTAssertTrue(app.buttons["名前"].exists)
+        XCTAssertFalse(app.buttons["<plain>名前</plain>"].exists)
         next.tap()
         XCTAssertTrue(app.staticTexts["2 / 2 ページ"].waitForExistence(timeout: 5))
         let reveal = app.buttons["画像を表示"].firstMatch

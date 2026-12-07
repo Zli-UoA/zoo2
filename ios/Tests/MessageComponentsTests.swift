@@ -284,9 +284,7 @@ struct MessageComponentsTests {
         let line = size(ComponentText(content: "値", path: "0"), in: context).height
         #expect(line > 10)
         #expect(size(ComponentText(content: "", path: "0"), in: context).height <= line)
-        // 表の見出しも MFM として読み、記号は表示しない（描画は本文と同じ `ComponentText`）。
-        let header = MfmDocument("**合計**").nodes.map(\.plainText).joined()
-        #expect(header == "合計" && !header.contains("*"))
+        // 表の見出しが MFM として描かれることは、UI テスト（`ComponentUITests`）で確かめる。
     }
 
     @Test("画像のプロクシが使えないと分かったときは、直接取らずにリンクだけにする")

@@ -265,7 +265,7 @@ final class PreviewChatClient: ChatClient {
                   {"type":2,"style":5,"label":"ドキュメント","url":"https://example.test/docs"},
                   {"type":2,"style":1,"label":"実行","custom_id":"run"}]},
                 {"type":1009,"header":true,"page_size":2,"caption":"結果表","rows":[
-                  [{"text":"名前"},{"text":"点数"}],[{"text":"A","number":3},{"text":"3","number":3}],
+                  [{"text":"<plain>名前</plain>"},{"text":"点数"}],[{"text":"A","number":3},{"text":"3","number":3}],
                   [{"text":"B","number":1},{"text":"1","number":1}],[{"text":"C","number":2},{"text":"2","number":2}]]},
                 {"type":1010,"level":"warning","content":"注意してください"},
                 {"type":1013,"chart_type":"bar","title":"件数","categories":["月","火"],"series":[{"name":"成功","data":[{"label":"月","value":3},{"label":"火","value":5}]}]}
