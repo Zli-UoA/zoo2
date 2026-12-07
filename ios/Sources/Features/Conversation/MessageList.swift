@@ -568,7 +568,9 @@ struct MessageList: View {
                         MessageContentView(message: message, workspace: workspace, renderState: renderState, isVisible: isVisible)
                         .font(.body)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityAction(named: "メッセージの操作", showActions)
+                        .accessibilityActions {
+                            if hasActions(for: message) { Button("メッセージの操作", action: showActions) }
+                        }
                         .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
                     }
                     ForEach(forwardIDs, id: \.self) { id in

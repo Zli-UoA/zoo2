@@ -214,6 +214,8 @@ struct MessageComponentsTests {
         await store.loadMediaEndpoint()
         await store.loadMediaEndpoint()
         #expect(counts.withLock { $0["/media-proxy-endpoint"] } == 1)
+        // 表示中のカードにも、Summaly を待たずに設定が届く。
+        #expect(store.state(for: URL(string: "https://example.test/doc")!).mediaEndpoint == URL(string: "https://api.test.invalid/proxy"))
         release.continuation.finish()
     }
 

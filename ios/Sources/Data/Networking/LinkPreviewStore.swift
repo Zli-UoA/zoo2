@@ -182,7 +182,13 @@ final class LinkPreviewStore {
     }
 
     private func publishMedia() {
-        if mediaSource.1 { media.status = .ready(mediaSource.0) }
+        guard mediaSource.1 else { return }
+        media.status = .ready(mediaSource.0)
+        // 表示中のカードにも反映する（復元中に確定しても、`watch()` が設定取得を省くため）。
+        for (url, state) in states where readers[url] != nil {
+            state.mediaEndpoint = mediaSource.0
+            state.cachedMediaEndpoint = nil
+        }
     }
 
     func watch(_ url: URL, persist: Bool = false) async {
