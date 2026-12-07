@@ -367,6 +367,9 @@ internal suspend fun downloadPreviewFile(
                                 partial = null
                             } else if (continuation.isActive) error("Empty preview")
                         } catch (e: Exception) {
+                            // 呼び出し元へ失敗を返す前に、途中のファイルを消す（返したあとに消すと、呼び出し元から一時的に見える）。
+                            partial?.delete()
+                            partial = null
                             if (continuation.isActive) continuation.resumeWithException(e)
                         } finally {
                             partial?.delete()
