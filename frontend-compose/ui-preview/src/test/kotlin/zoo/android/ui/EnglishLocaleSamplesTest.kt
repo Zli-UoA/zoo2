@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.io.File
@@ -237,6 +238,61 @@ class EnglishLocaleSamplesTest {
             .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
         assertEquals(androidx.compose.ui.text.intl.LocaleList("zh-Hans"), layouts.single().layoutInput.style.localeList)
         capture("zh-hans-tablet-navigation-rail")
+    }
+
+    /** 画面の文字と読み上げのラベルに日本語（かな・漢字）が残っていないこと。 */
+    private fun assertNoJapanese() {
+        val japanese = Regex("[\\u3040-\\u30ff\\u4e00-\\u9fff]")
+        val nodes = ui.onAllNodes(isRoot()).fetchSemanticsNodes().flatMap { root ->
+            generateSequence(listOf(root)) { level -> level.flatMap { it.children }.takeIf(List<*>::isNotEmpty) }.flatten().toList()
+        }
+        val labels = nodes.flatMap { node ->
+            node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty().map { it.text } +
+                node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription).orEmpty()
+        }
+        assertEquals(emptyList<String>(), labels.filter { japanese.containsMatchIn(it) })
+    }
+
+    private val englishPost = TimelineItem("p1", "haru", "The venue is five minutes from the north exit.", "12:05",
+        canReact = true, canRepost = true,
+        postHeader = PostHeaderData("@haru", "11/21 12:05", PostAudience.Public, null, "zli.chat"))
+
+    @Test fun bubbleIsEnglish() {
+        show(AndroidScreen.Bubble(listOf(TimelineItem("b1", "mizuki", "typing the agenda", "11:02")), InputState(live = true), listOf("haru", "mizuki")))
+        ui.onAllNodesWithText(lookup("bubbleChat.title", emptyArray())).assertCountEquals(2) // 見出しと下のタブ
+        ui.onNodeWithContentDescription(lookup("bubbleChat.participants", emptyArray())).assertExists()
+        ui.onNodeWithText(lookup("android.bubble.description", emptyArray())).assertExists()
+        assertNoJapanese()
+        capture("en-bubble")
+    }
+
+    @Test fun postDetailIsEnglish() {
+        show(AndroidScreen.Post(englishPost, emptyList(), InputState()))
+        ui.onNodeWithText(lookup("android.post.title", emptyArray())).assertExists()
+        ui.onNodeWithContentDescription("Open post in browser").assertExists()
+        ui.onNodeWithContentDescription(lookup("home.reply", emptyArray())).assertExists()
+        ui.onNodeWithContentDescription(lookup("android.post.moreActions", emptyArray())).assertExists()
+        assertNoJapanese()
+        capture("en-post-detail")
+    }
+
+    @Test fun postActionSheetIsEnglish() {
+        show(AndroidScreen.Post(englishPost, emptyList(), InputState()))
+        ui.onNodeWithContentDescription(lookup("android.post.moreActions", emptyArray())).performClick()
+        ui.onNodeWithText(lookup("home.copyContent", emptyArray())).assertExists()
+        assertNoJapanese()
+        capture("en-post-action-sheet", dialog = true)
+    }
+
+    @Test fun messageActionSheetIsEnglish() {
+        show(AndroidScreen.Conversation("dev", "dev", "", listOf(
+            TimelineItem("m1", "mizuki", "I put the release notes draft here.", "11:02", dateDivider = "Today", canReact = true),
+        ), InputState()))
+        ui.onNodeWithTag("timeline-entry-m1").performTouchInput { longClick() }
+        ui.onNodeWithText(lookup("threads.open", emptyArray())).assertExists()
+        ui.onNodeWithText(lookup("home.copyContent", emptyArray())).assertExists()
+        assertNoJapanese()
+        capture("en-message-action-sheet", dialog = true)
     }
 
     private fun capture(name: String, dialog: Boolean = false) {
