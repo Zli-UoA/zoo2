@@ -214,6 +214,15 @@ internal class AndroidPlatform(
     /** アカウント単位の、端末だけに置く入力の状態（会話の下書き、最近使った絵文字）。ログアウトで消す。 */
     private val accountInput = accountInputPreferences(activity, cacheDirectory)
 
+    /** 入力の保存値への書き込みの回数（1 回の編集でまとめて書くことをテストで確かめる）。 */
+    internal var inputEdits = 0
+        private set
+
+    private fun editInput(): android.content.SharedPreferences.Editor {
+        inputEdits++
+        return accountInput.edit()
+    }
+
     fun readDraft(key: String): String = accountInput.getString("draft:$key", "").orEmpty()
 
     /**
@@ -222,7 +231,7 @@ internal class AndroidPlatform(
      * 戻した送信を残すときは、このあとに [writeRecoveredSend] で書き直す。
      */
     fun writeDraft(key: String, text: String) {
-        accountInput.edit().apply {
+        editInput().apply {
             if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text)
             remove(RecoveredSendPrefix + key)
         }.apply()
@@ -249,7 +258,7 @@ internal class AndroidPlatform(
             }
             channel in channelIds
         }.keys
-        if (keys.isNotEmpty()) accountInput.edit().apply { keys.forEach(::remove) }.apply()
+        if (keys.isNotEmpty()) editInput().apply { keys.forEach(::remove) }.apply()
     }
 
     /**
@@ -258,7 +267,7 @@ internal class AndroidPlatform(
      */
     /** `durable` は、書き終えてから戻り、端末へ書けたかを返す（直後に送る要求より先に、端末へ確実に残す）。 */
     fun writePendingSend(id: String, value: JsonObject, durable: Boolean = false): Boolean {
-        val edit = accountInput.edit().putString(PendingSendPrefix + id, value.toString())
+        val edit = editInput().putString(PendingSendPrefix + id, value.toString())
         return if (durable) commitPendingSend(edit) else { edit.apply(); true }
     }
 
@@ -266,12 +275,12 @@ internal class AndroidPlatform(
     internal var commitPendingSend: (android.content.SharedPreferences.Editor) -> Boolean = { it.commit() }
 
     fun removePendingSend(id: String) {
-        accountInput.edit().remove(PendingSendPrefix + id).apply()
+        editInput().remove(PendingSendPrefix + id).apply()
     }
 
     /** 送信の開始。入力欄の下書きを消すのと送信待ちの本文を残すのを 1 回で書く（途中で終了しても、どちらかが残る）。 */
     fun moveDraftToPendingSend(draftKey: String, id: String, value: JsonObject) {
-        accountInput.edit().remove("draft:$draftKey").remove(RecoveredSendPrefix + draftKey)
+        editInput().remove("draft:$draftKey").remove(RecoveredSendPrefix + draftKey)
             .putString(PendingSendPrefix + id, value.toString()).apply()
     }
 
@@ -280,9 +289,32 @@ internal class AndroidPlatform(
      * [recovered] は、戻した送信の ID と内容（本文・添付・センシティブ指定）。再起動後も、変えずに送り直すときに元の ID を使う。
      */
     fun movePendingSendToDraft(id: String, draftKey: String, text: String, recovered: JsonObject? = null) {
-        accountInput.edit().remove(PendingSendPrefix + id).apply {
+        editInput().remove(PendingSendPrefix + id).apply {
             if (text.isEmpty()) remove("draft:$draftKey") else putString("draft:$draftKey", text)
             if (recovered == null) remove(RecoveredSendPrefix + draftKey) else putString(RecoveredSendPrefix + draftKey, recovered.toString())
+        }.apply()
+    }
+
+    /**
+     * 平文と確認したときの書き込み。下書き（[writeDraft] と同じく、戻した送信の記録も消す）、戻した送信の記録、
+     * 送信待ちの追加・削除を 1 回の編集で書く（途中で終了しても、本文・元の ID・送信待ちのどれかだけが残ったり失われたりしない）。
+     */
+    fun writeConfirmed(
+        drafts: Map<String, String>, recovered: Map<String, JsonObject?>,
+        pendingWrites: Map<String, JsonObject>, pendingRemovals: Set<String>,
+    ) {
+        if (drafts.isEmpty() && recovered.isEmpty() && pendingWrites.isEmpty() && pendingRemovals.isEmpty()) return
+        editInput().apply {
+            drafts.forEach { (key, text) ->
+                if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text)
+                remove(RecoveredSendPrefix + key)
+            }
+            // 同じ編集の中では、あとの指定が勝つ（下書きと一緒に消した記録も、ここで書き直せる）。
+            recovered.forEach { (key, value) ->
+                if (value == null) remove(RecoveredSendPrefix + key) else putString(RecoveredSendPrefix + key, value.toString())
+            }
+            pendingRemovals.forEach { remove(PendingSendPrefix + it) }
+            pendingWrites.forEach { (id, value) -> putString(PendingSendPrefix + id, value.toString()) }
         }.apply()
     }
 
@@ -290,7 +322,7 @@ internal class AndroidPlatform(
     fun readRecoveredSend(draftKey: String): JsonObject? = pendingSend(accountInput.getString(RecoveredSendPrefix + draftKey, null))
 
     fun writeRecoveredSend(draftKey: String, value: JsonObject?) {
-        accountInput.edit().apply {
+        editInput().apply {
             if (value == null) remove(RecoveredSendPrefix + draftKey) else putString(RecoveredSendPrefix + draftKey, value.toString())
         }.apply()
     }
@@ -308,7 +340,7 @@ internal class AndroidPlatform(
         }.orEmpty()
 
     fun writeRecentEmojis(values: List<String>) {
-        accountInput.edit().putString("recent-emojis", JsonArray(values.map(::JsonPrimitive)).toString()).apply()
+        editInput().putString("recent-emojis", JsonArray(values.map(::JsonPrimitive)).toString()).apply()
     }
 
     override fun imageFrames(bytes: ByteArray): kotlinx.coroutines.flow.Flow<androidx.compose.ui.graphics.ImageBitmap> =
@@ -358,7 +390,7 @@ internal class AndroidPlatform(
             deleteLegacyPreviewFiles(previewRoot)
         }
         files.clear()
-        accountInput.edit().clear().commit()
+        editInput().clear().commit()
     }
 
     override fun uuid() = UUID.randomUUID().toString()

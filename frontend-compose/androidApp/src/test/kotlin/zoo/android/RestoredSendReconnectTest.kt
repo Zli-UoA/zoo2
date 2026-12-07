@@ -628,9 +628,15 @@ class RestoredSendReconnectTest {
             assertEquals(setOf("p1"), platform.readPendingSends().keys)
             assertEquals("", platform.readDraft("room"))
         }
-        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+        // 確認を待っている別の下書き（復元中に書いたスレッドの本文）も、同じ書き込みで保存する。
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null,
+            startupDrafts = mapOf("room:thread" to InputState("スレッドの本文"))) { platform, state ->
             recover(platform, state)
+            val edits = platform.inputEdits
             state.confirmDraftChannels(listOf(obj("id" to "room")))
+            // 下書き・元の ID・送信待ちの削除は 1 回の編集（途中の状態が端末に残らない）。
+            assertEquals(edits + 1, platform.inputEdits)
+            assertEquals("スレッドの本文", platform.readDraft("room:thread"))
             assertTrue(platform.readPendingSends().isEmpty())
             assertEquals("前回の本文", platform.readDraft("room"))
             assertEquals("p1", platform.readRecoveredSend("room")?.text("id"))
@@ -670,6 +676,34 @@ class RestoredSendReconnectTest {
     private fun AndroidPlatform.saveRecovered(text: String, id: String) {
         writeDraft("room", text)
         writeRecoveredSend("room", RecoveredSend(id, text, emptyList(), emptySet()).json())
+    }
+
+    /**
+     * 起動中に送った本文は入力欄から消えているので、平文と確認して下書き（と元の ID の記録）を消す書き込みで、
+     * 元の ID の送信待ちとして一緒に書く（送信を始める前に終了しても本文を失わない）。同期を待って時間切れになったら、
+     * 送信待ちを下書きと元の ID へ 1 回の書き込みで戻す。
+     */
+    @Test fun theStartupSendIsSavedInTheSameWriteThatClearsItsDraft() = runTest {
+        val engine = recordingEngine(mutableListOf())
+        val send = StartupAction.Send("room", "戻す本文", id = "original", reusesId = true)
+        val notSynced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(null)
+        withState(engine, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
+            startupRecovered = mapOf("room" to null), confirmed = null, syncedChannels = notSynced) { platform, state ->
+            platform.saveRecovered("戻す本文", "original")
+            // 画面が同期した一覧で確認する（起動中の送信を送るより前）。
+            val edits = platform.inputEdits
+            state.confirmDraftChannels(listOf(room))
+            assertEquals(edits + 1, platform.inputEdits)
+            assertEquals("", platform.readDraft("room"))
+            assertNull(platform.readRecoveredSend("room"))
+            assertEquals("戻す本文", platform.readPendingSends().getValue("original").text("text"))
+
+            // 送る前に時間切れになった。送信待ちは、下書きと元の ID へ移す。
+            state.replaySend(send)
+            assertEquals("戻す本文", platform.readDraft("room"))
+            assertEquals("original", platform.readRecoveredSend("room")?.text("id"))
+            assertTrue(platform.readPendingSends().isEmpty())
+        }
     }
 
     /** 起動画面の入力を、ログイン前に端末から読む（[readSavedRecoveredSend]）。 */

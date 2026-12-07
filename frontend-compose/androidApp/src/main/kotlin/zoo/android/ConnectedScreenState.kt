@@ -576,20 +576,25 @@ internal class ConnectedScreenState(
             }
         }
         if (plain.isEmpty()) return
+        // 下書き・戻した送信の記録・送信待ちは、まとめて 1 回の編集で書く（途中で終了しても、本文と元の ID を失わず、
+        // 下書きと送信待ちの両方にも残らない）。
+        val draftWrites = mutableMapOf<String, String>()
         drafts.forEach { (key, value) ->
-            if (channelOf(key) in plain && value.text != platform.readDraft(key)) platform.writeDraft(key, value.text)
+            if (channelOf(key) in plain && value.text != platform.readDraft(key)) draftWrites[key] = value.text
         }
         // 戻した送信の記録も、メモリの状態（使った・消したものは null）に合わせる。
-        recoveredSends.forEach { (key, recovered) -> if (channelOf(key) in plain) platform.writeRecoveredSend(key, recovered?.json()) }
-        // 戻すまで端末に残していた前回の送信待ちは、今の下書きへ移す（1 回の書き込みで、両方に残さず失わない）。
+        val recoveredWrites = recoveredSends.filterKeys { channelOf(it) in plain }.mapValues { (_, recovered) -> recovered?.json() }
+        // 戻すまで端末に残していた前回の送信待ちは、今の下書きへ移す。
+        val pendingRemovals = mutableSetOf<String>()
         heldPendingSends.entries.removeAll { (sendId, key) ->
-            (channelOf(key) in plain).also {
-                if (it) platform.movePendingSendToDraft(sendId, key, draft(key).text, recoveredSends[key]?.json())
-            }
+            (channelOf(key) in plain).also { if (it) { pendingRemovals += sendId; draftWrites[key] = draft(key).text } }
         }
-        deferredPendingSends.forEach { (sendId, deferred) ->
-            if (channelOf(deferred.key) in plain) persistDeferredSend(sendId, deferred)
-        }
+        // 送れなかった本文（起動中に送った本文も含む）は、送信待ちとして書く。
+        val pendingWrites = deferredPendingSends.filter { (_, deferred) ->
+            channelOf(deferred.key) in plain && deferred.failed && !deferred.written && persistable(deferred.key)
+        }.mapValues { (_, deferred) -> deferred.record }
+        platform.writeConfirmed(draftWrites, recoveredWrites, pendingWrites, pendingRemovals)
+        pendingWrites.keys.forEach { deferredPendingSends[it]?.written = true }
     }
 
     /**
@@ -600,7 +605,14 @@ internal class ConnectedScreenState(
         var failed = false
         var written = false
     }
-    private val deferredPendingSends = mutableMapOf<String, DeferredPendingSend>()
+    private val deferredPendingSends = mutableMapOf<String, DeferredPendingSend>().apply {
+        // 起動中に送った本文は、入力欄から消えている。平文と確認して下書きを消す書き込みで、送信待ちとして一緒に書く
+        // （送信を始める前に終了しても、本文と元の ID を失わない）。送ったら消し、入力欄に戻したら除く。
+        startupSends.forEach { send ->
+            put(send.id, DeferredPendingSend(send.channelId, JsonObject(obj("key" to send.channelId, "text" to send.text,
+                "created_at" to platform.now()) + RecoveredSend(send.id, send.text, emptyList(), emptySet()).attachments())).apply { failed = true })
+        }
+    }
 
     /** 送信に失敗して入力欄に戻した送信（入力欄 → 送信）。平文と確認したチャンネルでは、下書きと一緒に端末にも置く。 */
     // 値が null のものは、戻した送信を使った・下書きを消した印（端末の記録がまだ残っていても読まない）。
@@ -792,15 +804,25 @@ internal class ConnectedScreenState(
 
     private fun restoreUnsentMessage(send: StartupAction.Send) {
         outgoing.removeAll { it.entry.id == send.id }
-        val draft = draft(send.channelId)
+        val key = send.channelId
+        val draft = draft(key)
         val text = listOf(draft.text, send.text).filter(String::isNotEmpty).joinToString("\n")
-        putDraft(send.channelId, draft.copy(text = text, selection = null))
         // 戻した送信を起動中に送り直した本文（元の ID を持つ）は、本文だけを戻したなら元の ID も戻す（次の送り直しで二重にしない）。
         // 待っている間に書いた本文と合わせたときは、別の投稿として新しい ID で送る。
-        if (send.reusesId && text == send.text) {
-            val recovered = RecoveredSend(send.id, send.text, emptyList(), emptySet())
-            recoveredSends[send.channelId] = recovered
-            if (persistable(send.channelId)) platform.writeRecoveredSend(send.channelId, recovered.json())
+        val recovered = if (send.reusesId && text == send.text) RecoveredSend(send.id, send.text, emptyList(), emptySet()) else null
+        val pending = deferredPendingSends.remove(send.id)?.written == true
+        if (pending && persistable(key)) {
+            // 送信待ちとして書いていた本文は、下書きと元の ID へ 1 回の書き込みで移す。
+            putDraft(key, draft.copy(text = text, selection = null), persist = false)
+            recoveredSends[key] = recovered
+            platform.movePendingSendToDraft(send.id, key, text, recovered?.json())
+        } else {
+            putDraft(key, draft.copy(text = text, selection = null))
+            if (recovered != null) {
+                recoveredSends[key] = recovered
+                if (persistable(key)) platform.writeRecoveredSend(key, recovered.json())
+            }
+            if (pending) platform.removePendingSend(send.id)
         }
         app.toast = app.t("common.writeError")
     }
