@@ -213,20 +213,26 @@ internal class AndroidPlatform(
         accountInput.edit().apply { if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text) }.apply()
     }
 
-    /** チャンネル本体と、その配下の全スレッドの下書き（キーは `channel` または `channel:thread`）。 */
-    fun readChannelDrafts(channelId: String): Map<String, String> {
-        val own = "draft:$channelId"
+    /** チャンネル本体と、その配下の全スレッドの下書き（キーは `channel` または `channel:thread`）。保存値を 1 回だけ走査する。 */
+    fun readChannelDrafts(channelIds: Set<String>): Map<String, String> {
+        if (channelIds.isEmpty()) return emptyMap()
         return accountInput.all.mapNotNull { (key, value) ->
-            if ((key == own || key.startsWith("$own:")) && value is String && value.isNotEmpty()) key.removePrefix("draft:") to value else null
+            val draftKey = key.takeIf { it.startsWith("draft:") }?.removePrefix("draft:")
+            if (draftKey != null && draftKey.substringBefore(':') in channelIds && value is String && value.isNotEmpty()) draftKey to value else null
         }.toMap()
     }
 
-    /** チャンネル本体と、その配下の全スレッドの下書きと送信待ちの本文を消す（暗号化に切り替わったチャンネル・DM）。 */
-    fun clearChannelDrafts(channelId: String) {
-        val own = "draft:$channelId"
+    /** チャンネル本体と、その配下の全スレッドの下書きと送信待ちの本文を消す（暗号化に切り替わったチャンネル・DM）。保存値を 1 回だけ走査する。 */
+    fun clearChannelDrafts(channelIds: Set<String>) {
+        if (channelIds.isEmpty()) return
         val keys = accountInput.all.filter { (key, value) ->
-            key == own || key.startsWith("$own:") ||
-                (key.startsWith(PendingSendPrefix) && pendingSend(value)?.text("key")?.substringBefore(':') == channelId)
+            val channel = when {
+                key.startsWith("draft:") -> key.removePrefix("draft:").substringBefore(':')
+                key.startsWith(RecoveredSendPrefix) -> key.removePrefix(RecoveredSendPrefix).substringBefore(':')
+                key.startsWith(PendingSendPrefix) -> pendingSend(value)?.text("key")?.substringBefore(':')
+                else -> null
+            }
+            channel in channelIds
         }.keys
         if (keys.isNotEmpty()) accountInput.edit().apply { keys.forEach(::remove) }.apply()
     }
@@ -250,12 +256,28 @@ internal class AndroidPlatform(
 
     /** 送信の開始。入力欄の下書きを消すのと送信待ちの本文を残すのを 1 回で書く（途中で終了しても、どちらかが残る）。 */
     fun moveDraftToPendingSend(draftKey: String, id: String, value: JsonObject) {
-        accountInput.edit().remove("draft:$draftKey").putString(PendingSendPrefix + id, value.toString()).apply()
+        accountInput.edit().remove("draft:$draftKey").remove(RecoveredSendPrefix + draftKey)
+            .putString(PendingSendPrefix + id, value.toString()).apply()
     }
 
-    /** 「下書きに戻す」。送信待ちの本文を消すのと下書きに書くのを 1 回で書く（同じ本文が両方に残らない）。 */
-    fun movePendingSendToDraft(id: String, draftKey: String, text: String) {
-        accountInput.edit().remove(PendingSendPrefix + id).putString("draft:$draftKey", text).apply()
+    /**
+     * 「下書きに戻す」。送信待ちの本文を消すのと下書きに書くのを 1 回で書く（同じ本文が両方に残らない）。
+     * [recovered] は、戻した送信の ID と内容（本文・添付・センシティブ指定）。再起動後も、変えずに送り直すときに元の ID を使う。
+     */
+    fun movePendingSendToDraft(id: String, draftKey: String, text: String, recovered: JsonObject? = null) {
+        accountInput.edit().remove(PendingSendPrefix + id).apply {
+            if (text.isEmpty()) remove("draft:$draftKey") else putString("draft:$draftKey", text)
+            if (recovered == null) remove(RecoveredSendPrefix + draftKey) else putString(RecoveredSendPrefix + draftKey, recovered.toString())
+        }.apply()
+    }
+
+    /** 入力欄に戻した送信の記録（[movePendingSendToDraft]）。下書きと同じく、平文と確認したチャンネルだけ端末に置く。 */
+    fun readRecoveredSend(draftKey: String): JsonObject? = pendingSend(accountInput.getString(RecoveredSendPrefix + draftKey, null))
+
+    fun writeRecoveredSend(draftKey: String, value: JsonObject?) {
+        accountInput.edit().apply {
+            if (value == null) remove(RecoveredSendPrefix + draftKey) else putString(RecoveredSendPrefix + draftKey, value.toString())
+        }.apply()
     }
 
     fun readPendingSends(): Map<String, JsonObject> = accountInput.all.mapNotNull { (key, value) ->
@@ -851,3 +873,4 @@ internal fun deleteLegacyPreviewFiles(root: java.io.File) {
 }
 
 private const val PendingSendPrefix = "pending-send:"
+private const val RecoveredSendPrefix = "recovered-send:"
