@@ -303,23 +303,26 @@ internal class AndroidPlatform(
      * 端末に残っている元の下書きから再起動後に再実行させないために使う（本文は端末に書かない）。[pendingSends] は、
      * 「下書きに戻す」で入力欄に戻したが、確認前なので端末に残していた、このコマンドの復元元の送信待ち（同じ書き込みで消す）。
      * [draft] が false なら、下書きは消さない（端末の下書きは、先に送った別の送信のもの）。
-     * 消せたら、消す前の記録を返す（コマンドが実行前に断られたら [restoreClearedDraft] で書き戻す）。消せなければ null。
+     * 消す前の記録と、端末へ書き終えたかを返す（コマンドが実行前に断られたら [restoreClearedDraft] で書き戻す）。消す記録が無ければ
+     * 書かずに成功とする。書けなかったときにメモリ上の値を戻すか（[putCleared]）は、待つ間に暗号化・DM と分かったかを見て
+     * 呼び出し元が決める（消したチャンネルの平文を書き戻さない）。
      */
-    suspend fun clearDraftDurably(key: String, pendingSends: Collection<String> = emptyList(), draft: Boolean = true): ClearedDraft? {
+    suspend fun clearDraftDurably(
+        key: String, pendingSends: Collection<String> = emptyList(), draft: Boolean = true,
+    ): Pair<ClearedDraft, Boolean> {
         val cleared = ClearedDraft(key, accountInput.getString("draft:$key", null)?.takeIf { draft },
             accountInput.getString(RecoveredSendPrefix + key, null)?.takeIf { draft },
             pendingSends.mapNotNull { id -> accountInput.getString(PendingSendPrefix + id, null)?.let { id to it } }.toMap())
+        if (cleared.draft == null && cleared.recovered == null && cleared.pendingSends.isEmpty()) return cleared to true
         editInput().apply {
             if (draft) remove("draft:$key").remove(RecoveredSendPrefix + key)
             pendingSends.forEach { remove(PendingSendPrefix + it) }
         }.apply()
-        if (flushInput()) return cleared
-        // 書けなかった。メモリ上の値を元に戻す（あとの書き込みで、消したつもりの状態を端末に書かない）。
-        putCleared(cleared)
-        return null
+        return cleared to flushInput()
     }
 
-    private fun putCleared(cleared: ClearedDraft) {
+    /** [clearDraftDurably] で消した記録を、メモリ上の値に戻す（端末へは、あとの書き込みと一緒に書く）。 */
+    fun putCleared(cleared: ClearedDraft) {
         editInput().apply {
             cleared.draft?.let { putString("draft:${cleared.key}", it) }
             cleared.recovered?.let { putString(RecoveredSendPrefix + cleared.key, it) }
@@ -332,6 +335,7 @@ internal class AndroidPlatform(
      * コマンドが無く通常の投稿へ切り替えるときは、この記録に頼って要求を始めるので、書き終えるまで待ち、書けたかを返す。
      */
     suspend fun restoreClearedDraft(cleared: ClearedDraft): Boolean {
+        if (cleared.draft == null && cleared.recovered == null && cleared.pendingSends.isEmpty()) return true
         putCleared(cleared)
         return flushInput()
     }

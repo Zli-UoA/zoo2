@@ -874,9 +874,9 @@ class RestoredSendReconnectTest {
         // 消せなければ、要求を始めない。送信待ちは端末に残る。
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             hold(platform, state)
-            // 送信の開始の確認は書け、送信待ちの削除だけ書けない。
+            // 送信待ちの削除が書けない（確認前で、ほかに端末に書いた記録が無いので、確かめるのはこの削除だけ）。
             var flushes = 0
-            platform.flushInputHook = { ++flushes == 1 }
+            platform.flushInputHook = { flushes++; false }
             state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
             repeat(100) {
                 runCurrent()
@@ -884,7 +884,7 @@ class RestoredSendReconnectTest {
                 Thread.sleep(20)
             }
             assertTrue(commands.isEmpty())
-            assertEquals(2, flushes)
+            assertEquals(1, flushes)
             assertEquals(EntryDelivery.Failed, state.withOutgoing("room", emptyList()).single().delivery)
             assertEquals(setOf("p1"), platform.readPendingSends().keys)
         }
@@ -1288,10 +1288,98 @@ class RestoredSendReconnectTest {
             platform.flushInputHook = { flushes++; false }
             state.replaySend(send)
             runCurrent()
-            assertEquals(1, flushes)
+            // 送る前の確認と、確認の書き込みのあとの確認の 2 回。
+            assertEquals(2, flushes)
             assertTrue(sent.isEmpty())
+            // 送信待ちは下書きへ戻し、両方には残さない。
+            assertTrue(platform.readPendingSends().isEmpty())
+            assertEquals("起動中の本文", platform.readDraft("room"))
             assertEquals("起動中の本文", state.draftText("room"))
             assertTrue(state.withOutgoing("room", emptyList()).isEmpty())
+        }
+    }
+
+    /**
+     * 平文と確認したときに、送れなかった送信待ちを端末へ書けなければ、次に同期した一覧で書き終えるのを待ち直す
+     * （この送信はもう要求を始めないので、確認の書き込みのあとで書き終えたかを確かめる）。
+     */
+    @Test fun aFailedConfirmationWriteIsRetriedOnTheNextSync() = runTest {
+        val engine = heldEngine(mutableListOf(), mutableListOf(), messages = { HttpStatusCode.ServiceUnavailable })
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            state.type("送れなかった本文")
+            state.sendInput()
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            var flushes = 0
+            var durable = false
+            platform.flushInputHook = { flushes++; durable }
+            state.confirmDraftChannels(listOf(room))
+            runCurrent()
+            assertEquals(1, flushes)
+            assertEquals("送れなかった本文", platform.readPendingSends().values.single().text("text"))
+            // 次に同期した一覧で、書き終えるのを待ち直す。
+            durable = true
+            state.confirmDraftChannels(listOf(room))
+            runCurrent()
+            assertEquals(2, flushes)
+            // 書けたあとは、待ち直さない。
+            state.confirmDraftChannels(listOf(room))
+            runCurrent()
+            assertEquals(2, flushes)
+            assertEquals("送れなかった本文", platform.readPendingSends().values.single().text("text"))
+        }
+    }
+
+    /**
+     * 確認前のコマンドの前に下書きを消し、端末へ書き終えるのを待つ間に DM（または暗号化）と分かったら、書けなかったときも
+     * 消した平文をメモリ・端末へ書き戻さない。
+     */
+    @Test fun aClearThatFailsAfterTheChannelTurnsOutToBeADmDoesNotRestorePlaintext() = runTest {
+        val commands = mutableListOf<String>()
+        withState(heldEngine(mutableListOf(), commands), joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "/deploy production")
+            var flushes = 0
+            platform.flushInputHook = {
+                // 2 回目は下書きの削除。待つ間に DM と分かった。
+                if (++flushes == 2) {
+                    state.confirmDraftChannels(listOf(obj("id" to "room", "is_dm" to true)))
+                    false
+                } else true
+            }
+            state.sendInput()
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            assertEquals(2, flushes)
+            assertTrue(commands.isEmpty())
+            assertEquals("", platform.readDraft("room"))
+            assertNull(platform.readRecoveredSend("room"))
+        }
+    }
+
+    /**
+     * DM・暗号化のチャンネルへの送信は、端末に何も書かないので、ほかの書き込みの失敗（空き容量の不足など）で止めない。
+     * 起動中に送った本文も、送信先が DM と分かったら同じ。
+     */
+    @Test fun aSendThatSavesNothingIsNotBlockedByAFailedWrite() = runTest {
+        val sent = mutableListOf<String>()
+        val engine = heldEngine(sent, mutableListOf())
+        val dm = obj("id" to "room", "name" to "room", "is_dm" to true)
+        withState(engine, confirmed = listOf(dm)) { platform, state ->
+            var flushes = 0
+            platform.flushInputHook = { flushes++; false }
+            send(state, "DM の本文")
+            awaitUntil { sent.isNotEmpty() }
+            assertEquals(1, sent.size)
+            assertEquals(0, flushes)
+        }
+        val send = StartupAction.Send("room", "起動中の本文", id = "startup", reusesId = false)
+        val synced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(listOf(dm))
+        withState(engine, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
+            confirmed = null, syncedChannels = synced) { platform, state ->
+            var flushes = 0
+            platform.flushInputHook = { flushes++; false }
+            state.replaySend(send)
+            awaitUntil { sent.size == 2 }
+            assertEquals("startup", sent[1])
+            assertEquals(0, flushes)
         }
     }
 

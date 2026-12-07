@@ -580,6 +580,8 @@ internal class ConnectedScreenState(
                 (channelOf(key) in memoryOnly).also { if (it) platform.removePendingSend(sendId) }
             }
         }
+        // 前の確認の書き込みを端末へ書けなかったら、次に同期した一覧で書き直す（メモリ上の値は書いてあるので、書き終えるのを待つ）。
+        if (confirmationUnflushed) flushConfirmation()
         if (plain.isEmpty()) return
         // 下書き・戻した送信の記録・送信待ちは、まとめて 1 回の編集で書く（途中で終了しても、本文と元の ID を失わず、
         // 下書きと送信待ちの両方にも残らない）。
@@ -602,6 +604,16 @@ internal class ConnectedScreenState(
         platform.writeConfirmed(draftWrites, recoveredWrites, pendingWrites, pendingRemovals)
         heldPendingSends.keys.removeAll(pendingRemovals)
         pendingWrites.keys.forEach { deferredPendingSends[it]?.written = true }
+        // 送れなかった送信待ちは、このあと要求を始めないので、ここで端末へ書き終えたかを確かめる（IO のスレッドで待つ）。
+        if (pendingWrites.isNotEmpty()) flushConfirmation()
+    }
+
+    /** 確認の書き込みを、端末へ書き終えていない（次に同期した一覧で、書き終えるのを待ち直す）。 */
+    private var confirmationUnflushed = false
+
+    private fun flushConfirmation() {
+        confirmationUnflushed = false
+        app.scope.launch { if (!platform.flushInput()) confirmationUnflushed = true }
     }
 
     /**
@@ -821,7 +833,8 @@ internal class ConnectedScreenState(
             syncedChannelRows.value?.let(::confirmDraftChannels)
             // 確認の書き込み（起動中の本文を元の ID の送信待ちとして書き、下書きを消す）を端末へ書けなければ、送らずに本文を戻す
             // （送信 ID を残せないまま送って、届いたあとに終了すると、再起動後に下書きから別の ID で送り直せてしまう）。
-            if (!platform.flushInput()) {
+            // DM・暗号化と分かったときは、何も端末に書いていないので確かめない。
+            if (persistable(send.channelId) && !platform.flushInput()) {
                 restoreUnsentMessage(send)
                 return
             }
@@ -2210,6 +2223,8 @@ internal class ConnectedScreenState(
         val deferred = if (plainText && !persisted) DeferredPendingSend(key, pendingRecord).also { deferredPendingSends[id] = it } else null
         // 確認前に入力欄から送るときは、端末に残る下書きを引き継ぐ（まだ誰も引き継いでいなければ。[takenDiskDrafts]）。
         val takesDiskDraft = deferred != null && restoredSend == null && takenDiskDrafts.add(key)
+        // 確認前に、端末の下書きに送信 ID を付けた（要求の前に、端末へ書き終えたかを確かめる）。
+        var wroteRecoveredId = false
         fun forgetDeferred() { if (deferredPendingSends.remove(id)?.written == true) platform.removePendingSend(id) }
         val pending = Outgoing(destination, entry)
         val reservedIndex = if (restoredSend == null) -1 else outgoing.indexOfFirst { it.entry.id == restoredSend.id }
@@ -2235,8 +2250,10 @@ internal class ConnectedScreenState(
             putDraft(key, InputState(lastSend = id))
             // 確認前は本文を端末に書かないが、端末に残る下書きと同じ本文を送るなら、その下書きに送信 ID を付けておく（応答の前に
             // 終了しても、再起動後に変えずに送り直せば同じ ID で送るので、届いていても二重にならない）。新しい本文は書かない。
-            if (takesDiskDraft && attachmentIds.isEmpty() && platform.readDraft(key) == text)
+            if (takesDiskDraft && attachmentIds.isEmpty() && platform.readDraft(key) == text) {
                 platform.writeRecoveredSend(key, RecoveredSend(id, text, emptyList(), emptySet()).json())
+                wroteRecoveredId = true
+            }
         }
         val lock = sendLocks.getOrPut(destination) { Mutex() }
         return app.scope.launch {
@@ -2266,7 +2283,9 @@ internal class ConnectedScreenState(
             try {
                 suspend fun submit() {
                     // 要求が頼る端末の記録（送信待ち・送信 ID・確認の書き込み）を書き終えてから始める。
-                    if (!homePost) check(platform.flushInput()) { "The send could not be saved before the request" }
+                    // DM・暗号化のチャンネルなど、端末に何も書いていない送信は、ほかの書き込みの失敗で止めない。
+                    if (!homePost && (persisted || wroteRecoveredId || deferred?.written == true))
+                        check(platform.flushInput()) { "The send could not be saved before the request" }
                     if (homePost) {
                         val descriptions = sent.mapNotNull { item ->
                             item.description.takeIf { it.isNotBlank() }?.let { item.uploaded!!.text("id") to JsonPrimitive(it) }
@@ -2302,10 +2321,15 @@ internal class ConnectedScreenState(
                             // ほかの送信待ち（送り直して失敗した別の投稿など）は消さない。
                             if (deferred != null && !deferred.written) {
                                 val held = setOfNotNull(heldSource(key, source))
-                                cleared = platform.clearDraftDurably(key, held, draft = takesDiskDraft) ?: run {
+                                val (removed, durable) = platform.clearDraftDurably(key, held, draft = takesDiskDraft)
+                                if (!durable) {
+                                    // 書けなかった。メモリ上の値を戻す（あとの書き込みで、消したつもりの状態を端末に書かない）。待つ間に
+                                    // DM・暗号化と分かって消したチャンネルには、平文を書き戻さない。
+                                    if (!memoryOnlyDraft(key)) platform.putCleared(removed)
                                     unmarkCommand()
                                     throw IllegalStateException("Draft could not be cleared before the command")
                                 }
+                                cleared = removed
                                 heldPendingSends.keys.removeAll(held)
                             }
                             if ((persisted || deferred?.written == true) && !memoryOnlyDraft(key) &&
