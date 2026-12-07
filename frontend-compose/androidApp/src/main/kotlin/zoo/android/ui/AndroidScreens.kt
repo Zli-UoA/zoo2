@@ -181,7 +181,15 @@ internal data class ChannelItem(
     val handle: String? = null,
 )
 internal data class ChannelThreadItem(val id: String, val title: String, val replies: Int)
-internal data class ChannelSection(val label: String, val channels: List<ChannelItem>)
+/** [dm] はダイレクトメッセージの区分（見出しの文字は翻訳するので、区分は文字で判定しない）。 */
+internal data class ChannelSection(val label: String, val channels: List<ChannelItem>, val dm: Boolean = false)
+
+/** プロフィールのフォローボタンの状態。表示する文字は ProfileHeader で翻訳する。 */
+internal enum class FollowState(val key: String, val fallback: String) {
+    Follow("home.follow", "フォロー"),
+    Unfollow("android.profile.unfollow", "フォローを解除"),
+    CancelRequest("android.profile.cancelFollowRequest", "申請を取り消す"),
+}
 
 internal sealed interface AndroidScreen {
     data class Home(
@@ -258,15 +266,15 @@ internal sealed interface AndroidScreen {
         val description: String,
         val submitLabel: String,
         val canSubmit: Boolean,
-        /** 新しく作る画面か（送信ボタンのアイコンと案内を、翻訳した文言によらず決める）。 */
-        val creates: Boolean = false,
+        /** 新しく作る画面か（送信ボタンのアイコンを「追加」にする）。 */
+        val creating: Boolean = false,
         val privateChannel: Boolean? = null,
         val saveError: String? = null,
         val sensitive: Boolean? = null,
         val encrypted: Boolean? = null,
         /** 同じ形の編集画面（自分の公開プロフィール）で使う、欄の名前と説明。 */
-        val nameLabel: String = "チャンネル名",
-        val descriptionLabel: String = "説明",
+        val nameLabel: String? = null,
+        val descriptionLabel: String? = null,
         val nameHint: String? = null,
         val description2: String? = null,
         val loading: Boolean = false,
@@ -289,7 +297,7 @@ internal sealed interface AndroidScreen {
     data class EditEntry(val input: InputState, val original: String? = null, val parent: TopPage = TopPage.Channels) : AndroidScreen
     data class Search(val state: SearchScreenState) : AndroidScreen
     data class Profile(
-        val name: String, val bio: String, val posts: List<TimelineItem>, val follow: String? = null,
+        val name: String, val bio: String, val posts: List<TimelineItem>, val follow: FollowState? = null,
         val handle: String? = null, val avatar: ImageBitmap? = null,
         val originalAvailable: Boolean = false,
         val id: String = handle ?: name,
@@ -577,7 +585,7 @@ private fun RenderAndroidScreen(
                 screen, colors, dispatch, back, interaction, foreground, showLoadingDetail,
             )
             is AndroidScreen.Thread -> {
-                PageHeader("スレッド", colors, onBack = back,
+                PageHeader(androidLabel("threads.title", "スレッド"), colors, onBack = back,
                     onOpen = { dispatch(AndroidUiAction.OpenSetting("thread-settings")) })
                 Text("# ${screen.channelName}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     color = colors.secondary, fontSize = 13.sp)
@@ -595,14 +603,14 @@ private fun RenderAndroidScreen(
                 }
             }
             is AndroidScreen.PostLoading -> {
-                PageHeader("投稿", colors, onBack = back)
+                PageHeader(androidLabel("android.post.title", "投稿"), colors, onBack = back)
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     LoadingStatus(screen.online, screen.failed, colors, { dispatch(AndroidUiAction.RetryPost) })
                 }
             }
             is AndroidScreen.Post -> {
-                PageHeader("投稿", colors, onBack = back) {
-                    UiIconButton(UiIcon.External, "ブラウザーで投稿を開く", colors.foreground,
+                PageHeader(androidLabel("android.post.title", "投稿"), colors, onBack = back) {
+                    UiIconButton(UiIcon.External, androidLabel("android.post.openInBrowser", "ブラウザーで投稿を開く"), colors.foreground,
                         { dispatch(AndroidUiAction.OpenPostOriginal) })
                 }
                 if (screen.loadFailed && screen.online) FeedLoadError(androidLabel("common.errors.network", "通信エラー"), colors) {
@@ -613,10 +621,10 @@ private fun RenderAndroidScreen(
                     posts = true, canResize = false, hideComposer = screen.root.readOnlyPost)
             }
             is AndroidScreen.EditEntry -> {
-                PageHeader("編集", colors, onBack = back)
+                PageHeader(androidLabel("messages.edit", "編集"), colors, onBack = back)
                 screen.original?.takeIf { it != screen.input.text }?.let {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Text("編集前", color = colors.secondary, fontSize = 12.sp)
+                        Text(androidLabel("android.message.beforeEdit", "編集前"), color = colors.secondary, fontSize = 12.sp)
                         Text(it, color = colors.secondary, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -635,8 +643,8 @@ private fun RenderAndroidScreen(
                 { dispatch(AndroidUiAction.OpenSetting("encrypted-dm")) },
             )
             is AndroidScreen.Profile -> {
-                PageHeader("プロフィール", colors, onBack = back, paintBackground = false) {
-                    if (screen.originalAvailable) UiIconButton(UiIcon.External, "公開プロフィールを開く", colors.foreground,
+                PageHeader(androidLabel("android.profile.title", "プロフィール"), colors, onBack = back, paintBackground = false) {
+                    if (screen.originalAvailable) UiIconButton(UiIcon.External, androidLabel("android.profile.openOriginal", "公開プロフィールを開く"), colors.foreground,
                         { dispatch(AndroidUiAction.OpenSetting("profile-original")) })
                 }
                 if (screen.viewportError && screen.online) {
@@ -672,12 +680,12 @@ private fun RenderAndroidScreen(
             is AndroidScreen.NewPost -> NewPostPage(screen, colors, dispatch, photo)
             is AndroidScreen.Search -> SearchPage(screen, colors, dispatch)
             is AndroidScreen.SignIn -> BrandPage(
-                "Zoo", if (screen.restoring) "" else "ブラウザーで認証を完了すると、Zooに戻ります。",
+                "Zoo", if (screen.restoring) "" else androidLabel("android.signIn.description", "ブラウザーで認証を完了すると、Zooに戻ります。"),
                 colors, loading = screen.restoring,
             ) {
                 if (screen.restoring) {
-                    TextAction("ログイン画面を開く", colors, icon = UiIcon.SignIn, style = TextActionStyle.Plain, click = back)
-                } else TextAction("ログイン", colors, icon = UiIcon.SignIn) { dispatch(AndroidUiAction.SignIn) }
+                    TextAction(androidLabel("android.signIn.openLoginPage", "ログイン画面を開く"), colors, icon = UiIcon.SignIn, style = TextActionStyle.Plain, click = back)
+                } else TextAction(androidLabel("auth.login", "ログイン"), colors, icon = UiIcon.SignIn) { dispatch(AndroidUiAction.SignIn) }
             }
             is AndroidScreen.Call -> CallPage(screen, colors, foreground && !interaction.reducedMotion,
                 remoteAudioLevel, dispatch)
@@ -717,7 +725,7 @@ private fun ColumnScope.ListDetail(
 
 @Composable
 internal fun LoginRequiredPage(colors: AndroidColors, actions: @Composable () -> Unit) {
-    PageHeader(androidLabel("common.login", "ログイン"), colors)
+    PageHeader(androidLabel("auth.login", "ログイン"), colors)
     BoxWithConstraints(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
             verticalArrangement = Arrangement.Center) {
@@ -783,7 +791,7 @@ internal fun HomePage(
     CollapsingHeader(forceVisible = screen.posts.isEmpty(), sharedState = headerState, header = {
         Column(Modifier.background(colors.background)) {
             PageHeader(androidLabel("home.title", "ホーム"), colors) {
-                UiIconButton(UiIcon.Search, "ユーザーを検索", colors.foreground,
+                UiIconButton(UiIcon.Search, androidLabel("home.userSearch", "ユーザーを検索"), colors.foreground,
                     { dispatch(AndroidUiAction.OpenSetting("people")) })
             }
             if (screen.timeline != null) Row(Modifier.fillMaxWidth().selectableGroup()) {
@@ -839,7 +847,7 @@ internal fun HomePage(
                 }
             }
             Box(Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
-                UiIconButton(UiIcon.Create, "新しい投稿", Color.Black,
+                UiIconButton(UiIcon.Create, androidLabel("android.post.new", "新しい投稿"), Color.Black,
                     action = { dispatch(AndroidUiAction.ComposePost) }, fill = colors.accent)
             }
         }
@@ -889,11 +897,11 @@ private fun FeedLoadError(message: String, colors: AndroidColors, retry: () -> U
 private fun ChannelMenuButton(colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        UiIconButton(UiIcon.Add, "チャンネルを探す・作成", colors.foreground, { expanded = true })
+        UiIconButton(UiIcon.Add, androidLabel("android.channels.addMenu", "チャンネルを探す・作成"), colors.foreground, { expanded = true })
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
             listOf(
-                Triple("チャンネルを探す", UiIcon.Search, AndroidUiAction.Browse),
-                Triple("チャンネルを作成", UiIcon.Add, AndroidUiAction.CreateChannel),
+                Triple(androidLabel("channels.browseTitle", "チャンネルを探す"), UiIcon.Search, AndroidUiAction.Browse),
+                Triple(androidLabel("channels.createTitle", "チャンネルを作成"), UiIcon.Add, AndroidUiAction.CreateChannel),
             ).forEach { (label, icon, action) ->
                 MenuOption(label, colors, icon) {
                     expanded = false
@@ -914,12 +922,13 @@ internal fun ColumnScope.BubblePage(
     sessionActions: (@Composable () -> Unit)? = null,
 ) {
     PageHeader(androidLabel("bubbleChat.title", "Bubble"), colors) {
-        if (screen.participants.isNotEmpty()) UiIconButton(UiIcon.Bubble, "参加者", colors.foreground,
+        if (screen.participants.isNotEmpty()) UiIconButton(UiIcon.Bubble, androidLabel("bubbleChat.participants", "参加者"), colors.foreground,
             { dispatch(AndroidUiAction.OpenSetting("bubble-participants")) })
     }
     sessionActions?.invoke()
-    Text("入力中の内容がリアルタイムに表示されます", Modifier.padding(16.dp),
+    Text(androidLabel("android.bubble.description", "入力中の内容がリアルタイムに表示されます"), Modifier.padding(16.dp),
         color = colors.secondary, fontSize = 13.sp)
+    // 入力途中の URL で行き先を取得しないよう、Bubble（Web と同じく素の表示）ではアプリ内リンクを扱わない。
     CompositionLocalProvider(LocalChannelLinks provides null) {
         TimelineWithInput(screen.entries, screen.input, colors, dispatch, canResize = false)
     }
@@ -938,7 +947,7 @@ internal fun ColumnScope.ConversationPage(
     CollapsingHeader(header = {
         PageHeader(screen.name, colors, screen.description, onBack = back,
             onOpen = { dispatch(AndroidUiAction.OpenChannelSettings(screen.id)) }) {
-            if (screen.canCall) UiIconButton(UiIcon.Phone, "通話を開始", colors.foreground,
+            if (screen.canCall) UiIconButton(UiIcon.Phone, androidLabel("call.start", "通話を開始"), colors.foreground,
                 { dispatch(AndroidUiAction.StartCall) })
         }
     }) { headerHeight, headerVisible ->
@@ -985,9 +994,9 @@ internal fun ColumnScope.ChannelPage(
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(section.label, Modifier.weight(1f), color = colors.secondary, fontSize = 13.sp,
                         fontWeight = AndroidWeights.label)
-                    val dm = section.label == "ダイレクトメッセージ"
+                    val dm = section.dm
                     UiIconButton(
-                        UiIcon.Add, if (dm) "DMを作成" else "チャンネルを作成", colors.secondary,
+                        UiIcon.Add, if (dm) androidLabel("android.channels.createDm", "DMを作成") else androidLabel("channels.createTitle", "チャンネルを作成"), colors.secondary,
                         { dispatch(if (dm) AndroidUiAction.CreateDm else AndroidUiAction.CreateChannel) },
                         iconSize = AndroidControlSize.inlineIcon,
                     )
@@ -995,12 +1004,13 @@ internal fun ColumnScope.ChannelPage(
             }
             section.channels.forEach { channel -> item(key = channel.id) {
                 val current = channel.id == screen.selected
+                val unreadLabel = androidLabel("notifications.unreadStatus", "未読")
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
                         .then(if (current) Modifier.background(colors.headerLight, RoundedCornerShape(10.dp)) else Modifier)
                         .clickable(role = Role.Button) { dispatch(AndroidUiAction.OpenChannel(channel.id)) }
                         .semantics {
-                            if (channel.unread) stateDescription = "未読"
+                            if (channel.unread) stateDescription = unreadLabel
                             selected = current
                         }.padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1556,14 +1566,15 @@ private fun Timeline(
                     val confirmed = entry.delivery == null
                     val sending = entry.delivery == EntryDelivery.Sending
                     val awaitingSync = entry.delivery == EntryDelivery.AwaitingSync
-                    val sentLabel = "送信済み"
+                    val sentLabel = androidLabel("android.message.sent", "送信済み")
+                    val sendingLabel = androidLabel("android.message.sending", "送信中")
                     val showAddReaction = confirmed && !posts && entry.canReact && entry.reactions.isNotEmpty()
                     entry.dateDivider?.let { ConversationDivider(it, colors) }
                     entry.unreadDivider?.let { ConversationDivider(it, colors, unread = true, labelModifier = unreadDividerModifier) }
                     Column(
                         Modifier.fillMaxWidth().testTag("timeline-entry-${entry.id}")
                             .then(if (sending || awaitingSync) Modifier.semantics {
-                                stateDescription = if (sending) "送信中" else sentLabel
+                                stateDescription = if (sending) sendingLabel else sentLabel
                             } else Modifier)
                             .then(if (entry.mentionsCurrentUser || entry.id == focusMessage) Modifier.drawBehind {
                                 val accentWidth = 3.dp.toPx()
@@ -1690,15 +1701,15 @@ private fun Timeline(
                                 if (posts) PostActions(entry, colors, dispatch, onMore = { menuId = entry.id })
                                 entry.operationStatus.forEach { (operation, status) ->
                                     val name = when (operation) {
-                                        EntryOperation.React -> "リアクション"
-                                        EntryOperation.Delete -> "削除"
-                                        else -> "リノート"
+                                        EntryOperation.React -> androidLabel("home.react", "リアクション")
+                                        EntryOperation.Delete -> androidLabel("messages.delete", "削除")
+                                        else -> androidLabel("home.repost", "リノート")
                                     }
                                     val label = when (status) {
-                                        EntryOperationStatus.Sending -> "${name}を反映中…"
-                                        EntryOperationStatus.Offline -> "${name}を変更するには接続してください"
-                                        EntryOperationStatus.Denied -> "${name}の権限がありません"
-                                        EntryOperationStatus.Failed -> "${name}に失敗しました"
+                                        EntryOperationStatus.Sending -> androidLabel("android.entry.operationSending", "${name}を反映中…", "name" to name)
+                                        EntryOperationStatus.Offline -> androidLabel("android.entry.operationOffline", "${name}を変更するには接続してください", "name" to name)
+                                        EntryOperationStatus.Denied -> androidLabel("android.entry.operationDenied", "${name}の権限がありません", "name" to name)
+                                        EntryOperationStatus.Failed -> androidLabel("android.entry.operationFailed", "${name}に失敗しました", "name" to name)
                                     }
                                     Text(label, color = colors.secondary, fontSize = 13.sp,
                                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
@@ -1713,10 +1724,10 @@ private fun Timeline(
                                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                             TextAction(androidLabel("android.message.recheckDelivery", "確認し直す"), colors, icon = UiIcon.Refresh, click = entry.retryDelivery)
                         } else if (entry.delivery == EntryDelivery.Failed) {
-                            Text("送信を確認できませんでした", color = colors.secondary, fontSize = metadataTextSize,
+                            Text(androidLabel("android.message.unconfirmed", "送信を確認できませんでした"), color = colors.secondary, fontSize = metadataTextSize,
                                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                             entry.recoverDraft?.let { restore ->
-                                TextAction("下書きに戻す", colors, icon = UiIcon.Create, click = restore)
+                                TextAction(androidLabel("android.message.restoreDraft", "下書きに戻す"), colors, icon = UiIcon.Create, click = restore)
                             }
                         }
                     }
@@ -1811,22 +1822,22 @@ private fun PostActions(
         modifier = Modifier.fillMaxWidth().height(AndroidControlSize.postToolbarHeight),
         content = {
             val canReply = !entry.readOnlyPost && entry.delivery == null && entry.postHeader?.audience != null
-            UiIconButton(UiIcon.Reply, "返信", colors.secondary.copy(alpha = if (canReply) 1f else .38f),
+            UiIconButton(UiIcon.Reply, androidLabel("home.reply", "返信"), colors.secondary.copy(alpha = if (canReply) 1f else .38f),
                 { dispatch(AndroidUiAction.ReplyToPost(entry.id)) }, enabled = canReply,
                 iconSize = AndroidControlSize.postToolbarIcon)
-            UiIconButton(UiIcon.Repost, if (entry.reposted) "リノートを取り消す" else "リノート",
+            UiIconButton(UiIcon.Repost, if (entry.reposted) androidLabel("home.undoRepost", "リノートを取り消す") else androidLabel("home.repost", "リノート"),
                 if (entry.reposted) colors.renote else colors.secondary.copy(alpha = if (entry.canRepost) 1f else .38f),
                 { if (entry.canQuoteRenote) choosingRenote = true else dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.Repost)) },
                 enabled = entry.canRepost && entry.operationStatus[EntryOperation.Repost] != EntryOperationStatus.Sending,
                 iconSize = AndroidControlSize.postToolbarIcon,
                 count = entry.repostCount)
-            UiIconButton(UiIcon.AddReaction, "リアクションを追加",
+            UiIconButton(UiIcon.AddReaction, androidLabel("reactions.add", "リアクションを追加"),
                 colors.secondary.copy(alpha = if (entry.canReact) 1f else .38f),
                 { dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React)) },
                 enabled = entry.canReact && entry.operationStatus[EntryOperation.React] != EntryOperationStatus.Sending,
                 iconSize = AndroidControlSize.postToolbarIcon,
                 count = entry.reactionCount)
-            UiIconButton(UiIcon.More, "その他の投稿操作", colors.secondary, onMore, enabled = entry.delivery == null,
+            UiIconButton(UiIcon.More, androidLabel("android.post.moreActions", "その他の投稿操作"), colors.secondary, onMore, enabled = entry.delivery == null,
                 iconSize = AndroidControlSize.postToolbarIcon)
         },
     ) { buttons, constraints ->
@@ -1896,6 +1907,8 @@ private fun conversationGestures(
     val currentOpen by rememberUpdatedState(open)
     val currentMenu by rememberUpdatedState(menu)
     val haptics = LocalHapticFeedback.current
+    val openThreadLabel = androidLabel("threads.open", "スレッドを開く")
+    val messageActionsLabel = androidLabel("android.message.actions", "メッセージの操作")
     var keyboardFocused by remember { mutableStateOf(false) }
     return swipeReplyGesture(if (swipeReply) open else null)
         .then(if (keyboardFocusColor == null) Modifier else Modifier
@@ -1919,11 +1932,11 @@ private fun conversationGestures(
         }
         .semantics {
             customActions = buildList {
-                if (open != null) add(CustomAccessibilityAction("スレッドを開く") {
+                if (open != null) add(CustomAccessibilityAction(openThreadLabel) {
                     currentOpen?.invoke()
                     true
                 })
-                add(CustomAccessibilityAction("メッセージの操作") {
+                add(CustomAccessibilityAction(messageActionsLabel) {
                     currentMenu()
                     true
                 })

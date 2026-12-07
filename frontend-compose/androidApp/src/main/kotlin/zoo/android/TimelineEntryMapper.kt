@@ -10,6 +10,8 @@ internal class TimelineEntryMapper(
     private val dayLabel: (String) -> String,
     private val workspaceEmojiIndex: Map<String, String> = emptyMap(),
     private val instanceColors: Map<String, Int?> = emptyMap(),
+    /** 名前のない添付・メディアの表示名（表示言語の「画像」「動画」。`translatedTimelineMediaName`）。 */
+    private val mediaName: (TimelineMediaKind) -> String,
 ) {
     fun entry(
         row: Row, users: Map<String, Row>, attachments: List<Row> = emptyList(),
@@ -73,7 +75,7 @@ internal class TimelineEntryMapper(
                 reactionImage, canToggle = timelineReactionCanToggle(value, selected = rows.any { it.text("user_id") == userId }, canReact = true, post = false))
         }
         val fileRows = (attachments + metadata.array("attachments").rows()).distinctBy { it.text("id") }
-        val attachmentMedia = if (allowPreview && !data.present("ciphertext")) fileRows.mapNotNull(::timelineAttachmentMedia)
+        val attachmentMedia = if (allowPreview && !data.present("ciphertext")) fileRows.mapNotNull { timelineAttachmentMedia(it, mediaName) }
         else emptyList()
         val previewIds = attachmentMedia.mapNotNull { it.attachmentId }.toSet()
         val files = fileRows.filterNot { it.text("id") in previewIds }.map { it.text("id") to it.text("file_name") }
@@ -166,5 +168,5 @@ internal class TimelineEntryMapper(
     ): Map<String, TimelineMedia> =
         timelineBodyEmojis(base, data, metadata, body, isPost, workspaceEmojiIndex, displayedBlocks)
 
-    private fun postMedia(row: Row): TimelineMedia? = timelinePostMedia(base, row)
+    private fun postMedia(row: Row): TimelineMedia? = timelinePostMedia(base, row, mediaName)
 }
