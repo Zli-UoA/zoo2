@@ -5,6 +5,7 @@ import SwiftUI
 struct ComponentControlView: View {
     let component: Component
     @Environment(\.openURL) private var openURL
+    @Environment(\.componentContext) private var context
 
     var body: some View {
         let c = component
@@ -30,7 +31,9 @@ struct ComponentControlView: View {
             let fallback = c.type == ComponentType.datePicker ? "日付" : c.type == ComponentType.timePicker ? "時刻" : "日時"
             field(c.string("initial_value").flatMap { $0.isEmpty ? nil : $0 } ?? placeholder(c) ?? fallback, symbol: "calendar")
         case ComponentType.userSelect, ComponentType.channelSelect, ComponentType.mentionableSelect:
-            field(placeholder(c) ?? "選択してください", symbol: "chevron.up.chevron.down")
+            // 既定値は、同期済みのユーザーとチャンネルから名前を引く（新しい取得はしない）。
+            let labels = Self.entityLabels(c, people: context?.workspace.people ?? [:], channels: context?.workspace.channels ?? [])
+            field(labels.isEmpty ? placeholder(c) ?? "選択してください" : labels.joined(separator: "、"), symbol: "chevron.up.chevron.down")
         case ComponentType.roleSelect:
             Text("この部品にはまだ対応していません").font(.caption).foregroundStyle(.secondary)
         case ComponentType.externalSelect:
@@ -62,6 +65,25 @@ struct ComponentControlView: View {
 
     private func placeholder(_ c: Component) -> String? {
         c.string("placeholder").flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    }
+
+    /// user / channel / mentionable select の既定値（`default_values` の id）の表示名。Web の `EntitySelect` と同じく、
+    /// ユーザーは `@user_name`、チャンネルは `#channel_name`（削除済みを除く）、mentionable はユーザーだけ。
+    /// 単一選択は最初の 1 件だけ。同期済みのデータで引けない id は出さない（Web でも選択済みに見えない）。
+    static func entityLabels(_ c: Component, people: [String: Person], channels: [Channel]) -> [String] {
+        guard case .array(let list) = c.fields["default_values"] else { return [] }
+        let ids = list.compactMap { raw -> String? in
+            if case .object(let object) = raw, case .string(let id) = object["id"] { return id }
+            return nil
+        }
+        let many = (c.int("max_values") ?? 1) > 1
+        let labels = (many ? ids : Array(ids.prefix(1))).compactMap { id -> String? in
+            if c.type == ComponentType.channelSelect {
+                return channels.first { $0.id == id && $0.deleted_at == nil }.map { "#" + $0.channel_name }
+            }
+            return people[id].map { "@" + $0.user_name }
+        }
+        return labels
     }
 
     /// 最初から選ばれている候補の名前。

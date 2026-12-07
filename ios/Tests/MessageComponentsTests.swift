@@ -135,6 +135,36 @@ struct MessageComponentsTests {
         #expect(ComponentTreeView.hasDisabledControl(try parse([.object(["type": .number(17), "components": .array([.object(["type": .number(18), "label": .string("l"), "component": .object(["type": .number(4), "custom_id": .string("t")])])])])])))
     }
 
+    @Test("Plan・TaskCard の sources は件数を切り詰めない")
+    func taskSourcesAreNotTruncated() throws {
+        let sources: [JSONValue] = (0..<30).map { .object(["url": .string("https://example.test/\($0)"), "text": .string("s\($0)")]) }
+        let task: JSONValue = .object(["type": .number(1016), "title": .string("作業"), "status": .string("complete"), "sources": .array(sources)])
+        let parsed = try #require(MessageComponents.parse(document([task])))
+        #expect(parsed.components[0].asTask.sources.count == 30)
+    }
+
+    @Test("user / channel select の既定値は、同期済みのユーザーとチャンネルから名前を引く")
+    func entitySelectDefaults() throws {
+        let people = ["u1": Person(id: "u1", user_name: "sakura", display_name: "さくら"),
+                      "u2": Person(id: "u2", user_name: "taro", display_name: "太郎")]
+        let channels = [Channel(id: "c1", channel_name: "general", description: nil, is_private: false, is_dm: false, archive_at: nil, deleted_at: nil, encrypted: nil),
+                        Channel(id: "c2", channel_name: "old", description: nil, is_private: false, is_dm: false, archive_at: nil, deleted_at: "2026-01-01T00:00:00Z", encrypted: nil)]
+        func select(_ type: Int, max: Int?, _ ids: [String]) throws -> Component {
+            var object: [String: JSONValue] = ["type": .number(Double(type)), "custom_id": .string("x"),
+                                               "default_values": .array(ids.map { .object(["id": .string($0), "type": .string("user")]) })]
+            if let max { object["max_values"] = .number(Double(max)) }
+            return try #require(MessageComponents.parse(document([.object(object)]))).components[0]
+        }
+        let user = try select(ComponentType.userSelect, max: nil, ["u2", "u1"])
+        #expect(ComponentControlView.entityLabels(user, people: people, channels: channels) == ["@taro"])
+        let many = try select(ComponentType.userSelect, max: 3, ["u2", "none", "u1"])
+        #expect(ComponentControlView.entityLabels(many, people: people, channels: channels) == ["@taro", "@sakura"])
+        let channel = try select(ComponentType.channelSelect, max: 2, ["c1", "c2", "u1"])
+        #expect(ComponentControlView.entityLabels(channel, people: people, channels: channels) == ["#general"])
+        let mention = try select(ComponentType.mentionableSelect, max: nil, ["c1"])
+        #expect(ComponentControlView.entityLabels(mention, people: people, channels: channels).isEmpty)
+    }
+
     @Test("画像のプロクシ設定だけを取り、Summaly の設定とメタデータは取らない。一時障害から復帰する")
     func mediaEndpointOnly() async throws {
         let harness = try ChatHarness()

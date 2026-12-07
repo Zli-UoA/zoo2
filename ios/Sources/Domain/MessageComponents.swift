@@ -167,7 +167,7 @@ struct Component: Hashable, Sendable {
         func text(_ key: String) -> String? { if case .string(let value) = object[key] { value } else { nil } }
         var sources: [ComponentTask.Source] = []
         if case .array(let list) = object["sources"] {
-            for raw in list.prefix(20) {
+            for raw in list {
                 guard case .object(let item) = raw, case .string(let url) = item["url"] else { continue }
                 var label = url
                 if case .string(let value) = item["text"] { label = value }
