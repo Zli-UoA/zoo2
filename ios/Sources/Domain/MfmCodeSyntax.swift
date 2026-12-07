@@ -100,7 +100,7 @@ enum MfmCodeSyntax {
 
     private typealias Rule = (pattern: String, kind: Kind)
 
-    private static let slashComments: [Rule] = [(#"//[^\n]*"#, .comment), (#"/\*[\s\S]*?\*/"#, .comment)]
+    private static let slashComments: [Rule] = [(#"//[^\n]*"#, .comment), (#"/\*[\s\S]*?(?:\*/|\z)"#, .comment)]
     private static let hashComment: [Rule] = [(#"#[^\n]*"#, .comment)]
     private static let doubleQuoted: Rule = (#""(?:\\.|[^"\\\n])*""#, .string)
     private static let singleQuoted: Rule = (#"'(?:\\.|[^'\\\n])*'"#, .string)
@@ -159,7 +159,7 @@ enum MfmCodeSyntax {
                 words("true false null TRUE FALSE NULL", kind: .value),
                 words("abstract and as break case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile extends final finally fn for foreach function global if implements include include_once instanceof interface isset list match namespace new or print private protected public readonly require require_once return static switch throw trait try unset use var while xor yield", kind: .keyword)]
         case "python", "python-repl":
-            rules = (name == "python-repl" ? [(#"^(?:>>>|\.\.\.)(?=[ \t]|$)"#, .value)] : []) + hashComment + [(#"(?:\"\"\"[\s\S]*?\"\"\"|'''[\s\S]*?''')"#, .string), doubleQuoted, singleQuoted, number,
+            rules = (name == "python-repl" ? [(#"^(?:>>>|\.\.\.)(?=[ \t]|$)"#, .value)] : []) + hashComment + [(#"(?:\"\"\"[\s\S]*?(?:\"\"\"|\z)|'''[\s\S]*?(?:'''|\z))"#, .string), doubleQuoted, singleQuoted, number,
                 words("True False None", kind: .value),
                 words("and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case self", kind: .keyword)]
             if name == "python-repl" { options.insert(.anchorsMatchLines) }
@@ -170,11 +170,11 @@ enum MfmCodeSyntax {
                 (#"^[ \t]*(?:[*+-]|\d+\.)[ \t]"#, .value), (#"^[ \t]*>[^\n]*"#, .comment)]
             options.insert(.anchorsMatchLines)
         case "wasm":
-            rules = [(#";;[^\n]*"#, .comment), (#"\(;[\s\S]*?;\)"#, .comment), doubleQuoted, (#"\$[\w.$!%&'*+/:<=>?@\\^`|~-]+"#, .value), number,
+            rules = [(#";;[^\n]*"#, .comment), (#"\(;[\s\S]*?(?:;\)|\z)"#, .comment), doubleQuoted, (#"\$[\w.$!%&'*+/:<=>?@\\^`|~-]+"#, .value), number,
                 (#"\b(?:i32|i64|f32|f64|v128)\.[a-z_0-9]+(?:/[a-z0-9_]+)?"#, .keyword),
                 words("module func param result local global memory table type import export start elem data call call_indirect block loop if then else end br br_if br_table return drop select unreachable nop i32 i64 f32 f64 mut offset align", kind: .keyword)]
         case "ruby":
-            rules = [(#"^=begin[\s\S]*?^=end"#, .comment)] + hashComment + [doubleQuoted, singleQuoted, (#":[A-Za-z_]\w*[?!]?"#, .symbol), number,
+            rules = [(#"^=begin[\s\S]*?(?:^=end|\z)"#, .comment)] + hashComment + [doubleQuoted, singleQuoted, (#":[A-Za-z_]\w*[?!]?"#, .symbol), number,
                 words("true false nil self", kind: .value),
                 words("alias and begin break case class def do else elsif end ensure for if in module next not or redo rescue retry return super then undef unless until when while yield require require_relative include extend attr_accessor attr_reader attr_writer private protected public", kind: .keyword)]
             options.insert(.anchorsMatchLines)
@@ -182,7 +182,7 @@ enum MfmCodeSyntax {
             rules = hashComment + [doubleQuoted, singleQuoted, (#"[$@%]\w+"#, .value), number,
                 words("my our local sub if elsif else unless while until for foreach return last next redo use no package require and or not eq ne lt gt le ge cmp print say die warn", kind: .keyword)]
         case "lua":
-            rules = [(#"--\[\[[\s\S]*?\]\]"#, .comment), (#"--[^\n]*"#, .comment), doubleQuoted, singleQuoted, number,
+            rules = [(#"--\[\[[\s\S]*?(?:\]\]|\z)"#, .comment), (#"--[^\n]*"#, .comment), doubleQuoted, singleQuoted, number,
                 words("true false nil", kind: .value),
                 words("and break do else elseif end for function goto if in local not or repeat return then until while", kind: .keyword)]
         case "r":
@@ -194,7 +194,7 @@ enum MfmCodeSyntax {
                 words("if then else elif fi case esac for select while until do done in function time coproc local export readonly declare typeset unset return exit break continue source alias echo cd set shift ifeq ifneq ifdef ifndef endif include define endef", kind: .keyword)]
             if name == "makefile" { rules.insert((#"^[A-Za-z0-9_.%/-]+(?=[ \t]*:(?!=))"#, .symbol), at: 1); options.insert(.anchorsMatchLines) }
         case "sql":
-            rules = [(#"--[^\n]*"#, .comment), (#"/\*[\s\S]*?\*/"#, .comment), singleQuoted, doubleQuoted, number,
+            rules = [(#"--[^\n]*"#, .comment), (#"/\*[\s\S]*?(?:\*/|\z)"#, .comment), singleQuoted, doubleQuoted, number,
                 words("true false null", kind: .value, ignoreCase: true),
                 words("select from where join inner left right full outer cross on group by order having limit offset insert into values update set delete create alter drop table index view database schema primary key foreign references unique default not and or in is like between exists as distinct union all case when then else end begin commit rollback transaction with returning using asc desc int integer varchar text boolean timestamp date", kind: .keyword, ignoreCase: true)]
         case "yaml":
@@ -212,19 +212,19 @@ enum MfmCodeSyntax {
         case "json":
             rules = slashComments + [(#""(?:\\.|[^"\\\n])*"(?=\s*:)"#, .value), doubleQuoted, number, words("true false null", kind: .value)]
         case "css", "scss", "less":
-            rules = [(#"/\*[\s\S]*?\*/"#, .comment)]
+            rules = [(#"/\*[\s\S]*?(?:\*/|\z)"#, .comment)]
             if name != "css" { rules.append((#"//[^\n]*"#, .comment)) }
             rules += [doubleQuoted, singleQuoted,
                 (#"@[\w-]+"#, .keyword), (#"#[0-9a-fA-F]{3,8}\b"#, .value), (#"\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|deg|fr)?\b"#, .value),
                 (#"[.#][A-Za-z_][\w-]*+(?=[^{};]{0,128}\{)"#, .value), (#"(?<![\w-])[\w-]+(?=\s*:)"#, .value)]
         case "xml":
-            rules = [(#"<!--[\s\S]*?-->"#, .comment), (#"<!\[CDATA\[[\s\S]*?\]\]>"#, .string), (#"<[!?][^>]*>"#, .value),
+            rules = [(#"<!--[\s\S]*?(?:-->|\z)"#, .comment), (#"<!\[CDATA\[[\s\S]*?(?:\]\]>|\z)"#, .string), (#"<[!?][^>]*>"#, .value),
                 (#"</?[A-Za-z][\w:.-]*"#, .symbol), doubleQuoted, singleQuoted, (#"(?<![\w:.-])[\w:.-]+(?==)"#, .value)]
         case "diff":
             rules = [(#"^(?:---|\+\+\+)[^\n]*"#, .comment), (#"^@@[^\n]*"#, .symbol), (#"^\+[^\n]*"#, .string), (#"^-[^\n]*"#, .keyword), (#"^(?:diff|index)[^\n]*"#, .value)]
             options.insert(.anchorsMatchLines)
         case "graphql":
-            rules = hashComment + [(#"\"\"\"[\s\S]*?\"\"\""#, .string), doubleQuoted, number,
+            rules = hashComment + [(#"\"\"\"[\s\S]*?(?:\"\"\"|\z)"#, .string), doubleQuoted, number,
                 (#"[$@]\w+"#, .value), words("true false null", kind: .value),
                 words("query mutation subscription fragment on type interface union enum input scalar schema extend directive implements repeatable", kind: .keyword)]
         case "vbnet":

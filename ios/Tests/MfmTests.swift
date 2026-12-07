@@ -666,6 +666,8 @@ struct MfmTests {
         #expect(codeTokens("\"name\": \"zoo\"\n'k': 'v'\nx: \"a:b\"", "yaml") == ["value:\"name\"", "string:\"zoo\"", "value:'k'", "string:'v'", "value:x", "string:\"a:b\""])
         #expect(codeTokens("'user''s name': zoo\nk: 'it''s'", "yaml") == ["value:'user''s name'", "value:k", "string:'it''s'"])
         #expect(codeTokens("[解説](docs/guide_(ja).md) [b](c)", "markdown") == ["string:[解説](docs/guide_(ja).md)", "string:[b](c)"])
+        #expect(codeTokens("a /* c", "css").contains("comment:/* c"))
+        #expect(codeTokens("<!-- c", "html") == ["comment:<!-- c"])
         #expect(codeTokens("a { color: red }", "css").contains("value:color"))
         #expect(codeTokens(">>> a = 1\n... b = \"x\"\nout\n>>> c", "python-repl") == ["value:>>>", "value:1", "value:...", "string:\"x\"", "value:>>>"])
         #expect(codeTokens("[a [b](c) d](e)", "markdown") == ["string:[b](c)"])
@@ -708,6 +710,12 @@ struct MfmTests {
             ("css prop", { _ = self.codeTokens(word, "css") }),
             ("markdown [a]((", { _ = self.codeTokens(String(repeating: "[a]((", count: 20_000), "markdown") }),
             ("yaml ''", { _ = self.codeTokens(String(repeating: "'", count: 100_000), "yaml") }),
+            ("block comment /*", { _ = self.codeTokens(String(repeating: "/*", count: 50_000), "swift") }),
+            ("block comment /* word", { _ = self.codeTokens("/* " + String(repeating: "a ", count: 50_000), "css") }),
+            ("html <!--", { _ = self.codeTokens(String(repeating: "<!--", count: 25_000), "html") }),
+            ("python \"\"\"", { _ = self.codeTokens(String(repeating: "\"\"\"a", count: 25_000), "python") }),
+            ("lua --[[", { _ = self.codeTokens(String(repeating: "--[[", count: 25_000), "lua") }),
+            ("ruby =begin", { _ = self.codeTokens(String(repeating: "=begin\n", count: 15_000), "ruby") }),
             ("scss #a", { _ = self.codeTokens(String(repeating: "#a ", count: 33_000), "scss") }),
         ]
         for (label, body) in cases {
