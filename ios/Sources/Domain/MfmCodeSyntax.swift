@@ -216,7 +216,7 @@ enum MfmCodeSyntax {
             if name != "css" { rules.append((#"//[^\n]*"#, .comment)) }
             rules += [doubleQuoted, singleQuoted,
                 (#"@[\w-]+"#, .keyword), (#"#[0-9a-fA-F]{3,8}\b"#, .value), (#"\b\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|deg|fr)?\b"#, .value),
-                (#"[.#][A-Za-z_][\w-]*+(?=[^{};]{0,128}\{)"#, .value), (#"(?<![\w-])[\w-]+(?=\s*:)"#, .symbol)]
+                (#"[.#][A-Za-z_][\w-]*+(?=[^{};]{0,128}\{)"#, .value), (#"(?<![\w-])[\w-]+(?=\s*:)"#, .value)]
         case "xml":
             rules = [(#"<!--[\s\S]*?-->"#, .comment), (#"<!\[CDATA\[[\s\S]*?\]\]>"#, .string), (#"<[!?][^>]*>"#, .value),
                 (#"</?[A-Za-z][\w:.-]*"#, .symbol), doubleQuoted, singleQuoted, (#"(?<![\w:.-])[\w:.-]+(?==)"#, .value)]
