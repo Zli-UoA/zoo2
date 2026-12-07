@@ -183,4 +183,21 @@ class DocumentPreviewTest {
         val cancelled = runCatching { nullOnFailure<Int> { throw kotlinx.coroutines.CancellationException("zoomed") } }.exceptionOrNull()
         assertTrue(cancelled is kotlinx.coroutines.CancellationException)
     }
+
+    /** 画面を閉じても、保存・共有が写し終えるまでは取得したファイルを残す。全員が使い終えたら消す。 */
+    @Test fun thePreviewFileOutlivesTheScreenUntilCopiesFinish() {
+        val file = Files.createTempFile("zoo-preview-", ".pdf").toFile()
+        val shared = SharedPreviewFile(file)
+        assertTrue(shared.retain()) // 保存を始めた
+        assertTrue(shared.retain()) // 共有を始めた
+        shared.release() // 画面を閉じた
+        assertTrue(file.exists())
+        shared.release() // 保存が終わった
+        assertTrue(file.exists())
+        shared.release() // 共有が終わった
+        assertFalse(file.exists())
+        // 消したあとは持ち主に加われない（取り直す）。余分に外しても何もしない。
+        assertFalse(shared.retain())
+        shared.release()
+    }
 }
