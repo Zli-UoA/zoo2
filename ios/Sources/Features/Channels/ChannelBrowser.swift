@@ -5,7 +5,7 @@ struct ChannelBrowser: View {
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     @State private var includeArchived = false
-    @State private var opening: Channel?
+    @State private var joining: Channel?
     @State private var error: String?
 
     private var matches: [Channel] {
@@ -26,34 +26,49 @@ struct ChannelBrowser: View {
                 if matches.isEmpty { Text("該当するチャンネルはありません").foregroundStyle(.secondary) }
                 ForEach(matches) { channel in
                     HStack {
-                        VStack(alignment: .leading) {
-                            Text(channel.channel_name)
-                            if let description = channel.description { Text(description).font(.caption).foregroundStyle(.secondary) }
+                        Button { open(channel) } label: {
+                            VStack(alignment: .leading) {
+                                Text(channel.channel_name)
+                                if let description = channel.description { Text(description).font(.caption).foregroundStyle(.secondary) }
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                         }
-                        Spacer()
-                        Button(channel.archive_at == nil ? "参加" : "開く") { opening = channel }
-                            .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
-                            .accessibilityIdentifier("browse-channel-\(channel.id)")
+                        .buttonStyle(.plain)
+                        .accessibilityHint("チャンネルを開きます")
+                        .accessibilityIdentifier("browse-channel-\(channel.id)")
+                        if channel.archive_at == nil {
+                            Button("参加") { joining = channel }
+                                .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.small)
+                                .accessibilityLabel("\(channel.channel_name)に参加")
+                                .accessibilityIdentifier("browse-join-channel-\(channel.id)")
+                        } else {
+                            Image(systemName: "archivebox").foregroundStyle(.secondary).accessibilityLabel("アーカイブ済み")
+                        }
                     }
                 }
             }
-            .disabled(opening != nil)
+            .disabled(joining != nil)
             .navigationTitle("チャンネルを探す")
             .navigationBarTitleDisplayMode(.inline)
             .appSearch(text: $search, prompt: "チャンネル名を検索", identifier: "channel-browser")
             .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } } }
-            .task(id: opening?.id) {
-                guard let channel = opening else { return }
-                defer { opening = nil }
+            .task(id: joining?.id) {
+                guard let channel = joining else { return }
+                defer { joining = nil }
                 do {
-                    if channel.archive_at == nil { try await workspace.client.joinChannel(id: channel.id) }
+                    try await workspace.joinChannel(channel)
                     try Task.checkCancellation()
-                    workspace.addAndOpen(channel, joined: channel.archive_at == nil)
-                    dismiss()
+                    if let current = workspace.channels.first(where: { $0.id == channel.id }) { open(current) }
                 } catch {
                     if !Task.isCancelled { self.error = error.localizedDescription; workspace.report(error) }
                 }
             }
         }
+    }
+
+    private func open(_ channel: Channel) {
+        workspace.addAndOpen(channel, joined: false)
+        dismiss()
     }
 }

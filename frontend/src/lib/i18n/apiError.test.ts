@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { SessionVerificationError } from "../auth";
 import { ApiError } from "../api/client";
 import { createI18n } from "./index";
 import { localizeApiError } from "./apiError";
@@ -8,6 +9,11 @@ const ja = createI18n("ja").t;
 const en = createI18n("en").t;
 
 describe("localizeApiError", () => {
+  it("explains why a write could not start during session verification", () => {
+    expect(localizeApiError(new SessionVerificationError(false), ja)).toBe("同期中…");
+    expect(localizeApiError(new SessionVerificationError(true), ja)).toBe("同期できませんでした");
+  });
+
   it("explains a duplicate channel name on create and rename", () => {
     const conflict = { error: "Resource already exists or unique constraint was violated" };
     expect(

@@ -80,7 +80,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
             val data = if (decoded == null) row else JsonObject(row + ("content" to JsonPrimitive(decoded.body.orEmpty())))
             val item = mapper.entry(data, users,
                 attachments = if (decoded == null) displayAttachments(row) else emptyList(),
-                reactions = displayReactions(row), allowPreview = !encrypted)
+                reactions = displayReactions(row), writable = !channel.present("archive_at"), allowPreview = !encrypted)
             val display = encryptedEntry(item, row, decoded, encrypted, translate)
             display.copy(
                 richContent = if (display.notice == null) display.richContent else EntryRichContent(),
@@ -91,6 +91,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         return AndroidScreen.Conversation(
             id, title, channel.text("description"), withConversationDividers(withBoundary, null, date, date, ""),
             InputState(),
+            canCall = !channel.present("archive_at") && !encrypted,
         )
     }
 }

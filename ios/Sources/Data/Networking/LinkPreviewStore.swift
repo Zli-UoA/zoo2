@@ -1,29 +1,42 @@
 import Foundation
 import Observation
 
-struct LinkPreviewData: Decodable, Sendable {
+struct LinkPreviewData: Codable, Sendable {
     var title: String?
     var description: String?
     var thumbnail: String?
     var icon: String?
     var sitename: String?
+    var hasImage: Bool { thumbnail != nil || icon != nil }
+    var hasContent: Bool { [title, description, thumbnail, icon, sitename].contains { $0?.isEmpty == false } }
+}
+
+struct CachedLinkPreview: Codable, Sendable {
+    let data: LinkPreviewData
+    let checkedAt: Date
+    let mediaEndpoint: URL?
 }
 
 @Observable @MainActor
 final class LinkPreviewState {
     var data: LinkPreviewData?
     var mediaEndpoint: URL?
+    var cachedMediaEndpoint: URL?
     @ObservationIgnored var lastAttemptAt: Date?
+    @ObservationIgnored var didRestore = false
 }
 
 @MainActor
 final class LinkPreviewStore {
     private let server: String
     private let transport: HTTPTransport
+    private let sync: SyncSession?
     private var states: [URL: LinkPreviewState] = [:]
     private var requests: [URL: Task<Void, Never>] = [:]
+    private var restorations: [URL: Task<Void, Never>] = [:]
     private var requestVersions: [URL: UUID] = [:]
     private var readers: [URL: Int] = [:]
+    private var persistentReaders: [URL: Int] = [:]
     private var endpoints: Task<((URL?, Bool), (URL?, Bool)), Never>?
     private var summalySource: (URL?, Bool) = (nil, false)
     private var mediaSource: (URL?, Bool) = (nil, false)
@@ -34,11 +47,12 @@ final class LinkPreviewStore {
     private var configurationVersion: UUID?
     private var sourceWaiters: [UUID: AsyncStream<Void>.Continuation] = [:]
 
-    init(server: String, transport: HTTPTransport? = nil, retryDelay: Duration = .seconds(2),
+    init(server: String, transport: HTTPTransport? = nil, sync: SyncSession? = nil, retryDelay: Duration = .seconds(2),
          now: @escaping @MainActor () -> Date = { .now }) {
         self.retryDelay = retryDelay
         self.now = now
         self.server = server
+        self.sync = sync
         if let transport { self.transport = transport }
         else {
             let config = URLSessionConfiguration.ephemeral
@@ -62,11 +76,14 @@ final class LinkPreviewStore {
         return state
     }
 
-    func watch(_ url: URL) async {
+    func watch(_ url: URL, persist: Bool = false) async {
         guard active, !Task.isCancelled, MessageLinks.safeURL(url.absoluteString) != nil,
               MessageLink.target(url, serverURL: server) == nil else { return }
+        let persistent = persist && sync != nil
         readers[url, default: 0] += 1
+        if persistent { persistentReaders[url, default: 0] += 1 }
         defer {
+            if persistent, let count = persistentReaders[url] { persistentReaders[url] = count > 1 ? count - 1 : nil }
             readers[url, default: 1] -= 1
             if readers[url] == 0 {
                 readers[url] = nil
@@ -82,10 +99,16 @@ final class LinkPreviewStore {
             }
         }
         let state = state(for: url)
-        state.mediaEndpoint = mediaSource.0
-        startConfiguration()
-        let stale = state.lastAttemptAt.map { now().timeIntervalSince($0) >= 300 } ?? true
-        if requests[url] == nil && stale {
+        if mediaSource.1 {
+            state.mediaEndpoint = mediaSource.0
+            state.cachedMediaEndpoint = nil
+        }
+        if persist, let sync, state.data == nil, !state.didRestore {
+            await restore(url, state: state, sync: sync)
+        }
+        guard active, !Task.isCancelled else { return }
+        if !persistent || (state.data?.hasImage == true && !mediaSource.1) { startConfiguration() }
+        if requests[url] == nil && needsRefresh(state) {
             let version = UUID()
             requestVersions[url] = version
             requests[url] = Task { [weak self] in
@@ -93,15 +116,44 @@ final class LinkPreviewStore {
                 defer {
                     if requestVersions[url] == version { requests[url] = nil; requestVersions[url] = nil }
                 }
+                guard active, !Task.isCancelled else { return }
+                startConfiguration()
                 let summaly = await waitForSummaly()
                 guard active, !Task.isCancelled else { return }
                 if let summaly, let target = Self.proxyURL(endpoint: summaly, source: url) {
-                    await loadMetadata(target, state: state)
+                    await loadMetadata(target, source: url, state: state)
                 }
             }
         }
         let idle = AsyncStream<Void> { _ in }
         for await _ in idle { }
+    }
+
+    private func restore(_ url: URL, state: LinkPreviewState, sync: SyncSession) async {
+        if let restoration = restorations[url] {
+            await restoration.value
+            return
+        }
+        // DMなどで通信を試した時刻は残し、保存済みカードの復元だけを先に行う。
+        let restoration = Task { [weak self] in
+            let cached: CachedLinkPreview?
+            do { cached = try await sync.cache.loadLinkPreview(url, lease: sync.lease) }
+            catch { return }
+            guard let self, active, sync.active, !Task.isCancelled else { return }
+            state.didRestore = true
+            guard let cached, state.data == nil else { return }
+            state.data = cached.data
+            state.lastAttemptAt = state.lastAttemptAt ?? cached.checkedAt
+            if !mediaSource.1 { state.cachedMediaEndpoint = cached.mediaEndpoint }
+        }
+        restorations[url] = restoration
+        await restoration.value
+        restorations[url] = nil
+    }
+
+    private func needsRefresh(_ state: LinkPreviewState) -> Bool {
+        guard let previous = state.lastAttemptAt else { return true }
+        return !(0..<300).contains(now().timeIntervalSince(previous))
     }
 
     private func startConfiguration() {
@@ -117,7 +169,12 @@ final class LinkPreviewStore {
             while active && !Task.isCancelled {
                 _ = await sources()
                 guard active, !Task.isCancelled else { return }
-                for (url, state) in states where readers[url] != nil { state.mediaEndpoint = mediaSource.0 }
+                if mediaSource.1 {
+                    for (url, state) in states where readers[url] != nil {
+                        state.mediaEndpoint = mediaSource.0
+                        state.cachedMediaEndpoint = nil
+                    }
+                }
                 for waiter in sourceWaiters.values { waiter.yield(()) }
                 if summalySource.1 && mediaSource.1 { return }
                 do { try await Task.sleep(for: backoff) } catch { return }
@@ -139,7 +196,7 @@ final class LinkPreviewStore {
         return nil
     }
 
-    private func loadMetadata(_ target: URL, state: LinkPreviewState) async {
+    private func loadMetadata(_ target: URL, source: URL, state: LinkPreviewState) async {
         for attempt in 0...3 {
             do {
                 var request = URLRequest(url: target)
@@ -148,8 +205,14 @@ final class LinkPreviewStore {
                 try HTTPTransport.check(data, response)
                 let preview = try JSONDecoder().decode(LinkPreviewData.self, from: data)
                 guard active, !Task.isCancelled else { return }
+                let checkedAt = now()
+                if let sync, sync.active, persistentReaders[source] != nil || !preview.hasContent {
+                    let cached = CachedLinkPreview(data: preview, checkedAt: checkedAt, mediaEndpoint: mediaSource.0)
+                    try? await sync.cache.storeLinkPreview(cached, for: source, lease: sync.lease)
+                }
+                guard active, !Task.isCancelled else { return }
                 state.data = preview
-                state.lastAttemptAt = now()
+                state.lastAttemptAt = checkedAt
                 return
             } catch {
                 guard active, !Task.isCancelled else { return }
@@ -224,6 +287,8 @@ final class LinkPreviewStore {
     func close() {
         active = false
         requests.values.forEach { $0.cancel() }
+        restorations.values.forEach { $0.cancel() }
+        restorations.removeAll()
         configurationVersion = nil
         configurationTask?.cancel(); configurationTask = nil
         endpoints?.cancel()

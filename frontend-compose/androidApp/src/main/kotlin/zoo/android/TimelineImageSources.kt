@@ -19,7 +19,7 @@ import zoo.android.ui.timelineMediaKind
 import zoo.android.ui.containsRenderedEmoji
 
 private val imageIdPattern = Regex("[a-f0-9]{64}")
-private val remoteReactionPattern = Regex("apub:([a-f0-9]{64}):(:[A-Za-z0-9_+-]+:)")
+private val remoteReactionPattern = Regex("apub:([a-f0-9]{64}):(:[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:)")
 
 internal fun imageId(value: String): String? = value.takeIf(imageIdPattern::matches)
 
@@ -32,6 +32,23 @@ internal fun timelineEmojiUrl(base: String, emoji: Row): String? =
     if (emoji.flag("local")) timelineImageUrl(base, emoji.text("url"))
     else imageId(emoji.text("image_id"))?.let { timelineImageUrl(base, "/api/activitypub/emoji-images/$it") }
 
+internal fun timelineActorEmojis(base: String, emojis: List<Row>): Map<String, TimelineMedia> =
+    buildMap {
+        val aliases = mutableMapOf<String, MutableSet<String>>()
+        for (emoji in emojis.take(128)) {
+            val name = emoji.text("name").takeIf { it.isNotBlank() } ?: continue
+            val url = timelineEmojiUrl(base, emoji) ?: continue
+            putIfAbsent(name, inlineEmoji(name, url))
+            if ('@' !in name && !emoji.flag("local")) {
+                val host = publicUrl(emoji.text("id"))?.host?.lowercase() ?: continue
+                aliases.getOrPut(":${name.trim(':')}@$host:") { mutableSetOf() }.add(url)
+            }
+        }
+        for ((alias, urls) in aliases) {
+            urls.singleOrNull()?.let { putIfAbsent(alias, inlineEmoji(alias, it)) }
+        }
+    }
+
 internal fun timelineAvatarUrl(base: String, row: Row, user: Row? = null): String? =
     timelineImageUrl(base, row.text("avatar_url"))
         ?: imageId(row.nested("avatar").text("image_id"))?.let {
@@ -40,7 +57,7 @@ internal fun timelineAvatarUrl(base: String, row: Row, user: Row? = null): Strin
         ?: user?.let { timelineImageUrl(base, it.text("avatar_url")) }
 
 internal fun timelineReactionCanToggle(value: String, selected: Boolean, canReact: Boolean, post: Boolean): Boolean =
-    if (post) selected || canReact else !value.startsWith("apub:")
+    if (post) selected || canReact else selected || !value.startsWith("apub:")
 
 internal fun timelineReactionEmoji(base: String, value: String, known: Map<String, String?>): Pair<String, String?> {
     val remote = remoteReactionPattern.matchEntire(value)
@@ -84,6 +101,8 @@ internal fun timelineBodyEmojis(
                 .map { it.trim(':') }.filter { it.isNotBlank() }
                 .forEach { put(":$it:", media) }
         }
+        if (isPost) timelineActorEmojis(base, attached.map { it.second })
+            .forEach { (name, media) -> putIfAbsent(name, media) }
         // A missing remote emoji must retain its shortcode rather than borrow a local image.
         if (workspace.isNotEmpty() && (!isPost || !data.flag("remote"))) {
             for (code in (sequenceOf(body) + displayedBlocks.asSequence()).flatMap(::findCustomEmojiShortcodes)) {
@@ -144,9 +163,6 @@ internal fun timelinePostMedia(
     val name = row.text("name").ifBlank { fallbackName(kind) }
     return TimelineMedia(key, name, kind, row.flag("is_sensitive"), description = row.text("description").ifBlank { null }, url = url, previewUrl = preview, thumbnailUrl = thumbnail, imageAspectRatio = row.imageAspectRatio(kind), blurhash = blurhash)
 }
-
-internal fun selectTimelineMedia(post: List<TimelineMedia>, attachments: List<TimelineMedia>, preferAttachments: Boolean) =
-    distinctTimelineMedia(if (preferAttachments) attachments else post + attachments)
 
 internal fun timelineImageIdentities(media: List<TimelineMedia>): Set<String> =
     media.flatMap { listOfNotNull(it.url, it.previewUrl) }.toSet()

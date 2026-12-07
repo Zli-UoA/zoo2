@@ -5,6 +5,13 @@ on:
   pull_request:
     paths:
       - "frontend-compose/**"
+      - "frontend/src/android-phone/**"
+      - "frontend/src/lib/call/**"
+      - "!frontend/src/lib/call/**/*.test.*"
+      - "!frontend/src/lib/call/**/*.spec.*"
+      - "frontend/vite.android-phone.config.ts"
+      - "frontend/vite.android-phone.test.config.ts"
+      - "frontend/scripts/android-phone-smoke.mjs"
       - "frontend/src/components/ui/**"
       - "frontend/src/components/i18n/**"
       - "frontend/src/lib/documents/**"
@@ -41,6 +48,13 @@ on:
     # 単独ビューアの検証も起動する。APK 公開は test-selection が別に判定する。
     paths:
       - "frontend-compose/**"
+      - "frontend/src/android-phone/**"
+      - "frontend/src/lib/call/**"
+      - "!frontend/src/lib/call/**/*.test.*"
+      - "!frontend/src/lib/call/**/*.spec.*"
+      - "frontend/vite.android-phone.config.ts"
+      - "frontend/vite.android-phone.test.config.ts"
+      - "frontend/scripts/android-phone-smoke.mjs"
       - "frontend/src/components/ui/**"
       - "frontend/src/components/i18n/**"
       - "frontend/src/lib/documents/**"
@@ -161,65 +175,26 @@ jobs:
       - name: Check zoo-crypto-ffi (fmt, clippy, test)
         working-directory: crates/zoo-crypto-ffi
         run: cargo fmt --check && cargo clippy --all-targets --locked -- -D warnings && cargo test --locked
+      - name: Type-check and lint the Android WebView phone engine
+        run: pnpm --dir frontend exec vp check vite.android-phone.test.config.ts src/android-phone
       - name: Build, test and lint Android
         working-directory: frontend-compose
-        run: ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :assembleDebugAndroidTest :androidApp:assembleDebugAndroidTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest
-      - name: Build and sign the APKs for the WebRTC JNI test
+        run: ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true testDebugUnitTest :assembleDebugAndroidTest :androidApp:testDebugUnitTest :androidApp:assembleDebug :androidApp:lintDebug :ui-preview:testDebugUnitTest
+      - name: Verify the packaged WebView phone engine
         working-directory: frontend-compose
         run: |
-          ./gradlew --no-daemon -Pzoo.android=true -Pzoo.uiPreview=true :androidApp:assembleRelease
-          keystore="$RUNNER_TEMP/zoo-jni-test.p12"
-          keytool -genkeypair -keystore "$keystore" -storetype PKCS12 -storepass android \
-            -alias zoo-jni-test -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Zoo JNI CI"
-          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
-          "$signer" sign --ks "$keystore" --ks-pass pass:android \
-            --out "$RUNNER_TEMP/zoo-jni-release.apk" androidApp/build/outputs/apk/release/androidApp-release-unsigned.apk
-          "$signer" sign --ks "$keystore" --ks-pass pass:android \
-            --out "$RUNNER_TEMP/zoo-jni-test.apk" androidApp/build/outputs/apk/androidTest/debug/androidApp-debug-androidTest.apk
-      - name: Test WebRTC JNI against the R8-shrunk APK
-        working-directory: frontend-compose
-        shell: bash
-        timeout-minutes: 12
-        run: |
-          image="system-images;android-35;default;x86_64"
-          sdkmanager "emulator" "$image"
-          sudo chmod a+rw /dev/kvm
-          export ANDROID_USER_HOME="$RUNNER_TEMP/zoo-jni-android"
-          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
-          unset ANDROID_SDK_HOME
-          mkdir -p "$ANDROID_AVD_HOME"
-          echo no | avdmanager create avd --name zoo-jni-ci --package "$image" \
-            --path "$ANDROID_AVD_HOME/zoo-jni-ci.avd"
-          test -f "$ANDROID_AVD_HOME/zoo-jni-ci.ini"
-          emulator="$ANDROID_HOME/emulator/emulator"
-          "$emulator" -list-avds | grep -Fx zoo-jni-ci
-          "$emulator" -avd zoo-jni-ci -no-window -no-snapshot \
-            -no-audio -no-boot-anim -gpu swiftshader_indirect > "$RUNNER_TEMP/zoo-jni-emulator.log" 2>&1 &
-          emulator_pid=$!
-          cleanup() {
-            status=$?
-            if [ "$status" -ne 0 ]; then
-              tail -100 "$RUNNER_TEMP/zoo-jni-emulator.log"
-              timeout -k 5 10 adb logcat -b crash -d || true
-            fi
-            kill "$emulator_pid" 2>/dev/null || true
-            exit "$status"
-          }
-          trap cleanup EXIT
-          timeout -k 5 180 bash -c '
-            until [ "$(timeout 5 adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do
-              kill -0 "$1" || exit 1
-              sleep 2
-            done
-          ' _ "$emulator_pid"
-          timeout -k 5 90 adb install "$RUNNER_TEMP/zoo-jni-release.apk"
-          timeout -k 5 90 adb install "$RUNNER_TEMP/zoo-jni-test.apk"
-          timeout -k 5 120 adb shell am instrument -w \
-            works.zli.zoo.test/zoo.android.phone.WebRtcJniTest | tee "$RUNNER_TEMP/zoo-jni-test.log"
-          grep -Fx 'WebRTC JNI statistics callback delivered' "$RUNNER_TEMP/zoo-jni-test.log"
-      - name: Install Chromium for the standalone media viewer test
-        if: needs.test-selection.outputs.androidMedia == 'true'
+          unzip -Z1 androidApp/build/outputs/apk/debug/androidApp-debug.apk > "$RUNNER_TEMP/android-apk-entries"
+          grep -Fx 'assets/phone/engine.js' "$RUNNER_TEMP/android-apk-entries"
+          if grep -q '/libjingle_peerconnection_so.so$' "$RUNNER_TEMP/android-apk-entries"; then
+            echo "Unexpected native WebRTC library" >&2
+            exit 1
+          fi
+      - name: Install Chromium for WebView and media tests
         run: pnpm --dir frontend exec playwright install --with-deps chromium
+      - name: Test WebView phone transport
+        run: |
+          pnpm --dir frontend test --run src/lib/call/sfu/sfu.test.ts
+          pnpm --dir frontend exec vp test --config vite.android-phone.test.config.ts --run
       - name: Standalone media viewer bundle smoke test
         if: needs.test-selection.outputs.androidMedia == 'true'
         run: pnpm --dir frontend test:media-preview-bundle

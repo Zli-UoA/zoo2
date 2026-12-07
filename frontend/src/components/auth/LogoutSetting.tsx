@@ -20,7 +20,7 @@ import { ConfirmActionDialog } from "../ui/confirm-action-dialog";
 export function LogoutButton() {
   const { t } = useTranslation();
   const { config } = useCollections();
-  const { clearUserData } = useOfflineStatus();
+  const { clearUserData, isOnline, sessionSync } = useOfflineStatus();
   const e2ee = useE2ee();
   // 鍵バックアップに送れていない鍵の数。0 より大きければ、ログアウトの前に確かめる。
   // null は閉じている、-1 は数えられなかった。
@@ -94,7 +94,7 @@ export function LogoutButton() {
       return;
     }
     try {
-      await disablePush(config);
+      await disablePush(config, { localOnly: !isOnline || !!sessionSync || !client.hasSession });
     } catch {
       toast.error(t("pwa.logoutError"));
       // ログアウトを続けないので、件数の確認で奪ったロックを返す。

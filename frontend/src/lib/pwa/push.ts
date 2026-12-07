@@ -34,7 +34,10 @@ export async function saveSubscription(
   });
 }
 
-export async function disablePush(config: AppConfig): Promise<void> {
+export async function disablePush(
+  config: AppConfig,
+  { localOnly = false }: { localOnly?: boolean } = {},
+): Promise<void> {
   if (!("serviceWorker" in navigator)) return;
   const worker = await navigator.serviceWorker.getRegistration("/");
   const subscription = await worker?.pushManager.getSubscription();
@@ -42,6 +45,7 @@ export async function disablePush(config: AppConfig): Promise<void> {
   // Revoke locally even when the API is unavailable, before credentials are cleared at logout.
   const unsubscribed = await subscription.unsubscribe();
   if (!unsubscribed) throw new Error("Could not revoke push subscription");
+  if (localOnly) return;
   await createConfiguredApiClient(config).request("/api/push/subscriptions", {
     method: "DELETE",
     body: { endpoint: subscription.endpoint },

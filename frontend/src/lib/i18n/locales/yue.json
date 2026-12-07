@@ -586,7 +586,9 @@
     "userErrorTitle": "未能確認而家登入嘅使用者，請再試一次。",
     "persistenceErrorTitle": "呢部裝置儲存唔到訊息",
     "persistenceErrorDescription": "請檢查瀏覽器嘅儲存設定。一樣可以繼續傾偈。",
-    "deleteFailed": "刪除唔到呢部裝置儲存咗嘅資料。下次啟動會再試。"
+    "deleteFailed": "刪除唔到呢部裝置儲存咗嘅資料。下次啟動會再試。",
+    "syncing": "同步緊…",
+    "syncError": "同步唔到"
   },
   "pwa": {
     "install": "安裝 Zoo",
@@ -2141,7 +2143,8 @@
       "previewUnavailable": "呢篇帖文顯示唔到",
       "quoteComment": "加評論",
       "quoteRenote": "引用轉發",
-      "removeQuote": "移除引用"
+      "removeQuote": "移除引用",
+      "openInBrowser": "喺瀏覽器開啟帖文"
     },
     "profile": {
       "title": "個人檔案",
@@ -2186,7 +2189,10 @@
       "sent": "已傳送",
       "unconfirmed": "確認唔到有冇傳送到",
       "deliveryUnknown": "確認唔到有冇送達",
-      "recheckDelivery": "再確認"
+      "recheckDelivery": "再確認",
+      "pendingNotSent": "因為連唔到，未發出嘅訊息冇傳送",
+      "retryAfterConnect": "連線之後請再試一次",
+      "retryAfterReconnect": "請重新連線之後再試"
     },
     "emoji": {
       "customTab": "自訂",
@@ -2294,7 +2300,10 @@
         "session": "初始化應用程式工作階段",
         "zooApi": "連線去 Zoo API"
       },
-      "accountMismatch": "同儲存咗嘅帳戶唔一致。請重新登入。"
+      "accountMismatch": "同儲存咗嘅帳戶唔一致。請重新登入。",
+      "zooApiUnreachable": "同 Zoo API 通訊唔到。",
+      "userResponseNotJson": "用戶資料嘅回應唔係 JSON 物件。",
+      "userResponseMissingId": "用戶資料嘅回應冇 ID。"
     },
     "encryption": {
       "preparing": "準備緊呢部裝置嘅加密",

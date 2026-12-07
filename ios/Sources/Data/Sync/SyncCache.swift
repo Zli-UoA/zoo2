@@ -238,6 +238,40 @@ actor SyncCache {
         recordVersions[id] = nil
     }
 
+    func loadLinkPreview(_ url: URL, lease: SyncLease) throws -> CachedLinkPreview? {
+        let (resource, key) = linkPreviewLocation(url)
+        return try linkPreviews(resource, lease: lease)[key]
+    }
+
+    func storeLinkPreview(_ entry: CachedLinkPreview, for url: URL, lease: SyncLease) throws {
+        try check(lease)
+        let (resource, key) = linkPreviewLocation(url)
+        var entries = try linkPreviews(resource, lease: lease)
+        if entry.data.hasContent {
+            guard try JSONEncoder().encode(entry).count <= 16 * 1024 else { return }
+            if entries[key] == nil, entries.count >= 32,
+               let oldest = entries.min(by: { $0.value.checkedAt < $1.value.checkedAt }) { entries[oldest.key] = nil }
+            entries[key] = entry
+        } else {
+            // 空の正常応答を受けたあと、以前のカードを再起動で復元しない。
+            guard entries.removeValue(forKey: key) != nil else { return }
+        }
+        if entries.isEmpty { try remove(resource, lease: lease) }
+        else { try store(JSONEncoder().encode(entries), resource: resource, lease: lease) }
+    }
+
+    private func linkPreviews(_ resource: String, lease: SyncLease) throws -> [String: CachedLinkPreview] {
+        guard let data = try load(resource, lease: lease), data.count <= 544 * 1024 else { return [:] }
+        return (try? JSONDecoder().decode([String: CachedLinkPreview].self, from: data)) ?? [:]
+    }
+
+    private func linkPreviewLocation(_ url: URL) -> (resource: String, key: String) {
+        // 各レコードが最大32件なので、読み出しや書き換えでアカウント全体を走査しない。
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        let bucket = digest.withUnsafeBytes { Int($0[0]) % 32 }
+        return ("link-previews-v1:\(bucket)", digest.map { String(format: "%02x", $0) }.joined())
+    }
+
     func loadAttachment(_ attachment: MessageAttachment, channelID: String, version: UUID,
                         reload: Bool, lease: SyncLease) throws -> Data? {
         try check(lease)

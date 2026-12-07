@@ -343,6 +343,17 @@ class SyncedTable(
      * 切断前の行を「今の状態」として使ってはいけない判定（送信待ちの照合など）に使う。
      */
     val connectionRows: StateFlow<List<Row>?> = connectionSnapshot.asStateFlow()
+    /**
+     * 再接続（`refresh(reconnect = true)`）で、まだ今の接続の応答を受け取っていない間の印。再接続を始めたときの
+     * `lastSyncedAt`（204 で進む）と行を受け入れた回数を持つ。`forceDisconnectAndRefresh()` は、受け取らなかった応答
+     * （期限切れの handle の stale-retry など）でも戻るので、戻ったことではなく、この接続の応答で追いつき、その行を受け入れたことで確定する。
+     */
+    private class ReconnectSync(val syncedBefore: Long?, val acceptedBefore: Long)
+    private val reconnectSync = MutableStateFlow<ReconnectSync?>(null)
+    /** 最後に受け入れた行の位置（Shape の offset）。追いついた位置と同じなら、その位置までの行は受け入れ済み。 */
+    private val acceptedOffset = MutableStateFlow<String?>(null)
+    /** 行を受け入れた回数（on-demand でない表）。再接続のあとに増えたら、その接続の応答を受け入れている。 */
+    private val acceptedSnapshots = MutableStateFlow(0L)
     private val initialPageFailure = MutableStateFlow(false)
     val initialPageFailed: StateFlow<Boolean> = initialPageFailure.asStateFlow()
     val persistenceError = MutableStateFlow(false)
@@ -640,6 +651,9 @@ class SyncedTable(
         history.value = null
         initialSyncCompleted.value = false
         connectionSnapshot.value = null
+        // 新しい接続は、最初に追いついたときに確定する（前の接続の再接続の印は使わない）。
+        reconnectSync.value = null
+        acceptedOffset.value = null
         initialPageFailure.value = false
         streamReady = CompletableDeferred()
         val ready = streamReady
@@ -770,6 +784,9 @@ class SyncedTable(
                     successfulSnapshot.value = rows.toList()
                     // 今の接続で追いついたあとの変更だけ反映する（再接続中は null のまま）。
                     connectionSnapshot.update { synced -> if (synced != null) successfulSnapshot.value else null }
+                    // 応答の状態は行を渡す前に更新されるので、ここで読む位置は、いま受け入れた行の位置。
+                    acceptedOffset.value = source.status.value.offset
+                    acceptedSnapshots.update { it + 1 }
                     snapshots.trySend(CachedFeed(rows.toList()))
                 }
             }
@@ -838,6 +855,19 @@ class SyncedTable(
                     loading.value = false
                 } else if (!onDemand && materialized.isUpToDate) {
                     acceptSnapshot(change.rows)
+                }
+            }
+            // 再接続の確定。今の接続の応答を受け取り（204 を含む）、追いついた位置までの行を受け入れてから、今の接続の行として出す。
+            if (!onDemand) launch {
+                combine(source.status, reconnectSync, acceptedOffset, acceptedSnapshots) { status, pending, offset, accepted ->
+                    pending?.takeIf {
+                        // 行を受け入れた（200）か、変更なし（204）で lastSyncedAt が進んだ。どちらも、追いついた位置まで受け入れ済み。
+                        val answered = accepted != it.acceptedBefore ||
+                            (status.lastSyncedAt != null && status.lastSyncedAt != it.syncedBefore)
+                        answered && !status.paused && status.error == null && status.isUpToDate && status.offset == offset
+                    }
+                }.collect { pending ->
+                    if (pending != null && reconnectSync.compareAndSet(pending, null)) markConnectionSynced()
                 }
             }
             // Catch-up can complete with HTTP 204 or a replayed control message.
@@ -1019,7 +1049,10 @@ class SyncedTable(
         val previous = refreshJob
         if (!reconnect && previous?.isActive == true) return
         // 再接続を呼んだ時点で、切断前の行は「今の接続で追いついたもの」ではなくなる。
-        if (reconnect) connectionSnapshot.value = null
+        if (reconnect) {
+            connectionSnapshot.value = null
+            reconnectSync.value = null
+        }
         refreshJob = tableScope.launch {
             if (reconnect) {
                 previous?.cancelAndJoin()
@@ -1040,8 +1073,9 @@ class SyncedTable(
             if (reconnect && subsetRequests.reconnect()) return@launch
             if (source == null || source.isPaused() || (!reconnect && loading.value)) return@launch
             try {
+                // 確定は startSync の監視が行う（この接続の応答を受け入れてから。下の戻りだけでは決めない）。
+                if (reconnect) reconnectSync.value = ReconnectSync(source.status.value.lastSyncedAt, acceptedSnapshots.value)
                 source.forceDisconnectAndRefresh()
-                if (reconnect) markConnectionSynced()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

@@ -586,7 +586,9 @@
     "userErrorTitle": "ログイン中のユーザーを確認できませんでした。再試行してください。",
     "persistenceErrorTitle": "この端末にメッセージを保存できません",
     "persistenceErrorDescription": "ブラウザーの保存領域を確認してください。チャット自体は続けられます。",
-    "deleteFailed": "端末の保存データを削除できませんでした。次回の起動時に再試行します。"
+    "deleteFailed": "端末の保存データを削除できませんでした。次回の起動時に再試行します。",
+    "syncing": "同期中…",
+    "syncError": "同期できませんでした"
   },
   "pwa": {
     "install": "Zooをインストール",
@@ -2141,7 +2143,8 @@
       "previewUnavailable": "この投稿は表示できません",
       "quoteComment": "コメントを追加",
       "quoteRenote": "引用リノート",
-      "removeQuote": "引用元を外す"
+      "removeQuote": "引用元を外す",
+      "openInBrowser": "ブラウザーで投稿を開く"
     },
     "profile": {
       "title": "プロフィール",
@@ -2186,7 +2189,10 @@
       "sent": "送信済み",
       "unconfirmed": "送信を確認できませんでした",
       "deliveryUnknown": "届いたかを確認できませんでした",
-      "recheckDelivery": "確認し直す"
+      "recheckDelivery": "確認し直す",
+      "pendingNotSent": "接続できなかったため、保留中のメッセージは送信されませんでした",
+      "retryAfterConnect": "接続後にもう一度お試しください",
+      "retryAfterReconnect": "再接続してからお試しください"
     },
     "emoji": {
       "customTab": "カスタム",
@@ -2294,7 +2300,10 @@
         "session": "アプリのセッション初期化",
         "zooApi": "Zoo APIへの接続"
       },
-      "accountMismatch": "保存したアカウントと一致しません。ログインし直してください。"
+      "accountMismatch": "保存したアカウントと一致しません。ログインし直してください。",
+      "zooApiUnreachable": "Zoo API と通信できませんでした。",
+      "userResponseNotJson": "ユーザー情報の応答が JSON オブジェクトではありません。",
+      "userResponseMissingId": "ユーザー情報の応答に ID がありません。"
     },
     "encryption": {
       "preparing": "この端末の暗号化を準備しています",

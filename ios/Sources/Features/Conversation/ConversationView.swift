@@ -1,6 +1,13 @@
 import CoreText
 import SwiftUI
 
+struct ConversationOverlayPresented: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
 struct ConversationView: View {
     @Bindable var store: ConversationStore
     let workspace: WorkspaceStore
@@ -9,7 +16,8 @@ struct ConversationView: View {
     @State private var didRequestInitialFocus = false
     @State private var threadDidAppear = false
     @State private var navigationContentWidth: CGFloat?
-    @State private var callButtonWidth = AppDesign.minimumControlSize
+    @State private var showingThreadDetails = false
+    @State private var overlayPresented = false
 
     private var parentID: String? {
         if case .thread(_, let parent, _) = route { return parent }
@@ -30,7 +38,6 @@ struct ConversationView: View {
     }
 
     var body: some View {
-        let memberSummary = workspace.channelMembers[store.channel.id].map { "\($0.count)人のメンバー" }
         VStack(spacing: 0) {
             if store.channel.encrypted == true && !store.supportsEncryption {
                 ContentUnavailableView("暗号化された会話", systemImage: "lock.shield",
@@ -70,6 +77,7 @@ struct ConversationView: View {
                     }.padding(12).background(.orange.opacity(0.12))
                 }
                 MessageList(store: store, workspace: workspace, parentID: parentID, isVisible: isVisible,
+                            noticesCovered: showingThreadDetails || overlayPresented,
                             focusComposerOnAppear: focusComposerOnAppear,
                             composerFocused: $composerFocused) { id in
                     if parentID == nil {
@@ -88,36 +96,36 @@ struct ConversationView: View {
         .background(AppDesign.background.ignoresSafeArea())
         .navigationTitle(parentID == nil ? workspace.name(for: store.channel) : "スレッド")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: parentID == nil ? .title : nil)
         .onChange(of: workspace.composerFocusRequest?.id, initial: true) { _, _ in
             consumeFocusRequest()
         }
         .toolbar {
             if parentID == nil {
-                ToolbarItem(placement: .principal) {
-                    Button { composerFocused = false; workspace.presentedSheet = .channelDetails(store.channel) } label: {
-                        ViewThatFits(in: .vertical) {
-                            ChannelHeaderLabel(channel: store.channel, title: workspace.name(for: store.channel),
-                                               summary: memberSummary ?? "チャンネル詳細")
-                            ChannelHeaderLabel(channel: store.channel, title: workspace.name(for: store.channel), summary: nil)
+                // 戻るスワイプ中も詳細ボタンと通話ボタンが重ならないよう、同じツールバー項目に置く。
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: AppDesign.spacing) {
+                        channelDetailsButton
+                        if isVisible && composerFocused {
+                            dismissKeyboardButton
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.glass)
+                                .buttonBorderShape(.circle)
+                                .controlSize(.large)
+                        } else if store.canCall && !composerFocused {
+                            ChannelCallButton(store: workspace.calls, channel: store.channel)
+                                .glassEffect(.regular.interactive(), in: Capsule())
+                        } else {
+                            Spacer().frame(width: AppDesign.minimumControlSize)
                         }
-                        .padding(.leading, 16)
-                        .padding(.trailing, 16)
-                        // タイトル欄自身は内容幅へ縮むため、本文の安全領域内の幅から左右のボタンと余白を引く。
-                        .frame(width: navigationContentWidth.map { width in
-                            max(0, width - (AppDesign.minimumControlSize + 16 + 12)
-                                - (max(AppDesign.minimumControlSize, callButtonWidth) + 16 + 12))
-                        })
-                        .frame(height: AppDesign.minimumControlSize)
-                        .contentShape(Capsule())
                     }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: Capsule())
-                    .foregroundStyle(.primary)
-                    .tint(.primary)
-                    .accessibilityLabel("\(workspace.name(for: store.channel))の詳細")
-                    .accessibilityValue(memberSummary ?? "")
-                    .accessibilityIdentifier("channel-details")
+                    .frame(width: navigationContentWidth.map { width in
+                        // 左右のバー余白と、戻るボタンからの間隔を確保する。
+                        let barMargin: CGFloat = 20
+                        return max(0, width - 2 * barMargin - AppDesign.minimumControlSize - AppDesign.spacing)
+                    })
                 }
+                .sharedBackgroundVisibility(.hidden)
             } else {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 2) {
@@ -131,6 +139,12 @@ struct ConversationView: View {
             if let parentID {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu("スレッドの操作", systemImage: "ellipsis") {
+                        Button("参加状況と参加者", systemImage: "person.2") {
+                            composerFocused = false
+                            showingThreadDetails = true
+                        }
+                        .disabled(!store.active || store.blocked)
+                        .accessibilityIdentifier("show-thread-details")
                         Button("スレッドリンクをコピー", systemImage: "link") {
                             guard store.active, !store.blocked,
                                   let url = MessageLink.url(serverURL: workspace.client.serverURL, channelID: store.channel.id, threadID: parentID) else { return }
@@ -142,23 +156,16 @@ struct ConversationView: View {
                     .accessibilityIdentifier("thread-link-actions")
                 }
             }
-            if parentID == nil, store.canCall, !composerFocused {
-                ToolbarItem(placement: .topBarTrailing) {
-                    ChannelCallButton(store: workspace.calls, channel: store.channel)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { callButtonWidth = $0 }
-                }
-            }
-            if isVisible && composerFocused {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("キーボードを閉じる", systemImage: "keyboard.chevron.compact.down") {
-                        composerFocused = false
-                    }
-                    .accessibilityIdentifier("dismiss-composer-keyboard")
-                }
+            if parentID != nil, isVisible && composerFocused {
+                ToolbarItem(placement: .topBarTrailing) { dismissKeyboardButton }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             ComposerView(store: store, workspace: workspace, parentID: parentID, focused: $composerFocused)
+        }
+        .onPreferenceChange(ConversationOverlayPresented.self) { overlayPresented = $0 }
+        .sheet(isPresented: $showingThreadDetails) {
+            if let parentID { ThreadDetailsView(threadID: parentID, conversation: store, workspace: workspace) }
         }
         .background {
             if focusComposerOnAppear {
@@ -182,6 +189,35 @@ struct ConversationView: View {
             if unavailable { workspace.closeThread(route) }
         }
     }
+
+    private var channelDetailsButton: some View {
+        let memberSummary = workspace.channelMembers[store.channel.id].map { "\($0.count)人のメンバー" }
+        return Button { composerFocused = false; workspace.presentedSheet = .channelDetails(store.channel) } label: {
+            ViewThatFits(in: .vertical) {
+                ChannelHeaderLabel(channel: store.channel, title: workspace.name(for: store.channel),
+                                   summary: memberSummary ?? "チャンネル詳細")
+                ChannelHeaderLabel(channel: store.channel, title: workspace.name(for: store.channel), summary: nil)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: AppDesign.minimumControlSize)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .foregroundStyle(.primary)
+        .tint(.primary)
+        .accessibilityLabel("\(workspace.name(for: store.channel))の詳細")
+        .accessibilityValue(memberSummary ?? "")
+        .accessibilityIdentifier("channel-details")
+    }
+
+    private var dismissKeyboardButton: some View {
+        Button("キーボードを閉じる", systemImage: "keyboard.chevron.compact.down") {
+            composerFocused = false
+        }
+        .accessibilityIdentifier("dismiss-composer-keyboard")
+    }
+
     private func consumeFocusRequest() {
         guard let request = workspace.composerFocusRequest, isVisible, store.canPost,
               request.channelID == store.channel.id, request.parentID == parentID else { return }

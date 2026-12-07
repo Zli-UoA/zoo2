@@ -9,6 +9,7 @@ import java.nio.file.Files
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -137,5 +138,49 @@ class DocumentPreviewTest {
         }
         directory.deleteRecursively()
         Unit
+    }
+
+    /**
+     * 公開の HTTPS でない接続先（HTTP・IP アドレス・内部のアドレスに解決される名前）は、プレビューでは取らずに
+     * [NonPublicPreviewDestination] で断る（呼び出し元は、対応するアプリで開く経路に切り替える）。
+     */
+    @Test fun nonPublicDestinationsAreReportedSoThePdfCanOpenElsewhere() = runBlocking {
+        val directory = Files.createTempDirectory("zoo-private").toFile()
+        for (url in listOf("http://storage.example/a.pdf", "https://10.0.0.5/a.pdf", "https://localhost/a.pdf")) {
+            val failure = runCatching { downloadPdf(url, directory) }.exceptionOrNull()
+            assertTrue(url, failure?.isNonPublicPreviewDestination() == true)
+        }
+        // 公開のアドレスでも、PDF でない応答などは別の失敗（ビューアーの「再試行」）のまま。
+        assertFalse(java.io.IOException("broken").isNonPublicPreviewDestination())
+        directory.deleteRecursively()
+        Unit
+    }
+
+    /** 開き終えたあとに取り消されても、開いた PdfPages（ここでは代わりのもの）を閉じる。 */
+    @Test fun openedDocumentsAreClosedWhenTheViewerIsCancelled() = runBlocking {
+        val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val opened = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val job = launch(kotlinx.coroutines.Dispatchers.Default) {
+            openClosingOnCancel(kotlinx.coroutines.Dispatchers.IO) {
+                opened.complete(Unit)
+                release.await()
+                AutoCloseable { closed.set(true) }
+            }
+            error("cancelled viewer must not receive the document")
+        }
+        opened.await()
+        job.cancel()
+        release.countDown()
+        job.join()
+        assertTrue(closed.get())
+    }
+
+    /** ページの描画の取り消しは失敗（null。「再試行」を出す）にせず、そのまま伝える。 */
+    @Test fun renderCancellationIsNotTurnedIntoAFailure() = runBlocking {
+        assertNull(nullOnFailure<Int> { error("broken page") })
+        assertEquals(1, nullOnFailure { 1 })
+        val cancelled = runCatching { nullOnFailure<Int> { throw kotlinx.coroutines.CancellationException("zoomed") } }.exceptionOrNull()
+        assertTrue(cancelled is kotlinx.coroutines.CancellationException)
     }
 }

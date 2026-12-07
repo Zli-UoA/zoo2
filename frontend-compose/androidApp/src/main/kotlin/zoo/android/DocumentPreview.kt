@@ -30,6 +30,26 @@ internal fun isPdfAttachment(name: String): Boolean = name.substringAfterLast('.
 internal fun isPdfHeader(header: ByteArray): Boolean = header.size >= 5 && header.decodeToString(0, 5) == "%PDF-"
 
 /**
+ * [open] で開いたものを返す。開き終えたあとに呼び出し元が取り消され、`withContext` が戻り値を捨てるときも、
+ * 開いたものを閉じてから取り消しを伝える（PdfRenderer とファイル記述子を残さない）。
+ */
+internal suspend fun <T : AutoCloseable> openClosingOnCancel(
+    context: kotlin.coroutines.CoroutineContext, open: () -> T,
+): T {
+    val opened = java.util.concurrent.atomic.AtomicReference<T?>()
+    try {
+        return withContext(context) { open().also(opened::set) }
+    } catch (failure: Throwable) {
+        opened.getAndSet(null)?.close()
+        throw failure
+    }
+}
+
+/** ページの描画などの失敗だけを null にする。取り消し（拡大で描き直すときなど）は失敗として扱わず、そのまま伝える。 */
+internal suspend fun <T> nullOnFailure(block: suspend () -> T): T? =
+    try { block() } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { null }
+
+/**
  * 端末の [PdfRenderer] で 1 ページずつ描く。PdfRenderer は同時に 1 ページしか開けないので、描画を順に行う。
  * 描いたページは表示幅に合わせた大きさ（画素数に上限あり）で、最大 [MAX_CACHED_PAGES] 枚・[MAX_CACHED_BYTES] まで残す。
  */
@@ -150,9 +170,12 @@ internal object DocumentPreviewFiles {
 @Composable
 internal fun DocumentPreview(
     session: Session, platform: AndroidPlatform, source: DocumentSource, dark: Boolean, active: Boolean = true,
+    /** 平文の PDF の接続先が公開の HTTPS でない（VPN の中のストレージなど）ときに、対応するアプリで開く経路。 */
+    openExternally: ((DocumentSource.Signed) -> Unit)? = null,
     dismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val currentOpenExternally by rememberUpdatedState(openExternally)
     var file by remember(source) { mutableStateOf<File?>(null) }
     var pages by remember(source) { mutableStateOf<PdfPages?>(null) }
     var failed by remember(source) { mutableStateOf(false) }
@@ -183,16 +206,27 @@ internal fun DocumentPreview(
             }
             // 開けない PDF（パスワード付きなど）でも共有できるよう、取得したファイルは閉じるまで残す（onDispose で消す）。
             file = downloaded
-            pages = withContext(Dispatchers.IO) { PdfPages(downloaded) }
+            pages = openClosingOnCancel(Dispatchers.IO) { PdfPages(downloaded) }
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (_: Exception) {
-            failed = true
+        } catch (failure: Exception) {
+            // アプリ内のビューアーは公開の HTTPS からだけ取る。それ以外の接続先（VPN の中など）は、従来の添付の経路で
+            // 対応するアプリに渡す（端末からは開けることがある）。
+            val external = currentOpenExternally
+            if (source is DocumentSource.Signed && file == null && external != null && failure.isNonPublicPreviewDestination()) {
+                external(source)
+            } else failed = true
         }
     }
     val save = {
+        val fetched = file
         when (source) {
-            is DocumentSource.Signed -> session.attachmentLinks.download(zoo.obj("id" to source.attachmentId, "file_name" to source.name))
+            // 表示のために取得したファイルがあれば、それを保存先へ写す（取り直さない）。まだ無いときだけ署名付き URL から保存する。
+            is DocumentSource.Signed -> if (fetched != null) session.run {
+                try { platform.saveToDownloads(fetched, source.name, "application/pdf") }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
+            } else session.attachmentLinks.download(zoo.obj("id" to source.attachmentId, "file_name" to source.name))
             is DocumentSource.Decrypted -> session.run {
                 try { platform.saveToDownloads(source.bytes, source.name, "application/pdf") }
                 catch (cancelled: CancellationException) { throw cancelled }
@@ -232,9 +266,9 @@ internal fun DocumentPreview(
             document == null -> DocumentViewerState.Loading
             else -> DocumentViewerState.Ready(document.count)
         },
-        ratio = { index -> document?.let { runCatching { it.ratio(index) }.getOrNull() } },
-        // 描けなかったページは null を返し、ビューアーがそのページに「再試行」を出す。
-        page = { index, width -> document?.let { runCatching { it.render(index, width).asImageBitmap() }.getOrNull() } },
+        ratio = { index -> document?.let { nullOnFailure { it.ratio(index) } } },
+        // 描けなかったページは null を返し、ビューアーがそのページに「再試行」を出す（取り消しは失敗にしない）。
+        page = { index, width -> document?.let { nullOnFailure { it.render(index, width).asImageBitmap() } } },
         save = save, retry = { attempt++ }, dismiss = dismiss, share = share, canShare = canShare,
         // 復号が終わるまでは保存するものがないので、押せないようにする。
         canSave = source !is DocumentSource.Decrypting, list = list, zoom = zoom, horizontal = horizontal,

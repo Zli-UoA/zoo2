@@ -404,6 +404,15 @@ test('Android push runs viewer verification without publishing an unchanged APK'
   assert.equal(plan('workflow_dispatch').androidRelease, true);
 });
 
+test('The Android call test config does not select viewer verification or APK publishing', () => {
+  const config = change('frontend/vite.android-phone.test.config.ts');
+  for (const event of ['pull_request', 'push']) {
+    const plan = selectWorkflowPlan(event, 'ci-android', [config]);
+    assert.equal(plan.androidMedia, false);
+    assert.equal(plan.androidRelease, false);
+  }
+});
+
 test('Only Android call implementation changes trigger an APK update', () => {
   const plan = path => selectWorkflowPlan('push', 'ci-android', [change(path)]);
 
@@ -411,14 +420,18 @@ test('Only Android call implementation changes trigger an APK update', () => {
     'frontend/src/lib/call/audio-media.browser.test.ts',
     'frontend/src/lib/sip/driver.browser.test.ts',
     'frontend/src/lib/call/sfu/sfu.test.ts',
-    'frontend-compose/androidApp/src/test/kotlin/zoo/android/phone/NativePhoneMediaTest.kt',
-    'frontend/src/lib/call/rtc-audio.ts',
+    'frontend/src/lib/call/sfu/livekit-adapter.ts',
+    'frontend/src/lib/call/call-context.tsx',
+    'frontend-compose/androidApp/src/test/kotlin/zoo/android/phone/TelecomIntegrationTest.kt',
+    'frontend/scripts/android-phone-smoke.mjs',
   ]) {
     assert.equal(plan(path).androidRelease, false, path);
   }
 
   for (const path of [
-    'frontend-compose/androidApp/src/main/kotlin/zoo/android/phone/NativePhoneMedia.kt',
+    'frontend-compose/androidApp/src/main/kotlin/zoo/android/phone/PhoneWebView.kt',
+    'frontend/src/android-phone/engine.ts',
+    'frontend/src/lib/call/rtc-audio.ts',
   ]) {
     assert.equal(plan(path).androidRelease, true, path);
   }

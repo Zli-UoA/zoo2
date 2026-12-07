@@ -1,0 +1,197 @@
+import Foundation
+import Observation
+import SwiftUI
+
+enum ThreadAction: String, Sendable {
+    case join, leave, unarchive
+}
+
+struct ThreadParticipant: Decodable, Identifiable, Sendable, Equatable {
+    let id: String
+    let user_name: String
+    let display_name: String?
+    let avatar_url: String?
+
+    var person: Person {
+        Person(id: id, user_name: user_name, display_name: display_name ?? "", avatar_url: avatar_url)
+    }
+}
+
+struct ThreadDetails: Decodable, Sendable {
+    let id: String
+    let channel_id: String
+    let membership: String
+    let can_participate: Bool
+    let thread_archive_at: String?
+    let root_deleted: Bool
+    let participant_count: Int?
+    let participants: [ThreadParticipant]?
+}
+
+@Observable @MainActor
+final class ThreadDetailsStore {
+    let threadID: String
+    let conversation: ConversationStore
+    let workspace: WorkspaceStore
+    private(set) var details: ThreadDetails?
+    private(set) var loading = false
+    private(set) var pending: ThreadAction?
+    private(set) var error: String?
+    private var generation = UUID()
+
+    init(threadID: String, conversation: ConversationStore, workspace: WorkspaceStore) {
+        self.threadID = threadID
+        self.conversation = conversation
+        self.workspace = workspace
+    }
+
+    var available: Bool { workspace.active && conversation.active && !conversation.blocked }
+    var canParticipate: Bool {
+        available && conversation.canCall && !workspace.user.is_deactivated &&
+        details?.can_participate == true && details?.root_deleted == false
+    }
+
+    func stop() {
+        generation = UUID()
+        details = nil
+        loading = false
+    }
+
+    func load() async {
+        guard available, !loading, pending == nil, !Task.isCancelled else { return }
+        let request = generation
+        let access = conversation.accessGeneration
+        loading = true
+        defer { if generation == request { loading = false } }
+        error = nil
+        await refreshDetails(request, access: access, failureMessage: "スレッドの参加状況を読み込めませんでした。")
+    }
+
+    func change(_ action: ThreadAction) async {
+        guard available, !loading, pending == nil, let details, !details.root_deleted,
+              action == .leave ? details.membership == "joined" : canParticipate else { return }
+        let request = generation
+        let access = conversation.accessGeneration
+        pending = action
+        error = nil
+        defer { pending = nil }
+        var changed = false
+        do {
+            var result = try await workspace.client.changeThread(id: details.id, action: action)
+            guard isCurrent(request, access: access) else { return }
+            guard result.channel_id == conversation.channel.id else { throw ZooError.invalidResponse }
+            self.details = result
+            changed = true
+            // 再開だけでは参加行が増えないため、応答の状態を確かめてから参加する。
+            if action == .unarchive && result.membership != "joined" {
+                guard canParticipate else { throw ZooError.rejected(403, "このスレッドには参加できません。") }
+                result = try await workspace.client.changeThread(id: result.id, action: .join)
+                guard isCurrent(request, access: access) else { return }
+                guard result.channel_id == conversation.channel.id else { throw ZooError.invalidResponse }
+                self.details = result
+            }
+        } catch {
+            guard isCurrent(request, access: access) else { return }
+            self.error = error.localizedDescription
+            workspace.report(error)
+            if Self.accessRejected(error) {
+                self.details = nil
+                if !changed {
+                    await refreshDetails(request, access: access, failureMessage: "スレッドの参加状況を読み込めませんでした。")
+                }
+            }
+        }
+        guard changed, isCurrent(request, access: access) else { return }
+        // 書き込みには参加者一覧を付けず、成功後の1回の取得で表示をそろえる。
+        await refreshDetails(request, access: access, failureMessage: "操作は反映されましたが、参加者を更新できませんでした。詳細を開き直してください。")
+        if isCurrent(request, access: access) { await workspace.threads.refresh() }
+    }
+
+    private static func accessRejected(_ error: Error) -> Bool {
+        guard case ZooError.rejected(let status, _) = error else { return false }
+        return status == 403 || status == 404
+    }
+
+    private func refreshDetails(_ request: UUID, access: UUID, failureMessage: String) async {
+        do {
+            let result = try await workspace.client.threadDetails(id: threadID)
+            guard isCurrent(request, access: access) else { return }
+            guard result.channel_id == conversation.channel.id else { throw ZooError.invalidResponse }
+            details = result
+        } catch {
+            guard isCurrent(request, access: access) else { return }
+            if Self.accessRejected(error) {
+                details = nil
+            }
+            self.error = failureMessage
+            workspace.report(error)
+        }
+    }
+
+    private func isCurrent(_ request: UUID, access: UUID) -> Bool {
+        available && generation == request && conversation.accessGeneration == access && !Task.isCancelled
+    }
+}
+
+struct ThreadDetailsView: View {
+    @State private var store: ThreadDetailsStore
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var confirmingLeave = false
+
+    init(threadID: String, conversation: ConversationStore, workspace: WorkspaceStore) {
+        _store = State(initialValue: ThreadDetailsStore(threadID: threadID, conversation: conversation, workspace: workspace))
+    }
+
+    var body: some View {
+        NavigationStack {
+            AppForm {
+                Section("参加状況") {
+                    if let details = store.details {
+                        LabeledContent("状態", value: details.membership == "joined" ? "参加中" : details.membership == "left" ? "退出済み" : "未参加")
+                            .accessibilityIdentifier("thread-membership-status")
+                        if details.thread_archive_at != nil { Label("アーカイブ済み", systemImage: "archivebox") }
+                        if details.root_deleted { Text("親投稿が削除されているため、参加状況を変更できません。") }
+                        if store.canParticipate {
+                            if details.thread_archive_at != nil {
+                                Button("再開して参加", systemImage: "arrow.clockwise") { Task { await store.change(.unarchive) } }
+                                    .accessibilityIdentifier("reopen-thread")
+                            } else if details.membership != "joined" {
+                                Button("スレッドに参加", systemImage: "person.badge.plus") { Task { await store.change(.join) } }
+                                    .accessibilityIdentifier("join-thread")
+                            }
+                        }
+                        if details.membership == "joined", !details.root_deleted {
+                            Button("スレッドから退出", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                                confirmingLeave = true
+                            }
+                            .accessibilityIdentifier("leave-thread")
+                            .confirmationDialog("このスレッドから退出しますか？", isPresented: $confirmingLeave, titleVisibility: .visible) {
+                                Button("退出", role: .destructive) { Task { await store.change(.leave) } }
+                            } message: { Text("スレッド返信の通知を停止します。あとから参加し直せます。") }
+                        }
+                    }
+                    if store.loading || store.pending != nil { ProgressView("更新中…") }
+                    if let error = store.error { Text(error).foregroundStyle(.red).accessibilityIdentifier("thread-details-error") }
+                }
+                Section("参加者") {
+                    if let details = store.details, let participants = details.participants {
+                        if let count = details.participant_count { Text("\(count)人").foregroundStyle(.secondary) }
+                        ForEach(participants) { PersonRow(person: $0.person) }
+                        if participants.isEmpty { Text("参加者はいません。") }
+                        if let count = details.participant_count, count > participants.count {
+                            Text("参加順に先頭\(participants.count)人を表示しています。").font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else if store.loading || store.pending != nil { ProgressView("参加者を読み込み中…") }
+                    else { Text("参加者を表示できませんでした。詳細を開き直してください。").foregroundStyle(.secondary) }
+                }
+            }
+            .disabled(store.loading || store.pending != nil || !store.available)
+            .navigationTitle("スレッドの詳細").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() }.disabled(store.pending != nil) } }
+            .task(id: scenePhase) { if scenePhase == .active { await store.load() } }
+            .onDisappear { store.stop() }
+            .interactiveDismissDisabled(store.pending != nil)
+        }
+    }
+}

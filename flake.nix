@@ -201,13 +201,13 @@
         };
         # CI Android（.github/workflows/ci-android.yaml）の setup-android と同じ版にそろえる。
         androidNdkVersion = "29.0.14206865";
-        androidJniEmulator = system == "x86_64-linux";
+        androidTestEmulator = system == "x86_64-linux";
         androidComposition = androidPkgs.androidenv.composeAndroidPackages ({
           platformVersions = [ "35" "36" ];
           buildToolsVersions = [ "35.0.0" ];
           includeNDK = true;
           ndkVersions = [ androidNdkVersion ];
-        } // pkgs.lib.optionalAttrs androidJniEmulator {
+        } // pkgs.lib.optionalAttrs androidTestEmulator {
           includeEmulator = true;
           includeSystemImages = true;
           systemImageTypes = [ "default" ];

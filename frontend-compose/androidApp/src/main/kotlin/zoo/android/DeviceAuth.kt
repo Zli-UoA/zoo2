@@ -212,7 +212,7 @@ internal fun android.content.Context.loginText(): LoginText {
  * Only locally constructed messages are safe to show in the login screen.
  * `message` は日本語のまま（診断ログの分類と HTTP 状態の取り出し、テストに使う）。画面には [display] で表示言語の文言を出す。
  */
-internal class LoginFailure(
+internal open class LoginFailure(
     message: String,
     val requiresLogin: Boolean = false,
     cause: Throwable? = null,

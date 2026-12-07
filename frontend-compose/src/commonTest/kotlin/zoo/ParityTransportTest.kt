@@ -197,9 +197,11 @@ class ParityTransportTest {
             )
         val app = Session(repo, backgroundScope, Environment())
         val controller = BubbleController(app)
-        controller.edit("first draft")
+        controller.restoreDraft("first draft")
         val job = backgroundScope.launch { controller.run() }
         runCurrent()
+        assertEquals("first draft", controller.input.value)
+        assertEquals(listOf(""), writes.map { it.text("content") })
         assertFalse(controller.sharing.value)
         controller.edit("latest draft")
         advanceTimeBy(1400)

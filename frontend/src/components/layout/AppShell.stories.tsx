@@ -13,6 +13,7 @@ import { ChannelScreen } from "../chat/ChannelScreen";
 import { NotificationsScreen } from "../chat/NotificationsScreen";
 import { WelcomePanel } from "../chat/WelcomePanel";
 import { AppShell } from "./AppShell";
+import { StartupShell } from "./StartupShell";
 
 const meta = {
   title: "Pages/Shell",
@@ -38,6 +39,22 @@ async function expectAlignedHeaders() {
     railHeader.getBoundingClientRect().bottom,
   );
 }
+
+export const Startup: Story = {
+  render: () => <StartupShell />,
+  parameters: { a11y: { test: "error" } },
+  play: playForImplementation(async () => {
+    const nav = screen.getByRole("navigation");
+    await expect(nav.querySelector('a[href="/home"]')).toBeVisible();
+    await expect(nav.querySelector('a[href="/"][aria-current="page"]')).toBeVisible();
+    await expect(nav.querySelector('a[href="/search"]')).toBeVisible();
+  }),
+};
+
+export const MobileStartup: Story = {
+  ...Startup,
+  globals: { viewport: { value: "mobile" } },
+};
 
 export const Welcome: Story = {
   play: playForImplementation(async () => {

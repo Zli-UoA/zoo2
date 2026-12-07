@@ -29,7 +29,7 @@ Web / Android ── 公開TURN ── WebRTC ── 公開TURN ── Janus ─
 
 Webは発信・応答時のマイク・スピーカー設定と既存の効果音設定を利用する。通話途中の出力先変更は次の通話から反映する。チャンネル通話とのマイク利用を排他する。画面移動で接続を維持する。登録断・ログアウト・アカウント変更では破棄し、無制限の再接続や画面ごとのポーリングは行わない。ブラウザーを閉じている間の着信、保留・転送・録音・履歴は対象外。
 
-DMと電話で音声取得・RTCPeerConnection・SDP/ICE処理・SSE受信を共有する。AndroidはKotlinのHTTP/SSEで呼制御を行い、libwebrtcで音声を送受信する。SIP接続先とSIPパスワードはサーバーのゲートウェイが扱う。DM・電話ともAndroid Telecomへ統合する。[Android版](android.md#sipdm通話とandroid-telecom) を参照。
+DMと電話で音声取得・RTCPeerConnection・SDP/ICE処理・SSE受信を共有する。AndroidはKotlinのHTTP/SSEで呼制御を行い、専用WebViewのWebRTCで音声を送受信する。SIP接続先とSIPパスワードはサーバーのゲートウェイが扱う。DM・電話ともAndroid Telecomへ統合する。[Android版](android.md#sipdm通話とandroid-telecom) を参照。
 
 Web・Android の SIP 通話は DM メッシュ通話と同じ送信ビットレート制御を使います。WebRTC の既定値で開始し、回線品質が悪化した場合だけ送信を 16,384 bps に抑え、回復後に既定値へ戻します。判定条件は [通話](calls.md#android-の音声ビットレート) を参照してください。
 

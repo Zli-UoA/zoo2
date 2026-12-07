@@ -586,7 +586,9 @@
     "userErrorTitle": "無法確認目前登入的使用者。請重試。",
     "persistenceErrorTitle": "無法在此裝置上儲存訊息",
     "persistenceErrorDescription": "請檢查瀏覽器的儲存設定。聊天仍可繼續。",
-    "deleteFailed": "無法刪除此裝置上儲存的資料。下次啟動時會重試。"
+    "deleteFailed": "無法刪除此裝置上儲存的資料。下次啟動時會重試。",
+    "syncing": "同步中…",
+    "syncError": "同步失敗"
   },
   "pwa": {
     "install": "安裝 Zoo",
@@ -2141,7 +2143,8 @@
       "previewUnavailable": "無法顯示此貼文",
       "quoteComment": "新增評論",
       "quoteRenote": "引用轉發",
-      "removeQuote": "移除引用"
+      "removeQuote": "移除引用",
+      "openInBrowser": "在瀏覽器中開啟貼文"
     },
     "profile": {
       "title": "個人檔案",
@@ -2186,7 +2189,10 @@
       "sent": "已傳送",
       "unconfirmed": "無法確認是否已傳送",
       "deliveryUnknown": "無法確認是否已送達",
-      "recheckDelivery": "重新確認"
+      "recheckDelivery": "重新確認",
+      "pendingNotSent": "由於無法連線，待傳送的訊息未傳送",
+      "retryAfterConnect": "請在連線後再試一次",
+      "retryAfterReconnect": "請重新連線後再試"
     },
     "emoji": {
       "customTab": "自訂",
@@ -2294,7 +2300,10 @@
         "session": "初始化應用程式工作階段",
         "zooApi": "連線至 Zoo API"
       },
-      "accountMismatch": "與已儲存的帳戶不一致。請重新登入。"
+      "accountMismatch": "與已儲存的帳戶不一致。請重新登入。",
+      "zooApiUnreachable": "無法與 Zoo API 通訊。",
+      "userResponseNotJson": "使用者資訊的回應不是 JSON 物件。",
+      "userResponseMissingId": "使用者資訊的回應中沒有 ID。"
     },
     "encryption": {
       "preparing": "正在準備此裝置的加密",

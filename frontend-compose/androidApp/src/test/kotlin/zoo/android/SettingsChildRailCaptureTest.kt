@@ -150,7 +150,7 @@ class SettingsChildRailCaptureTest {
         }
     }
 
-    /** 英語の表示で、設定のプロフィールの項目と、公開プロフィールの編集の保存ボタンを英語にする。 */
+    /** 英語の表示で、設定のプロフィールの見出しと項目と、公開プロフィールの編集の保存ボタンを英語にする。 */
     @Test
     @Config(qualifiers = "en-w840dp-h900dp-xhdpi")
     fun profileRowsAndSaveAreEnglish() {
@@ -172,6 +172,7 @@ class SettingsChildRailCaptureTest {
         try {
             val groups = state.settings(platform.env, null)
             val profile = groups.first().entries.map { it.title }
+            assertEquals("Profile", groups.first().title)
             assertEquals(listOf("Edit profile", "Edit name and icon", "View public page"), profile)
             val nodes = render("settings-profile-rows-en-light") {
                 SessionTranslation(session) {
@@ -180,7 +181,9 @@ class SettingsChildRailCaptureTest {
                 }
             }
             assertTrue(nodes.none { node -> node.config.getOrNull(SemanticsProperties.Text)?.any {
-                it.text == "名前・アイコンを編集" || it.text == "公開ページを見る" } == true })
+                it.text == "名前・アイコンを編集" || it.text == "公開ページを見る" || it.text == "プロフィール" } == true })
+            // グループの見出しも表示言語にする。
+            assertTrue(nodes.any { node -> node.config.getOrNull(SemanticsProperties.Text)?.any { it.text == "Profile" } == true })
             val editor = render("public-profile-edit-en-light") {
                 SessionTranslation(session) {
                     zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.EditChannel(session.t("activitypubSettings.editProfile"),

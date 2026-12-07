@@ -5,7 +5,7 @@ import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 
-private val proxiedReaction = Regex("apub:([a-f0-9]{64}):(:[A-Za-z0-9_+-]+:)")
+private val proxiedReaction = Regex("apub:([a-f0-9]{64}):(:[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:)")
 
 data class NotificationReaction(val emoji: String, val image: String? = null)
 data class NotificationReactionContext(val id: String, val actorIds: Set<String>)

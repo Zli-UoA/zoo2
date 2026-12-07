@@ -74,7 +74,7 @@ class AndroidSamplesTest {
             StartupNavigation(page, false, "ja", onSelect = { page = it }, label = { key, _ -> key }) { colors ->
                 if (page == TopPage.Home) HomePage(
                     AndroidScreen.Home(listOf(TimelineItem("cached", "みずき", "前回の投稿", ""))),
-                    colors, dispatch = {}, readOnly = true,
+                    colors, dispatch = {},
                 )
             }
         }
@@ -88,18 +88,18 @@ class AndroidSamplesTest {
     }
 
     @Test
-    fun startupHomeShowsCachedPostsWithoutProgressOrEnabledPostActions() {
+    fun startupHomeShowsCachedPostsAndDispatchesActionsWithoutProgress() {
         var posts by mutableStateOf(emptyList<TimelineItem>())
         var dark by mutableStateOf(false)
         var retry by mutableStateOf(false)
         var retries = 0
+        val actions = mutableListOf<AndroidUiAction>()
         ui.setContent {
             StartupNavigation(TopPage.Home, dark, "ja", onSelect = {}, label = { key, _ -> key }) { colors ->
                 HomePage(
                     AndroidScreen.Home(posts, timeline = "home"),
                     colors,
-                    dispatch = { error("Startup home must be read-only") },
-                    readOnly = true,
+                    dispatch = { actions.add(it) },
                     sessionActions = if (retry) {
                         { TextAction("再試行", colors, icon = UiIcon.Refresh) { retries++ } }
                     } else null,
@@ -112,8 +112,12 @@ class AndroidSamplesTest {
         ui.runOnIdle {
             posts = listOf(TimelineItem("saved", "みずき", "前回の公開投稿", ""))
         }
-        ui.onNodeWithTag("timeline-entry-saved").assertIsDisplayed().assertHasNoClickAction()
-        ui.onNodeWithContentDescription("新しい投稿").assertDoesNotExist()
+        ui.onNodeWithTag("timeline-entry-saved").assertIsDisplayed().assertHasClickAction()
+        ui.onNodeWithContentDescription("新しい投稿").assertIsEnabled().performClick()
+        ui.onNodeWithContentDescription("ユーザーを検索").assertIsEnabled().performClick()
+        ui.runOnIdle {
+            assertEquals(listOf(AndroidUiAction.ComposePost, AndroidUiAction.OpenSetting("people")), actions)
+        }
         ui.onNode(progress).assertDoesNotExist()
         capture("android-startup-home-light")
         ui.runOnIdle { dark = true }
@@ -121,6 +125,54 @@ class AndroidSamplesTest {
         ui.runOnIdle { retry = true }
         ui.onNodeWithText("再試行").performClick()
         ui.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test
+    fun startupHomeKeepsTheSamePixelsAcrossScreenRecreation() {
+        var restoring by mutableStateOf(true)
+        val url = "https://example.com/article"
+        val image = TimelineMedia("image", "写真", TimelineMediaKind.Image, imageAspectRatio = 3f)
+        val previewImage = "https://example.com/thumbnail.png"
+        val preview = zoo.PreviewData("記事のプレビュー", "記事の説明", previewImage, "", "Example")
+        val post = TimelineItem(
+            "saved", "みずき", url, "12:00",
+            media = listOf(image),
+            link = url,
+            reactions = listOf(TimelineReaction("⭐", "⭐", "2", selected = true)),
+            canReact = true,
+        )
+        val bitmap = Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(android.graphics.Color.CYAN)
+        }.asImageBitmap()
+        ui.setContent {
+            CompositionLocalProvider(
+                LocalSavedLinkPreviews provides mapOf(url to preview),
+                LocalCachedTimelineImage provides { media -> bitmap.takeIf { media.key == image.key || media.url == previewImage } },
+            ) {
+                key(restoring) {
+                    AndroidShell(TopPage.Home, false, {}) { colors ->
+                        HomePage(AndroidScreen.Home(listOf(post), "home"), colors, dispatch = {})
+                    }
+                }
+            }
+        }
+        ui.onNodeWithText("記事のプレビュー").assertIsDisplayed()
+        ui.onNodeWithContentDescription("写真").assertIsDisplayed()
+        fun drawScreen(): Bitmap = ui.runOnIdle {
+            val view = ui.activity.findViewById<View>(android.R.id.content)
+            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        }
+        ui.onNodeWithContentDescription("新しい投稿").assertIsEnabled()
+        val before = drawScreen()
+        ui.runOnIdle { restoring = false }
+        ui.onNodeWithContentDescription("新しい投稿").assertIsEnabled()
+        val after = drawScreen()
+        try {
+            assertEquals(true, before.sameAs(after))
+        } finally {
+            before.recycle()
+            after.recycle()
+        }
     }
 
     @Test
@@ -208,17 +260,17 @@ class AndroidSamplesTest {
             key(restoring) {
                 AndroidShell(null, false, {}) { colors ->
                     HomePage(AndroidScreen.Home(posts, "home"),
-                        colors, dispatch = {}, readOnly = restoring, scroll = scroll, headerState = header)
+                        colors, dispatch = {}, scroll = scroll, headerState = header)
                 }
             }
         }
-        ui.onNodeWithTag("apub-image-grid").assertIsDisplayed()
+        ui.onNodeWithTag("apub-image-grid", useUnmergedTree = true).assertIsDisplayed()
         ui.onNodeWithText("端末にない写真").assertIsDisplayed()
         val top = ui.onNodeWithContentDescription("展示の写真").getUnclippedBoundsInRoot()
         val bottom = ui.onNodeWithContentDescription("会場").getUnclippedBoundsInRoot()
         assertEquals(top.left, bottom.left)
         check(bottom.top > top.top)
-        ui.onNodeWithContentDescription("展示の写真").assertIsDisplayed().assertHasNoClickAction()
+        ui.onNodeWithContentDescription("展示の写真").assertIsDisplayed().assertHasClickAction()
         ui.runOnIdle {
             header.visible = false
             scroll.requestScrollToItem(6, 8)
@@ -1032,11 +1084,72 @@ class AndroidSamplesTest {
         ui.onNodeWithText("開発").assertIsDisplayed()
         ui.runOnIdle { screen = AndroidScreen.Home(listOf(root.copy(canRepost = true))); dark = false }
         message.performTouchInput { longClick() }
-        ui.onNodeWithText("投稿を開く").assertIsDisplayed()
+        ui.onNodeWithText("投稿を開く").assertDoesNotExist()
         ui.onNodeWithText("リノート").assertIsDisplayed()
         capture("post-menu-light", withSheet = true)
         ui.runOnIdle { dark = true }
         capture("post-menu-dark", withSheet = true)
+    }
+
+    @Test
+    fun tappingQuoteShowsReadOnlyPostDetails() {
+        val originalId = "https://social.example/notes/42"
+        val emojiCode = ":star:"
+        val emojiBitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply {
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xffffa900.toInt()
+                textAlign = android.graphics.Paint.Align.CENTER
+                textSize = 30f
+            }
+            Canvas(this).drawText("★", 16f, 26f, paint)
+        }.asImageBitmap()
+        val authorEmojis = mapOf(emojiCode to TimelineMedia("star", emojiCode, TimelineMediaKind.Image))
+        val original = TimelineItem(originalId, "ゆい $emojiCode", "展示は土曜日の10時からです。", "12:05",
+            postHeader = PostHeaderData("@yui", "12:05", PostAudience.Public, null, "social.example", remoteServer = true, authorEmojis = authorEmojis),
+            readOnlyPost = true)
+        val source = TimelineItem("source", "はる", "週末の展示のお知らせです。", "12:10",
+            canReact = true, canRepost = true,
+            postHeader = PostHeaderData("@haru", "12:10", PostAudience.Public, null, null),
+            quote = TimelineQuote(originalId, original.id, original.author, original.body, emptyList(),
+                handle = "@yui@social.example", authorEmojis = authorEmojis))
+        var screen by mutableStateOf<AndroidScreen>(
+            AndroidScreen.Post(source.copy(quote = null), emptyList(), InputState()),
+        )
+        var dark by mutableStateOf(false)
+        val actions = mutableListOf<AndroidUiAction>()
+        ui.setContent {
+            CompositionLocalProvider(LocalCachedTimelineImage provides { media -> emojiBitmap.takeIf { media.key == "star" } }) {
+                AndroidScreens(screen, dark, true, dispatch = { action ->
+                    if (action == AndroidUiAction.ActOnEntry(source, EntryOperation.Quote)) {
+                        screen = AndroidScreen.Post(original, emptyList(), InputState(canSend = false))
+                    }
+                    actions += action
+                }, language = "ja") { _, _ -> }
+            }
+        }
+        ui.onNodeWithContentDescription("ブラウザーで投稿を開く").performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.OpenPostOriginal, actions.last()) }
+        capture("local-post-detail-light")
+        ui.runOnIdle { screen = AndroidScreen.Home(listOf(source)) }
+        ui.onNodeWithContentDescription(emojiCode, useUnmergedTree = true).assertIsDisplayed()
+        capture("activitypub-quote-card-light")
+        ui.onNodeWithText(original.body, useUnmergedTree = true).performTouchInput { click() }
+        ui.onNodeWithText("投稿").assertIsDisplayed()
+        ui.onNodeWithText(original.body, useUnmergedTree = true).assertIsDisplayed()
+        listOf("返信", "リノート", "リアクションを追加").forEach {
+            ui.onNodeWithContentDescription(it).assertIsNotEnabled()
+        }
+        capture("activitypub-quote-detail-light")
+        ui.runOnIdle { dark = true }
+        capture("activitypub-quote-detail-dark")
+        ui.runOnIdle { dark = false }
+        ui.onNodeWithContentDescription("ブラウザーで投稿を開く").performClick()
+        ui.runOnIdle { assertEquals(AndroidUiAction.OpenPostOriginal, actions.last()) }
+        ui.onNodeWithContentDescription("その他の投稿操作").performClick()
+        ui.onNodeWithText("本文をコピー").assertIsDisplayed()
+        ui.onNodeWithText("投稿を開く").assertDoesNotExist()
+        ui.onNodeWithText("引用元を開く").assertDoesNotExist()
+        capture("activitypub-quote-detail-menu-light", withSheet = true)
     }
 
     @Test
@@ -1741,6 +1854,50 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun capturesWebhookAndSlackCards() {
+        var dark by mutableStateOf(false)
+        val entries = listOf(
+            TimelineItem("webhook", "Webhook", "", "12:05", richContent = EntryRichContent(listOf(
+                EntryContentPanel(
+                    blocks = listOf(EntryContentText("本番環境への反映が完了しました。")),
+                    title = "<plain>デプロイ完了 (本番)</plain>",
+                    showAccent = true,
+                    accent = androidx.compose.ui.graphics.Color(0xff5865f2),
+                ),
+            ))),
+            TimelineItem("slack", "Slack", "", "12:06", richContent = EntryRichContent(listOf(
+                EntryContentPanel(
+                    blocks = listOf(
+                        EntryContentText("異常を3件検出"),
+                        EntryContentText("録画 https://example.test/video"),
+                    ),
+                    title = "[同期に失敗](https://example.test/logs)",
+                    showAccent = true,
+                    accent = androidx.compose.ui.graphics.Color(0xffa30200),
+                ),
+            ))),
+        )
+        ui.setContent {
+            AndroidScreens(AndroidScreen.Conversation("dev", "開発", "", entries, InputState()),
+                dark, foreground = true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        ui.onNodeWithText("デプロイ完了 (本番)").assertIsDisplayed()
+        ui.onNodeWithText("異常を3件検出").assertIsDisplayed()
+        val video = ui.onNodeWithText("録画 https://example.test/video").assertIsDisplayed()
+            .fetchSemanticsNode().config[SemanticsProperties.Text].single()
+        val videoLink = video.getLinkAnnotations(0, video.length).single().item as androidx.compose.ui.text.LinkAnnotation.Url
+        assertEquals("https://example.test/video", videoLink.url)
+        val heading = ui.onNodeWithText("同期に失敗").assertIsDisplayed()
+            .fetchSemanticsNode().config[SemanticsProperties.Text].single()
+        val link = heading.getLinkAnnotations(0, heading.length).single().item as androidx.compose.ui.text.LinkAnnotation.Url
+        assertEquals("https://example.test/logs", link.url)
+        for (night in listOf(false, true)) {
+            ui.runOnIdle { dark = night }
+            capture("webhook-slack-cards-${if (night) "dark" else "light"}")
+        }
+    }
+
+    @Test
     fun capturesConversationCardsAttachmentsAndMentions() {
         var dark by mutableStateOf(false)
         val actions = mutableListOf<EntryOperation>()
@@ -1836,7 +1993,7 @@ class AndroidSamplesTest {
         var canceled by mutableStateOf(false)
         ui.setContent {
             AndroidShell(null, false, {}) { colors ->
-                HomePage(AndroidScreen.Home(emptyList()), colors, dispatch = {}, readOnly = true)
+                HomePage(AndroidScreen.Home(emptyList()), colors, dispatch = {})
             }
             if (!canceled) {
                 ShareDestinationSheet(

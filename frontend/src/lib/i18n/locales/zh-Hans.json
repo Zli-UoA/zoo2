@@ -586,7 +586,9 @@
     "userErrorTitle": "无法确认当前登录用户。请重试。",
     "persistenceErrorTitle": "无法在此设备上保存消息",
     "persistenceErrorDescription": "请检查浏览器的存储设置。聊天仍可继续。",
-    "deleteFailed": "无法删除此设备上保存的数据。下次启动时会重试。"
+    "deleteFailed": "无法删除此设备上保存的数据。下次启动时会重试。",
+    "syncing": "正在同步…",
+    "syncError": "同步失败"
   },
   "pwa": {
     "install": "安装 Zoo",
@@ -2141,7 +2143,8 @@
       "previewUnavailable": "无法显示此帖子",
       "quoteComment": "添加评论",
       "quoteRenote": "引用转发",
-      "removeQuote": "移除引用"
+      "removeQuote": "移除引用",
+      "openInBrowser": "在浏览器中打开帖子"
     },
     "profile": {
       "title": "个人资料",
@@ -2186,7 +2189,10 @@
       "sent": "已发送",
       "unconfirmed": "无法确认是否已发送",
       "deliveryUnknown": "无法确认是否已送达",
-      "recheckDelivery": "重新确认"
+      "recheckDelivery": "重新确认",
+      "pendingNotSent": "由于无法连接，待发送的消息未发送",
+      "retryAfterConnect": "请在连接后重试",
+      "retryAfterReconnect": "请重新连接后再试"
     },
     "emoji": {
       "customTab": "自定义",
@@ -2294,7 +2300,10 @@
         "session": "初始化应用会话",
         "zooApi": "连接 Zoo API"
       },
-      "accountMismatch": "与已保存的账户不一致。请重新登录。"
+      "accountMismatch": "与已保存的账户不一致。请重新登录。",
+      "zooApiUnreachable": "无法与 Zoo API 通信。",
+      "userResponseNotJson": "用户信息的响应不是 JSON 对象。",
+      "userResponseMissingId": "用户信息的响应中没有 ID。"
     },
     "encryption": {
       "preparing": "正在准备此设备的加密",

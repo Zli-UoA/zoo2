@@ -586,7 +586,9 @@
     "userErrorTitle": "Could not verify the signed-in user. Please try again.",
     "persistenceErrorTitle": "Messages can't be saved on this device",
     "persistenceErrorDescription": "Check your browser's storage settings. You can keep chatting.",
-    "deleteFailed": "Could not delete saved data on this device. It will be retried on the next start."
+    "deleteFailed": "Could not delete saved data on this device. It will be retried on the next start.",
+    "syncing": "Syncing…",
+    "syncError": "Couldn't sync"
   },
   "pwa": {
     "install": "Install Zoo",
@@ -2141,7 +2143,8 @@
       "previewUnavailable": "This post can't be shown",
       "quoteComment": "Add a comment",
       "quoteRenote": "Quote",
-      "removeQuote": "Remove quote"
+      "removeQuote": "Remove quote",
+      "openInBrowser": "Open post in browser"
     },
     "profile": {
       "title": "Profile",
@@ -2186,7 +2189,10 @@
       "sent": "Sent",
       "unconfirmed": "Couldn't confirm it was sent",
       "deliveryUnknown": "Couldn't confirm delivery",
-      "recheckDelivery": "Check again"
+      "recheckDelivery": "Check again",
+      "pendingNotSent": "Couldn't connect, so the pending messages weren't sent",
+      "retryAfterConnect": "Please try again after connecting",
+      "retryAfterReconnect": "Please reconnect and try again"
     },
     "emoji": {
       "customTab": "Custom",
@@ -2294,7 +2300,10 @@
         "session": "Starting the app session",
         "zooApi": "Connecting to the Zoo API"
       },
-      "accountMismatch": "This doesn't match the saved account. Please log in again."
+      "accountMismatch": "This doesn't match the saved account. Please log in again.",
+      "zooApiUnreachable": "Couldn't communicate with the Zoo API.",
+      "userResponseNotJson": "The user information response is not a JSON object.",
+      "userResponseMissingId": "The user information response has no ID."
     },
     "encryption": {
       "preparing": "Preparing encryption on this device",

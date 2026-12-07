@@ -5,6 +5,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -42,6 +44,13 @@ internal class ConnectedScreenState(
     private val platform: AndroidPlatform,
     private val phone: PhoneController,
     startupHome: SavedHome? = null,
+    startupInstanceColors: Map<String, Int> = emptyMap(),
+    startupChannelDrafts: Map<String, InputState> = emptyMap(),
+    startupSends: List<StartupAction.Send> = emptyList(),
+    /** 今の接続で同期し終えた、自分が参加しているチャンネル（無効になっていれば null）。送信待ちの照合の応答を受けた時点で読む。 */
+    private val currentJoinedChannels: () -> Set<String>? = {
+        syncedJoinedChannels(app.repo.members.connectionRows.value, app.config.userId)
+    },
 ) {
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
     private var homeNeedsLiveRefresh = false
@@ -62,11 +71,14 @@ internal class ConnectedScreenState(
             home.refresh(retain = true)
         }
     }
+    val forwardedMessages = createForwardedMessages(app)
     val inbox = NotificationInboxBinding(app)
-    private val instanceColors = mutableStateMapOf<String, Int?>()
+    private val instanceColors = mutableStateMapOf<String, Int?>().apply { putAll(startupInstanceColors) }
+
+    private val checkedInstanceColors = mutableSetOf<String>()
 
     suspend fun loadInstanceColors(hosts: List<String>) {
-        for (batch in hosts.filterNot(instanceColors::containsKey).chunked(12)) {
+        for (batch in hosts.filterNot(checkedInstanceColors::contains).chunked(12)) {
             val query = batch.joinToString(",").encodeURLParameter()
             val response = try {
                 app.api.request("/api/activitypub/instance-colors?hosts=$query").jsonObject
@@ -76,8 +88,18 @@ internal class ConnectedScreenState(
                 return
             }
             batch.filter(response::containsKey).forEach { host ->
+                checkedInstanceColors.add(host)
                 instanceColors[host] = response.text(host).removePrefix("#")
                     .takeIf { it.length == 6 }?.toIntOrNull(16)
+            }
+            try {
+                platform.writeCache(instanceColorsCacheKey, JsonObject(instanceColors.mapNotNull { (host, rgb) ->
+                    rgb?.let { host to JsonPrimitive(it) }
+                }.toMap()).toString())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Keep the colors for this session if the disk cache is unavailable.
             }
         }
     }
@@ -283,13 +305,15 @@ internal class ConnectedScreenState(
     private sealed interface FeedOrigin {
         data class Surface(val overlay: String?) : FeedOrigin
         data class Post(val id: String, val draft: String, val selection: TextRange?,
-            val focusRequest: Int, val lastSend: String?) : FeedOrigin
+            val focusRequest: Int, val lastSend: String?, val quoteSourceId: String?) : FeedOrigin
         data class Profile(val account: Row) : FeedOrigin
     }
     private val feedBackStack = ArrayDeque<FeedOrigin>()
     var postRevision by mutableIntStateOf(0)
         private set
     private var postDetailRevision by mutableIntStateOf(-1)
+    private var openedQuoteSourceId: String? = null
+    private var quoteDetailReadOnly by mutableStateOf(false)
     val postPending: Boolean get() = postDetailRevision != postRevision
     var postReloadRequest by mutableIntStateOf(0)
         private set
@@ -375,19 +399,24 @@ internal class ConnectedScreenState(
     /** 公開プロフィールの編集を開いたときに読む。編集中の欄は、読み込んだ値で始める。 */
     suspend fun loadPublicProfile() {
         publicProfileFailed = false
+        val screen = feedScreenRevision
         try {
             val profile = app.api.request("/api/activitypub/profile").jsonObject
-            // 編集欄はチャンネルの作成・編集と共用なので、プロフィールの編集を開いている間だけ書き込む。
-            if (overlay != "public-profile") return
+            // 編集欄はチャンネルの作成・編集と共用なので、読み込みを始めた編集画面を開いている間だけ書き込む。
+            if (!publicProfileEditorIsCurrent(screen)) return
             publicProfile = profile
-            channelName = profile.text("display_name")
-            channelDescription = profile.text("summary")
+            // 読み込みを待つ間に書き始めた欄は、読み込んだ値で上書きしない。
+            if (channelName.isEmpty()) channelName = profile.text("display_name")
+            if (channelDescription.isEmpty()) channelDescription = profile.text("summary")
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            publicProfileFailed = true
+            if (publicProfileEditorIsCurrent(screen)) publicProfileFailed = true
         }
     }
+
+    /** 公開プロフィールの編集画面を、[screen] の時点から開いたままか（閉じて開き直した画面には、前の応答を入れない）。 */
+    private fun publicProfileEditorIsCurrent(screen: Int) = overlay == "public-profile" && feedScreenRevision == screen
 
     /** Web の設定と同じ上限（表示名 100 文字、自己紹介 1000 文字）と、制御文字を含まないこと。 */
     fun publicProfileValid(): Boolean {
@@ -418,7 +447,7 @@ internal class ConnectedScreenState(
 
     /** Serializes notification-level PATCHes per channel so the last selection is saved last. */
     private val notificationLevelLocks = mutableMapOf<String, Mutex>()
-    private val drafts = mutableStateMapOf<String, InputState>()
+    private val drafts = mutableStateMapOf<String, InputState>().apply { putAll(startupChannelDrafts) }
 
     /**
      * 会話とスレッドの下書き。本文だけを端末（アカウント単位の保存先）にも残し、アプリを閉じても戻せるようにする
@@ -527,6 +556,21 @@ internal class ConnectedScreenState(
         return withLinkCard(entry)
     }
 
+    fun postDetailEntries(users: Map<String, Row>): List<TimelineItem> = postDetail.map { row ->
+        val item = entry(row, users)
+        if (quoteDetailReadOnly) item.copy(canReact = false, canRepost = false, canQuoteRenote = false, readOnlyPost = true)
+        else item
+    }
+
+    fun postOriginalUrl(): String? {
+        val id = openedPostId ?: return null
+        if (overlay != "post") return null
+        return postDetail.asSequence().map { it.nested("post").ifEmpty { it } }
+            .firstOrNull { it.text("id") == id && it.flag("remote") }
+            ?.let { publicUrl(id)?.toString() }
+            ?: "/home/posts/${id.encodeURLParameter()}"
+    }
+
     private val operationStates = mutableStateMapOf<Pair<String, EntryOperation>, EntryOperationStatus>()
 
     fun operationStatus(action: AndroidUiAction.ActOnEntry) = operationStates[action.item.id to action.operation]
@@ -542,15 +586,15 @@ internal class ConnectedScreenState(
         })
     }
 
-    private fun changeEntry(action: AndroidUiAction.ActOnEntry, change: suspend () -> Unit) {
+    private fun changeEntry(action: AndroidUiAction.ActOnEntry, change: suspend () -> Unit): Job? {
         val key = action.item.id to action.operation
-        if (operationStates[key] == EntryOperationStatus.Sending) return
+        if (operationStates[key] == EntryOperationStatus.Sending) return null
         if (!platform.env.online) {
             operationStates[key] = EntryOperationStatus.Offline
-            return
+            return null
         }
         operationStates[key] = EntryOperationStatus.Sending
-        app.scope.launch {
+        return app.scope.launch {
             try {
                 change()
                 operationStates.remove(key)
@@ -566,10 +610,7 @@ internal class ConnectedScreenState(
 
     private fun summalyCard(url: String, attachedImages: Set<String> = emptySet()): EntryCard? {
         val preview = app.previews.cached(url) ?: return null
-        val image = publicUrlString(preview.image)?.takeUnless { it in attachedImages }
-            ?.let { TimelineMedia(it, "", TimelineMediaKind.Image, url = it) }
-        return EntryCard(preview.title, preview.description, url, preview.site, image = image,
-            formatted = false, summaly = true, player = preview.player)
+        return summalyCard(url, preview, attachedImages)
     }
 
     private fun displayEmoji(
@@ -579,8 +620,67 @@ internal class ConnectedScreenState(
 
     /** 名前のない添付の表示名（「画像」「動画」）。 */
     private val mediaName: (TimelineMediaKind) -> String = { kind -> translatedTimelineMediaName(kind) { app.t(it) } }
+    private fun changeReaction(action: AndroidUiAction.ActOnEntry, post: Boolean): Job? = changeEntry(action) {
+        val selectedReaction = action.item.reactions.firstOrNull {
+            it.selected && it.value == action.value &&
+                (action.reactionImageId == null || it.imageId == action.reactionImageId)
+        }
+        val remove = action.removeReaction ?: (selectedReaction != null)
+        if (post) app.api.request("/api/activitypub/reactions", if (remove) "DELETE" else "POST",
+            obj("post_id" to action.item.id, "reaction" to action.value,
+                "emoji_id" to (action.reactionImageId ?: selectedReaction?.imageId)))
+        else {
+            val path = "/api/messages/${action.item.id.encodeURLParameter()}/reactions"
+            if (remove) app.api.request("$path?emoji=${action.value.encodeURLParameter()}", "DELETE")
+            else app.api.request(path, "POST", obj("emoji" to action.value))
+        }
+        if (post) refreshPost()
+    }
+
+    suspend fun replayReaction(reaction: StartupAction.Reaction) {
+        val key = reaction.action.item.id to EntryOperation.React
+        snapshotFlow { operationStates[key] != EntryOperationStatus.Sending && platform.env.online }.first { it }
+        changeReaction(reaction.action, reaction.post)?.join()
+    }
+
+    private val startupSendOrder = StartupSendOrder(startupSends)
+
+    suspend fun replaySend(send: StartupAction.Send) {
+        try {
+            // A cached channel can have changed its encryption setting since it was last opened.
+            val channel = withTimeoutOrNull(10_000) {
+                val channels = app.repo.channels.synchronizedRows.filterNotNull().first()
+                snapshotFlow { platform.env.online }.first { it }
+                channels.firstOrNull { it.text("id") == send.channelId && !it.present("archive_at") && !it.present("deleted_at") }
+            }
+            if (channel == null) {
+                restoreUnsentMessage(send)
+                return
+            }
+            if (channel.flag("encrypted")) app.rememberEncryptedChannel(send.channelId)
+            val job = queueSend(false, send.channelId, send.channelId, channel.flag("is_nsfw"), restoredSend = send)
+            if (job == null) restoreUnsentMessage(send) else job.join()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            restoreUnsentMessage(send)
+        } finally {
+            startupSendOrder.complete(send.channelId)
+        }
+    }
+
+    private fun restoreUnsentMessage(send: StartupAction.Send) {
+        outgoing.removeAll { it.entry.id == send.id }
+        val draft = draft(send.channelId)
+        val text = listOf(draft.text, send.text).filter(String::isNotEmpty).joinToString("\n")
+        putDraft(send.channelId, draft.copy(text = text, selection = null))
+        app.toast = app.t("common.writeError")
+    }
 
     private fun runEntryAction(action: AndroidUiAction.ActOnEntry, post: Boolean, encrypted: Boolean) {
+        if (overlay == "post" && quoteDetailReadOnly && action.item.id == openedPostId &&
+            action.operation in setOf(EntryOperation.React, EntryOperation.Repost, EntryOperation.QuoteRenote)
+        ) return
         val id = action.item.id.encodeURLParameter()
         val path = if (post) "/api/home/$id" else "/api/messages/$id"
         when (action.operation) {
@@ -596,20 +696,7 @@ internal class ConnectedScreenState(
             EntryOperation.React -> if (action.item.canReact) {
                 if (action.value.isBlank()) {
                     confirmingEntry = action
-                } else changeEntry(action) {
-                    val selectedReaction = action.item.reactions.firstOrNull {
-                        it.selected && it.value == action.value &&
-                            (action.reactionImageId == null || it.imageId == action.reactionImageId)
-                    }
-                    val selected = selectedReaction != null
-                    if (post) app.api.request("/api/activitypub/reactions", if (selected) "DELETE" else "POST",
-                        obj("post_id" to action.item.id, "reaction" to action.value,
-                            "emoji_id" to (action.reactionImageId ?: selectedReaction?.imageId)))
-                    else if (selected) app.api.request("$path/reactions?emoji=${action.value.encodeURLParameter()}", "DELETE")
-                    else app.api.request("$path/reactions", "POST", obj("emoji" to action.value))
-                    confirmingEntry = null
-                    if (post) refreshPost()
-                }
+                } else changeReaction(action, post)
             }
             EntryOperation.QuoteRenote -> if (post && action.item.canQuoteRenote) {
                 quoteDraft = action.item
@@ -632,7 +719,7 @@ internal class ConnectedScreenState(
             }
             EntryOperation.Quote -> action.item.quote?.let { quote ->
                 val postId = quote.postId
-                if (postId != null) openPost(postId)
+                if (postId != null) openPost(postId, quoteSourceId = action.item.id)
                 else if (quote.canOpen) platform.action("open:${quote.uri}")
             }
         }
@@ -654,10 +741,22 @@ internal class ConnectedScreenState(
             documentPreview = DocumentSource.Signed(action.value, name)
             return
         }
+        fetchAttachment(action.value, name, action.item.attachmentTypes[action.value].orEmpty(), preview)
+    }
+
+    /**
+     * アプリ内のビューアーが接続先（VPN の中のストレージなど、公開の HTTPS でないもの）を断った PDF を、
+     * ほかの添付と同じ経路（署名付き URL から取得して、対応するアプリに渡す）で開く。
+     */
+    fun openPdfExternally(source: DocumentSource.Signed) {
+        if (documentPreview === source) documentPreview = null
+        fetchAttachment(source.attachmentId, source.name, "application/pdf", preview = true)
+    }
+
+    private fun fetchAttachment(id: String, name: String, declared: String, preview: Boolean) {
         app.scope.launch {
             try {
-                val bytes = app.api.getBytes(app.attachmentLinks.get(action.value))
-                val declared = action.item.attachmentTypes[action.value].orEmpty()
+                val bytes = app.api.getBytes(app.attachmentLinks.get(id))
                 if (preview) {
                     platform.previewFile(bytes, name, attachmentViewerType(name, declared))
                 } else {
@@ -679,6 +778,7 @@ internal class ConnectedScreenState(
             app.api.request("/api/$endpoint/${action.item.id.encodeURLParameter()}", "DELETE")
             if (confirmingEntry == action) confirmingEntry = null
             if (!post) {
+                forwardedMessages.invalidate(action.item.id)
                 searchPreviewLinks.removeMessage(action.item.id)
                 deletedChannelId?.let { app.globalSearch.removeDeletedMessage(it, action.item.id) }
             }
@@ -718,23 +818,43 @@ internal class ConnectedScreenState(
         val screen = feedScreenRevision
         fun isCurrent() = overlay == "post" && openedPostId == id &&
             postRevision == revision && feedScreenRevision == screen
+        val quoteSourceId = openedQuoteSourceId
         val detail = try {
             app.api.request("/api/home/${id.encodeURLParameter()}/thread").rows()
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (failure: Exception) {
+        } catch (failure: ApiException) {
+            if (failure.status != 403 && failure.status != 404) throw failure
+            if (!isCurrent()) return
+            // Some originals are visible only through the quote. Revalidate the
+            // source and use only the embedded post that the server still returns.
+            val quoted = if (failure.status == 404 && quoteSourceId != null) {
+                try {
+                    val row = app.api.request("/api/home/${quoteSourceId.encodeURLParameter()}").jsonObject
+                    val post = row.nested("post").ifEmpty { row }
+                    post.nested("quote").nested("post").takeIf {
+                        post.text("id") == quoteSourceId && it.text("id") == id
+                    }
+                } catch (sourceFailure: ApiException) {
+                    if (sourceFailure.status != 403 && sourceFailure.status != 404) throw sourceFailure
+                    null
+                }
+            } else null
             if (isCurrent()) {
-                if (failure is ApiException && failure.status in setOf(403, 404)) {
-                    closeUnavailablePost(id, failure.status)
-                    return
+                if (quoted == null) closeUnavailablePost(id, failure.status)
+                else {
+                    quoteDetailReadOnly = true
+                    postDetail = listOf(obj("post" to quoted))
+                    postDetailRevision = revision
                 }
             }
-            throw failure
+            return
         }
         if (isCurrent()) {
             if (detail.isEmpty()) {
                 closeUnavailablePost(id)
             } else {
+                quoteDetailReadOnly = false
                 postDetail = detail
                 app.cacheHomeDetail("post:$id", detail)
                 postDetailRevision = revision
@@ -1335,6 +1455,9 @@ internal class ConnectedScreenState(
             is AndroidUiAction.UseInputTool -> inputTool(action.tool, screen, channel, draftKey, rows)
             is AndroidUiAction.OpenPost -> openPost(action.id)
             AndroidUiAction.RetryPost -> postReloadRequest++
+            AndroidUiAction.OpenPostOriginal -> if (screen is AndroidScreen.Post) {
+                postOriginalUrl()?.let { platform.action("open:$it") }
+            }
             AndroidUiAction.RetryProfile -> profileReloadRequest++
             AndroidUiAction.RetryProfileViewport -> refreshActiveProfile(includeHead = false)
             AndroidUiAction.RetryProfileAccount -> profileAccountRetry++
@@ -1343,7 +1466,9 @@ internal class ConnectedScreenState(
             AndroidUiAction.RetryTimeline -> if (home.olderError) home.older()
                 else home.refresh(retain = home.posts.isNotEmpty())
             is AndroidUiAction.OpenProfile -> openProfile(action.author)
-            is AndroidUiAction.ReplyToPost -> openPost(action.id, focusReply = true)
+            is AndroidUiAction.ReplyToPost -> if (!quoteDetailReadOnly || action.id != openedPostId) {
+                openPost(action.id, focusReply = true)
+            }
             is AndroidUiAction.Search -> query = action.query
             is AndroidUiAction.SearchMessages -> searchText = action.text
             AndroidUiAction.SubmitSearch -> {
@@ -1507,13 +1632,14 @@ internal class ConnectedScreenState(
                 if (!saving && publicProfile != null && publicProfileValid()) request {
                     saving = true
                     publicProfileFailed = false
+                    val screen = feedScreenRevision
                     try {
                         val sentName = channelName
                         val sentSummary = channelDescription
                         val saved = app.api.request("/api/activitypub/profile", "PUT",
                             obj("display_name" to sentName, "summary" to sentSummary)).jsonObject
-                        // 応答を待つ間に別の編集画面へ移ったら、共用の編集欄には書き込まない。
-                        if (overlay != "public-profile") return@request
+                        // 応答を待つ間に別の画面へ移ったら（開き直した編集画面も含む）、共用の編集欄には書き込まない。
+                        if (!publicProfileEditorIsCurrent(screen)) return@request
                         publicProfile = saved
                         // 応答を待つ間に書き足した欄は、そのまま残す（保存済みとは出さない）。
                         val unchanged = channelName == sentName && channelDescription == sentSummary
@@ -1522,7 +1648,7 @@ internal class ConnectedScreenState(
                         publicProfileSaved = unchanged
                     } catch (failure: Exception) {
                         if (failure is CancellationException) throw failure
-                        publicProfileFailed = true
+                        if (publicProfileEditorIsCurrent(screen)) publicProfileFailed = true
                     } finally { saving = false }
                 }
             } else if (!saving) request {
@@ -1645,7 +1771,9 @@ internal class ConnectedScreenState(
     }
 
     private data class Outgoing(val destination: String, val entry: TimelineItem, val onConfirmed: (() -> Unit)? = null)
-    private val outgoing = mutableStateListOf<Outgoing>()
+    private val outgoing = mutableStateListOf<Outgoing>().apply {
+        addAll(startupSends.map { Outgoing(it.channelId, it.timelineItem(app.t("members.you"))) })
+    }
     private val sendLocks = mutableMapOf<String, Mutex>()
 
     fun reconcileOutgoing(confirmed: List<Row>) {
@@ -1724,7 +1852,10 @@ internal class ConnectedScreenState(
                     if (statuses == null) { failed = true; return@forEach }
                     // 照合の間に参加情報が変わったら、この応答では決めない（下で元の ID を確かめ直す）。
                     if (version != membershipVersion) { reconfirmSends = true; return@forEach }
-                    ids.forEach { id -> settleRestoredSend(id, statuses[id]) }
+                    // 応答が届いた時点の参加情報も読み直す。再接続や権限の変更で無効になった（画面の効果がまだ写していない）
+                    // ときは、切断前の参加情報で「届いていない」と決めない。
+                    val joinedNow = currentJoinedChannels()
+                    ids.forEach { id -> settleRestoredSend(id, statuses[id], joinedNow) }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { failed = true }
@@ -1746,9 +1877,10 @@ internal class ConnectedScreenState(
         }
     }
 
-    private fun settleRestoredSend(id: String, status: String?) {
+    private fun settleRestoredSend(id: String, status: String?, joinedNow: Set<String>?) {
         val (key, text, command) = unconfirmedSends[id] ?: return
-        when (restoredSendOutcome(status, member = membershipSynced && key.substringBefore(':') in joinedChannelIds, command)) {
+        val member = restoredSendMember(key, membershipSynced, joinedChannelIds, joinedNow)
+        when (restoredSendOutcome(status, member = member, command)) {
             RestoredSendOutcome.Delivered -> {
                 unconfirmedSends.remove(id)
                 outgoing.removeAll { it.entry.id == id }
@@ -1791,21 +1923,23 @@ internal class ConnectedScreenState(
         return if (newestFirst) pending.asReversed() + confirmed else confirmed + pending
     }
 
-    private fun queueSend(homePost: Boolean, channelId: String, key: String, sensitiveChannel: Boolean) {
-        if (!platform.env.online) return
+    private fun queueSend(
+        homePost: Boolean, channelId: String, key: String, sensitiveChannel: Boolean, restoredSend: StartupAction.Send? = null,
+    ): Job? {
+        if (!platform.env.online) return null
         val destination = if (homePost) "/home" else key
-        val files = if (homePost) postFiles else channelFiles[key]
-        val text = if (homePost) postDraft else draft(key).text
-        if (files?.canSend(text) == false || (text.isBlank() && files?.items.isNullOrEmpty())) return
+        val files = if (restoredSend != null) null else if (homePost) postFiles else channelFiles[key]
+        val text = restoredSend?.text ?: if (homePost) postDraft else draft(key).text
+        if (files?.canSend(text) == false || (text.isBlank() && files?.items.isNullOrEmpty())) return null
         val sent = files?.items.orEmpty().toList()
         val uploaded = sent.map { requireNotNull(it.uploaded) }
-        val parent = app.thread
+        val parent = app.thread.takeIf { restoredSend == null }
         val quoted = quoteDraft.takeIf { homePost }
         val visibility = postVisibility
         val federationPreference = federatePost
         val federate = federationPreference && federationAvailable
         val linkedChannel = if (homePost) {
-            if (!postSettingsReady || federationPending) return
+            if (!postSettingsReady || federationPending) return null
             val syncedChannels = app.repo.channels.synchronizedRows.value
             val syncedMembers = app.repo.members.synchronizedRows.value
             val channelRows = syncedChannels ?: app.repo.channels.rows.value
@@ -1813,13 +1947,13 @@ internal class ConnectedScreenState(
                 channelRows, syncedMembers ?: app.repo.members.rows.value,
                 app.config.userId, app.config.isAdmin,
             )
-            if (postChannelPending(channels, syncedChannels != null && syncedMembers != null)) return
+            if (postChannelPending(channels, syncedChannels != null && syncedMembers != null)) return null
             postChannelId?.takeIf { selected -> visibility != "followers" && channels.any { it.id == selected } }
                 ?.let { id -> channelRows.firstOrNull { it.text("id") == id } }
         } else null
         val linkedChannelId = linkedChannel?.text("id")
         val sensitivePreview = sensitiveChannel || linkedChannel?.flag("is_nsfw") == true
-        val id = platform.uuid()
+        val id = restoredSend?.id ?: platform.uuid()
         val authorId = app.config.userId
         val author = app.repo.users.rows.value.firstOrNull { it.text("id") == authorId }
         val encrypted = !homePost && app.isEncryptedChannel(channelId)
@@ -1840,15 +1974,17 @@ internal class ConnectedScreenState(
             media = preview.media.map { it.copy(localImage = localImages[it.key]) },
             quote = quoted?.let {
                 TimelineQuote("", it.id, it.author, it.body, it.media, it.emoji, avatar = it.avatar,
-                    local = true, handle = it.postHeader?.handle)
+                    local = true, handle = it.postHeader?.handle, authorEmojis = it.postHeader?.authorEmojis.orEmpty())
             },
         )
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()
         // 平文チャンネルの本文は、サーバーが受け付けるまで送信 ID ごとに端末へ残す（失敗のあとにアプリを閉じても戻せる）。
-        val persisted = !homePost && text.isNotBlank() && !memoryOnlyDraft(key)
+        // 起動中に送った本文（restoredSend）は、前回の送信待ちの読み込みと重ならないよう、メモリにだけ持つ。
+        val persisted = restoredSend == null && !homePost && text.isNotBlank() && !memoryOnlyDraft(key)
         val pendingRecord = obj("key" to key, "text" to text, "created_at" to row.text("created_at"))
         val pending = Outgoing(destination, entry)
-        outgoing.add(pending)
+        val reservedIndex = if (restoredSend == null) -1 else outgoing.indexOfFirst { it.entry.id == id }
+        if (reservedIndex < 0) outgoing.add(pending) else outgoing[reservedIndex] = pending
         files?.items?.clear()
         if (homePost) {
             postChannelId = linkedChannelId
@@ -1856,6 +1992,8 @@ internal class ConnectedScreenState(
             postDraft = ""
             postSelection = null
             overlay = null
+        } else if (restoredSend != null) {
+            // 起動中に送った本文は、もう入力欄に無い（下書きは触らない）。
         } else if (persisted) {
             // 下書きを消すのと送信待ちの本文を残すのは 1 回で書く（途中で終了しても本文を失わず、両方にも残らない）。
             putDraft(key, InputState(lastSend = id), persist = false)
@@ -1863,7 +2001,7 @@ internal class ConnectedScreenState(
             platform.moveDraftToPendingSend(key, id, pendingRecord)
         } else putDraft(key, InputState(lastSend = id))
         val lock = sendLocks.getOrPut(destination) { Mutex() }
-        app.scope.launch {
+        return app.scope.launch {
             var serverAccepted = false
             // 登録済みスラッシュコマンドの API を呼んだあと（404 で通常の投稿へ切り替えるまで）。ここで失敗すると、実行されたかが分からない。
             var commandRequested = false
@@ -1873,7 +2011,7 @@ internal class ConnectedScreenState(
                 if (persisted && !memoryOnlyDraft(key)) platform.writePendingSend(id, pendingRecord)
             }
             try {
-                lock.withLock {
+                suspend fun submit() {
                     if (homePost) {
                         val descriptions = sent.mapNotNull { item ->
                             item.description.takeIf { it.isNotBlank() }?.let { item.uploaded!!.text("id") to JsonPrimitive(it) }
@@ -1911,6 +2049,11 @@ internal class ConnectedScreenState(
                         onCommandRejected = ::unmarkCommand,
                         // コマンドが無く、通常の投稿として元の ID で送り直す。印を外し、以後は通常の投稿と同じく元の ID で確かめる。
                         onCommandFallback = ::unmarkCommand))
+                }
+                if (restoredSend != null) submit()
+                else lock.withLock {
+                    if (!homePost) startupSendOrder.await(channelId)
+                    submit()
                 }
                 if (persisted) platform.removePendingSend(id)
                 files?.release(sent)
@@ -2010,6 +2153,7 @@ internal class ConnectedScreenState(
                                 }
                                 val endpoint = if (post) "home" else "messages"
                                 app.api.request("/api/$endpoint/$id", "PATCH", obj("content" to editDraft))
+                                if (!post) forwardedMessages.invalidate(action.item.id)
                             }
                             finishEditing()
                             if (post) refreshPost()
@@ -2050,6 +2194,7 @@ internal class ConnectedScreenState(
     }
 
     fun replyOptions(id: String): HomeReplyOptions? {
+        if (quoteDetailReadOnly && id == openedPostId) return null
         val saved = savedPostSettings ?: return null
         val parent = postDetail.asSequence().map { it.nested("post").ifEmpty { it } }
             .firstOrNull { it.text("id") == id } ?: return null
@@ -2065,7 +2210,7 @@ internal class ConnectedScreenState(
 
     private fun rememberFeedOrigin(source: String?) {
         val previous = when (source) {
-            "post" -> openedPostId?.let { FeedOrigin.Post(it, replyDraft, replySelection, replyFocusRequest, replyLastSend) }
+            "post" -> openedPostId?.let { FeedOrigin.Post(it, replyDraft, replySelection, replyFocusRequest, replyLastSend, openedQuoteSourceId) }
                 ?: FeedOrigin.Surface(null)
             "profile" -> FeedOrigin.Profile(profile)
             else -> {
@@ -2082,7 +2227,9 @@ internal class ConnectedScreenState(
         when (val previous = feedBackStack.removeLastOrNull()) {
             is FeedOrigin.Post -> {
                 openedPostId = previous.id
+                openedQuoteSourceId = previous.quoteSourceId
                 postDetail = app.cachedHomeDetail("post:${previous.id}")
+                quoteDetailReadOnly = previous.quoteSourceId != null
                 postDetailRevision = -1
                 replyDraft = previous.draft
                 replySelection = previous.selection
@@ -2101,7 +2248,7 @@ internal class ConnectedScreenState(
         }
     }
 
-    private fun openPost(id: String, focusReply: Boolean = false) {
+    private fun openPost(id: String, focusReply: Boolean = false, quoteSourceId: String? = null) {
         val source = overlay
         if (source == "post" && openedPostId == id) {
             if (focusReply) replyFocusRequest++
@@ -2115,11 +2262,13 @@ internal class ConnectedScreenState(
         setProfileTimeline(null)
         clearPost()
         openedPostId = id
+        openedQuoteSourceId = quoteSourceId
         val cached = app.cachedHomeDetail("post:$id")
         val cachedRoot = cached.firstOrNull { it.nested("post").ifEmpty { it }.text("id") == id }
+        quoteDetailReadOnly = quoteSourceId != null
         postDetail = if (known == null) cached else {
             val root = cachedRoot?.let { row -> JsonObject(row.nested("post").ifEmpty { row } + known) } ?: known
-            listOf(root) + cached.filterNot { it === cachedRoot }
+            listOf(if (quoteSourceId != null) obj("post" to root) else root) + cached.filterNot { it === cachedRoot }
         }
         replyFocusRequest = if (focusReply) 1 else 0
         overlay = "post"
@@ -2133,6 +2282,8 @@ internal class ConnectedScreenState(
 
     private fun clearPost() {
         openedPostId = null
+        openedQuoteSourceId = null
+        quoteDetailReadOnly = false
         postLoadFailed = false
         replyLastSend = null
         postDetail = emptyList()

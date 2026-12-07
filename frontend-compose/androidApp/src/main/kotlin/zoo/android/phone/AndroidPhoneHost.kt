@@ -60,7 +60,7 @@ internal class AndroidPhoneHost(
         request = { path, method, body -> app.api.request(path, method, body) },
         stream = app.api::streamCall,
         phoneStream = app.api::streamPhone,
-        media = { kind, events -> NativePhoneMedia(context, { mayCapture(kind) }, events) },
+        media = { kind, events -> PhoneWebView(context, { mayCapture(kind) }, events) },
         telecom = this,
         prepare = { check(available); prepare() },
         waiting = ::waiting,
@@ -238,6 +238,8 @@ internal class AndroidPhoneHost(
                             if (row != null) {
                                 clearPushedInvite()
                                 app.navigate("/channels/${row.text("channel_id").encodeURLPathPart()}")
+                                // 応答の経路と同じく、通知から移ったことを画面に伝える（開いていた PDF などを閉じる）。
+                                notificationNavigations.value++
                             }
                         }
                         controller.invites(rows, app.config.userId, now,

@@ -103,13 +103,17 @@ internal fun StartupNavigation(
     section: TopPage? = page,
     /** 幅の広い画面でナビゲーションレールを出すか（接続先の設定では出さない）。 */
     allowRail: Boolean = true,
+    homeHeader: CollapsingHeaderState? = null,
+    cachedLinkPreviews: Map<String, zoo.PreviewData?> = emptyMap(),
+    restoreLinkPreview: (suspend (String) -> Unit)? = null,
     content: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
-    CompositionLocalProvider(LocalAndroidTranslation provides label) {
-        AndroidShell(page, dark, onSelect, language, section = section, allowRail = allowRail) { colors ->
-            if (page != null && page !in setOf(TopPage.Home, TopPage.Channels, TopPage.Notifications)) PageHeader(androidLabel(page.translationKey, page.title), colors)
-            content(colors)
-        }
+    CompositionLocalProvider(
+        LocalAndroidTranslation provides label,
+        LocalSavedLinkPreviews provides cachedLinkPreviews,
+        LocalRestoreLinkPreview provides restoreLinkPreview,
+    ) {
+        AndroidShell(page, dark, onSelect, language, section = section, allowRail = allowRail, homeHeader = homeHeader, screen = content)
     }
 }
 
@@ -124,11 +128,12 @@ internal fun AndroidShell(
     /** 幅の広い画面でナビゲーションレールを出すか（全画面のプレビューなどでは出さない）。 */
     allowRail: Boolean = true,
     tintedHeader: Boolean = true,
+    homeHeader: CollapsingHeaderState? = null,
     screen: @Composable ColumnScope.(AndroidColors) -> Unit,
 ) {
     val colors = AndroidColors(dark)
-    val headerVisible = remember { mutableStateOf(true) }
-    val reportHeader = remember { { visible: Boolean -> headerVisible.value = visible } }
+    val headerVisible = remember(homeHeader) { mutableStateOf(homeHeader?.visible ?: true) }
+    val reportHeader = remember(headerVisible) { { visible: Boolean -> headerVisible.value = visible } }
     val background = if (selected == TopPage.Notifications) {
         val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val fadeHeight = with(LocalDensity.current) { (statusBar + 144.dp).toPx() }

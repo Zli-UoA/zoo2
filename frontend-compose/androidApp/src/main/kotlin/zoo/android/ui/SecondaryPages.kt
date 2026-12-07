@@ -158,8 +158,8 @@ internal fun NewPostPage(
                 .padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TimelineAvatar(entry.author, entry.avatar, colors, 20.dp)
-                    Text(entry.author, Modifier.weight(1f), color = colors.foreground, fontWeight = AndroidWeights.entryAuthor,
-                        maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    DisplayName(entry.author, entry.postHeader?.authorEmojis.orEmpty(), Modifier.weight(1f),
+                        colors.foreground, entryTextSize, AndroidWeights.entryAuthor, maxLines = 1)
                     UiIconButton(UiIcon.Close, androidLabel("android.post.removeQuote", "引用元を外す"), colors.secondary, { dispatch(AndroidUiAction.RemoveQuote) },
                         iconSize = 16.dp, modifier = Modifier.size(32.dp))
                 }

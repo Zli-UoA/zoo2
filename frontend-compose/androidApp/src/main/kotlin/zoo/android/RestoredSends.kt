@@ -45,6 +45,16 @@ internal fun restoredSendOutcome(status: String?, member: Boolean, command: Bool
 }
 
 /**
+ * 照合の応答を受けた時点で、送信先のチャンネルに参加していると言えるか。画面の効果が写した参加情報（[synced]・[joined]）と、
+ * 応答を受けた時点で読み直した今の接続の参加情報（[joinedNow]。無効になっていれば null）の両方で参加しているときだけ true。
+ * 片方でも未確定・不参加なら、`unavailable` を「届いていない」と決めない（参加情報が追いついたときに確かめ直す）。
+ */
+internal fun restoredSendMember(key: String, synced: Boolean, joined: Set<String>, joinedNow: Set<String>?): Boolean {
+    val channel = key.substringBefore(':')
+    return synced && channel in joined && joinedNow != null && channel in joinedNow
+}
+
+/**
  * 今の接続で同期し終えた参加情報（`SyncedTable.connectionRows`）から、自分が参加しているチャンネルを取り出す。
  * まだ追いついていない（再接続の直後など）ときは null。切断前の参加情報で「届いていない」と決めないために使う。
  */

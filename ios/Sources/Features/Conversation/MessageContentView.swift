@@ -93,6 +93,7 @@ struct MessageContentView: View {
     let workspace: WorkspaceStore
     @Bindable var renderState: MessageRenderState
     let isVisible: Bool
+    var showsLinkPreviews = true
     @ScaledMetric(relativeTo: .body) private var emojiHeight: CGFloat = 24
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -114,7 +115,9 @@ struct MessageContentView: View {
                     plainBody
                 }
             }.accessibilityIdentifier("message-content-\(message.id)")
-            MessageLinkPreviews(message: message, workspace: workspace, document: renderState.links(content: message.content), isVisible: isVisible)
+            if showsLinkPreviews {
+                MessageLinkPreviews(message: message, workspace: workspace, document: renderState.links(content: message.content), isVisible: isVisible)
+            }
         }
         .environment(\.openURL, OpenURLAction { url in
             if let target = MessageLink.target(url, serverURL: workspace.client.serverURL) {
@@ -125,14 +128,17 @@ struct MessageContentView: View {
             openURL(url)
             return .handled
         })
-        .task(id: isVisible && scenePhase == .active ? message.content : nil) {
-            guard isVisible, scenePhase == .active else { return }
+        .task(id: message.content) {
+            guard message.content.contains(":kitchen_") else { return }
             await workspace.loadKitchenEmojis(renderState.links(content: message.content).emojiCodes)
         }
+        // 同じ本文でも、ワークスペースを復元したら新しいストアで絵文字の解決と画像の監視を始める。
+        .id(ObjectIdentifier(workspace))
     }
 
     @ViewBuilder private var plainBody: some View {
-        let parts = MessageContent.parse(message.content.isEmpty ? "添付ファイルまたはアプリのメッセージ" : message.content, mention: { workspace.mentionIdentity($0, in: message) }) {
+        let body = message.content.isEmpty ? MessageLinks.emptyBodyLabel(message) ?? "添付ファイルまたはアプリのメッセージ" : message.content
+        let parts = MessageContent.parse(body, mention: { workspace.mentionIdentity($0, in: message) }) {
             workspace.emojiImageURL(for: $0, message: message)
         }
         let urls = Array(Set(parts.compactMap { part -> URL? in

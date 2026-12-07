@@ -245,9 +245,10 @@ struct ConversationDirectory: View {
                         .accessibilityIdentifier("mark-channel-read-\(channel.id)")
                     }
                     ChannelPinButton(channel: channel, workspace: workspace)
+                    ChannelLinkCopyButton(channel: channel, serverURL: workspace.client.serverURL)
                 }
                 .accessibilityHint(!directMessages && channel.encrypted != true
-                    ? "長押しで既読やピン留めを変更できます" : "長押しでピン留めを変更できます")
+                    ? "長押しで既読への変更、ピン留め、リンクのコピーができます" : "長押しでピン留めやリンクのコピーができます")
             if !directMessages, channel.encrypted != true {
                 ChannelThreadRows(store: workspace.threads, channelID: channel.id) { parentID in
                     workspace.openListedThread(parentID, in: channel)

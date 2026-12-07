@@ -56,6 +56,18 @@ internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageB
     return session.cachedImageBitmap("", signedAttachment = true, cacheKey = "$id:original", includeRestoredPreview = media.useThumbnail)
 }
 
+internal fun restoredTimelineImage(base: String, decoded: DecodedImageCache?, media: TimelineMedia): ImageBitmap? {
+    if (decoded == null) return null
+    val thumbnail = media.thumbnailUrl.takeIf { media.useThumbnail }
+    for (url in listOfNotNull(thumbnail, media.previewUrl, media.url)) {
+        val key = if (url.startsWith('/')) endpoint(base, url) else url
+        decoded.getRestoredPreviewIfPresent(key)?.let { return it }
+    }
+    val id = media.attachmentId ?: return null
+    val variants = if (media.useThumbnail) listOf("thumbnail", "original") else listOf("original", "thumbnail")
+    return variants.firstNotNullOfOrNull { decoded.getRestoredPreviewIfPresent(DecodedImageCache.attachmentKey(0, "$id:$it")) }
+}
+
 internal suspend fun cachedHomeImage(
     base: String, cache: AndroidImageCache, media: TimelineMedia, decoded: DecodedImageCache? = null,
 ): ImageBitmap? = withContext(Dispatchers.IO) {
@@ -80,10 +92,13 @@ internal suspend fun cachedHomeImage(
             read(DecodedImageCache.attachmentKey(0, key)) { cache.cachedAttachmentPreview(key) }?.let { return@withContext it }
         }
     }
-    val urls = listOfNotNull(media.thumbnailUrl.takeIf { media.useThumbnail }, media.previewUrl, media.url, media.thumbnailUrl).distinct()
+    val urls = (listOfNotNull(media.thumbnailUrl.takeIf { media.useThumbnail }, media.previewUrl, media.url, media.thumbnailUrl) +
+        media.cachedPublicUrls).distinct()
     for (url in urls) {
         val source = normalizedImageSource(base, url)?.toString() ?: continue
-        val key = if (url.startsWith('/')) endpoint(base, url) else url
+        val key = media.attachmentId?.let {
+            DecodedImageCache.attachmentKey(0, "$it:${if (media.useThumbnail) "thumbnail" else "original"}")
+        } ?: if (url.startsWith('/')) endpoint(base, url) else url
         read(key) { cache.cachedPublicImage(source, limit = 20 * 1024 * 1024) }?.let { return@withContext it }
     }
     null
@@ -260,11 +275,20 @@ private val previewVideoClient = OkHttpClient.Builder()
         override fun lookup(hostname: String): List<InetAddress> {
             val addresses = Dns.SYSTEM.lookup(hostname)
             if (addresses.isEmpty() || !addresses.all(::isPublicVideoAddress)) {
-                throw UnknownHostException("Video host must resolve to public addresses")
+                throw NonPublicPreviewDestination("Video host must resolve to public addresses")
             }
             return addresses
         }
     }).build()
+
+/**
+ * プレビューの取得を、接続先が公開の HTTPS でない（HTTP・IP アドレスの直接指定・内部のアドレスに解決される名前）ために断った。
+ * VPN の中のストレージなど、端末からは開ける接続先もあるので、呼び出し元は対応するアプリで開く経路に切り替えてよい。
+ */
+internal class NonPublicPreviewDestination(message: String) : UnknownHostException(message)
+
+internal fun Throwable.isNonPublicPreviewDestination(): Boolean =
+    generateSequence(this) { it.cause }.any { it is NonPublicPreviewDestination }
 
 private fun isPublicVideoAddress(address: InetAddress): Boolean {
     if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
@@ -291,9 +315,12 @@ internal suspend fun downloadPreviewFile(
         continuation.invokeOnCancellation { active.get()?.cancel() }
         fun start(target: HttpUrl, depth: Int) {
             if (!continuation.isActive) return
-            if (target.username.isNotEmpty() || target.password.isNotEmpty() || depth >= 6 ||
-                (publicOnly && (!target.isHttps || target.host.none { it in 'a'..'z' } || ':' in target.host))) {
+            if (target.username.isNotEmpty() || target.password.isNotEmpty() || depth >= 6) {
                 continuation.resumeWithException(IOException("Invalid preview destination"))
+                return
+            }
+            if (publicOnly && (!target.isHttps || target.host.none { it in 'a'..'z' } || ':' in target.host)) {
+                continuation.resumeWithException(NonPublicPreviewDestination("Preview destination must be a public HTTPS host"))
                 return
             }
             val call = (if (publicOnly) previewVideoClient else attachmentFileClient).newCall(Request.Builder().url(target).build())

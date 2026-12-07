@@ -96,6 +96,35 @@ extension View {
     }
 }
 
+struct AppSearchField: View {
+    @Binding var text: String
+    let prompt: LocalizedStringKey
+    let identifier: String
+    @FocusState.Binding var focused: Bool
+
+    var body: some View {
+        HStack(spacing: AppDesign.spacing) {
+            Image(systemName: "magnifyingglass").font(.system(size: 17))
+                .foregroundStyle(.secondary).accessibilityHidden(true)
+            TextField(prompt, text: $text)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+                .submitLabel(.search).focused($focused)
+                .accessibilityIdentifier("\(identifier)-search-input")
+            if !text.isEmpty {
+                Button { text = "" } label: {
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 17)).foregroundStyle(.secondary)
+                        .frame(width: AppDesign.minimumControlSize, height: AppDesign.minimumControlSize)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("検索語を消去")
+                .accessibilityIdentifier("clear-\(identifier)-search")
+            }
+        }
+        .padding(.horizontal, AppDesign.horizontalInset).frame(minHeight: AppDesign.minimumControlSize)
+        .glassEffect(.regular, in: Capsule())
+    }
+}
+
 private struct AppSearch<Actions: View>: ViewModifier {
     @Binding var text: String
     let prompt: LocalizedStringKey
@@ -128,25 +157,7 @@ private struct AppSearch<Actions: View>: ViewModifier {
             : AnyLayout(HStackLayout(spacing: AppDesign.spacing))
         return GlassEffectContainer(spacing: AppDesign.spacing) {
             layout {
-                HStack(spacing: AppDesign.spacing) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 17))
-                        .foregroundStyle(.secondary).accessibilityHidden(true)
-                    TextField(prompt, text: $text)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        .submitLabel(.search).focused($focused)
-                        .accessibilityIdentifier("\(identifier)-search-input")
-                    if !text.isEmpty {
-                        Button { text = "" } label: {
-                            Image(systemName: "xmark.circle.fill").font(.system(size: 17)).foregroundStyle(.secondary)
-                                .frame(width: AppDesign.minimumControlSize, height: AppDesign.minimumControlSize)
-                                .contentShape(Rectangle())
-                        }
-                        .accessibilityLabel("検索語を消去")
-                        .accessibilityIdentifier("clear-\(identifier)-search")
-                    }
-                }
-                .padding(.horizontal, AppDesign.horizontalInset).frame(minHeight: AppDesign.minimumControlSize)
-                .glassEffect(.regular, in: Capsule())
+                AppSearchField(text: $text, prompt: prompt, identifier: identifier, focused: $focused)
                 Button {
                     focused = false
                     text = ""

@@ -586,7 +586,9 @@
     "userErrorTitle": "로그인한 사용자를 확인하지 못했습니다. 다시 시도해 주세요.",
     "persistenceErrorTitle": "이 기기에 메시지를 저장할 수 없습니다",
     "persistenceErrorDescription": "브라우저의 저장 공간을 확인해 주세요. 채팅 자체는 계속할 수 있습니다.",
-    "deleteFailed": "기기에 저장된 데이터를 삭제하지 못했습니다. 다음 실행 시 다시 시도합니다."
+    "deleteFailed": "기기에 저장된 데이터를 삭제하지 못했습니다. 다음 실행 시 다시 시도합니다.",
+    "syncing": "동기화 중…",
+    "syncError": "동기화하지 못했습니다"
   },
   "pwa": {
     "install": "Zoo 설치",
@@ -2141,7 +2143,8 @@
       "previewUnavailable": "이 게시물은 표시할 수 없습니다",
       "quoteComment": "댓글 추가",
       "quoteRenote": "인용 리포스트",
-      "removeQuote": "인용 제거"
+      "removeQuote": "인용 제거",
+      "openInBrowser": "브라우저에서 게시물 열기"
     },
     "profile": {
       "title": "프로필",
@@ -2186,7 +2189,10 @@
       "sent": "보냄",
       "unconfirmed": "전송을 확인하지 못했습니다",
       "deliveryUnknown": "전달되었는지 확인하지 못했습니다",
-      "recheckDelivery": "다시 확인"
+      "recheckDelivery": "다시 확인",
+      "pendingNotSent": "연결할 수 없어 보류 중인 메시지를 보내지 않았습니다",
+      "retryAfterConnect": "연결된 후 다시 시도해 주세요",
+      "retryAfterReconnect": "다시 연결한 후 시도해 주세요"
     },
     "emoji": {
       "customTab": "커스텀",
@@ -2294,7 +2300,10 @@
         "session": "앱 세션 초기화",
         "zooApi": "Zoo API에 연결"
       },
-      "accountMismatch": "저장한 계정과 일치하지 않습니다. 다시 로그인해 주세요."
+      "accountMismatch": "저장한 계정과 일치하지 않습니다. 다시 로그인해 주세요.",
+      "zooApiUnreachable": "Zoo API와 통신하지 못했습니다.",
+      "userResponseNotJson": "사용자 정보 응답이 JSON 객체가 아닙니다.",
+      "userResponseMissingId": "사용자 정보 응답에 ID가 없습니다."
     },
     "encryption": {
       "preparing": "이 기기의 암호화를 준비하고 있습니다",

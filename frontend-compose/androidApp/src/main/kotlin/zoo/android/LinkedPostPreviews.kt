@@ -90,6 +90,7 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
                         row.text("display_name").ifBlank { row.text("user_name") }, row.text("content"),
                         timelineAvatarUrl(base, row), row.array("media").rows().mapNotNull { timelinePostMedia(base, it, mediaName) },
                         quoteHandle(row.text("user_name"), if (row.flag("remote")) row.text("user_id") else base),
+                        timelineActorEmojis(base, row.array("actor_emojis").rows()),
                     )
                 }
             } catch (cancelled: CancellationException) { throw cancelled }

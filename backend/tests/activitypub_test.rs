@@ -1370,6 +1370,110 @@ async fn finish_protocol(f: &mut ProtocolFixture) -> anyhow::Result<()> {
     Ok(())
 }
 #[tokio::test]
+async fn signed_qualified_reaction_accepts_exact_emoji_tag_without_an_id() -> anyhow::Result<()> {
+    let _serial = PROTOCOL_SERIAL.lock().await;
+    let mut f = protocol_fixture().await?;
+    let post = protocol_post(&f, "public", true).await?;
+    let reaction = ":blobcat@emoji.example:";
+    let mut like = peer_activity(
+        &f,
+        "Like",
+        json!(format!(
+            "https://zoo.example.com/api/activitypub/notes/{post}"
+        )),
+    );
+    like["_misskey_reaction"] = json!(reaction);
+    like["tag"] =
+        json!([{"type":"Emoji","name":reaction,"icon":{"url":"https://cdn.example/blobcat.png"}}]);
+    assert_eq!(receive_peer(&f, &like).await?, StatusCode::ACCEPTED);
+    let mut relayed = peer_activity(&f, "Like", like["object"].clone());
+    relayed["_misskey_reaction"] = json!(reaction);
+    relayed["tag"] = json!([{"type":"Emoji","name":":blobcat:","id":"https://emoji.example/emojis/blobcat",
+        "icon":{"url":"https://cdn.example/blobcat.png"}}]);
+    assert_eq!(receive_peer(&f, &relayed).await?, StatusCode::ACCEPTED);
+    finish_protocol(&mut f).await
+}
+
+#[tokio::test]
+async fn advertised_reaction_emoji_is_reusable_without_the_origin_counts_cache()
+-> anyhow::Result<()> {
+    let _serial = PROTOCOL_SERIAL.lock().await;
+    let mut f = protocol_fixture().await?;
+    follow_peer(&mut f).await?;
+    let post = format!("{}/notes/advertised", f.remote);
+    let create = peer_activity(
+        &f,
+        "Create",
+        json!({
+            "id":post,"type":"Note","attributedTo":f.remote,"content":"Reaction example",
+            "published":"2026-01-01T00:00:00Z","to":["https://www.w3.org/ns/activitystreams#Public"]
+        }),
+    );
+    assert_eq!(receive_peer(&f, &create).await?, StatusCode::ACCEPTED);
+
+    // Simulate the observation already committed by a different Home worker.
+    let image_id = "a".repeat(64);
+    let name = ":party@remote.example:";
+    let emojis =
+        json!([{"name":name,"url":"https://cdn.remote.example/party.png","image_id":image_id}]);
+    toasty::sql::statement(
+        "INSERT INTO apub_post_reaction_emojis(post_id,emojis) VALUES($1,$2::jsonb)",
+    )
+    .bind(post.as_str())
+    .bind(emojis.to_string())
+    .exec(&mut f.db)
+    .await?;
+    let encoded = percent_encoding::utf8_percent_encode(&post, percent_encoding::NON_ALPHANUMERIC);
+    let (_, options) = request(
+        &f.app,
+        "GET",
+        Some(&f.user),
+        &format!("/api/activitypub/reaction-options?post_id={encoded}"),
+        None,
+    )
+    .await?;
+    assert!(
+        options["emojis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|emoji| emoji["name"] == name)
+    );
+    let proxied = value(
+        &mut f.db,
+        "SELECT to_json(url)::text FROM apub_emoji_images WHERE id=$1",
+        &[&image_id],
+    )
+    .await?;
+    assert_eq!(proxied, "https://cdn.remote.example/party.png");
+    let selection = json!({"post_id":post,"reaction":name,"emoji_id":image_id});
+    assert_eq!(
+        request(
+            &f.app,
+            "POST",
+            Some(&f.user),
+            "/api/activitypub/reactions",
+            Some(selection)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let mut tx = f.db.transaction().await?;
+    let delivered = backend::apps::query(
+        &mut tx,
+        "SELECT payload FROM apub_deliveries WHERE user_id=$1 ORDER BY sequence DESC LIMIT 1",
+        &[&f.user],
+    )
+    .await?;
+    drop(tx);
+    let expected_wire_name = format!(":zoo_remote_{image_id}:");
+    assert_eq!(delivered[0]["_misskey_reaction"], expected_wire_name);
+    assert_eq!(delivered[0]["tag"][0]["name"], expected_wire_name);
+    finish_protocol(&mut f).await
+}
+
+#[tokio::test]
 async fn misskey_custom_reactions_preserve_tags_replace_with_undo_and_proxy_only_known_images()
 -> anyhow::Result<()> {
     let _serial = PROTOCOL_SERIAL.lock().await;
@@ -2976,6 +3080,21 @@ async fn channel_linked_posts_share_local_and_remote_reactions() -> anyhow::Resu
     )
     .await?;
     assert_eq!(likes["totalItems"], 3);
+    let (_, options) = request(
+        &f.app,
+        "GET",
+        Some(&f.user),
+        &format!("/api/activitypub/reaction-options?post_id={id}"),
+        None,
+    )
+    .await?;
+    assert!(
+        options["emojis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(Value::is_object)
+    );
     let undo = peer_activity(&f, "Undo", incoming);
     assert_eq!(receive_peer(&f, &undo).await?, StatusCode::ACCEPTED);
     assert_eq!(
@@ -3016,8 +3135,276 @@ async fn channel_linked_posts_share_local_and_remote_reactions() -> anyhow::Resu
         .iter()
         .find(|r| r["reaction"] == ":remote_cat:")
         .unwrap();
-    assert_eq!(foreign["can_react"], false);
-    assert_eq!(request(&f.app,"POST",Some(&f.user),"/api/activitypub/reactions",Some(json!({"post_id":id,"reaction":":remote_cat:","emoji_id":foreign["emoji"]["image_id"]}))).await?.0,StatusCode::BAD_REQUEST);
+    toasty::sql::statement("UPDATE apub_actors SET blocked=true WHERE id=$1")
+        .bind(f.remote.as_str())
+        .exec(&mut f.db)
+        .await?;
+    assert_eq!(
+        request(
+            &f.app,
+            "GET",
+            Some(&f.user),
+            &format!("/api/channels/{channel}/federated-reactions"),
+            None
+        )
+        .await?
+        .1,
+        json!([])
+    );
+    toasty::sql::statement("UPDATE apub_actors SET blocked=false WHERE id=$1")
+        .bind(f.remote.as_str())
+        .exec(&mut f.db)
+        .await?;
+    let selection =
+        json!({"post_id":id,"reaction":":remote_cat:","emoji_id":foreign["emoji"]["image_id"]});
+    let route = "/api/activitypub/reactions";
+    let (_, options) = request(
+        &f.app,
+        "GET",
+        Some(&f.user),
+        &format!("/api/activitypub/reaction-options?post_id={id}"),
+        None,
+    )
+    .await?;
+    assert!(
+        options["emojis"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(Value::is_object)
+    );
+    assert_eq!(
+        request(
+            &f.app,
+            "POST",
+            Some(&f.user),
+            route,
+            Some(selection.clone())
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let undo = peer_activity(&f, "Undo", custom);
+    assert_eq!(receive_peer(&f, &undo).await?, StatusCode::ACCEPTED);
+    assert_eq!(
+        request(
+            &f.app,
+            "POST",
+            Some(&f.other),
+            route,
+            Some(selection.clone())
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (_, feed) = request(&f.app, "GET", Some(&f.user), "/api/home", None).await?;
+    let group = feed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .unwrap()["reactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["reaction"] == ":remote_cat:")
+        .unwrap();
+    assert_eq!(group["count"], 2);
+    assert_eq!(group["selected"], true);
+    assert_eq!(
+        request(
+            &f.app,
+            "DELETE",
+            Some(&f.user),
+            route,
+            Some(selection.clone())
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (_, feed) = request(&f.app, "GET", Some(&f.user), "/api/home", None).await?;
+    let group = feed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == id)
+        .unwrap()["reactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["reaction"] == ":remote_cat:")
+        .unwrap();
+    assert_eq!(group["count"], 1);
+    assert_eq!(group["selected"], false);
+
+    let suffix = uuid::Uuid::new_v4().simple();
+    let name = format!("registered_cat_{suffix}");
+    let alias = format!("cat_alias_{suffix}");
+    toasty::sql::statement(
+        "INSERT INTO workspace_emojis(name,url,created_by,aliases) VALUES($1,$2,$3,$4::jsonb)",
+    )
+    .bind(name.as_str())
+    .bind("https://cdn.remote.example/cat.png")
+    .bind(f.user.as_str())
+    .bind(json!([alias]).to_string())
+    .exec(&mut f.db)
+    .await?;
+    let registered =
+        json!({"post_id":id,"reaction":format!(":{name}:"),"emoji_id":selection["emoji_id"]});
+    assert_eq!(
+        request(&f.app, "DELETE", Some(&f.other), route, Some(registered))
+            .await?
+            .0,
+        StatusCode::OK
+    );
+    let owner = value(&mut f.db, "SELECT to_json(count(*))::text FROM message_reactions WHERE message_id=$1 AND user_id=$2 AND emoji LIKE 'apub:%'", &[id, &f.other]).await?;
+    assert_eq!(owner, 0);
+
+    let alias_selection =
+        json!({"post_id":id,"reaction":format!(":{alias}:"),"emoji_id":selection["emoji_id"]});
+    assert_eq!(
+        request(
+            &f.app,
+            "POST",
+            Some(&f.user),
+            route,
+            Some(alias_selection.clone())
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(
+            &f.app,
+            "DELETE",
+            Some(&f.user),
+            route,
+            Some(alias_selection)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let canonical_count = value(&mut f.db, "SELECT to_json(count(*))::text FROM message_reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3", &[id,&f.user,&format!(":{name}:")]).await?;
+    assert_eq!(canonical_count, 0);
+
+    let mut custom = peer_activity(&f, "Like", json!(object));
+    custom["_misskey_reaction"] = json!(":remote_cat:");
+    custom["tag"] = json!([{"type":"Emoji","name":":remote_cat:","icon":{"url":"https://cdn.remote.example/cat.png"}}]);
+    assert_eq!(receive_peer(&f, &custom).await?, StatusCode::ACCEPTED);
+    let canonical_code = format!(":{name}:");
+    assert_eq!(
+        request(
+            &f.app,
+            "POST",
+            Some(&f.user),
+            route,
+            Some(selection.clone())
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let count_for_canonical = "SELECT to_json(count(*))::text FROM message_reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3";
+    assert_eq!(
+        value(
+            &mut f.db,
+            count_for_canonical,
+            &[id, &f.user, &canonical_code]
+        )
+        .await?,
+        1
+    );
+    let undo = peer_activity(&f, "Undo", custom);
+    assert_eq!(receive_peer(&f, &undo).await?, StatusCode::ACCEPTED);
+    assert_eq!(
+        request(
+            &f.app,
+            "DELETE",
+            Some(&f.user),
+            route,
+            Some(selection.clone())
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        value(
+            &mut f.db,
+            count_for_canonical,
+            &[id, &f.user, &canonical_code]
+        )
+        .await?,
+        0
+    );
+
+    let variant = format!("variant_cat_{suffix}");
+    toasty::sql::statement("INSERT INTO workspace_emojis(name,url,created_by) VALUES($1,$2,$3)")
+        .bind(variant.as_str())
+        .bind("https://cdn.remote.example/cat.png")
+        .bind(f.user.as_str())
+        .exec(&mut f.db)
+        .await?;
+    let variant_code = format!(":{variant}:");
+    let variant_selection =
+        json!({"post_id":id,"reaction":variant_code,"emoji_id":selection["emoji_id"]});
+    assert_eq!(
+        request(
+            &f.app,
+            "POST",
+            Some(&f.user),
+            route,
+            Some(variant_selection)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let (_, home) = request(
+        &f.app,
+        "GET",
+        Some(&f.user),
+        &format!("/api/home/{id}"),
+        None,
+    )
+    .await?;
+    assert!(
+        home["reactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["reaction"] == canonical_code && r["selected"] == true)
+    );
+    let canonical_selection =
+        json!({"post_id":id,"reaction":canonical_code,"emoji_id":selection["emoji_id"]});
+    assert_eq!(
+        request(
+            &f.app,
+            "DELETE",
+            Some(&f.user),
+            route,
+            Some(canonical_selection)
+        )
+        .await?
+        .0,
+        StatusCode::OK
+    );
+    let variant_count = value(&mut f.db, "SELECT to_json(count(*))::text FROM message_reactions WHERE message_id=$1 AND user_id=$2 AND emoji=$3",
+        &[id, &f.user, &variant_code]).await?;
+    assert_eq!(variant_count, 0);
+    let mut unavailable = selection;
+    unavailable["emoji_id"] = json!("f".repeat(64));
+    assert_eq!(
+        request(&f.app, "POST", Some(&f.user), route, Some(unavailable))
+            .await?
+            .0,
+        StatusCode::BAD_REQUEST
+    );
 
     assert!(
         overlay[0]["emoji"]
@@ -3045,30 +3432,6 @@ async fn channel_linked_posts_share_local_and_remote_reactions() -> anyhow::Resu
         .bind(f.other.as_str())
         .exec(&mut f.db)
         .await?;
-    toasty::sql::statement("UPDATE apub_actors SET blocked=true WHERE id=$1")
-        .bind(f.remote.as_str())
-        .exec(&mut f.db)
-        .await?;
-    assert_eq!(
-        request(
-            &f.app,
-            "GET",
-            Some(&f.user),
-            &format!("/api/channels/{channel}/federated-reactions"),
-            None
-        )
-        .await?
-        .1,
-        json!([])
-    );
-    toasty::sql::statement("UPDATE apub_actors SET blocked=false WHERE id=$1")
-        .bind(f.remote.as_str())
-        .exec(&mut f.db)
-        .await?;
-    assert_eq!(
-        receive_peer(&f, &peer_activity(&f, "Undo", custom)).await?,
-        StatusCode::ACCEPTED
-    );
     // Legacy Home writes during a rolling deployment mirror into the native table.
     let activity = uuid::Uuid::new_v4().to_string();
     toasty::sql::statement("INSERT INTO apub_reactions(post_id,actor_id,user_id,activity_id,activity_json,reaction) VALUES($1,$2,$3,$4,'{}','😊')").bind(id).bind(format!("local:{}",f.user)).bind(f.user.as_str()).bind(activity.as_str()).exec(&mut f.db).await?;

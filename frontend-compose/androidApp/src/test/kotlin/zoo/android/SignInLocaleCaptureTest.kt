@@ -22,6 +22,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import zoo.android.phone.phoneDictionaryLocale
+import zoo.android.ui.InputState
 import zoo.android.ui.LocalAndroidTranslation
 import zoo.android.ui.TopPage
 
@@ -50,8 +51,10 @@ class SignInLocaleCaptureTest {
         activity.setContent {
             CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> translator.t(key, *args) }) {
                 SignInRoute(
-                    dark = false, language = language, restoring = false, startupHome = null,
-                    selectedPage = TopPage.Home, selectPage = {}, channelId = null, openChannel = {}, closeChannel = {},
+                    dark = false, language = language, restoring = false, savedHomeDisplay = null,
+                    selectedPage = TopPage.Home, selectPage = {}, channelId = null, dispatch = {},
+                    draft = InputState(), startupSends = emptyList(), searchText = "",
+                    searchType = zoo.GlobalSearchType.entries.first(), cachedLinkPreviews = emptyMap(), restoreLinkPreview = {},
                     error = "", homeScroll = HomeScrollState(), startupAccount = null, restoredImages = null,
                     retry = null, restoreDiagnostics = "", connect = { _, _ -> },
                 )
