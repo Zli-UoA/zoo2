@@ -742,7 +742,7 @@ class RestoredSendReconnectTest {
         withState(engine) { _, state ->
             assertEquals("了解です", state.draftText("room"))
             state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
-            runCurrent()
+            awaitSent(sent)
             assertNotEquals("original", sent.single())
         }
         withState(engine, confirmed = null) { platform, state ->
@@ -788,7 +788,7 @@ class RestoredSendReconnectTest {
         withState(recordingEngine(sent), startupRecovered = mapOf("room" to null)) { platform, state ->
             platform.saveRecovered("了解です", "original")
             send(state, "了解です")
-            runCurrent()
+            awaitSent(sent)
             assertNotEquals("original", sent.single())
         }
     }
@@ -857,7 +857,7 @@ class RestoredSendReconnectTest {
             state.dispatch(AndroidUiAction.TextChanged(""), conversation, room, emptyList(), null, null) {}
             assertNull(platform.readRecoveredSend("room"))
             send(state, "了解です")
-            runCurrent()
+            awaitSent(sent)
             assertEquals(1, sent.size)
             assertNotEquals("original", sent.single())
         }
