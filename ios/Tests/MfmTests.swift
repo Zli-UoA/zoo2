@@ -666,6 +666,8 @@ struct MfmTests {
         #expect(codeTokens("\"name\": \"zoo\"\n'k': 'v'\nx: \"a:b\"", "yaml") == ["value:\"name\"", "string:\"zoo\"", "value:'k'", "string:'v'", "value:x", "string:\"a:b\""])
         #expect(codeTokens("'user''s name': zoo\nk: 'it''s'", "yaml") == ["value:'user''s name'", "value:k", "string:'it''s'"])
         #expect(codeTokens("[解説](docs/guide_(ja).md) [b](c)", "markdown") == ["string:[解説](docs/guide_(ja).md)", "string:[b](c)"])
+        #expect(codeTokens("const path = input.replace(/^\\/*/, '');\nconst count = 1;", "js") == ["keyword:const", "string:''", "keyword:const", "value:1"])
+        #expect(codeTokens("const path = input.replace(/^\\/*/, '');\nconst count = 1;", "ts").contains("value:1"))
         #expect(codeTokens("a /* c", "css").contains("comment:/* c"))
         #expect(codeTokens("<!-- c", "html") == ["comment:<!-- c"])
         #expect(codeTokens("a { color: red }", "css").contains("value:color"))
@@ -711,6 +713,11 @@ struct MfmTests {
             ("markdown [a]((", { _ = self.codeTokens(String(repeating: "[a]((", count: 20_000), "markdown") }),
             ("yaml ''", { _ = self.codeTokens(String(repeating: "'", count: 100_000), "yaml") }),
             ("block comment /*", { _ = self.codeTokens(String(repeating: "/*", count: 50_000), "swift") }),
+            ("block comment \"/* \"", {
+                let source = String(repeating: "/* ", count: 50_000)
+                let tokens = MfmCodeSyntax.tokens(in: source, language: "swift") ?? []
+                #expect(tokens.count == 1 && tokens[0].kind == .comment && tokens[0].range.length == (source as NSString).length)
+            }),
             ("block comment /* word", { _ = self.codeTokens("/* " + String(repeating: "a ", count: 50_000), "css") }),
             ("html <!--", { _ = self.codeTokens(String(repeating: "<!--", count: 25_000), "html") }),
             ("python \"\"\"", { _ = self.codeTokens(String(repeating: "\"\"\"a", count: 25_000), "python") }),

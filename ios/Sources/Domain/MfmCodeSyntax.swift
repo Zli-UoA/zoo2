@@ -100,7 +100,8 @@ enum MfmCodeSyntax {
 
     private typealias Rule = (pattern: String, kind: Kind)
 
-    private static let slashComments: [Rule] = [(#"//[^\n]*"#, .comment), (#"/\*[\s\S]*?(?:\*/|\z)"#, .comment)]
+    /// `\/*`（正規表現リテラルの `\/` に続く `*`）はコメントの開始にしない。
+    private static let slashComments: [Rule] = [(#"//[^\n]*"#, .comment), (#"(?<!\\)/\*[\s\S]*?(?:\*/|\z)"#, .comment)]
     private static let hashComment: [Rule] = [(#"#[^\n]*"#, .comment)]
     private static let doubleQuoted: Rule = (#""(?:\\.|[^"\\\n])*""#, .string)
     private static let singleQuoted: Rule = (#"'(?:\\.|[^'\\\n])*'"#, .string)
