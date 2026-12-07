@@ -1868,7 +1868,8 @@
     },
     "settings": {
       "editNameIcon": "编辑名称和头像",
-      "viewPublicPage": "查看公开页面"
+      "viewPublicPage": "查看公开页面",
+      "profile": "个人资料"
     }
   },
   "androidUpdate": {

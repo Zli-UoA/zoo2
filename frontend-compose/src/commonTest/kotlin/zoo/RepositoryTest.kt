@@ -428,6 +428,82 @@ class RepositoryTest {
         }
     }
 
+    /**
+     * 再接続の最初の応答が、期限切れの handle を返すキャッシュの応答（stale-retry。受け取られない）でも、切断前の行を
+     * 今の接続の行として出さない。`forceDisconnectAndRefresh()` が戻っただけでは確定せず、今の接続の応答を受け入れてから出す。
+     */
+    @Test
+    fun aStaleCachedResponseAfterReconnectDoesNotPublishMembershipsFromBeforeTheDisconnect() = runTest {
+        val catchUp = CompletableDeferred<Unit>()
+        val refetched = CompletableDeferred<Unit>()
+        var invalidated = false
+        var staleServed = false
+        fun headers(handle: String, offset: String, cursor: String = "1") = headersOf(
+            "electric-handle" to listOf(handle),
+            "electric-offset" to listOf(offset),
+            "electric-cursor" to listOf(cursor),
+            "electric-schema" to listOf("{}"),
+            "content-type" to listOf("application/json"),
+        )
+        val membership = """{"key":"m1","value":{"user_id":"alice","channel_id":"private"},"headers":{"operation":"%s"}}"""
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/stale-shapes/channel_users") awaitCancellation()
+                    val parameters = request.url.parameters
+                    val live = parameters["live"] == "true" || parameters["live_sse"] == "true"
+                    when {
+                        // 最初の Shape。live に進んだら取り直しを求め、"members" を期限切れにする。
+                        !invalidated && live -> {
+                            invalidated = true
+                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "members-2"))
+                        }
+                        !invalidated -> respond(
+                            """[${membership.format("insert")},{"headers":{"control":"up-to-date"}}]""", headers = headers("members", "1_0"))
+                        live -> {
+                            // 取り直した Shape が追いついて live に進んだ。
+                            refetched.complete(Unit)
+                            awaitCancellation()
+                        }
+                        parameters["offset"] == "-1" && !staleServed -> respond(
+                            """[${membership.format("insert")},{"headers":{"control":"up-to-date"}}]""", headers = headers("members-2", "1_0"))
+                        !staleServed -> {
+                            // 再接続の最初の応答: CDN などに残った、期限切れの handle の応答。
+                            staleServed = true
+                            respond("""[{"headers":{"control":"up-to-date"}}]""", headers = headers("members", "1_0"))
+                        }
+                        else -> {
+                            // 切断中に外された。今の接続の応答が届くまで待たせる。
+                            catchUp.await()
+                            respond("""[${membership.format("delete")},{"headers":{"control":"up-to-date"}}]""", headers = headers("members-2", "2_0", cursor = "2"))
+                        }
+                    }
+                }
+            }
+        }
+        val staleConfig = Config("https://zoo.test", "/api/stale-shapes", "alice", false)
+        val table = SyncedTable("channel_users", staleConfig, FakePlatform(), http, backgroundScope, streamOptions = options)
+        try {
+            refetched.await()
+            runCurrent()
+            assertEquals(listOf("private"), table.connectionRows.value?.map { it.text("channel_id") })
+
+            table.refresh(reconnect = true)
+            assertNull(table.connectionRows.value)
+            runCurrent()
+            assertTrue(staleServed)
+            // 受け取られなかった応答では、切断前の参加情報を出さない。
+            assertNull(table.connectionRows.value)
+
+            catchUp.complete(Unit)
+            assertEquals(emptyList(), table.connectionRows.first { it != null })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
     @Test
     fun mustRefetchHidesMembershipsFromTheOldShapeUntilTheRefetchCatchesUp() = runTest {
         val catchUp = CompletableDeferred<Unit>()

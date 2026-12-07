@@ -591,6 +591,18 @@ internal class AndroidPlatform(
     suspend fun saveToDownloads(bytes: ByteArray, name: String, type: String) {
         require(bytes.size <= 64 * 1024 * 1024)
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { shareFile(bytes, name, type); return }
+        writeToDownloads(name, type) { it.write(bytes) }
+    }
+
+    /** 端末にあるファイル（表示のために取得した PDF など）を「ダウンロード」に写す。中身はヒープに読まず、ストリームで写す。 */
+    suspend fun saveToDownloads(source: java.io.File, name: String, type: String) {
+        require(withContext(Dispatchers.IO) { source.length() } <= 64 * 1024 * 1024)
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { shareFile(source, name, type); return }
+        writeToDownloads(name, type) { output -> source.inputStream().use { it.copyTo(output) } }
+    }
+
+    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.Q)
+    private suspend fun writeToDownloads(name: String, type: String, write: (java.io.OutputStream) -> Unit) {
         val fileName = downloadFileName(name)
         withContext(Dispatchers.IO) {
             val resolver = activity.contentResolver
@@ -601,7 +613,7 @@ internal class AndroidPlatform(
             }
             val uri = checkNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
             try {
-                checkNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) }
+                checkNotNull(resolver.openOutputStream(uri)).use(write)
                 resolver.update(uri, android.content.ContentValues().apply {
                     put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
                 }, null, null)

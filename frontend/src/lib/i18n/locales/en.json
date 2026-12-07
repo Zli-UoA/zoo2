@@ -1868,7 +1868,8 @@
     },
     "settings": {
       "editNameIcon": "Edit name and icon",
-      "viewPublicPage": "View public page"
+      "viewPublicPage": "View public page",
+      "profile": "Profile"
     }
   },
   "androidUpdate": {

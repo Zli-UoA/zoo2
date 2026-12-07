@@ -46,4 +46,14 @@ class RestoredSendsTest {
         assertEquals(setOf("joined"), syncedJoinedChannels(rows, "me"))
         assertEquals(emptySet(), syncedJoinedChannels(emptyList(), "me"))
     }
+
+    @Test
+    fun membershipMustStillBeCurrentWhenTheResponseArrives() {
+        assertEquals(true, restoredSendMember("room:thread", true, setOf("room"), setOf("room")))
+        // 応答を受けた時点で参加情報が無効になっていた・外れていた。
+        assertEquals(false, restoredSendMember("room", true, setOf("room"), null))
+        assertEquals(false, restoredSendMember("room", true, setOf("room"), emptySet()))
+        // 画面の効果がまだ同期済みの参加情報を写していない。
+        assertEquals(false, restoredSendMember("room", false, setOf("room"), setOf("room")))
+    }
 }

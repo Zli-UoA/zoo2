@@ -1868,7 +1868,8 @@
     },
     "settings": {
       "editNameIcon": "이름·그림기호 편집",
-      "viewPublicPage": "공개 페지 보기"
+      "viewPublicPage": "공개 페지 보기",
+      "profile": "프로필"
     }
   },
   "androidUpdate": {

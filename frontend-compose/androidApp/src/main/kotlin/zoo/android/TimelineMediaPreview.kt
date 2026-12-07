@@ -275,11 +275,20 @@ private val previewVideoClient = OkHttpClient.Builder()
         override fun lookup(hostname: String): List<InetAddress> {
             val addresses = Dns.SYSTEM.lookup(hostname)
             if (addresses.isEmpty() || !addresses.all(::isPublicVideoAddress)) {
-                throw UnknownHostException("Video host must resolve to public addresses")
+                throw NonPublicPreviewDestination("Video host must resolve to public addresses")
             }
             return addresses
         }
     }).build()
+
+/**
+ * プレビューの取得を、接続先が公開の HTTPS でない（HTTP・IP アドレスの直接指定・内部のアドレスに解決される名前）ために断った。
+ * VPN の中のストレージなど、端末からは開ける接続先もあるので、呼び出し元は対応するアプリで開く経路に切り替えてよい。
+ */
+internal class NonPublicPreviewDestination(message: String) : UnknownHostException(message)
+
+internal fun Throwable.isNonPublicPreviewDestination(): Boolean =
+    generateSequence(this) { it.cause }.any { it is NonPublicPreviewDestination }
 
 private fun isPublicVideoAddress(address: InetAddress): Boolean {
     if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
@@ -306,9 +315,12 @@ internal suspend fun downloadPreviewFile(
         continuation.invokeOnCancellation { active.get()?.cancel() }
         fun start(target: HttpUrl, depth: Int) {
             if (!continuation.isActive) return
-            if (target.username.isNotEmpty() || target.password.isNotEmpty() || depth >= 6 ||
-                (publicOnly && (!target.isHttps || target.host.none { it in 'a'..'z' } || ':' in target.host))) {
+            if (target.username.isNotEmpty() || target.password.isNotEmpty() || depth >= 6) {
                 continuation.resumeWithException(IOException("Invalid preview destination"))
+                return
+            }
+            if (publicOnly && (!target.isHttps || target.host.none { it in 'a'..'z' } || ':' in target.host)) {
+                continuation.resumeWithException(NonPublicPreviewDestination("Preview destination must be a public HTTPS host"))
                 return
             }
             val call = (if (publicOnly) previewVideoClient else attachmentFileClient).newCall(Request.Builder().url(target).build())

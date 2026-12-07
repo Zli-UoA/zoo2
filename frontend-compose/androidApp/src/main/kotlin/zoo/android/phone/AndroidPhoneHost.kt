@@ -238,6 +238,8 @@ internal class AndroidPhoneHost(
                             if (row != null) {
                                 clearPushedInvite()
                                 app.navigate("/channels/${row.text("channel_id").encodeURLPathPart()}")
+                                // 応答の経路と同じく、通知から移ったことを画面に伝える（開いていた PDF などを閉じる）。
+                                notificationNavigations.value++
                             }
                         }
                         controller.invites(rows, app.config.userId, now,

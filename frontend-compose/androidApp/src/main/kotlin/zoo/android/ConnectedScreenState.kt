@@ -47,6 +47,10 @@ internal class ConnectedScreenState(
     startupInstanceColors: Map<String, Int> = emptyMap(),
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
     startupSends: List<StartupAction.Send> = emptyList(),
+    /** 今の接続で同期し終えた、自分が参加しているチャンネル（無効になっていれば null）。送信待ちの照合の応答を受けた時点で読む。 */
+    private val currentJoinedChannels: () -> Set<String>? = {
+        syncedJoinedChannels(app.repo.members.connectionRows.value, app.config.userId)
+    },
 ) {
     val home = HomeTimeline(app, app.scope, startupHome = startupHome, deferNewNotes = true)
     private var homeNeedsLiveRefresh = false
@@ -395,19 +399,24 @@ internal class ConnectedScreenState(
     /** 公開プロフィールの編集を開いたときに読む。編集中の欄は、読み込んだ値で始める。 */
     suspend fun loadPublicProfile() {
         publicProfileFailed = false
+        val screen = feedScreenRevision
         try {
             val profile = app.api.request("/api/activitypub/profile").jsonObject
-            // 編集欄はチャンネルの作成・編集と共用なので、プロフィールの編集を開いている間だけ書き込む。
-            if (overlay != "public-profile") return
+            // 編集欄はチャンネルの作成・編集と共用なので、読み込みを始めた編集画面を開いている間だけ書き込む。
+            if (!publicProfileEditorIsCurrent(screen)) return
             publicProfile = profile
-            channelName = profile.text("display_name")
-            channelDescription = profile.text("summary")
+            // 読み込みを待つ間に書き始めた欄は、読み込んだ値で上書きしない。
+            if (channelName.isEmpty()) channelName = profile.text("display_name")
+            if (channelDescription.isEmpty()) channelDescription = profile.text("summary")
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            publicProfileFailed = true
+            if (publicProfileEditorIsCurrent(screen)) publicProfileFailed = true
         }
     }
+
+    /** 公開プロフィールの編集画面を、[screen] の時点から開いたままか（閉じて開き直した画面には、前の応答を入れない）。 */
+    private fun publicProfileEditorIsCurrent(screen: Int) = overlay == "public-profile" && feedScreenRevision == screen
 
     /** Web の設定と同じ上限（表示名 100 文字、自己紹介 1000 文字）と、制御文字を含まないこと。 */
     fun publicProfileValid(): Boolean {
@@ -729,10 +738,22 @@ internal class ConnectedScreenState(
             documentPreview = DocumentSource.Signed(action.value, name)
             return
         }
+        fetchAttachment(action.value, name, action.item.attachmentTypes[action.value].orEmpty(), preview)
+    }
+
+    /**
+     * アプリ内のビューアーが接続先（VPN の中のストレージなど、公開の HTTPS でないもの）を断った PDF を、
+     * ほかの添付と同じ経路（署名付き URL から取得して、対応するアプリに渡す）で開く。
+     */
+    fun openPdfExternally(source: DocumentSource.Signed) {
+        if (documentPreview === source) documentPreview = null
+        fetchAttachment(source.attachmentId, source.name, "application/pdf", preview = true)
+    }
+
+    private fun fetchAttachment(id: String, name: String, declared: String, preview: Boolean) {
         app.scope.launch {
             try {
-                val bytes = app.api.getBytes(app.attachmentLinks.get(action.value))
-                val declared = action.item.attachmentTypes[action.value].orEmpty()
+                val bytes = app.api.getBytes(app.attachmentLinks.get(id))
                 if (preview) {
                     platform.previewFile(bytes, name, attachmentViewerType(name, declared))
                 } else {
@@ -1268,7 +1289,7 @@ internal class ConnectedScreenState(
 
     fun settings(env: Environment, fullScreenAllowed: Boolean?): List<SettingsGroup> = listOf(
         // 自分のプロフィール（iOS のプロフィールタブ）。名前とアイコンは認証基盤の設定で変える。
-        SettingsGroup("プロフィール", buildList {
+        SettingsGroup(app.t("android.settings.profile"), buildList {
             add(SettingsEntry.Destination("public-profile", app.t("activitypubSettings.editProfile")))
             if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
             add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
@@ -1608,13 +1629,14 @@ internal class ConnectedScreenState(
                 if (!saving && publicProfile != null && publicProfileValid()) request {
                     saving = true
                     publicProfileFailed = false
+                    val screen = feedScreenRevision
                     try {
                         val sentName = channelName
                         val sentSummary = channelDescription
                         val saved = app.api.request("/api/activitypub/profile", "PUT",
                             obj("display_name" to sentName, "summary" to sentSummary)).jsonObject
-                        // 応答を待つ間に別の編集画面へ移ったら、共用の編集欄には書き込まない。
-                        if (overlay != "public-profile") return@request
+                        // 応答を待つ間に別の画面へ移ったら（開き直した編集画面も含む）、共用の編集欄には書き込まない。
+                        if (!publicProfileEditorIsCurrent(screen)) return@request
                         publicProfile = saved
                         // 応答を待つ間に書き足した欄は、そのまま残す（保存済みとは出さない）。
                         val unchanged = channelName == sentName && channelDescription == sentSummary
@@ -1623,7 +1645,7 @@ internal class ConnectedScreenState(
                         publicProfileSaved = unchanged
                     } catch (failure: Exception) {
                         if (failure is CancellationException) throw failure
-                        publicProfileFailed = true
+                        if (publicProfileEditorIsCurrent(screen)) publicProfileFailed = true
                     } finally { saving = false }
                 }
             } else if (!saving) request {
@@ -1827,7 +1849,10 @@ internal class ConnectedScreenState(
                     if (statuses == null) { failed = true; return@forEach }
                     // 照合の間に参加情報が変わったら、この応答では決めない（下で元の ID を確かめ直す）。
                     if (version != membershipVersion) { reconfirmSends = true; return@forEach }
-                    ids.forEach { id -> settleRestoredSend(id, statuses[id]) }
+                    // 応答が届いた時点の参加情報も読み直す。再接続や権限の変更で無効になった（画面の効果がまだ写していない）
+                    // ときは、切断前の参加情報で「届いていない」と決めない。
+                    val joinedNow = currentJoinedChannels()
+                    ids.forEach { id -> settleRestoredSend(id, statuses[id], joinedNow) }
                 }
             } catch (cancelled: CancellationException) { throw cancelled }
             catch (_: Exception) { failed = true }
@@ -1849,9 +1874,10 @@ internal class ConnectedScreenState(
         }
     }
 
-    private fun settleRestoredSend(id: String, status: String?) {
+    private fun settleRestoredSend(id: String, status: String?, joinedNow: Set<String>?) {
         val (key, text, command) = unconfirmedSends[id] ?: return
-        when (restoredSendOutcome(status, member = membershipSynced && key.substringBefore(':') in joinedChannelIds, command)) {
+        val member = restoredSendMember(key, membershipSynced, joinedChannelIds, joinedNow)
+        when (restoredSendOutcome(status, member = member, command)) {
             RestoredSendOutcome.Delivered -> {
                 unconfirmedSends.remove(id)
                 outgoing.removeAll { it.entry.id == id }

@@ -1005,8 +1005,10 @@ internal fun ConnectedScreens(
         selected = currentThread ?: channelId, threadsFailed = state.joinedThreads.error,
         threadsLoading = state.joinedThreads.loading,
     ) else null
+    // 全画面の PDF が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
+    val documentCovering = state.documentPreview != null
     // 参加中のスレッド。チャンネル一覧を表示している間だけ、開いたときと 60 秒ごとに取り直す（iOS と同じ）。
-    val showingChannels = (screen is AndroidScreen.Channels || listBeside) && env.online && env.visible
+    val showingChannels = (screen is AndroidScreen.Channels || listBeside) && env.online && env.visible && !documentCovering
     LaunchedEffect(state, showingChannels) {
         while (showingChannels) {
             state.joinedThreads.refresh()
@@ -1018,7 +1020,7 @@ internal fun ConnectedScreens(
         is AndroidScreen.Conversation -> channelId?.let { it to null }
         is AndroidScreen.Thread -> channelId?.takeIf { canReplyInThread }?.let { id -> currentThread?.let { id to it } }
         else -> null
-    }?.takeIf { canPost && env.online && env.visible }
+    }?.takeIf { canPost && env.online && env.visible && !documentCovering }
     LaunchedEffect(state, typingScope) {
         val (id, parent) = typingScope ?: return@LaunchedEffect
         val key = id + (parent?.let { ":$it" } ?: "")
@@ -1309,7 +1311,8 @@ internal fun ConnectedScreens(
     state.documentPreview?.let { source ->
         key(source) {
             CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> session.t(key, *args) }) {
-                DocumentPreview(session, platform, source, env.dark, active = env.visible && !showFullCall) {
+                DocumentPreview(session, platform, source, env.dark, active = env.visible && !showFullCall,
+                    openExternally = state::openPdfExternally) {
                     state.documentPreview = null
                 }
             }

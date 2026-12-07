@@ -102,7 +102,7 @@ class RestoredSendReconnectTest {
                 respond("""{"data":{"items":{"command-1":{"status":"unavailable"},"message-1":{"status":"unavailable"}}}}""", headers = json)
             }
         })
-        withState(engine) { platform, state ->
+        withState(engine, joinedNow = { setOf("room") }) { platform, state ->
             platform.writePendingSend("command-1", obj("key" to "room", "text" to "/deploy production", "created_at" to "2026-11-30T00:00:00Z", "command" to true))
             platform.writePendingSend("message-1", obj("key" to "room", "text" to "/unknown ordinary text", "created_at" to "2026-11-30T00:00:01Z"))
 
@@ -118,6 +118,43 @@ class RestoredSendReconnectTest {
             assertEquals(EntryDelivery.Failed, message.delivery)
             assertNotNull(message.recoverDraft)
             assertEquals(setOf("message-1"), platform.readPendingSends().keys)
+        }
+    }
+
+    /**
+     * 画面の効果が参加情報を写したあと、照合の応答が届く前に参加情報が無効になった（再接続・権限の変更）ときは、
+     * 写した参加情報で `unavailable` を「届いていない」と決めない。今の接続で追いついてから確かめ直す。
+     */
+    @Test fun membershipInvalidatedBeforeTheResponseLeavesTheSendUndetermined() = runTest {
+        var resolves = 0
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath != "/api/messages/forwards/resolve") return@addHandler respond("[]", headers = json)
+                resolves++
+                respond("""{"data":{"items":{"message-1":{"status":"unavailable"}}}}""", headers = json)
+            }
+        })
+        var joined: Set<String>? = null
+        withState(engine, joinedNow = { joined }) { platform, state ->
+            platform.writePendingSend("message-1", obj("key" to "room", "text" to "前回の本文", "created_at" to "2026-11-30T00:00:00Z"))
+
+            state.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+            assertEquals(1, resolves)
+            val waiting = state.withOutgoing("room", emptyList()).single()
+            assertEquals(EntryDelivery.Sending, waiting.delivery)
+            assertNull(waiting.recoverDraft)
+
+            // 今の接続で参加情報が追いついたら、確かめ直して「下書きに戻す」を出す。
+            joined = setOf("room")
+            state.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+            assertEquals(2, resolves)
+            val failed = state.withOutgoing("room", emptyList()).single()
+            assertEquals(EntryDelivery.Failed, failed.delivery)
+            assertNotNull(failed.recoverDraft)
         }
     }
 
@@ -330,6 +367,7 @@ class RestoredSendReconnectTest {
     private suspend fun TestScope.withState(
         engine: MockEngine,
         headers: suspend () -> Map<String, String> = { emptyMap() },
+        joinedNow: () -> Set<String>? = { null },
         block: suspend (AndroidPlatform, ConnectedScreenState) -> Unit,
     ) {
         val scope = backgroundScope
@@ -343,7 +381,7 @@ class RestoredSendReconnectTest {
         }
         val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
-        val state = ConnectedScreenState(session, platform, phone.controller)
+        val state = ConnectedScreenState(session, platform, phone.controller, currentJoinedChannels = joinedNow)
         try { block(platform, state) }
         finally {
             state.close()

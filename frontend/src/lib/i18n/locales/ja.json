@@ -1868,7 +1868,8 @@
     },
     "settings": {
       "editNameIcon": "名前・アイコンを編集",
-      "viewPublicPage": "公開ページを見る"
+      "viewPublicPage": "公開ページを見る",
+      "profile": "プロフィール"
     }
   },
   "androidUpdate": {
