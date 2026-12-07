@@ -20,8 +20,8 @@ internal data class CachedChannelList(
     val users: Map<String, Row>,
     val memberships: List<Row>,
 ) {
-    fun sections(userId: String, locale: String): List<ChannelSection> =
-        channelSections(channels, users, memberships, userId, locale)
+    fun sections(userId: String, locale: String, translate: (String) -> String): List<ChannelSection> =
+        channelSections(channels, users, memberships, userId, locale, translate = translate)
 }
 
 /** Reads the account's normal Shape snapshots without opening subscriptions. */
@@ -73,13 +73,14 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         val date: (String) -> String = { androidFormatTimestamp(it, "yyyy/MM/dd", locale) }
         val mapper = TimelineEntryMapper(
             account.server, account.userId, { androidFormatTimestamp(it, "HH:mm", locale) }, date,
+            mediaName = { kind -> translatedTimelineMediaName(kind, translate) },
         )
         val entries = rows.map { row ->
             val decoded = decrypted[row]
             val data = if (decoded == null) row else JsonObject(row + ("content" to JsonPrimitive(decoded.body.orEmpty())))
             val item = mapper.entry(data, users,
                 attachments = if (decoded == null) displayAttachments(row) else emptyList(),
-                reactions = displayReactions(row), allowPreview = !encrypted)
+                reactions = displayReactions(row), writable = !channel.present("archive_at"), allowPreview = !encrypted)
             val display = encryptedEntry(item, row, decoded, encrypted, translate)
             display.copy(
                 richContent = if (display.notice == null) display.richContent else EntryRichContent(),
@@ -90,6 +91,7 @@ internal class AndroidChannelCache(private val context: Context, private val acc
         return AndroidScreen.Conversation(
             id, title, channel.text("description"), withConversationDividers(withBoundary, null, date, date, ""),
             InputState(),
+            canCall = !channel.present("archive_at") && !encrypted,
         )
     }
 }

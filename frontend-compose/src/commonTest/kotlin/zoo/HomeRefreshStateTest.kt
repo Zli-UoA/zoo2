@@ -321,6 +321,59 @@ class HomeRefreshStateTest {
     }
 
     @Test
+    fun scrollingToNewNotesConnectsMissingPagesBeforeReplacingTheVisibleWindow() = runTest {
+        fun rows(start: Int, end: Int) = (start downTo end).map { obj("id" to it.toString()) }
+        val visible = rows(100, 51)
+        val head = rows(200, 154)
+        val deleted = listOf("gone3", "gone2", "gone1").map { obj("id" to it) }
+        val missing = rows(153, 101)
+        val cursors = mutableListOf<String>()
+        var failFirstPage = true
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    val cursor = request.url.parameters["before"].orEmpty()
+                    cursors += cursor
+                    if (cursor == "gone1" && failFirstPage) {
+                        failFirstPage = false
+                        return@addHandler respond("", HttpStatusCode.ServiceUnavailable)
+                    }
+                    val page = when (cursor) {
+                        "gone1", "gone2", "gone3" -> emptyList()
+                        "154" -> rows(153, 104)
+                        "104" -> rows(103, 54)
+                        else -> head + deleted
+                    }
+                    respond(JsonArray(page).toString())
+                }
+            }
+        }
+        val app = Session(Repository(Config("https://zoo.test", "/shapes", "alice", false),
+            TestPlatform(), http, backgroundScope, synchronize = false), backgroundScope, Environment())
+        val feed = HomeTimeline(app, backgroundScope, startupHome = SavedHome("home", visible), deferNewNotes = true)
+        try {
+            feed.refresh(retain = true)
+            feed.awaitUpdate()
+            feed.scrollToNewNotes()
+            runCurrent()
+            assertTrue(feed.newNotesError)
+            assertEquals(visible, feed.posts)
+            feed.scrollToNewNotes()
+            runCurrent()
+            assertTrue(feed.newNotesError)
+            assertEquals(visible, feed.posts)
+            assertEquals(listOf("", "gone1", "gone1", "gone2", "gone3"), cursors)
+            feed.scrollToNewNotes()
+            runCurrent()
+            assertFalse(feed.newNotesError)
+            assertEquals(head + missing + visible, feed.posts)
+            assertEquals(0, feed.newNoteCount)
+            assertEquals(listOf("", "gone1", "gone1", "gone2", "gone3", "154", "104"), cursors)
+        } finally { feed.close(); app.close(); http.close() }
+    }
+
+    @Test
     fun earlierPagesDoNotJoinADisjointNewHead() = runTest {
         fun rows(start: Int, end: Int) = (start downTo end).map { obj("id" to it.toString()) }
         val cached = rows(100, 51)

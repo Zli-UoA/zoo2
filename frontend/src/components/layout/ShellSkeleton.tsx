@@ -1,20 +1,44 @@
+import { cn } from "cn";
+import type { ReactNode } from "react";
+
 import { Skeleton } from "../ui/skeleton";
 import { PaneHeader } from "./PaneHeader";
 
 const SIDEBAR_ROWS = [0, 1, 2, 3, 4, 5];
 
 /** シェルのデータ購読が始まるまでのプレースホルダ。3ペインの形だけをなぞる。 */
-export function ShellSkeleton() {
+export function ShellSkeleton({
+  rail = <div className="w-14 shrink-0 border-r bg-sidebar md:w-16" />,
+  sidebarClassName = "hidden md:flex",
+  mainClassName = "flex",
+  startup = false,
+}: {
+  rail?: ReactNode;
+  sidebarClassName?: string;
+  mainClassName?: string;
+  startup?: boolean;
+}) {
   return (
-    <div data-app-shell className="flex h-dvh w-full overflow-hidden bg-background">
-      <div className="w-14 shrink-0 border-r bg-sidebar md:w-16" />
-      <div className="hidden w-72 shrink-0 flex-col gap-2 border-r p-3 md:flex">
+    <div
+      data-app-shell
+      data-startup-shell={startup ? "" : undefined}
+      className="flex h-dvh w-full overflow-hidden bg-background text-foreground"
+    >
+      {rail}
+      <div
+        aria-hidden="true"
+        className={cn(
+          "w-72 max-w-full shrink-0 flex-col gap-2 border-r p-3",
+          sidebarClassName,
+          startup && "max-md:min-w-0 max-md:flex-1",
+        )}
+      >
         <Skeleton className="h-6 w-24" />
         {SIDEBAR_ROWS.map((row) => (
           <Skeleton key={row} className="h-9 w-full rounded-lg" />
         ))}
       </div>
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div aria-hidden="true" className={cn("min-w-0 flex-1 flex-col", mainClassName)}>
         <PaneHeader>
           <Skeleton className="size-8 rounded-lg" />
           <div className="flex flex-1 flex-col gap-1.5">

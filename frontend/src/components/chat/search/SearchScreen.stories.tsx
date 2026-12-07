@@ -257,6 +257,27 @@ export const All: Story = {
   }),
 };
 
+export const DmAuthorWithoutUserRow: Story = {
+  parameters: {
+    collections: {
+      ...storyCollections,
+      users: storyCollections.users.filter((user) => user.id !== "user-bob"),
+    },
+    msw: {
+      handlers: [
+        userAvatarHandler,
+        searchHandler(() =>
+          json({ items: [messageItems[2]!], next_cursor: null, searched_until: null }),
+        ),
+      ],
+    },
+  },
+  play: playForImplementation(async () => {
+    const region = await results();
+    await expect(region.getByRole("listitem", { name: /^Bob — Bob:/ })).toBeVisible();
+  }),
+};
+
 /** 本文の抜粋とファイル名の中で、検索語に当たった部分だけを強調する。 */
 export const Highlight: Story = {
   play: playForImplementation(async () => {

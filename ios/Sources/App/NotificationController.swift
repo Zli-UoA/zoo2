@@ -20,6 +20,9 @@ final class NotificationController {
     private let previewKeys: any NotificationPreviewKeyStorage
     private(set) var previewKeyError: String?
     private let transport: HTTPTransport
+    @ObservationIgnored private var pendingBadgeCount: Int?
+    @ObservationIgnored private var badgeUpdate: Task<Void, Never>?
+    private let writeBadge: @MainActor (Int) async throws -> Void
     private var api: APIClient?
     private var userID: String?
     private var account: String?
@@ -38,12 +41,32 @@ final class NotificationController {
     private var generation = UUID()
     private let environment = Bundle.main.object(forInfoDictionaryKey: "APNSEnvironment") as? String == "production" ? "production" : "sandbox"
     init(transport: HTTPTransport, receiptStore: any PushReceiptStore, previewKeys: any NotificationPreviewKeyStorage,
-         voipStore: any PushReceiptStore = KeychainPushReceiptStore(service: "works.zli.zoo.voip")) {
+         voipStore: any PushReceiptStore = KeychainPushReceiptStore(service: "works.zli.zoo.voip"),
+         writeBadge: @escaping @MainActor (Int) async throws -> Void = {
+             try await UNUserNotificationCenter.current().setBadgeCount($0)
+         }) {
         self.transport = transport
+        self.writeBadge = writeBadge
         self.receiptStore = receiptStore
         self.previewKeys = previewKeys
         registration = PushRegistration(store: receiptStore)
         voipRegistration = PushRegistration(store: voipStore, kind: .voip)
+    }
+
+    @discardableResult
+    func setIconBadge(_ count: Int) -> Task<Void, Never> {
+        pendingBadgeCount = count
+        if let badgeUpdate { return badgeUpdate }
+        let task = Task {
+            // 既読やログアウトが続いても、最後に指定された件数を端末へ反映する。
+            while let next = pendingBadgeCount {
+                pendingBadgeCount = nil
+                try? await writeBadge(next)
+            }
+            badgeUpdate = nil
+        }
+        badgeUpdate = task
+        return task
     }
 
     func connect(api: APIClient, userID: String) {
@@ -51,8 +74,10 @@ final class NotificationController {
         generation = UUID()
         registeredReceipt = nil
         testFeedback = nil
+        let nextAccount = PushReceipt.digest(api.settings.storageKey + "|" + userID)
+        if let account, account != nextAccount { setIconBadge(0) }
         self.api = api; self.userID = userID
-        account = PushReceipt.digest(api.settings.storageKey + "|" + userID)
+        account = nextAccount
         testAttempt = UserDefaults.standard.data(forKey: testPreferenceKey).flatMap { try? JSONDecoder().decode(TestAttempt.self, from: $0) }
         enabled = UserDefaults.standard.bool(forKey: preferenceKey)
         validateStoredPreviewKey()
@@ -215,6 +240,7 @@ final class NotificationController {
         let revocation = revokeRegistration()
         // 配信済み本文は購読の解除後にも残るため、端末登録の有無を問わず削除する。
         removeDelivered()
+        setIconBadge(0)
         return revocation
     }
 

@@ -58,8 +58,8 @@ final class PreviewChatClient: ChatClient {
     var previewProfile = PublicProfile(display_name: "", default_display_name: "あなた", summary: "")
     private let colleague = Person(id: "44444444-4444-4444-8444-444444444444", user_name: "sakura", display_name: "さくら", avatar_url: "https://ui.test.invalid/stamp.png")
     private let otherColleague = Person(id: "99999999-9999-4999-8999-999999999999", user_name: "aoi", display_name: "あおい")
-    private let discoverableID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-    private var joinedPublic = false
+    private static let discoverableID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    private var unjoinedPublicIDs: Set<String> = [PreviewChatClient.discoverableID]
     private var readPositions: [String: String] = [:]
     private var failedReadOnce = false
     private var failedReadSaveOnce = false
@@ -68,6 +68,9 @@ final class PreviewChatClient: ChatClient {
     private var failNextPin = ProcessInfo.processInfo.arguments.contains("--uitesting-pin-failure")
     private var pins = ChannelPins(pins: ProcessInfo.processInfo.arguments.contains("--uitesting-chat-details") ? [ChannelPin(channel_id: channelID, position: 0)] : [], version: 0)
     private var memberships: [ChannelMembership] = []
+    private var memberOverrides: [String: [ChannelMembership]] = [:]
+    private var threadMemberships: [String: String] = [:]
+    private var reopenedThreads: Set<String> = []
     private var callInvitations: [CallInvitation] = []
     private var callInvitationsChanged: AsyncStream<[CallInvitation]>.Continuation?
     private var pinsChanged: AsyncStream<Void>.Continuation?
@@ -94,7 +97,7 @@ final class PreviewChatClient: ChatClient {
                 inviter_id: colleague.id, invitee_id: currentUser.id, status: "pending",
                 expires_at: Date.now.addingTimeInterval(30).ISO8601Format())]
         }
-        allChannels.append(Channel(id: discoverableID, channel_name: "雑談", is_private: false, is_dm: false))
+        allChannels.append(Channel(id: Self.discoverableID, channel_name: "雑談", is_private: false, is_dm: false))
         if failNextPin {
             allChannels += (1...30).map { Channel(id: UUID().uuidString.lowercased(), channel_name: "開発\($0)", is_private: false, is_dm: false) }
         }
@@ -111,6 +114,24 @@ final class PreviewChatClient: ChatClient {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-mfm") {
             allMessages[0].content = "# MFMの表示\n**太字** <i>斜体</i> ~~取り消し~~ :smile: @you\n$[fg.color=ff0000 赤い文字] $[ruby 漢字 かんじ]\n$[spin.speed=2s 回転] $[jelly ぷるぷる]\n\\(x^2 + y^2 = 1\\)\n> 引用文\n[安全なリンク](https://example.com)"
             allMessages[1].content = "後ろの投稿も読めます。"
+        }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-forwards") {
+            let sourceID = "77777777-7777-4777-8777-777777777779"
+            allMessages[0].content = ""
+            allMessages[0].forwarded_message_ids = [sourceID]
+            allMessages.append(Message(id: sourceID, user_id: colleague.id, channel_id: "55555555-5555-4555-8555-555555555555",
+                                       content: "転送元の本文です。", created_at: "2026-11-17T09:00:00Z"))
+        }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-multiple-forwards") {
+            let sources = (1...6).map { index in
+                Message(id: "77777777-7777-4777-8777-77777777777\(index)", user_id: colleague.id,
+                        channel_id: "55555555-5555-4555-8555-555555555555",
+                        content: Array(repeating: "転送元\(index)の本文です。", count: 4).joined(separator: "\n"),
+                        created_at: "2026-11-17T09:00:00Z")
+            }
+            allMessages[0].content = ""
+            allMessages[0].forwarded_message_ids = sources.map(\.id)
+            allMessages.append(contentsOf: sources)
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-mfm-interactions") {
             let target = serverURL + "/channels/55555555-5555-4555-8555-555555555555"
@@ -179,7 +200,9 @@ final class PreviewChatClient: ChatClient {
             let wide = ProcessInfo.processInfo.arguments.contains("--uitesting-wide-image")
             allMessages[0].display_data?.attachments = [MessageAttachment(id: wide ? "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa06" : "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa04",
                 file_name: wide ? "横長画像.png" : "縦長画像.png", content_type: "image/png",
-                is_sensitive: ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-image"))]
+                width: wide ? 1600 : 240, height: wide ? 400 : 1600,
+                is_sensitive: ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-image"),
+                blurhash: Self.previewBlurHash)]
             if ProcessInfo.processInfo.arguments.contains("--uitesting-sensitive-image") { allMessages[0].content = "" }
         }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-multiple-images") {
@@ -187,8 +210,8 @@ final class PreviewChatClient: ChatClient {
             allMessages[0].display_data?.attachments = [
                 MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01", file_name: "さくら.png", content_type: "image/png"),
                 MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa03", file_name: "確認資料.pdf", content_type: "application/pdf"),
-                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa04", file_name: "縦長画像.png", content_type: "image/png"),
-                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa06", file_name: "横長画像.png", content_type: "image/png"),
+                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa04", file_name: "縦長画像.png", content_type: "image/png", width: 240, height: 1600),
+                MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa06", file_name: "横長画像.png", content_type: "image/png", width: 1600, height: 400),
                 MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa05", file_name: "センシティブ画像.png", content_type: "image/png", is_sensitive: true)
             ]
             if ProcessInfo.processInfo.arguments.contains("--uitesting-short-image-gallery") {
@@ -250,6 +273,15 @@ final class PreviewChatClient: ChatClient {
                 allMessages[index].content += String(repeating: "\n@you @sakura 高さの異なるメッセージのスクロール確認", count: lines)
             }
         }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-channel-preview") {
+            let rootID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1"
+            allMessages.append(Message(id: rootID, user_id: colleague.id, channel_id: Self.discoverableID,
+                                       content: "今週末の予定を教えてください。", created_at: "2026-11-18T10:00:00Z",
+                                       display_data: MessageDisplayData(reply_count: 1)))
+            allMessages.append(Message(id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2", user_id: otherColleague.id,
+                                       channel_id: Self.discoverableID, content: "動物園に行きます。", created_at: "2026-11-18T10:01:00Z",
+                                       parent_id: rootID))
+        }
     }
 
     func observeAttachments(channelID: String, receive: @MainActor ([MessageAttachment]?) -> Void) async throws {
@@ -275,7 +307,7 @@ final class PreviewChatClient: ChatClient {
     func activeCalls() async throws -> [ActiveCallSummary] {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-unjoined-active-call") {
             return [ActiveCallSummary(channel_id: Self.channelID, participant_count: 2),
-                    ActiveCallSummary(channel_id: discoverableID, participant_count: 3)]
+                    ActiveCallSummary(channel_id: Self.discoverableID, participant_count: 3)]
         }
         return ProcessInfo.processInfo.arguments.contains("--uitesting-active-calls")
             ? [ActiveCallSummary(channel_id: Self.channelID, participant_count: 2)] : []
@@ -357,7 +389,11 @@ final class PreviewChatClient: ChatClient {
         return pins
     }
     func members(channelID: String) async throws -> [ChannelMembership] {
-        try await people().map { ChannelMembership(channel_id: channelID, user_id: $0.id) }
+        if let members = memberOverrides[channelID] { return members }
+        let people = ProcessInfo.processInfo.arguments.contains("--uitesting-member-management")
+            ? [currentUser, colleague] : try await people()
+        return people.filter { !unjoinedPublicIDs.contains(channelID) || $0.id != currentUser.id }
+            .map { ChannelMembership(channel_id: channelID, user_id: $0.id) }
     }
     func channelNotificationSettings(id: String) async throws -> ChannelNotificationSettings {
         ChannelNotificationSettings(level: notificationLevels[id] ?? .mentions)
@@ -394,7 +430,14 @@ final class PreviewChatClient: ChatClient {
         ChannelReadState(channel_id: channelID, has_unread: channelID == Self.channelID && readPositions[channelID] == nil,
                          last_read_at: readPositions[channelID])
     }
+    /// UI テスト用の BlurHash。実際の画像とは無関係で、枠の表示確認にだけ使う。
+    static let previewBlurHash = "LEHV6nWB2yk8pyo0adR*.7kCMdnj"
+
     func attachmentData(from url: URL) async throws -> Data {
+        // 読み込み中の枠を確認するため、画像だけ完了させない（キャンセルで終了する）。
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-slow-image"), url.pathExtension == "png" {
+            try await Task.sleep(for: .seconds(3600))
+        }
         if url.host == "ui.test.invalid", url.path.hasPrefix("/encrypted/") {
             guard let data = encryptedUploads[url.lastPathComponent] else { throw ZooError.invalidResponse }
             return data
@@ -457,7 +500,8 @@ final class PreviewChatClient: ChatClient {
         let rows = allMessages.compactMap { message -> ChannelThreadSummary? in
             guard message.parent_id == nil, message.deleted_at == nil, let children = replies[message.id],
                   allChannels.contains(where: { $0.id == message.channel_id && !$0.is_dm }),
-                  message.user_id == currentUser.id || children.contains(where: { $0.user_id == currentUser.id }) else { return nil }
+                  threadMemberships[message.id] != "left",
+                  threadMemberships[message.id] == "joined" || message.user_id == currentUser.id || children.contains(where: { $0.user_id == currentUser.id }) else { return nil }
             return ChannelThreadSummary(id: message.id, channel_id: message.channel_id, content: message.content,
                                         thread_archive_at: nil, reply_count: children.count)
         }
@@ -479,7 +523,7 @@ final class PreviewChatClient: ChatClient {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-directory-read-error") {
             throw ZooError.rejected(503, "参加状態を取得できませんでした。")
         }
-        return allChannels.filter { $0.id != discoverableID || joinedPublic }
+        return allChannels.filter { !unjoinedPublicIDs.contains($0.id) && $0.archive_at == nil }
             .map { previewReadState($0.id) }
     }
     func emojis() async throws -> [WorkspaceEmoji] {
@@ -515,6 +559,20 @@ final class PreviewChatClient: ChatClient {
     }
 
     private var historyLimits: [String: Int] = [:]
+
+    func resolveForwards(_ ids: [String]) async throws -> [String: ForwardResolution] {
+        var items: [String: ForwardResolution] = [:]
+        for id in ids {
+            guard let message = allMessages.first(where: { $0.id == id }),
+                  let channel = allChannels.first(where: { $0.id == message.channel_id && $0.deleted_at == nil }),
+                  channel.encrypted != true else { items[id] = .unavailable; continue }
+            items[id] = message.deleted_at == nil
+                ? .message(ForwardSource(message: message, channelLabel: MessageLinks.channelLabel(channel),
+                                         hasForwards: message.forwarded_message_ids?.isEmpty == false))
+                : .deleted
+        }
+        return items
+    }
 
     func observeLinkedMessages(channelID: String, demand: LinkedMessageDemand, receive: @escaping @MainActor (String, Message?) -> Void) async throws {
         if ProcessInfo.processInfo.arguments.contains("--uitesting-delayed-link-previews") {
@@ -575,6 +633,9 @@ final class PreviewChatClient: ChatClient {
     private var encryptedUploads: [String: Data] = [:]
 
     func prepareAttachmentDraft(in workspace: WorkspaceStore) async {
+        let readiness = Observations { workspace.hasLoaded || !workspace.active }
+        for await ready in readiness where ready { break }
+        guard workspace.active, !Task.isCancelled else { return }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         do {
@@ -664,8 +725,61 @@ final class PreviewChatClient: ChatClient {
     }
     func dmMemberships() async throws -> [ChannelMembership] { memberships }
 
+    func unarchiveChannel(id: String) async throws -> Channel {
+        guard let index = allChannels.firstIndex(where: { $0.id == id }), allChannels[index].canAdminister(by: currentUser) else {
+            throw ZooError.rejected(403, "チャンネルを変更できません。")
+        }
+        allChannels[index].archive_at = nil
+        allChannels[index].updated_at = Date().ISO8601Format()
+        return allChannels[index]
+    }
+
+    func leaveChannel(id: String) async throws {
+        if let channel = allChannels.first(where: { $0.id == id }), !channel.is_private && !channel.is_dm {
+            unjoinedPublicIDs.insert(id)
+        } else {
+            allChannels.removeAll { $0.id == id }
+        }
+        memberOverrides[id]?.removeAll { $0.user_id == currentUser.id }
+        memberships.removeAll { $0.channel_id == id && $0.user_id == currentUser.id }
+    }
+
+    func addChannelMember(id: String, userID: String) async throws {
+        var values = try await members(channelID: id)
+        if !values.contains(where: { $0.user_id == userID }) { values.append(ChannelMembership(channel_id: id, user_id: userID)) }
+        memberOverrides[id] = values
+    }
+
+    func removeChannelMember(id: String, userID: String) async throws {
+        memberOverrides[id] = try await members(channelID: id).filter { $0.user_id != userID }
+    }
+
+    func threadDetails(id: String) async throws -> ThreadDetails {
+        guard let root = allMessages.first(where: { $0.id == id }),
+              let channel = allChannels.first(where: { $0.id == root.channel_id }) else { throw ZooError.rejected(404, "スレッドがありません。") }
+        let membership = threadMemberships[id] ?? (ProcessInfo.processInfo.arguments.contains("--uitesting-thread-management") ? "none" : "joined")
+        let participants = membership == "joined" ? [colleague, currentUser] : [colleague]
+        return ThreadDetails(id: id, channel_id: root.channel_id, membership: membership, can_participate: channel.canCall,
+            thread_archive_at: ProcessInfo.processInfo.arguments.contains("--uitesting-archived-thread") && !reopenedThreads.contains(id) ? "2026-11-20T00:00:00Z" : nil,
+            root_deleted: root.deleted_at != nil, participant_count: participants.count,
+            participants: participants.map { ThreadParticipant(id: $0.id, user_name: $0.user_name, display_name: $0.display_name, avatar_url: $0.avatar_url) })
+    }
+
+    func changeThread(id: String, action: ThreadAction) async throws -> ThreadDetails {
+        switch action {
+        case .join: threadMemberships[id] = "joined"
+        case .leave: threadMemberships[id] = "left"
+        case .unarchive: reopenedThreads.insert(id)
+        }
+        return try await threadDetails(id: id)
+    }
+
     func joinChannel(id: String) async throws {
-        if id == discoverableID { joinedPublic = true }
+        unjoinedPublicIDs.remove(id)
+        if var members = memberOverrides[id], !members.contains(where: { $0.user_id == currentUser.id }) {
+            members.append(ChannelMembership(channel_id: id, user_id: currentUser.id))
+            memberOverrides[id] = members
+        }
     }
 
     func directMessage(userIDs: [String], encrypted: Bool) async throws -> Channel {
@@ -685,14 +799,16 @@ final class PreviewChatClient: ChatClient {
     private static let followNoticeID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2"
 
     func channelNoticeSnapshot() async throws -> [ChannelNotice] {
-        let display = ChannelNotice.Display(channel: .init(channel_name: "一般"),
-                                            actor: .init(display_name: colleague.name, user_name: colleague.user_name, avatar_url: nil),
-                                            message: allMessages.first(where: { $0.id == Self.messageID }).map { .init(content: $0.content) },
-                                            reactions: [])
         let kind = ProcessInfo.processInfo.arguments.contains("--uitesting-channel-message-notice") ? "channel_message" :
             ProcessInfo.processInfo.arguments.contains("--uitesting-reply-notice") ? "reply" : "mention"
+        let message = (kind == "reply" ? allMessages.last { $0.parent_id == Self.messageID } : nil)
+            ?? allMessages.first { $0.id == Self.messageID }
+        let display = ChannelNotice.Display(channel: .init(channel_name: "一般"),
+                                            actor: .init(display_name: colleague.name, user_name: colleague.user_name, avatar_url: nil),
+                                            message: message.map { .init(content: $0.content) },
+                                            reactions: [])
         return [ChannelNotice(id: Self.channelNoticeID, user_id: currentUser.id, actor_id: colleague.id,
-                              channel_id: Self.channelID, message_id: Self.messageID, notification_type: kind,
+                              channel_id: Self.channelID, message_id: message?.id ?? Self.messageID, notification_type: kind,
                               created_at: "2026-11-18T09:00:00Z", is_read: readNotices.contains(Self.channelNoticeID), display: display)]
     }
 

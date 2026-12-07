@@ -9,13 +9,15 @@ private struct ThreadScrollLayout: Equatable {
     let bottomInset: CGFloat
 }
 
-@MainActor
+@Observable @MainActor
 private final class MessageViewport {
-    var bounds = CGRect.zero
-    var frames: [String: CGRect] = [:]
-    var visibleIDs: Set<String> = []
-    var pendingRevision: Int?
-    var pendingAnchor: (id: String, point: UnitPoint)?
+    @ObservationIgnored var bounds = CGRect.zero
+    @ObservationIgnored var frames: [String: CGRect] = [:]
+    @ObservationIgnored var visibleIDs: Set<String> = []
+    var readableIDs: Set<String> = []
+    var viewedForwards: [String: Set<String>] = [:]
+    @ObservationIgnored var pendingRevision: Int?
+    @ObservationIgnored var pendingAnchor: (id: String, point: UnitPoint)?
 
     func anchor(in ids: [String], excluding parentID: String?) -> (id: String, point: UnitPoint)? {
         for id in ids where id != parentID && visibleIDs.contains(id) {
@@ -26,6 +28,12 @@ private final class MessageViewport {
         }
         return nil
     }
+}
+
+func isMessageContentVisible(size: CGSize, viewport: CGRect?) -> Bool {
+    guard let viewport, size.width > 0, size.height > 1, viewport.height > 1 else { return false }
+    let visible = CGRect(origin: .zero, size: size).intersection(viewport)
+    return !visible.isEmpty && visible.height >= min(size.height, viewport.height) - 1
 }
 
 private enum MessageTimelineItem: Identifiable {
@@ -48,6 +56,7 @@ struct MessageList: View {
     let workspace: WorkspaceStore
     let parentID: String?
     let isVisible: Bool
+    let noticesCovered: Bool
     let focusComposerOnAppear: Bool
     @Binding var composerFocused: Bool
     let openThread: (String) -> Void
@@ -68,6 +77,7 @@ struct MessageList: View {
     @State private var preservesFocusedPosition = false
     @State private var userScrolling = false
     @State private var viewport = MessageViewport()
+    @State private var noticeReader = ViewedNoticeReader()
     @State private var targetHighlight: MessageTargetHighlight?
     @State private var hasAppeared = false
 
@@ -83,7 +93,7 @@ struct MessageList: View {
     }
 
     private var scrollTarget: String? { isVisible ? store.focusedMessageID : nil }
-    private var canHighlightTarget: Bool { hasAppeared && isVisible && scenePhase == .active && store.active && !store.blocked }
+    private var isActiveViewport: Bool { hasAppeared && isVisible && scenePhase == .active && store.active && !store.blocked }
 
     private func positionFocusedMessage(_ id: String) {
         let followsLatest = store.followsFocusedMessageToLatest
@@ -97,7 +107,7 @@ struct MessageList: View {
     }
 
     private func startTargetHighlightIfVisible() {
-        guard canHighlightTarget, var highlight = targetHighlight, highlight.startedAt == nil else { return }
+        guard isActiveViewport, var highlight = targetHighlight, highlight.startedAt == nil else { return }
         highlight.startIfVisible(frame: viewport.frames[highlight.messageID], viewport: viewport.bounds)
         if highlight.startedAt != nil { targetHighlight = highlight }
     }
@@ -109,13 +119,33 @@ struct MessageList: View {
     }
 
     private var readID: String? {
-        guard isVisible, !userScrolling, parentID == nil, !store.showingCachedMessages, readStateLoaded, initialReadState != nil, positionedInitialMessages, store.focusedMessageID == nil, followingLatest, scenePhase == .active,
+        guard isVisible, !store.isPublicPreview, !userScrolling, parentID == nil, !store.showingCachedMessages, readStateLoaded, initialReadState != nil, positionedInitialMessages, store.focusedMessageID == nil, followingLatest, scenePhase == .active,
               selectedMessage == nil else { return nil }
         return messages.last(where: { $0.parent_id == nil })?.id
     }
 
+    private var canReadNotices: Bool {
+        isActiveViewport && !store.isPublicPreview && !noticesCovered && positionedInitialMessages && !userScrolling && !store.loading &&
+            !store.showingCachedMessages && store.focusedMessageID == nil && workspace.presentedSheet == nil &&
+            !workspace.calls.showingCall && !workspace.showingFiles && !workspace.showingPhotos
+    }
+
+    private func forwardSourceIDs(_ message: Message) -> [String] {
+        message.forwardSourceIDs(inEncryptedChannel: workspace.linkChannelEncrypted(store.channel))
+    }
+
+    private var visibleNoticeIDs: Set<String> {
+        guard canReadNotices else { return [] }
+        let readable = viewport.readableIDs.union(viewport.viewedForwards.keys).filter { id in
+            guard let message = store.message(id: id) else { return false }
+            return store.hasReadableNotificationContent(message, bodyVisible: viewport.readableIDs.contains(id),
+                                                        forwardIDs: forwardSourceIDs(message), viewedForwards: viewport.viewedForwards[id] ?? [])
+        }
+        return workspace.inbox.unreadNoticeIDs(channelID: store.channel.id, visibleMessages: readable)
+    }
+
     private func canOpenThread(for message: Message) -> Bool {
-        store.canPost || (parentID == nil && !store.replies(to: message.id).isEmpty)
+        store.canPost || (parentID == nil && store.replyCount(to: message.id) > 0)
     }
 
     private func hasActions(for message: Message) -> Bool {
@@ -151,6 +181,8 @@ struct MessageList: View {
     }
 
     var body: some View {
+        let readRequest = ReadRequest(retry: readRetry, generation: store.accessGeneration,
+                                      blocked: store.blocked, preview: store.isPublicPreview)
         let messages = self.messages
         let messageIDs = messages.map(\.id)
         let firstUnreadID = parentID == nil
@@ -162,8 +194,12 @@ struct MessageList: View {
                         .font(.caption).foregroundStyle(.secondary).padding(8)
                 }
                 if !store.loading && messages.isEmpty && store.syncError == nil {
-                    ContentUnavailableView("会話を始めましょう", systemImage: "bubble.left.and.bubble.right",
-                                           description: Text("最初のメッセージを送ってみませんか。"))
+                    if store.isPublicPreview {
+                        ContentUnavailableView("まだ投稿はありません", systemImage: "bubble.left.and.bubble.right")
+                    } else {
+                        ContentUnavailableView("会話を始めましょう", systemImage: "bubble.left.and.bubble.right",
+                                               description: Text("最初のメッセージを送ってみませんか。"))
+                    }
                 }
                 if readStateError {
                     HStack {
@@ -331,8 +367,8 @@ struct MessageList: View {
             do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
             if targetHighlight?.generation == highlight.generation { targetHighlight = nil }
         }
-        .onChange(of: canHighlightTarget) { _, allowed in
-            if !allowed { targetHighlight = nil }
+        .onChange(of: isActiveViewport) { _, allowed in
+            if !allowed { targetHighlight = nil; viewport.viewedForwards.removeAll() }
             else { startTargetHighlightIfVisible() }
         }
         .background {
@@ -392,17 +428,20 @@ struct MessageList: View {
                     .accessibilityIdentifier("read-save-error")
             }
         }
-        .task(id: ReadRequest(retry: readRetry, generation: store.accessGeneration, blocked: store.blocked)) {
+        .task(id: readRequest) {
             guard parentID == nil else { return }
-            let epoch = store.accessGeneration
-            let request = ReadRequest(retry: readRetry, generation: epoch, blocked: store.blocked)
-            guard appliedReadRequest != request || !readStateLoaded else { return }
-            appliedReadRequest = request
+            let epoch = readRequest.generation
+            guard appliedReadRequest != readRequest || !readStateLoaded else { return }
+            appliedReadRequest = readRequest
             initialReadState = nil
             readStateLoaded = false
             positionedInitialMessages = false
             readStateError = false
             guard !store.blocked else { return }
+            if readRequest.preview {
+                readStateLoaded = true
+                return
+            }
             do {
                 let state = try await workspace.client.readState(channelID: store.channel.id)
                 try Task.checkCancellation()
@@ -415,6 +454,8 @@ struct MessageList: View {
             }
             readStateLoaded = true
         }
+        .onChange(of: visibleNoticeIDs, initial: true) { _, ids in noticeReader.display(ids, in: workspace.inbox) }
+        .onDisappear { noticeReader.display([], in: workspace.inbox) }
         .task(id: readID) {
             guard let candidate = readID else { return }
             // 初期位置決めやスクロールの途中を既読にせず、最新の投稿が見え続けた場合に確定する。
@@ -434,6 +475,7 @@ struct MessageList: View {
         let retry: Int
         let generation: UUID
         let blocked: Bool
+        let preview: Bool
     }
 
     private func timelineDivider(_ title: String, color: Color, symbol: String? = nil) -> some View {
@@ -475,6 +517,7 @@ struct MessageList: View {
         let horizontalPadding = AppDesign.horizontalInset
         let avatarSpacing = AppDesign.spacing
         let attachments = store.attachments(for: message)
+        let forwardIDs = forwardSourceIDs(message)
         let renderState = renderCache.state(for: message.id)
         let hasFullWidthImages = attachments.filter(\.isImage).count > 1 || attachments.contains {
             $0.isImage && $0.is_sensitive == true
@@ -511,12 +554,17 @@ struct MessageList: View {
                     .frame(minHeight: message.content.isEmpty && hasFullWidthImages ? AvatarView.size : nil, alignment: .topLeading)
                     .contentShape(Rectangle())
                     .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
-                    if !message.content.isEmpty || (attachments.isEmpty && message.e2eeNotice == nil) {
+                    if !message.content.isEmpty || (attachments.isEmpty && message.forwarded_message_ids?.isEmpty != false && message.e2eeNotice == nil) {
                         MessageContentView(message: message, workspace: workspace, renderState: renderState, isVisible: isVisible)
                         .font(.body)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityAction(named: "メッセージの操作", showActions)
                         .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
+                    }
+                    ForEach(forwardIDs, id: \.self) { id in
+                        ForwardedMessageCard(sourceID: id, workspace: workspace, isVisible: isVisible, canReadNotice: canReadNotices) {
+                            viewport.viewedForwards[message.id, default: []].insert(id)
+                        }
                     }
                     if let notice = message.e2eeNotice {
                         // 復号できない理由や、送信者についての注意（Web の `e2ee.undecryptable.*`、`e2ee.sender.*` と同じ文言）。
@@ -534,6 +582,19 @@ struct MessageList: View {
                                 Button("メッセージの操作", action: showActions)
                             }
                         }
+                }
+                .onGeometryChange(for: Bool.self) { geometry in
+                    isMessageContentVisible(size: geometry.size, viewport: geometry.bounds(of: .scrollView(axis: .vertical)))
+                } action: { visible in
+                    if visible { viewport.readableIDs.insert(message.id) }
+                    else { viewport.readableIDs.remove(message.id) }
+                }
+                .onScrollVisibilityChange(threshold: 0.001) { visible in
+                    if !visible { viewport.viewedForwards[message.id] = nil }
+                }
+                .onDisappear {
+                    viewport.readableIDs.remove(message.id)
+                    viewport.viewedForwards[message.id] = nil
                 }
                 // スタンプの押下を本文の長押し判定から外し、メッセージ全体を暗くしない。
                 ReactionChips(store: store, workspace: workspace, message: message)
@@ -604,6 +665,7 @@ private struct MessageNoticeView: View {
                         .frame(width: 320, alignment: .leading)
                         .presentationCompactAdaptation(.popover)
                 }
+                .preference(key: ConversationOverlayPresented.self, value: showingDetail)
             } else {
                 Label(notice, systemImage: symbol)
             }

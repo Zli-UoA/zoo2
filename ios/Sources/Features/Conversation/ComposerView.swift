@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+private enum CompactComposerInsets {
+    static let textVertical: CGFloat = 10
+    static let border: CGFloat = 4
+}
+
 struct ComposerView: View {
     @Bindable var store: ConversationStore
     let workspace: WorkspaceStore
@@ -68,6 +73,9 @@ struct ComposerView: View {
             if let message = store.postingRestrictionMessage {
                 Label(message, systemImage: "lock")
                     .font(.callout).foregroundStyle(.secondary).padding(.vertical, 8)
+            } else if store.isPublicPreview {
+                ChannelPreviewJoinButton(channel: store.channel, workspace: workspace)
+                    .id(store.channel.id)
             } else {
                 attachmentDrafts
                 if let indicator = store.typing.indicator(parentID: parentID) {
@@ -83,7 +91,7 @@ struct ComposerView: View {
                             completionEnabled: mfmQuery != nil && !MfmInput.options(mfmQuery?.text ?? "").isEmpty,
                             inputID: parentID == nil ? "message-input" : "reply-input",
                             inputLabel: parentID == nil ? "メッセージを入力" : "返信を入力", handle: handleMfmKey)
-                            .padding(.vertical, expanded ? 12 : 10)
+                            .padding(.vertical, expanded ? 12 : CompactComposerInsets.textVertical)
                             .frame(minHeight: expanded ? 48 : 40)
                             .contentShape(Rectangle())
                             .simultaneousGesture(TapGesture().onEnded { focused = true })
@@ -100,7 +108,7 @@ struct ComposerView: View {
                 }
                 // フォーカスが外れても同じボタンを保ち、表示中のメニューを閉じない。
                 .overlay(alignment: expanded ? .bottomLeading : .leading) { additions }
-                .padding(expanded ? 8 : 4)
+                .padding(expanded ? 8 : CompactComposerInsets.border)
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: expanded ? 24 : 28))
                 .overlay(alignment: .top) {
                     if let query = mfmQuery { mfmPanel(query) } else { mentionPanel }
@@ -124,6 +132,7 @@ struct ComposerView: View {
             }
         }
         .onChange(of: draft.wrappedValue) { _, _ in mfmSelectedIndex = 0; dismissedMfmText = nil }
+        .transformPreference(ConversationOverlayPresented.self) { $0 = $0 || showingEmoji }
         .onChange(of: selectedRange.map { draft.wrappedValue[..<$0.lowerBound].utf16.count }) { _, _ in
             mfmSelectedIndex = 0; dismissedMfmText = nil
         }
@@ -251,6 +260,7 @@ struct ComposerView: View {
                 .frame(height: height).glassEffect(.regular, in: RoundedRectangle(cornerRadius: 12))
                 .padding(.horizontal, 12).offset(y: -height - 6)
                 .accessibilityIdentifier("mention-suggestions")
+                .preference(key: ConversationOverlayPresented.self, value: true)
             }
         }
     }
@@ -309,6 +319,7 @@ struct ComposerView: View {
                 .padding(.horizontal, 12).offset(y: -height - headerHeight - 7)
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("MFMの候補").accessibilityIdentifier("mfm-suggestions")
+                .preference(key: ConversationOverlayPresented.self, value: true)
             }
         }
     }
@@ -355,6 +366,43 @@ struct ComposerView: View {
 
     private func valid(_ index: String.Index, in text: String) -> Bool {
         index >= text.startIndex && index <= text.endIndex && (index == text.endIndex || text.indices.contains(index))
+    }
+}
+
+private struct ChannelPreviewJoinButton: View {
+    let channel: Channel
+    let workspace: WorkspaceStore
+    @State private var joining = false
+    @State private var error: String?
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            Button { joining = true } label: {
+                Text(joining ? "参加しています…" : "このチャンネルに参加")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(AppDesign.primaryForeground)
+                    .padding(.vertical, CompactComposerInsets.textVertical)
+                    .frame(maxWidth: .infinity, minHeight: AppDesign.minimumControlSize)
+                    .padding(CompactComposerInsets.border)
+                    .glassEffect(.regular.tint(AppDesign.primary).interactive(), in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(joining || workspace.updatingChannels.contains(channel.id) || !workspace.hasLoaded || workspace.user.is_deactivated)
+            .accessibilityIdentifier("join-preview-channel")
+        }
+        .task(id: joining) {
+            guard joining else { return }
+            error = nil
+            defer { joining = false }
+            do { try await workspace.joinChannel(channel) }
+            catch {
+                guard !Task.isCancelled else { return }
+                self.error = error.localizedDescription
+                if case ZooError.expiredSession = error { workspace.report(error) }
+            }
+        }
     }
 }
 

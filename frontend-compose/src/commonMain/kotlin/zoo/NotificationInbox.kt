@@ -5,7 +5,7 @@ import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonObject
 
-private val proxiedReaction = Regex("apub:([a-f0-9]{64}):(:[A-Za-z0-9_+-]+:)")
+private val proxiedReaction = Regex("apub:([a-f0-9]{64}):(:[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:)")
 
 data class NotificationReaction(val emoji: String, val image: String? = null)
 data class NotificationReactionContext(val id: String, val actorIds: Set<String>)
@@ -212,14 +212,14 @@ private fun notificationActor(item: Row, users: Map<String, Row>): NotificationA
     return NotificationActor(id, name, avatar)
 }
 
-private fun activityLabel(kind: String, translate: (String, Map<String, String>) -> String): String = when (kind) {
-    "like" -> "リアクション"
-    "reply" -> "返信"
-    "mention" -> "メンション"
-    "repost" -> "リノート"
-    "missed_call" -> translate("notifications.missedCallContext", emptyMap())
-    "channel_message" -> translate("notifications.channelMessageContext", emptyMap())
-    "dm" -> "ダイレクトメッセージ"
-    "follow_request", "follow_accepted" -> "フォロー"
-    else -> translate("notifications.title", emptyMap())
-}
+private fun activityLabel(kind: String, translate: (String, Map<String, String>) -> String): String = translate(when (kind) {
+    "like" -> "notifications.reactionContext"
+    "reply" -> "home.reply"
+    "mention" -> "notifications.mentionContext"
+    "repost" -> "home.repost"
+    "missed_call" -> "notifications.missedCallContext"
+    "channel_message" -> "notifications.channelMessageContext"
+    "dm" -> "notifications.dmContext"
+    "follow_request", "follow_accepted" -> "home.follow"
+    else -> "notifications.title"
+}, emptyMap())

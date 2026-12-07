@@ -859,6 +859,28 @@ describe("AuthGate session recovery", () => {
     expect(container.textContent).toContain("auth.unauthorizedLoop");
   });
 
+  it("keeps cached content open when discovery fails on reconnect", async () => {
+    const original = createOidcHarness(async (_body, nonce) => ({
+      access_token: "access-1",
+      refresh_token: "refresh-1",
+      id_token: makeIdToken(nonce),
+      expires_in: 10,
+    }));
+    await completeLogin(original);
+    original.client.saveViewer("https://api.example", "user-1");
+    const restored = createOidcHarness(async () => ({}), {
+      respond: async () => new Response(null, { status: 503 }),
+    });
+    restored.advance(11_000);
+    authMocks.client = restored.client;
+    await renderGate();
+    expect(container.textContent).toContain("private-content");
+    await flush(() => window.dispatchEvent(new Event("online")));
+    expect(container.textContent).toContain("private-content");
+    expect(restored.client.hasSession).toBe(true);
+    expect(restored.assigned).toHaveLength(0);
+  });
+
   it("shows a retryable state offline after refresh failure and resumes authorization online", async () => {
     let failRefresh!: (cause: unknown) => void;
     let refreshStarted!: () => void;

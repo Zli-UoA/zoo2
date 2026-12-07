@@ -77,7 +77,8 @@
     "descriptionCounter": "{{length}}/{{max}}",
     "creating": "만드는 중…",
     "create": "통로 만들기",
-    "nsfw": "NSFW 통로"
+    "nsfw": "NSFW 통로",
+    "selectPrompt": "통로를 선택하십시오"
   },
   "sync": {
     "title": "동기화 상태",
@@ -217,7 +218,8 @@
       "server": "봉사기에서 오유가 발생했습니다. 잠시 기다렸다가 다시 시도하십시오.",
       "network": "봉사기에 접속하지 못했습니다. 접속상태를 확인하고 다시 시도하십시오.",
       "unexpected": "조작에 실패했습니다. 다시 시도하십시오."
-    }
+    },
+    "ok": "확인"
   },
   "welcome": {
     "title": "Zoo에 오신것을 환영합니다",
@@ -320,6 +322,7 @@
     "open": "{{name}} 열기",
     "download": "{{name}} 내리적재",
     "downloadShort": "내리적재",
+    "share": "공유",
     "downloadError": "내리적재하지 못했습니다.",
     "previewSaveUnsupported": "이 화일은 응용프로그람에서 저장할수 없습니다. 련결을 새 탭에서 열어 저장하십시오.",
     "downloadSaved": "{{name}}(으)로 저장했습니다.",
@@ -458,6 +461,7 @@
   },
   "language": {
     "switch": "언어 바꾸기",
+    "system": "단말기 언어에 따름",
     "title": "언어"
   },
   "dates": {
@@ -583,7 +587,9 @@
     "userErrorTitle": "로그인한 사용자를 확인하지 못했습니다. 다시 시도하십시오.",
     "persistenceErrorTitle": "이 장치에 통보문을 저장할수 없습니다",
     "persistenceErrorDescription": "열람기의 저장공간을 확인하십시오. 대화자체는 계속할수 있습니다.",
-    "deleteFailed": "장치에 저장된 자료를 삭제하지 못했습니다. 다음번 기동때 다시 시도합니다."
+    "deleteFailed": "장치에 저장된 자료를 삭제하지 못했습니다. 다음번 기동때 다시 시도합니다.",
+    "syncing": "동기화 중…",
+    "syncError": "동기화하지 못했습니다"
   },
   "pwa": {
     "install": "Zoo 설치",
@@ -1058,7 +1064,8 @@
     "bio": "자기소개",
     "editProfile": "프로필 편집",
     "originalProfile": "원래의 프로필",
-    "post": "올리기"
+    "post": "올리기",
+    "loadError": "프로필을 읽지 못했습니다"
   },
   "slackImport": {
     "tab": "Slack 들여오기",
@@ -2023,6 +2030,7 @@
       "after": "시작날자",
       "before": "마감날자",
       "reversed": "시작일은 종료일과 같거나 그 이전이여야 합니다.",
+      "apply": "적용",
       "reset": "조건 초기화",
       "me": "{{name}} (나)",
       "searchPeople": "이름으로 찾기",
@@ -2060,5 +2068,357 @@
     "unreadTooOld": "이전의 읽지 않은 통보문이 아직 범위 밖에 있습니다. 더 불러온 뒤 읽음으로 하십시오.",
     "loadMore": "더 불러오기",
     "unreadChanged": "읽는 동안 새 통보문이 도착했습니다. 이 대화는 읽지 않은 상태로 다음으로 넘어가십시오."
+  },
+  "android": {
+    "thread": {
+      "reopen": "다시 열기",
+      "settingsTitle": "타래 설정",
+      "participantsTitle": "타래 참가자",
+      "archivedNotice": "이 타래는 보관되였습니다."
+    },
+    "channel": {
+      "unarchive": "보관 풀기",
+      "editNameDescription": "이름과 설명 편집",
+      "notifyAllPosts": "모든 글",
+      "notifyMentionsOnly": "언급만 알림",
+      "openSettings": "통로 설정 열기",
+      "create": "만들기",
+      "archivedNotice": "보관되였습니다. 리력을 열람할수 있습니다.",
+      "notifyAllPostsDetail": "일반 통로 글도 알림합니다",
+      "notifyMentionsDetail": "나에 대한 회답과 반응도 알림합니다",
+      "notifyMentionsOnlyDetail": "나를 명시적으로 언급한 경우만 알림합니다"
+    },
+    "settings": {
+      "profile": "프로필",
+      "editNameIcon": "이름·그림기호 편집",
+      "viewPublicPage": "공개 페지 보기",
+      "receiveDmCalls": "DM 통화 받기",
+      "themeSystem": "단말기 설정에 따름",
+      "openOsNotifications": "Android 알림 설정 열기",
+      "allowed": "허가",
+      "appNotifications": "응용프로그람 알림",
+      "enabled": "켜짐",
+      "permissionNeeded": "허가 필요",
+      "stopped": "꺼짐",
+      "swipeRecognized": "회답 손동작을 인식했습니다",
+      "swipeTry": "여기를 왼쪽으로 밀어 시험"
+    },
+    "bubble": {
+      "self": "나",
+      "description": "입력하는 내용이 실시간으로 표시됩니다"
+    },
+    "dm": {
+      "createTitle": "직접통보문 만들기",
+      "start": "시작"
+    },
+    "entry": {
+      "deleteConfirmTitle": "삭제하겠습니까?",
+      "deleteDenied": "이 글을 삭제할 권한이 없습니다",
+      "deleteFailed": "삭제하지 못했습니다. 다시 시도할수 있습니다",
+      "deleteOffline": "접속한 다음 다시 시도하십시오",
+      "operationDenied": "{{name}} 권한이 없습니다",
+      "operationFailed": "{{name}}에 실패했습니다",
+      "operationOffline": "{{name}}을(를) 변경하려면 접속하십시오",
+      "operationSending": "{{name}} 반영중…"
+    },
+    "members": {
+      "removeTitle": "통로에서 삭제",
+      "alreadyJoined": "참가함",
+      "cannotInvite": "초대 권한 없음"
+    },
+    "post": {
+      "title": "글",
+      "new": "새 글",
+      "placeholder": "지금 무엇을 하고 있습니까?",
+      "selectPhotos": "사진 선택",
+      "photo": "사진",
+      "federate": "ActivityPub로 배포",
+      "moreActions": "다른 글 조작",
+      "open": "글 열기",
+      "visibility": {
+        "direct": "받는 사람 한정"
+      },
+      "openArticle": "기사 열기",
+      "previewFailed": "글을 읽어들이지 못했습니다",
+      "previewLoading": "글을 읽어들이는중",
+      "previewUnavailable": "이 글은 표시할수 없습니다",
+      "quoteComment": "의견 추가",
+      "quoteRenote": "인용 리포스트",
+      "removeQuote": "인용 제거",
+      "openInBrowser": "열람기에서 글 열기"
+    },
+    "profile": {
+      "title": "프로필",
+      "openOriginal": "공개 프로필 열기",
+      "posts": "글",
+      "noPosts": "표시할 글이 없습니다",
+      "unfollow": "팔로우 해제",
+      "cancelFollowRequest": "신청 취소",
+      "followBusy": "처리중"
+    },
+    "signIn": {
+      "description": "열람기에서 인증을 마치면 Zoo로 돌아옵니다.",
+      "openLoginPage": "로그인 화면 열기",
+      "connectionSettings": "접속처설정",
+      "setUpConnection": "접속처 설정",
+      "serverUrl": "Zoo 봉사기 URL",
+      "clientId": "Android용 public client ID",
+      "viewDiagnostics": "진단기록 보기",
+      "diagnosticsTitle": "로그인의 진단기록",
+      "diagnosticsCopied": "진단기록을 복사했습니다",
+      "tryAnyway": "그래도 시도",
+      "browserHint": "열람기에서 인증을 완료하면 Zoo로 돌아옵니다.",
+      "retryAutoLogin": "자동로그인 다시 시도"
+    },
+    "channels": {
+      "addMenu": "통로 찾기·만들기",
+      "createDm": "DM 만들기"
+    },
+    "channelEditor": {
+      "name": "통로 이름",
+      "description": "설명",
+      "sensitive": "민감한 내용 포함",
+      "encryptionNeedsPrivate": "암호화를 리용하려면 통로를 비공개로 합니다.",
+      "publicRemovesEncryption": "공개로 바꾸면 암호화가 해제됩니다.",
+      "saveFailed": "보관하지 못했습니다. 접속을 확인하고 다시 보관하십시오."
+    },
+    "message": {
+      "actions": "통보문 조작",
+      "beforeEdit": "편집전",
+      "restoreDraft": "초안으로 되돌리기",
+      "sending": "보내는중",
+      "sent": "보냄",
+      "unconfirmed": "보냈는지 확인하지 못했습니다",
+      "deliveryUnknown": "전달되였는지 확인하지 못했습니다",
+      "recheckDelivery": "다시 확인",
+      "pendingNotSent": "접속할수 없어 보류중인 통보문을 보내지 않았습니다",
+      "retryAfterConnect": "접속된 후 다시 시도하십시오",
+      "retryAfterReconnect": "다시 접속한 후 시도하십시오"
+    },
+    "emoji": {
+      "customTab": "사용자정의",
+      "pickFirst": "첫번째 그림글자 선택",
+      "pickCombination": "조합 선택",
+      "loading": "그림글자를 불러오는 중",
+      "customLoadError": "사용자정의 그림글자를 불러오지 못했습니다",
+      "empty": "선택할수 있는 그림글자가 없습니다",
+      "kitchenLoadError": "조합을 가져오지 못했습니다"
+    },
+    "composer": {
+      "liveHint": "입력중인 내용을 참가자에게 공유",
+      "shrink": "입력칸 줄이기",
+      "grow": "입력칸 넓히기",
+      "attach": "첨부",
+      "format": "서식",
+      "clearLive": "입력 지우기",
+      "formattingTitle": "글자 꾸미기",
+      "codeSample": "코드",
+      "quoteSample": "인용",
+      "overLimit_one": "{{count}}자 초과",
+      "overLimit_other": "{{count}}자 초과",
+      "remaining_one": "{{count}}자 남음",
+      "remaining_other": "{{count}}자 남음",
+      "sendDraftFirst": "편집중인 초안을 먼저 보내십시오"
+    },
+    "call": {
+      "minimize": "통화 화면 숨기기",
+      "pictureInPicture": "통화를 작은 창으로 표시",
+      "end": "통화 끝내기"
+    },
+    "notifications": {
+      "accountChanged": "이 알림을 받았을 때의 가입 정보가 바뀌였습니다. 알림 목록을 확인하십시오",
+      "followAccepted": "승인함",
+      "followRejected": "거부함",
+      "followRetry": "다시 시도할수 있습니다",
+      "olderLoadError": "이전 알림을 가져오지 못했습니다"
+    },
+    "media": {
+      "playVideo": "동영상 재생",
+      "video": "동영상",
+      "previewFailed": "미리보기를 표시할수 없습니다"
+    },
+    "login": {
+      "issuerHttps": "인증처는 HTTPS로 지정하십시오",
+      "issuerUrlHttps": "인증처는 HTTPS의 issuer URL로 지정하십시오",
+      "serverHttps": "봉사기에는 HTTPS의 origin URL을 지정하십시오",
+      "clientRequired": "Public client ID를 지정하십시오",
+      "discoveryFailed": "인증처의 설정을 가져올수 없습니다 (HTTP {{status}})",
+      "issuerMismatch": "issuer가 일치하지 않습니다",
+      "refreshUnreachable": "인증처에 접속할수 없습니다. 통신상태를 확인하고 다시 시도하십시오.",
+      "refreshUnconfirmed": "토큰갱신의 결과를 확인할수 없었습니다. 다시 로그인하십시오.",
+      "noAccessToken": "인증봉사기에서 토큰을 가져올수 없었습니다. 다시 로그인하십시오",
+      "step": {
+        "discovery": "인증처의 설정 가져오기",
+        "token": "토큰 가져오기"
+      },
+      "invalidResponse": "{{stage}}에 실패했습니다 (HTTP {{status}}). 인증봉사기의 응답을 확인하십시오",
+      "stepFailed": "{{stage}}에 실패했습니다 ({{details}}). {{hint}}",
+      "oauthHint": {
+        "unauthorizedClient": "AuthZ에서 Public client의 인가코드와 refresh_token의 인증을 허용하십시오",
+        "invalidTarget": "Resource / audience와 AuthZ의 API 설정, 의뢰기와의 련결을 확인하십시오",
+        "invalidScope": "openid profile offline_access의 리용이 허용되였는지 확인하십시오",
+        "invalidClient": "Client ID와 의뢰기가 유효한 Public client인지 확인하십시오",
+        "accessDenied": "열람기에서 로그인이 거부되였습니다. 다시 로그인하십시오",
+        "invalidGrant": "인증정보가 무효이거나 기한이 지났습니다. 다시 로그인하십시오",
+        "checkServer": "인증봉사기의 설정을 확인하십시오"
+      },
+      "wifiSignIn": "Wi-Fi의 로그인이 필요합니다. Android의 Wi-Fi 설정에서 접속을 완료하고 다시 시도하십시오.",
+      "network": {
+        "dns": "접속처의 이름을 해석할수 없습니다. Wi-Fi의 접속상태를 확인하십시오.",
+        "certificate": "접속처의 증명서를 확인할수 없습니다. 장치의 날자와 시간, Wi-Fi의 접속상태를 확인하십시오.",
+        "timeout": "접속처에서 시간안에 응답이 없었습니다. 망을 바꾸거나 다시 시도하십시오.",
+        "connection": "접속처에 접속할수 없습니다. Wi-Fi의 접속상태를 확인하십시오."
+      },
+      "reauth": {
+        "noAuthorizationEndpoint": "이 IdP는 인가코드흐름에 대응하지 않습니다",
+        "browserUnavailable": "열람기를 열수 없습니다",
+        "timeout": "인증이 시간안에 끝나지 않았습니다",
+        "cancelled": "인증이 취소되였습니다",
+        "noTokenEndpoint": "토큰 끝점이 없습니다",
+        "invalidCallback": "인증의 귀환처를 확인할수 없었습니다",
+        "callbackVerificationFailed": "열람기에서 인증의 귀환처를 검증할수 없었습니다",
+        "noIdToken": "ID 토큰을 받을수 없었습니다 (HTTP {{status}})"
+      },
+      "store": {
+        "changed": "보존한 인증정보가 변경되였습니다. 자동로그인을 다시 시도하십시오",
+        "superseded": "다른 로그인이 시작되였습니다. 로그인화면에서 다시 하십시오",
+        "removeOldFailed": "갱신전의 인증정보를 삭제할수 없었습니다. 장치의 빈 용량을 확인하십시오",
+        "saveFailed": "인증정보를 보존할수 없었습니다. 장치의 빈 용량과 잠금설정을 확인하십시오",
+        "removeFailed": "보존한 인증정보를 삭제할수 없었습니다. 장치의 빈 용량과 잠금설정을 확인하십시오"
+      },
+      "failedGeneric": "로그인할수 없습니다. 접속처와 망을 확인하십시오.",
+      "sessionExpired": "인증정보의 유효기간이 지났습니다. 다시 로그인하십시오.",
+      "autoLoginFailed": "자동로그인할수 없었습니다. 망을 확인하고 다시 시도하십시오.",
+      "zooApiFailed": "Zoo에 접속할수 없습니다 (HTTP {{status}})",
+      "stage": {
+        "browserCallback": "열람기에서 돌아오기",
+        "configuration": "접속 설정 확인",
+        "exchange": "인증 결과 교환과 검증",
+        "network": "망 확인",
+        "openBrowser": "열람기 기동",
+        "restore": "보관된 인증 갱신",
+        "savedSession": "보관된 세션 읽기",
+        "session": "응용프로그람 세션 초기화",
+        "zooApi": "Zoo API에 접속"
+      },
+      "accountMismatch": "보존한 계정과 일치하지 않습니다. 다시 로그인하십시오.",
+      "zooApiUnreachable": "Zoo API와 통신하지 못했습니다.",
+      "userResponseNotJson": "사용자정보의 응답이 JSON 객체가 아닙니다.",
+      "userResponseMissingId": "사용자정보의 응답에 ID가 없습니다."
+    },
+    "encryption": {
+      "preparing": "이 장치의 암호화를 준비하고 있습니다",
+      "saveRecoveryKey": "복구 열쇠를 안전한 곳에 기록해두십시오",
+      "recoveryKeyNoted": "열쇠를 기록했음",
+      "recoveryKeySaved": "보존됨",
+      "passkeyAdded": "패스키를 추가함",
+      "continueSetup": "초기설정 계속하기",
+      "setUp": "암호화 설정",
+      "uploadBackup": "열쇠를 예비보관",
+      "restoreBackup": "열쇠의 예비보관을 복원",
+      "operationFailed": "암호화조작을 완료할수 없었습니다",
+      "reload": "상태를 다시 읽기",
+      "revocation": {
+        "noteLine": "{{name}}: {{reasons}}",
+        "reasonSeparator": ", ",
+        "deviceLine": "{{name}} ({{id}})"
+      },
+      "deviceName": "단말기 이름"
+    },
+    "update": {
+      "installing": "{{version}}을(를) 설치하고 있습니다",
+      "installed": "{{version}}(으)로 갱신했습니다",
+      "notChecked": "아직 갱신을 확인하지 않았습니다",
+      "previousUntranslated": "이전 확인 결과를 번역할수 없습니다: {{detail}}",
+      "releaseOnly": "자동갱신은 서명된 release 판에서 리용할수 있습니다",
+      "shizukuRequired": "Shizuku를 기동하고 Zoo의 사용을 허가하십시오",
+      "checking": "main의 갱신을 확인하고 있습니다",
+      "upToDate": "최신판입니다 ({{version}})",
+      "downloading": "{{version}}을(를) 내리적재하고 있습니다",
+      "apkHttpError": "APK를 받을수 없습니다 (HTTP {{status}})",
+      "apkSizeMismatch": "APK의 크기가 일치하지 않습니다",
+      "apkChecksumMismatch": "APK의 검사합이 일치하지 않습니다",
+      "apkUnreadable": "APK를 해석할수 없습니다",
+      "failed": "갱신하지 못했습니다: {{reason}}",
+      "channelMismatch": "갱신통로가 일치하지 않습니다",
+      "sourceMismatch": "갱신원천이 일치하지 않습니다",
+      "otherApp": "다른 응용프로그람의 APK입니다",
+      "versionMismatch": "APK의 판본이 일치하지 않습니다",
+      "signerMismatch": "서명열쇠가 일치하지 않습니다. 현재 응용프로그람과 같은 열쇠로 서명된 갱신이 필요합니다",
+      "feedHttpError": "갱신정보를 받을수 없습니다 (HTTP {{status}})",
+      "feedTooLarge": "갱신정보가 너무 큽니다",
+      "noResultFromShizuku": "Shizuku 설치프로그람에서 결과를 받지 못했습니다. Shizuku를 재기동하고 다시 시도하십시오",
+      "installerMismatch": "Shizuku 설치프로그람의 접속대상이 일치하지 않습니다: {{descriptor}}",
+      "shizukuDisconnected": "Shizuku와의 접속이 끊어졌습니다",
+      "installerConnectFailed": "Shizuku 설치프로그람에 접속하지 못했습니다. Shizuku를 재기동하고 다시 시도하십시오",
+      "installFailed": "설치하지 못했습니다: {{detail}}",
+      "permissionDenied": "Shizuku의 사용이 허가되지 않았습니다",
+      "version": "판본 {{version}}",
+      "description": "자동갱신은 Wi-Fi와 같은 종량제가 아닌 접속에서 확인합니다. 설치가 끝나면 Zoo가 다시 열립니다.",
+      "shizukuGranted": "Shizuku의 사용을 허가함",
+      "debugBuild": "자동갱신은 서명된 배포판에서 리용할수 있습니다.",
+      "grantShizuku": "Shizuku의 사용을 허가",
+      "startShizukuFirst": "Shizuku 봉사를 기동한 다음 허가하십시오",
+      "shizukuGuide": "Shizuku의 도입방법",
+      "browserFailed": "열람기를 열지 못했습니다",
+      "autoUpdate": "자동갱신",
+      "checkNow": "지금 갱신 확인",
+      "downloadLatest": "최신 APK 내리적재",
+      "feedFailed": "갱신정보를 받지 못했습니다",
+      "manualInstall": "Shizuku를 쓰지 않는 경우에는 APK를 내리적재하여 열고 수동으로 설치하십시오.",
+      "shizukuPermissionNeeded": "Shizuku의 사용 허가가 필요합니다",
+      "shizukuStopped": "Shizuku 봉사가 멈춰있습니다"
+    },
+    "attachments": {
+      "descriptionOf": "화상 설명 · {{name}}",
+      "editDescription": "{{name}}의 설명 편집",
+      "file": "첨부화일",
+      "markSensitive": "{{name}}을(를) 민감한 내용으로 지정",
+      "unmarkSensitive": "{{name}}의 민감한 내용 지정 해제",
+      "removeNamed": "{{name}}을(를) 첨부에서 제거",
+      "retryUpload": "{{name}} 올리기 다시 시도"
+    },
+    "common": {
+      "done": "완료"
+    },
+    "home": {
+      "previousView": "지난번 표시"
+    },
+    "leave": {
+      "channelDescription": "《{{name}}》이(가) 참가중인 목록에서 빠집니다.",
+      "channelTitle": "통로에서 나가기",
+      "confirm": "나가기",
+      "threadDescription": "이 타래의 알림을 끝냅니다. 통로에는 계속 참가합니다.",
+      "threadTitle": "타래에서 나가기"
+    },
+    "navigationCache": {
+      "clear": "화면 전환 림시기억 지우기",
+      "clearDetail": "홈과 이전에 연 화면의 보관 내용",
+      "cleared": "화면 전환 림시기억을 지웠습니다",
+      "reloadHint": "개수를 줄이면 오래된 화면으로 돌아갈 때 다시 읽어들입니다."
+    },
+    "search": {
+      "clear": "검색 지우기"
+    },
+    "share": {
+      "imageCount_one": "화상 {{count}}개",
+      "imageCount_other": "화상 {{count}}개",
+      "imageNumber": "화상 {{number}}",
+      "noMatches": "공유할 곳을 찾을수 없습니다",
+      "openDraft": "초안 열기",
+      "openFailed": "공유 내용을 열지 못했습니다",
+      "scopeDirect": "직접통보문",
+      "search": "공유할 곳 검색",
+      "title": "공유할 곳",
+      "destinationUnverified": "공유할 곳을 확인할수 없었습니다. 다시 시도하십시오",
+      "destinationUnavailable": "이 공유할 곳은 리용할수 없습니다"
+    },
+    "notificationChannel": {
+      "mentions": "언급",
+      "replies": "회답",
+      "directMessages": "직접통보문",
+      "channelMessages": "통로 통보문",
+      "reactions": "반응"
+    }
   }
 }

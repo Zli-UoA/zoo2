@@ -880,6 +880,10 @@ ALTER TABLE users ADD COLUMN status_text text NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN status_emoji text NOT NULL DEFAULT '';
 ALTER TABLE users ADD COLUMN status_expires_at timestamptz;
 ALTER TABLE users ADD COLUMN profile_fields text NOT NULL DEFAULT '{}';
+CREATE TABLE user_oidc_names (
+  user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  display_name varchar(255) NOT NULL
+);
 ALTER TABLE channels ADD COLUMN topic text NOT NULL DEFAULT '';
 ALTER TABLE channels ADD COLUMN posting_policy text NOT NULL DEFAULT 'members' CHECK(posting_policy IN('members','managers'));
 ALTER TABLE messages ADD COLUMN message_kind text NOT NULL DEFAULT 'message' CHECK(message_kind IN('message','emote'));
@@ -1903,6 +1907,10 @@ ALTER TABLE apub_reactions ADD COLUMN emoji jsonb;
 CREATE TABLE apub_emoji_images (
   id text PRIMARY KEY,
   url text NOT NULL UNIQUE CHECK(length(url)<=2048)
+);
+CREATE TABLE apub_post_reaction_emojis (
+  post_id text PRIMARY KEY REFERENCES apub_remote_posts(id) ON DELETE CASCADE,
+  emojis jsonb NOT NULL CHECK (jsonb_typeof(emojis) = 'array' AND jsonb_array_length(emojis) <= 128)
 );
 CREATE TABLE apub_emoji_catalog (
   origin text PRIMARY KEY,

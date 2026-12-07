@@ -57,18 +57,27 @@ struct ReactionEmojiTests {
         #expect(ReactionEmoji.kitchenShortcode(value) == value)
     }
 
-    @Test("最初の絵文字から配信済みの合成候補を表示し、正しい画像と挿入値を使う")
-    @MainActor func creationChoices() async throws {
+    @Test("読み込みに失敗したあとでも、新しいタスクで再試行して成功できる")
+    @MainActor func catalogTaskRetriesAfterFailure() async throws {
+        let failed = await ReactionEmoji.makeCatalogTask(resource: "missing-kitchen-catalog").value
+        #expect(failed == nil)
+        let retried = await ReactionEmoji.makeCatalogTask().value
+        #expect(retried != nil)
+    }
+
+    @Test("2つの選択からプレビュー画像と挿入値を作り、未配信の組み合わせは画像なしにする")
+    @MainActor func creationPreview() async throws {
         let catalog = try #require(await ReactionEmoji.kitchenCatalog())
+        let grin = try #require(catalog.components.first { $0.id == "1f600" })
         let cat = try #require(catalog.components.first { $0.id == "1f431" })
-        let choices = catalog.choices(combining: cat)
-        let combination = try #require(choices.first { $0.id == "kitchen:1f431_1f600" })
-        #expect(combination.name == "🐱 + 😀")
-        #expect(combination.imageURL?.absoluteString == "https://www.gstatic.com/android/keyboard/emojikitchen/20230301/u1f600/u1f600_u1f431.png")
-        #expect(ReactionEmoji.kitchenShortcode(combination.id) == ":kitchen_1f431_1f600:")
-        #expect(catalog.choices(combining: nil).allSatisfy { $0.imageURL == nil })
+        #expect(catalog.previewURL(grin, cat)?.absoluteString == "https://www.gstatic.com/android/keyboard/emojikitchen/20230301/u1f600/u1f600_u1f431.png")
+        #expect(catalog.previewURL(cat, grin) == catalog.previewURL(grin, cat))
+        #expect(catalog.value(cat, grin) == "kitchen:1f431_1f600")
+        #expect(catalog.value(grin, cat) == "kitchen:1f431_1f600")
+        #expect(ReactionEmoji.kitchenShortcode(catalog.value(grin, cat)) == ":kitchen_1f431_1f600:")
         let laughing = try #require(catalog.components.first { $0.id == "1f602" })
-        #expect(!catalog.choices(combining: laughing).contains { $0.id == "kitchen:1f602_1f94d" })
+        let yoyo = try #require(catalog.components.first { $0.id == "1f94d" })
+        #expect(catalog.previewURL(laughing, yoyo) == nil)
     }
 
     @Test("Kitchenの素材を絵文字・名前・コードで検索する", arguments: ["🐱", "cat", "ＣＡＴ", "1F431", "  cat  "])
@@ -79,7 +88,7 @@ struct ReactionEmojiTests {
     }
 
     @Test("本文のKitchen短縮名をリアクションと同じ識別値へ変換する", arguments: [
-        ":kitchen_1f431_1f600:", ":kitchen_01F600_1f431:"
+        ":kitchen_1f431_1f600:", ":kitchen_01f600_1f431:"
     ])
     func bodyShortcode(_ value: String) {
         #expect(ReactionEmoji.kitchenReaction(from: value) == "kitchen:1f431_1f600")
@@ -89,7 +98,8 @@ struct ReactionEmojiTests {
         ":kitchen_😀_🐱:", ":kitchen_1f600:", ":kitchen_1f600_1f431_extra:",
         ":kitchen_110000_1f431:", ":kitchen_d800_1f431:", ":kitchen_1f600--fe0f_1f431:",
         ":kitchen__1f431:", ":kitchen_1f600_1f431", "kitchen:1f600_1f431", ":smile:",
-        ":kitchen_https://example.com_1f431:", ":kitchen_" + String(repeating: "1", count: 256) + "_1f431:"
+        ":kitchen_https://example.com_1f431:", ":kitchen_1F600_1f431:", ":kitchen_1f600_1F431:", ":kitchen_1f600_1f43G:",
+        ":kitchen_1️⃣_1f600:", ":kitchen_1f600_1️⃣:", ":kitchen_１f600_1f431:", ":kitchen_1f600_1f431\u{301}:", ":kitchen_1\u{301}f600_1f431:", ":kitchen_" + String(repeating: "1", count: 256) + "_1f431:"
     ])
     func invalidBodyShortcode(_ value: String) {
         #expect(ReactionEmoji.kitchenReaction(from: value) == nil)

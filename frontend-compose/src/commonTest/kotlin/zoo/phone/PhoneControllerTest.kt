@@ -538,6 +538,29 @@ class PhoneControllerTest {
         fixture.controller.close()
     }
 
+    @Test fun failedMeshCandidateDuringSfuHandoffDoesNotEndTheCall() = runTest {
+        val fixture = Fixture(backgroundScope)
+        fixture.controller.callDm("dm", "Bob")
+        runCurrent()
+        fixture.streamEvent!!("room_state", obj())
+        fixture.events.getValue("dm")("connected", obj())
+        fixture.signalTimeouts = 3
+
+        fixture.events.getValue("dm")("signal", obj(
+            "target_session_id" to "other",
+            "advisory" to true,
+            "signal" to obj("type" to "candidate", "candidate" to obj("candidate" to "dummy")),
+        ))
+        runCurrent()
+        advanceTimeBy(46_000)
+        runCurrent()
+
+        assertEquals(3, fixture.requests.count { it.endsWith("/call/signal") })
+        assertEquals("active", fixture.controller.call?.status)
+        assertFalse(fixture.controller.error)
+        fixture.controller.close()
+    }
+
     @Test fun telephoneStreamTimeoutDisconnectsRegistrationAndShowsAnError() = runTest {
         val f=Fixture(backgroundScope); f.phoneStreamTimeout=true
         f.controller.refresh(); runCurrent(); f.controller.connectSip("home"); runCurrent()

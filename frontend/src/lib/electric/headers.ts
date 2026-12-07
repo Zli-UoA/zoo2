@@ -13,6 +13,8 @@ import { runWithHttpSpan } from "../telemetry/tracer";
 
 export interface ShapeFetchSource {
   getToken?: TokenProvider;
+  authSessionGeneration?: number;
+  waitForVerification?: (signal?: AbortSignal) => Promise<void> | undefined;
   devUserId?: string | null;
   /**
    * 認証ヘッダ（`Authorization` / `X-Dev-User`）を付与するか。既定は true。
@@ -126,16 +128,28 @@ export function createShapeFetch(source: ShapeFetchSource = {}): typeof fetch {
 
   return async (input, init) => {
     const authSessionGeneration = getAuthSessionGeneration();
+    if (
+      source.authSessionGeneration !== undefined &&
+      source.authSessionGeneration !== authSessionGeneration
+    ) {
+      throw new DOMException("The session ended.", "AbortError");
+    }
     const authRequestGeneration = getAuthRequestGeneration();
     const headers = new Headers(init?.headers);
     if (auth) {
       if (devUserId) {
         headers.set("X-Dev-User", devUserId);
       }
-      const token = await getToken();
+      const token = await getToken({ signal: init?.signal ?? undefined });
       if (token) {
         headers.set("Authorization", `Bearer ${token}`);
       }
+    }
+    if (!auth && source.waitForVerification) {
+      await source.waitForVerification(init?.signal ?? undefined);
+    }
+    if (init?.signal?.aborted || authSessionGeneration !== getAuthSessionGeneration()) {
+      throw init?.signal?.reason ?? new DOMException("The session ended.", "AbortError");
     }
     const url = targetUrlString(input);
     const shape = inferElectricShape(url);

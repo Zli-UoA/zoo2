@@ -190,6 +190,8 @@ class TelecomIntegrationTest {
             assertNull(it.shadow.nextStartedService)
             val incoming = it.notifications.activeNotifications.single().notification
             assertEquals(2, incoming.actions.size)
+            assertEquals(0, incoming.flags and Notification.FLAG_ONLY_ALERT_ONCE)
+            assertTrue(incoming.flags and Notification.FLAG_INSISTENT != 0)
             var presented = 0
             assertTrue(it.host.open(Intent("zoo.phone.OPEN")) { presented++ })
             assertEquals(0, presented)
@@ -326,10 +328,13 @@ class TelecomIntegrationTest {
             runCurrent()
             assertNull(it.shadow.nextStartedService)
             assertTrue(it.routes.isEmpty())
+            assertEquals(0, it.host.notificationNavigations.value)
 
             it.ring(id)
             runCurrent()
             assertEquals(listOf("/channels/target-dm"), it.routes)
+            // 接続を待ってから移ったものも、通知から移ったものとして知らせる（開いていた PDF を閉じる）。
+            assertEquals(1, it.host.notificationNavigations.value)
             assertNotNull(it.shadow.nextStartedService)
         }
     }
@@ -493,6 +498,18 @@ class TelecomIntegrationTest {
         call.onAnswer(); call.onReject(); call.onDisconnect(); call.onPlayDtmfTone('1')
         assertEquals(4, actions.calls.size)
     }
+    @Test fun phoneWebViewOnlyLoadsPackagedAudioEngineAssets() {
+        val origin = PHONE_ORIGIN
+        assertEquals("index.html", phoneAsset(origin, "$origin/__zoo_phone__/index.html"))
+        assertEquals("engine.js", phoneAsset(origin, "$origin/__zoo_phone__/engine.js"))
+        for (url in listOf(
+            "https://zoo-phone.invalid.example/__zoo_phone__/engine.js",
+            "$origin/api/users/me",
+            "$origin/__zoo_phone__/engine.js?secret=x",
+            "file:///engine.js",
+        )) assertNull(phoneAsset(origin, url))
+    }
+
     @Suppress("DEPRECATION")
     @Test fun nativeSpeakerAndMuteChangesAreForwarded() {
         val actions = Actions(); val call = ZooConnection(actions, "call", false)
@@ -523,6 +540,7 @@ class TelecomIntegrationTest {
         val answer=android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?,"Answer",intent).build()
         val end=android.app.Notification.Action.Builder(null as android.graphics.drawable.Icon?,"End",intent).build()
         val builder=android.app.Notification.Builder(context,"calls").setSmallIcon(android.R.drawable.ic_menu_call)
+            .setOnlyAlertOnce(true)
         if (android.os.Build.VERSION.SDK_INT>=31) builder.setStyle(android.app.Notification.CallStyle.forIncomingCall(android.app.Person.Builder().setName("Caller").build(),intent,intent))
         else builder.setActions(answer,end)
         val posted=mutableListOf<android.app.Notification>(); var attempts=0
@@ -533,6 +551,7 @@ class TelecomIntegrationTest {
         }
         assertEquals(if (android.os.Build.VERSION.SDK_INT>=31) 2 else 1,attempts)
         assertEquals(listOf("Answer","End"),posted.single().actions.map {it.title.toString()})
+        assertEquals(0, posted.single().flags and Notification.FLAG_ONLY_ALERT_ONCE)
         assertTrue(posted.single().flags and android.app.Notification.FLAG_INSISTENT != 0)
     }
 

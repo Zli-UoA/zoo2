@@ -7,15 +7,19 @@ import UIKit
 enum RemoteImagePolicy: Sendable {
     case refreshing
     case stored
+    case cachedOnly
 }
 
 @Observable @MainActor
 final class RemoteImageState {
     fileprivate(set) var image: UIImage?
     @ObservationIgnored fileprivate var digest: Data?
+    @ObservationIgnored fileprivate var hasValidators = false
     @ObservationIgnored fileprivate var refreshAfter: TimeInterval = 0
-    @ObservationIgnored fileprivate var retryAfter: TimeInterval?
+    fileprivate var retryAfter: TimeInterval?
     @ObservationIgnored fileprivate var inlineThumbnail: (height: CGFloat, image: UIImage)?
+
+    var lastLoadFailed: Bool { retryAfter != nil }
 
     func inlineImage(height: CGFloat) -> UIImage? {
         guard let image, image.size.height > 0, image.size.width > 0 else { return image }
@@ -105,6 +109,7 @@ final class RemoteImageStore {
             #endif
             await request.value
             guard active, !Task.isCancelled else { return }
+            if policy == .cachedOnly { return }
         }
         guard active, !Task.isCancelled else { return }
         let state = state(for: url)
@@ -129,6 +134,7 @@ final class RemoteImageStore {
             await withTaskGroup(of: Void.self) { group in
                 for url in displayed.keys { group.addTask { await self.load(url, policy: policy) } }
             }
+            if policy == .cachedOnly { return }
             do { try await sleep(nextLoadDelay(for: displayed, policy: policy)) }
             catch { return }
         }
@@ -150,35 +156,44 @@ final class RemoteImageStore {
 
     private func fetch(_ url: URL, state: RemoteImageState, policy: RemoteImagePolicy) async {
         do {
-            if state.image == nil, let saved = await disk.load(url, namespace: namespace),
-               let decoded = try? await Self.decode(saved.bytes) {
-                try Task.checkCancellation()
-                guard active else { return }
-                let age = now().timeIntervalSince(saved.checkedAt)
-                let remaining = age >= 0 ? max(0, Self.refreshInterval - age) : 0
-                update(state, decoded: decoded, refreshAfter: uptime() + remaining, url: url)
-                if policy == .stored || remaining > 0 { return }
+            var saved = state.image == nil || state.hasValidators ? await disk.load(url, namespace: namespace) : nil
+            if state.image == nil, let cached = saved {
+                if let decoded = try? await Self.decode(cached.bytes) {
+                    try Task.checkCancellation()
+                    guard active else { return }
+                    let age = now().timeIntervalSince(cached.checkedAt)
+                    let remaining = age >= 0 ? max(0, Self.refreshInterval - age) : 0
+                    update(state, decoded: decoded, validators: cached.validators, refreshAfter: uptime() + remaining, url: url)
+                    if policy != .refreshing || remaining > 0 { return }
+                }
             }
-            let bytes = try await Self.download(url, session: session)
-            let decoded = try await Self.decode(bytes)
+            guard policy != .cachedOnly else { return }
+            // 保存が失敗した場合は、古いディスク画像の確認結果で現在の画像を上書きしない。
+            if state.image == nil || state.digest != saved?.bodyDigest { saved = nil }
+            let (data, validators) = try await Self.download(url, session: session, validators: saved?.validators)
+            let decoded: Decoded?
+            if let data { decoded = try await Self.decode(data) }
+            else { decoded = nil }
             try Task.checkCancellation()
-            guard active else { return }
+            guard active, let bytes = data ?? saved?.bytes else { return }
             let checkedAt = now()
-            update(state, decoded: decoded, refreshAfter: uptime() + Self.refreshInterval, url: url)
+            update(state, decoded: decoded, validators: validators, refreshAfter: uptime() + Self.refreshInterval, url: url)
             // ディスクの空き容量不足でも、取得済み画像の表示は続ける。
-            try? await disk.store(RemoteImageData(bytes: bytes, checkedAt: checkedAt), for: url, namespace: namespace)
+            try? await disk.store(RemoteImageData(bytes: bytes, checkedAt: checkedAt, validators: validators,
+                                                 bodyDigest: state.digest), for: url, namespace: namespace)
         } catch {
             if active, !Task.isCancelled { state.retryAfter = uptime() + 30 }
         }
     }
 
-    private func update(_ state: RemoteImageState, decoded: Decoded, refreshAfter: TimeInterval, url: URL) {
+    private func update(_ state: RemoteImageState, decoded: Decoded?, validators: RemoteImageValidators?, refreshAfter: TimeInterval, url: URL) {
         // 同じ内容の再取得で画像を差し替えると、描画や本文のレイアウトが再実行される。
-        if state.digest != decoded.digest {
+        if let decoded, state.digest != decoded.digest {
             state.inlineThumbnail = nil
             state.image = decoded.image
             state.digest = decoded.digest
         }
+        state.hasValidators = validators != nil
         state.refreshAfter = refreshAfter
         state.retryAfter = nil
         cache(state, for: url)
@@ -218,12 +233,17 @@ final class RemoteImageStore {
         return Decoded(image: UIImage(cgImage: image), digest: Data(SHA256.hash(data: bytes)))
     }
 
-    @concurrent private static func download(_ url: URL, session: URLSession) async throws -> Data {
+    @concurrent private static func download(_ url: URL, session: URLSession,
+                                            validators: RemoteImageValidators?) async throws -> (Data?, RemoteImageValidators?) {
         var current = url
         for _ in 0..<4 {
             guard isValid(current) else { throw ZooError.invalidResponse }
             var request = URLRequest(url: current, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
             request.httpShouldHandleCookies = false
+            let digest = RemoteImageValidators.digest(current)
+            let conditional = validators.flatMap { $0.urlDigest == digest ? $0 : nil }
+            request.setValue(conditional?.etag, forHTTPHeaderField: "If-None-Match")
+            request.setValue(conditional?.lastModified, forHTTPHeaderField: "If-Modified-Since")
             let (bytes, response) = try await session.bytes(for: request)
             defer { bytes.task.cancel() }
             guard let response = response as? HTTPURLResponse else { throw ZooError.invalidResponse }
@@ -233,6 +253,7 @@ final class RemoteImageStore {
                 current = next
                 continue
             }
+            if response.statusCode == 304, let conditional { return (nil, conditional) }
             guard (200..<300).contains(response.statusCode), response.expectedContentLength <= maximumImageBytes else {
                 throw ZooError.invalidResponse
             }
@@ -242,7 +263,12 @@ final class RemoteImageStore {
                 data.append(byte)
             }
             try Task.checkCancellation()
-            return data
+            let etag = response.value(forHTTPHeaderField: "ETag")
+            let modified = response.value(forHTTPHeaderField: "Last-Modified")
+            let validators = RemoteImageValidators(urlDigest: digest,
+                etag: etag.flatMap { !$0.isEmpty && $0.utf8.count <= 1024 ? $0 : nil },
+                lastModified: modified.flatMap { !$0.isEmpty && $0.utf8.count <= 256 ? $0 : nil })
+            return (data, validators.etag != nil || validators.lastModified != nil ? validators : nil)
         }
         throw ZooError.invalidResponse
     }

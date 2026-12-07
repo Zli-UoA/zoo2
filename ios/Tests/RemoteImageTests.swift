@@ -1,10 +1,75 @@
 import Foundation
+import SwiftUI
 import Synchronization
 import Testing
 @testable import Zoo
 
 @MainActor @Suite("アイコンとスタンプの共有キャッシュ", .timeLimit(.minutes(1)))
 struct RemoteImageTests {
+    @Test("画像の更新確認に保存したETagとLast-Modifiedを使い、別の配信先へは渡さない", arguments: [false, true])
+    func conditionalRefresh(redirectChanged: Bool) async throws {
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let disk = RemoteImageDiskCache(directory: folder.url)
+        let clock = Clock()
+        let firstImage = try #require(PreviewImage.data(for: "/tall.png"))
+        let nextImage = try #require(PreviewImage.data(for: "/wide.png"))
+        let requests = Mutex<[String]>([])
+        let refreshing = Mutex(false)
+        let date = "Wed, 21 Oct 2015 07:28:00 GMT"
+        let url = URL(string: "https://image.test/icon")!
+        harness.stub { request in
+            let path = try #require(request.url?.path)
+            requests.withLock { $0.append(path) }
+            let revisit = refreshing.withLock { $0 }
+            let conditional = revisit && !redirectChanged && path == "/first"
+            #expect(request.value(forHTTPHeaderField: "If-None-Match") == (conditional ? #""v1""# : nil))
+            #expect(request.value(forHTTPHeaderField: "If-Modified-Since") == (conditional ? date : nil))
+            if path == "/icon" { return (302, ["Location": revisit && redirectChanged ? "/second" : "/first"], Data()) }
+            if conditional { return (304, [:], Data()) }
+            return (200, ["ETag": #""v1""#, "Last-Modified": date], path == "/first" ? firstImage : nextImage)
+        }
+        let first = RemoteImageStore(namespace: "account", disk: disk, session: harness.api.transport.session,
+                                     now: { clock.value }, uptime: { clock.uptime })
+        await first.load(url)
+        #expect(first.state(for: url).image != nil)
+        first.close()
+        clock.advance(301)
+        refreshing.withLock { $0 = true }
+        let reopened = RemoteImageStore(namespace: "account", disk: disk, session: harness.api.transport.session,
+                                        now: { clock.value }, uptime: { clock.uptime })
+        defer { reopened.close() }
+        await reopened.load(url)
+        await reopened.load(url)
+        #expect(reopened.state(for: url).image != nil)
+        #expect(requests.withLock { $0 } == ["/icon", "/first", "/icon", redirectChanged ? "/second" : "/first"])
+        let saved = await disk.load(url, namespace: "account")
+        #expect(saved?.bytes == (redirectChanged ? nextImage : firstImage))
+        #expect(saved?.checkedAt == clock.value)
+    }
+
+    @Test("保存済み画像だけを使う表示ではキャッシュミスでも通信しない")
+    func cachedOnlyImages() async throws {
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        harness.stub { _ in Issue.record("端末内の表示で画像取得が発生しました"); throw URLError(.notConnectedToInternet) }
+        let disk = RemoteImageDiskCache(directory: folder.url)
+        let bytes = try #require(PreviewImage.data(for: "/stamp.png"))
+        try await disk.store(RemoteImageData(bytes: bytes, checkedAt: .distantPast), for: url, namespace: "account")
+        let store = RemoteImageStore(namespace: "account", disk: disk, session: harness.api.transport.session)
+        defer { store.close() }
+        let missing = URL(string: "https://images.test.invalid/missing.png")!
+        let savedState = store.state(for: url)
+        let missingState = store.state(for: missing)
+        await store.watch([url: savedState, missing: missingState], policy: .cachedOnly)
+        #expect(savedState.image != nil)
+        #expect(missingState.image == nil)
+    }
+
     private let url = URL(string: "https://images.test.invalid/avatar.png")!
     private func folder() throws -> AttachmentFile {
         let result = AttachmentFile(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
@@ -16,6 +81,58 @@ struct RemoteImageTests {
         var value = Date()
         var uptime: TimeInterval = 0
         func advance(_ seconds: TimeInterval) { value.addTimeInterval(seconds); uptime += seconds }
+    }
+
+    @Test("履歴から開いた本文で保存済みの合成画像を読み直す")
+    func restoredKitchenBody() async throws {
+        let code = ReactionEmoji.kitchenShortcode("kitchen:1f431_1f600")
+        let client = PreviewChatClient()
+        let folder = try folder()
+        defer { withExtendedLifetime(folder) {} }
+        let disk = RemoteImageDiskCache(directory: folder.url)
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        harness.stub { _ in
+            Issue.record("保存済みの合成画像の表示中に通信が発生しました")
+            throw URLError(.notConnectedToInternet)
+        }
+        let user = client.currentUser
+        func makeWorkspace() -> WorkspaceStore {
+            WorkspaceStore(client: client, user: user, recentEmojiDefaults: nil, imageDisk: disk, imageSession: harness.api.transport.session)
+        }
+        let url = try #require(URL(string: "https://www.gstatic.com/android/keyboard/emojikitchen/20230301/u1f600/u1f600_u1f431.png"))
+        let bytes = try #require(PreviewImage.data(for: "/stamp.png"))
+        try await disk.store(RemoteImageData(bytes: bytes, checkedAt: .distantPast), for: url, namespace: client.serverURL + "|" + user.id)
+        let message = Message(id: "履歴", user_id: user.id, channel_id: "一般", content: code, created_at: "")
+        let cache = MessageRenderState()
+        let state = cache.mfm(content: code, scope: client.serverURL + "|" + user.id)
+        func body(_ workspace: WorkspaceStore) -> some View {
+            MessageContentView(message: message, workspace: workspace, renderState: cache, isVisible: true)
+                .environment(\.scenePhase, .active)
+        }
+        func waitForImage(in workspace: WorkspaceStore) async throws {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while workspace.images.state(for: url).image == nil || state.cachedKey?.emojis.first?.image == nil {
+                if ContinuousClock.now >= deadline { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(workspace.images.state(for: url).image != nil)
+            #expect(state.cachedKey?.emojis.first?.image != nil)
+            #expect(state.cachedKey?.emojis.first?.label == "🐱 + 😀")
+        }
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let first = makeWorkspace()
+        let host = UIHostingController(rootView: body(first))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        try await waitForImage(in: first)
+        first.shutdown()
+        let reopened = makeWorkspace()
+        defer { reopened.shutdown() }
+        host.rootView = body(reopened)
+        try await waitForImage(in: reopened)
     }
 
     @Test("端末時計を戻しても更新間隔と再試行間隔は延びない")

@@ -6,6 +6,8 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 
+private const val MAX_NEW_NOTE_PAGE_REQUESTS = 3
+
 /** Owns the retained paging window; live refreshes wait for an outstanding older page. */
 @Stable
 class HomeTimeline(
@@ -70,6 +72,11 @@ class HomeTimeline(
     private var atTop = true
     private var checkedAt = 0L
     private var nextWindow by mutableStateOf<HomeTimelineWindow?>(null)
+    var loadingNewNotes by mutableStateOf(false)
+        private set
+    var newNotesError by mutableStateOf(false)
+        private set
+
     val newNoteCount: Int get() {
         val window = nextWindow ?: return 0
         val visible = posts.map(::key).toSet()
@@ -78,7 +85,9 @@ class HomeTimeline(
 
     private val repostIdentityUpdates = if (deferNewNotes) scope.launch {
         snapshotFlow {
-            app.activityPubActor != null && nextWindow?.posts.orEmpty().take(newNoteCount).any(::isOwnEntry)
+            val window = nextWindow
+            app.activityPubActor != null && window != null &&
+                window.posts.take(minOf(newNoteCount, window.liveHeadSize)).any(::isOwnEntry)
         }.collect { containsOwnPost -> if (containsOwnPost) showNewNotes() }
     } else null
 
@@ -93,14 +102,88 @@ class HomeTimeline(
     }
 
     fun showNewNotes() {
-        val window = nextWindow ?: return
+        if (nextWindow == null) return
         olderJob?.cancel()
         loadingOlder = false
+        applyNewNotes()
+    }
+
+    private fun applyNewNotes() {
+        val window = nextWindow ?: return
         posts = window.posts
         hasMore = window.hasMore
         olderError = false
+        loadingNewNotes = false
+        newNotesError = false
         nextWindow = null
         save()
+    }
+
+    fun scrollToNewNotes() {
+        val window = nextWindow ?: return
+        if (loadingOlder || updating) return
+        val visibleKeys = posts.map(::key).toSet()
+        if (window.posts.any { key(it) in visibleKeys } || !window.hasMore || posts.isEmpty()) {
+            applyNewNotes()
+            return
+        }
+        if (!app.env.online) return
+        val cursor = window.retryBefore ?: window.posts.lastOrNull()?.let(::key) ?: return
+        loadingNewNotes = true
+        newNotesError = false
+        loadOlderPage(cursor, onFailure = { newNotesError = true }) { firstPage ->
+            var page = firstPage
+            var pending = window
+            var requestedCursor = cursor
+            var attempts = 1
+            while (true) {
+                if (nextWindow !== pending) return@loadOlderPage
+                if (page.isEmpty()) {
+                    // Deletion can invalidate an otherwise valid `before` cursor.
+                    val index = pending.posts.indexOfLast { key(it) == requestedCursor }
+                    val previous = pending.posts.getOrNull(index - 1)?.let(::key)
+                    if (previous != null) {
+                        pending = pending.copy(retryBefore = previous)
+                        nextWindow = pending
+                        if (attempts < MAX_NEW_NOTE_PAGE_REQUESTS) {
+                            requestedCursor = previous
+                            attempts++
+                            page = app.api.request(path(50, requestedCursor)).rows()
+                            continue
+                        }
+                    }
+                    newNotesError = true
+                    return@loadOlderPage
+                }
+                val originalKeys = pending.posts.map(::key).toSet()
+                val added = page.filterNot { key(it) in originalKeys }
+                if (added.isEmpty()) {
+                    newNotesError = true
+                    return@loadOlderPage
+                }
+                val fallbackIndex = pending.posts.indexOfLast { key(it) == requestedCursor }
+                val retained = if (fallbackIndex >= 0) pending.posts.take(fallbackIndex + 1) else pending.posts
+                val head = (retained + page).distinctBy(::key)
+                val exhausted = page.size < 50
+                val joinsVisiblePosts = page.any { key(it) in visibleKeys }
+                val merged = if (joinsVisiblePosts && !exhausted) {
+                    mergeHomeWindow(posts, head, emptyList(), emptyList(), atTop = true)
+                } else head
+                val canPage = !exhausted && (!joinsVisiblePosts || hasMore || merged.size == head.size)
+                pending = pending.copy(posts = merged, hasMore = canPage,
+                    pendingLimit = pending.pendingLimit + added.size, retryBefore = null)
+                nextWindow = pending
+                app.saveHomeTimelineWindow(timeline, merged)
+                if (joinsVisiblePosts || exhausted) {
+                    applyNewNotes()
+                    return@loadOlderPage
+                }
+                if (attempts >= MAX_NEW_NOTE_PAGE_REQUESTS) return@loadOlderPage
+                requestedCursor = key(merged.last())
+                attempts++
+                page = app.api.request(path(50, requestedCursor)).rows()
+            }
+        }
     }
 
     private var pendingHead = false
@@ -177,6 +260,8 @@ class HomeTimeline(
         viewportError = false
         loading = true
         loadingOlder = false
+        loadingNewNotes = false
+        newNotesError = false
         olderError = false
         visibleIds = emptyList()
         atTop = true
@@ -209,6 +294,8 @@ class HomeTimeline(
         if (!retain) {
             olderJob?.cancel()
             loadingOlder = false
+            loadingNewNotes = false
+            newNotesError = false
         }
         if (!retain) olderError = false
         refreshing = !retain
@@ -256,14 +343,31 @@ class HomeTimeline(
                                 val id = key(row)
                                 if (id in removed) null else fetched[id] ?: row
                             }
-                            val window = mergeHomeWindow(previous, head, removed.toList(), checked, atTop = true)
+                            val retainedHead = nextWindow?.takeIf { pending ->
+                                !complete && pending.posts.any { key(it) in headIds }
+                            }
+                            val connectedHead = retainedHead?.let {
+                                mergeHomeWindow(it.posts, head, removed.toList(), checked, atTop = true)
+                            } ?: head
+                            val mergedWindow = mergeHomeWindow(previous, connectedHead, removed.toList(), checked, atTop = true)
+                            val pendingLimit = retainedHead?.pendingLimit ?: 50
+                            val trimmed = mergedWindow.takeWhile { key(it) !in visibleKeys }.size > pendingLimit
+                            val window = if (trimmed) mergedWindow.take(pendingLimit) else mergedWindow
                             val sharedTail = window.lastOrNull()?.let(::key) == previous.lastOrNull()?.let(::key)
-                            nextWindow = HomeTimelineWindow(window, nextHasMore && (!sharedTail || hasMore || showingSavedHead))
+                            val pendingHasMore = trimmed || nextHasMore &&
+                                (if (sharedTail) hasMore || showingSavedHead else retainedHead?.hasMore ?: true)
+                            val retryBefore = retainedHead?.takeIf { pending ->
+                                window.lastOrNull()?.let(::key) == pending.posts.lastOrNull()?.let(::key)
+                            }?.retryBefore?.takeIf { cursor -> window.any { key(it) == cursor } }
+                            nextWindow = HomeTimelineWindow(window, pendingHasMore, head.size, pendingLimit, retryBefore)
                             if (complete) hasMore = false
                             else if (showingSavedHead) hasMore = true
                         } else {
                             posts = merged
-                            if (fetchHead) nextWindow = null
+                            if (fetchHead) {
+                                nextWindow = null
+                                newNotesError = false
+                            }
                             if (fetchHead && (!retain || complete || posts.size <= 50 || showingSavedHead)) {
                                 hasMore = nextHasMore
                                 if (!hasMore) olderError = false
@@ -333,6 +437,8 @@ class HomeTimeline(
         olderJob = null
         loading = false
         loadingOlder = false
+        loadingNewNotes = false
+        newNotesError = false
         updating = false
         refreshing = false
         deferred = false
@@ -349,40 +455,43 @@ class HomeTimeline(
 
     fun older() {
         if (loading || loadingOlder || updating || (!hasMore && !olderError) || posts.isEmpty()) return
-        val version = generation
         val cursor = key(posts.last())
-        loadingOlder = true
         error = false
-        olderJob =
-            scope.launch {
-                try {
-                    val page = app.api.request(path(50, cursor)).rows()
-                    if (version == generation && posts.lastOrNull()?.let(::key) == cursor) {
-                        val known = posts.map(::key).toSet()
-                        val added = page.filterNot { key(it) in known }
-                        posts = posts + added
-                        nextWindow = nextWindow?.let { window ->
-                            if (window.posts.lastOrNull()?.let(::key) != cursor) window
-                            else window.copy(posts = (window.posts + added).distinctBy(::key), hasMore = page.size == 50)
-                        }
-                        if (added.isNotEmpty() && actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, nextWindow?.posts ?: posts)
-                        validatedIds = validatedIds + page.map(::key)
-                        hasMore = page.size == 50 && added.isNotEmpty()
-                        olderError = false
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    if (version == generation) olderError = true
-                } finally {
-                    if (version == generation) {
-                        loadingOlder = false
-                        if (deferred) {
-                            refresh(true, deferredHead)
-                        }
-                    }
+        loadOlderPage(cursor, onFailure = { olderError = true }) { page ->
+            if (posts.lastOrNull()?.let(::key) != cursor) return@loadOlderPage
+            val known = posts.map(::key).toSet()
+            val added = page.filterNot { key(it) in known }
+            posts = posts + added
+            nextWindow = nextWindow?.let { window ->
+                if (window.posts.lastOrNull()?.let(::key) != cursor) window
+                else window.copy(posts = (window.posts + added).distinctBy(::key), hasMore = page.size == 50)
+            }
+            if (added.isNotEmpty() && actorId == null && postId == null) app.saveHomeTimelineWindow(timeline, nextWindow?.posts ?: posts)
+            validatedIds = validatedIds + page.map(::key)
+            hasMore = page.size == 50 && added.isNotEmpty()
+            olderError = false
+        }
+    }
+
+    private fun loadOlderPage(cursor: String, onFailure: () -> Unit = {}, accept: suspend (List<Row>) -> Unit) {
+        val version = generation
+        loadingOlder = true
+        olderJob = scope.launch {
+            try {
+                val page = app.api.request(path(50, cursor)).rows()
+                if (version == generation) accept(page)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (version == generation) onFailure()
+            } finally {
+                if (version == generation) {
+                    loadingOlder = false
+                    loadingNewNotes = false
+                    if (deferred) refresh(true, deferredHead)
                 }
             }
+        }
     }
 
     fun discardWindow() {

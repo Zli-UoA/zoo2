@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import zoo.ChannelLinkTarget
@@ -89,7 +90,8 @@ internal fun ChannelLinkCard(url: String, colors: AndroidColors, menu: (() -> Un
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ChannelLinkCardContent(
-    view: ChannelLinkView, colors: AndroidColors, menu: (() -> Unit)? = null, open: () -> Unit,
+    view: ChannelLinkView, colors: AndroidColors, menu: (() -> Unit)? = null,
+    textSize: TextUnit = 14.sp, open: () -> Unit,
 ) {
     val surface = Modifier.padding(vertical = 4.dp).fillMaxWidth().entryCardSurface(colors)
     val pressable = surface.combinedClickable(role = Role.Button, onClick = open, onLongClick = menu)
@@ -104,7 +106,7 @@ internal fun ChannelLinkCardContent(
             TimelineAvatar(view.author, view.avatar, colors, size = 24.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(view.author, Modifier.weight(1f, fill = false), color = colors.foreground, fontSize = 14.sp,
+                    Text(view.author, Modifier.weight(1f, fill = false), color = colors.foreground, fontSize = textSize,
                         fontWeight = AndroidWeights.entryAuthor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(view.time, color = colors.secondary, fontSize = 12.sp, maxLines = 1)
                 }
@@ -112,7 +114,7 @@ internal fun ChannelLinkCardContent(
                     overflow = TextOverflow.Ellipsis)
                 view.body?.let { body ->
                     if (body.icon != null) LinkNote(body, colors)
-                    else Text(body.text, color = colors.foreground, fontSize = 14.sp, maxLines = 3,
+                    else Text(body.text, color = colors.foreground, fontSize = textSize, maxLines = 3,
                         overflow = TextOverflow.Ellipsis)
                 }
             }

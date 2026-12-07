@@ -379,6 +379,214 @@ class RepositoryTest {
     }
 
     @Test
+    fun reconnectHidesMembershipsFromBeforeTheDisconnectUntilTheStreamCatchesUp() = runTest {
+        val catchUp = CompletableDeferred<Unit>()
+        fun headers(offset: String) = headersOf(
+            "electric-handle" to listOf("members"),
+            "electric-offset" to listOf(offset),
+            "electric-cursor" to listOf("1"),
+            "electric-schema" to listOf("{}"),
+            "content-type" to listOf("application/json"),
+        )
+        val membership = """{"key":"m1","value":{"user_id":"alice","channel_id":"private"},"headers":{"operation":"%s"}}"""
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/channel_users") awaitCancellation()
+                    val parameters = request.url.parameters
+                    when {
+                        parameters["live"] == "true" || parameters["live_sse"] == "true" -> awaitCancellation()
+                        parameters["offset"] == "-1" -> respond(
+                            """[${membership.format("insert")},{"headers":{"control":"up-to-date"}}]""", headers = headers("1_0"))
+                        else -> {
+                            // 切断中に外された。再接続の取り直しが届くまで待たせる。
+                            catchUp.await()
+                            respond("""[${membership.format("delete")},{"headers":{"control":"up-to-date"}}]""", headers = headers("2_0"))
+                        }
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("channel_users", config, FakePlatform(), http, backgroundScope, streamOptions = options)
+        try {
+            val synced = table.connectionRows.first { it != null }
+            assertEquals(listOf("private"), synced?.map { it.text("channel_id") })
+
+            table.refresh(reconnect = true)
+            // 切断前の参加情報は、今の接続で追いつくまで出さない（画面の行は残る）。
+            assertNull(table.connectionRows.value)
+            runCurrent()
+            assertNull(table.connectionRows.value)
+            assertEquals(listOf("private"), table.rows.value.map { it.text("channel_id") })
+
+            catchUp.complete(Unit)
+            assertEquals(emptyList(), table.connectionRows.first { it != null })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    /**
+     * 再接続の前に受け取った応答の行が、再接続を始めたあとに遅れて受け入れられても、今の接続の応答とみなさない。
+     * 今の接続で追いついた応答（`lastSyncedAt` が進む）を受け取り、その位置までの行を受け入れてから確定する。
+     */
+    @Test
+    fun aDelayedDeliveryFromBeforeTheReconnectDoesNotConfirmIt() {
+        val old = electric4k.StreamStatus(started = true, connected = true, isUpToDate = true, offset = "5_0", lastSyncedAt = 100)
+        // 前の応答の行を遅れて受け入れた（位置は前の応答のまま）。
+        assertFalse(reconnectAnswered(old, syncedBefore = 100, acceptedOffset = "5_0"))
+        // 今の接続の応答で追いついたが、その位置の行をまだ受け入れていない。
+        val fresh = old.copy(offset = "7_0", lastSyncedAt = 101)
+        assertFalse(reconnectAnswered(fresh, syncedBefore = 100, acceptedOffset = "5_0"))
+        assertTrue(reconnectAnswered(fresh, syncedBefore = 100, acceptedOffset = "7_0"))
+        // 変更なし（204）で追いついた。
+        assertTrue(reconnectAnswered(old.copy(lastSyncedAt = 101), syncedBefore = 100, acceptedOffset = "5_0"))
+        assertFalse(reconnectAnswered(fresh.copy(isUpToDate = false), syncedBefore = 100, acceptedOffset = "7_0"))
+        assertFalse(reconnectAnswered(fresh.copy(paused = true), syncedBefore = 100, acceptedOffset = "7_0"))
+        // 同じミリ秒に届いた応答でも、lastSyncedAt は前の値から進む。
+        val clock = strictlyIncreasing { 100 }
+        assertEquals(listOf(100L, 101L, 102L), List(3) { clock() })
+    }
+
+    /**
+     * 再接続の最初の応答が、期限切れの handle を返すキャッシュの応答（stale-retry。受け取られない）でも、切断前の行を
+     * 今の接続の行として出さない。`forceDisconnectAndRefresh()` が戻っただけでは確定せず、今の接続の応答を受け入れてから出す。
+     */
+    @Test
+    fun aStaleCachedResponseAfterReconnectDoesNotPublishMembershipsFromBeforeTheDisconnect() = runTest {
+        val catchUp = CompletableDeferred<Unit>()
+        val refetched = CompletableDeferred<Unit>()
+        var invalidated = false
+        var staleServed = false
+        fun headers(handle: String, offset: String, cursor: String = "1") = headersOf(
+            "electric-handle" to listOf(handle),
+            "electric-offset" to listOf(offset),
+            "electric-cursor" to listOf(cursor),
+            "electric-schema" to listOf("{}"),
+            "content-type" to listOf("application/json"),
+        )
+        val membership = """{"key":"m1","value":{"user_id":"alice","channel_id":"private"},"headers":{"operation":"%s"}}"""
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/stale-shapes/channel_users") awaitCancellation()
+                    val parameters = request.url.parameters
+                    val live = parameters["live"] == "true" || parameters["live_sse"] == "true"
+                    when {
+                        // 最初の Shape。live に進んだら取り直しを求め、"members" を期限切れにする。
+                        !invalidated && live -> {
+                            invalidated = true
+                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "members-2"))
+                        }
+                        !invalidated -> respond(
+                            """[${membership.format("insert")},{"headers":{"control":"up-to-date"}}]""", headers = headers("members", "1_0"))
+                        live -> {
+                            // 取り直した Shape が追いついて live に進んだ。
+                            refetched.complete(Unit)
+                            awaitCancellation()
+                        }
+                        parameters["offset"] == "-1" && !staleServed -> respond(
+                            """[${membership.format("insert")},{"headers":{"control":"up-to-date"}}]""", headers = headers("members-2", "1_0"))
+                        !staleServed -> {
+                            // 再接続の最初の応答: CDN などに残った、期限切れの handle の応答。
+                            staleServed = true
+                            respond("""[{"headers":{"control":"up-to-date"}}]""", headers = headers("members", "1_0"))
+                        }
+                        else -> {
+                            // 切断中に外された。今の接続の応答が届くまで待たせる。
+                            catchUp.await()
+                            respond("""[${membership.format("delete")},{"headers":{"control":"up-to-date"}}]""", headers = headers("members-2", "2_0", cursor = "2"))
+                        }
+                    }
+                }
+            }
+        }
+        val staleConfig = Config("https://zoo.test", "/api/stale-shapes", "alice", false)
+        val table = SyncedTable("channel_users", staleConfig, FakePlatform(), http, backgroundScope, streamOptions = options)
+        try {
+            refetched.await()
+            runCurrent()
+            assertEquals(listOf("private"), table.connectionRows.value?.map { it.text("channel_id") })
+
+            table.refresh(reconnect = true)
+            assertNull(table.connectionRows.value)
+            runCurrent()
+            assertTrue(staleServed)
+            // 受け取られなかった応答では、切断前の参加情報を出さない。
+            assertNull(table.connectionRows.value)
+
+            catchUp.complete(Unit)
+            assertEquals(emptyList(), table.connectionRows.first { it != null })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun mustRefetchHidesMembershipsFromTheOldShapeUntilTheRefetchCatchesUp() = runTest {
+        val catchUp = CompletableDeferred<Unit>()
+        val invalidate = CompletableDeferred<Unit>()
+        var invalidated = false
+        fun headers(handle: String, offset: String) = headersOf(
+            "electric-handle" to listOf(handle),
+            "electric-offset" to listOf(offset),
+            "electric-cursor" to listOf("1"),
+            "electric-schema" to listOf("{}"),
+            "content-type" to listOf("application/json"),
+        )
+        val membership = """{"key":"m1","value":{"user_id":"alice","channel_id":"private"},"headers":{"operation":"insert"}}"""
+        val http = HttpClient(MockEngine) {
+            engine {
+                dispatcher = StandardTestDispatcher(testScheduler)
+                addHandler { request ->
+                    if (request.url.encodedPath != "/api/shapes/channel_users") awaitCancellation()
+                    val parameters = request.url.parameters
+                    val live = parameters["live"] == "true" || parameters["live_sse"] == "true"
+                    when {
+                        // 最初の Shape。live に進んだら、サーバーが取り直し（409 = must-refetch）を求める。
+                        parameters["handle"] != "members-2" && live -> {
+                            if (invalidated) awaitCancellation()
+                            invalidate.await()
+                            invalidated = true
+                            respond("[]", HttpStatusCode.Conflict, headersOf("electric-handle", "members-2"))
+                        }
+                        parameters["handle"] != "members-2" -> respond(
+                            """[$membership,{"headers":{"control":"up-to-date"}}]""", headers = headers("members", "1_0"))
+                        live -> awaitCancellation()
+                        else -> {
+                            // 取り直した Shape では外れている。届くまで待たせる。
+                            catchUp.await()
+                            respond("""[{"headers":{"control":"up-to-date"}}]""", headers = headers("members-2", "2_0"))
+                        }
+                    }
+                }
+            }
+        }
+        val table = SyncedTable("channel_users", config, FakePlatform(), http, backgroundScope, streamOptions = options)
+        try {
+            val synced = table.connectionRows.first { it != null }
+            assertEquals(listOf("private"), synced?.map { it.text("channel_id") })
+
+            // 取り直しの間は、直前の Shape の参加情報を今のものとして出さない。
+            invalidate.complete(Unit)
+            table.connectionRows.first { it == null }
+            runCurrent()
+            assertTrue(invalidated)
+            assertNull(table.connectionRows.value)
+
+            catchUp.complete(Unit)
+            assertEquals(emptyList(), table.connectionRows.first { it != null })
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
     fun foregroundRecoveryRestartsAStalledInitialShapeRequest() = runTest {
         val requests = Channel<Url>(Channel.UNLIMITED)
         val http = HttpClient(MockEngine) {
@@ -860,13 +1068,17 @@ class RepositoryTest {
         try {
             val latestRows = table.rows.first { it.isNotEmpty() }
             val latestPage = table.pageStates.first { it[PageScope.Main]?.loaded == true }
-            val window = assertIs<UnreadHistoryWindow>(table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"))
+            val window = assertIs<MessageHistoryWindow>(table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"))
             assertEquals("m101", window.targetId)
             assertEquals("c100", window.rows.first().text("content"))
             assertEquals(listOf("m100", "m101", "m102"), window.rows.map { it.text("id") })
             assertEquals(listOf("25", "25"), snapshots.drop(1).map { it["subset__limit"] })
             assertEquals(listOf("created_at DESC, id DESC", "created_at ASC, id ASC"),
                 snapshots.drop(1).map { it["subset__order_by"] })
+            val delayed = json.parseToJsonElement("""[
+                {"key":"m100","value":{"content":"stale"},"headers":{"operation":"update","txids":[45]}}
+            ]""").jsonArray
+            assertEquals("c100", window.applyChanges(delayed).rows.first().text("content"))
             val changes = json.parseToJsonElement("""[
                 {"key":"m101","headers":{"operation":"delete"}},
                 {"key":"m102","value":{"content":"edited"},"headers":{"operation":"update"}},
@@ -884,6 +1096,75 @@ class RepositoryTest {
                 table.unreadWindow("2026-11-01T00:01:40.123456Z", "self"),
             )
             assertEquals(3, snapshots.size)
+        } finally {
+            table.close()
+            http.close()
+        }
+    }
+
+    @Test
+    fun focusedHistoryPagesBothWaysWithAnIndependentCursor() = runTest {
+        val requests = mutableListOf<Map<String, String>>()
+        val timestamp = "2026-11-01T00:01:40Z"
+        val http = HttpClient(MockEngine { request ->
+            val params = request.url.parameters
+            val where = params["subset__where"]
+            when {
+                where != null && where.startsWith("parent_id =") -> {
+                    requests += params.entries().associate { it.key to it.value.first() }
+                    val cursor = json.parseToJsonElement(params["subset__params"]!!).jsonObject
+                        .text("3").removePrefix("m").toInt()
+                    val indices = (23..126).filter { index ->
+                        when {
+                            "id >= " in where -> index >= cursor
+                            "id > " in where -> index > cursor
+                            else -> index < cursor
+                        }
+                    }.let { if (params["subset__order_by"] == "created_at ASC, id ASC") it else it.asReversed() }
+                        .take(params["subset__limit"]!!.toInt())
+                    // Every reply has the same timestamp so only the ID distinguishes the page boundaries.
+                    val rows = indices.map { index ->
+                        val record = json.parseToJsonElement(message(index)).jsonObject
+                        val value = JsonObject(record.getValue("value").jsonObject +
+                            ("created_at" to JsonPrimitive(timestamp)) + ("parent_id" to JsonPrimitive("root")))
+                        JsonObject(record + ("value" to value)).toString()
+                    }
+                    respond(snapshot(rows), headers = protocolHeaders())
+                }
+                where != null -> respond(snapshot(listOf(message(500))), headers = protocolHeaders())
+                params["offset"] == "now" -> respond(
+                    """[{"headers":{"control":"up-to-date"}}]""", headers = protocolHeaders(),
+                )
+                else -> awaitCancellation()
+            }
+        })
+        val table = SyncedTable("messages", config, FakePlatform(), http, backgroundScope,
+            mapOf("channel_id" to "channel-a"), options.copy(liveSse = false), onDemand = true)
+        try {
+            val latest = table.rows.first { it.isNotEmpty() }
+            val target = obj("id" to "m100", "created_at" to timestamp, "parent_id" to "root")
+            val window = assertNotNull(table.openMessageHistory(target))
+            assertEquals("m100", window.targetId)
+            assertTrue(window.hasOlder && window.hasNewer)
+
+            val reopened = assertNotNull(table.openMessageHistory(target))
+            table.loadMessageHistoryPage(reopened, newer = false)
+            table.loadMessageHistoryPage(reopened, newer = false) // The old cursor was served, though more rows remain.
+            val withOlderPage = assertNotNull(table.messageHistory.value)
+            assertTrue(withOlderPage.hasOlder)
+            table.loadMessageHistoryPage(withOlderPage, newer = false)
+            table.loadMessageHistoryPage(reopened, newer = true)
+            val expanded = assertNotNull(table.messageHistory.value)
+            assertEquals((23..126).map { "m" + it.toString().padStart(3, '0') }, expanded.rows.map { it.text("id") })
+            assertFalse(expanded.hasOlder || expanded.hasNewer)
+            assertEquals(latest, table.rows.value)
+
+            assertEquals(listOf("25", "25", "25", "25", "50", "50", "50"), requests.map { it["subset__limit"] })
+            assertEquals(listOf("m100", "m100", "m100", "m100", "m075", "m025", "m124"), requests.map {
+                json.parseToJsonElement(it.getValue("subset__params")).jsonObject.text("3")
+            })
+            assertTrue("id >= " in requests[1].getValue("subset__where"))
+            assertTrue("id > " in requests.last().getValue("subset__where"))
         } finally {
             table.close()
             http.close()

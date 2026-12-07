@@ -41,10 +41,37 @@ internal fun androidFormatTimestamp(timestamp: String, pattern: String, locale: 
 internal fun accountCacheDirectory(context: android.content.Context, base: String, user: String) =
     context.cacheDir.resolve("accounts/${AttachmentImageDiskCache.digest("$base:$user")}")
 
+/** アカウント単位の、端末だけに置く入力の状態（会話の下書き、最近使った絵文字）の保存先。 */
+internal fun accountInputPreferences(context: android.content.Context, cacheDirectory: java.io.File) =
+    context.getSharedPreferences("account-input-${cacheDirectory.name}", 0)
+
+/** ログイン前（セッションの復元中）に、そのアカウントで保存した会話の下書きを読む。 */
+internal fun readSavedDraft(context: android.content.Context, account: ShareAccount, key: String): String =
+    accountInputPreferences(context, accountCacheDirectory(context, account.server, account.userId))
+        .getString("draft:$key", "").orEmpty()
+
+/** 同じアカウントの、入力欄に戻した送信の記録（ログイン前の起動画面から読む）。 */
+internal fun readSavedRecoveredSend(context: android.content.Context, account: ShareAccount, key: String): RecoveredSend? =
+    accountInputPreferences(context, accountCacheDirectory(context, account.server, account.userId))
+        .getString(RecoveredSendPrefix + key, null)
+        ?.let { runCatching { kotlinx.serialization.json.Json.parseToJsonElement(it) as? JsonObject }.getOrNull() }
+        ?.let(RecoveredSend::from)
+
 internal fun accountImageDirectory(context: android.content.Context, base: String, user: String) =
     context.noBackupFilesDir.resolve("image-cache/${AttachmentImageDiskCache.digest("$base:$user")}/images")
 
-internal fun readSavedHomeForAccount(context: android.content.Context, account: ShareAccount): SavedHome {
+internal data class SavedHomeDisplay(
+    val home: SavedHome?,
+    val instanceColors: Map<String, Int>,
+)
+
+internal fun readSavedHomeDisplay(context: android.content.Context, account: ShareAccount): SavedHomeDisplay {
+    val home = runCatching { readSavedHomeForAccount(context, account) }.getOrNull()
+    val colors = runCatching { readInstanceColors(context, account) }.getOrDefault(emptyMap())
+    return SavedHomeDisplay(home, colors)
+}
+
+private fun readSavedHomeForAccount(context: android.content.Context, account: ShareAccount): SavedHome {
     val (base, userId) = account
     val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
     val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)
@@ -54,11 +81,31 @@ internal fun readSavedHomeForAccount(context: android.content.Context, account: 
     return readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
 }
 
+internal const val instanceColorsCacheKey = "activitypub-instance-colors"
+
+private fun readInstanceColors(context: android.content.Context, account: ShareAccount): Map<String, Int> {
+    val cache = AccountCache(accountCacheDirectory(context, account.server, account.userId))
+    val saved = cache.read(instanceColorsCacheKey) ?: return emptyMap()
+    return Json.parseToJsonElement(saved).jsonObject.mapNotNull { (host, value) ->
+        (value as? JsonPrimitive)?.intOrNull?.takeIf { it in 0..0xffffff }?.let { host to it }
+    }.toMap()
+}
+
+private fun linkPreviewCache(context: android.content.Context, accountDirectory: java.io.File) =
+    AccountCache(context.noBackupFilesDir.resolve("link-previews/${accountDirectory.name}"), maxEntries = 1024)
+
+internal fun readSavedLinkPreview(context: android.content.Context, account: ShareAccount, url: String): PreviewData? {
+    val key = publicUrl(url)?.toString() ?: return null
+    val cache = linkPreviewCache(context, accountCacheDirectory(context, account.server, account.userId))
+    return runCatching { cache.read(key)?.let { parseSavedPreview(it, key) } }.getOrNull()
+}
+
 internal fun androidTheme(prefs: android.content.SharedPreferences): String =
     prefs.getString("theme", "system") ?: "system"
 
-internal fun androidLanguage(prefs: android.content.SharedPreferences): String =
-    prefs.getString("locale", "ja") ?: "ja"
+/** 表示言語。アプリで選んだ言語、未選択なら端末の言語（[resolveAppLocale]）。 */
+internal fun androidLanguage(prefs: android.content.SharedPreferences, deviceLanguages: List<String>): String =
+    resolveAppLocale(prefs.getString("locale", null), deviceLanguages)
 
 internal fun androidDark(theme: String, systemDark: Boolean): Boolean =
     theme == "dark" || theme == "system" && systemDark
@@ -108,13 +155,20 @@ internal class AndroidPlatform(
         prefs.edit().putInt("navigation-cache-limit", limit).apply()
     }
     private val savedTheme = androidTheme(prefs)
+
+    /** アプリで選んだ言語。null なら端末の言語に従う（設定の言語一覧で「端末の言語に従う」を選択中にする）。 */
+    var savedLocale by mutableStateOf(prefs.getString("locale", null)?.takeIf { it in appLocales })
+        private set
+
+    /** 端末の言語から決めた表示言語（アプリで言語を選んでいないときの言語）。 */
+    fun deviceLocale(): String = resolveAppLocale(null, deviceLanguageTags(activity))
     private fun reducedMotion() = android.provider.Settings.Global.getFloat(
         activity.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f,
     ) == 0f
 
     var env by mutableStateOf(Environment(path = history.current.path, historyState = history.current.state, touch = true, oidc = true,
         theme = savedTheme,
-        locale = androidLanguage(prefs),
+        locale = androidLanguage(prefs, deviceLanguageTags(activity)),
         dark = androidDark(savedTheme, (activity.resources.configuration.uiMode and 48) == 32),
         reducedMotion = reducedMotion(),
         swipeReply = prefs.getBoolean("swipe-reply", true),
@@ -123,6 +177,9 @@ internal class AndroidPlatform(
         private set
 
     var onNavigation: ((Environment) -> Unit)? = null
+    /** 画面を移した回数。通知を開いたときに移動が起きたかを比べる。 */
+    var navigations = 0
+        private set
 
     val navigationRevision: Long get() = history.revision
     private val files = java.util.concurrent.ConcurrentHashMap<String, Uri>()
@@ -132,7 +189,7 @@ internal class AndroidPlatform(
     private val previewDirectory = java.io.File(previewRoot, cacheDirectory.name)
     private val previewLock = Mutex()
     private var previewsClosed = false
-    private val linkPreviews = AccountCache(java.io.File(activity.noBackupFilesDir, "link-previews/${cacheDirectory.name}"), maxEntries = 1024)
+    private val linkPreviews = linkPreviewCache(activity, cacheDirectory)
     private val encryptionHistory = AccountCache(java.io.File(activity.noBackupFilesDir, "e2ee-channel-history/${cacheDirectory.name}"))
     private val mediaProxy = AndroidMediaProxy(activity, base)
     private val attachmentCachePreference = imageCachePreference(cacheDirectory.name)
@@ -161,6 +218,240 @@ internal class AndroidPlatform(
         }
     }
     private val dictionaries = mutableMapOf<String, Row>()
+
+    /** アカウント単位の、端末だけに置く入力の状態（会話の下書き、最近使った絵文字）。ログアウトで消す。 */
+    private val accountInput = accountInputPreferences(activity, cacheDirectory)
+
+    /** 入力の保存値への書き込みの回数（1 回の編集でまとめて書くことをテストで確かめる）。 */
+    internal var inputEdits = 0
+        private set
+
+    private fun editInput(): android.content.SharedPreferences.Editor {
+        inputEdits++
+        return accountInput.edit()
+    }
+
+    fun readDraft(key: String): String = accountInput.getString("draft:$key", "").orEmpty()
+
+    /**
+     * 下書きを書き換えると、その入力欄に戻した送信の記録（[movePendingSendToDraft]）も同じ書き込みで消す
+     * （本文を変えたら元の ID は使わない。編集して元の文面に戻しても、再起動後に古い ID を使わない）。
+     * 戻した送信を残すときは、このあとに [writeRecoveredSend] で書き直す。
+     */
+    fun writeDraft(key: String, text: String) {
+        editInput().apply {
+            if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text)
+            remove(RecoveredSendPrefix + key)
+        }.apply()
+    }
+
+    /** チャンネル本体と、その配下の全スレッドの下書き（キーは `channel` または `channel:thread`）。保存値を 1 回だけ走査する。 */
+    fun readChannelDrafts(channelIds: Set<String>): Map<String, String> {
+        if (channelIds.isEmpty()) return emptyMap()
+        return accountInput.all.mapNotNull { (key, value) ->
+            val draftKey = key.takeIf { it.startsWith("draft:") }?.removePrefix("draft:")
+            if (draftKey != null && draftKey.substringBefore(':') in channelIds && value is String && value.isNotEmpty()) draftKey to value else null
+        }.toMap()
+    }
+
+    /** チャンネル本体と、その配下の全スレッドの下書きと送信待ちの本文を消す（暗号化に切り替わったチャンネル・DM）。保存値を 1 回だけ走査する。 */
+    /** 消したものがあったかを返す（あれば、呼び出し元が端末へ書き終えたかを確かめる）。 */
+    fun clearChannelDrafts(channelIds: Set<String>): Boolean {
+        if (channelIds.isEmpty()) return false
+        val keys = accountInput.all.filter { (key, value) ->
+            val channel = when {
+                key.startsWith("draft:") -> key.removePrefix("draft:").substringBefore(':')
+                key.startsWith(RecoveredSendPrefix) -> key.removePrefix(RecoveredSendPrefix).substringBefore(':')
+                key.startsWith(PendingSendPrefix) -> pendingSend(value)?.text("key")?.substringBefore(':')
+                else -> null
+            }
+            channel in channelIds
+        }.keys
+        if (keys.isNotEmpty()) editInput().apply { keys.forEach(::remove) }.apply()
+        return keys.isNotEmpty()
+    }
+
+    /**
+     * 送信待ちの本文（平文チャンネルだけ）。入力欄はすぐ空にするが、サーバーが受け付けるまでは送信 ID ごとに残し、
+     * 通信の失敗のあとにアプリを閉じても「下書きに戻す」で戻せるようにする。値は `key`・`text`・`created_at` の JSON。
+     */
+    fun writePendingSend(id: String, value: JsonObject) {
+        editInput().putString(PendingSendPrefix + id, value.toString()).apply()
+    }
+
+    // 入力の保存値（下書き・戻した送信の記録・送信待ち）は、呼び出し元で `apply` する（メモリ上の値はすぐに、呼んだ順に変わり、
+    // 端末への書き込みも SharedPreferences が同じ順に行う）。要求がその記録に頼るときは、要求の前に [flushInput] で、それまでの
+    // 書き込みを端末へ書き終えたかを確かめる（UI のスレッドでは待たない）。
+    /** [flushInput] を実行する所。1 本ずつ実行する IO のスレッド（テストでは呼び出し元で続けて実行する）。 */
+    internal var inputWriteContext: kotlin.coroutines.CoroutineContext = Dispatchers.IO.limitedParallelism(1)
+
+    /**
+     * それまでに `apply` した入力の書き込みを、端末へ書き終えるまで待つ（空の `commit`。書き終えていなければ書き、失敗していれば
+     * 書き直す）。テストで書き込みの失敗を再現するために差し替える。
+     */
+    internal var flushInputHook: () -> Boolean = { accountInput.edit().commit() }
+
+    /**
+     * それまでの入力の書き込みを端末へ書き終えたか（IO のスレッドで待つ）。書けなければ、それに頼る要求を始めない。
+     * 結果は [inputUnflushed] にも残す（書けなかった削除・確認の書き込みを、次の同期で確かめ直す）。
+     */
+    suspend fun flushInput(): Boolean = withContext(inputWriteContext) { flushInputHook() }.also { unflushed.value = !it }
+
+    private val unflushed = kotlinx.coroutines.flow.MutableStateFlow(false)
+
+    /**
+     * 最後の [flushInput] で、端末へ書けなかった（メモリ上の値が端末より新しい）。下書きの削除・暗号化と分かったチャンネルの
+     * 消去・確認の書き込みなど、要求を伴わない書き込みも、書き終えるまで確かめ直す（画面の状態が間隔を空けて確かめ直す）。
+     */
+    val inputUnflushed: Boolean get() = unflushed.value
+    val inputUnflushedState: kotlinx.coroutines.flow.StateFlow<Boolean> = unflushed
+
+    /** [writePendingSend] のあと、端末へ書き終えるまで待つ。書けたかを返す。 */
+    suspend fun writePendingSendDurably(id: String, value: JsonObject): Boolean {
+        writePendingSend(id, value)
+        return flushInput()
+    }
+
+    /**
+     * 下書き（と戻した送信の記録）を、書き終えるまで待って消す。平文と確認する前のチャンネルでコマンドの要求を始める前に、
+     * 端末に残っている元の下書きから再起動後に再実行させないために使う（本文は端末に書かない）。[pendingSends] は、
+     * 「下書きに戻す」で入力欄に戻したが、確認前なので端末に残していた、このコマンドの復元元の送信待ち（同じ書き込みで消す）。
+     * [draft] が false なら、下書きは消さない（端末の下書きは、先に送った別の送信のもの）。
+     * 消す前の記録と、端末へ書き終えたかを返す（コマンドが実行前に断られたら [restoreClearedDraft] で書き戻す）。消す記録が無ければ
+     * 書かずに成功とする。書けなかったときにメモリ上の値を戻すか（[putCleared]）は、待つ間に暗号化・DM と分かったかを見て
+     * 呼び出し元が決める（消したチャンネルの平文を書き戻さない）。
+     */
+    suspend fun clearDraftDurably(
+        key: String, pendingSends: Collection<String> = emptyList(), draft: Boolean = true,
+    ): Pair<ClearedDraft, Boolean> {
+        val cleared = ClearedDraft(key, accountInput.getString("draft:$key", null)?.takeIf { draft },
+            accountInput.getString(RecoveredSendPrefix + key, null)?.takeIf { draft },
+            pendingSends.mapNotNull { id -> accountInput.getString(PendingSendPrefix + id, null)?.let { id to it } }.toMap())
+        if (cleared.draft == null && cleared.recovered == null && cleared.pendingSends.isEmpty()) return cleared to true
+        editInput().apply {
+            if (draft) remove("draft:$key").remove(RecoveredSendPrefix + key)
+            pendingSends.forEach { remove(PendingSendPrefix + it) }
+        }.apply()
+        return cleared to flushInput()
+    }
+
+    /**
+     * [clearDraftDurably] で消した記録を、メモリ上の値に戻す（端末へは、あとの書き込みと一緒に書く）。消したあとに新しく
+     * 書かれた値（あとの下書き・送信待ち）は上書きしない。送信待ちは [pendingSends] に含むものだけを戻す（消したあとに
+     * 確認の書き込みが移した・消したものは戻さない）。
+     */
+    fun putCleared(cleared: ClearedDraft, pendingSends: Set<String> = cleared.pendingSends.keys) {
+        val draftKey = "draft:${cleared.key}"
+        val recoveredKey = RecoveredSendPrefix + cleared.key
+        editInput().apply {
+            cleared.draft?.takeUnless { accountInput.contains(draftKey) }?.let { putString(draftKey, it) }
+            cleared.recovered?.takeUnless { accountInput.contains(recoveredKey) }?.let { putString(recoveredKey, it) }
+            cleared.pendingSends.forEach { (id, value) ->
+                if (id in pendingSends && !accountInput.contains(PendingSendPrefix + id)) putString(PendingSendPrefix + id, value)
+            }
+        }.apply()
+    }
+
+    /**
+     * [clearDraftDurably] で消した記録を、消す前のとおりに書き戻す（端末にあった本文だけを戻し、新しい本文は書かない）。
+     * コマンドが無く通常の投稿へ切り替えるときは、この記録に頼って要求を始めるので、書き終えるまで待ち、書けたかを返す。
+     */
+    suspend fun restoreClearedDraft(cleared: ClearedDraft): Boolean {
+        if (cleared.draft == null && cleared.recovered == null && cleared.pendingSends.isEmpty()) return true
+        putCleared(cleared)
+        return flushInput()
+    }
+
+    /**
+     * 平文と確認する前に送った入力欄の本文が届いたら、その入力欄の端末の記録（確認前から残る下書きと戻した送信の記録）と、
+     * 復元元の送信待ち（[pendingSends]）を 1 回で消す（届いた本文が再起動後に未送信として戻り、二重に送られないように）。
+     * [draft] が false なら、下書きは消さない（端末の下書きは、先に送った別の送信のもの）。
+     */
+    fun clearSentDraft(key: String, pendingSends: Collection<String>, draft: Boolean) {
+        if (!draft && pendingSends.isEmpty()) return
+        editInput().apply {
+            if (draft) remove("draft:$key").remove(RecoveredSendPrefix + key)
+            pendingSends.forEach { remove(PendingSendPrefix + it) }
+        }.apply()
+    }
+
+    fun removePendingSend(id: String) {
+        editInput().remove(PendingSendPrefix + id).apply()
+    }
+
+    /**
+     * 送信の開始。入力欄の下書きを消すのと送信待ちの本文を残すのを 1 回で書く（途中で終了しても、どちらかが残る）。
+     * 要求はこの記録に頼るので、要求の前に [flushInput] で書き終えたかを確かめる。
+     */
+    fun moveDraftToPendingSend(draftKey: String, id: String, value: JsonObject) {
+        editInput().remove("draft:$draftKey").remove(RecoveredSendPrefix + draftKey)
+            .putString(PendingSendPrefix + id, value.toString()).apply()
+    }
+
+    /**
+     * 「下書きに戻す」。送信待ちの本文を消すのと下書きに書くのを 1 回で書く（同じ本文が両方に残らない）。
+     * [recovered] は、戻した送信の ID と内容（本文・添付・センシティブ指定）。再起動後も、変えずに送り直すときに元の ID を使う。
+     */
+    fun movePendingSendToDraft(id: String, draftKey: String, text: String, recovered: JsonObject? = null) {
+        editInput().remove(PendingSendPrefix + id).apply {
+            if (text.isEmpty()) remove("draft:$draftKey") else putString("draft:$draftKey", text)
+            if (recovered == null) remove(RecoveredSendPrefix + draftKey) else putString(RecoveredSendPrefix + draftKey, recovered.toString())
+        }.apply()
+    }
+
+    /**
+     * 平文と確認したときの書き込み。下書き（[writeDraft] と同じく、戻した送信の記録も消す）、戻した送信の記録、
+     * 送信待ちの追加・削除を 1 回の編集で書く（途中で終了しても、本文・元の ID・送信待ちのどれかだけが残ったり失われたりしない）。
+     * 以後の要求は、ここで書いた送信待ちに頼るので、要求の前に [flushInput] で書き終えたかを確かめる。
+     */
+    fun writeConfirmed(
+        drafts: Map<String, String>, recovered: Map<String, JsonObject?>,
+        pendingWrites: Map<String, JsonObject>, pendingRemovals: Set<String>,
+    ) {
+        if (drafts.isEmpty() && recovered.isEmpty() && pendingWrites.isEmpty() && pendingRemovals.isEmpty()) return
+        editInput().apply {
+            drafts.forEach { (key, text) ->
+                if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text)
+                remove(RecoveredSendPrefix + key)
+            }
+            // 同じ編集の中では、あとの指定が勝つ（下書きと一緒に消した記録も、ここで書き直せる）。
+            recovered.forEach { (key, value) ->
+                if (value == null) remove(RecoveredSendPrefix + key) else putString(RecoveredSendPrefix + key, value.toString())
+            }
+            pendingRemovals.forEach { remove(PendingSendPrefix + it) }
+            pendingWrites.forEach { (id, value) -> putString(PendingSendPrefix + id, value.toString()) }
+        }.apply()
+    }
+
+    /** [clearDraftDurably] が消す前の、入力欄の端末の記録。 */
+    class ClearedDraft internal constructor(
+        val key: String, internal val draft: String?, internal val recovered: String?, internal val pendingSends: Map<String, String>,
+    )
+
+    /** 入力欄に戻した送信の記録（[movePendingSendToDraft]）。下書きと同じく、平文と確認したチャンネルだけ端末に置く。 */
+    fun readRecoveredSend(draftKey: String): JsonObject? = pendingSend(accountInput.getString(RecoveredSendPrefix + draftKey, null))
+
+    fun writeRecoveredSend(draftKey: String, value: JsonObject?) {
+        editInput().apply {
+            if (value == null) remove(RecoveredSendPrefix + draftKey) else putString(RecoveredSendPrefix + draftKey, value.toString())
+        }.apply()
+    }
+
+    fun readPendingSends(): Map<String, JsonObject> = accountInput.all.mapNotNull { (key, value) ->
+        if (!key.startsWith(PendingSendPrefix)) null else pendingSend(value)?.let { key.removePrefix(PendingSendPrefix) to it }
+    }.toMap()
+
+    private fun pendingSend(value: Any?): JsonObject? =
+        (value as? String)?.let { runCatching { json.parseToJsonElement(it).jsonObject }.getOrNull() }
+
+    fun readRecentEmojis(): List<String> =
+        accountInput.getString("recent-emojis", null)?.let { saved ->
+            runCatching { json.parseToJsonElement(saved).jsonArray.mapNotNull { it.jsonPrimitive.contentOrNull } }.getOrNull()
+        }.orEmpty()
+
+    fun writeRecentEmojis(values: List<String>) {
+        editInput().putString("recent-emojis", JsonArray(values.map(::JsonPrimitive)).toString()).apply()
+    }
 
     override fun imageFrames(bytes: ByteArray): kotlinx.coroutines.flow.Flow<androidx.compose.ui.graphics.ImageBitmap> =
         kotlinx.coroutines.flow.flow {
@@ -209,6 +500,7 @@ internal class AndroidPlatform(
             deleteLegacyPreviewFiles(previewRoot)
         }
         files.clear()
+        editInput().clear().commit()
     }
 
     override fun uuid() = UUID.randomUUID().toString()
@@ -226,6 +518,7 @@ internal class AndroidPlatform(
     fun applyCurrentNavigation() = applyNavigation(history.current)
 
     private fun applyNavigation(entry: NavigationHistory.Entry) {
+        navigations++
         env = env.copy(path = entry.path, historyState = entry.state)
         onNavigation?.invoke(env)
     }
@@ -306,9 +599,16 @@ internal class AndroidPlatform(
                         dark = androidDark(theme, (activity.resources.configuration.uiMode and 48) == 32),
                     )
             }
+            // 「端末の言語に従う」。保存した言語を消し、端末の言語から決め直す。
+            name == "locale:system" -> {
+                prefs.edit().remove("locale").apply()
+                savedLocale = null
+                env = env.copy(locale = deviceLocale())
+            }
             name.startsWith("locale:") -> {
-                val locale = name.removePrefix("locale:")
+                val locale = name.removePrefix("locale:").takeIf { it in appLocales } ?: return
                 prefs.edit().putString("locale", locale).apply()
+                savedLocale = locale
                 env = env.copy(locale = locale)
             }
             name.startsWith("fileRelease:") -> files.remove(name.removePrefix("fileRelease:"))
@@ -425,7 +725,8 @@ internal class AndroidPlatform(
                 "{}"
             }
             "attachmentDownload" -> {
-                open(json.parseToJsonElement(payload).jsonObject.text("url"))
+                val data = json.parseToJsonElement(payload).jsonObject
+                downloadAttachment(data.text("url"), data.text("name"))
                 "{}"
             }
             "recentPhotos" -> recentPhotos.list()
@@ -454,11 +755,108 @@ internal class AndroidPlatform(
         }
 
     /**
+     * 添付を端末の「ダウンロード」に保存する（iOS の「ファイルに保存」に当たる）。Android 10 以降は DownloadManager が
+     * 保存先の権限なしで書き込み、完了を通知する。それより前は保存先に権限が要るので、従来どおりブラウザーで開く。
+     */
+    private suspend fun downloadAttachment(url: String, name: String) {
+        val absolute = if (url.startsWith('/')) endpoint(base, url) else url
+        // ブラウザーに渡す経路は open() の検証（HTTP・HTTPS）に任せる。開発用の HTTP のストレージもここで開ける。
+        // DownloadManager には HTTPS だけを渡す。開発用の HTTP のストレージは、Android 10 以降でもブラウザーで保存する。
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q || Url(absolute).protocol != URLProtocol.HTTPS) {
+            open(absolute); return
+        }
+        val manager = activity.getSystemService(android.app.DownloadManager::class.java)
+        @Suppress("DEPRECATION")
+        val directory = android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_DOWNLOADS)
+        // DownloadManager は同じ名前のファイルを上書きしないので、既にある名前なら「report (1).pdf」のように変える。
+        // 名前の確認（DownloadManager の問い合わせとファイルの有無）と登録は、メインスレッドを止めないよう IO で行う。
+        val fileName = reserveDownloadName(downloadFileName(name), Dispatchers.IO,
+            inFlight = { inFlightDownloadTitles(manager) },
+            exists = { java.io.File(directory, it).exists() },
+        ) { fileName ->
+            manager.enqueue(android.app.DownloadManager.Request(Uri.parse(absolute))
+                .setTitle(fileName)
+                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, fileName))
+        }
+        toast("${translate("attachments.downloading", emptyMap())}: $fileName")
+    }
+
+    /** 復号した添付などを、端末の「ダウンロード」に書き込む。Android 10 より前は共有から保存先を選ぶ。 */
+    suspend fun saveToDownloads(bytes: ByteArray, name: String, type: String) {
+        require(bytes.size <= 64 * 1024 * 1024)
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { shareFile(bytes, name, type); return }
+        writeToDownloads(name, type) { it.write(bytes) }
+    }
+
+    /** 端末にあるファイル（表示のために取得した PDF など）を「ダウンロード」に写す。中身はヒープに読まず、ストリームで写す。 */
+    suspend fun saveToDownloads(source: java.io.File, name: String, type: String) {
+        require(withContext(Dispatchers.IO) { source.length() } <= 64 * 1024 * 1024)
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) { shareFile(source, name, type); return }
+        writeToDownloads(name, type) { output -> source.inputStream().use { it.copyTo(output) } }
+    }
+
+    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.Q)
+    private suspend fun writeToDownloads(name: String, type: String, write: (java.io.OutputStream) -> Unit) {
+        val fileName = downloadFileName(name)
+        withContext(Dispatchers.IO) {
+            val resolver = activity.contentResolver
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(android.provider.MediaStore.Downloads.MIME_TYPE, type.ifEmpty { "application/octet-stream" })
+                put(android.provider.MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = checkNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+            try {
+                checkNotNull(resolver.openOutputStream(uri)).use(write)
+                resolver.update(uri, android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Downloads.IS_PENDING, 0)
+                }, null, null)
+            } catch (failure: Exception) {
+                resolver.delete(uri, null, null)
+                throw failure
+            }
+            // 同じ名前があると MediaStore が「report (1).pdf」のように付け直すので、確定した名前を読む。
+            resolver.query(uri, arrayOf(android.provider.MediaStore.Downloads.DISPLAY_NAME), null, null, null)?.use { row ->
+                if (row.moveToFirst()) row.getString(0) else null
+            } ?: fileName
+        }.let { savedName ->
+            withContext(Dispatchers.Main) { toast(translate("attachments.downloadSaved", mapOf("name" to savedName))) }
+        }
+    }
+
+    /**
+     * このアプリが DownloadManager に頼み、まだファイルになっていない（待機・取得中・一時停止の）保存の名前。
+     * 終わったものはファイルの有無で確かめるので、履歴全体は読まない。
+     */
+    private fun inFlightDownloadTitles(manager: android.app.DownloadManager): Set<String> = buildSet {
+        val query = android.app.DownloadManager.Query().setFilterByStatus(
+            android.app.DownloadManager.STATUS_PENDING or android.app.DownloadManager.STATUS_RUNNING or
+                android.app.DownloadManager.STATUS_PAUSED,
+        )
+        manager.query(query)?.use { rows ->
+            val title = rows.getColumnIndex(android.app.DownloadManager.COLUMN_TITLE)
+            while (title >= 0 && rows.moveToNext()) rows.getString(title)?.let(::add)
+        }
+    }
+
+    private fun toast(text: String) = android.widget.Toast.makeText(activity, text, android.widget.Toast.LENGTH_SHORT).show()
+
+    private fun downloadFileName(name: String): String =
+        sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))
+            .ifBlank { "attachment" }
+
+    /**
      * 端末の非公開キャッシュにファイルを書き、共有の画面で開く（プレビューの保存と、復号した暗号化の添付。
      * 暗号化の添付は平文を文字列にしないで、そのまま書く）。キャッシュは 64 MiB と 1 日までに保つ。
      */
     private suspend fun stageFile(bytes: ByteArray, name: String): Uri {
         require(bytes.size <= 64 * 1024 * 1024)
+        return stageInto(bytes.size.toLong(), name) { it.writeBytes(bytes) }
+    }
+
+    /** [write] で共有用の場所に書き、FileProvider の URI を返す。古いものから消して 64 MiB と 1 日までに保つ。 */
+    private suspend fun stageInto(size: Long, name: String, write: (java.io.File) -> Unit): Uri {
         val target = withContext(Dispatchers.IO) {
             previewLock.withLock {
                 check(!previewsClosed)
@@ -467,11 +865,13 @@ internal class AndroidPlatform(
                 // Share only user-selected files, retaining at most 64 MiB in the private cache.
                 val existing = directory.listFiles().orEmpty().sortedBy { it.lastModified() }.toMutableList()
                 var total = existing.sumOf { it.length() }
-                while (existing.isNotEmpty() && (total + bytes.size > 64 * 1024 * 1024 || existing.first().lastModified() < System.currentTimeMillis() - 86_400_000)) {
+                while (existing.isNotEmpty() && (total + size > 64 * 1024 * 1024 || existing.first().lastModified() < System.currentTimeMillis() - 86_400_000)) {
                     val old = existing.removeAt(0); total -= old.length(); old.delete()
                 }
                 val safeName = sharedFileName(name.substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}]"), "_"))
-                java.io.File(directory, "${UUID.randomUUID()}-$safeName").apply { writeBytes(bytes) }
+                java.io.File(directory, "${UUID.randomUUID()}-$safeName").also { file ->
+                    try { write(file) } catch (failure: Throwable) { file.delete(); throw failure }
+                }
             }
         }
         return androidx.core.content.FileProvider.getUriForFile(
@@ -479,8 +879,16 @@ internal class AndroidPlatform(
         )
     }
 
-    suspend fun shareFile(bytes: ByteArray, name: String, type: String) {
-        val uri = stageFile(bytes, name)
+    suspend fun shareFile(bytes: ByteArray, name: String, type: String) = openShare(stageFile(bytes, name), name, type)
+
+    /** 端末にあるファイルを共有する。中身をヒープに読まず、共有用の場所へストリームで写す（大きな PDF でもメモリを使わない）。 */
+    suspend fun shareFile(source: java.io.File, name: String, type: String) {
+        val size = withContext(Dispatchers.IO) { source.length() }
+        require(size <= 64 * 1024 * 1024)
+        openShare(stageInto(size, name) { target -> source.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } } }, name, type)
+    }
+
+    private suspend fun openShare(uri: Uri, name: String, type: String) {
         withContext(Dispatchers.Main) {
             val share = fileShareIntent(activity.contentResolver, uri, name, type)
             activity.startActivity(Intent.createChooser(share, name))
@@ -552,6 +960,38 @@ internal class AndroidPlatform(
         }
 }
 
+/** 保存の名前を選んでから DownloadManager に登録するまでを、保存ごとに順に行う（同時に押しても同じ名前を選ばない）。 */
+private val downloadNameLock = kotlinx.coroutines.sync.Mutex()
+
+/**
+ * 「ダウンロード」で使われていない名前を選び、[register] で保存を頼む。名前の確認と登録は [io] で続けて行う
+ * （DownloadManager の問い合わせとファイルの有無の確認を、メインスレッドで行わない）。[lock] で保存ごとに順に行い、
+ * 次の保存は先の登録（取得中の名前）を見て別の名前を選ぶ。
+ */
+internal suspend fun reserveDownloadName(
+    name: String,
+    io: kotlin.coroutines.CoroutineContext,
+    inFlight: () -> Set<String>,
+    exists: (String) -> Boolean,
+    lock: kotlinx.coroutines.sync.Mutex = downloadNameLock,
+    register: (String) -> Unit,
+): String = withContext(io) {
+    lock.withLock {
+        val queued = inFlight()
+        uniqueFileName(name) { it in queued || exists(it) }.also(register)
+    }
+}
+
+/** 使われていない名前にする。拡張子の前に「 (1)」「 (2)」…を足す（Android の「ダウンロード」と同じ付け方）。 */
+internal fun uniqueFileName(name: String, taken: (String) -> Boolean): String {
+    if (!taken(name)) return name
+    val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+    val stem = name.substring(0, dot)
+    val extension = name.substring(dot)
+    return (1..999).asSequence().map { "$stem ($it)$extension" }.firstOrNull { !taken(it) }
+        ?: "$stem (${System.currentTimeMillis()})$extension"
+}
+
 /**
  * 共有のために書くファイルの名前（UUID とハイフンの 37 バイトを足して、ファイル名の上限 255 バイトに収める）。
  * 短い名前はそのまま使い、長い名前は文字の途中で切らずに縮め、拡張子は残す。
@@ -595,3 +1035,6 @@ internal fun fileShareIntent(resolver: android.content.ContentResolver, uri: Uri
 internal fun deleteLegacyPreviewFiles(root: java.io.File) {
     root.listFiles()?.forEach { if (it.isFile) it.delete() }
 }
+
+private const val PendingSendPrefix = "pending-send:"
+private const val RecoveredSendPrefix = "recovered-send:"

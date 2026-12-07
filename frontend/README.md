@@ -79,6 +79,7 @@ AuthZ側の許可を先に追加し、続いてWebの設定・ビルド・配備
 - DB は `@tanstack/browser-db-sqlite-persistence` の wa-sqlite + OPFS で、ユーザーごとに物理的に分けます（ファイル名は `zoo-offline-` 接頭辞と名前空間のハッシュ。wa-sqlite の OPFS VFS は長いファイル名で開けないため id をそのまま使いません）。スキーマ不一致時は `sync-present-reset` で同期します。OPFS / Web Worker が使えない環境ではメモリのみにフォールバックし、アプリは起動します。
 - Service Worker（`public/sw.js`）がアプリシェルと遅延チャンク・フォント・OPFS worker をキャッシュします。オフライン再読み込みでは `/index.html` → `/` の順にキャッシュ済みのシェルを探し、両方なければ `public/offline.html` へフォールバックします（`public/sw.js` の `handleNavigation()` と `refreshNavigation()`）。新しい配備のシェル更新は起動時に一度だけ確認し、入力中のフォームを消さないようにしています。
 - ログアウト時はそのユーザーの DB（`-journal` / `-wal` を含む）と IndexedDB の控えを削除します。削除に失敗しても次回起動で再試行し、別ユーザーのキャッシュを開かないようにします。
+- チャンネルの既読位置は接続先とアカウントごとに最大200件を localStorage に控え、ログアウト時に削除します。再訪時は保存値をすぐ使います。30秒経過後は表示中・オンラインのときに裏で確認し、取得に失敗しても保存値を表示します。自動既読の書き込みが必要なときはサーバーで位置を確認し、保存値より前の位置が返った場合は、その訪問中の自動既読を見送ります。
 - `pnpm test:e2e:offline` がオフライン再読み込み後のシェルとメッセージ復元、ユーザーごとの DB 分離を確認します。`src/lib/electric/collections.on-demand-offline.browser.test.tsx` が最新ページの控えからの復元と、Electric で確定した行だけが控えに残ることを確認します。永続化の制御層は Storybook の監査対象外で、`src/components/offline/OfflineProvider.browser.test.tsx` で確認します。
 
 ### 言語設定（i18n）

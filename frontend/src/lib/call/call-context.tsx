@@ -72,6 +72,7 @@ const defaultCallContext: CallContextValue = {
   isMuted: false,
   speakingUserIds: new Set(),
   activeCalls: new Map(),
+  getActiveCallParticipantName: () => undefined,
   joinCall: async () => {},
   leaveCall: async () => {},
   toggleMute: async () => {},
@@ -163,6 +164,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const [isMuted, setIsMuted] = useState(false);
   const [speakingUserIds, setSpeakingUserIds] = useState<Set<string>>(new Set());
   const [activeCalls, setActiveCalls] = useState<Map<string, number>>(new Map());
+  const [activeCallNames, setActiveCallNames] = useState(() => new Map<string, string>());
+  const getActiveCallParticipantName = useCallback(
+    (channelId: string, userId: string) => activeCallNames.get(`${channelId}\0${userId}`),
+    [activeCallNames],
+  );
 
   const currentChannelIdRef = useRef<string | null>(null);
   currentChannelIdRef.current = currentChannelId;
@@ -343,9 +349,16 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         const list = await apiClient.request<ActiveCallSummary[]>("/api/calls/active", { signal });
         if (signal?.aborted || !Array.isArray(list)) return;
         const map = new Map<string, number>();
+        const names = new Map<string, string>();
         for (const item of list) {
           if (isActiveCallSummary(item) && item.participant_count > 0) {
             map.set(item.channel_id, item.participant_count);
+            for (const participant of item.participants) {
+              names.set(
+                `${item.channel_id}\0${participant.user_id}`,
+                participant.display_name || participant.user_name,
+              );
+            }
           }
         }
         setActiveCalls((prev) => {
@@ -355,6 +368,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           }
           return prev;
         });
+        setActiveCallNames((prev) =>
+          prev.size === names.size && [...names].every(([id, name]) => prev.get(id) === name)
+            ? prev
+            : names,
+        );
       } catch {}
     },
     [apiClient],
@@ -1684,6 +1702,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         isMuted,
         speakingUserIds,
         activeCalls,
+        getActiveCallParticipantName,
         joinCall,
         leaveCall,
         toggleMute,

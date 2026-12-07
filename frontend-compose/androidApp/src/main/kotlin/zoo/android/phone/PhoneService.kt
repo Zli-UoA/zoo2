@@ -18,7 +18,7 @@ internal const val INCOMING_NOTIFICATION = 604
 private const val CALL_NOTIFICATION = 600
 internal const val INCOMING_CHANNEL = "zoo.phone.incoming"
 // Reuse the existing channel to preserve notification settings across upgrades.
-private const val CALL_CHANNEL = "zoo.phone.waiting"
+internal const val CALL_CHANNEL = "zoo.phone.waiting"
 
 /** The foreground service exists only while a call needs access to the microphone. */
 class PhoneService : Service() {
@@ -183,6 +183,8 @@ class PhoneActionReceiver : BroadcastReceiver() {
 
 /** Some Android builds reject a separate CallStyle notification without a full-screen intent. */
 internal fun postIncomingNotification(builder: Notification.Builder, answer: Notification.Action, end: Notification.Action, post: (Notification) -> Unit) {
+    // A silent update (such as replacing a push alert with the live call) stops an insistent alert.
+    builder.setOnlyAlertOnce(false)
     fun notification() = builder.build().apply { flags = flags or Notification.FLAG_INSISTENT }
     try { post(notification()) }
     catch (failure: IllegalArgumentException) {

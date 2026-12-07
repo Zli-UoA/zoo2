@@ -159,6 +159,14 @@ fun parsePreview(data: Row, url: String) =
         (data["player"] as? JsonObject)?.previewPlayer(),
     )
 
+fun parseSavedPreview(raw: String, url: String): PreviewData? {
+    val target = publicUrl(url) ?: return null
+    return parseSavedPreview(json.parseToJsonElement(raw).jsonObject, target)
+}
+
+private fun parseSavedPreview(data: Row, target: Url): PreviewData? =
+    parsePreview(data, target.toString()).takeIf { it.hasContentFor(target) }
+
 class PreviewLoader(private val app: Session, private val clock: TimeSource = TimeSource.Monotonic) {
     private val cache = mutableStateMapOf<String, PreviewData>()
     private val order = linkedSetOf<String>()
@@ -254,8 +262,7 @@ class PreviewLoader(private val app: Session, private val clock: TimeSource = Ti
                 } catch (_: Exception) {
                     null
                 }
-                val previous = existing ?: saved?.let { parsePreview(it, normalizedUrl) }
-                    ?.takeIf { it.hasContentFor(target) }
+                val previous = existing ?: saved?.let { parseSavedPreview(it, target) }
                 if (existing == null && previous != null) {
                     // A legacy record still supplies the visible card during the metadata refresh.
                     val playerChecked = saved != null && "player" in saved

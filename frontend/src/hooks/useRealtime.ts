@@ -148,91 +148,63 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
   // キャッチアップ (別 pageSize) の結果で上書き・削除しない。表示は BASE と同じく
   // parentId=null なら控えを使い、この要求の demandSynced で終了する。
   const isListDemand = cacheable && pageSize === MESSAGE_PAGE_SIZE;
-  const [cached, setCached] = useState<{ channelId: string; rows: FeedRow[] | null } | null>(null);
-  const [fallbackChannelId, setFallbackChannelId] = useState<string | null>(null);
-  const showingCache = cached?.channelId === channelId && cached.rows !== null;
-  // 保存済み控えはオフライン・取得失敗だけでなく、オンラインで応答を待っている間も
-  // すぐ表示する。Android / iOS と同じく、確定済みの行を先に見せ、ネットワークの
-  // 結果が届いたら live の行へ差し替える。coverage の無い要求は demandSynced が
-  // 立つまで isInitialSyncLoading を維持するので、既読境界と投稿先は確定しない。
-  const immediateCache =
-    cacheable && !loadedEmpty && !emptyConfirmed && live.length === 0 && (!isOnline || hasError);
-  const waitingOnline =
-    cacheable &&
-    !loadedEmpty &&
-    !emptyConfirmed &&
-    isOnline &&
-    live.length === 0 &&
-    !hasError &&
-    !showingCache &&
-    fallbackChannelId !== channelId;
-  useEffect(() => {
-    if (!cacheable || live.length > 0 || loadedEmpty || emptyConfirmed) {
-      setFallbackChannelId(null);
-      setCached((prev) => (prev?.channelId === channelId ? null : prev));
-      return;
-    }
-    if (immediateCache || waitingOnline) {
-      setFallbackChannelId(channelId);
-      return;
-    }
-    // 控えが無かった場合も含め、いったん試した要求は保つ。クリアすると
-    // waitingOnline がまた真になって無限に再試行する。
-    if (fallbackChannelId !== channelId) setFallbackChannelId(null);
-  }, [
-    cacheable,
-    live.length,
-    loadedEmpty,
-    emptyConfirmed,
-    immediateCache,
-    waitingOnline,
-    fallbackChannelId,
-    channelId,
-  ]);
-  // 控えの表示終了は現在の要求の demandSynced で決める。キャッチアップで正常な 0 件が
-  // 届いたら emptyConfirmed が立ち、通信が切れても控えを出さず空を反映する。
-  // 50 件の listSynced は参照しない。
+  const [cached, setCached] = useState<{
+    namespace: string;
+    channelId: string;
+    rows: FeedRow[] | null;
+  } | null>(null);
+  // 初回の描画後すぐに、Electric の同期と並行して IndexedDB の控えを読む。
+  // この要求の同期済みの空応答は、通信断になっても控えで上書きしない。
   const wantCache =
     cacheable &&
     live.length === 0 &&
     !loadedEmpty &&
     !emptyConfirmed &&
-    (immediateCache ||
-      ((!demandSynced || query.isLoading) && (fallbackChannelId === channelId || showingCache)));
+    (!isOnline || hasError || !demandSynced || query.isLoading);
   useEffect(() => {
-    if (!wantCache) return;
+    if (!wantCache) {
+      setCached(null);
+      return;
+    }
     let cancelled = false;
     void loadFeedCache<FeedRow>(namespace, channelId).then((entry) => {
-      if (!cancelled) setCached({ channelId, rows: entry?.rows ?? null });
+      if (!cancelled) setCached({ namespace, channelId, rows: entry?.rows ?? null });
     });
     return () => {
       cancelled = true;
     };
   }, [wantCache, namespace, channelId]);
-  const cachedRows = wantCache && cached?.channelId === channelId ? cached.rows : null;
+  const cachedRows =
+    wantCache && cached?.namespace === namespace && cached.channelId === channelId
+      ? cached.rows
+      : null;
 
-  // オンラインで確定した最新ページを間引いて控える。保存と削除は同じキーなので、
-  // 保存に成功したときだけ控えが置き換わり、失敗したときは旧控えが残る。
-  // persistenceStatus は SQLite を開けただけなので削除条件には使わない。
-  const latest = useRef(live);
-  latest.current = live;
+  // 最初の確定ページは、表示直後に会話を離れても残るようにその場で保存する。
+  // 同じ表示中に続けて届く更新は、これまでどおりまとめて保存する。
+  const syncedSavedCollection = useRef<typeof messageCollection | null>(null);
   useEffect(() => {
     if (!isListDemand || !isOnline || !liveReady || isWritePending) return;
-    const timer = setTimeout(() => {
-      const confirmed = confirmedRows(latest.current, messageCollection);
-      if (confirmed.length > 0) {
-        void saveFeedCache(namespace, channelId, confirmed, MESSAGE_PAGE_SIZE);
-      }
-    }, 1_000);
+    const save = () => {
+      const confirmed = confirmedRows(live, messageCollection);
+      if (confirmed.length === 0) return;
+      if (demandSynced) syncedSavedCollection.current = messageCollection;
+      void saveFeedCache(namespace, channelId, confirmed, MESSAGE_PAGE_SIZE);
+    };
+    if (demandSynced && syncedSavedCollection.current !== messageCollection) {
+      save();
+      return;
+    }
+    const timer = setTimeout(save, 1_000);
     return () => clearTimeout(timer);
   }, [
     isListDemand,
     isOnline,
     liveReady,
+    demandSynced,
     isWritePending,
     namespace,
     channelId,
-    query.data,
+    live,
     messageCollection,
   ]);
 
@@ -429,7 +401,7 @@ export interface ChannelAccess {
  * 購読せず、判定はすべて false。
  */
 export function useChannelAccess(channel: ChannelRow | null): ChannelAccess {
-  const { currentUserId, isLoading: currentUserLoading, isAdmin } = useCurrentUser();
+  const { currentUserId, isLoading: currentUserLoading, isRestored, isAdmin } = useCurrentUser();
   const membersQuery = useChannelMembers(channel?.id ?? null);
   const members = membersQuery.data ?? [];
   const isMember = currentUserId
@@ -442,20 +414,22 @@ export function useChannelAccess(channel: ChannelRow | null): ChannelAccess {
     isCreator,
     isAdmin,
     canRead: channel ? !channel.is_private || isMember : false,
-    canAddMember: channel
-      ? canAddChannelMember({
-          isAdmin,
-          isCreator,
-          isPrivate: channel.is_private,
-          isMember,
-        })
-      : false,
-    canManageChannel: channel ? canManageChannel({ isAdmin, isCreator }) : false,
+    canAddMember:
+      channel && !isRestored
+        ? canAddChannelMember({
+            isAdmin,
+            isCreator,
+            isPrivate: channel.is_private,
+            isMember,
+          })
+        : false,
+    canManageChannel: channel && !isRestored ? canManageChannel({ isAdmin, isCreator }) : false,
     isArchived: !!channel?.archive_at,
     isLoading: membersQuery.isLoading,
     isMembershipPending:
       !!channel?.is_private &&
-      (currentUserLoading || (!isMember && membersQuery.isInitialSyncLoading)),
+      !isMember &&
+      (currentUserLoading || membersQuery.isInitialSyncLoading),
     isSyncing: currentUserLoading || membersQuery.isInitialSyncLoading,
     isError: membersQuery.isLoadingError || membersQuery.isCrashed || membersQuery.isSyncError,
   };

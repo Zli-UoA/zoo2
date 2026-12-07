@@ -2,6 +2,12 @@ import SwiftUI
 
 struct RootView: View {
     @Bindable var session: AppSession
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var iconBadgeCount: Int? {
+        guard let inbox = session.workspace?.inbox else { return nil }
+        return session.notifications.enabled ? inbox.iconBadgeCount : 0
+    }
 
     var body: some View {
         Group {
@@ -62,6 +68,12 @@ struct RootView: View {
             }
         }
         #endif
+        .onChange(of: iconBadgeCount, initial: true) { _, count in
+            if let count { session.notifications.setIconBadge(count) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active, let count = iconBadgeCount { session.notifications.setIconBadge(count) }
+        }
         .background(AppDesign.background.ignoresSafeArea())
     }
 

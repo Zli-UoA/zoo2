@@ -913,7 +913,7 @@ export const Like: Story = {
   },
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByRole("button", { name: "リアクション 0" }));
+    await userEvent.click(await canvas.findByRole("button", { name: "リアクション" }));
     const picker = await visibleDialog("リアクション");
     // ピッカーに固定のクイックリアクションは置かないので、特定の絵文字をグリッドから選ぶ。
     const cell = await picker.findByRole("gridcell", { name: "にっこり笑う" }, { timeout: 5000 });
@@ -929,7 +929,7 @@ export const Like: Story = {
     await waitFor(() =>
       expect(canvas.queryByRole("button", { name: `${likedReaction} 1` })).not.toBeInTheDocument(),
     );
-    await expect(canvas.getByRole("button", { name: "リアクション 0" })).toBeVisible();
+    await expect(canvas.getByRole("button", { name: "リアクション" })).toBeVisible();
   }),
 };
 export const LikeError: Story = {
@@ -943,7 +943,7 @@ export const LikeError: Story = {
   },
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByRole("button", { name: "リアクション 0" }));
+    await userEvent.click(await canvas.findByRole("button", { name: "リアクション" }));
     const picker = await visibleDialog("リアクション");
     // ピッカーに固定のクイックリアクションは置かないので、特定の絵文字をグリッドから選ぶ。
     const cell = await picker.findByRole("gridcell", { name: "にっこり笑う" }, { timeout: 5000 });
@@ -960,7 +960,11 @@ export const ActionBar: Story = {
       within(group)
         .getAllByRole("button")
         .map((button) => button.getAttribute("aria-label")),
-    ).toEqual(["返信 0", "リノート 0", "リアクション 0", "投稿の操作"]);
+    ).toEqual(["返信 0", "リノート", "リアクション", "投稿の操作"]);
+    await expect(within(group).getByRole("button", { name: "リノート" })).toHaveTextContent(/^$/);
+    await expect(within(group).getByRole("button", { name: "リアクション" })).toHaveTextContent(
+      /^$/,
+    );
     await expect(group.querySelector("time")).toBeNull();
     await userEvent.click(within(group).getByRole("button", { name: "投稿の操作" }));
     await waitFor(() => expect(screen.getByRole("menuitem", { name: "投稿を編集" })).toBeVisible());
@@ -1028,7 +1032,7 @@ export const PrivateReply: Story = {
   },
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await expect(await canvas.findByRole("button", { name: "リノート 0" })).toBeDisabled();
+    await expect(await canvas.findByRole("button", { name: "リノート" })).toBeDisabled();
     await userEvent.click(canvas.getByRole("button", { name: "返信 0" }));
     const form = await visibleDialog("近況を投稿");
     await userEvent.click(form.getByRole("button", { name: "公開範囲: フォロワー限定" }));
@@ -1069,7 +1073,7 @@ export const Repost: Story = {
   },
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await userEvent.click(await canvas.findByRole("button", { name: "リノート 0" }));
+    await userEvent.click(await canvas.findByRole("button", { name: "リノート" }));
     await expect(await canvas.findByText("Aliceさんがリノート")).toBeVisible();
     const buttons = await canvas.findAllByRole("button", { name: "リノートを取り消す 1" });
     await userEvent.click(buttons[0]);
@@ -1169,9 +1173,7 @@ export const EmojiFallback: Story = {
               emojis: [e],
               actor_emojis: [e],
               channel_id: "00000000-0000-4000-8000-000000000001",
-              reactions: [
-                { reaction: e.name, emoji: e, count: 2, selected: false, can_react: false },
-              ],
+              reactions: [{ reaction: e.name, emoji: e, count: 2, selected: false }],
             },
           ]);
         }),
@@ -1183,7 +1185,7 @@ export const EmojiFallback: Story = {
     const canvas = within(canvasElement);
     await waitFor(() => expect(canvas.getAllByText(":blobcat:").length).toBeGreaterThanOrEqual(2));
     await expect(canvas.queryByRole("img", { name: ":blobcat:" })).not.toBeInTheDocument();
-    await expect(canvas.getByRole("button", { name: ":blobcat: 2" })).toBeDisabled();
+    await expect(canvas.getByRole("button", { name: ":blobcat: 2" })).toBeEnabled();
   }),
 };
 

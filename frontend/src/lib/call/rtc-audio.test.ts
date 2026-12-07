@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { closePeerConnection, replaceSenderTrack } from "./rtc-audio";
+import { closePeerConnection, flushAudioCandidates, replaceSenderTrack } from "./rtc-audio";
 
 function fakePeer() {
   const close = vi.fn(() => {
@@ -41,4 +41,17 @@ describe("replaceSenderTrack", () => {
     } as unknown as RTCRtpSender;
     await expect(replaceSenderTrack(pc, sender, null)).rejects.toThrow("boom");
   });
+});
+
+it("continues applying queued ICE candidates after one is rejected", async () => {
+  const addIceCandidate = vi.fn().mockRejectedValueOnce(new Error("Invalid candidate"));
+  const pc = { addIceCandidate } as unknown as RTCPeerConnection;
+  const first = { candidate: "stale" };
+  const second = { candidate: "current" };
+  const pending = [first, second];
+
+  await flushAudioCandidates(pc, pending);
+
+  expect(addIceCandidate.mock.calls).toEqual([[first], [second]]);
+  expect(pending).toEqual([]);
 });

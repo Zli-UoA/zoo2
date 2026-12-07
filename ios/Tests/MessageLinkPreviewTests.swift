@@ -164,6 +164,130 @@ struct MessageLinkPreviewTests {
         #expect(counts.withLock { $0["/summaly"] } == 1)
     }
 
+    @Test("DMで取得に失敗しても公開カードを復元し、空の正常応答なら保存を消す", arguments: [400, 200])
+    func storedPreviewAfterPrivateResponse(status: Int) async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let cache = try await SyncCache.open(inMemory: true)
+        let user = Person(id: "利用者", user_name: "sakura", display_name: "さくら")
+        let lease = try await cache.activate(connection: "connection", user: user)
+        let url = URL(string: "https://example.test/doc")!
+        let now = Date(timeIntervalSince1970: 1000)
+        try await cache.storeLinkPreview(CachedLinkPreview(data: LinkPreviewData(title: "資料"),
+            checkedAt: now.addingTimeInterval(301), mediaEndpoint: nil), for: url, lease: lease)
+
+        let requests = Mutex(0)
+        harness.stub { request in
+            if request.url?.path.hasSuffix("-endpoint") == true {
+                return (200, ["Content-Type": "text/plain"], Data("https://api.test.invalid/summaly".utf8))
+            }
+            requests.withLock { $0 += 1 }
+            return (status, [:], Data("{}".utf8))
+        }
+        let sync = SyncSession(cache: cache, lease: lease)
+        let store = LinkPreviewStore(server: harness.client.serverURL, transport: harness.api.transport, sync: sync, now: { now })
+        defer { store.close() }
+        let privateWatch = Task { await store.watch(url) }
+        defer { privateWatch.cancel() }
+        let state = store.state(for: url)
+        try await wait { state.lastAttemptAt == now }
+        #expect(state.data?.title == nil)
+        privateWatch.cancel()
+        await privateWatch.value
+
+        let publicWatch = Task { await store.watch(url, persist: true) }
+        defer { publicWatch.cancel() }
+        if status == 400 {
+            try await wait { state.data?.title == "資料" }
+            #expect(state.lastAttemptAt == now)
+        } else {
+            #expect(try await cache.loadLinkPreview(url, lease: lease) == nil)
+        }
+        #expect(requests.withLock { $0 } == 1)
+    }
+
+    @Test("外部カードを端末から復元し、保存対象外のカードとログアウト済みのカードは復元しない")
+    func persistsExternalPreviews() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let folder = AttachmentFile(url: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        defer { withExtendedLifetime(folder) {} }
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        let path = folder.url.appendingPathComponent("test.store")
+        let user = Person(id: "利用者", user_name: "sakura", display_name: "さくら")
+        let database = try await SyncCache.open(url: path)
+        let lease = try await database.activate(connection: "connection", user: user)
+        let sync = SyncSession(cache: database, lease: lease)
+        let store = LinkPreviewStore(server: harness.client.serverURL, transport: harness.api.transport, sync: sync)
+        defer { store.close() }
+        let publicURL = URL(string: "https://example.test/public")!
+        let privateURL = URL(string: "https://example.test/private")!
+        let media = URL(string: "https://api.test.invalid/media")!
+        harness.stub { request in
+            switch request.url?.path {
+            case "/summaly-endpoint":
+                return (200, ["Content-Type": "text/plain"], Data("https://api.test.invalid/summaly".utf8))
+            case "/media-proxy-endpoint":
+                return (200, ["Content-Type": "text/plain"], Data(media.absoluteString.utf8))
+            default:
+                return (200, [:], Data(#"{"title":"資料","thumbnail":"https://img.test/image.png"}"#.utf8))
+            }
+        }
+        let publicWatch = Task { await store.watch(publicURL, persist: true) }
+        let privateWatch = Task { await store.watch(privateURL) }
+        defer { publicWatch.cancel(); privateWatch.cancel() }
+        try await wait { store.state(for: publicURL).data != nil && store.state(for: privateURL).data != nil }
+        #expect(try await database.loadLinkPreview(privateURL, lease: lease) == nil)
+        publicWatch.cancel(); privateWatch.cancel()
+        await publicWatch.value; await privateWatch.value
+        store.close()
+
+        let reopened = try await SyncCache.open(url: path)
+        let nextLease = try await reopened.activate(connection: "connection", user: user)
+        let nextSync = SyncSession(cache: reopened, lease: nextLease)
+        let next = LinkPreviewStore(server: harness.client.serverURL, transport: harness.api.transport, sync: nextSync)
+        defer { next.close() }
+        let proxyRequests = Mutex(0)
+        let release = AsyncStream<Void>.makeStream()
+        defer { release.continuation.finish() }
+        let newMedia = URL(string: "https://api.test.invalid/new-media")!
+        harness.stub { request in
+            switch request.url?.path {
+            case "/summaly-endpoint":
+                return (200, ["Content-Type": "text/plain"], Data("https://api.test.invalid/summaly".utf8))
+            case "/media-proxy-endpoint":
+                let count = proxyRequests.withLock { $0 += 1; return $0 }
+                if count == 1 { try await Task.sleep(for: .seconds(60)) }
+                for await _ in release.stream { break }
+                return (200, ["Content-Type": "text/plain"], Data(newMedia.absoluteString.utf8))
+            default:
+                Issue.record("保存済みカードのメタデータを再取得しました")
+                throw URLError(.notConnectedToInternet)
+            }
+        }
+        let restore = Task { await next.watch(publicURL, persist: true) }
+        defer { restore.cancel() }
+        try await wait { next.state(for: publicURL).data != nil }
+        #expect(next.state(for: publicURL).data?.title == "資料")
+        #expect(next.state(for: publicURL).mediaEndpoint == nil)
+        #expect(next.state(for: publicURL).cachedMediaEndpoint == media)
+        try await wait { proxyRequests.withLock { $0 } == 1 }
+        restore.cancel()
+        await restore.value
+        let revisit = Task { await next.watch(publicURL, persist: true) }
+        defer { revisit.cancel() }
+        try await wait { proxyRequests.withLock { $0 } == 2 }
+        release.continuation.finish()
+        try await wait { next.state(for: publicURL).mediaEndpoint == newMedia }
+        #expect(next.state(for: publicURL).cachedMediaEndpoint == nil)
+
+        let anotherAccount = try await reopened.activate(connection: "別の接続", user: user)
+        #expect(try await reopened.loadLinkPreview(publicURL, lease: anotherAccount) == nil)
+        try await nextSync.close().value
+        let afterLogout = try await reopened.activate(connection: "connection", user: user)
+        #expect(try await reopened.loadLinkPreview(publicURL, lease: afterLogout) == nil)
+    }
+
     @Test("内部リンクは外部プレビューへ送らず、キャンセル済みの行も取得しない")
     func excludesInternalRequests() async throws {
         let harness = try ChatHarness()
@@ -530,16 +654,19 @@ struct MessageLinkPreviewTests {
         #expect(requests.withLock { $0 } == 2)
     }
 
-    @Test("32桁のIDを元の表記で保ち、不正な投稿指定をチャンネルリンクにしない")
-    func compactIDs() throws {
+    @Test("異なる表記のUUIDをそのまま移動先に渡し、不正な投稿指定を拒む", arguments: [
+        "22222222222242228222222222222222", "urn:uuid:22222222-2222-4222-8222-222222222222",
+        "{22222222-2222-4222-8222-222222222222}", "URN:UUID:22222222-2222-4222-8222-222222222222"
+    ])
+    func compactIDs(message: String) throws {
         let channel = "11111111-1111-4111-8111-111111111111"
-        let message = "22222222222242228222222222222222"
         let thread = "33333333333343338333333333333333"
         let url = try #require(MessageLink.url(serverURL: "https://zoo.test", channelID: channel, messageID: message, threadID: thread))
         #expect(MessageLink.target(url, serverURL: "https://zoo.test") == MessageLink.Target(channelID: channel, messageID: message, threadID: thread))
         let malformed = URL(string: "https://zoo.test/channels/\(channel)?message=invalid")!
         #expect(MessageLink.target(malformed, serverURL: "https://zoo.test")?.invalid == true)
         #expect(MessageLinks.validID(String(repeating: "g", count: 32)) == false)
+        #expect(!MessageLinks.validID("urn:uuid:22222222-2222-4222-8222-22222222222/"))
     }
 
     @Test("カードを優先して取得を3件に制限し、表示名付きの残りのリンクを取得しない")

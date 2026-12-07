@@ -130,16 +130,34 @@ internal data class CallInvites(
 
 private enum class CallSheet { Connection, Invites }
 
+/**
+ * ロック画面の着信（IncomingCallActivity）の外枠。MainActivity の翻訳と文字スタイルは別の Activity に届かないので、
+ * 表示言語の翻訳と localeList（[ProvideAppTextStyle]、通常の画面の [AndroidShell] と同じ）をここで渡す。
+ */
+@Composable
+internal fun IncomingCallFrame(
+    language: String,
+    translate: (String, Array<out Pair<String, String>>) -> String,
+    colors: AndroidColors,
+    content: @Composable () -> Unit,
+) {
+    CompositionLocalProvider(LocalAndroidTranslation provides translate) {
+        ProvideAppTextStyle(language) {
+            Box(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding()) { content() }
+        }
+    }
+}
+
 @Composable
 internal fun CallPage(
     call: AndroidScreen.Call, colors: AndroidColors, motion: Boolean,
     remoteAudioLevel: () -> Float, dispatch: (AndroidUiAction) -> Unit,
-    answerLabel: String = "応答", dismissLabel: String = "拒否",
+    answerLabel: String = androidLabel("call.accept", "応答"), dismissLabel: String = androidLabel("call.decline", "拒否"),
 ) {
     var sheet by remember(call.incoming) { mutableStateOf<CallSheet?>(null) }
     val status = call.participantCount?.let {
         androidLabel("call.participantCount", "${it}人が参加中", "count" to it.toString())
-    } ?: call.status ?: if (call.incoming) "着信中" else "通話中"
+    } ?: call.status ?: if (call.incoming) androidLabel("sip.status.incoming", "着信中") else androidLabel("call.inCall", "通話中")
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val detail = if (call.incomingChannel.isBlank()) call.caller else {
             val caller = androidLabel("call.incomingChannel", "${call.caller} さんが通話に招待しています", "name" to call.caller)
@@ -167,14 +185,14 @@ internal fun CallPage(
                 }
             } else Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (call.active) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally)) {
-                    CallToggle("ミュート", if (call.muted) UiIcon.MicOff else UiIcon.Mic, call.muted, colors) {
+                    CallToggle(androidLabel("call.mute", "ミュート"), if (call.muted) UiIcon.MicOff else UiIcon.Mic, call.muted, colors) {
                         dispatch(AndroidUiAction.MuteCall)
                     }
-                    CallToggle("スピーカー", if (call.speaker) UiIcon.Speaker else UiIcon.SpeakerOff, call.speaker, colors) {
+                    CallToggle(androidLabel("call.speakerLabel", "スピーカー"), if (call.speaker) UiIcon.Speaker else UiIcon.SpeakerOff, call.speaker, colors) {
                         dispatch(AndroidUiAction.SpeakerCall)
                     }
                 }
-                TextAction("通話を終了", colors, style = TextActionStyle.Neutral, modifier = Modifier.fillMaxWidth(),
+                TextAction(androidLabel("android.call.end", "通話を終了"), colors, style = TextActionStyle.Neutral, modifier = Modifier.fillMaxWidth(),
                     icon = UiIcon.PhoneOff, labelWeight = AndroidWeights.emphasis) { dispatch(AndroidUiAction.HangUp) }
             }
         }
@@ -197,7 +215,7 @@ private fun CallMenu(
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        UiIconButton(UiIcon.More, androidLabel("common.more", "その他の操作"), colors.foreground, { expanded = true })
+        UiIconButton(UiIcon.More, androidLabel("messages.more", "その他の操作"), colors.foreground, { expanded = true })
         DropdownMenu(expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
             if (call.invites != null) MenuOption(androidLabel("call.inviteButton", "メンバーを招待"), colors, UiIcon.Person) {
                 expanded = false
@@ -207,11 +225,11 @@ private fun CallMenu(
                 expanded = false
                 openSheet(CallSheet.Connection)
             }
-            if (call.minimize) MenuOption("通話画面をしまう", colors, UiIcon.Minimize) {
+            if (call.minimize) MenuOption(androidLabel("android.call.minimize", "通話画面をしまう"), colors, UiIcon.Minimize) {
                 expanded = false
                 dispatch(AndroidUiAction.MinimizeCall)
             }
-            if (call.pictureInPicture) MenuOption("通話を小窓で表示", colors, UiIcon.Float) {
+            if (call.pictureInPicture) MenuOption(androidLabel("android.call.pictureInPicture", "通話を小窓で表示"), colors, UiIcon.Float) {
                 expanded = false
                 dispatch(AndroidUiAction.FloatCall)
             }

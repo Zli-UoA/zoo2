@@ -56,6 +56,18 @@ internal fun cachedTimelineImage(session: Session, media: TimelineMedia): ImageB
     return session.cachedImageBitmap("", signedAttachment = true, cacheKey = "$id:original", includeRestoredPreview = media.useThumbnail)
 }
 
+internal fun restoredTimelineImage(base: String, decoded: DecodedImageCache?, media: TimelineMedia): ImageBitmap? {
+    if (decoded == null) return null
+    val thumbnail = media.thumbnailUrl.takeIf { media.useThumbnail }
+    for (url in listOfNotNull(thumbnail, media.previewUrl, media.url)) {
+        val key = if (url.startsWith('/')) endpoint(base, url) else url
+        decoded.getRestoredPreviewIfPresent(key)?.let { return it }
+    }
+    val id = media.attachmentId ?: return null
+    val variants = if (media.useThumbnail) listOf("thumbnail", "original") else listOf("original", "thumbnail")
+    return variants.firstNotNullOfOrNull { decoded.getRestoredPreviewIfPresent(DecodedImageCache.attachmentKey(0, "$id:$it")) }
+}
+
 internal suspend fun cachedHomeImage(
     base: String, cache: AndroidImageCache, media: TimelineMedia, decoded: DecodedImageCache? = null,
 ): ImageBitmap? = withContext(Dispatchers.IO) {
@@ -80,10 +92,13 @@ internal suspend fun cachedHomeImage(
             read(DecodedImageCache.attachmentKey(0, key)) { cache.cachedAttachmentPreview(key) }?.let { return@withContext it }
         }
     }
-    val urls = listOfNotNull(media.thumbnailUrl.takeIf { media.useThumbnail }, media.previewUrl, media.url, media.thumbnailUrl).distinct()
+    val urls = (listOfNotNull(media.thumbnailUrl.takeIf { media.useThumbnail }, media.previewUrl, media.url, media.thumbnailUrl) +
+        media.cachedPublicUrls).distinct()
     for (url in urls) {
         val source = normalizedImageSource(base, url)?.toString() ?: continue
-        val key = if (url.startsWith('/')) endpoint(base, url) else url
+        val key = media.attachmentId?.let {
+            DecodedImageCache.attachmentKey(0, "$it:${if (media.useThumbnail) "thumbnail" else "original"}")
+        } ?: if (url.startsWith('/')) endpoint(base, url) else url
         read(key) { cache.cachedPublicImage(source, limit = 20 * 1024 * 1024) }?.let { return@withContext it }
     }
     null
@@ -202,7 +217,7 @@ internal fun TimelineVideoPreview(
     DisposableEffect(media) { onDispose { video?.delete() } }
     LaunchedEffect(session, media) {
         try {
-            video = downloadTimelineVideo(timelineMediaUrl(session, media), cacheDir)
+            video = downloadPreviewFile(timelineMediaUrl(session, media), cacheDir, ".video", MaxVideoBytes, ::supportedVideoContainer)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -217,7 +232,7 @@ internal fun TimelineVideoPreview(
             Box(Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 340.dp), contentAlignment = Alignment.Center) {
                 val file = video
                 when {
-                    failed -> Text("プレビューを表示できません", color = colors.foreground)
+                    failed -> Text(session.t("android.media.previewFailed"), color = colors.foreground)
                     file != null -> AndroidView(
                         factory = { ctx ->
                             VideoView(ctx).apply {
@@ -236,12 +251,22 @@ internal fun TimelineVideoPreview(
                 }
             }
         },
-        confirmButton = { DialogAction("閉じる", UiIcon.Close, click = dismiss) },
-        dismissButton = { DialogAction("元のファイル", UiIcon.External, click = openOriginal) },
+        confirmButton = { DialogAction(session.t("common.close"), UiIcon.Close, click = dismiss) },
+        dismissButton = { DialogAction(session.t("attachments.openOriginal"), UiIcon.External, click = openOriginal) },
     )
 }
 
 private const val MaxVideoBytes = 64L * 1024 * 1024
+/**
+ * 接続先の条件を外して取る（テストで手元の HTTP のサーバーから取るときだけ使う。アプリの経路は [previewVideoClient]）。
+ * リダイレクトは [downloadPreviewFile] で 1 回ずつ確かめるので、ここでは追わない。
+ */
+private val attachmentFileClient = OkHttpClient.Builder()
+    .followRedirects(false)
+    .followSslRedirects(false)
+    .callTimeout(90, TimeUnit.SECONDS)
+    .build()
+
 private val previewVideoClient = OkHttpClient.Builder()
     .followRedirects(false)
     .followSslRedirects(false)
@@ -250,11 +275,20 @@ private val previewVideoClient = OkHttpClient.Builder()
         override fun lookup(hostname: String): List<InetAddress> {
             val addresses = Dns.SYSTEM.lookup(hostname)
             if (addresses.isEmpty() || !addresses.all(::isPublicVideoAddress)) {
-                throw UnknownHostException("Video host must resolve to public addresses")
+                throw NonPublicPreviewDestination("Video host must resolve to public addresses")
             }
             return addresses
         }
     }).build()
+
+/**
+ * プレビューの取得を、接続先が公開の HTTPS でない（HTTP・IP アドレスの直接指定・内部のアドレスに解決される名前）ために断った。
+ * VPN の中のストレージなど、端末からは開ける接続先もあるので、呼び出し元は対応するアプリで開く経路に切り替えてよい。
+ */
+internal class NonPublicPreviewDestination(message: String) : UnknownHostException(message)
+
+internal fun Throwable.isNonPublicPreviewDestination(): Boolean =
+    generateSequence(this) { it.cause }.any { it is NonPublicPreviewDestination }
 
 private fun isPublicVideoAddress(address: InetAddress): Boolean {
     if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
@@ -266,20 +300,30 @@ private fun isPublicVideoAddress(address: InetAddress): Boolean {
     else first in 0x20..0x3f
 }
 
-/** Download to an app-private bounded file so the platform player never follows a remote redirect. */
-private suspend fun downloadTimelineVideo(rawUrl: String, cacheDir: File): File =
+/**
+ * Download to an app-private bounded file so the platform player (or PDF renderer) never follows a remote redirect.
+ * [accept] checks the first 12 bytes, so only the expected kind of file is opened.
+ * [publicOnly] = false skips the HTTPS / public-host check; only tests use it (against a local HTTP server).
+ */
+internal suspend fun downloadPreviewFile(
+    rawUrl: String, cacheDir: File, suffix: String, maxBytes: Long, accept: (ByteArray) -> Boolean,
+    publicOnly: Boolean = true,
+): File =
     suspendCancellableCoroutine { continuation ->
         val url = rawUrl.toHttpUrl()
         val active = AtomicReference<Call?>()
         continuation.invokeOnCancellation { active.get()?.cancel() }
         fun start(target: HttpUrl, depth: Int) {
             if (!continuation.isActive) return
-            if (!target.isHttps || target.username.isNotEmpty() || target.password.isNotEmpty() ||
-                target.host.none { it in 'a'..'z' } || ':' in target.host || depth >= 6) {
-                continuation.resumeWithException(IOException("Invalid video destination"))
+            if (target.username.isNotEmpty() || target.password.isNotEmpty() || depth >= 6) {
+                continuation.resumeWithException(IOException("Invalid preview destination"))
                 return
             }
-            val call = previewVideoClient.newCall(Request.Builder().url(target).build())
+            if (publicOnly && (!target.isHttps || target.host.none { it in 'a'..'z' } || ':' in target.host)) {
+                continuation.resumeWithException(NonPublicPreviewDestination("Preview destination must be a public HTTPS host"))
+                return
+            }
+            val call = (if (publicOnly) previewVideoClient else attachmentFileClient).newCall(Request.Builder().url(target).build())
             active.set(call)
             if (!continuation.isActive) call.cancel()
             call.enqueue(object : Callback {
@@ -292,14 +336,14 @@ private suspend fun downloadTimelineVideo(rawUrl: String, cacheDir: File): File 
                         var partial: File? = null
                         try {
                             if (response.isRedirect) {
-                                val next = response.header("Location")?.let(target::resolve) ?: error("Missing video redirect")
+                                val next = response.header("Location")?.let(target::resolve) ?: error("Missing preview redirect")
                                 start(next, depth + 1)
                                 return
                             }
                             require(response.isSuccessful)
                             val body = requireNotNull(response.body)
-                            require(body.contentLength() <= MaxVideoBytes)
-                            val file = File.createTempFile("zoo-preview-", ".video", cacheDir)
+                            require(body.contentLength() <= maxBytes)
+                            val file = File.createTempFile("zoo-preview-", suffix, cacheDir)
                             partial = file
                             var bytes = 0L
                             body.byteStream().use { input ->
@@ -309,7 +353,7 @@ private suspend fun downloadTimelineVideo(rawUrl: String, cacheDir: File): File 
                                         val count = input.read(buffer)
                                         if (count < 0) break
                                         bytes += count
-                                        require(bytes <= MaxVideoBytes)
+                                        require(bytes <= maxBytes)
                                         output.write(buffer, 0, count)
                                     }
                                 }
@@ -318,11 +362,14 @@ private suspend fun downloadTimelineVideo(rawUrl: String, cacheDir: File): File 
                                 val header = file.inputStream().buffered().use { stream ->
                                     ByteArray(12) { stream.read().toByte() }
                                 }
-                                require(supportedVideoContainer(header))
+                                require(accept(header))
                                 continuation.resume(file) { _, unused, _ -> unused.delete() }
                                 partial = null
-                            } else if (continuation.isActive) error("Empty video")
+                            } else if (continuation.isActive) error("Empty preview")
                         } catch (e: Exception) {
+                            // 呼び出し元へ失敗を返す前に、途中のファイルを消す（返したあとに消すと、呼び出し元から一時的に見える）。
+                            partial?.delete()
+                            partial = null
                             if (continuation.isActive) continuation.resumeWithException(e)
                         } finally {
                             partial?.delete()

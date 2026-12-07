@@ -10,6 +10,7 @@ import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.*
 
 class ApiException(val status: Int, val body: JsonObject? = null) : Exception("HTTP $status")
@@ -39,8 +40,13 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
         body: JsonElement? = null,
         /** 追加のヘッダー（E2EE の直前の再認証の `X-Zoo-Reauth` など）。 */
         extraHeaders: Map<String, String> = emptyMap(),
+        /**
+         * 認証ヘッダーを得たあと、HTTP の要求を始める直前に呼ぶ。ここで投げると要求は送らない（送ったかどうかを呼び出し側が区別するため）。
+         */
+        beforeSend: (suspend () -> Unit)? = null,
     ): JsonElement {
         val auth = platform.headers() + extraHeaders
+        beforeSend?.invoke()
         val (response, raw) =
             try {
                 val result =
@@ -135,37 +141,70 @@ sealed interface UnreadWindowResult {
     data object Unavailable : UnreadWindowResult
 }
 
-data class UnreadHistoryWindow internal constructor(
+/** A contiguous history range opened at a message or at the first unread boundary. */
+data class MessageHistoryWindow internal constructor(
     val cursor: String?,
-    private val readerId: String,
-    private val unreadKeys: Set<String>,
-    private val records: Map<String, Row>,
+    val scope: PageScope,
+    internal val anchor: Pair<String, String>,
+    internal val readerId: String?,
+    internal val olderCursor: Pair<String, String>?,
+    internal val newerCursor: Pair<String, String>?,
+    internal val records: Map<String, Row>,
+    private val unreadKeys: Set<String> = emptySet(),
+    internal val snapshots: Map<String, SnapshotMetadata> = emptyMap(),
 ) : UnreadWindowResult {
     val rows: List<Row> = records.values.toList()
-    val targetId: String? = records.entries.firstOrNull { (key, row) ->
+    val isUnread: Boolean get() = readerId != null
+    val hasOlder: Boolean get() = olderCursor != null
+    val hasNewer: Boolean get() = newerCursor != null
+    val targetId: String? = if (readerId == null) anchor.second else records.entries.firstOrNull { (key, row) ->
         key in unreadKeys && row.text("user_id") != readerId
     }?.value?.text("id")
 
-    internal fun applyChanges(batch: JsonArray): UnreadHistoryWindow {
-        var amended: MutableMap<String, Row>? = null
-        for (message in batch) {
-            val change = message.jsonObject
-            val key = change.text("key")
-            val row = (amended ?: records)[key] ?: continue
-            val operation = change["headers"]?.jsonObject?.text("operation")
-            val changed = when (operation) {
-                "delete" -> null
-                "insert", "update" -> {
-                    val value = change["value"] as? JsonObject ?: continue
-                    JsonObject(row + value).takeUnless { it.present("deleted_at") }
-                }
-                else -> continue
-            }
-            val target = amended ?: records.toMutableMap().also { amended = it }
-            if (changed == null) target.remove(key) else target[key] = changed
+    internal fun append(records: Map<String, Row>, next: Pair<String, String>?, metadata: SnapshotMetadata): MessageHistoryWindow =
+        copy(records = this.records + records, newerCursor = next, snapshots = snapshots + records.keys.associateWith { metadata },
+            unreadKeys = if (isUnread) unreadKeys + records.keys else unreadKeys)
+
+    internal fun applyChanges(batch: JsonArray): MessageHistoryWindow {
+        val edits = batch.filter { change ->
+            val metadata = snapshots[change.jsonObject.text("key")] ?: return@filter true
+            !historyChangeInSnapshot(change, metadata)
         }
-        return amended?.let { copy(records = it) } ?: this
+        val amended = applyHistoryChanges(records, JsonArray(edits))
+        return if (amended === records) this else copy(records = amended)
     }
+}
+
+private fun applyHistoryChanges(records: Map<String, Row>, batch: JsonArray): Map<String, Row> {
+    var amended: MutableMap<String, Row>? = null
+    for (message in batch) {
+        val change = message.jsonObject
+        val key = change.text("key")
+        val row = (amended ?: records)[key] ?: continue
+        val operation = change["headers"]?.jsonObject?.text("operation")
+        val changed = when (operation) {
+            "delete" -> null
+            "insert", "update" -> {
+                val value = change["value"] as? JsonObject ?: continue
+                JsonObject(row + value).takeUnless { it.present("deleted_at") }
+            }
+            else -> continue
+        }
+        val target = amended ?: records.toMutableMap().also { amended = it }
+        if (changed == null) target.remove(key) else target[key] = changed
+    }
+    return amended ?: records
+}
+
+private fun historyChangeInSnapshot(change: JsonElement, metadata: SnapshotMetadata): Boolean {
+    val txids = change.jsonObject["headers"]?.jsonObject?.get("txids") as? JsonArray
+    val xmax = metadata.xmax.toULong()
+    // Electric may transmit 32-bit transaction IDs. Normalize against the snapshot epoch.
+    val delta = txids.orEmpty().mapNotNull {
+        it.jsonPrimitive.content.toULongOrNull()?.let { xid -> (xid - xmax).toUInt().toInt().toLong() }
+    }.maxOrNull() ?: return false
+    if (delta >= 0L) return false
+    return (-delta).toULong() > xmax || isVisibleInSnapshot(xmax - (-delta).toULong(), metadata)
 }
 
 /** on-demand の messages で、1 ページずつ読む範囲。 */
@@ -190,6 +229,21 @@ data class PageState(
 )
 
 /** `created_at` の降順に、同じ時刻でも順序が決まるよう `id` を足した並び。 */
+/**
+ * 再接続のあと、今の接続の応答で追いついたか。追いついた応答（200 の up-to-date・204）は `lastSyncedAt` を進めるので、
+ * 再接続を始めたときの値（[syncedBefore]）から進み、追いついた位置（offset）までの行を受け入れていれば確定する。
+ * 再接続の前に受け取った応答の行が、遅れて受け入れられても、`lastSyncedAt` は進まないので確定しない。
+ */
+internal fun reconnectAnswered(status: StreamStatus, syncedBefore: Long?, acceptedOffset: String?): Boolean =
+    status.lastSyncedAt != null && status.lastSyncedAt != syncedBefore &&
+        !status.paused && status.error == null && status.isUpToDate && status.offset == acceptedOffset
+
+/** 呼ぶたびに前より大きい値を返す時計（同じミリ秒に呼んでも 1 ずつ進める）。 */
+internal fun strictlyIncreasing(clock: () -> Long): () -> Long {
+    val last = MutableStateFlow(Long.MIN_VALUE)
+    return { val now = clock(); last.updateAndGet { maxOf(it + 1, now) } }
+}
+
 internal fun compareNewestFirst(a: Row, b: Row): Int {
     val byTime = b.text("created_at").compareTo(a.text("created_at"))
     return if (byTime != 0) byTime else b.text("id").compareTo(a.text("id"))
@@ -296,6 +350,23 @@ class SyncedTable(
     val error = MutableStateFlow<Throwable?>(null)
     private val initialSyncCompleted = MutableStateFlow(false)
     val initialSyncReady: StateFlow<Boolean> = initialSyncCompleted.asStateFlow()
+    private val connectionSnapshot = MutableStateFlow<List<Row>?>(null)
+    /**
+     * 今の接続でサーバーに追いついた行（on-demand でない表だけ）。追いつくまでは null。
+     * 再接続（`refresh(reconnect = true)`）を始めたとき・Shape が取り直し（must-refetch）を求めたとき・同期が失敗したときに
+     * null へ戻し、その接続（取り直しならその世代）で追いついたら入れる。
+     * 切断前の行を「今の状態」として使ってはいけない判定（送信待ちの照合など）に使う。
+     */
+    val connectionRows: StateFlow<List<Row>?> = connectionSnapshot.asStateFlow()
+    /**
+     * 再接続（`refresh(reconnect = true)`）で、まだ今の接続の応答を受け取っていない間の印。再接続を始めたときの
+     * `lastSyncedAt` を持つ。`forceDisconnectAndRefresh()` は、受け取らなかった応答（期限切れの handle の stale-retry など）
+     * でも戻るので、戻ったことではなく、この接続の応答で追いつき、その位置までの行を受け入れたことで確定する（[reconnectAnswered]）。
+     */
+    private class ReconnectSync(val syncedBefore: Long?)
+    private val reconnectSync = MutableStateFlow<ReconnectSync?>(null)
+    /** 最後に受け入れた行の位置（Shape の offset）。追いついた位置と同じなら、その位置までの行は受け入れ済み。 */
+    private val acceptedOffset = MutableStateFlow<String?>(null)
     private val initialPageFailure = MutableStateFlow(false)
     val initialPageFailed: StateFlow<Boolean> = initialPageFailure.asStateFlow()
     val persistenceError = MutableStateFlow(false)
@@ -343,12 +414,19 @@ class SyncedTable(
     /** on-demand に移す前の、全件入りの控え（添付・リアクションの別 Shape の分も）。読まずに消す。 */
     private val legacyCacheKeys =
         listOf(name, "attachments", "message_reactions").map { shapeCacheKey(config, it, params) }
-    private val unreadHistory = MutableStateFlow<UnreadHistoryWindow?>(null)
-    val unreadHistoryWindow: StateFlow<UnreadHistoryWindow?> = unreadHistory.asStateFlow()
+    private val history = MutableStateFlow<MessageHistoryWindow?>(null)
+    val messageHistory: StateFlow<MessageHistoryWindow?> = history.asStateFlow()
+    private val historyPage = Mutex()
 
     private var worker = startSync(readCache = true)
 
-    private fun pageSubset(scope: PageScope, before: Pair<String, String>?): SubsetParams {
+    private fun pageSubset(
+        scope: PageScope,
+        anchor: Pair<String, String>?,
+        newer: Boolean = false,
+        limit: Int = MESSAGE_PAGE_SIZE,
+        includeAnchor: Boolean = false,
+    ): SubsetParams {
         val conditions = mutableListOf<String>()
         val values = linkedMapOf<String, JsonPrimitive>()
         when (scope) {
@@ -359,18 +437,21 @@ class SyncedTable(
             }
         }
         conditions += "deleted_at IS NULL"
-        if (before != null) {
+        if (anchor != null) {
+            val timeOrder = if (newer) ">" else "<"
+            val idOrder = if (includeAnchor) ">=" else timeOrder
             val a = values.size + 1
             val b = a + 1
-            values["$a"] = JsonPrimitive(before.first)
-            values["$b"] = JsonPrimitive(before.second)
-            conditions += "(created_at < \$$a OR (created_at = \$$a AND id < \$$b))"
+            values["$a"] = JsonPrimitive(anchor.first)
+            values["$b"] = JsonPrimitive(anchor.second)
+            conditions += "(created_at $timeOrder \$$a OR (created_at = \$$a AND id $idOrder \$$b))"
         }
+        val order = if (newer) "ASC" else "DESC"
         return SubsetParams(
             where = conditions.joinToString(" AND "),
             params = values,
-            limit = MESSAGE_PAGE_SIZE,
-            orderBy = "created_at DESC, id DESC",
+            limit = limit,
+            orderBy = "created_at $order, id $order",
         )
     }
 
@@ -463,27 +544,39 @@ class SyncedTable(
         return fetchAround(id).getOrDefault(false)
     }
 
-    /** Locate the first unread message and read its context without publishing it to the main Shape. */
+    /** Unread uses the server's verified cursor, then the same history window as a message link. */
     suspend fun unreadWindow(cursor: String?, readerId: String): UnreadWindowResult? {
         if (!onDemand || !synchronize) return null
-        val source = streamReady.await()
         val epoch = refetchEpoch
-        val where = "parent_id IS NULL AND deleted_at IS NULL"
-        suspend fun fetch(filter: String, params: Map<String, JsonPrimitive>, limit: Int, orderBy: String) =
-            source.fetchSnapshot(SubsetParams(where = "$where AND $filter", params = params, limit = limit, orderBy = orderBy))
-        fun SubsetSnapshot.records(): Map<String, Row> =
-            data.associate { it.jsonObject.text("key") to it.jsonObject.getValue("value").jsonObject }
-
         val channel = params.getValue("channel_id").encodeURLPathPart()
         val state = ZooApi(config, platform, http)
             .request("/api/channels/$channel/read-state?boundary=1").jsonObject
-        if (state.text("last_read_at").ifEmpty { null } != cursor) return null
+        if (epoch != refetchEpoch || state.text("last_read_at").ifEmpty { null } != cursor) return null
         val target = when (val boundary = state["unread_boundary"]) {
             JsonNull -> return UnreadWindowResult.Unavailable
             is JsonObject -> boundary
             else -> return null
         }
-        val boundary = target.text("created_at") to target.text("id")
+        return openHistory(target, PageScope.Main, cursor, readerId)
+    }
+
+    suspend fun openMessageHistory(target: Row): MessageHistoryWindow? {
+        if (!onDemand || !synchronize || target.present("deleted_at")) return null
+        val scope = target.text("parent_id").takeIf { it.isNotEmpty() }?.let(PageScope::Replies) ?: PageScope.Main
+        return openHistory(target, scope)
+    }
+
+    private data class HistoryPage(val records: Map<String, Row>, val next: Pair<String, String>?, val metadata: SnapshotMetadata) {
+        val snapshots get() = records.keys.associateWith { metadata }
+    }
+
+    /**
+     * Keep these pages separate from the latest feed. Replay edits received while fetching
+     * only if they are newer than the snapshot that supplied the affected row.
+     */
+    private suspend fun fetchHistory(subsets: List<SubsetParams>): List<HistoryPage>? {
+        val epoch = refetchEpoch
+        val source = streamReady.await()
         val pending = MutableStateFlow<List<JsonElement>?>(emptyList())
         val unsubscribe = source.subscribe({ batch ->
             val edits = batch.filter {
@@ -495,49 +588,85 @@ class SyncedTable(
             }
         }, {})
         try {
-            val params = mapOf("1" to JsonPrimitive(boundary.first), "2" to JsonPrimitive(boundary.second))
-            val before = fetch(
-                "(created_at < \$1 OR (created_at = \$1 AND id < \$2))", params,
-                MESSAGE_PAGE_SIZE / 2, "created_at DESC, id DESC",
-            )
-            val after = fetch(
-                "(created_at > \$1 OR (created_at = \$1 AND id >= \$2))", params,
-                MESSAGE_PAGE_SIZE / 2, "created_at ASC, id ASC",
-            )
+            val snapshots = subsets.map { source.fetchSnapshot(it) }
             if (epoch != refetchEpoch) return null
             val changes = pending.value ?: return null
-            val beforeRows = before.records()
-            val afterRows = after.records()
-            val newerChanges = changes.filter { change ->
-                val key = change.jsonObject.text("key")
-                val snapshot = when (key) {
-                    in afterRows -> after
-                    in beforeRows -> before
-                    else -> return@filter false
+            return snapshots.zip(subsets).map { (snapshot, subset) ->
+                val records = snapshot.data.associate {
+                    it.jsonObject.text("key") to it.jsonObject.getValue("value").jsonObject
                 }
-                val txids = change.jsonObject["headers"]?.jsonObject?.get("txids") as? JsonArray
-                val xmax = snapshot.metadata.xmax.toULong()
-                // Electric may transmit 32-bit transaction IDs; normalize against the snapshot epoch.
-                val delta = txids.orEmpty().mapNotNull {
-                    it.jsonPrimitive.content.toULongOrNull()?.let { xid -> (xid - xmax).toUInt().toInt().toLong() }
-                }.maxOrNull()
-                when {
-                    delta == null -> true
-                    delta >= 0L -> true
-                    (-delta).toULong() > xmax -> false
-                    else -> !isVisibleInSnapshot(xmax - (-delta).toULong(), snapshot.metadata)
+                val next = records.values.lastOrNull()?.takeIf { records.size >= (subset.limit ?: MESSAGE_PAGE_SIZE) }
+                    ?.let { it.text("created_at") to it.text("id") }
+                val relevantChanges = changes.filter { change ->
+                    change.jsonObject.text("key") in records && !historyChangeInSnapshot(change, snapshot.metadata)
                 }
+                HistoryPage(applyHistoryChanges(records, JsonArray(relevantChanges)), next, snapshot.metadata)
             }
-            return UnreadHistoryWindow(cursor, readerId, afterRows.keys, beforeRows.toList().asReversed().toMap() + afterRows)
-                .applyChanges(JsonArray(newerChanges)).takeIf { it.targetId != null }?.also { unreadHistory.value = it }
         } finally {
             unsubscribe()
         }
     }
 
+    private suspend fun openHistory(
+        target: Row,
+        scope: PageScope,
+        cursor: String? = null,
+        readerId: String? = null,
+    ): MessageHistoryWindow? {
+        val anchor = target.text("created_at") to target.text("id")
+        if (anchor.first.isEmpty() || anchor.second.isEmpty()) return null
+        historyPage.lock()
+        try {
+            val (older, newer) = fetchHistory(listOf(
+                pageSubset(scope, anchor, newer = false, limit = MESSAGE_PAGE_SIZE / 2),
+                pageSubset(scope, anchor, newer = true, limit = MESSAGE_PAGE_SIZE / 2, includeAnchor = true),
+            )) ?: return null
+            val window = MessageHistoryWindow(
+                cursor, scope, anchor, readerId, older.next, newer.next,
+                older.records.toList().asReversed().toMap() + newer.records,
+                if (readerId != null) newer.records.keys else emptySet(),
+                older.snapshots + newer.snapshots,
+            )
+            if (window.targetId == null || window.rows.none { it.text("id") == window.targetId }) return null
+            history.value = window
+            return history.value
+        } finally {
+            historyPage.unlock()
+        }
+    }
+
+    suspend fun loadMessageHistoryPage(window: MessageHistoryWindow, newer: Boolean) {
+        val cursor = (if (newer) window.newerCursor else window.olderCursor) ?: return
+        if (!synchronize) return
+        historyPage.lock()
+        try {
+            val current = history.value ?: return
+            if (current.anchor !== window.anchor ||
+                (if (newer) current.newerCursor else current.olderCursor) != cursor
+            ) return
+            val page = fetchHistory(listOf(pageSubset(window.scope, cursor, newer, MESSAGE_PAGE_SIZE)))
+                ?.single() ?: return
+            history.update { current ->
+                if (current == null || current.anchor !== window.anchor) current
+                else if (newer) current.append(page.records, page.next, page.metadata)
+                else current.copy(
+                    records = page.records.toList().asReversed().toMap() + current.records,
+                    olderCursor = page.next,
+                    snapshots = page.snapshots + current.snapshots,
+                )
+            }
+        } finally {
+            historyPage.unlock()
+        }
+    }
+
     private fun startSync(readCache: Boolean): Job {
-        unreadHistory.value = null
+        history.value = null
         initialSyncCompleted.value = false
+        connectionSnapshot.value = null
+        // 新しい接続は、最初に追いついたときに確定する（前の接続の再接続の印は使わない）。
+        reconnectSync.value = null
+        acceptedOffset.value = null
         initialPageFailure.value = false
         streamReady = CompletableDeferred()
         val ready = streamReady
@@ -624,7 +753,8 @@ class SyncedTable(
                     request =
                         if (onDemand) ShapeRequest(log = LogMode.ChangesOnly) else ShapeRequest(),
                     scope = this,
-                    options = streamOptions,
+                    // 応答ごとに lastSyncedAt が変わるようにする（同じミリ秒の応答でも、再接続の前後を区別できる）。
+                    options = streamOptions.copy(clock = strictlyIncreasing(streamOptions.clock)),
                 )
             stream = source
             val materialized = Shape(source)
@@ -666,6 +796,10 @@ class SyncedTable(
                     saveMainCache()
                 } else {
                     successfulSnapshot.value = rows.toList()
+                    // 今の接続で追いついたあとの変更だけ反映する（再接続中は null のまま）。
+                    connectionSnapshot.update { synced -> if (synced != null) successfulSnapshot.value else null }
+                    // 応答の状態は行を渡す前に更新されるので、ここで読む位置は、いま受け入れた行の位置。
+                    acceptedOffset.value = source.status.value.offset
                     snapshots.trySend(CachedFeed(rows.toList()))
                 }
             }
@@ -680,7 +814,7 @@ class SyncedTable(
                         val changed =
                             batch.any { it.jsonObject["headers"]?.jsonObject?.containsKey("operation") == true }
                         if (batch.any { control(it) == "must-refetch" }) {
-                            unreadHistory.value = null
+                            history.value = null
                             pendingTxids.clear()
                             refetchEpoch++
                             refetchPending = true
@@ -700,6 +834,8 @@ class SyncedTable(
                             } else {
                                 serverRows.value = emptyList()
                                 loading.value = true
+                                // 取り直しが追いつくまで、直前の行を「今の接続で追いついたもの」として使わせない（再接続と同じ）。
+                                connectionSnapshot.value = null
                             }
                         }
                         val txids =
@@ -711,7 +847,7 @@ class SyncedTable(
                             }
                         pendingTxids.addAll(txids)
                         if (onDemand) {
-                            if (changed) unreadHistory.update { it?.applyChanges(batch) }
+                            if (changed) history.update { it?.applyChanges(batch) }
                             if (accepting.value && (changed || upToDate)) acceptSnapshot(materialized.currentRows)
                             if (upToDate || (accepting.value && changed)) acceptTxids()
                         } else if (materialized.isUpToDate) {
@@ -722,6 +858,7 @@ class SyncedTable(
                     {
                         error.value = it
                         loading.value = false
+                        connectionSnapshot.value = null
                     },
                 )
             materialized.subscribe { change ->
@@ -731,6 +868,14 @@ class SyncedTable(
                     loading.value = false
                 } else if (!onDemand && materialized.isUpToDate) {
                     acceptSnapshot(change.rows)
+                }
+            }
+            // 再接続の確定。今の接続の応答を受け取り（204 を含む）、追いついた位置までの行を受け入れてから、今の接続の行として出す。
+            if (!onDemand) launch {
+                combine(source.status, reconnectSync, acceptedOffset) { status, pending, offset ->
+                    pending?.takeIf { reconnectAnswered(status, it.syncedBefore, offset) }
+                }.collect { pending ->
+                    if (pending != null && reconnectSync.compareAndSet(pending, null)) markConnectionSynced()
                 }
             }
             // Catch-up can complete with HTTP 204 or a replayed control message.
@@ -754,6 +899,8 @@ class SyncedTable(
                                 acceptSnapshot(rows)
                                 acceptTxids()
                             }
+                            // must-refetch で未確定に戻した行を、この世代で追いついた行で確定する。
+                            markConnectionSynced()
                         }
                         return@collect
                     }
@@ -807,6 +954,7 @@ class SyncedTable(
                     }
                 } else {
                     acceptSnapshot(materialized.currentRows)
+                    markConnectionSynced()
                 }
                 awaitCancellation()
             } catch (e: CancellationException) {
@@ -836,6 +984,8 @@ class SyncedTable(
         row: Row? = null,
         key: String? = row?.let(::rowKey),
         onAccepted: (() -> Unit)? = null,
+        /** 初回の同期と認証ヘッダーを待ったあと、HTTP の要求を始める直前に呼ぶ（[ZooApi.request] の `beforeSend`）。 */
+        beforeSend: (suspend () -> Unit)? = null,
     ): JsonElement {
         // changes_only は購読を始めた時点より前の変更を送らない。最初のページが反映されるまで待つ。
         // 待った後で、キーの保留を検査してから登録する（間に中断点を置かない）。
@@ -843,7 +993,7 @@ class SyncedTable(
         check(key == null || !optimistic.value.containsKey(key)) { "Write already pending" }
         if (key != null) optimistic.update { it + (key to row) }
         try {
-            val result = api.request(path, method, body)
+            val result = api.request(path, method, body, beforeSend = beforeSend)
             // Android renders a server-acknowledged row until replicatedRows confirms its ID.
             if (onAccepted != null) {
                 onAccepted()
@@ -897,11 +1047,28 @@ class SyncedTable(
         tableScope.cancel()
     }
 
+    /** 今の接続で追いついた行を入れる。入れたあとに届いた変更も取りこぼさないよう、もう一度読み直す。 */
+    private fun markConnectionSynced() {
+        if (onDemand) return
+        val rows = successfulSnapshot.value ?: return
+        connectionSnapshot.value = rows
+        if (successfulSnapshot.value !== rows) connectionSnapshot.update { synced -> if (synced != null) successfulSnapshot.value else null }
+    }
+
     fun refresh(reconnect: Boolean = false) {
         val previous = refreshJob
         if (!reconnect && previous?.isActive == true) return
+        // 再接続を呼んだ時点で、切断前の行は「今の接続で追いついたもの」ではなくなる。
+        if (reconnect) {
+            connectionSnapshot.value = null
+            reconnectSync.value = null
+        }
         refreshJob = tableScope.launch {
-            if (reconnect) previous?.cancelAndJoin()
+            if (reconnect) {
+                previous?.cancelAndJoin()
+                // 止めた前回の更新が入れた行も消す。
+                connectionSnapshot.value = null
+            }
             val source = stream
             if (synchronize && (source?.error != null || !worker.isActive)) {
                 // A terminal Electric4k runner cannot be restarted by forceDisconnectAndRefresh.
@@ -916,6 +1083,8 @@ class SyncedTable(
             if (reconnect && subsetRequests.reconnect()) return@launch
             if (source == null || source.isPaused() || (!reconnect && loading.value)) return@launch
             try {
+                // 確定は startSync の監視が行う（この接続の応答を受け入れてから。下の戻りだけでは決めない）。
+                if (reconnect) reconnectSync.value = ReconnectSync(source.status.value.lastSyncedAt)
                 source.forceDisconnectAndRefresh()
             } catch (e: CancellationException) {
                 throw e

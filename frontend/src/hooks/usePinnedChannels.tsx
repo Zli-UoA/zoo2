@@ -234,7 +234,7 @@ function usePinnedChannelsState(): {
   announcementId: number;
 } {
   const { t } = useTranslation();
-  const { currentUserId } = useCurrentUser();
+  const { currentUserId, isRestored } = useCurrentUser();
   const collections = useCollections();
   const config = collections.config;
   const collectionFactory = collections.userPinnedChannels;
@@ -392,8 +392,11 @@ function usePinnedChannelsState(): {
       return;
     }
     setLoading(true);
-    void fetchAuthoritativeRef.current();
   }, [collection, currentUserId]);
+
+  useEffect(() => {
+    if (currentUserId && collection && !isRestored) void fetchAuthoritativeRef.current();
+  }, [collection, currentUserId, isRestored]);
 
   const livePins = useMemo(
     () => (live.data ? sortPins(live.data as UserPinnedChannelRow[]) : null),
