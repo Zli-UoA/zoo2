@@ -266,6 +266,45 @@ class EnglishLocaleSamplesTest {
         capture("zh-hans-tablet-navigation-rail")
     }
 
+    /** 英語の下のタブを、指定した文字倍率で描き、「Notifications」の文字の配置を返す。 */
+    private fun navigationNotificationsLayout(fontScale: Float): androidx.compose.ui.text.TextLayoutResult {
+        ui.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) },
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, fontScale)) {
+                AndroidScreens(AndroidScreen.Channels(listOf(
+                    ChannelSection("Joined", listOf(ChannelItem("dev", "dev"), ChannelItem("random", "random"))),
+                )), false, true, dispatch = {}, language = "en") { _, _ -> }
+            }
+        }
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        ui.onNodeWithText("Notifications", useUnmergedTree = true)
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        return layouts.single()
+    }
+
+    /** 320dp・文字倍率 180% では、8sp でも 1 行に入らないので、末尾を切らずに折り返して全文を出す。 */
+    @Test
+    @Config(qualifiers = "en-rUS-w320dp-h640dp-xhdpi")
+    fun navigationLabelWrapsWhenTheSmallestSizeDoesNotFit() {
+        val layout = navigationNotificationsLayout(1.8f)
+        assertEquals(false, layout.hasVisualOverflow)
+        assertEquals(false, (0 until layout.lineCount).any { layout.isLineEllipsized(it) })
+        assertEquals(true, layout.lineCount > 1)
+        assertEquals("Notifications", layout.layoutInput.text.text)
+        capture("en-navigation-320dp-font-180")
+    }
+
+    /** 通常の文字倍率では、これまでどおり 1 行に収める。 */
+    @Test
+    @Config(qualifiers = "en-rUS-w360dp-h760dp-xhdpi")
+    fun navigationLabelStaysOnOneLineAtTheNormalSize() {
+        val layout = navigationNotificationsLayout(1f)
+        assertEquals(false, layout.hasVisualOverflow)
+        assertEquals(1, layout.lineCount)
+        capture("en-navigation-normal")
+    }
+
     /** 画面の文字と読み上げのラベルに日本語（かな・漢字）が残っていないこと。 */
     private fun assertNoJapanese() {
         val japanese = Regex("[\\u3040-\\u30ff\\u4e00-\\u9fff]")

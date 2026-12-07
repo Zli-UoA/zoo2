@@ -262,21 +262,34 @@ private fun NavigationRailColumn(section: TopPage?, colors: AndroidColors, onSel
 
 /**
  * タブの名前。言語によって長さが変わるので 1 行に収め、入らなければ 8sp まで縮める（英語の Notifications など）。
+ * 文字倍率が大きく 8sp でも 1 行に入らないときは、末尾を切らずに 8sp のまま折り返して全文を出す。
  * 文字の形を表示言語に合わせるため、外側の LocalTextStyle（localeList を持つ）を引き継ぐ。
  * 行の高さと字間は本文用の値を持ち込まず、指定なしに戻す（縮める計算を前と同じにする）。
  */
 @Composable
 private fun NavigationLabel(text: String, active: Boolean, colors: AndroidColors) {
-    androidx.compose.foundation.text.BasicText(
-        text, Modifier.padding(horizontal = 2.dp),
-        style = LocalTextStyle.current.copy(color = if (active) colors.foreground else colors.secondary,
-            fontWeight = if (active) AndroidWeights.label else AndroidWeights.body,
-            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified,
-            letterSpacing = androidx.compose.ui.unit.TextUnit.Unspecified),
-        maxLines = 1,
-        autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 11.sp, stepSize = 0.5.sp),
-    )
+    val style = LocalTextStyle.current.copy(color = if (active) colors.foreground else colors.secondary,
+        fontWeight = if (active) AndroidWeights.label else AndroidWeights.body,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified,
+        letterSpacing = androidx.compose.ui.unit.TextUnit.Unspecified)
+    val minFontSize = 8.sp
+    val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+    BoxWithConstraints(Modifier.padding(horizontal = 2.dp), contentAlignment = Alignment.Center) {
+        val width = constraints.maxWidth
+        val fitsOneLine = width == androidx.compose.ui.unit.Constraints.Infinity || !measurer.measure(
+            text, style.copy(fontSize = minFontSize), maxLines = 1,
+            constraints = androidx.compose.ui.unit.Constraints(maxWidth = width),
+        ).hasVisualOverflow
+        if (fitsOneLine) {
+            androidx.compose.foundation.text.BasicText(
+                text, style = style, maxLines = 1,
+                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = minFontSize, maxFontSize = 11.sp, stepSize = 0.5.sp),
+            )
+        } else {
+            androidx.compose.foundation.text.BasicText(text, style = style.copy(fontSize = minFontSize), softWrap = true)
+        }
+    }
 }
 
 @Composable

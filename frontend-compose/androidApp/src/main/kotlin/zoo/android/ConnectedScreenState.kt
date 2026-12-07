@@ -1413,7 +1413,8 @@ internal class ConnectedScreenState(
             if (platform.issuer != null) add(SettingsEntry.Destination("account-profile", app.t("android.settings.editNameIcon")))
             add(SettingsEntry.Destination("public-page", app.t("android.settings.viewPublicPage")))
         }),
-        SettingsGroup(app.t("settings.appearance"), listOf(SettingsEntry.Destination("theme", app.t("theme.title"), env.theme),
+        SettingsGroup(app.t("settings.appearance"), listOf(SettingsEntry.Destination("theme", app.t("theme.title"),
+            themeChoices().firstOrNull { it.first == env.theme }?.second ?: env.theme),
             SettingsEntry.Destination("language", app.t("language.title"),
                 if (platform.savedLocale == null) app.t("language.system") else appLanguageNames[env.locale] ?: env.locale))),
         SettingsGroup(app.t("settings.interaction"), listOf(SettingsEntry.Toggle("swipe", app.t("settings.swipeReply"), env.swipeReply),
@@ -1434,6 +1435,9 @@ internal class ConnectedScreenState(
         }),
     )
 
+    /** テーマの値と表示名。設定トップの現在値とテーマの選択画面で同じ表記にする。 */
+    private fun themeChoices() = listOf("system" to app.t("android.settings.themeSystem"), "light" to app.t("theme.light"), "dark" to app.t("theme.dark"))
+
     private fun cacheLimitLabel(limit: Int) = if (limit == 0) app.t("androidNavigationCache.off")
         else app.t("androidNavigationCache.entries", "count" to limit.toString())
 
@@ -1446,7 +1450,7 @@ internal class ConnectedScreenState(
 
     fun settingsDetail(env: Environment, notificationOptions: List<SettingsEntry>): AndroidScreen {
         val (title, entries) = when (overlay) {
-            "theme" -> app.t("theme.title") to listOf("system" to app.t("android.settings.themeSystem"), "light" to app.t("theme.light"), "dark" to app.t("theme.dark"))
+            "theme" -> app.t("theme.title") to themeChoices()
                 .map { SettingsEntry.Destination("theme:${it.first}", it.second, if (env.theme == it.first) app.t("dms.selected") else null) }
             // 先頭の「端末の言語に従う」は、言語を選んでいないときに選択中にし、端末の言語から決めた言語を添える。
             // 言語を選んだら、その言語だけを選択中にする（自動で決めた言語と、選んだ言語を区別する）。

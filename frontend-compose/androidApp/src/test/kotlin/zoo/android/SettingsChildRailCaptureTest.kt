@@ -278,6 +278,67 @@ class SettingsChildRailCaptureTest {
     fun languageListFollowsTheDeviceLanguageInEnglish() =
         assertLanguageList("en", "English", "ko-KR", "settings-language-system-en-light")
 
+    /** 設定トップのテーマ欄は、内部の値（system・dark）ではなく、テーマの選択画面と同じ表示名を出す。 */
+    private fun assertThemeLabels(locale: String, capture: String) {
+        val http = HttpClient(MockEngine { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) })
+        val scope = CoroutineScope(SupervisorJob())
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        activity.getSharedPreferences("preferences", Activity.MODE_PRIVATE).edit().putString("locale", locale).remove("theme").commit()
+        val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
+        val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
+            {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
+        platform.online(false)
+        val transport = object : Platform by platform {
+            override suspend fun headers() = emptyMap<String, String>()
+        }
+        val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
+        val phone = AndroidPhoneHost(activity, session, http) {}
+        val state = ConnectedScreenState(session, platform, phone.controller)
+        fun themeValue() = state.settings(platform.env, null).flatMap { it.entries }
+            .filterIsInstance<zoo.android.ui.SettingsEntry.Destination>().single { it.id == "theme" }.value
+        fun pickerTitle(theme: String): String {
+            state.overlay = "theme"
+            return (state.settingsDetail(platform.env, emptyList()) as zoo.android.ui.AndroidScreen.SettingsDetail)
+                .groups.single().entries.single { it.id == "theme:$theme" }.title
+        }
+        try {
+            assertEquals(locale, platform.env.locale)
+            assertEquals("system", platform.env.theme)
+            assertEquals(session.t("android.settings.themeSystem"), themeValue())
+            assertEquals(pickerTitle("system"), themeValue())
+            platform.action("theme:light")
+            assertEquals(session.t("theme.light"), themeValue())
+            assertEquals(pickerTitle("light"), themeValue())
+            platform.action("theme:dark")
+            assertEquals("dark", platform.env.theme)
+            assertEquals(session.t("theme.dark"), themeValue())
+            assertEquals(pickerTitle("dark"), themeValue())
+            state.overlay = null
+            val nodes = render(capture) {
+                SessionTranslation(session) {
+                    zoo.android.ui.AndroidScreens(zoo.android.ui.AndroidScreen.Settings(state.settings(platform.env, null)), true, true,
+                        dispatch = {}, language = locale) { _, _ -> }
+                }
+            }
+            val texts = nodes.flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text } }
+            assertTrue(texts.any { session.t("theme.dark") in it }, texts.toString())
+            assertTrue(texts.none { it == "dark" || it == "system" }, texts.toString())
+        } finally {
+            state.close()
+            phone.close()
+            scope.cancel()
+            http.close()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
+    fun settingsTopShowsTheThemeNameInJapanese() = assertThemeLabels("ja", "settings-top-theme-dark-ja")
+
+    @Test
+    @Config(qualifiers = "en-rUS-w360dp-h760dp-xhdpi")
+    fun settingsTopShowsTheThemeNameInEnglish() = assertThemeLabels("en", "settings-top-theme-dark-en")
+
     @Test fun appUpdateKeepsTheRailWithSettingsSelected() {
         val navigated = mutableListOf<TopPage>()
         val nodes = render("settings-app-update-tablet-rail-light") {
