@@ -51,4 +51,11 @@ class EmojiRankTest {
         val choices = listOf(EmojiChoice("2049", "⁉️", "interrobang"), EmojiChoice("1f600", "😀", "grinning face"))
         assertEquals(listOf("interrobang"), rankEmojiChoices(choices, "⁉️").map { it.name })
     }
+
+    @Test
+    fun ranksFullWidthKeywordsLikeAscii() {
+        val a = EmojiChoice(":a:", "", "a", keywords = "ｋｕｓａ")
+        val b = EmojiChoice(":b:", "", "b", keywords = "kusaa")
+        assertEquals(listOf("a", "b"), rankEmojiChoices(listOf(b, a), "ｋｕｓａ").map { it.name })
+    }
 }

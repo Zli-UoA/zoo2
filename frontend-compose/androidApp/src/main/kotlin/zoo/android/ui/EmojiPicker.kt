@@ -58,16 +58,18 @@ internal fun KitchenChoices.combination(first: EmojiChoice, second: EmojiChoice)
  * keywords, and 6 anything else (e.g. the glyph). Shorter names first within a rank, then the
  * original order. An empty query keeps the original order.
  */
+private fun nfkc(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFKC)
+
 internal fun rankEmojiChoices(choices: List<EmojiChoice>, query: String): List<EmojiChoice> {
-    val words = java.text.Normalizer.normalize(query, java.text.Normalizer.Form.NFKC).trim().replace('_', ' ').split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val words = nfkc(query).trim().replace('_', ' ').split(Regex("\\s+")).filter { it.isNotEmpty() }
     if (words.isEmpty()) return choices
     val whole = words.joinToString(" ")
     return choices.withIndex().mapNotNull { (index, choice) ->
-        val names = listOf(choice.name, choice.localizedName).map { it.replace('_', ' ').trim(':', ' ') }
+        val names = listOf(choice.name, choice.localizedName).map { nfkc(it).replace('_', ' ').trim(':', ' ') }
         val searchable = "${choice.name} ${choice.localizedName} ${choice.glyph} ${choice.value} ${choice.keywords.replace('_', ' ')}"
-        val normalized = java.text.Normalizer.normalize(searchable, java.text.Normalizer.Form.NFKC)
+        val normalized = nfkc(searchable)
         if (!words.all { searchable.contains(it, ignoreCase = true) || normalized.contains(it, ignoreCase = true) }) return@mapNotNull null
-        val keywords = choice.keywords.replace('_', ' ').split(',', ' ').filter { it.isNotEmpty() }
+        val keywords = nfkc(choice.keywords).replace('_', ' ').split(',', ' ').filter { it.isNotEmpty() }
         val rank = when {
             names.any { it.equals(whole, ignoreCase = true) } -> 0
             names.any { it.startsWith(whole, ignoreCase = true) } -> 1
@@ -298,7 +300,7 @@ private fun KitchenPane(
             }
         } else {
             Column(
-                Modifier.fillMaxWidth().height(AndroidControlSize.kitchenPreviewHeight).testTag("kitchen-preview")
+                Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.kitchenPreviewHeight).testTag("kitchen-preview")
                     .border(1.dp, colors.inputBoundary, RoundedCornerShape(14.dp))
                     .semantics { liveRegion = LiveRegionMode.Polite },
                 verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
