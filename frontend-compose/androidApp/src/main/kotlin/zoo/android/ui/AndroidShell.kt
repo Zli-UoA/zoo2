@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -191,6 +192,9 @@ internal fun AndroidShell(
                     Column(Modifier.weight(1f).fillMaxWidth()) { screen(colors) }
                 }
                 if (selected != null && !rail) {
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    // タブは同じ幅に分ける。文字の大きさは、すべてのタブの名前が入る大きさにそろえる。
+                    val labelFit = rememberNavigationLabelFit(maxWidth / TopPage.entries.size)
                     Row(Modifier.fillMaxWidth().background(colors.quietSurface).selectableGroup()) {
                         for (page in TopPage.entries) {
                             val active = page == selected
@@ -207,9 +211,10 @@ internal fun AndroidShell(
                                 ) {
                                     UiGlyph(page.icon, if (active) colors.foreground else colors.secondary)
                                 }
-                                NavigationLabel(androidLabel(page.translationKey, page.title), active, colors)
+                                NavigationLabel(androidLabel(page.translationKey, page.title), active, colors, labelFit)
                             }
                         }
+                    }
                     }
                 }
                 }
@@ -241,6 +246,7 @@ private fun NavigationRailColumn(section: TopPage?, colors: AndroidColors, onSel
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         ZooBadge(colors, Modifier.padding(bottom = 12.dp).size(32.dp))
+        val labelFit = rememberNavigationLabelFit(AndroidLayout.railWidth)
         for (page in TopPage.entries) {
             val active = page == section
             Column(
@@ -254,42 +260,70 @@ private fun NavigationRailColumn(section: TopPage?, colors: AndroidColors, onSel
                         .size(width = AndroidControlSize.target, height = AndroidControlSize.navigationIndicatorHeight),
                     contentAlignment = Alignment.Center,
                 ) { UiGlyph(page.icon, if (active) colors.foreground else colors.secondary) }
-                NavigationLabel(androidLabel(page.translationKey, page.title), active, colors)
+                NavigationLabel(androidLabel(page.translationKey, page.title), active, colors, labelFit)
             }
         }
     }
 }
 
+/** タブの名前の左右の余白。 */
+private val navigationLabelPadding = 2.dp
+private val navigationLabelMaxSize = 11.sp
+private val navigationLabelMinSize = 8.sp
+
 /**
- * タブの名前。言語によって長さが変わるので 1 行に収め、入らなければ 8sp まで縮める（英語の Notifications など）。
- * 文字倍率が大きく 8sp でも 1 行に入らないときは、末尾を切らずに 8sp のまま折り返して全文を出す。
- * 文字の形を表示言語に合わせるため、外側の LocalTextStyle（localeList を持つ）を引き継ぐ。
- * 行の高さと字間は本文用の値を持ち込まず、指定なしに戻す（縮める計算を前と同じにする）。
+ * 下のタブ（または左のレール）の名前の大きさ。[fontSize] はすべてのタブで共通にし、[wrap] の名前だけを折り返す。
+ */
+internal class NavigationLabelFit(val fontSize: TextUnit, val wrap: Set<String>)
+
+/**
+ * タブの名前の文字の形。文字の形を表示言語に合わせるため、外側の LocalTextStyle（localeList を持つ）を引き継ぐ。
+ * 行の高さと字間は本文用の値を持ち込まず、指定なしに戻す。折り返すときは単語の区切りで改行し、長い単語はハイフンで分ける。
  */
 @Composable
-private fun NavigationLabel(text: String, active: Boolean, colors: AndroidColors) {
-    val style = LocalTextStyle.current.copy(color = if (active) colors.foreground else colors.secondary,
-        fontWeight = if (active) AndroidWeights.label else AndroidWeights.body,
-        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified,
-        letterSpacing = androidx.compose.ui.unit.TextUnit.Unspecified)
-    val minFontSize = 8.sp
+private fun navigationLabelStyle() = LocalTextStyle.current.copy(
+    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+    lineHeight = TextUnit.Unspecified,
+    letterSpacing = TextUnit.Unspecified,
+    lineBreak = androidx.compose.ui.text.style.LineBreak.Heading,
+    hyphens = androidx.compose.ui.text.style.Hyphens.Auto,
+)
+
+/**
+ * 1 つのタブの幅 [tabWidth] に対して、すべてのタブの名前が 1 行に入る最も大きい文字（11sp から 0.5sp ずつ 8sp まで）を選ぶ。
+ * タブごとに大きさが変わると不ぞろいに見えるので、全体を最も小さく済む名前に合わせる。文字倍率が大きく 8sp でも
+ * 1 行に入らない名前は、8sp のまま折り返して全文を出す（末尾を切らない）。選択中の太さで測り、選択を変えても大きさを変えない。
+ */
+@Composable
+private fun rememberNavigationLabelFit(tabWidth: androidx.compose.ui.unit.Dp): NavigationLabelFit {
+    val labels = TopPage.entries.map { androidLabel(it.translationKey, it.title) }
+    val style = navigationLabelStyle().copy(fontWeight = AndroidWeights.label)
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-    BoxWithConstraints(Modifier.padding(horizontal = 2.dp), contentAlignment = Alignment.Center) {
-        val width = constraints.maxWidth
-        val fitsOneLine = width == androidx.compose.ui.unit.Constraints.Infinity || !measurer.measure(
-            text, style.copy(fontSize = minFontSize), maxLines = 1,
-            constraints = androidx.compose.ui.unit.Constraints(maxWidth = width),
-        ).hasVisualOverflow
-        if (fitsOneLine) {
-            androidx.compose.foundation.text.BasicText(
-                text, style = style, maxLines = 1,
-                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(minFontSize = minFontSize, maxFontSize = 11.sp, stepSize = 0.5.sp),
-            )
-        } else {
-            androidx.compose.foundation.text.BasicText(text, style = style.copy(fontSize = minFontSize), softWrap = true)
-        }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    // 余白を引き、行の幅の丸めで 1 行に入らなくならないよう 1px の余裕を持たせる。
+    val width = with(density) { (tabWidth - navigationLabelPadding * 2).roundToPx() - 1 }.coerceAtLeast(1)
+    return remember(labels, style, width, density) {
+        fun fits(text: String, size: TextUnit) = !measurer.measure(text, style.copy(fontSize = size), maxLines = 1,
+            constraints = androidx.compose.ui.unit.Constraints(maxWidth = width), density = density).hasVisualOverflow
+        val steps = generateSequence(navigationLabelMaxSize.value) { it - 0.5f }
+            .takeWhile { it >= navigationLabelMinSize.value }.map { it.sp }
+        val size = steps.firstOrNull { size -> labels.all { fits(it, size) } }
+        if (size != null) NavigationLabelFit(size, emptySet())
+        else NavigationLabelFit(navigationLabelMinSize, labels.filterNot { fits(it, navigationLabelMinSize) }.toSet())
     }
+}
+
+/** タブの名前。大きさは [fit] でタブ全体にそろえ、[NavigationLabelFit.wrap] の名前だけを折り返す。 */
+@Composable
+private fun NavigationLabel(text: String, active: Boolean, colors: AndroidColors, fit: NavigationLabelFit) {
+    val wrap = text in fit.wrap
+    androidx.compose.foundation.text.BasicText(
+        text, Modifier.padding(horizontal = navigationLabelPadding),
+        style = navigationLabelStyle().copy(color = if (active) colors.foreground else colors.secondary,
+            fontWeight = if (active) AndroidWeights.label else AndroidWeights.body, fontSize = fit.fontSize),
+        // 1 行の名前も softWrap にする（false だと中央ぞろえの配置の幅が広がり、はみ出しの判定が狂う）。行数は maxLines で決める。
+        maxLines = if (wrap) Int.MAX_VALUE else 1,
+    )
 }
 
 @Composable

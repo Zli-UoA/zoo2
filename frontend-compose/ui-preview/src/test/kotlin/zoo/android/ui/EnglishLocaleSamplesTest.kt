@@ -266,42 +266,72 @@ class EnglishLocaleSamplesTest {
         capture("zh-hans-tablet-navigation-rail")
     }
 
-    /** 英語の下のタブを、指定した文字倍率で描き、「Notifications」の文字の配置を返す。 */
-    private fun navigationNotificationsLayout(fontScale: Float): androidx.compose.ui.text.TextLayoutResult {
+    /** 下のタブを、指定した言語と文字倍率で描き、タブの名前ごとの文字の配置を返す。 */
+    private fun navigationLabelLayouts(fontScale: Float, locale: String = "en"): Map<String, androidx.compose.ui.text.TextLayoutResult> {
+        val words = dictionary(locale)
         ui.setContent {
             val density = androidx.compose.ui.platform.LocalDensity.current
-            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) },
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args, words) },
                 androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, fontScale)) {
                 AndroidScreens(AndroidScreen.Channels(listOf(
-                    ChannelSection("Joined", listOf(ChannelItem("dev", "dev"), ChannelItem("random", "random"))),
-                )), false, true, dispatch = {}, language = "en") { _, _ -> }
+                    ChannelSection("dev", listOf(ChannelItem("dev", "dev"), ChannelItem("random", "random"))),
+                )), false, true, dispatch = {}, language = locale) { _, _ -> }
             }
         }
-        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-        ui.onNodeWithText("Notifications", useUnmergedTree = true)
-            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
-        return layouts.single()
+        return TopPage.entries.associate { page ->
+            val label = lookup(page.translationKey, emptyArray(), words)
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            // 見出しと同じ文字（Channels など）は、下のタブの方（後に描くもの）を使う。
+            ui.onAllNodesWithText(label, useUnmergedTree = true).onLast()
+                .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            label to layouts.single()
+        }
     }
 
-    /** 320dp・文字倍率 180% では、8sp でも 1 行に入らないので、末尾を切らずに折り返して全文を出す。 */
+    /** どのタブの名前も末尾が切れず、文字の大きさはすべてのタブで同じ。 */
+    private fun assertLabelsFitWithOneSize(layouts: Map<String, androidx.compose.ui.text.TextLayoutResult>) {
+        layouts.forEach { (label, layout) ->
+            assertEquals(label, layout.layoutInput.text.text)
+            // BasicText の配置の結果は、中央ぞろえのために段落を最大幅で組むので、幅より短い 1 行の名前でも hasVisualOverflow が true になる。
+            // 行数の上限を超えていないことと、各行が幅に収まることで、末尾が切れていないことを確かめる。
+            assertEquals(label, false, layout.multiParagraph.didExceedMaxLines)
+            assertEquals(label, true, (0 until layout.lineCount).all {
+                layout.getLineRight(it) - layout.getLineLeft(it) <= layout.layoutInput.constraints.maxWidth })
+            assertEquals(label, false, (0 until layout.lineCount).any { layout.isLineEllipsized(it) })
+        }
+        assertEquals(layouts.toString(), 1, layouts.values.map { it.layoutInput.style.fontSize }.distinct().size)
+    }
+
+    /**
+     * 320dp・文字倍率 180% では、すべてのタブを 8sp にそろえ、8sp でも 1 行に入らない名前だけを折り返す
+     * （末尾を切らない）。1 行に入る名前は 1 行のまま。
+     */
     @Test
     @Config(qualifiers = "en-rUS-w320dp-h640dp-xhdpi")
     fun navigationLabelWrapsWhenTheSmallestSizeDoesNotFit() {
-        val layout = navigationNotificationsLayout(1.8f)
-        assertEquals(false, layout.hasVisualOverflow)
-        assertEquals(false, (0 until layout.lineCount).any { layout.isLineEllipsized(it) })
-        assertEquals(true, layout.lineCount > 1)
-        assertEquals("Notifications", layout.layoutInput.text.text)
+        val layouts = navigationLabelLayouts(1.8f)
+        assertLabelsFitWithOneSize(layouts)
+        assertEquals(8f, layouts.getValue("Notifications").layoutInput.style.fontSize.value)
+        assertEquals(true, layouts.getValue("Notifications").lineCount > 1)
+        assertEquals(1, layouts.getValue("Home").lineCount)
         capture("en-navigation-320dp-font-180")
     }
 
-    /** 通常の文字倍率では、これまでどおり 1 行に収める。 */
+    /** 日本語でも、320dp・文字倍率 180% で末尾を切らず、大きさをそろえる。 */
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+    fun japaneseNavigationLabelsFitAtTheLargestFontScale() {
+        assertLabelsFitWithOneSize(navigationLabelLayouts(1.8f, "ja"))
+        capture("ja-navigation-320dp-font-180")
+    }
+
+    /** 通常の文字倍率では、すべてのタブ（Notifications を含む）を同じ大きさの 1 行に収める。 */
     @Test
     @Config(qualifiers = "en-rUS-w360dp-h760dp-xhdpi")
     fun navigationLabelStaysOnOneLineAtTheNormalSize() {
-        val layout = navigationNotificationsLayout(1f)
-        assertEquals(false, layout.hasVisualOverflow)
-        assertEquals(1, layout.lineCount)
+        val layouts = navigationLabelLayouts(1f)
+        assertLabelsFitWithOneSize(layouts)
+        layouts.forEach { (label, layout) -> assertEquals(label, 1, layout.lineCount) }
         capture("en-navigation-normal")
     }
 
