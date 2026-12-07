@@ -14,6 +14,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -475,9 +477,11 @@ internal class ConnectedScreenState(
     private val loadedDrafts = mutableMapOf<String, String>()
 
     /** 暗号化チャンネル・DM の、端末に保存した下書きと送信待ちの本文を消す。下書きの本文は先にメモリへ移して残す。 */
-    private fun purgeChannelDrafts(channel: String) {
-        platform.readChannelDrafts(channel).forEach { (key, text) -> loadedDrafts.putIfAbsent(key, text) }
-        platform.clearChannelDrafts(channel)
+    private fun purgeChannelDrafts(channels: Set<String>) {
+        if (channels.isEmpty()) return
+        platform.readChannelDrafts(channels).forEach { (key, text) -> loadedDrafts.putIfAbsent(key, text) }
+        platform.clearChannelDrafts(channels)
+        heldPendingSends.entries.removeAll { it.value.substringBefore(':') in channels }
     }
 
     /** `persist = false` は、端末への保存を呼び出し側が送信待ちの本文と一緒に書くとき。 */
@@ -485,20 +489,25 @@ internal class ConnectedScreenState(
         val previous = draft(key).text
         drafts[key] = value
         val channel = key.substringBefore(':')
-        if (memoryOnlyDraft(key)) { if (purgedDraftChannels.add(channel)) purgeChannelDrafts(channel) }
+        if (memoryOnlyDraft(key)) { if (purgedDraftChannels.add(channel)) purgeChannelDrafts(setOf(channel)) }
         else if (persist && persistable(key) && value.text != previous) platform.writeDraft(key, value.text)
     }
 
     /** 送信待ちの本文を入力欄へ戻す。端末の記録は 1 回の書き込みで移す。 */
-    private fun recoverPendingSend(id: String, key: String, text: String, persisted: Boolean) {
-        // 同じ本文をそのまま送り直すときは、元の送信 ID を使う（元の送信が後から届いていても、二重にしない）。
-        recoveredSends[key] = id to text
+    private fun recoverPendingSend(id: String, key: String, text: String, persisted: Boolean, recovered: RecoveredSend) {
+        // 同じ内容をそのまま送り直すときは、元の送信 ID を使う（元の送信が後から届いていても、二重にしない）。
+        recoveredSends[key] = recovered
         if (persisted && persistable(key)) {
             putDraft(key, InputState(text), persist = false)
-            platform.movePendingSendToDraft(id, key, text)
+            platform.movePendingSendToDraft(id, key, text, recovered.json())
+        } else if (persisted && !memoryOnlyDraft(key)) {
+            // まだ平文と確認していない。本文はメモリに戻し、端末の送信待ちは確認できるまで残す。
+            putDraft(key, InputState(text))
+            heldPendingSends[id] = key
         } else {
             putDraft(key, InputState(text))
             if (persisted) platform.removePendingSend(id)
+            if (persistable(key)) platform.writeRecoveredSend(key, recovered.json())
         }
     }
 
@@ -512,12 +521,15 @@ internal class ConnectedScreenState(
     fun purgeEncryptedDrafts(channels: List<Row>, synced: List<Row>? = app.repo.channels.synchronizedRows.value) {
         // 暗号化の判定は一覧を 1 回だけ走査して求める（行ごとに isEncryptedChannel を呼ぶと一覧の長さの 2 乗になる）。
         val encrypted = app.encryptedChannelIds(channels)
+        val purge = mutableSetOf<String>()
         channels.forEach { row ->
             val id = row.text("id")
             if (id.isBlank()) return@forEach
             if (id in encrypted || row.flag("is_dm")) memoryOnlyDraftChannels.add(id)
-            if (id in memoryOnlyDraftChannels && purgedDraftChannels.add(id)) purgeChannelDrafts(id)
+            if (id in memoryOnlyDraftChannels && purgedDraftChannels.add(id)) purge += id
         }
+        // 端末の保存値は、消すチャンネルをまとめて 1 回だけ走査する。
+        purgeChannelDrafts(purge)
         confirmDraftChannels(synced)
     }
 
@@ -527,7 +539,12 @@ internal class ConnectedScreenState(
      */
     fun confirmDraftChannels(synced: List<Row>?) {
         if (synced == null) return
+        // 暗号化は一覧から 1 回で求めた集合で判定し、保存を待っているものは、新しく確認したチャンネルの分だけまとめて照合する
+        // （チャンネルごとに一覧や下書きを走査しない）。
         val encrypted = app.encryptedChannelIds(synced)
+        val memoryOnly = mutableSetOf<String>()
+        val purge = mutableSetOf<String>()
+        val plain = mutableSetOf<String>()
         synced.forEach { row ->
             val id = row.text("id")
             if (id.isBlank()) return@forEach
@@ -535,17 +552,32 @@ internal class ConnectedScreenState(
                 // 平文と確認したあとに暗号化されたチャンネルも、以後は端末に書かない。
                 confirmedPlainChannels.remove(id)
                 memoryOnlyDraftChannels.add(id)
-                if (purgedDraftChannels.add(id)) purgeChannelDrafts(id)
-                // 確認前に送った本文も、端末には書かずにメモリにだけ残す。
-                deferredPendingSends.entries.removeAll { it.value.key.substringBefore(':') == id }
-            } else if (confirmedPlainChannels.add(id) && !memoryOnlyDraft(id)) {
-                drafts.forEach { (key, value) ->
-                    if (key.substringBefore(':') == id && value.text != platform.readDraft(key)) platform.writeDraft(key, value.text)
-                }
-                deferredPendingSends.forEach { (sendId, deferred) ->
-                    if (deferred.key.substringBefore(':') == id) persistDeferredSend(sendId, deferred)
-                }
+                memoryOnly += id
+                if (purgedDraftChannels.add(id)) purge += id
+            } else if (confirmedPlainChannels.add(id) && id !in memoryOnlyDraftChannels && pendingDm(id) == null) plain += id
+        }
+        purgeChannelDrafts(purge)
+        fun channelOf(key: String) = key.substringBefore(':')
+        if (memoryOnly.isNotEmpty()) {
+            // 確認前に送った本文も、端末には書かずにメモリにだけ残す。戻すまで残していた前回の送信待ちは消す。
+            deferredPendingSends.entries.removeAll { channelOf(it.value.key) in memoryOnly }
+            heldPendingSends.entries.removeAll { (sendId, key) ->
+                (channelOf(key) in memoryOnly).also { if (it) platform.removePendingSend(sendId) }
             }
+        }
+        if (plain.isEmpty()) return
+        drafts.forEach { (key, value) ->
+            if (channelOf(key) in plain && value.text != platform.readDraft(key)) platform.writeDraft(key, value.text)
+        }
+        recoveredSends.forEach { (key, recovered) -> if (channelOf(key) in plain) platform.writeRecoveredSend(key, recovered.json()) }
+        // 戻すまで端末に残していた前回の送信待ちは、今の下書きへ移す（1 回の書き込みで、両方に残さず失わない）。
+        heldPendingSends.entries.removeAll { (sendId, key) ->
+            (channelOf(key) in plain).also {
+                if (it) platform.movePendingSendToDraft(sendId, key, draft(key).text, recoveredSends[key]?.json())
+            }
+        }
+        deferredPendingSends.forEach { (sendId, deferred) ->
+            if (channelOf(deferred.key) in plain) persistDeferredSend(sendId, deferred)
         }
     }
 
@@ -559,8 +591,14 @@ internal class ConnectedScreenState(
     }
     private val deferredPendingSends = mutableMapOf<String, DeferredPendingSend>()
 
-    /** 送信に失敗して入力欄に戻した本文と、その送信 ID（入力欄 → (ID, 本文)）。 */
-    private val recoveredSends = mutableMapOf<String, Pair<String, String>>()
+    /** 送信に失敗して入力欄に戻した送信（入力欄 → 送信）。平文と確認したチャンネルでは、下書きと一緒に端末にも置く。 */
+    private val recoveredSends = mutableMapOf<String, RecoveredSend>()
+
+    /**
+     * 平文と確認する前に「下書きに戻す」を押した、前回の送信待ち（送信 ID → 入力欄）。戻した本文はメモリにだけ置き、
+     * 端末の記録は、平文と確認して下書きへ移せるまで残す（確認前に終了しても本文を失わない）。DM・暗号化と分かったら消す。
+     */
+    private val heldPendingSends = mutableMapOf<String, String>()
 
     private fun persistDeferredSend(id: String, deferred: DeferredPendingSend) {
         if (!deferred.failed || deferred.written || !persistable(deferred.key)) return
@@ -1867,7 +1905,7 @@ internal class ConnectedScreenState(
     private val unconfirmedSends = mutableMapOf<String, UnconfirmedSend>()
 
     /** 前回のアプリから引き継いだ、届いたかをまだ決めていない送信。`command` は登録済みスラッシュコマンドとして送ったもの。 */
-    private data class UnconfirmedSend(val key: String, val text: String, val command: Boolean)
+    private data class UnconfirmedSend(val key: String, val text: String, val command: Boolean, val recovered: RecoveredSend)
     private var confirmingSends = false
 
     /**
@@ -1903,7 +1941,7 @@ internal class ConnectedScreenState(
                 if (outgoing.any { it.entry.id == id }) return@forEach
                 val row = obj("id" to id, "user_id" to authorId, "content" to text, "created_at" to saved.text("created_at"))
                 val entry = entry(row, mapOf(authorId to obj("display_name" to app.t("members.you"))), emptyList(), allowPreview = false)
-                unconfirmedSends[id] = UnconfirmedSend(key, text, command = saved.flag("command"))
+                unconfirmedSends[id] = UnconfirmedSend(key, text, command = saved.flag("command"), recovered = RecoveredSend.of(id, saved))
                 outgoing.add(Outgoing(key, entry.copy(delivery = EntryDelivery.Sending, editable = false, canReact = false, canRepost = false)))
             }
         }
@@ -1952,7 +1990,7 @@ internal class ConnectedScreenState(
     }
 
     private fun settleRestoredSend(id: String, status: String?, joinedNow: Set<String>?) {
-        val (key, text, command) = unconfirmedSends[id] ?: return
+        val (key, text, command, recovered) = unconfirmedSends[id] ?: return
         val member = restoredSendMember(key, membershipSynced, joinedChannelIds, joinedNow)
         when (restoredSendOutcome(status, member = member, command)) {
             RestoredSendOutcome.Delivered -> {
@@ -1972,7 +2010,7 @@ internal class ConnectedScreenState(
                             app.toast = app.t("android.composer.sendDraftFirst")
                         } else {
                             outgoing.removeAll { it.entry.id == id }
-                            recoverPendingSend(id, key, text, persisted = true)
+                            recoverPendingSend(id, key, text, persisted = true, recovered)
                         }
                     }))
             }
@@ -2027,12 +2065,20 @@ internal class ConnectedScreenState(
         } else null
         val linkedChannelId = linkedChannel?.text("id")
         val sensitivePreview = sensitiveChannel || linkedChannel?.flag("is_nsfw") == true
-        // 入力欄に戻した本文を変えずに送り直すときは、元の送信 ID を使う（サーバーは同じ ID の投稿を返すので、元の送信が届いていても二重にならない）。
-        val recovered = recoveredSends.remove(key)?.takeIf { !homePost && restoredSend == null && it.second == text }?.first
+        val encrypted = !homePost && app.isEncryptedChannel(channelId)
+        val attachmentIds = uploaded.map { it.text("id") }
+        val sensitiveIds = sent.zip(uploaded).filter { (draft, _) -> draft.sensitive }.mapTo(mutableSetOf()) { (_, upload) -> upload.text("id") }
+        // 入力欄に戻した送信を、本文・添付・センシティブ指定を変えずに送り直すときは、元の送信 ID を使う（サーバーは同じ ID の
+        // 投稿を返すので、元の送信が届いていても二重にならない）。添付が違えば 409 になり、センシティブ指定はサーバーが照合しないので、
+        // どちらかを変えたら新しい ID で送る。暗号文は送るたびに変わるので、暗号化チャンネルでは使わない。
+        val recovered = if (homePost || restoredSend != null) null else {
+            val saved = recoveredSends.remove(key) ?: platform.readRecoveredSend(key)?.let(RecoveredSend::from)
+            if (saved != null) platform.writeRecoveredSend(key, null)
+            saved?.takeIf { !encrypted && it.matches(text, attachmentIds, sensitiveIds) }?.id
+        }
         val id = restoredSend?.id ?: recovered ?: platform.uuid()
         val authorId = app.config.userId
         val author = app.repo.users.rows.value.firstOrNull { it.text("id") == authorId }
-        val encrypted = !homePost && app.isEncryptedChannel(channelId)
         val row = obj(
             "id" to id, "user_id" to authorId, "content" to text, "created_at" to platform.now(),
             "visibility" to visibility.takeIf { homePost },
@@ -2059,7 +2105,8 @@ internal class ConnectedScreenState(
         // 平文と確認できていないチャンネル（復元中の下書きの保存を待っているもの）は、確認できるまで端末に書かない。
         val plainText = !homePost && text.isNotBlank() && !memoryOnlyDraft(key)
         val persisted = plainText && persistable(key)
-        val pendingRecord = obj("key" to key, "text" to text, "created_at" to row.text("created_at"))
+        val pendingRecord = JsonObject(obj("key" to key, "text" to text, "created_at" to row.text("created_at")) +
+            RecoveredSend(id, text, attachmentIds, sensitiveIds).attachments())
         val deferred = if (plainText && !persisted) DeferredPendingSend(key, pendingRecord).also { deferredPendingSends[id] = it } else null
         fun forgetDeferred() { if (deferredPendingSends.remove(id)?.written == true) platform.removePendingSend(id) }
         val pending = Outgoing(destination, entry)
@@ -2136,7 +2183,7 @@ internal class ConnectedScreenState(
                     if (!homePost) startupSendOrder.await(channelId)
                     submit()
                 }
-                if (persisted) platform.removePendingSend(id)
+                if (persisted || heldPendingSends.remove(id) != null) platform.removePendingSend(id)
                 forgetDeferred()
                 files?.release(sent)
                 val index = outgoing.indexOf(pending)
@@ -2170,7 +2217,8 @@ internal class ConnectedScreenState(
                                 federatePost = federationPreference
                                 postChannelId = linkedChannelId
                                 overlay = "new-post"
-                            } else recoverPendingSend(id, key, text, persisted || deferredPendingSends.remove(id)?.written == true)
+                            } else recoverPendingSend(id, key, text, persisted || deferredPendingSends.remove(id)?.written == true,
+                                RecoveredSend(id, text, attachmentIds, sensitiveIds))
                             files?.items?.addAll(sent)
                             outgoing.removeAll { it.entry.id == id }
                         }
@@ -2456,4 +2504,32 @@ internal fun homePostChannels(
         .map { SelectionItem(it.text("id"), it.text("channel_name")) }
         .sortedBy { it.title }
         .toList()
+}
+
+/**
+ * 入力欄に戻した送信。本文・添付・センシティブ指定が同じまま送り直すときだけ、元の送信 ID を使う
+ * （サーバーは同じ ID で本文と添付が同じなら既存の投稿を返す。センシティブ指定は照合しないので、ここで比べる）。
+ */
+internal data class RecoveredSend(val id: String, val text: String, val attachmentIds: List<String>, val sensitiveIds: Set<String>) {
+    fun matches(text: String, attachmentIds: List<String>, sensitiveIds: Set<String>): Boolean =
+        this.text == text && this.attachmentIds == attachmentIds && this.sensitiveIds == sensitiveIds
+
+    /** 送信待ちの記録に足す、添付とセンシティブ指定。 */
+    fun attachments(): Map<String, JsonElement> = mapOf(
+        "attachment_ids" to JsonArray(attachmentIds.map(::JsonPrimitive)),
+        "sensitive_ids" to JsonArray(sensitiveIds.map(::JsonPrimitive)),
+    )
+
+    fun json(): JsonObject = JsonObject(mapOf("id" to JsonPrimitive(id), "text" to JsonPrimitive(text)) + attachments())
+
+    companion object {
+        private fun JsonObject.ids(name: String): List<String> =
+            (this[name] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+
+        /** 送信待ちの記録（[id] の送信）から。 */
+        fun of(id: String, record: JsonObject) =
+            RecoveredSend(id, record.text("text"), record.ids("attachment_ids"), record.ids("sensitive_ids").toSet())
+
+        fun from(saved: JsonObject): RecoveredSend? = saved.text("id").takeIf { it.isNotBlank() }?.let { of(it, saved) }
+    }
 }

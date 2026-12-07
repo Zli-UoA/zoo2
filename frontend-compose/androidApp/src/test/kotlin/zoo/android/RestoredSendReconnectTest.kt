@@ -573,6 +573,79 @@ class RestoredSendReconnectTest {
         }
     }
 
+    /**
+     * 「下書きに戻す」で戻した本文は、元の送信 ID も下書きと一緒に端末に残す。アプリを開き直してから変えずに送っても、
+     * 元の ID で送る（元の送信が届いていても二重にならない）。
+     */
+    @Test fun aRecoveredDraftKeepsItsOriginalIdAcrossARestart() = runTest {
+        val sent = mutableListOf<String>()
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath == "/api/messages") {
+                    val body = kotlinx.serialization.json.Json.parseToJsonElement((request.body as io.ktor.http.content.TextContent).text)
+                    sent += (body as kotlinx.serialization.json.JsonObject).text("id")
+                    respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                } else respond("[]", headers = json)
+            }
+        })
+        withState(engine) { platform, state ->
+            val failed = sendAll(state, "戻す本文").getValue("戻す本文")
+            checkNotNull(failed.recoverDraft).invoke()
+            assertEquals("戻す本文", platform.readDraft("room"))
+        }
+        // アプリを開き直した。
+        withState(engine) { _, state ->
+            assertEquals("戻す本文", state.draftText("room"))
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            runCurrent()
+            assertEquals(2, sent.size)
+            assertEquals(sent.first(), sent.last())
+        }
+    }
+
+    /**
+     * 平文と確認する前に、前回の送信待ちを「下書きに戻す」で戻しても、端末の送信待ちは消さない（確認前に終了しても本文を失わない）。
+     * 平文と確認できたら下書きへ移し、DM・暗号化と分かったら消す。
+     */
+    @Test fun aPendingSendRecoveredBeforeConfirmationStaysSavedUntilConfirmed() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath != "/api/messages/forwards/resolve") return@addHandler respond("[]", headers = json)
+                respond("""{"data":{"items":{"p1":{"status":"unavailable"}}}}""", headers = json)
+            }
+        })
+        suspend fun TestScope.recover(platform: AndroidPlatform, state: ConnectedScreenState) {
+            platform.writePendingSend("p1", obj("key" to "room", "text" to "前回の本文", "created_at" to "2026-11-30T00:00:00Z"))
+            state.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            assertEquals("前回の本文", state.draftText("room"))
+            // まだ確認していないので、端末では送信待ちのまま。
+            assertEquals(setOf("p1"), platform.readPendingSends().keys)
+            assertEquals("", platform.readDraft("room"))
+        }
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            recover(platform, state)
+            state.confirmDraftChannels(listOf(obj("id" to "room")))
+            assertTrue(platform.readPendingSends().isEmpty())
+            assertEquals("前回の本文", platform.readDraft("room"))
+            assertEquals("p1", platform.readRecoveredSend("room")?.text("id"))
+        }
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "")
+            platform.writeRecoveredSend("room", null)
+            recover(platform, state)
+            state.confirmDraftChannels(listOf(obj("id" to "room", "is_dm" to true)))
+            assertTrue(platform.readPendingSends().isEmpty())
+            assertEquals("", platform.readDraft("room"))
+            assertEquals("前回の本文", state.draftText("room"))
+        }
+    }
+
     /** 復元中の入力欄は、ログイン前でも同じアカウントで保存した下書きを読める（接続後の会話と同じ保存先）。 */
     @Test fun theStartupInputReadsTheSameAccountsSavedDraft() = runTest {
         val engine = MockEngine(MockEngineConfig().apply {
