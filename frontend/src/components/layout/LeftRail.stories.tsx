@@ -3,6 +3,7 @@ import { avatarUsers, userAvatarHandler, userAvatarUrl } from "../../../.storybo
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect, screen, userEvent, within, waitFor } from "storybook/test";
+import { http, HttpResponse } from "msw";
 
 import { StoryShell } from "../../../.storybook/shell";
 import { LeftRail } from "./LeftRail";
@@ -49,6 +50,27 @@ export const UserAvatar: Story = {
     await waitFor(async () => {
       const image = canvasElement.querySelector<HTMLImageElement>(`img[src="${userAvatarUrl}"]`);
       await expect(image?.naturalWidth).toBeGreaterThan(0);
+    });
+  }),
+};
+
+export const ProfileWithoutUserRow: Story = {
+  parameters: {
+    collections: { ...storyCollections, users: [], channelUsers: [] },
+    msw: {
+      handlers: [
+        http.get("*/api/users/me", () =>
+          HttpResponse.json({ ...avatarUsers.find((user) => user.id === "user-alice")! }),
+        ),
+        userAvatarHandler,
+      ],
+    },
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    await waitFor(async () => {
+      const image = canvasElement.querySelector<HTMLImageElement>(`img[src="${userAvatarUrl}"]`);
+      await expect(image?.naturalWidth).toBeGreaterThan(0);
+      await expect(image?.closest('[title="Alice"]')).not.toBeNull();
     });
   }),
 };

@@ -2,9 +2,16 @@ import Foundation
 
 enum MessageLinks {
     static func validID(_ value: String) -> Bool {
-        UUID(uuidString: value) != nil || (value.utf8.count == 32 && value.utf8.allSatisfy {
-            (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
-        })
+        switch value.utf8.count {
+        case 32:
+            return value.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }
+        case 36: return UUID(uuidString: value) != nil
+        case 38 where value.hasPrefix("{") && value.hasSuffix("}"):
+            return UUID(uuidString: String(value.dropFirst().dropLast())) != nil
+        case 45 where value.prefix(9).lowercased() == "urn:uuid:":
+            return UUID(uuidString: String(value.dropFirst(9))) != nil
+        default: return false
+        }
     }
 
     static func safeURL(_ raw: String) -> URL? {
@@ -46,6 +53,12 @@ enum MessageLinks {
 
     static func channelLabel(_ channel: Channel) -> String {
         channel.is_dm ? "ダイレクトメッセージ" : "#" + channel.channel_name
+    }
+
+    static func emptyBodyLabel(_ message: Message) -> String? {
+        guard message.content.isEmpty, message.ciphertext == nil, message.epoch == nil else { return nil }
+        let label = excerpt(message, encrypted: false)
+        return label.isEmpty ? nil : label
     }
 
     static func excerpt(_ message: Message, encrypted: Bool) -> String {

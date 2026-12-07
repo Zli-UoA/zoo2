@@ -35,7 +35,7 @@ export function IncomingCallDialog() {
   const locale = isLocale(i18n.language) ? i18n.language : "ja";
   const { currentUserId } = useCurrentUser();
   const { incoming } = useCallInvites();
-  const { joinCall } = useCall();
+  const { joinCall, getActiveCallParticipantName } = useCall();
   const api = useCallInviteApi();
   const collections = useOptionalCollections();
   const users =
@@ -171,7 +171,11 @@ export function IncomingCallDialog() {
 
   const inviter = invite ? users.find((user) => user.id === invite.inviter_id) : undefined;
   const channel = invite ? channels.find((row) => row.id === invite.channel_id) : undefined;
-  const inviterName = inviter?.display_name || inviter?.user_name || invite?.inviter_id || "";
+  const activeInviterName = invite
+    ? getActiveCallParticipantName(invite.channel_id, invite.inviter_id)
+    : undefined;
+  const inviterName =
+    inviter?.display_name || inviter?.user_name || activeInviterName || invite?.inviter_id || "";
   const channelLabel = useMemo(() => {
     if (!channel) return "";
     if (!channel.is_dm) return `#${channel.channel_name}`;

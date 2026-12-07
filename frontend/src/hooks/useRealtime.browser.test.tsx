@@ -51,6 +51,8 @@ function stubCollection() {
   };
 }
 
+const messageCollection = stubCollection();
+
 vi.mock("@tanstack/react-db", async (original) => ({
   ...(await original<typeof import("@tanstack/react-db")>()),
   useLiveInfiniteQuery: () => state.query,
@@ -59,7 +61,7 @@ vi.mock("@tanstack/react-db", async (original) => ({
 
 vi.mock("../lib/electric/collections-context", () => ({
   useCollections: () => ({
-    messages: () => stubCollection(),
+    messages: () => messageCollection,
     users: {},
     channels: {},
     channelUsers: {},
@@ -426,11 +428,43 @@ describe("useMessageFeed", () => {
     });
   });
 
-  it("複数件のうち 1 件が削除待ちの間は控えを上書きせず、確定後に更新する", async () => {
-    await withFeedEntry([makeRow("a", "A"), makeRow("b", "B")], async () => {
+  it("同期前に控えを保存しても、同期で表示した新着はすぐ保存する", async () => {
+    const old = makeRow("old", "保存済みの本文");
+    const fresh = makeRow("fresh", "同期で届いた本文");
+    await withFeedEntry([old], async () => {
       state.query = {
         ...state.query,
-        data: [makeRow("a", "A")],
+        data: [old],
+        isLoading: false,
+        isReady: true,
+      };
+      const feed = renderHook(() => useMessageFeed(channel));
+      await waitFor(() => expect(state.saveCalls).toEqual([{ channelId: channel, ids: ["old"] }]), {
+        timeout: 3_000,
+      });
+
+      await act(async () => {
+        state.query = { ...state.query, data: [fresh, old] };
+        state.listSynced = true;
+        feed.rerender();
+      });
+      expect(feed.result.current.data?.at(-1)?.id).toBe(fresh.id);
+      feed.unmount();
+
+      await waitFor(async () =>
+        expect((await loadFeedCache<{ id: string }>(namespace, channel))?.rows.at(-1)?.id).toBe(
+          fresh.id,
+        ),
+      );
+    });
+  });
+
+  it("複数件のうち 1 件が削除待ちの間は控えを上書きせず、確定後に更新する", async () => {
+    const rows = [makeRow("a", "A"), makeRow("b", "B")];
+    await withFeedEntry(rows, async () => {
+      state.query = {
+        ...state.query,
+        data: [...rows].reverse(),
         isLoading: false,
         isReady: true,
       };
@@ -443,19 +477,21 @@ describe("useMessageFeed", () => {
         feed: useMessageFeed(channel),
         write: useWriteRunner(channel),
       }));
-      await act(async () => {
-        void harness.result.current.write.run(
-          () => ({ when: () => pending }) as unknown as Transaction,
-        );
-      });
-      await new Promise((resolve) => setTimeout(resolve, 1_400));
-      // 楽観後の 1 行だけを保存すると消える行を復元できないので、旧控えを保持する。
-      expect(
-        (await loadFeedCache<{ id: string }>(namespace, channel))?.rows.map((row) => row.id),
-      ).toEqual(["a", "b"]);
-      await act(async () => {
-        settle();
-      });
+      try {
+        await act(async () => {
+          void harness.result.current.write.run(() => {
+            // 実際の書き込みと同じ順序で、保留を登録してから楽観削除を反映する。
+            state.query = { ...state.query, data: rows.slice(0, 1) };
+            return { when: () => pending } as unknown as Transaction;
+          });
+        });
+        await new Promise((resolve) => setTimeout(resolve, 1_400));
+        expect(
+          (await loadFeedCache<{ id: string }>(namespace, channel))?.rows.map((row) => row.id),
+        ).toEqual(["a", "b"]);
+      } finally {
+        await act(async () => settle());
+      }
       await waitFor(
         async () =>
           expect(

@@ -184,7 +184,7 @@ function discardStaleSessionBucket(scopeKey: string, bucket: ScopeBucket): strin
 function ensureAuthSessionListener(): void {
   if (authSessionUnsubscribe) return;
   authSessionUnsubscribe = subscribeAuthSessionEnded((reason) => {
-    if (reason === "logout" || reason === "reset") {
+    if (reason === "logout" || reason === "reset" || reason === "expired") {
       discardAllBuckets();
     }
   });

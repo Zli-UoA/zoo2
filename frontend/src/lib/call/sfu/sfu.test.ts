@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { AndroidSfuCall } from "../../../android-phone/sfu-call";
 
 import {
   CF_CONNECT_TIMEOUT_MS,
@@ -363,6 +364,7 @@ describe("CfRealtimeAdapter", () => {
 
   it("keeps successful pulls and retries only failed ones", async () => {
     setup();
+    vi.useFakeTimers();
     const pull = vi.fn(async (ids: string[]) => ({
       tracks: ids.map((id, i) =>
         id.startsWith("bob")
@@ -384,12 +386,15 @@ describe("CfRealtimeAdapter", () => {
       version: 1,
     });
     await adapter.start();
-    await vi.waitFor(() => expect(pull).toHaveBeenCalledWith(["bob:direct", "carol:direct"]));
-    // 次の一覧の更新で、失敗した Bob だけを pull し直す。
-    await vi.waitFor(() => {
-      adapter.updateTracks(tracks, 2);
-      expect(pull).toHaveBeenLastCalledWith(["bob:direct"]);
-    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pull).toHaveBeenLastCalledWith(["bob:direct", "carol:direct"]);
+    adapter.updateTracks([...tracks, { id: "dan:direct", session_id: "dan", source: "direct" }], 2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pull).toHaveBeenLastCalledWith(["dan:direct"]);
+    await vi.advanceTimersByTimeAsync(CF_PULL_RETRY_BASE_MS - 1);
+    expect(pull).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pull).toHaveBeenLastCalledWith(["bob:direct"]);
     adapter.close();
   });
 
@@ -507,6 +512,13 @@ describe("CfRealtimeAdapter", () => {
       CF_PULL_RETRY_BASE_MS * 2 ** (CF_PULL_RETRY_MAX_ATTEMPTS + 2),
     );
     expect(pull).toHaveBeenCalledTimes(CF_PULL_RETRY_MAX_ATTEMPTS + 1);
+    const tracks = [{ id: "bob:direct", session_id: "bob", source: "direct" as const }];
+    adapter.updateTracks(tracks, 1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pull).toHaveBeenCalledTimes(CF_PULL_RETRY_MAX_ATTEMPTS + 1);
+    adapter.updateTracks(tracks, 2);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(pull).toHaveBeenCalledTimes(CF_PULL_RETRY_MAX_ATTEMPTS + 2);
     adapter.close();
   });
 
@@ -643,6 +655,115 @@ describe("CfRealtimeAdapter", () => {
     expect(failed).not.toHaveBeenCalled();
     expect(pull).toHaveBeenCalledTimes(1);
     adapter.close();
+  });
+
+  it("limits Android subscriptions to 64 tracks per pull", async () => {
+    setup();
+    const tracks = Array.from({ length: 65 }, (_, i) => ({
+      id: `peer-${i}:direct`,
+      session_id: `peer-${i}`,
+      source: "direct" as const,
+    }));
+    const pull = vi.fn(async (ids: string[]) => ({
+      tracks: ids.map((id) => ({ mid: id, trackName: id.split(":")[0] })),
+    }));
+    const adapter = new CfRealtimeAdapter(
+      "me",
+      {} as MediaStreamTrack,
+      {
+        publish: async () => ({ sessionDescription: { type: "answer", sdp: "a" } }),
+        pull,
+        answer: async () => {},
+      },
+      noCallbacks,
+      { tracks, version: 1 },
+      { maxPullTracks: 64 },
+    );
+    await adapter.start();
+    await vi.waitFor(() => expect(pull).toHaveBeenCalledTimes(2));
+    expect(pull.mock.calls.map(([ids]) => ids.length)).toEqual([64, 1]);
+    adapter.close();
+  });
+
+  it("holds remote audio until the SFU answer and connection are ready", async () => {
+    setup();
+    let finishAnswer: () => void = () => {};
+    const answer = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishAnswer = resolve;
+        }),
+    );
+    const onRemoteAudio = vi.fn();
+    const adapter = new CfRealtimeAdapter(
+      "me",
+      {} as MediaStreamTrack,
+      {
+        publish: async () => ({ sessionDescription: { type: "answer", sdp: "a" } }),
+        pull: async () => ({
+          requiresImmediateRenegotiation: true,
+          sessionDescription: { type: "offer", sdp: "o" },
+          tracks: [{ mid: "1", trackName: "bob" }],
+        }),
+        answer,
+      },
+      { ...noCallbacks, onRemoteAudio },
+      { tracks: [{ id: "bob:direct", session_id: "bob", source: "direct" }], version: 1 },
+    );
+    await adapter.start();
+    await vi.waitFor(() => expect(answer).toHaveBeenCalled());
+    const stream = {} as MediaStream;
+    for (const track of FakePeerConnection.last?.listeners.get("track") ?? [])
+      track({ transceiver: { mid: "1" }, streams: [stream] });
+    expect(onRemoteAudio).not.toHaveBeenCalled();
+    finishAnswer();
+    await vi.waitFor(() => expect(onRemoteAudio).toHaveBeenCalledWith("bob", stream));
+    adapter.close();
+  });
+
+  it("rebuilds the Android SFU session once on an ambiguous initial pull", async () => {
+    setup();
+    FakePeerConnection.autoConnect = false;
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const events = vi.fn();
+    const joins: number[] = [];
+    const call = new AndroidSfuCall(
+      "me",
+      { enabled: true, stop: vi.fn() } as unknown as MediaStreamTrack,
+      (name, payload) => {
+        events(name, payload);
+        if (name !== "sfu_request") return;
+        const { id, op } = payload as { id: number; op: string };
+        if (op === "join") {
+          joins.push(id);
+          call.reply({
+            id,
+            ok: true,
+            data: {
+              sfu: "cloudflare",
+              epoch: 1,
+              version: 1,
+              tracks: [{ id: "bob:direct", session_id: "bob", source: "direct" }],
+            },
+          });
+        } else if (op === "cf/publish") {
+          call.reply({ id, ok: true, data: { sessionDescription: { type: "answer", sdp: "a" } } });
+        } else if (op === "cf/pull") {
+          call.reply({ id, ok: false, status: 409 });
+        }
+      },
+      [],
+      false,
+      vi.fn(),
+      vi.fn(),
+    );
+    try {
+      await expect(call.start()).rejects.toThrow("cloudflare_pull_failed");
+      expect(joins).toHaveLength(2);
+      expect(events).not.toHaveBeenCalledWith("connected", undefined);
+    } finally {
+      call.close();
+    }
   });
 
   it("publishes a muted microphone when created muted", async () => {

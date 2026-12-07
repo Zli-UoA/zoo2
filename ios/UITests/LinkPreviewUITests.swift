@@ -1,6 +1,22 @@
 import XCTest
 
 final class LinkPreviewUITests: XCTestCase {
+    @MainActor func testForwardWithoutCommentShowsOriginalBodyAndOpensSource() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-workspace", "--uitesting-forwards"]
+        app.launch()
+        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let sourceID = "77777777-7777-4777-8777-777777777779"
+        let body = app.staticTexts["message-content-" + sourceID]
+        XCTAssertTrue(body.waitForExistence(timeout: 10))
+        XCTAssertEqual(body.label, "転送元の本文です。")
+        app.buttons["forward-source-" + sourceID].tap()
+        let destination = app.buttons["channel-details"]
+        let opened = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label CONTAINS %@", "開発"), object: destination)
+        XCTAssertEqual(XCTWaiter.wait(for: [opened], timeout: 5), .completed)
+        XCTAssertTrue(body.waitForExistence(timeout: 5))
+    }
+
     @MainActor func testThumbnailOpensExternalLink() {
         let app = XCUIApplication()
         app.launchArguments = ["--uitesting-workspace", "--uitesting-link-previews", "--uitesting-preview-link-taps"]

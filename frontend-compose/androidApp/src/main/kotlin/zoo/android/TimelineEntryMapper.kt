@@ -29,15 +29,15 @@ internal class TimelineEntryMapper(
         val quoteUri = publicUrl(quoteRow.text("uri"))?.toString()
         val quote = quoteUri?.let { uri ->
             TimelineQuote(
-                uri, original.text("id").takeIf { it.isNotBlank() && !original.flag("remote") },
+                uri, original.text("id").takeIf { it.isNotBlank() },
                 original.text("display_name").ifBlank { original.text("user_name") },
                 original.text("content"), distinctTimelineMedia(original.array("media").rows().mapNotNull(::postMedia)),
                 displayEmoji(original, original, original.text("content"), isPost = true),
                 avatar = timelineAvatarUrl(base, original, users[original.text("user_id")]),
                 postAuthor = postAuthor(original),
+                authorEmojis = timelineActorEmojis(base, original.array("actor_emojis").rows()),
                 local = quoteRow.flag("local"),
                 handle = quoteHandle(original.text("user_name"), if (original.flag("remote")) original.text("user_id") else uri),
-                remotePostAvailable = original.flag("remote") && original.text("id").isNotBlank(),
             )
         }
         val body = data.text("content").let { content ->
@@ -70,7 +70,7 @@ internal class TimelineEntryMapper(
                 account?.let { timelineAvatarUrl(base, it) }
             }
             TimelineReaction(value, label, rows.size.toString(), rows.any { it.text("user_id") == userId },
-                reactionImage, canToggle = timelineReactionCanToggle(value, selected = false, canReact = true, post = false))
+                reactionImage, canToggle = timelineReactionCanToggle(value, selected = rows.any { it.text("user_id") == userId }, canReact = true, post = false))
         }
         val fileRows = (attachments + metadata.array("attachments").rows()).distinctBy { it.text("id") }
         val attachmentMedia = if (allowPreview && !data.present("ciphertext")) fileRows.mapNotNull(::timelineAttachmentMedia)
@@ -81,7 +81,28 @@ internal class TimelineEntryMapper(
             .mapTo(mutableSetOf()) { it.text("id") }
         val postMedia = data.array("media").rows().mapNotNull(::postMedia)
         // A channel-linked post exposes its attachments through both representations.
-        val media = selectTimelineMedia(postMedia, attachmentMedia, isPost && fileRows.isNotEmpty())
+        val media = if (isPost && fileRows.isNotEmpty()) {
+            val originals = data.array("media").rows().toMutableList()
+            distinctTimelineMedia(attachmentMedia.map { attachment ->
+                val index = originals.indexOfFirst { original ->
+                    val path = original.text("url")
+                    path.startsWith("/api/home/images/") && path.substringAfterLast('/') == attachment.attachmentId
+                }.takeIf { it >= 0 } ?: originals.indexOfFirst { original ->
+                    val name = original.text("name").ifBlank { attachment.name }
+                    name == attachment.name && timelineMediaKind(original.text("media_type")) == attachment.kind
+                }
+                if (index < 0) attachment else {
+                    val original = originals.removeAt(index)
+                    val image = postMedia(original)
+                    attachment.copy(
+                        description = original.text("description").ifBlank { null },
+                        imageAspectRatio = attachment.imageAspectRatio ?: image?.imageAspectRatio,
+                        blurhash = attachment.blurhash ?: image?.blurhash,
+                        cachedPublicUrls = listOfNotNull(image?.thumbnailUrl, image?.previewUrl, image?.url).distinct(),
+                    )
+                }
+            })
+        } else distinctTimelineMedia(postMedia + attachmentMedia)
         val mediaUrls = timelineImageIdentities(postMedia + quote?.media.orEmpty())
         // このアプリのリンクは自分のデータから埋め込み、外へ送らないので、暗号化チャンネルでも出す。
         // 外部の URL のカードだけを Summaly で取得する。添付として出す画像の URL は、カードにしない。
@@ -101,7 +122,8 @@ internal class TimelineEntryMapper(
             } else publicUrl(base)?.host
             PostHeaderData(handle, listOf(dayLabel(createdAt).substringAfter('/'), time).filter { it.isNotBlank() }.joinToString(" "),
                 PostAudience.fromApi(data.text("visibility")), channelName, server,
-                remoteServer = remote, serverRgb = if (remote && server != null) instanceColors[server] else null)
+                remoteServer = remote, serverRgb = if (remote && server != null) instanceColors[server] else null,
+                authorEmojis = timelineActorEmojis(base, data.array("actor_emojis").rows()))
         } else null
         return TimelineItem(id, name, body, time,
             editable = (writable || isPost) && data.text("user_id") == userId && !data.flag("remote"),
@@ -109,11 +131,13 @@ internal class TimelineEntryMapper(
             canQuoteRenote = isPost && (data.flag("apub") || data.flag("remote")) && data.text("visibility") in setOf("public", "unlisted"),
             canRepost = isPost && data.text("visibility") in setOf("public", "local", "unlisted"),
             reposted = metadata.flag("reposted"),
-            repostCount = metadata.text("reposts").toLongOrNull()?.takeIf { it >= 0 },
-            reactionCount = metadata.text("likes").toLongOrNull()?.takeIf { it >= 0 },
+            repostCount = metadata.text("reposts").toLongOrNull()?.takeIf { it > 0 },
+            reactionCount = metadata.text("likes").toLongOrNull()?.takeIf { it > 0 },
             reactions = badges, attachments = files, pdfAttachments = pdfFiles, link = url,
             attachmentTypes = fileRows.associate { it.text("id") to it.text("content_type") },
             attachmentSizes = fileRows.associate { it.text("id") to it.text("file_size") },
+            forwardedIds = if (!isPost && allowPreview && !data.present("ciphertext") && !data.present("deleted_at"))
+                forwardedMessageIds(data) else emptyList(),
             richContent = richContent, postLinks = links.posts, channelLinks = links.channels.map { it.first },
             needsWorkspaceEmoji = allowPreview && !data.present("ciphertext") && (
                 ((!isPost || !data.flag("remote")) && (
@@ -134,7 +158,7 @@ internal class TimelineEntryMapper(
     private fun postAuthor(post: Row, name: String = post.text("display_name")): Row? =
         post.text("user_id").takeIf { it.isNotBlank() }?.let { id ->
             obj("id" to id, "display_name" to name, "user_name" to post.text("user_name"),
-                "remote" to post.flag("remote"), "avatar" to post["avatar"], "avatar_url" to post["avatar_url"])
+                "remote" to post.flag("remote"), "emojis" to post["actor_emojis"], "avatar" to post["avatar"], "avatar_url" to post["avatar_url"])
         }
 
     private fun displayEmoji(

@@ -22,7 +22,7 @@ class TimelineImageSourcesTest {
     @Test fun retainsRemovalOfSelectedPostReactionsButDisablesUnsupportedReactions() {
         assertFalse(timelineReactionCanToggle(":star:", selected = false, canReact = false, post = true))
         assertTrue(timelineReactionCanToggle(":star:", selected = true, canReact = false, post = true))
-        assertFalse(timelineReactionCanToggle("apub:$imageId::star:", selected = true, canReact = true, post = false))
+        assertFalse(timelineReactionCanToggle("apub:$imageId::star:", selected = false, canReact = true, post = false))
     }
 
     @Test
@@ -34,6 +34,16 @@ class TimelineImageSourcesTest {
         assertEquals(":party:" to proxy, timelineReactionEmoji(base, "apub:$imageId::party:", emptyMap()))
         assertEquals("$base/api/emoji-images/party", timelineAvatarUrl(base, obj("avatar_url" to "/api/emoji-images/party")))
         assertNull(timelineImageUrl(base, "//remote.example/emoji.png"))
+    }
+
+    @Test
+    fun displayNameUsesBareAndQualifiedActorEmojiDescriptors() {
+        val names = listOf(":party:", ":party@remote.example:")
+        val descriptors = names.map { obj("name" to it, "image_id" to imageId) }
+        val proxy = "$base/api/activitypub/emoji-images/$imageId"
+
+        assertEquals(names.associateWith { proxy }, timelineActorEmojis(base, descriptors).mapValues { it.value.url })
+        assertEquals(names.last() to proxy, timelineReactionEmoji(base, "apub:$imageId:${names.last()}", emptyMap()))
     }
 
     @Test
@@ -184,9 +194,18 @@ class TimelineImageSourcesTest {
 
     @Test
     fun linkedPostsUseAttachmentPresentationOnce() {
-        val post = TimelineMedia("https://zoo.example/api/home/images/123", "photo", TimelineMediaKind.Image)
-        val attachment = TimelineMedia("123", "photo", TimelineMediaKind.Image, attachmentId = "123")
-        assertEquals(listOf(attachment), selectTimelineMedia(listOf(post), listOf(attachment), preferAttachments = true))
+        val post = obj("id" to "post", "visibility" to "public", "media" to JsonArray(listOf(
+            obj("url" to "/api/home/images/123", "media_type" to "image/png", "width" to 600, "height" to 400),
+        )))
+        val entry = obj("post" to post, "display" to obj("attachments" to JsonArray(listOf(
+            obj("id" to "123", "file_name" to "photo", "content_type" to "image/png"),
+        ))))
+        val mapper = TimelineEntryMapper(base, "user", { "" }, { "" })
+        assertEquals(
+            listOf(TimelineMedia("123", "photo", TimelineMediaKind.Image, attachmentId = "123", imageAspectRatio = 1.5f,
+                cachedPublicUrls = listOf("$base/api/home/images/123?thumbnail=true", "$base/api/home/images/123"))),
+            mapper.entry(entry, emptyMap()).media,
+        )
     }
 
     @Test

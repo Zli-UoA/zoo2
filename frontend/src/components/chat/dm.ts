@@ -31,6 +31,7 @@ export interface DmDisplayNameInput {
   channelName: string;
   members: readonly Pick<ChannelUserRow, "user_id">[];
   users: readonly Pick<UserRow, "id" | "display_name" | "user_name">[];
+  embeddedUsers?: readonly Pick<UserRow, "id" | "display_name" | "user_name">[];
   currentUserId: string | null;
   locale?: Locale;
   maxNames?: number;
@@ -45,11 +46,15 @@ export function resolveDmDisplayName({
   channelName,
   members,
   users,
+  embeddedUsers = [],
   currentUserId,
   locale = DEFAULT_LOCALE,
   maxNames = DM_VISIBLE_NAMES,
 }: DmDisplayNameInput): DmDisplayName {
   const labels = new Map(users.map((user) => [user.id, userLabel(user)]));
+  for (const user of embeddedUsers) {
+    labels.set(user.id, userLabel(user));
+  }
   const oneToOneIds = parseOneToOneDmIds(channelName);
   const participantIds = oneToOneIds ?? members.map((member) => member.user_id);
   const otherIds = currentUserId

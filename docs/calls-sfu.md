@@ -94,12 +94,12 @@
 | クライアント | SFU |
 | --- | --- |
 | Web・Tauri | LiveKit と Cloudflare（`frontend/src/lib/call/sfu/`）。`livekit-client` は LiveKit に割り当てられたときだけ読み込む |
-| Android | libwebrtc で Cloudflare に接続する。API は既存の Kotlin の認証済み HTTP 経路で呼ぶ（`sfu_request` → `rtc.sfu.reply`。操作は 4 つに限る） |
+| Android | 専用 WebView の WebRTC で Cloudflare に接続する。API は既存の Kotlin の認証済み HTTP 経路で呼ぶ（`sfu_request` → `rtc.sfu.reply`。操作は 4 つに限る） |
 | iOS | 未対応。`sfu=1` を付けないので、iOS がいる部屋は mesh のまま |
 | TUI | 通話の機能がない |
 
 - mesh の部屋で `mode_changed` を受けたら SFU に接続する。Android は SFU 受信の準備ができた相手について mesh の再生を止め、既存の通話シグナルで受信準備を通知する。互いの受信準備が確認できた相手との mesh 接続を閉じる。通知に対応していない相手へは、相手の退出または通話終了まで mesh の送信経路を維持する。
-- `rtc-audio.ts` と `audio-media.ts` は SIP と共有している。SFU の処理は、別のファイルに分けて置いた。`AudioCallMedia` に足したのは、マイクのトラックを読む `micTrack()` だけ。
+- `rtc-audio.ts` と `audio-media.ts` は SIP と共有している。SFU の処理は、別のファイルに分けて置いた。Android は `AudioCallMedia` でメッシュのマイクと参加者ごとの音声経路を管理する。
 
 ## 設定
 

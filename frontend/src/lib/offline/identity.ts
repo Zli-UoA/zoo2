@@ -1,9 +1,76 @@
-import { readStorageValue } from "../storage";
+import type { AppConfig } from "../config";
+import { readStorageValue, writeStorageValue } from "../storage";
 
 /** 最後に解決したユーザー。オフライン起動時の OPFS 名前空間に使う。 */
 export const OFFLINE_LAST_USER_KEY = "zoo.offline.lastUser";
 export const OFFLINE_PENDING_DELETE_KEY = "zoo.offline.pendingDelete";
 export const OFFLINE_DATABASE_PREFIX = "zoo-offline-";
+
+export function offlineViewerKey(config: AppConfig): string {
+  return "zoo.offline.viewer:" + JSON.stringify([config.apiBaseUrl, config.oidc]);
+}
+
+export function readOfflineViewerRecord(config: AppConfig): string | null {
+  return readStorageValue(offlineViewerKey(config));
+}
+
+export function offlineViewerId(record: string | null): string | null {
+  if (!record) return null;
+  try {
+    const { userId } = JSON.parse(record);
+    return typeof userId === "string" ? userId : null;
+  } catch {
+    return null;
+  }
+}
+
+export function readOfflineViewer(config: AppConfig): string | null {
+  return offlineViewerId(readOfflineViewerRecord(config));
+}
+
+async function updateOfflineViewer(
+  config: AppConfig,
+  update: (current: string | null) => string | undefined,
+): Promise<string | undefined> {
+  const key = offlineViewerKey(config);
+  // Storage events are asynchronous. Serialize the check and write across tabs.
+  return globalThis.navigator?.locks
+    ?.request(key, () => {
+      const next = update(readStorageValue(key));
+      if (next !== undefined) writeStorageValue(key, next);
+      return next;
+    })
+    .catch(() => undefined);
+}
+
+export function beginOfflineViewerLogin(config: AppConfig): Promise<string | undefined> {
+  return updateOfflineViewer(config, () =>
+    JSON.stringify({ generation: crypto.randomUUID(), userId: null }),
+  );
+}
+
+export function rememberOfflineViewer(
+  config: AppConfig,
+  userId: string,
+  expected: string | null,
+  isCurrent: () => boolean,
+): Promise<string | undefined> {
+  return updateOfflineViewer(config, (current) => {
+    if (current !== expected || !isCurrent()) return;
+    return JSON.stringify({ generation: crypto.randomUUID(), userId });
+  });
+}
+
+export function forgetOfflineViewer(
+  config: AppConfig,
+  userId: string | null,
+): Promise<string | undefined> {
+  return updateOfflineViewer(config, (current) => {
+    if (!userId || (current !== null && offlineViewerId(current) !== userId)) return;
+    // Leave a new generation so a previously empty record cannot be recreated by an old tab.
+    return JSON.stringify({ generation: crypto.randomUUID(), userId: null });
+  });
+}
 
 /** FNV-1a を 2 種類の seed で回し、短く衝突しにくい DB 名にする。 */
 function hashNamespace(namespace: string, seed: number): string {

@@ -834,6 +834,128 @@ struct PersistentSyncIntegrationTests {
         }
     }
 
+    @Test("同期位置の失効後も保存済み投稿を表示し、オフライン復元後は新しい結果で置き換える",
+          arguments: ["409", "must-refetch", "subset"])
+    func restoresMessagesWhileRefetching(reset: String) async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let sync = try await session(harness)
+        let key = "messages-v1:" + syncChannel
+        var state = MessageSyncState()
+        state.shape.handle = "h"
+        state.shape.offset = "100_0"
+        state.shape.isLive = true
+        state.shape.rows = Dictionary(uniqueKeysWithValues: (1...100).map { ("k\($0)", syncRow($0)) })
+        state.windows["root"] = MessageWindow(parentID: nil, limit: 100, hasMore: true,
+                                               oldestDate: syncRow(1)["created_at"]?.text, oldestID: syncRow(1)["id"]?.text)
+        try await sync.store(state, key: key, channelID: syncChannel)
+        let queries = Mutex<[[String: String]]>([])
+        harness.stub { request in
+            let query = Dictionary(uniqueKeysWithValues: (URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+                .map { ($0.name, $0.value ?? "") })
+            queries.withLock { $0.append(query) }
+            if query["offset"] == "now" { throw URLError(.notConnectedToInternet) }
+            if reset == "must-refetch", query["live"] != "true" {
+                return (204, ["electric-handle": "h", "electric-offset": "100_0"], Data())
+            }
+            if reset == "must-refetch" {
+                return (200, ["electric-handle": "h"], Data(#"[{"headers":{"control":"must-refetch"}}]"#.utf8))
+            }
+            #expect((query["subset__where"] != nil) == (reset == "subset"))
+            return (409, [:], Data())
+        }
+        let messageSync = MessageSync(api: harness.api, sync: sync, channelID: syncChannel)
+        for attempt in 1...2 {
+            var snapshots: [MessageFeedSnapshot] = []
+            let request = MessageFeedRequest(limit: reset == "subset" && attempt == 1 ? 150 : 50)
+            await #expect(throws: URLError.self) {
+                try await messageSync.observe(request) { snapshots.append($0) }
+            }
+            #expect(snapshots.allSatisfy { $0.messages?.count == 100 && $0.loadedLimit == 100 })
+            #expect(snapshots.first?.fromCache == true)
+            #expect(snapshots.last?.fromCache == true)
+            if reset == "must-refetch", attempt == 1 { #expect(snapshots.contains { !$0.fromCache }) }
+            #expect(try await sync.load(key, as: MessageSyncState.self)?.needsRefetch == true)
+        }
+        #expect(queries.withLock { $0.suffix(2).map { $0["offset"] } } == ["now", "now"])
+        #expect(queries.withLock { $0.last?["handle"] } == nil)
+
+        let pages = Mutex(0)
+        harness.stub { request in
+            #expect(request.url?.path == "/api/shapes/messages")
+            let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            queries.withLock { $0.append(Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })) }
+            #expect(!query.contains { $0.name == "handle" && $0.value == "h" })
+            if let predicate = query.first(where: { $0.name == "subset__where" })?.value {
+                let page = pages.withLock { $0 += 1; return $0 }
+                #expect(predicate.contains("created_at <") == (page == 2))
+                let rows = reset == "409" ? [] : (page == 1 ? Array(53...102) : Array(3...52))
+                return (200, ["electric-handle": "fresh", "electric-offset": "200_0"], try subsetData(rows))
+            }
+            return (200, ["electric-handle": "fresh", "electric-offset": "200_0", "electric-up-to-date": "true"], Data("[]".utf8))
+        }
+        let client = NativeChatClient(api: harness.api, sync: sync)
+        let fresh: MessageFeedSnapshot
+        do { fresh = try await feed(client, request: MessageFeedRequest()) }
+        catch {
+            Issue.record("再取得の要求: \(queries.withLock { $0 })、エラー: \(String(reflecting: error))")
+            throw error
+        }
+        #expect(fresh.messages?.count == (reset == "409" ? 0 : 100))
+        #expect(pages.withLock { $0 } == (reset == "409" ? 1 : 2))
+        let replaced = try #require(await sync.load(key, as: MessageSyncState.self))
+        #expect(replaced.needsRefetch == nil)
+        #expect(replaced.shape.rows["k1"] == nil)
+    }
+
+    @Test("SwiftDataへの保存失敗後も新着を表示し、変更のない応答でも保存を再試行する")
+    func messagePersistenceFailureDoesNotStopLiveUpdates() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let fail = Mutex(false)
+        let cache = try await SyncCache.open(inMemory: true, beforeSave: {
+            if fail.withLock({ $0 }) { throw CocoaError(.fileWriteOutOfSpace) }
+        })
+        let lease = try await cache.activate(connection: "connection", user: syncUser)
+        let sync = SyncSession(cache: cache, lease: lease)
+        let key = "messages-v1:" + syncChannel
+        var state = MessageSyncState()
+        state.shape.handle = "h"
+        state.shape.offset = "100_0"
+        state.shape.isLive = true
+        state.shape.rows = ["k1": syncRow(1)]
+        state.windows["root"] = MessageWindow(parentID: nil, limit: 50, hasMore: false)
+        try await sync.store(state, key: key, channelID: syncChannel)
+        let requests = Mutex(0)
+        harness.stub { request in
+            let count = requests.withLock { $0 += 1; return $0 }
+            if count == 3 { throw URLError(.cancelled) }
+            #expect(count == 1 || request.value(forHTTPHeaderField: "Accept") == "text/event-stream")
+            fail.withLock { $0 = count == 1 }
+            let headers = ["electric-handle": "h", "electric-offset": "101_0", "electric-up-to-date": "true"]
+            if count == 2 {
+                try await Task.sleep(for: .seconds(1))
+                return (204, headers, Data())
+            }
+            let data = try JSONEncoder().encode([JSONValue.object([
+                "key": .string("k2"), "headers": .object(["operation": .string("insert")]),
+                "value": .object(syncRow(2))
+            ])])
+            return (200, headers, data)
+        }
+        var received: [Int] = []
+        await #expect(throws: URLError.self) {
+            try await MessageSync(api: harness.api, sync: sync, channelID: syncChannel).observe(MessageFeedRequest()) {
+                received.append($0.messages?.count ?? -1)
+            }
+        }
+        #expect(received == [1, 2, 2])
+        #expect(requests.withLock { $0 } == 3)
+        let saved = try #require(await sync.load(key, as: MessageSyncState.self))
+        #expect(saved.shape.offset == "101_0")
+        #expect(saved.shape.rows.count == 2)
+    }
+
     @Test("キャッシュ失効の削除が失敗しても403と404で表示中の会話を消す", arguments: [403, 404])
     func clearsConversationDespiteCacheFailure(status: Int) async throws {
         let harness = try ChatHarness()

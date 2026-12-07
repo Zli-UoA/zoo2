@@ -2,6 +2,7 @@
 import { createElement, useEffect } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vite-plus/test";
+import { loadReadPosition, readPositionsNamespace } from "../../lib/offline/readPositions";
 import { CatchUpScreen } from "./CatchUpScreen";
 
 const mocks = vi.hoisted(() => ({
@@ -112,6 +113,7 @@ const unreadItem = (channelId: string) => ({
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   mocks.get.mockReset();
   mocks.post.mockReset();
   mocks.applyRead.mockReset();
@@ -139,7 +141,9 @@ async function clickMarkRead() {
 it("does not write on open, freezes the queue and marks read only on demand", async () => {
   mocks.unread = [unreadItem("a"), unreadItem("b")];
   mocks.get.mockResolvedValue(mocks.unread);
-  mocks.post.mockResolvedValue({ data: { channel_id: "a", has_unread: false } });
+  const lastReadAt = "2026-01-01T00:00:01Z";
+  const cursor = { channel_id: "a", has_unread: false, last_read_at: lastReadAt };
+  mocks.post.mockResolvedValue({ data: cursor });
   const view = render(createElement(CatchUpScreen));
   expect(await screen.findByText("1 / 2")).toBeTruthy();
   expect(mocks.get).toHaveBeenCalledWith("/api/channel-read-states?details=1");
@@ -156,7 +160,10 @@ it("does not write on open, freezes the queue and marks read only on demand", as
   expect(mocks.post).toHaveBeenCalledWith("/api/channels/a/read-state", {
     message_id: "latest-in-page",
   });
-  expect(mocks.applyRead).toHaveBeenCalledWith({ channel_id: "a", has_unread: false });
+  expect(mocks.applyRead).toHaveBeenCalledWith(cursor);
+  expect(loadReadPosition(readPositionsNamespace(mocks.config, "me"), "a")?.lastReadAt).toBe(
+    Date.parse(lastReadAt),
+  );
   expect(screen.getByText("2 / 2")).toBeTruthy();
 
   await act(async () => {

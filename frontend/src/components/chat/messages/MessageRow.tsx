@@ -664,7 +664,10 @@ export function MessageRow({
                                     "border-brand/40 bg-brand-muted text-brand-muted-foreground",
                                 )}
                                 aria-pressed={!!reaction.ownId}
-                                aria-disabled={!canReact || reaction.emoji.startsWith("apub:")}
+                                aria-disabled={
+                                  !canReact ||
+                                  (reaction.emoji.startsWith("apub:") && !reaction.ownId)
+                                }
                                 aria-label={
                                   reaction.ownId
                                     ? t("reactions.chipMine", {
@@ -677,7 +680,10 @@ export function MessageRow({
                                       })
                                 }
                                 onClick={() => {
-                                  if (canReact && !reaction.emoji.startsWith("apub:"))
+                                  if (
+                                    canReact &&
+                                    (!reaction.emoji.startsWith("apub:") || reaction.ownId)
+                                  )
                                     onReaction(reaction.emoji);
                                 }}
                               />

@@ -109,6 +109,7 @@ export interface HomePost {
   avatar_url?: string | null;
   reactions?: {
     reaction: string;
+    wire_reaction?: string;
     emoji: CustomEmoji | null;
     count: number;
     selected: boolean;
@@ -795,6 +796,8 @@ function HomeScreenContent({
             >
               {virtualRows.map((virtualRow) => {
                 const post = posts[virtualRow.index];
+                const repostCount = post.reposts ?? 0;
+                const reactionCount = post.likes ?? 0;
                 return (
                   <li
                     key={post.entry_id ?? post.id}
@@ -1018,7 +1021,7 @@ function HomeScreenContent({
                           <div className="mt-2 flex flex-wrap gap-1">
                             {post.reactions.map((r) => (
                               <Button
-                                key={`${r.reaction}:${r.emoji?.image_id ?? ""}`}
+                                key={`${r.wire_reaction ?? r.reaction}:${r.emoji?.image_id ?? ""}`}
                                 variant={r.selected ? "secondary" : "outline"}
                                 size="sm"
                                 aria-label={`${r.reaction} ${r.count}`}
@@ -1064,7 +1067,7 @@ function HomeScreenContent({
                           <Button
                             variant="ghost"
                             size="sm"
-                            aria-label={`${t(post.reposted ? "home.undoRepost" : "home.repost")} ${post.reposts ?? 0}`}
+                            aria-label={`${t(post.reposted ? "home.undoRepost" : "home.repost")}${repostCount > 0 ? ` ${repostCount}` : ""}`}
                             aria-pressed={post.reposted ?? false}
                             disabled={pendingRepost !== null || post.visibility === "followers"}
                             title={
@@ -1085,16 +1088,16 @@ function HomeScreenContent({
                             }}
                           >
                             <Repeat2Icon />
-                            <span>{post.reposts ?? 0}</span>
+                            {repostCount > 0 && <span>{repostCount}</span>}
                           </Button>
                           <Button
                             variant="ghost"
                             size="sm"
-                            aria-label={`${t("home.react")} ${post.likes ?? 0}`}
+                            aria-label={`${t("home.react")}${reactionCount > 0 ? ` ${reactionCount}` : ""}`}
                             onClick={() => setReactionPost(post)}
                           >
                             <SmilePlusIcon />
-                            <span>{post.likes ?? 0}</span>
+                            {reactionCount > 0 && <span>{reactionCount}</span>}
                           </Button>
                           <DropdownMenu>
                             <DropdownMenuTrigger

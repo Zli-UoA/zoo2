@@ -191,7 +191,7 @@ export function selectWorkflowPlan(eventName, workflow, changes, base) {
   }
   selection.androidMedia = !relevant?.length || relevant.some(({ path }) =>
     path === '.github/workflows/ci-android.yaml' ||
-    (path.startsWith('frontend/') && !/^frontend\/src\/lib\/(?:sip|call)\//.test(path)));
+    (path.startsWith('frontend/') && !/^(?:frontend\/src\/(?:android-phone|lib\/(?:sip|call))\/|frontend\/vite\.android-phone\.(?:test\.)?config\.ts$|frontend\/scripts\/android-phone-smoke\.mjs$)/.test(path)));
   if (workflow === 'ci-android') {
     selection.androidRelease = eventName === 'workflow_dispatch' ||
       (eventName === 'push' && Boolean(changes?.some(({ path }) => isAndroidReleaseInput(path))));

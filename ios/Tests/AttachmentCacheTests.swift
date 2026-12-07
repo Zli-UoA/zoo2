@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import ZooCrypto
 @testable import Zoo
 
 @MainActor @Suite("画像・PDFのディスクキャッシュ", .timeLimit(.minutes(1)))
@@ -48,6 +49,84 @@ struct AttachmentCacheTests {
             #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
             return (200, [:], data)
         }
+    }
+
+    @Test("同じ添付の同時取得を共有し、片方を閉じても残りの取得を続ける")
+    func sharesConcurrentDownloads() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let cache = try await SyncCache.open(inMemory: true)
+        let sync = try await session(cache, harness: harness)
+        let client = NativeChatClient(api: harness.api, sync: sync)
+        let counts = Mutex<[String: Int]>([:])
+        let response = AsyncStream<Void>.makeStream()
+        let joined = AsyncStream<Void>.makeStream()
+        defer { response.continuation.finish(); joined.continuation.finish() }
+        sync.onAttachmentDownloadJoined = { joined.continuation.yield(()) }
+        harness.stub { request in
+            let host = try #require(request.url?.host)
+            counts.withLock { $0[host, default: 0] += 1 }
+            if host == "api.test.invalid" {
+                return (200, [:], Data(#"{"data":{"download_url":"https://storage.test.invalid/file"}}"#.utf8))
+            }
+            for await _ in response.stream { break }
+            return (200, [:], PreviewPDF.data)
+        }
+        let row = Task { try await client.attachmentData(pdf, channelID: channelID) }
+        let detail = Task { try await client.attachmentData(pdf, channelID: channelID) }
+        defer { row.cancel(); detail.cancel() }
+        var joinedReaders = joined.stream.makeAsyncIterator()
+        _ = await joinedReaders.next()
+        row.cancel()
+        response.continuation.finish()
+        await #expect(throws: CancellationError.self) { _ = try await row.value }
+        #expect(try await detail.value == PreviewPDF.data)
+        #expect(counts.withLock { $0 } == ["api.test.invalid": 1, "storage.test.invalid": 1])
+    }
+
+    @Test("暗号化添付は暗号文の取得だけを共有し、呼び出し元ごとに復号する")
+    func sharesEncryptedDownloads() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        let folder = try directory()
+        defer { withExtendedLifetime(folder) {} }
+        let cache = try await SyncCache.open(inMemory: true, attachmentDirectory: folder.url)
+        let sync = try await session(cache, harness: harness)
+        let client = NativeChatClient(api: harness.api, sync: sync)
+        let encrypted = ZooCrypto.encryptAttachment(plaintext: PreviewPDF.data)
+        let attachment = MessageAttachment(decrypted: AttachmentInfo(attachmentId: UUID().uuidString,
+            name: "資料.pdf", mimetype: "application/pdf", size: UInt64(PreviewPDF.data.count), width: nil, height: nil,
+            sensitive: false, file: encrypted.file))
+        var missingKey = attachment
+        missingKey.encryptedFileID = UUID().uuidString
+
+        let counts = Mutex<[String: Int]>([:])
+        let response = AsyncStream<Void>.makeStream()
+        let joined = AsyncStream<Void>.makeStream()
+        defer { response.continuation.finish(); joined.continuation.finish() }
+        sync.onAttachmentDownloadJoined = { joined.continuation.yield(()) }
+        harness.stub { request in
+            let host = try #require(request.url?.host)
+            counts.withLock { $0[host, default: 0] += 1 }
+            if host == "api.test.invalid" {
+                return (200, [:], Data(#"{"data":{"download_url":"https://storage.test.invalid/file"}}"#.utf8))
+            }
+            for await _ in response.stream { break }
+            return (200, [:], encrypted.ciphertext)
+        }
+        let first = Task { try await client.attachmentData(attachment, channelID: channelID) }
+        let second = Task { try await client.attachmentData(missingKey, channelID: channelID, reload: true) }
+        defer { first.cancel(); second.cancel() }
+        var joinedReaders = joined.stream.makeAsyncIterator()
+        try #require(await joinedReaders.next() != nil)
+        response.continuation.finish()
+        #expect(try await first.value == PreviewPDF.data)
+        do {
+            _ = try await second.value
+            Issue.record("鍵のない呼び出し元へ復号済みの添付が返りました")
+        } catch ZooError.rejected(let status, _) { #expect(status == 422) }
+        #expect(counts.withLock { $0 } == ["api.test.invalid": 1, "storage.test.invalid": 1])
+        #expect(files(folder.url).isEmpty)
     }
 
     @Test("一覧・拡大・保存で元データを再利用し、再起動後もオフラインで開く", arguments: [false, true])

@@ -8,11 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +67,7 @@ internal data class TimelineMedia(
     val imageAspectRatio: Float? = null, val blurhash: String? = null,
     val thumbnailUrl: String? = null, val useThumbnail: Boolean = true, val description: String? = null,
     val localImage: ImageBitmap? = null,
+    val cachedPublicUrls: List<String> = emptyList(),
 )
 
 internal data class TimelineQuote(
@@ -78,8 +76,8 @@ internal data class TimelineQuote(
     val avatar: String? = null,
     val postAuthor: zoo.Row? = null,
     val local: Boolean = false,
-    val remotePostAvailable: Boolean = false,
     val handle: String? = null,
+    val authorEmojis: Map<String, TimelineMedia> = emptyMap(),
 ) {
     val canOpen: Boolean get() = postId != null || !local
 }
@@ -121,9 +119,10 @@ internal fun rememberTimelineImage(media: TimelineMedia?, revealed: Boolean = tr
                 if (opening && initial != null && media.attachmentId == null) return@collectLatest
 
                 val prefetching = !isRevealed.value
-                bitmap = if (opening && loadWithPreview != null) {
+                val loaded = if (opening && loadWithPreview != null) {
                     loadWithPreview(media) { bitmap = it }
                 } else load(media)
+                bitmap = if (media.attachmentId?.let(isDenied) == true) null else loaded ?: bitmap
                 if (prefetching && bitmap == null && !blocked) {
                     snapshotFlow { isRevealed.value }.first { it }
                     bitmap = retry(media)
@@ -165,9 +164,7 @@ internal fun RepostAttribution(actor: String, avatar: String?, colors: AndroidCo
 internal fun TimelineQuoteCard(
     quote: TimelineQuote, colors: AndroidColors, open: () -> Unit, openMedia: (TimelineMedia) -> Unit,
     openProfile: (() -> Unit)? = null,
-    readOnly: Boolean = false,
 ) {
-    var showOriginal by remember(quote.uri, quote.remotePostAvailable) { mutableStateOf(false) }
     val shape = RoundedCornerShape(12.dp)
     Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(shape).background(colors.background)
         .border(1.dp, colors.inputBoundary, shape).padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -176,13 +173,11 @@ internal fun TimelineQuoteCard(
             return@Column
         }
         val quoteFrame = Modifier.heightIn(min = AndroidControlSize.target)
-        val quoteLink = if (readOnly) quoteFrame else quoteFrame.clickable(role = Role.Button) {
-            if (quote.remotePostAvailable) showOriginal = true else open()
-        }
+        val quoteLink = quoteFrame.clickable(role = Role.Button, onClick = open)
         Column(Modifier.fillMaxWidth().then(quoteLink), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val nameWidth = if (quote.handle == null) maxWidth else maxWidth * .46f
-                val profileAction = if (readOnly || openProfile == null) Modifier else Modifier
+                val profileAction = if (openProfile == null) Modifier else Modifier
                     .clickable(role = Role.Button, onClick = openProfile)
                     .semantics { contentDescription = "「${quote.author}」のプロフィールを開く" }
                 Row(Modifier.fillMaxWidth().then(profileAction).heightIn(min = 28.dp),
@@ -191,10 +186,9 @@ internal fun TimelineQuoteCard(
                         TimelineAvatar(quote.author, quote.avatar, colors, 20.dp)
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(quote.author.ifBlank { android.net.Uri.parse(quote.uri).host ?: "投稿を開く" },
-                            Modifier.widthIn(max = nameWidth).alignByBaseline(), color = colors.foreground,
-                            fontSize = entryTextSize, fontWeight = AndroidWeights.entryAuthor,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        DisplayName(quote.author.ifBlank { android.net.Uri.parse(quote.uri).host ?: "投稿を開く" },
+                            quote.authorEmojis, Modifier.widthIn(max = nameWidth).alignByBaseline(),
+                            colors.foreground, entryTextSize, AndroidWeights.entryAuthor, maxLines = 1)
                         quote.handle?.let { handle ->
                             Text(handle, Modifier.alignByBaseline(), color = colors.secondary, fontSize = 12.sp,
                                 maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -202,34 +196,9 @@ internal fun TimelineQuoteCard(
                     }
                 }
             }
-            if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, links = !readOnly, mentionColors = colors, maxLines = 4)
+            if (quote.body.isNotBlank()) EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, mentionColors = colors, maxLines = 4)
         }
-        TimelineMediaGroup(quote.media, colors, apub = true, open = openMedia.takeUnless { readOnly })
-    }
-    if (showOriginal) {
-        AlertDialog(
-            onDismissRequest = { showOriginal = false },
-            title = { Text(quote.author.ifBlank { android.net.Uri.parse(quote.uri).host.orEmpty() }) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    android.net.Uri.parse(quote.uri).host?.let { Text(it) }
-                    EntryBody(quote.body, colors.foreground, entryTextSize, quote.emoji, mentionColors = colors)
-                    TimelineMediaGroup(quote.media, colors, apub = true) { media ->
-                        showOriginal = false
-                        openMedia(media)
-                    }
-                }
-            },
-            confirmButton = {
-                DialogAction(androidLabel("common.close", "閉じる"), UiIcon.Close) { showOriginal = false }
-            },
-            dismissButton = {
-                DialogAction("投稿を開く", UiIcon.External) {
-                    showOriginal = false
-                    open()
-                }
-            },
-        )
+        TimelineMediaGroup(quote.media, colors, apub = true, open = openMedia)
     }
 }
 
@@ -272,13 +241,16 @@ private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, op
             (media.localImage ?: cachedImage(media))?.let { it.width.toFloat() / it.height }
         }
     }
-    val ratio = if (single == null) 16f / 9f else (knownRatio ?: single.aspect).coerceIn(3f / 4f, 16f / 9f)
+    var decodedRatio by remember(single) { mutableStateOf<Float?>(null) }
+    val imageRatio = knownRatio ?: decodedRatio
+    val ratio = if (single == null) 16f / 9f else (imageRatio ?: single.aspect).coerceIn(3f / 4f, 16f / 9f)
     val gap = 2.dp
     Box(Modifier.padding(top = 6.dp).fillMaxWidth().aspectRatio(ratio)
         .clip(RoundedCornerShape(8.dp)).testTag("apub-image-grid")) {
         if (single != null) {
             MediaFrame(single, colors, Modifier.matchParentSize(),
-                contentScale = if (knownRatio == null) ContentScale.Fit else ContentScale.Crop,
+                contentScale = if (imageRatio == null) ContentScale.Fit else ContentScale.Crop,
+                onImageRatio = if (knownRatio == null && !single.sensitive) ({ decodedRatio = it }) else null,
                 open = open?.let { { it(single) } })
         } else {
             Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.spacedBy(gap)) {
@@ -308,7 +280,14 @@ private fun ApubImageGrid(images: List<TimelineMedia>, colors: AndroidColors, op
 private fun ChannelImageStrip(
     images: List<TimelineMedia>, colors: AndroidColors, showSensitiveToggle: Boolean, open: ((TimelineMedia) -> Unit)?,
 ) {
-    val decodedRatios = remember(images) { mutableStateMapOf<String, Float>() }
+    val cachedImage = LocalCachedTimelineImage.current
+    val decodedRatios = remember(images, cachedImage) {
+        mutableStateMapOf<String, Float>().apply {
+            images.filter { it.imageAspectRatio == null && !it.sensitive }.forEach { media ->
+                cachedImage(media)?.let { put(media.key, it.width.toFloat() / it.height) }
+            }
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 6.dp)) {
         val single = images.size == 1
         val limitWidth = if (single) maxWidth else (maxWidth - 24.dp).coerceAtLeast(maxWidth / 2)
@@ -352,7 +331,7 @@ internal fun TimelineMediaTile(media: TimelineMedia, colors: AndroidColors, open
             .heightIn(min = AndroidControlSize.target).padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             UiGlyph(UiIcon.Play, colors.secondary, AndroidControlSize.inlineIcon)
-            Text(if (open == null) media.name else "動画を再生", color = colors.foreground, fontSize = 14.sp)
+            Text("動画を再生", color = colors.foreground, fontSize = 14.sp)
         }
         return
     }
@@ -469,7 +448,6 @@ internal fun TimelineAvatar(
 @Composable
 internal fun TimelineReactions(
     entry: TimelineItem, colors: AndroidColors, showAdd: Boolean, dispatch: (AndroidUiAction) -> Unit,
-    enabled: Boolean = true,
 ) {
     val sending = entry.operationStatus[EntryOperation.React] == EntryOperationStatus.Sending
     FlowRow(
@@ -478,8 +456,8 @@ internal fun TimelineReactions(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         entry.reactions.forEach { reaction ->
-            TimelineReactionChip(reaction.copy(canToggle = enabled && entry.canReact && !sending && reaction.canToggle), colors) {
-                dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React, reaction.value, reaction.imageId))
+            TimelineReactionChip(reaction.copy(canToggle = entry.canReact && !sending && reaction.canToggle), colors) {
+                dispatch(AndroidUiAction.ActOnEntry(entry, EntryOperation.React, reaction.value, reaction.imageId, removeReaction = reaction.selected))
             }
         }
         if (showAdd && entry.canReact) {

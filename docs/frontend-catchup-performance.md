@@ -50,6 +50,44 @@ OPFS の早期オープンは −169ms だったが、Service Worker の更新�
 CHROME_PATH=/usr/bin/google-chrome-stable npx @rolldown/perf-kit scan --app frontend --dist frontend/dist/client
 ```
 
+## Web の起動用シェル
+
+`origin/main` の `915f8af8b` とシェル先行表示を比較した。Linux x86_64（Ryzen 9 7945HX）上の
+headless Chromium 154.0.8037.97、1440×900、ja-JP、CPU 4 倍スロットルで、前後を交互に各 5 回測った。
+両方とも同じ設定の本番ビルドをループバックで配信した。API は開発ユーザー 1 人と空の Shape を返す
+ローカルのスタブを使った。通信のスロットルはかけず、毎回新しいブラウザーコンテキストを使った。
+全試行で OPFS に SQLite ファイルが作成された。
+
+| 指標（ナビゲーション開始からの経過時間） | before 中央値 | after 中央値 |
+| --- | ---: | ---: |
+| ナビゲーションを備えたシェルの最初のフレーム | 801 ms | 425 ms |
+| コレクション準備後の通常シェルの最初のフレーム | 801 ms | 814 ms |
+| 通常シェルが出てから約 1 秒後までに記録した LCP | 952 ms | 956 ms |
+
+| 試行 | before シェル / 通常シェル / LCP（ms） | after シェル / 通常シェル / LCP（ms） |
+| --- | --- | --- |
+| 1 | 806 / 806 / 956 | 428 / 815 / 964 |
+| 2 | 805 / 805 / 952 | 424 / 814 / 956 |
+| 3 | 801 / 801 / 948 | 472 / 918 / 1104 |
+| 4 | 798 / 798 / 940 | 425 / 798 / 940 |
+| 5 | 789 / 789 / 952 | 418 / 813 / 956 |
+
+追加した `zoo.startup.*` マークの after 中央値は、シェルの DOM 反映 413 ms、SW 準備終了 522 ms、
+entry 確認終了 524 ms、OPFS オープン終了 573 ms、コレクション生成終了 583 ms だった。
+試行ごとに準備の終了時刻を記録するため、SW や OPFS が使えずフォールバックしたときも終了マークは残る。
+
+再計測は `nix develop` 内で、各版の `dist/client` を異なるポートに配信し、両方に同じ API を向けて行う。
+今回のビルド設定と計測コマンドは次のとおり。
+
+```sh
+VITE_PREVIEW_AUTH=true VITE_TELEMETRY_ENABLED=false VITE_API_BASE_URL=http://127.0.0.1:8000 \
+  pnpm --dir frontend build
+BENCH_CPU_RATE=4 BENCH_BASE_URL=http://127.0.0.1:4173/ node frontend/scripts/bench-startup.mjs 5 before
+BENCH_CPU_RATE=4 BENCH_BASE_URL=http://127.0.0.1:4174/ node frontend/scripts/bench-startup.mjs 5 after
+```
+
+保存済みの会話本文が出るまでの時間や、実データと配信環境での LCP は計測していない。
+
 ## 実行計画
 
 `docs/query-design.md` の「Users Shape の共同チャンネル絞り込み」を参照。100,107 件で 0.095ms / 11 blocks、1,000,000 件で M=2 のとき 0.139ms / 15 blocks。M=300,000 のとき 970ms / 903,415 blocks で、共同メンバー数に比例する。

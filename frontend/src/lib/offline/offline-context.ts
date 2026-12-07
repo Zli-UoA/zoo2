@@ -5,6 +5,9 @@ export type OfflinePersistenceStatus = "loading" | "ready" | "unavailable" | "er
 export interface OfflineContextValue {
   /** ブラウザがオンラインか。 */
   isOnline: boolean;
+  /** セッションに紐づく保存データを表示しながら、本人確認を待っている状態。 */
+  sessionSync?: "checking" | "error";
+  retrySession?: () => void;
   /** OPFS 永続化の状態。unavailable は非対応環境（メモリのみ）。 */
   persistenceStatus: OfflinePersistenceStatus;
   /** 初期化に失敗した理由（表示用）。 */

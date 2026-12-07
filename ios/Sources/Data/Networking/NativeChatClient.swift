@@ -7,6 +7,12 @@ struct NativeChatClient: ChatClient {
     var serverURL: String { api.settings.server }
     var shapes: ShapeStream { ShapeStream(api: api, sync: sync) }
 
+    func resolveForwards(_ ids: [String]) async throws -> [String: ForwardResolution] {
+        struct Response: Decodable { let items: [String: ForwardResolution] }
+        let response: Response = try await api.write("api/messages/forwards/resolve", body: ["ids": .array(ids.map(JSONValue.string))])
+        return response.items
+    }
+
     func observeLinkedMessages(channelID: String, demand: LinkedMessageDemand, receive: @escaping @MainActor (String, Message?) -> Void) async throws {
         try await LinkedMessageSync(api: api, sync: sync, channelID: segment(channelID)).observe(demand, receive: receive)
     }
@@ -231,10 +237,14 @@ struct NativeChatClient: ChatClient {
             // 暗号化した添付：暗号文を取り、ハッシュを確かめて復号する。平文はキャッシュに書かない。
             let version = channelID.flatMap { sync?.channelVersion($0) }
             try sync?.check()
-            if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
-            let url = try await attachmentURL(id: attachment.id)
-            try Task.checkCancellation()
-            let ciphertext = try await attachmentData(from: url)
+            let ciphertext: Data
+            if let sync, let channelID, let version {
+                ciphertext = try await sync.shareAttachment(attachment, channelID: channelID, version: version, reload: false) {
+                    try await downloadAttachment(id: attachment.id)
+                }
+            } else {
+                ciphertext = try await downloadAttachment(id: attachment.id)
+            }
             try sync?.check()
             if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
             guard let data = EncryptedAttachmentFiles.shared.decrypt(ciphertext, id: fileID) else {
@@ -245,16 +255,26 @@ struct NativeChatClient: ChatClient {
         guard let sync, let channelID, attachment.isImage || attachment.isPDF else {
             let version = channelID.flatMap { sync?.channelVersion($0) }
             if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
-            let url = try await attachmentURL(id: attachment.id)
-            try Task.checkCancellation()
-            let data = try await attachmentData(from: url)
+            let data = try await downloadAttachment(id: attachment.id)
             if let channelID { try sync?.check(channelID: channelID, channelVersion: version) }
             return data
         }
         _ = try segment(attachment.id)
         _ = try segment(channelID)
         let version = sync.channelVersion(channelID)
-        try sync.check(channelID: channelID, channelVersion: version)
+        return try await sync.shareAttachment(attachment, channelID: channelID, version: version, reload: reload) {
+            try await cachedAttachmentData(attachment, channelID: channelID, sync: sync, version: version, reload: reload)
+        }
+    }
+
+    private func downloadAttachment(id: String) async throws -> Data {
+        let url = try await attachmentURL(id: id)
+        try Task.checkCancellation()
+        return try await attachmentData(from: url)
+    }
+
+    private func cachedAttachmentData(_ attachment: MessageAttachment, channelID: String, sync: SyncSession,
+                                      version: UUID, reload: Bool) async throws -> Data {
         let cached = try await sync.loadAttachment(attachment, channelID: channelID, version: version, reload: reload)
         try sync.check(channelID: channelID, channelVersion: version)
         if let cached { return cached }
@@ -486,6 +506,38 @@ struct NativeChatClient: ChatClient {
 
     func dmMemberships() async throws -> [ChannelMembership] {
         try await shapes.snapshot("api/shapes/channel_users", as: ChannelMembership.self)
+    }
+
+    func unarchiveChannel(id: String) async throws -> Channel {
+        let version = sync?.channelVersion(id)
+        let updated: Channel = try await api.write("api/channels/\(try segment(id))/unarchive")
+        try sync?.check()
+        if let version, sync?.channelVersion(id) != version { throw CancellationError() }
+        return updated
+    }
+
+    func leaveChannel(id: String) async throws {
+        _ = try await api.data("api/channels/\(try segment(id))/leave", method: "POST")
+        // 退出済みの非公開会話を、復帰時のキャッシュから開けないようにする。
+        try await sync?.revokeChannel(id)
+    }
+
+    func addChannelMember(id: String, userID: String) async throws {
+        _ = try await api.data("api/channels/\(try segment(id))/users", method: "POST",
+                               body: ["user_id": .string(try segment(userID))])
+    }
+
+    func removeChannelMember(id: String, userID: String) async throws {
+        _ = try await api.data("api/channels/\(try segment(id))/users/\(try segment(userID))", method: "DELETE")
+    }
+
+    func threadDetails(id: String) async throws -> ThreadDetails {
+        let response: Envelope<ThreadDetails> = try await api.get("api/threads/\(try segment(id))")
+        return response.data
+    }
+
+    func changeThread(id: String, action: ThreadAction) async throws -> ThreadDetails {
+        try await api.write("api/threads/\(try segment(id))/\(action.rawValue)", query: ["participants": "none"])
     }
 
     func joinChannel(id: String) async throws {

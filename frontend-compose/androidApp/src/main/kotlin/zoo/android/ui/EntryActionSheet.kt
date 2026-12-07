@@ -18,8 +18,8 @@ import kotlinx.coroutines.launch
 
 @Composable
 internal fun EntryActionSheet(
-    entry: TimelineItem, colors: AndroidColors, posts: Boolean,
-    dismiss: () -> Unit, open: (() -> Unit)?,
+    entry: TimelineItem, colors: AndroidColors,
+    dismiss: () -> Unit, openThread: (() -> Unit)?,
     action: (EntryOperation, String) -> Unit,
 ) {
     val clipboard = LocalClipboard.current
@@ -28,13 +28,8 @@ internal fun EntryActionSheet(
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             Text(entry.body, Modifier.padding(horizontal = 16.dp), color = colors.secondary, fontSize = entryTextSize, maxLines = 2, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(12.dp))
-            if (open != null) {
-                SheetAction(
-                    if (posts) UiIcon.Document else UiIcon.Bubble,
-                    if (posts) "投稿を開く" else "スレッドを開く",
-                    colors,
-                    click = open,
-                )
+            if (openThread != null) {
+                SheetAction(UiIcon.Bubble, "スレッドを開く", colors, click = openThread)
             }
             if (entry.editable) {
                 SheetAction(UiIcon.Format, "編集", colors) { action(EntryOperation.Edit, "") }

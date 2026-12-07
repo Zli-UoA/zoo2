@@ -474,7 +474,8 @@ class PhoneController(
         }
     }
     private fun signal(channel: String, session: String, epoch: Int, payload: Row) {
-        val advisory = (payload["signal"] as? JsonObject)?.text("type") == SFU_AUDIO_READY
+        val advisory = payload["advisory"] == JsonPrimitive(true) ||
+            (payload["signal"] as? JsonObject)?.text("type") == SFU_AUDIO_READY
         scope.launch {
             try {
                 var attempt = 0

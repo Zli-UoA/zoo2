@@ -177,6 +177,31 @@ final class ZooUITests: XCTestCase {
     }
 
     @MainActor
+    func testChannelHeaderStaysBetweenButtonsAfterCancelledBackSwipe() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom == .pad, "iPhone の戻るスワイプを検証する")
+        let app = launchWorkspace(dark: true)
+        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let back = app.navigationBars["一般"].buttons["BackButton"]
+        let call = app.buttons["start-call"]
+        let header = app.buttons["channel-details"]
+        XCTAssertTrue(header.waitForExistence(timeout: 5))
+        let frame = header.frame
+
+        let edge = app.coordinate(withNormalizedOffset: CGVector(dx: 0.005, dy: 0.5))
+        let partialSwipe = app.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+        edge.press(forDuration: 0.05, thenDragTo: partialSwipe, withVelocity: .slow, thenHoldForDuration: 1)
+
+        XCTAssertEqual(header.frame.midX, frame.midX, accuracy: 1)
+        XCTAssertGreaterThan(header.frame.minX, back.frame.maxX)
+        XCTAssertLessThan(header.frame.maxX, call.frame.minX)
+        header.tap()
+        XCTAssertTrue(app.navigationBars["チャンネル詳細"].waitForExistence(timeout: 5))
+        app.buttons["閉じる"].tap()
+        edge.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
+        XCTAssertTrue(app.buttons["channel-11111111-1111-4111-8111-111111111111"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testChannelHeaderSupportsAccessibilityTextSize() {
         let app = launchWorkspace(dark: true, largeText: true, activeCalls: true)
         app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
@@ -937,7 +962,8 @@ final class ZooUITests: XCTestCase {
     @MainActor
     func testComposerCreatesKitchenCombination() {
         let app = launchWorkspace(dark: true)
-        app.buttons["channel-11111111-1111-4111-8111-111111111111"].tap()
+        let channel = app.buttons["channel-11111111-1111-4111-8111-111111111111"]
+        channel.tap()
         let field = composer(app)
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
@@ -947,7 +973,15 @@ final class ZooUITests: XCTestCase {
         chooseKitchenCombination(in: app, resetFirst: true)
         XCTAssertTrue(app.buttons["send-message"].wait(for: \.isHittable, toEqual: true, timeout: 5))
         XCTAssertEqual(field.value as? String, "合成 :kitchen_1f431_1f600:")
-        capture(app, name: "Kitchenの合成絵文字を挿入した本文")
+        app.buttons["send-message"].tap()
+        let sentBody = app.staticTexts["合成 🐱 + 😀"]
+        XCTAssertTrue(sentBody.waitForExistence(timeout: 8))
+        capture(app, name: "Kitchenの合成絵文字を送信した本文")
+
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(channel.waitForExistence(timeout: 5))
+        channel.tap()
+        XCTAssertTrue(sentBody.waitForExistence(timeout: 8))
     }
 
     @MainActor
@@ -968,44 +1002,36 @@ final class ZooUITests: XCTestCase {
         let kitchen = app.segmentedControls["reaction-category"].buttons["Kitchen"]
         XCTAssertTrue(kitchen.waitForExistence(timeout: 5))
         kitchen.tap()
-        app.buttons["search-reaction"].tap()
-        let search = app.textFields["reaction-search-input"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
-        search.typeText("1f431")
-        let cat = app.buttons["pick-kitchen-1f431"]
-        XCTAssertTrue(cat.waitForExistence(timeout: 5))
-        capture(app, name: "Kitchenの最初の絵文字を検索")
-        cat.tap()
+        let first = app.buttons["kitchen-first"], second = app.buttons["kitchen-second"]
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertEqual(first.value as? String, "😀 grinning")
+        XCTAssertEqual(second.value as? String, "🐱 cat")
         if resetFirst {
-            app.buttons["kitchen-reset"].tap()
+            // 初期値（😀 + 🐱）から、2つの選択をどちらも検索して入れ替える。
+            first.tap()
+            let search = app.textFields["kitchen-search-input"]
+            XCTAssertTrue(search.waitForExistence(timeout: 5))
             search.tap()
-            search.typeText("cat")
+            search.typeText("1f431")
+            let cat = app.buttons["pick-kitchen-1f431"]
             XCTAssertTrue(cat.waitForExistence(timeout: 5))
+            capture(app, name: "Kitchenの1つ目の絵文字を検索")
             cat.tap()
-        }
-        search.tap()
-        search.typeText("1f600")
-        let combination = app.buttons["pick-kitchen-kitchen:1f431_1f600"]
-        XCTAssertTrue(combination.waitForExistence(timeout: 5))
-        capture(app, name: "Kitchenの合成候補を選択")
-        combination.tap()
-        let use = app.buttons["use-kitchen-combination"]
-        XCTAssertTrue(use.waitForExistence(timeout: 5))
-        if resetFirst {
+            second.tap()
+            XCTAssertTrue(search.waitForExistence(timeout: 5))
             search.tap()
-            search.typeText("1f602")
-            let searched = app.buttons["pick-kitchen-kitchen:1f431_1f602"]
-            XCTAssertTrue(searched.waitForExistence(timeout: 5))
-            XCTAssertFalse(use.exists)
-            searched.tap()
-            app.buttons["kitchen-change-combination"].tap()
-            search.tap()
-            search.typeText("1f600")
-            XCTAssertTrue(combination.waitForExistence(timeout: 5))
-            combination.tap()
+            search.typeText("ＧＲＩＮＮＩＮＧ")
+            let grin = app.buttons["pick-kitchen-1f600"]
+            XCTAssertTrue(grin.waitForExistence(timeout: 5))
+            grin.tap()
+            XCTAssertEqual(first.value as? String, "🐱 cat")
+            XCTAssertEqual(second.value as? String, "😀 grinning")
         }
-        capture(app, name: "選んだKitchenの合成画像だけを確認")
-        use.tap()
+        XCTAssertTrue(app.otherElements["kitchen-preview"].waitForExistence(timeout: 5))
+        capture(app, name: "Kitchenの2つの選択とプレビュー")
+        let add = app.buttons["kitchen-add"]
+        XCTAssertTrue(add.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        add.tap()
     }
 
     @MainActor
@@ -2197,13 +2223,53 @@ final class ZooUITests: XCTestCase {
     }
 
     @MainActor
+    func testPreviewPublicChannelBeforeJoining() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--uitesting-workspace", "--uitesting-channel-preview"]
+        app.launch()
+        let channelID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        let rootID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1"
+        let row = app.buttons["browse-channel-\(channelID)"]
+        let join = app.buttons["join-preview-channel"]
+        let input = app.descendants(matching: .any).matching(identifier: "message-input").firstMatch
+        func openPreview() {
+            app.buttons["new-conversation"].tap()
+            app.buttons["チャンネルを探す"].tap()
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.tap()
+            XCTAssertTrue(app.staticTexts["message-content-\(rootID)"].waitForExistence(timeout: 5))
+        }
+        openPreview()
+        XCTAssertTrue(join.exists)
+        XCTAssertFalse(input.exists)
+        XCTAssertFalse(app.buttons["start-call"].exists)
+        app.buttons["thread-replies-\(rootID)"].tap()
+        XCTAssertTrue(app.staticTexts["message-content-bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "reply-input").firstMatch.exists)
+        app.navigationBars["スレッド"].buttons.element(boundBy: 0).tap()
+        app.navigationBars["雑談"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["new-conversation"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["channel-\(channelID)"].exists)
+        openPreview()
+        let joinFrame = join.frame
+        join.tap()
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        let composerFrame = app.otherElements["message-composer"].frame
+        XCTAssertEqual(joinFrame.width, composerFrame.width, accuracy: 1)
+        XCTAssertEqual(joinFrame.height, composerFrame.height, accuracy: 1)
+        XCTAssertTrue(app.buttons["start-call"].exists)
+        app.navigationBars["雑談"].buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["channel-\(channelID)"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testJoinChannelAndOpenNotification() {
         let app = launchWorkspace()
         let joined = app.buttons["channel-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"]
         XCTAssertFalse(joined.exists)
         app.buttons["new-conversation"].tap()
         app.buttons["チャンネルを探す"].tap()
-        app.buttons["browse-channel-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"].tap()
+        app.buttons["browse-join-channel-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"].tap()
         let bar = app.navigationBars["雑談"]
         XCTAssertTrue(bar.waitForExistence(timeout: 5))
         bar.buttons.element(boundBy: 0).tap()

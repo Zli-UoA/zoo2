@@ -574,6 +574,8 @@
     "reload": "重新載入"
   },
   "offline": {
+    "syncing": "同步中…",
+    "syncError": "同步失敗",
     "bannerTitle": "你已離線",
     "bannerDescription": "正在顯示已儲存的內容。重新連線前無法傳送訊息。",
     "cached": "正在顯示已儲存的內容",

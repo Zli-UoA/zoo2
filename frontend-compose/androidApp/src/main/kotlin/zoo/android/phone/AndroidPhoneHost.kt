@@ -60,7 +60,7 @@ internal class AndroidPhoneHost(
         request = { path, method, body -> app.api.request(path, method, body) },
         stream = app.api::streamCall,
         phoneStream = app.api::streamPhone,
-        media = { kind, events -> NativePhoneMedia(context, { mayCapture(kind) }, events) },
+        media = { kind, events -> PhoneWebView(context, { mayCapture(kind) }, events) },
         telecom = this,
         prepare = { check(available); prepare() },
         waiting = ::waiting,

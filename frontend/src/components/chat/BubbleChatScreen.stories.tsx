@@ -2,6 +2,7 @@ import { storySurfaces } from "../../../.storybook/story-surfaces";
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { bubbleChatHandlers } from "../../../.storybook/bubble-fixtures";
+import { storyCollections } from "../../../.storybook/fixtures";
 import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 
 import { StoryShell } from "../../../.storybook/shell";
@@ -97,6 +98,20 @@ export const Participants: Story = {
     await userEvent.click(screen.getByRole("button", { name: /^参加者 / }));
     const panel = await screen.findByRole("complementary", { name: "参加者" });
     await expect(within(panel).getByText("@bob")).toBeVisible();
+  }),
+};
+
+export const ParticipantsWithoutUserRows: Story = {
+  parameters: {
+    collections: { ...storyCollections, users: [] },
+    msw: { handlers: bubbleChatHandlers },
+  },
+  play: playForImplementation(async () => {
+    await screen.findByText("今日のミーティングは何時からでしたっけ？");
+    await userEvent.click(screen.getByRole("button", { name: /^参加者 / }));
+    const panel = within(await screen.findByRole("complementary", { name: "参加者" }));
+    await expect(await panel.findByText("@alice")).toBeVisible();
+    await expect(panel.getByText("@bob")).toBeVisible();
   }),
 };
 export const MobileParticipants: Story = {

@@ -44,7 +44,18 @@ internal fun accountCacheDirectory(context: android.content.Context, base: Strin
 internal fun accountImageDirectory(context: android.content.Context, base: String, user: String) =
     context.noBackupFilesDir.resolve("image-cache/${AttachmentImageDiskCache.digest("$base:$user")}/images")
 
-internal fun readSavedHomeForAccount(context: android.content.Context, account: ShareAccount): SavedHome {
+internal data class SavedHomeDisplay(
+    val home: SavedHome?,
+    val instanceColors: Map<String, Int>,
+)
+
+internal fun readSavedHomeDisplay(context: android.content.Context, account: ShareAccount): SavedHomeDisplay {
+    val home = runCatching { readSavedHomeForAccount(context, account) }.getOrNull()
+    val colors = runCatching { readInstanceColors(context, account) }.getOrDefault(emptyMap())
+    return SavedHomeDisplay(home, colors)
+}
+
+private fun readSavedHomeForAccount(context: android.content.Context, account: ShareAccount): SavedHome {
     val (base, userId) = account
     val prefs = context.getSharedPreferences("preferences", android.content.Context.MODE_PRIVATE)
     val preference = homePreferenceKey(base, userId, homeTimelinePreferencePrefix)
@@ -52,6 +63,25 @@ internal fun readSavedHomeForAccount(context: android.content.Context, account: 
     if (prefs.getInt("navigation-cache-limit", 8) == 0) return SavedHome(timeline, emptyList())
     val cache = AccountCache(accountCacheDirectory(context, base, userId))
     return readSavedHome(timeline, cache.read(homeTimelineCacheKey(timeline)) ?: cache.read(legacyStartupHomeCacheKey))
+}
+
+internal const val instanceColorsCacheKey = "activitypub-instance-colors"
+
+private fun readInstanceColors(context: android.content.Context, account: ShareAccount): Map<String, Int> {
+    val cache = AccountCache(accountCacheDirectory(context, account.server, account.userId))
+    val saved = cache.read(instanceColorsCacheKey) ?: return emptyMap()
+    return Json.parseToJsonElement(saved).jsonObject.mapNotNull { (host, value) ->
+        (value as? JsonPrimitive)?.intOrNull?.takeIf { it in 0..0xffffff }?.let { host to it }
+    }.toMap()
+}
+
+private fun linkPreviewCache(context: android.content.Context, accountDirectory: java.io.File) =
+    AccountCache(context.noBackupFilesDir.resolve("link-previews/${accountDirectory.name}"), maxEntries = 1024)
+
+internal fun readSavedLinkPreview(context: android.content.Context, account: ShareAccount, url: String): PreviewData? {
+    val key = publicUrl(url)?.toString() ?: return null
+    val cache = linkPreviewCache(context, accountCacheDirectory(context, account.server, account.userId))
+    return runCatching { cache.read(key)?.let { parseSavedPreview(it, key) } }.getOrNull()
 }
 
 internal fun androidTheme(prefs: android.content.SharedPreferences): String =
@@ -135,7 +165,7 @@ internal class AndroidPlatform(
     private val previewDirectory = java.io.File(previewRoot, cacheDirectory.name)
     private val previewLock = Mutex()
     private var previewsClosed = false
-    private val linkPreviews = AccountCache(java.io.File(activity.noBackupFilesDir, "link-previews/${cacheDirectory.name}"), maxEntries = 1024)
+    private val linkPreviews = linkPreviewCache(activity, cacheDirectory)
     private val encryptionHistory = AccountCache(java.io.File(activity.noBackupFilesDir, "e2ee-channel-history/${cacheDirectory.name}"))
     private val mediaProxy = AndroidMediaProxy(activity, base)
     private val attachmentCachePreference = imageCachePreference(cacheDirectory.name)
