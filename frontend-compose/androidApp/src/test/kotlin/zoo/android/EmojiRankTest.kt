@@ -45,4 +45,10 @@ class EmojiRankTest {
         val choices = listOf(EmojiChoice("1f602", "😂", "face with tears of joy"), EmojiChoice("1f600", "😀", "grinning face"))
         assertEquals(listOf("face with tears of joy"), rankEmojiChoices(choices, "１ｆ６０２").map { it.name })
     }
+
+    @Test
+    fun matchesGlyphThatNfkcExpands() {
+        val choices = listOf(EmojiChoice("2049", "⁉️", "interrobang"), EmojiChoice("1f600", "😀", "grinning face"))
+        assertEquals(listOf("interrobang"), rankEmojiChoices(choices, "⁉️").map { it.name })
+    }
 }

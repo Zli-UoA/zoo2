@@ -65,7 +65,8 @@ internal fun rankEmojiChoices(choices: List<EmojiChoice>, query: String): List<E
     return choices.withIndex().mapNotNull { (index, choice) ->
         val names = listOf(choice.name, choice.localizedName).map { it.replace('_', ' ').trim(':', ' ') }
         val searchable = "${choice.name} ${choice.localizedName} ${choice.glyph} ${choice.value} ${choice.keywords.replace('_', ' ')}"
-        if (!words.all { searchable.contains(it, ignoreCase = true) }) return@mapNotNull null
+        val normalized = java.text.Normalizer.normalize(searchable, java.text.Normalizer.Form.NFKC)
+        if (!words.all { searchable.contains(it, ignoreCase = true) || normalized.contains(it, ignoreCase = true) }) return@mapNotNull null
         val keywords = choice.keywords.replace('_', ' ').split(',', ' ').filter { it.isNotEmpty() }
         val rank = when {
             names.any { it.equals(whole, ignoreCase = true) } -> 0
