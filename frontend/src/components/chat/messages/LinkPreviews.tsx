@@ -207,12 +207,17 @@ export function LinkPreviews({
     const externals: string[] = [];
     for (const url of urls) {
       const target = directory ? parseChannelLink(url) : null;
-      if (target) embeds.push({ url, target });
-      else externals.push(url);
+      if (target) {
+        if (target.search.notes === undefined) {
+          embeds.push({ url, target });
+        }
+      } else {
+        externals.push(url);
+      }
     }
     return { embeds, externals };
   }, [urls, directory, parseChannelLink]);
-  if (!urls.length) return null;
+  if (!embeds.length && !externals.length) return null;
   const render = (active: boolean) => (
     <>
       {directory

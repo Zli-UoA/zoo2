@@ -129,6 +129,7 @@ export function MessagePane({
   membershipEpoch,
   channelName,
   targetMessageId,
+  isActive = true,
 }: {
   channelId: string;
   isMember: boolean;
@@ -143,6 +144,8 @@ export function MessagePane({
   /** チャンネル名（`edm:` の暗号化 DM を、`encrypted` の値にかかわらず暗号化として扱うため）。 */
   channelName?: string;
   targetMessageId?: string;
+  /** チャットが表示されているか。ノートのタブを見ている間は既読位置を進めない。 */
+  isActive?: boolean;
 }) {
   const { t } = useTranslation();
   const { messages, channelUsers, config } = useCollections();
@@ -237,7 +240,11 @@ export function MessagePane({
     sessionSync && isOnline
       ? t(sessionSync === "error" ? "offline.syncError" : "offline.syncing")
       : undefined;
-  const typing = useTyping(channelId, null, !readOnly && canWrite && isMember && !!currentUserId);
+  const typing = useTyping(
+    channelId,
+    null,
+    isActive && !readOnly && canWrite && isMember && !!currentUserId,
+  );
   const { error, errorCause, setError, run, isPending: isWritePending } = useWriteRunner(channelId);
 
   const { threadRootId, openThread, closeThread } = useShell();
@@ -246,7 +253,7 @@ export function MessagePane({
   const threadTyping = useTyping(
     channelId,
     threadRootId,
-    !readOnly && canWrite && isMember && !!currentUserId && !!threadRootId,
+    isActive && !readOnly && canWrite && isMember && !!currentUserId && !!threadRootId,
   );
   const [legacyThreadTarget, setLegacyThreadTarget] = useState<{ root: string; target: string }>();
   const threadMembership = useThreadMembership(currentUserId, threadRootId);
@@ -433,14 +440,16 @@ export function MessagePane({
 
   // 対象が返信なら、そのスレッドを開く。
   useEffect(() => {
+    if (!isActive) return;
     if (target?.parent_id && !target.deleted_at) openThread(target.parent_id);
-  }, [target?.id, target?.parent_id, target?.deleted_at, openThread]);
+  }, [isActive, target?.id, target?.parent_id, target?.deleted_at, openThread]);
 
   // 対象がトップレベルで、いま読み込んでいる範囲より古いときは、含まれるまで 1 ページずつ古い方へ広げる
   // (連続した範囲になるので、間のメッセージが欠けない)。広げる回数には上限がある。
   const revealedPages = useRef({ id: "", pages: 0 });
   const { hasOlder, isLoadingOlder, loadOlder } = messagesQuery;
   useEffect(() => {
+    if (!isActive) return;
     if (!target || target.deleted_at || target.parent_id) return;
     if (revealedPages.current.id !== target.id) revealedPages.current = { id: target.id, pages: 0 };
     if (feed.some((row) => row.id === target.id)) return;
@@ -451,13 +460,14 @@ export function MessagePane({
     }
     revealedPages.current.pages += 1;
     void loadOlder();
-  }, [target, feed, hasOlder, isLoadingOlder, loadOlder, t]);
+  }, [isActive, target, feed, hasOlder, isLoadingOlder, loadOlder, t]);
 
   // 対象がスレッドの返信なら、スレッドの範囲も、含まれるまで広げる。
   const revealedThreadPages = useRef({ id: "", pages: 0 });
   const { hasOlder: threadHasOlder, isLoadingOlder: threadLoadingOlder } = threadQuery;
   const loadOlderReplies = threadQuery.loadOlder;
   useEffect(() => {
+    if (!isActive) return;
     if (!target || target.deleted_at || !target.parent_id || target.parent_id !== threadRootId) {
       return;
     }
@@ -473,6 +483,7 @@ export function MessagePane({
     revealedThreadPages.current.pages += 1;
     void loadOlderReplies();
   }, [
+    isActive,
     target,
     threadRootId,
     threadReplies,
@@ -495,6 +506,7 @@ export function MessagePane({
   // 論理削除なら、返信が残っていることを利用者に伝えてから閉じる。親は、メイン一覧の範囲とは関係なく、
   // ID で取る。取得が終わるまでは判断しない。
   useEffect(() => {
+    if (!isActive) return;
     if (
       !threadRootId ||
       threadRootQuery.isLoading ||
@@ -512,6 +524,7 @@ export function MessagePane({
       toast.info(t("threads.rootDeleted"), { id: "thread-root-deleted" });
     }
   }, [
+    isActive,
     threadRootId,
     threadRootRow,
     threadRootQuery.isLoading,
@@ -1142,6 +1155,7 @@ export function MessagePane({
               isLoadingOlder={messagesQuery.isLoadingOlder}
               onLoadOlder={() => void messagesQuery.loadOlder()}
               onRetry={() => window.location.reload()}
+              isActive={isActive}
             />
 
             {readOnly ? null : isMember ? (
@@ -1207,6 +1221,7 @@ export function MessagePane({
               commands={commandSuggestions.commands}
               onRequestCommands={commandSuggestions.load}
               targetMessageId={threadTargetMessageId}
+              isActive={isActive}
               mentionUsers={mentionUsers}
               mentionMemberIds={mentionMemberIds}
               key={threadPaneRoot.id}

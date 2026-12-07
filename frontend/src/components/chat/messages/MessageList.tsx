@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { useVirtualizer } from "@tanstack/react-virtual";
+import { useRouter, useRouterState } from "@tanstack/react-router";
 import { ArrowDownIcon, LoaderCircleIcon, LockKeyholeIcon } from "lucide-react";
 import {
   useCallback,
@@ -22,6 +23,7 @@ import { Button } from "../../ui/button";
 import { Skeleton } from "../../ui/skeleton";
 import { newMessageAnnouncement, type FeedMessage } from "./messageFormat";
 import { useMessageJumpRequest, useMessageTargetFlash } from "./messageTarget";
+import { requestMessageJump } from "./messageLink";
 import { useMessageItems, type MessageItem } from "./messageGrouping";
 import { MessageRow } from "./MessageRow";
 import {
@@ -109,6 +111,8 @@ interface MessageListProps {
   isLoadingOlder?: boolean;
   /** 取得失敗・停止時の再試行。 */
   onRetry?: () => void;
+  /** チャットが表示されているか。ノートのタブを見ている間は、既読位置を進めない。 */
+  isActive?: boolean;
 }
 
 function MessageSkeleton() {
@@ -149,6 +153,24 @@ function MessageState({
   );
 }
 
+/**
+ * 履歴に一度だけ残した移動先（ノートから同じメッセージへ戻るときなど）を取り出す。
+ * URL が変わらず対象メッセージも同じままだと、通常の移動では一覧が再スクロールしない。
+ * ルーターの外（Storybook やテスト）では描かない。
+ */
+function HistoryMessageJump({ isActive }: { isActive: boolean }) {
+  const jump = useRouterState({
+    select: (state) => state.location.state.zooMessageJump,
+  });
+  const consumed = useRef<Set<number>>(new Set());
+  useEffect(() => {
+    if (!isActive || !jump || consumed.current.has(jump.nonce)) return;
+    consumed.current.add(jump.nonce);
+    requestMessageJump(jump.messageId);
+  }, [isActive, jump]);
+  return null;
+}
+
 interface MessageScrollViewportProps {
   channelId?: string;
   targetMessageId?: string;
@@ -182,6 +204,7 @@ interface MessageScrollViewportProps {
   isLoadingOlder: boolean;
   unreadPagesRef: RefObject<number>;
   onLiveAnnouncementChange: (text: string) => void;
+  isActive: boolean;
 }
 
 /**
@@ -225,8 +248,10 @@ export function MessageList({
   hasOlder = true,
   isLoadingOlder = false,
   onRetry,
+  isActive = true,
 }: MessageListProps) {
   const { t } = useTranslation();
+  const router = useRouter({ warn: false });
   const encryptedChannel = useEncryptedChannel();
   const {
     firstUnreadId,
@@ -240,6 +265,7 @@ export function MessageList({
     messages,
     isInitialSyncLoading || isLoading || isError,
     isWritePending,
+    isActive,
   );
   // 古いページを取っている最中や、古いメッセージがないときは、要求しない (同じ要求を重ねない)。
   const loadOlder = useCallback(() => {
@@ -397,12 +423,14 @@ export function MessageList({
           isLoadingOlder={isLoadingOlder}
           unreadPagesRef={unreadPagesRef}
           onLiveAnnouncementChange={setLiveAnnouncement}
+          isActive={isActive}
         />
       )}
 
       <p role="status" aria-live="polite" aria-atomic="true" className="sr-only">
         {liveAnnouncement}
       </p>
+      {router ? <HistoryMessageJump isActive={isActive} /> : null}
     </div>
   );
 }
@@ -445,6 +473,7 @@ function MessageScrollViewport({
   isLoadingOlder,
   unreadPagesRef,
   onLiveAnnouncementChange,
+  isActive,
 }: MessageScrollViewportProps) {
   const { t } = useTranslation();
   const reactionUserId = currentUserId ?? viewerId ?? null;
@@ -531,10 +560,15 @@ function MessageScrollViewport({
       }
       const box = entry?.borderBoxSize?.[0];
       if (box) {
-        if (typeof key === "string") {
+        const blockSize = Math.round(box.blockSize);
+        if (blockSize === 0 && containerWidth === 0) {
+          const cachedSize = instance.itemSizeCache.get(key);
+          if (cachedSize !== undefined) return cachedSize;
+        }
+        if (typeof key === "string" && blockSize > 0) {
           measuredKeysForWidthRef.current.add(key);
         }
-        return Math.round(box.blockSize);
+        return blockSize;
       }
       if (!entry) {
         const cachedSize = instance.itemSizeCache.get(key);
@@ -546,6 +580,10 @@ function MessageScrollViewport({
         }
       }
       const measured = (el as HTMLElement).offsetHeight;
+      if (measured === 0 && containerWidth === 0) {
+        const cachedSize = instance.itemSizeCache.get(key);
+        if (cachedSize !== undefined) return cachedSize;
+      }
       if (typeof key === "string" && measured > 0) {
         measuredKeysForWidthRef.current.add(key);
       }
@@ -576,10 +614,18 @@ function MessageScrollViewport({
   const restoringAnchorRef = useRef(false);
   const captureScrollAnchor = useCallback(() => {
     const element = scrollRef.current;
-    if (!element || restoringAnchorRef.current || settlingRef.current) return;
+    if (
+      !isActive ||
+      !element ||
+      element.clientHeight <= 0 ||
+      restoringAnchorRef.current ||
+      settlingRef.current
+    ) {
+      return;
+    }
     const anchor = findVisibleMessageAnchor(element);
     if (anchor) scrollAnchorRef.current = anchor;
-  }, []);
+  }, [isActive]);
 
   const alignIndexSync = useCallback(
     (index: number, align: "start" | "center") => {
@@ -650,7 +696,7 @@ function MessageScrollViewport({
 
   const handleScroll = useCallback(() => {
     const element = scrollRef.current;
-    if (!element || settlingRef.current) {
+    if (!isActive || !element || element.clientHeight <= 0 || settlingRef.current) {
       return;
     }
     captureScrollAnchor();
@@ -669,7 +715,15 @@ function MessageScrollViewport({
     if (element.scrollTop <= LOAD_OLDER_THRESHOLD && messages.length > 0) {
       loadOlder();
     }
-  }, [captureScrollAnchor, editingId, markRead, readStatePending, messages.length, loadOlder]);
+  }, [
+    isActive,
+    captureScrollAnchor,
+    editingId,
+    markRead,
+    readStatePending,
+    messages.length,
+    loadOlder,
+  ]);
 
   const oldestCreatedAt = messages[0] ? parseUtcTimestamp(messages[0].created_at).getTime() : NaN;
   const unreadCovered = isUnreadCovered({
@@ -782,6 +836,7 @@ function MessageScrollViewport({
   // 初回マウント時、描画前に目的位置（末尾 / 未読境界 / 対象メッセージ）へ同期配置し、
   // 未計測行の ResizeObserver 確定が終わるまで（キャッシュ命中時は即時完了）表示を整える。
   useLayoutEffect(() => {
+    if (!isActive || settledOnceRef.current) return;
     const element = scrollRef.current;
     if (!element) return;
 
@@ -965,10 +1020,39 @@ function MessageScrollViewport({
       clearTimeout(fallbackTimer);
       for (const ev of cancelEvents) element.removeEventListener(ev, stop);
     };
-  }, [virtualizer, invalidateWidthGeneration, cancelUnreadJump]);
+  }, [isActive, virtualizer, invalidateWidthGeneration, cancelUnreadJump]);
+
+  const prevIsActiveRef = useRef(isActive);
+  useLayoutEffect(() => {
+    const wasActive = prevIsActiveRef.current;
+    prevIsActiveRef.current = isActive;
+    if (!isActive || wasActive || !settledOnceRef.current) return;
+    if (targetMessageId && scrolledTarget.current !== targetMessageId) return;
+    const element = scrollRef.current;
+    if (!element || element.clientHeight <= 0) return;
+    if (atBottomRef.current) {
+      scrollToBottom("auto");
+      return;
+    }
+    const anchor = scrollAnchorRef.current;
+    if (!anchor) return;
+    const index = items.findIndex((item) => item.message.id === anchor.id);
+    if (index < 0) return;
+    const offset =
+      typeof virtualizer.getOffsetForIndex === "function"
+        ? virtualizer.getOffsetForIndex(index, "start")
+        : undefined;
+    if (offset) {
+      virtualizer.scrollToOffset(
+        Math.max(0, offset[0] + parseFloat(getComputedStyle(element).paddingTop) - anchor.offset),
+      );
+    } else {
+      alignIndexSync(index, "start");
+    }
+  }, [isActive, targetMessageId, items, scrollToBottom, alignIndexSync, virtualizer]);
 
   useLayoutEffect(() => {
-    if (readStatePending || initialUnreadResolvedRef.current) return;
+    if (!isActive || readStatePending || initialUnreadResolvedRef.current) return;
     initialUnreadResolvedRef.current = true;
     if (userInteractedRef.current) return;
     const hasTarget = Boolean(
@@ -994,6 +1078,7 @@ function MessageScrollViewport({
       scheduleUnreadJump(index);
     }
   }, [
+    isActive,
     readStatePending,
     firstUnreadId,
     unreadCovered,
@@ -1236,19 +1321,21 @@ function MessageScrollViewport({
   // できないため、古いメッセージがあれば自動で 1 ページずつ読み足す。
   useEffect(() => {
     const element = scrollRef.current;
-    if (!element || messages.length === 0) {
+    if (!isActive || !element || element.clientHeight <= 0 || messages.length === 0) {
       return;
     }
     if (element.scrollHeight <= element.clientHeight + LOAD_OLDER_THRESHOLD) {
       loadOlder();
     }
-  }, [messages, loadOlder]);
+  }, [isActive, messages, loadOlder]);
 
   useEffect(() => {
+    if (!isActive) return;
     const update = () => {
       const element = scrollRef.current;
       if (
         element &&
+        element.clientHeight > 0 &&
         !settlingRef.current &&
         !readStatePending &&
         !pendingUnreadJumpRef.current &&
@@ -1266,7 +1353,7 @@ function MessageScrollViewport({
       window.removeEventListener("focus", update);
       document.removeEventListener("visibilitychange", update);
     };
-  }, [markRead, readStatePending]);
+  }, [isActive, markRead, readStatePending]);
 
   // 表示中の対象メッセージへのリンクをもう一度押したとき。URL が変わらず、ルーターは何も変えないので、
   // スクロール済みの印を消して、下の効果をもう一度走らせる。
@@ -1279,6 +1366,7 @@ function MessageScrollViewport({
       scrolledTarget.current = undefined;
       return;
     }
+    if (!isActive) return;
     if (scrolledTarget.current === targetMessageId) return;
     const index = items.findIndex((item) => item.message.id === targetMessageId);
     if (index < 0) return;
@@ -1294,6 +1382,7 @@ function MessageScrollViewport({
     });
     return () => cancelAnimationFrame(frame);
   }, [
+    isActive,
     targetMessageId,
     items,
     virtualizer,

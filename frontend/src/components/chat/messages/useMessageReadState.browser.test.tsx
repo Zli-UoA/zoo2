@@ -234,3 +234,29 @@ it("keeps the visit boundary across a failed reconnect and retry after its own w
   expect(requests.get).toHaveBeenCalledTimes(3);
   expect(result.current.firstUnreadId).toBe("last");
 });
+
+it("suppresses read-state GET and POST while isActive is false and resumes when active again", async () => {
+  const { result, rerender } = renderHook(
+    ({ isActive }: { isActive: boolean }) =>
+      useMessageReadState(channel, user, messages, false, false, isActive),
+    { initialProps: { isActive: false } },
+  );
+
+  await act(async () => {
+    result.current.markRead();
+  });
+  expect(requests.get).not.toHaveBeenCalled();
+  expect(requests.post).not.toHaveBeenCalled();
+
+  rerender({ isActive: true });
+  await waitFor(() => expect(requests.get).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(result.current.firstUnreadId).toBe("last"));
+
+  // Switching back to inactive (e.g. Notes tab) prevents markRead POST
+  rerender({ isActive: false });
+  requests.post.mockResolvedValueOnce({ data: cursor(last) });
+  await act(async () => {
+    result.current.markRead();
+  });
+  expect(requests.post).not.toHaveBeenCalled();
+});

@@ -64,11 +64,13 @@ export function useMessageReadState(
   messages: FeedMessage[],
   pending: boolean,
   writePending = false,
+  /** チャットが表示されているか。ノートのタブを見ている間は、既読位置を進めない。 */
+  isPaneActive = true,
 ) {
   const { t } = useTranslation();
   const isOnline = useOnlineStatus();
   const { sessionSync } = useOfflineStatus();
-  const enabled = !!channelId && !!userId;
+  const enabled = !!channelId && !!userId && isPaneActive;
   const injected = useOptionalCollections();
   const config = injected?.config ?? (enabled ? getCollections().config : null);
   const client = useMemo(
