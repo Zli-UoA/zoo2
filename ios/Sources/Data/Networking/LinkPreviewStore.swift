@@ -354,11 +354,12 @@ final class LinkPreviewStore {
             async let media = readMedia()
             let result = await (summaly, media)
             if active && !Task.isCancelled {
-                summalySource = result.0; mediaSource = result.1
-                publishMedia()
+                summalySource = result.0
+                // 先に確定した成功済みの設定を、古い失敗の結果で上書きしない。
+                if result.1.1 && !mediaSource.1 { mediaSource = result.1; publishMedia() }
                 endpoints = nil
             }
-            return result
+            return (result.0, mediaSource.1 ? mediaSource : result.1)
         }
         endpoints = work
         let result = await work.value

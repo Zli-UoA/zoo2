@@ -40,7 +40,8 @@ struct MessageAppContentView: View {
                     Text(label).font(.subheadline).foregroundStyle(.secondary)
                 }
             }
-            ForEach(Array(content.unfurls.enumerated()), id: \.offset) { index, unfurl in
+            // 展開は並びが変わりうるので、位置ではなくアプリと URL で見分ける（同じ組は出現順で区別する）。
+            ForEach(Self.keyedUnfurls(content.unfurls), id: \.key) { index, key, unfurl in
                 VStack(alignment: .leading, spacing: 4) {
                     Text("\(unfurl.name) · APP").font(.caption).foregroundStyle(.secondary)
                     if let document = unfurl.document {
@@ -57,6 +58,16 @@ struct MessageAppContentView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("message-app-content-\(message.id)")
+    }
+
+    static func keyedUnfurls(_ unfurls: [AppUnfurl]) -> [(index: Int, key: String, unfurl: AppUnfurl)] {
+        var seen: [String: Int] = [:]
+        return unfurls.enumerated().map { index, unfurl in
+            let base = unfurl.appID + "|" + (unfurl.url ?? "")
+            let count = seen[base, default: 0]
+            seen[base] = count + 1
+            return (index, base + "#" + String(count), unfurl)
+        }
     }
 
     private var fileContext: ComponentContext {

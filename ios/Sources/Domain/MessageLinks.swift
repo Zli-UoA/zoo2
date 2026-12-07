@@ -74,6 +74,8 @@ enum MessageLinks {
         if hidesBody(message) { return "アプリのメッセージ" }
         let text = MfmDocument(message.content).nodes.map(\.plainText).joined()
         if !text.isEmpty { return String(text.prefix(300)) }
+        // フラグのない部品だけの投稿（本文なし）も、表示する部品があるので読める投稿として扱う。
+        if !isEncryptedRow(message), MessageComponents.parse(message.components) != nil { return "アプリのメッセージ" }
         if message.forwarded_message_ids?.isEmpty == false { return "メッセージを転送しました" }
         let count = message.display_data?.attachments.count ?? 0
         return count > 0 ? "添付ファイル \(count)件" : ""
@@ -103,9 +105,9 @@ enum MessageLinks {
     }
 
     /// 本文のビュー（`content`、空なら代わりの文言）を出すか。本文が空で、添付・転送・アプリの表示・注意書きのどれかがあるときは出さない。
-    static func showsTextBody(_ message: Message, source: BodySource, hasAttachments: Bool, hasAppContent: Bool) -> Bool {
+    static func showsTextBody(_ message: Message, source: BodySource, hasAttachments: Bool, hasAppContent: Bool, hasForwards: Bool) -> Bool {
         guard source == .text else { return false }
-        return !message.content.isEmpty || !(hasAttachments || hasAppContent || message.forwarded_message_ids?.isEmpty == false || message.e2eeNotice != nil)
+        return !message.content.isEmpty || !(hasAttachments || hasAppContent || hasForwards || message.e2eeNotice != nil)
     }
 
     static func hidesBody(_ message: Message) -> Bool {

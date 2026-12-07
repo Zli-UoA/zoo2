@@ -73,20 +73,23 @@ struct ComponentControlView: View {
         return c.initialOptions.first?.label
     }
 
-    private func isSelected(_ option: SelectOption, in c: Component) -> Bool {
+    static func isSelected(_ option: SelectOption, in c: Component) -> Bool {
         guard case .array(let list) = c.fields["options"] else { return false }
-        return list.contains { raw in
-            if case .object(let object) = raw, case .string(let value) = object["value"], value == option.value,
-               case .bool(true) = object["default"] { return true }
-            return false
+        let defaults = list.compactMap { raw -> String? in
+            if case .object(let object) = raw, case .string(let value) = object["value"], case .bool(true) = object["default"] { return value }
+            return nil
         }
+        // radioGroup は、Web の `initialValues` と同じく最初の既定値だけを選ぶ。チェックボックス系は複数を選べる。
+        if c.type == ComponentType.radioGroup { return defaults.first == option.value }
+        return defaults.contains(option.value)
     }
 
     private func choices(_ c: Component, selected: String, unselected: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(c.options.enumerated()), id: \.offset) { _, option in
+                let on = Self.isSelected(option, in: c)
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: isSelected(option, in: c) ? selected : unselected).foregroundStyle(.secondary).accessibilityHidden(true)
+                    Image(systemName: on ? selected : unselected).foregroundStyle(.secondary).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 0) {
                         Text([option.emoji, option.label].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")).font(.subheadline)
                         if let description = option.description, !description.isEmpty {
@@ -94,11 +97,14 @@ struct ComponentControlView: View {
                         }
                     }
                 }
+                // 候補ごとに、選ばれているかを VoiceOver へ伝える。
+                .accessibilityElement(children: .combine)
+                .accessibilityValue(on ? "選択済み" : "未選択")
+                .accessibilityHint("操作は Web 版で行えます")
             }
         }
         .opacity(0.6)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("操作は Web 版で行えます")
+        .accessibilityElement(children: .contain)
     }
 
     private func field(_ text: String, symbol: String?, tall: Bool = false) -> some View {

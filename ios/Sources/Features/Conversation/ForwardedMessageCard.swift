@@ -83,7 +83,7 @@ private struct ForwardSourceView: View {
                                    isVisible: active, showsLinkPreviews: false)
             }
             ComponentTreeView(document: document, message: message, workspace: workspace, isVisible: active,
-                              identifier: "forward-components-" + message.id)
+                              files: MessageCards.files(message.app_attachments), identifier: "forward-components-" + message.id)
         } else if MessageLinks.hidesBody(message) {
             Text("アプリのメッセージ")
         } else if !message.content.isEmpty {

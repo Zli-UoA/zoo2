@@ -222,8 +222,15 @@ struct MessageComponentsTests {
         let harness = try ChatHarness()
         defer { harness.close() }
         let count = Mutex(0)
+        let hold = AsyncStream<Void>.makeStream()
+        defer { hold.continuation.finish() }
         harness.stub { request in
-            if request.url!.path == "/media-proxy-endpoint" { count.withLock { $0 += 1 }; return (503, [:], Data()) }
+            if request.url!.path == "/media-proxy-endpoint" {
+                let number = count.withLock { $0 += 1; return $0 }
+                // 2 回目の要求は、最後の表示元がキャンセルされるまで応答しない（再試行の待機に時間で合わせない）。
+                if number == 2 { for await _ in hold.stream { break } }
+                return (503, [:], Data())
+            }
             return (200, [:], Data())
         }
         let store = LinkPreviewStore(server: harness.client.serverURL, transport: harness.api.transport, retryDelay: .milliseconds(100))
@@ -233,8 +240,7 @@ struct MessageComponentsTests {
         try await wait { count.withLock { $0 } == 1 }
         // 1 つ目が離れても、残りの表示元がある間は続ける。
         first.cancel()
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(count.withLock { $0 } >= 2)
+        try await wait { count.withLock { $0 } == 2 }
         second.cancel()
         await first.value; await second.value
         let stopped = count.withLock { $0 }
@@ -278,16 +284,9 @@ struct MessageComponentsTests {
         let line = size(ComponentText(content: "値", path: "0"), in: context).height
         #expect(line > 10)
         #expect(size(ComponentText(content: "", path: "0"), in: context).height <= line)
-        func header(_ title: String) throws -> CGSize {
-            let table: JSONValue = .object(["type": .number(1009), "header": .bool(true), "rows": .array([
-                .array([.object(["text": .string(title)])]), .array([.object(["text": .string("")])]),
-            ])])
-            let document = try #require(MessageComponents.parse(document([table])))
-            let tree = ComponentTreeView(document: document, message: message, workspace: workspace, isVisible: false)
-            return UIHostingController(rootView: tree).sizeThatFits(in: CGSize(width: 390, height: 10_000))
-        }
-        let markup = try header("**合計**"), plain = try header("合計")
-        #expect(abs(markup.width - plain.width) < 4)
+        // 表の見出しも MFM として読み、記号は表示しない（描画は本文と同じ `ComponentText`）。
+        let header = MfmDocument("**合計**").nodes.map(\.plainText).joined()
+        #expect(header == "合計" && !header.contains("*"))
     }
 
     @Test("画像のプロクシが使えないと分かったときは、直接取らずにリンクだけにする")

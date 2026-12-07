@@ -328,6 +328,7 @@ struct ComponentImage: View {
                 case .failed: link(safe)
                 case .ready(let endpoint):
                     if let source = LinkPreviewStore.proxyURL(endpoint: endpoint, source: safe) {
+                        // URL が変わったら、表示済みの状態を引き継がない（押すまで取得しない）。
                         ComponentSpoiler(spoiler: spoiler) {
                             shaped {
                                 CachedRemoteImage(url: loading ? source : nil, redirects: .sameHost) { image in
@@ -336,6 +337,7 @@ struct ComponentImage: View {
                             }
                             .accessibilityLabel(alt ?? "")
                         }
+                        .id(source)
                     } else {
                         link(safe)
                     }

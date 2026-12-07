@@ -22,6 +22,8 @@ final class AppCardUITests: XCTestCase {
         XCTAssertFalse(app.links["http のリンク"].exists)
         // 本文が空なので、本文の代わりの文言は出ない。
         XCTAssertFalse(app.staticTexts["添付ファイルまたはアプリのメッセージ"].exists)
+        // 実際の代替本文（「アプリのメッセージ」）も、カードと並べて出さない。
+        XCTAssertFalse(app.descendants(matching: .any)["message-content-22222222-2222-4222-8222-222222222222"].exists)
     }
 
     @MainActor func testLongDescriptionCanBeExpanded() {

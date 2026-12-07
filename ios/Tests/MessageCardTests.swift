@@ -115,15 +115,47 @@ struct MessageCardTests {
     func emptyBodyWithAttachment() {
         let row = message(card: json(card()))
         let source = MessageLinks.bodySource(row)
-        #expect(!MessageLinks.showsTextBody(row, source: source, hasAttachments: true, hasAppContent: false))
-        #expect(!MessageLinks.showsTextBody(row, source: source, hasAttachments: false, hasAppContent: false))
+        #expect(!MessageLinks.showsTextBody(row, source: source, hasAttachments: true, hasAppContent: false, hasForwards: false))
+        #expect(!MessageLinks.showsTextBody(row, source: source, hasAttachments: false, hasAppContent: false, hasForwards: false))
         if case .cards = source {} else { Issue.record("カードを描くはず") }
         // 本文が空で何もない行は、これまでどおり代わりの文言を出す。
         let plain = message()
-        #expect(MessageLinks.showsTextBody(plain, source: .text, hasAttachments: false, hasAppContent: false))
-        #expect(!MessageLinks.showsTextBody(plain, source: .text, hasAttachments: true, hasAppContent: false))
-        #expect(!MessageLinks.showsTextBody(plain, source: .text, hasAttachments: false, hasAppContent: true))
-        #expect(MessageLinks.showsTextBody(message(content: "本文"), source: .text, hasAttachments: true, hasAppContent: true))
+        #expect(MessageLinks.showsTextBody(plain, source: .text, hasAttachments: false, hasAppContent: false, hasForwards: false))
+        #expect(!MessageLinks.showsTextBody(plain, source: .text, hasAttachments: true, hasAppContent: false, hasForwards: false))
+        #expect(!MessageLinks.showsTextBody(plain, source: .text, hasAttachments: false, hasAppContent: true, hasForwards: false))
+        #expect(MessageLinks.showsTextBody(message(content: "本文"), source: .text, hasAttachments: true, hasAppContent: true, hasForwards: false))
+        // 転送カードを実際に出すときだけ、本文の代わりの文言を隠す。
+        #expect(!MessageLinks.showsTextBody(plain, source: .text, hasAttachments: false, hasAppContent: false, hasForwards: true))
+        var forwarded = message()
+        forwarded.forwarded_message_ids = ["a"]
+        #expect(MessageLinks.showsTextBody(forwarded, source: .text, hasAttachments: false, hasAppContent: false, hasForwards: false))
+    }
+
+    @Test("フラグのない部品だけの投稿は、読める投稿として扱う")
+    func flaglessComponentsAreReadable() {
+        var row = message()
+        row.components = .object(["components": .array([.object(["type": .number(10), "content": .string("部品")])])])
+        #expect(MessageLinks.emptyBodyLabel(row) == "アプリのメッセージ")
+    }
+
+    @Test("radioGroup は最初の既定値だけを選び、checkboxGroup は複数を選ぶ")
+    @MainActor func defaultSelection() throws {
+        func options(_ type: Int) throws -> Component {
+            let list: [JSONValue] = ["a", "b", "c"].map { .object(["label": .string($0), "value": .string($0), "default": .bool($0 != "c")]) }
+            return try #require(MessageComponents.parse(.object(["flags": .number(32768), "components": .array([
+                .object(["type": .number(Double(type)), "options": .array(list)])])]))).components[0]
+        }
+        let radio = try options(ComponentType.radioGroup), check = try options(ComponentType.checkboxGroup)
+        #expect(radio.options.map { ComponentControlView.isSelected($0, in: radio) } == [true, false, false])
+        #expect(check.options.map { ComponentControlView.isSelected($0, in: check) } == [true, true, false])
+    }
+
+    @Test("展開は位置ではなくアプリと URL で見分ける")
+    @MainActor func unfurlKeys() {
+        let a = AppUnfurl(appID: "x", name: "A", url: "https://a.test"), b = AppUnfurl(appID: "y", name: "B", url: nil)
+        let before = MessageAppContentView.keyedUnfurls([a, b]).map(\.key)
+        let after = MessageAppContentView.keyedUnfurls([b, a, a]).map(\.key)
+        #expect(before[0] == after[1] && before[1] == after[0] && Set(after).count == 3)
     }
 
     @Test("app_blocks は card と text を読み、操作のブロックは表示だけにする")

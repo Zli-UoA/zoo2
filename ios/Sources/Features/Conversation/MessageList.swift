@@ -559,9 +559,12 @@ struct MessageList: View {
                     if case .cards(let cards) = bodySource {
                         // 連携カードの投稿は、本文（`content`）の代わりにカードを出す。本文が空で添付があっても消えない。
                         MessageCardsView(cards: cards, messageID: message.id)
-                            .accessibilityAction(named: "メッセージの操作", showActions)
+                            .accessibilityActions {
+                                if hasActions(for: message) { Button("メッセージの操作", action: showActions) }
+                            }
                             .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
-                    } else if MessageLinks.showsTextBody(message, source: bodySource, hasAttachments: !attachments.isEmpty, hasAppContent: !appContent.isEmpty) {
+                    } else if MessageLinks.showsTextBody(message, source: bodySource, hasAttachments: !attachments.isEmpty, hasAppContent: !appContent.isEmpty,
+                                                 hasForwards: !forwardIDs.isEmpty) {
                         MessageContentView(message: message, workspace: workspace, renderState: renderState, isVisible: isVisible)
                         .font(.body)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -591,7 +594,9 @@ struct MessageList: View {
                         }
                     if !appContent.isEmpty {
                         MessageAppContentView(content: appContent, message: message, workspace: workspace, isVisible: isVisible)
-                            .accessibilityAction(named: "メッセージの操作", showActions)
+                            .accessibilityActions {
+                                if hasActions(for: message) { Button("メッセージの操作", action: showActions) }
+                            }
                             .onLongPressGesture(perform: showActions, onPressingChanged: pressingChanged)
                     }
                 }

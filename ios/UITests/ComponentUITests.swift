@@ -13,7 +13,7 @@ final class ComponentUITests: XCTestCase {
         let app = launch()
         let title = app.staticTexts["ビルド結果"]
         XCTAssertTrue(title.waitForExistence(timeout: 10))
-        XCTAssertTrue(app.staticTexts["成功"].exists)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", "成功 しました")).firstMatch.exists)
         // 本文を隠すフラグがあるので、`content` は出ない。
         XCTAssertFalse(app.staticTexts["隠れる本文"].exists)
         // リンクボタンだけが押せる。
