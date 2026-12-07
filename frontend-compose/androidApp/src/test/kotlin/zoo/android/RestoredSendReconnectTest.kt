@@ -646,6 +646,75 @@ class RestoredSendReconnectTest {
         }
     }
 
+    private fun TestScope.recordingEngine(sent: MutableList<String>) = MockEngine(MockEngineConfig().apply {
+        dispatcher = StandardTestDispatcher(testScheduler)
+        addHandler { request ->
+            val json = headersOf(HttpHeaders.ContentType, "application/json")
+            if (request.url.encodedPath == "/api/messages") {
+                val body = kotlinx.serialization.json.Json.parseToJsonElement((request.body as io.ktor.http.content.TextContent).text)
+                sent += (body as kotlinx.serialization.json.JsonObject).text("id")
+                respond("{}", HttpStatusCode.ServiceUnavailable, json)
+            } else respond("[]", headers = json)
+        }
+    })
+
+    private fun AndroidPlatform.saveRecovered(text: String, id: String) {
+        writeDraft("room", text)
+        writeRecoveredSend("room", RecoveredSend(id, text, emptyList(), emptySet()).json())
+    }
+
+    /** 起動中（接続の復元中）に送った本文も、前回戻した送信と同じ内容なら、起動画面が付けた ID ではなく元の ID で送る。 */
+    @Test fun aSendDuringStartupInheritsTheRecoveredId() = runTest {
+        val sent = mutableListOf<String>()
+        val send = StartupAction.Send("room", "戻す本文", id = "startup")
+        withState(recordingEngine(sent), startupSends = listOf(send), startupDrafts = mapOf("room" to InputState())) { platform, state ->
+            platform.saveRecovered("戻す本文", "original")
+            val job = backgroundScope.launch { state.sendRestored(send, room) }
+            runCurrent()
+            job.join()
+            assertEquals(listOf("original"), sent)
+            assertEquals(listOf("original"), state.withOutgoing("room", emptyList()).map { it.id })
+        }
+    }
+
+    /**
+     * 平文と確認する前に送り直しても、端末の元の ID は本文と一緒に残す（下書きは端末ではまだ消していない）。
+     * 確認後に下書きを消す（送信待ちへ移す）書き込みで一緒に消す。
+     */
+    @Test fun aResendBeforeConfirmationKeepsTheSavedIdWithTheText() = runTest {
+        val sent = mutableListOf<String>()
+        withState(recordingEngine(sent), confirmed = null) { platform, state ->
+            platform.saveRecovered("戻す本文", "original")
+            assertEquals("戻す本文", state.draftText("room"))
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            runCurrent()
+            assertEquals(listOf("original"), sent)
+            assertEquals("戻す本文", platform.readDraft("room"))
+            assertEquals("original", platform.readRecoveredSend("room")?.text("id"))
+
+            state.confirmDraftChannels(listOf(obj("id" to "room")))
+            assertEquals("", platform.readDraft("room"))
+            assertNull(platform.readRecoveredSend("room"))
+            // 送れなかった本文は、元の ID の送信待ちとして残る。
+            assertEquals("戻す本文", platform.readPendingSends().getValue("original").text("text"))
+        }
+    }
+
+    /** 戻した下書きを全部消したら、元の ID も使わない（後で同じ文面を別件として送ったときに、古い投稿として扱わない）。 */
+    @Test fun clearingARecoveredDraftForgetsItsOriginalId() = runTest {
+        val sent = mutableListOf<String>()
+        withState(recordingEngine(sent)) { platform, state ->
+            platform.saveRecovered("了解です", "original")
+            assertEquals("了解です", state.draftText("room"))
+            state.dispatch(AndroidUiAction.TextChanged(""), conversation, room, emptyList(), null, null) {}
+            assertNull(platform.readRecoveredSend("room"))
+            send(state, "了解です")
+            runCurrent()
+            assertEquals(1, sent.size)
+            assertNotEquals("original", sent.single())
+        }
+    }
+
     /** 復元中の入力欄は、ログイン前でも同じアカウントで保存した下書きを読める（接続後の会話と同じ保存先）。 */
     @Test fun theStartupInputReadsTheSameAccountsSavedDraft() = runTest {
         val engine = MockEngine(MockEngineConfig().apply {

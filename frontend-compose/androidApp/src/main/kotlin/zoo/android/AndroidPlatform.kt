@@ -217,8 +217,11 @@ internal class AndroidPlatform(
 
     fun readDraft(key: String): String = accountInput.getString("draft:$key", "").orEmpty()
 
+    /** 空にしたら、その入力欄に戻した送信の記録（[movePendingSendToDraft]）も一緒に消す。 */
     fun writeDraft(key: String, text: String) {
-        accountInput.edit().apply { if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text) }.apply()
+        accountInput.edit().apply {
+            if (text.isEmpty()) remove("draft:$key").remove(RecoveredSendPrefix + key) else putString("draft:$key", text)
+        }.apply()
     }
 
     /** チャンネル本体と、その配下の全スレッドの下書き（キーは `channel` または `channel:thread`）。保存値を 1 回だけ走査する。 */
