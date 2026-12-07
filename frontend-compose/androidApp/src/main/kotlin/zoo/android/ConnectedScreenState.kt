@@ -590,16 +590,21 @@ internal class ConnectedScreenState(
         // 戻した送信の記録も、メモリの状態（使った・消したものは null）に合わせる。
         val recoveredWrites = recoveredSends.filterKeys { channelOf(it) in plain }.mapValues { (_, recovered) -> recovered?.json() }
         // 戻すまで端末に残していた前回の送信待ちは、今の下書きへ移す。
-        val pendingRemovals = mutableSetOf<String>()
-        heldPendingSends.entries.removeAll { (sendId, key) ->
-            (channelOf(key) in plain).also { if (it) { pendingRemovals += sendId; draftWrites[key] = draft(key).text } }
-        }
+        val moved = heldPendingSends.filterValues { channelOf(it) in plain }
+        val pendingRemovals = moved.keys.toSet()
+        moved.values.forEach { key -> draftWrites[key] = draft(key).text }
         // 確認前に送った本文は、応答を待っているものも送れなかったものも（起動中に送った本文も含む）、元の ID の送信待ちとして
         // 同じ書き込みで書く（下書きを消したあとに終了しても、本文と送信 ID を失わない）。送れたら、送信の処理が消す。
         val pendingWrites = deferredPendingSends.filter { (_, deferred) ->
             channelOf(deferred.key) in plain && !deferred.written && persistable(deferred.key)
         }.mapValues { (_, deferred) -> deferred.record }
-        platform.writeConfirmed(draftWrites, recoveredWrites, pendingWrites, pendingRemovals)
+        // 書けなければ確認しなかったことにして、端末の状態を変えずに、次に同期した一覧で確かめ直す（以後の要求は、ここで書く
+        // 送信待ちに頼るため）。
+        if (!platform.writeConfirmed(draftWrites, recoveredWrites, pendingWrites, pendingRemovals)) {
+            confirmedPlainChannels.removeAll(plain)
+            return
+        }
+        heldPendingSends.keys.removeAll(pendingRemovals)
         pendingWrites.keys.forEach { deferredPendingSends[it]?.written = true }
     }
 
@@ -653,7 +658,9 @@ internal class ConnectedScreenState(
      * 届いたら消す・コマンドの要求の前に消す。送れずに入力欄へ戻したら、入力欄が引き継ぎ直す。あとから新しく入力して送った本文は
      * 引き継がない（先に送って失敗した本文の、端末に残る唯一の写しを消さない）。
      */
-    private val takenDiskDrafts = mutableSetOf<String>()
+    // 起動中に送った本文も、端末の下書きから送ったもの。入力欄へ戻すまで引き継いでおく（あとで入力欄から送った本文が届いても、
+    // 戻した本文の端末の下書きを消さない）。
+    private val takenDiskDrafts = mutableSetOf<String>().apply { startupSends.forEach { add(it.channelId) } }
 
     /** [id] が、[key] の入力欄に戻して端末に残している送信待ちなら、その ID。 */
     private fun heldSource(key: String, id: String?): String? = id?.takeIf { heldPendingSends[it] == key }
@@ -841,6 +848,8 @@ internal class ConnectedScreenState(
         // 待っている間に書いた本文と合わせたときは、別の投稿として新しい ID で送る。
         val recovered = if (send.reusesId && text == send.text) RecoveredSend(send.id, send.text, emptyList(), emptySet()) else null
         val pending = deferredPendingSends.remove(send.id)?.written == true
+        // 戻した本文は入力欄にある。端末の下書きは、入力欄が引き継ぎ直す。
+        takenDiskDrafts.remove(key)
         if (pending && persistable(key)) {
             // 送信待ちとして書いていた本文は、下書きと元の ID へ 1 回の書き込みで移す。
             putDraft(key, draft.copy(text = text, selection = null), persist = false)
@@ -2209,9 +2218,11 @@ internal class ConnectedScreenState(
             postDraft = ""
             postSelection = null
             overlay = null
-        } else if (restoredSend != null) {
+        }
+        // 要求が頼る端末の記録は、書き終えるまで待って書く。書けなければ要求を始めず、送れなかった送信として本文を戻せるようにする。
+        val saved = if (homePost) true else if (restoredSend != null) {
             // 起動中に送った本文は、もう入力欄に無い（下書きは触らない）。行き先を確認できていれば、送信待ちとして端末に残す。
-            if (persisted) platform.writePendingSend(id, pendingRecord)
+            !persisted || platform.writePendingSend(id, pendingRecord, durable = true)
         } else if (persisted) {
             // 下書きを消すのと送信待ちの本文を残すのは 1 回で書く（途中で終了しても本文を失わず、両方にも残らない）。
             putDraft(key, InputState(lastSend = id), persist = false)
@@ -2221,8 +2232,8 @@ internal class ConnectedScreenState(
             putDraft(key, InputState(lastSend = id))
             // 確認前は本文を端末に書かないが、端末に残る下書きと同じ本文を送るなら、その下書きに送信 ID を付けておく（応答の前に
             // 終了しても、再起動後に変えずに送り直せば同じ ID で送るので、届いていても二重にならない）。新しい本文は書かない。
-            if (takesDiskDraft && attachmentIds.isEmpty() && platform.readDraft(key) == text)
-                platform.writeRecoveredSend(key, RecoveredSend(id, text, emptyList(), emptySet()).json())
+            !(takesDiskDraft && attachmentIds.isEmpty() && platform.readDraft(key) == text) ||
+                platform.writeRecoveredSend(key, RecoveredSend(id, text, emptyList(), emptySet()).json(), durable = true)
         }
         val lock = sendLocks.getOrPut(destination) { Mutex() }
         return app.scope.launch {
@@ -2232,22 +2243,25 @@ internal class ConnectedScreenState(
             // 確認前のコマンドの要求の前に、端末から消した記録（実行前に断られたら書き戻す）。
             var cleared: AndroidPlatform.ClearedDraft? = null
             // 応答を待つ間に暗号化と分かった（端末の本文を消した）チャンネルには、本文を書き戻さない。
-            fun unmarkCommand() {
+            fun unmarkCommand(): Boolean {
                 commandRequested = false
                 deferred?.command = false
-                if ((persisted || deferred?.written == true) && !memoryOnlyDraft(key)) platform.writePendingSend(id, pendingRecord)
+                return !((persisted || deferred?.written == true) && !memoryOnlyDraft(key)) ||
+                    platform.writePendingSend(id, pendingRecord, durable = true)
             }
             // コマンドが実行される前に断られた（4xx）・コマンドが無く通常の投稿へ切り替えた。要求の前に消した端末の記録を書き戻す
             // （送れなかったときに終了しても、本文を失わない）。確認を済ませた・DM や暗号化と分かったときは、確認の書き込みに任せる。
-            fun commandNotRun() {
-                unmarkCommand()
-                val restore = cleared ?: return
+            // 書けたかを返す（通常の投稿へ切り替えるときは、書けなければ要求を始めない）。
+            fun commandNotRun(): Boolean {
+                val unmarked = unmarkCommand()
+                val restore = cleared ?: return unmarked
                 cleared = null
-                if (deferred?.written == true || persistable(key) || memoryOnlyDraft(key)) return
-                platform.restoreClearedDraft(restore)
+                if (deferred?.written == true || persistable(key) || memoryOnlyDraft(key)) return unmarked
                 restore.pendingSends.keys.forEach { heldPendingSends[it] = key }
+                return platform.restoreClearedDraft(restore) && unmarked
             }
             try {
+                check(saved) { "The send could not be saved before the request" }
                 suspend fun submit() {
                     if (homePost) {
                         val descriptions = sent.mapNotNull { item ->
@@ -2299,9 +2313,9 @@ internal class ConnectedScreenState(
                             commandRequested = true
                         },
                         // サーバーが実行する前に断った（4xx）。印を外し、送れなかった送信として本文を戻せるようにする。
-                        onCommandRejected = ::commandNotRun,
+                        onCommandRejected = { commandNotRun() },
                         // コマンドが無く、通常の投稿として元の ID で送り直す。印を外し、以後は通常の投稿と同じく元の ID で確かめる。
-                        onCommandFallback = ::commandNotRun))
+                        onCommandFallback = { check(commandNotRun()) { "The draft could not be restored before the post" } }))
                 }
                 if (restoredSend != null) submit()
                 else lock.withLock {

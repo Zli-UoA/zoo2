@@ -297,14 +297,16 @@ internal class AndroidPlatform(
         return cleared.takeIf { committed }
     }
 
-    /** [clearDraftDurably] で消した記録を、消す前のとおりに書き戻す（端末にあった本文だけを戻し、新しい本文は書かない）。 */
-    fun restoreClearedDraft(cleared: ClearedDraft) {
-        editInput().apply {
+    /**
+     * [clearDraftDurably] で消した記録を、消す前のとおりに書き戻す（端末にあった本文だけを戻し、新しい本文は書かない）。
+     * コマンドが無く通常の投稿へ切り替えるときは、この記録に頼って要求を始めるので、書き終えるまで待ち、書けたかを返す。
+     */
+    fun restoreClearedDraft(cleared: ClearedDraft): Boolean =
+        commitPendingSend(editInput().apply {
             cleared.draft?.let { putString("draft:${cleared.key}", it) }
             cleared.recovered?.let { putString(RecoveredSendPrefix + cleared.key, it) }
             cleared.pendingSends.forEach { (id, value) -> putString(PendingSendPrefix + id, value) }
-        }.apply()
-    }
+        })
 
     /**
      * 平文と確認する前に送った入力欄の本文が届いたら、その入力欄の端末の記録（確認前から残る下書きと戻した送信の記録）と、
@@ -326,11 +328,13 @@ internal class AndroidPlatform(
         editInput().remove(PendingSendPrefix + id).apply()
     }
 
-    /** 送信の開始。入力欄の下書きを消すのと送信待ちの本文を残すのを 1 回で書く（途中で終了しても、どちらかが残る）。 */
-    fun moveDraftToPendingSend(draftKey: String, id: String, value: JsonObject) {
-        editInput().remove("draft:$draftKey").remove(RecoveredSendPrefix + draftKey)
-            .putString(PendingSendPrefix + id, value.toString()).apply()
-    }
+    /**
+     * 送信の開始。入力欄の下書きを消すのと送信待ちの本文を残すのを 1 回で書く（途中で終了しても、どちらかが残る）。
+     * 要求はこの記録に頼るので、書き終えるまで待ち、書けたかを返す（書けなければ要求を始めない）。
+     */
+    fun moveDraftToPendingSend(draftKey: String, id: String, value: JsonObject): Boolean =
+        commitPendingSend(editInput().remove("draft:$draftKey").remove(RecoveredSendPrefix + draftKey)
+            .putString(PendingSendPrefix + id, value.toString()))
 
     /**
      * 「下書きに戻す」。送信待ちの本文を消すのと下書きに書くのを 1 回で書く（同じ本文が両方に残らない）。
@@ -346,13 +350,14 @@ internal class AndroidPlatform(
     /**
      * 平文と確認したときの書き込み。下書き（[writeDraft] と同じく、戻した送信の記録も消す）、戻した送信の記録、
      * 送信待ちの追加・削除を 1 回の編集で書く（途中で終了しても、本文・元の ID・送信待ちのどれかだけが残ったり失われたりしない）。
+     * 以後の要求は、ここで書いた送信待ちに頼るので、書き終えるまで待ち、書けたかを返す。
      */
     fun writeConfirmed(
         drafts: Map<String, String>, recovered: Map<String, JsonObject?>,
         pendingWrites: Map<String, JsonObject>, pendingRemovals: Set<String>,
-    ) {
-        if (drafts.isEmpty() && recovered.isEmpty() && pendingWrites.isEmpty() && pendingRemovals.isEmpty()) return
-        editInput().apply {
+    ): Boolean {
+        if (drafts.isEmpty() && recovered.isEmpty() && pendingWrites.isEmpty() && pendingRemovals.isEmpty()) return true
+        return commitPendingSend(editInput().apply {
             drafts.forEach { (key, text) ->
                 if (text.isEmpty()) remove("draft:$key") else putString("draft:$key", text)
                 remove(RecoveredSendPrefix + key)
@@ -363,21 +368,23 @@ internal class AndroidPlatform(
             }
             pendingRemovals.forEach { remove(PendingSendPrefix + it) }
             pendingWrites.forEach { (id, value) -> putString(PendingSendPrefix + id, value.toString()) }
-        }.apply()
+        })
     }
 
-    /** 入力欄に戻した送信の記録（[movePendingSendToDraft]）。下書きと同じく、平文と確認したチャンネルだけ端末に置く。 */
     /** [clearDraftDurably] が消す前の、入力欄の端末の記録。 */
     class ClearedDraft internal constructor(
         val key: String, internal val draft: String?, internal val recovered: String?, internal val pendingSends: Map<String, String>,
     )
 
+    /** 入力欄に戻した送信の記録（[movePendingSendToDraft]）。下書きと同じく、平文と確認したチャンネルだけ端末に置く。 */
     fun readRecoveredSend(draftKey: String): JsonObject? = pendingSend(accountInput.getString(RecoveredSendPrefix + draftKey, null))
 
-    fun writeRecoveredSend(draftKey: String, value: JsonObject?) {
-        editInput().apply {
+    /** `durable` は、書き終えてから戻り、端末へ書けたかを返す（直後に始める要求が、この記録に頼るとき）。 */
+    fun writeRecoveredSend(draftKey: String, value: JsonObject?, durable: Boolean = false): Boolean {
+        val edit = editInput().apply {
             if (value == null) remove(RecoveredSendPrefix + draftKey) else putString(RecoveredSendPrefix + draftKey, value.toString())
-        }.apply()
+        }
+        return if (durable) commitPendingSend(edit) else { edit.apply(); true }
     }
 
     fun readPendingSends(): Map<String, JsonObject> = accountInput.all.mapNotNull { (key, value) ->

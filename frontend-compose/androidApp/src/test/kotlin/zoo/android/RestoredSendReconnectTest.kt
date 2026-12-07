@@ -318,8 +318,10 @@ class RestoredSendReconnectTest {
             authFails = false
             assertRestorable("/auth run")
 
-            // SharedPreferences は端末への書き込みに失敗しても、メモリ上の値は書き換える。
-            platform.commitPendingSend = { it.apply(); false }
+            // SharedPreferences は端末への書き込みに失敗しても、メモリ上の値は書き換える。送信の開始（下書き → 送信待ち）は書け、
+            // コマンドの印だけ書けない。
+            var commits = 0
+            platform.commitPendingSend = { it.apply(); ++commits == 1 }
             send(state, "/unsaved run")
             runCurrent()
             assertRestorable("/unsaved run")
@@ -806,7 +808,9 @@ class RestoredSendReconnectTest {
         })
         withState(engine, confirmed = null) { platform, state ->
             platform.writeDraft("room", "/deploy production")
-            platform.commitPendingSend = { it.apply(); false }
+            // 送信 ID の記録は書け、下書きの削除だけ書けない。
+            var commits = 0
+            platform.commitPendingSend = { it.apply(); ++commits == 1 }
             state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
             repeat(100) {
                 runCurrent()
@@ -1174,6 +1178,98 @@ class RestoredSendReconnectTest {
             assertEquals("保存した下書き", platform.readDraft("room"))
         }
         afterRestart(engine) { _, draft, _ -> assertEquals("保存した下書き", draft) }
+    }
+
+    /**
+     * 起動中に端末の下書きから送った本文は、端末の下書きを引き継いでいる。接続後に入力欄から別の投稿を送り、起動中の本文が
+     * 送信先を確かめられずに入力欄へ戻ったあとで別の投稿が届いても、戻した本文の端末の下書きは消さない。
+     */
+    @Test fun aLaterSendKeepsTheDiskDraftOfAStartupSendReturnedToTheInput() = runTest {
+        val sent = mutableListOf<String>()
+        val engine = heldEngine(sent, mutableListOf())
+        val send = StartupAction.Send("room", "起動中の本文", id = "startup", reusesId = false)
+        val notSynced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(null)
+        withState(engine, joinedNow = { setOf("room") }, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
+            confirmed = null, syncedChannels = notSynced) { platform, state ->
+            platform.writeDraft("room", "起動中の本文")
+            state.type("別の投稿")
+            state.sendInput()
+            runCurrent()
+            // 起動中の本文は、送信先を確かめられずに入力欄へ戻る。そのあとで別の投稿を送る。
+            state.replaySend(send)
+            assertEquals("起動中の本文", state.draftText("room"))
+            awaitUntil { sent.isNotEmpty() && state.withOutgoing("room", emptyList()).none { it.delivery == EntryDelivery.Sending } }
+            assertEquals(1, sent.size)
+            assertEquals("起動中の本文", platform.readDraft("room"))
+        }
+        afterRestart(engine) { _, draft, _ -> assertEquals("起動中の本文", draft) }
+    }
+
+    /**
+     * 要求が頼る端末の記録は、書き終えてから要求を始める。確認前に端末の下書きのまま送るときは送信 ID の記録、確認済みの
+     * チャンネルでは下書きから送信待ちへの移し替え。書けなければ要求を始めず、送れなかった送信として本文を戻せる。
+     */
+    @Test fun aSendStartsOnlyAfterTheRecordsItReliesOnAreSaved() = runTest {
+        val events = mutableListOf<String>()
+        val sent = mutableListOf<String>()
+        val engine = heldEngine(sent, mutableListOf(), messages = { events += "request"; HttpStatusCode.OK })
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "保存した下書き")
+            platform.commitPendingSend = { events += "commit"; it.commit() }
+            state.sendInput()
+            awaitUntil { sent.isNotEmpty() }
+            assertEquals(listOf("commit", "request"), events.take(2))
+        }
+        // 書けなかった。要求を始めず、本文を戻せる（端末の下書きも残る）。
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "保存した下書き")
+            platform.commitPendingSend = { false }
+            state.sendInput()
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            assertEquals(1, sent.size)
+            assertNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft)
+            assertEquals("保存した下書き", platform.readDraft("room"))
+            assertNull(platform.readRecoveredSend("room"))
+        }
+        // 確認済みのチャンネル: 下書きから送信待ちへ移せなければ、要求を始めない。
+        withState(engine) { platform, state ->
+            platform.commitPendingSend = { false }
+            send(state, "確認済みの本文")
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            assertEquals(1, sent.size)
+            assertNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft)
+        }
+    }
+
+    /** 確認の書き込みに失敗したら、確認しなかったことにして、次に同期した一覧で確かめ直す（以後の要求は、その記録に頼る）。 */
+    @Test fun aFailedConfirmationWriteIsRetried() = runTest {
+        withState(heldEngine(mutableListOf(), mutableListOf()), confirmed = null) { platform, state ->
+            state.type("確認前の本文")
+            platform.commitPendingSend = { false }
+            state.confirmDraftChannels(listOf(room))
+            assertEquals("", platform.readDraft("room"))
+            platform.commitPendingSend = { it.commit() }
+            state.confirmDraftChannels(listOf(room))
+            assertEquals("確認前の本文", platform.readDraft("room"))
+        }
+    }
+
+    /** コマンドが無く通常の投稿へ切り替えるとき、要求の前に消した下書きを書き戻せなければ、投稿の要求を始めない。 */
+    @Test fun aFallbackPostStartsOnlyAfterTheDraftIsRestored() = runTest {
+        val sent = mutableListOf<String>()
+        val commands = mutableListOf<String>()
+        val engine = heldEngine(sent, commands, command = { HttpStatusCode.NotFound })
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "/deploy production")
+            // 送信 ID の記録と下書きの削除は書け、書き戻しだけ書けない。
+            var commits = 0
+            platform.commitPendingSend = { if (++commits <= 2) it.commit() else false }
+            state.sendInput()
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            assertEquals(1, commands.size)
+            assertTrue(sent.isEmpty())
+            assertNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft)
+        }
     }
 
     /** 起動画面の入力を、ログイン前に端末から読む（[readSavedRecoveredSend]）。 */
