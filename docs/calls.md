@@ -85,7 +85,7 @@ TURN には Cloudflare Realtime TURN を使います（k8s にグローバル IP
 - **時間がかかるとき**：配れる手持ちがないときは、入室の処理は作り直しの終わりを 1.5 秒まで待ちます。間に合わなければ、TURN なしで入室を続けます。作り直しは取り消されずに裏で続き、終われば次の入室から TURN を配ります。
 - **失敗したとき**（Cloudflare がエラーを返す、応答が壊れているなど）：警告のログを出し、その後 30 秒は作り直しを試しません。配れる手持ち（残り 12 時間以上）があれば、それを配り続けます。なければ、設定の ICE 一覧だけで入室を続けます。
 - 応答のうち、ブラウザが塞ぐポート 53 の URL と、`username` と `credential` がそろっていない TURN の URL は除きます。TURN が 1 つも残らなければ、失敗として扱います。
-- 結果はメトリクス `zoo_call_turn_credentials_total{result="ok|error|timeout"}` に出ます。
+- 発行の結果は、メトリクス `zoo_call_turn_credentials_total{result="ok|error"}` に出ます（発行 1 回につき 1 回）。入室した人が発行を待ちきれず TURN なしで進んだ回数は、`zoo_call_turn_wait_timeouts_total` に出ます（1 回の発行を何人も待つので、別に数えます）。
 
 ### 費用
 

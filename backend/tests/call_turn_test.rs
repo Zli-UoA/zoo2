@@ -242,6 +242,24 @@ async fn expiring_credentials_are_not_handed_out() {
     assert!(turn.ice_servers().await.is_some());
 }
 
+/// `AppState::new` は TURN を環境変数から読まない。`.env`（`setup` が読む）に TURN の設定があっても、
+/// TURN を使うほかのテストが、本物の Cloudflare に発行を頼まないため。
+#[tokio::test]
+async fn app_state_new_does_not_enable_turn_from_env() -> anyhow::Result<()> {
+    let (config, db) = setup().await?;
+    assert!(
+        AppState::new(db.clone(), config.clone())
+            .call_turn
+            .is_none()
+    );
+    assert!(
+        AppState::with_call_sfu_config(db, config, None)
+            .call_turn
+            .is_none()
+    );
+    Ok(())
+}
+
 /// TURN の設定を最初から渡して `AppState` を作り、LISTEN の接続を待つ（`.env` の TURN の設定で、
 /// 本物の Cloudflare に発行を頼まないため）。
 async fn turn_state(

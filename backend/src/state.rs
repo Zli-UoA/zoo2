@@ -145,13 +145,14 @@ impl AppState {
         config: Config,
         call_sfu: Option<crate::call_sfu::CallSfuConfig>,
     ) -> Self {
-        // 設定の誤りは起動時（main）に止めるので、ここでは読めたものだけを使う。
-        let call_turn = crate::call_turn::CallTurnConfig::from_env().ok().flatten();
-        Self::with_call_configs(db, config, call_sfu, call_turn)
+        // TURN は環境変数から読まない。発行は本物の Cloudflare を呼ぶので、手元の `.env` に TURN の
+        // 設定があっても、テストが発行を頼まないようにする。本番は main が確かめた設定を
+        // `with_call_configs` に渡す。
+        Self::with_call_configs(db, config, call_sfu, None)
     }
 
-    /// `with_call_sfu_config` と同じだが、通話の TURN の設定も環境変数から読まずに受け取る。テストが、
-    /// 手元の `.env` の TURN の設定で本物の Cloudflare に発行を頼まず、最初から mock を使うため。
+    /// `with_call_sfu_config` と同じだが、通話の TURN の設定も受け取る。`new` と `with_call_sfu_config` は
+    /// TURN を使わないので、TURN を使うのは、main（起動時に確かめた設定）と、mock を渡すテストだけ。
     pub fn with_call_configs(
         db: toasty::Db,
         config: Config,

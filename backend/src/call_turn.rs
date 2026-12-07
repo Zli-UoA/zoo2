@@ -248,7 +248,7 @@ impl CallTurn {
             Ok(_) => self.usable_cached(false).await,
             Err(_) => {
                 tracing::warn!("Timed out generating TURN credentials; continuing without TURN");
-                crate::metrics::record_call_turn_credentials("timeout");
+                crate::metrics::record_call_turn_wait_timeout();
                 None
             }
         }
@@ -397,12 +397,69 @@ fn has_turn_url(server: &Value) -> bool {
         .is_some_and(|urls| urls.iter().filter_map(Value::as_str).any(is_turn_url))
 }
 
+/// `stun:host[:port]`・`turn:host[:port][?transport=udp|tcp]` の形か（RFC 7064・7065）。
+/// ホストが空のものなど、形の崩れた URL を 1 つでもブラウザに渡すと、`RTCPeerConnection` の生成そのものが
+/// 失敗し、直接つながる相手とも話せなくなるので、ここで捨てる。
 fn is_ice_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    lower.starts_with("stun:")
-        || lower.starts_with("stuns:")
-        || lower.starts_with("turn:")
-        || lower.starts_with("turns:")
+    let Some((scheme, rest)) = url.split_once(':') else {
+        return false;
+    };
+    let scheme = scheme.to_ascii_lowercase();
+    let turn = match scheme.as_str() {
+        "stun" | "stuns" => false,
+        "turn" | "turns" => true,
+        _ => return false,
+    };
+    let (authority, query) = match rest.split_once('?') {
+        Some((a, q)) => (a, Some(q)),
+        None => (rest, None),
+    };
+    if let Some(query) = query {
+        // STUN にクエリはない。TURN は transport だけ。
+        let transport = query.to_ascii_lowercase();
+        if !turn || !matches!(transport.as_str(), "transport=udp" | "transport=tcp") {
+            return false;
+        }
+    }
+    let (host, port): (&str, Option<&str>) = if let Some(after) = authority.strip_prefix('[') {
+        // IPv6 のリテラル
+        let Some((addr, tail)) = after.split_once(']') else {
+            return false;
+        };
+        if addr.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        match tail {
+            "" => (addr, None),
+            _ => match tail.strip_prefix(':') {
+                Some(port) => (addr, Some(port)),
+                None => return false,
+            },
+        }
+    } else {
+        let (host, port) = match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        };
+        let valid_label = |label: &str| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        };
+        if host.is_empty() || host.len() > 253 || !host.split('.').all(valid_label) {
+            return false;
+        }
+        (host, port)
+    };
+    if host.is_empty() {
+        return false;
+    }
+    port.is_none_or(|p| {
+        !p.is_empty()
+            && p.chars().all(|c| c.is_ascii_digit())
+            && p.parse::<u16>().is_ok_and(|n| n > 0)
+    })
 }
 
 /// `turn:host:53?transport=udp` のように、ポートが 53 の URL か。
@@ -506,6 +563,7 @@ mod tests {
             {"urls": ["turn:turn.cloudflare.com:53?transport=udp"], "username": "u", "credential": "c"},
             {"urls": ["https://not-ice.example"]},
             {"urls": ["turn:no-credential.example:3478"], "username": "u"},
+            {"urls": ["turn:", "turns:?transport=tcp", "turn::3478", "turn:bad host:3478", "turn:ok.example:99999", "turn:ok.example:3478?foo=bar", "stun:ok.example:3478?transport=udp"], "username": "u", "credential": "c"},
             {"urls": ["stun:mixed.example:3478", "turn:mixed.example:3478"], "credential": "c"},
             "garbage"
         ]);
@@ -527,6 +585,50 @@ mod tests {
                 },
                 {"urls": ["stun:mixed.example:3478"], "credential": "c"}
             ])
+        );
+    }
+
+    #[test]
+    fn ice_url_requires_host_and_valid_port() {
+        for ok in [
+            "stun:stun.cloudflare.com:3478",
+            "stun:stun.cloudflare.com",
+            "turn:turn.cloudflare.com:3478?transport=udp",
+            "TURNS:turn.cloudflare.com:443?transport=tcp",
+            "turn:[2606:4700::1]:3478",
+            "turn:192.0.2.1:80?transport=tcp",
+        ] {
+            assert!(is_ice_url(ok), "{ok}");
+        }
+        for bad in [
+            "turn:",
+            "turns:?transport=tcp",
+            "turn::3478",
+            "turn:host:",
+            "turn:host:0",
+            "turn:host:65536",
+            "turn:bad host:3478",
+            "turn:-bad.example",
+            "turn:a..b",
+            "turn:[not-ipv6]:3478",
+            "turn:host:3478?transport=sctp",
+            "stun:host:3478?transport=udp",
+            "https://not-ice.example",
+        ] {
+            assert!(!is_ice_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn malformed_turn_alone_is_not_usable() {
+        let out = sanitize_ice_servers(vec![
+            serde_json::json!({"urls": ["stun:stun.cloudflare.com:3478"]}),
+            serde_json::json!({"urls": ["turn:"], "username": "u", "credential": "c"}),
+        ]);
+        assert!(!out.iter().any(has_turn_url));
+        assert_eq!(
+            Value::Array(out),
+            serde_json::json!([{"urls": ["stun:stun.cloudflare.com:3478"]}])
         );
     }
 }
