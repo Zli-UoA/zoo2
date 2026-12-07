@@ -18,7 +18,7 @@ internal fun quoteHandle(userName: String, authorityUrl: String): String? {
 
 /** Active rows share one request. Only small public previews can survive a short scroll away. */
 internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> List<Row>, private val base: String,
-    private val idleLimit: Int = 8, private val now: () -> Long = { System.nanoTime() / 1_000_000 }) : PostPreviewSource {
+    private val mediaName: (TimelineMediaKind) -> String, private val idleLimit: Int = 8, private val now: () -> Long = { System.nanoTime() / 1_000_000 }) : PostPreviewSource {
     private data class Cached(val preview: PostPreview.Loaded, val expires: Long)
     private val idle = LinkedHashMap<String, Cached>()
     private val expires = mutableMapOf<String, Long>()
@@ -88,7 +88,7 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
                         row.toString().length <= 8192) expires[id] = now() + 30_000
                     previews[id] = if (row == null || row.present("deleted_at")) PostPreview.Unavailable else PostPreview.Loaded(
                         row.text("display_name").ifBlank { row.text("user_name") }, row.text("content"),
-                        timelineAvatarUrl(base, row), row.array("media").rows().mapNotNull { timelinePostMedia(base, it) },
+                        timelineAvatarUrl(base, row), row.array("media").rows().mapNotNull { timelinePostMedia(base, it, mediaName) },
                         quoteHandle(row.text("user_name"), if (row.flag("remote")) row.text("user_id") else base),
                         timelineActorEmojis(base, row.array("actor_emojis").rows()),
                     )
@@ -104,10 +104,12 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
 
 @Composable
 internal fun rememberPostPreviews(session: Session, enabled: Boolean, limit: Int): PostPreviewSource {
-    val previews = remember(session, limit, session.navigationCacheRevision) {
+    // 名前のないメディアの種類名は、取得時に表示言語で訳して持つ。表示言語を変えたら作り直して取り直す（保持中・待機中のプレビューに
+    // 前の言語の名前を残さない）。
+    val previews = remember(session, limit, session.navigationCacheRevision, session.env.locale) {
         LinkedPostPreviews({ ids -> session.api.request("/api/home/entries", "POST", obj(
             "timeline" to "social", "linked_posts" to true, "entries" to JsonArray(ids.map(::JsonPrimitive)),
-        )).rows() }, session.config.apiBaseUrl, limit)
+        )).rows() }, session.config.apiBaseUrl, { kind -> translatedTimelineMediaName(kind) { session.t(it) } }, limit)
     }
     DisposableEffect(previews, enabled, previews.active) {
         val stop = if (enabled && previews.active) session.homeLive.subscribe(previews::invalidate) else null

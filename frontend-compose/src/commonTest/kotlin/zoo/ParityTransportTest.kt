@@ -18,7 +18,13 @@ class ParityTransportTest {
         val exits = mutableListOf<Row>()
         private var sequence = 0
 
-        override suspend fun headers() = mapOf("X-Dev-User" to "alice")
+        /** 認証ヘッダーを得る間に起きること（テストで、待つ間の状態の変化を再現する）。 */
+        var onHeaders: suspend () -> Unit = {}
+
+        override suspend fun headers(): Map<String, String> {
+            onHeaders()
+            return mapOf("X-Dev-User" to "alice")
+        }
 
         override suspend fun readCache(key: String): String? = if (":channels:" in key) channelCache else cache[key]
 
@@ -216,6 +222,55 @@ class ParityTransportTest {
         app.close()
     }
 
+    /**
+     * 平文の投稿は、初回の同期・認証ヘッダーを待ったあと、要求を始める直前にも暗号化を確かめる。待つ間に暗号化と分かった
+     * チャンネルへは、通常の投稿も、コマンドが無く切り替えた投稿も、本文を送らない（送れなかったとして終える）。
+     */
+    @Test
+    fun aPlaintextPostIsNotSentOnceTheChannelTurnsOutEncryptedWhileWaiting() = runTest {
+        val platform = Browser()
+        val requests = mutableListOf<String>()
+        val http =
+            HttpClient(
+                MockEngine { request ->
+                    if (request.method == HttpMethod.Get) awaitCancellation()
+                    requests += request.url.encodedPath
+                    if (request.url.encodedPath == "/api/apps/commands/unknown") respond("{}", HttpStatusCode.NotFound)
+                    else respond("{}")
+                }
+            )
+        fun session(synchronize: Boolean) = Session(
+            Repository(Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none"), platform, http, backgroundScope,
+                synchronize = synchronize),
+            backgroundScope, Environment())
+        val app = session(synchronize = true)
+        // 待たなければ送る。
+        assertTrue(app.send("plain", "hello", null))
+        assertEquals(listOf("/api/messages"), requests)
+        requests.clear()
+        // 初回の同期を待つ間（最大 10 秒）に暗号化と分かった。
+        val marked = backgroundScope.launch {
+            delay(1_000)
+            app.rememberEncryptedChannel("synced")
+        }
+        assertFalse(app.send("synced", "secret", null))
+        assertTrue(marked.isCompleted)
+        assertTrue(requests.isEmpty())
+        // 同期を待たない（購読しない）ときの、認証ヘッダーを得る間。
+        val unsynced = session(synchronize = false)
+        platform.onHeaders = { unsynced.rememberEncryptedChannel("auth") }
+        assertFalse(unsynced.send("auth", "secret", null))
+        assertTrue(requests.isEmpty())
+        // コマンドが無く（404）通常の投稿へ切り替えたあと、投稿の認証ヘッダーを得る間に暗号化と分かった。
+        var headers = 0
+        platform.onHeaders = { if (++headers == 2) unsynced.rememberEncryptedChannel("fallback") }
+        assertFalse(unsynced.send("fallback", "/unknown secret", null))
+        assertEquals(listOf("/api/apps/commands/unknown"), requests)
+        assertEquals(2, headers)
+        unsynced.close()
+        app.close()
+    }
+
     @Test
     fun selectedCommandsKeepAppIdentityAndUnknownCommandsFallBackToMessages() = runTest {
         val platform = Browser()
@@ -229,6 +284,8 @@ class ParityTransportTest {
                         json.parseToJsonElement((request.body as TextContent).text).jsonObject
                     requests += path to body
                     if (path == "/api/apps/commands/unknown") respond("{}", HttpStatusCode.NotFound)
+                    else if (path == "/api/apps/commands/conflict") respond("{}", HttpStatusCode.Conflict)
+                    else if (path == "/api/apps/commands/broken") respond("{}", HttpStatusCode.BadGateway)
                     else if (path == "/api/apps/forbidden/invoke")
                         respond("{}", HttpStatusCode.Forbidden)
                     else respond("{}")
@@ -247,15 +304,67 @@ class ParityTransportTest {
         assertEquals("hello", requests.last().second.nested("values").text("text"))
         assertFalse(app.send("c", "/echo secret", null, "forbidden"))
         assertTrue(requests.none { it.first == "/api/messages" })
-        assertTrue(app.send("c", "/unknown ordinary text", null))
+        // 見つからない（404）ときだけ、元の ID の通常の投稿へ切り替える前に知らせる。
+        val fallbacks = mutableListOf<Int>()
+        // コマンドの API を呼ぶ直前（要求の数がまだ増えていないとき）に知らせる。
+        val commandRequests = mutableListOf<Int>()
+        assertTrue(app.send("c", "/known run", null, messageId = "command-1",
+            onCommandRequest = { commandRequests += requests.size }, onCommandFallback = { fallbacks += requests.size }))
+        assertEquals("/api/apps/commands/known", requests.last().first)
+        assertEquals(listOf(requests.size - 1), commandRequests)
+        assertEquals(emptyList(), fallbacks)
+        commandRequests.clear()
+        assertTrue(app.send("c", "/unknown ordinary text", null, messageId = "fallback-1",
+            onCommandRequest = { commandRequests += requests.size }, onCommandFallback = { fallbacks += requests.size }))
         assertEquals("/api/messages", requests.last().first)
         assertEquals("/unknown ordinary text", requests.last().second.text("content"))
+        assertEquals("fallback-1", requests.last().second.text("id"))
+        // 通常の投稿を送る前（コマンドの要求のあと）に呼ばれる。
+        assertEquals(listOf(requests.size - 1), fallbacks)
+        assertEquals(listOf(requests.size - 2), commandRequests)
+        // 実行する前に断った 4xx（同名コマンドの競合の 409 など）だけ知らせる。
+        val rejected = mutableListOf<String>()
+        assertFalse(app.send("c", "/conflict run", null, onCommandRejected = { rejected += "conflict" }))
+        assertFalse(app.send("c", "/broken run", null, onCommandRejected = { rejected += "broken" }))
+        assertEquals(listOf("conflict"), rejected)
+        // 要求を始める直前の呼び出しで投げたら、要求を送らない。
+        val before = requests.size
+        assertFalse(app.send("c", "/known run", null, onCommandRequest = { error("not saved") }))
+        assertEquals(before, requests.size)
+        // 通常の投稿だけを送るとき（本文がコマンドでない）は、コマンドの要求を知らせない。
+        commandRequests.clear()
+        assertTrue(app.send("c", "plain text", null, onCommandRequest = { commandRequests += requests.size }))
+        assertEquals(emptyList(), commandRequests)
+        assertNotNull(slashCommand("  /echo hello\nworld "))
+        assertNull(slashCommand("hello /echo"))
         assertTrue(app.send("c", "/echo attached", null, "notes", listOf("attachment-1")))
         assertEquals("/api/messages", requests.last().first)
         assertEquals(
             "attachment-1",
             requests.last().second["attachment_ids"]!!.jsonArray.single().jsonPrimitive.content,
         )
+        app.close()
+    }
+
+    /** 認証ヘッダーを得られない（トークンの更新の失敗）ときは、コマンドの要求を始めないので、要求の直前の通知もしない。 */
+    @Test
+    fun aCommandIsNotMarkedRequestedWhenAuthenticationFails() = runTest {
+        var requests = 0
+        val http = HttpClient(MockEngine { request ->
+            if (request.method == HttpMethod.Get) awaitCancellation()
+            requests++
+            respond("{}")
+        })
+        val browser = Browser()
+        val platform = object : Platform by browser {
+            override suspend fun headers(): Map<String, String> = error("Token refresh failed")
+        }
+        val repo = Repository(Config("https://zoo.test", "/shapes", "alice", false, txidMode = "none"), platform, http, backgroundScope)
+        val app = Session(repo, backgroundScope, Environment())
+        val requested = mutableListOf<Unit>()
+        assertFalse(app.send("c", "/known run", null, onCommandRequest = { requested += Unit }))
+        assertEquals(emptyList(), requested)
+        assertEquals(0, requests)
         app.close()
     }
 
