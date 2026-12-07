@@ -267,6 +267,8 @@ class AndroidPushTest {
     @Test fun incomingCallTranslationUsesTheSavedLocaleWithArguments() {
         val store = PushBinding(context)
         store.setPhoneLocale(store.bind("https://zoo.example", user), "en")
+        // 着信の言語はアプリの表示言語で決まるので、端末の既定の言語に頼らずアプリの設定を英語にする。
+        context.getSharedPreferences("preferences", Context.MODE_PRIVATE).edit().putString("locale", "en").commit()
         val translate = phoneTranslation(context)
         assertEquals("Alice is inviting you to a call", translate("call.incomingChannel", arrayOf("name" to "Alice")))
         assertEquals(phoneLabel(context, "sip.answer", "応答"), translate("sip.answer", emptyArray()))
