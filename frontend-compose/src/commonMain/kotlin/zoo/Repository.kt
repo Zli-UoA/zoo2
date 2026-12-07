@@ -43,7 +43,7 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
         /**
          * 認証ヘッダーを得たあと、HTTP の要求を始める直前に呼ぶ。ここで投げると要求は送らない（送ったかどうかを呼び出し側が区別するため）。
          */
-        beforeSend: (() -> Unit)? = null,
+        beforeSend: (suspend () -> Unit)? = null,
     ): JsonElement {
         val auth = platform.headers() + extraHeaders
         beforeSend?.invoke()

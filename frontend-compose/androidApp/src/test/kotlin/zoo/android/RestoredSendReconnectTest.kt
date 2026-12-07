@@ -41,9 +41,8 @@ class RestoredSendReconnectTest {
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
             {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
-        val transport = object : Platform by platform {
-            override suspend fun headers() = emptyMap<String, String>()
-        }
+        platform.inputWriteContext = kotlin.coroutines.EmptyCoroutineContext
+        val transport = memoryHistory(platform) { emptyMap() }
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
@@ -320,11 +319,13 @@ class RestoredSendReconnectTest {
 
             // SharedPreferences は端末への書き込みに失敗しても、メモリ上の値は書き換える。送信の開始（下書き → 送信待ち）は書け、
             // コマンドの印だけ書けない。
-            var commits = 0
-            platform.commitPendingSend = { it.apply(); ++commits == 1 }
+            var flushes = 0
+            platform.flushInputHook = { ++flushes == 1 }
             send(state, "/unsaved run")
             runCurrent()
             assertRestorable("/unsaved run")
+            // 印を書く所まで進んで失敗した（送信の開始、印の書き込み、印のない記録への書き戻しの 3 回）。
+            assertEquals(3, flushes)
             // 要求を始めなかったものは、サーバーへ送っていない。
             assertEquals(listOf("/api/apps/commands/conflict"), commands)
         }
@@ -700,8 +701,10 @@ class RestoredSendReconnectTest {
             assertNull(platform.readRecoveredSend("room"))
             assertEquals("戻す本文", platform.readPendingSends().getValue("original").text("text"))
 
-            // 送る前に時間切れになった。送信待ちは、下書きと元の ID へ移す。
+            // 送る前に時間切れになった。送信待ちは、下書きと元の ID へ 1 回の書き込みで移す。
+            val beforeTimeout = platform.inputEdits
             state.replaySend(send)
+            assertEquals(beforeTimeout + 1, platform.inputEdits)
             assertEquals("戻す本文", platform.readDraft("room"))
             assertEquals("original", platform.readRecoveredSend("room")?.text("id"))
             assertTrue(platform.readPendingSends().isEmpty())
@@ -714,11 +717,13 @@ class RestoredSendReconnectTest {
      */
     @Test fun aSendInFlightAtConfirmationIsSavedWithItsId() = runTest {
         val gate = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        val arrived = kotlinx.coroutines.CompletableDeferred<Unit>()
         val engine = MockEngine(MockEngineConfig().apply {
             dispatcher = StandardTestDispatcher(testScheduler)
             addHandler { request ->
                 val json = headersOf(HttpHeaders.ContentType, "application/json")
                 if (request.url.encodedPath == "/api/messages") {
+                    arrived.complete(Unit)
                     if (gate.await()) respond("{}", headers = json) else respond("{}", HttpStatusCode.ServiceUnavailable, json)
                 } else respond("[]", headers = json)
             }
@@ -726,12 +731,9 @@ class RestoredSendReconnectTest {
         withState(engine, confirmed = null) { platform, state ->
             platform.saveRecovered("戻す本文", "original")
             state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
-            repeat(100) {
-                runCurrent()
-                if (state.withOutgoing("room", emptyList()).isNotEmpty()) return@repeat
-                Thread.sleep(20)
-            }
-            // 応答を待っている間に、平文と確認した。
+            // 要求がサーバーに届き、応答を待っている間に、平文と確認した。
+            awaitUntil { arrived.isCompleted }
+            assertTrue(arrived.isCompleted)
             val edits = platform.inputEdits
             state.confirmDraftChannels(listOf(obj("id" to "room")))
             assertEquals(edits + 1, platform.inputEdits)
@@ -759,11 +761,15 @@ class RestoredSendReconnectTest {
     @Test fun aCommandStartedBeforeConfirmationIsNotOfferedAgainAfterARestart() = runTest {
         val commands = mutableListOf<String>()
         val command = kotlinx.coroutines.CompletableDeferred<Unit>()
+        // 要求がサーバーに届いた時点の、端末の下書きと送信待ち。
+        var saved: (() -> Pair<String, Set<String>>)? = null
+        var atRequest: Pair<String, Set<String>>? = null
         val engine = MockEngine(MockEngineConfig().apply {
             dispatcher = StandardTestDispatcher(testScheduler)
             addHandler { request ->
                 val json = headersOf(HttpHeaders.ContentType, "application/json")
                 if (request.url.encodedPath == "/api/apps/commands/deploy") {
+                    atRequest = saved?.invoke()
                     commands += request.url.encodedPath
                     command.await()
                     respond("{}", headers = json)
@@ -771,6 +777,7 @@ class RestoredSendReconnectTest {
             }
         })
         withState(engine, confirmed = null) { platform, state ->
+            saved = { platform.readDraft("room") to platform.readPendingSends().keys }
             platform.writeDraft("room", "/deploy production")
             assertEquals("/deploy production", state.draftText("room"))
             state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
@@ -779,8 +786,10 @@ class RestoredSendReconnectTest {
                 if (commands.isNotEmpty()) return@repeat
                 Thread.sleep(20)
             }
-            // 要求を始めた時点で、端末の下書きは消えている（本文は書かない）。
+            // 要求が届いた時点で（応答はまだ返していない）、端末の下書きは消えている（本文は書かない）。
             assertEquals(listOf("/api/apps/commands/deploy"), commands)
+            assertEquals("" to emptySet(), atRequest)
+            assertFalse(command.isCompleted)
             assertEquals("", platform.readDraft("room"))
             assertTrue(platform.readPendingSends().isEmpty())
         }
@@ -809,8 +818,8 @@ class RestoredSendReconnectTest {
         withState(engine, confirmed = null) { platform, state ->
             platform.writeDraft("room", "/deploy production")
             // 送信 ID の記録は書け、下書きの削除だけ書けない。
-            var commits = 0
-            platform.commitPendingSend = { it.apply(); ++commits == 1 }
+            var flushes = 0
+            platform.flushInputHook = { ++flushes == 1 }
             state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
             repeat(100) {
                 runCurrent()
@@ -818,6 +827,9 @@ class RestoredSendReconnectTest {
                 Thread.sleep(20)
             }
             assertTrue(commands.isEmpty())
+            // 下書きの削除まで進んで失敗した（その前の確認で終えたのではない）。端末の下書きは残る。
+            assertEquals(2, flushes)
+            assertEquals("/deploy production", platform.readDraft("room"))
             val failed = state.withOutgoing("room", emptyList()).single()
             assertEquals(EntryDelivery.Failed, failed.delivery)
             assertNotNull(failed.recoverDraft)
@@ -832,6 +844,9 @@ class RestoredSendReconnectTest {
     @Test fun aCommandFromAHeldPendingSendIsNotOfferedAgainAfterARestart() = runTest {
         val commands = mutableListOf<String>()
         val command = kotlinx.coroutines.CompletableDeferred<Unit>()
+        // 要求がサーバーに届いた時点の、端末の下書きと送信待ち。
+        var saved: (() -> Pair<String, Set<String>>)? = null
+        var atRequest: Pair<String, Set<String>>? = null
         val engine = MockEngine(MockEngineConfig().apply {
             dispatcher = StandardTestDispatcher(testScheduler)
             addHandler { request ->
@@ -839,6 +854,7 @@ class RestoredSendReconnectTest {
                 when (request.url.encodedPath) {
                     "/api/messages/forwards/resolve" -> respond("""{"data":{"items":{"p1":{"status":"unavailable"}}}}""", headers = json)
                     "/api/apps/commands/deploy" -> {
+                        atRequest = saved?.invoke()
                         commands += request.url.encodedPath
                         command.await()
                         respond("{}", headers = json)
@@ -858,7 +874,9 @@ class RestoredSendReconnectTest {
         // 消せなければ、要求を始めない。送信待ちは端末に残る。
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             hold(platform, state)
-            platform.commitPendingSend = { false }
+            // 送信の開始の確認は書け、送信待ちの削除だけ書けない。
+            var flushes = 0
+            platform.flushInputHook = { ++flushes == 1 }
             state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
             repeat(100) {
                 runCurrent()
@@ -866,10 +884,12 @@ class RestoredSendReconnectTest {
                 Thread.sleep(20)
             }
             assertTrue(commands.isEmpty())
+            assertEquals(2, flushes)
             assertEquals(EntryDelivery.Failed, state.withOutgoing("room", emptyList()).single().delivery)
             assertEquals(setOf("p1"), platform.readPendingSends().keys)
         }
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            saved = { platform.readDraft("room") to platform.readPendingSends().keys }
             hold(platform, state)
             val edits = platform.inputEdits
             state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
@@ -878,8 +898,10 @@ class RestoredSendReconnectTest {
                 if (commands.isNotEmpty()) return@repeat
                 Thread.sleep(20)
             }
-            // 要求を始めた時点で、下書きも送信待ちも、1 回の書き込みで消えている。
+            // 要求が届いた時点で（応答はまだ返していない）、下書きも送信待ちも、1 回の書き込みで消えている。
             assertEquals(listOf("/api/apps/commands/deploy"), commands)
+            assertEquals("" to emptySet(), atRequest)
+            assertFalse(command.isCompleted)
             assertEquals(edits + 1, platform.inputEdits)
             assertTrue(platform.readPendingSends().isEmpty())
             assertEquals("", platform.readDraft("room"))
@@ -968,6 +990,7 @@ class RestoredSendReconnectTest {
         sent: MutableList<String>, commands: MutableList<String>,
         messages: suspend () -> HttpStatusCode = { HttpStatusCode.OK },
         command: suspend () -> HttpStatusCode = { kotlinx.coroutines.awaitCancellation() },
+        onCommand: () -> Unit = {},
     ) = MockEngine(MockEngineConfig().apply {
         dispatcher = StandardTestDispatcher(testScheduler)
         addHandler { request ->
@@ -980,6 +1003,7 @@ class RestoredSendReconnectTest {
                     respond("{}", messages(), json)
                 }
                 "/api/apps/commands/deploy" -> {
+                    onCommand()
                     commands += request.url.encodedPath
                     respond("{}", command(), json)
                 }
@@ -1024,13 +1048,18 @@ class RestoredSendReconnectTest {
     /** 確認前に戻した `/deploy production` を [edits] のとおり編集して送っても、要求の前に復元元の送信待ちを消す。 */
     private suspend fun TestScope.commandAfterEdits(edits: List<String>) {
         val commands = mutableListOf<String>()
-        val engine = heldEngine(mutableListOf(), commands)
+        var saved: (() -> Set<String>)? = null
+        var atRequest: Set<String>? = null
+        val engine = heldEngine(mutableListOf(), commands, onCommand = { atRequest = saved?.invoke() })
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             holdP1(platform, state, "/deploy production")
+            saved = { platform.readPendingSends().keys }
             edits.forEach { state.type(it) }
             state.sendInput()
             awaitUntil { commands.isNotEmpty() }
             assertEquals(listOf("/api/apps/commands/deploy"), commands)
+            // 要求が届いた時点で（応答はまだ返していない）、復元元は消えている。
+            assertEquals(emptySet(), atRequest)
             assertTrue(platform.readPendingSends().isEmpty())
         }
         // 確認する前に終了して、開き直した。元のコマンドは戻らない。
@@ -1215,25 +1244,27 @@ class RestoredSendReconnectTest {
         val engine = heldEngine(sent, mutableListOf(), messages = { events += "request"; HttpStatusCode.OK })
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             platform.writeDraft("room", "保存した下書き")
-            platform.commitPendingSend = { events += "commit"; it.commit() }
+            platform.flushInputHook = { events += "flush"; true }
             state.sendInput()
+            // 送信を押した時点で入力欄は空になり、端末への書き込みの確認は、送信の処理（UI のスレッドの外）で待つ。
+            assertEquals("", state.draftText("room"))
+            assertTrue(events.isEmpty())
             awaitUntil { sent.isNotEmpty() }
-            assertEquals(listOf("commit", "request"), events.take(2))
+            assertEquals(listOf("flush", "request"), events.take(2))
         }
         // 書けなかった。要求を始めず、本文を戻せる（端末の下書きも残る）。
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             platform.writeDraft("room", "保存した下書き")
-            platform.commitPendingSend = { false }
+            platform.flushInputHook = { false }
             state.sendInput()
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
             assertEquals(1, sent.size)
             assertNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft)
             assertEquals("保存した下書き", platform.readDraft("room"))
-            assertNull(platform.readRecoveredSend("room"))
         }
         // 確認済みのチャンネル: 下書きから送信待ちへ移せなければ、要求を始めない。
         withState(engine) { platform, state ->
-            platform.commitPendingSend = { false }
+            platform.flushInputHook = { false }
             send(state, "確認済みの本文")
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
             assertEquals(1, sent.size)
@@ -1241,16 +1272,26 @@ class RestoredSendReconnectTest {
         }
     }
 
-    /** 確認の書き込みに失敗したら、確認しなかったことにして、次に同期した一覧で確かめ直す（以後の要求は、その記録に頼る）。 */
-    @Test fun aFailedConfirmationWriteIsRetried() = runTest {
-        withState(heldEngine(mutableListOf(), mutableListOf()), confirmed = null) { platform, state ->
-            state.type("確認前の本文")
-            platform.commitPendingSend = { false }
-            state.confirmDraftChannels(listOf(room))
-            assertEquals("", platform.readDraft("room"))
-            platform.commitPendingSend = { it.commit() }
-            state.confirmDraftChannels(listOf(room))
-            assertEquals("確認前の本文", platform.readDraft("room"))
+    /**
+     * 起動中に送った本文は、送信先を確かめたあと、確認の書き込み（元の ID の送信待ちを書き、下書きを消す）を端末へ書けなければ
+     * 送らずに入力欄へ戻す（送信 ID を残せないまま送らない）。
+     */
+    @Test fun aStartupSendIsNotSentWhenTheConfirmationWriteFails() = runTest {
+        val sent = mutableListOf<String>()
+        val engine = heldEngine(sent, mutableListOf())
+        val send = StartupAction.Send("room", "起動中の本文", id = "startup", reusesId = false)
+        val synced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(listOf(room))
+        withState(engine, joinedNow = { setOf("room") }, startupSends = listOf(send), startupDrafts = mapOf("room" to InputState()),
+            confirmed = null, syncedChannels = synced) { platform, state ->
+            platform.writeDraft("room", "起動中の本文")
+            var flushes = 0
+            platform.flushInputHook = { flushes++; false }
+            state.replaySend(send)
+            runCurrent()
+            assertEquals(1, flushes)
+            assertTrue(sent.isEmpty())
+            assertEquals("起動中の本文", state.draftText("room"))
+            assertTrue(state.withOutgoing("room", emptyList()).isEmpty())
         }
     }
 
@@ -1261,12 +1302,13 @@ class RestoredSendReconnectTest {
         val engine = heldEngine(sent, commands, command = { HttpStatusCode.NotFound })
         withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
             platform.writeDraft("room", "/deploy production")
-            // 送信 ID の記録と下書きの削除は書け、書き戻しだけ書けない。
-            var commits = 0
-            platform.commitPendingSend = { if (++commits <= 2) it.commit() else false }
+            // 送信の開始と下書きの削除は書け、書き戻しだけ書けない。
+            var flushes = 0
+            platform.flushInputHook = { ++flushes <= 2 }
             state.sendInput()
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
             assertEquals(1, commands.size)
+            assertEquals(3, flushes)
             assertTrue(sent.isEmpty())
             assertNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft)
         }
@@ -1477,6 +1519,16 @@ class RestoredSendReconnectTest {
         }
     }
 
+    /** 暗号化の記録をメモリに置く transport（実時間の IO を待たずに、runCurrent の中で送信まで進む）。 */
+    private fun memoryHistory(platform: AndroidPlatform, headers: suspend () -> Map<String, String>): Platform {
+        val history = mutableMapOf<String, String>()
+        return object : Platform by platform {
+            override suspend fun headers() = headers()
+            override suspend fun readEncryptionHistory(key: String): String? = history[key]
+            override suspend fun writeEncryptionHistory(key: String, value: String) { history[key] = value }
+        }
+    }
+
     private suspend fun TestScope.withState(
         engine: MockEngine,
         headers: suspend () -> Map<String, String> = { emptyMap() },
@@ -1495,9 +1547,9 @@ class RestoredSendReconnectTest {
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
             {}, { emptyList() }, RecentPhotos(activity), {}, { true }, { _, _, _ -> })
-        val transport = object : Platform by platform {
-            override suspend fun headers() = headers()
-        }
+        // 端末への書き込みの確認は、呼び出し元で続けて実行する（実時間の IO を待たずに、runCurrent の中で送信まで進む）。
+        platform.inputWriteContext = kotlin.coroutines.EmptyCoroutineContext
+        val transport = memoryHistory(platform, headers)
         val session = Session(Repository(config, transport, http, scope, synchronize = false), scope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller,

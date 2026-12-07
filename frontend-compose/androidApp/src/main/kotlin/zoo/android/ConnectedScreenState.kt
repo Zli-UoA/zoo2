@@ -598,12 +598,8 @@ internal class ConnectedScreenState(
         val pendingWrites = deferredPendingSends.filter { (_, deferred) ->
             channelOf(deferred.key) in plain && !deferred.written && persistable(deferred.key)
         }.mapValues { (_, deferred) -> deferred.record }
-        // 書けなければ確認しなかったことにして、端末の状態を変えずに、次に同期した一覧で確かめ直す（以後の要求は、ここで書く
-        // 送信待ちに頼るため）。
-        if (!platform.writeConfirmed(draftWrites, recoveredWrites, pendingWrites, pendingRemovals)) {
-            confirmedPlainChannels.removeAll(plain)
-            return
-        }
+        // 以後の要求は、ここで書く送信待ちに頼る。要求の前に、端末へ書き終えたかを確かめる（[AndroidPlatform.flushInput]）。
+        platform.writeConfirmed(draftWrites, recoveredWrites, pendingWrites, pendingRemovals)
         heldPendingSends.keys.removeAll(pendingRemovals)
         pendingWrites.keys.forEach { deferredPendingSends[it]?.written = true }
     }
@@ -667,7 +663,8 @@ internal class ConnectedScreenState(
 
     private fun persistDeferredSend(id: String, deferred: DeferredPendingSend) {
         if (!deferred.failed || deferred.written || !persistable(deferred.key)) return
-        deferred.written = platform.writePendingSend(id, deferred.record)
+        platform.writePendingSend(id, deferred.record)
+        deferred.written = true
     }
 
     /** 下書きを端末に保存しないチャンネル（暗号化を確認したチャンネルと DM）。暗号化は解除されないので、一度入れたら外さない。 */
@@ -822,6 +819,12 @@ internal class ConnectedScreenState(
             }
             // 送信先を確かめた同期済みの一覧で、平文かどうかを先に確定する（送信待ちとして端末に書くかを決める）。
             syncedChannelRows.value?.let(::confirmDraftChannels)
+            // 確認の書き込み（起動中の本文を元の ID の送信待ちとして書き、下書きを消す）を端末へ書けなければ、送らずに本文を戻す
+            // （送信 ID を残せないまま送って、届いたあとに終了すると、再起動後に下書きから別の ID で送り直せてしまう）。
+            if (!platform.flushInput()) {
+                restoreUnsentMessage(send)
+                return
+            }
             sendRestored(send, channel)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -2218,11 +2221,11 @@ internal class ConnectedScreenState(
             postDraft = ""
             postSelection = null
             overlay = null
-        }
-        // 要求が頼る端末の記録は、書き終えるまで待って書く。書けなければ要求を始めず、送れなかった送信として本文を戻せるようにする。
-        val saved = if (homePost) true else if (restoredSend != null) {
+        // 要求が頼る端末の記録は、ここでメモリに書き（順番を保ち、入力欄もすぐ空にする）、要求の前に端末へ書き終えたかを確かめる
+        // （[AndroidPlatform.flushInput]。UI のスレッドでは待たない）。書けなければ要求を始めず、送れなかった送信として本文を戻せる。
+        } else if (restoredSend != null) {
             // 起動中に送った本文は、もう入力欄に無い（下書きは触らない）。行き先を確認できていれば、送信待ちとして端末に残す。
-            !persisted || platform.writePendingSend(id, pendingRecord, durable = true)
+            if (persisted) platform.writePendingSend(id, pendingRecord)
         } else if (persisted) {
             // 下書きを消すのと送信待ちの本文を残すのは 1 回で書く（途中で終了しても本文を失わず、両方にも残らない）。
             putDraft(key, InputState(lastSend = id), persist = false)
@@ -2232,8 +2235,8 @@ internal class ConnectedScreenState(
             putDraft(key, InputState(lastSend = id))
             // 確認前は本文を端末に書かないが、端末に残る下書きと同じ本文を送るなら、その下書きに送信 ID を付けておく（応答の前に
             // 終了しても、再起動後に変えずに送り直せば同じ ID で送るので、届いていても二重にならない）。新しい本文は書かない。
-            !(takesDiskDraft && attachmentIds.isEmpty() && platform.readDraft(key) == text) ||
-                platform.writeRecoveredSend(key, RecoveredSend(id, text, emptyList(), emptySet()).json(), durable = true)
+            if (takesDiskDraft && attachmentIds.isEmpty() && platform.readDraft(key) == text)
+                platform.writeRecoveredSend(key, RecoveredSend(id, text, emptyList(), emptySet()).json())
         }
         val lock = sendLocks.getOrPut(destination) { Mutex() }
         return app.scope.launch {
@@ -2243,16 +2246,16 @@ internal class ConnectedScreenState(
             // 確認前のコマンドの要求の前に、端末から消した記録（実行前に断られたら書き戻す）。
             var cleared: AndroidPlatform.ClearedDraft? = null
             // 応答を待つ間に暗号化と分かった（端末の本文を消した）チャンネルには、本文を書き戻さない。
-            fun unmarkCommand(): Boolean {
+            suspend fun unmarkCommand(): Boolean {
                 commandRequested = false
                 deferred?.command = false
                 return !((persisted || deferred?.written == true) && !memoryOnlyDraft(key)) ||
-                    platform.writePendingSend(id, pendingRecord, durable = true)
+                    platform.writePendingSendDurably(id, pendingRecord)
             }
             // コマンドが実行される前に断られた（4xx）・コマンドが無く通常の投稿へ切り替えた。要求の前に消した端末の記録を書き戻す
             // （送れなかったときに終了しても、本文を失わない）。確認を済ませた・DM や暗号化と分かったときは、確認の書き込みに任せる。
             // 書けたかを返す（通常の投稿へ切り替えるときは、書けなければ要求を始めない）。
-            fun commandNotRun(): Boolean {
+            suspend fun commandNotRun(): Boolean {
                 val unmarked = unmarkCommand()
                 val restore = cleared ?: return unmarked
                 cleared = null
@@ -2261,8 +2264,9 @@ internal class ConnectedScreenState(
                 return platform.restoreClearedDraft(restore) && unmarked
             }
             try {
-                check(saved) { "The send could not be saved before the request" }
                 suspend fun submit() {
+                    // 要求が頼る端末の記録（送信待ち・送信 ID・確認の書き込み）を書き終えてから始める。
+                    if (!homePost) check(platform.flushInput()) { "The send could not be saved before the request" }
                     if (homePost) {
                         val descriptions = sent.mapNotNull { item ->
                             item.description.takeIf { it.isNotBlank() }?.let { item.uploaded!!.text("id") to JsonPrimitive(it) }
@@ -2305,7 +2309,7 @@ internal class ConnectedScreenState(
                                 heldPendingSends.keys.removeAll(held)
                             }
                             if ((persisted || deferred?.written == true) && !memoryOnlyDraft(key) &&
-                                !platform.writePendingSend(id, JsonObject(pendingRecord + ("command" to JsonPrimitive(true))), durable = true)) {
+                                !platform.writePendingSendDurably(id, JsonObject(pendingRecord + ("command" to JsonPrimitive(true))))) {
                                 // 書き込みに失敗しても、メモリ上の値には印が入っている。印のない記録に戻してから、要求を始めずに終える。
                                 unmarkCommand()
                                 throw IllegalStateException("Pending command could not be saved")

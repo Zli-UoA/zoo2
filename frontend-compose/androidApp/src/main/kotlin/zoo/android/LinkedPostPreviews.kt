@@ -104,7 +104,9 @@ internal class LinkedPostPreviews(private val fetch: suspend (List<String>) -> L
 
 @Composable
 internal fun rememberPostPreviews(session: Session, enabled: Boolean, limit: Int): PostPreviewSource {
-    val previews = remember(session, limit, session.navigationCacheRevision) {
+    // 名前のないメディアの種類名は、取得時に表示言語で訳して持つ。表示言語を変えたら作り直して取り直す（保持中・待機中のプレビューに
+    // 前の言語の名前を残さない）。
+    val previews = remember(session, limit, session.navigationCacheRevision, session.env.locale) {
         LinkedPostPreviews({ ids -> session.api.request("/api/home/entries", "POST", obj(
             "timeline" to "social", "linked_posts" to true, "entries" to JsonArray(ids.map(::JsonPrimitive)),
         )).rows() }, session.config.apiBaseUrl, { kind -> translatedTimelineMediaName(kind) { session.t(it) } }, limit)
