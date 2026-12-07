@@ -164,6 +164,23 @@ internal object DocumentPreviewFiles {
 }
 
 /**
+ * プレビューで取得した一時ファイル。画面と、画面を閉じたあとも続く保存・共有の写しが共有して持ち、
+ * 全員が使い終えたときに消す（保存・共有の途中で閉じても、写し終えるまでは残す）。
+ */
+internal class SharedPreviewFile(val file: File) {
+    // 画面が 1 人目の持ち主。
+    private var holders = 1
+
+    /** 保存・共有の前に持ち主に加わる。すでに消したあとなら false。 */
+    @Synchronized fun retain(): Boolean = (holders > 0).also { if (it) holders++ }
+
+    @Synchronized fun release() {
+        if (holders == 0) return
+        if (--holders == 0) file.delete()
+    }
+}
+
+/**
  * [active] が false の間（アプリが裏にある、全画面の通話を出している）は描画をやめるが、取得したファイルと
  * 閲覧位置は利用者が閉じるまで保つ（復帰時に取り直さない）。
  */
@@ -176,7 +193,7 @@ internal fun DocumentPreview(
 ) {
     val context = LocalContext.current
     val currentOpenExternally by rememberUpdatedState(openExternally)
-    var file by remember(source) { mutableStateOf<File?>(null) }
+    var file by remember(source) { mutableStateOf<SharedPreviewFile?>(null) }
     var pages by remember(source) { mutableStateOf<PdfPages?>(null) }
     var failed by remember(source) { mutableStateOf(false) }
     var attempt by remember(source) { mutableIntStateOf(0) }
@@ -184,7 +201,8 @@ internal fun DocumentPreview(
     val list = remember(source) { androidx.compose.foundation.lazy.LazyListState() }
     val zoom = remember(source) { DocumentZoom() }
     val horizontal = remember(source) { androidx.compose.foundation.ScrollState(0) }
-    DisposableEffect(source) { onDispose { pages?.close(); file?.delete() } }
+    // 画面の持ち分だけ外す。保存・共有が写している間は、写し終えたときに消える。
+    DisposableEffect(source) { onDispose { pages?.close(); file?.release() } }
     LaunchedEffect(source, attempt) {
         failed = false
         pages?.close(); pages = null
@@ -192,7 +210,7 @@ internal fun DocumentPreview(
         if (source is DocumentSource.Decrypting) return@LaunchedEffect
         try {
             // 取得済みのファイルがあれば（描画だけ失敗した）、同じファイルで開き直す。取得に失敗したときだけ取り直す。
-            val downloaded = file ?: when (source) {
+            val downloaded = file?.file ?: when (source) {
                 is DocumentSource.Signed -> downloadPdf(session.attachmentLinks.get(source.attachmentId),
                     DocumentPreviewFiles.directory(context.cacheDir))
                 is DocumentSource.Decrypted -> {
@@ -205,7 +223,7 @@ internal fun DocumentPreview(
                 is DocumentSource.Decrypting -> return@LaunchedEffect
             }
             // 開けない PDF（パスワード付きなど）でも共有できるよう、取得したファイルは閉じるまで残す（onDispose で消す）。
-            file = downloaded
+            if (file == null) file = SharedPreviewFile(downloaded)
             pages = openClosingOnCancel(Dispatchers.IO) { PdfPages(downloaded) }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -220,12 +238,15 @@ internal fun DocumentPreview(
     }
     val save = {
         val fetched = file
+        // 画面を閉じても写し終えるまでファイルを残すよう、押した時点で持ち主に加わる（閉じたあとなら取り直す）。
+        val held = fetched?.takeIf { source is DocumentSource.Signed && it.retain() }
         when (source) {
             // 表示のために取得したファイルがあれば、それを保存先へ写す（取り直さない）。まだ無いときだけ署名付き URL から保存する。
-            is DocumentSource.Signed -> if (fetched != null) session.run {
-                try { platform.saveToDownloads(fetched, source.name, "application/pdf") }
+            is DocumentSource.Signed -> if (held != null) session.run {
+                try { platform.saveToDownloads(held.file, source.name, "application/pdf") }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (_: Exception) { session.toast = session.t("attachments.downloadError") }
+                finally { held.release() }
             } else session.attachmentLinks.download(zoo.obj("id" to source.attachmentId, "file_name" to source.name))
             is DocumentSource.Decrypted -> session.run {
                 try { platform.saveToDownloads(source.bytes, source.name, "application/pdf") }
@@ -242,10 +263,11 @@ internal fun DocumentPreview(
     val downloaded = file
     val canShare = downloaded != null || source is DocumentSource.Decrypted || (failed && source is DocumentSource.Signed)
     val share: () -> Unit = {
+        val held = downloaded?.takeIf { it.retain() }
         session.run {
             try {
                 when {
-                    downloaded != null -> platform.shareFile(downloaded, source.name, "application/pdf")
+                    held != null -> try { platform.shareFile(held.file, source.name, "application/pdf") } finally { held.release() }
                     source is DocumentSource.Decrypted -> platform.shareFile(source.bytes, source.name, "application/pdf")
                     source is DocumentSource.Signed -> {
                         val fetched = downloadPdf(session.attachmentLinks.get(source.attachmentId),

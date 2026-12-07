@@ -450,11 +450,14 @@ internal class ConnectedScreenState(
     private val drafts = mutableStateMapOf<String, InputState>().apply { putAll(startupChannelDrafts) }
 
     /**
-     * 下書きを、まだ端末に保存しないチャンネル。セッションの復元中に書いた下書きと、送信先を確認できずに戻した本文は、
-     * 同期した一覧で通常の平文チャンネル（DM・暗号化でない）と確認できてから保存する（[purgeEncryptedDrafts]）。
-     * DM や暗号化チャンネルと分かったら、メモリにだけ持つ。
+     * 今のセッションで同期した一覧（`synchronizedRows`）から、通常の平文チャンネル（DM・暗号化でない）と確認したチャンネル。
+     * 下書きと送信待ちの本文は、ここに入ったチャンネルの分だけ端末に書く（[persistable]）。確認するまで（キャッシュの一覧だけ
+     * 見えている間や、送信先が一覧に無いとき）はメモリにだけ持ち、確認できたら書く（[confirmDraftChannels]）。
      */
-    private val unconfirmedDraftChannels = startupChannelDrafts.keys.mapTo(mutableSetOf()) { it.substringBefore(':') }
+    private val confirmedPlainChannels = mutableSetOf<String>()
+
+    /** 下書き・送信待ちの本文を端末に書いてよいか（確認済みの平文チャンネルで、DM・暗号化と分かっていない）。 */
+    private fun persistable(key: String): Boolean = key.substringBefore(':') in confirmedPlainChannels && !memoryOnlyDraft(key)
 
     /**
      * 会話とスレッドの下書き。本文だけを端末（アカウント単位の保存先）にも残し、アプリを閉じても戻せるようにする
@@ -483,12 +486,14 @@ internal class ConnectedScreenState(
         drafts[key] = value
         val channel = key.substringBefore(':')
         if (memoryOnlyDraft(key)) { if (purgedDraftChannels.add(channel)) purgeChannelDrafts(channel) }
-        else if (persist && channel !in unconfirmedDraftChannels && value.text != previous) platform.writeDraft(key, value.text)
+        else if (persist && persistable(key) && value.text != previous) platform.writeDraft(key, value.text)
     }
 
     /** 送信待ちの本文を入力欄へ戻す。端末の記録は 1 回の書き込みで移す。 */
     private fun recoverPendingSend(id: String, key: String, text: String, persisted: Boolean) {
-        if (persisted && !memoryOnlyDraft(key)) {
+        // 同じ本文をそのまま送り直すときは、元の送信 ID を使う（元の送信が後から届いていても、二重にしない）。
+        recoveredSends[key] = id to text
+        if (persisted && persistable(key)) {
             putDraft(key, InputState(text), persist = false)
             platform.movePendingSendToDraft(id, key, text)
         } else {
@@ -521,18 +526,19 @@ internal class ConnectedScreenState(
      * （空にした・送ったものは空として）を端末に書く。DM・暗号化ならメモリにだけ残す。一覧に無いものは待ち続ける。
      */
     fun confirmDraftChannels(synced: List<Row>?) {
-        if (unconfirmedDraftChannels.isEmpty() || synced == null) return
+        if (synced == null) return
         val encrypted = app.encryptedChannelIds(synced)
         synced.forEach { row ->
             val id = row.text("id")
-            if (id !in unconfirmedDraftChannels) return@forEach
-            unconfirmedDraftChannels.remove(id)
+            if (id.isBlank()) return@forEach
             if (id in encrypted || row.flag("is_dm")) {
+                // 平文と確認したあとに暗号化されたチャンネルも、以後は端末に書かない。
+                confirmedPlainChannels.remove(id)
                 memoryOnlyDraftChannels.add(id)
                 if (purgedDraftChannels.add(id)) purgeChannelDrafts(id)
                 // 確認前に送った本文も、端末には書かずにメモリにだけ残す。
                 deferredPendingSends.entries.removeAll { it.value.key.substringBefore(':') == id }
-            } else if (!memoryOnlyDraft(id)) {
+            } else if (confirmedPlainChannels.add(id) && !memoryOnlyDraft(id)) {
                 drafts.forEach { (key, value) ->
                     if (key.substringBefore(':') == id && value.text != platform.readDraft(key)) platform.writeDraft(key, value.text)
                 }
@@ -544,7 +550,7 @@ internal class ConnectedScreenState(
     }
 
     /**
-     * 下書きの保存を待っているチャンネル（[unconfirmedDraftChannels]）へ送った本文。送信待ちとしては端末に書かず、
+     * 平文と確認する前のチャンネル（[confirmedPlainChannels] に無いもの）へ送った本文。送信待ちとしては端末に書かず、
      * 送れなかったものだけ、通常の平文チャンネルと確認できてから送信待ちとして書く（アプリを閉じても戻せる）。
      */
     private class DeferredPendingSend(val key: String, val record: JsonObject) {
@@ -553,9 +559,11 @@ internal class ConnectedScreenState(
     }
     private val deferredPendingSends = mutableMapOf<String, DeferredPendingSend>()
 
+    /** 送信に失敗して入力欄に戻した本文と、その送信 ID（入力欄 → (ID, 本文)）。 */
+    private val recoveredSends = mutableMapOf<String, Pair<String, String>>()
+
     private fun persistDeferredSend(id: String, deferred: DeferredPendingSend) {
-        val channel = deferred.key.substringBefore(':')
-        if (!deferred.failed || deferred.written || channel in unconfirmedDraftChannels || memoryOnlyDraft(deferred.key)) return
+        if (!deferred.failed || deferred.written || !persistable(deferred.key)) return
         deferred.written = platform.writePendingSend(id, deferred.record)
     }
 
@@ -703,13 +711,12 @@ internal class ConnectedScreenState(
             }
             if (channel == null) {
                 // 今の一覧で送信先を確認できなかった（DM かもしれない）。戻した本文は、確認できるまで端末に書かない。
-                unconfirmedDraftChannels.add(send.channelId)
                 restoreUnsentMessage(send)
                 return
             }
-            if (channel.flag("encrypted")) app.rememberEncryptedChannel(send.channelId)
-            val job = queueSend(false, send.channelId, send.channelId, channel.flag("is_nsfw"), restoredSend = send)
-            if (job == null) restoreUnsentMessage(send) else job.join()
+            // 送信先を確かめた同期済みの一覧で、平文かどうかを先に確定する（送信待ちとして端末に書くかを決める）。
+            app.repo.channels.synchronizedRows.value?.let(::confirmDraftChannels)
+            sendRestored(send, channel)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -717,6 +724,13 @@ internal class ConnectedScreenState(
         } finally {
             startupSendOrder.complete(send.channelId)
         }
+    }
+
+    /** 同期済みの一覧で確かめた送信先へ、起動中に送った本文を送る。 */
+    internal suspend fun sendRestored(send: StartupAction.Send, channel: Row) {
+        if (channel.flag("encrypted")) app.rememberEncryptedChannel(send.channelId)
+        val job = queueSend(false, send.channelId, send.channelId, channel.flag("is_nsfw"), restoredSend = send)
+        if (job == null) restoreUnsentMessage(send) else job.join()
     }
 
     private fun restoreUnsentMessage(send: StartupAction.Send) {
@@ -1877,6 +1891,8 @@ internal class ConnectedScreenState(
                 val key = saved.text("key")
                 val text = saved.text("text")
                 if (key.isBlank() || text.isBlank() || memoryOnlyDraft(key)) { platform.removePendingSend(id); return@forEach }
+                // このセッションで送っている最中のもの（復元中に送った本文の記録など）は、送信の処理が扱う。
+                if (outgoing.any { it.entry.id == id }) return@forEach
                 val row = obj("id" to id, "user_id" to authorId, "content" to text, "created_at" to saved.text("created_at"))
                 val entry = entry(row, mapOf(authorId to obj("display_name" to app.t("members.you"))), emptyList(), allowPreview = false)
                 unconfirmedSends[id] = UnconfirmedSend(key, text, command = saved.flag("command"))
@@ -2003,7 +2019,9 @@ internal class ConnectedScreenState(
         } else null
         val linkedChannelId = linkedChannel?.text("id")
         val sensitivePreview = sensitiveChannel || linkedChannel?.flag("is_nsfw") == true
-        val id = restoredSend?.id ?: platform.uuid()
+        // 入力欄に戻した本文を変えずに送り直すときは、元の送信 ID を使う（サーバーは同じ ID の投稿を返すので、元の送信が届いていても二重にならない）。
+        val recovered = recoveredSends.remove(key)?.takeIf { !homePost && restoredSend == null && it.second == text }?.first
+        val id = restoredSend?.id ?: recovered ?: platform.uuid()
         val authorId = app.config.userId
         val author = app.repo.users.rows.value.firstOrNull { it.text("id") == authorId }
         val encrypted = !homePost && app.isEncryptedChannel(channelId)
@@ -2029,10 +2047,10 @@ internal class ConnectedScreenState(
         )
         val releaseSubmission = files?.takeIf { sent.isNotEmpty() }?.retainForSubmission()
         // 平文チャンネルの本文は、サーバーが受け付けるまで送信 ID ごとに端末へ残す（失敗のあとにアプリを閉じても戻せる）。
-        // 起動中に送った本文（restoredSend）は、前回の送信待ちの読み込みと重ならないよう、メモリにだけ持つ。
+        // 起動中に送った本文（restoredSend）も、行き先を確認できたら残す（前回の送信待ちの読み込みは、送信中の ID を飛ばす）。
         // 平文と確認できていないチャンネル（復元中の下書きの保存を待っているもの）は、確認できるまで端末に書かない。
-        val plainText = restoredSend == null && !homePost && text.isNotBlank() && !memoryOnlyDraft(key)
-        val persisted = plainText && key.substringBefore(':') !in unconfirmedDraftChannels
+        val plainText = !homePost && text.isNotBlank() && !memoryOnlyDraft(key)
+        val persisted = plainText && persistable(key)
         val pendingRecord = obj("key" to key, "text" to text, "created_at" to row.text("created_at"))
         val deferred = if (plainText && !persisted) DeferredPendingSend(key, pendingRecord).also { deferredPendingSends[id] = it } else null
         fun forgetDeferred() { if (deferredPendingSends.remove(id)?.written == true) platform.removePendingSend(id) }
@@ -2047,7 +2065,8 @@ internal class ConnectedScreenState(
             postSelection = null
             overlay = null
         } else if (restoredSend != null) {
-            // 起動中に送った本文は、もう入力欄に無い（下書きは触らない）。
+            // 起動中に送った本文は、もう入力欄に無い（下書きは触らない）。行き先を確認できていれば、送信待ちとして端末に残す。
+            if (persisted) platform.writePendingSend(id, pendingRecord)
         } else if (persisted) {
             // 下書きを消すのと送信待ちの本文を残すのは 1 回で書く（途中で終了しても本文を失わず、両方にも残らない）。
             putDraft(key, InputState(lastSend = id), persist = false)

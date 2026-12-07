@@ -5,6 +5,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlin.test.*
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -374,7 +375,7 @@ class RestoredSendReconnectTest {
             addHandler { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
         })
         val sends = listOf(StartupAction.Send("cached-dm", "復元中の本文", id = "s1"), StartupAction.Send("cached-room", "部屋の本文", id = "s2"))
-        withState(engine, startupSends = sends) { platform, state ->
+        withState(engine, startupSends = sends, confirmed = null) { platform, state ->
             sends.forEach { state.replaySend(it) }
             assertEquals("復元中の本文", state.draftText("cached-dm"))
             assertEquals("", platform.readDraft("cached-dm"))
@@ -399,7 +400,7 @@ class RestoredSendReconnectTest {
             addHandler { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
         })
         val drafts = mapOf("room" to InputState("復元中に書いた本文"), "cleared" to InputState())
-        withState(engine, startupDrafts = drafts) { platform, state ->
+        withState(engine, startupDrafts = drafts, confirmed = null) { platform, state ->
             platform.writeDraft("cleared", "前回の下書き")
             assertEquals("復元中に書いた本文", state.draftText("room"))
             assertEquals("", platform.readDraft("room"))
@@ -423,7 +424,7 @@ class RestoredSendReconnectTest {
             dispatcher = StandardTestDispatcher(testScheduler)
             addHandler { respond("[]", headers = headersOf(HttpHeaders.ContentType, "application/json")) }
         })
-        withState(engine, startupDrafts = mapOf("room" to InputState("復元中の本文"))) { platform, state ->
+        withState(engine, startupDrafts = mapOf("room" to InputState("復元中の本文")), confirmed = null) { platform, state ->
             val rows = listOf(obj("id" to "room"))
             // キャッシュの一覧を表示した時点では、まだ同期していない。
             state.purgeEncryptedDrafts(rows, synced = null)
@@ -449,7 +450,7 @@ class RestoredSendReconnectTest {
                 else respond("[]", headers = json)
             }
         })
-        withState(engine, startupDrafts = mapOf("room" to InputState("復元中の本文"))) { platform, state ->
+        withState(engine, startupDrafts = mapOf("room" to InputState("復元中の本文")), confirmed = null) { platform, state ->
             val failed = sendAll(state, "確認前に送った本文").getValue("確認前に送った本文")
             assertEquals(EntryDelivery.Failed, failed.delivery)
             assertTrue(platform.readPendingSends().isEmpty())
@@ -461,11 +462,114 @@ class RestoredSendReconnectTest {
             assertTrue(platform.readPendingSends().isEmpty())
             assertEquals("確認前に送った本文", platform.readDraft("room"))
         }
-        withState(engine, startupDrafts = mapOf("room" to InputState("復元中の本文"))) { platform, state ->
+        withState(engine, startupDrafts = mapOf("room" to InputState("復元中の本文")), confirmed = null) { platform, state ->
             sendAll(state, "暗号化と分かる本文")
             state.confirmDraftChannels(listOf(obj("id" to "room", "is_dm" to true)))
             assertTrue(platform.readPendingSends().isEmpty())
             assertEquals("", platform.readDraft("room"))
+        }
+    }
+
+    /**
+     * 復元中に何も書かなかったチャンネルでも、同期した一覧で通常の平文チャンネルと確認するまでは、接続後に書いた下書きと
+     * 送れなかった本文を端末に書かない（キャッシュから開いた会話が、別の端末で暗号化されていることがある）。
+     */
+    @Test fun textTypedAfterConnectIsNotPersistedUntilTheChannelIsConfirmed() = runTest {
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath == "/api/messages") respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                else respond("[]", headers = json)
+            }
+        })
+        withState(engine, confirmed = null) { platform, state ->
+            state.dispatch(AndroidUiAction.TextChanged("接続後に書いた本文"), conversation, room, emptyList(), null, null) {}
+            assertEquals("", platform.readDraft("room"))
+            sendAll(state, "接続後に送った本文")
+            assertEquals("", platform.readDraft("room"))
+            assertTrue(platform.readPendingSends().isEmpty())
+            // 暗号化と分かったら、メモリにだけ残す。
+            state.confirmDraftChannels(listOf(obj("id" to "room", "encrypted" to true)))
+            assertTrue(platform.readPendingSends().isEmpty())
+            assertEquals("", platform.readDraft("room"))
+        }
+        withState(engine, confirmed = null) { platform, state ->
+            val failed = sendAll(state, "接続後に送った本文").getValue("接続後に送った本文")
+            state.dispatch(AndroidUiAction.TextChanged("続きの本文"), conversation, room, emptyList(), null, null) {}
+            assertTrue(platform.readPendingSends().isEmpty())
+            assertEquals("", platform.readDraft("room"))
+            // 通常の平文チャンネルと確認できたら、下書きと送信待ちを書く。
+            state.confirmDraftChannels(listOf(obj("id" to "room")))
+            assertEquals("続きの本文", platform.readDraft("room"))
+            assertEquals("接続後に送った本文", platform.readPendingSends().getValue(failed.id).text("text"))
+        }
+    }
+
+    /**
+     * 復元中に送った本文も、同期した一覧で送信先を確認できたら送信待ちとして端末に残す（応答を待つ間に終了しても戻せる）。
+     * 前回の送信待ちを読み込むときは、送信中の ID を飛ばし、同じ送信を二重に表示しない。
+     */
+    @Test fun aRestoredSendIsPersistedOnceItsDestinationIsConfirmed() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath == "/api/messages") { gate.await(); respond("{}", HttpStatusCode.ServiceUnavailable, json) }
+                else respond("[]", headers = json)
+            }
+        })
+        val send = StartupAction.Send("room", "復元中に送った本文", id = "s1")
+        withState(engine, startupSends = listOf(send)) { platform, state ->
+            val job = backgroundScope.launch { state.sendRestored(send, room) }
+            runCurrent()
+            assertEquals("復元中に送った本文", platform.readPendingSends().getValue("s1").text("text"))
+
+            state.restorePendingSends(setOf("room"), membershipSynced = true)
+            runCurrent()
+            assertEquals(listOf("s1"), state.withOutgoing("room", emptyList()).map { it.id })
+
+            gate.complete(Unit)
+            job.join()
+            val failed = state.withOutgoing("room", emptyList()).single()
+            assertEquals(EntryDelivery.Failed, failed.delivery)
+            assertEquals(setOf("s1"), platform.readPendingSends().keys)
+            checkNotNull(failed.recoverDraft).invoke()
+            assertTrue(platform.readPendingSends().isEmpty())
+            assertEquals("復元中に送った本文", platform.readDraft("room"))
+        }
+    }
+
+    /**
+     * 「下書きに戻す」で戻した本文を変えずに送り直すときは、元の送信 ID を使う（元の送信が後から届いていても、
+     * サーバーは同じ ID の投稿を返すので二重にならない）。書き換えたら新しい ID で送る。
+     */
+    @Test fun aRecoveredDraftIsResentWithItsOriginalId() = runTest {
+        val sent = mutableListOf<String>()
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath == "/api/messages") {
+                    val body = kotlinx.serialization.json.Json.parseToJsonElement((request.body as io.ktor.http.content.TextContent).text)
+                    sent += (body as kotlinx.serialization.json.JsonObject).text("id")
+                    respond("{}", HttpStatusCode.ServiceUnavailable, json)
+                } else respond("[]", headers = json)
+            }
+        })
+        withState(engine) { _, state ->
+            val failed = sendAll(state, "戻す本文").getValue("戻す本文")
+            checkNotNull(failed.recoverDraft).invoke()
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            runCurrent()
+            assertEquals(listOf(failed.id, failed.id), sent)
+
+            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            send(state, "書き換えた本文")
+            runCurrent()
+            assertEquals(3, sent.size)
+            assertNotEquals(failed.id, sent.last())
         }
     }
 
@@ -489,6 +593,8 @@ class RestoredSendReconnectTest {
         joinedNow: () -> Set<String>? = { null },
         startupDrafts: Map<String, InputState> = emptyMap(),
         startupSends: List<StartupAction.Send> = emptyList(),
+        // 同期した一覧で通常の平文チャンネルと確認したもの（null なら、まだ確認していない）。
+        confirmed: List<kotlinx.serialization.json.JsonObject>? = listOf(obj("id" to "room"), obj("id" to "private")),
         block: suspend (AndroidPlatform, ConnectedScreenState) -> Unit,
     ) {
         val scope = backgroundScope
@@ -504,6 +610,7 @@ class RestoredSendReconnectTest {
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller,
             startupChannelDrafts = startupDrafts, startupSends = startupSends, currentJoinedChannels = joinedNow)
+        confirmed?.let(state::confirmDraftChannels)
         try { block(platform, state) }
         finally {
             state.close()

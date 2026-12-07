@@ -229,6 +229,21 @@ data class PageState(
 )
 
 /** `created_at` の降順に、同じ時刻でも順序が決まるよう `id` を足した並び。 */
+/**
+ * 再接続のあと、今の接続の応答で追いついたか。追いついた応答（200 の up-to-date・204）は `lastSyncedAt` を進めるので、
+ * 再接続を始めたときの値（[syncedBefore]）から進み、追いついた位置（offset）までの行を受け入れていれば確定する。
+ * 再接続の前に受け取った応答の行が、遅れて受け入れられても、`lastSyncedAt` は進まないので確定しない。
+ */
+internal fun reconnectAnswered(status: StreamStatus, syncedBefore: Long?, acceptedOffset: String?): Boolean =
+    status.lastSyncedAt != null && status.lastSyncedAt != syncedBefore &&
+        !status.paused && status.error == null && status.isUpToDate && status.offset == acceptedOffset
+
+/** 呼ぶたびに前より大きい値を返す時計（同じミリ秒に呼んでも 1 ずつ進める）。 */
+internal fun strictlyIncreasing(clock: () -> Long): () -> Long {
+    val last = MutableStateFlow(Long.MIN_VALUE)
+    return { val now = clock(); last.updateAndGet { maxOf(it + 1, now) } }
+}
+
 internal fun compareNewestFirst(a: Row, b: Row): Int {
     val byTime = b.text("created_at").compareTo(a.text("created_at"))
     return if (byTime != 0) byTime else b.text("id").compareTo(a.text("id"))
@@ -345,15 +360,13 @@ class SyncedTable(
     val connectionRows: StateFlow<List<Row>?> = connectionSnapshot.asStateFlow()
     /**
      * 再接続（`refresh(reconnect = true)`）で、まだ今の接続の応答を受け取っていない間の印。再接続を始めたときの
-     * `lastSyncedAt`（204 で進む）と行を受け入れた回数を持つ。`forceDisconnectAndRefresh()` は、受け取らなかった応答
-     * （期限切れの handle の stale-retry など）でも戻るので、戻ったことではなく、この接続の応答で追いつき、その行を受け入れたことで確定する。
+     * `lastSyncedAt` を持つ。`forceDisconnectAndRefresh()` は、受け取らなかった応答（期限切れの handle の stale-retry など）
+     * でも戻るので、戻ったことではなく、この接続の応答で追いつき、その位置までの行を受け入れたことで確定する（[reconnectAnswered]）。
      */
-    private class ReconnectSync(val syncedBefore: Long?, val acceptedBefore: Long)
+    private class ReconnectSync(val syncedBefore: Long?)
     private val reconnectSync = MutableStateFlow<ReconnectSync?>(null)
     /** 最後に受け入れた行の位置（Shape の offset）。追いついた位置と同じなら、その位置までの行は受け入れ済み。 */
     private val acceptedOffset = MutableStateFlow<String?>(null)
-    /** 行を受け入れた回数（on-demand でない表）。再接続のあとに増えたら、その接続の応答を受け入れている。 */
-    private val acceptedSnapshots = MutableStateFlow(0L)
     private val initialPageFailure = MutableStateFlow(false)
     val initialPageFailed: StateFlow<Boolean> = initialPageFailure.asStateFlow()
     val persistenceError = MutableStateFlow(false)
@@ -740,7 +753,8 @@ class SyncedTable(
                     request =
                         if (onDemand) ShapeRequest(log = LogMode.ChangesOnly) else ShapeRequest(),
                     scope = this,
-                    options = streamOptions,
+                    // 応答ごとに lastSyncedAt が変わるようにする（同じミリ秒の応答でも、再接続の前後を区別できる）。
+                    options = streamOptions.copy(clock = strictlyIncreasing(streamOptions.clock)),
                 )
             stream = source
             val materialized = Shape(source)
@@ -786,7 +800,6 @@ class SyncedTable(
                     connectionSnapshot.update { synced -> if (synced != null) successfulSnapshot.value else null }
                     // 応答の状態は行を渡す前に更新されるので、ここで読む位置は、いま受け入れた行の位置。
                     acceptedOffset.value = source.status.value.offset
-                    acceptedSnapshots.update { it + 1 }
                     snapshots.trySend(CachedFeed(rows.toList()))
                 }
             }
@@ -859,13 +872,8 @@ class SyncedTable(
             }
             // 再接続の確定。今の接続の応答を受け取り（204 を含む）、追いついた位置までの行を受け入れてから、今の接続の行として出す。
             if (!onDemand) launch {
-                combine(source.status, reconnectSync, acceptedOffset, acceptedSnapshots) { status, pending, offset, accepted ->
-                    pending?.takeIf {
-                        // 行を受け入れた（200）か、変更なし（204）で lastSyncedAt が進んだ。どちらも、追いついた位置まで受け入れ済み。
-                        val answered = accepted != it.acceptedBefore ||
-                            (status.lastSyncedAt != null && status.lastSyncedAt != it.syncedBefore)
-                        answered && !status.paused && status.error == null && status.isUpToDate && status.offset == offset
-                    }
+                combine(source.status, reconnectSync, acceptedOffset) { status, pending, offset ->
+                    pending?.takeIf { reconnectAnswered(status, it.syncedBefore, offset) }
                 }.collect { pending ->
                     if (pending != null && reconnectSync.compareAndSet(pending, null)) markConnectionSynced()
                 }
@@ -1074,7 +1082,7 @@ class SyncedTable(
             if (source == null || source.isPaused() || (!reconnect && loading.value)) return@launch
             try {
                 // 確定は startSync の監視が行う（この接続の応答を受け入れてから。下の戻りだけでは決めない）。
-                if (reconnect) reconnectSync.value = ReconnectSync(source.status.value.lastSyncedAt, acceptedSnapshots.value)
+                if (reconnect) reconnectSync.value = ReconnectSync(source.status.value.lastSyncedAt)
                 source.forceDisconnectAndRefresh()
             } catch (e: CancellationException) {
                 throw e

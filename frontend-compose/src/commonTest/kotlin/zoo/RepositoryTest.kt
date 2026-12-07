@@ -429,6 +429,28 @@ class RepositoryTest {
     }
 
     /**
+     * 再接続の前に受け取った応答の行が、再接続を始めたあとに遅れて受け入れられても、今の接続の応答とみなさない。
+     * 今の接続で追いついた応答（`lastSyncedAt` が進む）を受け取り、その位置までの行を受け入れてから確定する。
+     */
+    @Test
+    fun aDelayedDeliveryFromBeforeTheReconnectDoesNotConfirmIt() {
+        val old = electric4k.StreamStatus(started = true, connected = true, isUpToDate = true, offset = "5_0", lastSyncedAt = 100)
+        // 前の応答の行を遅れて受け入れた（位置は前の応答のまま）。
+        assertFalse(reconnectAnswered(old, syncedBefore = 100, acceptedOffset = "5_0"))
+        // 今の接続の応答で追いついたが、その位置の行をまだ受け入れていない。
+        val fresh = old.copy(offset = "7_0", lastSyncedAt = 101)
+        assertFalse(reconnectAnswered(fresh, syncedBefore = 100, acceptedOffset = "5_0"))
+        assertTrue(reconnectAnswered(fresh, syncedBefore = 100, acceptedOffset = "7_0"))
+        // 変更なし（204）で追いついた。
+        assertTrue(reconnectAnswered(old.copy(lastSyncedAt = 101), syncedBefore = 100, acceptedOffset = "5_0"))
+        assertFalse(reconnectAnswered(fresh.copy(isUpToDate = false), syncedBefore = 100, acceptedOffset = "7_0"))
+        assertFalse(reconnectAnswered(fresh.copy(paused = true), syncedBefore = 100, acceptedOffset = "7_0"))
+        // 同じミリ秒に届いた応答でも、lastSyncedAt は前の値から進む。
+        val clock = strictlyIncreasing { 100 }
+        assertEquals(listOf(100L, 101L, 102L), List(3) { clock() })
+    }
+
+    /**
      * 再接続の最初の応答が、期限切れの handle を返すキャッシュの応答（stale-retry。受け取られない）でも、切断前の行を
      * 今の接続の行として出さない。`forceDisconnectAndRefresh()` が戻っただけでは確定せず、今の接続の応答を受け入れてから出す。
      */
