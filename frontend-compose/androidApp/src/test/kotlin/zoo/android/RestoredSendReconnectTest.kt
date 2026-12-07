@@ -700,6 +700,38 @@ class RestoredSendReconnectTest {
         }
     }
 
+    /**
+     * 確認済みの平文チャンネルで送り直すときは、端末の元の ID を、下書きを送信待ちへ移す書き込みと一緒に消す
+     * （送信を始めた途中で終了しても、本文と元の ID のどちらかを失う時点がない）。
+     */
+    @Test fun aResendMovesTheSavedIdIntoThePendingSendInOneWrite() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val engine = MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                if (request.url.encodedPath == "/api/messages") { gate.await(); respond("{}", HttpStatusCode.ServiceUnavailable, json) }
+                else respond("[]", headers = json)
+            }
+        })
+        withState(engine) { platform, state ->
+            platform.saveRecovered("戻す本文", "original")
+            assertEquals("戻す本文", state.draftText("room"))
+            state.dispatch(AndroidUiAction.UseInputTool(InputTool.Send), conversation, room, emptyList(), null, null) {}
+            runCurrent()
+            // 応答を待っている間: 本文は元の ID の送信待ちにあり、下書きと元の ID の記録は消えている。
+            assertEquals("戻す本文", platform.readPendingSends().getValue("original").text("text"))
+            assertEquals("", platform.readDraft("room"))
+            assertNull(platform.readRecoveredSend("room"))
+            gate.complete(Unit)
+            runCurrent()
+            // 送れなかったら、元の ID ごと下書きに戻せる。
+            checkNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft).invoke()
+            assertEquals("戻す本文", platform.readDraft("room"))
+            assertEquals("original", platform.readRecoveredSend("room")?.text("id"))
+        }
+    }
+
     /** 戻した下書きを全部消したら、元の ID も使わない（後で同じ文面を別件として送ったときに、古い投稿として扱わない）。 */
     @Test fun clearingARecoveredDraftForgetsItsOriginalId() = runTest {
         val sent = mutableListOf<String>()
