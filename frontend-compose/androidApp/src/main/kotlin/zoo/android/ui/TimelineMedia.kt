@@ -146,6 +146,26 @@ internal fun timelineMediaKind(mimeType: String): TimelineMediaKind? = when (mim
     else -> null
 }
 
+/** 定型文の `{{name}}` に入れる目印。利用者の名前に現れない私用領域の文字にする。 */
+internal const val repostNameMark = "\uE000"
+
+/**
+ * リノートした人の表示。[template] は `{{name}}` に [repostNameMark] を入れて訳した定型文で、目印の位置に [actor] を
+ * 太字で入れる。名前を訳文から探さないので、名前が定型文の語（英語の by など）と同じでも、入れた名前だけを太字にする。
+ */
+internal fun repostAttributionLabel(template: String, actor: String): androidx.compose.ui.text.AnnotatedString =
+    androidx.compose.ui.text.buildAnnotatedString {
+        val text = template.ifBlank { repostNameMark }
+        val at = text.indexOf(repostNameMark)
+        if (at < 0) append(text) else {
+            append(text.substring(0, at))
+            pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
+            append(actor)
+            pop()
+            append(text.substring(at + repostNameMark.length).replace(repostNameMark, actor))
+        }
+    }
+
 @Composable
 internal fun RepostAttribution(actor: String, avatar: String?, colors: AndroidColors) {
     Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically,
@@ -157,19 +177,9 @@ internal fun RepostAttribution(actor: String, avatar: String?, colors: AndroidCo
             if (bitmap == null) UiGlyph(UiIcon.Person, colors.renote, 14.dp)
             else Image(bitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
-        val attribution = androidLabel("home.repostedBy", "${actor}さんがリノート", "name" to actor)
-        val label = androidx.compose.ui.text.buildAnnotatedString {
-            // 名前だけを太字にする（翻訳によって名前の位置が変わる）。
-            val text = attribution.ifBlank { actor }
-            val at = text.indexOf(actor).takeIf { actor.isNotEmpty() } ?: -1
-            if (at < 0) append(text) else {
-                append(text.substring(0, at))
-                pushStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold))
-                append(actor)
-                pop()
-                append(text.substring(at + actor.length))
-            }
-        }
+        // 名前の代わりに目印を入れて訳し、目印の位置で定型文を分ける（翻訳によって名前の位置が変わる）。
+        val template = androidLabel("home.repostedBy", "${repostNameMark}さんがリノート", "name" to repostNameMark)
+        val label = repostAttributionLabel(template, actor)
         Text(label, color = colors.renote, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

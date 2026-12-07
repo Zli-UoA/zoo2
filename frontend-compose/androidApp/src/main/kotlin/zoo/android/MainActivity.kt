@@ -540,7 +540,7 @@ class MainActivity : ComponentActivity() {
                 key(incoming) {
                     // ログインの復元中は Session がないので、表示言語の辞書を直接渡す。
                     CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> this@MainActivity.appText(key, *args) }) {
-                        IncomingShareSheet(incoming, cachedDestinations, dark,
+                        IncomingShareSheet(language, incoming, cachedDestinations, dark,
                             busy = pendingDestination?.share === incoming,
                             error = null,
                             cancel = {

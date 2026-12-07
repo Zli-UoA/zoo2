@@ -187,7 +187,7 @@ internal fun ConnectedScreens(
             }
         }
         SessionTranslation(session) {
-            IncomingShareSheet(incoming, destinations, env.dark, busy, error, finishShare, state = shareList) { destination ->
+            IncomingShareSheet(env.locale, incoming, destinations, env.dark, busy, error, finishShare, state = shareList) { destination ->
                 if (!busy) {
                     busy = true
                     // Cache hydration clears loading before the first server snapshots arrive.

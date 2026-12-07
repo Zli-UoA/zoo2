@@ -1972,7 +1972,7 @@ class AndroidSamplesTest {
         ui.setContent {
             AndroidScreens(AndroidScreen.Home(listOf(TimelineItem("entry", "みずき", "週末の展示に向けて準備しています。", "12:05"))),
                 dark, true, {}) { _, _ -> }
-            ShareDestinationSheet("週末の展示会場はこちらです。", 1, listOf(
+            ShareDestinationSheet("ja", "週末の展示会場はこちらです。", 1, listOf(
                 ChannelSection("参加中", listOf(ChannelItem("dev", "開発"), ChannelItem("gallery", "展示準備"))),
                 ChannelSection("ダイレクトメッセージ", listOf(ChannelItem("dm", "はる", direct = true)))),
                 AndroidColors(dark), false, null, {}, preview = {
@@ -1997,7 +1997,7 @@ class AndroidSamplesTest {
             }
             if (!canceled) {
                 ShareDestinationSheet(
-                    "展示会場はこちらです。", 0,
+                    "ja", "展示会場はこちらです。", 0,
                     listOf(ChannelSection("参加中", listOf(ChannelItem("gallery", "展示準備")))),
                     AndroidColors(false), busy = choice != null, error = null, cancel = { canceled = true },
                     allowCancelWhileBusy = true,
@@ -2023,7 +2023,7 @@ class AndroidSamplesTest {
         ui.setContent {
             val state = remember { ShareDestinationListState() }
             key(connected) {
-                ShareDestinationSheet("展示会場はこちらです。", 0, sections, AndroidColors(false),
+                ShareDestinationSheet("ja", "展示会場はこちらです。", 0, sections, AndroidColors(false),
                     false, null, {}, state = state, select = {})
             }
         }
@@ -2040,7 +2040,7 @@ class AndroidSamplesTest {
         var canceled by mutableStateOf(false)
         ui.setContent {
             if (!canceled) {
-                ShareDestinationSheet("展示会場はこちらです。", 0, emptyList(), AndroidColors(false),
+                ShareDestinationSheet("ja", "展示会場はこちらです。", 0, emptyList(), AndroidColors(false),
                     false, null, { canceled = true }, allowSelection = false, select = { error("No account") })
             }
         }
@@ -2060,7 +2060,7 @@ class AndroidSamplesTest {
         )
         var selected: String? = null
         ui.setContent {
-            ShareDestinationSheet("週末の展示会場はこちらです。", 0, sections, AndroidColors(false), false, null, {},
+            ShareDestinationSheet("ja", "週末の展示会場はこちらです。", 0, sections, AndroidColors(false), false, null, {},
                 select = { selected = it })
         }
         capture("share-many-destinations", bottomDialog = true)

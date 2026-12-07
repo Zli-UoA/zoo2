@@ -116,13 +116,13 @@ internal fun shareChannelAvailable(channel: Row, members: List<Row>, userId: Str
 
 @Composable
 internal fun IncomingShareSheet(
-    incoming: IncomingShare, destinations: List<ChannelSection>, dark: Boolean, busy: Boolean,
+    language: String?, incoming: IncomingShare, destinations: List<ChannelSection>, dark: Boolean, busy: Boolean,
     error: String?, cancel: () -> Unit, allowCancelWhileBusy: Boolean = false,
     state: ShareDestinationListState, allowSelection: Boolean = true, select: (String?) -> Unit,
 ) {
     val colors = AndroidColors(dark)
     val resolver = LocalContext.current.contentResolver
-    ShareDestinationSheet(incoming.text, incoming.images.size, destinations, colors, busy, error, cancel, preview = {
+    ShareDestinationSheet(language, incoming.text, incoming.images.size, destinations, colors, busy, error, cancel, preview = {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             itemsIndexed(incoming.images, key = { _, uri -> uri.toString() }) { index, uri ->
                 val thumbnail by produceState<ImageBitmap?>(null, uri) {

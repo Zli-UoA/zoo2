@@ -9,6 +9,9 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import java.io.File
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
@@ -122,7 +125,7 @@ class EnglishLocaleSamplesTest {
         val channels = (1..6).map { ChannelItem("c$it", "channel-$it") } + ChannelItem("dm", "mizuki", isUserName = true, direct = true)
         ui.setContent {
             CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
-                ShareDestinationSheet("Release notes draft", 2, listOf(ChannelSection("Joined", channels)), AndroidColors(false),
+                ShareDestinationSheet("en", "Release notes draft", 2, listOf(ChannelSection("Joined", channels)), AndroidColors(false),
                     busy = false, error = null, cancel = {}) {}
             }
         }
@@ -189,7 +192,7 @@ class EnglishLocaleSamplesTest {
     @Test fun oneImageIsSingular() {
         ui.setContent {
             CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
-                ShareDestinationSheet("Release notes draft", 1, listOf(ChannelSection("Joined", listOf(ChannelItem("dev", "dev")))),
+                ShareDestinationSheet("en", "Release notes draft", 1, listOf(ChannelSection("Joined", listOf(ChannelItem("dev", "dev")))),
                     AndroidColors(false), busy = false, error = null, cancel = {}) {}
             }
         }
@@ -333,6 +336,57 @@ class EnglishLocaleSamplesTest {
         assertLabelsFitWithOneSize(layouts)
         layouts.forEach { (label, layout) -> assertEquals(label, 1, layout.lineCount) }
         capture("en-navigation-normal")
+    }
+
+    /**
+     * 共有先のシートは AndroidShell の外で描くので、シート自身が表示言語の文字スタイルを渡す。端末が日本語で
+     * アプリが繁体字中国語なら、見出しの localeList を繁体字中国語にする（共通する漢字を日本語の字形で描かない）。
+     */
+    @Test
+    @Config(qualifiers = "ja-rJP-w360dp-h760dp-xhdpi")
+    fun shareSheetKeepsTheTraditionalChineseLocale() {
+        val chinese = dictionary("zh-Hant")
+        val channels = (1..6).map { ChannelItem("c$it", "channel-$it") } + ChannelItem("dm", "mizuki", isUserName = true, direct = true)
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args, chinese) }) {
+                ShareDestinationSheet("zh-Hant", "Release notes draft", 2, listOf(ChannelSection("已加入", channels)),
+                    AndroidColors(false), busy = false, error = null, cancel = {}) {}
+            }
+        }
+        val title = lookup("android.share.title", emptyArray(), chinese)
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        ui.onNodeWithText(title, useUnmergedTree = true)
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        assertEquals(androidx.compose.ui.text.intl.LocaleList("zh-Hant"), layouts.single().layoutInput.style.localeList)
+        capture("zh-hant-share-destinations", dialog = true)
+    }
+
+    /** 太字の範囲（開始と終了）。 */
+    private fun boldRanges(label: androidx.compose.ui.text.AnnotatedString) = label.spanStyles
+        .filter { it.item.fontWeight == androidx.compose.ui.text.font.FontWeight.Bold }.map { it.start to it.end }
+
+    /** 名前が定型文の語と同じ（英語で by）でも、末尾に入れた名前だけを太字にする。 */
+    @Test fun repostAttributionBoldsOnlyTheInsertedName() {
+        val template = lookup("home.repostedBy", arrayOf("name" to repostNameMark))
+        val label = repostAttributionLabel(template, "by")
+        assertEquals("Reposted by by", label.text)
+        assertEquals(listOf(12 to 14), boldRanges(label))
+        // 日本語の普通の名前は、先頭の名前を太字にする。
+        val japanese = repostAttributionLabel(lookup("home.repostedBy", arrayOf("name" to repostNameMark), dictionary("ja")), "haru")
+        assertEquals("haruさんがリノート", japanese.text)
+        assertEquals(listOf(0 to 4), boldRanges(japanese))
+
+        ui.setContent {
+            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> lookup(key, args) }) {
+                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(androidx.compose.ui.graphics.Color.White).padding(16.dp)) {
+                    RepostAttribution("by", null, AndroidColors(false))
+                }
+            }
+        }
+        val shown = ui.onNodeWithText("Reposted by by", useUnmergedTree = true).fetchSemanticsNode()
+            .config[androidx.compose.ui.semantics.SemanticsProperties.Text].single()
+        assertEquals(listOf(12 to 14), boldRanges(shown))
+        capture("en-repost-name-by")
     }
 
     /** 画面の文字と読み上げのラベルに日本語（かな・漢字）が残っていないこと。 */

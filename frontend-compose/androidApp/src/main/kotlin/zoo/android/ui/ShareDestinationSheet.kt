@@ -28,9 +28,14 @@ internal class ShareDestinationListState(val list: LazyListState = LazyListState
     var scope by mutableStateOf(ShareScope.All)
 }
 
+/**
+ * 他のアプリから共有したときの共有先のシート。[AndroidShell] の外で描くので、表示言語 [language] の文字スタイルを
+ * ここで渡す（共通する漢字の字形を表示言語に合わせる。null なら端末の言語）。
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ShareDestinationSheet(
+    language: String?,
     text: String, imageCount: Int, sections: List<ChannelSection>, colors: AndroidColors, busy: Boolean, error: String?,
     cancel: () -> Unit, preview: @Composable () -> Unit = {}, allowCancelWhileBusy: Boolean = false,
     state: ShareDestinationListState = remember { ShareDestinationListState() }, allowSelection: Boolean = true,
@@ -52,7 +57,7 @@ internal fun ShareDestinationSheet(
     }
     val list = state.list
     val canCancel = !busy || allowCancelWhileBusy
-    ActionSheet(colors, { if (canCancel) cancel() }, skipPartial = true) {
+    ActionSheet(colors, { if (canCancel) cancel() }, skipPartial = true) { ProvideAppTextStyle(language) {
         LazyColumn(Modifier.fillMaxWidth().then(if (searchable) Modifier.fillMaxHeight() else Modifier)
             .imePadding().testTag("share-targets"), state = list, contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
@@ -105,7 +110,7 @@ internal fun ShareDestinationSheet(
             if (term.isNotEmpty() && matches.isEmpty() && !showHome)
                 item { Text(androidLabel("android.share.noMatches", "共有先が見つかりません"), Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = colors.secondary) }
         }
-    }
+    } }
 }
 
 @Composable
