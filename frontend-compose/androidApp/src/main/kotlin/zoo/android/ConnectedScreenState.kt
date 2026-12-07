@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -484,8 +486,10 @@ internal class ConnectedScreenState(
     private fun purgeChannelDrafts(channels: Set<String>) {
         if (channels.isEmpty()) return
         platform.readChannelDrafts(channels).forEach { (key, text) -> loadedDrafts.putIfAbsent(key, text) }
-        // 平文を端末から消したら、書き終えたかを確かめる（書けなければ、次の同期で確かめ直す）。
-        if (platform.clearChannelDrafts(channels)) flushInputLater()
+        // 初めて DM・暗号化と分かったチャンネルは、メモリ上で消したものがなくても、書き終えたかを確かめる（前に apply で消した
+        // 下書きが端末へ書けていなければ、平文が残っている）。書けなければ、書き終えるまで確かめ直す。
+        platform.clearChannelDrafts(channels)
+        flushInputLater()
         heldPendingSends.entries.removeAll { it.value.substringBefore(':') in channels }
     }
 
@@ -610,9 +614,25 @@ internal class ConnectedScreenState(
         if (pendingWrites.isNotEmpty()) flushInputLater()
     }
 
-    /** 要求を伴わない書き込みを、端末へ書き終えたか確かめる（IO のスレッドで待つ。書けなければ次の同期で確かめ直す）。 */
+    /** 要求を伴わない書き込みを、端末へ書き終えたか確かめる（IO のスレッドで待つ。書けなければ確かめ直す）。 */
     private fun flushInputLater() {
         app.scope.launch { platform.flushInput() }
+    }
+
+    /**
+     * 端末へ書けなかった入力の書き込みを、書き終えるまで間隔を空けて確かめ直す（5 秒から倍にして 60 秒まで）。同じ一覧の
+     * 再同期は通知されないので、一覧の変化を待たない。書けたら止め、画面を閉じたら止める。
+     */
+    private val flushRetry: Job = app.scope.launch {
+        platform.inputUnflushedState.collectLatest { unflushed ->
+            if (!unflushed) return@collectLatest
+            var wait = 5_000L
+            while (true) {
+                delay(wait)
+                if (platform.flushInput()) break
+                wait = (wait * 2).coerceAtMost(60_000L)
+            }
+        }
     }
 
     /**
@@ -2626,6 +2646,7 @@ internal class ConnectedScreenState(
     }
 
     fun close() {
+        flushRetry.cancel()
         home.close()
         profileTimeline?.close()
         postFiles.close()

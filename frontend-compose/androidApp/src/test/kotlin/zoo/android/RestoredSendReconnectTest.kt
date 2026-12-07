@@ -1347,7 +1347,9 @@ class RestoredSendReconnectTest {
             }
             state.sendInput()
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
-            assertEquals(2, flushes)
+            runCurrent()
+            // 送信 ID の記録、下書きの削除、DM と分かったチャンネルの消去の確認の 3 回。
+            assertEquals(3, flushes)
             assertTrue(commands.isEmpty())
             assertEquals("", platform.readDraft("room"))
             assertNull(platform.readRecoveredSend("room"))
@@ -1376,21 +1378,79 @@ class RestoredSendReconnectTest {
             state.sendInput()
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
             runCurrent()
-            assertEquals(2, flushes)
+            // 3 回目は、DM と分かったチャンネルの消去の確認（まだ書けない）。
+            assertEquals(3, flushes)
             assertTrue(commands.isEmpty())
             assertTrue(platform.inputUnflushed)
             // 次の同期で確かめ直す（まだ書けない）。
             state.confirmDraftChannels(listOf(dm))
             runCurrent()
-            assertEquals(3, flushes)
+            assertEquals(4, flushes)
             assertTrue(platform.inputUnflushed)
             // 暗号化の確認からの同期でも確かめ直し、書けたら止める。
             durable = true
             state.purgeEncryptedDrafts(listOf(dm), listOf(dm))
             runCurrent()
-            assertEquals(4, flushes)
+            assertEquals(5, flushes)
             assertFalse(platform.inputUnflushed)
             state.confirmDraftChannels(listOf(dm))
+            runCurrent()
+            assertEquals(5, flushes)
+        }
+    }
+
+    /**
+     * 初めて DM・暗号化と分かったチャンネルは、メモリ上に消すものがなくても、端末へ書き終えたかを確かめる（前に apply で消した
+     * 下書きが端末へ書けていなければ、平文が残っている）。
+     */
+    @Test fun aNewlyPurgedChannelIsFlushedEvenWithNothingInMemory() = runTest {
+        val dm = obj("id" to "room", "is_dm" to true)
+        withState(heldEngine(mutableListOf(), mutableListOf())) { platform, state ->
+            runCurrent()
+            var flushes = 0
+            platform.flushInputHook = { flushes++; true }
+            assertEquals("", platform.readDraft("room"))
+            state.purgeEncryptedDrafts(listOf(dm), listOf(dm))
+            runCurrent()
+            assertEquals(1, flushes)
+            // 消去済みのチャンネルは、次からは確かめない。
+            state.purgeEncryptedDrafts(listOf(dm), listOf(dm))
+            runCurrent()
+            assertEquals(1, flushes)
+        }
+    }
+
+    /**
+     * 端末へ書けなかった書き込みは、一覧が変わらなくても（同じ一覧の再同期は通知されない）、間隔を空けて書き終えるまで
+     * 確かめ直す（5 秒から倍にして 60 秒まで）。書けたら止める。
+     */
+    @Test fun anUnflushedWriteIsRetriedWithBackoffWithoutASync() = runTest {
+        val dm = obj("id" to "room", "is_dm" to true)
+        withState(heldEngine(mutableListOf(), mutableListOf())) { platform, state ->
+            runCurrent()
+            platform.writeDraft("room", "平文の下書き")
+            var flushes = 0
+            var durable = false
+            platform.flushInputHook = { flushes++; durable }
+            state.purgeEncryptedDrafts(listOf(dm), listOf(dm))
+            runCurrent()
+            assertEquals(1, flushes)
+            assertTrue(platform.inputUnflushed)
+            advanceTimeBy(4_999)
+            runCurrent()
+            assertEquals(1, flushes)
+            advanceTimeBy(2)
+            runCurrent()
+            assertEquals(2, flushes)
+            advanceTimeBy(10_001)
+            runCurrent()
+            assertEquals(3, flushes)
+            durable = true
+            advanceTimeBy(20_001)
+            runCurrent()
+            assertEquals(4, flushes)
+            assertFalse(platform.inputUnflushed)
+            advanceTimeBy(300_000)
             runCurrent()
             assertEquals(4, flushes)
         }
@@ -1429,6 +1489,8 @@ class RestoredSendReconnectTest {
         val engine = heldEngine(sent, mutableListOf())
         val dm = obj("id" to "room", "name" to "room", "is_dm" to true)
         withState(engine, confirmed = listOf(dm)) { platform, state ->
+            // DM と分かったときの確認（消去の書き込み）を済ませておく。
+            runCurrent()
             var flushes = 0
             platform.flushInputHook = { flushes++; false }
             send(state, "DM の本文")
@@ -1445,7 +1507,8 @@ class RestoredSendReconnectTest {
             state.replaySend(send)
             awaitUntil { sent.size == 2 }
             assertEquals("startup", sent[1])
-            assertEquals(0, flushes)
+            // 確かめたのは、DM と分かったチャンネルの消去だけ（送信は待たない）。
+            assertEquals(1, flushes)
         }
     }
 

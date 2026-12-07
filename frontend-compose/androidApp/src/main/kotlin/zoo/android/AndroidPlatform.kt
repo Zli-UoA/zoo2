@@ -295,14 +295,16 @@ internal class AndroidPlatform(
      * それまでの入力の書き込みを端末へ書き終えたか（IO のスレッドで待つ）。書けなければ、それに頼る要求を始めない。
      * 結果は [inputUnflushed] にも残す（書けなかった削除・確認の書き込みを、次の同期で確かめ直す）。
      */
-    suspend fun flushInput(): Boolean = withContext(inputWriteContext) { flushInputHook() }.also { inputUnflushed = !it }
+    suspend fun flushInput(): Boolean = withContext(inputWriteContext) { flushInputHook() }.also { unflushed.value = !it }
+
+    private val unflushed = kotlinx.coroutines.flow.MutableStateFlow(false)
 
     /**
      * 最後の [flushInput] で、端末へ書けなかった（メモリ上の値が端末より新しい）。下書きの削除・暗号化と分かったチャンネルの
-     * 消去・確認の書き込みなど、要求を伴わない書き込みも、書き終えるまで次の同期で確かめ直す。
+     * 消去・確認の書き込みなど、要求を伴わない書き込みも、書き終えるまで確かめ直す（画面の状態が間隔を空けて確かめ直す）。
      */
-    @Volatile var inputUnflushed = false
-        private set
+    val inputUnflushed: Boolean get() = unflushed.value
+    val inputUnflushedState: kotlinx.coroutines.flow.StateFlow<Boolean> = unflushed
 
     /** [writePendingSend] のあと、端末へ書き終えるまで待つ。書けたかを返す。 */
     suspend fun writePendingSendDurably(id: String, value: JsonObject): Boolean {
