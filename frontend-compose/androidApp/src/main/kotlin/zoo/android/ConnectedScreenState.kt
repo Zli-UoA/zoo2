@@ -49,6 +49,10 @@ internal class ConnectedScreenState(
     startupInstanceColors: Map<String, Int> = emptyMap(),
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
     startupSends: List<StartupAction.Send> = emptyList(),
+    /** 起動画面で扱った、入力欄に戻した送信（null は使わない印）。 */
+    startupRecoveredSends: Map<String, RecoveredSend?> = emptyMap(),
+    /** 今の接続で同期したチャンネル一覧。起動中に送った本文の送信先を確かめる。 */
+    private val syncedChannelRows: kotlinx.coroutines.flow.StateFlow<List<Row>?> = app.repo.channels.synchronizedRows,
     /** 今の接続で同期し終えた、自分が参加しているチャンネル（無効になっていれば null）。送信待ちの照合の応答を受けた時点で読む。 */
     private val currentJoinedChannels: () -> Set<String>? = {
         syncedJoinedChannels(app.repo.members.connectionRows.value, app.config.userId)
@@ -488,8 +492,9 @@ internal class ConnectedScreenState(
     private fun putDraft(key: String, value: InputState, persist: Boolean = true) {
         val previous = draft(key).text
         drafts[key] = value
-        // 下書きを空にしたら、戻した送信も使わない（後で同じ文面を別件として送ったときに、古い ID を使わない）。
-        if (value.text.isEmpty()) recoveredSends[key] = null
+        // 本文を変えたら（全部消したときも）、戻した送信の元の ID は使わない（後で同じ文面を別件として送ったときに、古い ID を
+        // 使わない）。戻したときは、本文を入れたあとに元の ID を付け直す（[recoverPendingSend]）。
+        if (value.text != previous) recoveredSends[key] = null
         val channel = key.substringBefore(':')
         if (memoryOnlyDraft(key)) { if (purgedDraftChannels.add(channel)) purgeChannelDrafts(setOf(channel)) }
         else if (persist && persistable(key) && value.text != previous) platform.writeDraft(key, value.text)
@@ -498,16 +503,19 @@ internal class ConnectedScreenState(
     /** 送信待ちの本文を入力欄へ戻す。端末の記録は 1 回の書き込みで移す。 */
     private fun recoverPendingSend(id: String, key: String, text: String, persisted: Boolean, recovered: RecoveredSend) {
         // 同じ内容をそのまま送り直すときは、元の送信 ID を使う（元の送信が後から届いていても、二重にしない）。
-        recoveredSends[key] = recovered
+        // 本文を入れた（本文の変更で印が外れた）あとに付ける。添付だけの送信（本文が空）でも同じ。
         if (persisted && persistable(key)) {
             putDraft(key, InputState(text), persist = false)
+            recoveredSends[key] = recovered
             platform.movePendingSendToDraft(id, key, text, recovered.json())
         } else if (persisted && !memoryOnlyDraft(key)) {
             // まだ平文と確認していない。本文はメモリに戻し、端末の送信待ちは確認できるまで残す。
             putDraft(key, InputState(text))
+            recoveredSends[key] = recovered
             heldPendingSends[id] = key
         } else {
             putDraft(key, InputState(text))
+            recoveredSends[key] = recovered
             if (persisted) platform.removePendingSend(id)
             if (persistable(key)) platform.writeRecoveredSend(key, recovered.json())
         }
@@ -596,7 +604,7 @@ internal class ConnectedScreenState(
 
     /** 送信に失敗して入力欄に戻した送信（入力欄 → 送信）。平文と確認したチャンネルでは、下書きと一緒に端末にも置く。 */
     // 値が null のものは、戻した送信を使った・下書きを消した印（端末の記録がまだ残っていても読まない）。
-    private val recoveredSends = mutableMapOf<String, RecoveredSend?>()
+    private val recoveredSends = mutableMapOf<String, RecoveredSend?>().apply { putAll(startupRecoveredSends) }
 
     /** 入力欄に戻した送信を取り出す（メモリに無ければ端末から読む）。取り出したあとは使えない印を付ける。 */
     private fun takeRecoveredSend(key: String): RecoveredSend? {
@@ -754,7 +762,7 @@ internal class ConnectedScreenState(
         try {
             // A cached channel can have changed its encryption setting since it was last opened.
             val channel = withTimeoutOrNull(10_000) {
-                val channels = app.repo.channels.synchronizedRows.filterNotNull().first()
+                val channels = syncedChannelRows.filterNotNull().first()
                 snapshotFlow { platform.env.online }.first { it }
                 channels.firstOrNull { it.text("id") == send.channelId && !it.present("archive_at") && !it.present("deleted_at") }
             }
@@ -764,7 +772,7 @@ internal class ConnectedScreenState(
                 return
             }
             // 送信先を確かめた同期済みの一覧で、平文かどうかを先に確定する（送信待ちとして端末に書くかを決める）。
-            app.repo.channels.synchronizedRows.value?.let(::confirmDraftChannels)
+            syncedChannelRows.value?.let(::confirmDraftChannels)
             sendRestored(send, channel)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -2076,8 +2084,15 @@ internal class ConnectedScreenState(
         // どちらかを変えたら新しい ID で送る。暗号文は送るたびに変わるので、暗号化チャンネルでは使わない。
         // 起動中に送った本文（restoredSend）も、前回戻した送信と同じ内容なら元の ID を引き継ぐ。
         // 使った記録はメモリでは消した印（null）にし、端末の記録は、平文と確認して下書きを消す（送信待ちへ移す）書き込みで一緒に消す。
-        val recovered = if (homePost) null else takeRecoveredSend(key)?.takeIf { !encrypted && it.matches(text, attachmentIds, sensitiveIds) }?.id
-        val id = recovered ?: restoredSend?.id ?: platform.uuid()
+        // 起動中に送った本文は、起動画面が送信を受け付けた時点で元の ID を持たせている（[StartupAction.Send.reusesId]）。
+        val recovered = if (homePost) null else takeRecoveredSend(key)
+            ?.takeIf { restoredSend == null && !encrypted && it.matches(text, attachmentIds, sensitiveIds) }?.id
+        val id = when {
+            restoredSend == null -> recovered ?: platform.uuid()
+            // 暗号文は送るたびに変わるので、暗号化と分かったチャンネルでは元の ID を使わない。
+            restoredSend.reusesId && encrypted -> platform.uuid()
+            else -> restoredSend.id
+        }
         val authorId = app.config.userId
         val author = app.repo.users.rows.value.firstOrNull { it.text("id") == authorId }
         val row = obj(

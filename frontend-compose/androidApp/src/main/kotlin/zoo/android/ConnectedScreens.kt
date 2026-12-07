@@ -56,6 +56,7 @@ internal fun ConnectedScreens(
     cachedLinkPreviews: Map<String, PreviewData?> = emptyMap(),
     startupActions: SnapshotStateList<StartupAction>? = null,
     startupChannelDrafts: Map<String, InputState> = emptyMap(),
+    startupRecoveredSends: Map<String, RecoveredSend?> = emptyMap(),
     startupBubbleDraft: String = "",
     shareStartupBubbleDraft: Boolean = false,
     startupSearchInput: String? = null,
@@ -87,7 +88,8 @@ internal fun ConnectedScreens(
     }
     val state = remember(session) {
         ConnectedScreenState(session, platform, phone, savedHomeDisplay?.home, savedHomeDisplay?.instanceColors.orEmpty(),
-            startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>())
+            startupChannelDrafts, startupActions.orEmpty().filterIsInstance<StartupAction.Send>(),
+            startupRecoveredSends = startupRecoveredSends)
     }
     val homeTimeline = state.home.timeline
     val homeAccountKey = accountCacheDirectory(activityContext, session.config.apiBaseUrl, session.config.userId).name
