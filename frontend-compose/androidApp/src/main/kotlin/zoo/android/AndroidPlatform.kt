@@ -335,12 +335,20 @@ internal class AndroidPlatform(
         return cleared to flushInput()
     }
 
-    /** [clearDraftDurably] で消した記録を、メモリ上の値に戻す（端末へは、あとの書き込みと一緒に書く）。 */
-    fun putCleared(cleared: ClearedDraft) {
+    /**
+     * [clearDraftDurably] で消した記録を、メモリ上の値に戻す（端末へは、あとの書き込みと一緒に書く）。消したあとに新しく
+     * 書かれた値（あとの下書き・送信待ち）は上書きしない。送信待ちは [pendingSends] に含むものだけを戻す（消したあとに
+     * 確認の書き込みが移した・消したものは戻さない）。
+     */
+    fun putCleared(cleared: ClearedDraft, pendingSends: Set<String> = cleared.pendingSends.keys) {
+        val draftKey = "draft:${cleared.key}"
+        val recoveredKey = RecoveredSendPrefix + cleared.key
         editInput().apply {
-            cleared.draft?.let { putString("draft:${cleared.key}", it) }
-            cleared.recovered?.let { putString(RecoveredSendPrefix + cleared.key, it) }
-            cleared.pendingSends.forEach { (id, value) -> putString(PendingSendPrefix + id, value) }
+            cleared.draft?.takeUnless { accountInput.contains(draftKey) }?.let { putString(draftKey, it) }
+            cleared.recovered?.takeUnless { accountInput.contains(recoveredKey) }?.let { putString(recoveredKey, it) }
+            cleared.pendingSends.forEach { (id, value) ->
+                if (id in pendingSends && !accountInput.contains(PendingSendPrefix + id)) putString(PendingSendPrefix + id, value)
+            }
         }.apply()
     }
 

@@ -676,6 +676,7 @@ class Session(
         /**
          * コマンドの API が 4xx（404 で通常の投稿へ切り替える場合を除く）を返したときに呼ぶ。サーバーはアプリへの配信を
          * 1 つのトランザクションの最後に積むので、4xx はコマンドを実行する前に断ったもの（同名コマンドの競合の 409 など）。
+         * [onCommandRequest] を待つ間にチャンネルが暗号化と分かり、要求を始めなかったときも呼ぶ（コマンドは実行されていない）。
          */
         onCommandRejected: (suspend () -> Unit)? = null,
         /** スラッシュコマンドが見つからず（404）、同じ本文を `messageId` の通常の投稿として送り直す直前に呼ぶ。 */
@@ -723,12 +724,23 @@ class Session(
                     else "/api/apps/${commandAppId.encodeURLParameter()}/invoke",
                     "POST",
                     body,
-                    beforeSend = onCommandRequest,
+                    beforeSend = {
+                        onCommandRequest?.invoke()
+                        // 待つ間（端末への書き込みなど）に暗号化と分かったチャンネルへは、平文のコマンドを送らない。
+                        // 最後に待ったあと、要求を始める直前に確かめる。要求を始めなかったので、実行されていないと知らせる。
+                        if (isEncryptedChannel(channel)) {
+                            onCommandRejected?.invoke()
+                            throw ChannelEncryptedBeforeRequest()
+                        }
+                    },
                 )
                 invalidateSurfaces()
                 return true
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: ChannelEncryptedBeforeRequest) {
+                toast = t("apps.actionError")
+                return false
             } catch (e: Exception) {
                 if (commandAppId != null || (e as? ApiException)?.status != 404) {
                     if ((e as? ApiException)?.status in 400..499) onCommandRejected?.invoke()
@@ -736,6 +748,11 @@ class Session(
                     return false
                 }
                 onCommandFallback?.invoke()
+                // 待つ間に暗号化と分かったチャンネルへは、平文の通常の投稿として送らない（送り直すと暗号化して送る）。
+                if (isEncryptedChannel(channel)) {
+                    toast = t("common.writeError")
+                    return false
+                }
             }
         }
         val id = messageId
@@ -774,6 +791,9 @@ class Session(
             false
         }
     }
+
+    /** コマンドの要求を始める直前に、チャンネルが暗号化と分かった（平文の要求を送らない）。 */
+    private class ChannelEncryptedBeforeRequest : Exception()
 
     /** 暗号化チャンネルか。Channels の Shape の行の `encrypted` で決める。 */
     /**

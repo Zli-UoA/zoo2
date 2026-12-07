@@ -1088,6 +1088,8 @@ class RestoredSendReconnectTest {
             state.type("/deploy production")
             state.sendInput()
             awaitUntil { commands.isNotEmpty() }
+            // 要求まで進んだ（前の段階で失敗して、消さずに終えたのではない）。
+            assertEquals(listOf("/api/apps/commands/deploy"), commands)
             assertEquals(setOf("p1"), platform.readPendingSends().keys)
         }
         afterRestart(engine) { offered, _, _ -> assertNotNull(offered.single().recoverDraft) }
@@ -1526,6 +1528,189 @@ class RestoredSendReconnectTest {
             awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
             assertEquals(1, commands.size)
             assertEquals(3, flushes)
+            assertTrue(sent.isEmpty())
+            assertNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft)
+        }
+    }
+
+    /**
+     * 確認前に戻した送信待ちは、確認したときに入力欄の復元元でなくなっていれば（入力欄を空にして書き直した）、今の下書きへ
+     * 移さずに送信待ちのまま残す（書き直した下書きと前回の本文の、どちらも再起動後に戻せる）。
+     */
+    @Test fun aHeldPendingSendNoLongerInTheInputStaysPendingAtConfirmation() = runTest {
+        val engine = heldEngine(mutableListOf(), mutableListOf())
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            holdP1(platform, state, "前回の本文")
+            state.type("")
+            state.type("新しい下書き")
+            state.confirmDraftChannels(listOf(obj("id" to "room")))
+            assertEquals("前回の本文", platform.readPendingSends().getValue("p1").text("text"))
+            assertEquals("新しい下書き", platform.readDraft("room"))
+        }
+        afterRestart(engine) { offered, draft, _ ->
+            assertNotNull(offered.single().recoverDraft)
+            assertEquals("新しい下書き", draft)
+        }
+    }
+
+    /** 確認前に戻した送信待ちを編集して送り、応答を待つ間に確認したら、その送信の送信待ちに置き換える（届いたら何も残らない）。 */
+    @Test fun aHeldPendingSendTakenOverByASendInFlightIsReplacedAtConfirmation() = runTest {
+        val sent = mutableListOf<String>()
+        val gate = kotlinx.coroutines.CompletableDeferred<HttpStatusCode>()
+        val engine = heldEngine(sent, mutableListOf(), messages = { gate.await() })
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            holdP1(platform, state, "前回の本文")
+            state.type("前回の本文です")
+            state.sendInput()
+            awaitUntil { sent.isNotEmpty() }
+            state.confirmDraftChannels(listOf(obj("id" to "room")))
+            // 確認の書き込みで、前回の送信待ちを、送っている本文の送信待ちに置き換えた。
+            assertEquals(setOf(sent.single()), platform.readPendingSends().keys)
+            gate.complete(HttpStatusCode.OK)
+            awaitUntil { state.lastDelivery() != EntryDelivery.Sending }
+            assertTrue(platform.readPendingSends().isEmpty())
+        }
+        afterRestart(engine) { offered, draft, _ ->
+            assertTrue(offered.isEmpty())
+            assertEquals("", draft)
+        }
+    }
+
+    /**
+     * 起動中に送った本文が 2 つあり、1 つ目だけが入力欄へ戻った（2 つ目はまだ送っていない）。入力欄を書き直して送った別の投稿が
+     * 届いても、2 つ目が残っている間は、端末の下書きを消さない。
+     */
+    @Test fun aNewSendDoesNotTakeTheDiskDraftWhileAnotherStartupSendIsPending() = runTest {
+        val sent = mutableListOf<String>()
+        val engine = heldEngine(sent, mutableListOf())
+        val first = StartupAction.Send("room", "起動中の本文 A", id = "startup-a", reusesId = false)
+        val second = StartupAction.Send("room", "起動中の本文 B", id = "startup-b", reusesId = false)
+        val notSynced = kotlinx.coroutines.flow.MutableStateFlow<List<kotlinx.serialization.json.JsonObject>?>(null)
+        withState(engine, joinedNow = { setOf("room") }, startupSends = listOf(first, second),
+            startupDrafts = mapOf("room" to InputState()), confirmed = null, syncedChannels = notSynced) { platform, state ->
+            platform.writeDraft("room", "起動中の本文 A")
+            // 1 つ目は送信先を確かめられずに入力欄へ戻る。2 つ目はまだ送っていない。
+            state.replaySend(first)
+            assertEquals("起動中の本文 A", state.draftText("room"))
+            state.type("")
+            state.type("別の投稿")
+            state.sendInput()
+            runCurrent()
+            // 別の投稿は、2 つ目の起動中の本文の順番を待つ。2 つ目も入力欄へ戻ってから届く。
+            state.replaySend(second)
+            awaitUntil { sent.isNotEmpty() && state.withOutgoing("room", emptyList()).none { it.delivery == EntryDelivery.Sending } }
+            assertEquals(1, sent.size)
+            assertEquals("起動中の本文 A", platform.readDraft("room"))
+        }
+    }
+
+    /** 送信の順番を待つ間に DM と分かったチャンネルの送信は、端末の記録（消去済み）に頼らないので、書き込みの失敗で止めない。 */
+    @Test fun aSendThatBecomesADmWhileQueuedIsNotBlockedByAFailedWrite() = runTest {
+        val sent = mutableListOf<String>()
+        val gate = kotlinx.coroutines.CompletableDeferred<HttpStatusCode>()
+        val engine = heldEngine(sent, mutableListOf(), messages = { if (sent.size == 1) gate.await() else HttpStatusCode.OK })
+        withState(engine) { platform, state ->
+            send(state, "1 つ目")
+            awaitUntil { sent.isNotEmpty() }
+            // 2 つ目は送信待ちとして端末に書き、1 つ目の応答を待つ。
+            send(state, "2 つ目")
+            runCurrent()
+            assertEquals(1, sent.size)
+            var flushes = 0
+            platform.flushInputHook = { flushes++; false }
+            state.confirmDraftChannels(listOf(obj("id" to "room", "is_dm" to true)))
+            gate.complete(HttpStatusCode.OK)
+            awaitUntil { sent.size == 2 && state.lastDelivery() != EntryDelivery.Sending }
+            assertEquals(2, sent.size)
+            assertTrue(state.withOutgoing("room", emptyList()).none { it.delivery == EntryDelivery.Failed })
+        }
+    }
+
+    /**
+     * コマンドの前の下書きの削除を書けず、待つ間に平文と確認して新しい下書きを書いた。消した前の下書きで、新しい下書きを
+     * 上書きしない。送れなかったコマンドは、確認の書き込みが送信待ちとして書いたので、再起動後も戻せる。
+     */
+    @Test fun aFailedClearDoesNotOverwriteADraftSavedByAConfirmation() = runTest {
+        val commands = mutableListOf<String>()
+        withState(heldEngine(mutableListOf(), commands), joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "/deploy production")
+            var flushes = 0
+            platform.flushInputHook = {
+                // 2 回目は下書きの削除。待つ間に新しい下書きを入力し、平文と確認した。
+                if (++flushes == 2) {
+                    state.type("新しい下書き")
+                    state.confirmDraftChannels(listOf(obj("id" to "room")))
+                    false
+                } else true
+            }
+            state.sendInput()
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            assertTrue(commands.isEmpty())
+            assertEquals("新しい下書き", platform.readDraft("room"))
+            val pending = platform.readPendingSends().values.single()
+            assertEquals("/deploy production", pending.text("text"))
+            assertNull(pending["command"])
+        }
+    }
+
+    /** コマンドの前の削除を書けず、待つ間の確認が復元元の送信待ちを置き換えたら、消した送信待ちを書き戻さない（二重に残さない）。 */
+    @Test fun aFailedClearDoesNotRestoreAHeldPendingSendTakenOverByAConfirmation() = runTest {
+        val commands = mutableListOf<String>()
+        withState(heldEngine(mutableListOf(), commands), joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            holdP1(platform, state, "/deploy production")
+            state.type("/deploy production ")
+            var flushes = 0
+            platform.flushInputHook = {
+                // 1 回目は復元元の送信待ちの削除。待つ間に平文と確認した。
+                if (++flushes == 1) {
+                    state.confirmDraftChannels(listOf(obj("id" to "room")))
+                    false
+                } else true
+            }
+            state.sendInput()
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            assertTrue(commands.isEmpty())
+            val pending = platform.readPendingSends()
+            assertFalse("p1" in pending)
+            assertEquals("/deploy production ", pending.values.single().text("text"))
+        }
+    }
+
+    /** コマンドの前の書き込みを待つ間に暗号化と分かったチャンネルへは、平文のコマンドを送らない。本文は戻せる。 */
+    @Test fun aCommandIsNotSentOnceTheChannelTurnsOutEncryptedBeforeTheRequest() = runTest {
+        val commands = mutableListOf<String>()
+        withState(heldEngine(mutableListOf(), commands), joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "/deploy production")
+            var flushes = 0
+            platform.flushInputHook = {
+                // 2 回目は下書きの削除（書けた）。待つ間に暗号化と分かった。
+                if (++flushes == 2) state.confirmDraftChannels(listOf(obj("id" to "room", "encrypted" to true)))
+                true
+            }
+            state.sendInput()
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            assertTrue(commands.isEmpty())
+            assertNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft)
+            assertTrue(platform.readPendingSends().isEmpty())
+        }
+    }
+
+    /** コマンドが無く通常の投稿へ切り替える前の書き戻しを待つ間に暗号化と分かったら、平文の投稿を送らない。 */
+    @Test fun aFallbackPostIsNotSentOnceTheChannelTurnsOutEncrypted() = runTest {
+        val sent = mutableListOf<String>()
+        val commands = mutableListOf<String>()
+        val engine = heldEngine(sent, commands, command = { HttpStatusCode.NotFound })
+        withState(engine, joinedNow = { setOf("room") }, confirmed = null) { platform, state ->
+            platform.writeDraft("room", "/deploy production")
+            var flushes = 0
+            platform.flushInputHook = {
+                // 3 回目は書き戻し（書けた）。待つ間に暗号化と分かった。
+                if (++flushes == 3) state.confirmDraftChannels(listOf(obj("id" to "room", "encrypted" to true)))
+                true
+            }
+            state.sendInput()
+            awaitUntil { state.lastDelivery() == EntryDelivery.Failed }
+            assertEquals(1, commands.size)
             assertTrue(sent.isEmpty())
             assertNotNull(state.withOutgoing("room", emptyList()).single().recoverDraft)
         }
