@@ -160,6 +160,25 @@ struct MessageComponentsTests {
         #expect(ChartAxis.labelIndices(count: 7, width: 320, minimumLabelWidth: 48).count == 6)
     }
 
+    @Test("間引いた横軸の端のラベルは、対応する棒の中心に目盛りを置く")
+    func axisLabelPlacement() {
+        // 幅 320 の 24 本: 0 時の棒の中心は 10.5、1 時は 23.5。
+        #expect(abs(ChartAxis.pointX(index: 0, count: 24, width: 320) - 10.5) < 0.001)
+        #expect(abs(ChartAxis.pointX(index: 1, count: 24, width: 320) - 23.5) < 0.001)
+        let indices = ChartAxis.labelIndices(count: 24, width: 320, minimumLabelWidth: 48)
+        let places = ChartAxis.placements(indices: indices, count: 24, width: 320, labelWidth: 320 / Double(indices.count))
+        for place in places {
+            // 目盛りは常に対応する棒の中心。ラベルは枠の内側に収まる。
+            #expect(place.point == ChartAxis.pointX(index: place.index, count: 24, width: 320))
+            #expect(place.center - 320 / Double(indices.count) / 2 >= -0.001 && place.center + 320 / Double(indices.count) / 2 <= 320.001)
+        }
+        // 先頭は内側へ寄る（中心 ≠ 棒の中心）ので、目盛りで示す。末尾も同じ。
+        #expect(places.first!.center > places.first!.point && places.last!.center < places.last!.point)
+        // 中ほどのラベルは棒の中心にそのまま置く。
+        let wide = ChartAxis.placements(indices: [12], count: 24, width: 320, labelWidth: 40)
+        #expect(wide[0].center == wide[0].point)
+    }
+
     @Test("Plan・TaskCard の sources は件数を切り詰めない")
     func taskSourcesAreNotTruncated() throws {
         let sources: [JSONValue] = (0..<30).map { .object(["url": .string("https://example.test/\($0)"), "text": .string("s\($0)")]) }
