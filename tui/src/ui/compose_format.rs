@@ -223,9 +223,14 @@ fn wrap_lines(
     pairs: &[Pair],
 ) -> FormatResult {
     let (mut start, mut end) = (start, end);
+    // 行を囲んでいる組。`**A** **B**` のように、中ですでに閉じている記号を含むものは、行全体を囲む
+    // 組とはみなさない。
     let enclosing = |line: &str| -> Option<Pair> {
         pairs.iter().copied().find(|(open, close)| {
-            len(line) >= len(open) + len(close) && line.starts_with(open) && line.ends_with(close)
+            len(line) >= len(open) + len(close)
+                && line.starts_with(open)
+                && line.ends_with(close)
+                && !line[open.len()..line.len() - close.len()].contains(open)
         })
     };
     // 選択が記号の途中から始まる・記号の手前で終わるときは、広げた行が記号で完結する場合に限り、
@@ -292,12 +297,31 @@ fn wrap_lines(
             }
             // すでに囲まれている行は、そのまま残す（二重に付けない）。
             Some(_) => line.to_string(),
-            None => format!("{}{line}{}", apply.0, apply.1),
+            // 行の中ですでに囲まれた部分は、行全体の組にまとめる（`**A** と` → `**A と**`）。
+            None => format!("{}{}{}", apply.0, strip_pairs(line, apply), apply.1),
         })
         .collect::<Vec<_>>()
         .join("\n");
     let next_len = len(&next);
     result(splice(value, start, end, &next), start, start + next_len)
+}
+
+/// `line` の中の、`apply` の組で閉じている部分の記号を取り除く。閉じていない記号は残す。
+fn strip_pairs(line: &str, (open, close): Pair) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(start) = rest.find(open) {
+        let after = &rest[start + open.len()..];
+        if let Some(end) = after.find(close) {
+            out.push_str(&rest[..start]);
+            out.push_str(&after[..end]);
+            rest = &after[end + close.len()..];
+        } else {
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -> FormatResult {
@@ -659,9 +683,9 @@ mod tests {
     #[test]
     fn closed_markers_inside_the_selection_are_not_paired_with_outside_ones() {
         // 選択の先頭の `A` は閉じていて、選択直後の `B` の開き記号とは組にならない。
+        // 選択外の `**B**` は壊さず、選択内の `**A**` は行全体の太字にまとめる。
         let v = value("**A** と\n次は **B**", 0, 11, Format::Bold);
-        assert!(v.ends_with("**B**") && v.starts_with("**"), "{v}");
-        assert_ne!(v, "A** と\n次は B**");
+        assert_eq!(v, "**A と**\n**次は ****B**");
     }
 
     #[test]

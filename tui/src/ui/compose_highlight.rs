@@ -29,8 +29,10 @@ pub fn classify(lines: &[String]) -> Vec<Vec<Cls>> {
     // `</plain>` がある最後の行。これより後ろの行の `<plain>` は、行をまたいで閉じない。
     let last_plain_close = lines.iter().rposition(|line| line.contains("</plain>"));
     let mut row = 0;
+    // 行の途中（閉じた `</plain>` の直後）から再開するときの、開始の桁。
+    let mut resume = 0;
     while row < lines.len() {
-        if lines[row].starts_with("```") {
+        if resume == 0 && lines[row].starts_with("```") {
             // 閉じるフェンス（行末の空白を除いて ``` だけの行）があるときだけ、コードブロックにする。
             if let Some(close) = (row + 1..lines.len()).find(|&r| lines[r].trim_end() == "```") {
                 for cls in &mut out[row] {
@@ -51,9 +53,9 @@ pub fn classify(lines: &[String]) -> Vec<Vec<Cls>> {
             continue;
         }
         let chars: Vec<char> = lines[row].chars().collect();
-        let mut body_start = 0;
+        let mut body_start = resume;
         let mut base = Cls::default();
-        if chars.starts_with(&['>', ' ']) {
+        if resume == 0 && chars.starts_with(&['>', ' ']) {
             // 行頭の `> ` を記号にする。
             body_start = 2;
             for cls in &mut out[row][..body_start] {
@@ -64,24 +66,18 @@ pub fn classify(lines: &[String]) -> Vec<Vec<Cls>> {
         }
         // 行をまたぐ `<plain>…</plain>`（開きは行末まで閉じず、閉じは後ろの行にある）。中の行は、
         // 引用もフェンスも記号も装飾しない。コードブロックと `<plain>` は、先に始まる方が後の方を飲み込む。
+        // 閉じた行は、閉じ記号の直後から、また開始を探す（同じ行で次の `<plain>` が始まることがある）。
         if let Some((open, close_row, close_col)) =
-            multi_line_plain(lines, row, &chars, last_plain_close)
+            multi_line_plain(lines, row, &chars, body_start, last_plain_close)
         {
             inline(&chars, body_start, open, base, &mut out[row], 0);
-            let tail: Vec<char> = lines[close_row].chars().collect();
-            inline(
-                &tail,
-                close_col,
-                tail.len(),
-                Cls::default(),
-                &mut out[close_row],
-                0,
-            );
-            row = close_row + 1;
+            row = close_row;
+            resume = close_col;
             continue;
         }
         inline(&chars, body_start, chars.len(), base, &mut out[row], 0);
         row += 1;
+        resume = 0;
     }
     out
 }
@@ -92,13 +88,14 @@ fn multi_line_plain(
     lines: &[String],
     row: usize,
     chars: &[char],
+    from: usize,
     last_close_row: Option<usize>,
 ) -> Option<(usize, usize, usize)> {
     if last_close_row.is_none_or(|last| last <= row) {
         return None;
     }
     // 行を前から見る。インラインコードの中で始まる `<plain>` は、コードが優先する。
-    let mut i = 0;
+    let mut i = from;
     while i < chars.len() {
         if chars[i] == '`'
             && let Some(close) = find(chars, i + 1, chars.len(), "`")
@@ -468,6 +465,12 @@ mod tests {
         // ラベルに `[` を含むときは、後ろの `[` から始まるリンクだけを装飾する。
         let row = classify(&["[a[b](https://x)".to_string()]).remove(0);
         assert!(!row[0].marker && row[2].marker && row[3].link);
+    }
+
+    #[test]
+    fn a_plain_that_starts_where_another_closes_swallows_the_next_rows() {
+        let rows = map("<plain>\n</plain> <plain>\n**例**\n</plain>");
+        assert_eq!(rows[2], "_____");
     }
 
     #[test]

@@ -1168,8 +1168,15 @@ fn draw_composer_text(
         let mut spans: Vec<Span<'static>> = Vec::new();
         let (clusters, line_end) = layout(&lines[row]);
         for cluster in &clusters {
-            // 左に隠れる文字と、右にはみ出す文字は出さない。
-            if cluster.x < left || cluster.x + cluster.w > left + width {
+            // 左に隠れる文字と、右にはみ出す文字は出さない。タブは、表示範囲に入る桁だけ空白にする。
+            let tab = cluster.text == "\t";
+            let visible_from = cluster.x.max(left);
+            let visible_to = (cluster.x + cluster.w).min(left + width);
+            if tab {
+                if visible_from >= visible_to {
+                    continue;
+                }
+            } else if cluster.x < left || cluster.x + cluster.w > left + width {
                 continue;
             }
             let mut style = highlight_style(classes[row][cluster.col]);
@@ -1183,8 +1190,8 @@ fn draw_composer_text(
             {
                 style = style.patch(cursor_style);
             }
-            if cluster.text == "\t" {
-                push(&" ".repeat(cluster.w), style, &mut spans);
+            if tab {
+                push(&" ".repeat(visible_to - visible_from), style, &mut spans);
             } else {
                 push(&cluster.text, style, &mut spans);
             }
