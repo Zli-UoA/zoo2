@@ -2538,6 +2538,7 @@
       "busy": "Translation is busy. Wait a moment and try again.",
       "unavailable": "Translation isn't available right now.",
       "failed": "Couldn't translate. Wait a moment and try again.",
+      "incomplete": "Couldn't finish the translation. If the text is long, shorten it and try again.",
       "draftChanged": "The draft changed while translating, so it wasn't replaced."
     }
   }
