@@ -1,7 +1,9 @@
 import { AudioCallMedia } from "../lib/call/audio-media";
 import { parseCallAudioProcessing } from "../lib/call/call-audio-processing";
+import type { PeerStatsSample } from "../lib/call/call-diagnostics";
 import { getDenoiseStatus } from "../lib/call/denoise/pipeline";
 import { acquireCallMicrophone } from "../lib/call/rtc-audio";
+import { collectPeerStats, iceServerKinds } from "./diagnostics";
 import { AndroidSfuCall } from "./sfu-call";
 
 declare global {
@@ -24,6 +26,12 @@ const remoteSfuReady = new Set<string>();
 const SFU_AUDIO_READY = "sfu_audio_ready";
 const participants = new Map<string, { session_id: string }>();
 let audioLevelTimer: ReturnType<typeof setTimeout> | undefined;
+// 通信状況（docs/android.md）。シートを開いている間だけ、2 秒ごとに統計を送る。
+let iceServers: RTCIceServer[] = [];
+let diagWatch = 0; // 0 は止まっている。開くたびに増やし、古いループを止める。
+let diagTimer: ReturnType<typeof setTimeout> | undefined;
+const diagPrevious = new Map<string, PeerStatsSample>();
+const DIAG_INTERVAL_MS = 2_000;
 const emit = (event: string, payload?: unknown) =>
   window.ZooNativePhone.postMessage(JSON.stringify({ token, event, payload }));
 // WebView には保存先がないので、音声処理の設定は Kotlin から rtc.start と audio.processing で受け取る。
@@ -66,6 +74,35 @@ function watchRemoteAudio(current: AudioCallMedia, userId?: string) {
     audioLevelTimer = setTimeout(() => void sample(), 100);
   }
   audioLevelTimer = setTimeout(() => void sample(), 100);
+}
+async function sampleDiagnostics(watch: number) {
+  const peers: [string, RTCPeerConnection][] = [
+    ...(media?.peerConnections() ?? []),
+    ...(sfu?.peerConnections() ?? []).map((pc, i): [string, RTCPeerConnection] => [`sfu-${i}`, pc]),
+  ];
+  const stats = await collectPeerStats(peers, diagPrevious);
+  if (watch !== diagWatch) return;
+  const track = media?.micTrack() ?? null;
+  emit("peer_stats", {
+    peers: stats,
+    mic_track_state: track ? (track.enabled ? track.readyState : "disabled") : null,
+    ice_server_kinds: iceServerKinds(iceServers),
+  });
+}
+let diagCounter = 0;
+function watchDiagnostics(on: boolean) {
+  if (diagTimer !== undefined) clearTimeout(diagTimer);
+  diagTimer = undefined;
+  diagPrevious.clear();
+  diagWatch = on ? ++diagCounter : 0;
+  if (!on) return;
+  const watch = diagWatch;
+  // 開いてすぐに 1 回送り、そのあと前の集計が終わってから 2 秒ごとに送る。
+  const loop = () =>
+    void sampleDiagnostics(watch).finally(() => {
+      if (watch === diagWatch) diagTimer = setTimeout(loop, DIAG_INTERVAL_MS);
+    });
+  loop();
 }
 function emitMedia(event: string, payload?: unknown) {
   emit(event, payload);
@@ -189,6 +226,8 @@ window.ZooPhone = {
         audioProcessing = parseCallAudioProcessing(value.audio_processing);
         session = value.session_id as string;
         peerUserId = typeof value.peer_user_id === "string" ? value.peer_user_id : undefined;
+        iceServers = Array.isArray(value.ice_servers) ? (value.ice_servers as RTCIceServer[]) : [];
+        diagPrevious.clear();
         const next = new AudioCallMedia(
           value.session_id as string,
           value.ice_servers as RTCIceServer[],
@@ -223,7 +262,10 @@ window.ZooPhone = {
       } else if (method === "audio.processing") {
         audioProcessing = parseCallAudioProcessing(value);
         await reacquireMicrophone();
+      } else if (method === "diag.watch") {
+        watchDiagnostics(value.on === true);
       } else if (method === "close") {
+        watchDiagnostics(false);
         if (audioLevelTimer !== undefined) clearTimeout(audioLevelTimer);
         audioLevelTimer = undefined;
         media?.close();

@@ -28,7 +28,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlin.math.roundToLong
 import kotlin.math.sqrt
+import zoo.phone.CallPeerStats
 
 @Composable
 internal fun CallAvatar(
@@ -117,8 +122,54 @@ internal fun CallPortrait(call: AndroidScreen.Call, colors: AndroidColors, size:
     } else ZooBadge(colors, modifier)
 }
 
-internal data class CallPeer(val name: String, val state: String?, val muted: Boolean = false)
-internal data class CallConnection(val serverConnected: Boolean, val peers: List<CallPeer>)
+internal data class CallPeer(
+    val name: String,
+    val state: String?,
+    val muted: Boolean = false,
+    /** 通信状況のシートを開いている間だけ入る（WebView の音声エンジンが 2 秒ごとに集計する）。 */
+    val stats: CallPeerStats? = null,
+    /** false なら測れない（SFU に移ってメッシュの接続がない）ので、品質と数値の行を出さない。 */
+    val measured: Boolean = true,
+)
+
+/** 通信状況（Web の CallStatusPanel と同じ項目）。IP・mDNS 名・TURN の URL は持たない。 */
+internal data class CallConnection(
+    val serverConnected: Boolean,
+    val peers: List<CallPeer>,
+    val callConnected: Boolean = serverConnected,
+    val micTrackState: String? = null,
+    /** 最後に heartbeat が成功してからの秒数。まだなければ null。 */
+    val heartbeatAgeSeconds: Long? = null,
+    val heartbeatFailures: Int = 0,
+    /** `stun`・`turn`・`turns`。 */
+    val iceServerKinds: List<String> = emptyList(),
+)
+
+internal enum class CallQuality(val key: String, val fallback: String, val color: Color) {
+    Good("call.qualityGood", "良好", Color(0xff10b981)),
+    Fair("call.qualityFair", "やや不安定", Color(0xfff59e0b)),
+    Poor("call.qualityPoor", "不安定", Color(0xffdc2626)),
+    Unknown("call.qualityUnknown", "計測中", Color(0x66888888)),
+}
+
+/** Web の assessQuality と同じしきい値（遅延 150 / 400 ms、ロス 3 / 10 %）。 */
+internal fun callQuality(stats: CallPeerStats?): CallQuality {
+    if (stats == null || (stats.rttMs == null && stats.lossRatio == null)) return CallQuality.Unknown
+    val rtt = stats.rttMs ?: 0.0
+    val loss = stats.lossRatio ?: 0.0
+    return when {
+        rtt > 400 || loss > .1 -> CallQuality.Poor
+        rtt > 150 || loss > .03 -> CallQuality.Fair
+        else -> CallQuality.Good
+    }
+}
+
+internal fun formatCallMs(value: Double?) = value?.let { "${it.roundToLong()} ms" } ?: "-"
+internal fun formatCallPercent(value: Double?) = value?.let {
+    val tenths = (it * 1000).roundToLong()
+    "${tenths / 10}.${tenths % 10}%"
+} ?: "-"
+internal fun formatCallKbps(value: Double?) = value?.let { "${it.roundToLong()} kbps" } ?: "-"
 internal data class CallInviteOption(val id: String, val name: String)
 internal data class CallInvites(
     val candidates: List<CallInviteOption>,
@@ -201,7 +252,7 @@ internal fun CallPage(
 
     val close = { sheet = null }
     when (sheet) {
-        CallSheet.Connection -> call.connection?.let { ConnectionSheet(it, call.muted, colors, close) }
+        CallSheet.Connection -> call.connection?.let { ConnectionSheet(it, call.muted, colors, close, dispatch) }
         CallSheet.Invites -> call.invites?.let { InviteSheet(it, colors, close, dispatch) }
         CallSheet.AudioProcessing -> call.audioProcessing?.let { AudioProcessingSheet(it, colors, close, dispatch) }
         null -> Unit
@@ -252,31 +303,101 @@ private fun CallSheetTitle(title: String, colors: AndroidColors, close: () -> Un
 }
 
 @Composable
-private fun ConnectionSheet(connection: CallConnection, muted: Boolean, colors: AndroidColors, close: () -> Unit) {
+private fun ConnectionSheet(
+    connection: CallConnection,
+    muted: Boolean,
+    colors: AndroidColors,
+    close: () -> Unit,
+    dispatch: (AndroidUiAction) -> Unit,
+) {
+    // 開いていて、画面が見えている間だけ、音声エンジンに統計を集めてもらう（Web と同じく 2 秒ごと）。
+    // ホームに戻るなどで Activity が止まったら止め、シートを開いたまま戻ったら再開する。
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> dispatch(AndroidUiAction.WatchCallDiagnostics(true))
+                Lifecycle.Event.ON_STOP -> dispatch(AndroidUiAction.WatchCallDiagnostics(false))
+                else -> Unit
+            }
+        }
+        // 追加した時点で STARTED 以上なら、ON_START がすぐに届く。
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            dispatch(AndroidUiAction.WatchCallDiagnostics(false))
+        }
+    }
     val title = androidLabel("call.statusButton", "通信状況")
     val connected = androidLabel("call.diagConnected", "接続済み")
     val connecting = androidLabel("call.connecting", "接続中…")
-    val disconnected = androidLabel("call.diagDisconnected", "切断")
-    val server = androidLabel("call.diagServerConn", "通話サーバー")
-    val self = androidLabel("call.diagMe", "自分")
-    val mic = androidLabel("call.diagMuted", "ミュート")
+    val disconnected = androidLabel("call.diagDisconnected", "未接続")
+    val yes = androidLabel("call.diagYes", "あり")
+    val no = androidLabel("call.diagNo", "なし")
     val mutedLabel = androidLabel("call.muted", "ミュート中")
-    val micState = if (muted) androidLabel("call.diagYes", "あり") else androidLabel("call.diagNo", "なし")
-    val peers = androidLabel("call.diagPeers", "参加者との通信")
+    val stateLabel = androidLabel("call.diagState", "接続状態")
     val empty = androidLabel("call.diagNoPeers", "接続中の参加者はいません")
+    val rows = listOf(
+        "route" to androidLabel("call.diagRoute", "経路"),
+        "rtt" to androidLabel("call.diagRtt", "遅延"),
+        "loss" to androidLabel("call.diagLoss", "パケットロス"),
+        "jitter" to androidLabel("call.diagJitter", "ジッタ"),
+        "inbound" to androidLabel("call.diagInbound", "受信"),
+        "outbound" to androidLabel("call.diagOutbound", "送信"),
+    )
+    val qualities = CallQuality.entries.associateWith { androidLabel(it.key, it.fallback) }
     ActionSheet(colors, close, skipPartial = true) {
-        LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
+        LazyColumn(Modifier.fillMaxWidth().testTag("call-connection-sheet"), contentPadding = PaddingValues(bottom = 16.dp)) {
             item { CallSheetTitle(title, colors, close) }
-            item { LabeledRow(server, if (connection.serverConnected) connected else connecting, colors) }
-            item { LabeledRow(self, "$mic · $micState", colors) }
-            item { LabeledRow(peers, empty.takeIf { connection.peers.isEmpty() }, colors, titleWeight = AndroidWeights.emphasis) }
+            item { DiagnosticsHeading(androidLabel("call.diagMe", "自分"), colors) }
+            item { DiagnosticsRow(stateLabel, if (connection.callConnected) connected else connecting, colors) }
+            item { DiagnosticsRow(androidLabel("call.diagMuted", "ミュート"), if (muted) yes else no, colors) }
+            item { DiagnosticsRow(androidLabel("call.diagMicTrack", "マイク"), connection.micTrackState ?: "-", colors) }
+            item { DiagnosticsHeading(androidLabel("call.diagServer", "サーバー"), colors) }
+            item {
+                DiagnosticsRow(androidLabel("call.diagServerConn", "通話サーバー"),
+                    if (connection.serverConnected) connected else disconnected, colors)
+            }
+            item {
+                DiagnosticsRow(androidLabel("call.diagHeartbeat", "最終 heartbeat"),
+                    connection.heartbeatAgeSeconds?.let { "${it}s" } ?: "-", colors)
+            }
+            item { DiagnosticsRow(androidLabel("call.diagHeartbeatFailures", "失敗回数"), connection.heartbeatFailures.toString(), colors) }
+            item {
+                DiagnosticsRow(androidLabel("call.diagIce", "ICE サーバー"),
+                    connection.iceServerKinds.joinToString(", ") { it.uppercase() }.ifEmpty { "-" }, colors)
+            }
+            item { DiagnosticsHeading(androidLabel("call.diagPeers", "参加者との通信"), colors) }
+            if (connection.peers.isEmpty()) item { DiagnosticsRow(empty, "", colors) }
             items(connection.peers) { peer ->
-                val state = when (peer.state) {
-                    "connected" -> connected
-                    "disconnected", "failed", "closed" -> disconnected
-                    else -> connecting
+                val stats = peer.stats
+                val quality = callQuality(stats)
+                Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.size(8.dp).background(if (peer.measured) quality.color else CallQuality.Unknown.color, CircleShape))
+                        Text(if (peer.muted) "${peer.name} · $mutedLabel" else peer.name, Modifier.weight(1f),
+                            color = colors.foreground, fontSize = 15.sp, fontWeight = AndroidWeights.emphasis)
+                        if (peer.measured) Text(qualities.getValue(quality), color = colors.secondary, fontSize = 13.sp)
+                    }
+                    val state = stats?.let { "${it.connectionState} / ${it.iceState}" } ?: when (peer.state) {
+                        "connected" -> connected
+                        "disconnected", "failed", "closed" -> disconnected
+                        else -> connecting
+                    }
+                    DiagnosticsRow(stateLabel, state, colors)
+                    if (peer.measured) for ((key, label) in rows) {
+                        val value = when (key) {
+                            "route" -> stats?.candidateType ?: "-"
+                            "rtt" -> formatCallMs(stats?.rttMs)
+                            "loss" -> formatCallPercent(stats?.lossRatio)
+                            "jitter" -> formatCallMs(stats?.jitterMs)
+                            "inbound" -> formatCallKbps(stats?.inboundKbps)
+                            else -> formatCallKbps(stats?.outboundKbps)
+                        }
+                        DiagnosticsRow(label, value, colors)
+                    }
                 }
-                LabeledRow(peer.name, if (peer.muted) "$state · $mutedLabel" else state, colors)
             }
         }
     }
@@ -307,6 +428,20 @@ internal fun AudioProcessingSheetContent(
         items(groups) { group ->
             SettingsGroupColumn(group, colors, { dispatch(AndroidUiAction.OpenSetting(it)) }, { id, value -> dispatch(AndroidUiAction.Toggle(id, value)) })
         }
+    }
+}
+
+@Composable
+private fun DiagnosticsHeading(title: String, colors: AndroidColors) {
+    Text(title, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+        color = colors.foreground, fontSize = 15.sp, fontWeight = AndroidWeights.emphasis)
+}
+
+@Composable
+private fun DiagnosticsRow(label: String, value: String, colors: AndroidColors) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(label, Modifier.weight(1f), color = colors.secondary, fontSize = 14.sp)
+        if (value.isNotEmpty()) Text(value, color = colors.foreground, fontSize = 14.sp, fontWeight = AndroidWeights.emphasis)
     }
 }
 

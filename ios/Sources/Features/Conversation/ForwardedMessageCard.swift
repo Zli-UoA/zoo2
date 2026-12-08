@@ -74,7 +74,18 @@ private struct ForwardSourceView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("forward-source-" + message.id)
-        if MessageLinks.hidesBody(message) {
+        if case .cards(let cards) = MessageLinks.bodySource(message) {
+            MessageCardsView(cards: cards, messageID: message.id)
+        } else if !MessageLinks.isEncryptedRow(message), let document = MessageComponents.parse(message.components) {
+            // 転送元の応答（`ResolvedForwardMessage`）にアプリの添付（`app_attachments`）はなく、Web も同じなので、`attachment://` のファイルは出さない。
+            // 本文を隠すフラグがなければ、本文の後ろに部品を出す。部品の操作は転送元では出さない（アプリの ID を渡さない）。
+            if !document.hidesContent, !message.content.isEmpty {
+                MessageContentView(message: message, workspace: workspace, renderState: renderState,
+                                   isVisible: active, showsLinkPreviews: false)
+            }
+            ComponentTreeView(document: document, message: message, workspace: workspace, isVisible: active,
+                              identifier: "forward-components-" + message.id)
+        } else if MessageLinks.hidesBody(message) {
             Text("アプリのメッセージ")
         } else if !message.content.isEmpty {
             MessageContentView(message: message, workspace: workspace, renderState: renderState,

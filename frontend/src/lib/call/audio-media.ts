@@ -291,6 +291,10 @@ export class AudioCallMedia {
     this.peers.delete(id);
     this.closePeer(peer);
   }
+  /** 通信状況（docs/android.md）のために、相手ごとの PeerConnection を返す。 */
+  peerConnections(): [string, RTCPeerConnection][] {
+    return Array.from(this.peers, ([id, { pc }]) => [id, pc]);
+  }
   /** 送信中のマイク（SFU に移るときに複製して使う。docs/calls-sfu.md）。 */
   micTrack(): MediaStreamTrack | null {
     return this.stream?.getAudioTracks()[0] ?? null;

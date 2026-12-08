@@ -232,6 +232,54 @@ final class PreviewChatClient: ChatClient {
             allMessages[0].display_data?.attachments = [MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07",
                 file_name: "確認用.csv", content_type: "text/csv")]
         }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-app-cards") {
+            // 本文が空で添付のあるカードの投稿（Webhook）と、本文を隠す app_blocks・展開のある投稿（アプリ）。
+            let longDescription = (1...14).map { "ビルドログの \($0) 行目です。" }.joined(separator: "\\n")
+            allMessages[0].content = ""
+            allMessages[0].card = #"""
+            {"cards":[{"title":"ビルド失敗","description":"\#(longDescription)","url":"https://example.test/build/1","source":"CI","context":"main","badge":"failed","color":"danger","author":"CI bot",
+              "fields":[{"title":"ブランチ","value":"main","short":true},{"title":"コミット","value":"abc1234","short":true,"code":true},{"title":"ログ","value":"全文を見る","url":"https://example.test/log"}]},
+              {"title":"http のリンク","url":"http://insecure.test/build"}]}
+            """#
+            allMessages[0].display_data?.attachments = [MessageAttachment(id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa07",
+                file_name: "確認用.csv", content_type: "text/csv")]
+            allMessages[1].content = "ブロックの本文"
+            allMessages[1].app_origin_id = "99999999-9999-4999-8999-999999999999"
+            allMessages[1].app_blocks = .array([
+                .object(["type": .string("card"), "card": .object(["title": .string("ブロックのカード"), "source": .string("Tracker"), "badge": .string("open")])]),
+                .object(["type": .string("text"), "text": .string("ブロックの説明")]),
+                .object(["type": .string("button"), "action_id": .string("go"), "label": .string("実行")]),
+            ])
+            allMessages[1].app_unfurls = .string(#"[{"app_id":"99999999-9999-4999-8999-999999999999","name":"Tracker","url":"https://example.test/issue/1","card":{"title":"展開のカード"}}]"#)
+        }
+        if ProcessInfo.processInfo.arguments.contains("--uitesting-app-components") {
+            // 本文を隠す部品（Webhook・Slack と同じく、操作先のアプリがない）と、本文と併記する部品、読めない部品。
+            allMessages[0].content = "隠れる本文"
+            allMessages[0].components = .string(#"""
+            {"flags":32768,"components":[
+              {"type":17,"accent_color":16746496,"title":"ビルド結果","subtitle":"main ブランチ","components":[
+                {"type":10,"content":"**成功** しました"},
+                {"type":9,"components":[{"type":10,"content":"成果物"}],"accessory":{"type":11,"media":{"url":"https://ui.test.invalid/wide.png"},"description":"サムネイル"}},
+                {"type":12,"items":[{"media":{"url":"https://ui.test.invalid/wide.png"},"description":"画像1"},{"media":{"url":"https://ui.test.invalid/stamp.png"},"description":"画像2","spoiler":true}]},
+                {"type":14,"divider":true,"spacing":1},
+                {"type":13,"file":{"url":"attachment://report.pdf"},"name":"report.pdf"},
+                {"type":1,"components":[
+                  {"type":2,"style":5,"label":"ドキュメント","url":"https://example.test/docs"},
+                  {"type":2,"style":1,"label":"実行","custom_id":"run"}]},
+                {"type":1009,"header":true,"page_size":2,"caption":"結果表","rows":[
+                  [{"text":"<plain>名前</plain>"},{"text":"点数"}],[{"text":"A","number":3},{"text":"3","number":3}],
+                  [{"text":"B","number":1},{"text":"1","number":1}],[{"text":"C","number":2},{"text":"2","number":2}]]},
+                {"type":1010,"level":"warning","content":"注意してください"},
+                {"type":1013,"chart_type":"bar","title":"件数","categories":["月","火"],"series":[{"name":"成功","data":[{"label":"月","value":3},{"label":"火","value":5}]}]}
+              ]}]}
+            """#)
+            allMessages[0].app_attachments = .string(#"[{"id":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbb01","name":"report.pdf"}]"#)
+            allMessages[1].content = "併記の本文"
+            allMessages[1].components = .string(#"{"flags":0,"components":[{"type":10,"content":"併記の部品"}]}"#)
+            allMessages[1].app_unfurls = .string(#"[{"app_id":"99999999-9999-4999-8999-999999999999","name":"Tracker","url":"https://example.test/issue/1","components":{"flags":32768,"components":[{"type":10,"content":"展開の部品"}]}}]"#)
+            allMessages.append(Message(id: "66666666-6666-4666-8666-666666666667", user_id: colleague.id, channel_id: Self.channelID,
+                                       content: "読めない部品の本文", created_at: "2026-11-18T09:02:00Z", components: .string("{}")))
+        }
         if ProcessInfo.processInfo.arguments.contains("--uitesting-thread-directory") {
             allMessages.append(Message(id: "77777777-7777-4777-8777-777777777777", user_id: currentUser.id,
                                        channel_id: Self.channelID, content: "参加中のスレッドです",
@@ -449,6 +497,11 @@ final class PreviewChatClient: ChatClient {
             throw ZooError.invalidResponse
         }
         return url.path == "/invalid.pdf" ? Data("破損したPDF".utf8) : PreviewPDF.data
+    }
+
+    func appFileURL(id: String) async throws -> URL {
+        guard let url = URL(string: "https://ui.test.invalid/app-files/" + id) else { throw ZooError.invalidResponse }
+        return url
     }
 
     func attachmentURL(id: String) async throws -> URL {

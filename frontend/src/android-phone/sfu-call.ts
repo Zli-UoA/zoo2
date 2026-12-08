@@ -192,6 +192,11 @@ export class AndroidSfuCall {
     void this.adapter?.setMuted(muted);
   }
 
+  /** 通信状況のために、Cloudflare との PeerConnection を返す。 */
+  peerConnections(): RTCPeerConnection[] {
+    return this.adapter?.peerConnections() ?? [];
+  }
+
   /** 相手の声の大きさ（0〜1）。Cloudflare の PeerConnection の受信の統計から読む。 */
   async remoteAudioLevel(): Promise<number> {
     const pc = this.adapter?.peerConnections()[0];

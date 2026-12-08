@@ -1,0 +1,58 @@
+import { summarizeStats, type PeerStatsSample } from "../lib/call/call-diagnostics";
+
+/** Kotlin の通信状況（docs/android.md）に送る、相手ごとの値。IP・mDNS 名・URL・SDP は入れない。 */
+export interface AndroidPeerStats {
+  session_id: string;
+  connection_state: string;
+  ice_state: string;
+  candidate_type: string | null;
+  rtt_ms: number | null;
+  loss_ratio: number | null;
+  jitter_ms: number | null;
+  inbound_kbps: number | null;
+  outbound_kbps: number | null;
+}
+
+/** ICE サーバーの種類（stun・turn・turns）。URL そのものは送らない。 */
+export function iceServerKinds(servers: RTCIceServer[]): string[] {
+  const kinds = new Set<string>();
+  for (const server of servers) {
+    for (const url of Array.isArray(server.urls) ? server.urls : [server.urls]) {
+      const scheme = /^(stuns?|turns?):/i.exec(url)?.[1]?.toLowerCase();
+      if (scheme) kinds.add(scheme === "stuns" ? "stun" : scheme);
+    }
+  }
+  return ["stun", "turn", "turns"].filter((kind) => kinds.has(kind));
+}
+
+/** 相手ごとの統計を Web と同じ式で集計する。前回の値は `previous` に残し、kbps を差分で出す。 */
+export async function collectPeerStats(
+  peers: [string, RTCPeerConnection][],
+  previous: Map<string, PeerStatsSample>,
+  now = Date.now(),
+): Promise<AndroidPeerStats[]> {
+  const ids = new Set(peers.map(([id]) => id));
+  for (const id of previous.keys()) if (!ids.has(id)) previous.delete(id);
+  return Promise.all(
+    peers.map(async ([id, pc]) => {
+      let summary: ReturnType<typeof summarizeStats> | null = null;
+      try {
+        const items: Record<string, unknown>[] = [];
+        (await pc.getStats()).forEach((value) => items.push(value as Record<string, unknown>));
+        summary = summarizeStats(items, now, previous.get(id));
+        previous.set(id, summary.sample);
+      } catch {}
+      return {
+        session_id: id,
+        connection_state: pc.connectionState,
+        ice_state: pc.iceConnectionState,
+        candidate_type: summary?.candidateType ?? null,
+        rtt_ms: summary?.rttMs ?? null,
+        loss_ratio: summary?.lossRatio ?? null,
+        jitter_ms: summary?.jitterMs ?? null,
+        inbound_kbps: summary?.inboundKbps ?? null,
+        outbound_kbps: summary?.outboundKbps ?? null,
+      };
+    }),
+  );
+}

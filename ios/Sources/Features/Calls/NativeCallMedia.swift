@@ -11,7 +11,13 @@ protocol CallMedia: AnyObject {
     func mute(_ muted: Bool)
     func speaker(_ enabled: Bool) throws
     func diagnostics() async -> [CallPeerDiagnostics]
+    /// 自分のマイクのトラック状態（live / ended / disabled）。デバイス名は返さない。
+    var microphoneState: String? { get }
     func close()
+}
+
+extension CallMedia {
+    var microphoneState: String? { nil }
 }
 
 @MainActor
@@ -101,6 +107,8 @@ final class NativeCallMedia: NSObject, CallMedia {
     private var left: Set<String> = []
     private var iceServers: [RTCIceServer] = []
     private var track: RTCAudioTrack?
+    /// ビットレート計算用に、相手ごとの前回の累計バイト数を保持する。
+    private var statsSamples: [String: CallStatsSample] = [:]
     private var sessionID = ""
     private var generation = UUID()
     private var audioActive = false
@@ -250,6 +258,7 @@ final class NativeCallMedia: NSObject, CallMedia {
             removed?.recovery?.cancel()
             removed?.connection.close()
             early[id] = nil
+            statsSamples[id] = nil
             if peers.isEmpty {
                 webRTCAudioRunning = false
                 try updateWaitingAudio()
@@ -402,36 +411,33 @@ final class NativeCallMedia: NSObject, CallMedia {
             case .count: ice = "不明"
             @unknown default: ice = "不明"
             }
-            let snapshot: CallPeerDiagnostics = await withCheckedContinuation { continuation in
+            let previous = statsSamples[id]
+            let now = ProcessInfo.processInfo.systemUptime
+            let summary: CallStatsSummary = await withCheckedContinuation { continuation in
                 peer.connection.statistics { report in
-                    var received: UInt64 = 0
-                    var sent: UInt64 = 0
-                    var route = "未確立"
-                    for stat in report.statistics.values {
-                        if stat.type == "inbound-rtp", stat.values["kind"] as? String == "audio" {
-                            received += (stat.values["bytesReceived"] as? NSNumber)?.uint64Value ?? 0
-                        }
-                        if stat.type == "outbound-rtp", stat.values["kind"] as? String == "audio" {
-                            sent += (stat.values["bytesSent"] as? NSNumber)?.uint64Value ?? 0
-                        }
-                        if stat.type == "transport", let pairID = stat.values["selectedCandidatePairId"] as? String,
-                           let pair = report.statistics[pairID] {
-                            let kinds = ["localCandidateId", "remoteCandidateId"].compactMap { key -> String? in
-                                guard let candidateID = pair.values[key] as? String else { return nil }
-                                return report.statistics[candidateID]?.values["candidateType"] as? String
-                            }
-                            if kinds.contains("relay") { route = "中継（TURN）" }
-                            else if !kinds.isEmpty { route = "直接接続" }
-                        }
-                    }
-                    continuation.resume(returning: CallPeerDiagnostics(id: id, state: state, iceState: ice,
-                        route: route, receivedBytes: received, sentBytes: sent))
+                    // 候補のアドレスなどは表示用の値に変換する前に捨て、保持しない。
+                    let entries = report.statistics.mapValues { CallStatsEntry(type: $0.type, values: $0.values) }
+                    continuation.resume(returning: CallStatsSummary.summarize(entries, at: now, previous: previous))
                 }
             }
             guard !Task.isCancelled, generation == epoch else { return [] }
-            if peers[id] === peer { results.append(snapshot) }
+            if peers[id] === peer {
+                statsSamples[id] = summary.sample
+                results.append(CallPeerDiagnostics(id: id, state: state, iceState: ice, stats: summary))
+            }
         }
+        statsSamples = statsSamples.filter { peers[$0.key] != nil }
         return results.filter { peers[$0.id] === observedPeers[$0.id] }
+    }
+
+    var microphoneState: String? {
+        guard let track else { return nil }
+        guard track.isEnabled else { return "disabled" }
+        switch track.readyState {
+        case .live: return "live"
+        case .ended: return "ended"
+        @unknown default: return nil
+        }
     }
 
     private func description(_ connection: RTCPeerConnection, offer: Bool) async throws -> String {
@@ -495,7 +501,7 @@ final class NativeCallMedia: NSObject, CallMedia {
         signal = nil; failed = nil; onPeerState = nil
         track?.isEnabled = false
         peers.values.forEach { $0.recovery?.cancel(); $0.connection.close() }
-        peers = [:]; early = [:]; left = []; track = nil
+        peers = [:]; early = [:]; left = []; track = nil; statsSamples = [:]
         if audioActive {
             audioActive = false
             let audio = RTCAudioSession.sharedInstance()

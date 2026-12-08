@@ -401,6 +401,8 @@ internal sealed interface AndroidUiAction {
     data class CancelCallInvite(val id: String) : AndroidUiAction
     data object MuteCall : AndroidUiAction
     data object SpeakerCall : AndroidUiAction
+    /** 通信状況のシートを開いた（true）・閉じた（false）。開いている間だけ統計を集める。 */
+    data class WatchCallDiagnostics(val on: Boolean) : AndroidUiAction
     data object Back : AndroidUiAction
 }
 

@@ -160,6 +160,58 @@ class PhoneControllerTest {
         f.controller.close()
     }
 
+    @Test fun diagnosticsAreCollectedOnlyWhileWatchedAndKeepOnlyPresentPeers() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        val local = obj("session_id" to "id-2", "user_id" to "alice")
+        val remote = obj("session_id" to "other", "user_id" to "bob")
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(local, remote))))
+        runCurrent()
+        fun peer(id: String) = obj("session_id" to id, "connection_state" to "connected", "ice_state" to "connected",
+            "candidate_type" to "relay", "rtt_ms" to 182.0, "loss_ratio" to .012, "jitter_ms" to 9.4,
+            "inbound_kbps" to 32.0, "outbound_kbps" to JsonNull)
+        val stats = obj("peers" to JsonArray(listOf(peer("other"), peer("left"), peer("sfu-0"))),
+            "mic_track_state" to "live", "ice_server_kinds" to JsonArray(listOf(JsonPrimitive("stun"), JsonPrimitive("turn"), JsonPrimitive("bogus"))))
+        // 開いていないときに届いた統計は捨てる。
+        f.events.getValue("channel")("peer_stats", stats)
+        assertTrue(f.controller.peerStats.isEmpty())
+        f.controller.watchDiagnostics(true)
+        runCurrent()
+        assertEquals(obj("on" to true), f.payloads[f.commands.lastIndexOf("diag.watch")])
+        f.events.getValue("channel")("peer_stats", stats)
+        assertEquals(setOf("other", "sfu-0"), f.controller.peerStats.keys)
+        assertEquals(CallPeerStats("connected", "connected", "relay", 182.0, .012, 9.4, 32.0, null), f.controller.peerStats["other"])
+        assertEquals("live", f.controller.micTrackState)
+        assertEquals(listOf("stun", "turn"), f.controller.iceServerKinds)
+        f.controller.watchDiagnostics(false)
+        runCurrent()
+        assertEquals(obj("on" to false), f.payloads[f.commands.lastIndexOf("diag.watch")])
+        assertTrue(f.controller.peerStats.isEmpty())
+        // heartbeat の失敗を数え、再試行で成功したら 0 に戻す（Web・iOS と同じ連続の失敗回数）。
+        assertEquals(null, f.controller.heartbeatOkAt)
+        f.heartbeatTimeouts = 1
+        advanceTimeBy(10_001 + 15_000); runCurrent()
+        assertEquals(null, f.controller.heartbeatOkAt)
+        assertEquals(1, f.controller.heartbeatFailures)
+        advanceTimeBy(1_001); runCurrent()
+        assertTrue(f.controller.heartbeatOkAt != null)
+        assertEquals(0, f.controller.heartbeatFailures)
+        assertEquals(0L, f.controller.heartbeatAgeSeconds)
+        // 開いている間は、統計が届かなくても経過秒数を進める。
+        f.controller.watchDiagnostics(true)
+        advanceTimeBy(3_001); runCurrent()
+        assertEquals(3L, f.controller.heartbeatAgeSeconds)
+        f.controller.watchDiagnostics(false)
+        advanceTimeBy(2_000); runCurrent()
+        assertEquals(3L, f.controller.heartbeatAgeSeconds)
+        f.controller.hangup()
+        runCurrent()
+        assertEquals(null, f.controller.heartbeatOkAt)
+        assertEquals(null, f.controller.heartbeatAgeSeconds)
+        f.controller.close()
+    }
+
     @Test fun outgoingInvitesUseReceiptTimeAndDoNotBlockMicrophoneControls() = runTest {
         val f = Fixture(backgroundScope)
         f.controller.callChannel("general", "General")
