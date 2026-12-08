@@ -73,6 +73,13 @@ describe("applyComposerFormat", () => {
       expect(r.selectionEnd).toBe(2);
     });
 
+    it("takes the empty pair off again when pressed a second time at the caret", () => {
+      const made = run("ab", 1, 1, "inlineCode");
+      const back = run(made.value, made.selectionStart, made.selectionEnd, "inlineCode");
+      expect(back.value).toBe("ab");
+      expect(back.selectionStart).toBe(1);
+    });
+
     it("wraps each non-empty line, because inline code cannot cross a line break", () => {
       expect(run("A\n\nB", 0, 4, "inlineCode").value).toBe("`A`\n\n`B`");
     });
@@ -107,6 +114,22 @@ describe("applyComposerFormat", () => {
       const r = run("a b c", 2, 3, "codeBlock");
       expect(r.value).toBe("```\na b c\n```");
       expect(r.selected).toBe("a b c");
+    });
+
+    it("keeps the caret where it was when nothing is selected, so typing does not replace the line", () => {
+      const made = run("abc", 1, 1, "codeBlock");
+      expect(made.value).toBe("```\nabc\n```");
+      expect(made.selectionStart).toBe(5);
+      expect(made.selectionEnd).toBe(5);
+      const back = run(made.value, made.selectionStart, made.selectionEnd, "codeBlock");
+      expect(back.value).toBe("abc");
+      expect(back.selectionStart).toBe(1);
+    });
+
+    it("takes a block made over a trailing blank line off again", () => {
+      const made = run("A\n\nB", 0, 3, "codeBlock");
+      const back = run(made.value, made.selectionStart, made.selectionEnd, "codeBlock");
+      expect(back.value).toBe("A\n\nB");
     });
 
     it("takes a block made in the middle of a line off again without leftover line breaks", () => {

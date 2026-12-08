@@ -90,7 +90,9 @@ function wrap(value: string, start: number, end: number, format: ComposerFormat)
 function inlineCode(value: string, start: number, end: number): FormatResult {
   const selected = value.slice(start, end);
   if (selected.length === 0) {
-    // Nothing selected: leave an empty pair with the caret between the backticks.
+    // Nothing selected: take off a pair around the caret, else leave an empty pair to type into.
+    const outside = unwrap(value, start, end, [["`", "`"]]);
+    if (outside) return outside;
     return {
       value: replaceRange(value, start, end, "``"),
       selectionStart: start + 1,
@@ -164,6 +166,18 @@ function codeBlock(value: string, start: number, end: number): FormatResult {
       selectionEnd: start + inner.length,
     };
   }
+  // Toggle off: the fences sit right around the selection (the case where it ends with a blank line).
+  if (
+    value.slice(Math.max(0, start - FENCE_OPEN.length), start) === FENCE_OPEN &&
+    value.slice(end, end + FENCE_CLOSE.length) === FENCE_CLOSE
+  ) {
+    const from = start - FENCE_OPEN.length;
+    return {
+      value: replaceRange(value, from, end + FENCE_CLOSE.length, selected),
+      selectionStart: from,
+      selectionEnd: from + selected.length,
+    };
+  }
   const [lineStart, lineEnd] = lineRange(value, start, end);
   // Toggle off: the fences sit on the lines just around the selected lines.
   if (
@@ -172,17 +186,22 @@ function codeBlock(value: string, start: number, end: number): FormatResult {
   ) {
     const from = lineStart - FENCE_OPEN.length;
     const inner = value.slice(lineStart, lineEnd);
+    // With only a caret, keep it where it was instead of selecting the whole line.
+    const caret = start === end ? from + (start - lineStart) : null;
     return {
       value: replaceRange(value, from, lineEnd + FENCE_CLOSE.length, inner),
-      selectionStart: from,
-      selectionEnd: from + inner.length,
+      selectionStart: caret ?? from,
+      selectionEnd: caret ?? from + inner.length,
     };
   }
   const inner = value.slice(lineStart, lineEnd);
+  const innerStart = lineStart + FENCE_OPEN.length;
+  // With only a caret, keep it where it was so the next keystroke does not replace the line.
+  const caret = start === end ? innerStart + (start - lineStart) : null;
   return {
     value: replaceRange(value, lineStart, lineEnd, FENCE_OPEN + inner + FENCE_CLOSE),
-    selectionStart: lineStart + FENCE_OPEN.length,
-    selectionEnd: lineStart + FENCE_OPEN.length + inner.length,
+    selectionStart: caret ?? innerStart,
+    selectionEnd: caret ?? innerStart + inner.length,
   };
 }
 
