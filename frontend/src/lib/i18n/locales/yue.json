@@ -2521,5 +2521,49 @@
       "channelMessages": "頻道訊息",
       "reactions": "表情回應"
     }
+  },
+  "labs": {
+    "tab": "Labs",
+    "description": "喺呢部裝置同帳戶度搶先試用實驗功能。實驗功能嘅運作可能會改變，亦可能冇預告咁取消。",
+    "empty": "而家冇功能可以試用。",
+    "features": {
+      "messageTranslation": {
+        "name": "訊息翻譯",
+        "description": "用 PLaMo 3 Translate 翻譯訊息同未傳送嘅草稿。內文會傳去 Zoo 伺服器做翻譯。加密頻道用唔到。"
+      }
+    }
+  },
+  "translation": {
+    "translateMessage": "翻譯成繁體中文",
+    "translating": "翻譯緊…",
+    "showOriginal": "顯示原文",
+    "showTranslation": "顯示翻譯",
+    "attribution": "由 PLaMo 3 Translate 翻譯",
+    "translateDraft": "翻譯草稿",
+    "translateDraftTo": "翻譯成",
+    "targetWithForm": "{{language}}（{{form}}）",
+    "undo": "還原翻譯",
+    "targets": {
+      "ja": "日文",
+      "en": "英文",
+      "zh-hans": "簡體中文",
+      "zh-hant": "繁體中文",
+      "ko": "韓文"
+    },
+    "forms": {
+      "polite": "敬體",
+      "plain": "常體"
+    },
+    "errors": {
+      "encrypted": "加密頻道嘅訊息翻譯唔到。",
+      "tooLong": "太長，翻譯唔到。請保持喺 4000 字以內。",
+      "busy": "翻譯太繁忙。請等一陣再試。",
+      "unavailable": "而家用唔到翻譯。",
+      "failed": "翻譯唔到。請等一陣再試。",
+      "incomplete": "未能完成翻譯。如果內文太長，請縮短之後再試。",
+      "messageIncomplete": "呢條訊息未能完整翻譯。",
+      "messageTooLong": "呢條訊息太長，翻譯唔到。",
+      "draftChanged": "翻譯期間草稿改咗，所以冇取代。"
+    }
   }
 }

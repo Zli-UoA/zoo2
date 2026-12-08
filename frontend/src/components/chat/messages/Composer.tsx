@@ -1,4 +1,5 @@
 import { ComposerEmojiButton } from "./ComposerEmojiButton";
+import { ComposerTranslateButton } from "./ComposerTranslateButton";
 import { Input } from "../../ui/input";
 import { Textarea } from "../../ui/textarea";
 import { ComposerField } from "./ComposerField";
@@ -139,6 +140,11 @@ interface ComposerProps {
   disabled?: boolean;
   placeholder?: string;
   ariaLabel?: string;
+  /**
+   * 下書きの翻訳（Labs の「メッセージ翻訳」）で権限を確かめるチャンネル。未指定なら翻訳ボタンを出さない。
+   * 暗号化チャンネルでは、渡しても出さない。
+   */
+  translationChannelId?: string;
 }
 
 /**
@@ -156,6 +162,7 @@ export function Composer({
   disabled = false,
   placeholder,
   ariaLabel,
+  translationChannelId,
 }: ComposerProps) {
   const { t } = useTranslation();
   const { locale } = useLocale();
@@ -625,6 +632,21 @@ export function Composer({
             onTyping?.(true);
           }}
         />
+        {translationChannelId ? (
+          <ComposerTranslateButton
+            className="md:mt-1"
+            channelId={translationChannelId}
+            value={value}
+            disabled={disabled}
+            isComposing={() => composingRef.current}
+            onChange={(next) => {
+              draftVersion.current++;
+              setValue(next);
+              setDismissed(true);
+              onTyping?.(true);
+            }}
+          />
+        ) : null}
         {onUploadAttachment ? (
           <>
             <input

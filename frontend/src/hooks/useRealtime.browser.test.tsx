@@ -685,6 +685,23 @@ describe("useFeedCacheCiphertextCheck", () => {
       }),
     );
   });
+
+  it("無効にしてから有効に戻したら、前の結果を使わず確かめ直すまで checking=true にする", async () => {
+    const hook = renderHook(
+      ({ enabled }: { enabled: boolean }) => useFeedCacheCiphertextCheck(channel, { enabled }),
+      { initialProps: { enabled: true } },
+    );
+    await waitFor(() =>
+      expect(hook.result.current).toEqual({ hasCiphertext: false, checking: false, failed: false }),
+    );
+
+    hook.rerender({ enabled: false });
+    expect(hook.result.current).toEqual({ hasCiphertext: false, checking: false, failed: false });
+
+    hook.rerender({ enabled: true });
+    expect(hook.result.current.checking).toBe(true);
+    await waitFor(() => expect(hook.result.current.checking).toBe(false));
+  });
 });
 
 describe("初回同期が失敗しても投稿先を消さない", () => {

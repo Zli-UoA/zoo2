@@ -72,6 +72,10 @@ const fixture = vi.hoisted(() => {
     useTypingCalls: vi.fn(),
     feedCacheCheck: { hasCiphertext: false, checking: false, failed: false },
     feedCacheCheckCalls: vi.fn(),
+    /** Labs の「メッセージ翻訳」。 */
+    translationLab: false,
+    /** 同期済みのどこかの行に暗号文があるか（`useChannelHasCiphertext`）。 */
+    syncedCiphertext: false,
   };
 });
 const collection = {
@@ -114,6 +118,10 @@ vi.mock("../../../lib/e2ee/e2ee-context", async (original) => ({
 vi.mock("../../../lib/e2ee/channelSend", async (original) => ({
   ...(await original<typeof import("../../../lib/e2ee/channelSend")>()),
   sendEncryptedMessage: (...args: unknown[]) => fixture.sendEncrypted(...args),
+}));
+vi.mock("../../../lib/labs", async (original) => ({
+  ...(await original<typeof import("../../../lib/labs")>()),
+  useLabFeature: () => fixture.translationLab,
 }));
 vi.mock("../../../hooks/useKitchenCatalog", () => ({
   useKitchenCatalog: () => ({ catalog: null }),
@@ -161,6 +169,7 @@ vi.mock("../../../hooks/useAttachments", async (original) => ({
 vi.mock("../../../hooks/useThread", async (original) => ({
   ...(await original<typeof import("../../../hooks/useThread")>()),
   useMessageById: () => ({ data: fixture.targetRows, isLoading: false }),
+  useChannelHasCiphertext: () => fixture.syncedCiphertext,
   useThreadRoot: () => ({
     data: fixture.rootRows,
     isLoading: fixture.rootLoading,
@@ -330,6 +339,8 @@ beforeEach(() => {
   fixture.useTypingCalls.mockClear();
   fixture.feedCacheCheck = { hasCiphertext: false, checking: false, failed: false };
   fixture.feedCacheCheckCalls.mockClear();
+  fixture.translationLab = false;
+  fixture.syncedCiphertext = false;
   vi.mocked(toast.error).mockClear();
   vi.mocked(toast.info).mockClear();
   vi.mocked(toast.success).mockClear();
@@ -973,5 +984,64 @@ describe("background suppression while hidden (isActive=false)", () => {
         failed: false,
       }),
     );
+  });
+
+  describe("draft translation gate", () => {
+    // 前のテストが "general" を暗号化チャンネルとして覚えていることがあるので、別の ID を使う。
+    const DM_ID = "dm-translation";
+    function renderDm() {
+      return render(
+        <LocaleProvider>
+          <MessagePane channelId={DM_ID} isMember />
+        </LocaleProvider>,
+      );
+    }
+    const translateButton = () => screen.queryByRole("button", { name: "下書きを翻訳" });
+
+    it("checks saved pages even without onCiphertextStateChange (DM) while the lab is on", () => {
+      fixture.translationLab = true;
+      fixture.feed = [fixture.root];
+      renderDm();
+      expect(fixture.feedCacheCheckCalls).toHaveBeenLastCalledWith(DM_ID, {
+        enabled: true,
+        retryNonce: 0,
+      });
+    });
+
+    it("does not check saved pages for a DM while the lab is off", () => {
+      fixture.feed = [fixture.root];
+      renderDm();
+      expect(fixture.feedCacheCheckCalls).toHaveBeenLastCalledWith(DM_ID, {
+        enabled: false,
+        retryNonce: 0,
+      });
+    });
+
+    it.each([
+      ["checking", { hasCiphertext: false, checking: true, failed: false }],
+      ["failed", { hasCiphertext: false, checking: true, failed: true }],
+      ["ciphertext found", { hasCiphertext: true, checking: false, failed: false }],
+    ])("hides draft translation in a DM while the saved-page check is %s", (_label, check) => {
+      fixture.translationLab = true;
+      fixture.feed = [fixture.root];
+      fixture.feedCacheCheck = check;
+      renderDm();
+      expect(translateButton()).toBeNull();
+    });
+
+    it("hides draft translation when a synced reply has ciphertext", () => {
+      fixture.translationLab = true;
+      fixture.feed = [fixture.root];
+      fixture.syncedCiphertext = true;
+      renderDm();
+      expect(translateButton()).toBeNull();
+    });
+
+    it("offers draft translation once the DM is confirmed plaintext", async () => {
+      fixture.translationLab = true;
+      fixture.feed = [fixture.root];
+      renderDm();
+      expect(await screen.findByRole("button", { name: "下書きを翻訳" })).toBeTruthy();
+    });
   });
 });

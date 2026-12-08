@@ -106,6 +106,11 @@ export interface ThreadPaneProps {
   isOffline?: boolean;
   /** 返信を送れない理由（暗号化チャンネルで暗号化の送信がまだ使えない、など）。指定すると入力欄を止める。 */
   composeDisabledReason?: string;
+  /**
+   * 下書きの翻訳で使うチャンネル（{@link Composer} の `translationChannelId`）。平文と確かめられたチャンネルだけ
+   * 渡す。未指定なら翻訳ボタンを出さない。
+   */
+  translationChannelId?: string;
   /** 投稿権限がない。閲覧と参加はでき、返信・再Openだけを止める（理由は `composeDisabledReason`）。 */
   postingForbidden?: boolean;
   typingUsers?: TypingUser[];
@@ -200,6 +205,7 @@ export function ThreadPane({
   isMember = true,
   isOffline = false,
   composeDisabledReason,
+  translationChannelId,
   postingForbidden = false,
   typingUsers = [],
   onTyping,
@@ -738,6 +744,7 @@ export function ThreadPane({
               }
               onTyping={onTyping}
               onSend={onSendReply}
+              translationChannelId={translationChannelId}
               onUploadAttachment={onUploadAttachment}
               placeholder={
                 composeDisabledReason ??

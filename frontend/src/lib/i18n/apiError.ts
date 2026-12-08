@@ -64,11 +64,24 @@ export function localizeApiError(cause: unknown, t: TFunction): string {
         return t("channelPins.errors.conflict");
       case "CHANNEL_PINS_LIMIT_EXCEEDED":
         return t("channelPins.errors.limitExceeded");
+      case "E2EE_TRANSLATION_UNAVAILABLE":
+        return t("translation.errors.encrypted");
+      case "TRANSLATION_TEXT_TOO_LONG":
+        return t("translation.errors.tooLong");
+      // 生成の上限で打ち切られた訳や、URL・コードなどの目印が欠けた訳（502）。
+      case "TRANSLATION_INCOMPLETE":
+        return t("translation.errors.incomplete");
       case "E2EE_LIMIT_EXCEEDED":
         if ((cause.body as { limit?: unknown } | null)?.limit === "members") {
           return t("e2ee.errors.tooManyMembers");
         }
         break;
+    }
+    // 翻訳サーバーは CPU で動かしていて、同時に訳せる数が少ない（docs/translation.md）。
+    if (cause.path === "/api/translate") {
+      if (cause.status === 429) return t("translation.errors.busy");
+      if (cause.status === 503) return t("translation.errors.unavailable");
+      if (cause.status === 502) return t("translation.errors.failed");
     }
     switch (cause.status) {
       case 400:
