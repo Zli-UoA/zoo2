@@ -3970,9 +3970,9 @@ mod tests {
         app.composer.move_cursor(tui_textarea::CursorMove::End);
         key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
         key(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
-        assert_eq!(app.composer.lines().join("\n"), "hello\n*world*");
+        assert_eq!(app.composer.lines().join("\n"), "hello\n<i>world</i>");
         assert_eq!(app.composer.yank_text(), "");
-        assert_eq!(app.composer.selection_range(), Some(((1, 1), (1, 6))));
+        assert_eq!(app.composer.selection_range(), Some(((1, 3), (1, 8))));
         // 引用は行を単位にする。Esc でツールバーだけを閉じ、入力は続く。
         key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
         key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
@@ -3980,7 +3980,7 @@ mod tests {
         assert_eq!(app.mode, Mode::Insert);
         key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
         key(&mut app, KeyCode::Char('q'), KeyModifiers::NONE);
-        assert_eq!(app.composer.lines().join("\n"), "hello\n> *world*");
+        assert_eq!(app.composer.lines().join("\n"), "hello\n> <i>world</i>");
     }
 
     fn api_test_app(base: &str) -> (App, mpsc::UnboundedReceiver<AppEvent>) {

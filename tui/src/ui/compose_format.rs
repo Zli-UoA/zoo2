@@ -56,16 +56,6 @@ impl Format {
             .into_iter()
             .find(|format| format.key() == key.to_ascii_lowercase())
     }
-
-    fn wrapper(self) -> Option<(&'static str, &'static str)> {
-        match self {
-            Format::Bold => Some(("**", "**")),
-            Format::Italic => Some(("*", "*")),
-            Format::Strike => Some(("~~", "~~")),
-            Format::InlineCode => Some(("`", "`")),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -75,12 +65,18 @@ pub struct FormatResult {
     pub selection_end: usize,
 }
 
+type Pair = (&'static str, &'static str);
+
 fn chars(s: &str) -> Vec<char> {
     s.chars().collect()
 }
 
 fn text(chars: &[char]) -> String {
     chars.iter().collect()
+}
+
+fn len(s: &str) -> usize {
+    s.chars().count()
 }
 
 fn splice(value: &[char], start: usize, end: usize, middle: &str) -> String {
@@ -90,7 +86,15 @@ fn splice(value: &[char], start: usize, end: usize, middle: &str) -> String {
     out
 }
 
-/// `selection_start` / `selection_end`（文字位置）の範囲に書式を当てる。囲む書式は、すでに付いていれば外す。
+fn result(value: String, selection_start: usize, selection_end: usize) -> FormatResult {
+    FormatResult {
+        value,
+        selection_start,
+        selection_end,
+    }
+}
+
+/// `selection_start` / `selection_end`（文字位置）の範囲に書式を当てる。どの書式も、すでに付いていれば外す。
 pub fn apply(
     value: &str,
     selection_start: usize,
@@ -98,61 +102,120 @@ pub fn apply(
     format: Format,
 ) -> FormatResult {
     let chars = chars(value);
-    let len = chars.len();
-    let start = selection_start.min(selection_end).min(len);
-    let end = selection_start.max(selection_end).min(len);
+    let size = chars.len();
+    let start = selection_start.min(selection_end).min(size);
+    let end = selection_start.max(selection_end).min(size);
     match format {
         Format::Quote => quote(&chars, start, end),
         Format::CodeBlock => code_block(&chars, start, end),
         Format::Link => link(&chars, start, end),
-        _ => wrap(
-            &chars,
-            start,
-            end,
-            format.wrapper().expect("wrapping format"),
-        ),
+        Format::InlineCode => inline_code(&chars, start, end),
+        // `*x*` は日本語に効かず太字の `**` と区別もできないので、斜体はタグにする。
+        Format::Italic => wrap(&chars, start, end, ("<i>", "</i>"), &[("<i>", "</i>")]),
+        // `~~` は 1 行の中だけなので、複数行は `<s>` にする。
+        Format::Strike => {
+            let multiline = chars[start..end].contains(&'\n');
+            let pair = if multiline {
+                ("<s>", "</s>")
+            } else {
+                ("~~", "~~")
+            };
+            wrap(&chars, start, end, pair, &[("~~", "~~"), ("<s>", "</s>")])
+        }
+        Format::Bold => wrap(&chars, start, end, ("**", "**"), &[("**", "**")]),
     }
 }
 
-fn wrap(value: &[char], start: usize, end: usize, (open, close): (&str, &str)) -> FormatResult {
-    let open_chars = chars(open);
-    let close_chars = chars(close);
+/// 選択の中、またはすぐ外にある記号の組を外す。
+fn unwrap(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Option<FormatResult> {
     let selected = &value[start..end];
-    // 選択の中に記号がある → 外す。
-    if selected.len() >= open_chars.len() + close_chars.len()
-        && selected.starts_with(&open_chars)
-        && selected.ends_with(&close_chars)
-    {
-        let inner = text(&selected[open_chars.len()..selected.len() - close_chars.len()]);
-        return FormatResult {
-            value: splice(value, start, end, &inner),
-            selection_start: start,
-            selection_end: start + inner.chars().count(),
-        };
+    for (open, close) in pairs {
+        let (open, close) = (chars(open), chars(close));
+        if selected.len() >= open.len() + close.len()
+            && selected.starts_with(&open)
+            && selected.ends_with(&close)
+        {
+            let inner = text(&selected[open.len()..selected.len() - close.len()]);
+            let inner_len = len(&inner);
+            return Some(result(
+                splice(value, start, end, &inner),
+                start,
+                start + inner_len,
+            ));
+        }
+        if start >= open.len()
+            && value[start - open.len()..start] == open[..]
+            && value.len() >= end + close.len()
+            && value[end..end + close.len()] == close[..]
+        {
+            let from = start - open.len();
+            return Some(result(
+                splice(value, from, end + close.len(), &text(selected)),
+                from,
+                end - open.len(),
+            ));
+        }
     }
-    // 選択のすぐ外に記号がある → 外す。
-    if start >= open_chars.len()
-        && value[start - open_chars.len()..start] == open_chars[..]
-        && value.len() >= end + close_chars.len()
-        && value[end..end + close_chars.len()] == close_chars[..]
-    {
-        let mut out = text(&value[..start - open_chars.len()]);
-        out.push_str(&text(selected));
-        out.push_str(&text(&value[end + close_chars.len()..]));
-        return FormatResult {
-            value: out,
-            selection_start: start - open_chars.len(),
-            selection_end: end - open_chars.len(),
-        };
+    None
+}
+
+fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -> FormatResult {
+    if let Some(removed) = unwrap(value, start, end, pairs) {
+        return removed;
     }
-    let mut middle = String::from(open);
-    middle.push_str(&text(selected));
-    middle.push_str(close);
-    FormatResult {
-        value: splice(value, start, end, &middle),
-        selection_start: start + open_chars.len(),
-        selection_end: end + open_chars.len(),
+    let (open, close) = apply;
+    let middle = format!("{open}{}{close}", text(&value[start..end]));
+    result(
+        splice(value, start, end, &middle),
+        start + len(open),
+        end + len(open),
+    )
+}
+
+/// インラインコードは MFM で改行をまたげないので、空でない行ごとに囲む。
+fn inline_code(value: &[char], start: usize, end: usize) -> FormatResult {
+    let selected = text(&value[start..end]);
+    let lines: Vec<&str> = selected.split('\n').collect();
+    let wrapped = lines.iter().any(|line| !line.is_empty())
+        && lines
+            .iter()
+            .filter(|line| !line.is_empty())
+            .all(|line| len(line) >= 2 && line.starts_with('`') && line.ends_with('`'));
+    if wrapped {
+        let next = lines
+            .iter()
+            .map(|line| {
+                if line.is_empty() {
+                    String::new()
+                } else {
+                    line[1..line.len() - 1].to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let next_len = len(&next);
+        return result(splice(value, start, end, &next), start, start + next_len);
     }
+    if lines.len() == 1 {
+        if let Some(outside) = unwrap(value, start, end, &[("`", "`")]) {
+            return outside;
+        }
+        // 選択なしでも、記号だけを入れてキャレットを中に置く。
+        return wrap(value, start, end, ("`", "`"), &[]);
+    }
+    let next = lines
+        .iter()
+        .map(|line| {
+            if line.is_empty() {
+                String::new()
+            } else {
+                format!("`{line}`")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let next_len = len(&next);
+    result(splice(value, start, end, &next), start, start + next_len)
 }
 
 fn quote(value: &[char], start: usize, end: usize) -> FormatResult {
@@ -160,10 +223,16 @@ fn quote(value: &[char], start: usize, end: usize) -> FormatResult {
         .iter()
         .rposition(|c| *c == '\n')
         .map_or(0, |i| i + 1);
-    let line_end = value[end..]
+    // 改行の直後で終わる選択は、次の行まで届かない。
+    let last = if end > start && value[end - 1] == '\n' {
+        end - 1
+    } else {
+        end
+    };
+    let line_end = value[last..]
         .iter()
         .position(|c| *c == '\n')
-        .map_or(value.len(), |i| end + i);
+        .map_or(value.len(), |i| last + i);
     let block = text(&value[line_start..line_end]);
     let lines: Vec<&str> = block.split('\n').collect();
     let all_quoted = lines.iter().all(|line| line.starts_with("> "));
@@ -178,14 +247,22 @@ fn quote(value: &[char], start: usize, end: usize) -> FormatResult {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    FormatResult {
-        value: splice(value, line_start, line_end, &next),
-        selection_start: line_start,
-        selection_end: line_start + next.chars().count(),
-    }
+    let next_len = len(&next);
+    result(
+        splice(value, line_start, line_end, &next),
+        line_start,
+        line_start + next_len,
+    )
 }
 
+const FENCE_OPEN: &str = "```\n";
+const FENCE_CLOSE: &str = "\n```";
+
 fn code_block(value: &[char], start: usize, end: usize) -> FormatResult {
+    // 選択の中、またはすぐ外にあるフェンスを外す。
+    if let Some(removed) = unwrap(value, start, end, &[(FENCE_OPEN, FENCE_CLOSE)]) {
+        return removed;
+    }
     let before = if start > 0 && value[start - 1] != '\n' {
         "\n"
     } else {
@@ -196,78 +273,133 @@ fn code_block(value: &[char], start: usize, end: usize) -> FormatResult {
     } else {
         ""
     };
-    let open = format!("{before}```\n");
-    let close = format!("\n```{after}");
+    let open = format!("{before}{FENCE_OPEN}");
+    let close = format!("{FENCE_CLOSE}{after}");
     let middle = format!("{open}{}{close}", text(&value[start..end]));
-    let open_len = open.chars().count();
-    FormatResult {
-        value: splice(value, start, end, &middle),
-        selection_start: start + open_len,
-        selection_end: end + open_len,
+    let open_len = len(&open);
+    result(
+        splice(value, start, end, &middle),
+        start + open_len,
+        end + open_len,
+    )
+}
+
+/// `rest` の先頭が `](url)`（url に `)` と空白を含まない）なら、その長さ。
+fn link_tail(rest: &[char]) -> Option<usize> {
+    if !rest.starts_with(&[']', '(']) {
+        return None;
     }
+    let close = rest.iter().position(|c| *c == ')')?;
+    rest[2..close]
+        .iter()
+        .all(|c| !c.is_whitespace())
+        .then_some(close + 1)
 }
 
 fn link(value: &[char], start: usize, end: usize) -> FormatResult {
-    let label = text(&value[start..end]);
-    let url_start = start + label.chars().count() + 3;
-    let url = "https://";
-    FormatResult {
-        value: splice(value, start, end, &format!("[{label}]({url})")),
-        selection_start: url_start,
-        selection_end: url_start + url.chars().count(),
+    let selected = &value[start..end];
+    // 選択したリンク全体、またはラベルだけを選んだ場合は、ラベルに戻す。
+    if selected.first() == Some(&'[')
+        && let Some(close) = selected.iter().position(|c| *c == ']')
+        && link_tail(&selected[close..]) == Some(selected.len() - close)
+    {
+        let label = text(&selected[1..close]);
+        let label_len = len(&label);
+        return result(splice(value, start, end, &label), start, start + label_len);
     }
+    if start > 0
+        && value[start - 1] == '['
+        && let Some(tail) = link_tail(&value[end..])
+    {
+        return result(
+            splice(value, start - 1, end + tail, &text(selected)),
+            start - 1,
+            start - 1 + selected.len(),
+        );
+    }
+    let label = text(selected);
+    let url_start = start + selected.len() + 3;
+    let url = "https://";
+    result(
+        splice(value, start, end, &format!("[{label}]({url})")),
+        url_start,
+        url_start + len(url),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sel(r: &FormatResult) -> String {
-        r.value
+    /// 結果の値と、選択されている文字列。
+    fn run(value: &str, start: usize, end: usize, format: Format) -> (String, String) {
+        let r = apply(value, start, end, format);
+        let selected = r
+            .value
             .chars()
             .skip(r.selection_start)
             .take(r.selection_end - r.selection_start)
-            .collect()
+            .collect();
+        (r.value, selected)
+    }
+
+    fn value(v: &str, start: usize, end: usize, format: Format) -> String {
+        run(v, start, end, format).0
     }
 
     #[test]
     fn wraps_the_selection() {
         let r = apply("hello world", 6, 11, Format::Bold);
-        assert_eq!(r.value, "hello **world**");
-        assert_eq!((r.selection_start, r.selection_end), (8, 13));
+        assert_eq!(r, result("hello **world**".into(), 8, 13));
     }
 
     #[test]
     fn puts_the_caret_between_markers_when_nothing_is_selected() {
-        let r = apply("ab", 1, 1, Format::Strike);
-        assert_eq!(r.value, "a~~~~b");
-        assert_eq!((r.selection_start, r.selection_end), (3, 3));
+        assert_eq!(
+            apply("ab", 1, 1, Format::Strike),
+            result("a~~~~b".into(), 3, 3)
+        );
+        assert_eq!(
+            apply("ab", 1, 1, Format::InlineCode),
+            result("a``b".into(), 2, 2)
+        );
     }
 
     #[test]
     fn toggles_off_when_the_selection_includes_the_markers() {
-        let r = apply("**x**", 0, 5, Format::Bold);
-        assert_eq!(
-            r,
-            FormatResult {
-                value: "x".into(),
-                selection_start: 0,
-                selection_end: 1
-            }
-        );
+        assert_eq!(apply("**x**", 0, 5, Format::Bold), result("x".into(), 0, 1));
     }
 
     #[test]
     fn toggles_off_when_the_markers_surround_the_selection() {
-        let r = apply("a *b* c", 3, 4, Format::Italic);
         assert_eq!(
-            r,
-            FormatResult {
-                value: "a b c".into(),
-                selection_start: 2,
-                selection_end: 3
-            }
+            apply("a <i>b</i> c", 5, 6, Format::Italic),
+            result("a b c".into(), 2, 3)
         );
+    }
+
+    #[test]
+    fn italic_uses_the_tag_form_and_stays_apart_from_bold() {
+        assert_eq!(value("重要", 0, 2, Format::Italic), "<i>重要</i>");
+        let (v, selected) = run("**text**", 2, 6, Format::Italic);
+        assert_eq!(v, "**<i>text</i>**");
+        assert_eq!(selected, "text");
+        assert_eq!(value(&v, 5, 9, Format::Italic), "**text**");
+    }
+
+    #[test]
+    fn strike_uses_tilde_for_one_line_and_tag_across_lines() {
+        assert_eq!(value("a", 0, 1, Format::Strike), "~~a~~");
+        assert_eq!(value("A\nB", 0, 3, Format::Strike), "<s>A\nB</s>");
+        assert_eq!(value("<s>A\nB</s>", 3, 6, Format::Strike), "A\nB");
+        assert_eq!(value("~~a~~", 0, 5, Format::Strike), "a");
+    }
+
+    #[test]
+    fn inline_code_wraps_each_non_empty_line_and_toggles_off() {
+        assert_eq!(value("A\n\nB", 0, 4, Format::InlineCode), "`A`\n\n`B`");
+        assert_eq!(value("`A`\n`B`", 0, 7, Format::InlineCode), "A\nB");
+        assert_eq!(value("x `y` z", 3, 4, Format::InlineCode), "x y z");
     }
 
     #[test]
@@ -284,32 +416,40 @@ mod tests {
     }
 
     #[test]
-    fn quotes_the_caret_line_when_nothing_is_selected() {
-        let r = apply("a\nb\nc", 3, 3, Format::Quote);
-        assert_eq!(r.value, "a\n> b\nc");
-        // 先頭が改行の本文でも、その行ではなく選択した行を引用する。
-        assert_eq!(apply("\nb", 1, 1, Format::Quote).value, "\n> b");
+    fn quote_boundaries() {
+        // キャレットが先頭のとき、前の行には触れない（先頭が改行でも）。
+        assert_eq!(value("\na", 0, 0, Format::Quote), "> \na");
+        assert_eq!(value("a\nb\nc", 3, 3, Format::Quote), "a\n> b\nc");
+        // 改行の直後で終わる選択は、次の行を含めない。
+        assert_eq!(value("a\nb", 0, 2, Format::Quote), "> a\nb");
     }
 
     #[test]
-    fn starts_a_code_block_on_its_own_lines() {
-        let r = apply("x y z", 2, 3, Format::CodeBlock);
-        assert_eq!(r.value, "x \n```\ny\n```\n z");
-        assert_eq!(sel(&r), "y");
+    fn code_block_starts_on_its_own_lines_and_toggles_off() {
+        let (v, selected) = run("x y z", 2, 3, Format::CodeBlock);
+        assert_eq!(v, "x \n```\ny\n```\n z");
+        assert_eq!(selected, "y");
+        let (made, _) = run("a", 0, 1, Format::CodeBlock);
+        assert_eq!(made, "```\na\n```");
+        assert_eq!(value(&made, 4, 5, Format::CodeBlock), "a");
+        assert_eq!(value(&made, 0, 9, Format::CodeBlock), "a");
     }
 
     #[test]
-    fn selects_the_url_placeholder_of_a_link() {
-        let r = apply("see docs", 4, 8, Format::Link);
-        assert_eq!(r.value, "see [docs](https://)");
-        assert_eq!(sel(&r), "https://");
+    fn link_selects_the_placeholder_and_toggles_off() {
+        let (v, selected) = run("see docs", 4, 8, Format::Link);
+        assert_eq!(v, "see [docs](https://)");
+        assert_eq!(selected, "https://");
+        assert_eq!(value("[docs](https://a.b)", 1, 5, Format::Link), "docs");
+        assert_eq!(value("[docs](https://a.b)", 0, 19, Format::Link), "docs");
     }
 
     #[test]
     fn counts_positions_in_characters() {
-        let r = apply("日本語です", 0, 3, Format::Bold);
-        assert_eq!(r.value, "**日本語**です");
-        assert_eq!(sel(&r), "日本語");
+        let (v, selected) = run("日本語です", 0, 3, Format::Bold);
+        assert_eq!(v, "**日本語**です");
+        assert_eq!(selected, "日本語");
+        assert_eq!(value("[日本](https://a.b)", 1, 3, Format::Link), "日本");
     }
 
     #[test]

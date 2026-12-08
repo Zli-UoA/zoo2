@@ -1029,7 +1029,6 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     if let Some(typing) = typing_line(app) {
         block = block.title_bottom(Line::styled(typing, Style::new().fg(ACCENT)).left_aligned());
     }
-    app.composer.set_block(block);
     let cursor = if insert {
         Style::new().add_modifier(Modifier::REVERSED)
     } else {
@@ -1037,10 +1036,16 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     app.composer.set_cursor_style(cursor);
     if insert && app.format_bar {
-        let [bar, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+        // 書式バーは、入力欄と同じ枠の中の上部に出す。
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        app.composer.set_block(Block::default());
+        let [bar, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
         frame.render_widget(Paragraph::new(format_bar_line()), bar);
         frame.render_widget(&app.composer, rest);
     } else {
+        app.composer.set_block(block);
         frame.render_widget(&app.composer, area);
     }
 }
