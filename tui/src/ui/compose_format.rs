@@ -165,27 +165,52 @@ fn wrap_each_line(
     apply: Pair,
     pairs: &[Pair],
 ) -> FormatResult {
-    // 選択が記号の途中から始まる・記号の手前で終わるときは、その記号まで広げて行を完結させる。
+    // 改行の直後で終わる選択は、次の行を含めない。
     let (mut start, mut end) = (start, end);
-    if let Some((open, _)) = pairs
-        .iter()
-        .find(|(open, _)| start >= len(open) && value[start - len(open)..start] == chars(open)[..])
-    {
-        start -= len(open);
+    if end > start && value[end - 1] == '\n' {
+        end -= 1;
     }
-    if let Some((_, close)) = pairs.iter().find(|(_, close)| {
-        value.len() >= end + len(close) && value[end..end + len(close)] == chars(close)[..]
-    }) {
-        end += len(close);
-    }
-    let selected = text(&value[start..end]);
-    let lines: Vec<&str> = selected.split('\n').collect();
-    // 行を囲んでいる組（行ごとに別でもよい）。
     let enclosing = |line: &str| -> Option<Pair> {
         pairs.iter().copied().find(|(open, close)| {
             len(line) >= len(open) + len(close) && line.starts_with(open) && line.ends_with(close)
         })
     };
+    // 選択が記号の途中から始まる・記号の手前で終わるときは、広げた行が記号で完結する場合に限り、
+    // その記号まで広げる。
+    let first_line = |from: usize, to: usize| {
+        let block = text(&value[from..to]);
+        block.split('\n').next().unwrap_or_default().to_string()
+    };
+    let last_line = |from: usize, to: usize| {
+        let block = text(&value[from..to]);
+        block
+            .split('\n')
+            .next_back()
+            .unwrap_or_default()
+            .to_string()
+    };
+    for (open, _) in pairs {
+        let n = len(open);
+        if start >= n
+            && value[start - n..start] == chars(open)[..]
+            && enclosing(&first_line(start - n, end)).is_some()
+        {
+            start -= n;
+            break;
+        }
+    }
+    for (_, close) in pairs {
+        let n = len(close);
+        if value.len() >= end + n
+            && value[end..end + n] == chars(close)[..]
+            && enclosing(&last_line(start, end + n)).is_some()
+        {
+            end += n;
+            break;
+        }
+    }
+    let selected = text(&value[start..end]);
+    let lines: Vec<&str> = selected.split('\n').collect();
     let all_wrapped = lines
         .iter()
         .filter(|line| !line.is_empty())
@@ -551,6 +576,12 @@ mod tests {
         assert_eq!(value(v, 2, 11, Format::Bold), "**A**\n**B**\n**C**");
         // 2 種類の取り消し線が混在していても、全行にあれば外す。
         assert_eq!(value("~~A~~\n<s>B</s>", 0, 14, Format::Strike), "A\nB");
+    }
+
+    #[test]
+    fn a_selection_ending_at_the_next_line_start_leaves_that_line_alone() {
+        assert_eq!(value("A\n**B**", 0, 2, Format::Bold), "**A**\n**B**");
+        assert_eq!(value("A\n**B**", 0, 2, Format::Italic), "<i>A</i>\n**B**");
     }
 
     #[test]
