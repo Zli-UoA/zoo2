@@ -89,6 +89,10 @@ describe("detectScript", () => {
     expect(detectScript("<center>The release is done today</center>")).toBe("latin");
     // `<plain>` の中は記法も文字のまま表示するので、判定に使う。
     expect(detectScript("<plain>Use <small></small></plain>")).toBe("latin");
+    // コードの中の `<plain>` は記法ではない。`<plain>` の中のバッククォートも文字のまま。
+    expect(detectScript("`<plain>Hello world</plain>`")).toBeNull();
+    expect(detectScript("```\n<plain>Hello world</plain>\n```")).toBeNull();
+    expect(detectScript("<plain>`Hello` world again</plain>")).toBe("latin");
     expect(
       detectableText("<b>x</b> <plain>:@bob: <b></plain> `y`").replace(/\s+/g, " ").trim(),
     ).toBe("x :@bob: <b>");

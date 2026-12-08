@@ -30,8 +30,6 @@ export const HAN_RATIO = 0.5;
 export const LATIN_RATIO = 0.7;
 
 // 訳さない部分（backend の `protect` と同じ考え方）。判定の前に取り除く。
-const CODE_BLOCK = /```[\s\S]*?```/g;
-const INLINE_CODE = /`[^`\n]+`/g;
 const LINK_DESTINATION = /\]\(https?:\/\/[^\s)]*\)/g;
 const URL = /https?:\/\/[A-Za-z0-9._,/:%#@$&?!~=+\-()[\]]+/g;
 const MENTION = /(^|[\s([{<（「『"'。、*>])@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?/g;
@@ -44,9 +42,10 @@ const MFM_UNIXTIME = /\$\[unixtime(?:\.[^\s\]]*)? *-?\d+ *\]/g;
 const MFM_FUNCTION = /\$\[[^\s\]]+ ?/g;
 // 装飾のタグ（MfmContent.tsx と backend/src/translate.rs の `OPENERS` にあるもの）。中身は残す。
 const MFM_TAG = /<\/?(?:center|small|b|i|s)>/g;
-// `<plain>` の中は MFM を解析せず、記法も文字のまま表示する（MfmContent.tsx の `plain`）ので、
-// 中身はそのまま判定に使う。
-const MFM_PLAIN = /<plain>([\s\S]*?)<\/plain>/g;
+// コード（ブロック・インライン）と `<plain>` は、本文の先頭から出現順に見る。先に始まった区間の内側では、
+// もう一方の記法を解釈しない（`` `<plain>x</plain>` `` はコード）。コードは判定から除き、`<plain>` の中は
+// MFM を解析せず記法も文字のまま表示する（MfmContent.tsx の `plain`）ので、中身をそのまま判定に使う。
+const CODE_OR_PLAIN = /```[\s\S]*?```|`[^`\n]+`|<plain>([\s\S]*?)<\/plain>/g;
 // ユーザーのアイコンを出す `:@user:`（client-types/src/mfm.rs）。
 const USER_EMOJI = /:@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?:/g;
 
@@ -57,8 +56,9 @@ const USER_EMOJI = /:@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?:/g;
 export function detectableText(text: string): string {
   let result = "";
   let last = 0;
-  for (const match of text.matchAll(MFM_PLAIN)) {
-    result += stripMarkup(text.slice(last, match.index)) + " " + match[1] + " ";
+  for (const match of text.matchAll(CODE_OR_PLAIN)) {
+    const plain = match[1];
+    result += `${stripMarkup(text.slice(last, match.index))} ${plain ?? ""} `;
     last = match.index + match[0].length;
   }
   return result + stripMarkup(text.slice(last));
@@ -66,8 +66,6 @@ export function detectableText(text: string): string {
 
 function stripMarkup(text: string): string {
   return text
-    .replace(CODE_BLOCK, " ")
-    .replace(INLINE_CODE, " ")
     .replace(MFM_UNIXTIME, " ")
     .replace(MFM_FUNCTION, " ")
     .replace(MFM_TAG, " ")
