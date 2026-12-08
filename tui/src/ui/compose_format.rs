@@ -196,6 +196,9 @@ fn inline_code(value: &[char], start: usize, end: usize) -> FormatResult {
         let next_len = len(&next);
         return result(splice(value, start, end, &next), start, start + next_len);
     }
+    if selected.is_empty() {
+        return result(splice(value, start, end, "``"), start + 1, start + 1);
+    }
     if lines.len() == 1 {
         if let Some(outside) = unwrap(value, start, end, &[("`", "`")]) {
             return outside;
@@ -218,12 +221,12 @@ fn inline_code(value: &[char], start: usize, end: usize) -> FormatResult {
     result(splice(value, start, end, &next), start, start + next_len)
 }
 
-fn quote(value: &[char], start: usize, end: usize) -> FormatResult {
+/// 選択がかかる最初の行の頭と、最後の行の終わり。改行の直後で終わる選択は、次の行まで届かない。
+fn line_range(value: &[char], start: usize, end: usize) -> (usize, usize) {
     let line_start = value[..start]
         .iter()
         .rposition(|c| *c == '\n')
         .map_or(0, |i| i + 1);
-    // 改行の直後で終わる選択は、次の行まで届かない。
     let last = if end > start && value[end - 1] == '\n' {
         end - 1
     } else {
@@ -233,6 +236,11 @@ fn quote(value: &[char], start: usize, end: usize) -> FormatResult {
         .iter()
         .position(|c| *c == '\n')
         .map_or(value.len(), |i| last + i);
+    (line_start, line_end)
+}
+
+fn quote(value: &[char], start: usize, end: usize) -> FormatResult {
+    let (line_start, line_end) = line_range(value, start, end);
     let block = text(&value[line_start..line_end]);
     let lines: Vec<&str> = block.split('\n').collect();
     let all_quoted = lines.iter().all(|line| line.starts_with("> "));
@@ -258,29 +266,49 @@ fn quote(value: &[char], start: usize, end: usize) -> FormatResult {
 const FENCE_OPEN: &str = "```\n";
 const FENCE_CLOSE: &str = "\n```";
 
+/// コードブロックは行を単位にするので、選択がかかる行の全体を囲む。適用で改行を足さないため、
+/// 同じ操作で元の行に戻る。
 fn code_block(value: &[char], start: usize, end: usize) -> FormatResult {
-    // 選択の中、またはすぐ外にあるフェンスを外す。
-    if let Some(removed) = unwrap(value, start, end, &[(FENCE_OPEN, FENCE_CLOSE)]) {
-        return removed;
+    let open = chars(FENCE_OPEN);
+    let close = chars(FENCE_CLOSE);
+    let selected = &value[start..end];
+    // 選択がフェンスを含む → 外す。
+    if selected.len() >= open.len() + close.len()
+        && selected.starts_with(&open)
+        && selected.ends_with(&close)
+    {
+        let inner = text(&selected[open.len()..selected.len() - close.len()]);
+        let inner_len = len(&inner);
+        return result(splice(value, start, end, &inner), start, start + inner_len);
     }
-    let before = if start > 0 && value[start - 1] != '\n' {
-        "\n"
-    } else {
-        ""
-    };
-    let after = if end < value.len() && value[end] != '\n' {
-        "\n"
-    } else {
-        ""
-    };
-    let open = format!("{before}{FENCE_OPEN}");
-    let close = format!("{FENCE_CLOSE}{after}");
-    let middle = format!("{open}{}{close}", text(&value[start..end]));
-    let open_len = len(&open);
+    let (line_start, line_end) = line_range(value, start, end);
+    // 選択行の直前直後がフェンス行 → 外す。
+    if line_start >= open.len()
+        && value[line_start - open.len()..line_start] == open[..]
+        && value.len() >= line_end + close.len()
+        && value[line_end..line_end + close.len()] == close[..]
+    {
+        let from = line_start - open.len();
+        let inner = text(&value[line_start..line_end]);
+        let inner_len = len(&inner);
+        return result(
+            splice(value, from, line_end + close.len(), &inner),
+            from,
+            from + inner_len,
+        );
+    }
+    let inner = text(&value[line_start..line_end]);
+    let inner_len = len(&inner);
+    let open_len = open.len();
     result(
-        splice(value, start, end, &middle),
-        start + open_len,
-        end + open_len,
+        splice(
+            value,
+            line_start,
+            line_end,
+            &format!("{FENCE_OPEN}{inner}{FENCE_CLOSE}"),
+        ),
+        line_start + open_len,
+        line_start + open_len + inner_len,
     )
 }
 
@@ -306,6 +334,20 @@ fn link(value: &[char], start: usize, end: usize) -> FormatResult {
         let label = text(&selected[1..close]);
         let label_len = len(&label);
         return result(splice(value, start, end, &label), start, start + label_len);
+    }
+    // URL だけを選んでいる（リンクを作った直後）→ ラベルに戻す。
+    if start >= 2
+        && value[start - 2..start] == ['\u{5d}', '(']
+        && value.get(end) == Some(&')')
+        && !selected.iter().any(|c| c.is_whitespace())
+        && let Some(open) = value[..start - 2].iter().rposition(|c| *c == '[')
+        && !value[open + 1..start - 2]
+            .iter()
+            .any(|c| *c == ']' || *c == '\n')
+    {
+        let label = text(&value[open + 1..start - 2]);
+        let label_len = len(&label);
+        return result(splice(value, open, end + 1, &label), open, open + label_len);
     }
     if start > 0
         && value[start - 1] == '['
@@ -426,12 +468,30 @@ mod tests {
 
     #[test]
     fn code_block_starts_on_its_own_lines_and_toggles_off() {
-        let (v, selected) = run("x y z", 2, 3, Format::CodeBlock);
-        assert_eq!(v, "x \n```\ny\n```\n z");
-        assert_eq!(selected, "y");
+        // 文の途中だけ選んでも、行全体を囲む。
+        let (v, selected) = run("a b c", 2, 3, Format::CodeBlock);
+        assert_eq!(v, "```\na b c\n```");
+        assert_eq!(selected, "a b c");
+        // 同じ操作で、改行を残さず元の行に戻る。
+        let made = apply("abc", 1, 2, Format::CodeBlock);
+        let back = apply(
+            &made.value,
+            made.selection_start,
+            made.selection_end,
+            Format::CodeBlock,
+        );
+        assert_eq!(back.value, "abc");
+        let in_text = apply("x\nabc\ny", 3, 4, Format::CodeBlock);
+        assert_eq!(in_text.value, "x\n```\nabc\n```\ny");
+        let back = apply(
+            &in_text.value,
+            in_text.selection_start,
+            in_text.selection_end,
+            Format::CodeBlock,
+        );
+        assert_eq!(back.value, "x\nabc\ny");
         let (made, _) = run("a", 0, 1, Format::CodeBlock);
         assert_eq!(made, "```\na\n```");
-        assert_eq!(value(&made, 4, 5, Format::CodeBlock), "a");
         assert_eq!(value(&made, 0, 9, Format::CodeBlock), "a");
     }
 
@@ -440,6 +500,15 @@ mod tests {
         let (v, selected) = run("see docs", 4, 8, Format::Link);
         assert_eq!(v, "see [docs](https://)");
         assert_eq!(selected, "https://");
+        // 作った直後（URL を選んだ状態）でもう一度押すと、ラベルに戻す。
+        let made = apply("docs", 0, 4, Format::Link);
+        let back = apply(
+            &made.value,
+            made.selection_start,
+            made.selection_end,
+            Format::Link,
+        );
+        assert_eq!(back, result("docs".into(), 0, 4));
         assert_eq!(value("[docs](https://a.b)", 1, 5, Format::Link), "docs");
         assert_eq!(value("[docs](https://a.b)", 0, 19, Format::Link), "docs");
     }
