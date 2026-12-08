@@ -2509,6 +2509,27 @@ UNION ALL
 SELECT width,height,image_id,name,url,created_by,updated_at,category,aliases FROM workspace_emojis
 WHERE NOT EXISTS(SELECT 1 FROM shared_emoji_source WHERE id='workspace' AND url IS NOT NULL);
 
+-- 連携した人のプレースホルダの投稿などを本人へ移す待ち行列 (slack::link::run_moves)。連携と同じ
+-- トランザクションで入れ、移し終えたら消す。行があるのは、移し終えていない連携だけ
+CREATE TABLE slack_link_moves (
+  team_id text NOT NULL,
+  slack_user_id text NOT NULL,
+  user_id text NOT NULL,
+  -- 連携した日時。新しく参加するチャンネルの既読の位置を、これより後にしない
+  linked_at timestamptz NOT NULL DEFAULT now(),
+  available_at timestamptz NOT NULL DEFAULT now(),
+  lease_until timestamptz,
+  attempts integer NOT NULL DEFAULT 0,
+  last_error text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (team_id, slack_user_id),
+  CONSTRAINT slack_link_moves_user_id_fkey
+    FOREIGN KEY (user_id) REFERENCES users (id)
+    ON UPDATE CASCADE ON DELETE CASCADE
+);
+CREATE INDEX idx_slack_link_moves_user_id ON slack_link_moves (user_id);
+
 -- 各ユーザーによる Slack アカウントの連携 (#291)
 -- ユーザートークンは AES-256-GCM で暗号化して保存する。Electric の Shape には載せない。
 CREATE TABLE slack_user_links (

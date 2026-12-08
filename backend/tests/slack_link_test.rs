@@ -474,7 +474,7 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
         placeholder.as_str(),
         "the link API must leave the move to the worker"
     );
-    // 連携した時点で、そのワークスペースのチャンネルの同期を予約する (同期の終わりで drain_team が移す)
+    // 連携した時点で、そのワークスペースのチャンネルの同期を予約する
     let queued = sql(
         &state,
         "SELECT json_build_object('n',count(*))::text FROM slack_channel_syncs WHERE team_id=$1",
@@ -482,8 +482,17 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(queued[0]["n"], 1);
+    // 付け替えは、連携と同じトランザクションで待ち行列に入る (同期が終わるかどうかによらない)
+    let moves = sql(
+        &state,
+        "SELECT json_build_object('user_id',user_id)::text FROM slack_link_moves WHERE team_id=$1 AND slack_user_id='U1'",
+        &[&team],
+    )
+    .await?;
+    assert_eq!(moves.len(), 1);
+    assert_eq!(moves[0]["user_id"], alice.as_str());
 
-    // ワーカーの付け替え (drain_team) で、プレースホルダの投稿が本人へ移る。
+    // ワーカーの付け替え (run_moves) で、プレースホルダの投稿が本人へ移る。
     // 書き換えないメンションを含む投稿のロックは待たない (チームの投稿をまとめてロックしない)
     let mut held_db = state.db.clone();
     let mut held = held_db.transaction().await?;
@@ -493,14 +502,20 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
         &[&bystander],
     )
     .await?;
-    let mut drain_db = state.db.clone();
-    let drained = tokio::time::timeout(
-        Duration::from_secs(10),
-        backend::slack::link::drain_team(&mut drain_db, &team),
-    )
-    .await;
+    let drained =
+        tokio::time::timeout(Duration::from_secs(10), run_moves_for(&state, &team, "")).await;
     held.rollback().await?;
     drained.expect("the move must not wait for unrelated posts")?;
+    assert!(
+        sql(
+            &state,
+            "SELECT json_build_object('n',1)::text FROM slack_link_moves WHERE team_id=$1",
+            &[&team],
+        )
+        .await?
+        .is_empty(),
+        "the queue row is removed once everything is moved"
+    );
 
     let owner = sql(
         &state,
@@ -2472,5 +2487,162 @@ async fn drain_team_moves_more_posts_than_one_batch() -> anyhow::Result<()> {
     // もう一度呼んでも何も変わらない
     backend::slack::link::drain_team(&mut db, &team).await?;
     assert_eq!(count(alice.clone()).await, 2345);
+    Ok(())
+}
+
+/// 待ち行列 (`slack_link_moves`) から `team` の行 (`slack_user` が空でなければその人の行) がなくなるまで
+/// `run_moves` を回す。並行するテストの `run_moves` が行を貸し出し中のこともあるので、行が消えるまで待つ。
+/// ほかのテストの行も処理するが、何度移しても同じ結果になる
+async fn run_moves_for(state: &AppState, team: &str, slack_user: &str) -> anyhow::Result<()> {
+    let mut db = state.db.clone();
+    loop {
+        backend::slack::link::run_moves(&mut db).await?;
+        let left = sql(
+            state,
+            "SELECT json_build_object('n',1)::text FROM slack_link_moves WHERE team_id=$1 \
+             AND ($2='' OR slack_user_id=$2)",
+            &[team, slack_user],
+        )
+        .await?;
+        if left.is_empty() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// 連携の付け替えの待ち行列は、同期によらずに移す。落ちたワーカーの行 (貸し出しの切れた行) は続きから移し、
+/// 新しく参加するチャンネルの既読の位置は連携した日時より後にしない。貸し出し中の行は取らない
+#[tokio::test]
+async fn run_moves_drains_the_queue_without_a_sync() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    dotenvy::from_filename("../.env").ok();
+
+    let team = format!("T{}", uuid::Uuid::new_v4().simple());
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let db = init_db(&config.database_url).await?;
+    let state = AppState::new(db.clone(), config.clone());
+    let app = create_router(state.clone());
+
+    let alice = create_user(&app, "queue_alice").await?;
+    let bob = create_user(&app, "queue_bob").await?;
+    let mut placeholders = Vec::new();
+    for (slack_user, user) in [("U1", &alice), ("U2", &bob)] {
+        let placeholder = backend::slack::user_id(&team, slack_user);
+        exec(
+            &state,
+            "INSERT INTO users(id,user_name,display_name,guest_kind) VALUES($1,$2,'(Slack)','deactivated')",
+            &[&placeholder, &format!("slack-q.{}", &uuid::Uuid::new_v4().simple().to_string()[..8])],
+        )
+        .await?;
+        exec(
+            &state,
+            "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked,name) VALUES($1,$2,$3,true,'x')",
+            &[&team, slack_user, user],
+        )
+        .await?;
+        placeholders.push(placeholder);
+    }
+    // 対応付けたチャンネル (同期の項目はない)。アリスは参加していない
+    let owner = create_user(&app, "queue_owner").await?;
+    let channel = uuid::Uuid::new_v4().to_string();
+    let (status, _, _) = request(
+        &app,
+        "POST",
+        "/api/channels",
+        Some(&owner),
+        Some(json!({"id": channel, "channel_name": format!("queue_{}", uuid::Uuid::new_v4().simple()), "is_private": false})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    // 同期カーソルは 00:00:05。連携した日時 (00:00:01) のほうが前
+    exec(
+        &state,
+        "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,last_ts) VALUES($1,'C1',$2,'1704067205.000000')",
+        &[&team, &channel],
+    )
+    .await?;
+    for placeholder in &placeholders {
+        exec(
+            &state,
+            "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now())",
+            &[placeholder, &channel],
+        )
+        .await?;
+        exec(
+            &state,
+            "INSERT INTO messages(id,user_id,channel_id,content,created_at) \
+             SELECT gen_random_uuid()::text,$1,$2,'from slack '||i,TIMESTAMP '2024-01-01'+make_interval(secs=>i) \
+             FROM generate_series(1,1500) i",
+            &[placeholder, &channel],
+        )
+        .await?;
+    }
+    // U1: 前のワーカーが途中で落ちた行 (貸し出しが切れている)。U2: ほかのワーカーが貸し出し中
+    exec(
+        &state,
+        "INSERT INTO slack_link_moves(team_id,slack_user_id,user_id,linked_at,lease_until,attempts) VALUES \
+         ($1,'U1',$2,TIMESTAMPTZ '2024-01-01 00:00:01+00',now()-interval '1 minute',1),\
+         ($1,'U2',$3,now(),now()+interval '10 minutes',1)",
+        &[&team, &alice, &bob],
+    )
+    .await?;
+
+    run_moves_for(&state, &team, "U1").await?;
+
+    let count = |user: String| {
+        let state = state.clone();
+        async move {
+            sql(
+                &state,
+                "SELECT json_build_object('n',count(*))::text FROM messages WHERE user_id=$1",
+                &[&user],
+            )
+            .await
+            .unwrap()[0]["n"]
+                .as_i64()
+                .unwrap()
+        }
+    };
+    assert_eq!(count(placeholders[0].clone()).await, 0);
+    assert_eq!(count(alice.clone()).await, 1500);
+    // 参加チャンネルも移り、既読の位置は連携した日時まで (同期カーソルの 00:00:05 ではない)
+    let read = sql(
+        &state,
+        "SELECT json_build_object('at',last_read_at)::text FROM channel_read_states WHERE user_id=$1 AND channel_id=$2",
+        &[&alice, &channel],
+    )
+    .await?;
+    assert_eq!(read[0]["at"], "2024-01-01T00:00:01");
+    let rows = sql(
+        &state,
+        "SELECT json_build_object('slack_user_id',slack_user_id)::text FROM slack_link_moves WHERE team_id=$1",
+        &[&team],
+    )
+    .await?;
+    // 貸し出し中の U2 は取らない
+    assert_eq!(rows, vec![json!({"slack_user_id": "U2"})]);
+    assert_eq!(count(placeholders[1].clone()).await, 1500);
+
+    // 貸し出しが切れれば、別のワーカーが移す
+    exec(
+        &state,
+        "UPDATE slack_link_moves SET lease_until=now()-interval '1 second' WHERE team_id=$1",
+        &[&team],
+    )
+    .await?;
+    run_moves_for(&state, &team, "").await?;
+    assert_eq!(count(placeholders[1].clone()).await, 0);
+    assert_eq!(count(bob.clone()).await, 1500);
+    assert!(
+        sql(
+            &state,
+            "SELECT json_build_object('n',1)::text FROM slack_link_moves WHERE team_id=$1",
+            &[&team],
+        )
+        .await?
+        .is_empty()
+    );
     Ok(())
 }
