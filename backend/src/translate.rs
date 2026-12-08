@@ -46,9 +46,6 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
 
 /// 目印。`protect` は本文にもとからある `[[n]]` も目印にするので、戻すときに取り違えない。
 static MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[(\d+)\]\]").expect("marker"));
-/// 末尾の目印。
-static MARKER_AT_END: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[\[\d+\]\]$").expect("marker at end"));
 /// ラベルの `]` と目印の間に入った空白（改行は除く）。
 static LINK_GAP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\][^\S\n]+\[\[(\d+)\]\]").expect("link gap"));
@@ -263,10 +260,25 @@ pub fn restore(text: &str, kept: &[String]) -> Option<String> {
     )
 }
 
-/// `prefix` が、ラベル `[label]` を閉じる `]` で終わるか。別の目印 `[[n]]` の `]` は含めない。
+/// `prefix` が、ラベル `[label]` を閉じる `]` で終わるか。同じ行の中で、目印 `[[n]]` を
+/// ひとまとまりの文字として扱い（目印の括弧は数えない）、末尾の `]` に対応する `[` があるかを見る。
 fn closes_label(prefix: &str) -> bool {
     let line = &prefix[prefix.rfind('\n').map_or(0, |i| i + 1)..];
-    line.ends_with(']') && !MARKER_AT_END.is_match(line) && line.contains('[')
+    let line = MARKER.replace_all(line, "\u{FFFC}");
+    let mut open = 0usize;
+    let mut last_closed = false;
+    for ch in line.chars() {
+        last_closed = false;
+        match ch {
+            '[' => open += 1,
+            ']' if open > 0 => {
+                open -= 1;
+                last_closed = true;
+            }
+            _ => {}
+        }
+    }
+    last_closed
 }
 
 const ZWSP: char = '\u{200B}';
@@ -486,6 +498,9 @@ mod tests {
         let kept = [":book:".to_string(), "(https://x.test/a)".to_string()];
         assert_eq!(restore("[Guide] [[0]] [[1]]", &kept), None);
         assert_eq!(restore("[Guide] [[0]][[1]]", &kept), None);
+        // 別の目印の `[` は、ラベルの開始にならない。
+        assert_eq!(restore("[[0]] Guide] [[1]]", &kept), None);
+        assert_eq!(restore("[[0]] Guide][[1]]", &kept), None);
         assert_eq!(
             restore("[[0]] [Guide] [[1]]", &kept).as_deref(),
             Some(":book: [Guide](https://x.test/a)")
