@@ -1,0 +1,852 @@
+[
+  {
+    "text": "明日の会議は十時からです。資料は前日までに共有します。",
+    "expected": "ja",
+    "category": "ja-mid"
+  },
+  {
+    "text": "すみません、今日は体調が悪いのでお休みをいただきます。",
+    "expected": "ja",
+    "category": "ja-mid"
+  },
+  {
+    "text": "サーバーの再起動が終わりました。動作確認をお願いします。",
+    "expected": "ja",
+    "category": "ja-mid"
+  },
+  {
+    "text": "来週の勉強会、発表者がまだ決まっていないので誰かやりませんか？",
+    "expected": "ja",
+    "category": "ja-mid"
+  },
+  {
+    "text": "先ほどのPRにコメントしました。テストが一件落ちているようです。",
+    "expected": "ja",
+    "category": "ja-mid"
+  },
+  {
+    "text": "部室の鍵を返し忘れたので、明日の朝いちで返しに行きます。",
+    "expected": "ja",
+    "category": "ja-mid"
+  },
+  {
+    "text": "今月の電気代の請求が来ていたので、スプレッドシートに記入しておきました。",
+    "expected": "ja",
+    "category": "ja-mid"
+  },
+  {
+    "text": "新しいルーターの設定、VLANの切り方がよく分からないので教えてほしいです。",
+    "expected": "ja",
+    "category": "ja-mid"
+  },
+  {
+    "text": "お昼ごはん食べに行く人いますか？ 12時に正門前集合で。",
+    "expected": "ja",
+    "category": "ja-mid"
+  },
+  {
+    "text": "デプロイしたら画像のアップロードが500で落ちるようになった気がする",
+    "expected": "ja",
+    "category": "ja-mid"
+  },
+  {
+    "text": "了解です",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "おつかれ〜",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "まじか",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "ありがとうございます！",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "それな",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "草",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "いいね！行きたい",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "今どこ？",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "ちょっと待って",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "おk",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "わかりました、確認します",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "ねむい…",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "なるほどね",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "あとでやる",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "承知しました。",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "うける笑",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "りょ",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "今から行くわ",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "ごめん遅れる",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "あざす！",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "東京都千代田区永田町",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "本日休業、明日営業再開予定",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "了解",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "承知",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "明日提出予定",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "会議室予約済",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "至急連絡求む",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "作業完了報告",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "腹這い姿勢保持訓練",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "Kubernetes の Pod が CrashLoopBackOff になってる",
+    "expected": "ja",
+    "category": "ja-entech"
+  },
+  {
+    "text": "PR approve しました",
+    "expected": "ja",
+    "category": "ja-entech"
+  },
+  {
+    "text": "main に merge して deploy お願いします",
+    "expected": "ja",
+    "category": "ja-entech"
+  },
+  {
+    "text": "TypeScript の strict mode で type error が出る",
+    "expected": "ja",
+    "category": "ja-entech"
+  },
+  {
+    "text": "Docker image を rebuild して push した",
+    "expected": "ja",
+    "category": "ja-entech"
+  },
+  {
+    "text": "LGTM です！",
+    "expected": "ja",
+    "category": "ja-entech"
+  },
+  {
+    "text": "React の useEffect の dependency array を直した",
+    "expected": "ja",
+    "category": "ja-entech"
+  },
+  {
+    "text": "GitHub Actions の workflow が timeout で fail してる",
+    "expected": "ja",
+    "category": "ja-entech"
+  },
+  {
+    "text": "The meeting starts at ten tomorrow. Please be on time.",
+    "expected": "latin",
+    "category": "en-mid"
+  },
+  {
+    "text": "I pushed a fix for the login bug, can someone take a look?",
+    "expected": "latin",
+    "category": "en-mid"
+  },
+  {
+    "text": "Sorry, I won't be able to make it to the study group this week.",
+    "expected": "latin",
+    "category": "en-mid"
+  },
+  {
+    "text": "Does anyone know why the staging server is returning 502 errors?",
+    "expected": "latin",
+    "category": "en-mid"
+  },
+  {
+    "text": "We should probably upgrade the database before the next release.",
+    "expected": "latin",
+    "category": "en-mid"
+  },
+  {
+    "text": "Thanks for the review! I addressed all of your comments.",
+    "expected": "latin",
+    "category": "en-mid"
+  },
+  {
+    "text": "Is the club room open today? I left my laptop charger there.",
+    "expected": "latin",
+    "category": "en-mid"
+  },
+  {
+    "text": "The new router arrived, I'll set it up this weekend if nobody minds.",
+    "expected": "latin",
+    "category": "en-mid"
+  },
+  {
+    "text": "Lunch at noon? Meet in front of the main gate.",
+    "expected": "latin",
+    "category": "en-mid"
+  },
+  {
+    "text": "Heads up: the cluster will be down for maintenance tonight from 11pm.",
+    "expected": "latin",
+    "category": "en-mid"
+  },
+  {
+    "text": "ok thx",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "lol",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "sounds good",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "brb",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "nice work!",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "on my way",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "wait what",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "see you tomorrow",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "good morning everyone",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "no worries, take your time",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "lgtm",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "omg that's hilarious",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "can't wait!!",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "idk tbh",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "who's coming tonight?",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "明天的会议从十点开始，请准时参加。",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "我们明天开会讨论这个问题",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "服务器已经重启了，麻烦大家确认一下。",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "不好意思，我今天身体不舒服，想请假一天。",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "有人知道为什么测试环境一直报错吗？",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "好的，收到",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "谢谢你！",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "哈哈哈太好笑了",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "今天晚上一起吃饭吗",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "我马上到",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "没问题",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "辛苦了",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "下周的学习会还缺一位发表者，有人愿意吗？",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "新的路由器到了，周末我来配置。",
+    "expected": "zh",
+    "category": "zh-hans"
+  },
+  {
+    "text": "明天的會議從十點開始，請準時參加。",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "你今天晚上有空嗎？我們一起吃飯吧",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "伺服器已經重新啟動了，麻煩大家確認一下。",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "不好意思，我今天身體不舒服，想請假一天。",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "好的，收到",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "謝謝你！",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "辛苦了",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "我馬上到",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "有人知道為什麼測試環境一直出錯嗎？",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "下週的讀書會還缺一位報告者，有人願意嗎？",
+    "expected": "zh",
+    "category": "zh-hant"
+  },
+  {
+    "text": "今天天氣真好",
+    "expected": "zh",
+    "category": "zh-ambig"
+  },
+  {
+    "text": "明天下午三点在图书馆集合",
+    "expected": "zh",
+    "category": "zh-ambig"
+  },
+  {
+    "text": "我已經吃飽了",
+    "expected": "zh",
+    "category": "zh-ambig"
+  },
+  {
+    "text": "工作完成了，大家可以回家",
+    "expected": "zh",
+    "category": "zh-ambig"
+  },
+  {
+    "text": "周末一起去看電影",
+    "expected": "zh",
+    "category": "zh-ambig"
+  },
+  {
+    "text": "他昨天去了北京",
+    "expected": "zh",
+    "category": "zh-ambig"
+  },
+  {
+    "text": "내일 회의는 열 시부터입니다.",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "안녕하세요",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "감사합니다!",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "ㅋㅋㅋㅋ 진짜 웃겨",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "네 알겠습니다",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "오늘 저녁에 같이 밥 먹을래요?",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "서버 재시작 끝났어요. 확인 부탁드립니다.",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "release 배포 deploy 완료 merge 승인 대기",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "지금 어디야?",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "죄송합니다, 오늘은 몸이 안 좋아서 쉬겠습니다.",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "다음 주 스터디 발표자가 아직 정해지지 않았어요.",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "ㅇㅋ",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "La réunion commence à dix heures demain.",
+    "expected": "latin",
+    "category": "fr"
+  },
+  {
+    "text": "Merci beaucoup pour ton aide !",
+    "expected": "latin",
+    "category": "fr"
+  },
+  {
+    "text": "Je ne peux pas venir ce soir, désolé.",
+    "expected": "latin",
+    "category": "fr"
+  },
+  {
+    "text": "ça marche",
+    "expected": "latin",
+    "category": "fr"
+  },
+  {
+    "text": "Quelqu'un sait pourquoi le serveur ne répond plus ?",
+    "expected": "latin",
+    "category": "fr"
+  },
+  {
+    "text": "Das Meeting beginnt morgen um zehn Uhr.",
+    "expected": "latin",
+    "category": "de"
+  },
+  {
+    "text": "Vielen Dank für deine Hilfe!",
+    "expected": "latin",
+    "category": "de"
+  },
+  {
+    "text": "Ich kann heute Abend leider nicht kommen.",
+    "expected": "latin",
+    "category": "de"
+  },
+  {
+    "text": "alles klar",
+    "expected": "latin",
+    "category": "de"
+  },
+  {
+    "text": "Weiß jemand, warum der Server nicht mehr antwortet?",
+    "expected": "latin",
+    "category": "de"
+  },
+  {
+    "text": "La reunión empieza mañana a las diez.",
+    "expected": "latin",
+    "category": "es"
+  },
+  {
+    "text": "¡Muchas gracias por tu ayuda!",
+    "expected": "latin",
+    "category": "es"
+  },
+  {
+    "text": "No puedo ir esta noche, lo siento.",
+    "expected": "latin",
+    "category": "es"
+  },
+  {
+    "text": "vale, nos vemos",
+    "expected": "latin",
+    "category": "es"
+  },
+  {
+    "text": "¿Alguien sabe por qué el servidor no responde?",
+    "expected": "latin",
+    "category": "es"
+  },
+  {
+    "text": "A reunião começa amanhã às dez horas.",
+    "expected": "latin",
+    "category": "latin-other"
+  },
+  {
+    "text": "La riunione inizia domani alle dieci.",
+    "expected": "latin",
+    "category": "latin-other"
+  },
+  {
+    "text": "Rapat dimulai besok jam sepuluh pagi.",
+    "expected": "latin",
+    "category": "latin-other"
+  },
+  {
+    "text": "Cuộc họp bắt đầu lúc mười giờ sáng mai.",
+    "expected": "latin",
+    "category": "latin-other"
+  },
+  {
+    "text": "Привет, как дела сегодня?",
+    "expected": "other",
+    "category": "other-script"
+  },
+  {
+    "text": "اجتماع الغد يبدأ في الساعة العاشرة",
+    "expected": "other",
+    "category": "other-script"
+  },
+  {
+    "text": "พรุ่งนี้ประชุมสิบโมงนะครับ",
+    "expected": "other",
+    "category": "other-script"
+  },
+  {
+    "text": "Привет hello мир world",
+    "expected": "other",
+    "category": "other-script"
+  },
+  {
+    "text": "the の particle is hard",
+    "expected": "latin",
+    "category": "mixed-en-kana"
+  },
+  {
+    "text": "I finally learned how to use は and が properly!",
+    "expected": "latin",
+    "category": "mixed-en-kana"
+  },
+  {
+    "text": "What does よろしく mean in this context?",
+    "expected": "latin",
+    "category": "mixed-en-kana"
+  },
+  {
+    "text": "arigatou gozaimasu, see you tomorrow",
+    "expected": "latin",
+    "category": "mixed-en-kana"
+  },
+  {
+    "text": "@alice https://example.com/some/long/path `const value = 1` これを見てください、お願いします",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "```\nconst value = compute();\nreturn value;\n```\n修正しました、確認お願いします",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "[記事](https://example.com/very/long/english/path) を読んでおいてください",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "🎉🎉 リリースおめでとうございます！！ :party_parrot:",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "$[tada 優勝しました！] みんなありがとう",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "<center>本日の活動は中止です</center>",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "「Hello, World!」って出力するだけのプログラムです",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "エラーメッセージは `connection refused` でした。再起動で直りました",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "@bob check https://example.com/docs/guide when you have a minute, it explains everything",
+    "expected": "latin",
+    "category": "mixed-en"
+  },
+  {
+    "text": "```js\nconsole.log('こんにちは');\n```\nthis prints a greeting in Japanese",
+    "expected": "latin",
+    "category": "mixed-en"
+  },
+  {
+    "text": "🚀 shipped the new release!! :tada:",
+    "expected": "latin",
+    "category": "mixed-en"
+  },
+  {
+    "text": "$[tada The release is done today]",
+    "expected": "latin",
+    "category": "mixed-en"
+  },
+  {
+    "text": "run `cargo build --release` and then restart the service please",
+    "expected": "latin",
+    "category": "mixed-en"
+  },
+  {
+    "text": "@alice 请看一下这个链接 https://example.com/a/b/c 谢谢",
+    "expected": "zh",
+    "category": "mixed-zh"
+  },
+  {
+    "text": "👍 这个方案不错，我们就这么办吧",
+    "expected": "zh",
+    "category": "mixed-zh"
+  },
+  {
+    "text": "我们明天の会议从十点开始",
+    "expected": "zh",
+    "category": "mixed-zh"
+  },
+  {
+    "text": "👍👍👍👍👍👍👍👍👍",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "https://example.com/some/long/path?query=value",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "`npm install`",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": ":party_parrot: :blobcat:",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "@alice.smith @bob",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "```\nfn main() { println!(\"hello world\"); }\n```",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "12345 67890",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "www",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "w",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "???",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "$[unixtime 1700000000]",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "OK",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "+1",
+    "expected": null,
+    "category": "none"
+  }
+]

@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { notifyAuthSessionEnded } from "./auth";
 
 import {
+  charsetTables,
   detectableText,
   detectionCacheSize,
   detectMessageScript,
@@ -20,14 +21,28 @@ describe("detectScript", () => {
     ["明天的會議從十點開始，請準時參加。", "zh"],
     ["The meeting starts at ten tomorrow.", "latin"],
     ["La réunion commence à dix heures demain.", "latin"],
+    ["Привет, как дела сегодня?", "other"],
   ] as const)("%s → %s", (text, expected) => {
     expect(detectScript(text)).toBe(expected);
   });
 
-  it("does not decide kanji-only text without Chinese-only characters", () => {
-    // 日本語の地名・見出しは、漢字だけでは中国語と見分けられない。
+  it("decides kanji-only text by the character set tables", () => {
+    // 3 つの表すべてにある字だけの文は、日本語か中国語か決めない。
     expect(detectScript("東京都千代田区永田町")).toBeNull();
-    expect(detectScript("本日休業、明日営業再開予定")).toBeNull();
+    // JIS X 0208 にだけある字（日本の新字体・国字）があれば日本語。
+    expect(detectScript("本日休業、明日営業再開予定")).toBe("ja");
+    expect(detectScript("会議室予約済")).toBe("ja");
+    expect(detectScript("駅前広場集合")).toBe("ja");
+    // GB2312 にだけある字（简体字）、Big5 にだけある字（繁体字）があれば中国語。
+    expect(detectScript("服务器已经重启")).toBe("zh");
+    // 「歷」「鄉」は Big5 にだけある。「們」「這」「經」は JIS X 0208 にもあるので、手がかりにならない。
+    expect(detectScript("經歷鄉鎮")).toBe("zh");
+    expect(detectScript("經濟發展報告")).toBeNull();
+    // 日本語と中国語の手がかりが両方ある（気 と 们）なら決めない。
+    expect(detectScript("天気预报们说")).toBeNull();
+    // 全角の「，」「；」は中国語の手がかり。「！」「？」は日本語でも使うので手がかりにしない。
+    expect(detectScript("東京大学，京都大学")).toBe("zh");
+    expect(detectScript("東京大学！京都大学？")).toBeNull();
     // 「這」は日本語でも使う。
     expect(detectScript("腹這い姿勢保持訓練")).toBe("ja");
     // 中国語にしかない字があれば中国語。
@@ -36,22 +51,36 @@ describe("detectScript", () => {
   });
 
   it("does not take a few kana as Japanese", () => {
-    // ラテン文字が主なら、かなが混ざっていてもラテン文字。
+    // ラテン文字が主なら、かな 1 字が混ざっていてもラテン文字。
     expect(detectScript("the の particle is hard")).toBe("latin");
+    // かなが 2 字以上あれば、ラテン文字が多くても日本語。
+    expect(detectScript("Docker image を rebuild して push した")).toBe("ja");
     // 中国語の字がある文に「の」が 1 字だけ混ざっても、中国語のまま。
     expect(detectScript("我们明天の会议从十点开始")).toBe("zh");
     // かなが 2 字以上あれば日本語。
     expect(detectScript("这个のデザインです")).toBe("ja");
   });
 
-  it("does not decide short posts", () => {
-    expect(detectScript("了解です")).toBeNull();
+  it("decides short posts only by kana or hangul", () => {
+    expect(detectScript("了解です")).toBe("ja");
+    expect(detectScript("안녕하세요")).toBe("ko");
+    // ラテン文字・ほかの文字は 8 文字未満なら判定しない。
     expect(detectScript("ok thx")).toBeNull();
+    expect(detectScript("Привет")).toBeNull();
     expect(detectScript("👍👍👍👍👍👍👍👍👍")).toBeNull();
+    // 漢字が 3 字以下なら、中国語の手がかりがあっても判定しない。
+    expect(detectScript("谢谢你")).toBeNull();
   });
 
-  it("does not decide mixed or other scripts", () => {
-    expect(detectScript("Привет, как дела сегодня?")).toBeNull();
+  it("uses Chinese function words and punctuation", () => {
+    expect(detectScript("服务器已经重启了，麻烦大家确认一下。")).toBe("zh");
+    // 繁体字の文は、機能語が 2 種類以上あれば中国語（的・了）。
+    expect(detectScript("我已經吃飽了，你們先走吧")).toBe("zh");
+    // 機能語 1 種類だけの漢字だけの文は、日本語の見出しにもある（了）。
+    expect(detectScript("作業完了報告書提出")).toBeNull();
+  });
+
+  it("does not decide mixed scripts", () => {
     // キリル文字とラテン文字が半々。
     expect(detectScript("Привет hello мир world")).toBeNull();
     // ラテン文字の用語が多くても、ハングルが 3 割あれば朝鮮語。
@@ -59,11 +88,14 @@ describe("detectScript", () => {
   });
 
   it("ignores code, URLs, mentions and custom emoji", () => {
-    // 除いた残りは日本語だけ。
+    // 除いた残りはかなだけ（ラテン文字の URL などは数えない）。
     expect(
       detectScript(
         "@alice.smith https://example.com/some/long/path?query=value `npm install` :party_parrot: を見てね",
       ),
+    ).toBe("ja");
+    expect(
+      detectScript("@alice.smith https://example.com/some/long/path `npm install` :party_parrot:"),
     ).toBeNull();
     expect(
       detectScript(
@@ -127,6 +159,18 @@ describe("detectScript", () => {
   });
 });
 
+describe("charsetTables", () => {
+  it("builds the kanji of JIS X 0208, GB2312 and Big5", () => {
+    const tables = charsetTables();
+    expect(tables?.jis.size).toBe(6355);
+    expect(tables?.gb2312.size).toBe(6763);
+    expect(tables?.big5.size).toBeGreaterThan(13000);
+    expect(tables?.jis.has("駅")).toBe(true);
+    expect(tables?.gb2312.has("们")).toBe(true);
+    expect(tables?.big5.has("們")).toBe(true);
+  });
+});
+
 describe("shouldSuggestTranslation", () => {
   it("suggests only for a different family", () => {
     expect(shouldSuggestTranslation("latin", "ja")).toBe(true);
@@ -134,6 +178,8 @@ describe("shouldSuggestTranslation", () => {
     expect(shouldSuggestTranslation("ko", "zh-Hans")).toBe(true);
     expect(shouldSuggestTranslation("ja", "ja")).toBe(false);
     expect(shouldSuggestTranslation(null, "ja")).toBe(false);
+    // ほかの文字の言語は、翻訳モデルが受けるか確かめていないので勧めない。
+    expect(shouldSuggestTranslation("other", "ja")).toBe(false);
   });
 
   it("groups Chinese and Korean locales", () => {
