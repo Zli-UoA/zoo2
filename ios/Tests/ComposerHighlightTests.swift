@@ -112,6 +112,14 @@ struct ComposerHighlightTests {
         #expect(Date().timeIntervalSince(start) < 2)
     }
 
+    @Test("閉じていない <plain> が大量にあっても走査量が増えすぎない")
+    func unclosedPlainStaysLinear() {
+        let text = String(repeating: "<plain>a ", count: 20_000)
+        let start = Date()
+        #expect(ComposerHighlight.spans(in: text).isEmpty)
+        #expect(Date().timeIntervalSince(start) < 2)
+    }
+
     @Test("書式は入れ子にできる")
     func nested() {
         #expect(styles("**<i>x</i>**", of: "x") == [.bold, .italic])

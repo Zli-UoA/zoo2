@@ -74,8 +74,12 @@ enum ComposerHighlight {
             return result
         }
 
-        mutating func mark(_ range: Range<Int>, _ style: Style, mask: Bool = false) {
-            for index in range { flags[index].insert(style); if mask { masked[index] = true } }
+        /// 範囲に装飾を足す。コードなどマスク済みの文字には、`force` でない限り外側の書式を付けない。
+        mutating func mark(_ range: Range<Int>, _ style: Style, mask: Bool = false, force: Bool = false) {
+            for index in range where force || mask || !masked[index] {
+                flags[index].insert(style)
+                if mask { masked[index] = true }
+            }
         }
 
         func line(_ range: (Int, Int), equals token: String) -> Bool {
@@ -100,11 +104,12 @@ enum ComposerHighlight {
         mutating func plain() {
             var at = 0
             while at < units.count {
-                if !masked[at], has("<plain>", at: at), let close = find("</plain>", from: at + 7, multiline: true) {
-                    let end = close + 8
-                    for index in at..<end { masked[index] = true }
-                    at = end
-                } else { at += 1 }
+                guard !masked[at], has("<plain>", at: at) else { at += 1; continue }
+                // 閉じタグがなければ、以降の開始タグも成立しないので打ち切る。
+                guard let close = find("</plain>", from: at + 7, multiline: true) else { break }
+                let end = close + 8
+                for index in at..<end { masked[index] = true }
+                at = end
             }
         }
 
@@ -115,8 +120,8 @@ enum ComposerHighlight {
                 guard let close = find("`", from: at + 1, multiline: false) else { at = lineEnd(from: at); continue }
                 if close > at + 1 {
                     mark(at..<(close + 1), [], mask: true)
-                    mark(at..<(at + 1), [.marker, .code]); mark((close)..<(close + 1), [.marker, .code])
-                    mark((at + 1)..<close, .code)
+                    mark(at..<(at + 1), [.marker, .code], force: true); mark(close..<(close + 1), [.marker, .code], force: true)
+                    mark((at + 1)..<close, .code, force: true)
                     at = close + 1
                 } else { at += 1 }
             }
