@@ -4,6 +4,7 @@ CREATE TABLE "slack_link_moves" (
   "slack_user_id" text NOT NULL,
   "user_id" text NOT NULL,
   "linked_at" timestamptz NOT NULL DEFAULT now(),
+  "cursors" jsonb NULL,
   "available_at" timestamptz NOT NULL DEFAULT now(),
   "lease_until" timestamptz NULL,
   "attempts" integer NOT NULL DEFAULT 0,

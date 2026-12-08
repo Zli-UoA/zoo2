@@ -485,12 +485,18 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
     // 付け替えは、連携と同じトランザクションで待ち行列に入る (同期が終わるかどうかによらない)
     let moves = sql(
         &state,
-        "SELECT json_build_object('user_id',user_id)::text FROM slack_link_moves WHERE team_id=$1 AND slack_user_id='U1'",
+        "SELECT json_build_object('user_id',user_id,'cursors',cursors)::text FROM slack_link_moves \
+         WHERE team_id=$1 AND slack_user_id='U1'",
         &[&team],
     )
     .await?;
     assert_eq!(moves.len(), 1);
     assert_eq!(moves[0]["user_id"], alice.as_str());
+    // プレースホルダが参加しているチャンネルの、連携の時点の同期カーソルを保存する
+    assert_eq!(
+        moves[0]["cursors"],
+        json!({ channel.as_str(): "1704067202.000000" })
+    );
 
     // ワーカーの付け替え (run_moves) で、プレースホルダの投稿が本人へ移る。
     // 書き換えないメンションを含む投稿のロックは待たない (チームの投稿をまとめてロックしない)
@@ -2495,6 +2501,8 @@ async fn drain_team_moves_more_posts_than_one_batch() -> anyhow::Result<()> {
 /// ほかのテストの行も処理するが、何度移しても同じ結果になる
 async fn run_moves_for(state: &AppState, team: &str, slack_user: &str) -> anyhow::Result<()> {
     let mut db = state.db.clone();
+    // 付け替えが失敗し続けても `run_moves` は `last_error` に残して正常に戻るので、期限を設けて原因を出す
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         backend::slack::link::run_moves(&mut db).await?;
         let left = sql(
@@ -2506,6 +2514,17 @@ async fn run_moves_for(state: &AppState, team: &str, slack_user: &str) -> anyhow
         .await?;
         if left.is_empty() {
             return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let errors = sql(
+                state,
+                "SELECT json_build_object('slack_user_id',slack_user_id,'attempts',attempts,\
+                 'last_error',last_error)::text FROM slack_link_moves WHERE team_id=$1 \
+                 AND ($2='' OR slack_user_id=$2)",
+                &[team, slack_user],
+            )
+            .await?;
+            anyhow::bail!("the link queue did not drain in time: {errors:?}");
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -2579,13 +2598,14 @@ async fn run_moves_drains_the_queue_without_a_sync() -> anyhow::Result<()> {
         )
         .await?;
     }
-    // U1: 前のワーカーが途中で落ちた行 (貸し出しが切れている)。U2: ほかのワーカーが貸し出し中
+    // U1: 前のワーカーが途中で落ちた行 (貸し出しが切れている。連携の時点のカーソルを持たない古い行)。
+    // U2: ほかのワーカーが貸し出し中。連携した時点の同期カーソルは 00:00:03 で、その後に同期が 00:00:05 まで進んだ
     exec(
         &state,
-        "INSERT INTO slack_link_moves(team_id,slack_user_id,user_id,linked_at,lease_until,attempts) VALUES \
-         ($1,'U1',$2,TIMESTAMPTZ '2024-01-01 00:00:01+00',now()-interval '1 minute',1),\
-         ($1,'U2',$3,now(),now()+interval '10 minutes',1)",
-        &[&team, &alice, &bob],
+        "INSERT INTO slack_link_moves(team_id,slack_user_id,user_id,linked_at,lease_until,attempts,cursors) VALUES \
+         ($1,'U1',$2,TIMESTAMPTZ '2024-01-01 00:00:01+00',now()-interval '1 minute',1,NULL),\
+         ($1,'U2',$3,now(),now()+interval '10 minutes',1,jsonb_build_object($4::text,'1704067203.000000'))",
+        &[&team, &alice, &bob, &channel],
     )
     .await?;
 
@@ -2635,6 +2655,14 @@ async fn run_moves_drains_the_queue_without_a_sync() -> anyhow::Result<()> {
     run_moves_for(&state, &team, "").await?;
     assert_eq!(count(placeholders[1].clone()).await, 0);
     assert_eq!(count(bob.clone()).await, 1500);
+    // 既読の位置は連携の時点のカーソル (00:00:03) で、移すまでに進んだカーソル (00:00:05) ではない
+    let read = sql(
+        &state,
+        "SELECT json_build_object('at',last_read_at)::text FROM channel_read_states WHERE user_id=$1 AND channel_id=$2",
+        &[&bob, &channel],
+    )
+    .await?;
+    assert_eq!(read[0]["at"], "2024-01-01T00:00:03");
     assert!(
         sql(
             &state,

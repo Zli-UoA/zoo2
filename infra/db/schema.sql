@@ -2517,6 +2517,9 @@ CREATE TABLE slack_link_moves (
   user_id text NOT NULL,
   -- 連携した日時。新しく参加するチャンネルの既読の位置を、これより後にしない
   linked_at timestamptz NOT NULL DEFAULT now(),
+  -- 連携した時点で、プレースホルダが参加していたチャンネルの同期カーソル ({"<channels.id>": "<last_ts>" か null})。
+  -- 新しく参加するチャンネルの既読の位置にする (移すまでに同期が進んでも、連携の時点で未読だった投稿を残す)
+  cursors jsonb,
   available_at timestamptz NOT NULL DEFAULT now(),
   lease_until timestamptz,
   attempts integer NOT NULL DEFAULT 0,

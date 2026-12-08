@@ -544,20 +544,30 @@ async fn link_account(
     enqueue_move(tx, &team.id, slack_user, user).await
 }
 
-/// 連携した人の付け替えを待ち行列に入れる。同じ人の行が残っていれば、連携の日時は最初のものを保つ
+/// 連携した人の付け替えを待ち行列に入れる。プレースホルダが参加しているチャンネルの同期カーソルを、連携の
+/// 時点のまま保存する (`move_content` が新しく参加するチャンネルの既読の位置に使う。カーソルのないチャンネルは
+/// null)。同じ人の行が残っていれば、連携の日時とカーソルは最初のものを保つ。
+/// 探索: プレースホルダの参加チャンネル C 件を `channel_user` から引き、それぞれ `idx_slack_channels_channel_id`
+/// で引く (O(C log N))
 async fn enqueue_move(
     tx: &mut toasty::Transaction<'_>,
     team: &str,
     slack_user: &str,
     user: &str,
 ) -> Result<(), AppError> {
+    let placeholder = super::user_id(team, slack_user);
     exec(
         tx,
-        "INSERT INTO slack_link_moves(team_id,slack_user_id,user_id) VALUES($1,$2,$3) \
+        "INSERT INTO slack_link_moves(team_id,slack_user_id,user_id,cursors) \
+         SELECT $1,$2,$3,COALESCE(jsonb_object_agg(cu.channel_id,c.last_ts),'{}'::jsonb) \
+         FROM channel_user cu CROSS JOIN LATERAL (SELECT max(sc.last_ts::numeric)::text AS last_ts \
+         FROM slack_channels sc WHERE sc.channel_id=cu.channel_id AND sc.last_ts IS NOT NULL) c \
+         WHERE cu.user_id=$4 \
          ON CONFLICT (team_id,slack_user_id) DO UPDATE SET \
          linked_at=CASE WHEN slack_link_moves.user_id=EXCLUDED.user_id THEN slack_link_moves.linked_at ELSE now() END,\
+         cursors=CASE WHEN slack_link_moves.user_id=EXCLUDED.user_id THEN slack_link_moves.cursors ELSE EXCLUDED.cursors END,\
          user_id=EXCLUDED.user_id,available_at=now(),updated_at=now()",
-        &[team, slack_user, user],
+        &[team, slack_user, user, &placeholder],
     )
     .await
 }
@@ -621,16 +631,23 @@ pub async fn move_content(
         statements.extend([
             // 新しく参加するチャンネルの過去ログは既読にする。取り込みのワーカーと同じく、チャンネル全体の
             // 最新ではなく同期カーソルまでにして、取り込んだ過去ログより新しい通常の投稿の未読は残す。
-            // 付け替えの待ち行列 (`run_moves`) に残っている連携は、連携した日時より後にしない (移すまでの間に
-            // 同期が進んでも、連携の後に届いた投稿の未読を残す)。待ち行列に行がなければ (LEAST は NULL を無視する)
-            // 同期カーソルのまま。同期カーソルのないチャンネルには、これまでどおり既読の行を作らない
+            // 付け替えの待ち行列 (`run_moves`) に残っている連携は、連携の時点で保存したカーソル (`cursors`) を使う
+            // (移すまでの間に同期が進んでも、連携の時点で未読だった投稿と連携の後の投稿の未読を残す。保存したときに
+            // カーソルがなければ null で、既読の行を作らない)。保存していないチャンネル (連携の後に参加したもの) は、
+            // 同期カーソルと連携した日時の早いほう。待ち行列に行がなければ (LEAST は NULL を無視する) 同期カーソルの
+            // まま。同期カーソルのないチャンネルには、これまでどおり既読の行を作らない
             "INSERT INTO channel_read_states(user_id,channel_id,last_read_at) \
-             SELECT $2,cu.channel_id,m.latest FROM channel_user cu \
+             SELECT $2,cu.channel_id,CASE WHEN s.saved THEN \
+             (to_timestamp(s.last_ts::numeric) AT TIME ZONE 'UTC')::timestamp(3) ELSE m.latest END \
+             FROM channel_user cu \
              CROSS JOIN LATERAL (SELECT CASE WHEN max(sc.last_ts::numeric) IS NOT NULL THEN \
              LEAST((to_timestamp(max(sc.last_ts::numeric)) AT TIME ZONE 'UTC')::timestamp(3),\
              (SELECT (min(l.linked_at) AT TIME ZONE 'UTC')::timestamp(3) FROM slack_link_moves l WHERE l.user_id=$2)) END \
              AS latest FROM slack_channels sc WHERE sc.channel_id=cu.channel_id AND sc.last_ts IS NOT NULL) m \
-             WHERE cu.user_id=$1 AND m.latest IS NOT NULL \
+             LEFT JOIN LATERAL (SELECT true AS saved,l.cursors->>cu.channel_id AS last_ts FROM slack_link_moves l \
+             WHERE l.user_id=$2 AND l.cursors->cu.channel_id IS NOT NULL ORDER BY l.linked_at LIMIT 1) s ON true \
+             WHERE cu.user_id=$1 \
+             AND CASE WHEN s.saved THEN s.last_ts IS NOT NULL ELSE m.latest IS NOT NULL END \
              AND NOT EXISTS(SELECT 1 FROM channel_user mine WHERE mine.user_id=$2 AND mine.channel_id=cu.channel_id) \
              ON CONFLICT (user_id,channel_id) DO NOTHING",
             "INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT $2,channel_id,joined_at \

@@ -112,6 +112,7 @@ erDiagram
       text slack_user_id PK
       text user_id FK
       timestamptz linked_at
+      jsonb cursors
       timestamptz available_at
       timestamptz lease_until
       integer attempts
