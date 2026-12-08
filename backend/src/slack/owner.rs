@@ -9,6 +9,10 @@
 //! - 対象は取り込みで作ったチャンネル (`slack_import_kind='created'`) だけ。既存のチャンネルを取り込み先に
 //!   選んだもの (`existing`) の所有者は変えない。作った人がゲスト (single・multi) なら、ゲストはチャンネルを
 //!   作れないので変えない。作った人の対応 (`slack_users`) がまだなければ、何もしない (対応ができた後の同期でそろう)。
+//! - 1 つの Zoo チャンネルに Slack チャンネルが 2 つ以上対応している (別の取り込みで既存のチャンネルとして
+//!   選ばれた) ときは、どれが作ったものか区別できないので変えない (同期のたびに所有者が入れ替わらないように)。
+//! - 非公開チャンネルでは、作った人が取り込み先のメンバー (`channel_user`) のときだけ所有者にする。退出した
+//!   人に、非公開の履歴を公開に変えられる権限を渡さない。
 
 use crate::{apps::one, error::AppError};
 
@@ -38,13 +42,17 @@ const TARGETS: &str = "FROM slack_channels sc \
      JOIN users u ON u.id=su.user_id \
      WHERE sc.team_id=$1 AND ($2='' OR sc.slack_channel_id=$2) \
      AND c.slack_import_kind='created' AND NOT c.is_dm AND c.deleted_at IS NULL \
-     AND c.created_user_id<>su.user_id AND u.guest_kind NOT IN ('single','multi')";
+     AND c.created_user_id<>su.user_id AND u.guest_kind NOT IN ('single','multi') \
+     AND NOT EXISTS(SELECT 1 FROM slack_channels other WHERE other.channel_id=c.id \
+       AND (other.team_id,other.slack_channel_id)<>(sc.team_id,sc.slack_channel_id)) \
+     AND (NOT c.is_private OR EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=su.user_id AND m.channel_id=c.id))";
 
 /// ワークスペース `team` の取り込みで作ったチャンネルの所有者を、作った人の Zoo ユーザーにそろえる。
 /// `slack_channel` が空でなければ、そのチャンネルだけ。変えたチャンネルの数を返す。
 ///
 /// 探索は `slack_channels` の主キー (team_id[, slack_channel_id]) で、そのワークスペースの対応済みの
-/// チャンネル数 C だけ。各行は `channels`・`slack_users`・`users` を主キーで 1 行ずつ引く (O(C log N))。
+/// チャンネル数 C だけ。各行は `channels`・`slack_users`・`users`・`channel_user` を主キーで、同じ取り込み先の
+/// ほかの対応を `idx_slack_channels_channel_id` で 1 行ずつ引く (O(C log N))。
 /// 投稿の履歴は読まない。全体の付け替えのロック (`link::lock_links`) を先に取り、連携による所有者の移動
 /// (`link::move_content`) と直列にする (古い対応を読んでプレースホルダへ戻さない)。
 pub async fn apply(

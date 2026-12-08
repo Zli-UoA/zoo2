@@ -701,6 +701,14 @@ async fn sync_channel(s: &AppState, key: &[u8; 32], task: &Task) -> Result<Step,
     if task.encrypted {
         return Ok(Step::Park(86_400, "encrypted_channel".into()));
     }
+    // 作った人が分かっていれば、Slack の API は要らないので、読めるトークンがなくて待ちに入る前に所有者を
+    // そろえる (取り込みの後で作った人の対応やゲストの区分が変わったとき)。そろっていれば小さい確認だけで戻る
+    if task.creator.is_some() {
+        let mut db = s.db.clone();
+        let mut tx = db.transaction().await.map_err(AppError::from)?;
+        super::owner::apply(&mut tx, &task.team_id, &task.slack_channel_id).await?;
+        tx.commit().await.map_err(AppError::from)?;
+    }
     let tokens = load_tokens(s, task).await?;
     if tokens.is_empty() {
         return Ok(Step::Park(
