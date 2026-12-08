@@ -1,0 +1,135 @@
+import { parse } from "mfm-js";
+import { describe, expect, it } from "vite-plus/test";
+
+import { HIGHLIGHT as H, highlightComposerText, type HighlightSegment } from "./composerHighlight";
+
+const M = H.marker;
+function seg(text: string, flags = 0): HighlightSegment {
+  return { text, flags };
+}
+
+describe("highlightComposerText", () => {
+  it("returns nothing for empty text and keeps plain text as one segment", () => {
+    expect(highlightComposerText("")).toEqual([]);
+    expect(highlightComposerText("hello")).toEqual([seg("hello")]);
+  });
+
+  it("styles the inside of a pair and dims the markers", () => {
+    expect(highlightComposerText("a **b** c")).toEqual([
+      seg("a "),
+      seg("**", M | H.bold),
+      seg("b", H.bold),
+      seg("**", M | H.bold),
+      seg(" c"),
+    ]);
+  });
+
+  it("does not style an unclosed marker", () => {
+    expect(highlightComposerText("a **b")).toEqual([seg("a **b")]);
+    expect(highlightComposerText("`a")).toEqual([seg("`a")]);
+  });
+
+  it("styles italic with the tag form, and with * only around ASCII", () => {
+    expect(highlightComposerText("<i>重要</i>")).toEqual([
+      seg("<i>", M | H.italic),
+      seg("重要", H.italic),
+      seg("</i>", M | H.italic),
+    ]);
+    expect(highlightComposerText("*abc*")[1]).toEqual(seg("abc", H.italic));
+    expect(highlightComposerText("*重要*")).toEqual([seg("*重要*")]);
+  });
+
+  it("nests formats", () => {
+    expect(highlightComposerText("**<i>x</i>**").map((s) => s.flags)).toEqual([
+      M | H.bold,
+      M | H.bold | H.italic,
+      H.bold | H.italic,
+      M | H.bold | H.italic,
+      M | H.bold,
+    ]);
+  });
+
+  it("keeps ~~ and inline code to one line, but <s> and ** may span lines", () => {
+    expect(highlightComposerText("~~a\nb~~")).toEqual([seg("~~a\nb~~")]);
+    expect(highlightComposerText("`a\nb`")).toEqual([seg("`a\nb`")]);
+    expect(highlightComposerText("<s>a\nb</s>")[1]).toEqual(seg("a\nb", H.strike));
+    expect(highlightComposerText("**a\nb**")[1]).toEqual(seg("a\nb", H.bold));
+  });
+
+  it("does not style inside inline code", () => {
+    expect(highlightComposerText("`**a**`")).toEqual([
+      seg("`", M | H.code),
+      seg("**a**", H.code),
+      seg("`", M | H.code),
+    ]);
+  });
+
+  it("styles a link label and dims the rest of the link", () => {
+    expect(highlightComposerText("[docs](https://a.b)")).toEqual([
+      seg("[", M | H.link),
+      seg("docs", H.link),
+      seg("](https://a.b)", M | H.link),
+    ]);
+    // 空の url の入力途中は、まだリンクではない。
+    expect(highlightComposerText("[docs](https://)")).toEqual([seg("[docs](https://)")]);
+  });
+
+  it("styles quote lines", () => {
+    expect(highlightComposerText("> a\nb")).toEqual([
+      seg("> ", M | H.quote),
+      seg("a", H.quote),
+      seg("\nb"),
+    ]);
+  });
+
+  it("styles a closed fenced block as a whole and leaves its inside alone", () => {
+    expect(highlightComposerText("```js\n**a**\n```")).toEqual([
+      seg("```js", M | H.block),
+      seg("\n**a**\n", H.block),
+      seg("```", M | H.block),
+    ]);
+    expect(highlightComposerText("```\na")).toEqual([seg("```\na")]);
+  });
+
+  it("does not style MFM-only syntax", () => {
+    for (const text of ["$[spin x]", "@user", "#tag", ":smile:", "<center>a</center>"]) {
+      expect(highlightComposerText(text)).toEqual([seg(text)]);
+    }
+  });
+
+  it("always concatenates back to the input", () => {
+    const text = "a **b** `c` <i>d</i>\n> q [l](https://x.y)\n```\nz\n```\n~~s~~ *e*";
+    expect(
+      highlightComposerText(text)
+        .map((s) => s.text)
+        .join(""),
+    ).toBe(text);
+  });
+
+  it.each([
+    ["**a**", "bold"],
+    ["<i>a</i>", "italic"],
+    ["*a*", "italic"],
+    ["~~a~~", "strike"],
+    ["<s>a</s>", "strike"],
+    ["`a`", "inlineCode"],
+    ["> a", "quote"],
+    ["[a](https://x.y)", "link"],
+    ["```\na\n```", "blockCode"],
+  ])("styles %s only when mfm-js reads it as %s", (text, type) => {
+    expect(parse(text).map((n) => n.type)).toContain(type);
+    expect(highlightComposerText(text).some((s) => s.flags !== 0)).toBe(true);
+  });
+
+  it.each(["*重要*", "~~a\nb~~", "`a\nb`", "```\na"])(
+    "leaves %j plain, matching mfm-js",
+    (text) => {
+      const types = parse(text).map((n) => n.type);
+      expect(types).not.toContain("italic");
+      expect(types).not.toContain("strike");
+      expect(types).not.toContain("inlineCode");
+      expect(types).not.toContain("blockCode");
+      expect(highlightComposerText(text).every((s) => s.flags === 0)).toBe(true);
+    },
+  );
+});
