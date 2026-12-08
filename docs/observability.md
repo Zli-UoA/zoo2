@@ -129,7 +129,7 @@ Prometheus メトリクスおよび Loki ラベルのカーディナリティ爆
 | --- | --- |
 | `platform` | `web`・`android`・`ios` |
 | `mode` | `mesh`（今は mesh だけを送る。SFU の部屋は送らない） |
-| `outcome` | `connected`（最初の相手とつながった）・`failed`（つながる前に失敗した）・`abandoned`（つながる前に自分で抜けた） |
+| `outcome` | `connected`（最初の相手とつながった）・`failed`（通話そのものが、つながる前に落ちた。1 人の相手との失敗では終えない）・`abandoned`（つながる前に自分で抜けた、タブを閉じた） |
 | `media_ms` | 入室の操作から、マイクが取れるまで。Android はマイクを `room_state` のあとに取るので、`room_state_ms` より大きくなる。iOS はマイクの許可が取れるまで |
 | `room_state_ms` | 入室の操作から、`room_state` が届くまで |
 | `connected_ms` | `room_state` から、最初の相手と `connected` になるまで |
@@ -138,6 +138,8 @@ Prometheus メトリクスおよび Loki ラベルのカーディナリティ爆
 | `candidate_type` | 最初につながった経路の candidate の種類（`host`・`srflx`・`prflx`・`relay`・`unknown`）。主に自分側の種類で、相手側が relay のときも `relay` にする。取れなければ `unknown` |
 
 - 自分しかいない部屋に入ったときは送らない（相手が来るまでの待ちが混ざるため）。
+- `room_state` の前に抜けたときと、つながる前に SFU に移ったときは送らない。
+- Web の着信への応答は、応答の操作（招待の受理を待つ前）から測る。
 - 値がない項目は、ログでは `-1` になる。10 分を超える値と負の値は捨てる。
 - IP、ユーザー ID、session ID は送らない。
 - 本番の Loki は、zoo2-infra の `kubernetes/monitoring/logs/config.alloy` で許可した項目だけを残す。この表の項目は、そこにも足してある。
