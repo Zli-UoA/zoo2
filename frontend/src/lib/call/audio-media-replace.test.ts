@@ -11,15 +11,20 @@ function fakeTrack(label: string) {
 function fakeStream(track: MediaStreamTrack) {
   return { getAudioTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream;
 }
-function fakePeer(reject: (track: MediaStreamTrack | null) => boolean) {
+function fakePeer(
+  reject: (track: MediaStreamTrack | null) => boolean,
+  hang: (track: MediaStreamTrack | null) => boolean = () => false,
+) {
   const sender = {
     track: null as MediaStreamTrack | null,
     replaceTrack: vi.fn(async (track: MediaStreamTrack | null) => {
+      // 閉じた接続の replaceTrack のように、解決しないまま残る
+      if (hang(track)) return new Promise<void>(() => {});
       if (reject(track)) throw new Error("rejected");
       sender.track = track;
     }),
   };
-  const pc = { signalingState: "stable", getSenders: () => [sender] };
+  const pc = { signalingState: "stable", getSenders: () => [sender], close: vi.fn() };
   return { pc, sender };
 }
 
@@ -29,7 +34,7 @@ function mediaWith(oldTrack: MediaStreamTrack, peers: ReturnType<typeof fakePeer
   internals.stream = fakeStream(oldTrack);
   peers.forEach((peer, i) => {
     peer.sender.track = oldTrack;
-    internals.peers.set(`p${i}`, { pc: peer.pc });
+    internals.peers.set(`p${i}`, { pc: peer.pc, audio: { pause: () => {}, srcObject: null } });
   });
   return media;
 }
@@ -61,5 +66,23 @@ describe("AudioCallMedia.replaceMicrophone", () => {
     expect(oldTrack.stop).not.toHaveBeenCalled();
     expect(next.stop).toHaveBeenCalled();
     expect(media.micTrack()).toBe(oldTrack);
+  });
+
+  it("取り消しを待つあいだに閉じたら、古いマイクも新しいマイクも止める", async () => {
+    const oldTrack = fakeTrack("old");
+    const next = fakeTrack("new");
+    // 新しいトラックは受け入れるが、古いトラックへ戻す replaceTrack が終わらない
+    const accepted = fakePeer(
+      () => false,
+      (track) => track === oldTrack,
+    );
+    const rejected = fakePeer((track) => track === next);
+    const media = mediaWith(oldTrack, [accepted, rejected]);
+    const replacing = media.replaceMicrophone(fakeStream(next));
+    await vi.waitFor(() => expect(accepted.sender.replaceTrack).toHaveBeenCalledWith(oldTrack));
+    media.close();
+    await expect(replacing).resolves.toBe(false);
+    expect(oldTrack.stop).toHaveBeenCalled();
+    expect(next.stop).toHaveBeenCalled();
   });
 });

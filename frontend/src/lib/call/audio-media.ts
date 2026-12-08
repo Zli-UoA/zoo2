@@ -334,8 +334,12 @@ export class AudioCallMedia {
           : true;
       }),
     );
-    if (this.replacing === previous) this.replacing = null;
+    // 古いマイクは、止めるか戻すかが決まるまで this.replacing に残す（取り消し中の close() でも止められるように）
+    const settle = () => {
+      if (this.replacing === previous) this.replacing = null;
+    };
     if (this.closed) {
+      settle();
       previous.getTracks().forEach((t) => t.stop());
       return false;
     }
@@ -349,12 +353,19 @@ export class AudioCallMedia {
             : false;
         }),
       );
+      settle();
+      stream.getTracks().forEach((t) => t.stop());
+      // 取り消しを待つあいだに閉じられたら、古いマイクも止める
+      if (this.closed) {
+        previous.getTracks().forEach((t) => t.stop());
+        return false;
+      }
       // 差し替え中のミュート操作を引き継ぐ
       if (previousTrack) previousTrack.enabled = track.enabled;
       if (this.stream === stream) this.stream = previous;
-      stream.getTracks().forEach((t) => t.stop());
       return false;
     }
+    settle();
     previous.getTracks().forEach((t) => t.stop());
     return true;
   }
