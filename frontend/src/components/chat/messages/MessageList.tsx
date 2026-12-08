@@ -610,7 +610,7 @@ function MessageScrollViewport({
   }, [editingId]);
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const snapshotRef = useRef<ScrollSnapshot>({ firstId: null, lastId: null });
-  const pendingHiddenNewMessageRef = useRef<FeedMessage | null>(null);
+  const pendingHiddenNewMessageIdRef = useRef<string | null>(null);
   const scrollAnchorRef = useRef<{ id: string; offset: number } | null>(null);
   const restoringAnchorRef = useRef(false);
   const captureScrollAnchor = useCallback(() => {
@@ -1101,14 +1101,14 @@ function MessageScrollViewport({
       if (hiddenChange === "append") {
         const lastHiddenItem = items[items.length - 1];
         if (lastHiddenItem && lastHiddenItem.message.user_id !== currentUserId) {
-          pendingHiddenNewMessageRef.current = lastHiddenItem.message;
+          pendingHiddenNewMessageIdRef.current = lastHiddenItem.message.id;
         }
       }
       snapshotRef.current = next;
       return;
     }
-    const hiddenNewMessage = pendingHiddenNewMessageRef.current;
-    pendingHiddenNewMessageRef.current = null;
+    const hiddenNewMessageId = pendingHiddenNewMessageIdRef.current;
+    pendingHiddenNewMessageIdRef.current = null;
     if (element.clientWidth > 0 && element.clientHeight > 0) {
       latestMetricsRef.current = { width: element.clientWidth, height: element.clientHeight };
     }
@@ -1250,9 +1250,12 @@ function MessageScrollViewport({
       }
     }
 
-    if (hiddenNewMessage && !notifiedNewBelow && !atBottomRef.current) {
-      setHasNewBelow(true);
-      onLiveAnnouncementChange(newMessageAnnouncement(hiddenNewMessage, t));
+    if (hiddenNewMessageId && !notifiedNewBelow && !atBottomRef.current) {
+      const currentHiddenItem = items.find((item) => item.message.id === hiddenNewMessageId);
+      if (currentHiddenItem) {
+        setHasNewBelow(true);
+        onLiveAnnouncementChange(newMessageAnnouncement(currentHiddenItem.message, t));
+      }
     }
 
     if (pendingUnreadJumpRef.current && change !== "initial" && unreadCovered && !isLoadingOlder) {

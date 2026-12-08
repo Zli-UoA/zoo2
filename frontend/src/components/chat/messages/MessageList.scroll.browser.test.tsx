@@ -2121,4 +2121,117 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
 
     view.unmount();
   });
+
+  it("discards pending hidden new-message notification if the message is deleted before reactivation", async () => {
+    const initial = Array.from({ length: 40 }, (_, index) =>
+      makeMessage(`hdel-${index}`, index, 2, "chan-hidden-deleted"),
+    );
+
+    const view = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-deleted", initial, {
+                currentUserId: "viewer",
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await waitFor(() => {
+      const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]');
+      expect(scroller?.querySelector('[data-message-id="hdel-39"]')).toBeTruthy();
+    });
+
+    const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]')!;
+    scroller.dispatchEvent(new Event("wheel"));
+    scroller.scrollTop = 200;
+    scroller.dispatchEvent(new Event("scroll"));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+    // Hide MessageList, append a message from another user, then delete it before returning
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-deleted", initial, {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    const appended = [
+      ...initial,
+      {
+        ...makeMessage("hdel-40", 40, 2, "chan-hidden-deleted"),
+        user_id: "other-user",
+        content: "DELETED_SECRET_TEXT",
+      },
+    ];
+
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-deleted", appended, {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    // Delete the appended message while still hidden
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-deleted", initial, {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    // Reactivate MessageList -> no new-messages button and no announcement of deleted text
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-deleted", initial, {
+                currentUserId: "viewer",
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const btn = Array.from(document.querySelectorAll("button")).find((el) =>
+      /新着メッセージ|New messages/i.test(el.textContent ?? ""),
+    );
+    expect(btn).toBeUndefined();
+    expect(document.body.textContent ?? "").not.toContain("DELETED_SECRET_TEXT");
+
+    view.unmount();
+  });
 });
