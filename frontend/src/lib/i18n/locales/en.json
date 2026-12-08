@@ -762,7 +762,7 @@
     "denoiseOff": "Off",
     "denoiseRnnoise": "Light (RNNoise)",
     "denoiseDescription": "Removes noise such as typing and air conditioning. Other people's voices are not removed.",
-    "denoiseUnavailable": "AI noise removal is not available here. Calls send audio without it",
+    "denoiseUnavailable": "AI noise removal is not available here",
     "denoiseDeepFilter": "High quality (DeepFilterNet3)",
     "denoiseDeepFilterDescription": "High quality keeps voices more natural, but uses more of your device and downloads about 10 MB the first time.",
     "denoiseDeepFilterLoading": "Preparing high-quality noise removal. Light removal is used until it is ready",

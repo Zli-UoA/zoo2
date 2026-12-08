@@ -762,7 +762,7 @@
     "denoiseOff": "關閉",
     "denoiseRnnoise": "輕量（RNNoise）",
     "denoiseDescription": "消除鍵盤聲、空調聲等雜音。周圍其他人的說話聲不會被消除。",
-    "denoiseUnavailable": "此環境無法使用 AI 降噪，通話時將不經降噪傳送聲音",
+    "denoiseUnavailable": "此環境無法使用 AI 降噪",
     "denoiseDeepFilter": "高品質（DeepFilterNet3）",
     "denoiseDeepFilterDescription": "高品質能讓聲音更自然，但裝置負載較大，首次使用時會下載約 10MB。",
     "denoiseDeepFilterLoading": "正在準備高品質降噪。準備完成前使用輕量降噪",

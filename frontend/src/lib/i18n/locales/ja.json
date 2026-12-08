@@ -762,7 +762,7 @@
     "denoiseOff": "オフ",
     "denoiseRnnoise": "軽量（RNNoise）",
     "denoiseDescription": "キーボードの音や空調などの雑音を消します。周りの人の話し声は消えません。",
-    "denoiseUnavailable": "この環境では AI ノイズ除去を使えません。通話ではノイズ除去なしで音声を送ります",
+    "denoiseUnavailable": "この環境では AI ノイズ除去を使えません",
     "denoiseDeepFilter": "高品質（DeepFilterNet3）",
     "denoiseDeepFilterDescription": "高品質は声がより自然に残りますが、端末の負荷が大きく、初回に約 10MB をダウンロードします。",
     "denoiseDeepFilterLoading": "高品質のノイズ除去を準備しています。準備ができるまでは軽量で除去します",

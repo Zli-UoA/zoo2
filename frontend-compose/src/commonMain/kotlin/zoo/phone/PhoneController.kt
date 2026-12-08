@@ -212,6 +212,7 @@ class PhoneController(
                         "connected" -> if (call?.kind == "sip") call = call?.copy(status = "active")
                         "remote_audio_level" -> updateRemoteAudio("sip", payload)
                         "denoise_status" -> if (call?.kind == "sip") denoiseStatus(payload)
+                        "audio_processing_failed" -> if (call?.kind == "sip") audioProcessingFailed = true
                         "ended" -> if (call?.kind == "sip") finishCall()
                         "failed" -> sipConnectionFailed(id)
                     }
@@ -367,6 +368,8 @@ class PhoneController(
                                 "connected" -> { setupExpiry?.cancel(); call = call?.copy(status = "active") }
                                 "remote_audio_level" -> updateRemoteAudio(next.kind, payload)
                                 "denoise_status" -> denoiseStatus(payload)
+                                // 接続待ちに受けた設定を、マイクの取得後に反映できなかった（audio.processing は成功を返している）
+                                "audio_processing_failed" -> audioProcessingFailed = true
                                 "ended" -> hangup()
                                 "failed" -> { hangup(); error = true }
                                 "peer_state" -> {

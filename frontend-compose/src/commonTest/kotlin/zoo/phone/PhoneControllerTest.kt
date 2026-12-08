@@ -121,6 +121,24 @@ class PhoneControllerTest {
         assertEquals(CallAudioProcessing(echoCancellation = false), CallAudioProcessing.parse(f.payloads.last()))
         assertFalse(f.controller.audioProcessingFailed)
     }
+    @Test fun audioProcessingFailureAfterMicrophoneAcquisitionCanBeAppliedAgain() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2", "user_id" to "alice"))), "max_participants" to 6))
+        runCurrent()
+        // マイクの取得中に受けた変更は、audio.processing が先に成功を返す。取得後の取り直しの失敗はイベントで届く
+        f.controller.updateAudioProcessing(CallAudioProcessing(echoCancellation = false))
+        runCurrent()
+        assertFalse(f.controller.audioProcessingFailed)
+        f.events.getValue("channel")("audio_processing_failed", obj())
+        assertTrue(f.controller.audioProcessingFailed)
+        val sent = f.commands.count { it == "audio.processing" }
+        f.controller.retryAudioProcessing()
+        runCurrent()
+        assertEquals(sent + 1, f.commands.count { it == "audio.processing" })
+        assertFalse(f.controller.audioProcessingFailed)
+    }
     @Test fun audioProcessingChangedWhileConnectingIsUsedForTheCall() = runTest {
         val f = Fixture(backgroundScope)
         f.controller.callChannel("general", "General")

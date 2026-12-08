@@ -106,7 +106,7 @@ internal class GatewayPhone(
                 "signal" -> signal(attempt, payload)
                 "connected" -> { attempt.connected = true; active(attempt) }
                 "remote_audio_level" -> if (attempt.notified) events(event, payload)
-                "denoise_status" -> events(event, payload)
+                "denoise_status", "audio_processing_failed" -> events(event, payload)
                 "failed" -> events("failed", obj())
             }
         }
