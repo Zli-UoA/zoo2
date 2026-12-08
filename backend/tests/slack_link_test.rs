@@ -449,7 +449,41 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
     .await?;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    // 本人なら連携でき、プレースホルダの投稿が付け替わる。
+    // 本人なら連携できる。投稿の付け替えは API では行わない (投稿の多い人で応答が間に合わず、連携ごと巻き戻るため)
+    let (status, linked, _) = request(
+        &app,
+        "POST",
+        "/api/slack/oauth/complete",
+        Some(&alice),
+        Some(json!({"code": "code-alice", "state": state_param})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{linked}");
+    assert_eq!(linked["link"]["slack_user_id"], "U1");
+    assert_eq!(linked["link"]["team_allowed"], true);
+    assert_eq!(linked["link"]["slack_user_name"], "Alice S");
+    assert_eq!(linked["link"]["team_name"], "Zli");
+    let owner = sql(
+        &state,
+        "SELECT json_build_object('user_id',user_id)::text FROM messages WHERE id=$1",
+        &[&message],
+    )
+    .await?;
+    assert_eq!(
+        owner[0]["user_id"],
+        placeholder.as_str(),
+        "the link API must leave the move to the worker"
+    );
+    // 連携した時点で、そのワークスペースのチャンネルの同期を予約する (同期の終わりで drain_team が移す)
+    let queued = sql(
+        &state,
+        "SELECT json_build_object('n',count(*))::text FROM slack_channel_syncs WHERE team_id=$1",
+        &[&team],
+    )
+    .await?;
+    assert_eq!(queued[0]["n"], 1);
+
+    // ワーカーの付け替え (drain_team) で、プレースホルダの投稿が本人へ移る。
     // 書き換えないメンションを含む投稿のロックは待たない (チームの投稿をまとめてロックしない)
     let mut held_db = state.db.clone();
     let mut held = held_db.transaction().await?;
@@ -459,24 +493,14 @@ async fn test_slack_account_link_reassigns_placeholder() -> anyhow::Result<()> {
         &[&bystander],
     )
     .await?;
-    let linked = tokio::time::timeout(
+    let mut drain_db = state.db.clone();
+    let drained = tokio::time::timeout(
         Duration::from_secs(10),
-        request(
-            &app,
-            "POST",
-            "/api/slack/oauth/complete",
-            Some(&alice),
-            Some(json!({"code": "code-alice", "state": state_param})),
-        ),
+        backend::slack::link::drain_team(&mut drain_db, &team),
     )
     .await;
     held.rollback().await?;
-    let (status, linked, _) = linked.expect("the link must not wait for unrelated posts")?;
-    assert_eq!(status, StatusCode::OK, "{linked}");
-    assert_eq!(linked["link"]["slack_user_id"], "U1");
-    assert_eq!(linked["link"]["team_allowed"], true);
-    assert_eq!(linked["link"]["slack_user_name"], "Alice S");
-    assert_eq!(linked["link"]["team_name"], "Zli");
+    drained.expect("the move must not wait for unrelated posts")?;
 
     let owner = sql(
         &state,
@@ -2368,5 +2392,85 @@ async fn test_slack_link_discards_the_token_when_storing_fails() -> anyhow::Resu
     )
     .await?;
     assert!(links.is_empty());
+    Ok(())
+}
+
+/// 投稿の多いプレースホルダ (1 回に移す件数を超える) も、`drain_team` が何回かに分けて全部本人へ移す。
+/// 途中のトランザクションで移した分は残り、もう一度呼んでも同じ結果になる
+#[tokio::test]
+async fn drain_team_moves_more_posts_than_one_batch() -> anyhow::Result<()> {
+    dotenvy::dotenv().ok();
+    dotenvy::from_filename("../.env").ok();
+
+    let team = format!("T{}", uuid::Uuid::new_v4().simple());
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let db = init_db(&config.database_url).await?;
+    let state = AppState::new(db.clone(), config.clone());
+    let app = create_router(state.clone());
+
+    let alice = create_user(&app, "drain_alice").await?;
+    let placeholder = backend::slack::user_id(&team, "U1");
+    exec(
+        &state,
+        "INSERT INTO users(id,user_name,display_name,guest_kind) VALUES($1,$2,'alice (Slack)','deactivated')",
+        &[&placeholder, &format!("slack-d.{}", &uuid::Uuid::new_v4().simple().to_string()[..8])],
+    )
+    .await?;
+    // 連携の API が保存するのと同じ、本人へ向けた対応
+    exec(
+        &state,
+        "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked,name) VALUES($1,'U1',$2,true,'alice')",
+        &[&team, &alice],
+    )
+    .await?;
+    let channel = uuid::Uuid::new_v4().to_string();
+    let (status, _, _) = request(
+        &app,
+        "POST",
+        "/api/channels",
+        Some(&alice),
+        Some(json!({"id": channel, "channel_name": format!("drain_{}", uuid::Uuid::new_v4().simple()), "is_private": false})),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    exec(
+        &state,
+        "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES($1,'C1',$2)",
+        &[&team, &channel],
+    )
+    .await?;
+    // 1 回に移す件数 (1,000) の 2 倍を超える件数
+    exec(
+        &state,
+        "INSERT INTO messages(id,user_id,channel_id,content,created_at) \
+         SELECT gen_random_uuid()::text,$1,$2,'from slack '||i,TIMESTAMP '2024-01-01'+make_interval(secs=>i) \
+         FROM generate_series(1,2345) i",
+        &[&placeholder, &channel],
+    )
+    .await?;
+
+    let count = |user: String| {
+        let state = state.clone();
+        let channel = channel.clone();
+        async move {
+            sql(
+                &state,
+                "SELECT json_build_object('n',count(*))::text FROM messages WHERE user_id=$1 AND channel_id=$2",
+                &[&user, &channel],
+            )
+            .await
+            .unwrap()[0]["n"]
+                .as_i64()
+                .unwrap()
+        }
+    };
+    let mut db = state.db.clone();
+    backend::slack::link::drain_team(&mut db, &team).await?;
+    assert_eq!(count(placeholder.clone()).await, 0);
+    assert_eq!(count(alice.clone()).await, 2345);
+    // もう一度呼んでも何も変わらない
+    backend::slack::link::drain_team(&mut db, &team).await?;
+    assert_eq!(count(alice.clone()).await, 2345);
     Ok(())
 }

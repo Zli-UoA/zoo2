@@ -587,9 +587,10 @@ async fn api_import_racing_slack_link_adds_the_linked_user_to_the_channel() -> a
         .unwrap();
     let channel_name = format!("link_race_{}", uuid::Uuid::new_v4().simple());
 
-    // Queue link first on the placeholder row. Without a shared Slack-link lock, the API
-    // resolves the old placeholder behind this link and can insert that stale ID after
-    // reassign has already moved the placeholder's existing memberships.
+    // Queue link first on the shared Slack-link lock. Without it, the API resolves the old
+    // placeholder behind this link and can insert that stale ID after the mapping moved.
+    // The link API now only remaps; the worker (`drain_team`) moves the placeholder's
+    // memberships afterwards, so either order must end with only the linked user.
     let (mut blocker_connection, blocker_driver) =
         tokio_postgres::connect(&config.database_url, tokio_postgres::NoTls).await?;
     tokio::spawn(blocker_driver);
@@ -600,8 +601,8 @@ async fn api_import_racing_slack_link_adds_the_linked_user_to_the_channel() -> a
     let blocker = blocker_connection.transaction().await?;
     blocker
         .query_one(
-            "SELECT id FROM users WHERE id=$1 FOR UPDATE",
-            &[&placeholder],
+            "SELECT pg_advisory_xact_lock(hashtextextended('slack-link',0))::text",
+            &[],
         )
         .await?;
 
@@ -624,7 +625,7 @@ async fn api_import_racing_slack_link_adds_the_linked_user_to_the_channel() -> a
         loop {
             let row = observer
                 .query_opt(
-                    "SELECT pid FROM pg_stat_activity WHERE wait_event_type='Lock' AND $1=ANY(pg_blocking_pids(pid)) AND query LIKE '%FOR NO KEY UPDATE%' LIMIT 1",
+                    "SELECT pid FROM pg_stat_activity WHERE wait_event_type='Lock' AND $1=ANY(pg_blocking_pids(pid)) AND query LIKE '%pg_advisory_xact_lock%' LIMIT 1",
                     &[&blocker_pid],
                 )
                 .await?;
@@ -632,7 +633,7 @@ async fn api_import_racing_slack_link_adds_the_linked_user_to_the_channel() -> a
                 break Ok::<i32, anyhow::Error>(row.get(0));
             }
             if link_task.is_finished() {
-                anyhow::bail!("Slack link finished before waiting on the placeholder row");
+                anyhow::bail!("Slack link finished before waiting on the Slack-link lock");
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
@@ -654,7 +655,7 @@ async fn api_import_racing_slack_link_adds_the_linked_user_to_the_channel() -> a
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             if link_task.is_finished() || import_task.is_finished() {
-                anyhow::bail!("an API operation finished before the placeholder lock was released");
+                anyhow::bail!("an API operation finished before the Slack-link lock was released");
             }
             let import_waiting: bool = observer
                 .query_one(
@@ -679,6 +680,9 @@ async fn api_import_racing_slack_link_adds_the_linked_user_to_the_channel() -> a
         tokio::time::timeout(std::time::Duration::from_secs(10), import_task).await???;
     assert_eq!(import_status, StatusCode::OK, "{imported}");
     let channel = imported["channel_id"].as_str().unwrap();
+    // 連携の API は対応だけを保存する。プレースホルダに残った参加は、ワーカーの付け替えで本人へ移る
+    let mut drain_db = state.db.clone();
+    backend::slack::link::drain_team(&mut drain_db, &team).await?;
     let memberships = sql(
         &state,
         "SELECT json_build_object('user_id',user_id)::text FROM channel_user WHERE channel_id=$1 AND user_id IN ($2,$3) ORDER BY user_id",

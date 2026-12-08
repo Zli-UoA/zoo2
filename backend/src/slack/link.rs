@@ -536,7 +536,10 @@ async fn link_account(
     if saved.is_empty() {
         return Err(AppError::Conflict(LINKED_OTHER_ACCOUNT.into()));
     }
-    reassign(tx, &team.id, slack_user, slack_user_name, user).await
+    // 投稿の付け替えはここではしない。プレースホルダの投稿が数万件あると、行ごとのトリガーで数分かかり、
+    // HTTP の応答が間に合わずに連携ごと巻き戻る。対応だけ保存し、付け替えは同期のワーカーが
+    // 小さいトランザクションに分けて行う (`drain_team`。`store_link` の `enqueue_team` で同期が始まる)
+    map_link(tx, &team.id, slack_user, slack_user_name, user).await
 }
 
 /// `move_content` で付け替える人たちのロックを、ロックの順 (docs/e2ee.md の「membership_epoch と送信の順序」) で
@@ -574,37 +577,10 @@ pub async fn move_content(
     if from == to {
         return Ok(());
     }
-    // 付け替えで App へイベントを大量配送しない
-    one(
-        tx,
-        "SELECT json_build_object('ok',set_config('zoo.suppress_app_events','on',true))::text",
-        &[],
-    )
-    .await?;
-    // Keep the guest-kind decision stable through the membership migration below.
-    // Membership inserts and guest_kind transitions use this same users-row lock.
-    // Reconcile and link can race with ZIP import / E2EE conversion. Those paths
-    // take every users row in ID order, so lock both sides in that same order
-    // before membership locks or channel rows are acquired below.
-    crate::routes::e2ee_channels::lock_membership_users(tx, &[from, to]).await?;
-    // ゲストの参加チャンネルは管理者が決めるため、プレースホルダの参加チャンネルは移さない
-    // (single のゲストは 2 つ目のチャンネルに入れず、連携全体が失敗するのも避ける)。
-    // is_guest は無効化済み (deactivated) でも立つため、ゲストの種別で判定する
-    let guest = one(
-        tx,
-        "SELECT json_build_object('guest',EXISTS(SELECT 1 FROM users WHERE id=$1 \
-         AND guest_kind IN ('single','multi')))::text",
-        &[to],
-    )
-    .await?["guest"]
-        == true;
+    let guest = prepare_move(tx, from, to).await?;
     if !guest {
         // 参加チャンネルを移すので、暗号化チャンネル (#367 で切り替えたもの) では、人の追加と退出と同じく
-        // membership_epoch を増やす。ロックの順 (docs/e2ee.md の「membership_epoch と送信の順序」) を守るため、
-        // 投稿の付け替え (トリガーがチャンネルの行を読む) より前に、メンバー単位のロック、チャンネルの行の順で取る
-        // (`lock_moves`)。`reconcile_team` のように何人分も続けて移すときは、呼び出し元が全員分を先にまとめて
-        // 取っておく。ここでの取り直しは、同じトランザクションが持つロックなので待たない。
-        lock_moves(tx, &[(from, to)]).await?;
+        // membership_epoch を増やす (ロックは `prepare_move` が取った)
         exec(
             tx,
             "UPDATE channels SET membership_epoch=membership_epoch+1 \
@@ -648,6 +624,125 @@ pub async fn move_content(
         exec(tx, sql, &[from, to]).await?;
     }
     // プレースホルダの users 行は残す (他の表から参照されている可能性があるため)。無効化済みのまま。
+    Ok(())
+}
+
+/// `drain_team` が 1 つのトランザクションで移す投稿の件数。投稿の UPDATE は行ごとにトリガー (表示・Home・通知・
+/// 投稿者の索引など) が動くので、ロックを持つ時間が数秒に収まる件数にする
+const MOVE_BATCH: i64 = 1000;
+
+/// 付け替えの前に取るもの (`move_content` と `move_messages_batch` で共通)。App へのイベントを止め、
+/// 両者の users 行、ゲストでなければメンバー単位のロックとチャンネルの行を、ロックの順で取る。
+/// `to` がゲストかどうかを返す (ゲストなら参加チャンネルは移さない)
+async fn prepare_move(
+    tx: &mut toasty::Transaction<'_>,
+    from: &str,
+    to: &str,
+) -> Result<bool, AppError> {
+    // 付け替えで App へイベントを大量配送しない
+    one(
+        tx,
+        "SELECT json_build_object('ok',set_config('zoo.suppress_app_events','on',true))::text",
+        &[],
+    )
+    .await?;
+    // Keep the guest-kind decision stable through the membership migration below.
+    // Membership inserts and guest_kind transitions use this same users-row lock.
+    // Reconcile and link can race with ZIP import / E2EE conversion. Those paths
+    // take every users row in ID order, so lock both sides in that same order
+    // before membership locks or channel rows are acquired below.
+    crate::routes::e2ee_channels::lock_membership_users(tx, &[from, to]).await?;
+    // ゲストの参加チャンネルは管理者が決めるため、プレースホルダの参加チャンネルは移さない
+    // (single のゲストは 2 つ目のチャンネルに入れず、連携全体が失敗するのも避ける)。
+    // is_guest は無効化済み (deactivated) でも立つため、ゲストの種別で判定する
+    let guest = one(
+        tx,
+        "SELECT json_build_object('guest',EXISTS(SELECT 1 FROM users WHERE id=$1 \
+         AND guest_kind IN ('single','multi')))::text",
+        &[to],
+    )
+    .await?["guest"]
+        == true;
+    if !guest {
+        // ロックの順 (docs/e2ee.md の「membership_epoch と送信の順序」) を守るため、投稿の付け替え (トリガーが
+        // チャンネルの行を読む) より前に、メンバー単位のロック、チャンネルの行の順で取る (`lock_moves`)。
+        // `reconcile_team` のように何人分も続けて移すときは、呼び出し元が全員分を先にまとめて取っておく。
+        // ここでの取り直しは、同じトランザクションが持つロックなので待たない。
+        lock_moves(tx, &[(from, to)]).await?;
+    }
+    Ok(guest)
+}
+
+/// プレースホルダ `from` の投稿を、最大 `MOVE_BATCH` 件だけ `to` へ移し、移した件数を返す。
+/// `move_content` と同じロックを同じ順で取る (全体の付け替えのロック → users 行 → メンバー単位 → チャンネルの行)。
+/// 探索は `idx_messages_user_id` で `from` の行を `MOVE_BATCH` 件までたどるだけで、全履歴は読まない
+async fn move_messages_batch(
+    tx: &mut toasty::Transaction<'_>,
+    from: &str,
+    to: &str,
+) -> Result<i64, AppError> {
+    if from == to {
+        return Ok(0);
+    }
+    lock_links(tx).await?;
+    prepare_move(tx, from, to).await?;
+    let moved = one(
+        tx,
+        "WITH moved AS (UPDATE messages SET user_id=$2 WHERE id IN \
+         (SELECT id FROM messages WHERE user_id=$1 LIMIT $3::bigint FOR UPDATE) RETURNING 1) \
+         SELECT json_build_object('moved',count(*))::text FROM moved",
+        &[from, to, &MOVE_BATCH.to_string()],
+    )
+    .await?;
+    Ok(moved["moved"].as_i64().unwrap_or_default())
+}
+
+/// 連携済みの Slack ユーザーの (プレースホルダ, 本人) の組
+async fn linked_pairs(
+    tx: &mut toasty::Transaction<'_>,
+    team: &str,
+) -> Result<Vec<(String, String)>, AppError> {
+    let linked = query(
+        tx,
+        "SELECT json_build_object('slack_user_id',slack_user_id,'user_id',user_id)::text \
+         FROM slack_users WHERE team_id=$1 AND linked",
+        &[team],
+    )
+    .await?;
+    Ok(linked
+        .iter()
+        .map(|row| {
+            let slack_user = row["slack_user_id"].as_str().unwrap_or_default();
+            let user = row["user_id"].as_str().unwrap_or_default();
+            (super::user_id(team, slack_user), user.to_string())
+        })
+        .collect())
+}
+
+/// 連携済みの人のプレースホルダに残った分を本人へ移す。投稿は `MOVE_BATCH` 件ずつ別のトランザクションで移し
+/// (数万件を 1 つのトランザクションで移すと、全体の付け替えのロックとチャンネルの行を数分持ち続ける)、
+/// 最後にリアクション・参加チャンネル・添付とメンションを [`reconcile_team`] でまとめて移す。
+/// 途中で失敗しても、移した分は本人のもので、残りは次の呼び出しが続きから移す
+pub async fn drain_team(db: &mut toasty::Db, team: &str) -> Result<(), AppError> {
+    let pairs = {
+        let mut tx = db.transaction().await?;
+        let pairs = linked_pairs(&mut tx, team).await?;
+        tx.commit().await?;
+        pairs
+    };
+    for (from, to) in &pairs {
+        loop {
+            let mut tx = db.transaction().await?;
+            let moved = move_messages_batch(&mut tx, from, to).await?;
+            tx.commit().await?;
+            if moved < MOVE_BATCH {
+                break;
+            }
+        }
+    }
+    let mut tx = db.transaction().await?;
+    reconcile_team(&mut tx, team).await?;
+    tx.commit().await?;
     Ok(())
 }
 
@@ -931,7 +1026,24 @@ pub(super) async fn lock_links(tx: &mut toasty::Transaction<'_>) -> Result<(), A
 /// 取り込みの途中で連携した場合、ワーカーがキャッシュしたプレースホルダへ書き込みが続くことがある。
 /// そのためプレースホルダは決定的 ID (`slack::user_id`) で特定し、再連携や取り込み完了時の
 /// [`reconcile_team`] でも残りを回収できるようにしている。
+/// 投稿の多い人は 1 つのトランザクションで移すと長くかかるので、連携の API は [`map_link`] だけを呼び、
+/// 移すのはワーカーの [`drain_team`] に任せる
 pub async fn reassign(
+    tx: &mut toasty::Transaction<'_>,
+    team: &str,
+    slack_user: &str,
+    slack_user_name: &str,
+    user: &str,
+) -> Result<(), AppError> {
+    map_link(tx, team, slack_user, slack_user_name, user).await?;
+    let placeholder = super::user_id(team, slack_user);
+    move_content(tx, &placeholder, user).await?;
+    rewrite_mentions(tx, team, &[(placeholder, user.to_string())]).await
+}
+
+/// Slack ユーザーの対応を本人へ向け、連携済みにする (投稿などは移さない)。`updated_at` が変わるので、
+/// 同期の終わり (`sync::finish`) が連携を見つけて [`drain_team`] で移す
+pub async fn map_link(
     tx: &mut toasty::Transaction<'_>,
     team: &str,
     slack_user: &str,
@@ -977,30 +1089,14 @@ pub async fn reassign(
             .await?;
         }
     }
-    let placeholder = super::user_id(team, slack_user);
-    move_content(tx, &placeholder, user).await?;
-    rewrite_mentions(tx, team, &[(placeholder, user.to_string())]).await
+    Ok(())
 }
 
 /// 連携済みの Slack ユーザーについて、プレースホルダに残った分を本人へ移す。
 /// 取り込みと添付取得の最後に呼び、取り込み中に連携した人の書き込みも回収する。
 pub async fn reconcile_team(tx: &mut toasty::Transaction<'_>, team: &str) -> Result<(), AppError> {
     lock_links(tx).await?;
-    let linked = query(
-        tx,
-        "SELECT json_build_object('slack_user_id',slack_user_id,'user_id',user_id)::text \
-         FROM slack_users WHERE team_id=$1 AND linked",
-        &[team],
-    )
-    .await?;
-    let pairs: Vec<(String, String)> = linked
-        .iter()
-        .map(|row| {
-            let slack_user = row["slack_user_id"].as_str().unwrap_or_default();
-            let user = row["user_id"].as_str().unwrap_or_default();
-            (super::user_id(team, slack_user), user.to_string())
-        })
-        .collect();
+    let pairs = linked_pairs(tx, team).await?;
     // 全員分のメンバー単位のロックとチャンネルの行を、付け替えの前にまとめて取る (`lock_moves`)。
     // lock_moves は lock_members 経由で全対象の users 行を ID 順に先にロックするため、
     // ここでの個別のユーザー行ロックは不要。

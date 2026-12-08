@@ -1337,9 +1337,8 @@ async fn finish(s: &AppState, task: &Task, progress: &Progress) -> Result<Step, 
     // 外部キーで読むので、同じトランザクションだと、そのあとでメンバー単位のロックを取ることになり、
     // ロックの順 (メンバー単位、チャンネルの行。#367) が逆になる
     if relinked {
-        let mut tx = db.transaction().await.map_err(AppError::from)?;
-        super::link::reconcile_team(&mut tx, &task.team_id).await?;
-        tx.commit().await.map_err(AppError::from)?;
+        // 連携した人の投稿は、小さいトランザクションに分けて移す (連携の API では移さない)
+        super::link::drain_team(&mut db, &task.team_id).await?;
     }
     Ok(Step::Done)
 }
