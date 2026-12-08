@@ -14,11 +14,15 @@ export function composerTextareaFitClass(value: string) {
     : "field-sizing-content overflow-y-auto";
 }
 
-/** Shared input frame; each composer owns its draft, action and keyboard behavior. */
-export function ComposerField({ children }: { children: ReactNode }) {
+/**
+ * Shared input frame; each composer owns its draft, action and keyboard behavior.
+ * `header` は枠の内側の上端に置く帯（書式ツールバー）。入力欄と同じ枠・同じフォーカスの輪に入る。
+ */
+export function ComposerField({ children, header }: { children: ReactNode; header?: ReactNode }) {
   return (
-    <div className="flex items-start gap-2 rounded-xl border border-input bg-background p-1.5 transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30 [&_textarea]:bg-transparent dark:bg-input/30 dark:[&_textarea]:bg-transparent">
-      {children}
+    <div className="rounded-xl border border-input bg-background transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/30 [&_textarea]:bg-transparent dark:bg-input/30 dark:[&_textarea]:bg-transparent">
+      {header}
+      <div className="flex items-start gap-2 p-1.5">{children}</div>
     </div>
   );
 }
