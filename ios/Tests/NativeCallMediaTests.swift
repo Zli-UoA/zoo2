@@ -178,7 +178,7 @@ struct NativeCallMediaTests {
             second.systemAudio = true
         }
 
-        func start() async throws {
+        func start(candidatesBeforeOffer: [CallSignal.Candidate] = []) async throws {
             let participants = [firstID, secondID].map {
                 CallParticipant(session_id: $0, user_id: $0, user_name: "テスト", display_name: "テスト", is_muted: false)
             }
@@ -193,6 +193,9 @@ struct NativeCallMediaTests {
                 self?.emittedSignals.append((false, signal))
                 self?.signals.continuation.yield((false, signal))
             }, failed: { [weak self] in self?.failure = true })
+            for candidate in candidatesBeforeOffer {
+                try await second.handle(.signal(firstID, CallSignal(type: "candidate", candidate: candidate)))
+            }
             delivery = Task { [weak self] in
                 guard let self else { return }
                 for await (fromFirst, signal) in signals.stream {
@@ -273,6 +276,21 @@ struct NativeCallMediaTests {
         #expect(next.first?.stats.outboundKbps != nil)
         pair.first.mute(true)
         #expect(pair.first.microphoneState == "disabled")
+    }
+
+    @Test("相手のSDPと一致しないICE候補が届いても接続でき、通話を続けられる")
+    func rejectedCandidateDoesNotEndCall() async throws {
+        let pair = Pair(restart: false)
+        defer { pair.close() }
+        let rejected = CallSignal.Candidate(candidate: "candidate:1 1 udp 2122260223 192.0.2.1 50000 typ host",
+                                            sdpMid: "unknown", sdpMLineIndex: 0)
+        let end = CallSignal.Candidate(candidate: "", sdpMid: nil, sdpMLineIndex: nil)
+        try await pair.start(candidatesBeforeOffer: [end, rejected])
+        try await pair.waitForConnection()
+        try await pair.second.handle(.signal(pair.firstID, CallSignal(type: "candidate", candidate: rejected)))
+        try await pair.second.handle(.signal(pair.firstID, CallSignal(type: "candidate", candidate: end)))
+        #expect(pair.states[false] == .connected)
+        #expect(!pair.failure)
     }
 
     @Test("最初のICE候補を失っても再交渉し、候補より先に新offerを送る")
