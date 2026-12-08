@@ -44,8 +44,9 @@ fun callCandidateType(value: String?): String = value?.takeIf { it in CANDIDATE_
  * 送る値は `connected`・`failed`・`abandon` が返す。null なら送らない。1 入室で返すのは 1 回だけ。
  *
  * - `room_state` の時点で自分しかいない入室は送らない（相手が来るまでの待ちが混ざるため）。
- * - SFU の部屋は、今は送らない（つながったことを知る口がまだない）。
- * - つながる前に失敗したら `failed`、つながる前に抜けたら `abandoned`。`room_state` の前に抜けたら送らない。
+ * - SFU の部屋と、つながる前に SFU へ切り替わった入室は送らない（つながったことを知る口がまだない）。[cancel]
+ * - 通話全体がつながる前に失敗して終わったら `failed`（相手 1 人の接続の失敗では終えない）。
+ * - つながる前に抜けたら `abandoned`。`room_state` の前に抜けたら、送らずに終える。
  */
 class CallConnectTimer(private val now: () -> Long) {
     private var startedAt: Long? = null
@@ -79,8 +80,14 @@ class CallConnectTimer(private val now: () -> Long) {
     /** つながる前に失敗した。 */
     fun failed(): CallConnectReport? = finish("failed")
 
-    /** つながる前に抜けた。 */
-    fun abandon(): CallConnectReport? = finish("abandoned")
+    /** つながる前に抜けた。`room_state` の前なら、送らずに計測を終える（後から `room_state` が来ても何もしない）。 */
+    fun abandon(): CallConnectReport? {
+        if (roomStateAt == null) { done = true; return null }
+        return finish("abandoned")
+    }
+
+    /** 送らずに計測を終える（つながる前に SFU へ切り替わったときなど）。 */
+    fun cancel() { done = true }
 
     private fun finish(outcome: String): CallConnectReport? {
         val start = startedAt ?: return null

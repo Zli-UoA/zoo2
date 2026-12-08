@@ -337,19 +337,14 @@ final class CallStore {
     }
 
     private func reportConnection(id: String, state: CallPeerState) {
-        switch state {
-        case .connected:
-            guard let report = connectTimer.connected() else { return }
-            let send = reportConnect, media = self.media
-            // 時刻はここで決め、経路の種類は統計を待ってから送る。通話の処理は待たせない。
-            Task { [weak media] in
-                var report = report
-                report.candidateType = CallConnectReport.normalizedCandidateType(await media?.candidateType(peerID: id))
-                send(report)
-            }
-        case .failed:
-            if let report = connectTimer.failed() { reportConnect(report) }
-        default: break
+        // 1 人の相手の失敗では計測を終えない（ほかの相手がつながる可能性がある）。failed は通話全体の fail() でだけ送る。
+        guard state == .connected, let report = connectTimer.connected() else { return }
+        let send = reportConnect, media = self.media
+        // 時刻はここで決め、経路の種類は統計を待ってから送る。通話の処理は待たせない。
+        Task { [weak media] in
+            var report = report
+            report.candidateType = CallConnectReport.normalizedCandidateType(await media?.candidateType(peerID: id))
+            send(report)
         }
     }
 

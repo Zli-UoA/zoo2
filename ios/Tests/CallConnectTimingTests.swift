@@ -75,6 +75,18 @@ struct CallConnectTimingTests {
         #expect(report.roomStateMs == 10)
     }
 
+    @Test("つながる前に SFU に切り替わったら、送らずに計測を終える")
+    func cancel() {
+        let clock = FakeClock()
+        var timer = makeTimer(clock)
+        timer.start()
+        timer.roomState(peers: 1, mode: "mesh")
+        timer.cancel()
+        #expect(timer.connected() == nil)
+        #expect(timer.failed() == nil)
+        #expect(timer.abandon() == nil)
+    }
+
     @Test("入室し直すと前の入室の計測を捨てる")
     func restart() throws {
         let clock = FakeClock()

@@ -397,8 +397,8 @@ class PhoneController(
                                     if (participants.any { it.text("session_id") == id }) {
                                         val state = payload.text("state")
                                         peerStates = peerStates + (id to state)
+                                        // 相手 1 人の失敗では計測を終えない（ほかの相手とつながれば、その時間を送る）
                                         if (state == "connected") peerConnected(id)
-                                        else if (state == "failed") connectFailed()
                                     }
                                 }
                                 "peer_stats" -> updatePeerStats(payload)
@@ -445,8 +445,10 @@ class PhoneController(
                 participants = value["participants"]?.rows().orEmpty()
                 roomCapacity = value["max_participants"]?.jsonPrimitive?.intOrNull ?: 6
             }
-            "mode_changed" -> value["max_participants"]?.jsonPrimitive?.intOrNull?.let {
-                roomCapacity = it
+            "mode_changed" -> {
+                // つながる前に SFU へ切り替わった入室は送らない（つながった後なら、送り済みなので何もしない）
+                if (value.text("mode") == "sfu") connectTimer.cancel()
+                value["max_participants"]?.jsonPrimitive?.intOrNull?.let { roomCapacity = it }
             }
             "participant_joined", "participant_updated" -> (value["participant"] as? JsonObject)?.let { participant ->
                 participants = participants.filterNot { it.text("session_id") == participant.text("session_id") } + participant
@@ -688,7 +690,7 @@ class PhoneController(
             sendCallConnect(report.copy(candidateType = type))
         }
     }
-    /** つながる前に失敗した（つながった後や送らない入室では何もしない）。 */
+    /** 通話全体が、つながる前に失敗して終わる（hangup の前に呼ぶ。つながった後や送らない入室では何もしない）。 */
     private fun connectFailed() { connectTimer.failed()?.let(::sendCallConnect) }
     private fun sendCallConnect(report: CallConnectReport) {
         // 計測の送信は補助なので、失敗しても通話は続ける。

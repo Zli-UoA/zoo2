@@ -59,6 +59,7 @@ import {
   type PeerStatsSample,
 } from "./call-diagnostics";
 import { reportCallConnect, reportWebrtcEvent } from "../telemetry/capture";
+import { getTelemetryReporter } from "../telemetry/reporter";
 import { CallConnectTimer, toCandidateType } from "./connect-timing";
 import { apiPath } from "../api/path";
 import { CfRealtimeAdapter, type CfTracksResponse } from "./sfu/cf-realtime-adapter";
@@ -513,6 +514,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   // タブ閉じ・アンロード時の退出処理 (fetch keepalive + キャッシュ済み認証ヘッダーによる同期発火 [P2])
   useEffect(() => {
     const handleUnload = () => {
+      // つながる前にタブを閉じたら `abandoned` を送る。ページが消える前に keepalive で送り出す。
+      connectTimerRef.current?.abandon();
+      void getTelemetryReporter().flush({ keepalive: true });
       const channelId = currentChannelIdRef.current;
       const sessionId = sessionIdRef.current;
       if (channelId && sessionId) {
@@ -642,6 +646,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             const status =
               err instanceof ApiError ? err.status : (err as { status?: number })?.status;
             if (status === 404 || status === 403) {
+              connectTimerRef.current?.failed();
               void leaveCall({ silent: true });
             }
           });
@@ -673,10 +678,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       });
       pc.addEventListener("connectionstatechange", () => {
         if (pc.connectionState === "failed") {
+          // 1 人の相手との失敗では、計測を終えない（ほかの相手とつながることがある）。
           reportWebrtcEvent({ state: "connection_failed" });
-          connectTimerRef.current?.failed();
         } else if (pc.connectionState === "connected") {
-          connectTimerRef.current?.connected(
+          connectTimerRef.current?.connected(() =>
             pc.getStats().then((report) => {
               const items: Record<string, unknown>[] = [];
               report.forEach((v) => items.push(v as Record<string, unknown>));
@@ -1205,7 +1210,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   startSfuRef.current = startSfu;
 
   const joinCall = useCallback(
-    async (channelId: string) => {
+    async (channelId: string, options?: { startedAt?: number }) => {
       if (currentChannelIdRef.current === channelId && connectionState === "connected") {
         return;
       }
@@ -1236,7 +1241,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       setCurrentChannelId(channelId);
       setConnectionState("connecting");
       setError(null);
-      connectTimerRef.current?.start();
+      connectTimerRef.current?.start(options?.startedAt);
 
       // マイク取得前の既存状態クリーンアップ ([P1])
       cleanupPeers();
@@ -1378,6 +1383,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
           if (eventType === "mode_changed") {
             if (data.mode === "sfu" && roomModeRef.current !== "sfu") {
+              // つながる前に SFU に移ったら、mesh の計測から外す。
+              connectTimerRef.current?.cancel();
               roomModeRef.current = "sfu";
               void startSfu(channelId, mySessionId, currentGen, false);
             }
@@ -1708,6 +1715,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         setParticipants([]);
 
         if (!abortController.signal.aborted) {
+          connectTimerRef.current?.failed();
           // 意図しない切断の場合: エラーとして通知し、状態を error に設定 ([P2])
           const disconnectMsg = t("call.disconnected");
           setError(disconnectMsg);
@@ -1728,6 +1736,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         setParticipants([]);
 
         if (!abortController.signal.aborted) {
+          connectTimerRef.current?.failed();
           const e = err as Error;
           const errorMsg = e.message || t("call.connectError");
           setError(errorMsg);

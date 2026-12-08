@@ -607,15 +607,12 @@ fn record_single_event(event: &FrontendTelemetryEvent) {
             peers,
             candidate_type,
         } => {
-            // 10 分を超える値や負の値は、時計のずれか壊れた入力として捨てる。
-            let bound =
-                |v: Option<f64>| v.filter(|v| v.is_finite() && *v >= 0.0 && *v <= 600_000.0);
             let (media_ms, room_state_ms, connected_ms) = (
-                bound(*media_ms),
-                bound(*room_state_ms),
-                bound(*connected_ms),
+                bound_call_ms(*media_ms),
+                bound_call_ms(*room_state_ms),
+                bound_call_ms(*connected_ms),
             );
-            let total_ms = room_state_ms.zip(connected_ms).map(|(a, b)| a + b);
+            let total_ms = call_connect_total_ms(room_state_ms, connected_ms);
             let candidate = candidate_type.map_or("unknown", IceCandidateType::as_str);
             crate::metrics::record_frontend_call_connect(
                 platform.as_str(),
@@ -641,6 +638,18 @@ fn record_single_event(event: &FrontendTelemetryEvent) {
             );
         }
     }
+}
+
+/// 通話の接続時間の上限（10 分）。超える値や負の値は、時計のずれか壊れた入力として捨てる。
+const MAX_CALL_CONNECT_MS: f64 = 600_000.0;
+
+fn bound_call_ms(v: Option<f64>) -> Option<f64> {
+    v.filter(|v| v.is_finite() && *v >= 0.0 && *v <= MAX_CALL_CONNECT_MS)
+}
+
+/// 入室からつながるまでの合計。各区間が上限内でも、合計が上限を超えるものは捨てる。
+fn call_connect_total_ms(room_state_ms: Option<f64>, connected_ms: Option<f64>) -> Option<f64> {
+    bound_call_ms(room_state_ms.zip(connected_ms).map(|(a, b)| a + b))
 }
 
 /// URL パスから低カーディナリティの画面グループ名を返す。ID やクエリは一切保持しない。
@@ -852,6 +861,22 @@ mod tests {
             limiter.check(extra_ip, start + Duration::from_secs(61)),
             "expired entries should be reclaimed after the window"
         );
+    }
+
+    #[test]
+    fn call_connect_total_is_bounded_like_each_part() {
+        assert_eq!(
+            call_connect_total_ms(Some(340.0), Some(1820.0)),
+            Some(2160.0)
+        );
+        assert_eq!(
+            call_connect_total_ms(Some(360_000.0), Some(300_000.0)),
+            None
+        );
+        assert_eq!(call_connect_total_ms(Some(340.0), None), None);
+        assert_eq!(bound_call_ms(Some(-1.0)), None);
+        assert_eq!(bound_call_ms(Some(f64::NAN)), None);
+        assert_eq!(bound_call_ms(Some(600_001.0)), None);
     }
 
     #[tokio::test]

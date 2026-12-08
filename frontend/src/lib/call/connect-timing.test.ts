@@ -21,12 +21,11 @@ describe("CallConnectTimer", () => {
     at(1500);
     timer.roomState(2, "mesh");
     at(3500);
-    timer.connected(Promise.resolve("relay"));
-    timer.connected(Promise.resolve("host"));
+    timer.connected(() => Promise.resolve("relay"));
+    timer.connected(() => Promise.resolve("host"));
     timer.failed();
     timer.abandon();
-    await Promise.resolve();
-    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
     expect(sent).toEqual([
       {
         mode: "mesh",
@@ -45,7 +44,7 @@ describe("CallConnectTimer", () => {
     timer.start();
     timer.roomState(1, "mesh");
     at(800);
-    timer.connected(Promise.reject(new Error("closed")));
+    timer.connected(() => Promise.reject(new Error("closed")));
     at(5000);
     await new Promise((r) => setTimeout(r, 0));
     expect(sent[0]).toMatchObject({
@@ -59,7 +58,7 @@ describe("CallConnectTimer", () => {
     const { timer, sent } = setup();
     timer.start();
     timer.roomState(0, "mesh");
-    timer.connected(Promise.resolve("host"));
+    timer.connected(() => Promise.resolve("host"));
     timer.start();
     timer.roomState(5, "sfu");
     timer.failed();
@@ -84,6 +83,44 @@ describe("CallConnectTimer", () => {
       ["failed", undefined, undefined],
       ["abandoned", undefined, undefined],
     ]);
+  });
+
+  it("応答の操作の時刻から測る", async () => {
+    const { timer, sent, at } = setup();
+    at(3000);
+    timer.start(1000);
+    at(3500);
+    timer.roomState(1, "mesh");
+    at(4000);
+    timer.connected(() => Promise.resolve("host"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent[0]).toMatchObject({ roomStateMs: 2500, connectedMs: 500 });
+  });
+
+  it("room_state の前に抜けたら、送らずに終える（あとから room_state が来ても送らない）", () => {
+    const { timer, sent } = setup();
+    timer.start();
+    timer.abandon();
+    timer.roomState(1, "mesh");
+    timer.abandon();
+    timer.failed();
+    expect(sent).toEqual([]);
+  });
+
+  it("つながる前に SFU に移ったら送らず、経路の種類も取りに行かない", async () => {
+    const { timer, sent } = setup();
+    let fetched = 0;
+    timer.start();
+    timer.roomState(2, "mesh");
+    timer.cancel();
+    timer.connected(() => {
+      fetched += 1;
+      return Promise.resolve("host");
+    });
+    timer.abandon();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sent).toEqual([]);
+    expect(fetched).toBe(0);
   });
 
   it("知らない candidate の種類は unknown にする", () => {
