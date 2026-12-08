@@ -37,6 +37,7 @@ class PhoneControllerTest {
         var pendingAudio: CompletableDeferred<Unit>? = null
         var pendingPhoneCall: CompletableDeferred<Unit>? = null
         val phoneActions = mutableListOf<String>()
+        val savedAudio = mutableListOf<CallAudioProcessing>()
         val line = obj("id" to "home", "name" to "Home", "can_connect" to true, "can_manage" to true)
         val controller = PhoneController(scope, request = { path, method, body ->
             requests.add("$method $path")
@@ -84,9 +85,50 @@ class PhoneControllerTest {
             override fun incoming(call: PhoneCall) { native.add("incoming:${call.kind}") }
             override fun ended(id: String) { native.add("end:$id") }
             override fun speaker(id: String, enabled: Boolean) { native.add("speaker:$enabled") }
-        }, prepare = { check(permission) }, waiting = { native.add("waiting:$it") }, uuid = { "id-${++number}" }, heartbeatClock = scheduler.timeSource)
+        }, prepare = { check(permission) }, waiting = { native.add("waiting:$it") }, uuid = { "id-${++number}" }, heartbeatClock = scheduler.timeSource,
+            saveAudioProcessing = { savedAudio.add(it) })
         fun invitation() = obj("id" to "invite", "channel_id" to "dm", "invitee_id" to "alice", "inviter_name" to "Bob", "status" to "pending", "expires_at" to "2030-01-01T00:00:30Z")
     }
+    @Test fun audioProcessingIsSavedSentAtStartAndAppliedDuringCall() = runTest {
+        val f = Fixture(backgroundScope)
+        assertEquals(CallAudioProcessing(), f.controller.audioProcessing)
+        // 通話の外で変えても、保存して次の通話で使う
+        f.controller.updateAudioProcessing(CallAudioProcessing(denoise = "off"))
+        assertEquals(listOf(CallAudioProcessing(denoise = "off")), f.savedAudio)
+        assertTrue(f.commands.isEmpty())
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2", "user_id" to "alice"))), "max_participants" to 6))
+        runCurrent()
+        assertEquals("rtc.start", f.commands.first())
+        assertEquals(CallAudioProcessing(denoise = "off"), CallAudioProcessing.parse(f.payloads.first()["audio_processing"]?.jsonObject))
+        // 通話中に変えると、エンジンへ送ってマイクを取り直させる
+        f.controller.updateAudioProcessing(CallAudioProcessing(denoise = "off", echoCancellation = false))
+        runCurrent()
+        assertEquals("audio.processing", f.commands.last())
+        assertEquals(CallAudioProcessing(denoise = "off", echoCancellation = false), CallAudioProcessing.parse(f.payloads.last()))
+        // 同じ設定なら送らない
+        val sent = f.commands.size
+        f.controller.updateAudioProcessing(CallAudioProcessing(denoise = "off", echoCancellation = false))
+        runCurrent()
+        assertEquals(sent, f.commands.size)
+        f.events.getValue("channel")("denoise_status", obj("status" to "unavailable"))
+        assertTrue(f.controller.denoiseUnavailable)
+        f.events.getValue("channel")("denoise_status", obj("status" to "active"))
+        assertFalse(f.controller.denoiseUnavailable)
+        f.controller.close()
+    }
+
+    @Test fun audioProcessingParseKeepsValidFieldsAndDefaultsTheRest() {
+        assertEquals(CallAudioProcessing(), CallAudioProcessing.parse(null))
+        assertEquals(
+            CallAudioProcessing(denoise = "rnnoise", echoCancellation = false, noiseSuppression = false, autoGainControl = false),
+            CallAudioProcessing.parse(obj("denoise" to "deepfilternet", "echoCancellation" to false, "noiseSuppression" to "yes", "autoGainControl" to false)),
+        )
+        val value = CallAudioProcessing(denoise = "off", noiseSuppression = true)
+        assertEquals(value, CallAudioProcessing.parse(value.toRow()))
+    }
+
     @Test fun channelRoomRemainsActiveWhileAloneAndUpdatesParticipantConnection() = runTest {
         val f = Fixture(backgroundScope)
         f.controller.callChannel("general", "General")

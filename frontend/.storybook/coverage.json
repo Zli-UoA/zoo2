@@ -27,6 +27,10 @@
       "states": ["Proxy", "Direct", "Oidc"]
     },
     {
+      "file": "src/components/call/CallAudioProcessingSwitches.stories.tsx",
+      "states": ["Settings", "Panel", "Unavailable", "AllOff"]
+    },
+    {
       "file": "src/components/call/CallInvitePicker.stories.tsx",
       "states": ["SelectAndInvite", "LimitedSlots", "Full", "Nobody", "Failed", "Sending"]
     },
@@ -655,6 +659,7 @@
     {
       "file": "src/components/layout/ZooSettings.stories.tsx",
       "states": [
+        "Call",
         "Encryption",
         "EncryptionMobile",
         "LegacyDevicesLink",
@@ -1181,9 +1186,13 @@
       "story": "src/components/chat/AppsDialog.stories.tsx"
     },
     {
+      "file": "src/components/call/CallAudioProcessingSwitches.tsx",
+      "story": "src/components/call/CallAudioProcessingSwitches.stories.tsx"
+    },
+    {
       "file": "src/components/call/CallDeviceSelects.tsx",
-      "reason": "通話バーと設定の通話タブで共用するマイク/スピーカー選択。一覧の整形と選択値の保存は call-devices.test.ts で検証する。",
-      "checks": ["src/lib/call/call-devices.test.ts"]
+      "reason": "通話バーと設定の通話タブで共用するマイク/スピーカー選択と音声処理の切替。一覧の整形と選択値の保存は call-devices.test.ts、音声処理の表示は Features/Calls/AudioProcessing、その保存は call-audio-processing.test.ts で検証する。",
+      "checks": ["src/lib/call/call-devices.test.ts", "src/lib/call/call-audio-processing.test.ts"]
     },
     {
       "file": "src/components/call/CallInvitePicker.tsx",
@@ -1644,6 +1653,12 @@
     {
       "file": "src/components/ui/control-panel.tsx",
       "story": "src/components/ui/control-panel.stories.tsx"
+    },
+    {
+      "file": "src/components/ui/switch.tsx",
+      "story": "src/components/call/CallAudioProcessingSwitches.stories.tsx",
+      "composed": true,
+      "reason": "設定行と通話のパネルで共用するオン/オフの切替。Features/Calls/AudioProcessing の Settings で操作と通知を、Panel で状態の表示を検証する。"
     },
     {
       "file": "src/components/ui/dialog.tsx",

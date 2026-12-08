@@ -5,6 +5,7 @@ import {
   answerAudioOffer,
   applyAudioAnswer,
   addAudioCandidate,
+  replaceSenderTrack,
 } from "./rtc-audio";
 const REDUCED_AUDIO_BITRATE = 2 ** 14;
 const QUALITY_SAMPLE_INTERVAL_MS = 3_000;
@@ -293,6 +294,28 @@ export class AudioCallMedia {
   /** 送信中のマイク（SFU に移るときに複製して使う。docs/calls-sfu.md）。 */
   micTrack(): MediaStreamTrack | null {
     return this.stream?.getAudioTracks()[0] ?? null;
+  }
+  /**
+   * 送信中のマイクを差し替える（音声処理の設定変更など）。ミュートの状態を引き継ぎ、
+   * すべてのピアの送信を新しいトラックにしてから、古いマイクを止める。閉じていれば新しい方を止める。
+   */
+  async replaceMicrophone(stream: MediaStream): Promise<void> {
+    const track = stream.getAudioTracks()[0];
+    const previous = this.stream;
+    if (this.closed || !track || !previous) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    track.enabled = previous.getAudioTracks()[0]?.enabled ?? true;
+    this.stream = stream;
+    await Promise.all(
+      [...this.peers.values()].map(({ pc }) => {
+        const sender = pc.getSenders().find((s) => s.track?.kind === "audio");
+        return sender ? replaceSenderTrack(pc, sender, track).catch(() => false) : false;
+      }),
+    );
+    previous.getTracks().forEach((t) => t.stop());
+    if (this.closed) stream.getTracks().forEach((t) => t.stop());
   }
   mute(muted: boolean) {
     this.stream?.getAudioTracks().forEach((track) => {

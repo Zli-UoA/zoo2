@@ -132,6 +132,27 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 - **mac**: トーストを出し、招待が終わったら閉じる。クリックは受け取れない（他の通知と同じ）ので、ボタンはなく、応答は画面（ダイアログ）で行う。
 - **古い版との組み合わせ**: 古い Web と新しいアプリ: 合図は無視されるが、ウィンドウが前に出て、ダイアログで応答できる。新しい Web と古いアプリ: `zoo_take_call_accept` がなく、何もしない。`PROTOCOL_VERSION` は上げない。
 
+## マイクの音声処理
+
+通話（DM・チャンネル・SIP）のマイクには、送る前に次の処理をかける。利用者が Web の設定の通話タブと通話バーの「オーディオデバイス」、Android の設定（通話 → 音声処理）と通話中の右上のメニューから切り替える。
+
+| 項目 | 既定 | 内容 |
+| --- | --- | --- |
+| AI ノイズ除去 | 軽量（RNNoise） | `@sapphi-red/web-noise-suppressor` の RNNoise を AudioWorklet でかける。キーボード・空調などの雑音を消す。人の声は通すので、周りの人の話し声は消えない |
+| ノイズ抑制（標準） | オフ | `getUserMedia` の `noiseSuppression`。AI ノイズ除去と重ねると声が劣化しやすいので、既定はオフ |
+| エコー除去 | オン | `getUserMedia` の `echoCancellation` |
+| 自動音量調整 | オン | `getUserMedia` の `autoGainControl` |
+
+- **取得の流れ**: `acquireCallMicrophone`（`frontend/src/lib/call/rtc-audio.ts`）が、標準の 3 つを `getUserMedia` の制約にし、AI ノイズ除去がオンなら `denoise/pipeline.ts` でマイクのトラック → `AudioContext`（48kHz）→ `RnnoiseWorkletNode` → `MediaStreamAudioDestinationNode` のトラックを返す。mesh・LiveKit・Cloudflare・SIP・Android の通話エンジンは、この戻り値を送るので、経路ごとの処理はない。
+- **使えないとき**: AudioWorklet がない、`AudioContext` が動かない（自動再生の制限など）、48kHz で作れない、マイクとサンプルレートが合わない、worklet や wasm を読めないときは、処理なしのマイクを送って通話を続け、「この環境では AI ノイズ除去を使えない」と表示する。
+- **後片付け**: 返したトラックの `stop()` で、元のマイクと `AudioContext` も止める。複製（`clone()`）はこの後片付けを引き継がないので、SFU に送る複製は元のトラックより先に止める（各経路はそうしている。元を先に止めても、複製が無音になるだけで、マイクは解放される）。
+- **通話中の変更**: Web は設定を変えると、マイクを選び直したときと同じ経路（`switchMicrophone`）で、同じマイクを新しい設定で取り直して差し替える。Android は `PhoneController.updateAudioProcessing` が通話エンジンへ `audio.processing` を送り、エンジンが取り直して mesh と SFU の送信を差し替える。差し替えの間、一瞬音が途切れることがある。
+- **保存先**: Web は `localStorage` の `zoo-call-audio-processing`（端末ごと）。Android は `SharedPreferences` の `call-audio-processing`。Android の通話エンジン（WebView）は保存先を持たないので、Kotlin が `rtc.start` の `audio_processing` と `audio.processing` で毎回渡す。
+- **Android の WebView**: worklet と wasm は `engine.js` とは別のファイルとして APK の `assets/phone/denoise/` に入れ、`PhoneWebView` が固定のパス（`/__zoo_phone__/denoise/…`）だけを返す。CSP は `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'`。`'self'` は外に出ない偽のオリジン（`zoo-phone.invalid`）で、許可していないパスは 403 にする。
+- **負荷と遅延**: RNNoise は 10ms ごとの軽いモデルで、PC ではコア 1 つの数 % 程度。音声の遅れは 10〜20ms ほど増える。
+- **iOS**: ネイティブの libwebrtc で `AVAudioSession` の `.voiceChat`（端末の通話用の音声処理）を使っており、この切替はまだない。
+- **TUI**: 通話の機能がないので対象外。
+
 ## Android の音声ビットレート
 
 Android の DM メッシュ通話は、WebRTC の既定ビットレートで送信を始めます。3秒ごとに相手の受信統計を確認し、パケット損失が5%以上または往復遅延が450ms以上なら、音声の送信を 16,384 bps に抑えます。損失2%以下かつ往復遅延250ms未満の新しい観測が3回続くと WebRTC の既定値に戻します。

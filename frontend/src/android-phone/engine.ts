@@ -1,4 +1,7 @@
 import { AudioCallMedia } from "../lib/call/audio-media";
+import { parseCallAudioProcessing } from "../lib/call/call-audio-processing";
+import { getDenoiseStatus } from "../lib/call/denoise/pipeline";
+import { acquireCallMicrophone } from "../lib/call/rtc-audio";
 import { AndroidSfuCall } from "./sfu-call";
 
 declare global {
@@ -23,6 +26,32 @@ const participants = new Map<string, { session_id: string }>();
 let audioLevelTimer: ReturnType<typeof setTimeout> | undefined;
 const emit = (event: string, payload?: unknown) =>
   window.ZooNativePhone.postMessage(JSON.stringify({ token, event, payload }));
+// WebView には保存先がないので、音声処理の設定は Kotlin から rtc.start と audio.processing で受け取る。
+let audioProcessing = parseCallAudioProcessing(null);
+async function acquireMicrophone() {
+  const { stream } = await acquireCallMicrophone("", true, audioProcessing);
+  emit("denoise_status", { status: getDenoiseStatus() });
+  return stream;
+}
+// 設定の変更は 1 件ずつ、受け取った最新の設定で取り直す。
+let microphoneQueue: Promise<void> = Promise.resolve();
+function reacquireMicrophone() {
+  const run = microphoneQueue.then(async () => {
+    const current = media;
+    if (!current) return;
+    const stream = await acquireMicrophone();
+    const track = stream.getAudioTracks()[0];
+    if (media !== current || !track) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    // SFU へは複製を送る（switchToSfu と同じ）。mesh の古いマイクを止める前に差し替える。
+    if (sfu) await sfu.replaceMicrophone(track.clone());
+    await current.replaceMicrophone(stream);
+  });
+  microphoneQueue = run.catch(() => {});
+  return run;
+}
 function watchRemoteAudio(current: AudioCallMedia, userId?: string) {
   let previous = 0;
   async function sample() {
@@ -157,6 +186,7 @@ window.ZooPhone = {
         localSfuReady.clear();
         remoteSfuReady.clear();
         keepRoomOpen = value.keep_room_open === true;
+        audioProcessing = parseCallAudioProcessing(value.audio_processing);
         session = value.session_id as string;
         peerUserId = typeof value.peer_user_id === "string" ? value.peer_user_id : undefined;
         const next = new AudioCallMedia(
@@ -168,7 +198,7 @@ window.ZooPhone = {
             else if (event === "signal")
               emit("signal", { ...(payload as Record<string, unknown>), advisory: true });
           },
-          undefined,
+          acquireMicrophone,
           value.relay === true,
           undefined,
           {
@@ -190,6 +220,9 @@ window.ZooPhone = {
       } else if (method === "mute") {
         media?.mute(value.muted === true);
         sfu?.mute(value.muted === true);
+      } else if (method === "audio.processing") {
+        audioProcessing = parseCallAudioProcessing(value);
+        await reacquireMicrophone();
       } else if (method === "close") {
         if (audioLevelTimer !== undefined) clearTimeout(audioLevelTimer);
         audioLevelTimer = undefined;

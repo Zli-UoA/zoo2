@@ -128,7 +128,7 @@ internal data class CallInvites(
     val error: Boolean,
 )
 
-private enum class CallSheet { Connection, Invites }
+private enum class CallSheet { Connection, Invites, AudioProcessing }
 
 /**
  * ロック画面の着信（IncomingCallActivity）の外枠。MainActivity の翻訳と文字スタイルは別の Activity に届かないので、
@@ -164,7 +164,8 @@ internal fun CallPage(
             "#${call.incomingChannel}\n$caller"
         }
         val channel = call.channelRoom && !call.incoming
-        val showMenu = !call.incoming && (call.minimize || call.pictureInPicture || call.connection != null || call.invites != null)
+        val showMenu = !call.incoming && (call.minimize || call.pictureInPicture || call.connection != null || call.invites != null ||
+            call.audioProcessing != null)
         BrandPage(
             if (channel) call.caller else status, if (channel) status else detail, colors,
             detailWeight = AndroidWeights.userName,
@@ -202,6 +203,7 @@ internal fun CallPage(
     when (sheet) {
         CallSheet.Connection -> call.connection?.let { ConnectionSheet(it, call.muted, colors, close) }
         CallSheet.Invites -> call.invites?.let { InviteSheet(it, colors, close, dispatch) }
+        CallSheet.AudioProcessing -> call.audioProcessing?.let { AudioProcessingSheet(it, colors, close, dispatch) }
         null -> Unit
     }
 }
@@ -224,6 +226,10 @@ private fun CallMenu(
             if (call.connection != null) MenuOption(androidLabel("call.statusButton", "通信状況"), colors) {
                 expanded = false
                 openSheet(CallSheet.Connection)
+            }
+            if (call.audioProcessing != null) MenuOption(androidLabel("call.audioProcessingTitle", "音声処理"), colors, UiIcon.Mic) {
+                expanded = false
+                openSheet(CallSheet.AudioProcessing)
             }
             if (call.minimize) MenuOption(androidLabel("android.call.minimize", "通話画面をしまう"), colors, UiIcon.Minimize) {
                 expanded = false
@@ -272,6 +278,34 @@ private fun ConnectionSheet(connection: CallConnection, muted: Boolean, colors: 
                 }
                 LabeledRow(peer.name, if (peer.muted) "$state · $mutedLabel" else state, colors)
             }
+        }
+    }
+}
+
+/** 通話中の音声処理。設定の子画面と同じ項目を、同じ操作（OpenSetting・Toggle）で切り替える。 */
+@Composable
+private fun AudioProcessingSheet(
+    groups: List<SettingsGroup>,
+    colors: AndroidColors,
+    close: () -> Unit,
+    dispatch: (AndroidUiAction) -> Unit,
+) {
+    ActionSheet(colors, close, skipPartial = true) { AudioProcessingSheetContent(groups, colors, close, dispatch) }
+}
+
+/** 音声処理のシートの中身。キャプチャのテストからも描く（Robolectric ではシートの窓を描けないため）。 */
+@Composable
+internal fun AudioProcessingSheetContent(
+    groups: List<SettingsGroup>,
+    colors: AndroidColors,
+    close: () -> Unit,
+    dispatch: (AndroidUiAction) -> Unit,
+) {
+    val title = androidLabel("call.audioProcessingTitle", "音声処理")
+    LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        item { CallSheetTitle(title, colors, close) }
+        items(groups) { group ->
+            SettingsGroupColumn(group, colors, { dispatch(AndroidUiAction.OpenSetting(it)) }, { id, value -> dispatch(AndroidUiAction.Toggle(id, value)) })
         }
     }
 }

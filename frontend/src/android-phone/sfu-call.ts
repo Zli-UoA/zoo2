@@ -32,7 +32,7 @@ export class AndroidSfuCall {
 
   constructor(
     private readonly session: string,
-    private readonly mic: MediaStreamTrack,
+    private mic: MediaStreamTrack,
     private readonly emit: Emit,
     participants: { session_id: string }[],
     private readonly keepRoomOpen: boolean,
@@ -165,6 +165,24 @@ export class AndroidSfuCall {
       this.detach(id);
       // DM で相手が全員抜けたら、通話を終える（mesh と同じ）。
       if (!this.keepRoomOpen && this.hadRemote && this.others.size === 0) this.emit("ended");
+    }
+  }
+
+  /** 送るマイク（複製）を差し替える。ミュートの状態を引き継ぎ、差し替えてから古い方を止める。 */
+  async replaceMicrophone(track: MediaStreamTrack) {
+    if (this.closed) {
+      track.stop();
+      return;
+    }
+    const previous = this.mic;
+    track.enabled = previous.enabled;
+    // 復旧（recover）で作り直すアダプタも新しいマイクを使うよう、先に入れ替える
+    this.mic = track;
+    try {
+      await this.adapter?.replaceMicTrack(track);
+    } finally {
+      previous.stop();
+      if (this.closed) track.stop();
     }
   }
 

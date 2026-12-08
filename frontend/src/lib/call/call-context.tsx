@@ -1,3 +1,8 @@
+import {
+  loadCallAudioProcessing,
+  sameCallAudioProcessing,
+  subscribeCallAudioProcessing,
+} from "./call-audio-processing";
 import { openCallStream, readCallEvents } from "./signaling";
 import {
   acquireCallMicrophone as acquireMicStream,
@@ -896,6 +901,22 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         }
       }),
     [applySpeakerToAll, enqueueMicSwitch],
+  );
+
+  // 音声処理（AI ノイズ除去・標準の 3 つの処理）を変えたら、通話中のマイクを同じ設定で取り直して差し替える。
+  // 取り直しはマイク切替と同じキューで行うので、切替中の操作と競合しない
+  const appliedProcessingRef = useRef(loadCallAudioProcessing());
+  useEffect(
+    () =>
+      subscribeCallAudioProcessing(() => {
+        const next = loadCallAudioProcessing();
+        if (sameCallAudioProcessing(next, appliedProcessingRef.current)) return;
+        appliedProcessingRef.current = next;
+        if (localStreamRef.current && sessionIdRef.current) {
+          void enqueueMicSwitch(appliedMicIdRef.current, callGenerationRef.current);
+        }
+      }),
+    [enqueueMicSwitch],
   );
 
   const getCallDiagnostics = useCallback(async (): Promise<CallDiagnostics> => {

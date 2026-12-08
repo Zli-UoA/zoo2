@@ -3,6 +3,7 @@ package zoo.phone
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.*
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
@@ -50,6 +51,8 @@ class PhoneController(
     private val waiting: (Boolean) -> Unit,
     private val uuid: () -> String,
     private val heartbeatClock: TimeSource = TimeSource.Monotonic,
+    initialAudioProcessing: CallAudioProcessing = CallAudioProcessing(),
+    private val saveAudioProcessing: (CallAudioProcessing) -> Unit = {},
 ) {
     private val lifetime = SupervisorJob(parent.coroutineContext[Job])
     private val scope = CoroutineScope(parent.coroutineContext + lifetime)
@@ -73,6 +76,11 @@ class PhoneController(
     var inviteBusy by mutableStateOf(false); private set
     var inviteError by mutableStateOf(false); private set
     var roomFull by mutableStateOf(false); private set
+    /** 通話のマイクにかける音声処理。変更は保存し、通話中ならエンジンへ送って反映する。 */
+    var audioProcessing by mutableStateOf(initialAudioProcessing); private set
+    /** 直近のマイク取得で AI ノイズ除去を使えなかったか（WebView が AudioWorklet などに非対応）。 */
+    var denoiseUnavailable by mutableStateOf(false); private set
+    private val audioProcessingLock = Mutex()
     private var roomCapacity = 0
     private val outgoingDeadlines = mutableMapOf<String, TimeMark>()
     private var outgoingExpiry: Job? = null
@@ -151,13 +159,15 @@ class PhoneController(
                 val credentials = data(api("${path(id)}/connect", "POST"))
                 if (generation != sipEpoch) return@launch
                 val ready = CompletableDeferred<Unit>()
-                val engine = GatewayPhone(scope, request = { path, method, body -> api(path, method, body) }, stream = phoneStream, media = { events -> media("sip", events) }) { event, payload ->
+                val engine = GatewayPhone(scope, request = { path, method, body -> api(path, method, body) }, stream = phoneStream, media = { events -> media("sip", events) },
+                    audioProcessing = { audioProcessing.toRow() }) { event, payload ->
                     if (generation == sipEpoch && lifetime.isActive) when (event) {
                         "registered" -> { registration = SipRegistration(id, "ready"); ready.complete(Unit) }
                         "incoming" -> incomingSip(id)
                         "ending" -> { registration = SipRegistration(id, "connecting") }
                         "connected" -> if (call?.kind == "sip") call = call?.copy(status = "active")
                         "remote_audio_level" -> updateRemoteAudio("sip", payload)
+                        "denoise_status" -> if (call?.kind == "sip") denoiseStatus(payload)
                         "ended" -> if (call?.kind == "sip") finishCall()
                         "failed" -> sipConnectionFailed(id)
                     }
@@ -312,6 +322,7 @@ class PhoneController(
                             if (epoch == callEpoch) when (type) {
                                 "connected" -> { setupExpiry?.cancel(); call = call?.copy(status = "active") }
                                 "remote_audio_level" -> updateRemoteAudio(next.kind, payload)
+                                "denoise_status" -> denoiseStatus(payload)
                                 "ended" -> hangup()
                                 "failed" -> { hangup(); error = true }
                                 "peer_state" -> {
@@ -326,7 +337,8 @@ class PhoneController(
                         }
                         dm = engine
                         engine.command("rtc.start", obj("session_id" to session, "ice_servers" to (value["ice_servers"] ?: JsonArray(emptyList())),
-                            "peer_user_id" to next.peerUserId, "keep_room_open" to (next.kind == "channel")))
+                            "peer_user_id" to next.peerUserId, "keep_room_open" to (next.kind == "channel"),
+                            "audio_processing" to audioProcessing.toRow()))
                         if (epoch != callEpoch) return@stream
                         if (next.kind == "channel") {
                             setupExpiry?.cancel()
@@ -570,6 +582,29 @@ class PhoneController(
             if (current.kind != "sip" && epoch == callEpoch) api("/api/channels/${current.target.encodeURLPathPart()}/call/state", "POST", obj("session_id" to sessionId, "is_muted" to value))
         }
     }
+    /**
+     * 音声処理の設定を変える。通話中ならマイクを取り直して反映する（busy の操作とは別に、最新の設定を順に送る）。
+     * 送れなかった場合も保存した設定は残し、次の通話から使う。
+     */
+    fun updateAudioProcessing(next: CallAudioProcessing) {
+        if (next == audioProcessing || !lifetime.isActive) return
+        audioProcessing = next
+        saveAudioProcessing(next)
+        val current = call?.takeIf { it.status == "active" } ?: return
+        val epoch = callEpoch
+        scope.launch {
+            audioProcessingLock.lock()
+            try {
+                // 待っている間に新しい変更があれば、最新の設定だけを送る
+                if (epoch != callEpoch || audioProcessing != next) return@launch
+                val engine = (if (current.kind == "sip") sip else dm) ?: return@launch
+                try { withTimeout(15_000) { engine.command("audio.processing", next.toRow()) } }
+                catch (cancel: CancellationException) { if (cancel is TimeoutCancellationException) return@launch; throw cancel }
+                catch (_: Exception) {}
+            } finally { audioProcessingLock.unlock() }
+        }
+    }
+    private fun denoiseStatus(payload: Row) { denoiseUnavailable = payload.text("status") == "unavailable" }
     fun speaker() { val current = call ?: return; telecom.speaker(current.id, !current.speaker) }
     fun audioRoute(speaker: Boolean) { call = call?.copy(speaker = speaker) }
     fun dtmf(tone: String) { if (call?.kind != "sip" || call?.status != "active" || !Regex("[0-9*#]").matches(tone)) return; operation(callEpoch, fatal = false) { sip?.command("phone.dtmf", obj("tone" to tone)) } }
