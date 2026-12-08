@@ -249,6 +249,24 @@ fn wrap_lines(
     pairs: &[Pair],
 ) -> FormatResult {
     let (mut start, mut end) = (start, end);
+    // コードブロックの行は原文なので、書式の記号を足しも外しもしない。
+    let first_row = value[..start].iter().filter(|c| **c == '\n').count();
+    let doc_lines: Vec<String> = text(value).split('\n').map(str::to_string).collect();
+    let classes = super::compose_highlight::classify(&doc_lines);
+    let in_code_block = |index: usize| {
+        classes
+            .get(first_row + index)
+            .and_then(|row| row.first())
+            .is_some_and(|cls| cls.code)
+    };
+    if text(&value[start..end])
+        .split('\n')
+        .enumerate()
+        .all(|(index, line)| line.is_empty() || in_code_block(index))
+        && start != end
+    {
+        return result(text(value), start, end);
+    }
     // 行を囲んでいる組。`**A** **B**` のように、中ですでに閉じている記号を含むものは、行全体を囲む
     // 組とはみなさない。
     let enclosing = |line: &str| -> Option<Pair> {
@@ -302,25 +320,18 @@ fn wrap_lines(
     }
     let selected = text(&value[start..end]);
     let lines: Vec<&str> = selected.split('\n').collect();
-    // コードブロックの行は、書式の記号を取り除かない（コードの原文を保つ）。
-    let first_row = value[..start].iter().filter(|c| **c == '\n').count();
-    let doc_lines: Vec<String> = text(value).split('\n').map(str::to_string).collect();
-    let classes = super::compose_highlight::classify(&doc_lines);
-    let in_code_block = |index: usize| {
-        classes
-            .get(first_row + index)
-            .and_then(|row| row.first())
-            .is_some_and(|cls| cls.code)
-    };
+    let target = |index: usize, line: &&str| !line.is_empty() && !in_code_block(index);
     let all_wrapped = lines
         .iter()
-        .filter(|line| !line.is_empty())
-        .all(|line| enclosing(line).is_some());
+        .enumerate()
+        .filter(|(index, line)| target(*index, line))
+        .all(|(_, line)| enclosing(line).is_some());
     // どの行も囲まれていなければ、選択全体の中か外にある 1 組（Web 版の `<s>…</s>` など）を外す。
     let none_wrapped = !lines
         .iter()
-        .filter(|line| !line.is_empty())
-        .any(|line| enclosing(line).is_some());
+        .enumerate()
+        .filter(|(index, line)| target(*index, line))
+        .any(|(_, line)| enclosing(line).is_some());
     if none_wrapped && let Some(removed) = unwrap(value, start, end, pairs) {
         return removed;
     }
@@ -329,22 +340,14 @@ fn wrap_lines(
         .enumerate()
         .map(|(index, line)| match enclosing(line) {
             _ if line.is_empty() => String::new(),
+            _ if in_code_block(index) => line.to_string(),
             Some((open, close)) if all_wrapped => {
                 line[open.len()..line.len() - close.len()].to_string()
             }
             // すでに囲まれている行は、そのまま残す（二重に付けない）。
             Some(_) => line.to_string(),
             // 行の中ですでに囲まれた部分は、行全体の組にまとめる（`**A** と` → `**A と**`）。
-            None => format!(
-                "{}{}{}",
-                apply.0,
-                if in_code_block(index) {
-                    line.to_string()
-                } else {
-                    strip_pairs(line, apply)
-                },
-                apply.1
-            ),
+            None => format!("{}{}{}", apply.0, strip_pairs(line, apply), apply.1),
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -370,33 +373,59 @@ fn strip_backticks(line: &str) -> String {
 
 fn strip_pairs(line: &str, (open, close): Pair) -> String {
     let mut out = String::new();
-    let mut rest = line;
-    while !rest.is_empty() {
-        let next_open = rest.find(open);
-        let next_code = rest.find('`');
+    let mut pos = 0;
+    // 次のバッククォートの位置（`pos` 以降）。通り過ぎたときだけ探し直す。
+    let mut tick = line.find('`');
+    // これ以降に対になるバッククォートがない（探索を繰り返さない）。
+    let mut no_pair = false;
+    while pos < line.len() {
+        if !no_pair && tick.is_some_and(|t| t < pos) {
+            tick = line[pos..].find('`').map(|i| i + pos);
+        }
+        let next_open = line[pos..].find(open).map(|i| i + pos);
         // インラインコードの中は、書式の記号ではなく文字なので、そのまま残す。
-        if let Some(tick) = next_code
-            && next_open.is_none_or(|o| tick < o)
-            && let Some(end) = rest[tick + 1..].find('`')
-            && end > 0
+        if !no_pair
+            && let Some(t) = tick
+            && next_open.is_none_or(|o| t < o)
         {
-            let stop = tick + 1 + end + 1;
-            out.push_str(&rest[..stop]);
-            rest = &rest[stop..];
-            continue;
+            match line[t + 1..].find('`') {
+                Some(end) if end > 0 => {
+                    let stop = t + 1 + end + 1;
+                    out.push_str(&line[pos..stop]);
+                    pos = stop;
+                    continue;
+                }
+                Some(_) => {}
+                None => no_pair = true,
+            }
         }
         let Some(start) = next_open else { break };
-        let after = &rest[start + open.len()..];
-        if let Some(end) = after.find(close) {
-            out.push_str(&rest[..start]);
-            out.push_str(&after[..end]);
-            rest = &after[end + close.len()..];
-        } else {
+        let after = start + open.len();
+        let Some(end) = find_outside_code(line, after, close) else {
             break;
+        };
+        out.push_str(&line[pos..start]);
+        out.push_str(&line[after..end]);
+        pos = end + close.len();
+    }
+    out.push_str(&line[pos.min(line.len())..]);
+    out
+}
+
+/// `from` 以降で、インラインコードの外にある `needle` の位置。
+fn find_outside_code(line: &str, from: usize, needle: &str) -> Option<usize> {
+    let mut i = from;
+    loop {
+        let close = line[i..].find(needle).map(|k| k + i);
+        let tick = line[i..].find('`').map(|k| k + i);
+        match (close, tick) {
+            (Some(c), Some(t)) if t < c => match line[t + 1..].find('`') {
+                Some(end) if end > 0 => i = t + 1 + end + 1,
+                _ => return Some(c),
+            },
+            (close, _) => return close,
         }
     }
-    out.push_str(rest);
-    out
 }
 
 fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -> FormatResult {
@@ -502,11 +531,17 @@ fn code_block(value: &[char], start: usize, end: usize) -> FormatResult {
 fn code_block_lines(value: &[char], start: usize, end: usize) -> FormatResult {
     let open = chars(FENCE_OPEN);
     let close = chars(FENCE_CLOSE);
+    // 中にフェンスの行がない（1 組のブロックだけを囲んでいる）。
+    let single = |inner: &[char]| {
+        let inner = text(inner);
+        !inner.contains(FENCE_CLOSE) && !inner.starts_with("```")
+    };
     let selected = &value[start..end];
     // 選択がフェンスを含む → 外す。
     if selected.len() >= open.len() + close.len()
         && selected.starts_with(&open)
         && selected.ends_with(&close)
+        && single(&selected[open.len()..selected.len() - close.len()])
     {
         let inner = text(&selected[open.len()..selected.len() - close.len()]);
         let inner_len = len(&inner);
@@ -518,6 +553,7 @@ fn code_block_lines(value: &[char], start: usize, end: usize) -> FormatResult {
     if lines.len() >= open.len() + close.len()
         && lines.starts_with(&open)
         && lines.ends_with(&close)
+        && single(&lines[open.len()..lines.len() - close.len()])
     {
         let inner = text(&lines[open.len()..lines.len() - close.len()]);
         let inner_len = len(&inner);
@@ -532,6 +568,7 @@ fn code_block_lines(value: &[char], start: usize, end: usize) -> FormatResult {
         && value[line_start - open.len()..line_start] == open[..]
         && value.len() >= line_end + close.len()
         && value[line_end..line_end + close.len()] == close[..]
+        && single(&value[line_start..line_end])
     {
         let from = line_start - open.len();
         let inner = text(&value[line_start..line_end]);
@@ -603,6 +640,10 @@ fn link(value: &[char], start: usize, end: usize) -> FormatResult {
             start - 1,
             start - 1 + selected.len(),
         );
+    }
+    // ラベルに改行は入れられない（複数行では、本文を変えない）。
+    if selected.contains(&'\n') {
+        return result(text(value), start, end);
     }
     let label = text(selected);
     let url_start = start + selected.len() + 3;
@@ -869,6 +910,29 @@ mod tests {
         assert_eq!(back, result("docs".into(), 0, 4));
         assert_eq!(value("[docs](https://a.b)", 1, 5, Format::Link), "docs");
         assert_eq!(value("[docs](https://a.b)", 0, 19, Format::Link), "docs");
+    }
+
+    #[test]
+    fn review_round_edge_cases() {
+        // コードブロック内の行は、解除でも本文を消さない。
+        let block = "```\n<i>A</i>\n<i>B</i>\n```";
+        assert_eq!(value(block, 4, 19, Format::Italic), block);
+        // 閉じ記号を探すときも、インラインコードの中は読み飛ばす。
+        assert_eq!(
+            value("**A `**` B**\nC", 0, 15, Format::Bold),
+            "**A `**` B**\n**C**"
+        );
+        // 別々のコードブロックを 1 組として外さない。
+        let two = "```\nA\n```\n```\nB\n```";
+        assert!(value(two, 0, two.chars().count(), Format::CodeBlock).starts_with("```\n```\nA"));
+        // 複数行の選択からリンクは作らない。
+        assert_eq!(value("A\nB", 0, 3, Format::Link), "A\nB");
+        // 組が多い行でも、線形の時間で終わる。
+        let long = format!("{}\nx", "**A** ".repeat(20000));
+        let n = long.chars().count();
+        let started = std::time::Instant::now();
+        let _ = value(&long, 0, n, Format::Bold);
+        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]

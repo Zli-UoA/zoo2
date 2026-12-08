@@ -1176,6 +1176,14 @@ fn draw_composer_text(
                 if visible_from >= visible_to {
                     continue;
                 }
+            } else if cluster.x < left && cluster.x + cluster.w > left {
+                // 左端にかかる文字は出せないが、表示範囲に残る桁は空けて、後ろの桁をずらさない。
+                let mut style = highlight_style(classes[row][cluster.col]);
+                if selected(row, cluster.col) {
+                    style = style.patch(selection_style);
+                }
+                push(&" ".repeat(cluster.x + cluster.w - left), style, &mut spans);
+                continue;
             } else if cluster.x < left || cluster.x + cluster.w > left + width {
                 continue;
             }
@@ -1242,6 +1250,33 @@ fn format_bar_lines(width: usize) -> Vec<Line<'static>> {
     let mut used = 0;
     for item in items {
         let item_width: usize = item.iter().map(|span| span.content.width()).sum();
+        if item_width > width && width >= 2 {
+            // 1 項目だけでも幅に収まらないときは、キーを残して、ラベルを折り返す。
+            if !current.is_empty() {
+                lines.push(Line::from(std::mem::take(&mut current)));
+            }
+            let mut line_width = 0;
+            for span in item {
+                let mut chunk = String::new();
+                for c in span.content.chars() {
+                    let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+                    if line_width + w > width && line_width > 0 {
+                        if !chunk.is_empty() {
+                            current.push(Span::styled(std::mem::take(&mut chunk), span.style));
+                        }
+                        lines.push(Line::from(std::mem::take(&mut current)));
+                        line_width = 0;
+                    }
+                    chunk.push(c);
+                    line_width += w;
+                }
+                if !chunk.is_empty() {
+                    current.push(Span::styled(chunk, span.style));
+                }
+            }
+            used = line_width;
+            continue;
+        }
         if !current.is_empty() && used + 1 + item_width > width {
             lines.push(Line::from(std::mem::take(&mut current)));
             used = 0;

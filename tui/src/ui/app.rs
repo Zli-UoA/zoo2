@@ -1052,7 +1052,7 @@ impl App {
                 // 入力欄に書きかけの本文があるか別のチャンネルにいるときは、上書きせずに取っておく。
                 if self.current.as_deref() == Some(channel_id.as_str()) && self.composer.is_empty()
                 {
-                    self.composer = composer_with(&content);
+                    self.replace_composer(composer_with(&content));
                     self.set_edit_base(&target, edit_base);
                     self.target = target;
                 } else {
@@ -1918,9 +1918,31 @@ impl App {
                         .as_ref()
                         .is_some_and(|undo| undo.after == self.composer.lines()) =>
             {
-                // 書式の適用は 1 回で戻す（`tui-textarea` の履歴では、削除と挿入の 2 回になる）。
+                // 書式の適用は 1 回で戻す。入力欄の履歴は、書式の前後をまたいで残す。
                 let undo = self.format_undo.take().expect("checked above");
-                self.composer = composer_with_lines(undo.before, undo.cursor, undo.selection);
+                for _ in 0..2 {
+                    if self.composer.lines() == undo.before.as_slice() {
+                        break;
+                    }
+                    self.composer.undo();
+                }
+                if self.composer.lines() == undo.before.as_slice() {
+                    let jump = |composer: &mut TextArea<'static>, (row, col): (usize, usize)| {
+                        composer
+                            .move_cursor(tui_textarea::CursorMove::Jump(row as u16, col as u16));
+                    };
+                    self.composer.cancel_selection();
+                    match undo.selection {
+                        Some((anchor, caret)) => {
+                            jump(&mut self.composer, anchor);
+                            self.composer.start_selection();
+                            jump(&mut self.composer, caret);
+                        }
+                        None => jump(&mut self.composer, undo.cursor),
+                    }
+                } else {
+                    self.composer = composer_with_lines(undo.before, undo.cursor, undo.selection);
+                }
                 self.composer.set_yank_text(undo.yank);
             }
             KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
@@ -1970,16 +1992,20 @@ impl App {
         };
         let value = lines.join("\n");
         let result = compose_format::apply(&value, start, end, format);
+        // `tui-textarea` の座標は `u16`。収まらない位置は、折り返さず書式を当てない。
+        let fits = |(row, col): (usize, usize)| {
+            row <= usize::from(u16::MAX) && col <= usize::from(u16::MAX)
+        };
         let position = |target: usize| {
             let mut rest = target;
             for (row, line) in result.value.split('\n').enumerate() {
                 let len = line.chars().count();
                 if rest <= len {
-                    return (row as u16, rest as u16);
+                    return Some((row, rest)).filter(|&p| fits(p));
                 }
                 rest -= len + 1;
             }
-            (u16::MAX, u16::MAX)
+            None
         };
         let before = self.composer.lines().to_vec();
         let before_cursor = self.composer.cursor();
@@ -1991,15 +2017,21 @@ impl App {
                 (from, to)
             }
         });
+        let Some((row, col)) = position(result.selection_start) else {
+            return;
+        };
+        let Some((end_row, end_col)) = position(result.selection_end) else {
+            return;
+        };
+        let before_fits = fits(before_cursor)
+            && before_selection.is_none_or(|(anchor, caret)| fits(anchor) && fits(caret));
+        if !before_fits {
+            return;
+        }
         let yank = self.composer.yank_text();
         let lines: Vec<String> = result.value.split('\n').map(str::to_string).collect();
-        let (row, col) = position(result.selection_start);
         let selection = (result.selection_end != result.selection_start).then(|| {
-            let (end_row, end_col) = position(result.selection_end);
-            let (start, end) = (
-                (row as usize, col as usize),
-                (end_row as usize, end_col as usize),
-            );
+            let (start, end) = ((row, col), (end_row, end_col));
             // 逆向きの選択は、適用後も向きを保つ（キャレットは先頭側）。
             if before_selection.is_some_and(|(anchor, caret)| anchor > caret) {
                 (end, start)
@@ -2007,7 +2039,27 @@ impl App {
                 (start, end)
             }
         });
-        self.composer = composer_with_lines(lines.clone(), (row as usize, col as usize), selection);
+        // 既存の入力欄の履歴を残すため、本文だけを置き換える（作り直さない）。
+        self.composer.cancel_selection();
+        self.composer
+            .move_cursor(tui_textarea::CursorMove::Jump(0, 0));
+        self.composer.delete_str(value.chars().count());
+        self.composer.insert_str(&result.value);
+        if self.composer.lines() != lines.as_slice() {
+            self.composer = composer_with_lines(lines.clone(), (row, col), selection);
+        } else {
+            let jump = |composer: &mut TextArea<'static>, (row, col): (usize, usize)| {
+                composer.move_cursor(tui_textarea::CursorMove::Jump(row as u16, col as u16));
+            };
+            match selection {
+                Some((anchor, caret)) => {
+                    jump(&mut self.composer, anchor);
+                    self.composer.start_selection();
+                    jump(&mut self.composer, caret);
+                }
+                None => jump(&mut self.composer, (row, col)),
+            }
+        }
         self.composer.set_yank_text(yank.clone());
         self.format_undo = Some(FormatUndo {
             before,
@@ -2016,6 +2068,12 @@ impl App {
             yank,
             after: lines,
         });
+    }
+
+    /// 入力欄を別の本文に置き換える。書式の取り消し情報は、元の下書きのものなので捨てる。
+    fn replace_composer(&mut self, composer: TextArea<'static>) {
+        self.composer = composer;
+        self.format_undo = None;
     }
 
     /// 貼り付けは改行を含めて入力欄に入れ、送信はしない。入力中でなければ、キー操作と
@@ -3109,7 +3167,7 @@ impl App {
             self.pending_link = None;
             // 編集中の本文は元のメッセージのものなので、別のチャンネルへは持ち越さない。
             if matches!(self.target, Target::Edit(_)) {
-                self.composer = new_composer();
+                self.replace_composer(new_composer());
             }
             self.target = Target::Channel;
         }
@@ -3173,7 +3231,7 @@ impl App {
         };
         if matches!(self.target, Target::Edit(_)) || self.target != target {
             if matches!(self.target, Target::Edit(_)) {
-                self.composer = new_composer();
+                self.replace_composer(new_composer());
             }
             self.target = target;
         }
@@ -3201,7 +3259,7 @@ impl App {
             self.open_channel(draft.channel_id);
             self.focus = Focus::Messages;
         }
-        self.composer = composer_with(&draft.content);
+        self.replace_composer(composer_with(&draft.content));
         self.set_edit_base(&draft.target, draft.edit_base);
         self.target = draft.target;
         self.mode = Mode::Insert;
@@ -3268,7 +3326,7 @@ impl App {
             self.notify("書きかけの下書きがあります。送信するか消してから編集してください");
             return;
         }
-        self.composer = composer_with(&body);
+        self.replace_composer(composer_with(&body));
         self.target = Target::Edit(message_id);
         self.mode = Mode::Insert;
     }
@@ -3654,7 +3712,7 @@ impl App {
         let api = self.api.clone();
         let tx = self.app_tx.clone();
         let target = self.target.clone();
-        self.composer = new_composer();
+        self.replace_composer(new_composer());
         self.stop_typing();
         // 編集は1回で終わる。新規投稿と返信は続けて書けるよう入力モードのままにする。
         if matches!(target, Target::Edit(_)) {
@@ -3801,7 +3859,7 @@ impl App {
             sender: self.channel_sender.clone(),
         };
         let tx = self.app_tx.clone();
-        self.composer = new_composer();
+        self.replace_composer(new_composer());
         self.stop_typing();
         if matches!(target, Target::Edit(_)) {
             self.target = Target::Channel;

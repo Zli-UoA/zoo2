@@ -28,13 +28,23 @@ pub fn classify(lines: &[String]) -> Vec<Vec<Cls>> {
         .collect();
     // `</plain>` がある最後の行。これより後ろの行の `<plain>` は、行をまたいで閉じない。
     let last_plain_close = lines.iter().rposition(|line| line.contains("</plain>"));
+    // `next_close[r]`: `r` 行目以降で最初の閉じるフェンスの行（後ろから 1 回で求め、行ごとに探し直さない）。
+    let mut next_close: Vec<Option<usize>> = vec![None; lines.len() + 2];
+    for r in (0..lines.len()).rev() {
+        next_close[r] = if lines[r].trim_end() == "```" {
+            Some(r)
+        } else {
+            next_close[r + 1]
+        };
+    }
     let mut row = 0;
     // 行の途中（閉じた `</plain>` の直後）から再開するときの、開始の桁。
     let mut resume = 0;
     while row < lines.len() {
-        if resume == 0 && lines[row].starts_with("```") {
+        // 開きのフェンスは、投稿表示と同じく、行頭の空白を除いて判定する。
+        if resume == 0 && lines[row].trim_start().starts_with("```") {
             // 閉じるフェンス（行末の空白を除いて ``` だけの行）があるときだけ、コードブロックにする。
-            if let Some(close) = (row + 1..lines.len()).find(|&r| lines[r].trim_end() == "```") {
+            if let Some(close) = next_close[row + 1] {
                 for cls in &mut out[row] {
                     cls.marker = true;
                 }
@@ -406,8 +416,9 @@ mod tests {
         assert_eq!(one("~~a~b~~"), "_______");
         // 引用は `> ` だけ（`>` に続く空白がなければ引用ではない）。
         assert_eq!(one(">a"), "__");
-        // 開きフェンスは行頭の ``` だけ。閉じフェンスは行末の空白を除いて ``` だけ。
-        assert_eq!(map(" ```\nx\n```"), ["____", "_", "___"]);
+        // 開きフェンスは、行頭の空白を除いて ``` で始まる行（投稿表示と同じ）。閉じフェンスは行末の空白を除いて ``` だけ。
+        assert_eq!(map(" ```\nx\n```"), ["....", "c", "..."]);
+        assert_eq!(map(" ```\n**x**\n```"), ["....", "ccccc", "..."]);
         assert_eq!(map("```\nx\n``` "), ["...", "c", "...."]);
     }
 
