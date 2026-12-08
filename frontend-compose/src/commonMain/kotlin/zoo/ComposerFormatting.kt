@@ -73,7 +73,9 @@ private fun unwrapComposerText(text: String, start: Int, end: Int, pairs: List<M
             val inner = selected.substring(open.length, selected.length - close.length)
             return ComposerEdit(text.replaceSpan(start, end, inner), TextRange(start, start + inner.length))
         }
-        if (start >= open.length && text.startsWith(open, start - open.length) && text.startsWith(close, end)) {
+        // `~~` は 1 行の中でしか効かないので、改行を含む選択の外側の `~~` は外さない。
+        if (start >= open.length && text.startsWith(open, start - open.length) && text.startsWith(close, end) &&
+            (close != "~~" || '\n' !in selected)) {
             return ComposerEdit(
                 text.replaceSpan(start - open.length, end + close.length, selected),
                 TextRange(start - open.length, end - open.length),
@@ -166,7 +168,16 @@ private fun quoteComposerText(text: String, start: Int, end: Int): ComposerEdit 
 
 private const val FenceOpen = "```\n"
 private const val FenceClose = "\n```"
-private val closingFenceTail = Regex("\n```[ \t\u3000]*(\n?)$")
+
+/** [selected] の末尾にある閉じフェンスの位置（`\n` の位置）と、その行より後に残す改行。末尾の空白はフェンスの一部。 */
+private fun closingFenceAt(selected: String): Pair<Int, String>? {
+    val at = selected.lastIndexOf(FenceClose)
+    if (at < 0) return null
+    var k = at + FenceClose.length
+    while (k < selected.length && selected[k].let { it == ' ' || it == '\t' || it == '\u3000' }) k++
+    val rest = selected.substring(k)
+    return if (rest.all { it == '\n' }) at to rest else null
+}
 
 /** フェンスは単独の行に置く必要があるので、選択行の全体を囲む。改行を足さないので、同じ操作で元に戻る。 */
 private fun codeBlockComposerText(text: String, start: Int, end: Int): ComposerEdit {
@@ -176,12 +187,12 @@ private fun codeBlockComposerText(text: String, start: Int, end: Int): ComposerE
     // 新しく囲むときは、開始フェンス（```kotlin など）も保護する。囲むと元のブロックが分断される。
     fun hasAnyFence(value: String) = value.split("\n").any { it.startsWith("```") }
     // 閉じフェンスの行末の空白は、フェンスの一部として扱う。直後の改行は、次の段落との区切りなので残す。
-    val closeMatch = closingFenceTail.find(selected)
-    if (selected.startsWith(FenceOpen) && closeMatch != null && closeMatch.range.first >= FenceOpen.length) {
-        val inner = selected.substring(FenceOpen.length, closeMatch.range.first)
+    val closeAt = closingFenceAt(selected)
+    if (selected.startsWith(FenceOpen) && closeAt != null && closeAt.first >= FenceOpen.length) {
+        val inner = selected.substring(FenceOpen.length, closeAt.first)
         // 複数のブロックを含む選択は、両端のフェンスを外すと内側のフェンスが残って壊れるので、触らない。
         if (hasFence(inner)) return ComposerEdit(text, TextRange(start, end))
-        return ComposerEdit(text.replaceSpan(start, end, inner + closeMatch.groupValues[1]), TextRange(start, start + inner.length))
+        return ComposerEdit(text.replaceSpan(start, end, inner + closeAt.second), TextRange(start, start + inner.length))
     }
     val (lineStart, lineEnd) = lineRange(text, start, end)
     val inner = text.substring(lineStart, lineEnd)

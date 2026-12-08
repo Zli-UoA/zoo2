@@ -258,4 +258,14 @@ class ComposerFormattingTest {
         val text = "~~対象\nC:\\~~"
         assertEquals("<s>$text</s>", run(text, 0, text.length, ComposerFormat.Strike).text)
     }
+
+    @Test fun unwrappingABlockKeepsEveryBreakAfterTheClosingFence() {
+        val text = "```\nabc\n```\n\n補足"
+        assertEquals("abc\n\n補足", run(text, 0, 13, ComposerFormat.CodeBlock).text)
+    }
+
+    @Test fun aMultiLineBodyInsideTildesIsWrappedWithTheTagAndTheTildesStay() {
+        val text = "~~上段\n下段~~"
+        assertEquals("~~<s>上段\n下段</s>~~", run(text, 2, 7, ComposerFormat.Strike).text)
+    }
 }
