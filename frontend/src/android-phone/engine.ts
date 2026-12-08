@@ -289,8 +289,12 @@ window.ZooPhone = {
         usedProcessing = null;
         await next.start();
         if (media === next) emitDenoiseStatus();
-        // マイクの取得待ちのあいだに届いた設定の変更を反映する
-        if (media === next) void reacquireMicrophone().catch(() => {});
+        // マイクの取得待ちのあいだに届いた設定の変更を反映する。その audio.processing は取得前に成功を返して
+        // いるので、ここで失敗したら Kotlin へ知らせ、失敗の表示と「もう一度反映する」を出させる
+        if (media === next)
+          void reacquireMicrophone().catch(() => {
+            if (media === next) emit("audio_processing_failed", {});
+          });
         if (media === next && value.room_state)
           await dispatch("room_state", value.room_state as Record<string, unknown>);
       } else if (method === "rtc.event") {

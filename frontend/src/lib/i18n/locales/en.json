@@ -762,7 +762,7 @@
     "denoiseOff": "Off",
     "denoiseRnnoise": "Light (RNNoise)",
     "denoiseDescription": "Removes noise such as typing and air conditioning. Other people's voices are not removed.",
-    "denoiseUnavailable": "AI noise removal is not available here. Calls send audio without it",
+    "denoiseUnavailable": "AI noise removal is not available here",
     "audioProcessingFailed": "Could not apply the audio processing change. The call is using the previous settings",
     "audioProcessingRetry": "Apply again",
     "noiseSuppressionLabel": "Noise suppression (standard)",
