@@ -34,6 +34,7 @@ private val rules = listOf(
 )
 private val plain = Regex("<plain>[\\s\\S]*?</plain>")
 private const val none = Int.MAX_VALUE
+private const val labelLimit = 300
 
 private class Range(val start: Int, val end: Int, val open: Int, val close: Int, val block: Boolean)
 
@@ -85,10 +86,6 @@ private fun indexOrNone(text: String, needle: String, from: Int) = text.indexOf(
 private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHighlight>) {
     fun add(start: Int, end: Int, kind: ComposerHighlightKind) { if (end > start) out += ComposerHighlight(start, end, kind) }
     val gone = HashSet<String>()
-    var noBracketBefore = -1
-    var lineEnd = -1
-    var nextClose = -1
-    var nextOpen = -1
     var noUrlBefore = -1
     var i = from
     while (i < to) {
@@ -127,17 +124,17 @@ private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHigh
                 matched = true
                 break
             }
-        } else if (ch == '[' && i >= noBracketBefore) {
-            // 行末・次の `]`・次の `[` の位置は、位置が進んだときだけ探し直す（長文でも線形に保つ）。
-            if (lineEnd < i) lineEnd = indexOrNone(text, "\n", i)
-            if (nextClose < i + 1) nextClose = indexOrNone(text, "]", i + 1)
-            if (nextOpen < i + 1) nextOpen = indexOrNone(text, "[", i + 1)
-            val close = nextClose
-            if (close == none || close > lineEnd) {
-                // この行の残りに `]` はない。同じ行の次の `[` は調べない。
-                noBracketBefore = lineEnd
-            } else if (nextOpen > close && text.getOrNull(close + 1) == '(') {
-                // ラベルに `[` は含められない。url は `http(s)://` に続く 1 文字以上で、`)` か空白で終わる。
+        } else if (ch == '[') {
+            // ラベルは同じ行の中で最初の `](` までで、`[` を含められる（表示側と同じ）。探す長さに上限を置き、`[` が大量にあっても線形に保つ。
+            var close = -1
+            var k = i + 1
+            while (k < to && k <= i + labelLimit) {
+                val c = text[k]
+                if (c == '\n') break
+                if (c == ']' && text.getOrNull(k + 1) == '(') { close = k; break }
+                k++
+            }
+            if (close >= 0 && text.getOrNull(close + 1) == '(') {
                 val urlStart = close + 2
                 val scheme = if (text.startsWith("https://", urlStart)) 8 else if (text.startsWith("http://", urlStart)) 7 else 0
                 if (scheme != 0 && urlStart + scheme >= noUrlBefore) {

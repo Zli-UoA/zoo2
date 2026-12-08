@@ -148,4 +148,14 @@ class ComposerHighlightTest {
         assertEquals(listOf("](https://example.com/A_(B))"), kinds(text, ComposerHighlightKind.Marker).drop(1))
         assertEquals(listOf("資料"), kinds(text, ComposerHighlightKind.Link))
     }
+
+    @Test fun aLinkLabelMayContainBrackets() {
+        assertEquals(listOf("区間 [0,1)"), kinds("[区間 [0,1)](https://example.org)", ComposerHighlightKind.Link).take(1).map { it })
+    }
+
+    @Test fun boldAroundBracketsStaysFastOnALongLine() {
+        val text = "**[項目]** ".repeat(8_000)
+        val took = kotlin.time.measureTime { composerHighlights(text) }
+        assertTrue(took.inWholeMilliseconds < 3000, "took $took")
+    }
 }
