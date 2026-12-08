@@ -196,15 +196,24 @@ async function createDeepFilterBeside(
   raw: MediaStream,
   assets: Promise<DeepFilterAssets>,
   events: { onOverload: () => void; onError: () => void },
+  cancelled: () => boolean,
 ): Promise<Engine> {
   const AudioContextClass = audioContextClass();
   if (!AudioContextClass) throw new Error("AudioContext is not available");
+  // 配信物の取得はページで共有するので止めないが、この通話用の AudioContext は取得を終えるまで作らない
+  const loaded = await assets;
+  const check = () => {
+    if (cancelled()) throw new Error("DeepFilter creation cancelled");
+  };
+  check();
   const own = new AudioContextClass({ sampleRate: SAMPLE_RATE });
   let node: AudioWorkletNode | null = null;
   try {
     if (own.sampleRate !== SAMPLE_RATE) throw new Error("unsupported sample rate");
-    node = await createDeepFilterNode(own, await assets, events);
+    node = await createDeepFilterNode(own, loaded, events);
+    check();
     if (!(await ensureRunning(own))) throw new Error("AudioContext is not running");
+    check();
     const input = own.createMediaStreamSource(raw);
     const output = own.createMediaStreamDestination();
     input.connect(node);
@@ -311,13 +320,25 @@ export async function denoiseMicrophone(
         raw,
         loadDeepFilterAssets(deepFilterBase),
         deepFilterEvents,
+        // 通話が終わった・マイクを返せずに終わったら、準備中の高品質を作り終えずに片付ける
+        () => released,
       );
       try {
         current = await withTimeout(deepFilter, LOAD_TIMEOUT_MS);
       } catch (error) {
-        current = await createRnnoise(context);
+        try {
+          current = await createRnnoise(context);
+        } catch (rnnoiseError) {
+          // 軽量の準備中に高品質ができていたら、使わないので止める
+          void deepFilter.then(
+            (engine) => engine.destroy(),
+            () => {},
+          );
+          throw rnnoiseError;
+        }
         status = error instanceof TimeoutError ? "loading" : "fallback";
         if (status === "loading") {
+          // 通話が終わっていたら use() が止める
           deepFilter.then(
             (engine) => {
               use(engine);
