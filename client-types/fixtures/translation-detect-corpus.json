@@ -848,5 +848,15 @@
     "text": "+1",
     "expected": null,
     "category": "none"
+  },
+  {
+    "text": "東京都内の在庫状況",
+    "expected": "ja",
+    "category": "ja-kana1"
+  },
+  {
+    "text": "今天我们在会上讨论了下周的发布计划。请大家在明天下午之前确认日文版产品名称「ゆき」的最终写法。",
+    "expected": "zh",
+    "category": "mixed-zh"
   }
 ]

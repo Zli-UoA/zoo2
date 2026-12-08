@@ -84,7 +84,7 @@ function measure(locale: Locale, family: DetectedScript): { counts: Counts; erro
 
 describe("translation detection corpus", () => {
   it("has well-formed rows", () => {
-    expect(corpus.length).toBeGreaterThanOrEqual(170);
+    expect(corpus.length).toBeGreaterThanOrEqual(172);
     for (const row of corpus) {
       expect(typeof row.text).toBe("string");
       expect(["ja", "latin", "zh", "ko", "other", null]).toContain(row.expected);
@@ -96,22 +96,23 @@ describe("translation detection corpus", () => {
    * 上限は、規則を直した後（この PR）の実測値。数字が増えたら規則か例文集を見直す。減ったら上限も下げる。
    * 例文は自作で、規則の調整にも使ったので、実際の投稿より甘めに出る。
    * - ja の UI で、長い文に誤って出すのは 0 件（日本語の利用者に、日本語の投稿へ「翻訳する」を出さない）。
-   * - ja の UI の出し漏れ（21 件、長い文 7 件）: 文字コードの表でも手がかりのない短い中国語（`今天天氣真好`）、
+   * - ja の UI の出し漏れ（22 件、長い文 8 件）: 文字コードの表でも手がかりのない短い中国語（`今天天氣真好`）、
    *   3 字以下の中国語、8 文字未満のラテン文字（`ok thx`）、かな 2 字以上を含む英文（`What does よろしく mean`）、
-   *   ほかの文字の言語（自動では勧めないことにした）。
+   *   ほかの文字の言語（自動では勧めないことにした）、かなを 2 字含むが 5% 未満の中国語（日本語とも中国語とも
+   *   決めない）。
    * - en の UI の誤って出す 2 件: かな 2 字以上を含む英文を日本語とみなすため（`What does よろしく mean`）。
-   *   出し漏れ 38 件の多くは、英語以外のラテン文字の言語（19 件。文字の種類では見分けない）と、漢字だけの短い文。
+   *   出し漏れ 39 件の多くは、英語以外のラテン文字の言語（19 件。文字の種類では見分けない）と、漢字だけの短い文。
    * - zh・ko の UI の出し漏れ: 手がかりのない漢字だけの日本語（`東京都千代田区永田町`・`了解`）と、
    *   8 文字未満のラテン文字が主。
    */
   const LIMITS: Record<string, Counts> = {
-    ja: { falseOffer: 0, missed: 21, falseOfferLong: 0, missedLong: 7 },
-    en: { falseOffer: 2, missed: 38, falseOfferLong: 2, missedLong: 25 },
+    ja: { falseOffer: 0, missed: 22, falseOfferLong: 0, missedLong: 8 },
+    en: { falseOffer: 2, missed: 39, falseOfferLong: 2, missedLong: 26 },
     "zh-Hans": { falseOffer: 0, missed: 16, falseOfferLong: 0, missedLong: 5 },
-    "ko-KR": { falseOffer: 0, missed: 25, falseOfferLong: 0, missedLong: 6 },
+    "ko-KR": { falseOffer: 0, missed: 26, falseOfferLong: 0, missedLong: 7 },
   };
-  /** 系統の正解数の下限（157 件中。#910 の規則では 90 件）。 */
-  const MIN_CORRECT = 133;
+  /** 系統の正解数の下限（159 件中。#910 の規則では 157 件中 90 件）。 */
+  const MIN_CORRECT = 134;
 
   it("keeps the family accuracy", () => {
     const correct = corpus.filter(

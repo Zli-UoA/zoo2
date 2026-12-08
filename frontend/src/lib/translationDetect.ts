@@ -196,7 +196,10 @@ export function detectScript(text: string): DetectedScript | null {
   if (letters === 0) return null;
   // 漢字の手がかりは、かなが 2 字未満のときだけ要る。かなの多い日本語では表を作らない。
   let jaSign = false;
+  // 文字コードの表と句読点による手がかり（1 字・1 つでも決め手になる）。
   let zhSign = zhPunctuation;
+  // 中国語の機能語 2 種類以上。日中で共用する字（都・在 など）なので、日本語の熟語でも数えてしまう。
+  let zhFunctionWords = false;
   if (kana < KANA_MIN && kanji.length > 0) {
     const t = charsetTables();
     const functionWords = new Set<string>();
@@ -206,24 +209,29 @@ export function detectScript(text: string): DetectedScript | null {
       else if (sign === "zh") zhSign = true;
       if (ZH_FUNCTION_WORDS.has(ch)) functionWords.add(ch);
     }
-    if (functionWords.size >= 2) zhSign = true;
+    zhFunctionWords = functionWords.size >= 2;
   }
   if (hangul >= HANGUL_MIN && hangul / letters >= HANGUL_RATIO) return "ko";
   if (letters >= MIN_DETECT_LETTERS && other / letters >= OTHER_RATIO) return "other";
   // かなが 2 字以上あれば、ラテン文字が多くても日本語（技術用語の多い日本語）。
   if (kana >= KANA_MIN && kana / letters >= KANA_RATIO) return "ja";
-  // かな 1 字は、中国語の手がかりがなく、ラテン文字が主でなければ日本語（`丸の内一丁目`）。
-  if (kana >= 1 && !zhSign && latin / letters < LATIN_RATIO) return "ja";
-  if (han / letters >= HAN_RATIO && kana < KANA_MIN) {
+  const latinText = letters >= MIN_DETECT_LETTERS && latin / letters >= LATIN_RATIO;
+  // かなが 2 字以上でも 5% 未満の文は、日本語とも中国語とも決めない（中国語の長文に「ゆき」を混ぜたなど。
+  // 漢字の手がかりも調べていない）。ラテン文字が主ならラテン文字。
+  if (kana >= KANA_MIN) return latinText ? "latin" : null;
+  // かな 1 字は、表・句読点による中国語の手がかりがなく、ラテン文字が主でなければ日本語（`丸の内一丁目`）。
+  // 機能語（都・在 など）だけでは覆さない（`東京都内の在庫状況`）。
+  if (kana === 1 && !zhSign && latin / letters < LATIN_RATIO) return "ja";
+  if (han / letters >= HAN_RATIO) {
     // 漢字が主の文は、日本語か中国語の片方の手がかりだけがあるときに決める。どちらもない、または両方ある
     // （`東京都千代田区永田町`）ときは決めない。
     if (han < HAN_MIN) return null;
-    if (jaSign && !zhSign) return "ja";
-    if (zhSign && !jaSign) return "zh";
+    const zh = zhSign || zhFunctionWords;
+    if (jaSign && !zh) return "ja";
+    if (zh && !jaSign) return "zh";
     return null;
   }
-  if (letters >= MIN_DETECT_LETTERS && latin / letters >= LATIN_RATIO) return "latin";
-  return null;
+  return latinText ? "latin" : null;
 }
 
 /** UI のロケールの系統（訳先の対応と同じまとめ方）。 */

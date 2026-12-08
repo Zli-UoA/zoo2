@@ -72,6 +72,17 @@ describe("detectScript", () => {
     expect(detectScript("谢谢你")).toBeNull();
   });
 
+  it("does not let shared function words or a few kana decide the language", () => {
+    // 「都」「在」は中国語の機能語だが、日本語の熟語にも出る。かな 1 字の文では日本語のまま。
+    expect(detectScript("東京都内の在庫状況")).toBe("ja");
+    // かなが 2 字でも 5% 未満の中国語の長文は、日本語とも中国語とも決めない。
+    expect(
+      detectScript(
+        "今天我们在会上讨论了下周的发布计划。请大家在明天下午之前确认日文版产品名称「ゆき」的最终写法。",
+      ),
+    ).toBeNull();
+  });
+
   it("uses Chinese function words and punctuation", () => {
     expect(detectScript("服务器已经重启了，麻烦大家确认一下。")).toBe("zh");
     // 繁体字の文は、機能語が 2 種類以上あれば中国語（的・了）。
