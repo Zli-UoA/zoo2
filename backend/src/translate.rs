@@ -46,6 +46,9 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
 
 /// 目印。`protect` は本文にもとからある `[[n]]` も目印にするので、戻すときに取り違えない。
 static MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[(\d+)\]\]").expect("marker"));
+/// 末尾の目印。
+static MARKER_AT_END: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\[\[\d+\]\]$").expect("marker at end"));
 /// ラベルの `]` と目印の間に入った空白（改行は除く）。
 static LINK_GAP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\][^\S\n]+\[\[(\d+)\]\]").expect("link gap"));
@@ -225,9 +228,13 @@ pub fn restore(text: &str, kept: &[String]) -> Option<String> {
     // 直後に無いとリンクにならない。訳で `] [[n]]` と空白が入ったら詰め、それでも `]` の直後に
     // 無ければ、リンクが壊れた訳として扱う。
     let is_destination = |index: usize| kept.get(index).is_some_and(|k| k.starts_with('('));
+    let original = text;
     let text = LINK_GAP.replace_all(text, |caps: &regex::Captures<'_>| {
+        let whole = caps.get(0).expect("match");
         let marker = &caps[0][caps[0].rfind("[[").expect("marker")..];
-        if caps[1].parse::<usize>().is_ok_and(is_destination) {
+        if caps[1].parse::<usize>().is_ok_and(is_destination)
+            && closes_label(&original[..whole.start() + 1])
+        {
             format!("]{marker}")
         } else {
             caps[0].to_string()
@@ -240,7 +247,7 @@ pub fn restore(text: &str, kept: &[String]) -> Option<String> {
             return None;
         }
         let start = caps.get(0).expect("match").start();
-        if is_destination(index) && !text[..start].ends_with(']') {
+        if is_destination(index) && !closes_label(&text[..start]) {
             return None;
         }
     }
@@ -254,6 +261,12 @@ pub fn restore(text: &str, kept: &[String]) -> Option<String> {
             })
             .into_owned(),
     )
+}
+
+/// `prefix` が、ラベル `[label]` を閉じる `]` で終わるか。別の目印 `[[n]]` の `]` は含めない。
+fn closes_label(prefix: &str) -> bool {
+    let line = &prefix[prefix.rfind('\n').map_or(0, |i| i + 1)..];
+    line.ends_with(']') && !MARKER_AT_END.is_match(line) && line.contains('[')
 }
 
 const ZWSP: char = '\u{200B}';
@@ -469,6 +482,19 @@ mod tests {
         // ラベルから離れた宛先は、リンクが壊れた訳。
         assert_eq!(restore("[Tokyo] see [[0]] [[1]]", &kept), None);
         assert_eq!(restore("[[0]] [[1]]", &kept), None);
+        // ラベルと宛先の間に別の目印が入った訳も、リンクが壊れている（`]` は目印の閉じ括弧）。
+        let kept = [":book:".to_string(), "(https://x.test/a)".to_string()];
+        assert_eq!(restore("[Guide] [[0]] [[1]]", &kept), None);
+        assert_eq!(restore("[Guide] [[0]][[1]]", &kept), None);
+        assert_eq!(
+            restore("[[0]] [Guide] [[1]]", &kept).as_deref(),
+            Some(":book: [Guide](https://x.test/a)")
+        );
+        // ラベルの末尾が目印でも、ラベルの `]` の直後なら正しい。
+        assert_eq!(
+            restore("[Guide [[0]]][[1]]", &kept).as_deref(),
+            Some("[Guide :book:](https://x.test/a)")
+        );
     }
 
     #[test]
