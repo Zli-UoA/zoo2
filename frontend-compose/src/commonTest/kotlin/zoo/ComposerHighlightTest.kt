@@ -103,14 +103,28 @@ class ComposerHighlightTest {
     }
 
     @Test fun stayFastOnLongTextFullOfUnclosedOpeners() {
+        // 解析の上限（6 万文字）の内側に収め、末尾の太字が装飾されること（早期リターンでないこと）も確認する。
         listOf(
-            "[".repeat(50_000), "[a](http://".repeat(5_000), "<i>".repeat(20_000), "<plain>".repeat(10_000),
-            "<b>a ".repeat(10_000), "**a ".repeat(10_000), "[".repeat(50_000) + "]", "[0],".repeat(20_000),
-            "`<plain>\n".repeat(5_000) + "</plain>",
-        ).forEach { text ->
-            val took = kotlin.time.measureTime { composerHighlights(text) }
-            assertTrue(took.inWholeMilliseconds < 3000, "${text.take(12)} took $took")
+            "[".repeat(50_000), "[a](http://".repeat(5_000), "<i>".repeat(19_000), "<plain>".repeat(8_000),
+            "<b>a ".repeat(10_000), "**a ".repeat(10_000), "[".repeat(50_000) + "]", "[0],".repeat(14_000),
+            "`<plain>\n".repeat(5_000) + "</plain>", "<i>x".repeat(9_000) + "\\</i>",
+        ).forEach { base ->
+            val text = "$base\n**確認**"
+            assertTrue(text.length <= 60_000, "${base.take(12)} is too long for the test")
+            var result = emptyList<ComposerHighlight>()
+            val took = kotlin.time.measureTime { result = composerHighlights(text) }
+            assertTrue(took.inWholeMilliseconds < 3000, "${base.take(12)} took $took")
+            assertTrue(result.any { it.kind == ComposerHighlightKind.Bold && text.substring(it.start, it.end) == "確認" }, base.take(12))
         }
+    }
+
+    @Test fun aBackslashBeforeAPlainTagEscapesIt() {
+        val text = "\\<plain>\n**x**\n</plain>"
+        assertEquals(listOf("x"), kinds(text, ComposerHighlightKind.Bold))
+    }
+
+    @Test fun aClosedPlainInsideBoldDoesNotCloseIt() {
+        assertEquals(listOf("前<plain>**</plain>後"), kinds("**前<plain>**</plain>後**", ComposerHighlightKind.Bold))
     }
 
     @Test fun mfmOnlySyntaxIsNotDecorated() {

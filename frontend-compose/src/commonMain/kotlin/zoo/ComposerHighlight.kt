@@ -50,6 +50,7 @@ private class NextFinder(private val text: String, private val needle: String) {
 private class Finders(text: String) {
     val linkClose = NextFinder(text, "](")
     val newline = NextFinder(text, "\n")
+    val plainClose = NextFinder(text, "</plain>")
     /** 宛先の解析に失敗した `http(s)://` の位置。同じ宛先を、ラベルの `[` ごとに調べ直さない。 */
     var failedUrlStart = -1
 }
@@ -126,12 +127,10 @@ private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHigh
                 if (!text.startsWith(rule.opener, i)) continue
                 if (rule.closer != null && rule.closer in gone) continue
                 if (rule.opener == "*" && i > 0 && text[i - 1].isLetterOrDigit()) continue
-                val end = if (rule.skipsCode) pairedEnd(text, i, rule) else rule.regex!!.matchAt(text, i)?.let { i + it.value.length } ?: -1
+                val end = if (rule.skipsCode) pairedEnd(text, i, rule, finders) else rule.regex!!.matchAt(text, i)?.let { i + it.value.length } ?: -1
                 if (end < 0 || end > to) {
-                    if (rule.closer != null) {
-                        val c = indexOrNone(text, rule.closer, i + rule.opener.length)
-                        if (c >= to) gone += rule.closer
-                    }
+                    // 有効な閉じ記号（エスケープやコード内を除く）が、この範囲にもうないなら、以降の開き記号は調べない。
+                    if (rule.closer != null) gone += rule.closer
                     continue
                 }
                 add(i, i + rule.open, ComposerHighlightKind.Marker)
@@ -213,6 +212,10 @@ private fun plainRanges(text: String): List<Range> {
     while (true) {
         val start = text.indexOf("<plain>", from)
         if (start == -1) break
+        // 直前にバックスラッシュが奇数個あれば、エスケープされた `<` で、タグではない。
+        var slashes = 0
+        while (start - 1 - slashes >= 0 && text[start - 1 - slashes] == '\\') slashes++
+        if (slashes % 2 == 1) { from = start + 7; continue }
         if (close < start + 7) {
             val c = text.indexOf("</plain>", start + 7)
             if (c == -1) break
@@ -234,7 +237,7 @@ private fun plainRanges(text: String): List<Range> {
 }
 
 /** [rule] の閉じ記号の直後の位置。インラインコード（1 行内の `…`）の中は読み飛ばす。閉じなければ -1。 */
-private fun pairedEnd(text: String, at: Int, rule: Rule): Int {
+private fun pairedEnd(text: String, at: Int, rule: Rule, finders: Finders): Int {
     val bodyStart = at + rule.opener.length
     if (rule.nonSpaceStart && (bodyStart >= text.length || text[bodyStart].isWhitespace())) return -1
     var k = bodyStart
@@ -243,6 +246,14 @@ private fun pairedEnd(text: String, at: Int, rule: Rule): Int {
         if (text[k] == '\\' && k + 1 < text.length && text[k + 1] in inlineEscapes) {
             k += 2
             continue
+        }
+        // 閉じた `<plain>…</plain>` は丸ごと読み飛ばす（MFM と同じ）。閉じていなければ通常の文字。
+        if (text[k] == '<' && text.startsWith("<plain>", k)) {
+            val c = finders.plainClose.next(k + 7)
+            if (c != none) {
+                k = c + 8
+                continue
+            }
         }
         if (text[k] == '`') {
             // 閉じのバッククォートか改行の、先に現れた方で探索を止める。

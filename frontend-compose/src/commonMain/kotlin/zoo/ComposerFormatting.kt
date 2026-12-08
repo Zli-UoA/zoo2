@@ -46,7 +46,9 @@ private fun String.replaceSpan(start: Int, end: Int, replacement: String) = subs
 private fun unwrapComposerText(text: String, start: Int, end: Int, pairs: List<MarkerPair>): ComposerEdit? {
     val selected = text.substring(start, end)
     for ((open, close) in pairs) {
-        if (selected.length >= open.length + close.length && selected.startsWith(open) && selected.endsWith(close)) {
+        // 先頭の開き記号に対応する閉じ記号が末尾にあるときだけ外す（`**a** **b**` は別々の範囲）。
+        if (selected.length >= open.length + close.length && selected.startsWith(open) && selected.endsWith(close) &&
+            selected.indexOf(close, open.length) == selected.length - close.length) {
             val inner = selected.substring(open.length, selected.length - close.length)
             return ComposerEdit(text.replaceSpan(start, end, inner), TextRange(start, start + inner.length))
         }
@@ -60,13 +62,31 @@ private fun unwrapComposerText(text: String, start: Int, end: Int, pairs: List<M
     return null
 }
 
+/** [index] の直前に連続するバックスラッシュが奇数個なら、その文字はエスケープされている。 */
+private fun escapedAt(text: String, index: Int): Boolean {
+    var n = 0
+    while (index - 1 - n >= 0 && text[index - 1 - n] == '\\') n++
+    return n % 2 == 1
+}
+
+/** 選択範囲が、入力欄で斜体として成立する `*…*` の中身か（ASCII の英数字・空白だけ、直前が文字・数字でなく、エスケープされていない）。 */
+private fun isAsteriskItalic(text: String, start: Int, end: Int): Boolean {
+    if (start < 1 || end >= text.length || text[start - 1] != '*' || text[end] != '*') return false
+    if (text.getOrNull(start - 2) == '*' || text.getOrNull(end + 1) == '*') return false
+    if (text.getOrNull(start - 2)?.isLetterOrDigit() == true || escapedAt(text, start - 1)) return false
+    val selected = text.substring(start, end)
+    return selected.isNotEmpty() && selected.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == ' ' || it == '\t' || it == '\u3000' }
+}
+
 private fun wrapComposerText(text: String, start: Int, end: Int, format: ComposerFormat): ComposerEdit {
+    // `*abc*` の斜体も外す。新しく付けるときは `<i>` を使う。
+    if (format == ComposerFormat.Italic && isAsteriskItalic(text, start, end)) {
+        return ComposerEdit(text.replaceSpan(start - 1, end + 1, text.substring(start, end)), TextRange(start - 1, end - 1))
+    }
     unwrapComposerText(text, start, end, format.pairs())?.let { return it }
     val selected = text.substring(start, end)
     // 隣のアスタリスク（`*abc*` の斜体など）と並ぶと `***` になり、MFM では別の効果になるので、太字は `<b>` で囲む。
-    if (format == ComposerFormat.Bold && start > 0 && end < text.length && text[start - 1] == '*' && text[end] == '*' &&
-        text.getOrNull(start - 2) != '*' && text.getOrNull(end + 1) != '*' && text.getOrNull(start - 2)?.isLetterOrDigit() != true && text.getOrNull(start - 2) != '\\' &&
-        selected.isNotEmpty() && selected.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == ' ' || it == '\t' || it == '\u3000' }
+    if (format == ComposerFormat.Bold && isAsteriskItalic(text, start, end)
     ) {
         // `*abc*` の斜体は `<i>` に直して、太字の `<b>` と両方が入力欄にも投稿にも効くようにする。
         val wrapped = "<i><b>$selected</b></i>"
@@ -143,7 +163,12 @@ private fun codeBlockComposerText(text: String, start: Int, end: Int): ComposerE
     }
     val (lineStart, lineEnd) = lineRange(text, start, end)
     val inner = text.substring(lineStart, lineEnd)
-    if (!hasFence(inner) && lineStart >= FenceOpen.length && text.startsWith(FenceOpen, lineStart - FenceOpen.length) && text.startsWith(FenceClose, lineEnd)) {
+    // フェンスは行全体で照合する（```kotlin の先頭を閉じフェンスとみなさない）。
+    val openLineStart = lineStart - FenceOpen.length
+    val openIsWholeLine = openLineStart == 0 || (openLineStart > 0 && text[openLineStart - 1] == '\n')
+    val closeIsWholeLine = lineEnd + FenceClose.length == text.length || text.getOrNull(lineEnd + FenceClose.length) == '\n'
+    if (!hasFence(inner) && lineStart >= FenceOpen.length && text.startsWith(FenceOpen, openLineStart) && openIsWholeLine &&
+        text.startsWith(FenceClose, lineEnd) && closeIsWholeLine) {
         val from = lineStart - FenceOpen.length
         return ComposerEdit(text.replaceSpan(from, lineEnd + FenceClose.length, inner), TextRange(from, from + inner.length))
     }
@@ -182,7 +207,7 @@ private fun linkComposerText(text: String, start: Int, end: Int): ComposerEdit {
     if (start >= 2 && text.startsWith("](", start - 2) && end < text.length && text[end] == ')') {
         val open = text.lastIndexOf('[', start - 2)
         val label = if (open == -1) "" else text.substring(open + 1, start - 2)
-        if (open != -1 && label.none { it == ']' || it == '\n' } && selected.none { it.isWhitespace() }) {
+        if (open != -1 && label.none { it == ']' || it == '\n' } && selected.none { it.isWhitespace() } && linkDestination(text, start) == end) {
             return ComposerEdit(text.replaceSpan(open, end + 1, label), TextRange(open, open + label.length))
         }
     }

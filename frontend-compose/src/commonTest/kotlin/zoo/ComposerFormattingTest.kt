@@ -197,4 +197,30 @@ class ComposerFormattingTest {
         assertEquals("<i><b>A\u3000B</b></i>", run("*A\u3000B*", 1, 4, ComposerFormat.Bold).text)
         assertEquals("\\*<b>abc</b>*", run("\\*abc*", 2, 5, ComposerFormat.Bold).text)
     }
+
+    @Test fun asteriskItalicComesOffWithTheItalicButton() {
+        assertEquals("abc", run("*abc*", 1, 4, ComposerFormat.Italic).text)
+        // 掛け算の `*` は斜体ではないので残し、新しく `<i>` で囲む。
+        assertEquals("2*<i>3</i>*4", run("2*3*4", 2, 3, ComposerFormat.Italic).text)
+    }
+
+    @Test fun twoSeparateBoldRangesAreNotUnwrappedTogether() {
+        val text = "**a** **b**"
+        assertEquals("<b>$text</b>", run(text, 0, text.length, ComposerFormat.Bold).text)
+        assertEquals("a", run("**a**", 0, 5, ComposerFormat.Bold).text)
+    }
+
+    @Test fun aFenceFollowedByTextIsNotACloseFence() {
+        val text = "```\na\n```kotlin\nb\n```"
+        assertEquals("```\n```\na\n```\n```kotlin\nb\n```", run(text, 4, 5, ComposerFormat.CodeBlock).text)
+    }
+
+    @Test fun aUrlSelectionThatStopsInsideTheDestinationDoesNotUnlink() {
+        val text = "[docs](https://a(b)c)"
+        assertTrue(!run(text, 7, 18, ComposerFormat.Link).text.startsWith("docsc"))
+    }
+
+    @Test fun boldOnAnItalicWithAnEvenNumberOfBackslashesKeepsTheItalic() {
+        assertEquals("\\\\<i><b>abc</b></i>", run("\\\\*abc*", 3, 6, ComposerFormat.Bold).text)
+    }
 }
