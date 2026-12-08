@@ -661,8 +661,8 @@ class AndroidSamplesTest {
                 EmojiPicker("絵文字", AndroidColors(dark), choices,
                     custom = listOf(EmojiChoice(":party:", "", "party", "fixture-emoji", category = "イベント")),
                     loadKitchen = {
-                        KitchenChoices(listOf(EmojiChoice("1f431", "🐱", "cat"))) {
-                            listOf(EmojiChoice("kitchen:1f431_1f431", "🐱🐱", "cat duo", "fixture-emoji"))
+                        KitchenChoices(listOf(EmojiChoice("1f600", "😀", "grinning face"), EmojiChoice("1f431", "🐱", "cat"))) {
+                            listOf(EmojiChoice("kitchen:1f431_1f600", "😀🐱", "cat duo", "fixture-emoji"))
                         }
                     }, loadImage = { reactionEmoji }, dismiss = { emojiPicker = false }) { emojiPicker = false }
             }
@@ -873,10 +873,18 @@ class AndroidSamplesTest {
             ui.onNodeWithText("イベント").assertIsDisplayed()
             capture("emoji-picker-custom-${if (night) "dark" else "light"}", bottomDialog = true)
             ui.onNodeWithText("Emoji Kitchen").performClick()
-            ui.onNodeWithContentDescription("cat").performClick()
-            ui.onNodeWithContentDescription("cat duo").assertIsDisplayed()
+            ui.onNodeWithContentDescription("1つ目の絵文字：grinning face").assertIsDisplayed()
+            ui.onNodeWithContentDescription("2つ目の絵文字：cat").assertIsDisplayed()
+            ui.onNodeWithContentDescription("組み合わせのプレビュー").assertIsDisplayed()
+            ui.onNodeWithText("Emoji Kitchenの画像はGoogleから読み込みます。").assertIsDisplayed()
             capture("emoji-picker-kitchen-${if (night) "dark" else "light"}", bottomDialog = true)
-            ui.onNodeWithContentDescription("cat duo").performClick()
+            ui.onNodeWithContentDescription("2つ目の絵文字：cat").performClick()
+            ui.onNodeWithContentDescription("grinning face").performClick()
+            ui.onNodeWithContentDescription("2つ目の絵文字：grinning face").assertIsDisplayed()
+            ui.onNodeWithText("この組み合わせは未対応です。").assertIsDisplayed()
+            ui.onNodeWithContentDescription("2つ目の絵文字：grinning face").performClick()
+            ui.onNodeWithContentDescription("cat").performClick()
+            ui.onNodeWithText("この組み合わせを追加").performClick()
         }
         ui.runOnIdle { screen = cases.first { it.first == "post-compose" }.second }
         ui.onNodeWithContentDescription("公開範囲：パブリック").performClick()
