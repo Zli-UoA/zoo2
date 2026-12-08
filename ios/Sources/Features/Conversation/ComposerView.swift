@@ -19,6 +19,7 @@ struct ComposerView: View {
     @State private var showingEmoji = false
     @State private var emojiInsertionRange: Range<String.Index>?
     @State private var emojiInsertionText = ""
+    @AppStorage("zoo.composer.formatting") private var showingFormatting = false
     @ScaledMetric(relativeTo: .body) private var candidateHeight: CGFloat = 48
 
     private var key: String { store.draftKey(parentID) }
@@ -84,9 +85,10 @@ struct ComposerView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("typing-indicator")
                 }
+                if showingFormatting { formatToolbar }
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .center, spacing: 8) {
-                        if !expanded { additionSpace }
+                        if !expanded { additionSpace; formatToggle }
                         MfmComposerTextField(placeholder: placeholder, text: draft, selection: $selection, focused: $focused, composing: $inputIsComposing,
                             completionEnabled: mfmQuery != nil && !MfmInput.options(mfmQuery?.text ?? "").isEmpty,
                             inputID: parentID == nil ? "message-input" : "reply-input",
@@ -101,6 +103,7 @@ struct ComposerView: View {
                     if expanded {
                         HStack(spacing: 4) {
                             additionSpace
+                            formatToggle
                             Spacer(minLength: 0)
                             sendButton
                         }.foregroundStyle(.secondary).padding(.top, 4)
@@ -149,6 +152,60 @@ struct ComposerView: View {
 
     private var additionSpace: some View {
         Color.clear.frame(width: 44, height: 44).accessibilityHidden(true).allowsHitTesting(false)
+    }
+
+    private var formatDisabled: Bool { !store.canPost || submission != nil || inputIsComposing }
+
+    private var formatToggle: some View {
+        Button { showingFormatting.toggle() } label: {
+            Text("Aa").font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(showingFormatting ? AppDesign.link : Color.primary)
+                .frame(width: 32, height: 32)
+                .background(showingFormatting ? AppDesign.accentBackground : Color(.tertiarySystemFill), in: Circle())
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(showingFormatting ? "書式設定を閉じる" : "書式設定を表示する")
+        .accessibilityAddTraits(showingFormatting ? .isSelected : [])
+        .accessibilityIdentifier("composer-format-toggle")
+    }
+
+    private var formatToolbar: some View {
+        let items: [(ComposerFormat, String, String)] = [
+            (.bold, "bold", "太字"), (.italic, "italic", "斜体"), (.strike, "strikethrough", "取り消し線"),
+            (.link, "link", "リンク"), (.quote, "text.quote", "引用"),
+            (.inlineCode, "chevron.left.forwardslash.chevron.right", "コード"), (.codeBlock, "curlybraces", "コードブロック"),
+        ]
+        return ScrollView(.horizontal) {
+            HStack(spacing: 0) {
+                ForEach(items, id: \.0) { format, symbol, label in
+                    Button { applyFormat(format) } label: {
+                        Image(systemName: symbol).font(.system(size: 17))
+                            .foregroundStyle(formatDisabled ? Color.secondary : Color.primary)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).disabled(formatDisabled)
+                    .accessibilityLabel(label).accessibilityIdentifier("composer-format-\(label)")
+                }
+            }.padding(.horizontal, 4)
+        }
+        .scrollIndicators(.hidden).fixedSize(horizontal: false, vertical: true)
+        .glassEffect(.regular, in: Capsule())
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("書式設定").accessibilityIdentifier("composer-format-toolbar")
+    }
+
+    private func applyFormat(_ format: ComposerFormat) {
+        guard !formatDisabled else { return }
+        let text = draft.wrappedValue
+        let range = selectedRange ?? text.endIndex..<text.endIndex
+        let result = ComposerFormat.apply(format, to: text, selectionStart: text[..<range.lowerBound].utf16.count,
+                                          selectionEnd: text[..<range.upperBound].utf16.count)
+        draft.wrappedValue = result.value
+        let start = String.Index(utf16Offset: result.selectionStart, in: result.value)
+        let end = String.Index(utf16Offset: result.selectionEnd, in: result.value)
+        selection = start == end ? TextSelection(insertionPoint: start) : TextSelection(range: start..<end)
+        focused = true
     }
 
     private var additions: some View {
