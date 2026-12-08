@@ -32,6 +32,8 @@ CREATE TABLE channels (
 );
 
 CREATE INDEX idx_channels_is_dm ON channels (is_dm);
+-- Slack の連携でプレースホルダが持つチャンネルの所有者を本人へ移すときに、所有者で引く
+CREATE INDEX idx_channels_created_user_id ON channels (created_user_id);
 
 
 CREATE TABLE messages (
@@ -2068,6 +2070,10 @@ CREATE TABLE slack_channels (
   slack_channel_id text NOT NULL,
   channel_id text NOT NULL,
   last_ts text,
+  -- Slack でチャンネルを作った人の Slack ID。取り込みで作ったチャンネル (slack_import_kind='created') の所有者
+  -- (channels.created_user_id) を、この人の Zoo ユーザー (未連携ならプレースホルダ) にそろえる。
+  -- NULL はまだ分からない (この列より前の取り込み)。同期が conversations.info で取り直して埋める
+  creator_slack_user_id text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (team_id, slack_channel_id),

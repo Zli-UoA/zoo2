@@ -1,4 +1,4 @@
-h1:DVvCoxNcFEJbEucKzPXvb5zLcBtp7sBQDcSP3i8U/Xg=
+h1:xXU3ZiaY1xnhfPlnbm6riTvm6Ae2DNnBY7jfNCLzGNs=
 20261008000000_initial.sql h1:v3rZATh+MriHOzHYMS+oLMrabKMd7J8aLKuEYdsKNfc=
 20261015110156_snake_case_and_replica_identity.sql h1:gWKFhGTel2djLDzitJiG+ufrbKEjusudna0EhabxkZU=
 20261016171538_create_user_identities.sql h1:h8btCK61sRc0EaVuiKnON59nR594VVKdLtl8nes3KKc=
@@ -139,3 +139,4 @@ h1:DVvCoxNcFEJbEucKzPXvb5zLcBtp7sBQDcSP3i8U/Xg=
 20261208000012_apub_pending_unlisted_index.sql h1:vFhs1rhxgR1FpuPqpKJiGShjaRfox+rmzdtKsxE4y3o=
 20261208000013_apub_post_reaction_emojis.sql h1:WBGcqeQO7R7K47BXOzYLarO3gXBz9GZW0Xi+Zw+i+EY=
 20261208000014_user_oidc_names.sql h1:uodbHu5XK0cV9+cqul8t0rNsyTcQauTKtlnDSbNg2OM=
+20261209000000_slack_channel_creator.sql h1:97M3M4+jeBLBF0SRIDwr6Zu3OoetcX38g9JIXe0nMBs=

@@ -1525,3 +1525,194 @@ async fn test_slack_sync_reset_on_remap_does_not_resume_the_old_page_cursor() ->
     assert_eq!(count_messages(&state, &channel_b).await, 1);
     Ok(())
 }
+
+/// 取り込みで作ったチャンネルの所有者を、Slack でチャンネルを作った人にそろえる。
+/// 作った人の Slack ID が分からない (列の追加前に取り込んだ) チャンネルは、同期の最初の `conversations.info` で
+/// 埋める。作った人が未連携ならプレースホルダが所有者になり、連携すると本人へ移る。
+/// 既存のチャンネルを取り込み先に選んだもの (`existing`) と、作った人がゲストのものは変えない
+#[tokio::test]
+async fn test_slack_sync_sets_the_imported_channel_owner_to_the_slack_creator() -> anyhow::Result<()>
+{
+    let _serial = SERIAL.lock().await;
+    let key = [3u8; 32];
+    let team = format!("TSYNC{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let slack = MockServer::start().await;
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    config.slack.client_id = Some("cid".into());
+    config.slack.client_secret = Some("sec".into());
+    config.slack.team_id = Some(team.clone());
+    config.slack.oauth_redirect_url = Some("https://zoo.example/api/slack/oauth/callback".into());
+    config.slack.token_encryption_key = Some(base64::engine::general_purpose::STANDARD.encode(key));
+    config.slack.api_base_url = slack.uri();
+    let db = init_db(&config.database_url).await?;
+    let state = AppState::new(db, config);
+    let app = create_router(state.clone());
+
+    let t0 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        - 7200;
+    let alice = create_user(&app, "sync_owner_alice").await?;
+    let importer = create_user(&app, "sync_owner_admin").await?;
+    let carol = create_user(&app, "sync_owner_carol").await?;
+    link(&state, &key, &alice, &team, "UA", "xoxp-alice").await?;
+    // Slack でチャンネルを作った人 (UC) は未連携。取り込みでプレースホルダができている
+    let placeholder = backend::slack::user_id(&team, "UC");
+    sql(
+        &state,
+        "INSERT INTO users(id,user_name,display_name,guest_kind) VALUES($1,$2,'carol (Slack)','deactivated') \
+         RETURNING json_build_object('ok',true)::text",
+        &[&placeholder, &format!("slack-c.{}", &uuid::Uuid::new_v4().simple().to_string()[..8])],
+    )
+    .await?;
+    sql(
+        &state,
+        "INSERT INTO slack_users(team_id,slack_user_id,user_id,name) VALUES($1,'UC',$2,'carol') \
+         RETURNING json_build_object('ok',true)::text",
+        &[&team, &placeholder],
+    )
+    .await?;
+    // 取り込みで作ったチャンネル (作った人はまだ記録されていない) と、既存のチャンネルを選んだ取り込み先
+    let created = create_channel(&app, &importer, false).await?;
+    let existing = create_channel(&app, &importer, false).await?;
+    for (channel, kind) in [(&created, "created"), (&existing, "existing")] {
+        sql(
+            &state,
+            "UPDATE channels SET imported_from_slack=true,slack_import_kind=$2 WHERE id=$1 \
+             RETURNING json_build_object('ok',true)::text",
+            &[channel, kind],
+        )
+        .await?;
+    }
+    sql(
+        &state,
+        "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,last_ts) VALUES($1,'C1',$2,$3) \
+         RETURNING json_build_object('ok',true)::text",
+        &[&team, &created, &format!("{t0}.000000")],
+    )
+    .await?;
+    sql(
+        &state,
+        "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,creator_slack_user_id) VALUES($1,'C2',$2,'UC') \
+         RETURNING json_build_object('ok',true)::text",
+        &[&team, &existing],
+    )
+    .await?;
+
+    Mock::given(method("GET"))
+        .and(path("/conversations.info"))
+        .and(query_param("channel", "C1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "channel": {"id": "C1", "is_private": false, "creator": "UC"},
+        })))
+        .mount(&slack)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/users.info"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "user": {"id": "UA", "name": "alice", "real_name": "Alice", "profile": {"display_name": "alice"}},
+        })))
+        .mount(&slack)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/conversations.history"))
+        .and(query_param("channel", "C1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true,
+            "messages": [message(&format!("{}.000100", t0 + 100), "UA", "hello")],
+            "has_more": false,
+        })))
+        .mount(&slack)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/conversations.replies"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"ok": true, "messages": [], "has_more": false})),
+        )
+        .mount(&slack)
+        .await;
+
+    sql(
+        &state,
+        "INSERT INTO slack_channel_syncs(team_id,slack_channel_id) VALUES($1,'C1') \
+         RETURNING json_build_object('ok',true)::text",
+        &[&team],
+    )
+    .await?;
+    assert!(sync::run_once_for_team(&state, &team).await?);
+
+    let owner = |channel: String| {
+        let state = state.clone();
+        async move {
+            sql(
+                &state,
+                "SELECT json_build_object('owner',created_user_id)::text FROM channels WHERE id=$1",
+                &[&channel],
+            )
+            .await
+            .unwrap()[0]["owner"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    let creator = sql(
+        &state,
+        "SELECT json_build_object('creator',creator_slack_user_id)::text FROM slack_channels \
+         WHERE team_id=$1 AND slack_channel_id='C1'",
+        &[&team],
+    )
+    .await?;
+    assert_eq!(creator[0]["creator"], "UC");
+    assert_eq!(
+        owner(created.clone()).await,
+        placeholder,
+        "unlinked creator owns via the placeholder"
+    );
+
+    // 既存のチャンネルを選んだ取り込み先の所有者は変えない
+    {
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        backend::slack::owner::apply(&mut tx, &team, "").await?;
+        tx.commit().await?;
+    }
+    assert_eq!(owner(existing.clone()).await, importer);
+
+    // 作った人が連携すると、所有者も本人へ移る
+    {
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        backend::slack::link::reassign(&mut tx, &team, "UC", "carol", &carol).await?;
+        tx.commit().await?;
+    }
+    assert_eq!(owner(created.clone()).await, carol);
+    assert_eq!(owner(existing.clone()).await, importer);
+
+    // 作った人がゲストなら所有者にしない (ゲストはチャンネルを作れない)
+    sql(
+        &state,
+        "UPDATE users SET guest_kind='multi' WHERE id=$1 RETURNING json_build_object('ok',true)::text",
+        &[&carol],
+    )
+    .await?;
+    sql(
+        &state,
+        "UPDATE channels SET created_user_id=$2 WHERE id=$1 RETURNING json_build_object('ok',true)::text",
+        &[&created, &importer],
+    )
+    .await?;
+    {
+        let mut db = state.db.clone();
+        let mut tx = db.transaction().await?;
+        let changed = backend::slack::owner::apply(&mut tx, &team, "").await?;
+        tx.commit().await?;
+        assert_eq!(changed, 0);
+    }
+    assert_eq!(owner(created.clone()).await, importer);
+    Ok(())
+}

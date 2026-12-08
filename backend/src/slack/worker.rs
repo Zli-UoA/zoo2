@@ -1420,11 +1420,14 @@ async fn import(s: &AppState, job: &Job, lease: &Lease) -> Result<(), AppError> 
             };
             exec(
                 &mut tx,
-                "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id) VALUES($1,$2,$3) \
+                // Slack でチャンネルを作った人も記録する (取り込みで作ったチャンネルの所有者にする。`owner`)
+                "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,creator_slack_user_id) \
+                 VALUES($1,$2,$3,NULLIF($4,'')) \
                  ON CONFLICT (team_id,slack_channel_id) DO UPDATE SET channel_id=EXCLUDED.channel_id,\
                  last_ts=CASE WHEN slack_channels.channel_id IS DISTINCT FROM EXCLUDED.channel_id THEN NULL ELSE slack_channels.last_ts END,\
+                 creator_slack_user_id=COALESCE(EXCLUDED.creator_slack_user_id,slack_channels.creator_slack_user_id),\
                  updated_at=now()",
-                &[&team, &channel.id, &target.0],
+                &[&team, &channel.id, &target.0, &channel.creator],
             )
             .await?;
             if !private {
@@ -1671,6 +1674,11 @@ async fn import(s: &AppState, job: &Job, lease: &Lease) -> Result<(), AppError> 
         tx.commit().await?;
     }
 
+    // 取り込みで作ったチャンネルの所有者を、Slack で作った人 (未連携ならプレースホルダ) にする。
+    // 投稿者・メンバーのプレースホルダができた後に行う
+    let mut tx = db.transaction().await?;
+    super::owner::apply(&mut tx, &team, "").await?;
+    tx.commit().await?;
     // 取り込み中に連携した人の分も含め、連携済みの人の投稿をプレースホルダから本人へ移す
     let mut tx = db.transaction().await?;
     super::link::reconcile_team(&mut tx, &team).await?;
