@@ -1151,10 +1151,17 @@ export const TranslationSuggested: Story = {
   args: { item: foreignItem, canReact: false },
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    const suggest = await canvas.findByRole("button", { name: "翻訳する" });
-    await expect(suggest).toBeVisible();
+    await expect(await canvas.findByRole("button", { name: "翻訳する" })).toBeVisible();
     await expect(canvas.queryByText("PLaMo 3 Translate による翻訳")).not.toBeInTheDocument();
-    await userEvent.click(suggest);
+  }),
+};
+
+/** 「翻訳する」を押すと、メニューの「翻訳」と同じく訳文を出し、「翻訳する」は消す。 */
+export const TranslationSuggestedOpened: Story = {
+  ...TranslationSuggested,
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(await canvas.findByRole("button", { name: "翻訳する" }));
     await expect(await canvas.findByText("PLaMo 3 Translate による翻訳")).toBeVisible();
     await expect(canvas.getByText("今日のリリース").tagName).toBe("STRONG");
     await expect(canvas.queryByRole("button", { name: "翻訳する" })).not.toBeInTheDocument();

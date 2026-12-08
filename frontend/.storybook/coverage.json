@@ -460,6 +460,7 @@
         "TranslationCollapsed",
         "TranslatedMobile",
         "TranslationSuggested",
+        "TranslationSuggestedOpened",
         "TranslationSuggestedMobile",
         "TranslationHiddenInEncryptedChannel"
       ]
@@ -2045,7 +2046,7 @@
       "file": "src/components/chat/messages/MessageTranslation.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "Translated・TranslationCollapsed・TranslatedMobile で、MessageRow の本文の下に出す訳文・出典・原文の切り替えを、TranslationSuggested・TranslationSuggestedMobile で表示言語と違う本文に自動で出す「翻訳する」を確認する。"
+      "reason": "Translated・TranslationCollapsed・TranslatedMobile で、MessageRow の本文の下に出す訳文・出典・原文の切り替えを、TranslationSuggested・TranslationSuggestedOpened・TranslationSuggestedMobile で表示言語と違う本文に自動で出す「翻訳する」を確認する。"
     },
     {
       "file": "src/components/chat/messages/ComposerTranslateButton.tsx",
