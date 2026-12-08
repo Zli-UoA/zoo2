@@ -764,6 +764,7 @@
     "denoiseDescription": "Removes noise such as typing and air conditioning. Other people's voices are not removed.",
     "denoiseUnavailable": "AI noise removal is not available here",
     "audioProcessingFailed": "Could not apply the audio processing change. The call is using the previous settings",
+    "audioProcessingUnconfirmed": "Could not confirm whether the audio processing change was applied. This message goes away once it is applied",
     "audioProcessingRetry": "Apply again",
     "noiseSuppressionLabel": "Noise suppression (standard)",
     "echoCancellationLabel": "Echo cancellation",

@@ -764,6 +764,7 @@
     "denoiseDescription": "消除鍵盤聲、空調聲等雜音。周圍其他人的說話聲不會被消除。",
     "denoiseUnavailable": "此環境無法使用 AI 降噪",
     "audioProcessingFailed": "無法套用音訊處理的變更，目前通話仍使用變更前的設定",
+    "audioProcessingUnconfirmed": "無法確認音訊處理的變更是否已套用。套用後此提示會消失",
     "audioProcessingRetry": "重新套用",
     "noiseSuppressionLabel": "噪音抑制（標準）",
     "echoCancellationLabel": "回音消除",

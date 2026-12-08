@@ -1583,7 +1583,8 @@ internal class ConnectedScreenState(
                     add(SettingsEntry.Information("call-denoise-unavailable", app.t("call.denoiseUnavailable")))
                 // 通話中の変更を反映できなかったら知らせ、同じ設定をもう一度反映できるようにする
                 if (phone.audioProcessingFailed) {
-                    add(SettingsEntry.Information("call-audio-failed", app.t("call.audioProcessingFailed")))
+                    add(SettingsEntry.Information("call-audio-failed",
+                        app.t(if (phone.audioProcessingUnconfirmed) "call.audioProcessingUnconfirmed" else "call.audioProcessingFailed")))
                     add(SettingsEntry.Destination(CALL_AUDIO_RETRY, app.t("call.audioProcessingRetry")))
                 }
             }),

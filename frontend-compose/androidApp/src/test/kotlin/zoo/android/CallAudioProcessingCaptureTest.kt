@@ -69,8 +69,17 @@ class CallAudioProcessingCaptureTest {
         groups[1],
     )
 
-    private fun capture(dark: Boolean, inCall: Boolean, failed: Boolean = false) {
-        val groups = if (failed) failedGroups else groups
+    /** 通話中の変更が待ち時間を過ぎ、反映できたか分からないとき。 */
+    private val unconfirmedGroups = listOf(
+        groups[0].copy(entries = groups[0].entries + listOf(
+            SettingsEntry.Information("call-audio-failed", "音声処理の変更を反映できたか確認できませんでした。反映できたら、この表示は消えます"),
+            SettingsEntry.Destination("call-audio-retry", "もう一度反映する"),
+        )),
+        groups[1],
+    )
+
+    private fun capture(dark: Boolean, inCall: Boolean, failed: Boolean = false, unconfirmed: Boolean = false) {
+        val groups = if (unconfirmed) unconfirmedGroups else if (failed) failedGroups else groups
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         val activity = controller.setup().get()
@@ -108,7 +117,7 @@ class CallAudioProcessingCaptureTest {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bitmap))
         val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
-        val name = if (failed) "failed" else if (inCall) "in-call" else "settings"
+        val name = if (unconfirmed) "unconfirmed" else if (failed) "failed" else if (inCall) "in-call" else "settings"
         val file = File(directory, "call-audio-$name-${if (dark) "dark" else "light"}.png")
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertTrue(file.length() > 0)
@@ -120,4 +129,5 @@ class CallAudioProcessingCaptureTest {
     @Test fun inCallDark() = capture(dark = true, inCall = true)
     @Test fun failedLight() = capture(dark = false, inCall = true, failed = true)
     @Test fun failedDark() = capture(dark = true, inCall = true, failed = true)
+    @Test fun unconfirmedLight() = capture(dark = false, inCall = true, unconfirmed = true)
 }

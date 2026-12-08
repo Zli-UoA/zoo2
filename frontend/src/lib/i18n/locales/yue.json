@@ -764,6 +764,7 @@
     "denoiseDescription": "消除打字聲、冷氣聲等雜音。身邊其他人講嘢嘅聲唔會消除。",
     "denoiseUnavailable": "呢個環境用唔到 AI 降噪",
     "audioProcessingFailed": "套用唔到音訊處理嘅變更，而家用緊變更前嘅設定通話",
+    "audioProcessingUnconfirmed": "確認唔到音訊處理嘅變更有冇套用。套用咗之後呢個提示會消失",
     "audioProcessingRetry": "再套用一次",
     "noiseSuppressionLabel": "噪音抑制（標準）",
     "echoCancellationLabel": "回音消除",

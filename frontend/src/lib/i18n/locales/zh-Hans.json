@@ -764,6 +764,7 @@
     "denoiseDescription": "消除键盘声、空调声等杂音。周围人的说话声不会被消除。",
     "denoiseUnavailable": "此环境无法使用 AI 降噪",
     "audioProcessingFailed": "无法应用音频处理的更改，当前通话仍使用更改前的设置",
+    "audioProcessingUnconfirmed": "无法确认音频处理的更改是否已应用。应用后此提示会消失",
     "audioProcessingRetry": "重新应用",
     "noiseSuppressionLabel": "噪声抑制（标准）",
     "echoCancellationLabel": "回声消除",
