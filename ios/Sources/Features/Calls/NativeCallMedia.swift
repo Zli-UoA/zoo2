@@ -293,7 +293,8 @@ final class NativeCallMedia: NSObject, CallMedia {
                 peer.ignoringOffer = false
                 try await flush(peer)
             case "candidate":
-                guard let candidate = value.candidate else { return }
+                // 空文字は候補収集の終了通知なので、接続候補として保留・追加しない。
+                guard let candidate = value.candidate, !candidate.candidate.isEmpty else { return }
                 if let peer = peers[id] {
                     guard !peer.ignoringOffer else { return }
                     if peer.connection.remoteDescription != nil { try await add(candidate, to: peer.connection) }
@@ -467,12 +468,10 @@ final class NativeCallMedia: NSObject, CallMedia {
 
     private func add(_ value: CallSignal.Candidate, to connection: RTCPeerConnection) async throws {
         try Task.checkCancellation()
-        let candidate = RTCIceCandidate(sdp: value.candidate, sdpMLineIndex: value.sdpMLineIndex, sdpMid: value.sdpMid)
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            connection.add(candidate) { error in
-                if let error { continuation.resume(throwing: error) } else { continuation.resume() }
-            }
-        }
+        let candidate = RTCIceCandidate(sdp: value.candidate, sdpMLineIndex: value.sdpMLineIndex ?? -1, sdpMid: value.sdpMid)
+        // この候補を使えなくても、同じ相手の別の候補や他の参加者との接続は有効。
+        try? await connection.add(candidate)
+        try Task.checkCancellation()
     }
 
     private func flush(_ peer: Peer) async throws {

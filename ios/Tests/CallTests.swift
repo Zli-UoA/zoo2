@@ -43,6 +43,16 @@ struct CallProtocolTests {
     func oversizedSignal() {
         #expect(throws: ZooError.self) { try CallSignal(type: "offer", sdp: String(repeating: "a", count: 6_500)).json() }
     }
+
+    @Test("メディア番号がnullのICE候補の収集終了通知を読み取る")
+    func endOfCandidates() throws {
+        let data = Data(#"{"from_session_id":"peer","signal":{"type":"candidate","candidate":{"candidate":"","sdpMid":null,"sdpMLineIndex":null}}}"#.utf8)
+        guard case .signal(_, let signal) = try CallEvent.decode(name: "signal", data: data) else {
+            Issue.record("候補の収集終了通知を読み取れませんでした")
+            return
+        }
+        #expect(signal.candidate?.candidate == "")
+    }
 }
 
 @MainActor
