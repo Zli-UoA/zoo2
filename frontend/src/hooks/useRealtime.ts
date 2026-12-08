@@ -265,7 +265,12 @@ export function useFeedCacheCiphertextCheck(
   } | null>(null);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      // 止めたら前の結果を捨てる。再び有効にしたとき（Labs をオンに戻したなど）に、古い「暗号文なし」を
+      // 使わず、確かめ直すまで確認中にする。
+      setResult(null);
+      return;
+    }
     let cancelled = false;
     void checkFeedCacheHasCiphertext(namespace, channelId).then((outcome) => {
       if (cancelled) return;
