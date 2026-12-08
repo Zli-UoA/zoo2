@@ -187,6 +187,15 @@ struct ComposerFormatTests {
         #expect(back.start == 1)
     }
 
+    @Test("別のコードブロックのフェンスは外さない")
+    func codeBlockKeepsOtherBlocks() {
+        let value = "```js\nx\n```\nA\nB\n```\ny\n```"
+        // 説明文 "A" の行で押すと、その行だけを新しいブロックで囲む。
+        let caret = Array("```js\nx\n```\n".utf16).count
+        let result = run(value, caret, caret, .codeBlock)
+        #expect(result.value == "```js\nx\n```\n```\nA\n```\nB\n```\ny\n```")
+    }
+
     @Test("リンクを作った直後に同じ操作でラベルへ戻す")
     func linkRoundTrip() {
         let made = run("docs", 0, 4, .link)

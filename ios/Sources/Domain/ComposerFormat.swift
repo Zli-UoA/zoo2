@@ -165,24 +165,29 @@ enum ComposerFormat: CaseIterable, Sendable {
     }
 
     /// 選択行が複数行のコードブロックの内側にあれば、前後のフェンス行を取り除く。
+    /// 言語指定付きの開始行も数え、開始と終了を対にして、選択全体が同じブロックに収まる場合だけ外す。
     private static func unwrapEnclosing(_ text: Text, _ start: Int, _ end: Int, _ lineStart: Int, _ lineEnd: Int) -> Result? {
-        var fences: [(open: Int, close: Int)] = []  // フェンス行の [先頭, 行末)
         var offset = 0
+        var opener: (start: Int, lineEnd: Int)?
         for line in text.value.components(separatedBy: "\n") {
             let length = count(line)
-            if line == "```" { fences.append((offset, offset + length)) }
+            if let open = opener {
+                if line == "```" {
+                    // 対になった [開始行, 終了行]。選択行がこの内側に収まるか。
+                    if open.lineEnd + 1 <= lineStart, offset - 1 >= lineEnd {
+                        let inner = text.slice(open.lineEnd + 1, offset - 1)
+                        let value = text.replacing(open.start, offset + length, with: inner)
+                        let shift = open.lineEnd + 1 - open.start
+                        return Result(value: value, selectionStart: start - shift, selectionEnd: start == end ? start - shift : end - shift)
+                    }
+                    opener = nil
+                }
+            } else if line.hasPrefix("```") {
+                opener = (offset, offset + length)
+            }
             offset += length + 1
         }
-        let before = fences.filter { $0.close <= lineStart }
-        guard before.count % 2 == 1, let opener = before.last,
-              let closer = fences.first(where: { $0.open >= lineEnd }) else { return nil }
-        let o = count(fenceOpen)
-        guard opener.open + o <= lineStart, closer.open - 1 >= lineEnd else { return nil }
-        let inner = text.slice(opener.open + o, closer.open - 1)
-        let value = text.replacing(opener.open, closer.close, with: inner)
-        let shift = opener.open + o - opener.open  // 取り除いた開始フェンスの長さ
-        if start == end { return Result(value: value, selectionStart: start - shift, selectionEnd: start - shift) }
-        return Result(value: value, selectionStart: start - shift, selectionEnd: end - shift)
+        return nil
     }
 
     private static let wholeLink = try! NSRegularExpression(pattern: #"^\[([^\]]*)\]\("#)
