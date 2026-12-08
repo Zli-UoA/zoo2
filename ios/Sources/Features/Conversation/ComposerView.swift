@@ -634,7 +634,7 @@ final class MfmInputTextView: UITextView {
         if style.contains(.bold) { traits.insert(.traitBold) }
         if style.contains(.italic) { traits.insert(.traitItalic) }
         if style.contains(.code) || style.contains(.codeBlock) {
-            result[.font] = UIFont.monospacedSystemFont(ofSize: base.pointSize * 0.92, weight: traits.contains(.traitBold) ? .bold : .regular)
+            // Web版に合わせ、コードは背景だけで示し、等幅にはしない。
             result[.backgroundColor] = UIColor.tertiarySystemFill
         } else if !traits.isEmpty, let descriptor = base.fontDescriptor.withSymbolicTraits(traits) {
             result[.font] = UIFont(descriptor: descriptor, size: base.pointSize)

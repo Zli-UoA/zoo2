@@ -50,7 +50,7 @@ enum ComposerHighlight {
             inlineCode()
             quotes()
             link()
-            pair("**", "**", .bold, multiline: true)
+            pair("**", "**", .bold, multiline: true, nonSpaceFirst: true)
             pair("<b>", "</b>", .bold, multiline: true)
             pair("<i>", "</i>", .italic, multiline: true)
             pair("<s>", "</s>", .strike, multiline: true)
@@ -82,8 +82,11 @@ enum ComposerHighlight {
             }
         }
 
+        /// 行が `token` だけ（末尾の空白は許す）か。
         func line(_ range: (Int, Int), equals token: String) -> Bool {
-            range.1 - range.0 == token.utf16.count && has(token, at: range.0)
+            guard has(token, at: range.0) else { return false }
+            let rest = (range.0 + token.utf16.count)..<range.1
+            return rest.allSatisfy { units[$0] == 32 || units[$0] == 9 || units[$0] == 13 }
         }
 
         mutating func codeBlocks() {
@@ -93,9 +96,10 @@ enum ComposerHighlight {
                 let (start, end) = all[index]
                 if has("```", at: start), start + 3 <= end,
                    let close = ((index + 1)..<all.count).first(where: { line(all[$0], equals: "```") }) {
-                    mark(start..<end, [.marker, .codeBlock], mask: true)
-                    for inner in (index + 1)..<close { mark(all[inner].0..<all[inner].1, .codeBlock, mask: true) }
-                    mark(all[close].0..<all[close].1, [.marker, .codeBlock], mask: true)
+                    // 改行も含めてブロック全体を塗り、開始・終了のフェンス行は記号として薄くする。
+                    mark(start..<all[close].1, .codeBlock, mask: true)
+                    mark(start..<end, .marker, mask: true)
+                    mark(all[close].0..<all[close].1, .marker, mask: true)
                     index = close + 1
                 } else { index += 1 }
             }
@@ -162,7 +166,8 @@ enum ComposerHighlight {
                 if close >= units.count || units[close] != 93 { at = max(at + 1, close); continue }
                 guard close > at + 1, has("](", at: close),
                       has("http://", at: close + 2) || has("https://", at: close + 2),
-                      let end = destinationEnd(from: close + 2) else { at += 1; continue }
+                      let end = destinationEnd(from: close + 2),
+                      end > close + 2 + (has("https://", at: close + 2) ? 8 : 7) else { at += 1; continue }
                 mark(at..<(at + 1), .marker); mark((at + 1)..<close, .link)
                 mark(close..<(end + 1), .marker)
                 at = end + 1
@@ -185,7 +190,7 @@ enum ComposerHighlight {
 
         func isMarker(_ index: Int) -> Bool { flags[index].contains(.marker) }
 
-        mutating func pair(_ open: String, _ close: String, _ style: Style, multiline: Bool) {
+        mutating func pair(_ open: String, _ close: String, _ style: Style, multiline: Bool, nonSpaceFirst: Bool = false) {
             let o = open.utf16.count, c = close.utf16.count
             var at = 0
             while at < units.count {
@@ -196,6 +201,8 @@ enum ComposerHighlight {
                     at = lineEnd(from: at) + 1; continue
                 }
                 if end == at + o { at += 1; continue }
+                // `**` の直後が空白なら太字として解釈されない。
+                if nonSpaceFirst, [32, 9, 10, 13, 12288].contains(units[at + o]) { at += 1; continue }
                 mark(at..<(at + o), .marker); mark((at + o)..<end, style); mark(end..<(end + c), .marker)
                 at = end + c
             }
@@ -204,7 +211,7 @@ enum ComposerHighlight {
         /// `*x*` は、中身がASCIIの英数字と空白だけで、`**` の一部でないときだけ斜体として解釈される。
         mutating func asteriskItalic() {
             func plain(_ unit: UInt16) -> Bool {
-                (48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || unit == 32
+                (48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || unit == 32 || unit == 9 || unit == 12288
             }
             var at = 0
             while at < units.count {

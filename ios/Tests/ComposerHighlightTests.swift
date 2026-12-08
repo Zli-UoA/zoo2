@@ -58,13 +58,28 @@ struct ComposerHighlightTests {
         #expect(styles("`**x**`", of: "**x**") == .code)
     }
 
-    @Test("コードブロックは閉じたフェンスの間だけ")
+    @Test("コードブロックは閉じたフェンスの間だけ、改行を含めて塗る")
     func codeBlock() {
         let result = pieces("```js\n**x**\n```")
-        #expect(result.count == 3)
-        #expect(result[1].0 == "**x**")
-        #expect(result[1].1 == .codeBlock)
+        #expect(result.map(\.0) == ["```js", "\n**x**\n", "```"])
         #expect(result[0].1 == [.marker, .codeBlock])
+        #expect(result[1].1 == .codeBlock)
+        #expect(result[2].1 == [.marker, .codeBlock])
+    }
+
+    @Test("閉じフェンスの行末の空白は許す")
+    func codeBlockTrailingSpace() {
+        #expect(pieces("```\na\n``` ").count == 3)
+    }
+
+    @Test("Web版の判定に合わせる")
+    func matchesWeb() {
+        // ** の直後が空白なら太字ではない。
+        #expect(pieces("** a**").isEmpty)
+        // URL が空のリンクは、入力途中でまだリンクではない。
+        #expect(pieces("[docs](https://)").isEmpty)
+        // * の中身にはタブや全角空白も使える。
+        #expect(styles("*a\tb*", of: "a\tb") == .italic)
     }
 
     @Test("引用は行頭の > だけ")
