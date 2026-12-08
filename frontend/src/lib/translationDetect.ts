@@ -32,9 +32,10 @@ const URL = /https?:\/\/[A-Za-z0-9._,/:%#@$&?!~=+\-()[\]]+/g;
 const MENTION = /(^|[\s([{<（「『"'。、*>])@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?/g;
 // リモートの絵文字（`:name@host:`）も含める。
 const CUSTOM_EMOJI = /:[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:/g;
-// MFM の関数 `$[name.args text]`。関数名と引数は除き、中身の文字は残す。`unixtime` は中身も日時として
-// 表示するので、まるごと除く（client-types/src/mfm.rs の `function`）。
-const MFM_UNIXTIME = /\$\[unixtime(?:\.[^\s\]]*)?(?: [^\]]*)?\]/g;
+// MFM の関数 `$[name.args text]`。関数名と引数は除き、中身の文字は残す。`unixtime` は中身が整数の
+// ときだけ日時として表示するので、そのときだけまるごと除く。整数でなければ原文のまま表示するので、
+// 中身は判定に残す（MfmContent.tsx の `unixtime`、client-types/src/mfm.rs の `function`）。
+const MFM_UNIXTIME = /\$\[unixtime(?:\.[^\s\]]*)? *-?\d+ *\]/g;
 const MFM_FUNCTION = /\$\[[^\s\]]+ ?/g;
 
 /** 判定に使う本文。コード・URL・メンション・カスタム絵文字・MFM の関数名を除く。 */
@@ -55,8 +56,8 @@ const HANGUL = /\p{Script=Hangul}/u;
 const HAN = /\p{Script=Han}/u;
 const LATIN = /\p{Script=Latin}/u;
 const LETTER = /\p{L}/u;
-// 長音記号「ー」などは Common だが、かなと一緒に使う。
-const KANA_COMMON = /[ーｰ゛゜]/u;
+// 長音記号「ー」「ｰ」は Script=Common だが文字（\p{L}）で、かなと一緒に使う。
+const KANA_COMMON = /[ーｰ]/u;
 
 export function detectScript(text: string): DetectedScript | null {
   let letters = 0;
@@ -65,11 +66,9 @@ export function detectScript(text: string): DetectedScript | null {
   let han = 0;
   let latin = 0;
   for (const ch of detectableText(text)) {
-    // 文字（`\p{L}`）だけを数える。ローマ数字（Ⅳ）などの記号は、ラテン文字の系統でも数えない。
-    // 長音記号「ー」は文字ではないが、かなの一部として数える。
-    if (KANA_COMMON.test(ch)) kana += 1;
-    else if (!LETTER.test(ch)) continue;
-    else if (KANA.test(ch)) kana += 1;
+    // 文字（`\p{L}`）だけを数える。ローマ数字（Ⅳ）や単独の濁点「゛」などの記号は数えない。
+    if (!LETTER.test(ch)) continue;
+    if (KANA.test(ch) || KANA_COMMON.test(ch)) kana += 1;
     else if (HANGUL.test(ch)) hangul += 1;
     else if (HAN.test(ch)) han += 1;
     else if (LATIN.test(ch)) latin += 1;

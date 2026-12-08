@@ -68,12 +68,18 @@ describe("detectScript", () => {
     expect(detectScript("$[x2 $[spin.speed=2s ok]]")).toBeNull();
     // 関数の中身は判定に使う。
     expect(detectScript("$[tada The release is done today]")).toBe("latin");
+    // 日時に変換できない `unixtime` は原文のまま表示されるので、中身を判定に使う。
+    expect(detectScript("$[unixtime tomorrow morning]")).toBe("latin");
+    expect(detectScript("$[unixtime.format=long see you tomorrow]")).toBe("latin");
   });
 
   it("counts only letters toward the minimum", () => {
     // `Ⅳ` は Script=Latin だが文字（\p{L}）ではない。
     expect(detectScript("Chapter Ⅳ")).toBeNull();
     expect(detectScript("Chapters Ⅳ")).toBe("latin");
+    // 単独の濁点・半濁点も文字ではない。
+    expect(detectScript("Chapter゛")).toBeNull();
+    expect(detectScript("Chapter゜")).toBeNull();
   });
 
   it("keeps the email-like text and labels of links", () => {
