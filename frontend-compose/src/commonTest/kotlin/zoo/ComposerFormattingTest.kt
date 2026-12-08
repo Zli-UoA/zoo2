@@ -230,11 +230,22 @@ class ComposerFormattingTest {
     }
 
     @Test fun aCloseFenceWithTrailingSpaceStillComesOff() {
-        assertEquals("abc", run("```\nabc\n``` ", 4, 7, ComposerFormat.CodeBlock).text.trimEnd())
+        assertEquals("abc", run("```\nabc\n``` ", 4, 7, ComposerFormat.CodeBlock).text)
+        val all = "```\nabc\n``` "
+        assertEquals("abc", run(all, 0, all.length, ComposerFormat.CodeBlock).text)
     }
 
     @Test fun italicDoesNotRemoveAsterisksThatAreInsideInlineCode() {
         val edit = run("`*abc*`", 2, 5, ComposerFormat.Italic)
         assertEquals("`*<i>abc</i>*`", edit.text)
+    }
+
+    @Test fun boldWithAPlainInsideComesOffAsOne() {
+        val text = "**例 <plain>a**b</plain> 終**"
+        assertEquals("例 <plain>a**b</plain> 終", run(text, 0, text.length, ComposerFormat.Bold).text)
+    }
+
+    @Test fun strikeEndingInABackslashComesOff() {
+        assertEquals("C:\\", run("~~C:\\~~", 0, 7, ComposerFormat.Strike).text)
     }
 }

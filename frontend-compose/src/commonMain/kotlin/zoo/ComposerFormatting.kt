@@ -48,6 +48,11 @@ private fun firstCloseOutsideCode(text: String, from: Int, close: String): Int {
     var k = from
     while (k < text.length) {
         if (k > from && text.startsWith(close, k)) return k
+        // 閉じた `<plain>…</plain>` は丸ごと読み飛ばす（入力欄の装飾と同じ）。
+        if (text[k] == '<' && text.startsWith("<plain>", k)) {
+            val c = text.indexOf("</plain>", k + 7)
+            if (c >= 0) { k = c + 8; continue }
+        }
         if (text[k] == '\\' && k + 1 < text.length && text[k + 1] in inlineEscapes) { k += 2; continue }
         if (text[k] == '`') {
             var j = k + 1
@@ -64,7 +69,7 @@ private fun unwrapComposerText(text: String, start: Int, end: Int, pairs: List<M
     for ((open, close) in pairs) {
         // 先頭の開き記号に対応する閉じ記号が末尾にあるときだけ外す（`**a** **b**` は別々の範囲）。
         if (selected.length >= open.length + close.length && selected.startsWith(open) && selected.endsWith(close) &&
-            firstCloseOutsideCode(selected, open.length, close) == selected.length - close.length) {
+            (if (close == "~~") selected.indexOf(close, open.length) else firstCloseOutsideCode(selected, open.length, close)) == selected.length - close.length) {
             val inner = selected.substring(open.length, selected.length - close.length)
             return ComposerEdit(text.replaceSpan(start, end, inner), TextRange(start, start + inner.length))
         }
@@ -169,8 +174,10 @@ private fun codeBlockComposerText(text: String, start: Int, end: Int): ComposerE
     fun hasFence(value: String) = value.split("\n").any { it.trimEnd() == "```" }
     // 新しく囲むときは、開始フェンス（```kotlin など）も保護する。囲むと元のブロックが分断される。
     fun hasAnyFence(value: String) = value.split("\n").any { it.startsWith("```") }
-    if (selected.length >= FenceOpen.length + FenceClose.length && selected.startsWith(FenceOpen) && selected.endsWith(FenceClose)) {
-        val inner = selected.substring(FenceOpen.length, selected.length - FenceClose.length)
+    // 閉じフェンスの行末の空白は、フェンスの一部として扱う。
+    val closed = selected.trimEnd()
+    if (closed.length >= FenceOpen.length + FenceClose.length && selected.startsWith(FenceOpen) && closed.endsWith(FenceClose)) {
+        val inner = closed.substring(FenceOpen.length, closed.length - FenceClose.length)
         // 複数のブロックを含む選択は、両端のフェンスを外すと内側のフェンスが残って壊れるので、触らない。
         if (hasFence(inner)) return ComposerEdit(text, TextRange(start, end))
         return ComposerEdit(text.replaceSpan(start, end, inner), TextRange(start, start + inner.length))
@@ -185,7 +192,9 @@ private fun codeBlockComposerText(text: String, start: Int, end: Int): ComposerE
     if (!hasFence(inner) && lineStart >= FenceOpen.length && text.startsWith(FenceOpen, openLineStart) && openIsWholeLine &&
         text.startsWith(FenceClose, lineEnd) && closeIsWholeLine) {
         val from = lineStart - FenceOpen.length
-        return ComposerEdit(text.replaceSpan(from, lineEnd + FenceClose.length, inner), TextRange(from, from + inner.length))
+        // 閉じフェンスの行末（末尾の空白を含む）まで外す。
+        val closeLineEnd = text.indexOf('\n', afterClose).let { if (it < 0) text.length else it }
+        return ComposerEdit(text.replaceSpan(from, closeLineEnd, inner), TextRange(from, from + inner.length))
     }
     // 既存のフェンスを含む行をさらに囲むと、元のフェンスが新しいブロックを閉じて表示が崩れる。下書きはそのまま残す。
     if (hasAnyFence(inner)) return ComposerEdit(text, TextRange(start, end))
