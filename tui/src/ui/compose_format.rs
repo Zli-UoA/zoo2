@@ -371,63 +371,63 @@ fn strip_backticks(line: &str) -> String {
         .collect()
 }
 
-fn strip_pairs(line: &str, (open, close): Pair) -> String {
-    let mut out = String::new();
-    let mut pos = 0;
-    // 次のバッククォートの位置（`pos` 以降）。通り過ぎたときだけ探し直す。
-    let mut tick = line.find('`');
-    // これ以降に対になるバッククォートがない（探索を繰り返さない）。
-    let mut no_pair = false;
-    while pos < line.len() {
-        if !no_pair && tick.is_some_and(|t| t < pos) {
-            tick = line[pos..].find('`').map(|i| i + pos);
-        }
-        let next_open = line[pos..].find(open).map(|i| i + pos);
-        // インラインコードの中は、書式の記号ではなく文字なので、そのまま残す。
-        if !no_pair
-            && let Some(t) = tick
-            && next_open.is_none_or(|o| t < o)
-        {
-            match line[t + 1..].find('`') {
-                Some(end) if end > 0 => {
-                    let stop = t + 1 + end + 1;
-                    out.push_str(&line[pos..stop]);
-                    pos = stop;
-                    continue;
-                }
-                Some(_) => {}
-                None => no_pair = true,
-            }
-        }
-        let Some(start) = next_open else { break };
-        let after = start + open.len();
-        let Some(end) = find_outside_code(line, after, close) else {
-            break;
-        };
-        out.push_str(&line[pos..start]);
-        out.push_str(&line[after..end]);
-        pos = end + close.len();
-    }
-    out.push_str(&line[pos.min(line.len())..]);
-    out
+fn strip_pairs(line: &str, apply: Pair) -> String {
+    strip_pairs_in(line, apply, &code_spans(line))
 }
 
-/// `from` 以降で、インラインコードの外にある `needle` の位置。
-fn find_outside_code(line: &str, from: usize, needle: &str) -> Option<usize> {
-    let mut i = from;
-    loop {
-        let close = line[i..].find(needle).map(|k| k + i);
-        // バッククォートは、閉じ記号より前だけを探す（なければ残り全体を何度も走査しない）。
-        let limit = close.unwrap_or(line.len());
-        let tick = line[i..limit].find('`').map(|k| k + i);
-        match (close, tick) {
-            (Some(c), Some(t)) if t < c => match line[t + 1..].find('`') {
-                Some(end) if end > 0 => i = t + 1 + end + 1,
-                _ => return Some(c),
-            },
-            (close, _) => return close,
+/// 行の中のインラインコード（対になる `` ` `` から `` ` `` まで。空の `` `` `` は除く）のバイト範囲。
+fn code_spans(line: &str) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while let Some(t) = line[i..].find('`').map(|k| k + i) {
+        match line[t + 1..].find('`') {
+            Some(end) if end > 0 => {
+                spans.push((t, t + 1 + end + 1));
+                i = t + end + 2;
+            }
+            Some(_) => i = t + 1,
+            None => break,
         }
     }
+    spans
+}
+
+/// `needle` の出現位置のうち、`spans`（昇順）の外にあるもの。1 回の走査で求める。
+fn outside_code(line: &str, needle: &str, spans: &[(usize, usize)]) -> Vec<usize> {
+    let mut j = 0;
+    line.match_indices(needle)
+        .map(|(p, _)| p)
+        .filter(|&p| {
+            while j < spans.len() && spans[j].1 <= p {
+                j += 1;
+            }
+            !(j < spans.len() && spans[j].0 <= p)
+        })
+        .collect()
+}
+
+/// `line` の中の、`apply` の組で閉じている部分の記号を取り除く（`spans` の中の記号は文字なので残す）。
+/// 開き・閉じの位置を先に 1 回で求め、前から 1 度ずつ進めるので、行の長さに比例する時間で終わる。
+fn strip_pairs_in(line: &str, (open, close): Pair, spans: &[(usize, usize)]) -> String {
+    let opens = outside_code(line, open, spans);
+    let closes = outside_code(line, close, spans);
+    let mut out = String::new();
+    let (mut pos, mut oi, mut ci) = (0, 0, 0);
+    loop {
+        while oi < opens.len() && opens[oi] < pos {
+            oi += 1;
+        }
+        let Some(&o) = opens.get(oi) else { break };
+        while ci < closes.len() && closes[ci] < o + open.len() {
+            ci += 1;
+        }
+        let Some(&c) = closes.get(ci) else { break };
+        out.push_str(&line[pos..o]);
+        out.push_str(&line[o + open.len()..c]);
+        pos = c + close.len();
+    }
+    out.push_str(&line[pos..]);
+    out
 }
 
 fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -> FormatResult {
@@ -441,23 +441,29 @@ fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -
     // コードブロックの行は原文なので、中の記号に触れない。それ以外は、選択の中で閉じている同じ書式の
     // 記号（`**A** と` → `**A と**`、別々のコード区間）を、1 組にまとめる。
     let selected = text(&value[start..end]);
-    // 選択がインラインコードの中（直前に開きのバッククォートがある）なら、中の記号に触れない。
+    // 選択と重なるインラインコードは、行全体から求める（選択の外にある `` ` `` も数える）。中の記号に触れない。
     let line_start = value[..start]
         .iter()
         .rposition(|c| *c == '\n')
         .map_or(0, |i| i + 1);
-    let inside_inline_code = value[line_start..start]
+    let line_end = value[end..]
         .iter()
-        .filter(|c| **c == '`')
-        .count()
-        % 2
-        == 1;
-    let inner = if inside_inline_code || in_code_block_at(value, start) {
+        .position(|c| *c == '\n')
+        .map_or(value.len(), |i| end + i);
+    let full = text(&value[line_start..line_end]);
+    let byte = |n: usize| full.char_indices().nth(n).map_or(full.len(), |(i, _)| i);
+    let (from, to) = (byte(start - line_start), byte(end - line_start));
+    let spans: Vec<(usize, usize)> = code_spans(&full)
+        .into_iter()
+        .filter(|&(s, e)| s < to && e > from)
+        .map(|(s, e)| (s.max(from) - from, e.min(to) - from))
+        .collect();
+    let inner = if in_code_block_at(value, start) {
         selected
     } else if open == "`" {
         strip_backticks(&selected)
     } else {
-        strip_pairs(&selected, apply)
+        strip_pairs_in(&selected, apply, &spans)
     };
     let middle = format!("{open}{inner}{close}");
     result(
@@ -990,6 +996,22 @@ mod tests {
         // 改行をまたぐリンクは、解除もしない。
         let link = "[A\nB](https://a.b)";
         assert_eq!(value(link, 0, link.chars().count(), Format::Link), link);
+    }
+
+    #[test]
+    fn code_spans_overlapping_the_selection_keep_their_markers() {
+        // コードの途中まで（閉じのバッククォートを含めない）を選んでも、中の記号は残る。
+        assert_eq!(
+            value("例: `a ** b ** c` ", 0, 15, Format::Bold),
+            "**例: `a ** b ** c**` "
+        );
+        // 短いコードが多数ある行でも、線形の時間で終わる。
+        let long = format!("{}z", "`x` a ".repeat(20000));
+        let n = long.chars().count();
+        let started = std::time::Instant::now();
+        let _ = value(&long, 0, n, Format::Italic);
+        let _ = value(&format!("<i>{long}</i>"), 0, n + 7, Format::Italic);
+        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]
