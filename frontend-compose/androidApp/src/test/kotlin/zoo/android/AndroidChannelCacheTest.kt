@@ -34,7 +34,7 @@ class AndroidChannelCacheTest {
 
         val cache = AndroidChannelCache(context, account)
         val list = cache.channels()
-        assertEquals(listOf("one"), list.sections(account.userId, "ja") { it }.flatMap { it.channels }.map { it.id })
+        assertEquals(listOf("one"), list.sections(account, "ja") { it }.flatMap { it.channels }.map { it.id })
         val conversation = cache.conversation(list.channels.first(), "一般", list.users, "ja") { it }
         assertEquals(listOf("一番目", "二番目"), conversation.entries.map { it.body })
         assertEquals(listOf("山田", "山田"), conversation.entries.map { it.author })

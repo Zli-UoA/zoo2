@@ -1301,7 +1301,7 @@ internal class ConnectedScreenState(
 
     fun channelSections(channels: List<Row>, users: Map<String, Row>, members: List<Row>): List<ChannelSection> {
         val threads = joinedThreads.byChannel()
-        return channelSections(channels, users, members, app.config.userId, app.env.locale, pins,
+        return channelSections(channels, users, members, app.config.userId, app.env.locale, app.config.apiBaseUrl, pins,
             hasUnread = { app.channelReadPositions[it]?.hasUnread == true },
             threads = { id ->
                 threads[id].orEmpty().map {

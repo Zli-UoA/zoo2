@@ -95,7 +95,7 @@ class IosParitySamplesTest {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)
         val screen = AndroidScreen.Channels(listOf(
-            ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営"))),
+            ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営")), ChannelSectionKind.Pinned),
             ChannelSection("参加中", listOf(
                 ChannelItem("dev", "開発", unread = true, threads = listOf(
                     ChannelThreadItem("t1", "リリース手順の見直し", 12),
@@ -103,7 +103,7 @@ class IosParitySamplesTest {
                 )),
                 ChannelItem("random", "雑談", threads = listOf(ChannelThreadItem("t3", "週末の予定", 5))),
             )),
-            ChannelSection("ダイレクトメッセージ", listOf(ChannelItem("dm", "みずき", isUserName = true)), dm = true),
+            ChannelSection("ダイレクトメッセージ", listOf(ChannelItem("dm", "みずき", isUserName = true)), ChannelSectionKind.DirectMessages),
         ), moreThreads = true)
         ui.setContent { AndroidScreens(screen, dark, true, dispatch = { actions += it }, language = "ja") { _, _ -> } }
         capture("channels-threads-light")

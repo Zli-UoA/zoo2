@@ -337,10 +337,12 @@ private fun ColumnScope.CachedChannels(
 ) {
     val translate = LocalAndroidTranslation.current
     val sections = remember(saved, account, language) {
-        if (account == null) emptyList() else saved?.sections(account.userId, language) { translate(it, emptyArray()) }.orEmpty()
+        if (account == null) emptyList() else saved?.sections(account, language) { translate(it, emptyArray()) }.orEmpty()
     }
     if (channelId == null) {
-        ChannelPage(AndroidScreen.Channels(sections), colors, dispatch, sessionActions = sessionActions)
+        CompositionLocalProvider(LocalTimelineImage provides loadImage, LocalCachedTimelineImage provides cachedImage) {
+            ChannelPage(AndroidScreen.Channels(sections), colors, dispatch, sessionActions = sessionActions)
+        }
     } else {
         val selectedChannel = sections.asSequence().flatMap { it.channels.asSequence() }.firstOrNull { it.id == channelId }
         val row = selectedChannel?.let { selected -> saved?.channels?.firstOrNull { it.text("id") == selected.id } }

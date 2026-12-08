@@ -11,7 +11,7 @@
 | 画面 | Compose 実キャプチャ | 見る箇所 |
 | --- | --- | --- |
 | ホーム | [タイムライン](images/android-design/home.png) | 枠を減らした投稿、無彩色の本文面、投稿アイコン |
-| チャンネル | [一覧](images/android-design/channels.png) | 参加中、DM。右上の＋から「チャンネルを探す」「チャンネルを作成」を選ぶ。新デザインは名前を1行で表示し、チャンネル名は未読時に700、個人DMのユーザー名は500で表示する。説明文と区切り線は省く。 |
+| チャンネル | [ライト](images/android-design/rebuild/channels-light.png)・[ダーク](images/android-design/rebuild/channels-dark.png) | ピン留め・参加中・DMは見出しから開閉する。右上の虫眼鏡でチャンネルを探し、＋でチャンネルを作成する。個人DMには相手のアバターか名前の頭文字を、グループDMには複数人のアイコンを表示する。未読のチャンネル名とDM名は太字にし、ダークでは既読名の明るさを抑える。 |
 | 通知 | [通知一覧](images/android-design/notifications.png) | 送信者、通知元、抜粋、未読表示 |
 | Bubble・設定 | [Bubble](images/android-design/bubble.png)・[設定トップ](images/android-design/settings.png) | 下部ナビから直接開けるトップ |
 | 投稿詳細・会話・スレッド | [会話](images/android-design/channel-editor-idle.png)・[スレッド](images/android-design/thread.png) | 子画面ではタブを隠し、入力操作は下に置く |
@@ -20,7 +20,7 @@
 
 [Bubble・設定のモック](images/android-design/reference/bubble-settings.png) · [投稿詳細・会話・スレッドのモック](images/android-design/reference/detail.png) · [初回のチャンネル一覧とスレッドの比較](images/android-design/agreed-comparison.png)
 
-チャンネル一覧の現在のデザインは上表の実キャプチャを参照する。初回比較には2行だった頃の一覧が含まれる。
+初回比較には2行だった頃のチャンネル一覧が含まれる。
 
 ## チャンネルヘッダーと入力欄
 

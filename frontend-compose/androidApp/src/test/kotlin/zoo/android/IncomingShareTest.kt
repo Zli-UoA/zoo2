@@ -63,11 +63,12 @@ class IncomingShareTest {
         save("channels", channel("dev", "開発"), channel("dm", "DM", dm = true), channel("unjoined", "未参加"),
             obj("id" to "archived", "channel_name" to "アーカイブ済み", "archive_at" to "2026-11-01"))
         save("channel_users", member("dev"), member("dm"), member("dm", "peer"), member("archived"))
-        save("users", obj("id" to "peer", "display_name" to "はる", "user_name" to "haru"))
+        save("users", obj("id" to "peer", "display_name" to "はる", "user_name" to "haru", "avatar_url" to "/avatars/haru.png"))
 
         val destinations = app.cachedShareDestinations(account, "ja").flatMap { it.channels }
         assertEquals(listOf("dev", "dm"), destinations.map { it.id })
         assertEquals("@haru", destinations.last().handle)
+        assertEquals("https://zoo.example/avatars/haru.png", destinations.last().avatar)
         assertTrue(destinations.last().direct)
         assertTrue(app.cachedShareDestinations(account.copy(userId = "other"), "ja").all { it.channels.isEmpty() })
         assertTrue(app.cachedShareDestinations(account.copy(server = "https://other.example"), "ja").all { it.channels.isEmpty() })
