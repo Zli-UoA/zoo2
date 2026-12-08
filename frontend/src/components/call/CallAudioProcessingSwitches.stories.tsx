@@ -59,7 +59,9 @@ export const Panel: Story = {
 export const Unavailable: Story = {
   args: { variant: "panel", unavailable: true },
   play: playForImplementation(async () => {
-    await expect(await screen.findByRole("status")).toHaveTextContent("AI ノイズ除去を使えない");
+    // 画面の共通部品にも role="status" の領域があるので、文言で探してから役割を確かめる
+    const notice = await screen.findByText(/AI ノイズ除去を使えない/);
+    await expect(notice).toHaveAttribute("role", "status");
   }),
 };
 
@@ -75,6 +77,6 @@ export const AllOff: Story = {
     },
   },
   play: playForImplementation(async () => {
-    await expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    await expect(screen.queryByText(/AI ノイズ除去を使えない/)).not.toBeInTheDocument();
   }),
 };
