@@ -83,9 +83,6 @@ const RULES: readonly Rule[] = [
 // `<plain>…</plain>` の中は、記号も含めて文字として表示される（MFM）。装飾しない。
 const PLAIN = /<plain>[\s\S]*?<\/plain>/y;
 
-// ラベルに `[` を含めず、url は長さを制限して、`[` が大量にある長文でも走査を線形に保つ。
-const LINK = /\[([^\][\n]*)\]\((https?:\/\/[^)\s]{1,2000})\)/y;
-
 function paint(flags: Uint8Array, start: number, end: number, value: number) {
   for (let i = start; i < end; i++) flags[i] = (flags[i] ?? 0) | value;
 }
@@ -99,6 +96,11 @@ function scanInline(text: string, flags: Uint8Array, from: number, to: number, i
   const gone = new Set<string>();
   // この位置より前の行末までに `]` がないと分かっている。
   let noBracketBefore = -1;
+  let lineEnd = -1;
+  let nextClose = -1;
+  let nextOpen = -1;
+  // この位置より前から始まる url は、`)` の前に空白か終わりがあるので成立しない。
+  let noUrlBefore = -1;
   let i = from;
   while (i < to) {
     let matched = false;
@@ -140,23 +142,48 @@ function scanInline(text: string, flags: Uint8Array, from: number, to: number, i
         break;
       }
     } else if (ch === "[" && i >= noBracketBefore) {
-      const close = text.indexOf("]", i + 1);
-      const lineEnd = text.indexOf("\n", i + 1);
-      if (close === -1 || (lineEnd !== -1 && close > lineEnd)) {
+      // 行末・次の `]`・次の `[` の位置は、位置が進んだときだけ探し直す（長文でも線形に保つ）。
+      if (lineEnd < i) {
+        const n = text.indexOf("\n", i);
+        lineEnd = n === -1 ? Number.POSITIVE_INFINITY : n;
+      }
+      if (nextClose < i + 1) {
+        const n = text.indexOf("]", i + 1);
+        nextClose = n === -1 ? Number.POSITIVE_INFINITY : n;
+      }
+      if (nextOpen < i + 1) {
+        const n = text.indexOf("[", i + 1);
+        nextOpen = n === -1 ? Number.POSITIVE_INFINITY : n;
+      }
+      const close = nextClose;
+      if (close === Number.POSITIVE_INFINITY || close > lineEnd) {
         // この行の残りに `]` はない。同じ行の次の `[` は調べない。
-        noBracketBefore = lineEnd === -1 ? Number.POSITIVE_INFINITY : lineEnd;
-      } else {
-        LINK.lastIndex = i;
-        const m = LINK.exec(text);
-        if (m && i + m[0].length <= to) {
-          const end = i + m[0].length;
-          const labelEnd = i + 1 + m[1]!.length;
-          paint(flags, i, i + 1, HIGHLIGHT.marker | inherited | HIGHLIGHT.link);
-          paint(flags, i + 1, labelEnd, inherited | HIGHLIGHT.link);
-          scanInline(text, flags, i + 1, labelEnd, inherited | HIGHLIGHT.link);
-          paint(flags, labelEnd, end, HIGHLIGHT.marker | inherited | HIGHLIGHT.link);
-          i = end;
-          matched = true;
+        noBracketBefore = lineEnd;
+      } else if (nextOpen > close && text[close + 1] === "(") {
+        // ラベルに `[` は含められない。url は `http(s)://` に続く 1 文字以上で、`)` か空白で終わる。
+        const urlStart = close + 2;
+        const scheme = text.startsWith("https://", urlStart)
+          ? 8
+          : text.startsWith("http://", urlStart)
+            ? 7
+            : 0;
+        if (scheme && urlStart + scheme >= noUrlBefore) {
+          let e = urlStart + scheme;
+          while (e < text.length && text[e] !== ")" && !/\s/.test(text[e]!)) e++;
+          if (e < text.length && text[e] === ")") {
+            if (e > urlStart + scheme && e + 1 <= to) {
+              const end = e + 1;
+              paint(flags, i, i + 1, HIGHLIGHT.marker | inherited | HIGHLIGHT.link);
+              paint(flags, i + 1, close, inherited | HIGHLIGHT.link);
+              scanInline(text, flags, i + 1, close, inherited | HIGHLIGHT.link);
+              paint(flags, close, end, HIGHLIGHT.marker | inherited | HIGHLIGHT.link);
+              i = end;
+              matched = true;
+            }
+          } else {
+            // 空白か文字列の終わりまで `)` がない。そこまでの url は同じく成立しない。
+            noUrlBefore = e;
+          }
         }
       }
     }
@@ -184,15 +211,50 @@ function codeBlocks(text: string): { start: number; end: number; open: number; c
   return blocks;
 }
 
-/** 閉じた `<plain>…</plain>` の範囲。閉じ記号がなければそこで打ち切る（走査を線形に保つ）。 */
+/**
+ * 先に範囲を確定する `<plain>…</plain>`。改行をまたぐものだけ（引用・フェンスの判定に効くため）。
+ * 1 行で閉じるものは `scanInline` が先に始まる記号の順で扱う。インラインコードの中で始まるものは除く。
+ * 閉じ記号がなければそこで打ち切る（走査を線形に保つ）。
+ */
 function plainRanges(text: string): { start: number; end: number }[] {
   const ranges: { start: number; end: number }[] = [];
+  const inf = Number.POSITIVE_INFINITY;
   let from = 0;
+  let close = -1;
+  let newline = -1;
+  let tick = -1;
+  // 行頭からここまでに数えたバッククォートの数。
+  let scanned = 0;
+  let ticks = 0;
   for (;;) {
     const start = text.indexOf("<plain>", from);
     if (start === -1) break;
-    const close = text.indexOf("</plain>", start + 7);
-    if (close === -1) break;
+    if (close < start + 7) {
+      const c = text.indexOf("</plain>", start + 7);
+      if (c === -1) break;
+      close = c;
+    }
+    if (newline < start + 7) {
+      const n = text.indexOf("\n", start + 7);
+      newline = n === -1 ? inf : n;
+    }
+    if (newline > close) {
+      from = close + 8;
+      continue;
+    }
+    for (; scanned < start; scanned++) {
+      const c = text[scanned];
+      if (c === "\n") ticks = 0;
+      else if (c === "`") ticks++;
+    }
+    if (tick < start + 7) {
+      const t = text.indexOf("`", start + 7);
+      tick = t === -1 ? inf : t;
+    }
+    if (ticks % 2 === 1 && tick < newline) {
+      from = start + 7;
+      continue;
+    }
     ranges.push({ start, end: close + 8 });
     from = close + 8;
   }

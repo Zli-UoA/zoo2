@@ -55,6 +55,9 @@ describe("highlightComposerText", () => {
       "<plain>".repeat(10_000),
       "<b>a ".repeat(10_000),
       "**a ".repeat(10_000),
+      "[".repeat(50_000) + "]",
+      "[0],".repeat(20_000),
+      "`<plain>\n".repeat(5_000) + "</plain>",
     ];
     for (const text of cases) {
       const started = performance.now();
@@ -172,6 +175,25 @@ describe("highlightComposerText", () => {
   ])("styles %s only when mfm-js reads it as %s", (text, type) => {
     expect(parse(text).map((n) => n.type)).toContain(type);
     expect(highlightComposerText(text).some((s) => s.flags !== 0)).toBe(true);
+  });
+
+  it("keeps inline code that wraps a <plain> example", () => {
+    expect(highlightComposerText("`<plain>x</plain>`")).toEqual([
+      seg("`", M | H.code),
+      seg("<plain>x</plain>", H.code),
+      seg("`", M | H.code),
+    ]);
+    const text = "`x <plain>`\n> q\n</plain>";
+    expect(parse(text).map((n) => n.type)).toEqual(["inlineCode", "quote", "text"]);
+    const segs = highlightComposerText(text);
+    expect(segs[0]).toEqual(seg("`", M | H.code));
+    expect(segs.some((x) => x.flags & H.quote)).toBe(true);
+  });
+
+  it("styles a link with a very long url", () => {
+    const text = `[a](https://x.y/${"a".repeat(3000)})`;
+    const segs = highlightComposerText(text);
+    expect(segs.every((x) => x.flags & H.link)).toBe(true);
   });
 
   it.each(["*重要*", "~~a\nb~~", "`a\nb`", "```\na"])(
