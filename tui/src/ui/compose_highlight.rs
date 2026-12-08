@@ -60,10 +60,7 @@ pub fn classify(lines: &[String]) -> Vec<Vec<Cls>> {
             }
             base.quote = true;
         }
-        // 長すぎる 1 行（貼り付けた JSON など）は、再描画のたびに解析しない。
-        if chars.len() <= MAX_LINE {
-            inline(&chars, body_start, chars.len(), base, &mut out[row], 0);
-        }
+        inline(&chars, body_start, chars.len(), base, &mut out[row], 0);
         row += 1;
     }
     out
@@ -71,15 +68,13 @@ pub fn classify(lines: &[String]) -> Vec<Vec<Cls>> {
 
 const MAX_DEPTH: usize = 4;
 
-/// 装飾の対象にする 1 行の最大の文字数。
-const MAX_LINE: usize = 1000;
-
 /// 囲み記法。開き、閉じ、当てる印。
 type Wrapper = (&'static str, &'static str, fn(&mut Cls));
 
 const WRAPPERS: &[Wrapper] = &[
     ("**", "**", |c| c.bold = true),
     ("~~", "~~", |c| c.strike = true),
+    ("<b>", "</b>", |c| c.bold = true),
     ("<i>", "</i>", |c| c.italic = true),
     ("<s>", "</s>", |c| c.strike = true),
 ];
@@ -106,6 +101,17 @@ fn is_web_url(url: &[char]) -> bool {
         .any(|scheme| text.len() > scheme.len() && text.starts_with(scheme))
 }
 
+/// `chars[start..end]` で、`pat` が最後に現れる位置。閉じ記号がもうないと分かれば、以降の開き記号を
+/// 調べずに済む（長い行で二乗にならない）。
+fn rfind(chars: &[char], start: usize, end: usize, pat: &str) -> Option<usize> {
+    (start..end)
+        .rev()
+        .find(|&i| starts_with(chars, i, end, pat))
+}
+
+/// リンクの URL の最大の長さ。
+const MAX_URL: usize = 2000;
+
 fn mark(out: &mut [Cls], from: usize, to: usize, base: Cls) {
     for cls in &mut out[from..to] {
         *cls = base;
@@ -118,11 +124,21 @@ fn inline(chars: &[char], start: usize, end: usize, base: Cls, out: &mut [Cls], 
     for cls in &mut out[start..end] {
         *cls = base;
     }
+    // 閉じ記号が最後に現れる位置。これより後ろからは、その閉じ記号を探さない。
+    let last_plain = rfind(chars, start, end, "</plain>");
+    let last_tick = rfind(chars, start, end, "`");
+    let last_star = rfind(chars, start, end, "*");
+    let last_close: Vec<Option<usize>> = WRAPPERS
+        .iter()
+        .map(|(_, close, _)| rfind(chars, start, end, close))
+        .collect();
+    let reachable = |last: Option<usize>, from: usize| last.is_some_and(|l| l >= from);
     let mut i = start;
     'scan: while i < end {
         // 閉じた `<plain>…</plain>` は、記号も含めて文字として表示される。装飾しない。閉じていない
         // `<plain>` はまだ記法ではないので、中を通常どおり装飾する。
         if starts_with(chars, i, end, "<plain>")
+            && reachable(last_plain, i + "<plain>".len())
             && let Some(close) = find(chars, i + "<plain>".len(), end, "</plain>")
         {
             i = close + "</plain>".len();
@@ -130,6 +146,7 @@ fn inline(chars: &[char], start: usize, end: usize, base: Cls, out: &mut [Cls], 
         }
         // インラインコード: 中は空でなく、記号も解析しない。
         if chars[i] == '`'
+            && reachable(last_tick, i + 1)
             && let Some(close) = find(chars, i + 1, end, "`")
             && close > i + 1
         {
@@ -145,11 +162,15 @@ fn inline(chars: &[char], start: usize, end: usize, base: Cls, out: &mut [Cls], 
         // リンク `[ラベル](url)`（`?[…](…)` も）。ラベルに `]` を含まず、url に空白と `)` を含まない。
         if chars[i] == '[' || (chars[i] == '?' && chars.get(i + 1) == Some(&'[')) {
             let open = if chars[i] == '?' { i + 1 } else { i };
-            // ラベルは最初の `]` で決まる。そこに `(` が続かなければ、先を探さない。
-            if let Some(mid) = (open + 1..end).find(|&j| chars[j] == ']')
+            // ラベルは `[` を含まず、最初の `]` で決まる。そこに `(` が続かなければ、先を探さない。
+            // URL は空白を含まず、`)` までを MAX_URL 文字まで探す。
+            if let Some(mid) = (open + 1..end)
+                .find(|&j| chars[j] == ']' || chars[j] == '[')
+                .filter(|&j| chars[j] == ']')
                 && starts_with(chars, mid, end, "](")
-                && let Some(close) = find(chars, mid + 2, end, ")")
-                && !chars[mid + 2..close].iter().any(|c| c.is_whitespace())
+                && let Some(close) = (mid + 2..end.min(mid + 2 + MAX_URL))
+                    .find(|&j| chars[j] == ')' || chars[j].is_whitespace())
+                    .filter(|&j| chars[j] == ')')
                 && is_web_url(&chars[mid + 2..close])
             {
                 mark(out, i, open + 1, base);
@@ -175,9 +196,10 @@ fn inline(chars: &[char], start: usize, end: usize, base: Cls, out: &mut [Cls], 
             }
         }
         if depth < MAX_DEPTH {
-            for (open, close, apply) in WRAPPERS {
+            for ((open, close, apply), last) in WRAPPERS.iter().zip(&last_close) {
                 let (on, cn) = (open.chars().count(), close.chars().count());
                 if starts_with(chars, i, end, open)
+                    && reachable(*last, i + on + 1)
                     && let Some(c) = find(chars, i + on + 1, end, close)
                     // `**` は開きの直後が空白でないとき、`~~` は中に `~` を含まないときだけ。
                     && !(*open == "**" && chars[i + on].is_whitespace())
@@ -195,12 +217,17 @@ fn inline(chars: &[char], start: usize, end: usize, base: Cls, out: &mut [Cls], 
         }
         // 英数字と空白だけの `*x*`（`**` の一部ではないもの）。
         if chars[i] == '*'
+            && reachable(last_star, i + 1)
             && chars.get(i + 1) != Some(&'*')
-            && let Some(c) = (i + 1..end).find(|&j| chars[j] == '*')
+            // 中は英数字と空白だけなので、それ以外が出たところで探すのをやめる。
+            && let Some(c) = (i + 1..end)
+                .find(|&j| {
+                    chars[j] == '*'
+                        || !(chars[j].is_ascii_alphanumeric()
+                            || matches!(chars[j], ' ' | '\t' | '\u{3000}'))
+                })
+                .filter(|&j| chars[j] == '*')
             && c > i + 1
-            && chars[i + 1..c]
-                .iter()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(*ch, ' ' | '\t' | '\u{3000}'))
             && chars.get(c + 1) != Some(&'*')
             && (i == start || chars[i - 1] != '*')
         {
@@ -338,19 +365,32 @@ mod tests {
     }
 
     #[test]
-    fn very_long_lines_are_left_alone() {
-        let line = "**a** ".repeat(400);
-        assert!(
-            classify(&[line])
-                .remove(0)
-                .iter()
-                .all(|c| *c == Cls::default())
-        );
-        let array = (0..2000)
-            .map(|n| format!("[{n}]"))
-            .collect::<Vec<_>>()
-            .join(",");
-        assert_eq!(classify(&[array]).len(), 1);
+    fn long_lines_do_not_blow_up() {
+        let started = std::time::Instant::now();
+        for line in [
+            "[".repeat(50_000),
+            "<i>".repeat(20_000),
+            "**a ".repeat(20_000),
+            "`a ".repeat(20_000),
+            "*a ".repeat(20_000),
+            "[a](https://x ".repeat(5_000),
+            "[".repeat(25_000) + &"]".repeat(25_000),
+            (0..10_000)
+                .map(|n| format!("[{n}]"))
+                .collect::<Vec<_>>()
+                .join(","),
+        ] {
+            let _ = classify(&[line]);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        // 近い対は、長い行でも装飾する。
+        let row = classify(&[format!("{}**b**", "x".repeat(5_000))]).remove(0);
+        assert!(row[5_002].bold);
+    }
+
+    #[test]
+    fn b_tag_is_bold_like_stars() {
+        assert_eq!(one("<b>x</b>"), "...b....");
     }
 
     #[test]
