@@ -106,7 +106,8 @@ impl Env {
 }
 
 fn completion(text: &str) -> ResponseTemplate {
-    ResponseTemplate::new(200).set_body_json(json!({"choices": [{"text": text}]}))
+    ResponseTemplate::new(200)
+        .set_body_json(json!({"choices": [{"text": text, "finish_reason": "stop"}]}))
 }
 
 fn code(body: &Value) -> &str {
@@ -145,6 +146,97 @@ async fn translates_a_message_keeping_mentions_and_urls_and_caches_it() {
         assert_eq!(body["data"]["target_lang"], "en");
     }
     // 2 回目はキャッシュから返し、翻訳サーバーは 1 回だけ呼ばれる（`expect(1)`）。
+}
+
+#[tokio::test]
+async fn the_cache_follows_the_form_and_the_current_content() {
+    let server = MockServer::start().await;
+    for (form, reply) in [("polite", "会議です。"), ("plain", "会議だ。")] {
+        Mock::given(method("POST"))
+            .and(path("/v1/completions"))
+            .and(body_string_contains(format!(
+                "<|plamo:val|>{form}<|plamo:msg|>"
+            )))
+            .and(body_string_contains("Meeting."))
+            .respond_with(completion(reply))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/v1/completions"))
+        .and(body_string_contains("Meeting moved."))
+        .respond_with(completion("会議は移動した。"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let env = env(Some(server.uri())).await;
+    let alice = env.user().await;
+    let channel = env.channel(&alice, false).await;
+    let message = env.message(&alice, &channel, "Meeting.").await;
+    let translate =
+        |form: &'static str| json!({"message_id": message, "target_lang": "ja", "form": form});
+
+    for (form, expected) in [
+        ("polite", "会議です。"),
+        ("plain", "会議だ。"),
+        ("polite", "会議です。"),
+    ] {
+        let (status, body) = env.call(&alice, translate(form)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["data"]["translated_text"], expected);
+    }
+    // `updated_at` を変えずに本文だけ書き換えても（Slack 連携のメンションの書き換えなど）、古い訳を返さない。
+    env.exec(
+        "UPDATE messages SET content = 'Meeting moved.' WHERE id = $1",
+        &[&message],
+    )
+    .await;
+    let (status, body) = env.call(&alice, translate("plain")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["translated_text"], "会議は移動した。");
+}
+
+#[tokio::test]
+async fn incomplete_translations_are_errors_and_not_cached() {
+    let server = MockServer::start().await;
+    // 生成の上限で打ち切られた訳。
+    Mock::given(method("POST"))
+        .and(body_string_contains("Long."))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"choices": [{"text": "長", "finish_reason": "length"}]})),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    // URL の目印が落ちた訳。
+    Mock::given(method("POST"))
+        .and(body_string_contains("See [[0]]"))
+        .respond_with(completion("見て"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let env = env(Some(server.uri())).await;
+    let alice = env.user().await;
+    let channel = env.channel(&alice, false).await;
+    let message = env.message(&alice, &channel, "Long.").await;
+
+    for _ in 0..2 {
+        let (status, body) = env
+            .call(&alice, json!({"message_id": message, "target_lang": "ja"}))
+            .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(code(&body), "TRANSLATION_INCOMPLETE");
+    }
+    let (status, body) = env
+        .call(
+            &alice,
+            json!({"channel_id": channel, "text": "See https://example.com/a", "target_lang": "ja"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(code(&body), "TRANSLATION_INCOMPLETE");
 }
 
 #[tokio::test]

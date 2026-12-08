@@ -44,22 +44,20 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
         .expect("translate HTTP client")
 });
 
-/// 訳させない部分。上から順に置き換える（コードブロックの中の URL などを二重に置き換えない）。
-static PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
+/// 目印。`protect` は本文にもとからある `[[n]]` も目印にするので、戻すときに取り違えない。
+static MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[(\d+)\]\]").expect("marker"));
+/// 本文の今の位置から始まる、訳させない部分（URL とメンションは `leading_url`・`mention_len`）。
+static PROTECTED_HEAD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?s)```.*?```",                        // コードブロック
-        r"|`[^`\n]+`",                           // インラインコード
-        r"|https?://[^\s<>()\[\]]+",             // URL
-        r"|@[A-Za-z0-9_]+(?:@[A-Za-z0-9.\-]+)?", // メンション（リモートを含む）
-        r"|:[A-Za-z0-9_+\-]+:",                  // カスタム絵文字
+        r"^(?:(?s:```.*?```)",   // コードブロック
+        r"|`[^`\n]+`",           // インラインコード
+        r"|\[\[\d+\]\]",         // 本文にもとからある目印
+        r"|:[A-Za-z0-9_+\-]+:)", // カスタム絵文字
     ))
     .expect("protected pattern")
 });
-static MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[(\d+)\]\]").expect("marker"));
-/// 本文にもとからある `[[n]]` も、戻すときに取り違えないよう目印にする。
-static MARKER_OR_PROTECTED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!("{}|{}", MARKER.as_str(), PROTECTED.as_str())).expect("protect pattern")
-});
+/// 閉じていない括弧の対応を探す長さ（`client-types/src/mfm.rs` の `URL_BRACKET_LOOKAHEAD` と同じ）。
+const URL_BRACKET_LOOKAHEAD: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -96,27 +94,123 @@ pub fn validate_target(lang: &str) -> Result<(), AppError> {
 }
 
 /// 訳させない部分を `[[n]]` に置き換える。戻り値は置き換えた本文と、元の文字列の一覧。
+///
+/// URL とメンションの範囲は、表示（`client-types/src/mfm.rs` の `leading_url` と `mention`）と同じ規則で
+/// 決める。URL に続く日本語は訳し、括弧を含む URL や `.`・`-` を含むユーザー名は途中で切らない。
 pub fn protect(text: &str) -> (String, Vec<String>) {
     let mut kept = Vec::new();
-    let replaced = MARKER_OR_PROTECTED.replace_all(text, |caps: &regex::Captures<'_>| {
-        kept.push(caps[0].to_string());
-        format!("[[{}]]", kept.len() - 1)
-    });
-    (replaced.into_owned(), kept)
+    let mut out = String::with_capacity(text.len());
+    let mut previous: Option<char> = None;
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        let len = PROTECTED_HEAD
+            .find(rest)
+            .map(|m| m.end())
+            .or_else(|| leading_url(rest).map(str::len))
+            .or_else(|| {
+                previous
+                    .is_none_or(is_boundary)
+                    .then(|| mention_len(rest))
+                    .flatten()
+            });
+        let taken = match len {
+            Some(len) => {
+                kept.push(rest[..len].to_string());
+                out.push_str(&format!("[[{}]]", kept.len() - 1));
+                &rest[..len]
+            }
+            None => {
+                let ch = rest.chars().next().expect("non-empty rest");
+                out.push(ch);
+                &rest[..ch.len_utf8()]
+            }
+        };
+        previous = taken.chars().last();
+        at += taken.len();
+    }
+    (out, kept)
 }
 
-/// `protect` の目印を元に戻す。訳文で目印が落ちたり重複したりしても、一覧にない番号はそのまま残す。
-pub fn restore(text: &str, kept: &[String]) -> String {
-    MARKER
-        .replace_all(text, |caps: &regex::Captures<'_>| {
-            caps[1]
-                .parse::<usize>()
-                .ok()
-                .and_then(|i| kept.get(i))
-                .cloned()
-                .unwrap_or_else(|| caps[0].to_string())
-        })
-        .into_owned()
+/// メンションの直前に来てよい文字（`client-types/src/mfm.rs` の `is_boundary` と同じ）。
+fn is_boundary(ch: char) -> bool {
+    ch.is_whitespace() || "([{<（「『\"'。、".contains(ch)
+}
+
+/// `rest` の先頭の `@user` または `@user@host` の長さ。末尾の `.` と `@` は文の句読点として除く
+/// （`client-types/src/mfm.rs` の `mention` と同じ）。
+fn mention_len(rest: &str) -> Option<usize> {
+    let body = rest.strip_prefix('@')?;
+    let end = body
+        .find(|c: char| !(c.is_ascii_alphanumeric() || "._-@".contains(c)))
+        .unwrap_or(body.len());
+    let name = body[..end].trim_end_matches(['.', '@']);
+    (!name.is_empty()).then_some(name.len() + 1)
+}
+
+/// `text` の先頭の `http://` か `https://` の URL（`client-types/src/mfm.rs` の `leading_url` と同じ規則）。
+/// URL に使う ASCII の文字と、対応のとれた括弧までを URL とし、末尾の `.` と `,` は除く。
+fn leading_url(text: &str) -> Option<&str> {
+    let scheme = ["https://", "http://"]
+        .into_iter()
+        .find(|scheme| text.starts_with(scheme))?
+        .len();
+    let mut open: Vec<(usize, char)> = Vec::new();
+    let mut end = text.len();
+    for (at, ch) in text.char_indices().skip(scheme) {
+        if open
+            .first()
+            .is_some_and(|(from, _)| at - from > URL_BRACKET_LOOKAHEAD)
+        {
+            end = at;
+            break;
+        }
+        let used = match ch {
+            '(' | '[' => {
+                open.push((at, if ch == '(' { ')' } else { ']' }));
+                true
+            }
+            ')' | ']' => {
+                let paired = open.last().is_some_and(|(_, close)| *close == ch);
+                if paired {
+                    open.pop();
+                }
+                paired
+            }
+            _ => ch.is_ascii_alphanumeric() || "._,/:%#@$&?!~=+-".contains(ch),
+        };
+        if !used {
+            end = at;
+            break;
+        }
+    }
+    if let Some((at, _)) = open.first() {
+        end = *at;
+    }
+    let url = text[..end].trim_end_matches(['.', ',']);
+    (url.len() > scheme).then_some(url)
+}
+
+/// `protect` の目印を元に戻す。目印が欠けたり、重なったり、一覧にない番号があったりしたら `None`
+/// （URL やコードが消えたり増えたりした訳を、成功として返さないため）。
+pub fn restore(text: &str, kept: &[String]) -> Option<String> {
+    let mut seen = vec![false; kept.len()];
+    for caps in MARKER.captures_iter(text) {
+        let index = caps[1].parse::<usize>().ok().filter(|i| *i < kept.len())?;
+        if std::mem::replace(&mut seen[index], true) {
+            return None;
+        }
+    }
+    if seen.contains(&false) {
+        return None;
+    }
+    Some(
+        MARKER
+            .replace_all(text, |caps: &regex::Captures<'_>| {
+                kept[caps[1].parse::<usize>().expect("checked marker")].clone()
+            })
+            .into_owned(),
+    )
 }
 
 const ZWSP: char = '\u{200B}';
@@ -144,7 +238,19 @@ fn unavailable() -> AppError {
     AppError::ServiceUnavailable("Translation is unavailable".into())
 }
 
-/// 本文を訳す。`cache_key` があれば、同じキーの訳文をキャッシュから返す。
+/// 訳が途中で打ち切られた、または目印が欠けた・増えた。
+fn incomplete() -> AppError {
+    AppError::Coded {
+        status: axum::http::StatusCode::BAD_GATEWAY,
+        code: "TRANSLATION_INCOMPLETE",
+        message: "Translation was incomplete".into(),
+        extra: Default::default(),
+    }
+}
+
+/// 本文を訳す。`cache_key`（受信メッセージの ID）があれば、同じメッセージ・訳先・文体で、本文も同じ
+/// ときだけキャッシュから返す。編集のほか、`updated_at` を変えずに本文を書き換える処理（Slack 連携の
+/// メンションの書き換えなど）があっても、古い本文の訳を返さない。
 pub async fn translate(
     base_url: Option<&str>,
     text: &str,
@@ -153,8 +259,11 @@ pub async fn translate(
     cache_key: Option<String>,
 ) -> Result<String, AppError> {
     let base_url = base_url.ok_or_else(unavailable)?;
+    // 文体は `ja` のときだけ効くので、効く文体だけをキーに入れる。
+    let form = form.filter(|_| target_lang == "ja");
+    let cache_key = cache_key.map(|id| format!("{id}\u{0}{target_lang}\u{0}{form:?}"));
     if let Some(key) = &cache_key
-        && let Some(hit) = CACHE.lock().expect("translate cache").get(key)
+        && let Some(hit) = CACHE.lock().expect("translate cache").get(key, text)
     {
         return Ok(hit);
     }
@@ -189,31 +298,54 @@ pub async fn translate(
         .json()
         .await
         .map_err(|_| AppError::BadGateway("Translation failed".into()))?;
-    let raw = body["choices"][0]["text"]
+    let choice = &body["choices"][0];
+    let raw = choice["text"]
         .as_str()
         .ok_or_else(|| AppError::BadGateway("Translation failed".into()))?;
-    let translated = restore(raw.replace(ZWSP, "").trim(), &kept);
+    // `length` は `max_tokens` で打ち切られた訳。llama.cpp は終わりまで訳すと `stop` を返す。
+    if choice["finish_reason"]
+        .as_str()
+        .is_some_and(|reason| reason != "stop")
+    {
+        tracing::warn!(finish_reason = %choice["finish_reason"], "translation was cut off");
+        return Err(incomplete());
+    }
+    let Some(translated) = restore(raw.replace(ZWSP, "").trim(), &kept) else {
+        tracing::warn!(
+            markers = kept.len(),
+            "translation dropped or duplicated markers"
+        );
+        return Err(incomplete());
+    };
     if let Some(key) = cache_key {
         CACHE
             .lock()
             .expect("translate cache")
-            .insert(key, translated.clone());
+            .insert(key, text.to_owned(), translated.clone());
     }
     Ok(translated)
 }
 
 #[derive(Default)]
 struct Cache {
-    entries: HashMap<String, String>,
+    /// キー → (原文, 訳文)。
+    entries: HashMap<String, (String, String)>,
     order: VecDeque<String>,
 }
 
 impl Cache {
-    fn get(&self, key: &str) -> Option<String> {
-        self.entries.get(key).cloned()
+    fn get(&self, key: &str, source: &str) -> Option<String> {
+        self.entries
+            .get(key)
+            .filter(|(cached, _)| cached == source)
+            .map(|(_, translated)| translated.clone())
     }
-    fn insert(&mut self, key: String, value: String) {
-        if self.entries.insert(key.clone(), value).is_none() {
+    fn insert(&mut self, key: String, source: String, translated: String) {
+        if self
+            .entries
+            .insert(key.clone(), (source, translated))
+            .is_none()
+        {
             self.order.push_back(key);
         }
         while self.order.len() > CACHE_CAPACITY {
@@ -234,12 +366,38 @@ mod tests {
             "@alice see https://example.com/a?b=1 and `code` :party: [[0]]\n```\nlet x = 1;\n```";
         let (protected, kept) = protect(text);
         assert_eq!(protected, "[[0]] see [[1]] and [[2]] [[3]] [[4]]\n[[5]]");
-        assert_eq!(restore(&protected, &kept), text);
+        assert_eq!(restore(&protected, &kept).as_deref(), Some(text));
     }
 
     #[test]
-    fn restore_keeps_unknown_markers() {
-        assert_eq!(restore("[[0]] [[9]]", &["x".into()]), "x [[9]]");
+    fn protects_urls_and_mentions_like_the_mfm_renderer() {
+        // URL に続く日本語は訳す。括弧の対応がとれた URL は最後まで、文末の `.` は含めない。
+        let (protected, kept) = protect(
+            "https://example.test/aを見て https://en.wikipedia.org/wiki/A_(B). (https://x.test/c)",
+        );
+        assert_eq!(protected, "[[0]]を見て [[1]]. ([[2]])");
+        assert_eq!(
+            kept,
+            [
+                "https://example.test/a",
+                "https://en.wikipedia.org/wiki/A_(B)",
+                "https://x.test/c"
+            ]
+        );
+        // ユーザー名の `.`・`-` とリモートのホストまで。文末の `.` は含めない。メールアドレスは
+        // メンションではない。
+        let (protected, kept) = protect("@john.doe と @bob-smith@remote.test. a@b.test");
+        assert_eq!(protected, "[[0]] と [[1]]. a@b.test");
+        assert_eq!(kept, ["@john.doe", "@bob-smith@remote.test"]);
+    }
+
+    #[test]
+    fn restore_rejects_missing_duplicated_or_unknown_markers() {
+        let kept = ["x".to_string(), "y".to_string()];
+        assert_eq!(restore("[[1]] [[0]]", &kept).as_deref(), Some("y x"));
+        assert_eq!(restore("[[0]]", &kept), None);
+        assert_eq!(restore("[[0]] [[0]] [[1]]", &kept), None);
+        assert_eq!(restore("[[0]] [[1]] [[2]]", &kept), None);
     }
 
     #[test]
@@ -259,13 +417,13 @@ mod tests {
     fn cache_evicts_oldest() {
         let mut cache = Cache::default();
         for i in 0..=CACHE_CAPACITY {
-            cache.insert(i.to_string(), i.to_string());
+            cache.insert(i.to_string(), "src".into(), i.to_string());
         }
-        assert!(cache.get("0").is_none());
-        assert_eq!(
-            cache.get(&CACHE_CAPACITY.to_string()).as_deref(),
-            Some("2000")
-        );
+        assert!(cache.get("0", "src").is_none());
+        let last = CACHE_CAPACITY.to_string();
+        assert_eq!(cache.get(&last, "src").as_deref(), Some("2000"));
+        // 本文が変わっていたら使わない。
+        assert!(cache.get(&last, "changed").is_none());
     }
 
     #[test]

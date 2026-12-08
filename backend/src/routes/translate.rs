@@ -91,9 +91,7 @@ async fn translate_handler(
 ) -> Result<Json<ApiResponse<TranslateResponse>>, AppError> {
     translate::validate_target(&body.target_lang)?;
     let source = match (&body.message_id, &body.channel_id, &body.text) {
-        (Some(message_id), None, None) => {
-            message_source(&state, &auth_user.id, message_id, &body.target_lang).await?
-        }
+        (Some(message_id), None, None) => message_source(&state, &auth_user.id, message_id).await?,
         (None, Some(channel_id), Some(text)) => {
             draft_source(&state, &auth_user.id, channel_id, text).await?
         }
@@ -128,7 +126,6 @@ async fn message_source(
     state: &AppState,
     user_id: &str,
     message_id: &str,
-    target_lang: &str,
 ) -> Result<Source, AppError> {
     let not_found = || AppError::NotFound(format!("Message not found with id: {message_id}"));
     let mut db = state.db.clone();
@@ -140,8 +137,7 @@ async fn message_source(
     };
     let visibility = channel_visibility_sql("c", "$3", "$1");
     let sql = format!(
-        "SELECT json_build_object('content', m.content, 'encrypted', c.encrypted, \
-                'updated_at', m.updated_at)::text \
+        "SELECT json_build_object('content', m.content, 'encrypted', c.encrypted)::text \
          FROM messages m JOIN channels c ON c.id = m.channel_id \
          WHERE m.id = $2 AND m.deleted_at IS NULL AND c.deleted_at IS NULL AND {visibility}"
     );
@@ -152,11 +148,10 @@ async fn message_source(
         return Err(encrypted());
     }
     let text = row["content"].as_str().unwrap_or_default().to_owned();
-    // 編集されたら訳し直す。
-    let version = row["updated_at"].as_str().unwrap_or("");
+    // 訳先・文体と、本文が同じかは `translate::translate` が確かめる（編集されたら訳し直す）。
     Ok(Source {
         text,
-        cache_key: Some(format!("{message_id}\u{0}{version}\u{0}{target_lang}")),
+        cache_key: Some(message_id.to_owned()),
     })
 }
 
