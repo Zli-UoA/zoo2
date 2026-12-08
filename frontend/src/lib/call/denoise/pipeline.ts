@@ -210,7 +210,7 @@ async function createDeepFilterBeside(
   let node: AudioWorkletNode | null = null;
   try {
     if (own.sampleRate !== SAMPLE_RATE) throw new Error("unsupported sample rate");
-    node = await createDeepFilterNode(own, loaded, events);
+    node = await createDeepFilterNode(own, loaded, events, cancelled);
     check();
     if (!(await ensureRunning(own))) throw new Error("AudioContext is not running");
     check();
