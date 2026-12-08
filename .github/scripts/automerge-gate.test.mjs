@@ -21,10 +21,15 @@ test('external failures are required; green, neutral and skipped conclusions rem
   for (const conclusion of ['success', 'neutral', 'skipped']) assert.equal(aggregateChecks([check({ conclusion })], [run()]).state, 'success');
 });
 
-test('the gate and optional deployment workflows never block themselves', () => {
+test('the gate and optional deployment or auxiliary workflows never block merges', () => {
   for (const path of ignoredWorkflows) {
     assert.equal(aggregateChecks([check({ status: 'in_progress', conclusion: null })], [run({ path: `.github/workflows/${path}`, status: 'in_progress' })]).state, 'success');
   }
+  assert.equal(aggregateChecks([check()], [
+    run(),
+    run({ id: 11, path: '.github/workflows/pr-assign.yaml', event: 'pull_request_target', check_suite_id: 2, conclusion: 'startup_failure' }),
+    run({ id: 12, path: '.github/workflows/cd-image-cleanup.yaml', event: 'pull_request_target', check_suite_id: 3, conclusion: 'startup_failure' }),
+  ]).state, 'success');
 });
 
 test('replacement workflows supersede cancellations, but skipped jobs cannot erase failures', () => {
