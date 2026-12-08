@@ -1847,7 +1847,14 @@ async fn test_slack_sync_owner_skips_non_members_and_shared_targets() -> anyhow:
     }
     assert_eq!(owner(shared.clone()).await, importer);
 
-    // 連携すると、メンバーである非公開チャンネルだけ本人へ移す
+    // 連携すると、メンバーである非公開チャンネルだけ本人へ移す。2 つの Slack チャンネルが対応する取り込み先は、
+    // (この条件を入れる前などに) プレースホルダが所有者になっていても、本人へは移さない
+    sql(
+        &state,
+        "UPDATE channels SET created_user_id=$2 WHERE id=$1 RETURNING json_build_object('ok',true)::text",
+        &[&shared, &placeholder],
+    )
+    .await?;
     {
         let mut db = state.db.clone();
         let mut tx = db.transaction().await?;
@@ -1856,6 +1863,6 @@ async fn test_slack_sync_owner_skips_non_members_and_shared_targets() -> anyhow:
     }
     assert_eq!(owner(private.clone()).await, carol);
     assert_eq!(owner(left.clone()).await, placeholder);
-    assert_eq!(owner(shared.clone()).await, importer);
+    assert_eq!(owner(shared.clone()).await, placeholder);
     Ok(())
 }
