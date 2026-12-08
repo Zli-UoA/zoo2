@@ -45,8 +45,7 @@ enum ComposerHighlight {
 
         mutating func run() {
             guard !units.isEmpty else { return }
-            codeBlocks()
-            plain()
+            protectedRanges()
             inlineCode()
             quotes()
             link()
@@ -95,36 +94,53 @@ enum ComposerHighlight {
             return rest.allSatisfy { units[$0] == 32 || units[$0] == 9 || units[$0] == 13 }
         }
 
-        mutating func codeBlocks() {
+        /// コードブロックと `<plain>…</plain>` を、先に始まる方が後の方を飲み込む順で確定する。
+        /// どちらも内側は他の書式・引用を解釈しない（フェンスの中の `<plain>` や、plain の中のフェンスはただの文字）。
+        mutating func protectedRanges() {
             let all = lines()
             let closers = all.indices.filter { line(all[$0], equals: "```") }
-            var next = 0  // closers の中で、現在の行より後ろの最初の位置
-            var index = 0
-            while index < all.count {
-                let (start, end) = all[index]
-                guard has("```", at: start), start + 3 <= end else { index += 1; continue }
-                while next < closers.count, closers[next] <= index { next += 1 }
-                // 閉じフェンスがもうなければ、以降の開始フェンスも成立しない。
-                guard next < closers.count else { break }
-                let close = closers[next]
-                // 改行も含めてブロック全体を塗り、開始・終了のフェンス行は記号として薄くする。
-                mark(start..<all[close].1, .codeBlock, mask: true)
-                mark(start..<end, .marker, mask: true)
-                mark(all[close].0..<all[close].1, .marker, mask: true)
-                index = close + 1
+            var closerIndex = 0
+            var fence: (start: Int, open: Int, close: Int)?
+            var plain: (start: Int, end: Int)?
+            var fenceDone = false, plainDone = false
+            var lineIndex = 0
+            var at = 0
+            while at < units.count {
+                if !fenceDone, fence == nil || fence!.start < at {
+                    fence = nil
+                    while lineIndex < all.count, all[lineIndex].0 < at { lineIndex += 1 }
+                    while lineIndex < all.count, !(has("```", at: all[lineIndex].0) && all[lineIndex].0 + 3 <= all[lineIndex].1) { lineIndex += 1 }
+                    if lineIndex < all.count {
+                        while closerIndex < closers.count, closers[closerIndex] <= lineIndex { closerIndex += 1 }
+                        if closerIndex < closers.count { fence = (all[lineIndex].0, lineIndex, closers[closerIndex]) } else { fenceDone = true }
+                    } else { fenceDone = true }
+                }
+                if !plainDone, plain == nil || plain!.start < at {
+                    plain = nil
+                    var position = at
+                    while position < units.count, !has("<plain>", at: position) { position += 1 }
+                    if position < units.count, let close = find("</plain>", from: position + 7, multiline: true) {
+                        plain = (position, close + 8)
+                    } else { plainDone = true }  // 閉じタグがなければ、以降の開始タグも成立しない
+                }
+                switch (fence, plain) {
+                case let (f?, p?) where f.start <= p.start: protectFence(all, f); at = all[f.close].1
+                case let (_, p?): mask(p.start..<p.end); at = p.end
+                case let (f?, nil): protectFence(all, f); at = all[f.close].1
+                case (nil, nil): return
+                }
             }
         }
 
-        mutating func plain() {
-            var at = 0
-            while at < units.count {
-                guard !masked[at], has("<plain>", at: at) else { at += 1; continue }
-                // 閉じタグがなければ、以降の開始タグも成立しないので打ち切る。
-                guard let close = find("</plain>", from: at + 7, multiline: true) else { break }
-                let end = close + 8
-                for index in at..<end { masked[index] = true }
-                at = end
-            }
+        mutating func mask(_ range: Range<Int>) {
+            for index in range { masked[index] = true }
+        }
+
+        /// 改行も含めてブロック全体を塗り、開始・終了のフェンス行は記号として薄くする。
+        mutating func protectFence(_ all: [(Int, Int)], _ fence: (start: Int, open: Int, close: Int)) {
+            mark(fence.start..<all[fence.close].1, .codeBlock, mask: true)
+            mark(all[fence.open].0..<all[fence.open].1, .marker, mask: true)
+            mark(all[fence.close].0..<all[fence.close].1, .marker, mask: true)
         }
 
         mutating func inlineCode() {

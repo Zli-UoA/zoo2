@@ -164,6 +164,17 @@ struct ComposerHighlightTests {
         #expect(styles("<b>x</b>", of: "x") == .bold)
     }
 
+    @Test("先に始まる方が後の方を飲み込む（plain とコードブロック）")
+    func plainAndFenceOrder() {
+        // plain の中の引用とフェンスは装飾しない。
+        #expect(pieces("<plain>\n> a\n```\nb\n```\n</plain>").isEmpty)
+        // フェンスの中の <plain> はただの文字で、コードブロックとして塗られる。
+        let result = pieces("```\n<plain>x</plain>\n```")
+        #expect(result.map(\.0) == ["```", "\n<plain>x</plain>\n", "```"])
+        // 閉じていない plain は、その後ろのコードブロックを妨げない。
+        #expect(pieces("<plain>\n```\nb\n```").count == 3)
+    }
+
     @Test("書式は入れ子にできる")
     func nested() {
         #expect(styles("**<i>x</i>**", of: "x") == [.bold, .italic])
