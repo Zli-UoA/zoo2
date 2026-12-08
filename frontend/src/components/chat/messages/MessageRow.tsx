@@ -402,6 +402,8 @@ export function MessageRow({
   const { locale: uiLocale } = useLocale();
   const suggestTranslation =
     canTranslate &&
+    // 自分の投稿には自動で出さない（メニューの「翻訳」は残す）。
+    !isOwn &&
     // 翻訳 API の上限を超える本文は、押しても訳せないので勧めない（メニューの「翻訳」は残す）。
     !isTranslationTextTooLong(message.content) &&
     shouldSuggestTranslation(detectMessageScript(message.id, message.content), uiLocale);

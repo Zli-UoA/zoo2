@@ -200,6 +200,13 @@ describe("message translation in MessageRow", () => {
       expect(suggestion()).toBeNull();
     });
 
+    it("does not offer it for the user's own posts but keeps the menu item", async () => {
+      labs.messageTranslation = true;
+      renderRow({ item: buildItem({ content: english }), isOwn: true });
+      expect(suggestion()).toBeNull();
+      expect(await menuItems()).toContain("翻訳");
+    });
+
     it("does not offer it for posts over the translation limit", () => {
       labs.messageTranslation = true;
       renderRow({ item: buildItem({ content: "word ".repeat(801) }) });

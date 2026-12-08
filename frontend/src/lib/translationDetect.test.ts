@@ -24,6 +24,24 @@ describe("detectScript", () => {
     expect(detectScript(text)).toBe(expected);
   });
 
+  it("does not decide kanji-only text without Chinese-only characters", () => {
+    // 日本語の地名・見出しは、漢字だけでは中国語と見分けられない。
+    expect(detectScript("東京都千代田区永田町")).toBeNull();
+    expect(detectScript("本日休業、明日営業再開予定")).toBeNull();
+    // 中国語にしかない字があれば中国語。
+    expect(detectScript("我们明天开会讨论这个问题")).toBe("zh");
+    expect(detectScript("你今天晚上有空嗎？我們一起吃飯吧")).toBe("zh");
+  });
+
+  it("does not take a few kana as Japanese", () => {
+    // ラテン文字が主なら、かなが混ざっていてもラテン文字。
+    expect(detectScript("the の particle is hard")).toBe("latin");
+    // 中国語の字がある文に「の」が 1 字だけ混ざっても、中国語のまま。
+    expect(detectScript("我们明天の会议从十点开始")).toBe("zh");
+    // かなが 2 字以上あれば日本語。
+    expect(detectScript("这个のデザインです")).toBe("ja");
+  });
+
   it("does not decide short posts", () => {
     expect(detectScript("了解です")).toBeNull();
     expect(detectScript("ok thx")).toBeNull();
@@ -58,6 +76,15 @@ describe("detectScript", () => {
     expect(
       detectScript("[記事](https://example.com/very/long/english/path) を読んでおいてください"),
     ).toBe("ja");
+  });
+
+  it("ignores MFM decoration tags and user icons", () => {
+    expect(detectScript("<center>明日休業</center>")).toBeNull();
+    expect(detectScript("<small><b>明日</b>休業</small>")).toBeNull();
+    expect(detectScript(":@alicewonder:")).toBeNull();
+    expect(detectScript(":@alicewonder@social.example: :@bob:")).toBeNull();
+    // タグの中身は判定に使う。
+    expect(detectScript("<center>The release is done today</center>")).toBe("latin");
   });
 
   it("ignores remote emoji and MFM function names", () => {
