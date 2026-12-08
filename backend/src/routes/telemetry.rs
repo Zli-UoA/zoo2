@@ -98,6 +98,82 @@ pub enum FrontendTelemetryEvent {
         #[serde(default)]
         span_id: Option<String>,
     },
+    /// 通話に入ってから、最初の相手とつながるまで（または諦めるまで）の時間。入室 1 回につき 1 件。
+    CallConnect {
+        platform: CallPlatform,
+        mode: CallMode,
+        outcome: CallConnectOutcome,
+        /// 入室の操作から、マイクが取れるまで。
+        #[serde(default)]
+        media_ms: Option<f64>,
+        /// 入室の操作から、`room_state` が届くまで。
+        #[serde(default)]
+        room_state_ms: Option<f64>,
+        /// `room_state` から、最初の相手と `connected` になるまで。
+        #[serde(default)]
+        connected_ms: Option<f64>,
+        /// `room_state` の時点でいた、自分以外の人数。
+        #[serde(default)]
+        peers: Option<u32>,
+        /// 最初につながった経路の candidate の種類。主に自分側の種類で、相手側が relay なら `relay`（Web の `summarizeStats` と同じ）。
+        #[serde(default)]
+        candidate_type: Option<IceCandidateType>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CallPlatform {
+    Web,
+    Android,
+    Ios,
+}
+
+impl CallPlatform {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Android => "android",
+            Self::Ios => "ios",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CallMode {
+    Mesh,
+    Sfu,
+}
+
+impl CallMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mesh => "mesh",
+            Self::Sfu => "sfu",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CallConnectOutcome {
+    /// 最初の相手とつながった。
+    Connected,
+    /// つながる前に失敗した（ICE の失敗など）。
+    Failed,
+    /// つながる前に、自分で抜けた。
+    Abandoned,
+}
+
+impl CallConnectOutcome {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Connected => "connected",
+            Self::Failed => "failed",
+            Self::Abandoned => "abandoned",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -521,7 +597,59 @@ fn record_single_event(event: &FrontendTelemetryEvent) {
                 "Frontend WebRTC event"
             );
         }
+        FrontendTelemetryEvent::CallConnect {
+            platform,
+            mode,
+            outcome,
+            media_ms,
+            room_state_ms,
+            connected_ms,
+            peers,
+            candidate_type,
+        } => {
+            let (media_ms, room_state_ms, connected_ms) = (
+                bound_call_ms(*media_ms),
+                bound_call_ms(*room_state_ms),
+                bound_call_ms(*connected_ms),
+            );
+            let total_ms = call_connect_total_ms(room_state_ms, connected_ms);
+            let candidate = candidate_type.map_or("unknown", IceCandidateType::as_str);
+            crate::metrics::record_frontend_call_connect(
+                platform.as_str(),
+                mode.as_str(),
+                outcome.as_str(),
+                candidate,
+                total_ms.map(|ms| ms / 1000.0),
+            );
+            // 値がないものは -1 にして、0 ms と見分ける。
+            tracing::info!(
+                target: "zoo_frontend",
+                event = "frontend_call_connect",
+                platform = platform.as_str(),
+                mode = mode.as_str(),
+                outcome = outcome.as_str(),
+                media_ms = media_ms.unwrap_or(-1.0),
+                room_state_ms = room_state_ms.unwrap_or(-1.0),
+                connected_ms = connected_ms.unwrap_or(-1.0),
+                total_ms = total_ms.unwrap_or(-1.0),
+                peers = peers.map_or(-1, |p| i64::from(p.min(64))),
+                candidate_type = candidate,
+                "Frontend call connect timing"
+            );
+        }
     }
+}
+
+/// 通話の接続時間の上限（10 分）。超える値や負の値は、時計のずれか壊れた入力として捨てる。
+const MAX_CALL_CONNECT_MS: f64 = 600_000.0;
+
+fn bound_call_ms(v: Option<f64>) -> Option<f64> {
+    v.filter(|v| v.is_finite() && *v >= 0.0 && *v <= MAX_CALL_CONNECT_MS)
+}
+
+/// 入室からつながるまでの合計。各区間が上限内でも、合計が上限を超えるものは捨てる。
+fn call_connect_total_ms(room_state_ms: Option<f64>, connected_ms: Option<f64>) -> Option<f64> {
+    bound_call_ms(room_state_ms.zip(connected_ms).map(|(a, b)| a + b))
 }
 
 /// URL パスから低カーディナリティの画面グループ名を返す。ID やクエリは一切保持しない。
@@ -735,6 +863,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn call_connect_total_is_bounded_like_each_part() {
+        assert_eq!(
+            call_connect_total_ms(Some(340.0), Some(1820.0)),
+            Some(2160.0)
+        );
+        assert_eq!(
+            call_connect_total_ms(Some(360_000.0), Some(300_000.0)),
+            None
+        );
+        assert_eq!(call_connect_total_ms(Some(340.0), None), None);
+        assert_eq!(bound_call_ms(Some(-1.0)), None);
+        assert_eq!(bound_call_ms(Some(f64::NAN)), None);
+        assert_eq!(bound_call_ms(Some(600_001.0)), None);
+    }
+
     #[tokio::test]
     async fn ingest_telemetry_accepts_valid_payload_and_rejects_oversized_body() {
         let app = Router::new().route(
@@ -767,6 +911,17 @@ mod tests {
                     "state": "error",
                     "http_status": 503,
                     "route": "/channels"
+                },
+                {
+                    "kind": "call_connect",
+                    "platform": "android",
+                    "mode": "mesh",
+                    "outcome": "connected",
+                    "media_ms": 120.0,
+                    "room_state_ms": 340.5,
+                    "connected_ms": 1820.0,
+                    "peers": 2,
+                    "candidate_type": "relay"
                 }
             ]
         });

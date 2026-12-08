@@ -84,6 +84,8 @@ export function IncomingCallDialog() {
 
   const accept = useCallback(
     async (inviteId: string) => {
+      // 接続時間の計測は、応答の操作から始める（招待の受理を待つ時間も含める）。
+      const startedAt = performance.now();
       setBusy(inviteId, true);
       setFailedInviteId(null);
       try {
@@ -95,7 +97,7 @@ export function IncomingCallDialog() {
           return;
         }
         // `joinCall` は、通話が終わるまで戻らない。待たずに、次の着信を操作できるようにする。
-        void joinCall(channelId).catch(() => {});
+        void joinCall(channelId, { startedAt }).catch(() => {});
       } catch {
         setFailedInviteId(inviteId);
       } finally {

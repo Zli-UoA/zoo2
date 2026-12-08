@@ -11,6 +11,8 @@ protocol CallMedia: AnyObject {
     func mute(_ muted: Bool)
     func speaker(_ enabled: Bool) throws
     func diagnostics() async -> [CallPeerDiagnostics]
+    /// 相手との使用中の経路の種類（host / srflx / prflx / relay）。取れなければ nil。
+    func candidateType(peerID: String) async -> String?
     /// 自分のマイクのトラック状態（live / ended / disabled）。デバイス名は返さない。
     var microphoneState: String? { get }
     func close()
@@ -18,6 +20,7 @@ protocol CallMedia: AnyObject {
 
 extension CallMedia {
     var microphoneState: String? { nil }
+    func candidateType(peerID: String) async -> String? { nil }
 }
 
 @MainActor
@@ -429,6 +432,18 @@ final class NativeCallMedia: NSObject, CallMedia {
         }
         statsSamples = statsSamples.filter { peers[$0.key] != nil }
         return results.filter { peers[$0.id] === observedPeers[$0.id] }
+    }
+
+    func candidateType(peerID: String) async -> String? {
+        guard let peer = peers[peerID] else { return nil }
+        let now = ProcessInfo.processInfo.systemUptime
+        return await withCheckedContinuation { continuation in
+            peer.connection.statistics { report in
+                // 候補のアドレスなどは捨て、経路の種類だけを返す。
+                let entries = report.statistics.mapValues { CallStatsEntry(type: $0.type, values: $0.values) }
+                continuation.resume(returning: CallStatsSummary.summarize(entries, at: now, previous: nil).candidateType)
+            }
+        }
     }
 
     var microphoneState: String? {

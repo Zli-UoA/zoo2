@@ -12,6 +12,9 @@ final class CallStore {
     private let retryDelay: Duration
     private let recoveryWaitLimit: Duration
     private let sessionJournal: (any CallSessionJournal)?
+    private let reportConnect: @MainActor (CallConnectReport) -> Void
+    /// 入室から最初の相手とつながるまでの計測（1 入室につき 1 回だけ送る）。
+    @ObservationIgnored private var connectTimer = CallConnectTimer()
     @ObservationIgnored private var recovery: Task<Void, Error>?
     private(set) var recoveryWaiters = 0
     private(set) var channel: Channel?
@@ -74,8 +77,10 @@ final class CallStore {
          permission: @escaping @MainActor () async -> Bool = { await AVAudioApplication.requestRecordPermission() },
          retryDelay: Duration = .seconds(1), sessionJournal: (any CallSessionJournal)? = nil,
          recoveryWaitLimit: Duration = .seconds(2),
-         makeLiveActivity: @escaping @MainActor () -> any CallLiveActivity = { NativeCallLiveActivity() }) {
+         makeLiveActivity: @escaping @MainActor () -> any CallLiveActivity = { NativeCallLiveActivity() },
+         reportConnect: @escaping @MainActor (CallConnectReport) -> Void = { _ in }) {
         self.client = client; self.userID = userID; self.makeMedia = makeMedia; self.permission = permission
+        self.reportConnect = reportConnect
         self.retryDelay = retryDelay
         self.recoveryWaitLimit = recoveryWaitLimit
         self.sessionJournal = sessionJournal
@@ -192,6 +197,7 @@ final class CallStore {
         self.channel = channel; sessionID = session
         muted = initialMuted; speakerEnabled = initialSpeaker
         error = nil; retryChannel = nil; showingCall = true
+        connectTimer.start()
         let prepareSystemCall = systemAudio ? nil : self.prepareSystemCall
         let usesSystemAudio = systemAudio || prepareSystemCall != nil
         connection = Task { [weak self] in
@@ -200,6 +206,8 @@ final class CallStore {
                 guard await permission() else { throw ZooError.rejected(403, "設定でマイクへのアクセスを許可してください。") }
                 try Task.checkCancellation()
                 guard sessionID == session else { return }
+                // iOS の音声トラックは room_state の後に作るため、マイクの許可が取れた時点を media とする。
+                connectTimer.media()
                 try await prepareInterruptedCalls(in: channel.id)
                 guard sessionID == session else { return }
                 if requiresLiveActivity {
@@ -229,6 +237,7 @@ final class CallStore {
                     guard let self, sessionID == session, !Task.isCancelled else { throw CancellationError() }
                     if case .room(let room) = event {
                         guard !ready, room.participants.count <= 6 else { throw ZooError.invalidResponse }
+                        connectTimer.roomState(peers: room.participants.filter { $0.id != session }.count, mode: room.mode)
                         startHeartbeat(channelID: channel.id, session: session)
                         let engine = makeMedia()
                         (engine as? NativeCallMedia)?.systemAudio = usesSystemAudio
@@ -238,6 +247,7 @@ final class CallStore {
                             guard let self, sessionID == session else { return }
                             peerStates[id] = state
                             if state == .connected { onPeerConnected?() }
+                            reportConnection(id: id, state: state)
                         }
                         prepareSignals(channelID: channel.id, session: session)
                         try engine.start(sessionID: session, room: room) { [weak self] target, signal in
@@ -254,7 +264,8 @@ final class CallStore {
                             if case .left(let id) = event { return id }; return nil
                         })
                         let initial = CallRoom(participants: room.participants.filter { !departed.contains($0.id) },
-                                               max_participants: room.max_participants, ice_servers: room.ice_servers)
+                                               max_participants: room.max_participants, ice_servers: room.ice_servers,
+                                               mode: room.mode)
                         for id in departed {
                             try await engine.handle(.left(id))
                             guard sessionID == session, !Task.isCancelled else { throw CancellationError() }
@@ -323,6 +334,18 @@ final class CallStore {
         default: break
         }
         try await media?.handle(event)
+    }
+
+    private func reportConnection(id: String, state: CallPeerState) {
+        // 1 人の相手の失敗では計測を終えない（ほかの相手がつながる可能性がある）。failed は通話全体の fail() でだけ送る。
+        guard state == .connected, let report = connectTimer.connected() else { return }
+        let send = reportConnect, media = self.media
+        // 時刻はここで決め、経路の種類は統計を待ってから送る。通話の処理は待たせない。
+        Task { [weak media] in
+            var report = report
+            report.candidateType = CallConnectReport.normalizedCandidateType(await media?.candidateType(peerID: id))
+            send(report)
+        }
     }
 
     private func prepareSignals(channelID: String, session: String) {
@@ -431,6 +454,7 @@ final class CallStore {
     }
 
     func finish() {
+        if let report = connectTimer.abandon() { reportConnect(report) }
         let oldChannel = channel?.id
         let oldSession = sessionID
         sessionID = nil
@@ -529,6 +553,7 @@ final class CallStore {
 
     private func fail(_ error: Error, session: String) {
         guard sessionID == session else { return }
+        if let report = connectTimer.failed() { reportConnect(report) }
         let previousChannel = channel
         let previousMuted = muted
         let previousSpeaker = speakerEnabled

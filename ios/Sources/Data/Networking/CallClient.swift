@@ -89,3 +89,18 @@ extension NativeChatClient {
         catch ZooError.rejected(let status, _) where status == 404 || status == 409 { }
     }
 }
+
+/// 通話の接続時間を `POST /api/telemetry` へ送る。
+/// 認証不要のエンドポイントなので Authorization は付けない（送信元のユーザーを特定する値を送らない）。
+/// 通話の処理は待たせず、送信の失敗は無視する。
+enum CallConnectTelemetry {
+    static func send(_ report: CallConnectReport, settings: ConnectionSettings, transport: HTTPTransport) {
+        guard let base = try? ConnectionSettings.secureURL(settings.server),
+              let body = try? report.telemetryBody() else { return }
+        var request = URLRequest(url: base.appendingPathComponent("api/telemetry"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        Task.detached { _ = try? await transport.send(request, timeout: .seconds(10)) }
+    }
+}

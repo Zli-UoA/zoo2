@@ -33,6 +33,8 @@ struct CallRoom: Decodable, Sendable {
     let participants: [CallParticipant]
     let max_participants: Int
     let ice_servers: [CallICEServer]
+    /// `mesh` または `sfu`。古いサーバーは送らない（mesh とみなす）。
+    var mode: String? = nil
 }
 
 struct CallSignal: Codable, Equatable, Sendable {
