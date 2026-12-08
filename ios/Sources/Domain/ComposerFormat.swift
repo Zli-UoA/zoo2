@@ -6,9 +6,18 @@ enum ComposerFormat: CaseIterable, Sendable {
     case bold, italic, strike, link, quote, inlineCode, codeBlock
 
     struct Result: Equatable {
-        let value: String
-        let selectionStart: Int
-        let selectionEnd: Int
+        var value: String
+        var selectionStart: Int
+        var selectionEnd: Int
+        /// 選択なしのリンクで `https://` の雛形だけを入れたか。続けて押したときの取り消しに使う。
+        var insertedPlaceholder = false
+        /// 雛形の後ろに区切りの空白を足したか。
+        var addedSeparator = false
+    }
+
+    /// 直前の操作で入れた雛形の状態。これを渡したときだけ、雛形を選んだまま押すと雛形を取り除く。
+    struct Placeholder: Equatable, Sendable {
+        let separator: Bool
     }
 
     private typealias Pair = (open: String, close: String)
@@ -24,14 +33,15 @@ enum ComposerFormat: CaseIterable, Sendable {
     }
 
     /// 選択範囲に書式を適用する。すべての書式は、すでに付いていれば外す。
-    static func apply(_ format: ComposerFormat, to value: String, selectionStart: Int, selectionEnd: Int) -> Result {
+    static func apply(_ format: ComposerFormat, to value: String, selectionStart: Int, selectionEnd: Int,
+                      placeholder: Placeholder? = nil) -> Result {
         let text = Text(value)
         let start = max(0, min(selectionStart, selectionEnd, text.length))
         let end = min(text.length, max(selectionStart, selectionEnd))
         switch format {
         case .quote: return quote(text, start, end)
         case .codeBlock: return codeBlock(text, start, end)
-        case .link: return link(text, start, end)
+        case .link: return link(text, start, end, placeholder)
         case .inlineCode: return inlineCode(text, start, end)
         default: return wrap(text, start, end, format.wrapper!)
         }
@@ -214,7 +224,7 @@ enum ComposerFormat: CaseIterable, Sendable {
         return nil
     }
 
-    private static func link(_ text: Text, _ start: Int, _ end: Int) -> Result {
+    private static func link(_ text: Text, _ start: Int, _ end: Int, _ placeholder: Placeholder?) -> Result {
         let selected = text.slice(start, end)
         // 選択したリンク全体、またはラベルだけを選んだ場合はリンクを外す。
         let full = NSRange(location: 0, length: count(selected))
@@ -235,16 +245,17 @@ enum ComposerFormat: CaseIterable, Sendable {
                 }
             }
         }
-        // 空選択から入れた雛形を選んだまま、もう一度押したときは雛形を取り除く。
-        if selected == "https://" {
-            return Result(value: text.replacing(start, end, with: ""), selectionStart: start, selectionEnd: start)
-        }
         let rest = text.slice(from: end)
         if start > 0, text.char(at: start - 1) == UniChar(UInt8(ascii: "[")),
            let tail = linkTail.firstMatch(in: rest, range: NSRange(location: 0, length: count(rest))),
            let length = destinationLength((rest as NSString).substring(from: tail.range.length)) {
             return Result(value: text.replacing(start - 1, end + tail.range.length + length, with: selected),
                           selectionStart: start - 1, selectionEnd: start - 1 + count(selected))
+        }
+        // 直前に入れた雛形を選んだまま、もう一度押したときは雛形（と足した区切りの空白）を取り除く。
+        if let placeholder, selected == "https://" {
+            let removeEnd = placeholder.separator && end < text.length && text.char(at: end) == 32 ? end + 1 : end
+            return Result(value: text.replacing(start, removeEnd, with: ""), selectionStart: start, selectionEnd: start)
         }
         let url = "https://"
         // 選択がなければ、空の表示名のリンク（本文で何も表示されない）を作らず、URLの雛形だけを入れて選択する。
@@ -253,7 +264,8 @@ enum ComposerFormat: CaseIterable, Sendable {
             // 後ろに文字が続くと、それもURLとして読まれるので、選択範囲の外に区切りの空白を入れる。
             let next = end < text.length ? text.char(at: end) : 32
             let separator = next == 32 || next == newline || next == 9 ? "" : " "
-            return Result(value: text.replacing(start, end, with: url + separator), selectionStart: start, selectionEnd: start + count(url))
+            return Result(value: text.replacing(start, end, with: url + separator), selectionStart: start, selectionEnd: start + count(url),
+                          insertedPlaceholder: true, addedSeparator: !separator.isEmpty)
         }
         let urlStart = start + count(selected) + 3
         return Result(value: text.replacing(start, end, with: "[\(selected)](\(url))"),

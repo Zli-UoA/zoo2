@@ -223,11 +223,24 @@ struct ComposerFormatTests {
         #expect(run("ab", 2, 2, .link).value == "abhttps://")
     }
 
-    @Test("選択なしで入れた雛形は、続けて押すと取り除く")
+    @Test("直前に入れた雛形は、続けて押すと元の本文に戻る")
     func linkPlaceholderTogglesOff() {
-        let made = run("", 0, 0, .link)
-        #expect(made.value == "https://")
-        #expect(run(made.value, made.start, made.end, .link).value == "")
+        for text in ["", "ab", "a b", "ab "] {
+            let caret = text.isEmpty ? 0 : 1
+            let made = ComposerFormat.apply(.link, to: text, selectionStart: caret, selectionEnd: caret)
+            #expect(made.insertedPlaceholder)
+            let back = ComposerFormat.apply(.link, to: made.value, selectionStart: made.selectionStart, selectionEnd: made.selectionEnd,
+                                            placeholder: .init(separator: made.addedSeparator))
+            #expect(back.value == text)
+            #expect(back.selectionStart == caret)
+        }
+    }
+
+    @Test("既存の https:// を選んだだけでは消さず、リンクの表示名なら戻す")
+    func linkKeepsSelectedUrlText() {
+        // 直前の操作でない（雛形の状態がない）ときは消さずにリンクにする。
+        #expect(run("https://", 0, 8, .link).value == "[https://](https://)")
+        #expect(run("[https://](https://example.test)", 1, 9, .link).value == "https://")
     }
 
     @Test("リンクを作った直後に同じ操作でラベルへ戻す")

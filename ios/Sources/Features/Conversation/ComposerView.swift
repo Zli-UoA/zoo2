@@ -16,6 +16,7 @@ struct ComposerView: View {
     @State private var mfmSelectedIndex = 0
     @State private var dismissedMfmText: String?
     @State private var submission: UUID?
+    @State private var linkPlaceholder: (text: String, separator: Bool)?
     @State private var showingEmoji = false
     @State private var emojiInsertionRange: Range<String.Index>?
     @State private var emojiInsertionText = ""
@@ -215,8 +216,11 @@ struct ComposerView: View {
         guard !formatDisabled else { return }
         let text = draft.wrappedValue
         let range = selectedRange ?? text.endIndex..<text.endIndex
+        // 直前に入れたリンクの雛形が、そのまま残っているときだけ取り消せるようにする。
+        let placeholder = linkPlaceholder.flatMap { $0.text == text ? ComposerFormat.Placeholder(separator: $0.separator) : nil }
         let result = ComposerFormat.apply(format, to: text, selectionStart: text[..<range.lowerBound].utf16.count,
-                                          selectionEnd: text[..<range.upperBound].utf16.count)
+                                          selectionEnd: text[..<range.upperBound].utf16.count, placeholder: placeholder)
+        linkPlaceholder = result.insertedPlaceholder ? (result.value, result.addedSeparator) : nil
         draft.wrappedValue = result.value
         let start = String.Index(utf16Offset: result.selectionStart, in: result.value)
         let end = String.Index(utf16Offset: result.selectionEnd, in: result.value)
