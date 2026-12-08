@@ -64,6 +64,13 @@ private fun wrapComposerText(text: String, start: Int, end: Int, format: Compose
     unwrapComposerText(text, start, end, format.pairs())?.let { return it }
     val selected = text.substring(start, end)
     // 隣のアスタリスク（`*abc*` の斜体など）と並ぶと `***` になり、MFM では別の効果になるので、太字は `<b>` で囲む。
+    if (format == ComposerFormat.Bold && start > 0 && end < text.length && text[start - 1] == '*' && text[end] == '*' &&
+        text.getOrNull(start - 2) != '*' && text.getOrNull(end + 1) != '*' && selected.isNotEmpty() && selected.none { it == '*' || it == '\n' }
+    ) {
+        // `*abc*` の斜体は `<i>` に直して、太字の `<b>` と両方が入力欄にも投稿にも効くようにする。
+        val wrapped = "<i><b>$selected</b></i>"
+        return ComposerEdit(text.replaceSpan(start - 1, end + 1, wrapped), TextRange(start + 5, start + 5 + selected.length))
+    }
     val touchesAsterisk = format == ComposerFormat.Bold &&
         (text.getOrNull(start - 1) == '*' || text.getOrNull(end) == '*' || selected.startsWith("*") || selected.endsWith("*"))
     val (open, close) = if (touchesAsterisk) "<b>" to "</b>" else format.applyPair('\n' in selected)
@@ -123,18 +130,21 @@ private const val FenceClose = "\n```"
 /** フェンスは単独の行に置く必要があるので、選択行の全体を囲む。改行を足さないので、同じ操作で元に戻る。 */
 private fun codeBlockComposerText(text: String, start: Int, end: Int): ComposerEdit {
     val selected = text.substring(start, end)
+    fun hasFence(value: String) = value.split("\n").any { it.startsWith("```") }
     if (selected.length >= FenceOpen.length + FenceClose.length && selected.startsWith(FenceOpen) && selected.endsWith(FenceClose)) {
         val inner = selected.substring(FenceOpen.length, selected.length - FenceClose.length)
+        // 複数のブロックを含む選択は、両端のフェンスを外すと内側のフェンスが残って壊れるので、触らない。
+        if (hasFence(inner)) return ComposerEdit(text, TextRange(start, end))
         return ComposerEdit(text.replaceSpan(start, end, inner), TextRange(start, start + inner.length))
     }
     val (lineStart, lineEnd) = lineRange(text, start, end)
     val inner = text.substring(lineStart, lineEnd)
-    if (lineStart >= FenceOpen.length && text.startsWith(FenceOpen, lineStart - FenceOpen.length) && text.startsWith(FenceClose, lineEnd)) {
+    if (!hasFence(inner) && lineStart >= FenceOpen.length && text.startsWith(FenceOpen, lineStart - FenceOpen.length) && text.startsWith(FenceClose, lineEnd)) {
         val from = lineStart - FenceOpen.length
         return ComposerEdit(text.replaceSpan(from, lineEnd + FenceClose.length, inner), TextRange(from, from + inner.length))
     }
     // 既存のフェンスを含む行をさらに囲むと、元のフェンスが新しいブロックを閉じて表示が崩れる。下書きはそのまま残す。
-    if (inner.split("\n").any { it.startsWith("```") }) return ComposerEdit(text, TextRange(start, end))
+    if (hasFence(inner)) return ComposerEdit(text, TextRange(start, end))
     return ComposerEdit(
         text.replaceSpan(lineStart, lineEnd, FenceOpen + inner + FenceClose),
         TextRange(lineStart + FenceOpen.length, lineStart + FenceOpen.length + inner.length),

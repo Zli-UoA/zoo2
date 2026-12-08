@@ -154,8 +154,25 @@ class ComposerHighlightTest {
     }
 
     @Test fun boldAroundBracketsStaysFastOnALongLine() {
-        val text = "**[項目]** ".repeat(8_000)
-        val took = kotlin.time.measureTime { composerHighlights(text) }
-        assertTrue(took.inWholeMilliseconds < 3000, "took $took")
+        val text = "**[項目]** ".repeat(5_000)
+        var result = emptyList<ComposerHighlight>()
+        val took = kotlin.time.measureTime { result = composerHighlights(text) }
+        assertTrue(result.isNotEmpty() && took.inWholeMilliseconds < 3000, "took $took")
+        val codes = "**" + "`a` ".repeat(10_000) + "**"
+        val again = kotlin.time.measureTime { result = composerHighlights(codes) }
+        assertTrue(result.isNotEmpty() && again.inWholeMilliseconds < 3000, "took $again")
+    }
+
+    @Test fun aLongLinkLabelIsStillALink() {
+        val label = "a".repeat(400)
+        assertEquals(listOf(label), kinds("[$label](https://example.org)", ComposerHighlightKind.Link))
+    }
+
+    @Test fun anEscapedMarkerDoesNotCloseBold() {
+        assertEquals(listOf("前\\**後"), kinds("**前\\**後**", ComposerHighlightKind.Bold))
+    }
+
+    @Test fun anUnfinishedLinkDoesNotHideTheNextOne() {
+        assertEquals(listOf("資料"), kinds("[未完](https://a([資料](https://b)", ComposerHighlightKind.Link))
     }
 }

@@ -34,7 +34,23 @@ private val rules = listOf(
 )
 private val plain = Regex("<plain>[\\s\\S]*?</plain>")
 private const val none = Int.MAX_VALUE
-private const val labelLimit = 300
+
+/** [needle] の次の位置を、問い合わせが進む間は再検索せずに返す（長文でも線形に保つ）。 */
+private class NextFinder(private val text: String, private val needle: String) {
+    private var from = -1
+    private var result = -1
+    fun next(query: Int): Int {
+        if (from in 0..query && result >= query) return result
+        result = indexOrNone(text, needle, query)
+        from = query
+        return result
+    }
+}
+
+private class Finders(text: String) {
+    val linkClose = NextFinder(text, "](")
+    val newline = NextFinder(text, "\n")
+}
 
 private class Range(val start: Int, val end: Int, val open: Int, val close: Int, val block: Boolean)
 
@@ -49,6 +65,7 @@ fun composerHighlights(text: String): List<ComposerHighlight> {
     val out = mutableListOf<ComposerHighlight>()
     fun add(start: Int, end: Int, kind: ComposerHighlightKind) { if (end > start) out += ComposerHighlight(start, end, kind) }
     val inBlock = BooleanArray(text.length)
+    val finders = Finders(text)
     // コードブロックと閉じた <plain> は、先に始まる方が後の方を飲み込む（MFM の解析順）。
     val ranges = (codeBlocks(text) + plainRanges(text)).sortedBy { it.start }
     var taken = 0
@@ -66,7 +83,7 @@ fun composerHighlights(text: String): List<ComposerHighlight> {
         if (inBlock[i]) { i++; continue }
         var end = i
         while (end < text.length && !inBlock[end]) end++
-        scan(text, i, end, out)
+        scan(text, i, end, out, finders)
         i = end
     }
     // 引用: 行頭の `> `。
@@ -83,7 +100,7 @@ fun composerHighlights(text: String): List<ComposerHighlight> {
 
 private fun indexOrNone(text: String, needle: String, from: Int) = text.indexOf(needle, from).let { if (it < 0) none else it }
 
-private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHighlight>) {
+private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHighlight>, finders: Finders) {
     fun add(start: Int, end: Int, kind: ComposerHighlightKind) { if (end > start) out += ComposerHighlight(start, end, kind) }
     val gone = HashSet<String>()
     var noUrlBefore = -1
@@ -119,22 +136,16 @@ private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHigh
                 add(end - rule.close, end, ComposerHighlightKind.Marker)
                 add(i + rule.open, end - rule.close, rule.kind)
                 // コードの中は装飾しない。
-                if (rule.kind != ComposerHighlightKind.Code) scan(text, i + rule.open, end - rule.close, out)
+                if (rule.kind != ComposerHighlightKind.Code) scan(text, i + rule.open, end - rule.close, out, finders)
                 i = end
                 matched = true
                 break
             }
         } else if (ch == '[') {
-            // ラベルは同じ行の中で最初の `](` までで、`[` を含められる（表示側と同じ）。探す長さに上限を置き、`[` が大量にあっても線形に保つ。
-            var close = -1
-            var k = i + 1
-            while (k < to && k <= i + labelLimit) {
-                val c = text[k]
-                if (c == '\n') break
-                if (c == ']' && text.getOrNull(k + 1) == '(') { close = k; break }
-                k++
-            }
-            if (close >= 0 && text.getOrNull(close + 1) == '(') {
+            // ラベルは同じ行の中で最初の `](` までで、`[` を含められる（表示側と同じ）。長さの上限はない。
+            val found = finders.linkClose.next(i + 1)
+            val close = if (found < to && found < finders.newline.next(i + 1)) found else -1
+            if (close >= 0) {
                 val urlStart = close + 2
                 val scheme = if (text.startsWith("https://", urlStart)) 8 else if (text.startsWith("http://", urlStart)) 7 else 0
                 if (scheme != 0 && urlStart + scheme >= noUrlBefore) {
@@ -144,7 +155,7 @@ private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHigh
                             val end = destination + 1
                             add(i, i + 1, ComposerHighlightKind.Marker)
                             add(i + 1, close, ComposerHighlightKind.Link)
-                            scan(text, i + 1, close, out)
+                            scan(text, i + 1, close, out, finders)
                             add(close, end, ComposerHighlightKind.Marker)
                             i = end
                             matched = true
@@ -152,8 +163,10 @@ private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHigh
                     } else {
                         // 空白か文字列の終わりまで対応する `)` がない。そこまでの url は同じく成立しない。
                         var e = urlStart + scheme
-                        while (e < text.length && !text[e].isWhitespace()) e++
-                        noUrlBefore = e
+                        var sawClose = false
+                        while (e < text.length && !text[e].isWhitespace()) { if (text[e] == ')') sawClose = true; e++ }
+                        // `)` がなければ、この範囲から始まる別のリンクも成立しない。`)` があれば、後続の候補は個別に調べる。
+                        if (!sawClose) noUrlBefore = e
                     }
                 }
             }
@@ -224,10 +237,15 @@ private fun pairedEnd(text: String, at: Int, rule: Rule): Int {
     var k = bodyStart
     while (k < text.length) {
         if (k > bodyStart && text.startsWith(rule.closer!!, k)) return k + rule.closer.length
+        if (text[k] == '\\' && k + 1 < text.length && text[k + 1] in inlineEscapes) {
+            k += 2
+            continue
+        }
         if (text[k] == '`') {
-            val j = text.indexOf('`', k + 1)
-            val newline = text.indexOf('\n', k + 1)
-            if (j > k + 1 && (newline < 0 || newline > j)) {
+            // 閉じのバッククォートか改行の、先に現れた方で探索を止める。
+            var j = k + 1
+            while (j < text.length && text[j] != '`' && text[j] != '\n') j++
+            if (j > k + 1 && j < text.length && text[j] == '`') {
                 k = j + 1
                 continue
             }

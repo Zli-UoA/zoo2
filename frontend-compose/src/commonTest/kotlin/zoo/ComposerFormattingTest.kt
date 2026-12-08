@@ -154,8 +154,8 @@ class ComposerFormattingTest {
 
     @Test fun boldOnAnItalicAsteriskUsesTheBTagAndComesOffAgain() {
         val edit = run("*abc*", 1, 4, ComposerFormat.Bold)
-        assertEquals("*<b>abc</b>*", edit.text)
-        assertEquals("*abc*", run(edit.text, edit.selection.min, edit.selection.max, ComposerFormat.Bold).text)
+        assertEquals("<i><b>abc</b></i>", edit.text)
+        assertEquals("<i>abc</i>", run(edit.text, edit.selection.min, edit.selection.max, ComposerFormat.Bold).text)
     }
 
     @Test fun pressingInlineCodeTwiceWithoutASelectionRemovesTheEmptyPair() {
@@ -164,5 +164,17 @@ class ComposerFormattingTest {
         val second = run(first.text, first.selection.min, first.selection.max, ComposerFormat.InlineCode)
         assertEquals("ab", second.text)
         assertEquals(TextRange(1), second.selection)
+    }
+
+    @Test fun codeBlockLeavesTwoBlocksSelectedTogetherAlone() {
+        val text = "```\na\n```\n```\nb\n```"
+        val edit = run(text, 0, text.length, ComposerFormat.CodeBlock)
+        assertEquals(text, edit.text)
+    }
+
+    @Test fun boldInsideAnItalicAsteriskKeepsBothFormats() {
+        val edit = run("*abc*", 1, 4, ComposerFormat.Bold)
+        assertEquals("<i><b>abc</b></i>", edit.text)
+        assertEquals("abc", edit.selected())
     }
 }
