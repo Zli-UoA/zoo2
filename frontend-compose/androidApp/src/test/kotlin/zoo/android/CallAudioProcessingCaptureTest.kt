@@ -50,6 +50,7 @@ class CallAudioProcessingCaptureTest {
             SettingsEntry.Choice("call-denoise:off", "オフ", false),
             SettingsEntry.Choice("call-denoise:rnnoise", "軽量（RNNoise）", true,
                 "キーボードの音や空調などの雑音を消します。周りの人の話し声は消えません。"),
+            SettingsEntry.Choice("call-denoise:deepfilter", "高品質（DeepFilterNet3）", false, DEEPFILTER_DESCRIPTION),
         )),
         SettingsGroup("", listOf(
             SettingsEntry.Toggle("call-noise-suppression", "ノイズ抑制（標準）", false),
@@ -69,8 +70,25 @@ class CallAudioProcessingCaptureTest {
         groups[1],
     )
 
-    private fun capture(dark: Boolean, inCall: Boolean, failed: Boolean = false) {
-        val groups = if (failed) failedGroups else groups
+    /** 高品質を選び、ダウンロードしている間。終わるまでは軽量で除去することを知らせる。 */
+    private val deepFilterGroups = listOf(
+        SettingsGroup("AI ノイズ除去", listOf(
+            SettingsEntry.Choice("call-denoise:off", "オフ", false),
+            SettingsEntry.Choice("call-denoise:rnnoise", "軽量（RNNoise）", false,
+                "キーボードの音や空調などの雑音を消します。周りの人の話し声は消えません。"),
+            SettingsEntry.Choice("call-denoise:deepfilter", "高品質（DeepFilterNet3）", true, DEEPFILTER_DESCRIPTION),
+            SettingsEntry.Information("call-deepfilter-downloading",
+                "高品質のノイズ除去をダウンロードしています（42%）。終わるまでは軽量で除去します"),
+        )),
+        groups[1],
+    )
+
+    private fun capture(dark: Boolean, inCall: Boolean, variant: String = "default") {
+        val groups = when (variant) {
+            "failed" -> failedGroups
+            "deepfilter", "deepfilter-in-call" -> deepFilterGroups
+            else -> groups
+        }
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         val activity = controller.setup().get()
@@ -108,7 +126,7 @@ class CallAudioProcessingCaptureTest {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bitmap))
         val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
-        val name = if (failed) "failed" else if (inCall) "in-call" else "settings"
+        val name = if (variant != "default") variant else if (inCall) "in-call" else "settings"
         val file = File(directory, "call-audio-$name-${if (dark) "dark" else "light"}.png")
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertTrue(file.length() > 0)
@@ -118,6 +136,12 @@ class CallAudioProcessingCaptureTest {
     @Test fun settingsDark() = capture(dark = true, inCall = false)
     @Test fun inCallLight() = capture(dark = false, inCall = true)
     @Test fun inCallDark() = capture(dark = true, inCall = true)
-    @Test fun failedLight() = capture(dark = false, inCall = true, failed = true)
-    @Test fun failedDark() = capture(dark = true, inCall = true, failed = true)
+    @Test fun failedLight() = capture(dark = false, inCall = true, variant = "failed")
+    @Test fun failedDark() = capture(dark = true, inCall = true, variant = "failed")
+    @Test fun deepFilterLight() = capture(dark = false, inCall = false, variant = "deepfilter")
+    @Test fun deepFilterDark() = capture(dark = true, inCall = false, variant = "deepfilter")
+    @Test fun deepFilterInCallLight() = capture(dark = false, inCall = true, variant = "deepfilter-in-call")
 }
+
+private const val DEEPFILTER_DESCRIPTION =
+    "高品質は声がより自然に残りますが、端末の負荷が大きく、初回に約 10MB をダウンロードします。"

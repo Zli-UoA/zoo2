@@ -1,19 +1,39 @@
 /**
- * マイクのトラックに AI ノイズ除去（RNNoise）をかける。
+ * マイクのトラックに AI ノイズ除去（軽量の RNNoise、高品質の DeepFilterNet3）をかける。
  *
- * getUserMedia のトラック → AudioContext → RnnoiseWorkletNode → MediaStreamAudioDestinationNode のトラックを返す。
+ * getUserMedia のトラック → AudioContext → 処理の AudioWorkletNode → MediaStreamAudioDestinationNode のトラックを返す。
  * 使えない環境（AudioWorklet 非対応、AudioContext が動かない、48kHz で作れない、読み込み失敗）では、
  * 元のストリームをそのまま返して通話を止めない。
+ *
+ * 高品質は、取得に時間がかかる・読み込めない・端末に重すぎるときに軽量で代わりをする。切り替えは同じ
+ * AudioContext の中で処理のノードをつなぎ替えるだけで、送っているトラックは変えない。
  *
  * ライブラリは読み込んだ時点で AudioWorkletNode を継承するので、非対応の環境（サーバー描画を含む）で
  * 落ちないよう、使うときに読み込む。
  */
 import type { RnnoiseWorkletNode } from "@sapphi-red/web-noise-suppressor";
 
-import { rnnoiseAssets } from "./assets";
+import type { CallDenoiseMode } from "../call-audio-processing";
+import { deepFilterBase, rnnoiseAssets } from "./assets";
+import {
+  type DeepFilterAssets,
+  createDeepFilterNode,
+  loadDeepFilterAssets,
+  stopDeepFilterNode,
+} from "./deepfilter";
 
-/** 直近のマイク取得で AI ノイズ除去が効いているか。"off" は設定でオフ。 */
-export type DenoiseStatus = "off" | "active" | "unavailable";
+/**
+ * 使っているマイクで AI ノイズ除去が効いているか。"off" は設定でオフ。
+ * 高品質を選んだのに軽量で代わりをしているときは、その理由を表す:
+ * "loading" は取得中（終われば高品質に切り替わる）、"fallback" は読み込めなかった、"overloaded" は端末に重すぎた。
+ */
+export type DenoiseStatus =
+  | "off"
+  | "active"
+  | "unavailable"
+  | "loading"
+  | "fallback"
+  | "overloaded";
 
 let status: DenoiseStatus = "off";
 const listeners = new Set<() => void>();
@@ -36,14 +56,18 @@ export function subscribeDenoiseStatus(onChange: () => void): () => void {
 // 取得したストリームごとの状態。表示（getDenoiseStatus）は、通話が実際に使うと決めた時点で
 // adoptMicrophone で切り替える（取り直しを破棄・取り消したときに、使用中の状態を上書きしない）。
 const streamStatus = new WeakMap<MediaStream, DenoiseStatus>();
+let adopted: MediaStream | null = null;
 
 export function markDenoiseStatus(stream: MediaStream, next: DenoiseStatus): MediaStream {
   streamStatus.set(stream, next);
+  // 通話中に高品質へ切り替わった・軽量に戻ったときは、使っているストリームなら表示も変える
+  if (stream === adopted) setDenoiseStatus(next);
   return stream;
 }
 
 /** 通話がこのストリームを送ると決めたときに呼び、表示する状態をそのストリームのものにする。 */
 export function adoptMicrophone(stream: MediaStream): void {
+  adopted = stream;
   setDenoiseStatus(streamStatus.get(stream) ?? "off");
 }
 
@@ -54,15 +78,20 @@ const RESUME_TIMEOUT_MS = 1_500;
 // wasm・worklet の読み込みが止まっても通話を始められるよう、待つ上限を置く（超えたら処理なしで送る）
 const LOAD_TIMEOUT_MS = 5_000;
 
+class TimeoutError extends Error {}
+
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     promise,
     new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("timed out")), ms);
+      timer = setTimeout(() => reject(new TimeoutError("timed out")), ms);
     }),
   ]).finally(() => clearTimeout(timer));
 }
+
+// 一度重すぎると分かった端末では、このページの間は高品質を試さない（試すたびに音が乱れるため）
+let deepFilterOverloaded = false;
 
 // 処理後のトラックは Web Audio の出力で、label が空になる。通信状況でマイク名を出せるよう、元のマイクの名前を覚える。
 const sourceLabels = new WeakMap<MediaStreamTrack, string>();
@@ -115,54 +144,153 @@ async function ensureRunning(ctx: AudioContext): Promise<boolean> {
   return (ctx.state as AudioContextState) === "running";
 }
 
+interface Engine {
+  node: AudioNode;
+  destroy: () => void;
+}
+
+async function createRnnoise(ctx: AudioContext): Promise<Engine> {
+  const loading = loadWasm();
+  const [binary] = await withTimeout(
+    Promise.all([loading, ctx.audioWorklet.addModule(rnnoiseAssets.worklet)]),
+    LOAD_TIMEOUT_MS,
+  ).catch((error: unknown) => {
+    // 止まったままの読み込みを次の取得で待ち直さないよう、捨てて取り直させる
+    if (wasmBinary === loading) wasmBinary = null;
+    throw error;
+  });
+  const library = await withTimeout(loadLibrary(), LOAD_TIMEOUT_MS);
+  const node: RnnoiseWorkletNode = new library.RnnoiseWorkletNode(ctx, {
+    maxChannels: 1,
+    wasmBinary: binary,
+  });
+  return {
+    node,
+    destroy: () => {
+      try {
+        node.disconnect();
+        node.destroy();
+      } catch {}
+    },
+  };
+}
+
+async function createDeepFilter(
+  ctx: AudioContext,
+  assets: Promise<DeepFilterAssets>,
+  events: { onOverload: () => void; onError: () => void },
+): Promise<Engine> {
+  const node = await createDeepFilterNode(ctx, await assets, events);
+  return { node, destroy: () => stopDeepFilterNode(node) };
+}
+
 /**
  * ノイズ除去をかけたストリームを返す。返したトラックの stop() で、元のマイクと AudioContext も止める。
  * 返したトラックの clone() は stop() の後片付けを引き継がないので、複製は元のトラックより先に止める
  * （通話の各経路はそうしている。元を先に止めても複製が無音になるだけで、マイクは解放される）。
  */
-export async function denoiseMicrophone(raw: MediaStream): Promise<MediaStream> {
+export async function denoiseMicrophone(
+  raw: MediaStream,
+  mode: Exclude<CallDenoiseMode, "off"> = "rnnoise",
+): Promise<MediaStream> {
   const rawTrack = raw.getAudioTracks()[0];
   const AudioContextClass = audioContextClass();
   if (!rawTrack || !AudioContextClass || typeof AudioWorkletNode === "undefined") {
     return markDenoiseStatus(raw, "unavailable");
   }
   let ctx: AudioContext | null = null;
-  let node: RnnoiseWorkletNode | null = null;
+  let source: MediaStreamAudioSourceNode | null = null;
+  let destination: MediaStreamAudioDestinationNode | null = null;
+  let current: Engine | null = null;
+  let output: MediaStream | null = null;
+  let status: DenoiseStatus = "active";
+  let released = false;
+
+  const setStatus = (next: DenoiseStatus) => {
+    status = next;
+    if (output) markDenoiseStatus(output, next);
+  };
+  // 処理のノードをつなぎ替える。送っているトラック（destination）は変えない
+  const use = (engine: Engine) => {
+    if (released) {
+      engine.destroy();
+      return;
+    }
+    const previous = current;
+    current = engine;
+    if (source && destination) {
+      source.disconnect();
+      source.connect(engine.node);
+      engine.node.connect(destination);
+    }
+    previous?.destroy();
+  };
+  const fallBack = (reason: "fallback" | "overloaded") => {
+    if (released || !ctx) return;
+    void createRnnoise(ctx).then(
+      (engine) => {
+        use(engine);
+        setStatus(reason);
+      },
+      // 軽量も作れないときは高品質のまま（重くても、処理なしよりはよい）
+      () => {},
+    );
+  };
+  const deepFilterEvents = {
+    onOverload: () => {
+      deepFilterOverloaded = true;
+      fallBack("overloaded");
+    },
+    onError: () => fallBack("fallback"),
+  };
+
   try {
     ctx = new AudioContextClass({ sampleRate: SAMPLE_RATE });
     if (ctx.sampleRate !== SAMPLE_RATE) throw new Error("unsupported sample rate");
-    const loading = loadWasm();
-    const [binary] = await withTimeout(
-      Promise.all([loading, ctx.audioWorklet.addModule(rnnoiseAssets.worklet)]),
-      LOAD_TIMEOUT_MS,
-    ).catch((error: unknown) => {
-      // 止まったままの読み込みを次の取得で待ち直さないよう、捨てて取り直させる
-      if (wasmBinary === loading) wasmBinary = null;
-      throw error;
-    });
+    const context = ctx;
+    if (mode === "deepfilter" && deepFilterOverloaded) {
+      current = await createRnnoise(context);
+      status = "overloaded";
+    } else if (mode === "deepfilter") {
+      const assets = loadDeepFilterAssets(deepFilterBase);
+      try {
+        // 取得済みなら高品質で始める。取得に時間がかかるときは、軽量で始めて取得後に切り替える
+        await withTimeout(assets, LOAD_TIMEOUT_MS);
+        current = await createDeepFilter(context, assets, deepFilterEvents);
+      } catch (error) {
+        current = await createRnnoise(context);
+        status = error instanceof TimeoutError ? "loading" : "fallback";
+        if (status === "loading") {
+          createDeepFilter(context, assets, deepFilterEvents).then(
+            (engine) => {
+              use(engine);
+              if (!released) setStatus("active");
+            },
+            () => setStatus("fallback"),
+          );
+        }
+      }
+    } else {
+      current = await createRnnoise(context);
+    }
     // 動いていない AudioContext からは無音しか出ないので、そのときは処理なしで送る
-    if (!(await ensureRunning(ctx))) throw new Error("AudioContext is not running");
+    if (!(await ensureRunning(context))) throw new Error("AudioContext is not running");
     // マイクと AudioContext のサンプルレートが違うと例外になるブラウザがある（そのときも処理なしで送る）
-    const source = ctx.createMediaStreamSource(raw);
-    const library = await withTimeout(loadLibrary(), LOAD_TIMEOUT_MS);
-    node = new library.RnnoiseWorkletNode(ctx, { maxChannels: 1, wasmBinary: binary });
-    const destination = ctx.createMediaStreamDestination();
-    source.connect(node);
-    node.connect(destination);
+    source = context.createMediaStreamSource(raw);
+    destination = context.createMediaStreamDestination();
+    source.connect(current.node);
+    current.node.connect(destination);
     const track = destination.stream.getAudioTracks()[0];
     if (!track) throw new Error("no processed track");
 
-    const context = ctx;
-    const worklet = node;
-    let released = false;
+    const input = source;
     const release = () => {
       if (released) return;
       released = true;
       try {
-        source.disconnect();
-        worklet.disconnect();
-        worklet.destroy();
+        input.disconnect();
       } catch {}
+      current?.destroy();
       rawTrack.stop();
       void context.close().catch(() => {});
     };
@@ -174,11 +302,11 @@ export async function denoiseMicrophone(raw: MediaStream): Promise<MediaStream> 
     // 送信側の都合で途中で止まったとき（端末の取り外しなど）に、マイクを握ったままにしない
     rawTrack.addEventListener("ended", () => track.stop(), { once: true });
     sourceLabels.set(track, rawTrack.label);
-    return markDenoiseStatus(new MediaStream([track]), "active");
+    output = new MediaStream([track]);
+    return markDenoiseStatus(output, status);
   } catch {
-    try {
-      node?.destroy();
-    } catch {}
+    released = true;
+    current?.destroy();
     void ctx?.close().catch(() => {});
     return markDenoiseStatus(raw, "unavailable");
   }

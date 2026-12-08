@@ -3,6 +3,7 @@ package zoo.phone
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.*
 import kotlin.time.Duration.Companion.milliseconds
@@ -67,6 +68,8 @@ class PhoneController(
     private val heartbeatClock: TimeSource = TimeSource.Monotonic,
     initialAudioProcessing: CallAudioProcessing = CallAudioProcessing(),
     private val saveAudioProcessing: (CallAudioProcessing) -> Unit = {},
+    /** 高品質の AI ノイズ除去の取得元。null なら高品質は使えず、選んでも軽量で代わりをする。 */
+    val deepFilter: DeepFilterSource? = null,
 ) {
     private val lifetime = SupervisorJob(parent.coroutineContext[Job])
     private val scope = CoroutineScope(parent.coroutineContext + lifetime)
@@ -103,11 +106,25 @@ class PhoneController(
     var roomFull by mutableStateOf(false); private set
     /** 通話のマイクにかける音声処理。変更は保存し、通話中ならエンジンへ送って反映する。 */
     var audioProcessing by mutableStateOf(initialAudioProcessing); private set
-    /** 直近のマイク取得で AI ノイズ除去を使えなかったか（WebView が AudioWorklet などに非対応）。 */
-    var denoiseUnavailable by mutableStateOf(false); private set
+    /**
+     * 使っているマイクの AI ノイズ除去の状態（Web の `DenoiseStatus`）。"unavailable" は使えなかった
+     * （WebView が AudioWorklet などに非対応）、"fallback"・"overloaded" は高品質を読み込めない・重すぎるので軽量で代わりをしている。
+     */
+    var denoiseStatus by mutableStateOf("off"); private set
+    /** 直近のマイク取得で AI ノイズ除去を使えなかったか。 */
+    val denoiseUnavailable: Boolean get() = denoiseStatus == "unavailable"
     /** 通話中の音声処理の変更を反映できなかった（エンジンは変更前の設定のマイクで続けている）。 */
     var audioProcessingFailed by mutableStateOf(false); private set
     private val audioProcessingLock = Mutex()
+    // 高品質の取得が終わった（または使えなくなった）ら、通話中のエンジンへ設定を送り直して切り替える
+    private val deepFilterWatch = deepFilter?.let { source ->
+        if (audioProcessing.denoise == "deepfilter") source.ensure()
+        scope.launch {
+            snapshotFlow { source.state.status == DeepFilterStatus.Ready }.drop(1).collect {
+                if (audioProcessing.denoise == "deepfilter" && call != null) sendAudioProcessing(audioProcessing)
+            }
+        }
+    }
     private var roomCapacity = 0
     private val outgoingDeadlines = mutableMapOf<String, TimeMark>()
     private var outgoingExpiry: Job? = null
@@ -187,7 +204,7 @@ class PhoneController(
                 if (generation != sipEpoch) return@launch
                 val ready = CompletableDeferred<Unit>()
                 val engine = GatewayPhone(scope, request = { path, method, body -> api(path, method, body) }, stream = phoneStream, media = { events -> media("sip", events) },
-                    audioProcessing = { audioProcessing.toRow() }) { event, payload ->
+                    audioProcessing = { engineAudioProcessing().toRow() }) { event, payload ->
                     if (generation == sipEpoch && lifetime.isActive) when (event) {
                         "registered" -> { registration = SipRegistration(id, "ready"); ready.complete(Unit) }
                         "incoming" -> incomingSip(id)
@@ -366,7 +383,7 @@ class PhoneController(
                         dm = engine
                         engine.command("rtc.start", obj("session_id" to session, "ice_servers" to (value["ice_servers"] ?: JsonArray(emptyList())),
                             "peer_user_id" to next.peerUserId, "keep_room_open" to (next.kind == "channel"),
-                            "audio_processing" to audioProcessing.toRow()))
+                            "audio_processing" to engineAudioProcessing().toRow()))
                         if (epoch != callEpoch) return@stream
                         if (diagnosticsWatched) sendDiagnosticsWatch(engine, true)
                         if (next.kind == "channel") {
@@ -670,8 +687,16 @@ class PhoneController(
         if (next == audioProcessing || !lifetime.isActive) return
         audioProcessing = next
         saveAudioProcessing(next)
+        if (next.denoise == "deepfilter") deepFilter?.ensure()
         sendAudioProcessing(next)
     }
+    /**
+     * エンジンへ渡す設定。高品質は配信物を取得し終えるまで軽量で代わりをする（エンジンは取得済みのものしか読めない）。
+     * 取得が終わったら、通話中なら送り直して高品質に切り替える（init の deepFilterReady の監視）。
+     */
+    private fun engineAudioProcessing(value: CallAudioProcessing = audioProcessing): CallAudioProcessing =
+        if (value.denoise == "deepfilter" && deepFilter?.state?.status != DeepFilterStatus.Ready) value.copy(denoise = "rnnoise")
+        else value
     /** 反映に失敗した設定を、もう一度エンジンへ送る。 */
     fun retryAudioProcessing() {
         if (!audioProcessingFailed || !lifetime.isActive) return
@@ -688,7 +713,7 @@ class PhoneController(
                 if (epoch != callEpoch || audioProcessing != next) return@launch
                 // エンジンがまだなければ、その後の rtc.start に最新の設定が載る
                 val engine = (if (current.kind == "sip") sip else dm) ?: return@launch
-                val applied = try { withTimeout(15_000) { engine.command("audio.processing", next.toRow()) }; true }
+                val applied = try { withTimeout(15_000) { engine.command("audio.processing", engineAudioProcessing(next).toRow()) }; true }
                 catch (cancel: CancellationException) { if (cancel !is TimeoutCancellationException) throw cancel; false }
                 catch (_: Exception) { false }
                 // 失敗しても保存した設定は残す。画面に失敗を出し、もう一度反映できるようにする
@@ -696,7 +721,7 @@ class PhoneController(
             } finally { audioProcessingLock.unlock() }
         }
     }
-    private fun denoiseStatus(payload: Row) { denoiseUnavailable = payload.text("status") == "unavailable" }
+    private fun denoiseStatus(payload: Row) { denoiseStatus = payload.text("status").ifEmpty { "off" } }
     fun speaker() { val current = call ?: return; telecom.speaker(current.id, !current.speaker) }
     fun audioRoute(speaker: Boolean) { call = call?.copy(speaker = speaker) }
     fun dtmf(tone: String) { if (call?.kind != "sip" || call?.status != "active" || !Regex("[0-9*#]").matches(tone)) return; operation(callEpoch, fatal = false) { sip?.command("phone.dtmf", obj("tone" to tone)) } }

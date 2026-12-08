@@ -33,7 +33,7 @@ describe("parseCallAudioProcessing", () => {
   it("壊れた項目だけを既定値にする", () => {
     expect(
       parseCallAudioProcessing({
-        denoise: "deepfilternet",
+        denoise: "krisp",
         echoCancellation: false,
         noiseSuppression: "yes",
         autoGainControl: false,
@@ -44,6 +44,10 @@ describe("parseCallAudioProcessing", () => {
       noiseSuppression: false,
       autoGainControl: false,
     });
+  });
+
+  it("高品質（deepfilter）を受け付ける", () => {
+    expect(parseCallAudioProcessing({ denoise: "deepfilter" }).denoise).toBe("deepfilter");
   });
 });
 

@@ -1,5 +1,9 @@
 package zoo.phone
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlin.test.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
@@ -8,7 +12,12 @@ import zoo.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PhoneControllerTest {
-    private class Fixture(val scope: CoroutineScope) {
+    private class FakeDeepFilter : DeepFilterSource {
+        override var state by mutableStateOf(DeepFilterState())
+        var ensured = 0
+        override fun ensure() { ensured++ }
+    }
+    private class Fixture(val scope: CoroutineScope, val deepFilter: DeepFilterSource? = null) {
         private val scheduler = checkNotNull(scope.coroutineContext[TestCoroutineScheduler])
         val heartbeatSentAt = mutableListOf<Long>()
         val requests = mutableListOf<String>()
@@ -88,7 +97,7 @@ class PhoneControllerTest {
             override fun ended(id: String) { native.add("end:$id") }
             override fun speaker(id: String, enabled: Boolean) { native.add("speaker:$enabled") }
         }, prepare = { check(permission) }, waiting = { native.add("waiting:$it") }, uuid = { "id-${++number}" }, heartbeatClock = scheduler.timeSource,
-            saveAudioProcessing = { savedAudio.add(it) })
+            saveAudioProcessing = { savedAudio.add(it) }, deepFilter = deepFilter)
         fun invitation() = obj("id" to "invite", "channel_id" to "dm", "invitee_id" to "alice", "inviter_name" to "Bob", "status" to "pending", "expires_at" to "2030-01-01T00:00:30Z")
     }
     @Test fun audioProcessingFailureIsShownAndCanBeAppliedAgain() = runTest {
@@ -123,6 +132,41 @@ class PhoneControllerTest {
         runCurrent()
         assertEquals("rtc.start", f.commands.first())
         assertEquals(CallAudioProcessing(denoise = "off"), CallAudioProcessing.parse(f.payloads.first()["audio_processing"]?.jsonObject))
+    }
+    @Test fun deepFilterUsesLightUntilDownloadedThenSwitchesDuringCall() = runTest {
+        val download = FakeDeepFilter()
+        val f = Fixture(backgroundScope, download)
+        f.controller.updateAudioProcessing(CallAudioProcessing(denoise = "deepfilter"))
+        // 選んだら取得を始める。保存するのは選んだ設定そのもの
+        assertEquals(1, download.ensured)
+        assertEquals(listOf(CallAudioProcessing(denoise = "deepfilter")), f.savedAudio)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2", "user_id" to "alice"))), "max_participants" to 6))
+        runCurrent()
+        // 取得し終えるまでは、エンジンには軽量を渡す（エンジンは取得済みのものしか読めない）
+        assertEquals("rtc.start", f.commands.first())
+        assertEquals("rnnoise", CallAudioProcessing.parse(f.payloads.first()["audio_processing"]?.jsonObject).denoise)
+        // 取得し終えたら、通話中のエンジンへ送り直して高品質に切り替える
+        download.state = DeepFilterState(DeepFilterStatus.Ready, 1f)
+        Snapshot.sendApplyNotifications()
+        runCurrent()
+        assertEquals("audio.processing", f.commands.last())
+        assertEquals("deepfilter", CallAudioProcessing.parse(f.payloads.last()).denoise)
+        // エンジンが軽量で代わりをしている理由は、状態として受け取る
+        f.events.getValue("channel")("denoise_status", obj("status" to "overloaded"))
+        assertEquals("overloaded", f.controller.denoiseStatus)
+        f.controller.close()
+    }
+    @Test fun deepFilterWithoutSourceAlwaysUsesLight() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.updateAudioProcessing(CallAudioProcessing(denoise = "deepfilter"))
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2", "user_id" to "alice"))), "max_participants" to 6))
+        runCurrent()
+        assertEquals("rnnoise", CallAudioProcessing.parse(f.payloads.first()["audio_processing"]?.jsonObject).denoise)
+        f.controller.close()
     }
     @Test fun audioProcessingIsSavedSentAtStartAndAppliedDuringCall() = runTest {
         val f = Fixture(backgroundScope)

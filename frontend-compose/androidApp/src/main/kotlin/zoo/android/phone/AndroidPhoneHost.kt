@@ -11,10 +11,12 @@ import android.os.*
 import android.telecom.*
 import androidx.compose.runtime.snapshotFlow
 import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.jsonObject
+import java.io.File
 import java.util.UUID
 import zoo.*
 import zoo.android.PushBinding
@@ -69,18 +71,22 @@ internal class AndroidPhoneHost(
     private var service: PhoneService? = null
     internal var pendingMute: Boolean? = null
     private val preferences = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
+    // 高品質の AI ノイズ除去の配信物の取得用。認証を付けず、大きなファイルなので全体の時間制限も置かない
+    private val downloadHttp = HttpClient(OkHttp) { followRedirects = false }
+    val deepFilter = DeepFilterDownload(File(context.filesDir, "deepfilter"), app.config.apiBaseUrl, downloadHttp, app.scope)
     val controller: PhoneController = PhoneController(
         app.scope,
         request = { path, method, body -> app.api.request(path, method, body) },
         stream = app.api::streamCall,
         phoneStream = app.api::streamPhone,
-        media = { kind, events -> PhoneWebView(context, { mayCapture(kind) }, events) },
+        media = { kind, events -> PhoneWebView(context, { mayCapture(kind) }, events, deepFilter::asset) },
         telecom = this,
         prepare = { check(available); prepare() },
         waiting = ::waiting,
         uuid = { UUID.randomUUID().toString() },
         initialAudioProcessing = readCallAudioProcessing(preferences),
         saveAudioProcessing = { saveCallAudioProcessing(preferences, it) },
+        deepFilter = deepFilter,
     )
     private val sipAvailability: Job
     private val state: Job
@@ -378,7 +384,7 @@ internal class AndroidPhoneHost(
     }
     fun close() {
         if (current !== this) return
-        current = null; sipAvailability.cancel(); state.cancel(); invites?.cancel(); inviteTable?.close(); controller.close()
+        current = null; sipAvailability.cancel(); state.cancel(); invites?.cancel(); inviteTable?.close(); controller.close(); downloadHttp.close()
         connection?.setDisconnected(DisconnectCause(DisconnectCause.LOCAL)); connection?.destroy(); connection = null
         runCatching { manager.unregisterPhoneAccount(handle) }
         clearIncomingNotification()

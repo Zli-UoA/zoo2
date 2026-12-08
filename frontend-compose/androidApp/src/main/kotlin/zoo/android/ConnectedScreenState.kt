@@ -24,6 +24,7 @@ import kotlinx.serialization.json.jsonObject
 import zoo.*
 import zoo.android.ui.*
 import zoo.phone.CallAudioProcessing
+import zoo.phone.DeepFilterStatus
 import zoo.phone.PhoneController
 
 internal fun TopPage.path(search: GlobalSearchController? = null): String = when (this) {
@@ -48,6 +49,7 @@ private const val CALL_NOISE_SUPPRESSION = "call-noise-suppression"
 private const val CALL_ECHO_CANCELLATION = "call-echo-cancellation"
 private const val CALL_AUTO_GAIN_CONTROL = "call-auto-gain-control"
 private const val CALL_AUDIO_RETRY = "call-audio-retry"
+private const val CALL_DEEPFILTER_RETRY = "call-deepfilter-retry"
 
 internal class ConnectedScreenState(
     private val app: Session,
@@ -1565,8 +1567,28 @@ internal class ConnectedScreenState(
         }),
     )
 
-    private fun denoiseLabel(mode: String) =
-        if (mode == "rnnoise") app.t("call.denoiseRnnoise") else app.t("call.denoiseOff")
+    private fun denoiseLabel(mode: String) = when (mode) {
+        "rnnoise" -> app.t("call.denoiseRnnoise")
+        "deepfilter" -> app.t("call.denoiseDeepFilter")
+        else -> app.t("call.denoiseOff")
+    }
+
+    /** 高品質を選んでいるときの案内（取得の進み具合、取得の失敗、エンジンが軽量で代わりをしている理由）。 */
+    private fun MutableList<SettingsEntry>.addDeepFilterNotices() {
+        val download = phone.deepFilter?.state
+        when {
+            download == null || download.status == DeepFilterStatus.Failed -> {
+                add(SettingsEntry.Information("call-deepfilter-failed", app.t("call.denoiseDeepFilterDownloadFailed")))
+                if (download != null) add(SettingsEntry.Destination(CALL_DEEPFILTER_RETRY, app.t("call.denoiseDeepFilterRetry")))
+            }
+            download.status != DeepFilterStatus.Ready -> add(SettingsEntry.Information("call-deepfilter-downloading",
+                app.t("call.denoiseDeepFilterDownloading", "percent" to (download.progress * 100).toInt().coerceIn(0, 100).toString())))
+            phone.denoiseStatus == "fallback" ->
+                add(SettingsEntry.Information("call-deepfilter-fallback", app.t("call.denoiseDeepFilterFallback")))
+            phone.denoiseStatus == "overloaded" ->
+                add(SettingsEntry.Information("call-deepfilter-overloaded", app.t("call.denoiseDeepFilterOverloaded")))
+        }
+    }
 
     /**
      * 通話の音声処理の項目。設定の子画面と、通話中の三点メニューから開くシートで同じものを使う
@@ -1579,8 +1601,11 @@ internal class ConnectedScreenState(
                 add(SettingsEntry.Choice("call-denoise:off", app.t("call.denoiseOff"), current.denoise == "off"))
                 add(SettingsEntry.Choice("call-denoise:rnnoise", app.t("call.denoiseRnnoise"), current.denoise == "rnnoise",
                     app.t("call.denoiseDescription")))
+                add(SettingsEntry.Choice("call-denoise:deepfilter", app.t("call.denoiseDeepFilter"), current.denoise == "deepfilter",
+                    app.t("call.denoiseDeepFilterDescription")))
                 if (phone.denoiseUnavailable && current.denoise != "off")
                     add(SettingsEntry.Information("call-denoise-unavailable", app.t("call.denoiseUnavailable")))
+                else if (current.denoise == "deepfilter") addDeepFilterNotices()
                 // 通話中の変更を反映できなかったら知らせ、同じ設定をもう一度反映できるようにする
                 if (phone.audioProcessingFailed) {
                     add(SettingsEntry.Information("call-audio-failed", app.t("call.audioProcessingFailed")))
@@ -1911,6 +1936,7 @@ internal class ConnectedScreenState(
                     }
                 action.id.startsWith("engine:") -> app.searchPreferences.save(action.id.substringAfter(':'))
                 action.id == CALL_AUDIO_RETRY -> phone.retryAudioProcessing()
+                action.id == CALL_DEEPFILTER_RETRY -> phone.deepFilter?.ensure()
                 action.id.startsWith("call-denoise:") -> action.id.substringAfter(':')
                     .takeIf { it in CallAudioProcessing.DENOISE_MODES }
                     ?.let { phone.updateAudioProcessing(phone.audioProcessing.copy(denoise = it)) }

@@ -138,7 +138,7 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 
 | 項目 | 既定 | 内容 |
 | --- | --- | --- |
-| AI ノイズ除去 | 軽量（RNNoise） | `@sapphi-red/web-noise-suppressor` の RNNoise を AudioWorklet でかける。キーボード・空調などの雑音を消す。人の声は通すので、周りの人の話し声は消えない |
+| AI ノイズ除去 | 軽量（RNNoise） | オフ・軽量・高品質から選ぶ。軽量は `@sapphi-red/web-noise-suppressor` の RNNoise、高品質は DeepFilterNet3（下の「高品質（DeepFilterNet3）」）を AudioWorklet でかける。キーボード・空調などの雑音を消す。人の声は通すので、周りの人の話し声は消えない |
 | ノイズ抑制（標準） | オフ | `getUserMedia` の `noiseSuppression`。AI ノイズ除去と重ねると声が劣化しやすいので、既定はオフ |
 | エコー除去 | オン | `getUserMedia` の `echoCancellation` |
 | 自動音量調整 | オン | `getUserMedia` の `autoGainControl` |
@@ -157,6 +157,19 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 - **負荷と遅延**: RNNoise は 10ms ごとの軽いモデルで、PC ではコア 1 つの数 % 程度。音声の遅れは 10〜20ms ほど増える。
 - **iOS**: ネイティブの libwebrtc で `AVAudioSession` の `.voiceChat`（端末の通話用の音声処理）を使っており、この切替はまだない。
 - **TUI**: 通話の機能がないので対象外。
+
+### 高品質（DeepFilterNet3）
+
+軽量より声が自然に残るが、モデルが大きく、端末の負荷も大きい。アプリには含めず、選んだ人だけが取得する。
+
+- **配信物**: `crates/zoo-deepfilter-wasm/build.sh` が、上流（Rikorose/DeepFilterNet の libDF）の決まった版から必要なファイルだけを取り（`upstream.sha256` で照合）、推論部分（tract）を wasm にする。上流の wasm バインディングは毎フレーム JS の配列を作るので使わず、出力先に書き込む小さなバインディングを自前で持つ。出力は `manifest.json`（版と各ファイルの大きさ・SHA-256）と `<版>/` の下の worklet・wasm（約 12.7MB、配信時の圧縮で約 2.5MB）・モデル（`model.bin`、約 8MB。中身は上流の `DeepFilterNet3_onnx.tar.gz`。拡張子を `.gz` にすると配信側が展開して渡しハッシュが合わなくなる）・ライセンス。版は中身のハッシュで決まる。
+- **配信**: `infra/Dockerfile-frontend-deploy` の `deepfilter-wasm` の段で作り、nginx の `/denoise/dfn/` に置く。`<版>/` の下は長くキャッシュさせ、`manifest.json` は毎回確かめさせる。無いファイルは 404（SPA の index.html を返さない）。手元で試すときは `make deepfilter-wasm` で `frontend/public/denoise/dfn/`（Git の管理外）に作る。作っていない環境では読み込めないので、軽量で代わりをする。
+- **Web の取得**: `denoise/deepfilter.ts` が `manifest.json` を読み、wasm とモデルを取得して大きさと SHA-256 を照合し、Cache API（`zoo-denoise-deepfilter`）に置く。次からは取り直さず、古い版は消す。wasm は主スレッドでコンパイルして worklet に渡す。PWA の事前取得には入れない。
+- **取得中・使えないとき**: 5 秒以内に用意できなければ、軽量で始めて「準備しています」と出し、取得し終えたら同じ `AudioContext` の中で処理のノードをつなぎ替えて高品質にする（送っているトラックは変えないので、`replaceTrack` は起きない）。取得や初期化に失敗したら軽量のまま「読み込めませんでした」と出す。軽量も作れなければ処理なしで送る。
+- **重すぎるとき**: worklet は 480 サンプル（10ms）ずつ処理し、1 秒ごとに処理にかかった時間の割合を測る。70% を超える秒が 3 秒続いたら主スレッドに知らせ、軽量につなぎ替えて「軽量に切り替えました」と出す。そのページの間は高品質を試さない。
+- **負荷と遅延**: 手元の PC（Ryzen 7 6850H）の Chromium で、1 フレーム（10ms）の処理は平均約 1.5ms（コア 1 つの約 15%）、初期化は約 0.5 秒。遅延は 1 フレーム分のバッファと DeepFilterNet の先読みで、軽量より 20〜40ms ほど多い。
+- **Android**: APK には含めない。高品質を選ぶと、Kotlin（`DeepFilterDownload`）が同じサーバーの `/denoise/dfn/` から取得し、大きさと SHA-256 を照合してアプリの領域に置く（取得中は進み具合を、失敗したら「もう一度ダウンロードする」を出す）。WebView は外へ出ないまま、`PhoneWebView` が `/__zoo_phone__/denoise/dfn/…` で置いたものだけを返す。置き終えるまでは、Kotlin がエンジンに軽量を渡し、置き終えたら通話中でも `audio.processing` を送り直して高品質にする。取得済みの版は、取り直しに失敗しても使い続ける。
+- **ライセンス**: DeepFilterNet は MIT と Apache-2.0 のデュアルライセンス。ライセンス文は配信物の `<版>/` に置く。
 
 ## Android の音声ビットレート
 

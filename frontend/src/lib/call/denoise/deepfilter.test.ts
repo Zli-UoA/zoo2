@@ -1,0 +1,132 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+
+import {
+  DEEPFILTER_MODEL,
+  DEEPFILTER_WASM,
+  DEEPFILTER_WORKLET,
+  loadDeepFilterAssets,
+  parseDeepFilterManifest,
+  verifyDeepFilterFile,
+} from "./deepfilter";
+
+async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const wasm = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]);
+const model = new Uint8Array([1, 2, 3, 4, 5]);
+const worklet = new TextEncoder().encode("registerProcessor()");
+const version = "0123456789abcdef";
+
+async function manifestFor(overrides: Partial<Record<string, Uint8Array<ArrayBuffer>>> = {}) {
+  const files = {
+    [DEEPFILTER_WASM]: wasm,
+    [DEEPFILTER_MODEL]: model,
+    [DEEPFILTER_WORKLET]: worklet,
+  };
+  return {
+    version,
+    files: await Promise.all(
+      Object.entries(files).map(async ([name, bytes]) => {
+        const served = overrides[name] ?? bytes;
+        return { name, sha256: await sha256(bytes), size: served.byteLength };
+      }),
+    ),
+  };
+}
+
+describe("parseDeepFilterManifest", () => {
+  it("必要なファイルがそろった manifest を受け付ける", async () => {
+    const manifest = await manifestFor();
+    expect(parseDeepFilterManifest(manifest)).toEqual(manifest);
+  });
+
+  it("パスに使う版とファイル名が決まった形でなければ受け付けない", async () => {
+    const manifest = await manifestFor();
+    expect(() => parseDeepFilterManifest({ ...manifest, version: "../x" })).toThrow();
+    expect(() =>
+      parseDeepFilterManifest({
+        ...manifest,
+        files: [...manifest.files, { name: "../evil.js", sha256: "0".repeat(64), size: 1 }],
+      }),
+    ).toThrow();
+  });
+
+  it("wasm・モデル・worklet のどれかが無ければ受け付けない", async () => {
+    const manifest = await manifestFor();
+    expect(() =>
+      parseDeepFilterManifest({
+        ...manifest,
+        files: manifest.files.filter((f) => f.name !== DEEPFILTER_MODEL),
+      }),
+    ).toThrow();
+  });
+});
+
+describe("verifyDeepFilterFile", () => {
+  it("大きさとハッシュが合うものだけを通す", async () => {
+    const file = { name: DEEPFILTER_MODEL, sha256: await sha256(model), size: model.byteLength };
+    await expect(verifyDeepFilterFile(model.slice().buffer, file)).resolves.toBe(true);
+    await expect(verifyDeepFilterFile(new Uint8Array([1, 2, 3, 4, 6]).buffer, file)).resolves.toBe(
+      false,
+    );
+    await expect(verifyDeepFilterFile(new Uint8Array([1]).buffer, file)).resolves.toBe(false);
+  });
+});
+
+describe("loadDeepFilterAssets", () => {
+  let served: Record<string, Uint8Array | object>;
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const path = new URL(input instanceof Request ? input.url : input.toString()).pathname;
+    const body = served[path];
+    if (!body) return new Response(null, { status: 404 });
+    return body instanceof Uint8Array
+      ? new Response(body.slice())
+      : new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  });
+  const compiled = {} as WebAssembly.Module;
+
+  beforeEach(async () => {
+    served = {
+      "/denoise/dfn/manifest.json": await manifestFor(),
+      [`/denoise/dfn/${version}/${DEEPFILTER_WASM}`]: wasm,
+      [`/denoise/dfn/${version}/${DEEPFILTER_MODEL}`]: model,
+    };
+    vi.stubGlobal("fetch", fetchMock);
+    vi.spyOn(WebAssembly, "compile").mockResolvedValue(compiled);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    fetchMock.mockClear();
+  });
+
+  it("manifest の版のファイルを取って照合し、コンパイルした wasm とモデルを返す", async () => {
+    const assets = await loadDeepFilterAssets("/denoise/dfn/");
+    expect(assets.module).toBe(compiled);
+    expect(new Uint8Array(assets.model)).toEqual(model);
+    expect(assets.workletUrl).toBe(
+      new URL(`/denoise/dfn/${version}/${DEEPFILTER_WORKLET}`, location.href).href,
+    );
+    // 同じページでは取り直さない
+    await loadDeepFilterAssets("/denoise/dfn/");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("中身が manifest と合わなければ失敗し、次の呼び出しで取り直す", async () => {
+    served["/denoise/other/manifest.json"] = await manifestFor();
+    served[`/denoise/other/${version}/${DEEPFILTER_WASM}`] = wasm;
+    served[`/denoise/other/${version}/${DEEPFILTER_MODEL}`] = new Uint8Array([9, 9, 9, 9, 9]);
+    await expect(loadDeepFilterAssets("/denoise/other/")).rejects.toThrow(/does not match/);
+    served[`/denoise/other/${version}/${DEEPFILTER_MODEL}`] = model;
+    await expect(loadDeepFilterAssets("/denoise/other/")).resolves.toMatchObject({
+      module: compiled,
+    });
+  });
+
+  it("配信物が無い（manifest が 404）なら失敗する", async () => {
+    await expect(loadDeepFilterAssets("/denoise/missing/")).rejects.toThrow(/404/);
+  });
+});

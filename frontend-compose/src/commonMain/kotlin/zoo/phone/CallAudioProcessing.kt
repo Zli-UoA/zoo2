@@ -12,7 +12,7 @@ import zoo.obj
  * WebView の通話エンジンには保存先がないので、通話開始（rtc.start）と変更時（audio.processing）に毎回渡す。
  */
 data class CallAudioProcessing(
-    /** AI ノイズ除去。"off" か "rnnoise"（軽量）。 */
+    /** AI ノイズ除去。"off"、"rnnoise"（軽量）、"deepfilter"（高品質。選んだときに取得し、取得までは軽量で代わりをする）。 */
     val denoise: String = "rnnoise",
     val echoCancellation: Boolean = true,
     /** AI ノイズ除去と重ねると声が劣化しやすいので、既定はオフ。 */
@@ -27,7 +27,7 @@ data class CallAudioProcessing(
     )
 
     companion object {
-        val DENOISE_MODES = listOf("off", "rnnoise")
+        val DENOISE_MODES = listOf("off", "rnnoise", "deepfilter")
 
         /** 保存値を検証して埋める。壊れた項目は既定値にする。 */
         fun parse(row: JsonObject?): CallAudioProcessing {
@@ -44,4 +44,19 @@ data class CallAudioProcessing(
             )
         }
     }
+}
+
+/** 高品質の AI ノイズ除去（DeepFilterNet3）の配信物の取得状況。 */
+enum class DeepFilterStatus { Idle, Downloading, Ready, Failed }
+
+data class DeepFilterState(val status: DeepFilterStatus = DeepFilterStatus.Idle, val progress: Float = 0f)
+
+/**
+ * 高品質の配信物（wasm とモデル、約 20MB）の取得元。APK には含めず、選ばれたときに取得する
+ * （Android は `zoo.android.phone.DeepFilterDownload`）。[state] は Compose の状態として読めること。
+ */
+interface DeepFilterSource {
+    val state: DeepFilterState
+    /** まだ取得していなければ取得を始める（取得済みなら、新しい版がないかを確かめる）。 */
+    fun ensure()
 }
