@@ -1096,7 +1096,8 @@ fn draw_composer_text(
     focused: bool,
     scroll: &mut (usize, usize),
 ) -> Vec<Line<'static>> {
-    use unicode_width::UnicodeWidthChar;
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
     let width = usize::from(area.width);
     let height = usize::from(area.height);
     if width == 0 || height == 0 {
@@ -1105,17 +1106,36 @@ fn draw_composer_text(
     let lines = composer.lines();
     let classes = super::compose_highlight::classify(lines);
     let (cursor_row, cursor_col) = composer.cursor();
-    let cell_width = |c: char| c.width().unwrap_or(0);
-    let cursor_x: usize = lines[cursor_row]
-        .chars()
-        .take(cursor_col)
-        .map(cell_width)
-        .sum();
-    let cursor_w = lines[cursor_row]
-        .chars()
-        .nth(cursor_col)
-        .map_or(1, cell_width)
-        .max(1);
+    let selection = composer.selection_range();
+    // 行を書記素クラスタに分けて、表示の桁に並べる。タブは `tui-textarea` と同じ 4 桁の区切りまで空白にする。
+    let layout = |line: &str| -> (Vec<Cluster>, usize) {
+        let mut clusters = Vec::new();
+        let mut x = 0;
+        let mut col = 0;
+        for text in line.graphemes(true) {
+            let chars = text.chars().count();
+            let w = if text == "\t" {
+                TAB_WIDTH - x % TAB_WIDTH
+            } else {
+                text.width()
+            };
+            clusters.push(Cluster {
+                text: text.to_string(),
+                col,
+                chars,
+                x,
+                w,
+            });
+            x += w;
+            col += chars;
+        }
+        (clusters, x)
+    };
+    let (cursor_clusters, cursor_end) = layout(&lines[cursor_row]);
+    let (cursor_x, cursor_w) = cursor_clusters
+        .iter()
+        .find(|c| c.col <= cursor_col && cursor_col < c.col + c.chars)
+        .map_or((cursor_end, 1), |c| (c.x, c.w.max(1)));
     let (mut top, mut left) = *scroll;
     if cursor_row < top {
         top = cursor_row;
@@ -1129,49 +1149,73 @@ fn draw_composer_text(
     }
     top = top.min(lines.len().saturating_sub(1));
     *scroll = (top, left);
-    let selection = composer.selection_range();
     let selected = |row: usize, col: usize| {
         selection.is_some_and(|(from, to)| (row, col) >= from && (row, col) < to)
     };
     let selection_style = Style::new().bg(Color::LightBlue);
     let cursor_style = Style::new().add_modifier(Modifier::REVERSED);
+    let push = |text: &str, style: Style, spans: &mut Vec<Span<'static>>| {
+        if let Some(last) = spans.last_mut()
+            && last.style == style
+        {
+            last.content.to_mut().push_str(text);
+        } else {
+            spans.push(Span::styled(text.to_string(), style));
+        }
+    };
     let mut out = Vec::new();
     for row in top..lines.len().min(top + height) {
         let mut spans: Vec<Span<'static>> = Vec::new();
-        let push = |text: char, style: Style, spans: &mut Vec<Span<'static>>| {
-            if let Some(last) = spans.last_mut()
-                && last.style == style
-            {
-                last.content.to_mut().push(text);
-            } else {
-                spans.push(Span::styled(text.to_string(), style));
-            }
-        };
-        let mut x = 0;
-        for (col, ch) in lines[row].chars().enumerate() {
-            let w = cell_width(ch);
+        let (clusters, line_end) = layout(&lines[row]);
+        for cluster in &clusters {
             // 左に隠れる文字と、右にはみ出す文字は出さない。
-            if x < left || x + w > left + width {
-                x += w;
+            if cluster.x < left || cluster.x + cluster.w > left + width {
                 continue;
             }
-            let mut style = highlight_style(classes[row][col]);
-            if selected(row, col) {
+            let mut style = highlight_style(classes[row][cluster.col]);
+            if selected(row, cluster.col) {
                 style = style.patch(selection_style);
             }
-            if focused && row == cursor_row && col == cursor_col {
+            if focused
+                && row == cursor_row
+                && cluster.col <= cursor_col
+                && cursor_col < cluster.col + cluster.chars
+            {
                 style = style.patch(cursor_style);
             }
-            push(ch, style, &mut spans);
-            x += w;
+            if cluster.text == "\t" {
+                push(&" ".repeat(cluster.w), style, &mut spans);
+            } else {
+                push(&cluster.text, style, &mut spans);
+            }
         }
         // 行末のキャレット。
-        if focused && row == cursor_row && cursor_col >= lines[row].chars().count() {
-            push(' ', cursor_style, &mut spans);
+        if focused
+            && row == cursor_row
+            && cursor_col >= lines[row].chars().count()
+            && line_end >= left
+            && line_end < left + width
+        {
+            push(" ", cursor_style, &mut spans);
         }
         out.push(Line::from(spans));
     }
     out
+}
+
+/// タブの区切りの桁数（`tui-textarea` の既定）。
+const TAB_WIDTH: usize = 4;
+
+/// 入力欄の 1 行を分けた、書記素クラスタ 1 個。
+struct Cluster {
+    text: String,
+    /// 行の中での、先頭の文字の位置。
+    col: usize,
+    /// 文字の数。
+    chars: usize,
+    /// 表示の桁と幅。
+    x: usize,
+    w: usize,
 }
 
 /// 入力欄の書式のツールバー (`Ctrl+T`)。キーを押すと、選択範囲（なければキャレット位置）に当てる。
@@ -1802,6 +1846,26 @@ mod tests {
         );
         // 送る文字列は変わらない。
         assert_eq!(app.composer.lines().join("\n"), "**x");
+    }
+
+    #[tokio::test]
+    async fn composer_expands_tabs_and_counts_emoji_clusters_as_one_glyph() {
+        let mut tab_app = app();
+        tab_app.mode = Mode::Insert;
+        tab_app.composer.insert_str("A\tB");
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut tab_app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        // `A` の次の桁（4 桁の区切り）に `B` が来る。タブは詰まらない。
+        let (x, y) = find_cell(buffer, "A");
+        assert_eq!(buffer[(x + 4, y)].symbol(), "B");
+        // 20 桁の入力欄に、2 桁の絵文字 5 個と行末のキャレットは収まる（送らない）。
+        let mut emoji_app = app();
+        emoji_app.mode = Mode::Insert;
+        emoji_app.composer.insert_str("👩\u{200d}💻".repeat(5));
+        let mut terminal = Terminal::new(TestBackend::new(22, 12)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut emoji_app)).unwrap();
+        assert_eq!(emoji_app.composer_scroll.1, 0);
     }
 
     #[tokio::test]

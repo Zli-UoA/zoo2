@@ -60,13 +60,19 @@ pub fn classify(lines: &[String]) -> Vec<Vec<Cls>> {
             }
             base.quote = true;
         }
-        inline(&chars, body_start, chars.len(), base, &mut out[row], 0);
+        // 長すぎる 1 行（貼り付けた JSON など）は、再描画のたびに解析しない。
+        if chars.len() <= MAX_LINE {
+            inline(&chars, body_start, chars.len(), base, &mut out[row], 0);
+        }
         row += 1;
     }
     out
 }
 
 const MAX_DEPTH: usize = 4;
+
+/// 装飾の対象にする 1 行の最大の文字数。
+const MAX_LINE: usize = 1000;
 
 /// 囲み記法。開き、閉じ、当てる印。
 type Wrapper = (&'static str, &'static str, fn(&mut Cls));
@@ -131,8 +137,9 @@ fn inline(chars: &[char], start: usize, end: usize, base: Cls, out: &mut [Cls], 
         // リンク `[ラベル](url)`（`?[…](…)` も）。ラベルに `]` を含まず、url に空白と `)` を含まない。
         if chars[i] == '[' || (chars[i] == '?' && chars.get(i + 1) == Some(&'[')) {
             let open = if chars[i] == '?' { i + 1 } else { i };
-            if let Some(mid) = find(chars, open + 1, end, "](")
-                && !chars[open + 1..mid].contains(&']')
+            // ラベルは最初の `]` で決まる。そこに `(` が続かなければ、先を探さない。
+            if let Some(mid) = (open + 1..end).find(|&j| chars[j] == ']')
+                && starts_with(chars, mid, end, "](")
                 && let Some(close) = find(chars, mid + 2, end, ")")
                 && !chars[mid + 2..close].iter().any(|c| c.is_whitespace())
                 && is_web_url(&chars[mid + 2..close])
@@ -320,6 +327,22 @@ mod tests {
         // 入力途中の `https://` だけや、http(s) でない url は、まだリンクではない。
         assert_eq!(one("[docs](https://)"), "________________");
         assert_eq!(one("[a](x)"), "______");
+    }
+
+    #[test]
+    fn very_long_lines_are_left_alone() {
+        let line = "**a** ".repeat(400);
+        assert!(
+            classify(&[line])
+                .remove(0)
+                .iter()
+                .all(|c| *c == Cls::default())
+        );
+        let array = (0..2000)
+            .map(|n| format!("[{n}]"))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert_eq!(classify(&[array]).len(), 1);
     }
 
     #[test]
