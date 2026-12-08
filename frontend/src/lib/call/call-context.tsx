@@ -514,9 +514,6 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   // タブ閉じ・アンロード時の退出処理 (fetch keepalive + キャッシュ済み認証ヘッダーによる同期発火 [P2])
   useEffect(() => {
     const handleUnload = () => {
-      // つながる前にタブを閉じたら `abandoned` を送る。ページが消える前に keepalive で送り出す。
-      connectTimerRef.current?.abandon();
-      void getTelemetryReporter().flush({ keepalive: true });
       const channelId = currentChannelIdRef.current;
       const sessionId = sessionIdRef.current;
       if (channelId && sessionId) {
@@ -537,11 +534,19 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       }
     };
 
+    // つながる前にタブを閉じたら `abandoned` を送り、ページが消える前に keepalive で送り出す。
+    // `beforeunload` は離脱の確認で取り消されることがあるので、離脱が決まった `pagehide` だけで行う。
+    const handlePageHide = () => {
+      connectTimerRef.current?.abandon();
+      void getTelemetryReporter().flush({ keepalive: true });
+    };
     window.addEventListener("beforeunload", handleUnload);
     window.addEventListener("pagehide", handleUnload);
+    window.addEventListener("pagehide", handlePageHide);
     return () => {
       window.removeEventListener("beforeunload", handleUnload);
       window.removeEventListener("pagehide", handleUnload);
+      window.removeEventListener("pagehide", handlePageHide);
     };
   }, [config.apiBaseUrl]);
 
