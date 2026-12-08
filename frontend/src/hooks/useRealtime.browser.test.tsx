@@ -603,6 +603,20 @@ describe("useMessageFeed", () => {
       expect(await loadFeedCache(namespace, channel)).not.toBeNull();
     });
   });
+
+  it("保存済みページの読み込み完了までは isFeedCachePending=true を返し、完了後に false に戻す", async () => {
+    const emptyHook = renderHook(() => useMessageFeed(channel));
+    expect(emptyHook.result.current.isFeedCachePending).toBe(true);
+    await waitFor(() => expect(emptyHook.result.current.isFeedCachePending).toBe(false));
+    expect(emptyHook.result.current.data).toEqual([]);
+
+    await withFeedEntry([makeRow("legacy-enc", "cached body")], async () => {
+      const cachedHook = renderHook(() => useMessageFeed(channel));
+      expect(cachedHook.result.current.isFeedCachePending).toBe(true);
+      await waitFor(() => expect(cachedHook.result.current.isFeedCachePending).toBe(false));
+      expect(cachedHook.result.current.data?.map((row) => row.id)).toEqual(["legacy-enc"]);
+    });
+  });
 });
 
 describe("初回同期が失敗しても投稿先を消さない", () => {

@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => {
       isSyncing: false,
       isMembershipPending: false,
     },
+    paneCiphertextState: { hasCiphertext: false, checking: false },
   };
 });
 
@@ -109,9 +110,13 @@ vi.mock("./messages/MessagePane", () => ({
   MessagePane: (props: {
     channelId: string;
     isActive?: boolean;
-    onHasCiphertextChange?: (hasCiphertext: boolean) => void;
+    onCiphertextStateChange?: (state: { hasCiphertext: boolean; checking: boolean }) => void;
   }) => {
     mocks.messagePaneProps(props);
+    const { hasCiphertext, checking } = mocks.paneCiphertextState;
+    useEffect(() => {
+      props.onCiphertextStateChange?.({ hasCiphertext, checking });
+    }, [props.channelId, props.onCiphertextStateChange, hasCiphertext, checking]);
     return <p>messages:{props.channelId}</p>;
   },
 }));
@@ -152,6 +157,7 @@ beforeEach(() => {
   mocks.messagePaneProps.mockReset();
   apiClientSpy.calls.length = 0;
   apiClientSpy.telemetryEnabled = true;
+  mocks.paneCiphertextState = { hasCiphertext: false, checking: false };
   mocks.channel = {
     id: "ch-1",
     channel_name: "general",
@@ -693,12 +699,12 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
 
     expect(screen.getByTestId("channel-notes-screen")).toBeTruthy();
     const lastMessagePaneProps = mocks.messagePaneProps.mock.calls.at(-1)?.[0] as {
-      onHasCiphertextChange?: (hasCiphertext: boolean) => void;
+      onCiphertextStateChange?: (state: { hasCiphertext: boolean; checking: boolean }) => void;
     };
-    expect(typeof lastMessagePaneProps?.onHasCiphertextChange).toBe("function");
+    expect(typeof lastMessagePaneProps?.onCiphertextStateChange).toBe("function");
 
     act(() => {
-      lastMessagePaneProps.onHasCiphertextChange?.(true);
+      lastMessagePaneProps.onCiphertextStateChange?.({ hasCiphertext: true, checking: false });
     });
 
     await waitFor(() => {
@@ -718,6 +724,166 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
       notes: undefined,
       note: undefined,
     });
+    view.unmount();
+  });
+
+  it("holds ChannelNotesScreen unmounted while feed-cache ciphertext check is pending, and strips notes URL without ever mounting if ciphertext is found", async () => {
+    mocks.paneCiphertextState = { hasCiphertext: false, checking: true };
+    const view = render(<ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />);
+
+    // Must NOT mount ChannelNotesScreen or strip URL while saved feed cache is still being checked.
+    expect(screen.queryByTestId("channel-notes-screen")).toBeNull();
+    expect(mocks.notesScreenMount).not.toHaveBeenCalled();
+    expect(screen.getByText("common.loading")).toBeTruthy();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(
+      (mocks.messagePaneProps.mock.calls.at(-1)?.[0] as { isActive?: boolean } | undefined)
+        ?.isActive,
+    ).toBe(false);
+
+    // Feed cache settles with ciphertext -> Notes URL is stripped without ever mounting Notes.
+    mocks.paneCiphertextState = { hasCiphertext: true, checking: false };
+    view.rerender(<ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />);
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledTimes(1));
+    expect(mocks.notesScreenMount).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("channel-notes-screen")).toBeNull();
+    expect(screen.queryByRole("tab", { name: "notes.tab" })).toBeNull();
+    view.unmount();
+  });
+
+  it("mounts ChannelNotesScreen once feed-cache ciphertext check settles with no ciphertext", async () => {
+    mocks.paneCiphertextState = { hasCiphertext: false, checking: true };
+    const view = render(<ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />);
+
+    expect(screen.queryByTestId("channel-notes-screen")).toBeNull();
+    expect(mocks.notesScreenMount).not.toHaveBeenCalled();
+
+    mocks.paneCiphertextState = { hasCiphertext: false, checking: false };
+    view.rerender(<ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("channel-notes-screen")).toBeTruthy();
+    });
+    expect(mocks.notesScreenMount).toHaveBeenCalledTimes(1);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("shows retry and chat recovery controls when megolmIsKnownEncrypted fails on a direct notes link", async () => {
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("store read failed"))
+      .mockResolvedValueOnce(false);
+    const worker = { request } as unknown as NonNullable<E2eeContextValue["worker"]>;
+    const e2eeValue: E2eeContextValue = {
+      status: "ready",
+      deviceId: "dev-1",
+      worker,
+      notReadyReason: null,
+      userId: "user-1",
+      roomKeysVersion: 0,
+      pendingBackupCount: async () => 0,
+      revocationPending: async () => false,
+      deviceLimit: null,
+      cancelLogout: () => {},
+      requestKeyBackup: () => {},
+      requestKeyBackupImport: () => {},
+      requestSenderReverify: () => {},
+      clearForLogout: async () => {},
+      sas: null,
+    };
+
+    const view = render(
+      <E2eeContext.Provider value={e2eeValue}>
+        <ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />
+      </E2eeContext.Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("e2ee.errors.loadFailed");
+    });
+    expect(screen.queryByTestId("channel-notes-screen")).toBeNull();
+    expect(mocks.notesScreenMount).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+
+    // User can navigate back to Chat even without tabs rendered
+    fireEvent.click(screen.getByRole("button", { name: "notes.chatTab" }));
+    expect(mocks.navigate).toHaveBeenCalledTimes(1);
+    const chatNavArg = mocks.navigate.mock.calls[0]![0] as {
+      search: (prev: Record<string, unknown>) => Record<string, unknown>;
+    };
+    expect(chatNavArg.search({ notes: "active", note: "n-1" })).toEqual({
+      message: undefined,
+      thread: undefined,
+      notes: undefined,
+      note: undefined,
+    });
+
+    // Clicking Retry re-queries megolmIsKnownEncrypted and opens Notes once confirmed unencrypted
+    fireEvent.click(screen.getByRole("button", { name: "notes.retry" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("channel-notes-screen")).toBeTruthy();
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).toBeNull();
+    view.unmount();
+  });
+
+  it("shows a retry banner while keeping an already-mounted ChannelNotesScreen paused if crypto check fails later", async () => {
+    const baseE2ee: E2eeContextValue = {
+      status: "idle",
+      deviceId: null,
+      worker: null,
+      notReadyReason: { kind: "otherTab" },
+      userId: "user-1",
+      roomKeysVersion: 0,
+      pendingBackupCount: async () => 0,
+      revocationPending: async () => false,
+      deviceLimit: null,
+      cancelLogout: () => {},
+      requestKeyBackup: () => {},
+      requestKeyBackupImport: () => {},
+      requestSenderReverify: () => {},
+      clearForLogout: async () => {},
+      sas: null,
+    };
+
+    const view = render(
+      <E2eeContext.Provider value={baseE2ee}>
+        <ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />
+      </E2eeContext.Provider>,
+    );
+    expect(screen.getByTestId("channel-notes-screen")).toBeTruthy();
+
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("worker busy"))
+      .mockResolvedValueOnce(false);
+    const worker = { request } as unknown as NonNullable<E2eeContextValue["worker"]>;
+    view.rerender(
+      <E2eeContext.Provider value={{ ...baseE2ee, status: "ready", worker, notReadyReason: null }}>
+        <ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />
+      </E2eeContext.Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("e2ee.errors.loadFailed");
+    });
+    expect(screen.getByTestId("channel-notes-screen")).toBeTruthy();
+    expect(mocks.notesScreenUnmount).toHaveBeenCalledTimes(0);
+    expect(mocks.notesScreenMount.mock.calls.at(-1)?.[0]).toMatchObject({
+      isEncryptionChecking: true,
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "notes.retry" }));
+    await waitFor(() => {
+      expect(mocks.notesScreenMount.mock.calls.at(-1)?.[0]).toMatchObject({
+        isEncryptionChecking: false,
+      });
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(mocks.notesScreenUnmount).toHaveBeenCalledTimes(0);
     view.unmount();
   });
 });

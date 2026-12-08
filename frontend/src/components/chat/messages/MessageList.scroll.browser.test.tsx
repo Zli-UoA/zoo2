@@ -2396,6 +2396,7 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
                 currentUserId: "viewer",
                 hasOlder: true,
                 onLoadOlder,
+                unreadBoundaryAt: Date.parse(olderBoundaryIso),
                 isActive: false,
               })}
             />
@@ -2416,6 +2417,7 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
                 currentUserId: "viewer",
                 hasOlder: true,
                 onLoadOlder,
+                unreadBoundaryAt: Date.parse(olderBoundaryIso),
                 isActive: true,
               })}
             />

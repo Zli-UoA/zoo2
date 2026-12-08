@@ -70,6 +70,7 @@ const fixture = vi.hoisted(() => {
     threadHasOlder: false,
     loadOlderReplies: vi.fn(),
     useTypingCalls: vi.fn(),
+    feedCachePending: false,
   };
 });
 const collection = {
@@ -139,6 +140,7 @@ vi.mock("../../../hooks/useRealtime", () => ({
     data: fixture.feed,
     isLoading: fixture.feedLoading,
     isInitialSyncLoading: false,
+    isFeedCachePending: fixture.feedCachePending,
     isLoadingError: false,
     isCrashed: false,
     hasOlder: fixture.hasOlder,
@@ -322,6 +324,7 @@ beforeEach(() => {
   fixture.threadHasOlder = false;
   fixture.loadOlderReplies.mockClear();
   fixture.useTypingCalls.mockClear();
+  fixture.feedCachePending = false;
   vi.mocked(toast.error).mockClear();
   vi.mocked(toast.info).mockClear();
   vi.mocked(toast.success).mockClear();
@@ -842,9 +845,10 @@ describe("background suppression while hidden (isActive=false)", () => {
     await waitFor(() => expect(fixture.closeThread).toHaveBeenCalledTimes(1));
   });
 
-  it("reports feed ciphertext via onHasCiphertextChange even while isActive is false", async () => {
-    const onHasCiphertextChange = vi.fn();
-    fixture.feed = [fixture.root];
+  it("reports feed cache checking and ciphertext via onCiphertextStateChange even while isActive is false", async () => {
+    const onCiphertextStateChange = vi.fn();
+    fixture.feed = [];
+    fixture.feedCachePending = true;
 
     const { rerender } = render(
       <LocaleProvider>
@@ -852,12 +856,37 @@ describe("background suppression while hidden (isActive=false)", () => {
           channelId="general"
           isMember
           isActive={false}
-          onHasCiphertextChange={onHasCiphertextChange}
+          onCiphertextStateChange={onCiphertextStateChange}
         />
       </LocaleProvider>,
     );
 
-    await waitFor(() => expect(onHasCiphertextChange).toHaveBeenLastCalledWith(false));
+    await waitFor(() =>
+      expect(onCiphertextStateChange).toHaveBeenLastCalledWith({
+        hasCiphertext: false,
+        checking: true,
+      }),
+    );
+
+    fixture.feed = [fixture.root];
+    fixture.feedCachePending = false;
+    rerender(
+      <LocaleProvider>
+        <MessagePane
+          channelId="general"
+          isMember
+          isActive={false}
+          onCiphertextStateChange={onCiphertextStateChange}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() =>
+      expect(onCiphertextStateChange).toHaveBeenLastCalledWith({
+        hasCiphertext: false,
+        checking: false,
+      }),
+    );
 
     fixture.feed = [
       { ...fixture.root, ciphertext: "opaque-megolm-ciphertext" } as typeof fixture.root,
@@ -868,11 +897,16 @@ describe("background suppression while hidden (isActive=false)", () => {
           channelId="general"
           isMember
           isActive={false}
-          onHasCiphertextChange={onHasCiphertextChange}
+          onCiphertextStateChange={onCiphertextStateChange}
         />
       </LocaleProvider>,
     );
 
-    await waitFor(() => expect(onHasCiphertextChange).toHaveBeenLastCalledWith(true));
+    await waitFor(() =>
+      expect(onCiphertextStateChange).toHaveBeenLastCalledWith({
+        hasCiphertext: true,
+        checking: false,
+      }),
+    );
   });
 });

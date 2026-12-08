@@ -174,10 +174,9 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
       cancelled = true;
     };
   }, [wantCache, namespace, channelId]);
-  const cachedRows =
-    wantCache && cached?.namespace === namespace && cached.channelId === channelId
-      ? cached.rows
-      : null;
+  const isFeedCacheSettled = cached?.namespace === namespace && cached.channelId === channelId;
+  const cachedRows = wantCache && isFeedCacheSettled ? cached.rows : null;
+  const isFeedCachePending = wantCache && !isFeedCacheSettled;
 
   // 最初の確定ページは、表示直後に会話を離れても残るようにその場で保存する。
   // 同じ表示中に続けて届く更新は、これまでどおりまとめて保存する。
@@ -225,6 +224,8 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
     // 同期が正常に完了するまで待つ（取得失敗は別途フラグで表示する）。
     // 控えを表示している間も、削除済みの行を既読境界に使わないよう確定を保留する。
     isInitialSyncLoading: query.isLoading || !demandSynced || fromCache,
+    // IndexedDB の保存済みページを確認している途中か。暗号文判定などで未確認の空配列と区別する。
+    isFeedCachePending,
     // 控えを表示している間は本文があるものとして扱う。
     isLoading: query.isLoading && !fromCache,
     loadOlder: query.fetchNextPage,

@@ -738,6 +738,7 @@ class MutableNotesStore implements NotesStore {
   verifyActiveNoteDeleted = async (noteId: string): Promise<VerifyDeleteNotFoundResult> => {
     if (this.disposed) return { kind: "deleted" };
     const epoch = this.activeEpoch;
+    const listGeneration = this.activeListGeneration;
     const controller = this.track(this.activeControllers);
     try {
       await this.api.listNotes(this.scope.channelId, {
@@ -760,6 +761,11 @@ class MutableNotesStore implements NotesStore {
       this.activeControllers.delete(controller);
     }
     if (epoch !== this.activeEpoch || this.disposed) {
+      return { kind: "deleted" };
+    }
+    if (listGeneration !== this.activeListGeneration) {
+      // 検証中に別の一覧更新・復元・編集が走った場合は古い 404 結果で上書き削除せず再同期する。
+      void this.refreshActive();
       return { kind: "deleted" };
     }
     this.applyDeletedNote(noteId);

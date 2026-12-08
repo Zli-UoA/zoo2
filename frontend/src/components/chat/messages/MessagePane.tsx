@@ -119,6 +119,11 @@ function JoinToPostPrompt({
  * 未参加の公開チャンネルでは Composer の代わりに参加導線を出し、参加後に
  * 通常の Composer へ戻す（`isMember` は `useChannelAccess` の判定）。
  */
+export type PaneCiphertextState = {
+  hasCiphertext: boolean;
+  checking: boolean;
+};
+
 export function MessagePane({
   channelId,
   isMember,
@@ -130,7 +135,7 @@ export function MessagePane({
   channelName,
   targetMessageId,
   isActive = true,
-  onHasCiphertextChange,
+  onCiphertextStateChange,
 }: {
   channelId: string;
   isMember: boolean;
@@ -147,8 +152,8 @@ export function MessagePane({
   targetMessageId?: string;
   /** チャットが表示されているか。ノートのタブを見ている間は既読位置を進めない。 */
   isActive?: boolean;
-  /** フィード（IndexedDB キャッシュ含む）に暗号文が含まれるかの変化を親へ通知する。 */
-  onHasCiphertextChange?: (hasCiphertext: boolean) => void;
+  /** フィード（IndexedDB キャッシュ含む）の暗号文有無と確認中状態を親へ通知する。 */
+  onCiphertextStateChange?: (state: PaneCiphertextState) => void;
 }) {
   const { t } = useTranslation();
   const { messages, channelUsers, config } = useCollections();
@@ -172,9 +177,10 @@ export function MessagePane({
   const messagesQuery = useMessageFeed(channelId);
   const feed = messagesQuery.data ?? [];
   const hasCiphertext = feed.some((row) => row.ciphertext != null);
+  const isCiphertextChecking = !hasCiphertext && Boolean(messagesQuery.isFeedCachePending);
   useEffect(() => {
-    onHasCiphertextChange?.(hasCiphertext);
-  }, [hasCiphertext, onHasCiphertextChange]);
+    onCiphertextStateChange?.({ hasCiphertext, checking: isCiphertextChecking });
+  }, [hasCiphertext, isCiphertextChecking, onCiphertextStateChange]);
   const channelUpload = useAttachmentUpload(channelId);
   const e2ee = useE2ee();
   const { downgraded, checkingEncryption, treatAsEncrypted } = useEncryptedDisplay({

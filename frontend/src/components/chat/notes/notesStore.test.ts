@@ -2191,4 +2191,44 @@ describe("notesStore — cross-collection mutations, visibility refresh, and aut
       vi.unstubAllGlobals();
     }
   });
+
+  it("does not erase a note restored by a concurrent refreshActive while verifyActiveNoteDeleted is in flight", async () => {
+    const verifyDeferred = createDeferred<NoteSummary[]>();
+    const refreshedNotes = [makeSummary("n1", 0, { version: 2 }), makeSummary("n2", 1)];
+    let listCall = 0;
+    const listNotes = vi
+      .fn<ChannelNotesApi["listNotes"]>()
+      .mockImplementation(async (_ch, opts) => {
+        listCall += 1;
+        if (listCall === 1) {
+          return [makeSummary("n1", 0, { version: 1 }), makeSummary("n2", 1)];
+        }
+        if (opts?.limit === 1) {
+          return verifyDeferred.promise;
+        }
+        return refreshedNotes;
+      });
+
+    const store = acquireNotesStore(
+      makeScope({ channelId: "ch-verify-delete-restore-race" }),
+      makeMockApi({ listNotes }),
+    );
+    await store.refreshActive();
+    expect(store.getSnapshot().activeOrderIds).toEqual(["n1", "n2"]);
+
+    // Start 404 verification for n1
+    const verifyPromise = store.verifyActiveNoteDeleted("n1");
+    // Meanwhile another user restores n1 and refreshActive completes with the restored note
+    await store.refreshActive();
+    expect(store.activeSummaries.get("n1")?.version).toBe(2);
+
+    // Verification resolves after generation already advanced -> must NOT delete restored n1
+    verifyDeferred.resolve([makeSummary("n2", 1)]);
+    const outcome = await verifyPromise;
+    expect(outcome).toEqual({ kind: "deleted" });
+
+    await vi.waitFor(() => expect(listNotes).toHaveBeenCalledTimes(4));
+    expect(store.getSnapshot().activeOrderIds).toEqual(["n1", "n2"]);
+    expect(store.activeSummaries.get("n1")?.version).toBe(2);
+  });
 });

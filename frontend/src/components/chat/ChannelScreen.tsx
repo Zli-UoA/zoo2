@@ -30,7 +30,7 @@ import { Skeleton } from "../ui/skeleton";
 import { ChannelHeader } from "./ChannelHeader";
 import { formatDmDisplayName, isGroupDm, resolveDmDisplayName } from "./dm";
 import { withoutDeactivatedMembers } from "./memberCandidates";
-import { MessagePane } from "./messages/MessagePane";
+import { MessagePane, type PaneCiphertextState } from "./messages/MessagePane";
 import { ChannelNotesScreen } from "./notes/ChannelNotesScreen";
 import { stripNotesSearch, type ChannelNotesTab } from "./notes/channelSearch";
 import { deriveNotesCapabilities, isNotesSupportedChannel } from "./notes/noteAccess";
@@ -124,13 +124,16 @@ export function ChannelScreen({
   const [paneCiphertext, setPaneCiphertext] = useState<{
     channelId: string;
     hasCiphertext: boolean;
+    checking: boolean;
   } | null>(null);
   const handlePaneCiphertextChange = useCallback(
-    (hasCiphertext: boolean) => {
+    (next: PaneCiphertextState) => {
       setPaneCiphertext((prev) =>
-        prev?.channelId === channelId && prev.hasCiphertext === hasCiphertext
+        prev?.channelId === channelId &&
+        prev.hasCiphertext === next.hasCiphertext &&
+        prev.checking === next.checking
           ? prev
-          : { channelId, hasCiphertext },
+          : { channelId, hasCiphertext: next.hasCiphertext, checking: next.checking },
       );
     },
     [channelId],
@@ -138,16 +141,27 @@ export function ChannelScreen({
   const channelHasCiphertext = useOptionalChannelHasCiphertext(
     showMainBody && channel && !channel.is_dm ? channel.id : null,
   );
-  const paneHasCiphertext =
-    showMainBody && paneCiphertext?.channelId === channelId && paneCiphertext.hasCiphertext;
+  const shouldInspectPaneCiphertext =
+    showMainBody && !!channel && !channel.is_dm && channel.encrypted !== true;
+  const paneStateForChannel =
+    shouldInspectPaneCiphertext && paneCiphertext?.channelId === channelId ? paneCiphertext : null;
+  const paneHasCiphertext = paneStateForChannel?.hasCiphertext === true;
+  const paneCiphertextChecking =
+    shouldInspectPaneCiphertext &&
+    !channelHasCiphertext &&
+    !paneHasCiphertext &&
+    (paneStateForChannel === null || paneStateForChannel.checking);
   // 暗号化済み・格下げ検知・確認中のチャンネルには平文ノートを送信させない。
-  const { treatAsEncrypted, checkingEncryption } = useEncryptedDisplay({
-    channelId: channel && !channel.is_dm ? channel.id : null,
-    channelName: channel?.channel_name,
-    encrypted: channel?.encrypted === true,
-    hasCiphertext: channelHasCiphertext || paneHasCiphertext,
-    holdWhileOpening: true,
-  });
+  const { treatAsEncrypted, checkingEncryption, encryptionCheckFailed, retryEncryptionCheck } =
+    useEncryptedDisplay({
+      channelId: channel && !channel.is_dm ? channel.id : null,
+      channelName: channel?.channel_name,
+      encrypted: channel?.encrypted === true,
+      hasCiphertext: channelHasCiphertext || paneHasCiphertext,
+      holdWhileOpening: true,
+    });
+  const notesEncryptionChecking =
+    !treatAsEncrypted && (checkingEncryption || paneCiphertextChecking);
   const isChannelEligibleIgnoringCheck = isNotesSupportedChannel(channel, {
     treatAsEncrypted,
     checkingEncryption: false,
@@ -158,7 +172,7 @@ export function ChannelScreen({
     isMember: access.isMember,
     isArchived: access.isArchived,
     treatAsEncrypted,
-    checkingEncryption,
+    checkingEncryption: notesEncryptionChecking,
   });
   const notesSupported = notesCapabilities.supported;
   const hasNotesTabParam = notesTab === "active" || notesTab === "deleted";
@@ -166,12 +180,24 @@ export function ChannelScreen({
   const [retainedNotesChannelId, setRetainedNotesChannelId] = useState<string | null>(() =>
     canMountNotesNow && hasNotesTabParam ? channelId : null,
   );
+  const nextRetainedNotesChannelId =
+    canMountNotesNow && hasNotesTabParam
+      ? channelId
+      : !hasNotesTabParam || !isChannelEligibleIgnoringCheck
+        ? null
+        : retainedNotesChannelId === channelId
+          ? retainedNotesChannelId
+          : null;
+  if (nextRetainedNotesChannelId !== retainedNotesChannelId) {
+    setRetainedNotesChannelId(nextRetainedNotesChannelId);
+  }
+  const effectiveRetainedNotesChannelId = nextRetainedNotesChannelId;
   // 既に開いていたノート画面は暗号化確認中（別タブからのロック引き継ぎ等）だけアンマウントせず保持し、
   // 未保存の下書きを守りつつ ChannelNotesScreen 側で API 呼び出しと操作を停止する。
   const keepNotesMounted =
     isChannelEligibleIgnoringCheck &&
     hasNotesTabParam &&
-    (canMountNotesNow || retainedNotesChannelId === channelId);
+    (canMountNotesNow || effectiveRetainedNotesChannelId === channelId);
   const canShowNotesTab =
     isChannelEligibleIgnoringCheck && ((notesSupported && showMainBody) || keepNotesMounted);
   const isNotesActive = keepNotesMounted;
@@ -179,7 +205,7 @@ export function ChannelScreen({
     hasNotesTabParam &&
     !keepNotesMounted &&
     isChannelEligibleIgnoringCheck &&
-    checkingEncryption &&
+    notesEncryptionChecking &&
     (showMainBody || access.isMembershipPending);
   const isChatHidden = isNotesActive || isWaitingNotesEncryptionCheck;
 
@@ -216,16 +242,6 @@ export function ChannelScreen({
     pendingChannelTabFocusRef.current = null;
   }, [channelId]);
 
-  useEffect(() => {
-    if (canMountNotesNow && hasNotesTabParam) {
-      setRetainedNotesChannelId(channelId);
-    } else if (!hasNotesTabParam || !isChannelEligibleIgnoringCheck) {
-      setRetainedNotesChannelId(null);
-    } else {
-      setRetainedNotesChannelId((prev) => (prev === channelId ? prev : null));
-    }
-  }, [canMountNotesNow, channelId, hasNotesTabParam, isChannelEligibleIgnoringCheck]);
-
   // 参加中・DM では共有ユーザーで足りる。未参加の公開チャンネルだけ人数判定に全件を使う。
   // 参加状態が確定する前は判定しない（loading 中に全件購読が始まらないようにする）。
   const needsAllUsers =
@@ -250,9 +266,9 @@ export function ChannelScreen({
   }, [access.members, channel, currentUserId, locale, t, usersQuery.data]);
 
   // ノートを使えないチャンネル（DM・暗号化）では、ノートの検索条件を即座に落とす。
-  // 暗号化状態の確認中（checkingEncryption）は結果が出るまで URL を消さない。
+  // 暗号化状態の確認中（暗号ストア確認・保存済みメッセージ確認・再試行待ち）は結果が出るまで URL を消さない。
   useEffect(() => {
-    if (channel === null || notesSupported || checkingEncryption) return;
+    if (channel === null || notesSupported || notesEncryptionChecking) return;
     if (notesTab === undefined && noteId === undefined) return;
     void router?.navigate({
       to: "/channels/$channelId",
@@ -261,7 +277,7 @@ export function ChannelScreen({
       state: (prev) => prev,
       replace: true,
     });
-  }, [channel, channelId, checkingEncryption, noteId, notesSupported, notesTab, router]);
+  }, [channel, channelId, noteId, notesEncryptionChecking, notesSupported, notesTab, router]);
 
   const navigateToChat = () => {
     void router?.navigate({
@@ -461,7 +477,7 @@ export function ChannelScreen({
                 membershipEpoch={channel.membership_epoch ?? null}
                 channelName={channel.channel_name}
                 isActive={!isChatHidden}
-                onHasCiphertextChange={handlePaneCiphertextChange}
+                onCiphertextStateChange={handlePaneCiphertextChange}
               />
             </div>
           ) : (
@@ -473,9 +489,28 @@ export function ChannelScreen({
           )}
         </div>
         {isWaitingNotesEncryptionCheck ? (
-          <div className="flex flex-1 items-center justify-center">
-            <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
-          </div>
+          encryptionCheckFailed ? (
+            <div
+              role="alert"
+              className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
+            >
+              <p className="max-w-sm text-sm text-muted-foreground">
+                {t("e2ee.errors.loadFailed")}
+              </p>
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="secondary" size="sm" onClick={retryEncryptionCheck}>
+                  {t("notes.retry")}
+                </Button>
+                <Button type="button" variant="ghost" size="sm" onClick={navigateToChat}>
+                  {t("notes.chatTab")}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-1 items-center justify-center">
+              <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
+            </div>
+          )
         ) : null}
         {canShowNotesTab ? (
           <div
@@ -483,41 +518,54 @@ export function ChannelScreen({
             role="tabpanel"
             aria-labelledby={notesTabId}
             hidden={!isNotesActive}
-            className={isNotesActive ? "min-h-0 flex-1" : "hidden"}
+            className={isNotesActive ? "flex min-h-0 flex-1 flex-col" : "hidden"}
             aria-hidden={!isNotesActive || undefined}
           >
+            {isNotesActive && encryptionCheckFailed ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-2 text-xs text-muted-foreground"
+              >
+                <span>{t("e2ee.errors.loadFailed")}</span>
+                <Button type="button" variant="secondary" size="sm" onClick={retryEncryptionCheck}>
+                  {t("notes.retry")}
+                </Button>
+              </div>
+            ) : null}
             {isNotesActive && notesTab ? (
-              <ChannelNotesScreen
-                key={channelId}
-                channelId={channelId}
-                userId={currentUserId ?? ""}
-                apiBaseUrl={apiBaseUrl}
-                api={notesApi}
-                tab={notesTab}
-                selectedNoteId={noteId}
-                canRead={access.canRead}
-                isMember={access.isMember}
-                isMembershipSyncing={access.isSyncing || access.isMembershipPending}
-                isEncryptionChecking={checkingEncryption}
-                isArchived={access.isArchived}
-                onNavigateTab={async (nextTab, nextNoteId, options) => {
-                  pendingChannelTabFocusRef.current = null;
-                  await router?.navigate({
-                    to: "/channels/$channelId",
-                    params: { channelId },
-                    replace: options?.replace,
-                    search: (prev) => ({
-                      ...prev,
-                      notes: nextTab,
-                      note: nextNoteId,
-                    }),
-                    state: (prev) =>
-                      options?.replace ? prev : { ...prev, zooThreadParent: undefined },
-                  });
-                }}
-                onDirtyChange={handleNotesDirtyChange}
-                onNavigationCancel={handleNotesNavigationCancel}
-              />
+              <div className="min-h-0 flex-1">
+                <ChannelNotesScreen
+                  key={channelId}
+                  channelId={channelId}
+                  userId={currentUserId ?? ""}
+                  apiBaseUrl={apiBaseUrl}
+                  api={notesApi}
+                  tab={notesTab}
+                  selectedNoteId={noteId}
+                  canRead={access.canRead}
+                  isMember={access.isMember}
+                  isMembershipSyncing={access.isSyncing || access.isMembershipPending}
+                  isEncryptionChecking={notesEncryptionChecking}
+                  isArchived={access.isArchived}
+                  onNavigateTab={async (nextTab, nextNoteId, options) => {
+                    pendingChannelTabFocusRef.current = null;
+                    await router?.navigate({
+                      to: "/channels/$channelId",
+                      params: { channelId },
+                      replace: options?.replace,
+                      search: (prev) => ({
+                        ...prev,
+                        notes: nextTab,
+                        note: nextNoteId,
+                      }),
+                      state: (prev) =>
+                        options?.replace ? prev : { ...prev, zooThreadParent: undefined },
+                    });
+                  }}
+                  onDirtyChange={handleNotesDirtyChange}
+                  onNavigationCancel={handleNotesNavigationCancel}
+                />
+              </div>
             ) : null}
           </div>
         ) : null}
