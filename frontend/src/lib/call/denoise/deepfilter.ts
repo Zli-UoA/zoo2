@@ -41,6 +41,8 @@ const INIT_TIMEOUT_MS = 10_000;
 const IDLE_TIMEOUT_MS = 20_000;
 // manifest はファイル 4 つほどの一覧。壊れた応答を読み続けないよう上限を置く
 const MAX_MANIFEST_BYTES = 64 * 1024;
+// 配信物の合計の上限（今は約 10MB）。配信設定の誤りで巨大な大きさが書かれていても、その分のメモリを確保しない（Android と同じ値）
+export const MAX_DEEPFILTER_BYTES = 64 * 1024 * 1024;
 
 const VERSION = /^[0-9a-f]{16}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -67,6 +69,11 @@ export function parseDeepFilterManifest(value: unknown): DeepFilterManifest {
       throw new Error("invalid file");
     return { name, sha256, size };
   });
+  let total = 0;
+  for (const file of parsed) {
+    if (file.size > MAX_DEEPFILTER_BYTES - total) throw new Error("files are too large");
+    total += file.size;
+  }
   for (const required of [DEEPFILTER_WASM, DEEPFILTER_MODEL, DEEPFILTER_WORKLET]) {
     if (!parsed.some((file) => file.name === required)) throw new Error(`missing ${required}`);
   }

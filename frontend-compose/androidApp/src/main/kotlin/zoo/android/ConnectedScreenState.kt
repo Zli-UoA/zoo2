@@ -1593,6 +1593,9 @@ internal class ConnectedScreenState(
                     else app.t("call.denoiseDeepFilterDownloadingOnly", percent)))
             }
             !engineNotices -> {}
+            // 取得済みでも初期化に時間がかかると、準備ができるまで軽量で送っている
+            phone.denoiseStatus == "loading" ->
+                add(SettingsEntry.Information("call-deepfilter-loading", app.t("call.denoiseDeepFilterLoading")))
             phone.denoiseStatus == "fallback" ->
                 add(SettingsEntry.Information("call-deepfilter-fallback", app.t("call.denoiseDeepFilterFallback")))
             phone.denoiseStatus == "overloaded" ->

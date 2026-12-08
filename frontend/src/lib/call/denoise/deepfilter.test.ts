@@ -7,6 +7,7 @@ import {
   DEEPFILTER_WORKLET,
   forgetDeepFilterAssets,
   loadDeepFilterAssets,
+  MAX_DEEPFILTER_BYTES,
   parseDeepFilterManifest,
   verifyDeepFilterFile,
 } from "./deepfilter";
@@ -63,6 +64,17 @@ describe("parseDeepFilterManifest", () => {
         files: manifest.files.filter((f) => f.name !== DEEPFILTER_MODEL),
       }),
     ).toThrow();
+  });
+
+  it("配信物の合計が上限を超える manifest は受け付けない", async () => {
+    const manifest = await manifestFor();
+    const sized = (size: number) => ({
+      ...manifest,
+      files: manifest.files.map((f) => (f.name === DEEPFILTER_MODEL ? { ...f, size } : f)),
+    });
+    expect(() => parseDeepFilterManifest(sized(MAX_DEEPFILTER_BYTES))).toThrow();
+    expect(() => parseDeepFilterManifest(sized(Number.MAX_SAFE_INTEGER))).toThrow();
+    expect(parseDeepFilterManifest(sized(1024 * 1024)).files).toHaveLength(manifest.files.length);
   });
 });
 

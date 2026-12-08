@@ -101,6 +101,14 @@ class CallAudioProcessingCaptureTest {
         groups[1],
     )
 
+    /** 取得済みの高品質の初期化に時間がかかり、準備ができるまで軽量で送っている間。 */
+    private val deepFilterLoadingGroups = listOf(
+        deepFilterGroups[0].copy(entries = deepFilterGroups[0].entries.dropLast(1) + listOf(
+            SettingsEntry.Information("call-deepfilter-loading", "高品質のノイズ除去を準備しています。準備ができるまでは軽量で除去します"),
+        )),
+        groups[1],
+    )
+
     /** 軽量も使えない端末で、高品質のダウンロードをやり直している間。進み具合だけを出す。 */
     private val deepFilterUnavailableDownloadingGroups = listOf(
         deepFilterGroups[0].copy(entries = deepFilterGroups[0].entries.dropLast(1) + listOf(
@@ -115,6 +123,7 @@ class CallAudioProcessingCaptureTest {
             "failed" -> failedGroups
             "unconfirmed" -> unconfirmedGroups
             "deepfilter", "deepfilter-in-call" -> deepFilterGroups
+            "deepfilter-loading" -> deepFilterLoadingGroups
             "deepfilter-unavailable" -> deepFilterUnavailableGroups
             "deepfilter-unavailable-downloading" -> deepFilterUnavailableDownloadingGroups
             else -> groups
@@ -171,6 +180,7 @@ class CallAudioProcessingCaptureTest {
     @Test fun deepFilterLight() = capture(dark = false, inCall = false, variant = "deepfilter")
     @Test fun deepFilterDark() = capture(dark = true, inCall = false, variant = "deepfilter")
     @Test fun deepFilterInCallLight() = capture(dark = false, inCall = true, variant = "deepfilter-in-call")
+    @Test fun deepFilterLoadingInCallLight() = capture(dark = false, inCall = true, variant = "deepfilter-loading")
     @Test fun deepFilterUnavailableInCallLight() = capture(dark = false, inCall = true, variant = "deepfilter-unavailable")
     @Test fun deepFilterUnavailableDownloadingInCallLight() = capture(dark = false, inCall = true, variant = "deepfilter-unavailable-downloading")
     @Test fun unconfirmedLight() = capture(dark = false, inCall = true, variant = "unconfirmed")

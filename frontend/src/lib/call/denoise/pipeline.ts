@@ -326,18 +326,19 @@ export async function denoiseMicrophone(
       try {
         current = await withTimeout(deepFilter, LOAD_TIMEOUT_MS);
       } catch (error) {
+        const timedOut = error instanceof TimeoutError;
         try {
           current = await createRnnoise(context);
+          status = timedOut ? "loading" : "fallback";
         } catch (rnnoiseError) {
-          // 軽量の準備中に高品質ができていたら、使わないので止める
-          void deepFilter.then(
-            (engine) => engine.destroy(),
-            () => {},
-          );
-          throw rnnoiseError;
+          // 高品質も失敗していれば、処理なしでマイクをそのまま送る（下の catch）
+          if (!timedOut) throw rnnoiseError;
+          // 高品質がまだ準備中なら、処理なしで送り始め、できしだい同じトラックにつなぎ替える
+          current = createBypass(context);
+          status = "unavailable";
         }
-        status = error instanceof TimeoutError ? "loading" : "fallback";
-        if (status === "loading") {
+        if (timedOut) {
+          const waiting = status;
           // 通話が終わっていたら use() が止める
           deepFilter.then(
             (engine) => {
@@ -345,7 +346,7 @@ export async function denoiseMicrophone(
               if (!released) setStatus("active");
             },
             () => {
-              if (!released) setStatus("fallback");
+              if (!released && waiting === "loading") setStatus("fallback");
             },
           );
         }
