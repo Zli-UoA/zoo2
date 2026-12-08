@@ -91,7 +91,7 @@ Labs の「メッセージ翻訳」をオンにした人には、本文の文字
 - テストは、系統の正解数の下限と、ja・en・zh-Hans・ko-KR の UI ごとに「誤って出す数」と「出し漏れの数」の上限を確かめる。`detectableText` を通した後の文字が 8 文字以上の文を「長い文」とし、ja の UI で長い文に誤って出すのは 0 件とする。上限は今の規則の実測値で、根拠はテストのコメントに書く。
 - レビューなどで境界の例が出たら、規則を 1 件ずつ足すのではなく、まず例文集に足して合計の数字で見る。規則を変えて数字が減ったら、上限も下げる。
 - 例文は自作で、規則の調整にも同じものを使ったので、数字は実際の投稿より甘めに出る。
-- CI は、例文集の JSON だけを変えたときも、このテストを選んで実行する（`.github/workflows/ci-frontend.yaml` の `paths` と `.github/scripts/frontend-test-selection.mjs` の `FIXTURE_TESTS`）。
+- CI は、例文集の JSON だけを変えたときも、このテストを選んで実行する（`.github/workflows/ci-frontend.yaml` の `paths` と `.github/scripts/frontend-test-selection-paths.mjs` の `fixtureTests`。ジョブの選択でもテストの選択でも、このテストの編集と同じ扱いにする）。
 - 例文集は、Android・TUI・デスクトップで同じ判定を実装するときにも、同じ JSON をテストのデータとして読めるよう、`frontend/` の外（共有の型を置く `client-types/` の `fixtures/`）に置く。
 
 ## UI のロケールと訳先

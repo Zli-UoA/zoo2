@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { escapePattern, readChangedCases } from './browser-test-selection.mjs';
 import { classifyTranslationChanges, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, workflowChanges } from './test-selection-diff.mjs';
-import { isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
+import { fixtureTestChange, isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
 import { selectSourceCases } from './vitest-test-selection.mjs';
 import { closeSourceParser } from './source-test-selection.mjs';
 export { readChanges } from './test-selection-diff.mjs';
@@ -31,12 +31,6 @@ function isPrVitestInput(change, project) {
     (isVitestInput(change.path) || !/^(frontend\/|infra\/)/.test(change.path));
 }
 
-// Data files outside frontend/ that a test reads with fs (not an import Vitest can follow).
-// A change to one selects the test that reads it.
-const FIXTURE_TESTS = new Map([
-  ['client-types/fixtures/translation-detect-corpus.json', 'frontend/src/lib/translationDetect.corpus.test.ts'],
-]);
-
 // Vitest follows imports. Changes outside that graph need the complete suite.
 export function selectTests(eventName, event, changes, project) {
   const full = reason => ({ mode: 'full', reason });
@@ -47,9 +41,7 @@ export function selectTests(eventName, event, changes, project) {
     changes = changes.filter(change => isPrVitestInput(change, project));
   }
   if (!changes.length) return full('no applicable source diff');
-  changes = changes.map(change => FIXTURE_TESTS.has(change.path) && change.status === 'M'
-    ? { ...change, path: FIXTURE_TESTS.get(change.path) }
-    : change);
+  changes = changes.map(fixtureTestChange);
   for (const { status, path } of changes) {
     if (!['A', 'M'].includes(status)) return full('deleted, renamed or unrecognized change');
     if (!isRelatedFrontendModule(path, eventName)) return full('configuration, shared setup or non-module resources changed');
