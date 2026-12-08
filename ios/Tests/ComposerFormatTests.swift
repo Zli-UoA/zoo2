@@ -217,8 +217,17 @@ struct ComposerFormatTests {
     @Test("選択なしのリンクは表示名が空にならないようURLの雛形だけを入れる")
     func linkWithoutSelection() {
         let result = run("ab", 1, 1, .link)
-        #expect(result.value == "ahttps://b")
+        // 後ろの文字がURLに取り込まれないよう、雛形の外に空白を入れる。
+        #expect(result.value == "ahttps:// b")
         #expect(result.selected == "https://")
+        #expect(run("ab", 2, 2, .link).value == "abhttps://")
+    }
+
+    @Test("選択なしで入れた雛形は、続けて押すと取り除く")
+    func linkPlaceholderTogglesOff() {
+        let made = run("", 0, 0, .link)
+        #expect(made.value == "https://")
+        #expect(run(made.value, made.start, made.end, .link).value == "")
     }
 
     @Test("リンクを作った直後に同じ操作でラベルへ戻す")

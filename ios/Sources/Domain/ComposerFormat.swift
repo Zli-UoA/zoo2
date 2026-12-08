@@ -235,6 +235,10 @@ enum ComposerFormat: CaseIterable, Sendable {
                 }
             }
         }
+        // 空選択から入れた雛形を選んだまま、もう一度押したときは雛形を取り除く。
+        if selected == "https://" {
+            return Result(value: text.replacing(start, end, with: ""), selectionStart: start, selectionEnd: start)
+        }
         let rest = text.slice(from: end)
         if start > 0, text.char(at: start - 1) == UniChar(UInt8(ascii: "[")),
            let tail = linkTail.firstMatch(in: rest, range: NSRange(location: 0, length: count(rest))),
@@ -246,7 +250,10 @@ enum ComposerFormat: CaseIterable, Sendable {
         // 選択がなければ、空の表示名のリンク（本文で何も表示されない）を作らず、URLの雛形だけを入れて選択する。
         // 入力したURL自体が表示名になり、そのままタップできる。
         if selected.isEmpty {
-            return Result(value: text.replacing(start, end, with: url), selectionStart: start, selectionEnd: start + count(url))
+            // 後ろに文字が続くと、それもURLとして読まれるので、選択範囲の外に区切りの空白を入れる。
+            let next = end < text.length ? text.char(at: end) : 32
+            let separator = next == 32 || next == newline || next == 9 ? "" : " "
+            return Result(value: text.replacing(start, end, with: url + separator), selectionStart: start, selectionEnd: start + count(url))
         }
         let urlStart = start + count(selected) + 3
         return Result(value: text.replacing(start, end, with: "[\(selected)](\(url))"),
