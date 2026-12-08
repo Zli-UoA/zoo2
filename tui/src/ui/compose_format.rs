@@ -165,11 +165,56 @@ fn wrap_each_line(
     apply: Pair,
     pairs: &[Pair],
 ) -> FormatResult {
-    // 改行の直後で終わる選択は、次の行を含めない。
-    let (mut start, mut end) = (start, end);
+    // 改行の直後で終わる選択は、次の行を含めない。その改行は、そのまま選択に残す。
     if end > start && value[end - 1] == '\n' {
-        end -= 1;
+        let mut result = wrap_lines(value, start, end - 1, apply, pairs);
+        result.selection_end += 1;
+        return result;
     }
+    wrap_lines(value, start, end, apply, pairs)
+}
+
+/// 片側の記号だけが選択の中にあり、もう片側が選択のすぐ外にある（選択全体を囲む）とき、外す。
+fn unwrap_split(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Option<FormatResult> {
+    let selected = &value[start..end];
+    for (open, close) in pairs {
+        let (open, close) = (chars(open), chars(close));
+        // 開きは選択の先頭、閉じは選択のすぐ後ろ。
+        if selected.starts_with(&open) && value[end..].starts_with(&close) {
+            let inner = text(&selected[open.len()..]);
+            let inner_len = len(&inner);
+            return Some(result(
+                splice(value, start, end + close.len(), &inner),
+                start,
+                start + inner_len,
+            ));
+        }
+        // 開きは選択のすぐ前、閉じは選択の末尾。
+        if start >= open.len()
+            && value[..start].ends_with(&open)
+            && selected.ends_with(&close)
+            && selected.len() >= close.len()
+        {
+            let inner = text(&selected[..selected.len() - close.len()]);
+            let inner_len = len(&inner);
+            return Some(result(
+                splice(value, start - open.len(), end, &inner),
+                start - open.len(),
+                start - open.len() + inner_len,
+            ));
+        }
+    }
+    None
+}
+
+fn wrap_lines(
+    value: &[char],
+    start: usize,
+    end: usize,
+    apply: Pair,
+    pairs: &[Pair],
+) -> FormatResult {
+    let (mut start, mut end) = (start, end);
     let enclosing = |line: &str| -> Option<Pair> {
         pairs.iter().copied().find(|(open, close)| {
             len(line) >= len(open) + len(close) && line.starts_with(open) && line.ends_with(close)
@@ -189,6 +234,13 @@ fn wrap_each_line(
             .unwrap_or_default()
             .to_string()
     };
+    // 片側のタグだけを選択に含めた `<s>…</s>` も外す（どの行も、それ自身では囲まれていないとき）。
+    let whole = text(&value[start..end]);
+    if !whole.split('\n').any(|line| enclosing(line).is_some())
+        && let Some(removed) = unwrap_split(value, start, end, pairs)
+    {
+        return removed;
+    }
     for (open, _) in pairs {
         let n = len(open);
         if start >= n
@@ -582,6 +634,18 @@ mod tests {
     fn a_selection_ending_at_the_next_line_start_leaves_that_line_alone() {
         assert_eq!(value("A\n**B**", 0, 2, Format::Bold), "**A**\n**B**");
         assert_eq!(value("A\n**B**", 0, 2, Format::Italic), "<i>A</i>\n**B**");
+    }
+
+    #[test]
+    fn keeps_the_line_break_in_the_selection_and_takes_off_half_selected_tags() {
+        // 次の行頭までの選択は、適用後も次の行頭までを選んだままにする。
+        assert_eq!(
+            apply("A\nB", 0, 2, Format::Bold),
+            result("**A**\nB".into(), 0, 6)
+        );
+        // 片側のタグを含めて選んでも、`<s>…</s>` を外す。
+        assert_eq!(value("<s>A\nB</s>", 0, 6, Format::Strike), "A\nB");
+        assert_eq!(value("<s>A\nB</s>", 3, 10, Format::Strike), "A\nB");
     }
 
     #[test]
