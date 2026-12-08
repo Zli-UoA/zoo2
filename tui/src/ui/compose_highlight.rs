@@ -120,6 +120,14 @@ fn inline(chars: &[char], start: usize, end: usize, base: Cls, out: &mut [Cls], 
     }
     let mut i = start;
     'scan: while i < end {
+        // 閉じた `<plain>…</plain>` は、記号も含めて文字として表示される。装飾しない。閉じていない
+        // `<plain>` はまだ記法ではないので、中を通常どおり装飾する。
+        if starts_with(chars, i, end, "<plain>")
+            && let Some(close) = find(chars, i + "<plain>".len(), end, "</plain>")
+        {
+            i = close + "</plain>".len();
+            continue;
+        }
         // インラインコード: 中は空でなく、記号も解析しない。
         if chars[i] == '`'
             && let Some(close) = find(chars, i + 1, end, "`")
@@ -343,6 +351,17 @@ mod tests {
             .collect::<Vec<_>>()
             .join(",");
         assert_eq!(classify(&[array]).len(), 1);
+    }
+
+    #[test]
+    fn closed_plain_is_left_alone_markers_included() {
+        assert_eq!(one("<plain>**x**</plain>"), "____________________");
+        let row = classify(&["<plain>`x`</plain> **b**".to_string()]).remove(0);
+        assert!(row[..18].iter().all(|c| *c == Cls::default()));
+        assert!(row[19].marker && row[21].bold);
+        // 閉じていない `<plain>` は、まだ記法ではない。
+        let row = classify(&["<plain>**a**".to_string()]).remove(0);
+        assert!(row[7].marker && row[9].bold);
     }
 
     #[test]
