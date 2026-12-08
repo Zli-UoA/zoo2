@@ -2386,3 +2386,71 @@ async fn test_hint_privacy_check_failure_does_not_bump_attempts() -> anyhow::Res
     );
     Ok(())
 }
+
+/// 連携した人のリアクションが、付け替え (`link::run_moves`) の前でプレースホルダに残っていても、
+/// Slack で外したら消す
+#[tokio::test]
+async fn test_hints_remove_a_reaction_left_on_the_placeholder_after_linking() -> anyhow::Result<()>
+{
+    let _serial = SERIAL.lock().await;
+    let f = imported(true).await?;
+    let ts = f.ts_new.clone();
+    let alice = sql(
+        &f.state,
+        "SELECT json_build_object('id',user_id)::text FROM slack_user_links WHERE team_id=$1",
+        &[&f.team],
+    )
+    .await?[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let placeholder = backend::slack::user_id(&f.team, "UA");
+    sql(
+        &f.state,
+        "INSERT INTO users(id,user_name,display_name,guest_kind) VALUES($1,$2,'alice (Slack)','deactivated') \
+         ON CONFLICT (id) DO NOTHING RETURNING json_build_object('ok',true)::text",
+        &[&placeholder, &format!("slack-h.{}", &uuid::Uuid::new_v4().simple().to_string()[..8])],
+    )
+    .await?;
+    // 連携の前に付いたリアクション (プレースホルダのもの)
+    let id = backend::slack::message_id(&f.team, "C1", &ts);
+    let thumbsup = backend::slack::convert::reaction_emoji("thumbsup").unwrap();
+    sql(
+        &f.state,
+        "INSERT INTO message_reactions(id,message_id,user_id,emoji) VALUES($1,$2,$3,$4) \
+         RETURNING json_build_object('ok',true)::text",
+        &[
+            &uuid::Uuid::new_v4().to_string(),
+            &id,
+            &placeholder,
+            &thumbsup,
+        ],
+    )
+    .await?;
+    // 連携の API が保存するのと同じ、本人へ向けた対応 (付け替えはまだ)
+    sql(
+        &f.state,
+        "INSERT INTO slack_users(team_id,slack_user_id,user_id,linked,name) VALUES($1,'UA',$2,true,'alice') \
+         ON CONFLICT (team_id,slack_user_id) DO UPDATE SET user_id=EXCLUDED.user_id,linked=true \
+         RETURNING json_build_object('ok',true)::text",
+        &[&f.team, &alice],
+    )
+    .await?;
+    assert_eq!(reactions_of(&f, &ts).await, 1);
+
+    f.slack.reset().await;
+    mount_basics(&f).await;
+    mock_fetch(
+        &f,
+        &ts,
+        json!([{"type":"message","ts":&ts,"user":"UA","text":"new post"}]),
+    )
+    .await;
+    deliver(
+        &f,
+        &reaction_event(&f.team, "C1", &ts, "UA", "thumbsup", false),
+    )
+    .await?;
+    assert_eq!(reactions_of(&f, &ts).await, 0);
+    Ok(())
+}
