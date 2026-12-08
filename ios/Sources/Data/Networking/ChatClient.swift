@@ -19,6 +19,8 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient {
     func observeChannelNotificationSettings(receive: @MainActor (ChannelNotificationSnapshot) -> Void) async throws
     func readState(channelID: String, allowCached: Bool) async throws -> ChannelReadState
     func attachmentURL(id: String) async throws -> URL
+    /// アプリが付けたファイル（`app_attachments`）の、署名つきの取得 URL。押したときだけ呼ぶ。
+    func appFileURL(id: String) async throws -> URL
     func attachmentData(from url: URL) async throws -> Data
     func attachmentData(_ attachment: MessageAttachment, channelID: String?, reload: Bool) async throws -> Data
     func attachmentFile(_ attachment: MessageAttachment, channelID: String?) async throws -> AttachmentFile
