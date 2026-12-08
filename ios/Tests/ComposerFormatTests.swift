@@ -203,6 +203,17 @@ struct ComposerFormatTests {
         #expect(run(value, caret, caret, .codeBlock).value == "```js\nx\n```\n```\nA\n```\n```\ny\n```")
     }
 
+    @Test("説明文と前後のフェンスを選んでも別々のブロックを結合しない")
+    func codeBlockKeepsSeparateBlocksOnFenceSelection() {
+        let value = "```\nx\n```\nA\n```\ny\n```"
+        // 最初のブロックの終了フェンスから、次のブロックの開始フェンスまでを選ぶ。
+        let start = Array("```\nx\n".utf16).count
+        let end = Array("```\nx\n```\nA\n```".utf16).count
+        let result = run(value, start, end, .codeBlock)
+        #expect(result.value.contains("```\nx\n```\n"))
+        #expect(result.value.components(separatedBy: "```").count - 1 > 4)
+    }
+
     @Test("リンクを作った直後に同じ操作でラベルへ戻す")
     func linkRoundTrip() {
         let made = run("docs", 0, 4, .link)

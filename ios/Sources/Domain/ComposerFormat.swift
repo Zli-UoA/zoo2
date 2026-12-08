@@ -132,13 +132,29 @@ enum ComposerFormat: CaseIterable, Sendable {
     private static let fenceClose = "\n```"
 
     /// フェンスは独立した行に置く必要があるので、選択行の全体を囲む。適用で改行を足さないため、同じ操作で元に戻る。
+    /// `open` から始まる開始フェンス行と、`close` から始まる終了フェンス行が、本文全体で同じブロックの対か。
+    private static func isFencePair(_ text: Text, open: Int, close: Int) -> Bool {
+        var offset = 0
+        var opener: Int?
+        for line in text.value.components(separatedBy: "\n") {
+            if let o = opener {
+                if line == "```" {
+                    if o == open, offset == close { return true }
+                    opener = nil
+                }
+            } else if line.hasPrefix("```") { opener = offset }
+            offset += count(line) + 1
+        }
+        return false
+    }
+
     private static func codeBlock(_ text: Text, _ start: Int, _ end: Int) -> Result {
         let selected = text.slice(start, end)
         let o = count(fenceOpen), c = count(fenceClose)
         if count(selected) >= o + c, selected.hasPrefix(fenceOpen), selected.hasSuffix(fenceClose) {
             let inner = (selected as NSString).substring(with: NSRange(location: o, length: count(selected) - o - c))
-            // 内側に別のフェンス行があれば、複数ブロックにまたがる選択なので外さない。
-            if !inner.components(separatedBy: "\n").contains(where: { $0.hasPrefix("```") }) {
+            // 両端が本文全体で同じブロックの開始・終了のときだけ外す。
+            if isFencePair(text, open: start, close: end - 3) {
                 return Result(value: text.replacing(start, end, with: inner), selectionStart: start, selectionEnd: start + count(inner))
             }
         }

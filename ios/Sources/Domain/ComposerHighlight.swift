@@ -50,7 +50,7 @@ enum ComposerHighlight {
             inlineCode()
             quotes()
             link()
-            pair("**", "**", .bold, multiline: false)
+            pair("**", "**", .bold, multiline: true)
             pair("<b>", "</b>", .bold, multiline: true)
             pair("<i>", "</i>", .italic, multiline: true)
             pair("<s>", "</s>", .strike, multiline: true)
@@ -112,7 +112,8 @@ enum ComposerHighlight {
             var at = 0
             while at < units.count {
                 guard units[at] == 96, !masked[at], !has("```", at: at) else { at += 1; continue }
-                if let close = find("`", from: at + 1, multiline: false), close > at + 1 {
+                guard let close = find("`", from: at + 1, multiline: false) else { at = lineEnd(from: at); continue }
+                if close > at + 1 {
                     mark(at..<(close + 1), [], mask: true)
                     mark(at..<(at + 1), [.marker, .code]); mark((close)..<(close + 1), [.marker, .code])
                     mark((at + 1)..<close, .code)
@@ -121,22 +122,28 @@ enum ComposerHighlight {
             }
         }
 
+        /// `from` 以降で最初の改行（なければ末尾）の位置。単一行の探索に失敗したとき、その行の残りを読み飛ばすのに使う。
+        func lineEnd(from: Int) -> Int {
+            units[from...].firstIndex(of: Self.newline) ?? units.count
+        }
+
         /// `from` 以降で最初の `token`。マスク範囲や（単一行なら）改行をまたがない。
         func find(_ token: String, from: Int, multiline: Bool) -> Int? {
             var at = from
             while at < units.count {
                 if !multiline && units[at] == Self.newline { return nil }
-                if masked[at] { return nil }
-                if has(token, at: at) { return at }
+                if !masked[at], has(token, at: at) { return at }
                 at += 1
             }
             return nil
         }
 
         mutating func quotes() {
-            for (start, end) in lines() where end - start >= 2 && units[start] == 62 && units[start + 1] == 32 && !masked[start] {
-                mark(start..<(start + 2), [.marker, .quote])
-                if end > start + 2 { mark((start + 2)..<end, .quote) }
+            for (start, end) in lines() where end - start >= 2 && units[start] == 62 && !masked[start] {
+                // `>` の直後の半角空白は任意。ある場合だけ記号に含める。
+                let markerEnd = units[start + 1] == 32 ? start + 2 : start + 1
+                mark(start..<markerEnd, [.marker, .quote])
+                if end > markerEnd { mark(markerEnd..<end, .quote) }
             }
         }
 
@@ -146,7 +153,9 @@ enum ComposerHighlight {
                 guard units[at] == 91, !masked[at] else { at += 1; continue }
                 var close = at + 1
                 while close < units.count, units[close] != 93, units[close] != Self.newline, !masked[close] { close += 1 }
-                guard close < units.count, units[close] == 93, close > at + 1, has("](", at: close),
+                // 同じ行に `]` がなければ、その行の残りの `[` も成立しない。
+                if close >= units.count || units[close] != 93 { at = max(at + 1, close); continue }
+                guard close > at + 1, has("](", at: close),
                       has("http://", at: close + 2) || has("https://", at: close + 2),
                       let end = destinationEnd(from: close + 2) else { at += 1; continue }
                 mark(at..<(at + 1), .marker); mark((at + 1)..<close, .link)
@@ -175,8 +184,13 @@ enum ComposerHighlight {
             let o = open.utf16.count, c = close.utf16.count
             var at = 0
             while at < units.count {
-                guard has(open, at: at), !masked[at], !isMarker(at),
-                      let end = find(close, from: at + o, multiline: multiline), end > at + o else { at += 1; continue }
+                guard has(open, at: at), !masked[at], !isMarker(at) else { at += 1; continue }
+                guard let end = find(close, from: at + o, multiline: multiline) else {
+                    // 閉じ記号がなければ、以降の開始記号（複数行なら本文の残り、単一行ならその行）も成立しない。
+                    if multiline { break }
+                    at = lineEnd(from: at) + 1; continue
+                }
+                if end == at + o { at += 1; continue }
                 mark(at..<(at + o), .marker); mark((at + o)..<end, style); mark(end..<(end + c), .marker)
                 at = end + c
             }

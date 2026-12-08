@@ -84,6 +84,34 @@ struct ComposerHighlightTests {
         #expect(pieces("[docs](https://a b)").isEmpty)
     }
 
+    @Test("太字は改行をまたげる")
+    func multilineBold() {
+        #expect(styles("**A\nB**", of: "A\nB") == .bold)
+    }
+
+    @Test("コードの中の記号は読み飛ばし、外側の書式は続ける")
+    func formatAroundCode() {
+        let text = "**変更は `main` にあります**"
+        #expect(styles(text, of: "変更は ") == .bold)
+        #expect(styles(text, of: "main") == .code)
+        #expect(styles(text, of: " にあります") == .bold)
+    }
+
+    @Test("空白なしの引用も装飾する")
+    func quoteWithoutSpace() {
+        let result = pieces(">引用")
+        #expect(result.map(\.0) == [">", "引用"])
+        #expect(result[0].1 == [.marker, .quote])
+    }
+
+    @Test("閉じ記号のない大量のタグでも走査量が増えすぎない")
+    func unclosedTagsStayLinear() {
+        let text = String(repeating: "<i>a ", count: 20_000)
+        let start = Date()
+        #expect(ComposerHighlight.spans(in: text).isEmpty)
+        #expect(Date().timeIntervalSince(start) < 2)
+    }
+
     @Test("書式は入れ子にできる")
     func nested() {
         #expect(styles("**<i>x</i>**", of: "x") == [.bold, .italic])
