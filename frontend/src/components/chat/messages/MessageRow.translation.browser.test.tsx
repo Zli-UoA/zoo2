@@ -200,6 +200,12 @@ describe("message translation in MessageRow", () => {
       expect(suggestion()).toBeNull();
     });
 
+    it("does not offer it for posts over the translation limit", () => {
+      labs.messageTranslation = true;
+      renderRow({ item: buildItem({ content: "word ".repeat(801) }) });
+      expect(suggestion()).toBeNull();
+    });
+
     it("does not offer it for card posts", () => {
       labs.messageTranslation = true;
       renderRow({

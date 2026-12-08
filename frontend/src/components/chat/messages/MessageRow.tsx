@@ -26,6 +26,7 @@ import { EditedIndicator, MessageBody } from "./MessageBody";
 import { ForwardedMessageCard } from "./ForwardedMessageCard";
 import { MessageTranslationView, useMessageTranslation } from "./MessageTranslation";
 import { detectMessageScript, shouldSuggestTranslation } from "../../../lib/translationDetect";
+import { isTranslationTextTooLong } from "../../../lib/api/translate";
 import { useLocale } from "../../i18n/LocaleProvider";
 import { messageBodySource } from "./messageBodySource";
 import { useLabFeature } from "../../../lib/labs";
@@ -401,6 +402,8 @@ export function MessageRow({
   const { locale: uiLocale } = useLocale();
   const suggestTranslation =
     canTranslate &&
+    // 翻訳 API の上限を超える本文は、押しても訳せないので勧めない（メニューの「翻訳」は残す）。
+    !isTranslationTextTooLong(message.content) &&
     shouldSuggestTranslation(detectMessageScript(message.id, message.content), uiLocale);
   const canSubmitEmptyEdit =
     !resolvedDecryption &&

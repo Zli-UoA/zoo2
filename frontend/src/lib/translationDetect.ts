@@ -1,3 +1,4 @@
+import { subscribeAuthSessionEnded } from "./auth";
 import type { Locale } from "./i18n/locale";
 
 /**
@@ -29,13 +30,20 @@ const INLINE_CODE = /`[^`\n]+`/g;
 const LINK_DESTINATION = /\]\(https?:\/\/[^\s)]*\)/g;
 const URL = /https?:\/\/[A-Za-z0-9._,/:%#@$&?!~=+\-()[\]]+/g;
 const MENTION = /(^|[\s([{<（「『"'。、*>])@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?/g;
-const CUSTOM_EMOJI = /:[A-Za-z0-9_+-]+:/g;
+// リモートの絵文字（`:name@host:`）も含める。
+const CUSTOM_EMOJI = /:[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:/g;
+// MFM の関数 `$[name.args text]`。関数名と引数は除き、中身の文字は残す。`unixtime` は中身も日時として
+// 表示するので、まるごと除く（client-types/src/mfm.rs の `function`）。
+const MFM_UNIXTIME = /\$\[unixtime(?:\.[^\s\]]*)?(?: [^\]]*)?\]/g;
+const MFM_FUNCTION = /\$\[[^\s\]]+ ?/g;
 
-/** 判定に使う本文。コード・URL・メンション・カスタム絵文字を除く。 */
+/** 判定に使う本文。コード・URL・メンション・カスタム絵文字・MFM の関数名を除く。 */
 export function detectableText(text: string): string {
   return text
     .replace(CODE_BLOCK, " ")
     .replace(INLINE_CODE, " ")
+    .replace(MFM_UNIXTIME, " ")
+    .replace(MFM_FUNCTION, " ")
     .replace(LINK_DESTINATION, "] ")
     .replace(URL, " ")
     .replace(MENTION, "$1 ")
@@ -57,11 +65,14 @@ export function detectScript(text: string): DetectedScript | null {
   let han = 0;
   let latin = 0;
   for (const ch of detectableText(text)) {
-    if (KANA.test(ch) || KANA_COMMON.test(ch)) kana += 1;
+    // 文字（`\p{L}`）だけを数える。ローマ数字（Ⅳ）などの記号は、ラテン文字の系統でも数えない。
+    // 長音記号「ー」は文字ではないが、かなの一部として数える。
+    if (KANA_COMMON.test(ch)) kana += 1;
+    else if (!LETTER.test(ch)) continue;
+    else if (KANA.test(ch)) kana += 1;
     else if (HANGUL.test(ch)) hangul += 1;
     else if (HAN.test(ch)) han += 1;
     else if (LATIN.test(ch)) latin += 1;
-    else if (!LETTER.test(ch)) continue;
     letters += 1;
   }
   if (letters < MIN_DETECT_LETTERS) return null;
@@ -85,6 +96,13 @@ const FAMILY_BY_LOCALE: Record<Locale, DetectedScript> = {
 
 const MEMO_LIMIT = 1000;
 const memo = new Map<string, DetectedScript | null>();
+// 本文をキーに持つので、ログアウトなどでセッションが終わったら捨てる（訳文のキャッシュと同じ）。
+subscribeAuthSessionEnded(() => memo.clear());
+
+/** テスト用。覚えている判定の件数。 */
+export function detectionCacheSize(): number {
+  return memo.size;
+}
 
 /** `detectScript` をメッセージ ID と本文ごとに覚えておく（行の再描画・再マウントで数え直さない）。 */
 export function detectMessageScript(messageId: string, content: string): DetectedScript | null {

@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import { notifyAuthSessionEnded } from "./auth";
+
 import {
   detectableText,
+  detectionCacheSize,
   detectMessageScript,
   detectScript,
   shouldSuggestTranslation,
@@ -57,6 +60,22 @@ describe("detectScript", () => {
     ).toBe("ja");
   });
 
+  it("ignores remote emoji and MFM function names", () => {
+    expect(detectScript(":party@social.example:")).toBeNull();
+    expect(detectScript(":party@social.example: :blobcat@misskey.example:")).toBeNull();
+    expect(detectScript("$[unixtime 1700000000]")).toBeNull();
+    expect(detectScript("$[unixtime.format=long 1700000000]")).toBeNull();
+    expect(detectScript("$[x2 $[spin.speed=2s ok]]")).toBeNull();
+    // 関数の中身は判定に使う。
+    expect(detectScript("$[tada The release is done today]")).toBe("latin");
+  });
+
+  it("counts only letters toward the minimum", () => {
+    // `Ⅳ` は Script=Latin だが文字（\p{L}）ではない。
+    expect(detectScript("Chapter Ⅳ")).toBeNull();
+    expect(detectScript("Chapters Ⅳ")).toBe("latin");
+  });
+
   it("keeps the email-like text and labels of links", () => {
     expect(detectableText("[label](https://x.test/a) mail a@b.test")).toBe(
       "[label]  mail a@b.test",
@@ -93,5 +112,14 @@ describe("detectMessageScript", () => {
     expect(detectMessageScript("m1", text)).toBe("latin");
     expect(detectMessageScript("m1", text)).toBe("latin");
     expect(detectMessageScript("m1", "明日の会議は十時からです。")).toBe("ja");
+  });
+});
+
+describe("detectMessageScript cache", () => {
+  it("is cleared when the auth session ends", () => {
+    expect(detectMessageScript("m-session", "The meeting starts at ten tomorrow.")).toBe("latin");
+    expect(detectionCacheSize()).toBeGreaterThan(0);
+    notifyAuthSessionEnded("reset");
+    expect(detectionCacheSize()).toBe(0);
   });
 });
