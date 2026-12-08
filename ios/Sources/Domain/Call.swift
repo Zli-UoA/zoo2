@@ -39,7 +39,7 @@ struct CallSignal: Codable, Equatable, Sendable {
     struct Candidate: Codable, Equatable, Sendable {
         let candidate: String
         let sdpMid: String?
-        let sdpMLineIndex: Int32
+        let sdpMLineIndex: Int32?
     }
     let type: String
     var sdp: String? = nil
