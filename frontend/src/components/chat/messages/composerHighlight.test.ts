@@ -39,6 +39,33 @@ describe("highlightComposerText", () => {
     expect(highlightComposerText("*重要*")).toEqual([seg("*重要*")]);
   });
 
+  it("styles the <b> tag as bold", () => {
+    expect(highlightComposerText("<b>重要</b>")).toEqual([
+      seg("<b>", M | H.bold),
+      seg("重要", H.bold),
+      seg("</b>", M | H.bold),
+    ]);
+  });
+
+  it("stays fast on long text full of unclosed openers", () => {
+    const cases = [
+      "[".repeat(50_000),
+      "[a](http://".repeat(5_000),
+      "<i>".repeat(20_000),
+      "<plain>".repeat(10_000),
+      "<b>a ".repeat(10_000),
+      "**a ".repeat(10_000),
+    ];
+    for (const text of cases) {
+      const started = performance.now();
+      const joined = highlightComposerText(text)
+        .map((s) => s.text)
+        .join("");
+      expect(joined).toBe(text);
+      expect(performance.now() - started).toBeLessThan(1000);
+    }
+  });
+
   it("nests formats", () => {
     expect(highlightComposerText("**<i>x</i>**").map((s) => s.flags)).toEqual([
       M | H.bold,

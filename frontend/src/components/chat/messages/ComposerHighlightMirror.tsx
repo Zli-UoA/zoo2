@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useMemo, useRef, type RefObject } from "react";
 import { cn } from "cn";
 import { HIGHLIGHT, highlightComposerText } from "./composerHighlight";
 
@@ -30,7 +30,8 @@ export function ComposerHighlightMirror({
   className?: string;
 }) {
   const mirrorRef = useMirrorScroll(textareaRef, value);
-  const segments = highlightComposerText(value);
+  // キャレットの移動などで親が描き直しても、下書きが同じなら解析し直さない。
+  const segments = useMemo(() => highlightComposerText(value), [value]);
   return (
     <div
       ref={mirrorRef}
