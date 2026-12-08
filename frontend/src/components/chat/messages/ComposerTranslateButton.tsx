@@ -209,6 +209,11 @@ function DraftTranslateMenu({
           aria-label={t("translation.undo")}
           title={t("translation.undo")}
           onClick={() => {
+            // 進行中の翻訳は、戻した下書きを上書きしないよう捨てる。
+            controller.current?.abort();
+            controller.current = null;
+            editGeneration.current += 1;
+            setPending(false);
             ownChange.current = undo.original;
             onChange(undo.original);
             setUndo(null);

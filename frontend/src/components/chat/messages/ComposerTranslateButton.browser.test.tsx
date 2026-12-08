@@ -85,7 +85,8 @@ describe("ComposerTranslateButton", () => {
     await translateTo("英語");
     await waitFor(() => expect(input).toHaveValue("[en] hi"));
     await userEvent.click(screen.getByRole("button", { name: "送信" }));
-    await userEvent.type(input, "[en] hi");
+    await userEvent.type(input, "[[en] hi");
+    expect(input).toHaveValue("[en] hi");
     expect(screen.queryByRole("button", { name: "翻訳を元に戻す" })).toBeNull();
   });
 
@@ -101,5 +102,22 @@ describe("ComposerTranslateButton", () => {
     draft.release?.();
     await waitFor(() => expect(screen.getByRole("button", { name: "下書きを翻訳" })).toBeEnabled());
     expect(input).toHaveValue("ab");
+  });
+
+  it("drops a pending translation when the previous one is undone", async () => {
+    render(<Harness />);
+    const input = screen.getByRole("textbox", { name: "下書き" });
+    await userEvent.type(input, "hi");
+    await translateTo("英語");
+    await waitFor(() => expect(input).toHaveValue("[en] hi"));
+
+    draft.hold = true;
+    await translateTo("韓国語");
+    await waitFor(() => expect(draft.release).not.toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "翻訳を元に戻す" }));
+    expect(input).toHaveValue("hi");
+    draft.release?.();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(input).toHaveValue("hi");
   });
 });
