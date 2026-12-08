@@ -138,7 +138,8 @@ struct Component: Hashable, Sendable {
     var segments: [ChartPoint] { Self.points(fields["segments"], max: 50) }
     var categories: [String] {
         guard case .array(let values) = fields["categories"] else { return [] }
-        return values.prefix(200).compactMap { if case .string(let value) = $0 { value } else { nil } }
+        // サーバーは件数を制限しない（部品全体の上限だけ）ので、データ点が参照するカテゴリを落とさない。
+        return values.compactMap { if case .string(let value) = $0 { value } else { nil } }
     }
     /// サーバー（`crates/zoo-components/src/validate.rs`）が受け付ける系列の最大数。
     static let maximumChartSeries = 12

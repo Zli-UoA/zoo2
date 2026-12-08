@@ -135,6 +135,16 @@ struct MessageComponentsTests {
         #expect(ComponentTreeView.hasDisabledControl(try parse([.object(["type": .number(17), "components": .array([.object(["type": .number(18), "label": .string("l"), "component": .object(["type": .number(4), "custom_id": .string("t")])])])])])))
     }
 
+    @Test("カテゴリは件数を切り詰めず、dateTimePicker の UNIX 秒は端末のタイムゾーンの日時にする")
+    func categoriesAndDateTime() throws {
+        let names: [JSONValue] = (0..<250).map { .string("c\($0)") }
+        let chart: JSONValue = .object(["type": .number(1013), "chart_type": .string("bar"), "categories": .array(names), "series": .array([])])
+        #expect(try #require(MessageComponents.parse(document([chart]))).components[0].categories.count == 250)
+        let tokyo = try #require(TimeZone(identifier: "Asia/Tokyo"))
+        #expect(ComponentControlView.localDateTime("1700000000", timeZone: tokyo) == "2023-11-15T07:13")
+        #expect(ComponentControlView.localDateTime("2026-01-01T09:00", timeZone: tokyo) == "2026-01-01T09:00")
+    }
+
     @Test("Plan・TaskCard の sources は件数を切り詰めない")
     func taskSourcesAreNotTruncated() throws {
         let sources: [JSONValue] = (0..<30).map { .object(["url": .string("https://example.test/\($0)"), "text": .string("s\($0)")]) }

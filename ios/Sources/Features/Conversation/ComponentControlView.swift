@@ -29,7 +29,9 @@ struct ComponentControlView: View {
             field(c.string("value").flatMap { $0.isEmpty ? nil : $0 } ?? placeholder(c) ?? "", symbol: nil, tall: c.int("style") == 2 || c.string("format") == "rich")
         case ComponentType.datePicker, ComponentType.timePicker, ComponentType.dateTimePicker:
             let fallback = c.type == ComponentType.datePicker ? "日付" : c.type == ComponentType.timePicker ? "時刻" : "日時"
-            field(c.string("initial_value").flatMap { $0.isEmpty ? nil : $0 } ?? placeholder(c) ?? fallback, symbol: "calendar")
+            let initial = c.string("initial_value").flatMap { $0.isEmpty ? nil : $0 }
+            let shown = c.type == ComponentType.dateTimePicker ? initial.map { Self.localDateTime($0) } : initial
+            field(shown ?? placeholder(c) ?? fallback, symbol: "calendar")
         case ComponentType.userSelect, ComponentType.channelSelect, ComponentType.mentionableSelect:
             // 既定値は、同期済みのユーザーとチャンネルから名前を引く（新しい取得はしない）。
             let labels = Self.entityLabels(c, people: context?.workspace.people ?? [:], channels: context?.workspace.channels ?? [])
@@ -65,6 +67,17 @@ struct ComponentControlView: View {
 
     private func placeholder(_ c: Component) -> String? {
         c.string("placeholder").flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    }
+
+    /// dateTimePicker の `initial_value`（UNIX 秒の文字列）を、端末のタイムゾーンの `yyyy-MM-ddTHH:mm` にする（Web と同じ）。
+    /// 数値でなければ、そのまま返す。
+    static func localDateTime(_ raw: String, timeZone: TimeZone = .current) -> String {
+        guard let seconds = Double(raw), seconds.isFinite else { return raw }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        return formatter.string(from: Date(timeIntervalSince1970: seconds))
     }
 
     /// user / channel / mentionable select の既定値（`default_values` の id）の表示名。Web の `EntitySelect` と同じく、

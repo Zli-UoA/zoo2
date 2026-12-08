@@ -178,7 +178,8 @@ final class LinkPreviewStore {
             mediaSource = result
             publishMedia()
         }
-        return result
+        // 共有要求の失敗が遅れて返っても、先に確定した設定を優先する。
+        return mediaSource.1 ? mediaSource : result
     }
 
     private func publishMedia() {
