@@ -214,6 +214,13 @@ struct ComposerFormatTests {
         #expect(result.value.components(separatedBy: "```").count - 1 > 4)
     }
 
+    @Test("選択なしのリンクは表示名が空にならないようURLの雛形だけを入れる")
+    func linkWithoutSelection() {
+        let result = run("ab", 1, 1, .link)
+        #expect(result.value == "ahttps://b")
+        #expect(result.selected == "https://")
+    }
+
     @Test("リンクを作った直後に同じ操作でラベルへ戻す")
     func linkRoundTrip() {
         let made = run("docs", 0, 4, .link)

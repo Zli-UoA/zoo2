@@ -243,6 +243,11 @@ enum ComposerFormat: CaseIterable, Sendable {
                           selectionStart: start - 1, selectionEnd: start - 1 + count(selected))
         }
         let url = "https://"
+        // 選択がなければ、空の表示名のリンク（本文で何も表示されない）を作らず、URLの雛形だけを入れて選択する。
+        // 入力したURL自体が表示名になり、そのままタップできる。
+        if selected.isEmpty {
+            return Result(value: text.replacing(start, end, with: url), selectionStart: start, selectionEnd: start + count(url))
+        }
         let urlStart = start + count(selected) + 3
         return Result(value: text.replacing(start, end, with: "[\(selected)](\(url))"),
                       selectionStart: urlStart, selectionEnd: urlStart + count(url))
