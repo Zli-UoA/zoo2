@@ -1883,6 +1883,36 @@ async fn test_slack_sync_owner_skips_non_members_and_shared_targets() -> anyhow:
     Ok(())
 }
 
+/// トランザクションの接続 (backend の pid) を返す
+async fn backend_pid(tx: &mut toasty::Transaction<'_>) -> anyhow::Result<i64> {
+    Ok(query(
+        tx,
+        "SELECT json_build_object('pid',pg_backend_pid())::text",
+        &[],
+    )
+    .await?[0]["pid"]
+        .as_i64()
+        .unwrap())
+}
+
+/// ほかの接続が `pid` の持つロックを待つまで待つ (`pg_blocking_pids`)。時間待ちに頼らずに、処理の順序をそろえる
+async fn wait_until_blocked_by(state: &AppState, pid: i64) -> anyhow::Result<()> {
+    for _ in 0..200 {
+        let blocked = sql(
+            state,
+            "SELECT json_build_object('blocked',EXISTS(SELECT 1 FROM pg_stat_activity \
+             WHERE $1::integer=ANY(pg_blocking_pids(pid))))::text",
+            &[&pid.to_string()],
+        )
+        .await?;
+        if blocked[0]["blocked"] == true {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    anyhow::bail!("no session waited for the lock held by {pid}")
+}
+
 /// 所有者をそろえる処理と、作った人の退出が重なったとき。退出がチャンネルの行を取って参加を消している間に
 /// そろえ始めても、行のロックを待った後でメンバーかどうかを読み直すので、退出した人を所有者にしない
 #[tokio::test]
@@ -1931,6 +1961,7 @@ async fn test_slack_owner_does_not_go_to_a_creator_leaving_at_the_same_time() ->
     // 退出と同じく、チャンネルの行を FOR UPDATE で取ってから参加を消し、まだコミットしない
     let mut held_db = state.db.clone();
     let mut held = held_db.transaction().await?;
+    let held_pid = backend_pid(&mut held).await?;
     query(
         &mut held,
         "SELECT json_build_object('id',id)::text FROM channels WHERE id=$1 FOR UPDATE",
@@ -1955,8 +1986,7 @@ async fn test_slack_owner_does_not_go_to_a_creator_leaving_at_the_same_time() ->
             anyhow::Ok(changed)
         })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert!(!apply.is_finished(), "apply must wait for the channel row");
+    wait_until_blocked_by(&state, held_pid).await?;
     held.commit().await?;
     let changed = tokio::time::timeout(std::time::Duration::from_secs(10), apply).await???;
     assert_eq!(changed, 0);
@@ -2020,6 +2050,7 @@ async fn test_slack_owner_updates_only_the_channels_it_locked() -> anyhow::Resul
     .await?;
     let mut holder_db = state.db.clone();
     let mut holder = holder_db.transaction().await?;
+    let holder_pid = backend_pid(&mut holder).await?;
     query(
         &mut holder,
         "SELECT json_build_object('id',id)::text FROM channels WHERE id=$1 FOR UPDATE",
@@ -2037,8 +2068,8 @@ async fn test_slack_owner_updates_only_the_channels_it_locked() -> anyhow::Resul
             anyhow::Ok(changed)
         })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert!(!apply.is_finished(), "apply must wait for A's row");
+    // apply が A の行のロックを待つところまで進んでから (行を取る文のスナップショットには B の参加がない)
+    wait_until_blocked_by(&state, holder_pid).await?;
     // 待っている間に B に参加し (コミット)、すぐに退出を始める (B の行を取って参加を消し、まだコミットしない)
     sql(
         &state,
@@ -2063,9 +2094,18 @@ async fn test_slack_owner_updates_only_the_channels_it_locked() -> anyhow::Resul
     )
     .await?;
     holder.commit().await?;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    // 退出は B の行を持ったまま。apply は行を取っていない B を更新しないので、B を待たずに終わる
+    // (B も更新しようとすると、退出のコミットを待つ。コミット後も、UPDATE の副問い合わせは退出前の参加を見る)
+    let mut apply = apply;
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(5), &mut apply).await;
     leaving.commit().await?;
-    let changed = tokio::time::timeout(std::time::Duration::from_secs(10), apply).await???;
+    let changed = match finished {
+        Ok(result) => result??,
+        Err(_) => {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(10), apply).await;
+            anyhow::bail!("apply waited for B's row although it had not locked it");
+        }
+    };
     assert_eq!(changed, 1);
     let owner = |channel: String| {
         let state = state.clone();
