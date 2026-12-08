@@ -79,22 +79,32 @@ pub async fn apply(
     super::worker::suppress_app_events(tx).await?;
     // 退出 (`routes::channels` の退出。チャンネルの行を `FOR UPDATE` で取ってから所有者を確かめる) と直列にするため、
     // 先にチャンネルの行を取り、メンバーかどうかは取った後の別の文 (新しいスナップショット) で読み直す。1 つの
-    // UPDATE の中では、行のロックを待った後も、副問い合わせは待つ前の (退出前の) 参加の行を見るため
-    query(
+    // UPDATE の中では、行のロックを待った後も、副問い合わせは待つ前の (退出前の) 参加の行を見るため。
+    // UPDATE は、ここで取った行だけにする (取った後で対象に入ったチャンネルは、行を取っていないので退出と
+    // 直列にならない。次の同期でそろえる)
+    let locked: Vec<String> = query(
         tx,
         &format!("SELECT json_build_object('id',c.id)::text {TARGETS} ORDER BY c.id FOR NO KEY UPDATE OF c"),
         &[team, slack_channel],
     )
-    .await?;
+    .await?
+    .into_iter()
+    .filter_map(|row| row["id"].as_str().map(str::to_string))
+    .collect();
+    if locked.is_empty() {
+        return Ok(0);
+    }
+    let locked = serde_json::to_string(&locked).map_err(|e| AppError::Internal(e.into()))?;
     let changed = one(
         tx,
         &format!(
             "WITH changed AS (UPDATE channels o SET created_user_id=t.user_id \
-             FROM (SELECT c.id,su.user_id {TARGETS}) t \
+             FROM (SELECT c.id,su.user_id {TARGETS} \
+               AND c.id IN (SELECT jsonb_array_elements_text($3::jsonb))) t \
              WHERE o.id=t.id AND o.created_user_id<>t.user_id \
              RETURNING 1) SELECT json_build_object('changed',count(*))::text FROM changed"
         ),
-        &[team, slack_channel],
+        &[team, slack_channel, &locked],
     )
     .await?;
     Ok(changed["changed"].as_i64().unwrap_or_default())

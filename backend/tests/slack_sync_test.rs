@@ -1969,3 +1969,124 @@ async fn test_slack_owner_does_not_go_to_a_creator_leaving_at_the_same_time() ->
     assert_eq!(owner[0]["owner"], importer.as_str());
     Ok(())
 }
+
+/// ワークスペース全体をそろえるとき (ZIP の取り込みの最後)、行を取った後で対象に入ったチャンネルは更新しない。
+/// A の行のロックを待つ間に、作った人が B に参加し、退出を始める (B の行を取って参加を消し、まだコミットしない)。
+/// B は行を取った時点では対象外だったので、UPDATE で初めて対象にすると退出と直列にならず、退出した人が所有者になる
+#[tokio::test]
+async fn test_slack_owner_updates_only_the_channels_it_locked() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let team = format!("TSYNC{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let db = init_db(&config.database_url).await?;
+    let state = AppState::new(db, config);
+    let app = create_router(state.clone());
+
+    let importer = create_user(&app, "owner_locked_admin").await?;
+    let carol = create_user(&app, "owner_locked_carol").await?;
+    sql(
+        &state,
+        "INSERT INTO slack_users(team_id,slack_user_id,user_id,name,linked) VALUES($1,'UC',$2,'carol',true) \
+         RETURNING json_build_object('ok',true)::text",
+        &[&team, &carol],
+    )
+    .await?;
+    let a = create_channel(&app, &importer, true).await?;
+    let b = create_channel(&app, &importer, true).await?;
+    for (slack_channel, channel) in [("C1", &a), ("C2", &b)] {
+        sql(
+            &state,
+            "UPDATE channels SET imported_from_slack=true,slack_import_kind='created' WHERE id=$1 \
+             RETURNING json_build_object('ok',true)::text",
+            &[channel],
+        )
+        .await?;
+        sql(
+            &state,
+            "INSERT INTO slack_channels(team_id,slack_channel_id,channel_id,creator_slack_user_id) \
+             VALUES($1,$2,$3,'UC') RETURNING json_build_object('ok',true)::text",
+            &[&team, slack_channel, channel],
+        )
+        .await?;
+    }
+    // A だけメンバー。A の行をほかの処理が持っている
+    sql(
+        &state,
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now()) \
+         RETURNING json_build_object('ok',true)::text",
+        &[&carol, &a],
+    )
+    .await?;
+    let mut holder_db = state.db.clone();
+    let mut holder = holder_db.transaction().await?;
+    query(
+        &mut holder,
+        "SELECT json_build_object('id',id)::text FROM channels WHERE id=$1 FOR UPDATE",
+        &[&a],
+    )
+    .await?;
+    let apply = {
+        let state = state.clone();
+        let team = team.clone();
+        tokio::spawn(async move {
+            let mut db = state.db.clone();
+            let mut tx = db.transaction().await?;
+            let changed = backend::slack::owner::apply(&mut tx, &team, "").await?;
+            tx.commit().await?;
+            anyhow::Ok(changed)
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!apply.is_finished(), "apply must wait for A's row");
+    // 待っている間に B に参加し (コミット)、すぐに退出を始める (B の行を取って参加を消し、まだコミットしない)
+    sql(
+        &state,
+        "INSERT INTO channel_user(user_id,channel_id,joined_at) VALUES($1,$2,now()) \
+         RETURNING json_build_object('ok',true)::text",
+        &[&carol, &b],
+    )
+    .await?;
+    let mut leaving_db = state.db.clone();
+    let mut leaving = leaving_db.transaction().await?;
+    query(
+        &mut leaving,
+        "SELECT json_build_object('id',id)::text FROM channels WHERE id=$1 FOR UPDATE",
+        &[&b],
+    )
+    .await?;
+    query(
+        &mut leaving,
+        "DELETE FROM channel_user WHERE user_id=$1 AND channel_id=$2 \
+         RETURNING json_build_object('ok',true)::text",
+        &[&carol, &b],
+    )
+    .await?;
+    holder.commit().await?;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    leaving.commit().await?;
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(10), apply).await???;
+    assert_eq!(changed, 1);
+    let owner = |channel: String| {
+        let state = state.clone();
+        async move {
+            sql(
+                &state,
+                "SELECT json_build_object('owner',created_user_id)::text FROM channels WHERE id=$1",
+                &[&channel],
+            )
+            .await
+            .unwrap()[0]["owner"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+    assert_eq!(owner(a.clone()).await, carol);
+    assert_eq!(
+        owner(b.clone()).await,
+        importer,
+        "left B before the update could lock it"
+    );
+    Ok(())
+}
