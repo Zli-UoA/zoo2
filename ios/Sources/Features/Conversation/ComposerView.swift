@@ -16,7 +16,7 @@ struct ComposerView: View {
     @State private var mfmSelectedIndex = 0
     @State private var dismissedMfmText: String?
     @State private var submission: UUID?
-    @State private var linkPlaceholder: (text: String, separator: Bool)?
+    @State private var linkPlaceholder: (text: [UInt16], start: Int, separator: Bool)?
     @State private var showingEmoji = false
     @State private var emojiInsertionRange: Range<String.Index>?
     @State private var emojiInsertionText = ""
@@ -217,10 +217,15 @@ struct ComposerView: View {
         let text = draft.wrappedValue
         let range = selectedRange ?? text.endIndex..<text.endIndex
         // 直前に入れたリンクの雛形が、そのまま残っているときだけ取り消せるようにする。
-        let placeholder = linkPlaceholder.flatMap { $0.text == text ? ComposerFormat.Placeholder(separator: $0.separator) : nil }
-        let result = ComposerFormat.apply(format, to: text, selectionStart: text[..<range.lowerBound].utf16.count,
+        // 本文は UTF-16 で照合し（正規化形式だけが違う文字を同一視しない）、選択が雛形の位置から動いていれば解除する。
+        let selectionStart = text[..<range.lowerBound].utf16.count
+        let units = Array(text.utf16)
+        let placeholder = linkPlaceholder.flatMap {
+            $0.text == units && $0.start == selectionStart ? ComposerFormat.Placeholder(separator: $0.separator) : nil
+        }
+        let result = ComposerFormat.apply(format, to: text, selectionStart: selectionStart,
                                           selectionEnd: text[..<range.upperBound].utf16.count, placeholder: placeholder)
-        linkPlaceholder = result.insertedPlaceholder ? (result.value, result.addedSeparator) : nil
+        linkPlaceholder = result.insertedPlaceholder ? (Array(result.value.utf16), result.selectionStart, result.addedSeparator) : nil
         draft.wrappedValue = result.value
         let start = String.Index(utf16Offset: result.selectionStart, in: result.value)
         let end = String.Index(utf16Offset: result.selectionEnd, in: result.value)
@@ -605,17 +610,18 @@ final class MfmInputTextView: UITextView {
         }
     }
     private var hasHighlight = false
-    private var highlightCache: (text: String, spans: [ComposerHighlight.Span])?
+    private var highlightCache: (text: [UInt16], spans: [ComposerHighlight.Span])?
 
     /// 基本の書式を表示だけ装飾する。本文・選択範囲は変えず、IME変換中（未確定文字列がある間）は触らない。
     /// 変換が確定したあとの `textViewDidChange` で改めて適用する。
     func applyHighlight() {
         guard markedTextRange == nil, let base = font else { return }
         let current = text ?? ""
-        // 下書きが同じなら再解析しない。
+        let units = Array(current.utf16)
+        // 下書きが同じなら再解析しない。照合は装飾範囲と同じ UTF-16 で行う（正規化形式だけが違う本文を同一視しない）。
         let spans: [ComposerHighlight.Span]
-        if let cached = highlightCache, cached.text == current { spans = cached.spans }
-        else { spans = ComposerHighlight.spans(in: current); highlightCache = (current, spans) }
+        if let cached = highlightCache, cached.text == units { spans = cached.spans }
+        else { spans = ComposerHighlight.spans(in: current); highlightCache = (units, spans) }
         // 装飾が要らず、直前にも装飾していないときは何もしない（ちらつきと再レイアウトを避ける）。
         if spans.isEmpty, !hasHighlight { return }
         hasHighlight = !spans.isEmpty
