@@ -3,7 +3,8 @@
 PR の作成・更新（push）・再オープン時に、`Storybook Preview` ワークフローが
 Storybook をビルドして Cloudflare Pages へデプロイします。draft PR や、
 フロントエンド以外だけを変更した PR も対象です。同じリポジトリ内の PR のみ
-公開し、Secrets を使えない fork からの PR はスキップします。
+公開し、Actions の Secrets を使えない fork からの PR と Dependabot PR
+（作成者または実行者が `dependabot[bot]` の PR）はスキップします。
 
 PR のデプロイ欄に表示される `storybook-pr-<PR番号>` のリンク、または
 Actions の実行サマリーの `PR preview` から開けます。
