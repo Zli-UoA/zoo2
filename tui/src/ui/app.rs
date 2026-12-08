@@ -212,7 +212,10 @@ pub enum SidebarItem {
 struct FormatUndo {
     before: Vec<String>,
     cursor: (usize, usize),
+    /// 選択の起点とキャレット（逆向きの選択を戻せるように、向きを持つ）。
     selection: Option<((usize, usize), (usize, usize))>,
+    /// 切り取り・コピーした文字列（`Ctrl+Y` で貼る）。
+    yank: String,
     /// 適用後の本文。そのあとに書き足していなければ、戻せる。
     after: Vec<String>,
 }
@@ -1904,17 +1907,18 @@ impl App {
             }
             return;
         }
-        let undo = self.format_undo.take();
         match key.code {
             KeyCode::Char('u')
                 if key.modifiers.contains(KeyModifiers::CONTROL)
-                    && undo
+                    && self
+                        .format_undo
                         .as_ref()
                         .is_some_and(|undo| undo.after == self.composer.lines()) =>
             {
                 // 書式の適用は 1 回で戻す（`tui-textarea` の履歴では、削除と挿入の 2 回になる）。
-                let undo = undo.expect("checked above");
+                let undo = self.format_undo.take().expect("checked above");
                 self.composer = composer_with_lines(undo.before, undo.cursor, undo.selection);
+                self.composer.set_yank_text(undo.yank);
             }
             KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.format_bar = true;
@@ -1935,6 +1939,14 @@ impl App {
                     self.touch_typing();
                 }
             }
+        }
+        // 本文が変わったら、戻す情報は捨てる（移動だけなら残す）。
+        if self
+            .format_undo
+            .as_ref()
+            .is_some_and(|undo| undo.after != self.composer.lines())
+        {
+            self.format_undo = None;
         }
     }
 
@@ -1968,7 +1980,15 @@ impl App {
         };
         let before = self.composer.lines().to_vec();
         let before_cursor = self.composer.cursor();
-        let before_selection = self.composer.selection_range();
+        // 選択の起点（キャレットの反対側）とキャレット。
+        let before_selection = self.composer.selection_range().map(|(from, to)| {
+            if before_cursor == from {
+                (to, from)
+            } else {
+                (from, to)
+            }
+        });
+        let yank = self.composer.yank_text();
         let lines: Vec<String> = result.value.split('\n').map(str::to_string).collect();
         let (row, col) = position(result.selection_start);
         let selection = (result.selection_end != result.selection_start).then(|| {
@@ -1979,10 +1999,12 @@ impl App {
             )
         });
         self.composer = composer_with_lines(lines.clone(), (row as usize, col as usize), selection);
+        self.composer.set_yank_text(yank.clone());
         self.format_undo = Some(FormatUndo {
             before,
             cursor: before_cursor,
             selection: before_selection,
+            yank,
             after: lines,
         });
     }
@@ -3859,7 +3881,7 @@ fn new_composer() -> TextArea<'static> {
     composer
 }
 
-/// 行とキャレット（`selection` があれば、その範囲を選択した状態）から入力欄を作る。
+/// 行とキャレット（`selection` が `(起点, キャレット)` なら、その範囲を選択した状態）から入力欄を作る。
 fn composer_with_lines(
     lines: Vec<String>,
     cursor: (usize, usize),
@@ -3871,10 +3893,10 @@ fn composer_with_lines(
         composer.move_cursor(tui_textarea::CursorMove::Jump(row as u16, col as u16));
     };
     match selection {
-        Some((from, to)) => {
-            jump(&mut composer, from);
+        Some((anchor, caret)) => {
+            jump(&mut composer, anchor);
             composer.start_selection();
-            jump(&mut composer, to);
+            jump(&mut composer, caret);
         }
         None => jump(&mut composer, cursor),
     }

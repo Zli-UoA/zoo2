@@ -172,6 +172,12 @@ fn wrap_each_line(
             len(line) >= len(open) + len(close) && line.starts_with(open) && line.ends_with(close)
         })
     });
+    // どの行も囲まれていなければ、選択全体の中か外にある 1 組（Web 版の `<s>…</s>` など）を外す。
+    if unwrapped.is_none()
+        && let Some(removed) = unwrap(value, start, end, pairs)
+    {
+        return removed;
+    }
     let next = lines
         .iter()
         .map(|line| match unwrapped {
@@ -204,7 +210,9 @@ fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -
 /// インラインコードは MFM で改行をまたげないので、空でない行ごとに囲む。
 fn inline_code(value: &[char], start: usize, end: usize) -> FormatResult {
     if start == end {
-        return result(splice(value, start, end, "``"), start + 1, start + 1);
+        // キャレットの両側に記号があれば外し、なければ 2 個入れて間にキャレットを置く。
+        return unwrap(value, start, end, &[("`", "`")])
+            .unwrap_or_else(|| result(splice(value, start, end, "``"), start + 1, start + 1));
     }
     if value[start..end].contains(&'\n') {
         return wrap_each_line(value, start, end, ("`", "`"), &[("`", "`")]);
@@ -282,6 +290,20 @@ fn code_block(value: &[char], start: usize, end: usize) -> FormatResult {
         return result(splice(value, start, end, &inner), start, start + inner_len);
     }
     let (line_start, line_end) = line_range(value, start, end);
+    // 選択行そのものがフェンスで囲まれている（閉じフェンスの次の行頭までの選択など）→ 外す。
+    let lines = &value[line_start..line_end];
+    if lines.len() >= open.len() + close.len()
+        && lines.starts_with(&open)
+        && lines.ends_with(&close)
+    {
+        let inner = text(&lines[open.len()..lines.len() - close.len()]);
+        let inner_len = len(&inner);
+        return result(
+            splice(value, line_start, line_end, &inner),
+            line_start,
+            line_start + inner_len,
+        );
+    }
     // 選択行の直前直後がフェンス行 → 外す。
     if line_start >= open.len()
         && value[line_start - open.len()..line_start] == open[..]
@@ -307,7 +329,7 @@ fn code_block(value: &[char], start: usize, end: usize) -> FormatResult {
             line_end,
             &format!("{FENCE_OPEN}{inner}{FENCE_CLOSE}"),
         ),
-        line_start + open_len,
+        line_start + open_len + if start == end { inner_len } else { 0 },
         line_start + open_len + inner_len,
     )
 }
@@ -451,6 +473,25 @@ mod tests {
         assert_eq!(value("A\n\nB", 0, 4, Format::InlineCode), "`A`\n\n`B`");
         assert_eq!(value("`A`\n`B`", 0, 7, Format::InlineCode), "A\nB");
         assert_eq!(value("x `y` z", 3, 4, Format::InlineCode), "x y z");
+    }
+
+    #[test]
+    fn review_edge_cases() {
+        // 選択なしのコードブロックは、本文を保ち、キャレットを中身の末尾に置く。
+        assert_eq!(
+            apply("abc", 3, 3, Format::CodeBlock),
+            result("```\nabc\n```".into(), 7, 7)
+        );
+        // 閉じフェンスの次の行頭までの選択でも外せる。
+        let fenced = "```\nA\n```\nB";
+        assert_eq!(value(fenced, 0, 10, Format::CodeBlock), "A\nB");
+        // 空のインラインコードは、同じ操作で外れる。
+        let made = apply("", 0, 0, Format::InlineCode);
+        assert_eq!(made, result("``".into(), 1, 1));
+        assert_eq!(apply(&made.value, 1, 1, Format::InlineCode).value, "");
+        // 選択全体を囲む `<s>…</s>` は、複数行でも外せる。
+        assert_eq!(value("<s>A\nB</s>", 3, 6, Format::Strike), "A\nB");
+        assert_eq!(value("<s>A\nB</s>", 0, 11, Format::Strike), "A\nB");
     }
 
     #[test]
