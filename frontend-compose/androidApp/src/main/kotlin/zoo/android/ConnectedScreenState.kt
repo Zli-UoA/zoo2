@@ -1585,8 +1585,13 @@ internal class ConnectedScreenState(
                 if (engineNotices) add(SettingsEntry.Information("call-deepfilter-failed", app.t("call.denoiseDeepFilterDownloadFailed")))
                 if (download != null) add(SettingsEntry.Destination(CALL_DEEPFILTER_RETRY, app.t("call.denoiseDeepFilterRetry")))
             }
-            download.status != DeepFilterStatus.Ready -> add(SettingsEntry.Information("call-deepfilter-downloading",
-                app.t("call.denoiseDeepFilterDownloading", "percent" to (download.progress * 100).toInt().coerceIn(0, 100).toString())))
+            download.status != DeepFilterStatus.Ready -> {
+                val percent = "percent" to (download.progress * 100).toInt().coerceIn(0, 100).toString()
+                // 「終わるまでは軽量で除去します」は、エンジンで使えないとき（その案内を出している）は言えないので、進み具合だけを出す
+                add(SettingsEntry.Information("call-deepfilter-downloading",
+                    if (engineNotices) app.t("call.denoiseDeepFilterDownloading", percent)
+                    else app.t("call.denoiseDeepFilterDownloadingOnly", percent)))
+            }
             !engineNotices -> {}
             phone.denoiseStatus == "fallback" ->
                 add(SettingsEntry.Information("call-deepfilter-fallback", app.t("call.denoiseDeepFilterFallback")))

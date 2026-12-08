@@ -769,6 +769,7 @@
     "denoiseDeepFilterFallback": "高品質のノイズ除去を読み込めませんでした。今は軽量で除去しています",
     "denoiseDeepFilterOverloaded": "この端末では高品質のノイズ除去が重いため、軽量に切り替えました",
     "denoiseDeepFilterDownloading": "高品質のノイズ除去をダウンロードしています（{{percent}}%）。終わるまでは軽量で除去します",
+    "denoiseDeepFilterDownloadingOnly": "高品質のノイズ除去をダウンロードしています（{{percent}}%）",
     "denoiseDeepFilterDownloadFailed": "高品質のノイズ除去をダウンロードできませんでした。今は軽量で除去しています",
     "denoiseDeepFilterRetry": "もう一度ダウンロードする",
     "audioProcessingFailed": "音声処理の変更を反映できませんでした。今は変更前の設定で通話しています",

@@ -769,6 +769,7 @@
     "denoiseDeepFilterFallback": "Could not load high-quality noise removal. Light removal is used instead",
     "denoiseDeepFilterOverloaded": "High-quality noise removal is too heavy for this device, so it switched to light",
     "denoiseDeepFilterDownloading": "Downloading high-quality noise removal ({{percent}}%). Light removal is used until it finishes",
+    "denoiseDeepFilterDownloadingOnly": "Downloading high-quality noise removal ({{percent}}%)",
     "denoiseDeepFilterDownloadFailed": "Could not download high-quality noise removal. Light removal is used instead",
     "denoiseDeepFilterRetry": "Download again",
     "audioProcessingFailed": "Could not apply the audio processing change. The call is using the previous settings",

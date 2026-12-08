@@ -769,6 +769,7 @@
     "denoiseDeepFilterFallback": "無法載入高品質降噪，目前使用輕量降噪",
     "denoiseDeepFilterOverloaded": "高品質降噪對此裝置負載過大，已切換為輕量",
     "denoiseDeepFilterDownloading": "正在下載高品質降噪（{{percent}}%）。下載完成前使用輕量降噪",
+    "denoiseDeepFilterDownloadingOnly": "正在下載高品質降噪（{{percent}}%）",
     "denoiseDeepFilterDownloadFailed": "無法下載高品質降噪，目前使用輕量降噪",
     "denoiseDeepFilterRetry": "重新下載",
     "audioProcessingFailed": "無法套用音訊處理的變更，目前通話仍使用變更前的設定",

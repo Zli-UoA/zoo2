@@ -167,4 +167,43 @@ describe("loadDeepFilterAssets", () => {
       module: compiled,
     });
   });
+
+  it("manifest の受信が続いていれば、取得開始から 20 秒を過ぎても打ち切らない", async () => {
+    const text = JSON.stringify(await manifestFor());
+    served[`/denoise/slow/${version}/${DEEPFILTER_WASM}`] = wasm;
+    served[`/denoise/slow/${version}/${DEEPFILTER_MODEL}`] = model;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // 応答は 18 秒後に届き、本文はその後 15 秒ごとに少しずつ届く（どの間隔も 20 秒より短い）
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(input instanceof Request ? input.url : input.toString()).pathname;
+      if (path === "/denoise/slow/manifest.json") {
+        await new Promise((resolve) => setTimeout(resolve, 18_000));
+        const bytes = new TextEncoder().encode(text);
+        const half = Math.floor(bytes.length / 2);
+        const body = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            init?.signal?.addEventListener("abort", () => controller.error(init.signal!.reason));
+            await new Promise((resolve) => setTimeout(resolve, 15_000));
+            controller.enqueue(bytes.slice(0, half));
+            await new Promise((resolve) => setTimeout(resolve, 15_000));
+            controller.enqueue(bytes.slice(half));
+            controller.close();
+          },
+        });
+        return new Response(body);
+      }
+      const value = served[path];
+      return value instanceof Uint8Array
+        ? new Response(value.slice())
+        : new Response(null, { status: 404 });
+    });
+    try {
+      const loading = loadDeepFilterAssets("/denoise/slow/");
+      const loaded = expect(loading).resolves.toMatchObject({ module: compiled });
+      await vi.advanceTimersByTimeAsync(50_000);
+      await loaded;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

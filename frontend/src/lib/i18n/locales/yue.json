@@ -769,6 +769,7 @@
     "denoiseDeepFilterFallback": "載入唔到高質素降噪，而家用緊輕量降噪",
     "denoiseDeepFilterOverloaded": "高質素降噪對呢部機太重，已經轉咗做輕量",
     "denoiseDeepFilterDownloading": "下載緊高質素降噪（{{percent}}%），下載完之前會用輕量降噪",
+    "denoiseDeepFilterDownloadingOnly": "下載緊高質素降噪（{{percent}}%）",
     "denoiseDeepFilterDownloadFailed": "下載唔到高質素降噪，而家用緊輕量降噪",
     "denoiseDeepFilterRetry": "再下載一次",
     "audioProcessingFailed": "套用唔到音訊處理嘅變更，而家用緊變更前嘅設定通話",

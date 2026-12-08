@@ -39,6 +39,8 @@ const CACHE_NAME = "zoo-denoise-deepfilter";
 const INIT_TIMEOUT_MS = 10_000;
 // 取得の無通信時間の上限。応答が途中で止まったら取得をやめ、次に高品質を選んだときに取り直せるようにする
 const IDLE_TIMEOUT_MS = 20_000;
+// manifest はファイル 4 つほどの一覧。壊れた応答を読み続けないよう上限を置く
+const MAX_MANIFEST_BYTES = 64 * 1024;
 
 const VERSION = /^[0-9a-f]{16}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -122,7 +124,7 @@ function idleWatch(ms: number): IdleWatch {
   };
 }
 
-/** 本文を読む。届くたびに見張りを延ばし、manifest の大きさを超えたら失敗する。 */
+/** 本文を読む。届くたびに見張りを延ばし、`size`（manifest にある大きさ、または上限）を超えたら失敗する。 */
 async function readBody(response: Response, size: number, watch: IdleWatch): Promise<ArrayBuffer> {
   if (!response.body) {
     const buffer = await response.arrayBuffer();
@@ -195,9 +197,11 @@ export function loadDeepFilterAssets(base: string): Promise<DeepFilterAssets> {
   const promise = (async () => {
     const manifestUrl = new URL(`${base}manifest.json`, location.href);
     const response = await fetch(manifestUrl, { cache: "no-cache", signal: watch.signal });
-    if (!response.ok) throw new Error(`failed to fetch manifest: ${response.status}`);
-    const manifest = parseDeepFilterManifest(await response.json());
     watch.touch();
+    if (!response.ok) throw new Error(`failed to fetch manifest: ${response.status}`);
+    // 本文も少しずつ読んで、届くたびに見張りを延ばす（遅い回線で、受信中に打ち切らない）
+    const body = await readBody(response, MAX_MANIFEST_BYTES, watch);
+    const manifest = parseDeepFilterManifest(JSON.parse(new TextDecoder().decode(body)));
     const dir = new URL(`${manifest.version}/`, manifestUrl);
     const urlOf = (name: string) => new URL(name, dir).href;
     const fileOf = (name: string) => manifest.files.find((file) => file.name === name)!;

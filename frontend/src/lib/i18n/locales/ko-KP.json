@@ -769,6 +769,7 @@
     "denoiseDeepFilterFallback": "고품질 잡음제거를 읽어들이지 못했습니다. 지금은 경량으로 제거하고있습니다",
     "denoiseDeepFilterOverloaded": "이 단말기에서는 고품질 잡음제거가 무거우므로 경량으로 바꾸었습니다",
     "denoiseDeepFilterDownloading": "고품질 잡음제거를 내리적재하고있습니다({{percent}}%). 끝날 때까지는 경량으로 제거합니다",
+    "denoiseDeepFilterDownloadingOnly": "고품질 잡음제거를 내리적재하고있습니다({{percent}}%)",
     "denoiseDeepFilterDownloadFailed": "고품질 잡음제거를 내리적재하지 못했습니다. 지금은 경량으로 제거하고있습니다",
     "denoiseDeepFilterRetry": "다시 내리적재",
     "audioProcessingFailed": "음성처리의 변경을 반영하지 못했습니다. 지금은 변경전의 설정으로 통화하고 있습니다",

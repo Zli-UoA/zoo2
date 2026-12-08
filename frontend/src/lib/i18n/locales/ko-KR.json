@@ -769,6 +769,7 @@
     "denoiseDeepFilterFallback": "고품질 노이즈 제거를 불러오지 못했습니다. 지금은 경량으로 제거하고 있습니다",
     "denoiseDeepFilterOverloaded": "이 기기에서는 고품질 노이즈 제거가 무거워서 경량으로 전환했습니다",
     "denoiseDeepFilterDownloading": "고품질 노이즈 제거를 다운로드하고 있습니다({{percent}}%). 끝날 때까지는 경량으로 제거합니다",
+    "denoiseDeepFilterDownloadingOnly": "고품질 노이즈 제거를 다운로드하고 있습니다({{percent}}%)",
     "denoiseDeepFilterDownloadFailed": "고품질 노이즈 제거를 다운로드하지 못했습니다. 지금은 경량으로 제거하고 있습니다",
     "denoiseDeepFilterRetry": "다시 다운로드",
     "audioProcessingFailed": "음성 처리 변경을 반영하지 못했습니다. 지금은 변경 전 설정으로 통화 중입니다",
