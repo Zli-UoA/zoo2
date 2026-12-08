@@ -128,8 +128,26 @@ fn unwrap(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Option<Fo
     let selected = &value[start..end];
     // 組の記号が、中にもう一度現れる（`**A** と **B**` の先頭と末尾など）なら、選択全体を囲む 1 組では
     // ない。
-    let has =
-        |haystack: &[char], needle: &[char]| haystack.windows(needle.len()).any(|w| w == needle);
+    // インラインコードの中の記号は、書式の記号ではないので数えない。
+    let has = |haystack: &[char], needle: &[char]| {
+        let mut i = 0;
+        while i < haystack.len() {
+            // 探すのが `` ` `` 自身のときは、コードの区切りそのものなので読み飛ばさない。
+            if needle != ['`']
+                && haystack[i] == '`'
+                && let Some(close) = haystack[i + 1..].iter().position(|c| *c == '`')
+                && close > 0
+            {
+                i += close + 2;
+                continue;
+            }
+            if haystack[i..].starts_with(needle) {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    };
     for (open, close) in pairs {
         let (open, close) = (chars(open), chars(close));
         if selected.len() >= open.len() + close.len()
@@ -284,6 +302,16 @@ fn wrap_lines(
     }
     let selected = text(&value[start..end]);
     let lines: Vec<&str> = selected.split('\n').collect();
+    // コードブロックの行は、書式の記号を取り除かない（コードの原文を保つ）。
+    let first_row = value[..start].iter().filter(|c| **c == '\n').count();
+    let doc_lines: Vec<String> = text(value).split('\n').map(str::to_string).collect();
+    let classes = super::compose_highlight::classify(&doc_lines);
+    let in_code_block = |index: usize| {
+        classes
+            .get(first_row + index)
+            .and_then(|row| row.first())
+            .is_some_and(|cls| cls.code)
+    };
     let all_wrapped = lines
         .iter()
         .filter(|line| !line.is_empty())
@@ -298,7 +326,8 @@ fn wrap_lines(
     }
     let next = lines
         .iter()
-        .map(|line| match enclosing(line) {
+        .enumerate()
+        .map(|(index, line)| match enclosing(line) {
             _ if line.is_empty() => String::new(),
             Some((open, close)) if all_wrapped => {
                 line[open.len()..line.len() - close.len()].to_string()
@@ -306,7 +335,16 @@ fn wrap_lines(
             // すでに囲まれている行は、そのまま残す（二重に付けない）。
             Some(_) => line.to_string(),
             // 行の中ですでに囲まれた部分は、行全体の組にまとめる（`**A** と` → `**A と**`）。
-            None => format!("{}{}{}", apply.0, strip_pairs(line, apply), apply.1),
+            None => format!(
+                "{}{}{}",
+                apply.0,
+                if in_code_block(index) {
+                    line.to_string()
+                } else {
+                    strip_pairs(line, apply)
+                },
+                apply.1
+            ),
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -315,6 +353,21 @@ fn wrap_lines(
 }
 
 /// `line` の中の、`apply` の組で閉じている部分の記号を取り除く。閉じていない記号は残す。
+/// 対になる `` ` `` を、前から 2 個ずつ取り除く（奇数個なら、最後の 1 個は残す）。
+fn strip_backticks(line: &str) -> String {
+    let ticks = line.matches('`').count() / 2 * 2;
+    let mut seen = 0;
+    line.chars()
+        .filter(|c| {
+            if *c == '`' && seen < ticks {
+                seen += 1;
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
 fn strip_pairs(line: &str, (open, close): Pair) -> String {
     let mut out = String::new();
     let mut rest = line;
@@ -354,11 +407,11 @@ fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -
         return removed;
     }
     let (open, close) = apply;
-    // 選択の中ですでに囲まれた部分は、全体の組にまとめる（`**A** と **B**` → `**A と B**`）。
+    // インラインコードだけは、選択の中の別々のコード区間（`` `A` と `B` ``）を 1 組にまとめる。
     let inner = if open == "`" {
-        text(&value[start..end])
+        strip_backticks(&text(&value[start..end]))
     } else {
-        strip_pairs(&text(&value[start..end]), apply)
+        text(&value[start..end])
     };
     let middle = format!("{open}{inner}{close}");
     result(
@@ -728,7 +781,23 @@ mod tests {
             value("**A** と **B**\n次は **C**", 0, 22, Format::Bold),
             "**A と B**\n**次は C**"
         );
-        assert_eq!(value("**A** と **B**", 0, 13, Format::Bold), "**A と B**");
+        // 1 行の選択は、そのまま囲む（中の記号は触らない）。
+        assert_eq!(value("`A` と `B`", 0, 9, Format::InlineCode), "`A と B`");
+        assert_eq!(value("例: `**x**`", 0, 10, Format::Bold), "**例: `**x**`**");
+        // 繰り返すと元に戻る。
+        let made = apply("例: `**x**`", 0, 10, Format::Bold);
+        let back = apply(
+            &made.value,
+            made.selection_start,
+            made.selection_end,
+            Format::Bold,
+        );
+        assert_eq!(back.value, "例: `**x**`");
+        // コードブロックの中の演算子は消さない。
+        assert_eq!(
+            value("```\nreturn a ** b ** c\n```", 4, 22, Format::Bold),
+            "```\n**return a ** b ** c**\n```"
+        );
     }
 
     #[test]
