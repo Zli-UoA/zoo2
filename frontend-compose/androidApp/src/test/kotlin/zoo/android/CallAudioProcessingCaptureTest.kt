@@ -50,6 +50,7 @@ class CallAudioProcessingCaptureTest {
             SettingsEntry.Choice("call-denoise:off", "オフ", false),
             SettingsEntry.Choice("call-denoise:rnnoise", "軽量（RNNoise）", true,
                 "キーボードの音や空調などの雑音を消します。周りの人の話し声は消えません。"),
+            SettingsEntry.Choice("call-denoise:deepfilter", "高品質（DeepFilterNet3）", false, DEEPFILTER_DESCRIPTION),
         )),
         SettingsGroup("", listOf(
             SettingsEntry.Toggle("call-noise-suppression", "ノイズ抑制（標準）", false),
@@ -78,8 +79,55 @@ class CallAudioProcessingCaptureTest {
         groups[1],
     )
 
-    private fun capture(dark: Boolean, inCall: Boolean, failed: Boolean = false, unconfirmed: Boolean = false) {
-        val groups = if (unconfirmed) unconfirmedGroups else if (failed) failedGroups else groups
+    /** 高品質を選び、ダウンロードしている間。終わるまでは軽量で除去することを知らせる。 */
+    private val deepFilterGroups = listOf(
+        SettingsGroup("AI ノイズ除去", listOf(
+            SettingsEntry.Choice("call-denoise:off", "オフ", false),
+            SettingsEntry.Choice("call-denoise:rnnoise", "軽量（RNNoise）", false,
+                "キーボードの音や空調などの雑音を消します。周りの人の話し声は消えません。"),
+            SettingsEntry.Choice("call-denoise:deepfilter", "高品質（DeepFilterNet3）", true, DEEPFILTER_DESCRIPTION),
+            SettingsEntry.Information("call-deepfilter-downloading",
+                "高品質のノイズ除去をダウンロードしています（42%）。終わるまでは軽量で除去します"),
+        )),
+        groups[1],
+    )
+
+    /** 高品質のダウンロードに失敗し、軽量も使えない端末。使えない案内と、ダウンロードの再試行を出す。 */
+    private val deepFilterUnavailableGroups = listOf(
+        deepFilterGroups[0].copy(entries = deepFilterGroups[0].entries.dropLast(1) + listOf(
+            SettingsEntry.Information("call-denoise-unavailable", "この環境では AI ノイズ除去を使えません"),
+            SettingsEntry.Destination("call-deepfilter-retry", "もう一度ダウンロードする"),
+        )),
+        groups[1],
+    )
+
+    /** 取得済みの高品質の初期化に時間がかかり、準備ができるまで軽量で送っている間。 */
+    private val deepFilterLoadingGroups = listOf(
+        deepFilterGroups[0].copy(entries = deepFilterGroups[0].entries.dropLast(1) + listOf(
+            SettingsEntry.Information("call-deepfilter-loading", "高品質のノイズ除去を準備しています。準備ができるまでは軽量で除去します"),
+        )),
+        groups[1],
+    )
+
+    /** 軽量も使えない端末で、高品質のダウンロードをやり直している間。進み具合だけを出す。 */
+    private val deepFilterUnavailableDownloadingGroups = listOf(
+        deepFilterGroups[0].copy(entries = deepFilterGroups[0].entries.dropLast(1) + listOf(
+            SettingsEntry.Information("call-denoise-unavailable", "この環境では AI ノイズ除去を使えません"),
+            SettingsEntry.Information("call-deepfilter-downloading", "高品質のノイズ除去をダウンロードしています（42%）"),
+        )),
+        groups[1],
+    )
+
+    private fun capture(dark: Boolean, inCall: Boolean, variant: String = "default") {
+        val groups = when (variant) {
+            "failed" -> failedGroups
+            "unconfirmed" -> unconfirmedGroups
+            "deepfilter", "deepfilter-in-call" -> deepFilterGroups
+            "deepfilter-loading" -> deepFilterLoadingGroups
+            "deepfilter-unavailable" -> deepFilterUnavailableGroups
+            "deepfilter-unavailable-downloading" -> deepFilterUnavailableDownloadingGroups
+            else -> groups
+        }
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         val activity = controller.setup().get()
@@ -117,7 +165,7 @@ class CallAudioProcessingCaptureTest {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bitmap))
         val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
-        val name = if (unconfirmed) "unconfirmed" else if (failed) "failed" else if (inCall) "in-call" else "settings"
+        val name = if (variant != "default") variant else if (inCall) "in-call" else "settings"
         val file = File(directory, "call-audio-$name-${if (dark) "dark" else "light"}.png")
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertTrue(file.length() > 0)
@@ -127,7 +175,16 @@ class CallAudioProcessingCaptureTest {
     @Test fun settingsDark() = capture(dark = true, inCall = false)
     @Test fun inCallLight() = capture(dark = false, inCall = true)
     @Test fun inCallDark() = capture(dark = true, inCall = true)
-    @Test fun failedLight() = capture(dark = false, inCall = true, failed = true)
-    @Test fun failedDark() = capture(dark = true, inCall = true, failed = true)
-    @Test fun unconfirmedLight() = capture(dark = false, inCall = true, unconfirmed = true)
+    @Test fun failedLight() = capture(dark = false, inCall = true, variant = "failed")
+    @Test fun failedDark() = capture(dark = true, inCall = true, variant = "failed")
+    @Test fun deepFilterLight() = capture(dark = false, inCall = false, variant = "deepfilter")
+    @Test fun deepFilterDark() = capture(dark = true, inCall = false, variant = "deepfilter")
+    @Test fun deepFilterInCallLight() = capture(dark = false, inCall = true, variant = "deepfilter-in-call")
+    @Test fun deepFilterLoadingInCallLight() = capture(dark = false, inCall = true, variant = "deepfilter-loading")
+    @Test fun deepFilterUnavailableInCallLight() = capture(dark = false, inCall = true, variant = "deepfilter-unavailable")
+    @Test fun deepFilterUnavailableDownloadingInCallLight() = capture(dark = false, inCall = true, variant = "deepfilter-unavailable-downloading")
+    @Test fun unconfirmedLight() = capture(dark = false, inCall = true, variant = "unconfirmed")
 }
+
+private const val DEEPFILTER_DESCRIPTION =
+    "高品質は声がより自然に残りますが、端末の負荷が大きく、初回に約 10MB をダウンロードします。"

@@ -16,6 +16,8 @@ test('component filters and common inputs', () => {
   // backend は E2EE の署名の検証に crates/zoo-crypto を path で依存する。
   assert.deepEqual(changedComponents(['crates/zoo-crypto/src/lib.rs']), ['frontend', 'backend']);
   assert.deepEqual(changedComponents(['crates/zoo-crypto-wasm/src/lib.rs']), ['frontend']);
+  // 通話の AI ノイズ除去（高品質）の配信物は frontend のイメージで作る。
+  assert.deepEqual(changedComponents(['crates/zoo-deepfilter-wasm/worklet/deepfilter-worklet.js']), ['frontend']);
   assert.deepEqual(changedComponents(['rust-toolchain.toml']), ['frontend']);
   assert.deepEqual(changedComponents(['.github/scripts/test-selection.mjs', '.github/actions/crypto-wasm/action.yaml']), []);
   assert.deepEqual(changedComponents(['.github/workflows/ci-backend.yaml', '.github/workflows/ci-frontend.yaml', '.github/workflows/ci-desktop-tauri.yaml', 'infra/compose.ci-cache.yaml', 'infra/compose.ci-cache-write.yaml']), []);

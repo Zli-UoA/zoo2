@@ -3,10 +3,13 @@
  * 保存先と購読の形は call-devices.ts / call-sounds.ts にそろえる。
  * Android の通話エンジン（WebView）からも読むので、React に依存させない（hook は use-call-audio-processing.ts）。
  */
-export type CallDenoiseMode = "off" | "rnnoise";
+export type CallDenoiseMode = "off" | "rnnoise" | "deepfilter";
 
 export interface CallAudioProcessing {
-  /** AI ノイズ除去。"rnnoise" は軽量な RNNoise を AudioWorklet でかける。 */
+  /**
+   * AI ノイズ除去。"rnnoise" は軽量な RNNoise、"deepfilter" は高品質な DeepFilterNet3 を AudioWorklet でかける。
+   * 高品質は選んだときに取得し、取得中・読み込めない・端末に重すぎるときは軽量で代わりをする。
+   */
   denoise: CallDenoiseMode;
   echoCancellation: boolean;
   noiseSuppression: boolean;
@@ -27,7 +30,7 @@ export const DEFAULT_CALL_AUDIO_PROCESSING: Readonly<CallAudioProcessing> = Obje
 export const CALL_AUDIO_PROCESSING_STORAGE_KEY = "zoo-call-audio-processing";
 const CHANGE_EVENT = "zoo-call-audio-processing-change";
 
-const DENOISE_MODES: readonly CallDenoiseMode[] = ["off", "rnnoise"];
+const DENOISE_MODES: readonly CallDenoiseMode[] = ["off", "rnnoise", "deepfilter"];
 
 /** 保存値・外部から受けた値を検証して埋める。壊れた項目は既定値にする。 */
 export function parseCallAudioProcessing(value: unknown): CallAudioProcessing {

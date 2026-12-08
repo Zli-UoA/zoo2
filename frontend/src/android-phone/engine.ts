@@ -5,7 +5,7 @@ import {
   sameCallAudioProcessing,
 } from "../lib/call/call-audio-processing";
 import type { PeerStatsSample } from "../lib/call/call-diagnostics";
-import { getDenoiseStatus } from "../lib/call/denoise/pipeline";
+import { getDenoiseStatus, subscribeDenoiseStatus } from "../lib/call/denoise/pipeline";
 import { acquireCallMicrophone } from "../lib/call/rtc-audio";
 import { collectPeerStats, iceServerKinds } from "./diagnostics";
 import { AndroidSfuCall } from "./sfu-call";
@@ -50,6 +50,10 @@ async function acquireWith(processing: CallAudioProcessing) {
 // 反映できたときも、Kotlin がこれと照らして失敗の表示を消せるようにする
 const emitDenoiseStatus = () =>
   emit("denoise_status", { status: getDenoiseStatus(), processing: usedProcessing });
+// 通話中に高品質から軽量へ自動で切り替わったときも知らせる（送るトラックは変わらないので、差し替えの通知では届かない）
+subscribeDenoiseStatus(() => {
+  if (media) emitDenoiseStatus();
+});
 // 通話開始時のマイク（AudioCallMedia の取得）。取得中に別の通話へ移っていたら、設定を記録しない。
 async function acquireMicrophone() {
   const processing = audioProcessing;

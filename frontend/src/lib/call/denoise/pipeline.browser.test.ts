@@ -58,6 +58,8 @@ it("passes a real microphone-like track through RNNoise and releases it on stop"
   // 処理後のトラックを止めると、元のマイクも止まる
   track.stop();
   expect(rawTrack.readyState).toBe("ended");
+  // 通話が使っていたマイクを止めたら、表示も戻す
+  expect(getDenoiseStatus()).toBe("off");
 
   oscillator.stop();
   await probe.close();

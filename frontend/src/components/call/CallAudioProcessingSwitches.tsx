@@ -20,20 +20,42 @@ export const callSelectClass =
 
 type StandardKey = "noiseSuppression" | "echoCancellation" | "autoGainControl";
 
+/** AI ノイズ除去の状態の案内。"unavailable" は使えない、それ以外は高品質の代わりに軽量を使っている理由。 */
+export type DenoiseNotice = "unavailable" | "loading" | "fallback" | "overloaded";
+
+/** 設定と状態から、出す案内を決める。オフのときと、選んだとおりに効いているときは出さない。 */
+export function denoiseNotice(
+  denoise: CallDenoiseMode,
+  status: DenoiseStatus,
+  supported: boolean,
+): DenoiseNotice | null {
+  if (denoise === "off") return null;
+  if (!supported || status === "unavailable") return "unavailable";
+  if (denoise !== "deepfilter") return null;
+  return status === "loading" || status === "fallback" || status === "overloaded" ? status : null;
+}
+
 interface ViewProps {
   processing: CallAudioProcessing;
-  /** AI ノイズ除去を使えない環境か（非対応、または直近の取得で使えなかった）。 */
-  unavailable: boolean;
+  /** AI ノイズ除去の状態の案内（`denoiseNotice`）。 */
+  notice: DenoiseNotice | null;
   /** "panel" は通話バーのパネル（説明を省く）、"settings" は設定の通話タブ。 */
   variant: "panel" | "settings";
   onChange: (patch: Partial<CallAudioProcessing>) => void;
 }
 
 /** 表示だけを担う部分。Story からも状態を直接渡して使う。 */
-export function CallAudioProcessingView({ processing, unavailable, variant, onChange }: ViewProps) {
+export function CallAudioProcessingView({ processing, notice, variant, onChange }: ViewProps) {
   const { t } = useTranslation();
   const selectId = useId();
   const detailed = variant === "settings";
+  // キーを表で引くと x18n が追えないので、訳文をリテラルキーから作る。
+  const notices: Record<DenoiseNotice, string> = {
+    unavailable: t("call.denoiseUnavailable"),
+    loading: t("call.denoiseDeepFilterLoading"),
+    fallback: t("call.denoiseDeepFilterFallback"),
+    overloaded: t("call.denoiseDeepFilterOverloaded"),
+  };
   const standard: { key: StandardKey; label: string }[] = [
     { key: "noiseSuppression", label: t("call.noiseSuppressionLabel") },
     { key: "echoCancellation", label: t("call.echoCancellationLabel") },
@@ -56,13 +78,24 @@ export function CallAudioProcessingView({ processing, unavailable, variant, onCh
         >
           <option value="off">{t("call.denoiseOff")}</option>
           <option value="rnnoise">{t("call.denoiseRnnoise")}</option>
+          <option value="deepfilter">{t("call.denoiseDeepFilter")}</option>
         </select>
         {detailed ? (
-          <p className="text-xs text-muted-foreground">{t("call.denoiseDescription")}</p>
+          <div className="space-y-0.5 text-xs text-muted-foreground">
+            <p>{t("call.denoiseDescription")}</p>
+            <p>{t("call.denoiseDeepFilterDescription")}</p>
+          </div>
         ) : null}
-        {unavailable && processing.denoise !== "off" ? (
-          <p role="status" className="text-xs text-destructive">
-            {t("call.denoiseUnavailable")}
+        {notice ? (
+          <p
+            role="status"
+            className={
+              notice === "unavailable" || notice === "fallback"
+                ? "text-xs text-destructive"
+                : "text-xs text-muted-foreground"
+            }
+          >
+            {notices[notice]}
           </p>
         ) : null}
       </div>
@@ -99,7 +132,7 @@ export function CallAudioProcessingSwitches({ variant }: { variant: "panel" | "s
   return (
     <CallAudioProcessingView
       processing={processing}
-      unavailable={!supportsDenoise() || status === "unavailable"}
+      notice={denoiseNotice(processing.denoise, status, supportsDenoise())}
       variant={variant}
       onChange={updateCallAudioProcessing}
     />

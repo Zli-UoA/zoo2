@@ -20,3 +20,4 @@ playwright-report
 
 # Storybook static build
 storybook-static
+/public/denoise/dfn/

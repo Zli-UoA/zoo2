@@ -19,7 +19,7 @@ export async function acquireCallMicrophone(
   const finish = async (stream: MediaStream, fellBack: boolean) => {
     // 状態はストリームに記録するだけで、表示は使うと決めた側（adoptMicrophone）が切り替える
     if (processing.denoise === "off") return { stream: markDenoiseStatus(stream, "off"), fellBack };
-    return { stream: await denoiseMicrophone(stream), fellBack };
+    return { stream: await denoiseMicrophone(stream, processing.denoise), fellBack };
   };
   let fellBack = false;
   if (deviceId) {

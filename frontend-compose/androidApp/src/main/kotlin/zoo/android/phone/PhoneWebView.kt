@@ -26,6 +26,17 @@ internal fun phoneAsset(origin: String, url: String): String? {
     }
 }
 
+/**
+ * 高品質の AI ノイズ除去の配信物のパス（`/__zoo_phone__/denoise/dfn/...` の `/__zoo_phone__/` より後ろ）。
+ * APK には含めず、[DeepFilterDownload] が取得して置いたものを返す（`frontend/src/lib/call/denoise/assets.android.ts`）。
+ */
+internal fun phoneDeepFilterPath(origin: String, url: String): String? {
+    val uri = Uri.parse(url)
+    if (uri.scheme != "https" || uri.encodedAuthority != Uri.parse(origin).encodedAuthority || uri.query != null || uri.fragment != null) return null
+    val path = uri.encodedPath?.removePrefix("/__zoo_phone__/")?.takeIf { it != uri.encodedPath } ?: return null
+    return path.takeIf { it.startsWith(DEEPFILTER_PATH) && !it.contains("..") && !it.contains('%') }
+}
+
 /** AI ノイズ除去（RNNoise）の worklet と wasm。APK の assets/phone/ から返す（`frontend/src/lib/call/denoise/assets.android.ts`）。 */
 internal val PHONE_DENOISE_ASSETS = mapOf(
     "denoise/rnnoise-worklet.js" to "application/javascript",
@@ -48,6 +59,8 @@ internal class PhoneWebView(
     context: Context,
     private val mayCapture: () -> Boolean,
     private val event: (String, Row) -> Unit,
+    /** 高品質の AI ノイズ除去の配信物（[DeepFilterDownload.asset]）。取得前・取得に失敗したときは null（404）。 */
+    private val deepFilterAsset: (String) -> java.io.File? = { null },
 ) : PhoneMedia {
     private val origin = PHONE_ORIGIN
     private val main = Handler(Looper.getMainLooper())
@@ -83,6 +96,11 @@ internal class PhoneWebView(
         view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse {
+                phoneDeepFilterPath(origin, request.url.toString())?.takeIf { !request.isForMainFrame }?.let { path ->
+                    val file = runCatching { deepFilterAsset(path) }.getOrNull()
+                    return if (file != null && file.isFile) WebResourceResponse(deepFilterContentType(file.name), null, 200, "OK", mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff"), file.inputStream())
+                    else WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(ByteArray(0)))
+                }
                 val name = phoneAsset(origin, request.url.toString())
                 val bytes = when {
                     name == "index.html" && request.isForMainFrame -> {

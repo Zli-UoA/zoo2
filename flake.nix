@@ -296,6 +296,9 @@
             cargo-tauri
             trunk
             wasm-bindgen-cli
+            # 通話の AI ノイズ除去（高品質）の配信物を作る crates/zoo-deepfilter-wasm/build.sh が、
+            # 固定した版の上流ファイルを取るのに使う
+            curl
             # zoo-crypto のテストベクター（crates/zoo-crypto/tests/vectors/gen_secret_storage_v1.py）を、
             # zoo-crypto とは別の実装で計算し直すのに使う
             (python3.withPackages (p: [ p.cryptography ]))

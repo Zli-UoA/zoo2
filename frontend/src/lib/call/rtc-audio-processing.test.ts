@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const denoiseMicrophone = vi.fn(
-  async (_stream: MediaStream) => ({ processed: true }) as unknown as MediaStream,
+  async (_stream: MediaStream, _mode?: string) => ({ processed: true }) as unknown as MediaStream,
 );
 const markDenoiseStatus = vi.fn((stream: MediaStream) => stream);
 vi.mock("./denoise/pipeline", () => ({ denoiseMicrophone, markDenoiseStatus }));
@@ -38,7 +38,7 @@ describe("acquireCallMicrophone の音声処理", () => {
       },
       video: false,
     });
-    expect(denoiseMicrophone).toHaveBeenCalledWith(raw);
+    expect(denoiseMicrophone).toHaveBeenCalledWith(raw, "rnnoise");
     expect(stream).toEqual({ processed: true });
   });
 

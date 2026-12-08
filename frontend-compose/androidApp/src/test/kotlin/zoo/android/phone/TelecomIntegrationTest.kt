@@ -510,6 +510,18 @@ class TelecomIntegrationTest {
         )) assertNull(phoneAsset(origin, url))
     }
 
+    @Test fun phoneWebViewOnlyServesDownloadedDeepFilterPaths() {
+        val origin = PHONE_ORIGIN
+        assertEquals("denoise/dfn/manifest.json", phoneDeepFilterPath(origin, "$origin/__zoo_phone__/denoise/dfn/manifest.json"))
+        for (url in listOf(
+            "$origin/__zoo_phone__/denoise/dfn/../../engine.js",
+            "$origin/__zoo_phone__/denoise/dfn/%2e%2e/x",
+            "$origin/__zoo_phone__/denoise/dfn/manifest.json?x=1",
+            "https://example.com/__zoo_phone__/denoise/dfn/manifest.json",
+            "$origin/denoise/dfn/manifest.json",
+        )) assertNull(phoneDeepFilterPath(origin, url))
+    }
+
     @Suppress("DEPRECATION")
     @Test fun nativeSpeakerAndMuteChangesAreForwarded() {
         val actions = Actions(); val call = ZooConnection(actions, "call", false)

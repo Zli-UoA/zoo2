@@ -100,6 +100,12 @@ crypto-check:
 crypto-wasm:
 	crates/zoo-crypto-wasm/build.sh
 
+# 通話の AI ノイズ除去（高品質、DeepFilterNet3）の配信物を frontend/public/denoise/dfn に作る。
+# 手元で高品質を試すときだけ要る（配信イメージは infra/Dockerfile-frontend-deploy で作る。docs/calls.md）。
+.PHONY: deepfilter-wasm
+deepfilter-wasm:
+	crates/zoo-deepfilter-wasm/build.sh
+
 # zoo-crypto の UniFFI バインディング（#353）。Android 向けのクロスビルドは
 # `nix develop .#android -c make crypto-ffi-android` で行う。
 .PHONY: crypto-ffi-check
