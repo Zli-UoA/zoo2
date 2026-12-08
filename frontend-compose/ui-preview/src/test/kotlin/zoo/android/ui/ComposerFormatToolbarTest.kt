@@ -57,6 +57,16 @@ class ComposerFormatToolbarTest {
         }
     }
 
+    @Test fun highlightingKeepsTheTextAndSelectionAsTyped() {
+        open = false
+        text = "a **b** c"
+        selection = TextRange(4, 5)
+        show()
+        ui.onNodeWithText("a **b** c").assertExists()
+        assertEquals("a **b** c", text)
+        assertEquals(TextRange(4, 5), selection)
+    }
+
     @Test fun boldWrapsTheSelectionAndKeepsItSelected() {
         open = true
         show()
@@ -77,8 +87,8 @@ class ComposerFormatToolbarTest {
 
     @Test fun capturesTheActionRowAndTheFormatRowInLightAndDark() {
         open = false
-        text = "週末に<i>書式</i>を試す"
-        selection = TextRange(3, 7)
+        text = "**太字** <i>斜体</i> ~~取消~~ `code`\n> 引用 [リンク](https://example.com)"
+        selection = TextRange(2, 4)
         var dark by mutableStateOf(false)
         ui.setContent {
             CompositionLocalProvider(LocalComposerFormatToolbar provides ComposerFormatToolbarState(open) { open = it }) {

@@ -1,5 +1,16 @@
 package zoo.android.ui
 
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
+import zoo.ComposerHighlightKind
+import zoo.composerHighlights
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -156,6 +167,7 @@ internal fun ConversationInput(
             if (it.text != state.text) textChanged(it.text)
             if (state.selection != it.selection) onSelection(it.selection)
         }
+        val highlightTransformation = remember(colors) { ComposerHighlightTransformation(colors) }
         val field: @Composable (Modifier) -> Unit = { placement ->
             BasicTextField(
                 value = value,
@@ -186,6 +198,7 @@ internal fun ConversationInput(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 textStyle = LocalTextStyle.current.copy(color = colors.inputText, fontSize = entryTextSize, lineHeight = entryLineHeight),
                 cursorBrush = SolidColor(colors.inputText),
+                visualTransformation = highlightTransformation,
                 minLines = 1,
                 maxLines = if (adjustable) Int.MAX_VALUE else if (showTools) 6 else 1,
                 decorationBox = { inner ->
@@ -461,4 +474,29 @@ internal fun CharacterCount(text: String, limit: Int, colors: AndroidColors) {
     val remaining = limit - text.codePointCount()
     if (remaining <= 100) Text(if (remaining < 0) androidLabel("android.composer.overLimit", "${-remaining}文字超過", "count" to (-remaining).toString()) else androidLabel("android.composer.remaining", "残り${remaining}文字", "count" to remaining.toString()),
         Modifier.padding(horizontal = 12.dp), color = if (remaining < 0) colors.unread else colors.secondary, fontSize = 12.sp)
+}
+
+/**
+ * 入力欄の即時装飾。記号は残して薄くし、中身に太字・斜体・取り消し線・コード背景・リンク色を当てる。
+ * 文字列は変えず（送信内容・キャレット・選択範囲・IME 変換・読み上げは元のまま）、スタイルだけを付ける。
+ */
+internal class ComposerHighlightTransformation(private val colors: AndroidColors) : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        val styled = buildAnnotatedString {
+            append(text.text)
+            composerHighlights(text.text).forEach { h ->
+                val style = when (h.kind) {
+                    ComposerHighlightKind.Marker -> SpanStyle(color = colors.inputHint)
+                    ComposerHighlightKind.Bold -> SpanStyle(fontWeight = FontWeight.Bold)
+                    ComposerHighlightKind.Italic -> SpanStyle(fontStyle = FontStyle.Italic)
+                    ComposerHighlightKind.Strike -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+                    ComposerHighlightKind.Code -> SpanStyle(fontFamily = FontFamily.Monospace, background = colors.inputBoundary.copy(alpha = 0.5f))
+                    ComposerHighlightKind.Link -> SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline)
+                    ComposerHighlightKind.Quote -> SpanStyle(color = colors.secondary)
+                }
+                addStyle(style, h.start, h.end)
+            }
+        }
+        return TransformedText(styled, OffsetMapping.Identity)
+    }
 }
