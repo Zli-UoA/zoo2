@@ -39,7 +39,12 @@ import {
   useMessageFeed,
   useMyChannelMemberships,
 } from "../../../hooks/useRealtime";
-import { useMessageById, useThreadFeed, useThreadRoot } from "../../../hooks/useThread";
+import {
+  useChannelHasCiphertext,
+  useMessageById,
+  useThreadFeed,
+  useThreadRoot,
+} from "../../../hooks/useThread";
 import { useWriteRunner } from "../../../hooks/useWriteRunner";
 import { groupAttachmentsByMessage } from "../../../lib/attachments";
 import { useCollections } from "../../../lib/electric/collections-context";
@@ -83,6 +88,7 @@ import {
 import type { RecipientSummary } from "../../../lib/e2ee/store/megolm";
 import { localizeApiError } from "../../../lib/i18n/apiError";
 import { apiPath } from "../../../lib/api/path";
+import { useLabFeature } from "../../../lib/labs";
 
 /** 通知・リンクの対象を含むまで、古い方へ広げるページ数の上限 (1 ページは `MESSAGE_PAGE_SIZE` 件)。 */
 const MAX_REVEAL_PAGES = 200;
@@ -181,13 +187,20 @@ export function MessagePane({
   // 新しい方から `MESSAGE_PAGE_SIZE` 件だけを同期し、上端付近で `loadOlder()` が古い方へ 1 ページずつ広げる。
   const messagesQuery = useMessageFeed(channelId);
   const feed = messagesQuery.data ?? [];
+  // 保存済みページの暗号文の確認。画面の切り替え（`onCiphertextStateChange`。DM では渡されない）のほか、
+  // 下書きの翻訳を出すかの判定にも使うので、Labs の翻訳がオンなら DM でも確認する。
+  const translationLab = useLabFeature("messageTranslation");
+  const reportsCiphertextState = Boolean(onCiphertextStateChange);
   const feedCacheCheck = useFeedCacheCiphertextCheck(channelId, {
-    enabled: Boolean(onCiphertextStateChange) && !encrypted,
+    enabled: !encrypted && (reportsCiphertextState || translationLab),
     retryNonce: ciphertextCheckNonce,
   });
-  const hasCiphertext = feed.some((row) => row.ciphertext != null) || feedCacheCheck.hasCiphertext;
-  const isCiphertextChecking = !hasCiphertext && feedCacheCheck.checking;
-  const isCiphertextCheckFailed = !hasCiphertext && feedCacheCheck.failed;
+  const feedHasCiphertext = feed.some((row) => row.ciphertext != null);
+  // 表示の判定（格下げなど）には、今までどおり確認を頼まれたときの結果だけを使う。
+  const hasCiphertext =
+    feedHasCiphertext || (reportsCiphertextState && feedCacheCheck.hasCiphertext);
+  const isCiphertextChecking = !hasCiphertext && reportsCiphertextState && feedCacheCheck.checking;
+  const isCiphertextCheckFailed = !hasCiphertext && reportsCiphertextState && feedCacheCheck.failed;
   useEffect(() => {
     onCiphertextStateChange?.({
       hasCiphertext,
@@ -221,6 +234,21 @@ export function MessagePane({
     [appClient, e2ee, encrypted],
   );
   const sendBlocked = (encrypted && cryptoDeps === null) || downgraded || checkingEncryption;
+  // 下書きの翻訳は本文をサーバーに送るので、平文と確かめられたチャンネルでだけ出す（docs/translation.md）。
+  // 一覧の範囲外のスレッドの返信など、同期済みのどの行に暗号文があっても止める。保存ページの暗号文の
+  // 確認中・確認失敗も、平文と確かめられていないので止める（DM でも確認する）。
+  const syncedRowsHaveCiphertext = useChannelHasCiphertext(channelId);
+  const translationChannelId =
+    treatAsEncrypted ||
+    downgraded ||
+    checkingEncryption ||
+    syncedRowsHaveCiphertext ||
+    feedHasCiphertext ||
+    feedCacheCheck.hasCiphertext ||
+    feedCacheCheck.checking ||
+    feedCacheCheck.failed
+      ? undefined
+      : channelId;
   // 暗号化チャンネルの添付は、暗号化して上げ、鍵などを Megolm で暗号化した本文の attachments に入れる
   // （#364。docs/e2ee.md の「暗号化した添付」）。Composer には今までどおり ID を返し、本文に入れる
   // AttachmentInfo は送信まで ID ごとに持っておく。送れないあいだ（sendBlocked。cryptoDeps がない、格下げ、確認待ち）は出さない。
@@ -1209,6 +1237,7 @@ export function MessagePane({
                   mentionUsers={mentionUsers}
                   mentionMemberIds={mentionMemberIds}
                   key={channelId}
+                  translationChannelId={translationChannelId}
                   onSend={handleSend}
                   onUploadAttachment={uploadAttachment}
                   onTyping={typing.onTyping}
@@ -1304,6 +1333,7 @@ export function MessagePane({
               onSendReply={handleSendReply}
               onOpenThread={openThread}
               onForward={!treatAsEncrypted && currentUserId ? handleOpenForward : undefined}
+              translationChannelId={translationChannelId}
               composeDisabledReason={
                 syncStatus ??
                 (postingForbidden

@@ -107,6 +107,14 @@ pub async fn worker(s: AppState) {
                 tracing::warn!(error = %e, "Failed to enqueue Slack syncs");
             }
         }
+        // 連携した人の付け替え (`link::run_moves`)。同期とは別の待ち行列で、期限の来た行があるときだけ動き、
+        // 1 周回に使う時間は `link::MOVE_BUDGET` まで。行がなければ 1 回の小さい SELECT で戻る
+        {
+            let mut db = s.db.clone();
+            if let Err(e) = super::link::run_moves(&mut db).await {
+                tracing::warn!(error = %e, "Failed to move linked Slack users' content");
+            }
+        }
         // 順番待ちのチャンネルがなくなるまで続ける。ただし、一巡に時間がかかっても新しいチャンネルの登録に
         // 戻れるよう、一定の時間で外側へ戻る
         let started = std::time::Instant::now();
@@ -1372,9 +1380,8 @@ async fn finish(s: &AppState, task: &Task, progress: &Progress) -> Result<Step, 
     super::owner::apply(&mut tx, &task.team_id, &task.slack_channel_id).await?;
     tx.commit().await.map_err(AppError::from)?;
     if relinked {
-        let mut tx = db.transaction().await.map_err(AppError::from)?;
-        super::link::reconcile_team(&mut tx, &task.team_id).await?;
-        tx.commit().await.map_err(AppError::from)?;
+        // 連携した人の投稿は、小さいトランザクションに分けて移す (連携の API では移さない)
+        super::link::drain_team(&mut db, &task.team_id).await?;
     }
     Ok(Step::Done)
 }

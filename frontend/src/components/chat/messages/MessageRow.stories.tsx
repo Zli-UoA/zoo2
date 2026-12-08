@@ -20,6 +20,10 @@ import { storyAttachments } from "../../../../.storybook/attachment-fixtures";
 import { EncryptedAttachmentError } from "../../../lib/e2ee/attachments";
 import { EncryptedAttachmentLoaderContext } from "./EncryptedMessageAttachments";
 import { MessageRow } from "./MessageRow";
+import {
+  enableTranslationLab,
+  translateHandler,
+} from "../../../../.storybook/translation-fixtures";
 import type { MessageItem } from "./messageGrouping";
 
 const item: MessageItem = {
@@ -1088,5 +1092,101 @@ export const ForwardedWithMenu: Story = {
     const editIdx = labels.indexOf("メッセージを編集");
     await expect(forwardIdx).toBeGreaterThan(threadIdx);
     await expect(editIdx).toBeGreaterThan(forwardIdx);
+  }),
+};
+
+const translatedItem: MessageItem = {
+  ...item,
+  message: {
+    ...item.message,
+    content:
+      "こんにちは。**今日のリリース**は 18:00 です。詳細は https://example.com/docs を参照してください。",
+  },
+};
+const translationHandlers = [
+  translateHandler(
+    () => "Hello. **Today's release** is at 18:00. See https://example.com/docs for details.",
+  ),
+];
+
+async function openMoreMenu(canvasElement: HTMLElement) {
+  (await within(canvasElement).findByRole("button", { name: "その他の操作" })).focus();
+  await userEvent.keyboard("{Enter}");
+  await waitFor(() => expect(screen.getByRole("menu")).toBeVisible());
+}
+
+/** Labs の「メッセージ翻訳」をオンにすると、「その他」メニューの転送の次に「翻訳」が出る。 */
+export const TranslateMenu: Story = {
+  parameters: { a11y: { test: "error" }, msw: { handlers: translationHandlers } },
+  beforeEach: enableTranslationLab,
+  args: { item: translatedItem, canReact: false, onForward: fn() },
+  play: playForImplementation(async ({ canvasElement }) => {
+    await openMoreMenu(canvasElement);
+    const labels = screen.getAllByRole("menuitem").map((menuItem) => menuItem.textContent);
+    await expect(labels.indexOf("翻訳")).toBe(labels.indexOf("メッセージを転送…") + 1);
+  }),
+};
+
+/** 訳文は本文の下に MFM で出し、出典と「原文を表示」を付ける。原文はそのまま残す。 */
+export const Translated: Story = {
+  parameters: { a11y: { test: "error" }, msw: { handlers: translationHandlers } },
+  beforeEach: enableTranslationLab,
+  args: { item: translatedItem, canReact: false },
+  play: playForImplementation(async ({ canvasElement }) => {
+    await openMoreMenu(canvasElement);
+    await userEvent.click(screen.getByRole("menuitem", { name: "翻訳" }));
+    // メニューが閉じきる（フォーカスガードが消える）まで待ってから、a11y の検査に渡す。
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText("PLaMo 3 Translate による翻訳")).toBeVisible();
+    await expect(canvas.getByText("Today's release").tagName).toBe("STRONG");
+    await expect(canvas.getByText("今日のリリース")).toBeVisible();
+    await expect(canvas.getByRole("button", { name: "原文を表示" })).toBeVisible();
+  }),
+};
+
+/** 「原文を表示」で訳文を畳み、「翻訳を表示」で取り直さずに戻す。 */
+export const TranslationCollapsed: Story = {
+  ...Translated,
+  play: playForImplementation(async (context) => {
+    await Translated.play?.(context);
+    const canvas = within(context.canvasElement);
+    await userEvent.click(canvas.getByRole("button", { name: "原文を表示" }));
+    await expect(canvas.queryByText("PLaMo 3 Translate による翻訳")).not.toBeInTheDocument();
+    await expect(canvas.getByRole("button", { name: "翻訳を表示" })).toBeVisible();
+  }),
+};
+
+/** タッチ端末では、タップで開く操作のシートから訳す。 */
+export const TranslatedMobile: Story = {
+  globals: { viewport: { value: "mobile" } },
+  parameters: { a11y: { test: "error" }, msw: { handlers: translationHandlers } },
+  beforeEach: enableTranslationLab,
+  args: { item: translatedItem, canReact: false },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const body = await within(canvasElement).findByText(/こんにちは/);
+    await fireEvent.pointerDown(body, { pointerType: "touch", clientX: 10, clientY: 10 });
+    await fireEvent.click(body, { clientX: 10, clientY: 10 });
+    const sheet = await screen.findByRole("dialog", { name: "メッセージを操作" });
+    await userEvent.click(within(sheet).getByRole("button", { name: "翻訳" }));
+    await expect(
+      await within(canvasElement).findByText("PLaMo 3 Translate による翻訳"),
+    ).toBeVisible();
+  }),
+};
+
+/** 暗号化チャンネルでは、Labs でオンにしていても「翻訳」を出さない（本文をサーバーに送らない）。 */
+export const TranslationHiddenInEncryptedChannel: Story = {
+  parameters: { a11y: { test: "error" } },
+  beforeEach: enableTranslationLab,
+  args: { item: translatedItem, canReact: false },
+  render: (args) => (
+    <EncryptedChannelContext.Provider value={true}>
+      <MessageRow {...args} />
+    </EncryptedChannelContext.Provider>
+  ),
+  play: playForImplementation(async ({ canvasElement }) => {
+    await openMoreMenu(canvasElement);
+    await expect(screen.queryByRole("menuitem", { name: "翻訳" })).not.toBeInTheDocument();
   }),
 };

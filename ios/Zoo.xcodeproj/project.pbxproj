@@ -284,6 +284,8 @@
 		FB34CCE0A3E3292B6AEA18E8 /* LinkPreviewStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD36BC6B6799B345364F4C84 /* LinkPreviewStore.swift */; };
 		FD354FB696C684AA39F32F4C /* Envelope.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B322A74F9E678893991ADB5 /* Envelope.swift */; };
 		FDDE55C6277E2EA066DCE992 /* WorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F230B983DAA1A7D1DF612212 /* WorkspaceView.swift */; };
+		E5ED30D635DBD91EF56C2971 /* CallConnectTiming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9163922D115B85AD3FD9027B /* CallConnectTiming.swift */; };
+		2B068649BAC5044B01565D32 /* CallConnectTimingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2B2816A5CFABD89205CFB0 /* CallConnectTimingTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -622,6 +624,8 @@
 		FF0CFDBEA15C95A3C360562D /* ChannelReadTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelReadTests.swift; sourceTree = "<group>"; };
 		FF44DD9C064D4786249C50F9 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		FFB20D19A70D52502D3CA4E0 /* NativeChatClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeChatClient.swift; sourceTree = "<group>"; };
+		9163922D115B85AD3FD9027B /* CallConnectTiming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallConnectTiming.swift; sourceTree = "<group>"; };
+		FA2B2816A5CFABD89205CFB0 /* CallConnectTimingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallConnectTimingTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -723,6 +727,7 @@
 				AAA47D48FDB1DA206206138D /* BlurHashTests.swift */,
 				3EEB2040C991EEE418201C50 /* BrowserAuthenticationTests.swift */,
 				C6A9A3127AF80FE4B7F07EEC /* CallRecoveryTests.swift */,
+				FA2B2816A5CFABD89205CFB0 /* CallConnectTimingTests.swift */,
 				B5DD821D3B8BF904D7F0157B /* CallTests.swift */,
 				EA60D7EE6FE8038A5F10D9A0 /* ChannelManagementTests.swift */,
 				AB56ADB4C0D023261AE64F16 /* ChannelNotificationTests.swift */,
@@ -1016,6 +1021,7 @@
 			children = (
 				132FD98256984E0F35ADCCDD /* Call.swift */,
 				15394EC238B72BE70D20E77B /* CallConnection.swift */,
+				9163922D115B85AD3FD9027B /* CallConnectTiming.swift */,
 				984E216091B094C68ED1D671 /* Channel.swift */,
 				AD4A4F2245C9503DD85D9B0A /* ChannelNotification.swift */,
 				288C868343D5CF6B3975C4BF /* ChatPresentation.swift */,
@@ -1439,6 +1445,7 @@
 				733522D49A898D53035C0EB2 /* BlurHashTests.swift in Sources */,
 				A26A7406119983ECDCDDD62D /* BrowserAuthenticationTests.swift in Sources */,
 				DF6C0A6C562160CE0999C74D /* CallRecoveryTests.swift in Sources */,
+				2B068649BAC5044B01565D32 /* CallConnectTimingTests.swift in Sources */,
 				A74D571581DA830C6D2CDBBE /* CallTests.swift in Sources */,
 				3433B75975D40B3A19FC5392 /* ChannelManagementTests.swift in Sources */,
 				AA6E29726EA71C0CBF8AD1F2 /* ChannelNotificationTests.swift in Sources */,
@@ -1565,6 +1572,7 @@
 				58F7E998B1EAE15F8AF73C2C /* Call.swift in Sources */,
 				85E6D5F0F8C6965E41C1EB52 /* CallClient.swift in Sources */,
 				4CC95CA6A4180AC16B56C690 /* CallConnection.swift in Sources */,
+				E5ED30D635DBD91EF56C2971 /* CallConnectTiming.swift in Sources */,
 				D571D8B379715B487567D8E5 /* CallLiveActivity.swift in Sources */,
 				BEEF1A1A714CBB47266B98B4 /* CallSessionJournal.swift in Sources */,
 				5DB7DFA19CDDFFDE5AFE7D4E /* CallStore.swift in Sources */,

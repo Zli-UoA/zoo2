@@ -50,6 +50,7 @@ class PhoneControllerTest {
         var pendingPhoneCall: CompletableDeferred<Unit>? = null
         val phoneActions = mutableListOf<String>()
         val savedAudio = mutableListOf<CallAudioProcessing>()
+        val connectReports = mutableListOf<CallConnectReport>()
         val line = obj("id" to "home", "name" to "Home", "can_connect" to true, "can_manage" to true)
         val controller = PhoneController(scope, request = { path, method, body ->
             requests.add("$method $path")
@@ -100,8 +101,120 @@ class PhoneControllerTest {
             override fun ended(id: String) { native.add("end:$id") }
             override fun speaker(id: String, enabled: Boolean) { native.add("speaker:$enabled") }
         }, prepare = { check(permission) }, waiting = { native.add("waiting:$it") }, uuid = { "id-${++number}" }, heartbeatClock = scheduler.timeSource,
-            saveAudioProcessing = { savedAudio.add(it) }, deepFilter = deepFilter)
+            saveAudioProcessing = { savedAudio.add(it) }, deepFilter = deepFilter, reportCallConnect = { connectReports.add(it) })
         fun invitation() = obj("id" to "invite", "channel_id" to "dm", "invitee_id" to "alice", "inviter_name" to "Bob", "status" to "pending", "expires_at" to "2030-01-01T00:00:30Z")
+    }
+    private fun roomWith(vararg sessions: String, mode: String = "mesh") = obj(
+        "participants" to JsonArray(sessions.map { obj("session_id" to it, "user_id" to "user-$it") }),
+        "max_participants" to 6, "mode" to mode)
+    @Test fun callConnectReportsTheFirstPeerConnection() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        advanceTimeBy(300); runCurrent()
+        // 自分（id-2）と相手 2 人
+        f.streamEvent!!("room_state", roomWith("id-2", "bob", "carol"))
+        runCurrent()
+        advanceTimeBy(100); runCurrent()
+        f.events.getValue("channel")("media_ready", obj())
+        advanceTimeBy(1_400); runCurrent()
+        f.events.getValue("channel")("peer_state", obj("session_id" to "bob", "state" to "connected"))
+        f.events.getValue("channel")("peer_candidate", obj("session_id" to "bob", "candidate_type" to "relay"))
+        // 2 人目の接続や失敗、退室は送らない（1 入室で 1 回だけ）
+        f.events.getValue("channel")("peer_state", obj("session_id" to "carol", "state" to "failed"))
+        runCurrent()
+        f.controller.hangup()
+        runCurrent()
+        assertEquals(listOf(CallConnectReport("mesh", "connected", mediaMs = 400, roomStateMs = 300, connectedMs = 1_500, peers = 2, candidateType = "relay")), f.connectReports)
+        assertEquals("""{"events":[{"kind":"call_connect","platform":"android","mode":"mesh","outcome":"connected","media_ms":400,"room_state_ms":300,"connected_ms":1500,"peers":2,"candidate_type":"relay"}]}""",
+            f.connectReports.single().toTelemetryBody().toString())
+    }
+    @Test fun callConnectWithoutCandidateFallsBackToUnknown() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", roomWith("id-2", "bob"))
+        runCurrent()
+        f.events.getValue("channel")("peer_state", obj("session_id" to "bob", "state" to "connected"))
+        runCurrent()
+        assertTrue(f.connectReports.isEmpty())
+        advanceTimeBy(5_001); runCurrent()
+        assertEquals("unknown", f.connectReports.single().candidateType)
+        assertNull(f.connectReports.single().mediaMs)
+    }
+    @Test fun callConnectReportsFailureAndAbandon() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", roomWith("id-2", "bob"))
+        runCurrent()
+        // 通話全体の失敗（エンジンの failed）で終わったら failed
+        f.events.getValue("channel")("failed", obj())
+        runCurrent()
+        assertEquals(listOf("failed"), f.connectReports.map { it.outcome })
+        assertNull(f.connectReports.single().connectedMs)
+        // 次の入室で、つながる前に抜けたら abandoned
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", roomWith("id-4", "bob"))
+        runCurrent()
+        f.controller.hangup()
+        runCurrent()
+        assertEquals(listOf("failed", "abandoned"), f.connectReports.map { it.outcome })
+    }
+    @Test fun callConnectIgnoresOnePeerFailure() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", roomWith("id-2", "bob", "carol"))
+        runCurrent()
+        // 相手 1 人の失敗では終えず、ほかの相手とつながった時間を送る
+        f.events.getValue("channel")("peer_state", obj("session_id" to "bob", "state" to "failed"))
+        advanceTimeBy(700); runCurrent()
+        f.events.getValue("channel")("peer_state", obj("session_id" to "carol", "state" to "connected"))
+        f.events.getValue("channel")("peer_candidate", obj("session_id" to "carol", "candidate_type" to "srflx"))
+        runCurrent()
+        val report = f.connectReports.single()
+        assertEquals("connected", report.outcome)
+        assertEquals(700, report.connectedMs)
+        assertEquals("srflx", report.candidateType)
+    }
+    @Test fun callConnectSkipsAloneSfuAndEarlyLeave() = runTest {
+        val f = Fixture(backgroundScope)
+        // room_state の前に抜けた
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.controller.hangup()
+        runCurrent()
+        // 自分しかいない
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", roomWith("id-4"))
+        runCurrent()
+        f.controller.hangup()
+        runCurrent()
+        // SFU の部屋
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", roomWith("id-6", "bob", mode = "sfu"))
+        runCurrent()
+        f.events.getValue("channel")("peer_state", obj("session_id" to "bob", "state" to "connected"))
+        advanceTimeBy(6_000); runCurrent()
+        f.controller.hangup()
+        runCurrent()
+        assertTrue(f.connectReports.isEmpty())
+        // つながる前に mode_changed で SFU へ切り替わった
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", roomWith("id-8", "bob"))
+        runCurrent()
+        f.streamEvent!!("mode_changed", obj("mode" to "sfu", "max_participants" to 12))
+        runCurrent()
+        f.events.getValue("channel")("peer_state", obj("session_id" to "bob", "state" to "connected"))
+        advanceTimeBy(6_000); runCurrent()
+        f.controller.hangup()
+        runCurrent()
+        assertTrue(f.connectReports.isEmpty())
     }
     @Test fun audioProcessingFailureIsShownAndCanBeAppliedAgain() = runTest {
         val f = Fixture(backgroundScope)

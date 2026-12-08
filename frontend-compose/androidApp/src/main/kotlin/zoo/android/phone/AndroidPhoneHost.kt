@@ -12,7 +12,12 @@ import android.telecom.*
 import androidx.compose.runtime.snapshotFlow
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
 import io.ktor.http.encodeURLPathPart
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.jsonObject
@@ -87,7 +92,25 @@ internal class AndroidPhoneHost(
         initialAudioProcessing = readCallAudioProcessing(preferences),
         saveAudioProcessing = { saveCallAudioProcessing(preferences, it) },
         deepFilter = deepFilter,
+        reportCallConnect = ::sendCallConnect,
     )
+    /**
+     * 入室から最初の相手とつながるまでの計測を送る（`POST /api/telemetry`）。認証の要らない口なので、利用者の認証は付けない
+     * （トークンの更新を待たせず、その失敗でも落とさない）。失敗はログだけにして、通話は待たせない。
+     */
+    private fun sendCallConnect(report: CallConnectReport) {
+        app.scope.launch {
+            try {
+                val response = http.post(endpoint(app.config.apiBaseUrl, "/api/telemetry")) {
+                    contentType(ContentType.Application.Json)
+                    setBody(report.toTelemetryBody().toString())
+                }
+                check(response.status.isSuccess()) { "HTTP ${response.status.value}" }
+            }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (failure: Exception) { android.util.Log.w("ZooTelemetry", "call_connect の送信に失敗しました: ${failure::class.simpleName}") }
+        }
+    }
     private val sipAvailability: Job
     private val state: Job
     init {

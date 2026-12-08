@@ -336,7 +336,10 @@
         "AttachmentUploadError",
         "SendError",
         "MixedSensitivity",
-        "KitchenBody"
+        "KitchenBody",
+        "TranslateDraft",
+        "TranslateDraftEmpty",
+        "TranslateDraftMenu"
       ]
     },
     {
@@ -451,7 +454,12 @@
         "ForwardedDeleted",
         "ForwardedUnavailable",
         "ForwardedNested",
-        "ForwardedWithMenu"
+        "ForwardedWithMenu",
+        "TranslateMenu",
+        "Translated",
+        "TranslationCollapsed",
+        "TranslatedMobile",
+        "TranslationHiddenInEncryptedChannel"
       ]
     },
     {
@@ -684,7 +692,9 @@
         "CustomEmojisError",
         "SharedEmojiService",
         "SharedEmojiServiceError",
-        "SharedEmojiServiceMobile"
+        "SharedEmojiServiceMobile",
+        "Labs",
+        "LabsMobile"
       ]
     },
     {
@@ -1102,6 +1112,10 @@
         "RemoveUnavailableMember",
         "NarrowPhoneForm"
       ]
+    },
+    {
+      "file": "src/components/layout/LabsPanel.stories.tsx",
+      "states": ["Default", "Empty"]
     }
   ],
   "modules": [
@@ -2020,6 +2034,22 @@
       "file": "src/components/chat/AppDialogHost.tsx",
       "reason": "ダイアログを開く要求を保持する制御層。表示はAppsDialogのStory、イベント購読はブラウザーテストで確認する。",
       "checks": ["src/components/chat/AppDialogHost.browser.test.tsx"]
+    },
+    {
+      "file": "src/components/layout/LabsPanel.tsx",
+      "story": "src/components/layout/LabsPanel.stories.tsx"
+    },
+    {
+      "file": "src/components/chat/messages/MessageTranslation.tsx",
+      "story": "src/components/chat/messages/MessageRow.stories.tsx",
+      "composed": true,
+      "reason": "Translated・TranslationCollapsed・TranslatedMobile で、MessageRow の本文の下に出す訳文・出典・原文の切り替えを確認する。"
+    },
+    {
+      "file": "src/components/chat/messages/ComposerTranslateButton.tsx",
+      "story": "src/components/chat/messages/Composer.stories.tsx",
+      "composed": true,
+      "reason": "TranslateDraft で訳先の選択・下書きの置き換え・元に戻す、TranslateDraftEmpty で空の下書きを確認する。"
     }
   ]
 }

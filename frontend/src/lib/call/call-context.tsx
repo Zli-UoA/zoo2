@@ -58,7 +58,9 @@ import {
   type CallDiagnostics,
   type PeerStatsSample,
 } from "./call-diagnostics";
-import { reportWebrtcEvent } from "../telemetry/capture";
+import { reportCallConnect, reportWebrtcEvent } from "../telemetry/capture";
+import { getTelemetryReporter } from "../telemetry/reporter";
+import { CallConnectTimer, toCandidateType } from "./connect-timing";
 import { apiPath } from "../api/path";
 import { CfRealtimeAdapter, type CfTracksResponse } from "./sfu/cf-realtime-adapter";
 import { createSfuMicSync, type SfuMicSync } from "./sfu/mic-sync";
@@ -299,6 +301,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const pendingEarlyCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: "stun:stun.cloudflare.com:3478" }]);
   const callGenerationRef = useRef(0);
+  // 入室から最初の相手とつながるまでの計測（1 入室につき 1 回だけ送る）
+  const connectTimerRef = useRef<CallConnectTimer | null>(null);
+  connectTimerRef.current ??= new CallConnectTimer(reportCallConnect);
   const leftSessionIdsRef = useRef<Set<string>>(new Set());
   const cachedAuthHeadersRef = useRef<Headers | null>(null);
   const lastHandledOffersRef = useRef<
@@ -454,6 +459,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     async (options?: { advanceGen?: boolean; abortJoin?: boolean; silent?: boolean }) => {
       const advanceGen = options?.advanceGen ?? true;
       const abortJoin = options?.abortJoin ?? true;
+      connectTimerRef.current?.abandon();
 
       // 世代を進めて古い非同期コールバックや SSE ループを無効化 ([P1])
       if (advanceGen) {
@@ -528,11 +534,19 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       }
     };
 
+    // つながる前にタブを閉じたら `abandoned` を送り、ページが消える前に keepalive で送り出す。
+    // `beforeunload` は離脱の確認で取り消されることがあるので、離脱が決まった `pagehide` だけで行う。
+    const handlePageHide = () => {
+      connectTimerRef.current?.abandon();
+      void getTelemetryReporter().flush({ keepalive: true });
+    };
     window.addEventListener("beforeunload", handleUnload);
     window.addEventListener("pagehide", handleUnload);
+    window.addEventListener("pagehide", handlePageHide);
     return () => {
       window.removeEventListener("beforeunload", handleUnload);
       window.removeEventListener("pagehide", handleUnload);
+      window.removeEventListener("pagehide", handlePageHide);
     };
   }, [config.apiBaseUrl]);
 
@@ -637,6 +651,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             const status =
               err instanceof ApiError ? err.status : (err as { status?: number })?.status;
             if (status === 404 || status === 403) {
+              connectTimerRef.current?.failed();
               void leaveCall({ silent: true });
             }
           });
@@ -668,7 +683,16 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       });
       pc.addEventListener("connectionstatechange", () => {
         if (pc.connectionState === "failed") {
+          // 1 人の相手との失敗では、計測を終えない（ほかの相手とつながることがある）。
           reportWebrtcEvent({ state: "connection_failed" });
+        } else if (pc.connectionState === "connected") {
+          connectTimerRef.current?.connected(() =>
+            pc.getStats().then((report) => {
+              const items: Record<string, unknown>[] = [];
+              report.forEach((v) => items.push(v as Record<string, unknown>));
+              return toCandidateType(summarizeStats(items, performance.now()).candidateType);
+            }),
+          );
         }
       });
       const entry: PeerEntry = {
@@ -1191,7 +1215,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   startSfuRef.current = startSfu;
 
   const joinCall = useCallback(
-    async (channelId: string) => {
+    async (channelId: string, options?: { startedAt?: number }) => {
       if (currentChannelIdRef.current === channelId && connectionState === "connected") {
         return;
       }
@@ -1222,6 +1246,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       setCurrentChannelId(channelId);
       setConnectionState("connecting");
       setError(null);
+      connectTimerRef.current?.start(options?.startedAt);
 
       // マイク取得前の既存状態クリーンアップ ([P1])
       cleanupPeers();
@@ -1280,6 +1305,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       }
 
       localStreamRef.current = stream;
+      connectTimerRef.current?.media();
       adoptMicrophone(stream);
       appliedProcessingRef.current = usedProcessing;
       setIsMuted(false);
@@ -1362,6 +1388,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
           if (eventType === "mode_changed") {
             if (data.mode === "sfu" && roomModeRef.current !== "sfu") {
+              // つながる前に SFU に移ったら、mesh の計測から外す。
+              connectTimerRef.current?.cancel();
               roomModeRef.current = "sfu";
               void startSfu(channelId, mySessionId, currentGen, false);
             }
@@ -1588,6 +1616,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               sessionUserMapRef.current.set(p.session_id, p.user_id);
               knownSessionIdsRef.current.add(p.session_id);
             }
+            connectTimerRef.current?.roomState(
+              validRoomParticipants.filter((p) => p.session_id !== mySessionId).length,
+              roomMode,
+            );
 
             setParticipants((prev) => {
               const map = new Map<string, CallParticipant>();
@@ -1688,6 +1720,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         setParticipants([]);
 
         if (!abortController.signal.aborted) {
+          connectTimerRef.current?.failed();
           // 意図しない切断の場合: エラーとして通知し、状態を error に設定 ([P2])
           const disconnectMsg = t("call.disconnected");
           setError(disconnectMsg);
@@ -1708,6 +1741,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         setParticipants([]);
 
         if (!abortController.signal.aborted) {
+          connectTimerRef.current?.failed();
           const e = err as Error;
           const errorMsg = e.message || t("call.connectError");
           setError(errorMsg);

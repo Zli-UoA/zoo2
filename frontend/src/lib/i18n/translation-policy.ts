@@ -9,6 +9,7 @@ const languageIndependentKeys = new Set([
   "bubbleChat.title",
   "bubbleChat.navTitle",
   "home.title", // The navigation name is explicitly Home in Japanese too.
+  "labs.tab", // The settings tab keeps the feature program's name "Labs" in every locale (#618).
   "reactions.tabKitchen",
   "webhooks.url",
   "dms.moreNames",

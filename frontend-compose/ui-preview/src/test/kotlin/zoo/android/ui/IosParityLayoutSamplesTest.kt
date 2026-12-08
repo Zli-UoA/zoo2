@@ -36,12 +36,12 @@ class IosParityLayoutSamplesTest {
     )
 
     private val channels = AndroidScreen.Channels(listOf(
-        ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営"))),
+        ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営")), ChannelSectionKind.Pinned),
         ChannelSection("参加中", listOf(
             ChannelItem("dev", "開発", threads = listOf(ChannelThreadItem("t1", "リリース手順の見直し", 12))),
             ChannelItem("random", "雑談", unread = true),
         )),
-        ChannelSection("ダイレクトメッセージ", listOf(ChannelItem("dm", "みずき", isUserName = true)), dm = true),
+        ChannelSection("ダイレクトメッセージ", listOf(ChannelItem("dm", "みずき", isUserName = true)), ChannelSectionKind.DirectMessages),
     ), selected = "dev")
 
     /** 文字と罫線を描いた、PDF のページの代わり。 */

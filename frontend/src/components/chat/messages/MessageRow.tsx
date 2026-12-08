@@ -6,6 +6,7 @@ import { cn } from "cn";
 import {
   BotIcon,
   CopyIcon,
+  LanguagesIcon,
   ForwardIcon,
   LinkIcon,
   LockKeyholeIcon,
@@ -23,6 +24,9 @@ import { decryptedMentionAllowlist, isAllowedMention } from "./mentions";
 import { messageLinkUrl } from "./messageLink";
 import { EditedIndicator, MessageBody } from "./MessageBody";
 import { ForwardedMessageCard } from "./ForwardedMessageCard";
+import { MessageTranslationView, useMessageTranslation } from "./MessageTranslation";
+import { messageBodySource } from "./messageBodySource";
+import { useLabFeature } from "../../../lib/labs";
 export { MessageBody } from "./MessageBody";
 
 import { useMunhwaoInputFilter } from "../../../hooks/useMunhwaoInputFilter";
@@ -377,6 +381,21 @@ export function MessageRow({
   const warnUnencrypted = beforeEncryption && (unencryptedAfterEncrypted ?? afterEncryptedFromTime);
   const resolvedDecryption = resolveMessageDecryption(message, decryption ?? decryptionFromPane);
   const canForward = !!onForward && !isEncryptedChannel && !resolvedDecryption;
+  // 翻訳は Labs でオンにした人だけ。暗号化チャンネルでは本文をサーバーに送らないので出さない（docs/translation.md）。
+  const translationLab = useLabFeature("messageTranslation");
+  const canTranslate =
+    translationLab &&
+    !isEncryptedChannel &&
+    !resolvedDecryption &&
+    !!message.channel_id &&
+    message.content.trim().length > 0 &&
+    // 本文の代わりにカードや部品を出す投稿は、訳文を出す場所がないので対象にしない。
+    messageBodySource({
+      components: message.components,
+      appBlocks: message.app_blocks,
+      card: message.card,
+    }).kind === "text";
+  const translation = useMessageTranslation(message.id, message.updated_at, canTranslate);
   const canSubmitEmptyEdit =
     !resolvedDecryption &&
     (attachments.length > 0 || (message.forwarded_message_ids?.length ?? 0) > 0);
@@ -605,6 +624,16 @@ export function MessageRow({
                     editedAt={message.updated_at}
                     previews={resolvedDecryption ? "manual" : "auto"}
                     mentions={mentionAllowlist}
+                    afterText={
+                      canTranslate ? (
+                        <MessageTranslationView
+                          state={translation.state}
+                          emojis={message.display_data?.emojis}
+                          onShowOriginal={translation.showOriginal}
+                          onShowTranslation={translation.request}
+                        />
+                      ) : null
+                    }
                   />
                 </>
               )}
@@ -807,7 +836,7 @@ export function MessageRow({
                 <MoreHorizontalIcon />
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
-                {/* 並びは、リアクション・スレッド・転送・編集・原文コピー・リンクコピー・App・削除の順。 */}
+                {/* 並びは、リアクション・スレッド・転送・翻訳・編集・原文コピー・リンクコピー・App・削除の順。 */}
                 <DropdownMenuItem
                   className={touchHitArea}
                   disabled={!canReact}
@@ -826,6 +855,12 @@ export function MessageRow({
                   <DropdownMenuItem className={touchHitArea} onClick={onForward}>
                     <ForwardIcon />
                     {t("messages.forward")}
+                  </DropdownMenuItem>
+                ) : null}
+                {canTranslate ? (
+                  <DropdownMenuItem className={touchHitArea} onClick={translation.request}>
+                    <LanguagesIcon />
+                    {t("translation.translateMessage")}
                   </DropdownMenuItem>
                 ) : null}
                 {canEdit ? (
@@ -994,6 +1029,19 @@ export function MessageRow({
               >
                 <ForwardIcon className="size-4 shrink-0" aria-hidden="true" />
                 {t("messages.forward")}
+              </button>
+            ) : null}
+            {canTranslate ? (
+              <button
+                type="button"
+                className={sheetActionClass}
+                onClick={() => {
+                  setSheetOpen(false);
+                  translation.request();
+                }}
+              >
+                <LanguagesIcon className="size-4 shrink-0" aria-hidden="true" />
+                {t("translation.translateMessage")}
               </button>
             ) : null}
             {canEdit ? (

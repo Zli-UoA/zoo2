@@ -59,10 +59,10 @@ class EnglishLocaleSamplesTest {
 
     @Test fun channelListIsEnglish() {
         show(AndroidScreen.Channels(listOf(
-            ChannelSection("Pinned", listOf(ChannelItem("ops", "ops"))),
+            ChannelSection("Pinned", listOf(ChannelItem("ops", "ops")), ChannelSectionKind.Pinned),
             ChannelSection("Joined", listOf(ChannelItem("dev", "dev", threads = listOf(ChannelThreadItem("t1", "Release checklist", 12))),
                 ChannelItem("random", "random", unread = true))),
-            ChannelSection("Direct messages", listOf(ChannelItem("dm", "mizuki", isUserName = true)), dm = true),
+            ChannelSection("Direct messages", listOf(ChannelItem("dm", "mizuki", isUserName = true)), ChannelSectionKind.DirectMessages),
         ), moreThreads = true))
         ui.onAllNodesWithText("Channels").assertCountEquals(2) // 見出しと下のタブ
         ui.onAllNodesWithText("チャンネル", substring = true).assertCountEquals(0)

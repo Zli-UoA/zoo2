@@ -2521,5 +2521,49 @@
       "channelMessages": "チャンネルのメッセージ",
       "reactions": "リアクション"
     }
+  },
+  "labs": {
+    "tab": "Labs",
+    "description": "試験中の機能を、この端末とアカウントで先に試せます。試験中の機能は、挙動が変わったり、予告なく無くなったりすることがあります。",
+    "empty": "いま試せる機能はありません。",
+    "features": {
+      "messageTranslation": {
+        "name": "メッセージ翻訳",
+        "description": "メッセージと送信前の下書きを PLaMo 3 Translate で翻訳します。本文は翻訳のために Zoo のサーバーへ送られます。暗号化チャンネルでは使えません。"
+      }
+    }
+  },
+  "translation": {
+    "translateMessage": "翻訳",
+    "translating": "翻訳しています…",
+    "showOriginal": "原文を表示",
+    "showTranslation": "翻訳を表示",
+    "attribution": "PLaMo 3 Translate による翻訳",
+    "translateDraft": "下書きを翻訳",
+    "translateDraftTo": "翻訳する言語",
+    "targetWithForm": "{{language}}（{{form}}）",
+    "undo": "翻訳を元に戻す",
+    "targets": {
+      "ja": "日本語",
+      "en": "英語",
+      "zh-hans": "簡体字中国語",
+      "zh-hant": "繁体字中国語",
+      "ko": "韓国語"
+    },
+    "forms": {
+      "polite": "です・ます",
+      "plain": "だ・である"
+    },
+    "errors": {
+      "encrypted": "暗号化チャンネルのメッセージは翻訳できません。",
+      "tooLong": "長すぎるため翻訳できません。4000 文字以内にしてください。",
+      "busy": "翻訳が混み合っています。しばらく待ってからもう一度お試しください。",
+      "unavailable": "翻訳は今使えません。",
+      "failed": "翻訳できませんでした。しばらく待ってからもう一度お試しください。",
+      "incomplete": "翻訳を最後まで完成できませんでした。本文が長い場合は、短くしてからもう一度お試しください。",
+      "messageIncomplete": "このメッセージは最後まで翻訳できませんでした。",
+      "messageTooLong": "このメッセージは長すぎるため翻訳できません。",
+      "draftChanged": "翻訳中に下書きが変わったため、置き換えませんでした。"
+    }
   }
 }

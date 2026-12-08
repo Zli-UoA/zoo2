@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { PencilIcon } from "lucide-react";
 
@@ -48,6 +48,7 @@ export function MessageBody({
   previews = "auto",
   mentions,
   components,
+  afterText,
 }: {
   emojis?: Record<string, DisplayEmoji>;
   editedAt?: string | null;
@@ -60,6 +61,8 @@ export function MessageBody({
   previews?: "auto" | "manual" | "none";
   /** 暗号化メッセージで、メンションとして表示してよい `@name`（{@link MfmContent} の `mentions`）。 */
   mentions?: MentionAllowlist;
+  /** 本文のすぐ下（URL のカードより上）に出すもの。受信メッセージの訳文に使う。 */
+  afterText?: ReactNode;
 }) {
   // 本文の代わりに部品・カードを描く投稿かは、メッセージリンクの埋め込みと同じ判定で決める。
   const source = messageBodySource({ components, appBlocks, card: data });
@@ -79,6 +82,7 @@ export function MessageBody({
         <MfmContent content={content} emojis={emojis} mentions={mentions} />
         {editedAt ? <EditedIndicator at={editedAt} /> : null}
       </div>
+      {afterText}
       {/* 画面外の行もマウントする画面（スレッドなど）があるので、画面の近くに来るまで取得しない（`defer`）。
           暗号化チャンネル（`manual`）では、外部の URL のカードを押したときだけ取得する（docs/e2ee.md の
           「機能ごとの扱い」）。このアプリのチャンネル・メッセージへのリンクは、外へ送らないので、押さずに埋め込みにする。 */}

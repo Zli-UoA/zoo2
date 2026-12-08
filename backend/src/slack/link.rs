@@ -536,7 +536,40 @@ async fn link_account(
     if saved.is_empty() {
         return Err(AppError::Conflict(LINKED_OTHER_ACCOUNT.into()));
     }
-    reassign(tx, &team.id, slack_user, slack_user_name, user).await
+    // 投稿の付け替えはここではしない。プレースホルダの投稿が数万件あると、行ごとのトリガーで数分かかり、
+    // HTTP の応答が間に合わずに連携ごと巻き戻る。対応だけ保存し、付け替えは待ち行列に入れて、
+    // ワーカーが小さいトランザクションに分けて行う (`run_moves`)。同期とは別なので、本人のトークンで
+    // 履歴を読めないチャンネルしかない人でも移る
+    map_link(tx, &team.id, slack_user, slack_user_name, user).await?;
+    enqueue_move(tx, &team.id, slack_user, user).await
+}
+
+/// 連携した人の付け替えを待ち行列に入れる。プレースホルダが参加しているチャンネルの同期カーソルを、連携の
+/// 時点のまま保存する (`move_content` が新しく参加するチャンネルの既読の位置に使う。カーソルのないチャンネルは
+/// null)。同じ人の行が残っていれば、連携の日時とカーソルは最初のものを保つ。
+/// 探索: プレースホルダの参加チャンネル C 件を `channel_user` から引き、それぞれ `idx_slack_channels_channel_id`
+/// で引く (O(C log N))
+async fn enqueue_move(
+    tx: &mut toasty::Transaction<'_>,
+    team: &str,
+    slack_user: &str,
+    user: &str,
+) -> Result<(), AppError> {
+    let placeholder = super::user_id(team, slack_user);
+    exec(
+        tx,
+        "INSERT INTO slack_link_moves(team_id,slack_user_id,user_id,cursors) \
+         SELECT $1,$2,$3,COALESCE(jsonb_object_agg(cu.channel_id,c.last_ts),'{}'::jsonb) \
+         FROM channel_user cu CROSS JOIN LATERAL (SELECT max(sc.last_ts::numeric)::text AS last_ts \
+         FROM slack_channels sc WHERE sc.channel_id=cu.channel_id AND sc.last_ts IS NOT NULL) c \
+         WHERE cu.user_id=$4 \
+         ON CONFLICT (team_id,slack_user_id) DO UPDATE SET \
+         linked_at=CASE WHEN slack_link_moves.user_id=EXCLUDED.user_id THEN slack_link_moves.linked_at ELSE now() END,\
+         cursors=CASE WHEN slack_link_moves.user_id=EXCLUDED.user_id THEN slack_link_moves.cursors ELSE EXCLUDED.cursors END,\
+         user_id=EXCLUDED.user_id,available_at=now(),updated_at=now()",
+        &[team, slack_user, user, &placeholder],
+    )
+    .await
 }
 
 /// `move_content` で付け替える人たちのロックを、ロックの順 (docs/e2ee.md の「membership_epoch と送信の順序」) で
@@ -578,6 +611,88 @@ pub async fn move_content(
     if from == to {
         return Ok(());
     }
+    let guest = prepare_move(tx, from, to).await?;
+    if !guest {
+        // 参加チャンネルを移すので、暗号化チャンネル (#367 で切り替えたもの) では、人の追加と退出と同じく
+        // membership_epoch を増やす (ロックは `prepare_move` が取った)
+        exec(
+            tx,
+            "UPDATE channels SET membership_epoch=membership_epoch+1 \
+             WHERE encrypted AND deleted_at IS NULL \
+             AND id IN (SELECT channel_id FROM channel_user WHERE user_id=$1)",
+            &[from],
+        )
+        .await?;
+    }
+    let mut statements = vec![
+        "UPDATE messages SET user_id=$2 WHERE user_id=$1",
+        // 本人が同じ絵文字を付けていれば重複を消してから移す
+        "DELETE FROM message_reactions r WHERE r.user_id=$1 AND EXISTS(SELECT 1 FROM message_reactions x \
+         WHERE x.message_id=r.message_id AND x.user_id=$2 AND x.emoji=r.emoji)",
+        "UPDATE message_reactions SET user_id=$2 WHERE user_id=$1",
+    ];
+    if !guest {
+        statements.extend([
+            // 新しく参加するチャンネルの過去ログは既読にする。取り込みのワーカーと同じく、チャンネル全体の
+            // 最新ではなく同期カーソルまでにして、取り込んだ過去ログより新しい通常の投稿の未読は残す。
+            // 付け替えの待ち行列 (`run_moves`) に残っている連携は、連携の時点で保存したカーソル (`cursors`) を使う
+            // (移すまでの間に同期が進んでも、連携の時点で未読だった投稿と連携の後の投稿の未読を残す。保存したときに
+            // カーソルがなければ null で、既読の行を作らない)。保存していないチャンネル (連携の後に参加したもの) は、
+            // 同期カーソルと連携した日時の早いほう。待ち行列に行がなければ (LEAST は NULL を無視する) 同期カーソルの
+            // まま。同期カーソルのないチャンネルには、これまでどおり既読の行を作らない
+            "INSERT INTO channel_read_states(user_id,channel_id,last_read_at) \
+             SELECT $2,cu.channel_id,CASE WHEN s.saved THEN \
+             (to_timestamp(s.last_ts::numeric) AT TIME ZONE 'UTC')::timestamp(3) ELSE m.latest END \
+             FROM channel_user cu \
+             CROSS JOIN LATERAL (SELECT CASE WHEN max(sc.last_ts::numeric) IS NOT NULL THEN \
+             LEAST((to_timestamp(max(sc.last_ts::numeric)) AT TIME ZONE 'UTC')::timestamp(3),\
+             (SELECT (min(l.linked_at) AT TIME ZONE 'UTC')::timestamp(3) FROM slack_link_moves l WHERE l.user_id=$2)) END \
+             AS latest FROM slack_channels sc WHERE sc.channel_id=cu.channel_id AND sc.last_ts IS NOT NULL) m \
+             LEFT JOIN LATERAL (SELECT true AS saved,l.cursors->>cu.channel_id AS last_ts FROM slack_link_moves l \
+             WHERE l.user_id=$2 AND l.cursors->cu.channel_id IS NOT NULL ORDER BY l.linked_at LIMIT 1) s ON true \
+             WHERE cu.user_id=$1 \
+             AND CASE WHEN s.saved THEN s.last_ts IS NOT NULL ELSE m.latest IS NOT NULL END \
+             AND NOT EXISTS(SELECT 1 FROM channel_user mine WHERE mine.user_id=$2 AND mine.channel_id=cu.channel_id) \
+             ON CONFLICT (user_id,channel_id) DO NOTHING",
+            "INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT $2,channel_id,joined_at \
+             FROM channel_user WHERE user_id=$1 ON CONFLICT DO NOTHING",
+            "DELETE FROM channel_user WHERE user_id=$1",
+            // Slack で作った人として、プレースホルダが持っていた取り込みチャンネルの所有者も本人へ移す (`owner`)。
+            // ゲストはチャンネルを作れないので、ゲストには移さない。非公開チャンネルは、本人がメンバーのときだけ
+            // (上で参加を移した後。退出した人に管理の権限を渡さない)。Slack チャンネルが 2 つ以上対応する取り込み先は、
+            // `owner::apply` と同じく所有者を変えない (管理者だけが管理できる状態を保つ。2 件目の対応で打ち切る)。
+            // チャンネルの行は `lock_moves` で取ってある
+            "UPDATE channels SET created_user_id=$2 WHERE created_user_id=$1 AND slack_import_kind='created' \
+             AND (NOT is_private OR EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=$2 AND m.channel_id=channels.id)) \
+             AND NOT EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=channels.id OFFSET 1)",
+        ]);
+    }
+    statements.extend([
+        "UPDATE attachments SET uploader_id=$2 WHERE uploader_id=$1",
+        "UPDATE slack_files SET uploader_id=$2 WHERE uploader_id=$1",
+        "UPDATE home_posts SET user_id=$2 WHERE user_id=$1",
+        // Home の返信は、返信先の作者を reply_user_id に持つ (本人の Home に他人の返信を出すため)
+        "UPDATE home_posts SET reply_user_id=$2 WHERE reply_user_id=$1",
+    ]);
+    for sql in statements {
+        exec(tx, sql, &[from, to]).await?;
+    }
+    // プレースホルダの users 行は残す (他の表から参照されている可能性があるため)。無効化済みのまま。
+    Ok(())
+}
+
+/// `drain_team` が 1 つのトランザクションで移す投稿の件数。投稿の UPDATE は行ごとにトリガー (表示・Home・通知・
+/// 投稿者の索引など) が動くので、ロックを持つ時間が数秒に収まる件数にする
+const MOVE_BATCH: i64 = 1000;
+
+/// 付け替えの前に取るもの (`move_content` と `move_messages_batch` で共通)。App へのイベントを止め、
+/// 両者の users 行、ゲストでなければメンバー単位のロックとチャンネルの行を、ロックの順で取る。
+/// `to` がゲストかどうかを返す (ゲストなら参加チャンネルは移さない)
+async fn prepare_move(
+    tx: &mut toasty::Transaction<'_>,
+    from: &str,
+    to: &str,
+) -> Result<bool, AppError> {
     // 付け替えで App へイベントを大量配送しない
     one(
         tx,
@@ -603,64 +718,242 @@ pub async fn move_content(
     .await?["guest"]
         == true;
     if !guest {
-        // 参加チャンネルを移すので、暗号化チャンネル (#367 で切り替えたもの) では、人の追加と退出と同じく
-        // membership_epoch を増やす。ロックの順 (docs/e2ee.md の「membership_epoch と送信の順序」) を守るため、
-        // 投稿の付け替え (トリガーがチャンネルの行を読む) より前に、メンバー単位のロック、チャンネルの行の順で取る
-        // (`lock_moves`)。`reconcile_team` のように何人分も続けて移すときは、呼び出し元が全員分を先にまとめて
-        // 取っておく。ここでの取り直しは、同じトランザクションが持つロックなので待たない。
+        // ロックの順 (docs/e2ee.md の「membership_epoch と送信の順序」) を守るため、投稿の付け替え (トリガーが
+        // チャンネルの行を読む) より前に、メンバー単位のロック、チャンネルの行の順で取る (`lock_moves`)。
+        // `reconcile_team` のように何人分も続けて移すときは、呼び出し元が全員分を先にまとめて取っておく。
+        // ここでの取り直しは、同じトランザクションが持つロックなので待たない。
         lock_moves(tx, &[(from, to)]).await?;
+    }
+    Ok(guest)
+}
+
+/// プレースホルダ `from` の投稿を、最大 `MOVE_BATCH` 件だけ `to` へ移し、移した件数を返す。
+/// `move_content` と同じロックを同じ順で取る (全体の付け替えのロック → users 行 → メンバー単位 → チャンネルの行)。
+/// 探索は `idx_messages_user_id` で `from` の行を `MOVE_BATCH` 件までたどるだけで、全履歴は読まない
+async fn move_messages_batch(
+    tx: &mut toasty::Transaction<'_>,
+    from: &str,
+    to: &str,
+) -> Result<i64, AppError> {
+    if from == to {
+        return Ok(0);
+    }
+    lock_links(tx).await?;
+    prepare_move(tx, from, to).await?;
+    let moved = one(
+        tx,
+        "WITH moved AS (UPDATE messages SET user_id=$2 WHERE id IN \
+         (SELECT id FROM messages WHERE user_id=$1 LIMIT $3::bigint FOR UPDATE) RETURNING 1) \
+         SELECT json_build_object('moved',count(*))::text FROM moved",
+        &[from, to, &MOVE_BATCH.to_string()],
+    )
+    .await?;
+    Ok(moved["moved"].as_i64().unwrap_or_default())
+}
+
+/// 連携済みの Slack ユーザーの (プレースホルダ, 本人) の組
+async fn linked_pairs(
+    tx: &mut toasty::Transaction<'_>,
+    team: &str,
+) -> Result<Vec<(String, String)>, AppError> {
+    let linked = query(
+        tx,
+        "SELECT json_build_object('slack_user_id',slack_user_id,'user_id',user_id)::text \
+         FROM slack_users WHERE team_id=$1 AND linked",
+        &[team],
+    )
+    .await?;
+    Ok(linked
+        .iter()
+        .map(|row| {
+            let slack_user = row["slack_user_id"].as_str().unwrap_or_default();
+            let user = row["user_id"].as_str().unwrap_or_default();
+            (super::user_id(team, slack_user), user.to_string())
+        })
+        .collect())
+}
+
+/// 連携済みの人のプレースホルダに残った分を本人へ移す。投稿は `MOVE_BATCH` 件ずつ別のトランザクションで移し
+/// (数万件を 1 つのトランザクションで移すと、全体の付け替えのロックとチャンネルの行を数分持ち続ける)、
+/// 最後にリアクション・参加チャンネル・添付とメンションを [`reconcile_team`] でまとめて移す。
+/// 途中で失敗しても、移した分は本人のもので、残りは次の呼び出しが続きから移す
+pub async fn drain_team(db: &mut toasty::Db, team: &str) -> Result<(), AppError> {
+    let pairs = {
+        let mut tx = db.transaction().await?;
+        let pairs = linked_pairs(&mut tx, team).await?;
+        tx.commit().await?;
+        pairs
+    };
+    for (from, to) in &pairs {
+        loop {
+            let mut tx = db.transaction().await?;
+            let moved = move_messages_batch(&mut tx, from, to).await?;
+            tx.commit().await?;
+            if moved < MOVE_BATCH {
+                break;
+            }
+        }
+    }
+    // 最後の付け替えは、上で投稿を移した人だけにする。途中で連携した人は、その人の待ち行列の行
+    // (`run_moves`) が投稿を小分けに移すので、ここで 1 つのトランザクションにまとめて移さない
+    let mut tx = db.transaction().await?;
+    lock_links(&mut tx).await?;
+    reconcile_pairs(&mut tx, team, &pairs).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// 付け替えの待ち行列から、1 回に取り出す行の貸し出し期間。各回の投稿の移動で延ばす。
+/// 落ちたワーカーの行は、これが切れたら別のワーカーが続きから移す
+const MOVE_LEASE_SECS: i64 = 600;
+/// `run_moves` が 1 回の呼び出しで付け替えに使う時間。同期と同じループで動くので、長い付け替えが
+/// 同期を止めないよう、ここで区切って次の周回で続きから移す
+const MOVE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 連携の付け替えの待ち行列 (`slack_link_moves`) を処理する。同期のワーカーの周回 (2 秒ごと) から呼ぶ。
+/// 期限の来た行がなくなるか、`MOVE_BUDGET` を使い切ったら戻る。行は連携と同じトランザクションで入るので、
+/// 同期 (本人のトークンで履歴を読めるか) によらず、移し終えるまで残る
+pub async fn run_moves(db: &mut toasty::Db) -> Result<(), AppError> {
+    let started = std::time::Instant::now();
+    while started.elapsed() < MOVE_BUDGET {
+        let claimed = {
+            let mut tx = db.transaction().await?;
+            let row = query(
+                &mut tx,
+                "UPDATE slack_link_moves SET lease_until=now()+make_interval(secs=>$1::integer),\
+                 attempts=attempts+1,updated_at=now() \
+                 WHERE (team_id,slack_user_id)=(SELECT team_id,slack_user_id FROM slack_link_moves \
+                   WHERE available_at<=now() AND (lease_until IS NULL OR lease_until<now()) \
+                   ORDER BY available_at LIMIT 1 FOR UPDATE SKIP LOCKED) \
+                 RETURNING json_build_object('team',team_id,'slack_user',slack_user_id,'user',user_id)::text",
+                &[&MOVE_LEASE_SECS.to_string()],
+            )
+            .await?
+            .into_iter()
+            .next();
+            tx.commit().await?;
+            row
+        };
+        let Some(row) = claimed else {
+            return Ok(());
+        };
+        let (team, slack_user, user) = (
+            row["team"].as_str().unwrap_or_default(),
+            row["slack_user"].as_str().unwrap_or_default(),
+            row["user"].as_str().unwrap_or_default(),
+        );
+        match drain_link(db, team, slack_user, user, started).await {
+            Ok(_) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, team, slack_user, "Failed to move a linked Slack user's content");
+                // 失敗した行は、回数に応じて待ってから (最大 10 分) やり直す
+                let mut tx = db.transaction().await?;
+                exec(
+                    &mut tx,
+                    "UPDATE slack_link_moves SET lease_until=NULL,last_error=$4,\
+                     available_at=now()+make_interval(mins=>LEAST(attempts,10)),updated_at=now() \
+                     WHERE team_id=$1 AND slack_user_id=$2 AND user_id=$3",
+                    &[team, slack_user, user, &e.to_string()],
+                )
+                .await?;
+                tx.commit().await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 待ち行列の 1 行 (連携した 1 人) の付け替え。投稿を `MOVE_BATCH` 件ずつ別のトランザクションで移し、
+/// 最後に残り (リアクション・参加チャンネル・添付・Home) とメンションを移して行を消す。
+/// `started` から `MOVE_BUDGET` を過ぎたら、行を次の周回へ返して戻る。終わったら true
+async fn drain_link(
+    db: &mut toasty::Db,
+    team: &str,
+    slack_user: &str,
+    user: &str,
+    started: std::time::Instant,
+) -> Result<bool, AppError> {
+    let placeholder = super::user_id(team, slack_user);
+    loop {
+        let mut tx = db.transaction().await?;
+        lock_links(&mut tx).await?;
+        // 対応が別の人へ変わった (解除して別の人が連携し直した) 行は捨てる。新しい連携は自分の行を入れる
+        if !still_linked(&mut tx, team, slack_user, user).await? {
+            exec(
+                &mut tx,
+                "DELETE FROM slack_link_moves WHERE team_id=$1 AND slack_user_id=$2 AND user_id=$3",
+                &[team, slack_user, user],
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(true);
+        }
+        let moved = move_messages_batch(&mut tx, &placeholder, user).await?;
         exec(
-            tx,
-            "UPDATE channels SET membership_epoch=membership_epoch+1 \
-             WHERE encrypted AND deleted_at IS NULL \
-             AND id IN (SELECT channel_id FROM channel_user WHERE user_id=$1)",
-            &[from],
+            &mut tx,
+            // 投稿を移せたときだけ失敗の回数を戻す。最後の付け替え (下) が失敗し続けるときに、
+            // 0 件のこの回で戻すと、やり直しの待ちが伸びずに同じ行をすぐ取り直す
+            "UPDATE slack_link_moves SET lease_until=now()+make_interval(secs=>$4::integer),\
+             attempts=CASE WHEN $5::bigint>0 THEN 0 ELSE attempts END,\
+             last_error=CASE WHEN $5::bigint>0 THEN NULL ELSE last_error END,updated_at=now() \
+             WHERE team_id=$1 AND slack_user_id=$2 AND user_id=$3",
+            &[
+                team,
+                slack_user,
+                user,
+                &MOVE_LEASE_SECS.to_string(),
+                &moved.to_string(),
+            ],
         )
         .await?;
+        tx.commit().await?;
+        if moved < MOVE_BATCH {
+            break;
+        }
+        if started.elapsed() >= MOVE_BUDGET {
+            let mut tx = db.transaction().await?;
+            exec(
+                &mut tx,
+                "UPDATE slack_link_moves SET lease_until=NULL,available_at=now(),updated_at=now() \
+                 WHERE team_id=$1 AND slack_user_id=$2 AND user_id=$3",
+                &[team, slack_user, user],
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(false);
+        }
     }
-    let mut statements = vec![
-        "UPDATE messages SET user_id=$2 WHERE user_id=$1",
-        // 本人が同じ絵文字を付けていれば重複を消してから移す
-        "DELETE FROM message_reactions r WHERE r.user_id=$1 AND EXISTS(SELECT 1 FROM message_reactions x \
-         WHERE x.message_id=r.message_id AND x.user_id=$2 AND x.emoji=r.emoji)",
-        "UPDATE message_reactions SET user_id=$2 WHERE user_id=$1",
-    ];
-    if !guest {
-        statements.extend([
-            // 新しく参加するチャンネルの過去ログは既読にする。取り込みのワーカーと同じく、チャンネル全体の
-            // 最新ではなく同期カーソルまでにして、取り込んだ過去ログより新しい通常の投稿の未読は残す。
-            "INSERT INTO channel_read_states(user_id,channel_id,last_read_at) \
-             SELECT $2,cu.channel_id,m.latest FROM channel_user cu \
-             CROSS JOIN LATERAL (SELECT (to_timestamp(max(sc.last_ts::numeric)) AT TIME ZONE 'UTC')::timestamp(3) \
-             AS latest FROM slack_channels sc WHERE sc.channel_id=cu.channel_id AND sc.last_ts IS NOT NULL) m \
-             WHERE cu.user_id=$1 AND m.latest IS NOT NULL \
-             AND NOT EXISTS(SELECT 1 FROM channel_user mine WHERE mine.user_id=$2 AND mine.channel_id=cu.channel_id) \
-             ON CONFLICT (user_id,channel_id) DO NOTHING",
-            "INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT $2,channel_id,joined_at \
-             FROM channel_user WHERE user_id=$1 ON CONFLICT DO NOTHING",
-            "DELETE FROM channel_user WHERE user_id=$1",
-            // Slack で作った人として、プレースホルダが持っていた取り込みチャンネルの所有者も本人へ移す (`owner`)。
-            // ゲストはチャンネルを作れないので、ゲストには移さない。非公開チャンネルは、本人がメンバーのときだけ
-            // (上で参加を移した後。退出した人に管理の権限を渡さない)。Slack チャンネルが 2 つ以上対応する取り込み先は、
-            // `owner::apply` と同じく所有者を変えない (管理者だけが管理できる状態を保つ)。
-            // チャンネルの行は `lock_moves` で取ってある
-            "UPDATE channels SET created_user_id=$2 WHERE created_user_id=$1 AND slack_import_kind='created' \
-             AND (NOT is_private OR EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=$2 AND m.channel_id=channels.id)) \
-             AND (SELECT count(*) FROM slack_channels sc WHERE sc.channel_id=channels.id)<2",
-        ]);
+    let mut tx = db.transaction().await?;
+    lock_links(&mut tx).await?;
+    if still_linked(&mut tx, team, slack_user, user).await? {
+        reconcile_pairs(&mut tx, team, &[(placeholder, user.to_string())]).await?;
     }
-    statements.extend([
-        "UPDATE attachments SET uploader_id=$2 WHERE uploader_id=$1",
-        "UPDATE slack_files SET uploader_id=$2 WHERE uploader_id=$1",
-        "UPDATE home_posts SET user_id=$2 WHERE user_id=$1",
-        // Home の返信は、返信先の作者を reply_user_id に持つ (本人の Home に他人の返信を出すため)
-        "UPDATE home_posts SET reply_user_id=$2 WHERE reply_user_id=$1",
-    ]);
-    for sql in statements {
-        exec(tx, sql, &[from, to]).await?;
-    }
-    // プレースホルダの users 行は残す (他の表から参照されている可能性があるため)。無効化済みのまま。
-    Ok(())
+    // 既読の位置 (`move_content`) が連携の日時を読むので、行は付け替えの後で消す
+    exec(
+        &mut tx,
+        "DELETE FROM slack_link_moves WHERE team_id=$1 AND slack_user_id=$2 AND user_id=$3",
+        &[team, slack_user, user],
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Slack ユーザーの対応が、まだ `user` へ向いた連携か
+async fn still_linked(
+    tx: &mut toasty::Transaction<'_>,
+    team: &str,
+    slack_user: &str,
+    user: &str,
+) -> Result<bool, AppError> {
+    Ok(!query(
+        tx,
+        "SELECT json_build_object('ok',true)::text FROM slack_users \
+         WHERE team_id=$1 AND slack_user_id=$2 AND user_id=$3 AND linked",
+        &[team, slack_user, user],
+    )
+    .await?
+    .is_empty())
 }
 
 /// 取り込んだ本文の `@プレースホルダ` を、本人のユーザー名に書き換える。
@@ -943,7 +1236,24 @@ pub(super) async fn lock_links(tx: &mut toasty::Transaction<'_>) -> Result<(), A
 /// 取り込みの途中で連携した場合、ワーカーがキャッシュしたプレースホルダへ書き込みが続くことがある。
 /// そのためプレースホルダは決定的 ID (`slack::user_id`) で特定し、再連携や取り込み完了時の
 /// [`reconcile_team`] でも残りを回収できるようにしている。
+/// 投稿の多い人は 1 つのトランザクションで移すと長くかかるので、連携の API は [`map_link`] だけを呼び、
+/// 移すのはワーカーの [`drain_team`] に任せる
 pub async fn reassign(
+    tx: &mut toasty::Transaction<'_>,
+    team: &str,
+    slack_user: &str,
+    slack_user_name: &str,
+    user: &str,
+) -> Result<(), AppError> {
+    map_link(tx, team, slack_user, slack_user_name, user).await?;
+    let placeholder = super::user_id(team, slack_user);
+    move_content(tx, &placeholder, user).await?;
+    rewrite_mentions(tx, team, &[(placeholder, user.to_string())]).await
+}
+
+/// Slack ユーザーの対応を本人へ向け、連携済みにする (投稿などは移さない)。`updated_at` が変わるので、
+/// 同期の終わり (`sync::finish`) が連携を見つけて [`drain_team`] で移す
+pub async fn map_link(
     tx: &mut toasty::Transaction<'_>,
     team: &str,
     slack_user: &str,
@@ -989,30 +1299,23 @@ pub async fn reassign(
             .await?;
         }
     }
-    let placeholder = super::user_id(team, slack_user);
-    move_content(tx, &placeholder, user).await?;
-    rewrite_mentions(tx, team, &[(placeholder, user.to_string())]).await
+    Ok(())
 }
 
 /// 連携済みの Slack ユーザーについて、プレースホルダに残った分を本人へ移す。
 /// 取り込みと添付取得の最後に呼び、取り込み中に連携した人の書き込みも回収する。
 pub async fn reconcile_team(tx: &mut toasty::Transaction<'_>, team: &str) -> Result<(), AppError> {
     lock_links(tx).await?;
-    let linked = query(
-        tx,
-        "SELECT json_build_object('slack_user_id',slack_user_id,'user_id',user_id)::text \
-         FROM slack_users WHERE team_id=$1 AND linked",
-        &[team],
-    )
-    .await?;
-    let pairs: Vec<(String, String)> = linked
-        .iter()
-        .map(|row| {
-            let slack_user = row["slack_user_id"].as_str().unwrap_or_default();
-            let user = row["user_id"].as_str().unwrap_or_default();
-            (super::user_id(team, slack_user), user.to_string())
-        })
-        .collect();
+    let pairs = linked_pairs(tx, team).await?;
+    reconcile_pairs(tx, team, &pairs).await
+}
+
+/// `pairs` (プレースホルダ, 本人) の残りを移す。呼び出し側が `lock_links` を取っておく
+async fn reconcile_pairs(
+    tx: &mut toasty::Transaction<'_>,
+    team: &str,
+    pairs: &[(String, String)],
+) -> Result<(), AppError> {
     // 全員分のメンバー単位のロックとチャンネルの行を、付け替えの前にまとめて取る (`lock_moves`)。
     // lock_moves は lock_members 経由で全対象の users 行を ID 順に先にロックするため、
     // ここでの個別のユーザー行ロックは不要。
@@ -1021,10 +1324,10 @@ pub async fn reconcile_team(tx: &mut toasty::Transaction<'_>, team: &str) -> Res
         .map(|(from, to)| (from.as_str(), to.as_str()))
         .collect();
     lock_moves(tx, &refs).await?;
-    for (placeholder, user) in &pairs {
+    for (placeholder, user) in pairs {
         move_content(tx, placeholder, user).await?;
     }
-    rewrite_mentions(tx, team, &pairs).await
+    rewrite_mentions(tx, team, pairs).await
 }
 
 async fn unlink(State(s): State<AppState>, user: AuthUser) -> Result<Json<Value>, AppError> {

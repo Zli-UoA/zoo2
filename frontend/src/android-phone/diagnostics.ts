@@ -56,3 +56,14 @@ export async function collectPeerStats(
     }),
   );
 }
+
+/** 接続中の経路の、リモート側の candidate の種類（host・srflx・prflx・relay）。取れなければ null。 */
+export async function peerCandidateType(pc: RTCPeerConnection): Promise<string | null> {
+  try {
+    const items: Record<string, unknown>[] = [];
+    (await pc.getStats()).forEach((value) => items.push(value as Record<string, unknown>));
+    return summarizeStats(items, Date.now()).candidateType ?? null;
+  } catch {
+    return null;
+  }
+}

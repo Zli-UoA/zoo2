@@ -2521,5 +2521,49 @@
       "channelMessages": "Channel messages",
       "reactions": "Reactions"
     }
+  },
+  "labs": {
+    "tab": "Labs",
+    "description": "Try experimental features early on this device and account. Experimental features may change or disappear without notice.",
+    "empty": "No features to try right now.",
+    "features": {
+      "messageTranslation": {
+        "name": "Message translation",
+        "description": "Translate messages and drafts with PLaMo 3 Translate. The text is sent to the Zoo server for translation. Not available in encrypted channels."
+      }
+    }
+  },
+  "translation": {
+    "translateMessage": "Translate",
+    "translating": "Translating…",
+    "showOriginal": "Show original",
+    "showTranslation": "Show translation",
+    "attribution": "Translated by PLaMo 3 Translate",
+    "translateDraft": "Translate draft",
+    "translateDraftTo": "Translate into",
+    "targetWithForm": "{{language}} ({{form}})",
+    "undo": "Undo translation",
+    "targets": {
+      "ja": "Japanese",
+      "en": "English",
+      "zh-hans": "Simplified Chinese",
+      "zh-hant": "Traditional Chinese",
+      "ko": "Korean"
+    },
+    "forms": {
+      "polite": "polite",
+      "plain": "plain"
+    },
+    "errors": {
+      "encrypted": "Messages in encrypted channels can't be translated.",
+      "tooLong": "Too long to translate. Keep it within 4,000 characters.",
+      "busy": "Translation is busy. Wait a moment and try again.",
+      "unavailable": "Translation isn't available right now.",
+      "failed": "Couldn't translate. Wait a moment and try again.",
+      "incomplete": "Couldn't finish the translation. If the text is long, shorten it and try again.",
+      "messageIncomplete": "Couldn't finish translating this message.",
+      "messageTooLong": "This message is too long to translate.",
+      "draftChanged": "The draft changed while translating, so it wasn't replaced."
+    }
   }
 }

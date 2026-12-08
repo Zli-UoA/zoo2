@@ -67,7 +67,8 @@ export interface CallContextValue {
   speakingUserIds: Set<string>;
   activeCalls: Map<string, number>;
   getActiveCallParticipantName: (channelId: string, userId: string) => string | undefined;
-  joinCall: (channelId: string) => Promise<void>;
+  /** `startedAt` は、着信への応答など、入室より前に利用者が操作した時刻（`performance.now()`）。接続時間の計測に使う。 */
+  joinCall: (channelId: string, options?: { startedAt?: number }) => Promise<void>;
   leaveCall: () => Promise<void>;
   toggleMute: () => Promise<void>;
   /** 選択中のデバイス ID。空文字はシステム既定。 */

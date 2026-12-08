@@ -35,6 +35,7 @@ pub mod shapes;
 pub mod sip;
 pub mod telemetry;
 pub mod threads;
+pub mod translate;
 pub mod typing;
 pub mod users;
 pub mod webhooks;
@@ -140,6 +141,7 @@ pub fn create_router(state: AppState) -> Router {
         .merge(read_states::router())
         .merge(shapes::router())
         .merge(telemetry::router())
+        .merge(translate::router())
         .layer(middleware::from_fn(
             crate::telemetry::http_telemetry_middleware,
         ))
