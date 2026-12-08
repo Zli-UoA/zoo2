@@ -67,15 +67,26 @@ pub fn classify(lines: &[String]) -> Vec<Vec<Cls>> {
         // 行をまたぐ `<plain>…</plain>`（開きは行末まで閉じず、閉じは後ろの行にある）。中の行は、
         // 引用もフェンスも記号も装飾しない。コードブロックと `<plain>` は、先に始まる方が後の方を飲み込む。
         // 閉じた行は、閉じ記号の直後から、また開始を探す（同じ行で次の `<plain>` が始まることがある）。
-        if let Some((open, close_row, close_col)) =
-            multi_line_plain(lines, row, &chars, body_start, last_plain_close)
-        {
-            inline(&chars, body_start, open, base, &mut out[row], 0);
+        // 先に装飾した範囲（リンクのラベル、太字の中、インラインコードなど）の中で始まる `<plain>` は、
+        // 複数行の開始にならない。
+        inline(&chars, body_start, chars.len(), base, &mut out[row], 0);
+        if let Some((open, close_row, close_col)) = multi_line_plain(
+            lines,
+            row,
+            &chars,
+            &out[row],
+            base,
+            body_start,
+            last_plain_close,
+        ) {
+            // 開きから後ろは、`<plain>` の中。
+            for cls in &mut out[row][open..] {
+                *cls = Cls::default();
+            }
             row = close_row;
             resume = close_col;
             continue;
         }
-        inline(&chars, body_start, chars.len(), base, &mut out[row], 0);
         row += 1;
         resume = 0;
     }
@@ -88,23 +99,18 @@ fn multi_line_plain(
     lines: &[String],
     row: usize,
     chars: &[char],
+    classes: &[Cls],
+    base: Cls,
     from: usize,
     last_close_row: Option<usize>,
 ) -> Option<(usize, usize, usize)> {
     if last_close_row.is_none_or(|last| last <= row) {
         return None;
     }
-    // 行を前から見る。インラインコードの中で始まる `<plain>` は、コードが優先する。
     let mut i = from;
     while i < chars.len() {
-        if chars[i] == '`'
-            && let Some(close) = find(chars, i + 1, chars.len(), "`")
-            && close > i + 1
-        {
-            i = close + 1;
-            continue;
-        }
-        if starts_with(chars, i, chars.len(), "<plain>") {
+        // すでに装飾した範囲の中は読み飛ばす。
+        if classes[i] == base && starts_with(chars, i, chars.len(), "<plain>") {
             match find(chars, i + "<plain>".len(), chars.len(), "</plain>") {
                 // 同じ行で閉じる `<plain>` は、行の中の解析が扱う。
                 Some(close) => {
@@ -154,10 +160,9 @@ fn find(chars: &[char], from: usize, end: usize, pat: &str) -> Option<usize> {
 
 /// `http://` か `https://` に、何か続く URL（`https://` だけの入力途中はまだリンクではない）。
 fn is_web_url(url: &[char]) -> bool {
-    let text: String = url.iter().collect();
     ["http://", "https://"]
         .iter()
-        .any(|scheme| text.len() > scheme.len() && text.starts_with(scheme))
+        .any(|scheme| url.len() > scheme.chars().count() && starts_with(url, 0, url.len(), scheme))
 }
 
 /// `chars[start..end]` で、`pat` が最後に現れる位置。閉じ記号がもうないと分かれば、以降の開き記号を
@@ -471,6 +476,14 @@ mod tests {
     fn a_plain_that_starts_where_another_closes_swallows_the_next_rows() {
         let rows = map("<plain>\n</plain> <plain>\n**例**\n</plain>");
         assert_eq!(rows[2], "_____");
+    }
+
+    #[test]
+    fn plain_inside_a_link_label_or_bold_does_not_start_a_multi_line_plain() {
+        let rows = map("[<plain>](https://a.test/l)\n**重要**\n</plain>");
+        assert_eq!(rows[1], "..bb..");
+        let rows = map("**<plain>**\n**x**\n</plain>");
+        assert_eq!(rows[1], "..b..");
     }
 
     #[test]
