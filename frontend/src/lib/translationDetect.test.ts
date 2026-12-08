@@ -1,0 +1,97 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  detectableText,
+  detectMessageScript,
+  detectScript,
+  shouldSuggestTranslation,
+} from "./translationDetect";
+
+describe("detectScript", () => {
+  it.each([
+    ["明日の会議は十時からです。", "ja"],
+    ["東京都千代田区丸の内一丁目", "ja"],
+    ["コーヒーブレイクにしよう", "ja"],
+    ["내일 회의는 열 시부터입니다.", "ko"],
+    ["明天的会议从十点开始，请准时参加。", "zh"],
+    ["明天的會議從十點開始，請準時參加。", "zh"],
+    ["The meeting starts at ten tomorrow.", "latin"],
+    ["La réunion commence à dix heures demain.", "latin"],
+  ] as const)("%s → %s", (text, expected) => {
+    expect(detectScript(text)).toBe(expected);
+  });
+
+  it("does not decide short posts", () => {
+    expect(detectScript("了解です")).toBeNull();
+    expect(detectScript("ok thx")).toBeNull();
+    expect(detectScript("👍👍👍👍👍👍👍👍👍")).toBeNull();
+  });
+
+  it("does not decide mixed or other scripts", () => {
+    expect(detectScript("Привет, как дела сегодня?")).toBeNull();
+    // キリル文字とラテン文字が半々。
+    expect(detectScript("Привет hello мир world")).toBeNull();
+    // ラテン文字の用語が多くても、ハングルが 3 割あれば朝鮮語。
+    expect(detectScript("release 배포 deploy 완료 merge 승인 대기")).toBe("ko");
+  });
+
+  it("ignores code, URLs, mentions and custom emoji", () => {
+    // 除いた残りは日本語だけ。
+    expect(
+      detectScript(
+        "@alice.smith https://example.com/some/long/path?query=value `npm install` :party_parrot: を見てね",
+      ),
+    ).toBeNull();
+    expect(
+      detectScript(
+        "@alice https://example.com/some/long/path `const value = 1` これを見てください、お願いします",
+      ),
+    ).toBe("ja");
+    expect(
+      detectScript(
+        "```\nconst value = compute();\nreturn value;\n```\n修正しました、確認お願いします",
+      ),
+    ).toBe("ja");
+    expect(
+      detectScript("[記事](https://example.com/very/long/english/path) を読んでおいてください"),
+    ).toBe("ja");
+  });
+
+  it("keeps the email-like text and labels of links", () => {
+    expect(detectableText("[label](https://x.test/a) mail a@b.test")).toBe(
+      "[label]  mail a@b.test",
+    );
+  });
+});
+
+describe("shouldSuggestTranslation", () => {
+  it("suggests only for a different family", () => {
+    expect(shouldSuggestTranslation("latin", "ja")).toBe(true);
+    expect(shouldSuggestTranslation("ja", "en")).toBe(true);
+    expect(shouldSuggestTranslation("ko", "zh-Hans")).toBe(true);
+    expect(shouldSuggestTranslation("ja", "ja")).toBe(false);
+    expect(shouldSuggestTranslation(null, "ja")).toBe(false);
+  });
+
+  it("groups Chinese and Korean locales", () => {
+    for (const locale of ["zh-Hans", "zh-Hant", "yue"] as const) {
+      expect(shouldSuggestTranslation("zh", locale)).toBe(false);
+    }
+    for (const locale of ["ko-KR", "ko-KP"] as const) {
+      expect(shouldSuggestTranslation("ko", locale)).toBe(false);
+    }
+  });
+
+  it("does not suggest Latin-script posts in the English UI", () => {
+    expect(shouldSuggestTranslation("latin", "en")).toBe(false);
+  });
+});
+
+describe("detectMessageScript", () => {
+  it("returns the same result for the same message and content", () => {
+    const text = "The meeting starts at ten tomorrow.";
+    expect(detectMessageScript("m1", text)).toBe("latin");
+    expect(detectMessageScript("m1", text)).toBe("latin");
+    expect(detectMessageScript("m1", "明日の会議は十時からです。")).toBe("ja");
+  });
+});

@@ -1,0 +1,105 @@
+import type { Locale } from "./i18n/locale";
+
+/**
+ * メッセージ本文の言語を、文字の種類だけで大まかに見分ける（ライブラリも通信も使わない）。
+ * 受信メッセージに「翻訳する」を自動で出すかを決めるためのもので、訳先は決めない（docs/translation.md）。
+ *
+ * - `ja`: かなを含む。
+ * - `ko`: ハングルが多い。
+ * - `zh`: 漢字が多く、かなを含まない（簡体字と繁体字は区別しない）。
+ * - `latin`: ラテン文字が主。英語かどうかは見分けない。
+ * - `null`: 決めきれない（短い、混ざっている、ほかの文字など）。
+ */
+export type DetectedScript = "ja" | "ko" | "zh" | "latin";
+
+/** 比べる文字が、この数より少ない投稿は判定しない。 */
+export const MIN_DETECT_LETTERS = 8;
+/** かなが文字のこの割合以上なら日本語。漢字の多い日本語でも、助詞・送りがなでこの程度はある。 */
+export const KANA_RATIO = 0.05;
+/** ハングルが文字のこの割合以上なら朝鮮語。 */
+export const HANGUL_RATIO = 0.3;
+/** 漢字が文字のこの割合以上（かなを含まない）なら中国語。 */
+export const HAN_RATIO = 0.5;
+/** ラテン文字が文字のこの割合以上ならラテン文字の言語。 */
+export const LATIN_RATIO = 0.7;
+
+// 訳さない部分（backend の `protect` と同じ考え方）。判定の前に取り除く。
+const CODE_BLOCK = /```[\s\S]*?```/g;
+const INLINE_CODE = /`[^`\n]+`/g;
+const LINK_DESTINATION = /\]\(https?:\/\/[^\s)]*\)/g;
+const URL = /https?:\/\/[A-Za-z0-9._,/:%#@$&?!~=+\-()[\]]+/g;
+const MENTION = /(^|[\s([{<（「『"'。、*>])@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?/g;
+const CUSTOM_EMOJI = /:[A-Za-z0-9_+-]+:/g;
+
+/** 判定に使う本文。コード・URL・メンション・カスタム絵文字を除く。 */
+export function detectableText(text: string): string {
+  return text
+    .replace(CODE_BLOCK, " ")
+    .replace(INLINE_CODE, " ")
+    .replace(LINK_DESTINATION, "] ")
+    .replace(URL, " ")
+    .replace(MENTION, "$1 ")
+    .replace(CUSTOM_EMOJI, " ");
+}
+
+const KANA = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const HANGUL = /\p{Script=Hangul}/u;
+const HAN = /\p{Script=Han}/u;
+const LATIN = /\p{Script=Latin}/u;
+const LETTER = /\p{L}/u;
+// 長音記号「ー」などは Common だが、かなと一緒に使う。
+const KANA_COMMON = /[ーｰ゛゜]/u;
+
+export function detectScript(text: string): DetectedScript | null {
+  let letters = 0;
+  let kana = 0;
+  let hangul = 0;
+  let han = 0;
+  let latin = 0;
+  for (const ch of detectableText(text)) {
+    if (KANA.test(ch) || KANA_COMMON.test(ch)) kana += 1;
+    else if (HANGUL.test(ch)) hangul += 1;
+    else if (HAN.test(ch)) han += 1;
+    else if (LATIN.test(ch)) latin += 1;
+    else if (!LETTER.test(ch)) continue;
+    letters += 1;
+  }
+  if (letters < MIN_DETECT_LETTERS) return null;
+  if (kana / letters >= KANA_RATIO) return "ja";
+  if (hangul / letters >= HANGUL_RATIO) return "ko";
+  if (kana === 0 && han / letters >= HAN_RATIO) return "zh";
+  if (latin / letters >= LATIN_RATIO) return "latin";
+  return null;
+}
+
+/** UI のロケールの系統（訳先の対応と同じまとめ方）。 */
+const FAMILY_BY_LOCALE: Record<Locale, DetectedScript> = {
+  ja: "ja",
+  en: "latin",
+  "zh-Hans": "zh",
+  "zh-Hant": "zh",
+  yue: "zh",
+  "ko-KR": "ko",
+  "ko-KP": "ko",
+};
+
+const MEMO_LIMIT = 1000;
+const memo = new Map<string, DetectedScript | null>();
+
+/** `detectScript` をメッセージ ID と本文ごとに覚えておく（行の再描画・再マウントで数え直さない）。 */
+export function detectMessageScript(messageId: string, content: string): DetectedScript | null {
+  const key = `${messageId}\0${content}`;
+  if (memo.has(key)) return memo.get(key) ?? null;
+  const detected = detectScript(content);
+  if (memo.size >= MEMO_LIMIT) memo.delete(memo.keys().next().value as string);
+  memo.set(key, detected);
+  return detected;
+}
+
+/**
+ * 本文の判定と UI の言語が違う系統なら、翻訳を勧める。決めきれないとき、同じ系統のときは勧めない。
+ * en の UI では、英語以外のラテン文字の言語を見分けられないので、ラテン文字の投稿には勧めない。
+ */
+export function shouldSuggestTranslation(detected: DetectedScript | null, locale: Locale): boolean {
+  return detected !== null && detected !== FAMILY_BY_LOCALE[locale];
+}

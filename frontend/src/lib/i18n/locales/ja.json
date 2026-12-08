@@ -2538,6 +2538,7 @@
     "translating": "翻訳しています…",
     "showOriginal": "原文を表示",
     "showTranslation": "翻訳を表示",
+    "suggest": "翻訳する",
     "attribution": "PLaMo 3 Translate による翻訳",
     "translateDraft": "下書きを翻訳",
     "translateDraftTo": "翻訳する言語",

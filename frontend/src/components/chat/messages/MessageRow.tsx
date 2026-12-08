@@ -25,12 +25,13 @@ import { messageLinkUrl } from "./messageLink";
 import { EditedIndicator, MessageBody } from "./MessageBody";
 import { ForwardedMessageCard } from "./ForwardedMessageCard";
 import { MessageTranslationView, useMessageTranslation } from "./MessageTranslation";
+import { detectMessageScript, shouldSuggestTranslation } from "../../../lib/translationDetect";
+import { useLocale } from "../../i18n/LocaleProvider";
 import { messageBodySource } from "./messageBodySource";
 import { useLabFeature } from "../../../lib/labs";
 export { MessageBody } from "./MessageBody";
 
 import { useMunhwaoInputFilter } from "../../../hooks/useMunhwaoInputFilter";
-import { useLocale } from "../../i18n/LocaleProvider";
 import type { KitchenCatalog } from "../../../lib/emoji/kitchen";
 import { kitchenLabel, kitchenParts, reactionKey } from "../../../lib/emoji/kitchen";
 import { addRecentEmoji, loadRecentEmojis } from "../../../lib/emoji/recents";
@@ -396,6 +397,11 @@ export function MessageRow({
       card: message.card,
     }).kind === "text";
   const translation = useMessageTranslation(message.id, message.updated_at, canTranslate);
+  // 本文の文字の種類が表示言語と違う系統なら、本文の下に「翻訳する」を出す（押すまで訳さない）。
+  const { locale: uiLocale } = useLocale();
+  const suggestTranslation =
+    canTranslate &&
+    shouldSuggestTranslation(detectMessageScript(message.id, message.content), uiLocale);
   const canSubmitEmptyEdit =
     !resolvedDecryption &&
     (attachments.length > 0 || (message.forwarded_message_ids?.length ?? 0) > 0);
@@ -628,6 +634,7 @@ export function MessageRow({
                       canTranslate ? (
                         <MessageTranslationView
                           state={translation.state}
+                          suggest={suggestTranslation}
                           emojis={message.display_data?.emojis}
                           onShowOriginal={translation.showOriginal}
                           onShowTranslation={translation.request}
