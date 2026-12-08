@@ -151,6 +151,8 @@ struct ComposerHighlightTests {
             String(repeating: "```x\n", count: 20_000),
             String(repeating: "**a ", count: 20_000),
             String(repeating: "`a ", count: 20_000),
+            String(repeating: "[a](https://(", count: 10_000),
+            String(repeating: "[a](https://x", count: 10_000),
         ]
         for text in inputs {
             let start = Date()
@@ -173,6 +175,21 @@ struct ComposerHighlightTests {
         #expect(result.map(\.0) == ["```", "\n<plain>x</plain>\n", "```"])
         // 閉じていない plain は、その後ろのコードブロックを妨げない。
         #expect(pieces("<plain>\n```\nb\n```").count == 3)
+    }
+
+    @Test("インラインコード内で始まる <plain> はコード優先")
+    func inlineCodeBeatsPlain() {
+        let text = "`<plain>` の閉じタグ\n```\n</plain>\n```"
+        let result = pieces(text)
+        // インラインコードとして装飾され、後続のコードブロックも塗られる。
+        #expect(result.contains { $0.0 == "<plain>" && $0.1 == .code })
+        #expect(result.contains { $0.1 == .codeBlock })
+    }
+
+    @Test("URL の長さに上限はなく、2000文字を超えてもリンクにする")
+    func longUrl() {
+        let text = "[docs](https://" + String(repeating: "a", count: 3000) + ")"
+        #expect(styles(text, of: "docs") == .link)
     }
 
     @Test("書式は入れ子にできる")

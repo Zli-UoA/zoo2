@@ -34,9 +34,12 @@ enum ComposerHighlight {
         var flags: [Style]
         /// 他の書式を解釈しない範囲（コード・`<plain>`）。
         var masked: [Bool]
+        /// リンクの URL の走査量の上限。上限は設けずに URL を読むが、`[` や `(` が大量にある断片で二乗にならないようにする。
+        var linkBudget: Int
 
         init(_ units: [UInt16]) {
             self.units = units
+            linkBudget = max(8192, units.count * 32)
             flags = Array(repeating: [], count: units.count)
             masked = Array(repeating: false, count: units.count)
         }
@@ -46,7 +49,6 @@ enum ComposerHighlight {
         mutating func run() {
             guard !units.isEmpty else { return }
             protectedRanges()
-            inlineCode()
             quotes()
             link()
             pair("**", "**", .bold, multiline: true, nonSpaceFirst: true)
@@ -102,6 +104,8 @@ enum ComposerHighlight {
             var closerIndex = 0
             var fence: (start: Int, open: Int, close: Int)?
             var plain: (start: Int, end: Int)?
+            var inline: (start: Int, close: Int)?
+            var inlineDone = false
             var fenceDone = false, plainDone = false
             var lineIndex = 0
             var at = 0
@@ -123,11 +127,20 @@ enum ComposerHighlight {
                         plain = (position, close + 8)
                     } else { plainDone = true }  // 閉じタグがなければ、以降の開始タグも成立しない
                 }
-                switch (fence, plain) {
-                case let (f?, p?) where f.start <= p.start: protectFence(all, f); at = all[f.close].1
-                case let (_, p?): mask(p.start..<p.end); at = p.end
-                case let (f?, nil): protectFence(all, f); at = all[f.close].1
-                case (nil, nil): return
+                if !inlineDone, inline == nil || inline!.start < at {
+                    inline = nextInlineCode(from: at)
+                    if inline == nil { inlineDone = true }
+                }
+                // 先に始まるものが、後に始まるものを飲み込む。インラインコード内の `<plain>` や記号は文字として扱う。
+                var starts: [(Int, Int)] = []  // (開始位置, 種類 0=フェンス 1=plain 2=インラインコード)
+                if let fence { starts.append((fence.start, 0)) }
+                if let plain { starts.append((plain.start, 1)) }
+                if let inline { starts.append((inline.start, 2)) }
+                guard let first = starts.min(by: { $0.0 < $1.0 || ($0.0 == $1.0 && $0.1 < $1.1) }) else { return }
+                switch first.1 {
+                case 0: protectFence(all, fence!); at = all[fence!.close].1
+                case 1: mask(plain!.start..<plain!.end); at = plain!.end
+                default: protectInlineCode(inline!); at = inline!.close + 1
                 }
             }
         }
@@ -143,18 +156,23 @@ enum ComposerHighlight {
             mark(all[fence.close].0..<all[fence.close].1, .marker, mask: true)
         }
 
-        mutating func inlineCode() {
-            var at = 0
+        /// `from` 以降で最初のインラインコード `[開始, 閉じ]`。1行内で、中身は空でない。
+        func nextInlineCode(from: Int) -> (start: Int, close: Int)? {
+            var at = from
             while at < units.count {
                 guard units[at] == 96, !masked[at], !has("```", at: at) else { at += 1; continue }
                 guard let close = find("`", from: at + 1, multiline: false) else { at = lineEnd(from: at); continue }
-                if close > at + 1 {
-                    mark(at..<(close + 1), [], mask: true)
-                    mark(at..<(at + 1), [.marker, .code], force: true); mark(close..<(close + 1), [.marker, .code], force: true)
-                    mark((at + 1)..<close, .code, force: true)
-                    at = close + 1
-                } else { at += 1 }
+                if close > at + 1 { return (at, close) }
+                at += 1
             }
+            return nil
+        }
+
+        mutating func protectInlineCode(_ code: (start: Int, close: Int)) {
+            mark(code.start..<(code.close + 1), [], mask: true)
+            mark(code.start..<(code.start + 1), [.marker, .code], force: true)
+            mark(code.close..<(code.close + 1), [.marker, .code], force: true)
+            mark((code.start + 1)..<code.close, .code, force: true)
         }
 
         /// `from` 以降で最初の改行（なければ末尾）の位置。単一行の探索に失敗したとき、その行の残りを読み飛ばすのに使う。
@@ -185,6 +203,7 @@ enum ComposerHighlight {
         mutating func link() {
             var at = 0
             while at < units.count {
+                if linkBudget < 0 { return }
                 guard units[at] == 91, !masked[at] else { at += 1; continue }
                 var close = at + 1
                 while close < units.count, units[close] != 93, units[close] != 91, units[close] != Self.newline, !masked[close] { close += 1 }
@@ -201,11 +220,12 @@ enum ComposerHighlight {
         }
 
         /// `(` の直後から、対応する `)` の位置。空白があれば nil。
-        func destinationEnd(from: Int) -> Int? {
+        mutating func destinationEnd(from: Int) -> Int? {
             var nesting = 0
             var at = from
-            // URL は 2000 文字まで（長い断片で走査が膨らまないように）。
-            while at < units.count, at - from <= 2000 {
+            while at < units.count {
+                linkBudget -= 1
+                if linkBudget < 0 { return nil }
                 let unit = units[at]
                 if unit == 32 || unit == 9 || unit == Self.newline || masked[at] { return nil }
                 if unit == 40 { nesting += 1 }
