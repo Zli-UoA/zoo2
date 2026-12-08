@@ -1,11 +1,13 @@
 import { ComposerEmojiButton } from "./ComposerEmojiButton";
+import { ComposerFormatToolbar } from "./ComposerFormatToolbar";
 import { ComposerTranslateButton } from "./ComposerTranslateButton";
 import { Input } from "../../ui/input";
 import { Textarea } from "../../ui/textarea";
 import { ComposerField } from "./ComposerField";
 import { useTranslation } from "react-i18next";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent } from "react";
-import { PaperclipIcon, SendIcon, XIcon } from "lucide-react";
+import { PaperclipIcon, SendIcon, TypeIcon, XIcon } from "lucide-react";
+import { readStorageValue, writeStorageValue } from "../../../lib/storage";
 
 import type { TFunction } from "i18next";
 import {
@@ -151,6 +153,8 @@ interface ComposerProps {
  * メッセージ入力。複数行 autosize、⌘/Ctrl+Enter 送信 / Enter 改行。
  * 送信は楽観更新に任せ、入力欄は即座にクリアする。確定に失敗したら下書きを戻す。
  */
+const FORMATTING_STORAGE_KEY = "zoo2.composer.formatting";
+
 export function Composer({
   onTyping,
   commands = [],
@@ -243,6 +247,20 @@ export function Composer({
     setDismissed(true);
     onTyping?.(true);
     pendingSuggestionCaret.current = next.caret;
+  }
+  const [showFormatting, setShowFormatting] = useState(
+    () => readStorageValue(FORMATTING_STORAGE_KEY) === "1",
+  );
+  function toggleFormatting() {
+    const next = !showFormatting;
+    setShowFormatting(next);
+    writeStorageValue(FORMATTING_STORAGE_KEY, next ? "1" : "0");
+  }
+  function changeDraft(next: string) {
+    draftVersion.current++;
+    setValue(next);
+    setDismissed(true);
+    onTyping?.(true);
   }
   const [platform] = useState(() => detectComposerPlatform());
   // タッチ端末には Ctrl / Cmd が無いため、キーボードショートカットを案内しない。
@@ -618,7 +636,40 @@ export function Composer({
           ))}
         </ul>
       ) : null}
+      {showFormatting ? (
+        <ComposerFormatToolbar
+          textareaRef={textareaRef}
+          value={value}
+          disabled={disabled}
+          isComposing={() => composingRef.current}
+          onChange={changeDraft}
+        >
+          {translationChannelId ? (
+            <ComposerTranslateButton
+              className="size-7! md:size-7!"
+              channelId={translationChannelId}
+              value={value}
+              disabled={disabled}
+              isComposing={() => composingRef.current}
+              onChange={changeDraft}
+            />
+          ) : null}
+        </ComposerFormatToolbar>
+      ) : null}
       <ComposerField>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-lg"
+          className="size-11! shrink-0 md:mt-1 md:size-9!"
+          aria-pressed={showFormatting}
+          aria-label={t(showFormatting ? "composer.hideFormatting" : "composer.showFormatting")}
+          title={t(showFormatting ? "composer.hideFormatting" : "composer.showFormatting")}
+          disabled={disabled}
+          onClick={toggleFormatting}
+        >
+          <TypeIcon />
+        </Button>
         <ComposerEmojiButton
           className="md:mt-1"
           textareaRef={textareaRef}
@@ -632,21 +683,6 @@ export function Composer({
             onTyping?.(true);
           }}
         />
-        {translationChannelId ? (
-          <ComposerTranslateButton
-            className="md:mt-1"
-            channelId={translationChannelId}
-            value={value}
-            disabled={disabled}
-            isComposing={() => composingRef.current}
-            onChange={(next) => {
-              draftVersion.current++;
-              setValue(next);
-              setDismissed(true);
-              onTyping?.(true);
-            }}
-          />
-        ) : null}
         {onUploadAttachment ? (
           <>
             <input

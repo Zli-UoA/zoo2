@@ -321,6 +321,7 @@
     {
       "file": "src/components/chat/messages/Composer.stories.tsx",
       "states": [
+        "FormattingToolbar",
         "Default",
         "SingleLineActionsAlignWithText",
         "SingleLineActionsAlignWithTextMobile",
@@ -1374,6 +1375,11 @@
     {
       "file": "src/components/chat/WelcomePanel.tsx",
       "story": "src/components/chat/WelcomePanel.stories.tsx"
+    },
+    {
+      "file": "src/components/chat/messages/ComposerFormatToolbar.tsx",
+      "story": "src/components/chat/messages/Composer.stories.tsx",
+      "reason": "FormattingToolbar が開閉・太字・翻訳ボタンの位置を検証する"
     },
     {
       "file": "src/components/chat/messages/ComposerEmojiButton.tsx",

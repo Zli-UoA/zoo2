@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { toast } from "sonner";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../../i18n/LocaleProvider";
 import { LOCALE_STORAGE_KEY } from "../../../lib/i18n/locale";
 import { ApiError } from "../../../lib/api/client";
@@ -989,7 +989,9 @@ describe("background suppression while hidden (isActive=false)", () => {
   describe("draft translation gate", () => {
     // 前のテストが "general" を暗号化チャンネルとして覚えていることがあるので、別の ID を使う。
     const DM_ID = "dm-translation";
+    // 翻訳ボタンは書式ツールバーの末尾にあるので、開いた状態で描画する（閉じたままでは「出ない」が自明になる）。
     function renderDm() {
+      localStorage.setItem("zoo2.composer.formatting", "1");
       return render(
         <LocaleProvider>
           <MessagePane channelId={DM_ID} isMember />
@@ -997,6 +999,7 @@ describe("background suppression while hidden (isActive=false)", () => {
       );
     }
     const translateButton = () => screen.queryByRole("button", { name: "下書きを翻訳" });
+    afterEach(() => localStorage.removeItem("zoo2.composer.formatting"));
 
     it("checks saved pages even without onCiphertextStateChange (DM) while the lab is on", () => {
       fixture.translationLab = true;
