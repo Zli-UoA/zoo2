@@ -66,6 +66,13 @@ describe("applyComposerFormat", () => {
   });
 
   describe("inlineCode", () => {
+    it("inserts an empty pair with the caret between them when nothing is selected", () => {
+      const r = run("ab", 1, 1, "inlineCode");
+      expect(r.value).toBe("a``b");
+      expect(r.selectionStart).toBe(2);
+      expect(r.selectionEnd).toBe(2);
+    });
+
     it("wraps each non-empty line, because inline code cannot cross a line break", () => {
       expect(run("A\n\nB", 0, 4, "inlineCode").value).toBe("`A`\n\n`B`");
     });
@@ -96,10 +103,22 @@ describe("applyComposerFormat", () => {
   });
 
   describe("codeBlock", () => {
-    it("starts a code block on its own lines", () => {
-      const r = run("x y z", 2, 3, "codeBlock");
-      expect(r.value).toBe("x \n```\ny\n```\n z");
-      expect(r.selected).toBe("y");
+    it("wraps the whole line, so no line break of its own is added", () => {
+      const r = run("a b c", 2, 3, "codeBlock");
+      expect(r.value).toBe("```\na b c\n```");
+      expect(r.selected).toBe("a b c");
+    });
+
+    it("takes a block made in the middle of a line off again without leftover line breaks", () => {
+      const made = run("abc", 1, 2, "codeBlock");
+      expect(run(made.value, made.selectionStart, made.selectionEnd, "codeBlock").value).toBe(
+        "abc",
+      );
+      const inText = run("x\nabc\ny", 3, 4, "codeBlock");
+      expect(inText.value).toBe("x\n```\nabc\n```\ny");
+      expect(run(inText.value, inText.selectionStart, inText.selectionEnd, "codeBlock").value).toBe(
+        "x\nabc\ny",
+      );
     });
 
     it("toggles off whether the selection includes the fences or not", () => {
@@ -111,6 +130,14 @@ describe("applyComposerFormat", () => {
   });
 
   describe("link", () => {
+    it("takes a link just made off again with the same button", () => {
+      const made = run("docs", 0, 4, "link");
+      expect(made.selected).toBe("https://");
+      const back = run(made.value, made.selectionStart, made.selectionEnd, "link");
+      expect(back.value).toBe("docs");
+      expect(back.selected).toBe("docs");
+    });
+
     it("selects the url placeholder", () => {
       const r = run("see docs", 4, 8, "link");
       expect(r.value).toBe("see [docs](https://)");

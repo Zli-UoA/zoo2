@@ -14,23 +14,16 @@ import { useTranslation } from "react-i18next";
 import { Button } from "../../ui/button";
 import { applyComposerFormat, type ComposerFormat } from "./composerFormat";
 
-type FormatLabel =
-  | "composer.bold"
-  | "composer.italic"
-  | "composer.strike"
-  | "composer.link"
-  | "composer.quote"
-  | "composer.inlineCode"
-  | "composer.code";
+type FormatLabelSuffix = "bold" | "italic" | "strike" | "link" | "quote" | "inlineCode" | "code";
 
-const ITEMS: readonly { format: ComposerFormat; icon: LucideIcon; label: FormatLabel }[] = [
-  { format: "bold", icon: BoldIcon, label: "composer.bold" },
-  { format: "italic", icon: ItalicIcon, label: "composer.italic" },
-  { format: "strike", icon: StrikethroughIcon, label: "composer.strike" },
-  { format: "link", icon: LinkIcon, label: "composer.link" },
-  { format: "quote", icon: QuoteIcon, label: "composer.quote" },
-  { format: "inlineCode", icon: CodeIcon, label: "composer.inlineCode" },
-  { format: "codeBlock", icon: SquareCodeIcon, label: "composer.code" },
+const ITEMS: readonly { format: ComposerFormat; icon: LucideIcon; label: FormatLabelSuffix }[] = [
+  { format: "bold", icon: BoldIcon, label: "bold" },
+  { format: "italic", icon: ItalicIcon, label: "italic" },
+  { format: "strike", icon: StrikethroughIcon, label: "strike" },
+  { format: "link", icon: LinkIcon, label: "link" },
+  { format: "quote", icon: QuoteIcon, label: "quote" },
+  { format: "inlineCode", icon: CodeIcon, label: "inlineCode" },
+  { format: "codeBlock", icon: SquareCodeIcon, label: "code" },
 ];
 
 /** Slack 風の書式ツールバー。入力欄と同じ枠の上端に置く帯（`ComposerField` の `header`）。選択範囲に MFM の記法を挿入し、末尾に `children`（下書き翻訳）を置く。 */
@@ -86,8 +79,8 @@ export function ComposerFormatToolbar({
           variant="ghost"
           size="icon-sm"
           disabled={disabled}
-          aria-label={t(label)}
-          title={t(label)}
+          aria-label={t(`composer.${label}`)}
+          title={t(`composer.${label}`)}
           // Keep the textarea selection while the button is pressed.
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => apply(format)}
