@@ -184,18 +184,48 @@ function codeBlocks(text: string): { start: number; end: number; open: number; c
   return blocks;
 }
 
+/** 閉じた `<plain>…</plain>` の範囲。閉じ記号がなければそこで打ち切る（走査を線形に保つ）。 */
+function plainRanges(text: string): { start: number; end: number }[] {
+  const ranges: { start: number; end: number }[] = [];
+  let from = 0;
+  for (;;) {
+    const start = text.indexOf("<plain>", from);
+    if (start === -1) break;
+    const close = text.indexOf("</plain>", start + 7);
+    if (close === -1) break;
+    ranges.push({ start, end: close + 8 });
+    from = close + 8;
+  }
+  return ranges;
+}
+
 /** 入力を、同じ装飾が続く区間に分ける。連結すると入力と一致する。 */
 export function highlightComposerText(text: string): HighlightSegment[] {
   if (text.length === 0) return [];
   const flags = new Uint8Array(text.length);
   const inBlock = new Uint8Array(text.length);
-  for (const block of codeBlocks(text)) {
-    paint(flags, block.start, block.end, HIGHLIGHT.block);
-    paint(flags, block.start, block.open, HIGHLIGHT.marker);
-    paint(flags, block.close, block.end, HIGHLIGHT.marker);
-    inBlock.fill(1, block.start, block.end);
+  // コードブロックと閉じた <plain> は、先に始まる方が後の方を飲み込む（MFM の解析順）。
+  const ranges = [
+    ...codeBlocks(text).map((block) => ({ ...block, block: true })),
+    ...plainRanges(text).map((range) => ({
+      ...range,
+      open: range.start,
+      close: range.end,
+      block: false,
+    })),
+  ].sort((a, b) => a.start - b.start);
+  let taken = 0;
+  for (const range of ranges) {
+    if (range.start < taken) continue;
+    taken = range.end;
+    inBlock.fill(1, range.start, range.end);
+    // <plain> の中は、引用もフェンスも記号も文字として表示される。何も装飾しない。
+    if (!range.block) continue;
+    paint(flags, range.start, range.end, HIGHLIGHT.block);
+    paint(flags, range.start, range.open, HIGHLIGHT.marker);
+    paint(flags, range.close, range.end, HIGHLIGHT.marker);
   }
-  // コードブロックの外だけを、行を通して走査する。
+  // コードブロックと <plain> の外だけを、行を通して走査する。
   let i = 0;
   while (i < text.length) {
     if (inBlock[i]) {

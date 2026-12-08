@@ -132,6 +132,18 @@ describe("highlightComposerText", () => {
     expect(highlightComposerText("<plain>**a**")[2]).toEqual(seg("a", H.bold));
   });
 
+  it("leaves quotes and fences alone inside a multi-line <plain>", () => {
+    for (const text of ["<plain>\n> 引用の例\n</plain>", "<plain>\n```\na\n```\n</plain>"]) {
+      expect(highlightComposerText(text)).toEqual([seg(text)]);
+    }
+    // フェンスが先に始まれば、中の <plain> はただの文字。
+    expect(highlightComposerText("```\n<plain>x</plain>\n```").map((s) => s.flags)).toEqual([
+      M | H.block,
+      H.block,
+      M | H.block,
+    ]);
+  });
+
   it("does not style MFM-only syntax", () => {
     for (const text of ["$[spin x]", "@user", "#tag", ":smile:", "<center>a</center>"]) {
       expect(highlightComposerText(text)).toEqual([seg(text)]);
