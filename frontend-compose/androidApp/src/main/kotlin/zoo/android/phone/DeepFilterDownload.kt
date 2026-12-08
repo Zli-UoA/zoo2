@@ -46,9 +46,26 @@ internal fun parseDeepFilterManifest(value: JsonElement): DeepFilterManifest {
         require(size != null && size > 0) { "invalid size" }
         DeepFilterFile(name, sha256, size)
     }
-    require(files.sumOf { it.size } <= MAX_TOTAL_BYTES) { "too large" }
+    // 合計が Long で桁あふれしないよう、足す前に残りの許容量と比べる
+    files.fold(0L) { total, file ->
+        require(file.size <= MAX_TOTAL_BYTES - total) { "too large" }
+        total + file.size
+    }
     require(REQUIRED.all { name -> files.any { it.name == name } }) { "missing files" }
     return DeepFilterManifest(version, files)
+}
+
+/** 取得元ごとの置き場所の名前。origin（scheme・host・port）のハッシュにして、パスに使えない文字を避ける。 */
+internal fun deepFilterStoreName(base: String): String {
+    val origin = runCatching {
+        val uri = java.net.URI(base.trim())
+        val scheme = uri.scheme?.lowercase() ?: return@runCatching null
+        val host = uri.host?.lowercase() ?: return@runCatching null
+        val port = if (uri.port >= 0) uri.port else if (scheme == "https") 443 else 80
+        "$scheme://$host:$port"
+    }.getOrNull() ?: base.trim()
+    val hash = MessageDigest.getInstance("SHA-256").digest(origin.toByteArray())
+    return hash.take(8).joinToString("") { "%02x".format(it) }
 }
 
 internal fun deepFilterContentType(name: String) = when {
@@ -65,13 +82,17 @@ internal fun deepFilterContentType(name: String) = when {
  *
  * 取得済みの版はそのまま使い、[ensure] のたびに新しい版がないかを確かめる。取り直しに失敗しても、
  * 取得済みの版があればそれを使い続ける。
+ *
+ * 置き場所は [root] の下で取得元（[base] の origin）ごとに分ける。接続先を切り替えたときに、
+ * 前の接続先が配った JavaScript と Wasm を別の接続先の通話で動かさないため。
  */
 internal class DeepFilterDownload(
-    private val dir: File,
+    root: File,
     private val base: String,
     private val http: HttpClient,
     private val scope: CoroutineScope,
 ) : DeepFilterSource {
+    private val dir = File(root, deepFilterStoreName(base))
     override var state by mutableStateOf(DeepFilterState(if (installed() != null) DeepFilterStatus.Ready else DeepFilterStatus.Idle))
         private set
     private var job: Job? = null

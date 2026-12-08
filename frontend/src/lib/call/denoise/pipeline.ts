@@ -145,8 +145,17 @@ async function ensureRunning(ctx: AudioContext): Promise<boolean> {
 }
 
 interface Engine {
+  /** マイクをつなぐ先。null なら別の AudioContext で処理していて、マイクを受け取らない。 */
+  input: AudioNode | null;
+  /** 送るトラック（destination）へつなぐノード。 */
   node: AudioNode;
   destroy: () => void;
+}
+
+/** 処理なしでそのまま通す。高品質が止まり、軽量も作れないときに使う。 */
+function createBypass(ctx: AudioContext): Engine {
+  const node = ctx.createGain();
+  return { input: node, node, destroy: () => node.disconnect() };
 }
 
 async function createRnnoise(ctx: AudioContext): Promise<Engine> {
@@ -165,6 +174,7 @@ async function createRnnoise(ctx: AudioContext): Promise<Engine> {
     wasmBinary: binary,
   });
   return {
+    input: node,
     node,
     destroy: () => {
       try {
@@ -179,9 +189,56 @@ async function createDeepFilter(
   ctx: AudioContext,
   assets: Promise<DeepFilterAssets>,
   events: { onOverload: () => void; onError: () => void },
+  cancelled: () => boolean,
 ): Promise<Engine> {
-  const node = await createDeepFilterNode(ctx, await assets, events);
-  return { node, destroy: () => stopDeepFilterNode(node) };
+  const loaded = await assets;
+  if (cancelled()) throw new Error("DeepFilter creation cancelled");
+  const node = await createDeepFilterNode(ctx, loaded, events, cancelled);
+  return { input: node, node, destroy: () => stopDeepFilterNode(node) };
+}
+
+/**
+ * 送話中に高品質へ切り替えるときの高品質。モデルの初期化（約 0.5 秒）は worklet の音声スレッドを止めるので、
+ * 送話中の AudioContext では作らず、別の AudioContext で作って処理し、その出力を送話中の AudioContext へ渡す。
+ * 初期化のあいだも、送話中の AudioContext では軽量が処理を続ける。
+ */
+async function createDeepFilterBeside(
+  ctx: AudioContext,
+  raw: MediaStream,
+  assets: Promise<DeepFilterAssets>,
+  events: { onOverload: () => void; onError: () => void },
+): Promise<Engine> {
+  const AudioContextClass = audioContextClass();
+  if (!AudioContextClass) throw new Error("AudioContext is not available");
+  const own = new AudioContextClass({ sampleRate: SAMPLE_RATE });
+  let node: AudioWorkletNode | null = null;
+  try {
+    if (own.sampleRate !== SAMPLE_RATE) throw new Error("unsupported sample rate");
+    node = await createDeepFilterNode(own, await assets, events);
+    if (!(await ensureRunning(own))) throw new Error("AudioContext is not running");
+    const input = own.createMediaStreamSource(raw);
+    const output = own.createMediaStreamDestination();
+    input.connect(node);
+    node.connect(output);
+    const bridge = ctx.createMediaStreamSource(output.stream);
+    const worklet = node;
+    return {
+      input: null,
+      node: bridge,
+      destroy: () => {
+        try {
+          bridge.disconnect();
+          input.disconnect();
+        } catch {}
+        stopDeepFilterNode(worklet);
+        void own.close().catch(() => {});
+      },
+    };
+  } catch (error) {
+    if (node) stopDeepFilterNode(node);
+    void own.close().catch(() => {});
+    throw error;
+  }
 }
 
 /**
@@ -220,20 +277,26 @@ export async function denoiseMicrophone(
     current = engine;
     if (source && destination) {
       source.disconnect();
-      source.connect(engine.node);
+      if (engine.input) source.connect(engine.input);
       engine.node.connect(destination);
     }
     previous?.destroy();
   };
   const fallBack = (reason: "fallback" | "overloaded") => {
     if (released || !ctx) return;
-    void createRnnoise(ctx).then(
+    const context = ctx;
+    void createRnnoise(context).then(
       (engine) => {
         use(engine);
         setStatus(reason);
       },
-      // 軽量も作れないときは高品質のまま（重くても、処理なしよりはよい）
-      () => {},
+      () => {
+        // 重すぎるだけなら高品質のまま（重くても、処理なしよりはよい）。
+        // 高品質が止まったときは無音が出ているので、処理なしでマイクをそのまま送る
+        if (reason === "overloaded" || released) return;
+        use(createBypass(context));
+        setStatus("unavailable");
+      },
     );
   };
   const deepFilterEvents = {
@@ -253,21 +316,40 @@ export async function denoiseMicrophone(
       status = "overloaded";
     } else if (mode === "deepfilter") {
       const assets = loadDeepFilterAssets(deepFilterBase);
+      // 取得済みなら高品質で始める。取得に時間がかかるときは、軽量で始めて取得後に切り替える。
+      // 待つのは worklet の初期化（ready）まで。読み込みのどこで止まっても、上限を過ぎたら軽量で始める
+      // 上限を過ぎたら、送話中の AudioContext には高品質のノードを作らない（初期化で音声スレッドが止まるため）
+      let late = false;
+      const first = createDeepFilter(context, assets, deepFilterEvents, () => late).then(
+        (engine) => {
+          // 上限の直前に作り始めて、間に合わなかったもの
+          if (late) engine.destroy();
+          return engine;
+        },
+      );
       try {
-        // 取得済みなら高品質で始める。取得に時間がかかるときは、軽量で始めて取得後に切り替える
-        await withTimeout(assets, LOAD_TIMEOUT_MS);
-        current = await createDeepFilter(context, assets, deepFilterEvents);
+        current = await withTimeout(first, LOAD_TIMEOUT_MS);
       } catch (error) {
+        late = true;
+        first.catch(() => {});
         current = await createRnnoise(context);
         status = error instanceof TimeoutError ? "loading" : "fallback";
         if (status === "loading") {
-          createDeepFilter(context, assets, deepFilterEvents).then(
-            (engine) => {
-              use(engine);
-              if (!released) setStatus("active");
-            },
-            () => setStatus("fallback"),
-          );
+          // 配信物の取得が終わってから、送話を止めないよう別の AudioContext で高品質を作る
+          void assets
+            .then(() => {
+              if (released) throw new Error("released");
+              return createDeepFilterBeside(context, raw, assets, deepFilterEvents);
+            })
+            .then(
+              (engine) => {
+                use(engine);
+                if (!released) setStatus("active");
+              },
+              () => {
+                if (!released) setStatus("fallback");
+              },
+            );
         }
       }
     } else {
@@ -278,7 +360,7 @@ export async function denoiseMicrophone(
     // マイクと AudioContext のサンプルレートが違うと例外になるブラウザがある（そのときも処理なしで送る）
     source = context.createMediaStreamSource(raw);
     destination = context.createMediaStreamDestination();
-    source.connect(current.node);
+    if (current.input) source.connect(current.input);
     current.node.connect(destination);
     const track = destination.stream.getAudioTracks()[0];
     if (!track) throw new Error("no processed track");

@@ -65,14 +65,43 @@ class DeepFilterDownloadTest {
             download.ensure()
             download.join()
             assertEquals(DeepFilterStatus.Ready, download.state.status)
-            assertEquals(File(dir, "manifest.json"), download.asset("denoise/dfn/manifest.json"))
+            assertEquals(File(File(dir, deepFilterStoreName("https://zoo.example")), "manifest.json"), download.asset("denoise/dfn/manifest.json"))
             assertArrayEquals(files.getValue("model.bin"), download.asset("denoise/dfn/$version/model.bin")!!.readBytes())
             assertNull(download.asset("denoise/dfn/$version/other.js"))
             assertNull(download.asset("denoise/dfn/fedcba9876543210/model.bin"))
             assertNull(download.asset("engine.js"))
             // 置いた版は、次に作ったときにも取得済みとして使う
-            assertEquals(DeepFilterStatus.Ready, DeepFilterDownload(dir, "https://zoo.example", client(files), this).state.status)
+            assertEquals(DeepFilterStatus.Ready, DeepFilterDownload(dir, "https://zoo.example/", client(files), this).state.status)
         } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun anotherServerDoesNotUseTheInstalledFiles() = runTest {
+        val dir = createTempDirectory().toFile()
+        try {
+            DeepFilterDownload(dir, "https://zoo.example", client(files), this).apply { ensure(); join() }
+            // 配信物のない接続先では、別の接続先で取得したものを使わずに失敗にする
+            val other = DeepFilterDownload(dir, "https://other.example", HttpClient(MockEngine { respond("", HttpStatusCode.NotFound) }), this)
+            assertEquals(DeepFilterStatus.Idle, other.state.status)
+            assertNull(other.asset("denoise/dfn/manifest.json"))
+            other.ensure()
+            other.join()
+            assertEquals(DeepFilterStatus.Failed, other.state.status)
+            assertNull(other.asset("denoise/dfn/$version/model.bin"))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun manifestRejectsSizesWhoseTotalOverflows() {
+        val huge = buildJsonObject {
+            put("version", version)
+            putJsonArray("files") {
+                files.keys.forEach { name ->
+                    addJsonObject { put("name", name); put("sha256", "0".repeat(64)); put("size", Long.MAX_VALUE / 2 + 1) }
+                }
+            }
+        }
+        assertThrows(Exception::class.java) { parseDeepFilterManifest(huge) }
+        assertNotEquals(deepFilterStoreName("https://a.example"), deepFilterStoreName("https://b.example"))
+        assertEquals(deepFilterStoreName("https://a.example"), deepFilterStoreName("https://A.example:443/"))
     }
 
     @Test fun corruptedFilesAreNotInstalled() = runTest {
@@ -84,7 +113,7 @@ class DeepFilterDownloadTest {
             download.join()
             assertEquals(DeepFilterStatus.Failed, download.state.status)
             assertNull(download.installed())
-            assertEquals(emptyList<String>(), dir.list()!!.toList())
+            assertEquals(emptyList<File>(), dir.walk().filter { it.isFile }.toList())
         } finally { dir.deleteRecursively() }
     }
 }
