@@ -23,6 +23,8 @@ class PhoneControllerTest {
         val requests = mutableListOf<String>()
         val commands = mutableListOf<String>()
         val failingCommands = mutableSetOf<String>()
+        /** 応答しないまま残るコマンド（待ち時間を過ぎる）。 */
+        val hangingCommands = mutableSetOf<String>()
         val payloads = mutableListOf<Row>()
         val bodies = mutableMapOf<String, Row?>()
         val events = mutableMapOf<String, (String, Row) -> Unit>()
@@ -85,6 +87,7 @@ class PhoneControllerTest {
                 override suspend fun command(method: String, payload: Row) {
                     commands.add(method); payloads.add(payload)
                     if (method in failingCommands) error("$method failed")
+                    if (method in hangingCommands) awaitCancellation()
                     if (kind == "sip" && method == "rtc.start" && payload["room_state"]?.jsonObject?.text("offerer_session_id") == payload.text("session_id")) callback("signal", obj("signal" to obj("type" to "offer", "sdp" to "v=0")))
                     if (kind == "sip" && method == "rtc.event" && payload["data"]?.jsonObject?.get("signal")?.jsonObject?.text("type") == "offer") callback("signal", obj("signal" to obj("type" to "answer", "sdp" to "v=0")))
                 }
@@ -138,6 +141,31 @@ class PhoneControllerTest {
         runCurrent()
         assertEquals(sent + 1, f.commands.count { it == "audio.processing" })
         assertFalse(f.controller.audioProcessingFailed)
+    }
+    @Test fun audioProcessingTimeoutIsUnconfirmedAndClearedWhenAppliedLater() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2", "user_id" to "alice"))), "max_participants" to 6))
+        runCurrent()
+        f.hangingCommands += "audio.processing"
+        val next = CallAudioProcessing(echoCancellation = false)
+        f.controller.updateAudioProcessing(next)
+        runCurrent()
+        assertFalse(f.controller.audioProcessingFailed)
+        // audio.processing が 15 秒以内に応答しない。反映できたかは分からない
+        advanceTimeBy(15_001)
+        runCurrent()
+        assertTrue(f.controller.audioProcessingFailed)
+        assertTrue(f.controller.audioProcessingUnconfirmed)
+        // エンジンが後から今の設定で取り直せたと知らせたら、表示を消す
+        f.events.getValue("channel")("denoise_status", obj("status" to "active", "processing" to next.toRow()))
+        assertFalse(f.controller.audioProcessingFailed)
+        assertFalse(f.controller.audioProcessingUnconfirmed)
+        // エンジンが失敗を知らせたときは、結果が分かっている失敗
+        f.events.getValue("channel")("audio_processing_failed", obj())
+        assertTrue(f.controller.audioProcessingFailed)
+        assertFalse(f.controller.audioProcessingUnconfirmed)
     }
     @Test fun lateAppliedAudioProcessingClearsTheFailure() = runTest {
         val f = Fixture(backgroundScope)

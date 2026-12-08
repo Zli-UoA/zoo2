@@ -772,6 +772,7 @@
     "denoiseDeepFilterDownloadFailed": "下載唔到高質素降噪，而家用緊輕量降噪",
     "denoiseDeepFilterRetry": "再下載一次",
     "audioProcessingFailed": "套用唔到音訊處理嘅變更，而家用緊變更前嘅設定通話",
+    "audioProcessingUnconfirmed": "確認唔到音訊處理嘅變更有冇套用。套用咗之後呢個提示會消失",
     "audioProcessingRetry": "再套用一次",
     "noiseSuppressionLabel": "噪音抑制（標準）",
     "echoCancellationLabel": "回音消除",

@@ -772,6 +772,7 @@
     "denoiseDeepFilterDownloadFailed": "고품질 노이즈 제거를 다운로드하지 못했습니다. 지금은 경량으로 제거하고 있습니다",
     "denoiseDeepFilterRetry": "다시 다운로드",
     "audioProcessingFailed": "음성 처리 변경을 반영하지 못했습니다. 지금은 변경 전 설정으로 통화 중입니다",
+    "audioProcessingUnconfirmed": "음성 처리 변경이 반영되었는지 확인하지 못했습니다. 반영되면 이 표시는 사라집니다",
     "audioProcessingRetry": "다시 반영",
     "noiseSuppressionLabel": "노이즈 억제(기본)",
     "echoCancellationLabel": "에코 제거",

@@ -772,6 +772,7 @@
     "denoiseDeepFilterDownloadFailed": "無法下載高品質降噪，目前使用輕量降噪",
     "denoiseDeepFilterRetry": "重新下載",
     "audioProcessingFailed": "無法套用音訊處理的變更，目前通話仍使用變更前的設定",
+    "audioProcessingUnconfirmed": "無法確認音訊處理的變更是否已套用。套用後此提示會消失",
     "audioProcessingRetry": "重新套用",
     "noiseSuppressionLabel": "噪音抑制（標準）",
     "echoCancellationLabel": "回音消除",

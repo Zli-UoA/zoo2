@@ -772,6 +772,7 @@
     "denoiseDeepFilterDownloadFailed": "Could not download high-quality noise removal. Light removal is used instead",
     "denoiseDeepFilterRetry": "Download again",
     "audioProcessingFailed": "Could not apply the audio processing change. The call is using the previous settings",
+    "audioProcessingUnconfirmed": "Could not confirm whether the audio processing change was applied. This message goes away once it is applied",
     "audioProcessingRetry": "Apply again",
     "noiseSuppressionLabel": "Noise suppression (standard)",
     "echoCancellationLabel": "Echo cancellation",

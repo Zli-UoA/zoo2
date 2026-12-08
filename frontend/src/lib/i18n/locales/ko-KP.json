@@ -772,6 +772,7 @@
     "denoiseDeepFilterDownloadFailed": "고품질 잡음제거를 내리적재하지 못했습니다. 지금은 경량으로 제거하고있습니다",
     "denoiseDeepFilterRetry": "다시 내리적재",
     "audioProcessingFailed": "음성처리의 변경을 반영하지 못했습니다. 지금은 변경전의 설정으로 통화하고 있습니다",
+    "audioProcessingUnconfirmed": "음성처리의 변경이 반영되였는지 확인하지 못했습니다. 반영되면 이 표시는 없어집니다",
     "audioProcessingRetry": "다시 반영",
     "noiseSuppressionLabel": "잡음억제(표준)",
     "echoCancellationLabel": "메아리제거",

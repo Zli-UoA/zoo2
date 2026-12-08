@@ -70,6 +70,15 @@ class CallAudioProcessingCaptureTest {
         groups[1],
     )
 
+    /** 通話中の変更が待ち時間を過ぎ、反映できたか分からないとき。 */
+    private val unconfirmedGroups = listOf(
+        groups[0].copy(entries = groups[0].entries + listOf(
+            SettingsEntry.Information("call-audio-failed", "音声処理の変更を反映できたか確認できませんでした。反映できたら、この表示は消えます"),
+            SettingsEntry.Destination("call-audio-retry", "もう一度反映する"),
+        )),
+        groups[1],
+    )
+
     /** 高品質を選び、ダウンロードしている間。終わるまでは軽量で除去することを知らせる。 */
     private val deepFilterGroups = listOf(
         SettingsGroup("AI ノイズ除去", listOf(
@@ -95,6 +104,7 @@ class CallAudioProcessingCaptureTest {
     private fun capture(dark: Boolean, inCall: Boolean, variant: String = "default") {
         val groups = when (variant) {
             "failed" -> failedGroups
+            "unconfirmed" -> unconfirmedGroups
             "deepfilter", "deepfilter-in-call" -> deepFilterGroups
             "deepfilter-unavailable" -> deepFilterUnavailableGroups
             else -> groups
@@ -152,6 +162,7 @@ class CallAudioProcessingCaptureTest {
     @Test fun deepFilterDark() = capture(dark = true, inCall = false, variant = "deepfilter")
     @Test fun deepFilterInCallLight() = capture(dark = false, inCall = true, variant = "deepfilter-in-call")
     @Test fun deepFilterUnavailableInCallLight() = capture(dark = false, inCall = true, variant = "deepfilter-unavailable")
+    @Test fun unconfirmedLight() = capture(dark = false, inCall = true, variant = "unconfirmed")
 }
 
 private const val DEEPFILTER_DESCRIPTION =
