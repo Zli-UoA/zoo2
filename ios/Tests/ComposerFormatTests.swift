@@ -196,6 +196,13 @@ struct ComposerFormatTests {
         #expect(result.value == "```js\nx\n```\n```\nA\n```\nB\n```\ny\n```")
     }
 
+    @Test("説明文が1行でも前後のブロックのフェンスは外さない")
+    func codeBlockKeepsNeighborsWithSingleLine() {
+        let value = "```js\nx\n```\nA\n```\ny\n```"
+        let caret = Array("```js\nx\n```\n".utf16).count
+        #expect(run(value, caret, caret, .codeBlock).value == "```js\nx\n```\n```\nA\n```\n```\ny\n```")
+    }
+
     @Test("リンクを作った直後に同じ操作でラベルへ戻す")
     func linkRoundTrip() {
         let made = run("docs", 0, 4, .link)

@@ -137,23 +137,14 @@ enum ComposerFormat: CaseIterable, Sendable {
         let o = count(fenceOpen), c = count(fenceClose)
         if count(selected) >= o + c, selected.hasPrefix(fenceOpen), selected.hasSuffix(fenceClose) {
             let inner = (selected as NSString).substring(with: NSRange(location: o, length: count(selected) - o - c))
-            return Result(value: text.replacing(start, end, with: inner), selectionStart: start, selectionEnd: start + count(inner))
-        }
-        // 選択のすぐ外側にフェンスがあれば外す（末尾の空行を含む選択でも外せるように）。
-        if start >= o, end + c <= text.length, text.slice(start - o, start) == fenceOpen, text.slice(end, end + c) == fenceClose {
-            return Result(value: text.replacing(start - o, end + c, with: selected),
-                          selectionStart: start - o, selectionEnd: start - o + count(selected))
+            // 内側に別のフェンス行があれば、複数ブロックにまたがる選択なので外さない。
+            if !inner.components(separatedBy: "\n").contains(where: { $0.hasPrefix("```") }) {
+                return Result(value: text.replacing(start, end, with: inner), selectionStart: start, selectionEnd: start + count(inner))
+            }
         }
         let (lineStart, lineEnd) = lineRange(text, start, end)
         let inner = text.slice(lineStart, lineEnd)
-        if lineStart >= o, lineEnd + c <= text.length, text.slice(lineStart - o, lineStart) == fenceOpen, text.slice(lineEnd, lineEnd + c) == fenceClose {
-            // キャレットだけのときは、元の文字位置にキャレットを戻す。
-            let caret = start - o
-            return Result(value: text.replacing(lineStart - o, lineEnd + c, with: inner),
-                          selectionStart: start == end ? caret : lineStart - o,
-                          selectionEnd: start == end ? caret : lineStart - o + count(inner))
-        }
-        // 既存のコードブロックの内側なら、新しいフェンスを足さずにそのブロックを外す。
+        // 既存のコードブロックの内側なら、新しいフェンスを足さずにそのブロックを外す（開始と終了が同じブロックの対のときだけ）。
         if let removed = unwrapEnclosing(text, start, end, lineStart, lineEnd) { return removed }
         let value = text.replacing(lineStart, lineEnd, with: fenceOpen + inner + fenceClose)
         // キャレットだけのときは、フェンス内の元の位置にキャレットを戻す。
