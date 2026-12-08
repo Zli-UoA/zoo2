@@ -103,15 +103,36 @@ describe("feed cache", () => {
     expect(await checkFeedCacheHasCiphertext(NAMESPACE, "plain")).toEqual({ status: "error" });
   });
 
-  it("preserves encrypted-channel marker when overwriting or clearing a ciphertext cache entry", async () => {
+  it("persists body-less seenCiphertext in IndexedDB across localStorage failure and reload when overwriting or clearing ciphertext", async () => {
     await saveFeedCache(NAMESPACE, "overwritten", [{ id: "m1", ciphertext: "megolm-blob" }], 50);
-    clearEncryptedChannelMarkers();
-    await saveFeedCache(NAMESPACE, "overwritten", [{ id: "m2", ciphertext: null }], 50);
-    expect(localStorage.getItem(`${ENCRYPTED_CHANNEL_STORAGE_PREFIX}overwritten`)).toBe("1");
-
     await saveFeedCache(NAMESPACE, "cleared", [{ id: "m3", ciphertext: "megolm-blob" }], 50);
     clearEncryptedChannelMarkers();
+
+    // localStorage が容量上限で書けない環境を再現する。
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("quota exceeded", "QuotaExceededError");
+    });
+
+    await saveFeedCache(NAMESPACE, "overwritten", [{ id: "m2", ciphertext: null }], 50);
     await clearFeedCache(NAMESPACE, "cleared");
-    expect(localStorage.getItem(`${ENCRYPTED_CHANNEL_STORAGE_PREFIX}cleared`)).toBe("1");
+
+    // ページ再読み込みに相当するメモリー初期化を行っても、IndexedDB の履歴から暗号化を検知できる。
+    resetSeenEncryptedChannels();
+    expect(localStorage.getItem(`${ENCRYPTED_CHANNEL_STORAGE_PREFIX}overwritten`)).toBeNull();
+    expect(localStorage.getItem(`${ENCRYPTED_CHANNEL_STORAGE_PREFIX}cleared`)).toBeNull();
+
+    expect((await loadFeedCache<{ id: string }>(NAMESPACE, "overwritten"))?.rows).toEqual([
+      { id: "m2", ciphertext: null },
+    ]);
+    expect(await loadFeedCache(NAMESPACE, "cleared")).toBeNull();
+
+    expect(await checkFeedCacheHasCiphertext(NAMESPACE, "overwritten")).toEqual({
+      status: "ok",
+      hasCiphertext: true,
+    });
+    expect(await checkFeedCacheHasCiphertext(NAMESPACE, "cleared")).toEqual({
+      status: "ok",
+      hasCiphertext: true,
+    });
   });
 });

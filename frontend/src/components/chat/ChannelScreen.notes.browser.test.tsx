@@ -939,4 +939,33 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
     expect(mocks.notesScreenUnmount).toHaveBeenCalledTimes(0);
     view.unmount();
   });
+
+  it("shows a retry banner on the Chat screen when feed-cache ciphertext check fails and reveals the Notes tab after retry succeeds", async () => {
+    mocks.paneCiphertextState = { hasCiphertext: false, checking: true, failed: true };
+    const view = render(<ChannelScreen channelId="ch-1" />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("e2ee.errors.loadFailed");
+    });
+    expect(screen.getByText("messages:ch-1")).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "notes.tab" })).toBeNull();
+    expect(mocks.notesScreenMount).not.toHaveBeenCalled();
+
+    mocks.paneCiphertextState = { hasCiphertext: false, checking: false, failed: false };
+    fireEvent.click(screen.getByRole("button", { name: "notes.retry" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "notes.tab" })).toBeTruthy();
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(mocks.notesScreenMount).not.toHaveBeenCalled();
+    expect(
+      (
+        mocks.messagePaneProps.mock.calls.at(-1)?.[0] as
+          | { ciphertextCheckNonce?: number }
+          | undefined
+      )?.ciphertextCheckNonce,
+    ).toBe(1);
+    view.unmount();
+  });
 });
