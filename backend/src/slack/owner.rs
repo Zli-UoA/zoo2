@@ -39,17 +39,31 @@ pub async fn record_creator(
     Ok(())
 }
 
-/// 所有者を変えるチャンネル (`c`) と、作った人の Zoo ユーザー (`su.user_id`)。UPDATE と事前の確認で共通
-const TARGETS: &str = "FROM slack_channels sc \
-     JOIN channels c ON c.id=sc.channel_id \
-     JOIN slack_users su ON su.team_id=sc.team_id AND su.slack_user_id=sc.creator_slack_user_id \
-     JOIN users u ON u.id=su.user_id \
-     WHERE sc.team_id=$1 AND ($2='' OR sc.slack_channel_id=$2) \
-     AND c.slack_import_kind='created' AND NOT c.is_dm AND c.deleted_at IS NULL \
-     AND c.created_user_id<>su.user_id AND u.guest_kind NOT IN ('single','multi') \
-     AND NOT EXISTS(SELECT 1 FROM slack_channels other WHERE other.channel_id=c.id \
-       AND (other.team_id,other.slack_channel_id)<>(sc.team_id,sc.slack_channel_id)) \
-     AND EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=su.user_id AND m.channel_id=c.id)";
+/// 所有者を変えるチャンネル (`c`) と、作った人の Zoo ユーザー (`su.user_id`)。UPDATE と事前の確認で共通。
+/// `slack_channel` が空でなければそのチャンネルだけ (`$1`=team, `$2`=slack_channel)、空ならワークスペース全体
+/// (`$1`=team)。1 チャンネルとワークスペース全体で SQL を分けるのは、汎用の実行計画でも 1 チャンネルのときに
+/// 主キーの両列 (team_id, slack_channel_id) を検索条件にするため (`$2='' OR ...` だと、計画のときに決められない)。
+/// `slack_channels` の行から始めて、チャンネル・参加・ほかの対応を 1 行ずつ主キーと索引で引くように、
+/// `OFFSET 0` で副問い合わせを結合に引き上げさせない (`channel_user` や `channels` の全体を順に読まない)
+fn targets(slack_channel: &str) -> String {
+    let scope = if slack_channel.is_empty() {
+        "sc.team_id=$1"
+    } else {
+        "sc.team_id=$1 AND sc.slack_channel_id=$2"
+    };
+    format!(
+        "FROM slack_channels sc \
+         CROSS JOIN LATERAL (SELECT c.id,c.created_user_id FROM channels c WHERE c.id=sc.channel_id \
+           AND c.slack_import_kind='created' AND NOT c.is_dm AND c.deleted_at IS NULL OFFSET 0) c \
+         JOIN slack_users su ON su.team_id=sc.team_id AND su.slack_user_id=sc.creator_slack_user_id \
+         JOIN users u ON u.id=su.user_id \
+         WHERE {scope} \
+         AND c.created_user_id<>su.user_id AND u.guest_kind NOT IN ('single','multi') \
+         AND NOT EXISTS(SELECT 1 FROM slack_channels other WHERE other.channel_id=c.id \
+           AND (other.team_id,other.slack_channel_id)<>(sc.team_id,sc.slack_channel_id) OFFSET 0) \
+         AND EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=su.user_id AND m.channel_id=c.id OFFSET 0)"
+    )
+}
 
 /// ワークスペース `team` の取り込みで作ったチャンネルの所有者を、作った人の Zoo ユーザーにそろえる。
 /// `slack_channel` が空でなければ、そのチャンネルだけ。変えたチャンネルの数を返す。
@@ -66,10 +80,15 @@ pub async fn apply(
 ) -> Result<i64, AppError> {
     // 変えるものがなければ、全体の付け替えのロックを取らずに戻る。同期の終わりのたびに呼ぶので、
     // 連携の付け替え (1 回で最大数秒ロックを持つ) を、そろっているチャンネルの同期で待たない
+    let targets = targets(slack_channel);
+    let mut params = vec![team];
+    if !slack_channel.is_empty() {
+        params.push(slack_channel);
+    }
     let needed = one(
         tx,
-        &format!("SELECT json_build_object('needed',EXISTS(SELECT 1 {TARGETS}))::text"),
-        &[team, slack_channel],
+        &format!("SELECT json_build_object('needed',EXISTS(SELECT 1 {targets}))::text"),
+        &params,
     )
     .await?;
     if needed["needed"] != true {
@@ -84,8 +103,11 @@ pub async fn apply(
     // 直列にならない。次の同期でそろえる)
     let locked: Vec<String> = query(
         tx,
-        &format!("SELECT json_build_object('id',c.id)::text {TARGETS} ORDER BY c.id FOR NO KEY UPDATE OF c"),
-        &[team, slack_channel],
+        &format!(
+            "SELECT json_build_object('id',id)::text FROM channels \
+             WHERE id IN (SELECT c.id {targets}) ORDER BY id FOR NO KEY UPDATE"
+        ),
+        &params,
     )
     .await?
     .into_iter()
@@ -95,16 +117,18 @@ pub async fn apply(
         return Ok(0);
     }
     let locked = serde_json::to_string(&locked).map_err(|e| AppError::Internal(e.into()))?;
+    let ids = format!("${}", params.len() + 1);
+    params.push(&locked);
     let changed = one(
         tx,
         &format!(
             "WITH changed AS (UPDATE channels o SET created_user_id=t.user_id \
-             FROM (SELECT c.id,su.user_id {TARGETS} \
-               AND c.id IN (SELECT jsonb_array_elements_text($3::jsonb))) t \
+             FROM (SELECT c.id,su.user_id {targets} \
+               AND c.id IN (SELECT jsonb_array_elements_text({ids}::jsonb))) t \
              WHERE o.id=t.id AND o.created_user_id<>t.user_id \
              RETURNING 1) SELECT json_build_object('changed',count(*))::text FROM changed"
         ),
-        &[team, slack_channel, &locked],
+        &params,
     )
     .await?;
     Ok(changed["changed"].as_i64().unwrap_or_default())
