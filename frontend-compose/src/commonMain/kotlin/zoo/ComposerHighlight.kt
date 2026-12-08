@@ -50,6 +50,8 @@ private class NextFinder(private val text: String, private val needle: String) {
 private class Finders(text: String) {
     val linkClose = NextFinder(text, "](")
     val newline = NextFinder(text, "\n")
+    /** 宛先の解析に失敗した `http(s)://` の位置。同じ宛先を、ラベルの `[` ごとに調べ直さない。 */
+    var failedUrlStart = -1
 }
 
 private class Range(val start: Int, val end: Int, val open: Int, val close: Int, val block: Boolean)
@@ -148,7 +150,7 @@ private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHigh
             if (close >= 0) {
                 val urlStart = close + 2
                 val scheme = if (text.startsWith("https://", urlStart)) 8 else if (text.startsWith("http://", urlStart)) 7 else 0
-                if (scheme != 0 && urlStart + scheme >= noUrlBefore) {
+                if (scheme != 0 && urlStart + scheme >= noUrlBefore && urlStart != finders.failedUrlStart) {
                     val destination = linkDestinationEnd(text, urlStart) { true }
                     if (destination != null) {
                         if (destination > urlStart + scheme && destination + 1 <= to) {
@@ -162,6 +164,7 @@ private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHigh
                         }
                     } else {
                         // 空白か文字列の終わりまで対応する `)` がない。そこまでの url は同じく成立しない。
+                        finders.failedUrlStart = urlStart
                         var e = urlStart + scheme
                         var sawClose = false
                         while (e < text.length && !text[e].isWhitespace()) { if (text[e] == ')') sawClose = true; e++ }

@@ -177,4 +177,14 @@ class ComposerFormattingTest {
         assertEquals("<i><b>abc</b></i>", edit.text)
         assertEquals("abc", edit.selected())
     }
+
+    @Test fun boldKeepsMultiplicationAsterisksThatAreNotItalic() {
+        val edit = run("2*3*4", 2, 3, ComposerFormat.Bold)
+        assertEquals("2*<b>3</b>*4", edit.text)
+    }
+
+    @Test fun aSingleBlockWhoseBodyHasALanguageLineComesOffAgain() {
+        val text = "```\n```kotlin\nval x = 1\n```"
+        assertEquals("```kotlin\nval x = 1", run(text, 0, text.length, ComposerFormat.CodeBlock).text)
+    }
 }

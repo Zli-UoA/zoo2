@@ -65,7 +65,8 @@ private fun wrapComposerText(text: String, start: Int, end: Int, format: Compose
     val selected = text.substring(start, end)
     // 隣のアスタリスク（`*abc*` の斜体など）と並ぶと `***` になり、MFM では別の効果になるので、太字は `<b>` で囲む。
     if (format == ComposerFormat.Bold && start > 0 && end < text.length && text[start - 1] == '*' && text[end] == '*' &&
-        text.getOrNull(start - 2) != '*' && text.getOrNull(end + 1) != '*' && selected.isNotEmpty() && selected.none { it == '*' || it == '\n' }
+        text.getOrNull(start - 2) != '*' && text.getOrNull(end + 1) != '*' && text.getOrNull(start - 2)?.isLetterOrDigit() != true &&
+        selected.isNotEmpty() && selected.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == ' ' }
     ) {
         // `*abc*` の斜体は `<i>` に直して、太字の `<b>` と両方が入力欄にも投稿にも効くようにする。
         val wrapped = "<i><b>$selected</b></i>"
@@ -130,7 +131,8 @@ private const val FenceClose = "\n```"
 /** フェンスは単独の行に置く必要があるので、選択行の全体を囲む。改行を足さないので、同じ操作で元に戻る。 */
 private fun codeBlockComposerText(text: String, start: Int, end: Int): ComposerEdit {
     val selected = text.substring(start, end)
-    fun hasFence(value: String) = value.split("\n").any { it.startsWith("```") }
+    // 外側のブロックを実際に閉じる行（末尾の空白を除いて ``` だけの行）があるか。```kotlin のような行は本文。
+    fun hasFence(value: String) = value.split("\n").any { it.trimEnd() == "```" }
     if (selected.length >= FenceOpen.length + FenceClose.length && selected.startsWith(FenceOpen) && selected.endsWith(FenceClose)) {
         val inner = selected.substring(FenceOpen.length, selected.length - FenceClose.length)
         // 複数のブロックを含む選択は、両端のフェンスを外すと内側のフェンスが残って壊れるので、触らない。
