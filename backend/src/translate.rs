@@ -95,46 +95,70 @@ pub fn validate_target(lang: &str) -> Result<(), AppError> {
 
 /// 訳させない部分を `[[n]]` に置き換える。戻り値は置き換えた本文と、元の文字列の一覧。
 ///
-/// URL とメンションの範囲は、表示（`client-types/src/mfm.rs` の `leading_url` と `mention`）と同じ規則で
-/// 決める。URL に続く日本語は訳し、括弧を含む URL や `.`・`-` を含むユーザー名は途中で切らない。
+/// URL とメンションの範囲は、表示（`client-types/src/mfm.rs` の `leading_url`・`link`・`mention`）と
+/// 同じ規則で決める。URL に続く日本語は訳し、括弧を含む URL や `.`・`-` を含むユーザー名は途中で
+/// 切らない。ラベル付きリンク `[label](url)` はラベルを訳し、宛先 `(url)` は日本語のパスも含めて残す。
 pub fn protect(text: &str) -> (String, Vec<String>) {
     let mut kept = Vec::new();
     let mut out = String::with_capacity(text.len());
-    let mut previous: Option<char> = None;
     let mut at = 0;
     while at < text.len() {
+        let before = &text[..at];
         let rest = &text[at..];
         let len = PROTECTED_HEAD
             .find(rest)
             .map(|m| m.end())
-            .or_else(|| leading_url(rest).map(str::len))
             .or_else(|| {
-                previous
-                    .is_none_or(is_boundary)
-                    .then(|| mention_len(rest))
+                before
+                    .ends_with(']')
+                    .then(|| link_destination_len(rest))
                     .flatten()
-            });
-        let taken = match len {
+            })
+            .or_else(|| leading_url(rest).map(str::len))
+            .or_else(|| mention_start(before).then(|| mention_len(rest)).flatten());
+        let len = match len {
             Some(len) => {
                 kept.push(rest[..len].to_string());
                 out.push_str(&format!("[[{}]]", kept.len() - 1));
-                &rest[..len]
+                len
             }
             None => {
                 let ch = rest.chars().next().expect("non-empty rest");
                 out.push(ch);
-                &rest[..ch.len_utf8()]
+                ch.len_utf8()
             }
         };
-        previous = taken.chars().last();
-        at += taken.len();
+        at += len;
     }
     (out, kept)
 }
 
-/// メンションの直前に来てよい文字（`client-types/src/mfm.rs` の `is_boundary` と同じ）。
-fn is_boundary(ch: char) -> bool {
-    ch.is_whitespace() || "([{<（「『\"'。、".contains(ch)
+/// ラベル付きリンクの宛先 `(https://…)` の長さ（括弧を含む）。`rest` は `]` の直後。表示
+/// （`client-types/src/mfm.rs` の `destination_end`）と同じく、同じ行の最初の `)` までを宛先とする。
+/// 宛先の途中に空白があるもの、次のリンクの `](` を含むものはリンクではない。
+fn link_destination_len(rest: &str) -> Option<usize> {
+    let inner = rest.strip_prefix('(')?;
+    if !(inner.starts_with("https://") || inner.starts_with("http://")) {
+        return None;
+    }
+    let line = &inner[..inner.find('\n').unwrap_or(inner.len())];
+    let close = line.find(')')?;
+    let destination = &line[..close];
+    if destination.contains("](") || destination.trim_end().contains(char::is_whitespace) {
+        return None;
+    }
+    Some(close + 2)
+}
+
+/// `@` の直前の本文 `before` が、メンションを始めてよい位置か。表示（`client-types/src/mfm.rs` の
+/// `is_boundary`）と同じ文字のほか、太字などの装飾（`WRAPPERS`）の中身の先頭も含める。
+fn mention_start(before: &str) -> bool {
+    const OPENERS: &[&str] = &["**", "~~", "<b>", "<i>", "<s>", "<small>", "<center>"];
+    before
+        .chars()
+        .next_back()
+        .is_none_or(|ch| ch.is_whitespace() || "([{<（「『\"'。、".contains(ch))
+        || OPENERS.iter().any(|open| before.ends_with(open))
 }
 
 /// `rest` の先頭の `@user` または `@user@host` の長さ。末尾の `.` と `@` は文の句読点として除く
@@ -302,11 +326,9 @@ pub async fn translate(
     let raw = choice["text"]
         .as_str()
         .ok_or_else(|| AppError::BadGateway("Translation failed".into()))?;
-    // `length` は `max_tokens` で打ち切られた訳。llama.cpp は終わりまで訳すと `stop` を返す。
-    if choice["finish_reason"]
-        .as_str()
-        .is_some_and(|reason| reason != "stop")
-    {
+    // llama.cpp は終わりまで訳すと `stop` を返す。`length`（`max_tokens` で打ち切り）のほか、
+    // 終了理由が無い・`null` の応答も、最後まで訳したと確かめられないので成功にしない。
+    if choice["finish_reason"].as_str() != Some("stop") {
         tracing::warn!(finish_reason = %choice["finish_reason"], "translation was cut off");
         return Err(incomplete());
     }
@@ -389,6 +411,23 @@ mod tests {
         let (protected, kept) = protect("@john.doe と @bob-smith@remote.test. a@b.test");
         assert_eq!(protected, "[[0]] と [[1]]. a@b.test");
         assert_eq!(kept, ["@john.doe", "@bob-smith@remote.test"]);
+    }
+
+    #[test]
+    fn keeps_link_destinations_and_mentions_inside_decorations() {
+        // ラベルは訳し、宛先は日本語のパスも含めて 1 つの目印にする。
+        let (protected, kept) = protect(
+            "[東京の記事](https://ja.wikipedia.org/wiki/東京) と ?[隠す](https://x.test/a b)",
+        );
+        assert_eq!(protected, "[東京の記事][[0]] と ?[隠す]([[1]] b)");
+        assert_eq!(
+            kept,
+            ["(https://ja.wikipedia.org/wiki/東京)", "https://x.test/a"]
+        );
+        // 太字などの装飾の中身の先頭にあるメンション。
+        let (protected, kept) = protect("**@alice** さん、<b>@bob</b>、x@carol");
+        assert_eq!(protected, "**[[0]]** さん、<b>[[1]]</b>、x@carol");
+        assert_eq!(kept, ["@alice", "@bob"]);
     }
 
     #[test]

@@ -210,6 +210,16 @@ async fn incomplete_translations_are_errors_and_not_cached() {
         .expect(2)
         .mount(&server)
         .await;
+    // 終了理由の無い応答は、最後まで訳したと確かめられない。
+    Mock::given(method("POST"))
+        .and(body_string_contains("No reason."))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"choices": [{"text": "理由", "finish_reason": null}]})),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
     // URL の目印が落ちた訳。
     Mock::given(method("POST"))
         .and(body_string_contains("See [[0]]"))
@@ -221,10 +231,11 @@ async fn incomplete_translations_are_errors_and_not_cached() {
     let alice = env.user().await;
     let channel = env.channel(&alice, false).await;
     let message = env.message(&alice, &channel, "Long.").await;
+    let no_reason = env.message(&alice, &channel, "No reason.").await;
 
-    for _ in 0..2 {
+    for id in [&message, &message, &no_reason, &no_reason] {
         let (status, body) = env
-            .call(&alice, json!({"message_id": message, "target_lang": "ja"}))
+            .call(&alice, json!({"message_id": id, "target_lang": "ja"}))
             .await;
         assert_eq!(status, StatusCode::BAD_GATEWAY);
         assert_eq!(code(&body), "TRANSLATION_INCOMPLETE");

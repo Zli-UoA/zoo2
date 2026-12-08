@@ -63,8 +63,8 @@ PLaMo 3 Translate には広東語と、朝鮮語の文化語のコードがな�
 
 - **プロンプト**: モデルの README が本番で勧める PFML3 形式で組み、llama.cpp の Completions API（`/v1/completions`）に `temperature: 0` で渡す。
 - **訳させない部分**: 次の部分は `[[n]]` に置き換えてから訳し、訳文で元に戻す。手元の検証では、2B でも目印がそのまま残った。
-  - URL とメンションの範囲は、表示（`client-types/src/mfm.rs` の `leading_url`・`mention`）と同じ規則で決める。URL に続く日本語は訳し、括弧の対応がとれた URL や、`.`・`-` を含むユーザー名は途中で切らない。
-  - 訳文で目印が欠けたり、重なったり、知らない番号が出たりしたら、`TRANSLATION_INCOMPLETE` にする。生成が上限で打ち切られた（`finish_reason` が `length`）ときも同じ。どちらもキャッシュしない。
+  - URL とメンションの範囲は、表示（`client-types/src/mfm.rs` の `leading_url`・`mention`）と同じ規則で決める。URL に続く日本語は訳し、括弧の対応がとれた URL や、`.`・`-` を含むユーザー名は途中で切らない。ラベル付きリンク `[label](url)` はラベルを訳し、宛先は日本語のパスも含めて残す。太字などの装飾の中身の先頭にあるメンションも残す。
+  - 訳文で目印が欠けたり、重なったり、知らない番号が出たりしたら、`TRANSLATION_INCOMPLETE` にする。`finish_reason` が `stop` でない（上限で打ち切られた `length`、終了理由が無い・`null`）ときも同じ。どちらもキャッシュしない。
   - コードブロック
   - インラインコード
   - URL
