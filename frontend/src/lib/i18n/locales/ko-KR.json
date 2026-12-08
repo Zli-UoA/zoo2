@@ -2538,6 +2538,7 @@
     "translating": "번역 중…",
     "showOriginal": "원문 보기",
     "showTranslation": "번역 보기",
+    "suggest": "번역하기",
     "attribution": "PLaMo 3 Translate로 번역함",
     "translateDraft": "초안 번역",
     "translateDraftTo": "번역할 언어",

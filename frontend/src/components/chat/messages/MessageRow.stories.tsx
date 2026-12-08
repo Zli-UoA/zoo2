@@ -1127,6 +1127,60 @@ export const TranslateMenu: Story = {
   }),
 };
 
+const foreignItem: MessageItem = {
+  ...item,
+  message: {
+    ...item.message,
+    content: "Hi all! **Today's release** is at 18:00. See https://example.com/docs for details.",
+  },
+};
+const suggestedHandlers = [
+  translateHandler(
+    () =>
+      "皆さん、こんにちは。**今日のリリース**は 18:00 です。詳細は https://example.com/docs を参照してください。",
+  ),
+];
+
+/**
+ * 本文の文字の種類が表示言語と違う系統なら、本文の下に「翻訳する」を出す。表示しただけでは訳さず、
+ * 押したときにメニューの「翻訳」と同じく訳文を出す。
+ */
+export const TranslationSuggested: Story = {
+  parameters: { a11y: { test: "error" }, msw: { handlers: suggestedHandlers } },
+  beforeEach: enableTranslationLab,
+  args: { item: foreignItem, canReact: false },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByRole("button", { name: "翻訳する" })).toBeVisible();
+    await expect(canvas.queryByText("PLaMo 3 Translate による翻訳")).not.toBeInTheDocument();
+  }),
+};
+
+/** 「翻訳する」を押すと、メニューの「翻訳」と同じく訳文を出し、「翻訳する」は消す。 */
+export const TranslationSuggestedOpened: Story = {
+  ...TranslationSuggested,
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.click(await canvas.findByRole("button", { name: "翻訳する" }));
+    await expect(await canvas.findByText("PLaMo 3 Translate による翻訳")).toBeVisible();
+    await expect(canvas.getByText("今日のリリース").tagName).toBe("STRONG");
+    await expect(canvas.queryByRole("button", { name: "翻訳する" })).not.toBeInTheDocument();
+  }),
+};
+
+/** タッチ端末の幅でも、本文の下に「翻訳する」を出す。 */
+export const TranslationSuggestedMobile: Story = {
+  globals: { viewport: { value: "mobile" } },
+  parameters: { a11y: { test: "error" }, msw: { handlers: suggestedHandlers } },
+  beforeEach: enableTranslationLab,
+  args: { item: foreignItem, canReact: false },
+  play: playForImplementation(async ({ canvasElement }) => {
+    await expect(
+      await within(canvasElement).findByRole("button", { name: "翻訳する" }),
+    ).toBeVisible();
+  }),
+};
+
 /** 訳文は本文の下に MFM で出し、出典と「原文を表示」を付ける。原文はそのまま残す。 */
 export const Translated: Story = {
   parameters: { a11y: { test: "error" }, msw: { handlers: translationHandlers } },
