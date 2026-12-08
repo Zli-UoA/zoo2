@@ -1441,6 +1441,30 @@ async fn test_call_invite_cancelled_when_room_empties() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// 退出せずに落ちて presence の期限が切れたときは、定期処理（チャンネルを指定しない取り消し）が招待を取り消す。
+#[tokio::test]
+async fn test_sweep_cancels_invites_of_room_whose_presence_expired() -> anyhow::Result<()> {
+    let mut w = invite_world().await?;
+    let (alice, bob) = (w.alice.clone(), w.bob.clone());
+    put_presence(&mut w.db, &w.public_ch.clone(), &alice).await?;
+    let (_, body) = invite(&w, &alice, &w.public_ch.clone(), &[&bob]).await?;
+    let id = body["invites"][0]["id"].as_str().unwrap().to_string();
+
+    // 部屋に人がいるあいだは取り消さない
+    backend::call_invites::sweep(&mut w.db).await?;
+    assert_eq!(invite_status(&mut w.db, &id).await?, "pending");
+
+    toasty::sql::statement(
+        "UPDATE call_presence SET expires_at = statement_timestamp() - interval '1 second' WHERE channel_id = $1",
+    )
+    .bind(w.public_ch.as_str())
+    .exec(&mut w.db)
+    .await?;
+    backend::call_invites::sweep(&mut w.db).await?;
+    assert_eq!(invite_status(&mut w.db, &id).await?, "cancelled");
+    Ok(())
+}
+
 #[tokio::test]
 async fn test_dm_call_rings_the_other_member_and_join_accepts() -> anyhow::Result<()> {
     let mut w = invite_world().await?;

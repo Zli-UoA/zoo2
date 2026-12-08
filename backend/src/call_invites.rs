@@ -242,7 +242,8 @@ async fn cancel_orphaned_in(db: &mut toasty::Db, channel_id: Option<&str>) {
              WHERE p.channel_id = c.channel_id AND p.expires_at > statement_timestamp())
          {RETURNING_INVITE}"
     ))
-    .bind(channel_id.map(ToString::to_string))
+    // `None` は型を推測できず、bind が実行前に失敗する（定期処理の側が毎回失敗していた）。
+    .bind_typed(channel_id, toasty::schema::db::Type::Text)
     .exec(db)
     .await;
     match result {
