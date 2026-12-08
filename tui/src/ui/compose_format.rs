@@ -157,7 +157,7 @@ fn unwrap(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Option<Fo
 }
 
 /// 複数行にまたがる選択は、空でない行ごとに囲む。TUI は MFM を 1 行ずつ解析するので、全体を 1 組で
-/// 囲むと記号が本文に露出する。すべての行が囲まれていれば外す。
+/// 囲むと記号が本文に露出する。すべての行が囲まれていれば（行ごとに別の組でもよい）外す。
 fn wrap_each_line(
     value: &[char],
     start: usize,
@@ -165,39 +165,48 @@ fn wrap_each_line(
     apply: Pair,
     pairs: &[Pair],
 ) -> FormatResult {
+    // 選択が記号の途中から始まる・記号の手前で終わるときは、その記号まで広げて行を完結させる。
+    let (mut start, mut end) = (start, end);
+    if let Some((open, _)) = pairs
+        .iter()
+        .find(|(open, _)| start >= len(open) && value[start - len(open)..start] == chars(open)[..])
+    {
+        start -= len(open);
+    }
+    if let Some((_, close)) = pairs.iter().find(|(_, close)| {
+        value.len() >= end + len(close) && value[end..end + len(close)] == chars(close)[..]
+    }) {
+        end += len(close);
+    }
     let selected = text(&value[start..end]);
     let lines: Vec<&str> = selected.split('\n').collect();
-    let unwrapped = pairs.iter().find(|(open, close)| {
-        lines.iter().filter(|line| !line.is_empty()).all(|line| {
+    // 行を囲んでいる組（行ごとに別でもよい）。
+    let enclosing = |line: &str| -> Option<Pair> {
+        pairs.iter().copied().find(|(open, close)| {
             len(line) >= len(open) + len(close) && line.starts_with(open) && line.ends_with(close)
         })
-    });
+    };
+    let all_wrapped = lines
+        .iter()
+        .filter(|line| !line.is_empty())
+        .all(|line| enclosing(line).is_some());
     // どの行も囲まれていなければ、選択全体の中か外にある 1 組（Web 版の `<s>…</s>` など）を外す。
-    // ただし、行ごとに完結した記号が混ざっている選択（`**A**` と `B` など）では、別の行の記号と
-    // 組み合わせて外さない。
-    let any_line_wrapped = lines.iter().filter(|line| !line.is_empty()).any(|line| {
-        pairs.iter().any(|(open, close)| {
-            len(line) >= len(open) + len(close) && line.starts_with(open) && line.ends_with(close)
-        })
-    });
-    if unwrapped.is_none()
-        && !any_line_wrapped
-        && let Some(removed) = unwrap(value, start, end, pairs)
-    {
+    let none_wrapped = !lines
+        .iter()
+        .filter(|line| !line.is_empty())
+        .any(|line| enclosing(line).is_some());
+    if none_wrapped && let Some(removed) = unwrap(value, start, end, pairs) {
         return removed;
     }
     let next = lines
         .iter()
-        .map(|line| match unwrapped {
+        .map(|line| match enclosing(line) {
             _ if line.is_empty() => String::new(),
-            Some((open, close)) => line[open.len()..line.len() - close.len()].to_string(),
-            // すでに囲まれている行は、そのまま残す（二重に付けない）。
-            None if len(line) >= len(apply.0) + len(apply.1)
-                && line.starts_with(apply.0)
-                && line.ends_with(apply.1) =>
-            {
-                line.to_string()
+            Some((open, close)) if all_wrapped => {
+                line[open.len()..line.len() - close.len()].to_string()
             }
+            // すでに囲まれている行は、そのまま残す（二重に付けない）。
+            Some(_) => line.to_string(),
             None => format!("{}{line}{}", apply.0, apply.1),
         })
         .collect::<Vec<_>>()
@@ -533,6 +542,15 @@ mod tests {
             Format::CodeBlock,
         );
         assert_eq!(back, result("abc".into(), 3, 3));
+    }
+
+    #[test]
+    fn selections_that_cut_through_the_markers_keep_each_line_whole() {
+        // `**A**` の `**` の内側から、`**C**` の `**` の手前までを選ぶ。
+        let v = "**A**\nB\n**C**";
+        assert_eq!(value(v, 2, 11, Format::Bold), "**A**\n**B**\n**C**");
+        // 2 種類の取り消し線が混在していても、全行にあれば外す。
+        assert_eq!(value("~~A~~\n<s>B</s>", 0, 14, Format::Strike), "A\nB");
     }
 
     #[test]
