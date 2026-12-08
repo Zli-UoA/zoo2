@@ -34,6 +34,7 @@ import type {
 import {
   useActiveChannels,
   useChannelMembers,
+  useFeedCacheCiphertextCheck,
   useUsers,
   useMessageFeed,
   useMyChannelMemberships,
@@ -122,6 +123,7 @@ function JoinToPostPrompt({
 export type PaneCiphertextState = {
   hasCiphertext: boolean;
   checking: boolean;
+  failed: boolean;
 };
 
 export function MessagePane({
@@ -135,6 +137,7 @@ export function MessagePane({
   channelName,
   targetMessageId,
   isActive = true,
+  ciphertextCheckNonce = 0,
   onCiphertextStateChange,
 }: {
   channelId: string;
@@ -152,7 +155,9 @@ export function MessagePane({
   targetMessageId?: string;
   /** チャットが表示されているか。ノートのタブを見ている間は既読位置を進めない。 */
   isActive?: boolean;
-  /** フィード（IndexedDB キャッシュ含む）の暗号文有無と確認中状態を親へ通知する。 */
+  /** 保存済みページ（IndexedDB）の暗号文確認を再試行するための世代番号。 */
+  ciphertextCheckNonce?: number;
+  /** フィードと保存済みページ（IndexedDB）の暗号文有無・確認中・失敗状態を親へ通知する。 */
   onCiphertextStateChange?: (state: PaneCiphertextState) => void;
 }) {
   const { t } = useTranslation();
@@ -176,11 +181,20 @@ export function MessagePane({
   // 新しい方から `MESSAGE_PAGE_SIZE` 件だけを同期し、上端付近で `loadOlder()` が古い方へ 1 ページずつ広げる。
   const messagesQuery = useMessageFeed(channelId);
   const feed = messagesQuery.data ?? [];
-  const hasCiphertext = feed.some((row) => row.ciphertext != null);
-  const isCiphertextChecking = !hasCiphertext && Boolean(messagesQuery.isFeedCachePending);
+  const feedCacheCheck = useFeedCacheCiphertextCheck(channelId, {
+    enabled: Boolean(onCiphertextStateChange) && !encrypted,
+    retryNonce: ciphertextCheckNonce,
+  });
+  const hasCiphertext = feed.some((row) => row.ciphertext != null) || feedCacheCheck.hasCiphertext;
+  const isCiphertextChecking = !hasCiphertext && feedCacheCheck.checking;
+  const isCiphertextCheckFailed = !hasCiphertext && feedCacheCheck.failed;
   useEffect(() => {
-    onCiphertextStateChange?.({ hasCiphertext, checking: isCiphertextChecking });
-  }, [hasCiphertext, isCiphertextChecking, onCiphertextStateChange]);
+    onCiphertextStateChange?.({
+      hasCiphertext,
+      checking: isCiphertextChecking,
+      failed: isCiphertextCheckFailed,
+    });
+  }, [hasCiphertext, isCiphertextChecking, isCiphertextCheckFailed, onCiphertextStateChange]);
   const channelUpload = useAttachmentUpload(channelId);
   const e2ee = useE2ee();
   const { downgraded, checkingEncryption, treatAsEncrypted } = useEncryptedDisplay({

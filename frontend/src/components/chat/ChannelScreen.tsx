@@ -125,15 +125,23 @@ export function ChannelScreen({
     channelId: string;
     hasCiphertext: boolean;
     checking: boolean;
+    failed: boolean;
   } | null>(null);
+  const [paneCiphertextRetryNonce, setPaneCiphertextRetryNonce] = useState(0);
   const handlePaneCiphertextChange = useCallback(
     (next: PaneCiphertextState) => {
       setPaneCiphertext((prev) =>
         prev?.channelId === channelId &&
         prev.hasCiphertext === next.hasCiphertext &&
-        prev.checking === next.checking
+        prev.checking === next.checking &&
+        prev.failed === next.failed
           ? prev
-          : { channelId, hasCiphertext: next.hasCiphertext, checking: next.checking },
+          : {
+              channelId,
+              hasCiphertext: next.hasCiphertext,
+              checking: next.checking,
+              failed: next.failed,
+            },
       );
     },
     [channelId],
@@ -151,6 +159,11 @@ export function ChannelScreen({
     !channelHasCiphertext &&
     !paneHasCiphertext &&
     (paneStateForChannel === null || paneStateForChannel.checking);
+  const paneCiphertextFailed =
+    shouldInspectPaneCiphertext &&
+    !channelHasCiphertext &&
+    !paneHasCiphertext &&
+    paneStateForChannel?.failed === true;
   // 暗号化済み・格下げ検知・確認中のチャンネルには平文ノートを送信させない。
   const { treatAsEncrypted, checkingEncryption, encryptionCheckFailed, retryEncryptionCheck } =
     useEncryptedDisplay({
@@ -162,6 +175,20 @@ export function ChannelScreen({
     });
   const notesEncryptionChecking =
     !treatAsEncrypted && (checkingEncryption || paneCiphertextChecking);
+  const notesEncryptionCheckFailed =
+    !treatAsEncrypted && (encryptionCheckFailed || paneCiphertextFailed);
+  const handleRetryNotesEncryptionCheck = useCallback(() => {
+    if (encryptionCheckFailed) retryEncryptionCheck();
+    if (paneCiphertextFailed) {
+      setPaneCiphertext({
+        channelId,
+        hasCiphertext: false,
+        checking: true,
+        failed: false,
+      });
+      setPaneCiphertextRetryNonce((nonce) => nonce + 1);
+    }
+  }, [channelId, encryptionCheckFailed, paneCiphertextFailed, retryEncryptionCheck]);
   const isChannelEligibleIgnoringCheck = isNotesSupportedChannel(channel, {
     treatAsEncrypted,
     checkingEncryption: false,
@@ -477,7 +504,8 @@ export function ChannelScreen({
                 membershipEpoch={channel.membership_epoch ?? null}
                 channelName={channel.channel_name}
                 isActive={!isChatHidden}
-                onCiphertextStateChange={handlePaneCiphertextChange}
+                ciphertextCheckNonce={paneCiphertextRetryNonce}
+                onCiphertextStateChange={channel.is_dm ? undefined : handlePaneCiphertextChange}
               />
             </div>
           ) : (
@@ -489,7 +517,7 @@ export function ChannelScreen({
           )}
         </div>
         {isWaitingNotesEncryptionCheck ? (
-          encryptionCheckFailed ? (
+          notesEncryptionCheckFailed ? (
             <div
               role="alert"
               className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
@@ -498,7 +526,12 @@ export function ChannelScreen({
                 {t("e2ee.errors.loadFailed")}
               </p>
               <div className="flex items-center gap-2">
-                <Button type="button" variant="secondary" size="sm" onClick={retryEncryptionCheck}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleRetryNotesEncryptionCheck}
+                >
                   {t("notes.retry")}
                 </Button>
                 <Button type="button" variant="ghost" size="sm" onClick={navigateToChat}>
@@ -521,13 +554,18 @@ export function ChannelScreen({
             className={isNotesActive ? "flex min-h-0 flex-1 flex-col" : "hidden"}
             aria-hidden={!isNotesActive || undefined}
           >
-            {isNotesActive && encryptionCheckFailed ? (
+            {isNotesActive && notesEncryptionCheckFailed ? (
               <div
                 role="alert"
                 className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-2 text-xs text-muted-foreground"
               >
                 <span>{t("e2ee.errors.loadFailed")}</span>
-                <Button type="button" variant="secondary" size="sm" onClick={retryEncryptionCheck}>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleRetryNotesEncryptionCheck}
+                >
                   {t("notes.retry")}
                 </Button>
               </div>

@@ -1,3 +1,4 @@
+import { noteEncryptedChannel } from "../e2ee/encryptionGuard";
 import { offlineDatabaseName } from "./identity";
 
 /**
@@ -34,14 +35,44 @@ export interface FeedCacheEntry<Row> {
   rows: Row[];
 }
 
+export type FeedCacheCiphertextCheckResult =
+  | { status: "ok"; hasCiphertext: boolean }
+  | { status: "unavailable" }
+  | { status: "error" };
+
 export function feedCacheDatabaseName(namespace: string): string {
   return `${offlineDatabaseName(namespace)}.feed`;
+}
+
+function entryHasCiphertext(entry: unknown): boolean {
+  const rows = (entry as FeedCacheEntry<{ ciphertext?: unknown }> | undefined)?.rows;
+  return Array.isArray(rows) && rows.some((row) => row?.ciphertext != null);
 }
 
 function request<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
+  });
+}
+
+function preserveCiphertextAndMutate(
+  db: IDBDatabase,
+  channelId: string,
+  mutate: (store: IDBObjectStore) => IDBRequest,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, "readwrite");
+    const store = tx.objectStore(STORE);
+    tx.onabort = () => reject(tx.error ?? new Error("feed cache transaction aborted"));
+    const getReq = store.get(channelId);
+    getReq.onerror = () => reject(getReq.error);
+    getReq.onsuccess = () => {
+      if (entryHasCiphertext(getReq.result)) noteEncryptedChannel(channelId);
+      const mutReq = mutate(store);
+      mutReq.onerror = () => reject(mutReq.error);
+      mutReq.onsuccess = () => resolve();
+    };
   });
 }
 
@@ -76,7 +107,8 @@ export async function saveFeedCache<Row>(
         savedAt: Date.now(),
         rows: JSON.parse(JSON.stringify(rows.slice(-limit))) as Row[],
       };
-      await request(db.transaction(STORE, "readwrite").objectStore(STORE).put(entry));
+      // 上書き前に暗号文の控えがあった場合は、同じトランザクション内で格下げ検知の記録を引き継ぐ。
+      await preserveCiphertextAndMutate(db, channelId, (store) => store.put(entry));
     } finally {
       db.close();
     }
@@ -105,6 +137,34 @@ export async function loadFeedCache<Row>(
   }
 }
 
+/**
+ * 保存済みページ（IndexedDB）に暗号文の行が残っているかを調べる。
+ * 暗号化格下げの検知用。表示用フォールバック（`loadFeedCache`）と異なり、
+ * 読み取り失敗を「該当ページなし」として握りつぶさず `{ status: "error" }` を返す。
+ */
+export async function checkFeedCacheHasCiphertext(
+  namespace: string,
+  channelId: string,
+): Promise<FeedCacheCiphertextCheckResult> {
+  if (typeof indexedDB === "undefined") return { status: "unavailable" };
+  if (blocked.has(namespace)) return { status: "error" };
+  try {
+    const db = await open(namespace);
+    try {
+      const entry = await request(
+        db.transaction(STORE, "readonly").objectStore(STORE).get(channelId),
+      );
+      const hasCiphertext = entryHasCiphertext(entry);
+      if (hasCiphertext) noteEncryptedChannel(channelId);
+      return { status: "ok", hasCiphertext };
+    } finally {
+      db.close();
+    }
+  } catch {
+    return { status: "error" };
+  }
+}
+
 /** ログアウト時に、そのユーザーの控えを消す。 */
 export function deleteFeedCache(namespace: string): Promise<void> {
   if (typeof indexedDB === "undefined") return Promise.resolve();
@@ -122,7 +182,8 @@ export async function clearFeedCache(namespace: string, channelId: string): Prom
   try {
     const db = await open(namespace);
     try {
-      await request(db.transaction(STORE, "readwrite").objectStore(STORE).delete(channelId));
+      // 消去前に暗号文の控えがあった場合は、同じトランザクション内で格下げ検知の記録を引き継ぐ。
+      await preserveCiphertextAndMutate(db, channelId, (store) => store.delete(channelId));
     } finally {
       db.close();
     }

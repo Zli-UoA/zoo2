@@ -2,8 +2,17 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import type { Transaction } from "@tanstack/react-db";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  ENCRYPTED_CHANNEL_STORAGE_PREFIX,
+  resetSeenEncryptedChannels,
+} from "../lib/e2ee/encryptionGuard";
 import { feedCacheDatabaseName, loadFeedCache } from "../lib/offline/feedCache";
-import { useActiveChannels, useMessageFeed, useMyChannelMemberships } from "./useRealtime";
+import {
+  useActiveChannels,
+  useFeedCacheCiphertextCheck,
+  useMessageFeed,
+  useMyChannelMemberships,
+} from "./useRealtime";
 import { useWriteRunner } from "./useWriteRunner";
 
 const state = vi.hoisted(() => ({
@@ -183,7 +192,15 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  resetSeenEncryptedChannels();
+  for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+    const key = localStorage.key(i);
+    if (key?.startsWith(ENCRYPTED_CHANNEL_STORAGE_PREFIX)) {
+      localStorage.removeItem(key);
+    }
+  }
 });
 
 describe("useMessageFeed", () => {
@@ -603,19 +620,70 @@ describe("useMessageFeed", () => {
       expect(await loadFeedCache(namespace, channel)).not.toBeNull();
     });
   });
+});
 
-  it("保存済みページの読み込み完了までは isFeedCachePending=true を返し、完了後に false に戻す", async () => {
-    const emptyHook = renderHook(() => useMessageFeed(channel));
-    expect(emptyHook.result.current.isFeedCachePending).toBe(true);
-    await waitFor(() => expect(emptyHook.result.current.isFeedCachePending).toBe(false));
-    expect(emptyHook.result.current.data).toEqual([]);
-
-    await withFeedEntry([makeRow("legacy-enc", "cached body")], async () => {
-      const cachedHook = renderHook(() => useMessageFeed(channel));
-      expect(cachedHook.result.current.isFeedCachePending).toBe(true);
-      await waitFor(() => expect(cachedHook.result.current.isFeedCachePending).toBe(false));
-      expect(cachedHook.result.current.data?.map((row) => row.id)).toEqual(["legacy-enc"]);
+describe("useFeedCacheCiphertextCheck", () => {
+  it("ライブ行が先に届いて useMessageFeed がキャッシュ表示を打ち切っても、保存済みページの暗号文を検知する", async () => {
+    await withFeedEntry([{ ...makeRow("legacy-enc", ""), ciphertext: "megolm-blob" }], async () => {
+      // ライブ行が 1 件すでに届いている（useMessageFeed の wantCache は false）。
+      state.query = {
+        ...state.query,
+        data: [makeRow("live-plain", "plaintext from downgraded server")],
+        isLoading: false,
+        isReady: true,
+      };
+      state.listSynced = true;
+      const hook = renderHook(() => ({
+        feed: useMessageFeed(channel),
+        check: useFeedCacheCiphertextCheck(channel, { enabled: true }),
+      }));
+      expect(hook.result.current.check).toEqual({
+        hasCiphertext: false,
+        checking: true,
+        failed: false,
+      });
+      await waitFor(() => expect(hook.result.current.check.checking).toBe(false));
+      // ライブ行の上書きが先に走った場合でも、暗号文の検知か encryptionGuard への引き継ぎのいずれかが必ず成立する。
+      expect(
+        hook.result.current.check.hasCiphertext ||
+          localStorage.getItem(`${ENCRYPTED_CHANNEL_STORAGE_PREFIX}${channel}`) === "1",
+      ).toBe(true);
+      expect(hook.result.current.check.failed).toBe(false);
     });
+  });
+
+  it("IndexedDB 読み取り失敗時は checking=true・failed=true で保留し、retryNonce の更新で再試行できる", async () => {
+    vi.spyOn(indexedDB, "open").mockImplementationOnce(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+
+    const hook = renderHook(
+      ({ retryNonce }: { retryNonce: number }) =>
+        useFeedCacheCiphertextCheck(channel, { enabled: true, retryNonce }),
+      { initialProps: { retryNonce: 0 } },
+    );
+
+    expect(hook.result.current).toEqual({
+      hasCiphertext: false,
+      checking: true,
+      failed: false,
+    });
+    await waitFor(() =>
+      expect(hook.result.current).toEqual({
+        hasCiphertext: false,
+        checking: true,
+        failed: true,
+      }),
+    );
+
+    hook.rerender({ retryNonce: 1 });
+    await waitFor(() =>
+      expect(hook.result.current).toEqual({
+        hasCiphertext: false,
+        checking: false,
+        failed: false,
+      }),
+    );
   });
 });
 

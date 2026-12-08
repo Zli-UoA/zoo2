@@ -70,7 +70,8 @@ const fixture = vi.hoisted(() => {
     threadHasOlder: false,
     loadOlderReplies: vi.fn(),
     useTypingCalls: vi.fn(),
-    feedCachePending: false,
+    feedCacheCheck: { hasCiphertext: false, checking: false, failed: false },
+    feedCacheCheckCalls: vi.fn(),
   };
 });
 const collection = {
@@ -140,13 +141,16 @@ vi.mock("../../../hooks/useRealtime", () => ({
     data: fixture.feed,
     isLoading: fixture.feedLoading,
     isInitialSyncLoading: false,
-    isFeedCachePending: fixture.feedCachePending,
     isLoadingError: false,
     isCrashed: false,
     hasOlder: fixture.hasOlder,
     isLoadingOlder: fixture.isLoadingOlder,
     loadOlder: fixture.loadOlder,
   }),
+  useFeedCacheCiphertextCheck: (...args: unknown[]) => {
+    fixture.feedCacheCheckCalls(...args);
+    return fixture.feedCacheCheck;
+  },
 }));
 vi.mock("../../../hooks/useAttachments", async (original) => ({
   ...(await original<typeof import("../../../hooks/useAttachments")>()),
@@ -324,7 +328,8 @@ beforeEach(() => {
   fixture.threadHasOlder = false;
   fixture.loadOlderReplies.mockClear();
   fixture.useTypingCalls.mockClear();
-  fixture.feedCachePending = false;
+  fixture.feedCacheCheck = { hasCiphertext: false, checking: false, failed: false };
+  fixture.feedCacheCheckCalls.mockClear();
   vi.mocked(toast.error).mockClear();
   vi.mocked(toast.info).mockClear();
   vi.mocked(toast.success).mockClear();
@@ -845,10 +850,10 @@ describe("background suppression while hidden (isActive=false)", () => {
     await waitFor(() => expect(fixture.closeThread).toHaveBeenCalledTimes(1));
   });
 
-  it("reports feed cache checking and ciphertext via onCiphertextStateChange even while isActive is false", async () => {
+  it("reports feed cache checking, failure, retry nonce, and ciphertext via onCiphertextStateChange even while isActive is false", async () => {
     const onCiphertextStateChange = vi.fn();
-    fixture.feed = [];
-    fixture.feedCachePending = true;
+    fixture.feed = [fixture.root];
+    fixture.feedCacheCheck = { hasCiphertext: false, checking: true, failed: false };
 
     const { rerender } = render(
       <LocaleProvider>
@@ -856,6 +861,33 @@ describe("background suppression while hidden (isActive=false)", () => {
           channelId="general"
           isMember
           isActive={false}
+          ciphertextCheckNonce={0}
+          onCiphertextStateChange={onCiphertextStateChange}
+        />
+      </LocaleProvider>,
+    );
+
+    expect(fixture.feedCacheCheckCalls).toHaveBeenLastCalledWith("general", {
+      enabled: true,
+      retryNonce: 0,
+    });
+    await waitFor(() =>
+      expect(onCiphertextStateChange).toHaveBeenLastCalledWith({
+        hasCiphertext: false,
+        checking: true,
+        failed: false,
+      }),
+    );
+
+    // IndexedDB error -> failed=true and checking=true even though live plaintext rows exist.
+    fixture.feedCacheCheck = { hasCiphertext: false, checking: true, failed: true };
+    rerender(
+      <LocaleProvider>
+        <MessagePane
+          channelId="general"
+          isMember
+          isActive={false}
+          ciphertextCheckNonce={0}
           onCiphertextStateChange={onCiphertextStateChange}
         />
       </LocaleProvider>,
@@ -865,38 +897,45 @@ describe("background suppression while hidden (isActive=false)", () => {
       expect(onCiphertextStateChange).toHaveBeenLastCalledWith({
         hasCiphertext: false,
         checking: true,
+        failed: true,
       }),
     );
 
-    fixture.feed = [fixture.root];
-    fixture.feedCachePending = false;
+    // Retry nonce advances and cache check settles clean.
+    fixture.feedCacheCheck = { hasCiphertext: false, checking: false, failed: false };
     rerender(
       <LocaleProvider>
         <MessagePane
           channelId="general"
           isMember
           isActive={false}
+          ciphertextCheckNonce={1}
           onCiphertextStateChange={onCiphertextStateChange}
         />
       </LocaleProvider>,
     );
 
+    expect(fixture.feedCacheCheckCalls).toHaveBeenLastCalledWith("general", {
+      enabled: true,
+      retryNonce: 1,
+    });
     await waitFor(() =>
       expect(onCiphertextStateChange).toHaveBeenLastCalledWith({
         hasCiphertext: false,
         checking: false,
+        failed: false,
       }),
     );
 
-    fixture.feed = [
-      { ...fixture.root, ciphertext: "opaque-megolm-ciphertext" } as typeof fixture.root,
-    ];
+    // Cached ciphertext is reported even when live feed only contains plaintext rows.
+    fixture.feedCacheCheck = { hasCiphertext: true, checking: false, failed: false };
     rerender(
       <LocaleProvider>
         <MessagePane
           channelId="general"
           isMember
           isActive={false}
+          ciphertextCheckNonce={1}
           onCiphertextStateChange={onCiphertextStateChange}
         />
       </LocaleProvider>,
@@ -906,6 +945,32 @@ describe("background suppression while hidden (isActive=false)", () => {
       expect(onCiphertextStateChange).toHaveBeenLastCalledWith({
         hasCiphertext: true,
         checking: false,
+        failed: false,
+      }),
+    );
+
+    // Live ciphertext is also reported when feedCacheCheck has no ciphertext.
+    fixture.feedCacheCheck = { hasCiphertext: false, checking: false, failed: false };
+    fixture.feed = [
+      { ...fixture.root, ciphertext: "opaque-megolm-ciphertext" } as typeof fixture.root,
+    ];
+    rerender(
+      <LocaleProvider>
+        <MessagePane
+          channelId="general"
+          isMember
+          isActive={false}
+          ciphertextCheckNonce={1}
+          onCiphertextStateChange={onCiphertextStateChange}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() =>
+      expect(onCiphertextStateChange).toHaveBeenLastCalledWith({
+        hasCiphertext: true,
+        checking: false,
+        failed: false,
       }),
     );
   });

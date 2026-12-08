@@ -39,7 +39,7 @@ const mocks = vi.hoisted(() => {
       isSyncing: false,
       isMembershipPending: false,
     },
-    paneCiphertextState: { hasCiphertext: false, checking: false },
+    paneCiphertextState: { hasCiphertext: false, checking: false, failed: false },
   };
 });
 
@@ -110,13 +110,25 @@ vi.mock("./messages/MessagePane", () => ({
   MessagePane: (props: {
     channelId: string;
     isActive?: boolean;
-    onCiphertextStateChange?: (state: { hasCiphertext: boolean; checking: boolean }) => void;
+    ciphertextCheckNonce?: number;
+    onCiphertextStateChange?: (state: {
+      hasCiphertext: boolean;
+      checking: boolean;
+      failed: boolean;
+    }) => void;
   }) => {
     mocks.messagePaneProps(props);
-    const { hasCiphertext, checking } = mocks.paneCiphertextState;
+    const { hasCiphertext, checking, failed } = mocks.paneCiphertextState;
     useEffect(() => {
-      props.onCiphertextStateChange?.({ hasCiphertext, checking });
-    }, [props.channelId, props.onCiphertextStateChange, hasCiphertext, checking]);
+      props.onCiphertextStateChange?.({ hasCiphertext, checking, failed });
+    }, [
+      props.channelId,
+      props.ciphertextCheckNonce,
+      props.onCiphertextStateChange,
+      hasCiphertext,
+      checking,
+      failed,
+    ]);
     return <p>messages:{props.channelId}</p>;
   },
 }));
@@ -157,7 +169,7 @@ beforeEach(() => {
   mocks.messagePaneProps.mockReset();
   apiClientSpy.calls.length = 0;
   apiClientSpy.telemetryEnabled = true;
-  mocks.paneCiphertextState = { hasCiphertext: false, checking: false };
+  mocks.paneCiphertextState = { hasCiphertext: false, checking: false, failed: false };
   mocks.channel = {
     id: "ch-1",
     channel_name: "general",
@@ -728,7 +740,7 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
   });
 
   it("holds ChannelNotesScreen unmounted while feed-cache ciphertext check is pending, and strips notes URL without ever mounting if ciphertext is found", async () => {
-    mocks.paneCiphertextState = { hasCiphertext: false, checking: true };
+    mocks.paneCiphertextState = { hasCiphertext: false, checking: true, failed: false };
     const view = render(<ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />);
 
     // Must NOT mount ChannelNotesScreen or strip URL while saved feed cache is still being checked.
@@ -742,7 +754,7 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
     ).toBe(false);
 
     // Feed cache settles with ciphertext -> Notes URL is stripped without ever mounting Notes.
-    mocks.paneCiphertextState = { hasCiphertext: true, checking: false };
+    mocks.paneCiphertextState = { hasCiphertext: true, checking: false, failed: false };
     view.rerender(<ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />);
 
     await waitFor(() => expect(mocks.navigate).toHaveBeenCalledTimes(1));
@@ -753,13 +765,13 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
   });
 
   it("mounts ChannelNotesScreen once feed-cache ciphertext check settles with no ciphertext", async () => {
-    mocks.paneCiphertextState = { hasCiphertext: false, checking: true };
+    mocks.paneCiphertextState = { hasCiphertext: false, checking: true, failed: false };
     const view = render(<ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />);
 
     expect(screen.queryByTestId("channel-notes-screen")).toBeNull();
     expect(mocks.notesScreenMount).not.toHaveBeenCalled();
 
-    mocks.paneCiphertextState = { hasCiphertext: false, checking: false };
+    mocks.paneCiphertextState = { hasCiphertext: false, checking: false, failed: false };
     view.rerender(<ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />);
 
     await waitFor(() => {
@@ -767,6 +779,47 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
     });
     expect(mocks.notesScreenMount).toHaveBeenCalledTimes(1);
     expect(mocks.navigate).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("holds Notes unmounted with retry and chat controls when feed-cache ciphertext check fails, and retries with a new nonce", async () => {
+    mocks.paneCiphertextState = { hasCiphertext: false, checking: true, failed: true };
+    const view = render(<ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert").textContent).toContain("e2ee.errors.loadFailed");
+    });
+    expect(screen.queryByTestId("channel-notes-screen")).toBeNull();
+    expect(mocks.notesScreenMount).not.toHaveBeenCalled();
+    expect(mocks.navigate).not.toHaveBeenCalled();
+    expect(
+      (
+        mocks.messagePaneProps.mock.calls.at(-1)?.[0] as
+          | { ciphertextCheckNonce?: number }
+          | undefined
+      )?.ciphertextCheckNonce,
+    ).toBe(0);
+
+    // Chat fallback works even while Notes tabs are hidden
+    fireEvent.click(screen.getByRole("button", { name: "notes.chatTab" }));
+    expect(mocks.navigate).toHaveBeenCalledTimes(1);
+
+    // Clicking Retry increments ciphertextCheckNonce and mounts Notes once the retry succeeds cleanly
+    mocks.paneCiphertextState = { hasCiphertext: false, checking: false, failed: false };
+    fireEvent.click(screen.getByRole("button", { name: "notes.retry" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("channel-notes-screen")).toBeTruthy();
+    });
+    expect(
+      (
+        mocks.messagePaneProps.mock.calls.at(-1)?.[0] as
+          | { ciphertextCheckNonce?: number }
+          | undefined
+      )?.ciphertextCheckNonce,
+    ).toBe(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(mocks.notesScreenMount).toHaveBeenCalledTimes(1);
     view.unmount();
   });
 

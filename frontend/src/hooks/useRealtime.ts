@@ -7,7 +7,12 @@ import { useCollections } from "../lib/electric/collections-context";
 import { messageFeedQuery } from "../lib/electric/messageFeed";
 import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
 import type { ChannelRow, ChannelUserRow } from "../lib/electric/types";
-import { clearFeedCache, loadFeedCache, saveFeedCache } from "../lib/offline/feedCache";
+import {
+  checkFeedCacheHasCiphertext,
+  clearFeedCache,
+  loadFeedCache,
+  saveFeedCache,
+} from "../lib/offline/feedCache";
 import { useOfflineStatus } from "../lib/offline/offline-context";
 import type { FeedMessage as FeedRow } from "../components/chat/messages/messageFormat";
 import { canAddChannelMember, canManageChannel } from "./channelPermissions";
@@ -174,9 +179,10 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
       cancelled = true;
     };
   }, [wantCache, namespace, channelId]);
-  const isFeedCacheSettled = cached?.namespace === namespace && cached.channelId === channelId;
-  const cachedRows = wantCache && isFeedCacheSettled ? cached.rows : null;
-  const isFeedCachePending = wantCache && !isFeedCacheSettled;
+  const cachedRows =
+    wantCache && cached?.namespace === namespace && cached.channelId === channelId
+      ? cached.rows
+      : null;
 
   // 最初の確定ページは、表示直後に会話を離れても残るようにその場で保存する。
   // 同じ表示中に続けて届く更新は、これまでどおりまとめて保存する。
@@ -224,8 +230,6 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
     // 同期が正常に完了するまで待つ（取得失敗は別途フラグで表示する）。
     // 控えを表示している間も、削除済みの行を既読境界に使わないよう確定を保留する。
     isInitialSyncLoading: query.isLoading || !demandSynced || fromCache,
-    // IndexedDB の保存済みページを確認している途中か。暗号文判定などで未確認の空配列と区別する。
-    isFeedCachePending,
     // 控えを表示している間は本文があるものとして扱う。
     isLoading: query.isLoading && !fromCache,
     loadOlder: query.fetchNextPage,
@@ -233,6 +237,70 @@ export function useMessageFeed(channelId: string, options: MessageFeedOptions = 
     hasOlder: fromCache || !isOnline ? false : query.hasNextPage,
     isLoadingOlder: query.isFetchingNextPage,
   };
+}
+
+export type FeedCacheCiphertextCheckState = {
+  hasCiphertext: boolean;
+  checking: boolean;
+  failed: boolean;
+};
+
+/**
+ * 指定チャンネルの保存済みページ（IndexedDB）に暗号文の行が残っているかを独立して確認する。
+ * `useMessageFeed` の表示用フォールバック（`wantCache`）とは切り離しているため、ライブ行が先に
+ * 届いても確認を打ち切らず、読み取り失敗時も `failed: true` として送信保留＋再試行できるようにする。
+ */
+export function useFeedCacheCiphertextCheck(
+  channelId: string,
+  { enabled, retryNonce = 0 }: { enabled: boolean; retryNonce?: number },
+): FeedCacheCiphertextCheckState {
+  const { namespace } = useCollections();
+  const active = enabled && typeof namespace === "string" && namespace.length > 0;
+  const [result, setResult] = useState<{
+    namespace: string;
+    channelId: string;
+    retryNonce: number;
+    status: "ok" | "error";
+    hasCiphertext: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!active) return;
+    let cancelled = false;
+    void checkFeedCacheHasCiphertext(namespace, channelId).then((outcome) => {
+      if (cancelled) return;
+      if (outcome.status === "error") {
+        setResult({ namespace, channelId, retryNonce, status: "error", hasCiphertext: false });
+        return;
+      }
+      setResult({
+        namespace,
+        channelId,
+        retryNonce,
+        status: "ok",
+        hasCiphertext: outcome.status === "ok" && outcome.hasCiphertext,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [active, namespace, channelId, retryNonce]);
+
+  if (!active) {
+    return { hasCiphertext: false, checking: false, failed: false };
+  }
+  const settled =
+    result !== null &&
+    result.namespace === namespace &&
+    result.channelId === channelId &&
+    result.retryNonce === retryNonce;
+  if (!settled) {
+    return { hasCiphertext: false, checking: true, failed: false };
+  }
+  if (result.status === "error") {
+    return { hasCiphertext: false, checking: true, failed: true };
+  }
+  return { hasCiphertext: result.hasCiphertext, checking: false, failed: false };
 }
 
 /** 指定チャンネルの参加メンバー（channel_user）を購読する。 */
