@@ -2499,5 +2499,46 @@
       "channelMessages": "통로 통보문",
       "reactions": "반응"
     }
+  },
+  "labs": {
+    "tab": "Labs",
+    "description": "시험중인 기능을 이 단말기와 계정에서 먼저 써볼수 있습니다. 시험중인 기능은 동작이 바뀌거나 예고없이 없어질수 있습니다.",
+    "empty": "지금 써볼수 있는 기능이 없습니다.",
+    "features": {
+      "messageTranslation": {
+        "name": "통보문 번역",
+        "description": "통보문과 보내기 전의 초안을 PLaMo 3 Translate로 번역합니다. 본문은 번역을 위해 Zoo 봉사기로 보내집니다. 암호화된 통로에서는 쓸수 없습니다."
+      }
+    }
+  },
+  "translation": {
+    "translateMessage": "번역",
+    "translating": "번역하는중…",
+    "showOriginal": "원문 보기",
+    "showTranslation": "번역문 보기",
+    "attribution": "PLaMo 3 Translate로 번역함",
+    "translateDraft": "초안 번역",
+    "translateDraftTo": "번역할 언어",
+    "targetWithForm": "{{language}}({{form}})",
+    "undo": "번역 되돌리기",
+    "targets": {
+      "ja": "일본어",
+      "en": "영어",
+      "zh-hans": "중국어(간화자)",
+      "zh-hant": "중국어(번체자)",
+      "ko": "조선어"
+    },
+    "forms": {
+      "polite": "존경체",
+      "plain": "평어체"
+    },
+    "errors": {
+      "encrypted": "암호화된 통로의 통보문은 번역할수 없습니다.",
+      "tooLong": "너무 길어서 번역할수 없습니다. 4000자 이내로 줄이십시오.",
+      "busy": "번역 요청이 많습니다. 잠시 기다렸다가 다시 시도하십시오.",
+      "unavailable": "지금은 번역을 쓸수 없습니다.",
+      "failed": "번역하지 못했습니다. 잠시 기다렸다가 다시 시도하십시오.",
+      "draftChanged": "번역하는 동안 초안이 바뀌여 바꾸지 않았습니다."
+    }
   }
 }

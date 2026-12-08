@@ -41,6 +41,7 @@ import { WorkspaceMembers } from "./WorkspaceMembers";
 import { EncryptionTab } from "../e2ee/EncryptionTab";
 import { SlackImportPanel } from "./SlackImportPanel";
 import { SlackLinkPanel } from "./SlackLinkPanel";
+import { LabsPanel } from "./LabsPanel";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { useMyChannelMemberships } from "../../hooks/useRealtime";
 import { normalizeSettingsSearch, type SettingsTab } from "./settingsSearch";
@@ -148,6 +149,9 @@ export function ZooSettings() {
                 {t("slackImport.tab")}
               </Tabs.Tab>
             ) : null}
+            <Tabs.Tab value="labs" className={panelTabClassName}>
+              {t("labs.tab")}
+            </Tabs.Tab>
           </Tabs.List>
           <Tabs.Panel value="general" keepMounted className="min-h-0 data-[hidden]:hidden">
             <h2 className="sr-only">{t("settings.general")}</h2>
@@ -269,6 +273,10 @@ export function ZooSettings() {
               <SlackImportPanel />
             </Tabs.Panel>
           ) : null}
+          <Tabs.Panel value="labs" className="min-h-0">
+            <h2 className="sr-only">{t("labs.tab")}</h2>
+            <LabsPanel />
+          </Tabs.Panel>
         </Tabs.Root>
       </div>
     </section>

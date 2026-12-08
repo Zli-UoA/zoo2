@@ -221,6 +221,9 @@ export function MessagePane({
     [appClient, e2ee, encrypted],
   );
   const sendBlocked = (encrypted && cryptoDeps === null) || downgraded || checkingEncryption;
+  // 下書きの翻訳は本文をサーバーに送るので、平文と確かめられたチャンネルでだけ出す（docs/translation.md）。
+  const translationChannelId =
+    treatAsEncrypted || downgraded || checkingEncryption ? undefined : channelId;
   // 暗号化チャンネルの添付は、暗号化して上げ、鍵などを Megolm で暗号化した本文の attachments に入れる
   // （#364。docs/e2ee.md の「暗号化した添付」）。Composer には今までどおり ID を返し、本文に入れる
   // AttachmentInfo は送信まで ID ごとに持っておく。送れないあいだ（sendBlocked。cryptoDeps がない、格下げ、確認待ち）は出さない。
@@ -1209,6 +1212,7 @@ export function MessagePane({
                   mentionUsers={mentionUsers}
                   mentionMemberIds={mentionMemberIds}
                   key={channelId}
+                  translationChannelId={translationChannelId}
                   onSend={handleSend}
                   onUploadAttachment={uploadAttachment}
                   onTyping={typing.onTyping}
@@ -1304,6 +1308,7 @@ export function MessagePane({
               onSendReply={handleSendReply}
               onOpenThread={openThread}
               onForward={!treatAsEncrypted && currentUserId ? handleOpenForward : undefined}
+              translationChannelId={translationChannelId}
               composeDisabledReason={
                 syncStatus ??
                 (postingForbidden

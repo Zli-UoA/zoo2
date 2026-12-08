@@ -2499,5 +2499,46 @@
       "channelMessages": "频道消息",
       "reactions": "表情回应"
     }
+  },
+  "labs": {
+    "tab": "Labs",
+    "description": "在此设备和账号上抢先试用实验性功能。实验性功能的行为可能会改变，也可能在不另行通知的情况下移除。",
+    "empty": "目前没有可以试用的功能。",
+    "features": {
+      "messageTranslation": {
+        "name": "消息翻译",
+        "description": "使用 PLaMo 3 Translate 翻译消息和发送前的草稿。正文会发送到 Zoo 服务器进行翻译。加密频道中不可用。"
+      }
+    }
+  },
+  "translation": {
+    "translateMessage": "翻译",
+    "translating": "正在翻译…",
+    "showOriginal": "显示原文",
+    "showTranslation": "显示译文",
+    "attribution": "由 PLaMo 3 Translate 翻译",
+    "translateDraft": "翻译草稿",
+    "translateDraftTo": "翻译为",
+    "targetWithForm": "{{language}}（{{form}}）",
+    "undo": "撤销翻译",
+    "targets": {
+      "ja": "日语",
+      "en": "英语",
+      "zh-hans": "简体中文",
+      "zh-hant": "繁体中文",
+      "ko": "韩语"
+    },
+    "forms": {
+      "polite": "敬体",
+      "plain": "简体"
+    },
+    "errors": {
+      "encrypted": "无法翻译加密频道中的消息。",
+      "tooLong": "内容过长，无法翻译。请控制在 4000 字以内。",
+      "busy": "翻译繁忙。请稍后再试。",
+      "unavailable": "翻译当前不可用。",
+      "failed": "无法翻译。请稍后再试。",
+      "draftChanged": "翻译期间草稿已更改，因此未替换。"
+    }
   }
 }

@@ -8,6 +8,10 @@ import { MfmChannelsProvider } from "./MfmChannels";
 import { storyChannels } from "../../../../.storybook/fixtures";
 import { storyCommands } from "../../../../.storybook/app-fixtures";
 import { Composer } from "./Composer";
+import {
+  enableTranslationLab,
+  translateHandler,
+} from "../../../../.storybook/translation-fixtures";
 
 const mentionUsers: UserRow[] = [
   {
@@ -302,4 +306,73 @@ export const KitchenBody: Story = {
     await userEvent.click(add);
     await expect(input).toHaveValue("本文 :kitchen_1f431_1f600:");
   },
+};
+
+/**
+ * 下書きの翻訳（Labs の「メッセージ翻訳」）。訳先を選ぶと下書きを置き換え、手を入れるまでは元に戻せる。
+ * 日本語は文体（です・ます／だ・である）を選べる。
+ */
+export const TranslateDraft: Story = {
+  parameters: {
+    a11y: { test: "error" },
+    msw: {
+      handlers: [
+        translateHandler((body) =>
+          body.target_lang === "en" ? "See you at the release meeting." : String(body.text),
+        ),
+      ],
+    },
+  },
+  beforeEach: enableTranslationLab,
+  args: { translationChannelId: "channel-1" },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const input = canvas.getByRole("textbox", { name: "メッセージを送信" });
+    await userEvent.type(input, "リリース会議でお会いしましょう。");
+    await userEvent.click(canvas.getByRole("button", { name: "下書きを翻訳" }));
+    await expect(
+      await screen.findByRole("menuitem", { name: "日本語（です・ます）" }),
+    ).toBeVisible();
+    await expect(screen.getByRole("menuitem", { name: "日本語（だ・である）" })).toBeVisible();
+    await userEvent.click(screen.getByRole("menuitem", { name: "英語" }));
+    await waitFor(() => expect(input).toHaveValue("See you at the release meeting."));
+    await userEvent.click(canvas.getByRole("button", { name: "翻訳を元に戻す" }));
+    await expect(input).toHaveValue("リリース会議でお会いしましょう。");
+  }),
+};
+
+/** 下書きが空の間は、翻訳のボタンを押せない。 */
+export const TranslateDraftEmpty: Story = {
+  parameters: { a11y: { test: "error" } },
+  beforeEach: enableTranslationLab,
+  args: { translationChannelId: "channel-1" },
+  play: playForImplementation(async ({ canvasElement }) => {
+    await expect(
+      within(canvasElement).getByRole("button", { name: "下書きを翻訳" }),
+    ).toBeDisabled();
+  }),
+};
+
+/** 訳先のメニュー。日本語は文体ごとに並べる。 */
+export const TranslateDraftMenu: Story = {
+  parameters: { a11y: { test: "error" } },
+  beforeEach: enableTranslationLab,
+  args: { translationChannelId: "channel-1" },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await userEvent.type(
+      canvas.getByRole("textbox", { name: "メッセージを送信" }),
+      "リリース会議でお会いしましょう。",
+    );
+    await userEvent.click(canvas.getByRole("button", { name: "下書きを翻訳" }));
+    const labels = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+    await expect(labels).toEqual([
+      "日本語（です・ます）",
+      "日本語（だ・である）",
+      "英語",
+      "簡体字中国語",
+      "繁体字中国語",
+      "韓国語",
+    ]);
+  }),
 };
