@@ -16,7 +16,7 @@ import {
   SearchIcon,
   Volume2Icon,
 } from "lucide-react";
-import { Switch } from "@base-ui/react/switch";
+import { Switch } from "../ui/switch";
 import { Tabs } from "@base-ui/react/tabs";
 import { useLiveQuery } from "@tanstack/react-db";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
@@ -164,14 +164,11 @@ export function ZooSettings() {
                   label={t("munhwaoFilter.settingLabel")}
                   description={t("munhwaoFilter.settingDescription")}
                 >
-                  <Switch.Root
+                  <Switch
                     checked={munhwaoFilterEnabled}
                     aria-label={t("munhwaoFilter.settingLabel")}
                     onCheckedChange={setMunhwaoFilterEnabled}
-                    className="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full bg-input outline-none transition-colors focus-visible:ring-3 focus-visible:ring-ring/50 data-[checked]:bg-primary"
-                  >
-                    <Switch.Thumb className="block size-5 translate-x-0.5 rounded-full bg-background shadow transition-transform data-[checked]:translate-x-[22px]" />
-                  </Switch.Root>
+                  />
                 </SettingRow>
               ) : null}
               <SettingRow icon={<SearchIcon />} label={t("search.engine")}>

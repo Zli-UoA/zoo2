@@ -324,11 +324,12 @@ export function CallBar({ channels = [] }: CallBarProps) {
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Positioner side="top" align="end" sideOffset={8} className="z-[60]">
-              <Popover.Popup className="w-[min(20rem,calc(100vw-2rem))] rounded-xl border bg-popover p-4 text-popover-foreground shadow-xl outline-none">
+              <Popover.Popup className="max-h-[70vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border bg-popover p-4 text-popover-foreground shadow-xl outline-none">
                 <Popover.Title className="mb-3 text-sm font-semibold">
                   {t("call.devicesButton")}
                 </Popover.Title>
                 <CallDeviceSelects
+                  variant="panel"
                   micId={selectedMicId}
                   speakerId={selectedSpeakerId}
                   onMicChange={(id) => void setMicrophone(id)}

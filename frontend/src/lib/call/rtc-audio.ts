@@ -1,19 +1,36 @@
 /** Shared audio-only WebRTC primitives for DM/channel and telephone calls. */
+import {
+  type CallAudioProcessing,
+  callAudioConstraints,
+  loadCallAudioProcessing,
+} from "./call-audio-processing";
+import { denoiseMicrophone, markDenoiseStatus } from "./denoise/pipeline";
+
+/**
+ * 通話のマイクを取得し、設定どおりの音声処理をかける。`processing` を省くと保存済みの設定を使う
+ * （Android の通話エンジンは WebView に保存先がないので、Kotlin から受けた設定を渡す）。
+ */
 export async function acquireCallMicrophone(
   deviceId = "",
   allowFallback = true,
+  processing: CallAudioProcessing = loadCallAudioProcessing(),
 ): Promise<{ stream: MediaStream; fellBack: boolean }> {
-  const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  const base = callAudioConstraints(processing);
+  const finish = async (stream: MediaStream, fellBack: boolean) => {
+    // 状態はストリームに記録するだけで、表示は使うと決めた側（adoptMicrophone）が切り替える
+    if (processing.denoise === "off") return { stream: markDenoiseStatus(stream, "off"), fellBack };
+    return { stream: await denoiseMicrophone(stream), fellBack };
+  };
   let fellBack = false;
   if (deviceId) {
     try {
-      return {
-        stream: await navigator.mediaDevices.getUserMedia({
+      return await finish(
+        await navigator.mediaDevices.getUserMedia({
           audio: { ...base, deviceId: { exact: deviceId } },
           video: false,
         }),
         fellBack,
-      };
+      );
     } catch (error) {
       if (
         !allowFallback ||
@@ -23,10 +40,7 @@ export async function acquireCallMicrophone(
       fellBack = true;
     }
   }
-  return {
-    stream: await navigator.mediaDevices.getUserMedia({ audio: base, video: false }),
-    fellBack,
-  };
+  return finish(await navigator.mediaDevices.getUserMedia({ audio: base, video: false }), fellBack);
 }
 export function createAudioPeer(iceServers: RTCIceServer[], relay = false) {
   return new RTCPeerConnection({

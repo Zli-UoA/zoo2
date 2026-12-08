@@ -3,6 +3,7 @@ package zoo.phone
 import androidx.compose.runtime.*
 import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.*
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeMark
@@ -64,6 +65,8 @@ class PhoneController(
     private val waiting: (Boolean) -> Unit,
     private val uuid: () -> String,
     private val heartbeatClock: TimeSource = TimeSource.Monotonic,
+    initialAudioProcessing: CallAudioProcessing = CallAudioProcessing(),
+    private val saveAudioProcessing: (CallAudioProcessing) -> Unit = {},
 ) {
     private val lifetime = SupervisorJob(parent.coroutineContext[Job])
     private val scope = CoroutineScope(parent.coroutineContext + lifetime)
@@ -98,6 +101,15 @@ class PhoneController(
     var inviteBusy by mutableStateOf(false); private set
     var inviteError by mutableStateOf(false); private set
     var roomFull by mutableStateOf(false); private set
+    /** 通話のマイクにかける音声処理。変更は保存し、通話中ならエンジンへ送って反映する。 */
+    var audioProcessing by mutableStateOf(initialAudioProcessing); private set
+    /** 直近のマイク取得で AI ノイズ除去を使えなかったか（WebView が AudioWorklet などに非対応）。 */
+    var denoiseUnavailable by mutableStateOf(false); private set
+    /** 通話中の音声処理の変更を反映できなかった（エンジンは変更前の設定のマイクで続けている）。 */
+    var audioProcessingFailed by mutableStateOf(false); private set
+    /** 反映の失敗が、待ち時間を過ぎただけで結果が分からないもの（エンジンでは後から反映できることがある）。 */
+    var audioProcessingUnconfirmed by mutableStateOf(false); private set
+    private val audioProcessingLock = Mutex()
     private var roomCapacity = 0
     private val outgoingDeadlines = mutableMapOf<String, TimeMark>()
     private var outgoingExpiry: Job? = null
@@ -176,13 +188,16 @@ class PhoneController(
                 val credentials = data(api("${path(id)}/connect", "POST"))
                 if (generation != sipEpoch) return@launch
                 val ready = CompletableDeferred<Unit>()
-                val engine = GatewayPhone(scope, request = { path, method, body -> api(path, method, body) }, stream = phoneStream, media = { events -> media("sip", events) }) { event, payload ->
+                val engine = GatewayPhone(scope, request = { path, method, body -> api(path, method, body) }, stream = phoneStream, media = { events -> media("sip", events) },
+                    audioProcessing = { audioProcessing.toRow() }) { event, payload ->
                     if (generation == sipEpoch && lifetime.isActive) when (event) {
                         "registered" -> { registration = SipRegistration(id, "ready"); ready.complete(Unit) }
                         "incoming" -> incomingSip(id)
                         "ending" -> { registration = SipRegistration(id, "connecting") }
                         "connected" -> if (call?.kind == "sip") call = call?.copy(status = "active")
                         "remote_audio_level" -> updateRemoteAudio("sip", payload)
+                        "denoise_status" -> if (call?.kind == "sip") denoiseStatus(payload)
+                        "audio_processing_failed" -> if (call?.kind == "sip") audioProcessingFailedNow()
                         "ended" -> if (call?.kind == "sip") finishCall()
                         "failed" -> sipConnectionFailed(id)
                     }
@@ -337,6 +352,9 @@ class PhoneController(
                             if (epoch == callEpoch) when (type) {
                                 "connected" -> { setupExpiry?.cancel(); call = call?.copy(status = "active") }
                                 "remote_audio_level" -> updateRemoteAudio(next.kind, payload)
+                                "denoise_status" -> denoiseStatus(payload)
+                                // 接続待ちに受けた設定を、マイクの取得後に反映できなかった（audio.processing は成功を返している）
+                                "audio_processing_failed" -> audioProcessingFailedNow()
                                 "ended" -> hangup()
                                 "failed" -> { hangup(); error = true }
                                 "peer_state" -> {
@@ -352,7 +370,8 @@ class PhoneController(
                         }
                         dm = engine
                         engine.command("rtc.start", obj("session_id" to session, "ice_servers" to (value["ice_servers"] ?: JsonArray(emptyList())),
-                            "peer_user_id" to next.peerUserId, "keep_room_open" to (next.kind == "channel")))
+                            "peer_user_id" to next.peerUserId, "keep_room_open" to (next.kind == "channel"),
+                            "audio_processing" to audioProcessing.toRow()))
                         if (epoch != callEpoch) return@stream
                         if (diagnosticsWatched) sendDiagnosticsWatch(engine, true)
                         if (next.kind == "channel") {
@@ -629,7 +648,7 @@ class PhoneController(
         peerStats = emptyMap(); micTrackState = null; iceServerKinds = emptyList(); heartbeatOkAt = null; heartbeatFailures = 0; heartbeatAgeSeconds = null
         outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
-        dm?.close(); dm = null; sessionId = null; call = null; busy = false
+        dm?.close(); dm = null; sessionId = null; call = null; busy = false; audioProcessingFailed = false; audioProcessingUnconfirmed = false
         if (previous != null) telecom.ended(previous.id)
     }
     fun mute(value: Boolean = !(call?.muted ?: false)) {
@@ -648,6 +667,55 @@ class PhoneController(
             if (current.kind != "sip" && epoch == callEpoch) api("/api/channels/${current.target.encodeURLPathPart()}/call/state", "POST", obj("session_id" to sessionId, "is_muted" to value))
         }
     }
+    /**
+     * 音声処理の設定を変える。通話中ならマイクを取り直して反映する（busy の操作とは別に、最新の設定を順に送る）。
+     * 送れなかった場合も保存した設定は残し、次の通話から使う。
+     */
+    fun updateAudioProcessing(next: CallAudioProcessing) {
+        if (next == audioProcessing || !lifetime.isActive) return
+        audioProcessing = next
+        saveAudioProcessing(next)
+        sendAudioProcessing(next)
+    }
+    /** 反映に失敗した設定を、もう一度エンジンへ送る。 */
+    fun retryAudioProcessing() {
+        if (!audioProcessingFailed || !lifetime.isActive) return
+        sendAudioProcessing(audioProcessing)
+    }
+    private fun sendAudioProcessing(next: CallAudioProcessing) {
+        // 応答前・接続待ちの変更も送る（エンジンは受けた設定を覚え、マイクの取得後に照合して取り直す）
+        val current = call ?: return
+        val epoch = callEpoch
+        scope.launch {
+            audioProcessingLock.lock()
+            try {
+                // 待っている間に新しい変更があれば、最新の設定だけを送る
+                if (epoch != callEpoch || audioProcessing != next) return@launch
+                // エンジンがまだなければ、その後の rtc.start に最新の設定が載る
+                val engine = (if (current.kind == "sip") sip else dm) ?: return@launch
+                var timedOut = false
+                val applied = try { withTimeout(15_000) { engine.command("audio.processing", next.toRow()) }; true }
+                catch (cancel: CancellationException) { if (cancel !is TimeoutCancellationException) throw cancel; timedOut = true; false }
+                catch (_: Exception) { false }
+                // 失敗しても保存した設定は残す。画面に失敗を出し、もう一度反映できるようにする。
+                // 待ち時間を過ぎただけで後から反映できたときは、エンジンの denoise_status で失敗の表示を消す
+                if (epoch == callEpoch && audioProcessing == next) {
+                    audioProcessingFailed = !applied
+                    // 待ち時間を過ぎただけなら、反映できたかは分からない（「変更前の設定で通話しています」とは言えない）
+                    audioProcessingUnconfirmed = timedOut
+                }
+            } finally { audioProcessingLock.unlock() }
+        }
+    }
+    private fun denoiseStatus(payload: Row) {
+        denoiseUnavailable = payload.text("status") == "unavailable"
+        // audio.processing が待ち時間を過ぎて失敗の扱いになっても、エンジンでは取り直しが続いていて、後から反映できることがある。
+        // 送っているマイクが今の設定で取得したものなら、失敗の表示を消す
+        val used = payload["processing"] as? JsonObject ?: return
+        if (CallAudioProcessing.parse(used) == audioProcessing) { audioProcessingFailed = false; audioProcessingUnconfirmed = false }
+    }
+    /** エンジンが反映に失敗したと知らせた（結果は分かっている）。 */
+    private fun audioProcessingFailedNow() { audioProcessingFailed = true; audioProcessingUnconfirmed = false }
     fun speaker() { val current = call ?: return; telecom.speaker(current.id, !current.speaker) }
     fun audioRoute(speaker: Boolean) { call = call?.copy(speaker = speaker) }
     fun dtmf(tone: String) { if (call?.kind != "sip" || call?.status != "active" || !Regex("[0-9*#]").matches(tone)) return; operation(callEpoch, fatal = false) { sip?.command("phone.dtmf", obj("tone" to tone)) } }

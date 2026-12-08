@@ -14,10 +14,23 @@ import io.ktor.client.HttpClient
 import io.ktor.http.encodeURLPathPart
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
+import kotlinx.serialization.json.jsonObject
 import java.util.UUID
 import zoo.*
 import zoo.android.PushBinding
 import zoo.phone.*
+
+private const val CALL_AUDIO_PROCESSING_KEY = "call-audio-processing"
+
+/** 通話の音声処理の設定。端末ごとに保存する（Web の localStorage と同じ扱い）。 */
+internal fun readCallAudioProcessing(preferences: SharedPreferences): CallAudioProcessing =
+    CallAudioProcessing.parse(runCatching {
+        preferences.getString(CALL_AUDIO_PROCESSING_KEY, null)?.let { json.parseToJsonElement(it).jsonObject }
+    }.getOrNull())
+
+internal fun saveCallAudioProcessing(preferences: SharedPreferences, value: CallAudioProcessing) {
+    preferences.edit().putString(CALL_AUDIO_PROCESSING_KEY, value.toRow().toString()).apply()
+}
 
 /** One owner per authenticated session, shared by all screens, notifications and Telecom. */
 internal class AndroidPhoneHost(
@@ -55,6 +68,7 @@ internal class AndroidPhoneHost(
     private var ringbackInviteSeen = false
     private var service: PhoneService? = null
     internal var pendingMute: Boolean? = null
+    private val preferences = context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
     val controller: PhoneController = PhoneController(
         app.scope,
         request = { path, method, body -> app.api.request(path, method, body) },
@@ -65,6 +79,8 @@ internal class AndroidPhoneHost(
         prepare = { check(available); prepare() },
         waiting = ::waiting,
         uuid = { UUID.randomUUID().toString() },
+        initialAudioProcessing = readCallAudioProcessing(preferences),
+        saveAudioProcessing = { saveCallAudioProcessing(preferences, it) },
     )
     private val sipAvailability: Job
     private val state: Job

@@ -109,6 +109,21 @@ export const Encryption: Story = {
     await expect(screen.getAllByText(/暗号化の準備をしています/)).toHaveLength(1);
   }),
 };
+/** 通話タブ。効果音、既定のマイク/スピーカー、音声処理（AI ノイズ除去と標準の 3 つ）を並べる。 */
+export const Call: Story = {
+  beforeEach: () => {
+    localStorage.setItem("zoo:onboarding:v1:user-alice", "done");
+    localStorage.removeItem("zoo-call-audio-processing");
+  },
+  play: playForImplementation(async () => {
+    await userEvent.click(await screen.findByRole("tab", { name: "通話" }));
+    await expect(await screen.findByRole("heading", { name: "音声処理" })).toBeVisible();
+    await expect(screen.getByLabelText("AI ノイズ除去")).toHaveValue("rnnoise");
+    await expect(screen.getByRole("switch", { name: "ノイズ抑制（標準）" })).not.toBeChecked();
+    await expect(screen.getByRole("switch", { name: "エコー除去" })).toBeChecked();
+    await expect(screen.getByRole("switch", { name: "自動音量調整" })).toBeChecked();
+  }),
+};
 export const EncryptionMobile: Story = {
   ...Encryption,
   globals: { viewport: { value: "mobile" } },

@@ -1,5 +1,12 @@
 import { AudioCallMedia } from "../lib/call/audio-media";
+import {
+  type CallAudioProcessing,
+  parseCallAudioProcessing,
+  sameCallAudioProcessing,
+} from "../lib/call/call-audio-processing";
 import type { PeerStatsSample } from "../lib/call/call-diagnostics";
+import { getDenoiseStatus } from "../lib/call/denoise/pipeline";
+import { acquireCallMicrophone } from "../lib/call/rtc-audio";
 import { collectPeerStats, iceServerKinds } from "./diagnostics";
 import { AndroidSfuCall } from "./sfu-call";
 
@@ -31,6 +38,68 @@ const diagPrevious = new Map<string, PeerStatsSample>();
 const DIAG_INTERVAL_MS = 2_000;
 const emit = (event: string, payload?: unknown) =>
   window.ZooNativePhone.postMessage(JSON.stringify({ token, event, payload }));
+// WebView には保存先がないので、音声処理の設定は Kotlin から rtc.start と audio.processing で受け取る。
+let audioProcessing = parseCallAudioProcessing(null);
+// 送信中のマイクを取得したときの設定。取得待ちのあいだに変わったら、取得後に取り直す。
+let usedProcessing: CallAudioProcessing | null = null;
+async function acquireWith(processing: CallAudioProcessing) {
+  return (await acquireCallMicrophone("", true, processing)).stream;
+}
+// 送るマイクが決まったら（開始・差し替えの成功）、その AI ノイズ除去の状態を Kotlin へ知らせる
+// processing は送っているマイクを取得したときの設定。audio.processing の応答が Kotlin の待ち時間を過ぎてから
+// 反映できたときも、Kotlin がこれと照らして失敗の表示を消せるようにする
+const emitDenoiseStatus = () =>
+  emit("denoise_status", { status: getDenoiseStatus(), processing: usedProcessing });
+// 通話開始時のマイク（AudioCallMedia の取得）。取得中に別の通話へ移っていたら、設定を記録しない。
+async function acquireMicrophone() {
+  const processing = audioProcessing;
+  const owner = media;
+  const stream = await acquireWith(processing);
+  if (media === owner) usedProcessing = processing;
+  return stream;
+}
+// 設定の変更は 1 件ずつ、受け取った最新の設定で取り直す。
+let microphoneQueue: Promise<void> = Promise.resolve();
+function reacquireMicrophone() {
+  const run = microphoneQueue.then(async () => {
+    const current = media;
+    // マイクの取得待ち（rtc.start の途中）なら、取得後の照合で取り直す
+    if (!current || !current.micTrack() || !usedProcessing) return;
+    if (sameCallAudioProcessing(audioProcessing, usedProcessing)) return;
+    const processing = audioProcessing;
+    const stream = await acquireWith(processing);
+    const track = stream.getAudioTracks()[0];
+    if (media !== current || !track) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    // SFU へは複製を送る（switchToSfu と同じ）。mesh の古いマイクを止める前に差し替える。
+    // 差し替えに失敗したら、新しいマイクを解放して古いマイクのまま続ける。
+    const before = current.micTrack();
+    const currentSfu = sfu;
+    if (currentSfu) {
+      try {
+        await currentSfu.replaceMicrophone(track.clone());
+      } catch (error) {
+        stream.getTracks().forEach((t) => t.stop());
+        throw error;
+      }
+    }
+    // mesh の差し替えに失敗すると新しいマイクは止まるので、SFU も古いマイクの複製に戻す
+    // 待っているあいだに SFU へ移っていれば、その SFU も新しいマイクの複製を送っているので、今の SFU を読み直す。
+    if (await current.replaceMicrophone(stream)) {
+      usedProcessing = processing;
+      emitDenoiseStatus();
+      return;
+    }
+    if (media === current && sfu && before?.readyState === "live")
+      await sfu.replaceMicrophone(before.clone()).catch(() => {});
+    // 通話が続いていれば、Kotlin が反映の失敗を表示できるよう、失敗として返す
+    if (media === current) throw new Error("microphone replacement failed");
+  });
+  microphoneQueue = run.catch(() => {});
+  return run;
+}
 function watchRemoteAudio(current: AudioCallMedia, userId?: string) {
   let previous = 0;
   async function sample() {
@@ -194,6 +263,7 @@ window.ZooPhone = {
         localSfuReady.clear();
         remoteSfuReady.clear();
         keepRoomOpen = value.keep_room_open === true;
+        audioProcessing = parseCallAudioProcessing(value.audio_processing);
         session = value.session_id as string;
         peerUserId = typeof value.peer_user_id === "string" ? value.peer_user_id : undefined;
         iceServers = Array.isArray(value.ice_servers) ? (value.ice_servers as RTCIceServer[]) : [];
@@ -207,7 +277,7 @@ window.ZooPhone = {
             else if (event === "signal")
               emit("signal", { ...(payload as Record<string, unknown>), advisory: true });
           },
-          undefined,
+          acquireMicrophone,
           value.relay === true,
           undefined,
           {
@@ -219,7 +289,15 @@ window.ZooPhone = {
           },
         );
         media = next;
+        usedProcessing = null;
         await next.start();
+        if (media === next) emitDenoiseStatus();
+        // マイクの取得待ちのあいだに届いた設定の変更を反映する。その audio.processing は取得前に成功を返して
+        // いるので、ここで失敗したら Kotlin へ知らせ、失敗の表示と「もう一度反映する」を出させる
+        if (media === next)
+          void reacquireMicrophone().catch(() => {
+            if (media === next) emit("audio_processing_failed", {});
+          });
         if (media === next && value.room_state)
           await dispatch("room_state", value.room_state as Record<string, unknown>);
       } else if (method === "rtc.event") {
@@ -229,6 +307,9 @@ window.ZooPhone = {
       } else if (method === "mute") {
         media?.mute(value.muted === true);
         sfu?.mute(value.muted === true);
+      } else if (method === "audio.processing") {
+        audioProcessing = parseCallAudioProcessing(value);
+        await reacquireMicrophone();
       } else if (method === "diag.watch") {
         watchDiagnostics(value.on === true);
       } else if (method === "close") {

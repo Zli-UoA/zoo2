@@ -5,7 +5,10 @@ import {
   answerAudioOffer,
   applyAudioAnswer,
   addAudioCandidate,
+  closePeerConnection,
+  replaceSenderTrack,
 } from "./rtc-audio";
+import { adoptMicrophone } from "./denoise/pipeline";
 const REDUCED_AUDIO_BITRATE = 2 ** 14;
 const QUALITY_SAMPLE_INTERVAL_MS = 3_000;
 
@@ -20,6 +23,9 @@ interface Peer {
 export class AudioCallMedia {
   private stream: MediaStream | null = null;
   private peers = new Map<string, Peer>();
+  private replacing: MediaStream | null = null;
+  // 差し替えの取り消し中の新しいマイク。戻し終えるまで、まだ送っている送信側があるのでミュートを反映する
+  private cancelling: MediaStream | null = null;
   private early = new Map<string, RTCIceCandidateInit[]>();
   private left = new Set<string>();
   private members = new Set<string>();
@@ -48,6 +54,7 @@ export class AudioCallMedia {
       return;
     }
     this.stream = stream;
+    adoptMicrophone(stream);
   }
   event(event: string, data: Record<string, unknown>, existingPeerId?: string) {
     this.queue = this.queue
@@ -118,7 +125,8 @@ export class AudioCallMedia {
   }
   private closePeer(peer: Peer) {
     window.clearTimeout(peer.bitrateTimer);
-    peer.pc.close();
+    // 差し替え中の replaceTrack も解放する（閉じた接続の replaceTrack は解決しないことがある）
+    closePeerConnection(peer.pc);
     peer.audio.pause();
     peer.audio.srcObject = null;
   }
@@ -298,13 +306,88 @@ export class AudioCallMedia {
   micTrack(): MediaStreamTrack | null {
     return this.stream?.getAudioTracks()[0] ?? null;
   }
+  /**
+   * 送信中のマイクを差し替える（音声処理の設定変更など）。ミュートの状態を引き継ぎ、
+   * すべてのピアの送信を新しいトラックにしてから、古いマイクを止める。
+   * どれかのピアが差し替えを拒んだら、差し替えたピアを古いトラックへ戻し、新しい方を止めて false を返す
+   * （古いマイクのまま通話を続ける）。閉じていれば新しい方を止める。
+   */
+  async replaceMicrophone(stream: MediaStream): Promise<boolean> {
+    const track = stream.getAudioTracks()[0];
+    const previous = this.stream;
+    const previousTrack = previous?.getAudioTracks()[0] ?? null;
+    if (this.closed || !track || !previous) {
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+    track.enabled = previousTrack?.enabled ?? true;
+    this.stream = stream;
+    // 差し替えのあいだに close() されたら、古いマイクも止められるよう覚えておく
+    this.replacing = previous;
+    const audioSender = (pc: RTCPeerConnection) =>
+      pc.getSenders().find((s) => s.track?.kind === "audio");
+    const results = await Promise.all(
+      [...this.peers.values()].map(async ({ pc }) => {
+        const sender = audioSender(pc);
+        // 閉じた接続は false（差し替えなし）で、失敗ではない
+        return sender
+          ? replaceSenderTrack(pc, sender, track).then(
+              () => true,
+              () => false,
+            )
+          : true;
+      }),
+    );
+    // 古いマイクは、止めるか戻すかが決まるまで this.replacing に残す（取り消し中の close() でも止められるように）
+    const settle = () => {
+      if (this.replacing === previous) this.replacing = null;
+    };
+    if (this.closed) {
+      settle();
+      previous.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+    if (results.some((ok) => !ok)) {
+      // 戻すのを待つあいだに参加したピアには古いトラックを送らせるよう、先に古いマイクへ戻す。
+      // 差し替え中のミュート操作は引き継ぎ、戻し終えるまでは新しい方にもミュートを反映する
+      if (previousTrack) previousTrack.enabled = track.enabled;
+      if (this.stream === stream) this.stream = previous;
+      this.cancelling = stream;
+      // 待っているあいだに増えたピアも含め、新しいトラックを送っている送信側をすべて古いトラックへ戻す
+      await Promise.all(
+        [...this.peers.values()].map(({ pc }) => {
+          const sender = audioSender(pc);
+          return sender?.track === track
+            ? replaceSenderTrack(pc, sender, previousTrack).catch(() => false)
+            : false;
+        }),
+      );
+      settle();
+      if (this.cancelling === stream) this.cancelling = null;
+      stream.getTracks().forEach((t) => t.stop());
+      // 取り消しを待つあいだに閉じられたら、古いマイクも止める
+      if (this.closed) previous.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+    settle();
+    previous.getTracks().forEach((t) => t.stop());
+    adoptMicrophone(stream);
+    return true;
+  }
   mute(muted: boolean) {
-    this.stream?.getAudioTracks().forEach((track) => {
-      track.enabled = !muted;
-    });
+    // 差し替え中は、まだ古いトラックを送っている送信側があるので、古いマイクにも反映する
+    for (const stream of [this.stream, this.replacing, this.cancelling]) {
+      stream?.getAudioTracks().forEach((track) => {
+        track.enabled = !muted;
+      });
+    }
   }
   close() {
     this.closed = true;
+    this.replacing?.getTracks().forEach((track) => track.stop());
+    this.replacing = null;
+    this.cancelling?.getTracks().forEach((track) => track.stop());
+    this.cancelling = null;
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
     this.peers.forEach((p) => this.closePeer(p));

@@ -5,19 +5,28 @@ import {
   toDeviceOptions,
   useAudioDevices,
 } from "../../lib/call/call-devices";
-
-const selectClass =
-  "h-9 w-full min-w-0 rounded-md border bg-background px-2 text-sm outline-none focus-visible:ring-3 focus-visible:ring-ring/50";
+import {
+  CallAudioProcessingSwitches,
+  callSelectClass as selectClass,
+} from "./CallAudioProcessingSwitches";
 
 interface Props {
   micId: string;
   speakerId: string;
   onMicChange: (id: string) => void;
   onSpeakerChange: (id: string) => void;
+  /** "panel" は通話バーのパネル、"settings" は設定の通話タブ（音声処理の説明を出す）。 */
+  variant: "panel" | "settings";
 }
 
-/** マイク/スピーカーの選択。通話バーと設定の通話タブで共用する。 */
-export function CallDeviceSelects({ micId, speakerId, onMicChange, onSpeakerChange }: Props) {
+/** マイク/スピーカーの選択と音声処理の切替。通話バーと設定の通話タブで共用する。 */
+export function CallDeviceSelects({
+  micId,
+  speakerId,
+  onMicChange,
+  onSpeakerChange,
+  variant,
+}: Props) {
   const { t } = useTranslation();
   const devices = useAudioDevices();
   const mics = toDeviceOptions(devices, "audioinput", (n) => t("call.micFallback", { n }));
@@ -62,6 +71,9 @@ export function CallDeviceSelects({ micId, speakerId, onMicChange, onSpeakerChan
       ) : (
         <p className="text-xs text-muted-foreground">{t("call.speakerUnsupported")}</p>
       )}
+      <div className="border-t pt-3">
+        <CallAudioProcessingSwitches variant={variant} />
+      </div>
     </div>
   );
 }

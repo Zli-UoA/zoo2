@@ -609,6 +609,7 @@ internal fun ConnectedScreens(
             participantCount = phone.participants.size.takeIf { call.kind == "channel" && call.status == "active" },
             channelRoom = call.kind == "channel",
             incomingChannel = call.channelLabel.takeIf { call.status == "incoming" }.orEmpty(),
+            audioProcessing = state.callAudioGroups().takeIf { call.status == "active" },
         )
     }
     val showFullCall = callScreen != null && (!minimized || callScreen.incoming || phone.error)
@@ -910,7 +911,7 @@ internal fun ConnectedScreens(
                 loadFailed = state.postLoadFailed, online = env.online, loading = state.postPending, parent = postParent)
         }
         state.overlay == "post" -> AndroidScreen.PostLoading(env.online, state.postLoadFailed, postParent)
-        state.overlay in setOf("theme", "language", "notifications", "search-engine", "navigation-cache", "attachment-cache") -> state.settingsDetail(env, notificationOptions)
+        state.overlay in setOf("theme", "language", "notifications", "search-engine", "navigation-cache", "attachment-cache", "call-audio") -> state.settingsDetail(env, notificationOptions)
         searching -> state.searchScreen(usersById, channels, memberships)
         route == "/home" -> AndroidScreen.Home(state.withOutgoing("/home", posts, newestFirst = true), state.home.timeline, state.home.canLoadOlder,
             newNoteCount = state.home.newNoteCount, loadingNewNotes = state.home.loadingNewNotes,

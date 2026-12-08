@@ -132,6 +132,32 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 - **mac**: トーストを出し、招待が終わったら閉じる。クリックは受け取れない（他の通知と同じ）ので、ボタンはなく、応答は画面（ダイアログ）で行う。
 - **古い版との組み合わせ**: 古い Web と新しいアプリ: 合図は無視されるが、ウィンドウが前に出て、ダイアログで応答できる。新しい Web と古いアプリ: `zoo_take_call_accept` がなく、何もしない。`PROTOCOL_VERSION` は上げない。
 
+## マイクの音声処理
+
+通話（DM・チャンネル・SIP）のマイクには、送る前に次の処理をかける。利用者が Web の設定の通話タブと通話バーの「オーディオデバイス」、Android の設定（通話 → 音声処理）と通話中の右上のメニューから切り替える。
+
+| 項目 | 既定 | 内容 |
+| --- | --- | --- |
+| AI ノイズ除去 | 軽量（RNNoise） | `@sapphi-red/web-noise-suppressor` の RNNoise を AudioWorklet でかける。キーボード・空調などの雑音を消す。人の声は通すので、周りの人の話し声は消えない |
+| ノイズ抑制（標準） | オフ | `getUserMedia` の `noiseSuppression`。AI ノイズ除去と重ねると声が劣化しやすいので、既定はオフ |
+| エコー除去 | オン | `getUserMedia` の `echoCancellation` |
+| 自動音量調整 | オン | `getUserMedia` の `autoGainControl` |
+
+- **取得の流れ**: `acquireCallMicrophone`（`frontend/src/lib/call/rtc-audio.ts`）が、標準の 3 つを `getUserMedia` の制約にし、AI ノイズ除去がオンなら `denoise/pipeline.ts` でマイクのトラック → `AudioContext`（48kHz）→ `RnnoiseWorkletNode` → `MediaStreamAudioDestinationNode` のトラックを返す。mesh・LiveKit・Cloudflare・SIP・Android の通話エンジンは、この戻り値を送るので、経路ごとの処理はない。
+- **使えないとき**: AudioWorklet がない、`AudioContext` が動かない（自動再生の制限など）、48kHz で作れない、マイクとサンプルレートが合わない、worklet や wasm を読めない・5 秒以内に読み終わらないときは、処理なしのマイクを送って通話を続け、「この環境では AI ノイズ除去を使えない」と表示する。
+- **後片付け**: 返したトラックの `stop()` で、元のマイクと `AudioContext` も止める。複製（`clone()`）はこの後片付けを引き継がないので、SFU に送る複製は元のトラックより先に止める（各経路はそうしている。元を先に止めても、複製が無音になるだけで、マイクは解放される）。
+- **通話中の変更**: Web の DM・チャンネル通話は、マイクを選び直したときと同じ経路（`switchMicrophone`）で、同じマイクを新しい設定で取り直して差し替える。Web の SIP は `lib/sip/driver.ts` が設定の変更を購読し、取り直して `AudioCallMedia.replaceMicrophone` で差し替える。Android は `PhoneController.updateAudioProcessing` が通話エンジンへ `audio.processing` を送り（応答前・接続待ちも送る）、エンジンが取り直して mesh と SFU の送信を差し替える。差し替えの間、一瞬音が途切れることがある。
+- **接続待ちの変更**: マイクの許可待ちなど、取得中に設定が変わることがある。どの経路も取得に使った設定を覚え、取得の完了後に最新の設定と照合して、違えば取り直す。
+- **差し替えの失敗**: 送信側が新しいトラックを拒んだら、差し替え済みの送信を古いトラックへ戻し、新しく取得したマイクを止めて、古いマイクのまま通話を続ける（古いマイクは差し替えがすべて成功してから止める）。Web は「マイクを切り替えられませんでした」と出す。Android はエンジンが失敗を返し、設定と通話中のシートに失敗と「もう一度反映する」を出す。マイクの取得中に受けた変更は `audio.processing` が先に成功を返すので、取得後の取り直しに失敗したら、エンジンが `audio_processing_failed` で知らせて同じ表示にする。`audio.processing` の応答が Kotlin の待ち時間（15 秒）を過ぎたときは、エンジンでは取り直しが続いていて結果が分からないので、「変更前の設定で通話しています」ではなく「反映できたか確認できませんでした」と出す（「もう一度反映する」は出す）。後から反映できたら、エンジンが `denoise_status` に今のマイクを取得したときの設定を載せて送り、Kotlin はそれが今の設定と同じなら失敗の表示を消す。差し替え中のミュートは、まだ送っている古いマイクにも反映する。取り消すときは、戻し終えるのを待つ前に送信中のマイクを古い方へ戻す（そのあいだに参加したピアにも古いマイクを送る）。戻し終えるまでは、ミュートを新しいマイクにも反映する。
+- **状態の表示**: AI ノイズ除去が効いているか（使えない環境の案内）は、取得したストリームごとに記録し、通話がそのマイクを使うと決めたとき（開始・差し替えの成功）に表示へ反映する。破棄・取り消した取得は表示を変えない。RNNoise の wasm は `WebAssembly.validate` で確かめてから使う。
+- **通信状況のマイク名**: 処理後のトラックは Web Audio の出力で名前がないので、元のマイクの名前（`microphoneLabel`）を出す。
+- **配信**: Web の worklet と wasm は `assets/` に出すが、PWA の事前取得の一覧（`pwa-assets.json`）からは外す（通話を使わない人に配らない）。使ったときに取得し、Service Worker がキャッシュする。
+- **保存先**: Web は `localStorage` の `zoo-call-audio-processing`（端末ごと）。Android は `SharedPreferences` の `call-audio-processing`。Android の通話エンジン（WebView）は保存先を持たないので、Kotlin が `rtc.start` の `audio_processing` と `audio.processing` で毎回渡す。
+- **Android の WebView**: worklet と wasm は `engine.js` とは別のファイルとして APK の `assets/phone/denoise/` に入れ、`PhoneWebView` が固定のパス（`/__zoo_phone__/denoise/…`）だけを返す。CSP は `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'`。`'self'` は外に出ない偽のオリジン（`zoo-phone.invalid`）で、許可していないパスは 403 にする。
+- **負荷と遅延**: RNNoise は 10ms ごとの軽いモデルで、PC ではコア 1 つの数 % 程度。音声の遅れは 10〜20ms ほど増える。
+- **iOS**: ネイティブの libwebrtc で `AVAudioSession` の `.voiceChat`（端末の通話用の音声処理）を使っており、この切替はまだない。
+- **TUI**: 通話の機能がないので対象外。
+
 ## Android の音声ビットレート
 
 Android の DM メッシュ通話は、WebRTC の既定ビットレートで送信を始めます。3秒ごとに相手の受信統計を確認し、パケット損失が5%以上または往復遅延が450ms以上なら、音声の送信を 16,384 bps に抑えます。損失2%以下かつ往復遅延250ms未満の新しい観測が3回続くと WebRTC の既定値に戻します。

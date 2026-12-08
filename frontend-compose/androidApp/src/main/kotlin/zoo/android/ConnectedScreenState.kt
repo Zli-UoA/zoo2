@@ -23,6 +23,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import zoo.*
 import zoo.android.ui.*
+import zoo.phone.CallAudioProcessing
 import zoo.phone.PhoneController
 
 internal fun TopPage.path(search: GlobalSearchController? = null): String = when (this) {
@@ -42,6 +43,11 @@ internal fun topPage(path: String): TopPage = when (path.substringBefore('?').su
     "/settings" -> TopPage.Settings
     else -> TopPage.Channels
 }
+
+private const val CALL_NOISE_SUPPRESSION = "call-noise-suppression"
+private const val CALL_ECHO_CANCELLATION = "call-echo-cancellation"
+private const val CALL_AUTO_GAIN_CONTROL = "call-auto-gain-control"
+private const val CALL_AUDIO_RETRY = "call-audio-retry"
 
 internal class ConnectedScreenState(
     private val app: Session,
@@ -1551,12 +1557,57 @@ internal class ConnectedScreenState(
             SettingsEntry.Destination("encryption", app.t("e2ee.title")),
             SettingsEntry.Destination("logout", app.t("auth.logout")))),
         SettingsGroup(app.t("call.settingsTab"), buildList {
+            add(SettingsEntry.Destination("call-audio", app.t("call.audioProcessingTitle"), denoiseLabel(phone.audioProcessing.denoise)))
             add(SettingsEntry.Destination("sip", app.t("sip.title")))
             if (fullScreenAllowed != null) {
                 add(SettingsEntry.Destination("incoming-screen", app.t("androidPhone.incomingScreenSettings"), if (fullScreenAllowed) app.t("android.settings.allowed") else app.t("android.settings.permissionNeeded")))
             }
         }),
     )
+
+    private fun denoiseLabel(mode: String) =
+        if (mode == "rnnoise") app.t("call.denoiseRnnoise") else app.t("call.denoiseOff")
+
+    /**
+     * 通話の音声処理の項目。設定の子画面と、通話中の三点メニューから開くシートで同じものを使う
+     * （Web の CallAudioProcessingSwitches と同じ項目と文言）。
+     */
+    fun callAudioGroups(): List<SettingsGroup> {
+        val current = phone.audioProcessing
+        return listOf(
+            SettingsGroup(app.t("call.denoiseLabel"), buildList {
+                add(SettingsEntry.Choice("call-denoise:off", app.t("call.denoiseOff"), current.denoise == "off"))
+                add(SettingsEntry.Choice("call-denoise:rnnoise", app.t("call.denoiseRnnoise"), current.denoise == "rnnoise",
+                    app.t("call.denoiseDescription")))
+                if (phone.denoiseUnavailable && current.denoise != "off")
+                    add(SettingsEntry.Information("call-denoise-unavailable", app.t("call.denoiseUnavailable")))
+                // 通話中の変更を反映できなかったら知らせ、同じ設定をもう一度反映できるようにする
+                if (phone.audioProcessingFailed) {
+                    add(SettingsEntry.Information("call-audio-failed",
+                        app.t(if (phone.audioProcessingUnconfirmed) "call.audioProcessingUnconfirmed" else "call.audioProcessingFailed")))
+                    add(SettingsEntry.Destination(CALL_AUDIO_RETRY, app.t("call.audioProcessingRetry")))
+                }
+            }),
+            SettingsGroup("", listOf(
+                SettingsEntry.Toggle(CALL_NOISE_SUPPRESSION, app.t("call.noiseSuppressionLabel"), current.noiseSuppression),
+                SettingsEntry.Toggle(CALL_ECHO_CANCELLATION, app.t("call.echoCancellationLabel"), current.echoCancellation),
+                SettingsEntry.Toggle(CALL_AUTO_GAIN_CONTROL, app.t("call.autoGainControlLabel"), current.autoGainControl),
+                SettingsEntry.Information("call-audio-hint", app.t("call.audioProcessingHint")),
+            )),
+        )
+    }
+
+    /** 通話の音声処理のスイッチ。該当しない項目なら false。 */
+    private fun toggleCallAudio(action: AndroidUiAction.Toggle): Boolean {
+        val current = phone.audioProcessing
+        phone.updateAudioProcessing(when (action.id) {
+            CALL_NOISE_SUPPRESSION -> current.copy(noiseSuppression = action.value)
+            CALL_ECHO_CANCELLATION -> current.copy(echoCancellation = action.value)
+            CALL_AUTO_GAIN_CONTROL -> current.copy(autoGainControl = action.value)
+            else -> return false
+        })
+        return true
+    }
 
     /** テーマの値と表示名。設定トップの現在値とテーマの選択画面で同じ表記にする。 */
     private fun themeChoices() = listOf("system" to app.t("android.settings.themeSystem"), "light" to app.t("theme.light"), "dark" to app.t("theme.dark"))
@@ -1572,6 +1623,7 @@ internal class ConnectedScreenState(
         }
 
     fun settingsDetail(env: Environment, notificationOptions: List<SettingsEntry>): AndroidScreen {
+        if (overlay == "call-audio") return AndroidScreen.SettingsDetail(app.t("call.audioProcessingTitle"), callAudioGroups())
         val (title, entries) = when (overlay) {
             "theme" -> app.t("theme.title") to themeChoices()
                 .map { SettingsEntry.Destination("theme:${it.first}", it.second, if (env.theme == it.first) app.t("dms.selected") else null) }
@@ -1692,7 +1744,7 @@ internal class ConnectedScreenState(
             AndroidUiAction.RetryNotifications -> app.activityPubNotifications.refresh()
             AndroidUiAction.LoadMoreNotifications -> app.activityPubNotifications.loadMore()
             is AndroidUiAction.ViewedNotification -> inbox.dispatch(action)
-            is AndroidUiAction.Toggle -> interaction.dispatch(action)
+            is AndroidUiAction.Toggle -> if (!toggleCallAudio(action)) interaction.dispatch(action)
             is AndroidUiAction.TextChanged -> when (screen) {
                 is AndroidScreen.EditEntry -> editDraft = action.text
                 is AndroidScreen.NewPost -> postDraft = action.text
@@ -1859,6 +1911,10 @@ internal class ConnectedScreenState(
                         }
                     }
                 action.id.startsWith("engine:") -> app.searchPreferences.save(action.id.substringAfter(':'))
+                action.id == CALL_AUDIO_RETRY -> phone.retryAudioProcessing()
+                action.id.startsWith("call-denoise:") -> action.id.substringAfter(':')
+                    .takeIf { it in CallAudioProcessing.DENOISE_MODES }
+                    ?.let { phone.updateAudioProcessing(phone.audioProcessing.copy(denoise = it)) }
                 action.id == "rename" && channel != null -> {
                     channelSaveError = null
                     channelName = channel.text("channel_name")
