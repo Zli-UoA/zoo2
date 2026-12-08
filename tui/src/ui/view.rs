@@ -11,6 +11,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
 
+use super::compose_format::Format;
 use super::{
     app::{App, Focus, Mode, SidebarItem, Target},
     e2ee_chat::{self, ChannelEncryption, CreateForm, CreateKind},
@@ -35,7 +36,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // 画面の近くに出ているリンク先は、描くたびに集め直す。
     app.links.visible.clear();
     app.parsed_links.next_frame();
-    let composer_height = (app.composer.lines().len() as u16).clamp(1, 6) + 2;
+    let format_bar = app.mode == Mode::Insert && app.format_bar;
+    let composer_height =
+        (app.composer.lines().len() as u16).clamp(1, 6) + 2 + u16::from(format_bar);
     // 長い表示（増えた配布先、配れない相手）は、タイムラインと同じ折り返し（表示幅で切る）で自分で
     // 折り返し、その行数を高さにする（画面の半分まで）。`Paragraph` の語ごとの折り返しでは、行数が
     // 表示幅から計算した数より増えて、末尾が切れることがあるため。収まらなければ人数だけを出し、
@@ -1017,7 +1020,7 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
         Target::Edit(_) => " メッセージを編集 ".to_string(),
     };
     let hint = if insert {
-        " Enter: 送信 / Alt+Enter: 改行 / Esc: 戻る "
+        " Enter: 送信 / Alt+Enter: 改行 / Ctrl+T: 書式 / Esc: 戻る "
     } else {
         " i: 書く "
     };
@@ -1033,7 +1036,27 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
         Style::new()
     };
     app.composer.set_cursor_style(cursor);
-    frame.render_widget(&app.composer, area);
+    if insert && app.format_bar {
+        let [bar, rest] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+        frame.render_widget(Paragraph::new(format_bar_line()), bar);
+        frame.render_widget(&app.composer, rest);
+    } else {
+        frame.render_widget(&app.composer, area);
+    }
+}
+
+/// 入力欄の書式のツールバー (`Ctrl+T`)。キーを押すと、選択範囲（なければキャレット位置）に当てる。
+fn format_bar_line() -> Line<'static> {
+    let mut spans = vec![Span::styled(" 書式 ", Style::new().fg(ACCENT))];
+    for format in Format::ALL {
+        spans.push(Span::styled(
+            format!("[{}]", format.key()),
+            Style::new().fg(ACCENT),
+        ));
+        spans.push(Span::raw(format!("{} ", format.label())));
+    }
+    spans.push(Span::styled("Esc: 閉じる", DIM));
+    Line::from(spans)
 }
 
 /// 入力欄の送り先 (タイムラインかスレッド) で入力中の人。
@@ -1124,6 +1147,7 @@ const HELP: &[(&str, &str)] = &[
     ("Esc", "選択を外す / スレッドを閉じる"),
     ("o", "選択中のメッセージのリンクを開く"),
     ("i", "書く (スレッドでは返信)"),
+    ("Ctrl+T (入力中)", "書式のツールバーを開く (b i s l q c k)"),
     ("e", "自分のメッセージを編集"),
     ("d", "自分のメッセージを削除"),
     ("r", "リアクションを付ける / 外す"),
@@ -1535,6 +1559,24 @@ mod tests {
             screen.push('\n');
         }
         screen
+    }
+
+    #[tokio::test]
+    async fn composer_shows_the_format_bar_while_it_is_open() {
+        let mut app = app();
+        app.mode = Mode::Insert;
+        app.composer.insert_str("see docs");
+        let closed = render(&mut app);
+        assert!(closed.contains("Ctrl+T: 書式"));
+        assert!(!closed.contains("[b]太字"));
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('t'),
+            KeyModifiers::CONTROL,
+        )));
+        let open = render(&mut app);
+        assert!(open.contains("[b]太字"));
+        assert!(open.contains("[k]コードブロック"));
+        assert!(open.contains("see docs"));
     }
 
     fn press(app: &mut App, code: KeyCode) {

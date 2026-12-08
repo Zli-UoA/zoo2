@@ -1,4 +1,5 @@
 mod app;
+mod compose_format;
 mod devices;
 mod devices_view;
 mod e2ee_chat;

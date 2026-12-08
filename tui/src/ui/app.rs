@@ -15,6 +15,7 @@ use zoo2_client_core::{
     poll::PollGate,
 };
 
+use super::compose_format;
 use super::e2ee_chat::{
     self, ChannelEncryption, CreateForm, CreateKind, Decryptions, RowKey, Shown,
 };
@@ -311,6 +312,8 @@ pub struct App {
     /// 既読はここまでしか進めない。
     pub newest_shown: Option<(String, String)>,
     pub composer: TextArea<'static>,
+    /// 入力欄の書式のツールバー (`Ctrl+T`) を開いている。
+    pub format_bar: bool,
     pub target: Target,
     /// 送信に失敗した本文。古い順。
     pub failed_drafts: Vec<FailedDraft>,
@@ -436,6 +439,7 @@ impl App {
             thread: None,
             newest_shown: None,
             composer: new_composer(),
+            format_bar: false,
             target: Target::Channel,
             failed_drafts: Vec::new(),
             notice: None,
@@ -1874,7 +1878,24 @@ impl App {
     }
 
     fn on_insert_key(&mut self, key: KeyEvent) {
+        if self.format_bar {
+            // ツールバーを開いている間は、書式のキーか閉じるキーだけを受ける。
+            self.format_bar = false;
+            if let KeyCode::Char(c) = key.code
+                && !key
+                    .modifiers
+                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                && let Some(format) = compose_format::Format::from_key(c)
+            {
+                self.apply_format(format);
+                self.touch_typing();
+            }
+            return;
+        }
         match key.code {
+            KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.format_bar = true;
+            }
             KeyCode::Esc => self.mode = Mode::Normal,
             KeyCode::Enter
                 if !key
@@ -1891,6 +1912,49 @@ impl App {
                     self.touch_typing();
                 }
             }
+        }
+    }
+
+    /// 入力欄の選択範囲（なければキャレット位置、引用は行）に書式を当てる。
+    fn apply_format(&mut self, format: compose_format::Format) {
+        let lines = self.composer.lines();
+        let offset = |(row, col): (usize, usize)| {
+            lines[..row.min(lines.len())]
+                .iter()
+                .map(|line| line.chars().count() + 1)
+                .sum::<usize>()
+                + col
+        };
+        let cursor = offset(self.composer.cursor());
+        let (start, end) = match self.composer.selection_range() {
+            Some((from, to)) => (offset(from), offset(to)),
+            None => (cursor, cursor),
+        };
+        let value = lines.join("\n");
+        let result = compose_format::apply(&value, start, end, format);
+        let position = |target: usize| {
+            let mut rest = target;
+            for (row, line) in result.value.split('\n').enumerate() {
+                let len = line.chars().count();
+                if rest <= len {
+                    return (row as u16, rest as u16);
+                }
+                rest -= len + 1;
+            }
+            (u16::MAX, u16::MAX)
+        };
+        // 全文を差し替える。履歴に残るので、Ctrl+U で戻せる。
+        self.composer.select_all();
+        self.composer.insert_str(&result.value);
+        self.composer.cancel_selection();
+        let (row, col) = position(result.selection_start);
+        self.composer
+            .move_cursor(tui_textarea::CursorMove::Jump(row, col));
+        if result.selection_end != result.selection_start {
+            self.composer.start_selection();
+            let (row, col) = position(result.selection_end);
+            self.composer
+                .move_cursor(tui_textarea::CursorMove::Jump(row, col));
         }
     }
 
@@ -3881,6 +3945,42 @@ mod tests {
             App::notification_level_label(NotificationLevel::Mute),
             "メンション以外を通知しない"
         );
+    }
+
+    #[tokio::test]
+    async fn format_bar_formats_the_selection_and_the_caret() {
+        let server = wiremock::MockServer::start().await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        app.mode = Mode::Insert;
+        app.composer = composer_with("hello\nworld");
+        let key = |app: &mut App, code: KeyCode, modifiers: KeyModifiers| {
+            app.on_terminal_event(Event::Key(KeyEvent::new(code, modifiers)));
+        };
+        // 選択なし: 記号だけを入れてキャレットを中に置く。
+        key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+        assert!(app.format_bar);
+        key(&mut app, KeyCode::Char('b'), KeyModifiers::NONE);
+        assert!(!app.format_bar);
+        assert_eq!(app.composer.lines().join("\n"), "hello\nworld****");
+        assert_eq!(app.composer.cursor(), (1, 7));
+        // 選択あり: 直前の 2 行目の「world」ではなく、選択した 5 文字を囲む。
+        app.composer = composer_with("hello\nworld");
+        app.composer.move_cursor(tui_textarea::CursorMove::Head);
+        app.composer.start_selection();
+        app.composer.move_cursor(tui_textarea::CursorMove::End);
+        key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+        key(&mut app, KeyCode::Char('i'), KeyModifiers::NONE);
+        assert_eq!(app.composer.lines().join("\n"), "hello\n*world*");
+        assert_eq!(app.composer.yank_text(), "");
+        assert_eq!(app.composer.selection_range(), Some(((1, 1), (1, 6))));
+        // 引用は行を単位にする。Esc でツールバーだけを閉じ、入力は続く。
+        key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+        key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(!app.format_bar);
+        assert_eq!(app.mode, Mode::Insert);
+        key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+        key(&mut app, KeyCode::Char('q'), KeyModifiers::NONE);
+        assert_eq!(app.composer.lines().join("\n"), "hello\n> *world*");
     }
 
     fn api_test_app(base: &str) -> (App, mpsc::UnboundedReceiver<AppEvent>) {
