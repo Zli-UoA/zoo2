@@ -43,12 +43,28 @@ private fun ComposerFormat.applyPair(multiline: Boolean): MarkerPair = when (thi
 private fun String.replaceSpan(start: Int, end: Int, replacement: String) = substring(0, start) + replacement + substring(end)
 
 /** 選択範囲の中、またはすぐ外にある組を外す。 */
+/** [from] 以降で最初の [close] の位置。1 行内のインラインコードの中とエスケープした記号は読み飛ばす（入力欄の装飾と同じ）。 */
+private fun firstCloseOutsideCode(text: String, from: Int, close: String): Int {
+    var k = from
+    while (k < text.length) {
+        if (k > from && text.startsWith(close, k)) return k
+        if (text[k] == '\\' && k + 1 < text.length && text[k + 1] in inlineEscapes) { k += 2; continue }
+        if (text[k] == '`') {
+            var j = k + 1
+            while (j < text.length && text[j] != '`' && text[j] != '\n') j++
+            if (j > k + 1 && j < text.length && text[j] == '`') { k = j + 1; continue }
+        }
+        k++
+    }
+    return -1
+}
+
 private fun unwrapComposerText(text: String, start: Int, end: Int, pairs: List<MarkerPair>): ComposerEdit? {
     val selected = text.substring(start, end)
     for ((open, close) in pairs) {
         // 先頭の開き記号に対応する閉じ記号が末尾にあるときだけ外す（`**a** **b**` は別々の範囲）。
         if (selected.length >= open.length + close.length && selected.startsWith(open) && selected.endsWith(close) &&
-            selected.indexOf(close, open.length) == selected.length - close.length) {
+            firstCloseOutsideCode(selected, open.length, close) == selected.length - close.length) {
             val inner = selected.substring(open.length, selected.length - close.length)
             return ComposerEdit(text.replaceSpan(start, end, inner), TextRange(start, start + inner.length))
         }
@@ -72,10 +88,8 @@ private fun escapedAt(text: String, index: Int): Boolean {
 /** 選択範囲が、入力欄で斜体として成立する `*…*` の中身か（ASCII の英数字・空白だけ、直前が文字・数字でなく、エスケープされていない）。 */
 private fun isAsteriskItalic(text: String, start: Int, end: Int): Boolean {
     if (start < 1 || end >= text.length || text[start - 1] != '*' || text[end] != '*') return false
-    if (text.getOrNull(start - 2) == '*' || text.getOrNull(end + 1) == '*') return false
-    if (text.getOrNull(start - 2)?.isLetterOrDigit() == true || escapedAt(text, start - 1)) return false
-    val selected = text.substring(start, end)
-    return selected.isNotEmpty() && selected.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == ' ' || it == '\t' || it == '\u3000' }
+    // 入力欄の即時装飾が、この範囲を実際に斜体として認めるときだけ（コード内・エスケープ・単語内の `*` を除く）。
+    return composerHighlights(text).any { it.kind == ComposerHighlightKind.Italic && it.start == start && it.end == end }
 }
 
 private fun wrapComposerText(text: String, start: Int, end: Int, format: ComposerFormat): ComposerEdit {
@@ -166,7 +180,8 @@ private fun codeBlockComposerText(text: String, start: Int, end: Int): ComposerE
     // フェンスは行全体で照合する（```kotlin の先頭を閉じフェンスとみなさない）。
     val openLineStart = lineStart - FenceOpen.length
     val openIsWholeLine = openLineStart == 0 || (openLineStart > 0 && text[openLineStart - 1] == '\n')
-    val closeIsWholeLine = lineEnd + FenceClose.length == text.length || text.getOrNull(lineEnd + FenceClose.length) == '\n'
+    val afterClose = lineEnd + FenceClose.length
+    val closeIsWholeLine = afterClose >= text.length || text.substring(afterClose, text.indexOf('\n', afterClose).let { if (it < 0) text.length else it }).isBlank()
     if (!hasFence(inner) && lineStart >= FenceOpen.length && text.startsWith(FenceOpen, openLineStart) && openIsWholeLine &&
         text.startsWith(FenceClose, lineEnd) && closeIsWholeLine) {
         val from = lineStart - FenceOpen.length

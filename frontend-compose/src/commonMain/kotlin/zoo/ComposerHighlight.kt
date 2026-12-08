@@ -127,6 +127,8 @@ private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHigh
                 if (!text.startsWith(rule.opener, i)) continue
                 if (rule.closer != null && rule.closer in gone) continue
                 if (rule.opener == "*" && i > 0 && text[i - 1].isLetterOrDigit()) continue
+                // 開き記号の直後が空白のときは、この開き記号が無効なだけ。後続の候補は調べる。
+                if (rule.nonSpaceStart && text.getOrNull(i + rule.opener.length)?.isWhitespace() != false) continue
                 val end = if (rule.skipsCode) pairedEnd(text, i, rule, finders) else rule.regex!!.matchAt(text, i)?.let { i + it.value.length } ?: -1
                 if (end < 0 || end > to) {
                     // 有効な閉じ記号（エスケープやコード内を除く）が、この範囲にもうないなら、以降の開き記号は調べない。

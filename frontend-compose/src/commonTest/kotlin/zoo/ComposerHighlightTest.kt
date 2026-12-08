@@ -189,4 +189,8 @@ class ComposerHighlightTest {
     @Test fun anUnfinishedLinkDoesNotHideTheNextOne() {
         assertEquals(listOf("資料"), kinds("[未完](https://a([資料](https://b)", ComposerHighlightKind.Link))
     }
+
+    @Test fun anInvalidBoldOpenerDoesNotHideALaterValidOne() {
+        assertEquals(listOf("重要"), kinds("** メモ：**重要**", ComposerHighlightKind.Bold))
+    }
 }

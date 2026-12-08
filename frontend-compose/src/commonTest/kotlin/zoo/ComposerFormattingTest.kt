@@ -223,4 +223,18 @@ class ComposerFormattingTest {
     @Test fun boldOnAnItalicWithAnEvenNumberOfBackslashesKeepsTheItalic() {
         assertEquals("\\\\<i><b>abc</b></i>", run("\\\\*abc*", 3, 6, ComposerFormat.Bold).text)
     }
+
+    @Test fun boldWithACodeSpanContainingMarkersComesOffAsOne() {
+        val text = "**手順 `a**b` を確認**"
+        assertEquals("手順 `a**b` を確認", run(text, 0, text.length, ComposerFormat.Bold).text)
+    }
+
+    @Test fun aCloseFenceWithTrailingSpaceStillComesOff() {
+        assertEquals("abc", run("```\nabc\n``` ", 4, 7, ComposerFormat.CodeBlock).text.trimEnd())
+    }
+
+    @Test fun italicDoesNotRemoveAsterisksThatAreInsideInlineCode() {
+        val edit = run("`*abc*`", 2, 5, ComposerFormat.Italic)
+        assertEquals("`*<i>abc</i>*`", edit.text)
+    }
 }
