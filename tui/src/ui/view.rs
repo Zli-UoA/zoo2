@@ -1289,6 +1289,23 @@ fn format_bar_lines(width: usize) -> Vec<Line<'static>> {
         current.extend(item);
     }
     lines.push(Line::from(current));
+    // 縦に収まらないほど折り返すときは、キーだけの短い表示にする（キーは必ず全部見える）。
+    if lines.len() > 3 {
+        let mut compact: Vec<Line<'static>> = Vec::new();
+        let mut current: Vec<Span<'static>> = Vec::new();
+        let mut used = 0;
+        for format in Format::ALL {
+            let key = format!("[{}]", format.key());
+            if used > 0 && used + key.len() > width {
+                compact.push(Line::from(std::mem::take(&mut current)));
+                used = 0;
+            }
+            used += key.len();
+            current.push(Span::styled(key, Style::new().fg(ACCENT)));
+        }
+        compact.push(Line::from(current));
+        return compact;
+    }
     lines
 }
 
@@ -1796,12 +1813,19 @@ mod tests {
 
     #[test]
     fn format_bar_wraps_on_a_narrow_terminal() {
-        let lines = format_bar_lines(30);
+        let lines = format_bar_lines(40);
         assert!(lines.len() > 1);
         let text: String = lines.iter().map(|line| line.to_string()).collect();
         assert!(text.contains("[k]コードブロック") && text.contains("Esc"));
-        assert!(lines.iter().all(|line| line.width() <= 30));
+        assert!(lines.iter().all(|line| line.width() <= 40));
         assert_eq!(format_bar_lines(100).len(), 1);
+        // 縦に収まらないほど狭いときは、キーだけの表示にする（キーは全部見える）。
+        let compact = format_bar_lines(12);
+        let text: String = compact.iter().map(|line| line.to_string()).collect();
+        for key in ["[b]", "[i]", "[s]", "[l]", "[q]", "[c]", "[k]"] {
+            assert!(text.contains(key));
+        }
+        assert!(compact.len() <= 3);
     }
 
     /// 入力欄の中の、`text` が始まるセル。

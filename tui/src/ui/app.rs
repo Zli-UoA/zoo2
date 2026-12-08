@@ -330,6 +330,8 @@ pub struct App {
     pub composer_scroll: (usize, usize),
     /// 直前の書式の適用を 1 回の `Ctrl+U` で戻すための、適用前の入力欄。
     format_undo: Option<FormatUndo>,
+    /// 書式を `Ctrl+U` で戻した直後の（戻した後の本文, 戻す前の本文）。`Ctrl+R` で 1 操作でやり直すため。
+    format_redo: Option<(Vec<String>, Vec<String>)>,
     pub target: Target,
     /// 送信に失敗した本文。古い順。
     pub failed_drafts: Vec<FailedDraft>,
@@ -458,6 +460,7 @@ impl App {
             format_bar: false,
             composer_scroll: (0, 0),
             format_undo: None,
+            format_redo: None,
             target: Target::Channel,
             failed_drafts: Vec::new(),
             notice: None,
@@ -1920,6 +1923,7 @@ impl App {
             {
                 // 書式の適用は 1 回で戻す。入力欄の履歴は、書式の前後をまたいで残す。
                 let undo = self.format_undo.take().expect("checked above");
+                self.format_redo = Some((undo.before.clone(), undo.after.clone()));
                 for _ in 0..2 {
                     if self.composer.lines() == undo.before.as_slice() {
                         break;
@@ -1944,6 +1948,22 @@ impl App {
                     self.composer = composer_with_lines(undo.before, undo.cursor, undo.selection);
                 }
                 self.composer.set_yank_text(undo.yank);
+            }
+            KeyCode::Char('r')
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && self
+                        .format_redo
+                        .as_ref()
+                        .is_some_and(|(before, _)| before == self.composer.lines()) =>
+            {
+                // 書式のやり直しも 1 回で行う（履歴では、削除と挿入の 2 回に分かれている）。
+                let (_, after) = self.format_redo.take().expect("checked above");
+                for _ in 0..2 {
+                    if self.composer.lines() == after.as_slice() {
+                        break;
+                    }
+                    self.composer.redo();
+                }
             }
             KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.format_bar = true;
@@ -1972,6 +1992,14 @@ impl App {
             .is_some_and(|undo| undo.after != self.composer.lines())
         {
             self.format_undo = None;
+        }
+        // 戻した状態から本文が変わったら、やり直しの情報は捨てる。
+        if self
+            .format_redo
+            .as_ref()
+            .is_some_and(|(before, _)| before != self.composer.lines())
+        {
+            self.format_redo = None;
         }
     }
 
@@ -2083,6 +2111,7 @@ impl App {
     fn replace_composer(&mut self, composer: TextArea<'static>) {
         self.composer = composer;
         self.format_undo = None;
+        self.format_redo = None;
     }
 
     /// 貼り付けは改行を含めて入力欄に入れ、送信はしない。入力中でなければ、キー操作と

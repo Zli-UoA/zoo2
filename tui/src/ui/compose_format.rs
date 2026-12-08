@@ -109,6 +109,8 @@ pub fn apply(
         Format::Quote => quote(&chars, start, end),
         Format::CodeBlock => code_block(&chars, start, end),
         Format::Link => link(&chars, start, end),
+        // コードブロックの中は原文なので、既存のバッククォートを動かさず、選択をそのまま囲む。
+        Format::InlineCode if in_code_block_at(&chars, start) => inline_code(&chars, start, end),
         Format::InlineCode => match expand_to_code(&chars, start, end) {
             Expanded::Range(from, to) => inline_code(&chars, from, to),
             Expanded::Inside(open, close) => split_code(&chars, start, end, open, close),
@@ -405,6 +407,28 @@ fn code_spans(line: &str) -> Vec<(usize, usize)> {
     spans
 }
 
+/// 記号に触れない範囲（インラインコードと、閉じた `<plain>…</plain>`）。重なるものは 1 つにまとめる。
+fn protected_spans(line: &str) -> Vec<(usize, usize)> {
+    let mut spans = code_spans(line);
+    let mut i = 0;
+    while let Some(o) = line[i..].find("<plain>").map(|k| k + i) {
+        let Some(c) = line[o..].find("</plain>").map(|k| k + o) else {
+            break;
+        };
+        spans.push((o, c + "</plain>".len()));
+        i = c + "</plain>".len();
+    }
+    spans.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (s, e) in spans {
+        match merged.last_mut() {
+            Some(last) if s < last.1 => last.1 = last.1.max(e),
+            _ => merged.push((s, e)),
+        }
+    }
+    merged
+}
+
 /// `needle` の出現位置のうち、`spans`（昇順）の外にあるもの。1 回の走査で求める。
 fn outside_code(line: &str, needle: &str, spans: &[(usize, usize)]) -> Vec<usize> {
     let mut j = 0;
@@ -447,7 +471,10 @@ fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -
     if value[start..end].contains(&'\n') {
         return wrap_each_line(value, start, end, apply, pairs);
     }
-    if let Some(removed) = unwrap(value, start, end, pairs) {
+    // インラインコードの中の記号は本文なので、解除しない。
+    if code_span_at(value, start).is_none()
+        && let Some(removed) = unwrap(value, start, end, pairs)
+    {
         return removed;
     }
     let (open, close) = apply;
@@ -484,7 +511,7 @@ fn clipped_spans(value: &[char], start: usize, end: usize) -> Vec<(usize, usize)
     let full = text(&value[line_start..line_end]);
     let byte = |n: usize| full.char_indices().nth(n).map_or(full.len(), |(i, _)| i);
     let (from, to) = (byte(start - line_start), byte(end - line_start));
-    code_spans(&full)
+    protected_spans(&full)
         .into_iter()
         .filter(|&(s, e)| s < to && e > from)
         .map(|(s, e)| (s.max(from) - from, e.min(to) - from))
@@ -499,30 +526,8 @@ fn expand_to_code(value: &[char], start: usize, end: usize) -> Expanded {
     }
     // `pos` を、途中で横切るコード区間の（行頭からでなく、文書全体での）文字位置。
     // 端の位置をバイト位置にしてから、その区間の端だけを文字位置に戻す（区間ごとに数え直さない）。
-    let span_at = |pos: usize| -> Option<(usize, usize)> {
-        let ls = value[..pos]
-            .iter()
-            .rposition(|c| *c == '\n')
-            .map_or(0, |i| i + 1);
-        let le = value[pos..]
-            .iter()
-            .position(|c| *c == '\n')
-            .map_or(value.len(), |i| pos + i);
-        let full = text(&value[ls..le]);
-        let byte = full
-            .char_indices()
-            .nth(pos - ls)
-            .map_or(full.len(), |(i, _)| i);
-        let &(s, e) = code_spans(&full)
-            .iter()
-            .find(|&&(s, e)| s < byte && byte < e)?;
-        Some((
-            ls + full[..s].chars().count(),
-            ls + full[..e].chars().count(),
-        ))
-    };
-    let from_span = span_at(start);
-    let to_span = span_at(end);
+    let from_span = code_span_at(value, start);
+    let to_span = code_span_at(value, end);
     // 選択が 1 つのコードの中に収まるなら、その一部だけを扱う（広げない）。
     if let (Some((open, close)), true) = (from_span, from_span == to_span) {
         return Expanded::Inside(open, close);
@@ -531,6 +536,31 @@ fn expand_to_code(value: &[char], start: usize, end: usize) -> Expanded {
         from_span.map_or(start, |(s, _)| s),
         to_span.map_or(end, |(_, e)| e),
     )
+}
+
+/// `pos` を、途中で横切る（両端の記号は含まない）インラインコードの、文書全体での文字位置の範囲。
+/// 位置をバイト位置にしてから、その区間の端だけを文字位置に戻す（区間ごとに数え直さない）。
+fn code_span_at(value: &[char], pos: usize) -> Option<(usize, usize)> {
+    let ls = value[..pos]
+        .iter()
+        .rposition(|c| *c == '\n')
+        .map_or(0, |i| i + 1);
+    let le = value[pos..]
+        .iter()
+        .position(|c| *c == '\n')
+        .map_or(value.len(), |i| pos + i);
+    let full = text(&value[ls..le]);
+    let byte = full
+        .char_indices()
+        .nth(pos - ls)
+        .map_or(full.len(), |(i, _)| i);
+    let &(s, e) = code_spans(&full)
+        .iter()
+        .find(|&&(s, e)| s < byte && byte < e)?;
+    Some((
+        ls + full[..s].chars().count(),
+        ls + full[..e].chars().count(),
+    ))
 }
 
 /// 選択の扱い。
@@ -1138,6 +1168,23 @@ mod tests {
         assert_eq!(value("`abc`", 1, 2, Format::InlineCode), "a`bc`");
         assert_eq!(value("`abc`", 2, 4, Format::InlineCode), "`a`bc");
         assert_eq!(value("`abc`", 1, 4, Format::InlineCode), "abc");
+    }
+
+    #[test]
+    fn code_blocks_plain_and_inline_code_keep_their_text() {
+        // コードブロック内では、選択をそのまま囲み、既存のバッククォートを動かさない。
+        let block = "```\nconst s = `hello`;\n```";
+        assert_eq!(
+            value(block, 15, 17, Format::InlineCode),
+            "```\nconst s = ``he`llo`;\n```"
+        );
+        // <plain> の中の記号は、まとめない。
+        assert_eq!(
+            value("p <plain>**x**</plain>", 0, 22, Format::Bold),
+            "**p <plain>**x**</plain>**"
+        );
+        // コードの中の `**x**` だけを選んでも、記号を解除しない。
+        assert_eq!(value("`**x**`", 1, 6, Format::Bold), "`****x****`");
     }
 
     #[test]
