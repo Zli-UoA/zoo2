@@ -28,6 +28,8 @@ describe("detectScript", () => {
     // 日本語の地名・見出しは、漢字だけでは中国語と見分けられない。
     expect(detectScript("東京都千代田区永田町")).toBeNull();
     expect(detectScript("本日休業、明日営業再開予定")).toBeNull();
+    // 「這」は日本語でも使う。
+    expect(detectScript("腹這い姿勢保持訓練")).toBe("ja");
     // 中国語にしかない字があれば中国語。
     expect(detectScript("我们明天开会讨论这个问题")).toBe("zh");
     expect(detectScript("你今天晚上有空嗎？我們一起吃飯吧")).toBe("zh");
@@ -85,6 +87,11 @@ describe("detectScript", () => {
     expect(detectScript(":@alicewonder@social.example: :@bob:")).toBeNull();
     // タグの中身は判定に使う。
     expect(detectScript("<center>The release is done today</center>")).toBe("latin");
+    // `<plain>` の中は記法も文字のまま表示するので、判定に使う。
+    expect(detectScript("<plain>Use <small></small></plain>")).toBe("latin");
+    expect(
+      detectableText("<b>x</b> <plain>:@bob: <b></plain> `y`").replace(/\s+/g, " ").trim(),
+    ).toBe("x :@bob: <b>");
   });
 
   it("ignores remote emoji and MFM function names", () => {

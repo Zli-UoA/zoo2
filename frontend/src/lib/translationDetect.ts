@@ -43,12 +43,28 @@ const CUSTOM_EMOJI = /:[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:/g;
 const MFM_UNIXTIME = /\$\[unixtime(?:\.[^\s\]]*)? *-?\d+ *\]/g;
 const MFM_FUNCTION = /\$\[[^\s\]]+ ?/g;
 // 装飾のタグ（MfmContent.tsx と backend/src/translate.rs の `OPENERS` にあるもの）。中身は残す。
-const MFM_TAG = /<\/?(?:center|small|plain|b|i|s)>/g;
+const MFM_TAG = /<\/?(?:center|small|b|i|s)>/g;
+// `<plain>` の中は MFM を解析せず、記法も文字のまま表示する（MfmContent.tsx の `plain`）ので、
+// 中身はそのまま判定に使う。
+const MFM_PLAIN = /<plain>([\s\S]*?)<\/plain>/g;
 // ユーザーのアイコンを出す `:@user:`（client-types/src/mfm.rs）。
 const USER_EMOJI = /:@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?:/g;
 
-/** 判定に使う本文。コード・URL・メンション・カスタム絵文字・MFM の関数名と装飾のタグを除く。 */
+/**
+ * 判定に使う本文。コード・URL・メンション・カスタム絵文字・MFM の関数名と装飾のタグを除く。
+ * `<plain>` の中身は、表示と同じく文字のまま残す。
+ */
 export function detectableText(text: string): string {
+  let result = "";
+  let last = 0;
+  for (const match of text.matchAll(MFM_PLAIN)) {
+    result += stripMarkup(text.slice(last, match.index)) + " " + match[1] + " ";
+    last = match.index + match[0].length;
+  }
+  return result + stripMarkup(text.slice(last));
+}
+
+function stripMarkup(text: string): string {
   return text
     .replace(CODE_BLOCK, " ")
     .replace(INLINE_CODE, " ")
@@ -73,12 +89,11 @@ const LETTER = /\p{L}/u;
  * 個・没・後など）は入れない。
  * - 簡体字だけの字形で、よく使う字: 们・这・个・么・吗・说・时・开・从・请・议・对・发・东・车・问・
  *   门・见・过・还・进・为・话・语。日本の字体（時・開・対・東・見など）とは別の符号位置になる。
- * - 繁体字で、日本では使わない字・字形: 們・這・嗎・麼・說（日本は説）・從（日本は従）・沒（日本は没）。
+ * - 繁体字で、日本では使わない字・字形: 們・嗎・麼・說（日本は説）・從（日本は従）・沒（日本は没）。
+ *   「這」は日本語でも「這う」「腹這い」で使うので入れない。
  * - 日本語の文では使わない、中国語でよく使う字: 你・她・呢・吧・很・啊。
  */
-const ZH_ONLY = new Set(
-  "们这个么吗说时开从请议对发东车问门见过还进为话语們這嗎麼說從沒你她呢吧很啊",
-);
+const ZH_ONLY = new Set("们这个么吗说时开从请议对发东车问门见过还进为话语們嗎麼說從沒你她呢吧很啊");
 // 長音記号「ー」「ｰ」は Script=Common だが文字（\p{L}）で、かなと一緒に使う。
 const KANA_COMMON = /[ーｰ]/u;
 
