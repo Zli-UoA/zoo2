@@ -2539,6 +2539,8 @@
       "unavailable": "而家用唔到翻譯。",
       "failed": "翻譯唔到。請等一陣再試。",
       "incomplete": "未能完成翻譯。如果內文太長，請縮短之後再試。",
+      "messageIncomplete": "呢條訊息未能完整翻譯。",
+      "messageTooLong": "呢條訊息太長，翻譯唔到。",
       "draftChanged": "翻譯期間草稿改咗，所以冇取代。"
     }
   }

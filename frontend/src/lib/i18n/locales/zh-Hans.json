@@ -2530,7 +2530,7 @@
     },
     "forms": {
       "polite": "敬体",
-      "plain": "简体"
+      "plain": "常体"
     },
     "errors": {
       "encrypted": "无法翻译加密频道中的消息。",
@@ -2539,6 +2539,8 @@
       "unavailable": "翻译当前不可用。",
       "failed": "无法翻译。请稍后再试。",
       "incomplete": "未能完成翻译。如果正文较长，请缩短后再试。",
+      "messageIncomplete": "未能完整翻译此消息。",
+      "messageTooLong": "此消息过长，无法翻译。",
       "draftChanged": "翻译期间草稿已更改，因此未替换。"
     }
   }

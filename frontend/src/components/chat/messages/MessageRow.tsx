@@ -395,7 +395,7 @@ export function MessageRow({
       appBlocks: message.app_blocks,
       card: message.card,
     }).kind === "text";
-  const translation = useMessageTranslation(message.id, message.updated_at);
+  const translation = useMessageTranslation(message.id, message.updated_at, canTranslate);
   const canSubmitEmptyEdit =
     !resolvedDecryption &&
     (attachments.length > 0 || (message.forwarded_message_ids?.length ?? 0) > 0);

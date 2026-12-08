@@ -2539,6 +2539,8 @@
       "unavailable": "目前無法使用翻譯。",
       "failed": "無法翻譯。請稍後再試。",
       "incomplete": "未能完成翻譯。如果內文較長，請縮短後再試。",
+      "messageIncomplete": "未能完整翻譯此訊息。",
+      "messageTooLong": "此訊息過長，無法翻譯。",
       "draftChanged": "翻譯期間草稿已變更，因此未取代。"
     }
   }

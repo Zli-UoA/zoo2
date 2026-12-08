@@ -39,7 +39,12 @@ import {
   useMessageFeed,
   useMyChannelMemberships,
 } from "../../../hooks/useRealtime";
-import { useMessageById, useThreadFeed, useThreadRoot } from "../../../hooks/useThread";
+import {
+  useChannelHasCiphertext,
+  useMessageById,
+  useThreadFeed,
+  useThreadRoot,
+} from "../../../hooks/useThread";
 import { useWriteRunner } from "../../../hooks/useWriteRunner";
 import { groupAttachmentsByMessage } from "../../../lib/attachments";
 import { useCollections } from "../../../lib/electric/collections-context";
@@ -222,8 +227,18 @@ export function MessagePane({
   );
   const sendBlocked = (encrypted && cryptoDeps === null) || downgraded || checkingEncryption;
   // 下書きの翻訳は本文をサーバーに送るので、平文と確かめられたチャンネルでだけ出す（docs/translation.md）。
+  // 一覧の範囲外のスレッドの返信など、同期済みのどの行に暗号文があっても止める。保存ページの暗号文の
+  // 確認中・確認失敗も、平文と確かめられていないので止める。
+  const syncedRowsHaveCiphertext = useChannelHasCiphertext(channelId);
   const translationChannelId =
-    treatAsEncrypted || downgraded || checkingEncryption ? undefined : channelId;
+    treatAsEncrypted ||
+    downgraded ||
+    checkingEncryption ||
+    syncedRowsHaveCiphertext ||
+    isCiphertextChecking ||
+    isCiphertextCheckFailed
+      ? undefined
+      : channelId;
   // 暗号化チャンネルの添付は、暗号化して上げ、鍵などを Megolm で暗号化した本文の attachments に入れる
   // （#364。docs/e2ee.md の「暗号化した添付」）。Composer には今までどおり ID を返し、本文に入れる
   // AttachmentInfo は送信まで ID ごとに持っておく。送れないあいだ（sendBlocked。cryptoDeps がない、格下げ、確認待ち）は出さない。

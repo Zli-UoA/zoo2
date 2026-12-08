@@ -4,15 +4,14 @@ import { LanguagesIcon, Undo2Icon } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
-import { createConfiguredApiClient } from "../../../lib/api/client";
+import { translateDraftWithConfig } from "../../../lib/api/messageTranslation";
 import {
   isTranslationTextTooLong,
-  translateDraft,
   type TranslationForm,
   type TranslationTarget,
 } from "../../../lib/api/translate";
 import { useEncryptedChannel } from "../../../lib/e2ee/messageDecryption";
-import { useCollections } from "../../../lib/electric/collections-context";
+import { useOptionalCollections } from "../../../lib/electric/collections-context";
 import { localizeApiError } from "../../../lib/i18n/apiError";
 import { useLabFeature } from "../../../lib/labs";
 import { Button } from "../../ui/button";
@@ -90,26 +89,43 @@ function DraftTranslateMenu({
   className?: string;
 }) {
   const { t } = useTranslation();
-  const { config } = useCollections();
+  const config = useOptionalCollections()?.config;
   const [pending, setPending] = useState(false);
   const [undo, setUndo] = useState<{ original: string; translated: string } | null>(null);
-  const valueRef = useRef(value);
-  valueRef.current = value;
+  // 下書きの編集の世代。入力・送信・チャンネルの移動などで下書きが変わるたびに増やす（この部品が訳文で
+  // 置き換えたときを除く）。文字列の比較では、A→B→A の編集や、送ったあとに同じ文を打ち直したときを見分けられない。
+  const editGeneration = useRef(0);
+  const ownChange = useRef<string | null>(null);
+  const lastValue = useRef(value);
+  useEffect(() => {
+    if (value === lastValue.current) return;
+    lastValue.current = value;
+    if (ownChange.current === value) {
+      ownChange.current = null;
+      return;
+    }
+    ownChange.current = null;
+    editGeneration.current += 1;
+    // 訳したあとに手を入れたら（送信で空になったときも）、「元に戻す」は使えなくする。
+    setUndo(null);
+  }, [value]);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
   // チャンネルを移ったら、進行中の翻訳と「元に戻す」を捨てる。
   useEffect(() => {
     controller.current?.abort();
+    editGeneration.current += 1;
     setPending(false);
     setUndo(null);
   }, [channelId]);
 
-  const canUndo = undo !== null && value === undo.translated;
+  const canUndo = undo !== null;
   const empty = value.trim().length === 0;
 
   async function translate(target: TranslationTarget, form?: TranslationForm) {
     if (disabled || pending || empty || isComposing?.()) return;
     const original = value;
+    const generation = editGeneration.current;
     if (isTranslationTextTooLong(original)) {
       toast.error(t("translation.errors.tooLong"));
       return;
@@ -119,18 +135,21 @@ function DraftTranslateMenu({
     controller.current = abort;
     setPending(true);
     try {
-      const translated = await translateDraft(
-        createConfiguredApiClient(config),
+      const translated = await translateDraftWithConfig(
+        config,
         { channelId, text: original, target, form },
         { signal: abort.signal },
       );
       if (abort.signal.aborted) return;
       // 待っている間に書き換えたら、その下書きを上書きしない。
-      if (valueRef.current !== original) {
+      if (editGeneration.current !== generation) {
         toast.error(t("translation.errors.draftChanged"));
         return;
       }
+      // 訳しても変わらなければ、置き換えも「元に戻す」もいらない。
+      if (translated === original) return;
       setUndo({ original, translated });
+      ownChange.current = translated;
       onChange(translated);
     } catch (error) {
       if (abort.signal.aborted) return;
@@ -190,6 +209,7 @@ function DraftTranslateMenu({
           aria-label={t("translation.undo")}
           title={t("translation.undo")}
           onClick={() => {
+            ownChange.current = undo.original;
             onChange(undo.original);
             setUndo(null);
           }}

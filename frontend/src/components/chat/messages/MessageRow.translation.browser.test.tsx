@@ -42,11 +42,11 @@ function buildItem(overrides: Partial<MessageItem["message"]> = {}): MessageItem
 
 function noop() {}
 
-function renderRow({
+function rowElement({
   encrypted = false,
   ...props
 }: Partial<MessageRowProps> & { encrypted?: boolean } = {}) {
-  return render(
+  return (
     <LocaleProvider>
       <EncryptedChannelContext.Provider value={encrypted}>
         <MessageRow
@@ -67,8 +67,12 @@ function renderRow({
           {...props}
         />
       </EncryptedChannelContext.Provider>
-    </LocaleProvider>,
+    </LocaleProvider>
   );
+}
+
+function renderRow(props: Partial<MessageRowProps> & { encrypted?: boolean } = {}) {
+  return render(rowElement(props));
 }
 
 async function menuItems() {
@@ -120,6 +124,41 @@ describe("message translation in MessageRow", () => {
     await userEvent.click(screen.getByRole("button", { name: "翻訳を表示" }));
     expect(await screen.findByText("PLaMo 3 Translate による翻訳")).toBeTruthy();
     // 表示を切り替えても取り直さない。
+    expect(translate.calls).toHaveLength(1);
+  });
+
+  it("keeps a collapsed translation closed after an edit and fetches the new version on demand", async () => {
+    labs.messageTranslation = true;
+    const view = renderRow();
+    await menuItems();
+    await userEvent.click(screen.getByRole("menuitem", { name: "翻訳" }));
+    await userEvent.click(await screen.findByRole("button", { name: "原文を表示" }));
+
+    view.rerender(rowElement({ item: buildItem({ updated_at: "2026-01-03 00:00:00.000" }) }));
+    // 畳んでいる間に編集されても、取り直さず、開かない。
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(translate.calls).toHaveLength(1);
+    expect(screen.queryByText("PLaMo 3 Translate による翻訳")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "翻訳を表示" }));
+    expect(await screen.findByText("PLaMo 3 Translate による翻訳")).toBeTruthy();
+    expect(translate.calls).toEqual([
+      { messageId: "message-1", version: undefined, target: "ja" },
+      { messageId: "message-1", version: "2026-01-03 00:00:00.000", target: "ja" },
+    ]);
+  });
+
+  it("stops re-translating edits once the Labs flag is turned off", async () => {
+    labs.messageTranslation = true;
+    const view = renderRow();
+    await menuItems();
+    await userEvent.click(screen.getByRole("menuitem", { name: "翻訳" }));
+    expect(await screen.findByText("PLaMo 3 Translate による翻訳")).toBeTruthy();
+
+    labs.messageTranslation = false;
+    view.rerender(rowElement({ item: buildItem({ updated_at: "2026-01-03 00:00:00.000" }) }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(screen.queryByTestId("message-translation")).toBeNull();
     expect(translate.calls).toHaveLength(1);
   });
 });
