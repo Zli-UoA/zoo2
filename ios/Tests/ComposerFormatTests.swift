@@ -4,9 +4,19 @@ import Testing
 
 @Suite("入力欄の書式設定")
 struct ComposerFormatTests {
-    private func slice(_ result: ComposerFormat.Result) -> String {
-        let units = Array(result.value.utf16)
-        return String(decoding: units[result.selectionStart..<result.selectionEnd], as: UTF16.self)
+    private struct Run {
+        let value: String
+        let start: Int
+        let end: Int
+        var selected: String {
+            let units = Array(value.utf16)
+            return String(decoding: units[start..<end], as: UTF16.self)
+        }
+    }
+
+    private func run(_ value: String, _ start: Int, _ end: Int, _ format: ComposerFormat) -> Run {
+        let result = ComposerFormat.apply(format, to: value, selectionStart: start, selectionEnd: end)
+        return Run(value: result.value, start: result.selectionStart, end: result.selectionEnd)
     }
 
     @Test("選択範囲を囲む")
@@ -17,10 +27,10 @@ struct ComposerFormatTests {
 
     @Test("選択がなければ記号の間にキャレットを置く")
     func caretBetweenMarkers() {
-        let result = ComposerFormat.apply(.strike, to: "ab", selectionStart: 1, selectionEnd: 1)
+        let result = run("ab", 1, 1, .strike)
         #expect(result.value == "a~~~~b")
-        #expect(result.selectionStart == 3)
-        #expect(result.selectionEnd == 3)
+        #expect(result.start == 3)
+        #expect(result.end == 3)
     }
 
     @Test("選択に記号が含まれていれば外す")
@@ -31,8 +41,44 @@ struct ComposerFormatTests {
 
     @Test("選択の外側に記号があれば外す")
     func togglesOffAroundSelection() {
-        #expect(ComposerFormat.apply(.italic, to: "a *b* c", selectionStart: 3, selectionEnd: 4)
+        #expect(ComposerFormat.apply(.italic, to: "a <i>b</i> c", selectionStart: 5, selectionEnd: 6)
             == .init(value: "a b c", selectionStart: 2, selectionEnd: 3))
+    }
+
+    @Test("斜体は日本語にも効くタグ形式を使う")
+    func italicUsesTags() {
+        #expect(run("重要", 0, 2, .italic).value == "<i>重要</i>")
+    }
+
+    @Test("斜体と太字の記号を区別して外す")
+    func italicKeepsBoldApart() {
+        let result = run("**text**", 2, 6, .italic)
+        #expect(result.value == "**<i>text</i>**")
+        #expect(result.selected == "text")
+        #expect(run(result.value, result.start, result.end, .italic).value == "**text**")
+    }
+
+    @Test("取り消し線は1行なら~~、複数行なら<s>")
+    func strikeForms() {
+        #expect(run("a", 0, 1, .strike).value == "~~a~~")
+        #expect(run("A\nB", 0, 3, .strike).value == "<s>A\nB</s>")
+    }
+
+    @Test("取り消し線はどちらの形式も外せる")
+    func strikeTogglesOff() {
+        #expect(run("<s>A\nB</s>", 3, 6, .strike).value == "A\nB")
+        #expect(run("~~a~~", 0, 5, .strike).value == "a")
+    }
+
+    @Test("インラインコードは空でない行ごとに囲む")
+    func inlineCodePerLine() {
+        #expect(run("A\n\nB", 0, 4, .inlineCode).value == "`A`\n\n`B`")
+    }
+
+    @Test("インラインコードは囲まれた全行を外せる")
+    func inlineCodeTogglesOff() {
+        #expect(run("`A`\n`B`", 0, 7, .inlineCode).value == "A\nB")
+        #expect(run("x `y` z", 3, 4, .inlineCode).value == "x y z")
     }
 
     @Test("選択した各行を引用にして、もう一度で戻す")
@@ -43,18 +89,42 @@ struct ComposerFormatTests {
         #expect(back.value == "a\nb\nc")
     }
 
+    @Test("先頭のキャレットは前の行に触れない")
+    func quoteAtStart() {
+        #expect(run("\na", 0, 0, .quote).value == "> \na")
+    }
+
+    @Test("改行の直後で終わる選択は次の行を含めない")
+    func quoteExcludesNextLine() {
+        #expect(run("a\nb", 0, 2, .quote).value == "> a\nb")
+    }
+
     @Test("コードブロックを独立した行にする")
     func codeBlockOnOwnLines() {
-        let result = ComposerFormat.apply(.codeBlock, to: "x y z", selectionStart: 2, selectionEnd: 3)
+        let result = run("x y z", 2, 3, .codeBlock)
         #expect(result.value == "x \n```\ny\n```\n z")
-        #expect(slice(result) == "y")
+        #expect(result.selected == "y")
+    }
+
+    @Test("コードブロックはフェンスを含む選択でも含まない選択でも外せる")
+    func codeBlockTogglesOff() {
+        let made = run("a", 0, 1, .codeBlock)
+        #expect(made.value == "```\na\n```")
+        #expect(run(made.value, made.start, made.end, .codeBlock).value == "a")
+        #expect(run(made.value, 0, made.value.utf16.count, .codeBlock).value == "a")
     }
 
     @Test("リンクのURL部分を選択する")
     func selectsLinkPlaceholder() {
-        let result = ComposerFormat.apply(.link, to: "see docs", selectionStart: 4, selectionEnd: 8)
+        let result = run("see docs", 4, 8, .link)
         #expect(result.value == "see [docs](https://)")
-        #expect(slice(result) == "https://")
+        #expect(result.selected == "https://")
+    }
+
+    @Test("ラベルだけ、またはリンク全体を選ぶとリンクを外す")
+    func linkTogglesOff() {
+        #expect(run("[docs](https://a.b)", 1, 5, .link).value == "docs")
+        #expect(run("[docs](https://a.b)", 0, 19, .link).value == "docs")
     }
 
     @Test("各書式が対応するMFMノードとして解析される", arguments: [
@@ -62,15 +132,23 @@ struct ComposerFormatTests {
         (.quote, .quote), (.codeBlock, .codeBlock), (.link, .link),
     ])
     func producesParseableMfm(format: ComposerFormat, kind: MfmNode.Kind) {
-        var value = ComposerFormat.apply(format, to: "text", selectionStart: 0, selectionEnd: 4).value
+        var value = ComposerFormat.apply(format, to: "重要", selectionStart: 0, selectionEnd: 2).value
         if format == .link { value = value.replacingOccurrences(of: "https://)", with: "https://a.b)") }
+        #expect(MfmDocument(value).nodes.map(\.kind).contains(kind))
+    }
+
+    @Test("複数行でも書式として解析される", arguments: [
+        (ComposerFormat.bold, MfmNode.Kind.bold), (.italic, .italic), (.strike, .strike), (.inlineCode, .code), (.quote, .quote),
+    ])
+    func multilineParses(format: ComposerFormat, kind: MfmNode.Kind) {
+        let value = ComposerFormat.apply(format, to: "A\nB", selectionStart: 0, selectionEnd: 3).value
         #expect(MfmDocument(value).nodes.map(\.kind).contains(kind))
     }
 
     @Test("絵文字を含む本文でもUTF-16の位置で扱う")
     func handlesSurrogatePairs() {
-        let result = ComposerFormat.apply(.bold, to: "😀 a", selectionStart: 3, selectionEnd: 4)
+        let result = run("😀 a", 3, 4, .bold)
         #expect(result.value == "😀 **a**")
-        #expect(slice(result) == "a")
+        #expect(result.selected == "a")
     }
 }

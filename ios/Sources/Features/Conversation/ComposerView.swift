@@ -85,7 +85,12 @@ struct ComposerView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("typing-indicator")
                 }
-                if showingFormatting { formatToolbar }
+                // 書式バーは入力欄と同じ枠の内側の上部に置く。
+                VStack(alignment: .leading, spacing: 0) {
+                if showingFormatting {
+                    formatToolbar
+                    Divider()
+                }
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .center, spacing: 8) {
                         if !expanded { additionSpace; formatToggle }
@@ -111,6 +116,7 @@ struct ComposerView: View {
                 }
                 // フォーカスが外れても同じボタンを保ち、表示中のメニューを閉じない。
                 .overlay(alignment: expanded ? .bottomLeading : .leading) { additions }
+                }
                 .padding(expanded ? 8 : CompactComposerInsets.border)
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: expanded ? 24 : 28))
                 .overlay(alignment: .top) {
@@ -190,7 +196,7 @@ struct ComposerView: View {
             }.padding(.horizontal, 4)
         }
         .scrollIndicators(.hidden).fixedSize(horizontal: false, vertical: true)
-        .glassEffect(.regular, in: Capsule())
+        .background(Color(.tertiarySystemFill), in: UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("書式設定").accessibilityIdentifier("composer-format-toolbar")
     }
