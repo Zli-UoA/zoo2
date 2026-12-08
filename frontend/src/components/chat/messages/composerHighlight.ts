@@ -238,14 +238,16 @@ function plainRanges(text: string): { start: number; end: number }[] {
       const n = text.indexOf("\n", start + 7);
       newline = n === -1 ? inf : n;
     }
-    if (newline > close) {
-      from = close + 8;
-      continue;
-    }
+    // 読み終えた <plain> の中のバッククォートは数えない。
     for (; scanned < start; scanned++) {
       const c = text[scanned];
       if (c === "\n") ticks = 0;
       else if (c === "`") ticks++;
+    }
+    if (newline > close) {
+      from = close + 8;
+      scanned = Math.max(scanned, close + 8);
+      continue;
     }
     if (tick < start + 7) {
       const t = text.indexOf("`", start + 7);
@@ -257,6 +259,8 @@ function plainRanges(text: string): { start: number; end: number }[] {
     }
     ranges.push({ start, end: close + 8 });
     from = close + 8;
+    scanned = close + 8;
+    ticks = 0;
   }
   return ranges;
 }

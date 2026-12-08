@@ -190,6 +190,11 @@ describe("highlightComposerText", () => {
     expect(segs.some((x) => x.flags & H.quote)).toBe(true);
   });
 
+  it("does not count backticks inside an earlier <plain> when judging inline code", () => {
+    const text = "<plain>`</plain> <plain>`x`\n> 引用の例\n</plain>";
+    expect(highlightComposerText(text).some((x) => x.flags & H.quote)).toBe(false);
+  });
+
   it("styles a link with a very long url", () => {
     const text = `[a](https://x.y/${"a".repeat(3000)})`;
     const segs = highlightComposerText(text);
