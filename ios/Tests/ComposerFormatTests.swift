@@ -118,6 +118,26 @@ struct ComposerFormatTests {
         #expect(result.end == 2)
     }
 
+    @Test("空のコードは同じ操作で外せる")
+    func inlineCodeEmptyTogglesOff() {
+        let made = run("ab", 1, 1, .inlineCode)
+        #expect(run(made.value, made.start, made.end, .inlineCode).value == "ab")
+    }
+
+    @Test("キャレットだけのコードブロックは元の位置にキャレットを戻す")
+    func codeBlockCaretStays() {
+        let result = run("abc", 1, 1, .codeBlock)
+        #expect(result.value == "```\nabc\n```")
+        #expect(result.start == 5)
+        #expect(result.end == 5)
+    }
+
+    @Test("末尾に空行を含む選択でもフェンスを外せる")
+    func codeBlockTrailingBlankLine() {
+        let made = run("a\n\nz", 0, 3, .codeBlock)
+        #expect(run(made.value, made.start, made.end, .codeBlock).value == "a\n\nz")
+    }
+
     @Test("コードブロックは選択行の全体を囲み、改行を足さない")
     func codeBlockWrapsWholeLine() {
         let result = run("a b c", 2, 3, .codeBlock)

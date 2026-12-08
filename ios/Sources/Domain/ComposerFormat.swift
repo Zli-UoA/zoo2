@@ -89,6 +89,8 @@ enum ComposerFormat: CaseIterable, Sendable {
         let selected = text.slice(start, end)
         // 選択がなければ空の組を入れ、間にキャレットを置く。
         if selected.isEmpty {
+            // 空のコードの間にキャレットがあれば、同じ操作で外す。
+            if let outside = unwrap(text, start, end, [("`", "`")]) { return outside }
             return Result(value: text.replacing(start, end, with: "``"), selectionStart: start + 1, selectionEnd: start + 1)
         }
         let lines = selected.components(separatedBy: "\n")
@@ -137,14 +139,24 @@ enum ComposerFormat: CaseIterable, Sendable {
             let inner = (selected as NSString).substring(with: NSRange(location: o, length: count(selected) - o - c))
             return Result(value: text.replacing(start, end, with: inner), selectionStart: start, selectionEnd: start + count(inner))
         }
+        // 選択のすぐ外側にフェンスがあれば外す（末尾の空行を含む選択でも外せるように）。
+        if start >= o, end + c <= text.length, text.slice(start - o, start) == fenceOpen, text.slice(end, end + c) == fenceClose {
+            return Result(value: text.replacing(start - o, end + c, with: selected),
+                          selectionStart: start - o, selectionEnd: start - o + count(selected))
+        }
         let (lineStart, lineEnd) = lineRange(text, start, end)
         let inner = text.slice(lineStart, lineEnd)
         if lineStart >= o, lineEnd + c <= text.length, text.slice(lineStart - o, lineStart) == fenceOpen, text.slice(lineEnd, lineEnd + c) == fenceClose {
             return Result(value: text.replacing(lineStart - o, lineEnd + c, with: inner),
                           selectionStart: lineStart - o, selectionEnd: lineStart - o + count(inner))
         }
-        return Result(value: text.replacing(lineStart, lineEnd, with: fenceOpen + inner + fenceClose),
-                      selectionStart: lineStart + o, selectionEnd: lineStart + o + count(inner))
+        let value = text.replacing(lineStart, lineEnd, with: fenceOpen + inner + fenceClose)
+        // キャレットだけのときは、フェンス内の元の位置にキャレットを戻す。
+        if start == end {
+            let caret = lineStart + o + (start - lineStart)
+            return Result(value: value, selectionStart: caret, selectionEnd: caret)
+        }
+        return Result(value: value, selectionStart: lineStart + o, selectionEnd: lineStart + o + count(inner))
     }
 
     private static let wholeLink = try! NSRegularExpression(pattern: #"^\[([^\]]*)\]\([^)\s]*\)$"#)
