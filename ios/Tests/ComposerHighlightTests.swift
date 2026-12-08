@@ -135,6 +135,14 @@ struct ComposerHighlightTests {
         #expect(Date().timeIntervalSince(start) < 2)
     }
 
+    @Test("閉じた <plain> は記号ごと装飾せず、閉じていないものは通常どおり装飾する")
+    func plainTag() {
+        #expect(pieces("<plain>**x** `y`</plain>").isEmpty)
+        #expect(styles("<plain>**x**", of: "x") == .bold)
+        // plain の外側の書式は続く。
+        #expect(styles("**a <plain>b</plain> c**", of: "a ") == .bold)
+    }
+
     @Test("書式は入れ子にできる")
     func nested() {
         #expect(styles("**<i>x</i>**", of: "x") == [.bold, .italic])
