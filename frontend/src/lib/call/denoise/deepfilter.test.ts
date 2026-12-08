@@ -129,4 +129,42 @@ describe("loadDeepFilterAssets", () => {
   it("配信物が無い（manifest が 404）なら失敗する", async () => {
     await expect(loadDeepFilterAssets("/denoise/missing/")).rejects.toThrow(/404/);
   });
+
+  it("応答が途中で止まったら取得をやめ、次の呼び出しで取り直す", async () => {
+    served["/denoise/stall/manifest.json"] = await manifestFor();
+    served[`/denoise/stall/${version}/${DEEPFILTER_WASM}`] = wasm;
+    let stall = true;
+    // モデルの本文が途中で止まる。中断（signal）されたら、本文の読み込みを失敗させる
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(input instanceof Request ? input.url : input.toString()).pathname;
+      if (path === `/denoise/stall/${version}/${DEEPFILTER_MODEL}`) {
+        if (!stall) return new Response(model.slice());
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(model.slice(0, 2));
+            init?.signal?.addEventListener("abort", () => controller.error(init.signal!.reason));
+          },
+        });
+        return new Response(body);
+      }
+      const value = served[path];
+      if (!value) return new Response(null, { status: 404 });
+      return value instanceof Uint8Array
+        ? new Response(value.slice())
+        : new Response(JSON.stringify(value), { headers: { "content-type": "application/json" } });
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const loading = loadDeepFilterAssets("/denoise/stall/");
+      const failed = expect(loading).rejects.toThrow(/stalled/);
+      await vi.advanceTimersByTimeAsync(25_000);
+      await failed;
+    } finally {
+      vi.useRealTimers();
+    }
+    stall = false;
+    await expect(loadDeepFilterAssets("/denoise/stall/")).resolves.toMatchObject({
+      module: compiled,
+    });
+  });
 });

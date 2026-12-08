@@ -83,10 +83,20 @@ class CallAudioProcessingCaptureTest {
         groups[1],
     )
 
+    /** 高品質のダウンロードに失敗し、軽量も使えない端末。使えない案内と、ダウンロードの再試行を出す。 */
+    private val deepFilterUnavailableGroups = listOf(
+        deepFilterGroups[0].copy(entries = deepFilterGroups[0].entries.dropLast(1) + listOf(
+            SettingsEntry.Information("call-denoise-unavailable", "この環境では AI ノイズ除去を使えません"),
+            SettingsEntry.Destination("call-deepfilter-retry", "もう一度ダウンロードする"),
+        )),
+        groups[1],
+    )
+
     private fun capture(dark: Boolean, inCall: Boolean, variant: String = "default") {
         val groups = when (variant) {
             "failed" -> failedGroups
             "deepfilter", "deepfilter-in-call" -> deepFilterGroups
+            "deepfilter-unavailable" -> deepFilterUnavailableGroups
             else -> groups
         }
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
@@ -141,6 +151,7 @@ class CallAudioProcessingCaptureTest {
     @Test fun deepFilterLight() = capture(dark = false, inCall = false, variant = "deepfilter")
     @Test fun deepFilterDark() = capture(dark = true, inCall = false, variant = "deepfilter")
     @Test fun deepFilterInCallLight() = capture(dark = false, inCall = true, variant = "deepfilter-in-call")
+    @Test fun deepFilterUnavailableInCallLight() = capture(dark = false, inCall = true, variant = "deepfilter-unavailable")
 }
 
 private const val DEEPFILTER_DESCRIPTION =

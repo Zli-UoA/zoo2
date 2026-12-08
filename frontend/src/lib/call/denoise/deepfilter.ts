@@ -37,6 +37,8 @@ const PROCESSOR_NAME = "zoo-deepfilter";
 const CACHE_NAME = "zoo-denoise-deepfilter";
 // モデルの読み込み（worklet 内）は手元の PC で約 0.5 秒。遅い端末でも待ちすぎないよう上限を置く
 const INIT_TIMEOUT_MS = 10_000;
+// 取得の無通信時間の上限。応答が途中で止まったら取得をやめ、次に高品質を選んだときに取り直せるようにする
+const IDLE_TIMEOUT_MS = 20_000;
 
 const VERSION = /^[0-9a-f]{16}$/;
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -92,10 +94,63 @@ async function openCache(): Promise<Cache | null> {
   }
 }
 
+/** 一定時間データが届かなければ取得を中断する見張り。データが届くたびに touch() で延ばす。 */
+interface IdleWatch {
+  signal: AbortSignal;
+  touch: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+function idleWatch(ms: number): IdleWatch {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const touch = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(new Error("DeepFilter download stalled")), ms);
+  };
+  touch();
+  const stop = () => clearTimeout(timer);
+  return {
+    signal: controller.signal,
+    touch,
+    stop,
+    abort: () => {
+      stop();
+      if (!controller.signal.aborted) controller.abort(new Error("DeepFilter download failed"));
+    },
+  };
+}
+
+/** 本文を読む。届くたびに見張りを延ばし、manifest の大きさを超えたら失敗する。 */
+async function readBody(response: Response, size: number, watch: IdleWatch): Promise<ArrayBuffer> {
+  if (!response.body) {
+    const buffer = await response.arrayBuffer();
+    watch.touch();
+    return buffer;
+  }
+  const buffer = new Uint8Array(size);
+  let length = 0;
+  const reader = response.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    watch.touch();
+    if (length + value.byteLength > size) {
+      void reader.cancel().catch(() => {});
+      throw new Error("DeepFilter file is too large");
+    }
+    buffer.set(value, length);
+    length += value.byteLength;
+  }
+  return buffer.buffer.slice(0, length);
+}
+
 async function fetchVerified(
   cache: Cache | null,
   url: string,
   file: DeepFilterManifestFile,
+  watch: IdleWatch,
 ): Promise<ArrayBuffer> {
   try {
     const hit = await cache?.match(url);
@@ -105,9 +160,10 @@ async function fetchVerified(
       await cache?.delete(url);
     }
   } catch {}
-  const response = await fetch(url);
+  const response = await fetch(url, { signal: watch.signal });
+  watch.touch();
   if (!response.ok) throw new Error(`failed to fetch ${file.name}: ${response.status}`);
-  const buffer = await response.arrayBuffer();
+  const buffer = await readBody(response, file.size, watch);
   if (!(await verifyDeepFilterFile(buffer, file))) throw new Error(`${file.name} does not match`);
   try {
     await cache?.put(url, new Response(buffer.slice(0)));
@@ -135,19 +191,22 @@ let loading: { base: string; promise: Promise<DeepFilterAssets> } | null = null;
  */
 export function loadDeepFilterAssets(base: string): Promise<DeepFilterAssets> {
   if (loading?.base === base) return loading.promise;
+  const watch = idleWatch(IDLE_TIMEOUT_MS);
   const promise = (async () => {
     const manifestUrl = new URL(`${base}manifest.json`, location.href);
-    const response = await fetch(manifestUrl, { cache: "no-cache" });
+    const response = await fetch(manifestUrl, { cache: "no-cache", signal: watch.signal });
     if (!response.ok) throw new Error(`failed to fetch manifest: ${response.status}`);
     const manifest = parseDeepFilterManifest(await response.json());
+    watch.touch();
     const dir = new URL(`${manifest.version}/`, manifestUrl);
     const urlOf = (name: string) => new URL(name, dir).href;
     const fileOf = (name: string) => manifest.files.find((file) => file.name === name)!;
     const cache = await openCache();
     const [wasm, model] = await Promise.all([
-      fetchVerified(cache, urlOf(DEEPFILTER_WASM), fileOf(DEEPFILTER_WASM)),
-      fetchVerified(cache, urlOf(DEEPFILTER_MODEL), fileOf(DEEPFILTER_MODEL)),
+      fetchVerified(cache, urlOf(DEEPFILTER_WASM), fileOf(DEEPFILTER_WASM), watch),
+      fetchVerified(cache, urlOf(DEEPFILTER_MODEL), fileOf(DEEPFILTER_MODEL), watch),
     ]);
+    watch.stop();
     void pruneCache(cache, new Set([urlOf(DEEPFILTER_WASM), urlOf(DEEPFILTER_MODEL)]));
     // worklet の中で同期コンパイルすると音が途切れるので、主スレッドでコンパイルして渡す
     const module = await WebAssembly.compile(wasm);
@@ -155,6 +214,8 @@ export function loadDeepFilterAssets(base: string): Promise<DeepFilterAssets> {
   })();
   loading = { base, promise };
   promise.catch(() => {
+    // 片方の取得が失敗したら、もう片方の取得も止める
+    watch.abort();
     if (loading?.promise === promise) loading = null;
   });
   return promise;

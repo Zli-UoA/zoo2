@@ -1573,16 +1573,21 @@ internal class ConnectedScreenState(
         else -> app.t("call.denoiseOff")
     }
 
-    /** 高品質を選んでいるときの案内（取得の進み具合、取得の失敗、エンジンが軽量で代わりをしている理由）。 */
-    private fun MutableList<SettingsEntry>.addDeepFilterNotices() {
+    /**
+     * 高品質を選んでいるときの案内（取得の進み具合、取得の失敗、エンジンが軽量で代わりをしている理由）。
+     * [engineNotices] が false なら（エンジンで使えないことを案内しているとき）、軽量で代わりをしている前提の案内は出さない。
+     */
+    private fun MutableList<SettingsEntry>.addDeepFilterNotices(engineNotices: Boolean) {
         val download = phone.deepFilter?.state
         when {
             download == null || download.status == DeepFilterStatus.Failed -> {
-                add(SettingsEntry.Information("call-deepfilter-failed", app.t("call.denoiseDeepFilterDownloadFailed")))
+                // 失敗の文言は「今は軽量で除去しています」と続くので、エンジンで使えないとき（その案内を出している）は再試行だけを出す
+                if (engineNotices) add(SettingsEntry.Information("call-deepfilter-failed", app.t("call.denoiseDeepFilterDownloadFailed")))
                 if (download != null) add(SettingsEntry.Destination(CALL_DEEPFILTER_RETRY, app.t("call.denoiseDeepFilterRetry")))
             }
             download.status != DeepFilterStatus.Ready -> add(SettingsEntry.Information("call-deepfilter-downloading",
                 app.t("call.denoiseDeepFilterDownloading", "percent" to (download.progress * 100).toInt().coerceIn(0, 100).toString())))
+            !engineNotices -> {}
             phone.denoiseStatus == "fallback" ->
                 add(SettingsEntry.Information("call-deepfilter-fallback", app.t("call.denoiseDeepFilterFallback")))
             phone.denoiseStatus == "overloaded" ->
@@ -1603,9 +1608,10 @@ internal class ConnectedScreenState(
                     app.t("call.denoiseDescription")))
                 add(SettingsEntry.Choice("call-denoise:deepfilter", app.t("call.denoiseDeepFilter"), current.denoise == "deepfilter",
                     app.t("call.denoiseDeepFilterDescription")))
-                if (phone.denoiseUnavailable && current.denoise != "off")
-                    add(SettingsEntry.Information("call-denoise-unavailable", app.t("call.denoiseUnavailable")))
-                else if (current.denoise == "deepfilter") addDeepFilterNotices()
+                val unavailable = phone.denoiseUnavailable && current.denoise != "off"
+                if (unavailable) add(SettingsEntry.Information("call-denoise-unavailable", app.t("call.denoiseUnavailable")))
+                // ダウンロードの失敗と再試行は、エンジンで使えるかとは別に出す（軽量も使えない端末でも、取り直せるように）
+                if (current.denoise == "deepfilter") addDeepFilterNotices(engineNotices = !unavailable)
                 // 通話中の変更を反映できなかったら知らせ、同じ設定をもう一度反映できるようにする
                 if (phone.audioProcessingFailed) {
                     add(SettingsEntry.Information("call-audio-failed", app.t("call.audioProcessingFailed")))

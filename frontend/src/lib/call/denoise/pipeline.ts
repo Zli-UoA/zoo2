@@ -289,9 +289,9 @@ export async function denoiseMicrophone(
         setStatus(reason);
       },
       () => {
-        // 重すぎるだけなら高品質のまま（重くても、処理なしよりはよい）。
-        // 高品質が止まったときは無音が出ているので、処理なしでマイクをそのまま送る
-        if (reason === "overloaded" || released) return;
+        // 高品質が止まったときは無音が出ている。重すぎるときも、worklet は過負荷を一度しか知らせないので、
+        // 高品質のままだと通話の終わりまで音切れが続く。どちらも高品質を止め、処理なしでマイクをそのまま送る
+        if (released) return;
         use(createBypass(context));
         setStatus("unavailable");
       },
