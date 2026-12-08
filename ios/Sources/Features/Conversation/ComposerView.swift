@@ -534,6 +534,7 @@ private struct MfmComposerTextField: UIViewRepresentable {
             }
         }
         view.refreshPlaceholder()
+        view.applyHighlight()
         if !focused && view.isFirstResponder { view.resignFirstResponder() }
         else if focused && !view.isFirstResponder { view.requestFocus() }
     }
@@ -563,6 +564,7 @@ private struct MfmComposerTextField: UIViewRepresentable {
             guard !updating else { return }
             parent.text.wrappedValue = textView.text
             (textView as? MfmInputTextView)?.refreshPlaceholder()
+            (textView as? MfmInputTextView)?.applyHighlight()
             textViewDidChangeSelection(textView)
         }
         func textViewDidChangeSelection(_ textView: UITextView) {
@@ -598,6 +600,54 @@ final class MfmInputTextView: UITextView {
             self.becomeFirstResponder()
         }
     }
+    private var hasHighlight = false
+
+    /// 基本の書式を表示だけ装飾する。本文・選択範囲は変えず、IME変換中（未確定文字列がある間）は触らない。
+    /// 変換が確定したあとの `textViewDidChange` で改めて適用する。
+    func applyHighlight() {
+        guard markedTextRange == nil, let base = font else { return }
+        let spans = ComposerHighlight.spans(in: text ?? "")
+        // 装飾が要らず、直前にも装飾していないときは何もしない（ちらつきと再レイアウトを避ける）。
+        if spans.isEmpty, !hasHighlight { return }
+        hasHighlight = !spans.isEmpty
+        let selected = selectedRange
+        let color = textColor ?? .label
+        textStorage.beginEditing()
+        let whole = NSRange(location: 0, length: textStorage.length)
+        textStorage.setAttributes([.font: base, .foregroundColor: color], range: whole)
+        for span in spans where NSMaxRange(span.range) <= textStorage.length {
+            textStorage.addAttributes(attributes(for: span.style, base: base, color: color), range: span.range)
+        }
+        textStorage.endEditing()
+        if selectedRange != selected { selectedRange = selected }
+        typingAttributes = [.font: base, .foregroundColor: color]
+    }
+
+    private func attributes(for style: ComposerHighlight.Style, base: UIFont, color: UIColor) -> [NSAttributedString.Key: Any] {
+        var result: [NSAttributedString.Key: Any] = [:]
+        if style.contains(.marker) {
+            result[.foregroundColor] = UIColor.tertiaryLabel
+            if style.contains(.code) || style.contains(.codeBlock) { result[.backgroundColor] = UIColor.tertiarySystemFill }
+            return result
+        }
+        var traits: UIFontDescriptor.SymbolicTraits = []
+        if style.contains(.bold) { traits.insert(.traitBold) }
+        if style.contains(.italic) { traits.insert(.traitItalic) }
+        if style.contains(.code) || style.contains(.codeBlock) {
+            result[.font] = UIFont.monospacedSystemFont(ofSize: base.pointSize * 0.92, weight: traits.contains(.traitBold) ? .bold : .regular)
+            result[.backgroundColor] = UIColor.tertiarySystemFill
+        } else if !traits.isEmpty, let descriptor = base.fontDescriptor.withSymbolicTraits(traits) {
+            result[.font] = UIFont(descriptor: descriptor, size: base.pointSize)
+        }
+        if style.contains(.strike) { result[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+        if style.contains(.link) {
+            result[.foregroundColor] = tintColor ?? color
+            result[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
+        if style.contains(.quote) { result[.foregroundColor] = UIColor.secondaryLabel }
+        return result
+    }
+
     func refreshPlaceholder() { placeholder.isHidden = !text.isEmpty; setNeedsLayout() }
     override func layoutSubviews() {
         super.layoutSubviews()

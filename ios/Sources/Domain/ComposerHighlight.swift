@@ -1,0 +1,217 @@
+import Foundation
+
+/// 入力欄で即時に装飾する範囲を求める。基本の書式（太字・斜体・取り消し線・コード・コードブロック・引用・リンク）だけが対象で、
+/// MFM固有の記法（`$[…]`、メンション、絵文字、ハッシュタグ、`<center>` など）は装飾しない。
+/// 範囲はUTF-16オフセット。本文は変えず、装飾は表示だけに使う。
+enum ComposerHighlight {
+    struct Style: OptionSet, Hashable, Sendable {
+        let rawValue: UInt16
+        static let bold = Style(rawValue: 1 << 0)
+        static let italic = Style(rawValue: 1 << 1)
+        static let strike = Style(rawValue: 1 << 2)
+        static let code = Style(rawValue: 1 << 3)
+        static let codeBlock = Style(rawValue: 1 << 4)
+        static let link = Style(rawValue: 1 << 5)
+        static let quote = Style(rawValue: 1 << 6)
+        /// 記号。消さずに薄く表示する。
+        static let marker = Style(rawValue: 1 << 7)
+    }
+
+    struct Span: Equatable {
+        let range: NSRange
+        let style: Style
+    }
+
+    /// 同じ装飾が続く範囲ごとにまとめた結果。装飾のない範囲は含めない。
+    static func spans(in text: String) -> [Span] {
+        var scanner = Scanner(Array(text.utf16))
+        scanner.run()
+        return scanner.spans()
+    }
+
+    private struct Scanner {
+        let units: [UInt16]
+        var flags: [Style]
+        /// 他の書式を解釈しない範囲（コード・`<plain>`）。
+        var masked: [Bool]
+
+        init(_ units: [UInt16]) {
+            self.units = units
+            flags = Array(repeating: [], count: units.count)
+            masked = Array(repeating: false, count: units.count)
+        }
+
+        static let newline: UInt16 = 10
+
+        mutating func run() {
+            guard !units.isEmpty else { return }
+            codeBlocks()
+            plain()
+            inlineCode()
+            quotes()
+            link()
+            pair("**", "**", .bold, multiline: false)
+            pair("<b>", "</b>", .bold, multiline: true)
+            pair("<i>", "</i>", .italic, multiline: true)
+            pair("<s>", "</s>", .strike, multiline: true)
+            pair("~~", "~~", .strike, multiline: false)
+            asteriskItalic()
+        }
+
+        func has(_ token: String, at index: Int) -> Bool {
+            let needle = Array(token.utf16)
+            return index >= 0 && index + needle.count <= units.count && units[index..<index + needle.count].elementsEqual(needle)
+        }
+
+        /// 行の範囲 [先頭, 行末)。
+        func lines() -> [(Int, Int)] {
+            var result: [(Int, Int)] = []
+            var start = 0
+            for (index, unit) in units.enumerated() where unit == Self.newline {
+                result.append((start, index)); start = index + 1
+            }
+            result.append((start, units.count))
+            return result
+        }
+
+        mutating func mark(_ range: Range<Int>, _ style: Style, mask: Bool = false) {
+            for index in range { flags[index].insert(style); if mask { masked[index] = true } }
+        }
+
+        func line(_ range: (Int, Int), equals token: String) -> Bool {
+            range.1 - range.0 == token.utf16.count && has(token, at: range.0)
+        }
+
+        mutating func codeBlocks() {
+            let all = lines()
+            var index = 0
+            while index < all.count {
+                let (start, end) = all[index]
+                if has("```", at: start), start + 3 <= end,
+                   let close = ((index + 1)..<all.count).first(where: { line(all[$0], equals: "```") }) {
+                    mark(start..<end, [.marker, .codeBlock], mask: true)
+                    for inner in (index + 1)..<close { mark(all[inner].0..<all[inner].1, .codeBlock, mask: true) }
+                    mark(all[close].0..<all[close].1, [.marker, .codeBlock], mask: true)
+                    index = close + 1
+                } else { index += 1 }
+            }
+        }
+
+        mutating func plain() {
+            var at = 0
+            while at < units.count {
+                if !masked[at], has("<plain>", at: at), let close = find("</plain>", from: at + 7, multiline: true) {
+                    let end = close + 8
+                    for index in at..<end { masked[index] = true }
+                    at = end
+                } else { at += 1 }
+            }
+        }
+
+        mutating func inlineCode() {
+            var at = 0
+            while at < units.count {
+                guard units[at] == 96, !masked[at], !has("```", at: at) else { at += 1; continue }
+                if let close = find("`", from: at + 1, multiline: false), close > at + 1 {
+                    mark(at..<(close + 1), [], mask: true)
+                    mark(at..<(at + 1), [.marker, .code]); mark((close)..<(close + 1), [.marker, .code])
+                    mark((at + 1)..<close, .code)
+                    at = close + 1
+                } else { at += 1 }
+            }
+        }
+
+        /// `from` 以降で最初の `token`。マスク範囲や（単一行なら）改行をまたがない。
+        func find(_ token: String, from: Int, multiline: Bool) -> Int? {
+            var at = from
+            while at < units.count {
+                if !multiline && units[at] == Self.newline { return nil }
+                if masked[at] { return nil }
+                if has(token, at: at) { return at }
+                at += 1
+            }
+            return nil
+        }
+
+        mutating func quotes() {
+            for (start, end) in lines() where end - start >= 2 && units[start] == 62 && units[start + 1] == 32 && !masked[start] {
+                mark(start..<(start + 2), [.marker, .quote])
+                if end > start + 2 { mark((start + 2)..<end, .quote) }
+            }
+        }
+
+        mutating func link() {
+            var at = 0
+            while at < units.count {
+                guard units[at] == 91, !masked[at] else { at += 1; continue }
+                var close = at + 1
+                while close < units.count, units[close] != 93, units[close] != Self.newline, !masked[close] { close += 1 }
+                guard close < units.count, units[close] == 93, close > at + 1, has("](", at: close),
+                      has("http://", at: close + 2) || has("https://", at: close + 2),
+                      let end = destinationEnd(from: close + 2) else { at += 1; continue }
+                mark(at..<(at + 1), .marker); mark((at + 1)..<close, .link)
+                mark(close..<(end + 1), .marker)
+                at = end + 1
+            }
+        }
+
+        /// `(` の直後から、対応する `)` の位置。空白があれば nil。
+        func destinationEnd(from: Int) -> Int? {
+            var nesting = 0
+            var at = from
+            while at < units.count {
+                let unit = units[at]
+                if unit == 32 || unit == 9 || unit == Self.newline || masked[at] { return nil }
+                if unit == 40 { nesting += 1 }
+                if unit == 41 { if nesting == 0 { return at }; nesting -= 1 }
+                at += 1
+            }
+            return nil
+        }
+
+        func isMarker(_ index: Int) -> Bool { flags[index].contains(.marker) }
+
+        mutating func pair(_ open: String, _ close: String, _ style: Style, multiline: Bool) {
+            let o = open.utf16.count, c = close.utf16.count
+            var at = 0
+            while at < units.count {
+                guard has(open, at: at), !masked[at], !isMarker(at),
+                      let end = find(close, from: at + o, multiline: multiline), end > at + o else { at += 1; continue }
+                mark(at..<(at + o), .marker); mark((at + o)..<end, style); mark(end..<(end + c), .marker)
+                at = end + c
+            }
+        }
+
+        /// `*x*` は、中身がASCIIの英数字と空白だけで、`**` の一部でないときだけ斜体として解釈される。
+        mutating func asteriskItalic() {
+            func plain(_ unit: UInt16) -> Bool {
+                (48...57).contains(unit) || (65...90).contains(unit) || (97...122).contains(unit) || unit == 32
+            }
+            var at = 0
+            while at < units.count {
+                guard units[at] == 42, !masked[at], !isMarker(at), !(at + 1 < units.count && units[at + 1] == 42),
+                      !(at > 0 && units[at - 1] == 42) else { at += 1; continue }
+                var close = at + 1
+                while close < units.count, plain(units[close]) { close += 1 }
+                if close > at + 1, close < units.count, units[close] == 42, !isMarker(close),
+                   !(close + 1 < units.count && units[close + 1] == 42) {
+                    mark(at..<(at + 1), .marker); mark((at + 1)..<close, .italic); mark(close..<(close + 1), .marker)
+                    at = close + 1
+                } else { at += 1 }
+            }
+        }
+
+        func spans() -> [Span] {
+            var result: [Span] = []
+            var start = 0
+            while start < flags.count {
+                let style = flags[start]
+                var end = start + 1
+                while end < flags.count, flags[end] == style { end += 1 }
+                if !style.isEmpty { result.append(Span(range: NSRange(location: start, length: end - start), style: style)) }
+                start = end
+            }
+            return result
+        }
+    }
+}

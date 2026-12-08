@@ -1,0 +1,111 @@
+import Foundation
+import Testing
+@testable import Zoo
+
+@Suite("入力欄の即時装飾")
+struct ComposerHighlightTests {
+    private typealias Style = ComposerHighlight.Style
+
+    /// 装飾した範囲を (文字列, 装飾) の並びで返す。
+    private func pieces(_ text: String) -> [(String, Style)] {
+        let ns = text as NSString
+        return ComposerHighlight.spans(in: text).map { (ns.substring(with: $0.range), $0.style) }
+    }
+    private func styles(_ text: String, of piece: String) -> Style? {
+        pieces(text).first(where: { $0.0 == piece })?.1
+    }
+
+    @Test("太字は記号を薄く残し、中身を太字にする")
+    func bold() {
+        let result = pieces("a **b** c")
+        #expect(result.map(\.0) == ["**", "b", "**"])
+        #expect(result[0].1 == .marker)
+        #expect(result[1].1 == .bold)
+    }
+
+    @Test("閉じていない記号は装飾しない")
+    func unclosed() {
+        #expect(pieces("**b").isEmpty)
+        #expect(pieces("`code").isEmpty)
+        #expect(pieces("[a](https://x").isEmpty)
+        #expect(pieces("```\ncode").isEmpty)
+    }
+
+    @Test("斜体は <i> と、ASCIIの英数字・空白だけの *x* を解釈する")
+    func italic() {
+        #expect(styles("<i>重要</i>", of: "重要") == .italic)
+        #expect(styles("a *b c* d", of: "b c") == .italic)
+        // 日本語は MFM が *x* として解釈しないので装飾しない。
+        #expect(pieces("*重要*").isEmpty)
+    }
+
+    @Test("** を斜体と取り違えない")
+    func boldIsNotItalic() {
+        #expect(styles("**ab**", of: "ab") == .bold)
+    }
+
+    @Test("取り消し線は ~~ が1行内、<s> が複数行")
+    func strike() {
+        #expect(styles("~~a~~", of: "a") == .strike)
+        #expect(pieces("~~a\nb~~").isEmpty)
+        #expect(styles("<s>a\nb</s>", of: "a\nb") == .strike)
+    }
+
+    @Test("インラインコードは1行内で、中身をほかの書式として解釈しない")
+    func inlineCode() {
+        #expect(styles("`x`", of: "x") == .code)
+        #expect(pieces("`a\nb`").isEmpty)
+        #expect(styles("`**x**`", of: "**x**") == .code)
+    }
+
+    @Test("コードブロックは閉じたフェンスの間だけ")
+    func codeBlock() {
+        let result = pieces("```js\n**x**\n```")
+        #expect(result.count == 3)
+        #expect(result[1].0 == "**x**")
+        #expect(result[1].1 == .codeBlock)
+        #expect(result[0].1 == [.marker, .codeBlock])
+    }
+
+    @Test("引用は行頭の > だけ")
+    func quote() {
+        let result = pieces("> a\nb > c")
+        #expect(result.map(\.0) == ["> ", "a"])
+        #expect(result[0].1 == [.marker, .quote])
+        #expect(result[1].1 == .quote)
+    }
+
+    @Test("リンクはラベルをリンク色にし、URLは http(s) だけ")
+    func link() {
+        let result = pieces("[docs](https://a.b/c(d))")
+        #expect(result.map(\.0) == ["[", "docs", "](https://a.b/c(d))"])
+        #expect(result[1].1 == .link)
+        #expect(pieces("[docs](ftp://a.b)").isEmpty)
+        #expect(pieces("[docs](https://a b)").isEmpty)
+    }
+
+    @Test("書式は入れ子にできる")
+    func nested() {
+        #expect(styles("**<i>x</i>**", of: "x") == [.bold, .italic])
+    }
+
+    @Test("MFM固有の記法と <plain> は装飾しない")
+    func mfmSyntax() {
+        #expect(pieces("$[spin **x**]").map(\.0).contains("x"))
+        #expect(pieces("@user #tag :emoji: <center>a</center>").isEmpty)
+        #expect(pieces("<plain>**x**</plain>").isEmpty)
+    }
+
+    @Test("範囲はUTF-16オフセットで、絵文字の後ろでもずれない")
+    func utf16Offsets() {
+        let text = "😀 **a**"
+        let spans = ComposerHighlight.spans(in: text)
+        #expect(spans.first?.range == NSRange(location: 3, length: 2))
+        #expect(spans.dropFirst().first?.range == NSRange(location: 5, length: 1))
+    }
+
+    @Test("空文字列では何も返さない")
+    func empty() {
+        #expect(ComposerHighlight.spans(in: "").isEmpty)
+    }
+}
