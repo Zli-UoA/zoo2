@@ -781,4 +781,51 @@ describe("ThreadPane の削除された親", () => {
     expect(screen.getByText("残った返信")).toBeTruthy();
     expect(screen.queryByText("消した親の本文")).toBeNull();
   });
+
+  it("非表示中 (isActive=false) は対象返信のスクロールと強調を消費せず、表示に戻ったときに実行する", async () => {
+    await page.viewport(1280, 800);
+    const replies = Array.from({ length: 35 }, (_, index) =>
+      message({
+        id: `reply-${index}`,
+        parent_id: "root-1",
+        content: `Thread reply ${index}`,
+        created_at: `2026-01-01 00:${String(index).padStart(2, "0")}:00.000`,
+      }),
+    );
+    const renderPane = (active: boolean) => (
+      <LocaleProvider>
+        <div hidden={!active} className={active ? "flex h-[320px] w-[400px]" : "hidden"}>
+          <ThreadPane
+            {...paneProps({
+              root: message({ id: "root-1", content: "Root message" }),
+              replies,
+              targetMessageId: "reply-25",
+              isActive: active,
+            })}
+          />
+        </div>
+      </LocaleProvider>
+    );
+
+    const view = render(renderPane(false));
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(document.querySelector("[data-message-target-highlight]")).toBeNull();
+
+    view.rerender(renderPane(true));
+    await waitFor(() => {
+      const scroll = document.querySelector<HTMLElement>(
+        '[data-scroll-restoration-id="thread-scroll:root-1"]',
+      );
+      const row = document.querySelector<HTMLElement>('[data-message-id="reply-25"]');
+      expect(scroll).not.toBeNull();
+      expect(scroll!.scrollTop).toBeGreaterThan(0);
+      expect(row).not.toBeNull();
+      const scrollRect = scroll!.getBoundingClientRect();
+      const rowRect = row!.getBoundingClientRect();
+      expect(rowRect.bottom).toBeGreaterThan(scrollRect.top);
+      expect(rowRect.top).toBeLessThan(scrollRect.bottom);
+      expect(row?.querySelector("[data-message-target-highlight]")).not.toBeNull();
+    });
+    view.unmount();
+  });
 });

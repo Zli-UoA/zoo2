@@ -1167,4 +1167,18 @@ describe("画面の近くに来るまで取得しない", () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(screen.getByRole("link", { name: "アメシュさん: #general" })).toBeInTheDocument();
   });
+
+  it("チャンネルノートの URL は #チャンネル名 やチャンネル埋め込みに置き換えず、Summaly にも送らない", async () => {
+    const noteUrl = link("c-general", "?notes=active&note=n-42");
+    setup({ content: noteUrl });
+    const anchor = await screen.findByRole("link", {
+      name: /\/channels\/c-general\?notes=active&note=n-42$/,
+    });
+    expect(anchor.getAttribute("href")).toBe("/channels/c-general?notes=active&note=n-42");
+    expect(anchor.getAttribute("target")).toBeNull();
+    // チャンネル埋め込みや #general への短縮表示が出ていないこと
+    expect(screen.queryByRole("link", { name: "#general" })).toBeNull();
+    expect(screen.queryByText("全体の連絡")).toBeNull();
+    expect(summaly.get).not.toHaveBeenCalled();
+  });
 });

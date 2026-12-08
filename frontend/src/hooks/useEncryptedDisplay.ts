@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import { useE2ee, type E2eeContextValue } from "../lib/e2ee/e2ee-context";
 import {
@@ -44,10 +44,15 @@ export function useEncryptedDisplay({
   const e2ee = useE2ee();
   if (encrypted && channelId) noteEncryptedChannel(channelId);
   useSyncExternalStore(subscribeEncryptedChannels, encryptedChannelsVersion, () => 0);
-  // 暗号ストアの答え。尋ねた `worker` とチャンネルの組にだけ使う。
+  const [retryNonce, setRetryNonce] = useState(0);
+  const retryEncryptionCheck = useCallback(() => {
+    setRetryNonce((prev) => prev + 1);
+  }, []);
+  // 暗号ストアの答え。尋ねた `worker`・チャンネル・再試行世代の組にだけ使う。
   const [knownEncrypted, setKnownEncrypted] = useState<{
     worker: NonNullable<E2eeContextValue["worker"]>;
     channelId: string;
+    retryNonce: number;
     known: KnownEncryptedState;
   } | null>(null);
   useEffect(() => {
@@ -62,40 +67,47 @@ export function useEncryptedDisplay({
     if (encrypted) {
       void worker.request({ op: "megolmRememberEncrypted", channelId }).catch(() => undefined);
     } else {
-      setKnownEncrypted({ worker, channelId, known: "pending" });
+      setKnownEncrypted({ worker, channelId, retryNonce, known: "pending" });
       void worker
         .request({ op: "megolmIsKnownEncrypted", channelId })
         .then((known) => {
-          if (active) setKnownEncrypted({ worker, channelId, known });
+          if (active) setKnownEncrypted({ worker, channelId, retryNonce, known });
         })
         .catch(() => {
-          if (active) setKnownEncrypted({ worker, channelId, known: "failed" });
+          if (active) setKnownEncrypted({ worker, channelId, retryNonce, known: "failed" });
         });
     }
     return () => {
       active = false;
     };
-  }, [channelId, e2ee.worker, encrypted]);
+  }, [channelId, e2ee.worker, encrypted, retryNonce]);
 
   const isEdm = !!channelName?.startsWith("edm:");
+  const known: KnownEncryptedState = !e2ee.worker
+    ? holdWhileOpening && isOpeningCryptoStore(e2ee)
+      ? "pending"
+      : "unavailable"
+    : knownEncrypted?.worker === e2ee.worker &&
+        knownEncrypted.channelId === channelId &&
+        knownEncrypted.retryNonce === retryNonce
+      ? knownEncrypted.known
+      : "pending";
   const { downgraded, checking } = channelId
     ? encryptionSendState({
         channelId,
         encrypted: !!encrypted,
-        known: !e2ee.worker
-          ? holdWhileOpening && isOpeningCryptoStore(e2ee)
-            ? "pending"
-            : "unavailable"
-          : knownEncrypted?.worker === e2ee.worker && knownEncrypted.channelId === channelId
-            ? knownEncrypted.known
-            : "pending",
+        known,
         channelName,
         hasCiphertext,
       })
     : { downgraded: false, checking: false };
+  const encryptionCheckFailed =
+    !!channelId && !encrypted && !downgraded && checking && known === "failed";
   return {
     downgraded,
     checkingEncryption: checking,
+    encryptionCheckFailed,
+    retryEncryptionCheck,
     treatAsEncrypted: !!channelId && (!!encrypted || isEdm || downgraded),
   };
 }

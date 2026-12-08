@@ -9,6 +9,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "./alert-dialog";
+import { Button } from "./button";
 
 export function ConfirmActionDialog({
   open,
@@ -18,9 +19,12 @@ export function ConfirmActionDialog({
   confirmLabel,
   onConfirm,
   pending = false,
+  confirmDisabled = false,
   error,
   cancelLabel,
   confirmVariant = "destructive",
+  retryLabel,
+  onRetry,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -29,10 +33,13 @@ export function ConfirmActionDialog({
   confirmLabel: string;
   onConfirm: () => void | Promise<void>;
   pending?: boolean;
+  confirmDisabled?: boolean;
   error?: string;
   /** 取り消しボタンの文字（省略時は「キャンセル」） */
   cancelLabel?: string;
   confirmVariant?: "destructive" | "default";
+  retryLabel?: string;
+  onRetry?: () => void | Promise<void>;
 }) {
   const { t } = useTranslation();
   return (
@@ -56,9 +63,14 @@ export function ConfirmActionDialog({
           <AlertDialogCancel disabled={pending}>
             {cancelLabel ?? t("common.cancel")}
           </AlertDialogCancel>
+          {retryLabel && onRetry ? (
+            <Button variant="outline" disabled={pending} onClick={() => void onRetry()}>
+              {retryLabel}
+            </Button>
+          ) : null}
           <AlertDialogAction
             variant={confirmVariant}
-            disabled={pending}
+            disabled={pending || confirmDisabled}
             onClick={() => void onConfirm()}
           >
             {pending ? t("moderation.executing") : confirmLabel}

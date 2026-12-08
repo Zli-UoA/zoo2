@@ -2024,4 +2024,412 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
     expect(getChannelMeasurementCache(aliceKey)).toBeUndefined();
     expect(getChannelMeasurementCache(bobKey)).toBeUndefined();
   });
+
+  it("shows the new-messages button when another user appends a message while inactive and scrolled up", async () => {
+    const initial = Array.from({ length: 40 }, (_, index) =>
+      makeMessage(`hid-${index}`, index, 2, "chan-hidden-new"),
+    );
+
+    const view = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-new", initial, {
+                currentUserId: "viewer",
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await waitFor(() => {
+      const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]');
+      expect(scroller?.querySelector('[data-message-id="hid-39"]')).toBeTruthy();
+    });
+
+    const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]')!;
+    scroller.dispatchEvent(new Event("wheel"));
+    scroller.scrollTop = 200;
+    scroller.dispatchEvent(new Event("scroll"));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+    // Hide MessageList (e.g. switch to Notes tab) and receive a new message from another user
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-new", initial, {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    const appended = [
+      ...initial,
+      {
+        ...makeMessage("hid-40", 40, 2, "chan-hidden-new"),
+        user_id: "other-user",
+      },
+    ];
+
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-new", appended, {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    // Return to Chat tab -> saved position stays away from bottom and new-messages button appears
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-new", appended, {
+                currentUserId: "viewer",
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await waitFor(() => {
+      const btn = Array.from(document.querySelectorAll("button")).find((el) =>
+        /新着メッセージ|New messages/i.test(el.textContent ?? ""),
+      );
+      expect(btn).toBeTruthy();
+    });
+    expect(scroller.scrollTop).toBeLessThan(scroller.scrollHeight - scroller.clientHeight - 100);
+
+    view.unmount();
+  });
+
+  it("discards pending hidden new-message notification if the message is deleted before reactivation", async () => {
+    const initial = Array.from({ length: 40 }, (_, index) =>
+      makeMessage(`hdel-${index}`, index, 2, "chan-hidden-deleted"),
+    );
+
+    const view = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-deleted", initial, {
+                currentUserId: "viewer",
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await waitFor(() => {
+      const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]');
+      expect(scroller?.querySelector('[data-message-id="hdel-39"]')).toBeTruthy();
+    });
+
+    const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]')!;
+    scroller.dispatchEvent(new Event("wheel"));
+    scroller.scrollTop = 200;
+    scroller.dispatchEvent(new Event("scroll"));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+    // Hide MessageList, append a message from another user, then delete it before returning
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-deleted", initial, {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    const appended = [
+      ...initial,
+      {
+        ...makeMessage("hdel-40", 40, 2, "chan-hidden-deleted"),
+        user_id: "other-user",
+        content: "DELETED_SECRET_TEXT",
+      },
+    ];
+
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-deleted", appended, {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    // Delete the appended message while still hidden
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-deleted", initial, {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    // Reactivate MessageList -> no new-messages button and no announcement of deleted text
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-deleted", initial, {
+                currentUserId: "viewer",
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const btn = Array.from(document.querySelectorAll("button")).find((el) =>
+      /新着メッセージ|New messages/i.test(el.textContent ?? ""),
+    );
+    expect(btn).toBeUndefined();
+    expect(document.body.textContent ?? "").not.toContain("DELETED_SECRET_TEXT");
+
+    view.unmount();
+  });
+
+  it("retains pending hidden new-message notification for earlier messages when only the latest is deleted before reactivation", async () => {
+    const initial = Array.from({ length: 40 }, (_, index) =>
+      makeMessage(`hkeep-${index}`, index, 2, "chan-hidden-partial-delete"),
+    );
+
+    const view = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-partial-delete", initial, {
+                currentUserId: "viewer",
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await waitFor(() => {
+      const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]');
+      expect(scroller?.querySelector('[data-message-id="hkeep-39"]')).toBeTruthy();
+    });
+
+    const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]')!;
+    scroller.dispatchEvent(new Event("wheel"));
+    scroller.scrollTop = 200;
+    scroller.dispatchEvent(new Event("scroll"));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+    // Hide MessageList
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-partial-delete", initial, {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    const m1 = {
+      ...makeMessage("hkeep-40", 40, 2, "chan-hidden-partial-delete"),
+      user_id: "other-user",
+      content: "SURVIVING_HIDDEN_M1",
+    };
+    const m2 = {
+      ...makeMessage("hkeep-41", 41, 2, "chan-hidden-partial-delete"),
+      user_id: "other-user",
+      content: "DELETED_HIDDEN_M2",
+    };
+
+    // Receive M1, then M2 while hidden
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-partial-delete", [...initial, m1], {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-partial-delete", [...initial, m1, m2], {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    // Delete only M2 while still hidden
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-partial-delete", [...initial, m1], {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    // Reactivate MessageList -> new-messages button appears and live region announces M1 (not M2)
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-partial-delete", [...initial, m1], {
+                currentUserId: "viewer",
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await waitFor(() => {
+      const btn = Array.from(document.querySelectorAll("button")).find((el) =>
+        /新着メッセージ|New messages/i.test(el.textContent ?? ""),
+      );
+      expect(btn).toBeTruthy();
+      expect(document.body.textContent ?? "").toContain("SURVIVING_HIDDEN_M1");
+      expect(document.body.textContent ?? "").not.toContain("DELETED_HIDDEN_M2");
+    });
+
+    view.unmount();
+  });
+
+  it("pauses unread boundary pagination while isActive=false and resumes when returning to Chat", async () => {
+    const messages = Array.from({ length: 20 }, (_, index) =>
+      makeMessage(`unr-${index}`, index + 30, 2, "chan-hidden-unread"),
+    );
+    // last_read_at is older than the oldest loaded message (index 30), so decideUnreadLoad returns "load".
+    const olderBoundaryIso = new Date(Date.UTC(2026, 0, 1, 0, 5)).toISOString();
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes("/read-state")) {
+        return new Response(JSON.stringify({ last_read_at: olderBoundaryIso }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const onLoadOlder = vi.fn();
+    const view = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-unread", messages, {
+                currentUserId: "viewer",
+                hasOlder: true,
+                onLoadOlder,
+                unreadBoundaryAt: Date.parse(olderBoundaryIso),
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(onLoadOlder).not.toHaveBeenCalled();
+
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-unread", messages, {
+                currentUserId: "viewer",
+                hasOlder: true,
+                onLoadOlder,
+                unreadBoundaryAt: Date.parse(olderBoundaryIso),
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await waitFor(() => {
+      expect(onLoadOlder).toHaveBeenCalled();
+    });
+
+    view.unmount();
+  });
 });

@@ -67,13 +67,32 @@ it("treats a channel the crypto store remembers as encrypted, and checks until t
   expect(result.current.treatAsEncrypted).toBe(true);
 });
 
-it("keeps checking when the crypto store query fails", async () => {
-  mocks.request.mockRejectedValue(new Error("store unavailable"));
+it("keeps checking and exposes failure + retry when the crypto store query fails", async () => {
+  mocks.request.mockRejectedValueOnce(new Error("store unavailable"));
   const { result } = renderHook(() =>
     useEncryptedDisplay({ channelId: "c4", encrypted: false, hasCiphertext: false }),
   );
   await act(async () => {});
   expect(result.current.checkingEncryption).toBe(true);
+  expect(result.current.encryptionCheckFailed).toBe(true);
+  expect(result.current.treatAsEncrypted).toBe(false);
+
+  let resolveRetry!: (value: boolean) => void;
+  mocks.request.mockImplementationOnce(
+    () => new Promise<boolean>((resolve) => (resolveRetry = resolve)),
+  );
+  act(() => {
+    result.current.retryEncryptionCheck();
+  });
+  expect(result.current.checkingEncryption).toBe(true);
+  expect(result.current.encryptionCheckFailed).toBe(false);
+  expect(mocks.request).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    resolveRetry(false);
+  });
+  expect(result.current.checkingEncryption).toBe(false);
+  expect(result.current.encryptionCheckFailed).toBe(false);
   expect(result.current.treatAsEncrypted).toBe(false);
 });
 
@@ -87,6 +106,8 @@ it("does nothing while there is no channel to judge", async () => {
   expect(result.current).toEqual({
     downgraded: false,
     checkingEncryption: false,
+    encryptionCheckFailed: false,
+    retryEncryptionCheck: expect.any(Function),
     treatAsEncrypted: false,
   });
   // 対象のないまま、暗号化チャンネルを覚えることもない。

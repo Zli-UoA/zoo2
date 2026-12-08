@@ -67,6 +67,11 @@ const fixture = vi.hoisted(() => {
     collectionRows: [] as { id: string; parent_id: string | null; deleted_at: string | null }[],
     /** モックの ReactionPicker が受け取った最新の選択。 */
     pickReaction: null as ((emoji: string) => void) | null,
+    threadHasOlder: false,
+    loadOlderReplies: vi.fn(),
+    useTypingCalls: vi.fn(),
+    feedCacheCheck: { hasCiphertext: false, checking: false, failed: false },
+    feedCacheCheckCalls: vi.fn(),
   };
 });
 const collection = {
@@ -142,6 +147,10 @@ vi.mock("../../../hooks/useRealtime", () => ({
     isLoadingOlder: fixture.isLoadingOlder,
     loadOlder: fixture.loadOlder,
   }),
+  useFeedCacheCiphertextCheck: (...args: unknown[]) => {
+    fixture.feedCacheCheckCalls(...args);
+    return fixture.feedCacheCheck;
+  },
 }));
 vi.mock("../../../hooks/useAttachments", async (original) => ({
   ...(await original<typeof import("../../../hooks/useAttachments")>()),
@@ -163,13 +172,16 @@ vi.mock("../../../hooks/useThread", async (original) => ({
     isLoading: false,
     isLoadingError: false,
     isCrashed: false,
-    hasOlder: false,
+    hasOlder: fixture.threadHasOlder,
     isLoadingOlder: false,
-    loadOlder: vi.fn(),
+    loadOlder: fixture.loadOlderReplies,
   }),
 }));
 vi.mock("../../../hooks/useTyping", () => ({
-  useTyping: () => ({ users: fixture.empty, onTyping: () => {} }),
+  useTyping: (...args: unknown[]) => {
+    fixture.useTypingCalls(...args);
+    return { users: fixture.empty, onTyping: () => {} };
+  },
 }));
 vi.mock("../../../hooks/useWriteRunner", () => ({
   useWriteRunner: () => ({
@@ -223,6 +235,7 @@ vi.mock("./ThreadPane", () => ({
     root,
     replies,
     targetMessageId,
+    isActive,
     readOnly,
     isMember,
     onSendReply,
@@ -235,6 +248,7 @@ vi.mock("./ThreadPane", () => ({
     root: { content: string };
     replies: { id: string; content: string }[];
     targetMessageId?: string;
+    isActive?: boolean;
     readOnly?: boolean;
     isMember?: boolean;
     onSendReply: (content: string) => Promise<boolean>;
@@ -247,6 +261,7 @@ vi.mock("./ThreadPane", () => ({
     <div
       data-testid="thread-pane-mock"
       data-target-message-id={targetMessageId ?? ""}
+      data-is-active={String(isActive ?? true)}
       data-current-user-id={currentUserId ?? ""}
       data-viewer-id={viewerId ?? ""}
       data-mention-user-id={mentionUserId ?? ""}
@@ -310,6 +325,11 @@ beforeEach(() => {
   fixture.sendEncrypted.mockReset();
   fixture.collectionRows = [];
   fixture.pickReaction = null;
+  fixture.threadHasOlder = false;
+  fixture.loadOlderReplies.mockClear();
+  fixture.useTypingCalls.mockClear();
+  fixture.feedCacheCheck = { hasCiphertext: false, checking: false, failed: false };
+  fixture.feedCacheCheckCalls.mockClear();
   vi.mocked(toast.error).mockClear();
   vi.mocked(toast.info).mockClear();
   vi.mocked(toast.success).mockClear();
@@ -749,5 +769,209 @@ describe("forwarding retry idempotency", () => {
       if (previousLocale === null) localStorage.removeItem(LOCALE_STORAGE_KEY);
       else localStorage.setItem(LOCALE_STORAGE_KEY, previousLocale);
     }
+  });
+});
+
+describe("background suppression while hidden (isActive=false)", () => {
+  it("disables typing polling, forwards isActive=false to ThreadPane, and defers loadOlder until active", async () => {
+    const target = { ...fixture.root, id: "old-top", created_at: "2019-01-01 00:00:00.000" };
+    fixture.targetRows = [target];
+    fixture.hasOlder = true;
+
+    const { rerender } = render(
+      <LocaleProvider>
+        <MessagePane channelId="general" isMember isActive={false} targetMessageId="old-top" />
+      </LocaleProvider>,
+    );
+
+    expect(screen.getByTestId("thread-pane-mock").getAttribute("data-is-active")).toBe("false");
+    expect(fixture.loadOlder).not.toHaveBeenCalled();
+    // Both channel and thread useTyping calls must pass enabled=false while hidden
+    const hiddenTypingCalls = fixture.useTypingCalls.mock.calls;
+    expect(hiddenTypingCalls.length).toBeGreaterThanOrEqual(2);
+    for (const call of hiddenTypingCalls) {
+      expect(call[2]).toBe(false);
+    }
+
+    fixture.useTypingCalls.mockClear();
+    rerender(
+      <LocaleProvider>
+        <MessagePane channelId="general" isMember isActive={true} targetMessageId="old-top" />
+      </LocaleProvider>,
+    );
+
+    expect(screen.getByTestId("thread-pane-mock").getAttribute("data-is-active")).toBe("true");
+    await waitFor(() => expect(fixture.loadOlder).toHaveBeenCalledTimes(1));
+    const activeTypingCalls = fixture.useTypingCalls.mock.calls;
+    expect(activeTypingCalls.some((call) => call[2] === true)).toBe(true);
+  });
+
+  it("defers openThread and loadOlderReplies for a linked reply until isActive becomes true", async () => {
+    const reply = { ...fixture.root, id: "deep-reply", parent_id: fixture.root.id };
+    fixture.targetRows = [reply];
+    fixture.threadHasOlder = true;
+
+    const { rerender } = render(
+      <LocaleProvider>
+        <MessagePane channelId="general" isMember isActive={false} targetMessageId="deep-reply" />
+      </LocaleProvider>,
+    );
+
+    expect(fixture.openThread).not.toHaveBeenCalled();
+    expect(fixture.loadOlderReplies).not.toHaveBeenCalled();
+
+    rerender(
+      <LocaleProvider>
+        <MessagePane channelId="general" isMember isActive={true} targetMessageId="deep-reply" />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith(fixture.root.id));
+    await waitFor(() => expect(fixture.loadOlderReplies).toHaveBeenCalledTimes(1));
+  });
+
+  it("defers closeThread when the thread root is deleted while hidden until isActive becomes true", async () => {
+    fixture.root.deleted_at = "2020-01-02 00:00:00.000";
+
+    const { rerender } = render(
+      <LocaleProvider>
+        <MessagePane channelId="general" isMember={false} isActive={false} />
+      </LocaleProvider>,
+    );
+
+    expect(fixture.closeThread).not.toHaveBeenCalled();
+
+    rerender(
+      <LocaleProvider>
+        <MessagePane channelId="general" isMember={false} isActive={true} />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => expect(fixture.closeThread).toHaveBeenCalledTimes(1));
+  });
+
+  it("reports feed cache checking, failure, retry nonce, and ciphertext via onCiphertextStateChange even while isActive is false", async () => {
+    const onCiphertextStateChange = vi.fn();
+    fixture.feed = [fixture.root];
+    fixture.feedCacheCheck = { hasCiphertext: false, checking: true, failed: false };
+
+    const { rerender } = render(
+      <LocaleProvider>
+        <MessagePane
+          channelId="general"
+          isMember
+          isActive={false}
+          ciphertextCheckNonce={0}
+          onCiphertextStateChange={onCiphertextStateChange}
+        />
+      </LocaleProvider>,
+    );
+
+    expect(fixture.feedCacheCheckCalls).toHaveBeenLastCalledWith("general", {
+      enabled: true,
+      retryNonce: 0,
+    });
+    await waitFor(() =>
+      expect(onCiphertextStateChange).toHaveBeenLastCalledWith({
+        hasCiphertext: false,
+        checking: true,
+        failed: false,
+      }),
+    );
+
+    // IndexedDB error -> failed=true and checking=true even though live plaintext rows exist.
+    fixture.feedCacheCheck = { hasCiphertext: false, checking: true, failed: true };
+    rerender(
+      <LocaleProvider>
+        <MessagePane
+          channelId="general"
+          isMember
+          isActive={false}
+          ciphertextCheckNonce={0}
+          onCiphertextStateChange={onCiphertextStateChange}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() =>
+      expect(onCiphertextStateChange).toHaveBeenLastCalledWith({
+        hasCiphertext: false,
+        checking: true,
+        failed: true,
+      }),
+    );
+
+    // Retry nonce advances and cache check settles clean.
+    fixture.feedCacheCheck = { hasCiphertext: false, checking: false, failed: false };
+    rerender(
+      <LocaleProvider>
+        <MessagePane
+          channelId="general"
+          isMember
+          isActive={false}
+          ciphertextCheckNonce={1}
+          onCiphertextStateChange={onCiphertextStateChange}
+        />
+      </LocaleProvider>,
+    );
+
+    expect(fixture.feedCacheCheckCalls).toHaveBeenLastCalledWith("general", {
+      enabled: true,
+      retryNonce: 1,
+    });
+    await waitFor(() =>
+      expect(onCiphertextStateChange).toHaveBeenLastCalledWith({
+        hasCiphertext: false,
+        checking: false,
+        failed: false,
+      }),
+    );
+
+    // Cached ciphertext is reported even when live feed only contains plaintext rows.
+    fixture.feedCacheCheck = { hasCiphertext: true, checking: false, failed: false };
+    rerender(
+      <LocaleProvider>
+        <MessagePane
+          channelId="general"
+          isMember
+          isActive={false}
+          ciphertextCheckNonce={1}
+          onCiphertextStateChange={onCiphertextStateChange}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() =>
+      expect(onCiphertextStateChange).toHaveBeenLastCalledWith({
+        hasCiphertext: true,
+        checking: false,
+        failed: false,
+      }),
+    );
+
+    // Live ciphertext is also reported when feedCacheCheck has no ciphertext.
+    fixture.feedCacheCheck = { hasCiphertext: false, checking: false, failed: false };
+    fixture.feed = [
+      { ...fixture.root, ciphertext: "opaque-megolm-ciphertext" } as typeof fixture.root,
+    ];
+    rerender(
+      <LocaleProvider>
+        <MessagePane
+          channelId="general"
+          isMember
+          isActive={false}
+          ciphertextCheckNonce={1}
+          onCiphertextStateChange={onCiphertextStateChange}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() =>
+      expect(onCiphertextStateChange).toHaveBeenLastCalledWith({
+        hasCiphertext: true,
+        checking: false,
+        failed: false,
+      }),
+    );
   });
 });

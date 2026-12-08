@@ -1,7 +1,12 @@
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
+  ENCRYPTED_CHANNEL_STORAGE_PREFIX,
+  resetSeenEncryptedChannels,
+} from "../e2ee/encryptionGuard";
+import {
   blockFeedCache,
+  checkFeedCacheHasCiphertext,
   clearFeedCache,
   deleteFeedCache,
   enableFeedCache,
@@ -12,7 +17,20 @@ import {
 const NAMESPACE = "user-feed-cache-test";
 const OTHER = "user-feed-cache-other";
 
+function clearEncryptedChannelMarkers() {
+  resetSeenEncryptedChannels();
+  for (let i = localStorage.length - 1; i >= 0; i -= 1) {
+    const key = localStorage.key(i);
+    if (key?.startsWith(ENCRYPTED_CHANNEL_STORAGE_PREFIX)) {
+      localStorage.removeItem(key);
+    }
+  }
+}
+
 afterEach(async () => {
+  vi.restoreAllMocks();
+  enableFeedCache(NAMESPACE);
+  clearEncryptedChannelMarkers();
   await deleteFeedCache(NAMESPACE);
   await deleteFeedCache(OTHER);
 });
@@ -54,5 +72,67 @@ describe("feed cache", () => {
   it("does not store an empty page", async () => {
     await saveFeedCache(NAMESPACE, "general", [], 50);
     expect(await loadFeedCache(NAMESPACE, "general")).toBeNull();
+  });
+
+  it("checkFeedCacheHasCiphertext distinguishes missing, plaintext, ciphertext, and IndexedDB errors", async () => {
+    expect(await checkFeedCacheHasCiphertext(NAMESPACE, "missing")).toEqual({
+      status: "ok",
+      hasCiphertext: false,
+    });
+
+    await saveFeedCache(NAMESPACE, "plain", [{ id: "m1", ciphertext: null }], 50);
+    expect(await checkFeedCacheHasCiphertext(NAMESPACE, "plain")).toEqual({
+      status: "ok",
+      hasCiphertext: false,
+    });
+    expect(localStorage.getItem(`${ENCRYPTED_CHANNEL_STORAGE_PREFIX}plain`)).toBeNull();
+
+    await saveFeedCache(NAMESPACE, "secret", [{ id: "m2", ciphertext: "megolm-blob" }], 50);
+    expect(await checkFeedCacheHasCiphertext(NAMESPACE, "secret")).toEqual({
+      status: "ok",
+      hasCiphertext: true,
+    });
+    expect(localStorage.getItem(`${ENCRYPTED_CHANNEL_STORAGE_PREFIX}secret`)).toBe("1");
+
+    vi.spyOn(indexedDB, "open").mockImplementationOnce(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    expect(await checkFeedCacheHasCiphertext(NAMESPACE, "plain")).toEqual({ status: "error" });
+
+    blockFeedCache(NAMESPACE);
+    expect(await checkFeedCacheHasCiphertext(NAMESPACE, "plain")).toEqual({ status: "error" });
+  });
+
+  it("persists body-less seenCiphertext in IndexedDB across localStorage failure and reload when overwriting or clearing ciphertext", async () => {
+    await saveFeedCache(NAMESPACE, "overwritten", [{ id: "m1", ciphertext: "megolm-blob" }], 50);
+    await saveFeedCache(NAMESPACE, "cleared", [{ id: "m3", ciphertext: "megolm-blob" }], 50);
+    clearEncryptedChannelMarkers();
+
+    // localStorage が容量上限で書けない環境を再現する。
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("quota exceeded", "QuotaExceededError");
+    });
+
+    await saveFeedCache(NAMESPACE, "overwritten", [{ id: "m2", ciphertext: null }], 50);
+    await clearFeedCache(NAMESPACE, "cleared");
+
+    // ページ再読み込みに相当するメモリー初期化を行っても、IndexedDB の履歴から暗号化を検知できる。
+    resetSeenEncryptedChannels();
+    expect(localStorage.getItem(`${ENCRYPTED_CHANNEL_STORAGE_PREFIX}overwritten`)).toBeNull();
+    expect(localStorage.getItem(`${ENCRYPTED_CHANNEL_STORAGE_PREFIX}cleared`)).toBeNull();
+
+    expect((await loadFeedCache<{ id: string }>(NAMESPACE, "overwritten"))?.rows).toEqual([
+      { id: "m2", ciphertext: null },
+    ]);
+    expect(await loadFeedCache(NAMESPACE, "cleared")).toBeNull();
+
+    expect(await checkFeedCacheHasCiphertext(NAMESPACE, "overwritten")).toEqual({
+      status: "ok",
+      hasCiphertext: true,
+    });
+    expect(await checkFeedCacheHasCiphertext(NAMESPACE, "cleared")).toEqual({
+      status: "ok",
+      hasCiphertext: true,
+    });
   });
 });

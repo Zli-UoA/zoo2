@@ -13,7 +13,7 @@ import { Button } from "../../ui/button";
 import { ChannelLinkEmbed } from "./ChannelLinkEmbed";
 import { ChannelLink, useChannelLinkParser, useChannelLinkTarget } from "./ContentLink";
 import { useChannelDirectory } from "./MfmChannels";
-import type { ChannelLinkTarget } from "./messageLink";
+import { parseChannelLink as parseAppChannelLink, type ChannelLinkTarget } from "./messageLink";
 import { previewUrls } from "./linkPreviews";
 import { acquirePreview, cachedPreview, subscribePreview } from "./linkPreviewRequests";
 import { subscribePreviewEndpoints, type PreviewEndpoints } from "../../../lib/preview-endpoints";
@@ -201,18 +201,27 @@ export function LinkPreviews({
   const directory = useChannelDirectory();
   const parseChannelLink = useChannelLinkParser();
   // このアプリのチャンネル・メッセージのリンクは、Summaly に送らず、自分の持つデータで埋め込みにする。
-  // チャンネルの一覧を持たない画面（公開プロフィールなど）では、今までどおり外部と同じカードにする。
+  // チャンネルの一覧を持たない画面（公開プロフィールなど）では、通常リンクは今までどおり外部と同じカードにするが、
+  // チャンネルノート URL はチャンネル ID・ノート ID を Summaly に送らないよう常に除外する。
   const { embeds, externals } = useMemo(() => {
     const embeds: { url: string; target: ChannelLinkTarget }[] = [];
     const externals: string[] = [];
     for (const url of urls) {
+      const appTarget =
+        typeof window !== "undefined" ? parseAppChannelLink(url, window.location.origin) : null;
+      if (appTarget?.search.notes !== undefined) {
+        continue;
+      }
       const target = directory ? parseChannelLink(url) : null;
-      if (target) embeds.push({ url, target });
-      else externals.push(url);
+      if (target) {
+        embeds.push({ url, target });
+      } else {
+        externals.push(url);
+      }
     }
     return { embeds, externals };
   }, [urls, directory, parseChannelLink]);
-  if (!urls.length) return null;
+  if (!embeds.length && !externals.length) return null;
   const render = (active: boolean) => (
     <>
       {directory

@@ -48,6 +48,11 @@ export interface MfmContentProps {
    * コード・数式・絵文字・メンションの中は強調しない。
    */
   highlight?: readonly string[];
+  /**
+   * 本文中の `$[clickable]` を押せるボタンにするか。ノートのプレビューなど、操作を持たない
+   * 場所では `false` にして、ボタンも `onClickEvent` / `mfm-click` も出さない。
+   */
+  interactive?: boolean;
 }
 const ShortcodeContext = createContext<Readonly<Record<string, string>>>({});
 const linkClass = `${inlineLinkClassName} underline`;
@@ -335,7 +340,7 @@ function renderNode(
         );
       }
       if (name === "clickable")
-        return inLink ? (
+        return inLink || options.interactive === false ? (
           children()
         ) : (
           <button
@@ -426,7 +431,7 @@ function messageBlocks(nodes: MfmNode[]): MessageBlock[] {
   return blocks;
 }
 
-export function MfmContent({ content, ...options }: MfmContentProps) {
+export function MfmContent({ content, interactive = true, ...options }: MfmContentProps) {
   const shortcodes = useShortcodes(/:[a-zA-Z0-9_+-]+:/.test(content));
   const workspace = useWorkspaceEmojis(
     options.emojis === undefined && /:[a-z0-9_-]+:/.test(content),
@@ -438,6 +443,7 @@ export function MfmContent({ content, ...options }: MfmContentProps) {
   );
   const resolvedOptions = {
     ...options,
+    interactive,
     emojiUrls:
       options.emojis !== undefined || workspace.emojis.length || options.emojiUrls
         ? {

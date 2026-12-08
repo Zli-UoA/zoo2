@@ -176,6 +176,8 @@ export interface ThreadPaneProps {
   /** Read existing nested threads until their staged migration completes. */
   onOpenThread?: (id: string) => void;
   onForward?: (message: FeedMessage, attachments: AttachmentRow[]) => void;
+  /** Whether the parent chat tabpanel is currently visible (false while Notes tab is active). */
+  isActive?: boolean;
   onClose: () => void;
 }
 
@@ -192,6 +194,7 @@ export function ThreadPane({
   onOpenThread,
   onForward,
   targetMessageId,
+  isActive = true,
   mentionUsers,
   mentionMemberIds,
   isMember = true,
@@ -312,6 +315,8 @@ export function ThreadPane({
   );
   const atBottomRef = useRef(!hasTargetInReplies);
   const restoredScrollTop = useRef<number | null>(null);
+  const savedScrollTopRef = useRef<number | null>(null);
+  const prevIsActiveRef = useRef(isActive);
   function updateBottomPosition(element: HTMLElement) {
     atBottomRef.current = isNearBottom(
       element.scrollTop,
@@ -332,6 +337,7 @@ export function ThreadPane({
     if (prevRootIdRef.current !== root.id) {
       prevRootIdRef.current = root.id;
       restoredScrollTop.current = null;
+      savedScrollTopRef.current = null;
       scrolledTarget.current = undefined;
       atBottomRef.current = !hasTargetInReplies;
     }
@@ -340,39 +346,59 @@ export function ThreadPane({
   useLayoutEffect(() => {
     const element = scrollRef.current;
     if (
+      !isActive ||
       !element ||
+      element.clientHeight <= 0 ||
       !atBottomRef.current ||
       (hasTargetInReplies && scrolledTarget.current !== targetMessageId)
     ) {
       return;
     }
     element.scrollTop = element.scrollHeight;
-  }, [lastReplyId, root.id, hasTargetInReplies, targetMessageId]);
+  }, [isActive, lastReplyId, root.id, hasTargetInReplies, targetMessageId]);
+
+  useLayoutEffect(() => {
+    const wasActive = prevIsActiveRef.current;
+    prevIsActiveRef.current = isActive;
+    if (!isActive || wasActive) return;
+    if (hasTargetInReplies && scrolledTarget.current !== targetMessageId) return;
+    const element = scrollRef.current;
+    if (!element || element.clientHeight <= 0) return;
+    if (atBottomRef.current) {
+      element.scrollTop = element.scrollHeight;
+    } else if (savedScrollTopRef.current !== null) {
+      element.scrollTop = savedScrollTopRef.current;
+    }
+  }, [isActive, hasTargetInReplies, targetMessageId]);
 
   useLayoutEffect(() => {
     if (!targetMessageId) {
       scrolledTarget.current = undefined;
       return;
     }
+    if (!isActive) return;
     if (scrolledTarget.current === targetMessageId) return;
     if (!replies.some((reply) => reply.id === targetMessageId)) return;
     const align = () => {
+      const scroll = scrollRef.current;
+      if (!scroll || scroll.clientHeight <= 0) return;
       const target = Array.from(
-        scrollRef.current?.querySelectorAll<HTMLElement>("[data-message-id]") ?? [],
+        scroll.querySelectorAll<HTMLElement>("[data-message-id]") ?? [],
       ).find((element) => element.dataset.messageId === targetMessageId);
-      if (target && scrollRef.current) {
+      if (target) {
         // 位置合わせは 2 回走るので、強調は、最初にスクロールできたときだけ再生する。
         const firstTime = scrolledTarget.current !== targetMessageId;
         atBottomRef.current = false;
         scrolledTarget.current = targetMessageId;
-        scrollRef.current.scrollTop = target.offsetTop - scrollRef.current.offsetTop;
+        scroll.scrollTop = target.offsetTop - scroll.offsetTop;
+        savedScrollTopRef.current = scroll.scrollTop;
         if (firstTime) playTargetFlash(targetMessageId);
       }
     };
     align();
     const frame = requestAnimationFrame(align);
     return () => cancelAnimationFrame(frame);
-  }, [targetMessageId, replies, jumpRequest, playTargetFlash]);
+  }, [isActive, targetMessageId, replies, jumpRequest, playTargetFlash]);
 
   // 幅が変わっても同じ要素ツリーを保つため、ダイアログの属性とフォーカス制御は
   // この要素にだけ付け外しする（Composer の下書きやスクロール位置を失わないため）。
@@ -383,12 +409,12 @@ export function ThreadPane({
   }, []);
 
   useEffect(() => {
-    if (isWidePane) return;
+    if (!isActive || isWidePane) return;
     // 広幅から狭幅へ戻ったとき、フォーカスが背後に残っていたらペイン内へ移す。
     // すでにペイン内にある場合はユーザーのフォーカス位置を維持する。
     const pane = paneRef.current;
     if (pane && !pane.contains(document.activeElement)) pane.focus();
-  }, [isWidePane]);
+  }, [isActive, isWidePane]);
 
   function handlePaneKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (isWidePane) return;
@@ -572,6 +598,8 @@ export function ThreadPane({
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2"
         onScroll={(event) => {
           const element = event.currentTarget;
+          if (!isActive || element.clientHeight <= 0) return;
+          savedScrollTopRef.current = element.scrollTop;
           if (element.scrollTop !== restoredScrollTop.current) {
             restoredScrollTop.current = null;
             updateBottomPosition(element);
