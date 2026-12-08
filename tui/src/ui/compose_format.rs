@@ -112,16 +112,13 @@ pub fn apply(
         Format::InlineCode => inline_code(&chars, start, end),
         // `*x*` は日本語に効かず太字の `**` と区別もできないので、斜体はタグにする。
         Format::Italic => wrap(&chars, start, end, ("<i>", "</i>"), &[("<i>", "</i>")]),
-        // `~~` は 1 行の中だけなので、複数行は `<s>` にする。
-        Format::Strike => {
-            let multiline = chars[start..end].contains(&'\n');
-            let pair = if multiline {
-                ("<s>", "</s>")
-            } else {
-                ("~~", "~~")
-            };
-            wrap(&chars, start, end, pair, &[("~~", "~~"), ("<s>", "</s>")])
-        }
+        Format::Strike => wrap(
+            &chars,
+            start,
+            end,
+            ("~~", "~~"),
+            &[("~~", "~~"), ("<s>", "</s>")],
+        ),
         Format::Bold => wrap(&chars, start, end, ("**", "**"), &[("**", "**")]),
     }
 }
@@ -159,7 +156,39 @@ fn unwrap(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Option<Fo
     None
 }
 
+/// 複数行にまたがる選択は、空でない行ごとに囲む。TUI は MFM を 1 行ずつ解析するので、全体を 1 組で
+/// 囲むと記号が本文に露出する。すべての行が囲まれていれば外す。
+fn wrap_each_line(
+    value: &[char],
+    start: usize,
+    end: usize,
+    apply: Pair,
+    pairs: &[Pair],
+) -> FormatResult {
+    let selected = text(&value[start..end]);
+    let lines: Vec<&str> = selected.split('\n').collect();
+    let unwrapped = pairs.iter().find(|(open, close)| {
+        lines.iter().filter(|line| !line.is_empty()).all(|line| {
+            len(line) >= len(open) + len(close) && line.starts_with(open) && line.ends_with(close)
+        })
+    });
+    let next = lines
+        .iter()
+        .map(|line| match unwrapped {
+            _ if line.is_empty() => String::new(),
+            Some((open, close)) => line[open.len()..line.len() - close.len()].to_string(),
+            None => format!("{}{line}{}", apply.0, apply.1),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let next_len = len(&next);
+    result(splice(value, start, end, &next), start, start + next_len)
+}
+
 fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -> FormatResult {
+    if value[start..end].contains(&'\n') {
+        return wrap_each_line(value, start, end, apply, pairs);
+    }
     if let Some(removed) = unwrap(value, start, end, pairs) {
         return removed;
     }
@@ -174,51 +203,14 @@ fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -
 
 /// インラインコードは MFM で改行をまたげないので、空でない行ごとに囲む。
 fn inline_code(value: &[char], start: usize, end: usize) -> FormatResult {
-    let selected = text(&value[start..end]);
-    let lines: Vec<&str> = selected.split('\n').collect();
-    let wrapped = lines.iter().any(|line| !line.is_empty())
-        && lines
-            .iter()
-            .filter(|line| !line.is_empty())
-            .all(|line| len(line) >= 2 && line.starts_with('`') && line.ends_with('`'));
-    if wrapped {
-        let next = lines
-            .iter()
-            .map(|line| {
-                if line.is_empty() {
-                    String::new()
-                } else {
-                    line[1..line.len() - 1].to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        let next_len = len(&next);
-        return result(splice(value, start, end, &next), start, start + next_len);
-    }
-    if selected.is_empty() {
+    if start == end {
         return result(splice(value, start, end, "``"), start + 1, start + 1);
     }
-    if lines.len() == 1 {
-        if let Some(outside) = unwrap(value, start, end, &[("`", "`")]) {
-            return outside;
-        }
-        // 選択なしでも、記号だけを入れてキャレットを中に置く。
-        return wrap(value, start, end, ("`", "`"), &[]);
+    if value[start..end].contains(&'\n') {
+        return wrap_each_line(value, start, end, ("`", "`"), &[("`", "`")]);
     }
-    let next = lines
-        .iter()
-        .map(|line| {
-            if line.is_empty() {
-                String::new()
-            } else {
-                format!("`{line}`")
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let next_len = len(&next);
-    result(splice(value, start, end, &next), start, start + next_len)
+    unwrap(value, start, end, &[("`", "`")])
+        .unwrap_or_else(|| wrap(value, start, end, ("`", "`"), &[]))
 }
 
 /// 選択がかかる最初の行の頭と、最後の行の終わり。改行の直後で終わる選択は、次の行まで届かない。
@@ -256,6 +248,14 @@ fn quote(value: &[char], start: usize, end: usize) -> FormatResult {
         .collect::<Vec<_>>()
         .join("\n");
     let next_len = len(&next);
+    // 空行に選択なしで付けたときは、`> ` の直後にキャレットを置く（続けて書けるように）。
+    if start == end && line_start == line_end && !all_quoted {
+        return result(
+            splice(value, line_start, line_end, &next),
+            line_start + 2,
+            line_start + 2,
+        );
+    }
     result(
         splice(value, line_start, line_end, &next),
         line_start,
@@ -430,11 +430,20 @@ mod tests {
     }
 
     #[test]
-    fn strike_uses_tilde_for_one_line_and_tag_across_lines() {
+    fn multi_line_selections_are_wrapped_line_by_line() {
+        // TUI は MFM を 1 行ずつ解析するので、行ごとに囲む。
         assert_eq!(value("a", 0, 1, Format::Strike), "~~a~~");
-        assert_eq!(value("A\nB", 0, 3, Format::Strike), "<s>A\nB</s>");
-        assert_eq!(value("<s>A\nB</s>", 3, 6, Format::Strike), "A\nB");
+        assert_eq!(value("A\nB", 0, 3, Format::Strike), "~~A~~\n~~B~~");
+        assert_eq!(value("A\n\nB", 0, 4, Format::Bold), "**A**\n\n**B**");
+        assert_eq!(
+            value("一\n二", 0, 3, Format::Italic),
+            "<i>一</i>\n<i>二</i>"
+        );
+        assert_eq!(value("~~A~~\n~~B~~", 0, 11, Format::Strike), "A\nB");
+        assert_eq!(value("**A**\n**B**", 0, 11, Format::Bold), "A\nB");
         assert_eq!(value("~~a~~", 0, 5, Format::Strike), "a");
+        // Web 版が作った複数行の `<s>` も外せる（1 行ずつ付けた形ではない）。
+        assert_eq!(value("<s>A</s>\n<s>B</s>", 0, 17, Format::Strike), "A\nB");
     }
 
     #[test]
@@ -464,6 +473,8 @@ mod tests {
         assert_eq!(value("a\nb\nc", 3, 3, Format::Quote), "a\n> b\nc");
         // 改行の直後で終わる選択は、次の行を含めない。
         assert_eq!(value("a\nb", 0, 2, Format::Quote), "> a\nb");
+        // 空行に選択なしで付けたら、`> ` の直後にキャレットを置く。
+        assert_eq!(apply("", 0, 0, Format::Quote), result("> ".into(), 2, 2));
     }
 
     #[test]

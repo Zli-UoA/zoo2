@@ -36,9 +36,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // 画面の近くに出ているリンク先は、描くたびに集め直す。
     app.links.visible.clear();
     app.parsed_links.next_frame();
-    let format_bar = app.mode == Mode::Insert && app.format_bar;
+    // 書式バーは、狭い端末では折り返して、全項目が見えるだけの行数を取る。
+    let bar_lines = if app.mode == Mode::Insert && app.format_bar {
+        format_bar_lines(usize::from(frame.area().width.saturating_sub(2)))
+    } else {
+        Vec::new()
+    };
     let composer_height =
-        (app.composer.lines().len() as u16).clamp(1, 6) + 2 + u16::from(format_bar);
+        (app.composer.lines().len() as u16).clamp(1, 6) + 2 + bar_lines.len() as u16;
     // 長い表示（増えた配布先、配れない相手）は、タイムラインと同じ折り返し（表示幅で切る）で自分で
     // 折り返し、その行数を高さにする（画面の半分まで）。`Paragraph` の語ごとの折り返しでは、行数が
     // 表示幅から計算した数より増えて、末尾が切れることがあるため。収まらなければ人数だけを出し、
@@ -1009,6 +1014,11 @@ fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     let insert = app.mode == Mode::Insert;
+    let bar_lines = if insert && app.format_bar {
+        format_bar_lines(usize::from(area.width.saturating_sub(2)))
+    } else {
+        Vec::new()
+    };
     let target = match &app.target {
         Target::Channel => app
             .current
@@ -1040,9 +1050,10 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
         let inner = block.inner(area);
         frame.render_widget(block, area);
         app.composer.set_block(Block::default());
+        let bar_height = (bar_lines.len() as u16).min(inner.height.saturating_sub(1));
         let [bar, rest] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
-        frame.render_widget(Paragraph::new(format_bar_line()), bar);
+            Layout::vertical([Constraint::Length(bar_height), Constraint::Min(1)]).areas(inner);
+        frame.render_widget(Paragraph::new(bar_lines), bar);
         frame.render_widget(&app.composer, rest);
     } else {
         app.composer.set_block(block);
@@ -1051,17 +1062,35 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 /// 入力欄の書式のツールバー (`Ctrl+T`)。キーを押すと、選択範囲（なければキャレット位置）に当てる。
-fn format_bar_line() -> Line<'static> {
-    let mut spans = vec![Span::styled(" 書式 ", Style::new().fg(ACCENT))];
+fn format_bar_lines(width: usize) -> Vec<Line<'static>> {
+    use unicode_width::UnicodeWidthStr;
+    let mut items: Vec<Vec<Span<'static>>> =
+        vec![vec![Span::styled(" 書式", Style::new().fg(ACCENT))]];
     for format in Format::ALL {
-        spans.push(Span::styled(
-            format!("[{}]", format.key()),
-            Style::new().fg(ACCENT),
-        ));
-        spans.push(Span::raw(format!("{} ", format.label())));
+        items.push(vec![
+            Span::styled(format!("[{}]", format.key()), Style::new().fg(ACCENT)),
+            Span::raw(format.label()),
+        ]);
     }
-    spans.push(Span::styled("Esc: 閉じる", DIM));
-    Line::from(spans)
+    items.push(vec![Span::styled("Esc: 閉じる", DIM)]);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut current: Vec<Span<'static>> = Vec::new();
+    let mut used = 0;
+    for item in items {
+        let item_width: usize = item.iter().map(|span| span.content.width()).sum();
+        if !current.is_empty() && used + 1 + item_width > width {
+            lines.push(Line::from(std::mem::take(&mut current)));
+            used = 0;
+        }
+        if !current.is_empty() {
+            current.push(Span::raw(" "));
+            used += 1;
+        }
+        used += item_width;
+        current.extend(item);
+    }
+    lines.push(Line::from(current));
+    lines
 }
 
 /// 入力欄の送り先 (タイムラインかスレッド) で入力中の人。
@@ -1564,6 +1593,16 @@ mod tests {
             screen.push('\n');
         }
         screen
+    }
+
+    #[test]
+    fn format_bar_wraps_on_a_narrow_terminal() {
+        let lines = format_bar_lines(30);
+        assert!(lines.len() > 1);
+        let text: String = lines.iter().map(|line| line.to_string()).collect();
+        assert!(text.contains("[k]コードブロック") && text.contains("Esc"));
+        assert!(lines.iter().all(|line| line.width() <= 30));
+        assert_eq!(format_bar_lines(100).len(), 1);
     }
 
     #[tokio::test]

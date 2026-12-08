@@ -208,6 +208,15 @@ pub enum SidebarItem {
     },
 }
 
+/// 書式を当てる前の入力欄の状態。
+struct FormatUndo {
+    before: Vec<String>,
+    cursor: (usize, usize),
+    selection: Option<((usize, usize), (usize, usize))>,
+    /// 適用後の本文。そのあとに書き足していなければ、戻せる。
+    after: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
     Normal,
@@ -314,6 +323,8 @@ pub struct App {
     pub composer: TextArea<'static>,
     /// 入力欄の書式のツールバー (`Ctrl+T`) を開いている。
     pub format_bar: bool,
+    /// 直前の書式の適用を 1 回の `Ctrl+U` で戻すための、適用前の入力欄。
+    format_undo: Option<FormatUndo>,
     pub target: Target,
     /// 送信に失敗した本文。古い順。
     pub failed_drafts: Vec<FailedDraft>,
@@ -440,6 +451,7 @@ impl App {
             newest_shown: None,
             composer: new_composer(),
             format_bar: false,
+            format_undo: None,
             target: Target::Channel,
             failed_drafts: Vec::new(),
             notice: None,
@@ -1892,7 +1904,18 @@ impl App {
             }
             return;
         }
+        let undo = self.format_undo.take();
         match key.code {
+            KeyCode::Char('u')
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && undo
+                        .as_ref()
+                        .is_some_and(|undo| undo.after == self.composer.lines()) =>
+            {
+                // 書式の適用は 1 回で戻す（`tui-textarea` の履歴では、削除と挿入の 2 回になる）。
+                let undo = undo.expect("checked above");
+                self.composer = composer_with_lines(undo.before, undo.cursor, undo.selection);
+            }
             KeyCode::Char('t') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.format_bar = true;
             }
@@ -1943,19 +1966,25 @@ impl App {
             }
             (u16::MAX, u16::MAX)
         };
-        // 全文を差し替える。履歴に残るので、Ctrl+U で戻せる。
-        self.composer.select_all();
-        self.composer.insert_str(&result.value);
-        self.composer.cancel_selection();
+        let before = self.composer.lines().to_vec();
+        let before_cursor = self.composer.cursor();
+        let before_selection = self.composer.selection_range();
+        let lines: Vec<String> = result.value.split('\n').map(str::to_string).collect();
         let (row, col) = position(result.selection_start);
-        self.composer
-            .move_cursor(tui_textarea::CursorMove::Jump(row, col));
-        if result.selection_end != result.selection_start {
-            self.composer.start_selection();
-            let (row, col) = position(result.selection_end);
-            self.composer
-                .move_cursor(tui_textarea::CursorMove::Jump(row, col));
-        }
+        let selection = (result.selection_end != result.selection_start).then(|| {
+            let (end_row, end_col) = position(result.selection_end);
+            (
+                (row as usize, col as usize),
+                (end_row as usize, end_col as usize),
+            )
+        });
+        self.composer = composer_with_lines(lines.clone(), (row as usize, col as usize), selection);
+        self.format_undo = Some(FormatUndo {
+            before,
+            cursor: before_cursor,
+            selection: before_selection,
+            after: lines,
+        });
     }
 
     /// 貼り付けは改行を含めて入力欄に入れ、送信はしない。入力中でなければ、キー操作と
@@ -3830,6 +3859,28 @@ fn new_composer() -> TextArea<'static> {
     composer
 }
 
+/// 行とキャレット（`selection` があれば、その範囲を選択した状態）から入力欄を作る。
+fn composer_with_lines(
+    lines: Vec<String>,
+    cursor: (usize, usize),
+    selection: Option<((usize, usize), (usize, usize))>,
+) -> TextArea<'static> {
+    let mut composer = TextArea::new(lines);
+    composer.set_cursor_line_style(ratatui::style::Style::new());
+    let jump = |composer: &mut TextArea<'static>, (row, col): (usize, usize)| {
+        composer.move_cursor(tui_textarea::CursorMove::Jump(row as u16, col as u16));
+    };
+    match selection {
+        Some((from, to)) => {
+            jump(&mut composer, from);
+            composer.start_selection();
+            jump(&mut composer, to);
+        }
+        None => jump(&mut composer, cursor),
+    }
+    composer
+}
+
 fn composer_with(text: &str) -> TextArea<'static> {
     let mut composer = TextArea::new(text.split('\n').map(str::to_string).collect());
     composer.set_cursor_line_style(ratatui::style::Style::new());
@@ -3981,6 +4032,46 @@ mod tests {
         key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
         key(&mut app, KeyCode::Char('q'), KeyModifiers::NONE);
         assert_eq!(app.composer.lines().join("\n"), "hello\n> <i>world</i>");
+    }
+
+    #[tokio::test]
+    async fn one_ctrl_u_undoes_a_format() {
+        let server = wiremock::MockServer::start().await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        app.mode = Mode::Insert;
+        app.composer = composer_with("abc");
+        app.composer.move_cursor(tui_textarea::CursorMove::Head);
+        app.composer.start_selection();
+        app.composer.move_cursor(tui_textarea::CursorMove::End);
+        let key = |app: &mut App, c: char, modifiers: KeyModifiers| {
+            app.on_terminal_event(Event::Key(KeyEvent::new(KeyCode::Char(c), modifiers)));
+        };
+        key(&mut app, 't', KeyModifiers::CONTROL);
+        key(&mut app, 'b', KeyModifiers::NONE);
+        assert_eq!(app.composer.lines().join("\n"), "**abc**");
+        key(&mut app, 'u', KeyModifiers::CONTROL);
+        assert_eq!(app.composer.lines().join("\n"), "abc");
+        assert_eq!(app.composer.selection_range(), Some(((0, 0), (0, 3))));
+    }
+
+    #[tokio::test]
+    async fn an_empty_line_quote_keeps_the_caret_after_the_marker() {
+        let server = wiremock::MockServer::start().await;
+        let (mut app, _rx) = api_test_app(&server.uri());
+        app.mode = Mode::Insert;
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('t'),
+            KeyModifiers::CONTROL,
+        )));
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('q'),
+            KeyModifiers::NONE,
+        )));
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('x'),
+            KeyModifiers::NONE,
+        )));
+        assert_eq!(app.composer.lines().join("\n"), "> x");
     }
 
     fn api_test_app(base: &str) -> (App, mpsc::UnboundedReceiver<AppEvent>) {
