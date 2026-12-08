@@ -719,12 +719,19 @@ class PhoneController(
                 val applied = try { withTimeout(15_000) { engine.command("audio.processing", engineAudioProcessing(next).toRow()) }; true }
                 catch (cancel: CancellationException) { if (cancel !is TimeoutCancellationException) throw cancel; false }
                 catch (_: Exception) { false }
-                // 失敗しても保存した設定は残す。画面に失敗を出し、もう一度反映できるようにする
+                // 失敗しても保存した設定は残す。画面に失敗を出し、もう一度反映できるようにする。
+                // 待ち時間を過ぎただけで後から反映できたときは、エンジンの denoise_status で失敗の表示を消す
                 if (epoch == callEpoch && audioProcessing == next) audioProcessingFailed = !applied
             } finally { audioProcessingLock.unlock() }
         }
     }
-    private fun denoiseStatus(payload: Row) { denoiseStatus = payload.text("status").ifEmpty { "off" } }
+    private fun denoiseStatus(payload: Row) {
+        denoiseStatus = payload.text("status").ifEmpty { "off" }
+        // audio.processing が待ち時間を過ぎて失敗の扱いになっても、エンジンでは取り直しが続いていて、後から反映できることがある。
+        // 送っているマイクが今の設定（エンジンへ送った形）で取得したものなら、失敗の表示を消す
+        val used = payload["processing"] as? JsonObject ?: return
+        if (CallAudioProcessing.parse(used) == engineAudioProcessing()) audioProcessingFailed = false
+    }
     fun speaker() { val current = call ?: return; telecom.speaker(current.id, !current.speaker) }
     fun audioRoute(speaker: Boolean) { call = call?.copy(speaker = speaker) }
     fun dtmf(tone: String) { if (call?.kind != "sip" || call?.status != "active" || !Regex("[0-9*#]").matches(tone)) return; operation(callEpoch, fatal = false) { sip?.command("phone.dtmf", obj("tone" to tone)) } }

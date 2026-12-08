@@ -46,7 +46,10 @@ async function acquireWith(processing: CallAudioProcessing) {
   return (await acquireCallMicrophone("", true, processing)).stream;
 }
 // 送るマイクが決まったら（開始・差し替えの成功）、その AI ノイズ除去の状態を Kotlin へ知らせる
-const emitDenoiseStatus = () => emit("denoise_status", { status: getDenoiseStatus() });
+// processing は送っているマイクを取得したときの設定。audio.processing の応答が Kotlin の待ち時間を過ぎてから
+// 反映できたときも、Kotlin がこれと照らして失敗の表示を消せるようにする
+const emitDenoiseStatus = () =>
+  emit("denoise_status", { status: getDenoiseStatus(), processing: usedProcessing });
 // 通話中に高品質から軽量へ自動で切り替わったときも知らせる（送るトラックは変わらないので、差し替えの通知では届かない）
 subscribeDenoiseStatus(() => {
   if (media) emitDenoiseStatus();
