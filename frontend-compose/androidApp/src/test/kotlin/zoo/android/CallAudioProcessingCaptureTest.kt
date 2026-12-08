@@ -60,7 +60,17 @@ class CallAudioProcessingCaptureTest {
         )),
     )
 
-    private fun capture(dark: Boolean, inCall: Boolean) {
+    /** 通話中の変更を反映できなかったとき。失敗の案内と「もう一度反映する」を出す。 */
+    private val failedGroups = listOf(
+        groups[0].copy(entries = groups[0].entries + listOf(
+            SettingsEntry.Information("call-audio-failed", "音声処理の変更を反映できませんでした。今は変更前の設定で通話しています"),
+            SettingsEntry.Destination("call-audio-retry", "もう一度反映する"),
+        )),
+        groups[1],
+    )
+
+    private fun capture(dark: Boolean, inCall: Boolean, failed: Boolean = false) {
+        val groups = if (failed) failedGroups else groups
         val controller = Robolectric.buildActivity(ComponentActivity::class.java)
         controller.get().setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         val activity = controller.setup().get()
@@ -98,7 +108,8 @@ class CallAudioProcessingCaptureTest {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         view.draw(Canvas(bitmap))
         val directory = File(System.getProperty("zoo.uiScreenshotDir") ?: "build/reports/ui").apply { mkdirs() }
-        val file = File(directory, "call-audio-${if (inCall) "in-call" else "settings"}-${if (dark) "dark" else "light"}.png")
+        val name = if (failed) "failed" else if (inCall) "in-call" else "settings"
+        val file = File(directory, "call-audio-$name-${if (dark) "dark" else "light"}.png")
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         assertTrue(file.length() > 0)
     }
@@ -107,4 +118,6 @@ class CallAudioProcessingCaptureTest {
     @Test fun settingsDark() = capture(dark = true, inCall = false)
     @Test fun inCallLight() = capture(dark = false, inCall = true)
     @Test fun inCallDark() = capture(dark = true, inCall = true)
+    @Test fun failedLight() = capture(dark = false, inCall = true, failed = true)
+    @Test fun failedDark() = capture(dark = true, inCall = true, failed = true)
 }
