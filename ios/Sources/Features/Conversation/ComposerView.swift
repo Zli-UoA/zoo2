@@ -127,6 +127,7 @@ struct ComposerView: View {
         }
         .sheet(isPresented: $showingEmoji, onDismiss: { focused = true }) {
             ReactionPicker(workspace: workspace) { value in
+                if !store.channel.is_dm && store.channel.encrypted != true { workspace.recentEmojis.record(value) }
                 insert(ReactionEmoji.kitchenShortcode(value), replacing: draft.wrappedValue == emojiInsertionText ? emojiInsertionRange : nil)
                 showingEmoji = false
             }

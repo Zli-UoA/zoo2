@@ -5204,3 +5204,11 @@ WHERE origin_verified AND deleted_at IS NULL AND audience_hidden
   AND (origin_narrowed_at IS NULL OR origin_narrowed_at<origin_unlisted_at)
   AND (origin_unlisted_at>updated_at AND visibility IN ('public','unlisted')
     OR origin_unlisted_at=updated_at AND visibility='public');
+
+CREATE TABLE user_recent_emojis (
+    user_id text PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    emojis text[] NOT NULL CHECK (cardinality(emojis) <= 16)
+);
+
+CREATE INDEX workspace_emojis_aliases_idx ON workspace_emojis USING gin (aliases);
+CREATE INDEX shared_emojis_aliases_idx ON shared_emojis USING gin (aliases);

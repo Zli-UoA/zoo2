@@ -158,6 +158,7 @@ export interface ThreadPaneProps {
   onCancelEdit: () => void;
   onSaveEdit: (overrideText?: string) => void;
   onRequestDelete: (id: string) => void;
+  recordHistory?: boolean;
   onUploadAttachment?: (file: File) => Promise<UploadedAttachment>;
   onSendReply: (
     content: string,
@@ -238,6 +239,7 @@ export function ThreadPane({
   onCancelEdit,
   onSaveEdit,
   onRequestDelete,
+  recordHistory = true,
   onUploadAttachment,
   onSendReply,
   onLoadOlder,
@@ -725,6 +727,7 @@ export function ThreadPane({
           {/* 参加が必要になっても Composer はアンマウントせず隠す。入力中の本文・添付の下書きを保つ。 */}
           <div ref={composerRef} hidden={needsJoin}>
             <Composer
+              recordHistory={recordHistory}
               commands={commands}
               onRequestCommands={onRequestCommands}
               mentionUsers={mentionUsers}

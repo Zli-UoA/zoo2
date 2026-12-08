@@ -10,6 +10,7 @@ export function ComposerEmojiButton({
   textareaRef,
   value,
   onChange,
+  recordHistory = true,
   disabled,
   isComposing,
   className,
@@ -17,6 +18,7 @@ export function ComposerEmojiButton({
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   value: string;
   onChange: (value: string) => void;
+  recordHistory?: boolean;
   disabled?: boolean;
   isComposing?: () => boolean;
   className?: string;
@@ -54,6 +56,7 @@ export function ComposerEmojiButton({
         <SmileIcon />
       </Button>
       <ReactionPicker
+        recordHistory={recordHistory}
         open={open}
         onOpenChange={setOpen}
         purpose="message"

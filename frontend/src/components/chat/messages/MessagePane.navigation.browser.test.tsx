@@ -244,6 +244,7 @@ vi.mock("./ThreadPane", () => ({
     currentUserId,
     viewerId,
     mentionUserId,
+    recordHistory,
   }: {
     root: { content: string };
     replies: { id: string; content: string }[];
@@ -257,9 +258,11 @@ vi.mock("./ThreadPane", () => ({
     currentUserId: string | null;
     viewerId?: string | null;
     mentionUserId?: string | null;
+    recordHistory: boolean;
   }) => (
     <div
       data-testid="thread-pane-mock"
+      data-record-history={recordHistory}
       data-target-message-id={targetMessageId ?? ""}
       data-is-active={String(isActive ?? true)}
       data-current-user-id={currentUserId ?? ""}
@@ -411,6 +414,13 @@ describe("links and threads whose rows are older than the loaded range", () => {
     rerender(pane("old-reply"));
     await waitFor(() => expect(fixture.openThread).toHaveBeenCalledWith("old-root"));
     expect(fixture.closeThread).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("sets thread draft emoji history for is_dm=%s", async (isDm) => {
+    fixture.channels = [{ id: "general", channel_name: "general", is_dm: isDm }];
+    render(pane());
+    const thread = await screen.findByTestId("thread-pane-mock");
+    expect(thread.getAttribute("data-record-history")).toBe(String(!isDm));
   });
 
   it("passes targetMessageId to ThreadPane only for replies in the active thread", async () => {

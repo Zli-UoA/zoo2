@@ -1950,7 +1950,12 @@ pub(crate) async fn resolve_workspace_emoji(
     tx: &mut toasty::Transaction<'_>,
     name: &str,
 ) -> Result<Option<Value>, AppError> {
-    Ok(query(tx, "SELECT row_to_json(e)::text FROM display_workspace_emojis e WHERE name=$1 OR aliases ? $1 ORDER BY (name=$1) DESC,name LIMIT 1", &[name]).await?.into_iter().next())
+    let emoji = one(tx, "SELECT COALESCE(
+            (SELECT row_to_json(e)::text FROM display_workspace_emojis e WHERE name=$1),
+            (WITH matches AS MATERIALIZED (SELECT * FROM display_workspace_emojis WHERE aliases ? $1)
+             SELECT row_to_json(m)::text FROM matches m ORDER BY name LIMIT 1),
+            'null')", &[name]).await?;
+    Ok((!emoji.is_null()).then_some(emoji))
 }
 async fn validate_emoji_metadata(
     tx: &mut toasty::Transaction<'_>,

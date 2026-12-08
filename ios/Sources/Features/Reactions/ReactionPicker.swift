@@ -67,6 +67,21 @@ struct ReactionPicker: View {
                     KitchenPicker(select: select)
                 } else {
                     AppList {
+                        if query.isEmpty, category == .standard {
+                            let recent = workspace.recentEmojis.values.filter { value in
+                                if value.hasPrefix(":@") { return workspace.emojiAccounts.contains { ":@" + $0.username + ":" == value } }
+                                return !value.hasPrefix(":") || workspace.emoji(for: value) != nil
+                            }
+                            if !recent.isEmpty {
+                                Section("最近使った絵文字") {
+                                    ForEach(recent.prefix(6), id: \.self) { value in
+                                        let glyph = ReactionGlyph(emoji: value, message: nil, workspace: workspace)
+                                        Button { select(value) } label: { glyph }
+                                            .accessibilityLabel(glyph.label)
+                                    }
+                                }
+                            }
+                        }
                         if !standard.isEmpty {
                             Section("絵文字") {
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 4)], spacing: 4) {
@@ -146,6 +161,7 @@ struct ReactionPicker: View {
                 if old == .kitchen || new == .kitchen { search = "" }
             }
         }
+        .onAppear { workspace.recentEmojis.refresh() }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }

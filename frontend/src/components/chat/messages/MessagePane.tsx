@@ -960,6 +960,8 @@ export function MessagePane({
     () => (channelsQuery.data ?? []).find((channel) => channel.id === channelId) ?? null,
     [channelsQuery.data, channelId],
   );
+  const recordComposerHistory =
+    currentChannel?.is_dm === false && !checkingEncryption && !treatAsEncrypted;
   const forwardDestinations = useMemo(
     () =>
       buildForwardDestinations({
@@ -1204,6 +1206,7 @@ export function MessagePane({
                   ) : null}
                 </div>
                 <Composer
+                  recordHistory={recordComposerHistory}
                   commands={commandSuggestions.commands}
                   onRequestCommands={commandSuggestions.load}
                   mentionUsers={mentionUsers}
@@ -1245,6 +1248,7 @@ export function MessagePane({
 
           {threadPaneRoot ? (
             <ThreadPane
+              recordHistory={recordComposerHistory}
               commands={commandSuggestions.commands}
               onRequestCommands={commandSuggestions.load}
               targetMessageId={threadTargetMessageId}

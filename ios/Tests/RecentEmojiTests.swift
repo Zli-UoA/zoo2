@@ -23,6 +23,37 @@ struct RecentEmojiTests {
         #expect(RecentEmojiStore(server: "https://example.com", userID: "other", defaults: defaults).values.isEmpty)
     }
 
+    @Test("初回同期はサーバーの順序を保ち、端末の旧履歴を一度だけ引き継ぐ")
+    func migrateExistingHistory() async throws {
+        @MainActor final class Remote: RecentEmojiRemote {
+            var values = ["🎉"]
+            var olderRequests = 0
+            func recentEmojiHistory() async throws -> [String] { values }
+            func recordRecentEmoji(_ emoji: String, older: Bool) async throws -> [String] {
+                if older {
+                    olderRequests += 1
+                    if !values.contains(emoji) { values.append(emoji) }
+                } else {
+                    values = [emoji] + values.filter { $0 != emoji }
+                }
+                return values
+            }
+        }
+        let suite = "recent-emoji-tests-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let old = RecentEmojiStore(server: "s", userID: "u", defaults: defaults)
+        old.record("🎉"); old.record("👍")
+        let remote = Remote()
+        let updated = RecentEmojiStore(server: "s", userID: "u", defaults: defaults, remote: remote)
+        updated.record("🔥")
+        await updated.refresh()?.value
+        #expect(updated.values == ["🔥", "🎉", "👍"])
+        let reopened = RecentEmojiStore(server: "s", userID: "u", defaults: defaults, remote: remote)
+        await reopened.refresh()?.value
+        #expect(remote.olderRequests == 2)
+    }
+
     @Test("履歴を優先し、別名をまとめ、不足分を既定候補で補う")
     func choices() {
         let history = RecentEmojiStore(server: "s", userID: "u", defaults: nil)
