@@ -21,6 +21,7 @@ pub mod slack;
 pub mod state;
 pub mod storage;
 pub mod telemetry;
+pub mod translate;
 pub mod validation;
 
 pub mod emoji_accounts;
