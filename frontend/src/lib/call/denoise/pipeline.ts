@@ -5,8 +5,9 @@
  * 使えない環境（AudioWorklet 非対応、AudioContext が動かない、48kHz で作れない、読み込み失敗）では、
  * 元のストリームをそのまま返して通話を止めない。
  *
- * 高品質は、取得に時間がかかる・読み込めない・端末に重すぎるときに軽量で代わりをする。切り替えは同じ
- * AudioContext の中で処理のノードをつなぎ替えるだけで、送っているトラックは変えない。
+ * 高品質は、取得に時間がかかる・読み込めない・端末に重すぎるときに軽量で代わりをする。切り替えは送話用の
+ * AudioContext の中でつなぎ替えるだけで、送っているトラックは変えない。高品質は別の AudioContext で処理し、
+ * その出力を送話用の AudioContext に取り込む（モデルの初期化で送話用の音声スレッドを止めないため）。
  *
  * ライブラリは読み込んだ時点で AudioWorkletNode を継承するので、非対応の環境（サーバー描画を含む）で
  * 落ちないよう、使うときに読み込む。
@@ -185,22 +186,10 @@ async function createRnnoise(ctx: AudioContext): Promise<Engine> {
   };
 }
 
-async function createDeepFilter(
-  ctx: AudioContext,
-  assets: Promise<DeepFilterAssets>,
-  events: { onOverload: () => void; onError: () => void },
-  cancelled: () => boolean,
-): Promise<Engine> {
-  const loaded = await assets;
-  if (cancelled()) throw new Error("DeepFilter creation cancelled");
-  const node = await createDeepFilterNode(ctx, loaded, events, cancelled);
-  return { input: node, node, destroy: () => stopDeepFilterNode(node) };
-}
-
 /**
- * 送話中に高品質へ切り替えるときの高品質。モデルの初期化（約 0.5 秒）は worklet の音声スレッドを止めるので、
- * 送話中の AudioContext では作らず、別の AudioContext で作って処理し、その出力を送話中の AudioContext へ渡す。
- * 初期化のあいだも、送話中の AudioContext では軽量が処理を続ける。
+ * 高品質。モデルの初期化（約 0.5 秒、遅い端末ではそれ以上）は worklet の音声スレッドを止めるので、
+ * 送話用の AudioContext では作らず、別の AudioContext で作って処理し、その出力を送話用の AudioContext へ渡す。
+ * 初期化に時間がかかっても、送話用の AudioContext では軽量で送話を始められ、初期化のあいだも軽量が処理を続ける。
  */
 async function createDeepFilterBeside(
   ctx: AudioContext,
@@ -315,41 +304,29 @@ export async function denoiseMicrophone(
       current = await createRnnoise(context);
       status = "overloaded";
     } else if (mode === "deepfilter") {
-      const assets = loadDeepFilterAssets(deepFilterBase);
-      // 取得済みなら高品質で始める。取得に時間がかかるときは、軽量で始めて取得後に切り替える。
-      // 待つのは worklet の初期化（ready）まで。読み込みのどこで止まっても、上限を過ぎたら軽量で始める
-      // 上限を過ぎたら、送話中の AudioContext には高品質のノードを作らない（初期化で音声スレッドが止まるため）
-      let late = false;
-      const first = createDeepFilter(context, assets, deepFilterEvents, () => late).then(
-        (engine) => {
-          // 上限の直前に作り始めて、間に合わなかったもの
-          if (late) engine.destroy();
-          return engine;
-        },
+      // 取得済みなら高品質で始める。取得や初期化（ready まで）に時間がかかるときは、軽量で始めて、
+      // 高品質ができしだい切り替える。高品質は別の AudioContext で作るので、軽量の準備と送話を止めない
+      const deepFilter = createDeepFilterBeside(
+        context,
+        raw,
+        loadDeepFilterAssets(deepFilterBase),
+        deepFilterEvents,
       );
       try {
-        current = await withTimeout(first, LOAD_TIMEOUT_MS);
+        current = await withTimeout(deepFilter, LOAD_TIMEOUT_MS);
       } catch (error) {
-        late = true;
-        first.catch(() => {});
         current = await createRnnoise(context);
         status = error instanceof TimeoutError ? "loading" : "fallback";
         if (status === "loading") {
-          // 配信物の取得が終わってから、送話を止めないよう別の AudioContext で高品質を作る
-          void assets
-            .then(() => {
-              if (released) throw new Error("released");
-              return createDeepFilterBeside(context, raw, assets, deepFilterEvents);
-            })
-            .then(
-              (engine) => {
-                use(engine);
-                if (!released) setStatus("active");
-              },
-              () => {
-                if (!released) setStatus("fallback");
-              },
-            );
+          deepFilter.then(
+            (engine) => {
+              use(engine);
+              if (!released) setStatus("active");
+            },
+            () => {
+              if (!released) setStatus("fallback");
+            },
+          );
         }
       }
     } else {

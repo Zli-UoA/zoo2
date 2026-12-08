@@ -163,15 +163,11 @@ export function loadDeepFilterAssets(base: string): Promise<DeepFilterAssets> {
 /**
  * DeepFilterNet3 の AudioWorkletNode を作り、worklet の初期化が終わるまで待つ。
  * 使わなくなったら `stopDeepFilterNode` で止める（止めないと worklet が処理を続ける）。
- *
- * worklet のモデルの初期化はその AudioContext の音声スレッドを止めるので、`cancelled` が真を返したら
- * （呼び出し側が待つのをやめたら）ノードを作らずに失敗する。
  */
 export async function createDeepFilterNode(
   ctx: AudioContext,
   assets: DeepFilterAssets,
   events: DeepFilterEvents,
-  cancelled: () => boolean = () => false,
 ): Promise<AudioWorkletNode> {
   // worklet やその import 先の応答が止まっても待ち続けないよう、読み込みにも上限を置く
   let moduleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -188,7 +184,6 @@ export async function createDeepFilterNode(
   } finally {
     clearTimeout(moduleTimer);
   }
-  if (cancelled()) throw new Error("DeepFilter creation cancelled");
   const node = new AudioWorkletNode(ctx, PROCESSOR_NAME, {
     numberOfInputs: 1,
     numberOfOutputs: 1,
