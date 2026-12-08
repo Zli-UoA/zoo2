@@ -21,7 +21,7 @@ import {
   useUsers,
 } from "../../hooks/useRealtime";
 import { createChannelNotesApi } from "../../lib/api/channelNotes";
-import { createApiClient } from "../../lib/api/client";
+import { createApiClient, createConfiguredApiClient } from "../../lib/api/client";
 import { useOptionalCollections } from "../../lib/electric/collections-context";
 import { useLocale } from "../i18n/LocaleProvider";
 import { useShell } from "../layout/shell-context";
@@ -33,7 +33,7 @@ import { withoutDeactivatedMembers } from "./memberCandidates";
 import { MessagePane } from "./messages/MessagePane";
 import { ChannelNotesScreen } from "./notes/ChannelNotesScreen";
 import { stripNotesSearch, type ChannelNotesTab } from "./notes/channelSearch";
-import { deriveNotesCapabilities } from "./notes/noteAccess";
+import { deriveNotesCapabilities, isNotesSupportedChannel } from "./notes/noteAccess";
 import { PaneHeader } from "../layout/PaneHeader";
 
 const LOADING_ROWS = [0, 1, 2, 3];
@@ -105,19 +105,11 @@ export function ChannelScreen({
   // Storybook と RouterProvider の外のテストでも描画できるよう、警告を出さずに任意で扱う。
   const router = useRouter({ warn: false });
   const collections = useOptionalCollections();
-  const apiBaseUrl = collections?.config.apiBaseUrl ?? "";
-  const devUserId = collections?.config.devUserId ?? null;
-  const telemetry = collections?.config.telemetryEnabled;
+  const config = collections?.config ?? null;
+  const apiBaseUrl = config?.apiBaseUrl ?? "";
   const notesApi = useMemo(
-    () =>
-      createChannelNotesApi(
-        createApiClient({
-          baseUrl: apiBaseUrl || undefined,
-          devUserId,
-          telemetry,
-        }),
-      ),
-    [apiBaseUrl, devUserId, telemetry],
+    () => createChannelNotesApi(config ? createConfiguredApiClient(config) : createApiClient()),
+    [config],
   );
   const channelsQuery = useActiveChannels();
   const usersQuery = useUsers();
@@ -129,16 +121,36 @@ export function ChannelScreen({
   // 権限判定（閲覧可否・参加状態・保留中）は `useChannelAccess` に集約する。
   const access = useChannelAccess(channel);
   const showMainBody = !access.isMembershipPending && access.canRead;
+  const [paneCiphertext, setPaneCiphertext] = useState<{
+    channelId: string;
+    hasCiphertext: boolean;
+  } | null>(null);
+  const handlePaneCiphertextChange = useCallback(
+    (hasCiphertext: boolean) => {
+      setPaneCiphertext((prev) =>
+        prev?.channelId === channelId && prev.hasCiphertext === hasCiphertext
+          ? prev
+          : { channelId, hasCiphertext },
+      );
+    },
+    [channelId],
+  );
   const channelHasCiphertext = useOptionalChannelHasCiphertext(
     showMainBody && channel && !channel.is_dm ? channel.id : null,
   );
+  const paneHasCiphertext =
+    showMainBody && paneCiphertext?.channelId === channelId && paneCiphertext.hasCiphertext;
   // 暗号化済み・格下げ検知・確認中のチャンネルには平文ノートを送信させない。
   const { treatAsEncrypted, checkingEncryption } = useEncryptedDisplay({
     channelId: channel && !channel.is_dm ? channel.id : null,
     channelName: channel?.channel_name,
     encrypted: channel?.encrypted === true,
-    hasCiphertext: channelHasCiphertext,
+    hasCiphertext: channelHasCiphertext || paneHasCiphertext,
     holdWhileOpening: true,
+  });
+  const isChannelEligibleIgnoringCheck = isNotesSupportedChannel(channel, {
+    treatAsEncrypted,
+    checkingEncryption: false,
   });
   const notesCapabilities = deriveNotesCapabilities({
     channel,
@@ -154,12 +166,22 @@ export function ChannelScreen({
   const [retainedNotesChannelId, setRetainedNotesChannelId] = useState<string | null>(() =>
     canMountNotesNow && hasNotesTabParam ? channelId : null,
   );
+  // 既に開いていたノート画面は暗号化確認中（別タブからのロック引き継ぎ等）だけアンマウントせず保持し、
+  // 未保存の下書きを守りつつ ChannelNotesScreen 側で API 呼び出しと操作を停止する。
   const keepNotesMounted =
-    notesSupported &&
+    isChannelEligibleIgnoringCheck &&
     hasNotesTabParam &&
     (canMountNotesNow || retainedNotesChannelId === channelId);
-  const canShowNotesTab = notesSupported && (showMainBody || keepNotesMounted);
+  const canShowNotesTab =
+    isChannelEligibleIgnoringCheck && ((notesSupported && showMainBody) || keepNotesMounted);
   const isNotesActive = keepNotesMounted;
+  const isWaitingNotesEncryptionCheck =
+    hasNotesTabParam &&
+    !keepNotesMounted &&
+    isChannelEligibleIgnoringCheck &&
+    checkingEncryption &&
+    (showMainBody || access.isMembershipPending);
+  const isChatHidden = isNotesActive || isWaitingNotesEncryptionCheck;
 
   const tabIdPrefix = useId();
   const chatTabId = `${tabIdPrefix}-chat-tab`;
@@ -197,12 +219,12 @@ export function ChannelScreen({
   useEffect(() => {
     if (canMountNotesNow && hasNotesTabParam) {
       setRetainedNotesChannelId(channelId);
-    } else if (!hasNotesTabParam || !notesSupported) {
+    } else if (!hasNotesTabParam || !isChannelEligibleIgnoringCheck) {
       setRetainedNotesChannelId(null);
     } else {
       setRetainedNotesChannelId((prev) => (prev === channelId ? prev : null));
     }
-  }, [canMountNotesNow, channelId, hasNotesTabParam, notesSupported]);
+  }, [canMountNotesNow, channelId, hasNotesTabParam, isChannelEligibleIgnoringCheck]);
 
   // 参加中・DM では共有ユーザーで足りる。未参加の公開チャンネルだけ人数判定に全件を使う。
   // 参加状態が確定する前は判定しない（loading 中に全件購読が始まらないようにする）。
@@ -411,9 +433,9 @@ export function ChannelScreen({
           id={chatPanelId}
           role={canShowNotesTab ? "tabpanel" : undefined}
           aria-labelledby={canShowNotesTab ? chatTabId : undefined}
-          hidden={isNotesActive}
-          className={isNotesActive ? "hidden" : "flex min-h-0 flex-1 flex-col"}
-          aria-hidden={isNotesActive || undefined}
+          hidden={isChatHidden}
+          className={isChatHidden ? "hidden" : "flex min-h-0 flex-1 flex-col"}
+          aria-hidden={isChatHidden || undefined}
         >
           {access.isMembershipPending ? (
             <div className="flex flex-1 items-center justify-center">
@@ -438,7 +460,8 @@ export function ChannelScreen({
                 encrypted={channel.encrypted === true}
                 membershipEpoch={channel.membership_epoch ?? null}
                 channelName={channel.channel_name}
-                isActive={!isNotesActive}
+                isActive={!isChatHidden}
+                onHasCiphertextChange={handlePaneCiphertextChange}
               />
             </div>
           ) : (
@@ -449,6 +472,11 @@ export function ChannelScreen({
             </div>
           )}
         </div>
+        {isWaitingNotesEncryptionCheck ? (
+          <div className="flex flex-1 items-center justify-center">
+            <p className="text-sm text-muted-foreground">{t("common.loading")}</p>
+          </div>
+        ) : null}
         {canShowNotesTab ? (
           <div
             id={notesPanelId}
@@ -470,6 +498,7 @@ export function ChannelScreen({
                 canRead={access.canRead}
                 isMember={access.isMember}
                 isMembershipSyncing={access.isSyncing || access.isMembershipPending}
+                isEncryptionChecking={checkingEncryption}
                 isArchived={access.isArchived}
                 onNavigateTab={async (nextTab, nextNoteId, options) => {
                   pendingChannelTabFocusRef.current = null;

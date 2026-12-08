@@ -51,6 +51,7 @@ export interface NotesStoreSnapshot {
 
 export interface VisibilityRefreshOptions {
   canReadDeleted?: () => boolean;
+  getViewedActiveNoteId?: () => string | undefined;
 }
 
 export interface CollectAllActivePagesResult {
@@ -1606,7 +1607,27 @@ class MutableNotesStore implements NotesStore {
   private onVisibilityChange = (): void => {
     if (this.disposed || this.visibilityPaused) return;
     if (typeof document === "undefined" || document.visibilityState !== "visible") return;
-    void this.refreshActive();
+    const epoch = this.activeEpoch;
+    void this.refreshActive().then(() => {
+      if (
+        this.disposed ||
+        this.visibilityPaused ||
+        this.accessRevoked ||
+        epoch !== this.activeEpoch ||
+        this.activeStatus !== "ready" ||
+        this.activeError !== null
+      ) {
+        return;
+      }
+      const viewedNoteId = this.visibilityOptions.getViewedActiveNoteId?.();
+      if (
+        viewedNoteId &&
+        this.activeDetails.has(viewedNoteId) &&
+        !this.activeSummaries.has(viewedNoteId)
+      ) {
+        void this.loadActiveDetail(viewedNoteId, { force: true });
+      }
+    });
     if (
       this.deletedStatus === "ready" &&
       !this.deletedAccessRevoked &&

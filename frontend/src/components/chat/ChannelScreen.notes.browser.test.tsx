@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -11,35 +11,39 @@ import {
 import { NOT_READY_STARTING } from "../../lib/e2ee/notReady";
 import { ChannelScreen } from "./ChannelScreen";
 
-const mocks = vi.hoisted(() => ({
-  navigate: vi.fn(),
-  notesScreenMount: vi.fn(),
-  notesScreenUnmount: vi.fn(),
-  messagePaneProps: vi.fn(),
-  channel: {
-    id: "ch-1",
-    channel_name: "general",
-    is_dm: false,
-    is_private: false,
-    encrypted: false,
-    archive_at: null as string | null,
-    posting_policy: "everyone",
-    membership_epoch: null as number | null,
-  },
-  access: {
-    members: [],
-    canRead: true,
-    isMember: true,
-    isArchived: false,
-    canManageChannel: false,
-    isLoading: false,
-    isSyncing: false,
-    isMembershipPending: false,
-  },
-}));
+const mocks = vi.hoisted(() => {
+  const navigate = vi.fn();
+  return {
+    navigate,
+    router: { navigate },
+    notesScreenMount: vi.fn(),
+    notesScreenUnmount: vi.fn(),
+    messagePaneProps: vi.fn(),
+    channel: {
+      id: "ch-1",
+      channel_name: "general",
+      is_dm: false,
+      is_private: false,
+      encrypted: false,
+      archive_at: null as string | null,
+      posting_policy: "everyone",
+      membership_epoch: null as number | null,
+    },
+    access: {
+      members: [],
+      canRead: true,
+      isMember: true,
+      isArchived: false,
+      canManageChannel: false,
+      isLoading: false,
+      isSyncing: false,
+      isMembershipPending: false,
+    },
+  };
+});
 
 vi.mock("@tanstack/react-router", () => ({
-  useRouter: () => ({ navigate: mocks.navigate }),
+  useRouter: () => mocks.router,
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("../i18n/LocaleProvider", () => ({ useLocale: () => ({ locale: "en" }) }));
@@ -68,9 +72,21 @@ vi.mock("../../lib/api/client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/api/client")>();
   return {
     ...actual,
-    createApiClient: (options: Record<string, unknown>) => {
+    createApiClient: (options: Record<string, unknown> = {}) => {
       apiClientSpy.calls.push(options);
       return actual.createApiClient(options);
+    },
+    createConfiguredApiClient: (
+      config: Parameters<typeof actual.createConfiguredApiClient>[0],
+      options: Parameters<typeof actual.createConfiguredApiClient>[1] = {},
+    ) => {
+      apiClientSpy.calls.push({
+        baseUrl: config.apiBaseUrl,
+        devUserId: config.devUserId,
+        telemetry: config.telemetryEnabled,
+        ...options,
+      });
+      return actual.createConfiguredApiClient(config, options);
     },
   };
 });
@@ -90,7 +106,11 @@ vi.mock("./ChannelHeader", () => ({
   ),
 }));
 vi.mock("./messages/MessagePane", () => ({
-  MessagePane: (props: { channelId: string; isActive?: boolean }) => {
+  MessagePane: (props: {
+    channelId: string;
+    isActive?: boolean;
+    onHasCiphertextChange?: (hasCiphertext: boolean) => void;
+  }) => {
     mocks.messagePaneProps(props);
     return <p>messages:{props.channelId}</p>;
   },
@@ -102,6 +122,7 @@ vi.mock("./notes/ChannelNotesScreen", () => ({
     selectedNoteId?: string;
     canRead?: boolean;
     isMembershipSyncing?: boolean;
+    isEncryptionChecking?: boolean;
   }) => {
     mocks.notesScreenMount(props);
     useEffect(() => () => mocks.notesScreenUnmount(), []);
@@ -520,7 +541,7 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
     view.unmount();
   });
 
-  it("does not mount ChannelNotesScreen or strip notes search params while checkingEncryption is pending, then mounts once confirmed non-encrypted", async () => {
+  it("hides chat (isActive=false) and holds mounting/stripping while checkingEncryption is pending on direct note URL, then mounts once confirmed non-encrypted", async () => {
     const baseE2ee: E2eeContextValue = {
       status: "idle",
       deviceId: null,
@@ -548,6 +569,11 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
     expect(screen.queryByRole("tab", { name: "notes.tab" })).toBeNull();
     expect(screen.queryByTestId("channel-notes-screen")).toBeNull();
     expect(mocks.notesScreenMount).not.toHaveBeenCalled();
+    expect(screen.getByText("common.loading")).toBeTruthy();
+    const messagePaneDuringCheck = mocks.messagePaneProps.mock.calls.at(-1)?.[0] as
+      | { isActive?: boolean }
+      | undefined;
+    expect(messagePaneDuringCheck?.isActive).toBe(false);
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(mocks.navigate).not.toHaveBeenCalled();
 
@@ -567,7 +593,131 @@ describe("ChannelScreen — Notes integration & DM/encrypted exclusion", () => {
     await waitFor(() => {
       expect(screen.getByTestId("channel-notes-screen").textContent).toBe("notes:ch-1:active:n-1");
     });
+    expect(screen.queryByText("common.loading")).toBeNull();
+    const messagePaneAfterReady = mocks.messagePaneProps.mock.calls.at(-1)?.[0] as
+      | { isActive?: boolean }
+      | undefined;
+    expect(messagePaneAfterReady?.isActive).toBe(false);
     expect(mocks.navigate).not.toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("keeps an already-mounted ChannelNotesScreen mounted with isEncryptionChecking=true across Web Lock takeover and only unmounts if encryption is confirmed", async () => {
+    const baseE2ee: E2eeContextValue = {
+      status: "idle",
+      deviceId: null,
+      worker: null,
+      notReadyReason: { kind: "otherTab" },
+      userId: "user-1",
+      roomKeysVersion: 0,
+      pendingBackupCount: async () => 0,
+      revocationPending: async () => false,
+      deviceLimit: null,
+      cancelLogout: () => {},
+      requestKeyBackup: () => {},
+      requestKeyBackupImport: () => {},
+      requestSenderReverify: () => {},
+      clearForLogout: async () => {},
+      sas: null,
+    };
+
+    const view = render(
+      <E2eeContext.Provider value={baseE2ee}>
+        <ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />
+      </E2eeContext.Provider>,
+    );
+
+    expect(screen.getByTestId("channel-notes-screen")).toBeTruthy();
+    expect(mocks.notesScreenUnmount).toHaveBeenCalledTimes(0);
+    expect(mocks.notesScreenMount.mock.calls.at(-1)?.[0]).toMatchObject({
+      isEncryptionChecking: false,
+    });
+
+    // Another tab closes and this tab begins taking over the E2EE lock (checkingEncryption=true)
+    view.rerender(
+      <E2eeContext.Provider value={{ ...baseE2ee, notReadyReason: NOT_READY_STARTING }}>
+        <ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />
+      </E2eeContext.Provider>,
+    );
+
+    expect(screen.getByTestId("channel-notes-screen")).toBeTruthy();
+    expect(mocks.notesScreenUnmount).toHaveBeenCalledTimes(0);
+    expect(mocks.notesScreenMount.mock.calls.at(-1)?.[0]).toMatchObject({
+      isEncryptionChecking: true,
+    });
+    expect(mocks.navigate).not.toHaveBeenCalled();
+
+    // If the crypto worker reports not encrypted, notes stay mounted and resume normally
+    const unencryptedWorker = {
+      request: vi.fn().mockResolvedValue(false),
+    } as unknown as NonNullable<E2eeContextValue["worker"]>;
+    view.rerender(
+      <E2eeContext.Provider
+        value={{ ...baseE2ee, status: "ready", worker: unencryptedWorker, notReadyReason: null }}
+      >
+        <ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />
+      </E2eeContext.Provider>,
+    );
+
+    await waitFor(() => {
+      expect(mocks.notesScreenMount.mock.calls.at(-1)?.[0]).toMatchObject({
+        isEncryptionChecking: false,
+      });
+    });
+    expect(mocks.notesScreenUnmount).toHaveBeenCalledTimes(0);
+    expect(mocks.navigate).not.toHaveBeenCalled();
+
+    // If a subsequent takeover reveals the channel WAS encrypted, notes unmount and URL is stripped
+    const encryptedWorker = {
+      request: vi.fn().mockResolvedValue(true),
+    } as unknown as NonNullable<E2eeContextValue["worker"]>;
+    view.rerender(
+      <E2eeContext.Provider
+        value={{ ...baseE2ee, status: "ready", worker: encryptedWorker, notReadyReason: null }}
+      >
+        <ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />
+      </E2eeContext.Provider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("channel-notes-screen")).toBeNull();
+    });
+    expect(mocks.notesScreenUnmount).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("tab", { name: "notes.tab" })).toBeNull();
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledTimes(1));
+    view.unmount();
+  });
+
+  it("blocks Notes, unmounts ChannelNotesScreen, and strips notes search params when MessagePane reports ciphertext from cached feed", async () => {
+    const view = render(<ChannelScreen channelId="ch-1" notesTab="active" noteId="n-1" />);
+
+    expect(screen.getByTestId("channel-notes-screen")).toBeTruthy();
+    const lastMessagePaneProps = mocks.messagePaneProps.mock.calls.at(-1)?.[0] as {
+      onHasCiphertextChange?: (hasCiphertext: boolean) => void;
+    };
+    expect(typeof lastMessagePaneProps?.onHasCiphertextChange).toBe("function");
+
+    act(() => {
+      lastMessagePaneProps.onHasCiphertextChange?.(true);
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("channel-notes-screen")).toBeNull();
+    });
+    expect(screen.queryByRole("tab", { name: "notes.tab" })).toBeNull();
+    expect(mocks.notesScreenUnmount).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledTimes(1));
+    const navArg = mocks.navigate.mock.calls[0]![0] as {
+      replace?: boolean;
+      search: (prev: Record<string, unknown>) => Record<string, unknown>;
+    };
+    expect(navArg.replace).toBe(true);
+    expect(navArg.search({ notes: "active", note: "n-1" })).toEqual({
+      message: undefined,
+      thread: undefined,
+      notes: undefined,
+      note: undefined,
+    });
     view.unmount();
   });
 });

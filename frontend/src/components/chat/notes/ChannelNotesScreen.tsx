@@ -70,6 +70,7 @@ export interface ChannelNotesScreenProps {
   canRead: boolean;
   isMember: boolean;
   isMembershipSyncing?: boolean;
+  isEncryptionChecking?: boolean;
   isArchived: boolean;
   onNavigateTab: (
     tab: ChannelNotesTab,
@@ -282,6 +283,7 @@ function ConflictPanel({
   state,
   canRead = true,
   canWrite,
+  canReloadLatest = true,
   accessRevoked = false,
   readOnlyHint,
   onOverwrite,
@@ -292,6 +294,7 @@ function ConflictPanel({
   state: ConflictState;
   canRead?: boolean;
   canWrite: boolean;
+  canReloadLatest?: boolean;
   accessRevoked?: boolean;
   readOnlyHint?: string | null;
   onOverwrite: () => void | Promise<void>;
@@ -363,7 +366,11 @@ function ConflictPanel({
         </Button>
         {canShowLatest &&
         (state.latestStatus === "staleAfterAccessLoss" || state.latestStatus === "error") ? (
-          <Button variant="outline" onClick={() => void onReloadLatest()}>
+          <Button
+            variant="outline"
+            disabled={!canReloadLatest}
+            onClick={() => void onReloadLatest()}
+          >
             {t("notes.reloadLatest")}
           </Button>
         ) : null}
@@ -506,11 +513,13 @@ function ReorderPanel({
 function CreateGuardBanner({
   snapshot,
   confirmResult,
+  confirmDisabled = false,
   onConfirm,
   onOpenExistingNote,
 }: {
   snapshot: NotesCreateGuardSnapshot;
   confirmResult: CreateConfirmResult | null;
+  confirmDisabled?: boolean;
   onConfirm: () => void | Promise<void>;
   onOpenExistingNote: (noteId: string) => void;
 }) {
@@ -522,7 +531,7 @@ function CreateGuardBanner({
         <Button
           variant="outline"
           size="sm"
-          disabled={snapshot.confirming}
+          disabled={snapshot.confirming || confirmDisabled}
           onClick={() => void onConfirm()}
         >
           {t("notes.confirmList")}
@@ -572,6 +581,7 @@ export function ChannelNotesScreen({
   canRead,
   isMember,
   isMembershipSyncing = false,
+  isEncryptionChecking = false,
   isArchived,
   onNavigateTab,
   onDirtyChange,
@@ -618,6 +628,8 @@ export function ChannelNotesScreen({
   });
   const effectiveCanWrite = canWrite && !snapshot.accessRevoked;
   const effectiveCanRestore = effectiveCanWrite && !snapshot.deletedAccessRevoked;
+  const canSubmitWrite = effectiveCanWrite && !isEncryptionChecking;
+  const canSubmitRestore = effectiveCanRestore && !isEncryptionChecking;
   const saving = isNotesDraftSaving(draft) || isNotesReorderSaving(reorder);
   const dirty = isNotesDraftDirty(draft) || isNotesReorderDirty(reorder);
   const navGuard = useNotesNavigationGuard({ canRead, saving, dirty });
@@ -710,13 +722,13 @@ export function ChannelNotesScreen({
   }, [tab, selectedNoteId, saving, cancelReorder]);
 
   useEffect(() => {
-    if (!canRead) return;
+    if (!canRead || isEncryptionChecking) return;
     if (tab === "active") {
       void store.refreshActive();
       return;
     }
     if (canViewDeleted) void store.refreshDeleted();
-  }, [store, canRead, tab, canViewDeleted]);
+  }, [store, canRead, isEncryptionChecking, tab, canViewDeleted]);
 
   const autoReloadedDetailVersionRef = useRef<{ noteId: string; version: number } | null>(null);
   const activeSummaryVersion =
@@ -733,17 +745,18 @@ export function ChannelNotesScreen({
       : undefined;
 
   useEffect(() => {
-    if (!canRead || selectedNoteId === undefined) return;
+    if (!canRead || isEncryptionChecking || selectedNoteId === undefined) return;
     if (tab === "active") {
       void store.loadActiveDetail(selectedNoteId);
       return;
     }
     if (canViewDeleted) void store.loadDeletedDetail(selectedNoteId);
-  }, [store, canRead, tab, selectedNoteId, canViewDeleted]);
+  }, [store, canRead, isEncryptionChecking, tab, selectedNoteId, canViewDeleted]);
 
   useEffect(() => {
     if (
       !canRead ||
+      isEncryptionChecking ||
       tab !== "active" ||
       selectedNoteId === undefined ||
       draft.kind !== "idle" ||
@@ -772,6 +785,7 @@ export function ChannelNotesScreen({
   }, [
     store,
     canRead,
+    isEncryptionChecking,
     tab,
     selectedNoteId,
     draft.kind,
@@ -782,22 +796,37 @@ export function ChannelNotesScreen({
   ]);
 
   useEffect(() => {
-    if (effectiveCanWrite || isMembershipSyncing) return;
+    if (effectiveCanWrite || isMembershipSyncing || isEncryptionChecking) return;
     dispatchDraft({ type: "WRITE_ACCESS_LOST" });
-  }, [effectiveCanWrite, isMembershipSyncing]);
+  }, [effectiveCanWrite, isMembershipSyncing, isEncryptionChecking]);
+
+  const viewedActiveNoteId =
+    canRead &&
+    !isEncryptionChecking &&
+    tab === "active" &&
+    selectedNoteId !== undefined &&
+    draft.kind === "idle" &&
+    !isNotesReorderActive(reorder)
+      ? selectedNoteId
+      : undefined;
+  const viewedActiveNoteIdRef = useRef<string | undefined>(viewedActiveNoteId);
+  viewedActiveNoteIdRef.current = viewedActiveNoteId;
 
   useEffect(() => {
-    return store.attachVisibilityRefresh({ canReadDeleted: () => isMember });
+    return store.attachVisibilityRefresh({
+      canReadDeleted: () => isMember,
+      getViewedActiveNoteId: () => viewedActiveNoteIdRef.current,
+    });
   }, [store, isMember]);
 
   useEffect(() => {
-    const paused = isNotesReorderActive(reorder);
+    const paused = isNotesReorderActive(reorder) || isEncryptionChecking;
     store.setVisibilityRefreshPaused(paused);
     return () => store.setVisibilityRefreshPaused(false);
-  }, [store, reorder]);
+  }, [store, reorder, isEncryptionChecking]);
 
   useEffect(() => {
-    if (tab !== "deleted" || canViewDeleted || isMembershipSyncing) {
+    if (tab !== "deleted" || canViewDeleted || isMembershipSyncing || isEncryptionChecking) {
       redirectedDeletedRef.current = false;
       return;
     }
@@ -806,7 +835,14 @@ export function ChannelNotesScreen({
     void navGuard.runInternalNavigation(() =>
       onNavigateTab("active", undefined, { internal: true, replace: true }),
     );
-  }, [tab, canViewDeleted, isMembershipSyncing, navGuard.runInternalNavigation, onNavigateTab]);
+  }, [
+    tab,
+    canViewDeleted,
+    isMembershipSyncing,
+    isEncryptionChecking,
+    navGuard.runInternalNavigation,
+    onNavigateTab,
+  ]);
 
   const openNote = (noteId: string) => {
     if (saving) return;
@@ -859,11 +895,12 @@ export function ChannelNotesScreen({
   };
 
   const startCreate = () => {
-    if (!effectiveCanWrite) return;
+    if (!canSubmitWrite) return;
     dispatchDraft({ type: "START_CREATE" });
   };
 
   const resolveConflictLatest = async (noteId: string, requestId: number) => {
+    if (isEncryptionChecking) return;
     const latest = await store.loadActiveDetail(noteId, { force: true });
     if (latest) {
       dispatchDraft({ type: "CONFLICT_FETCH_SUCCEEDED", requestId, latestNote: latest });
@@ -882,7 +919,7 @@ export function ChannelNotesScreen({
   };
 
   const submitSave = async () => {
-    if (!effectiveCanWrite) return;
+    if (!canSubmitWrite) return;
     if (draft.kind !== "creating" && draft.kind !== "editing" && draft.kind !== "conflict") {
       return;
     }
@@ -978,7 +1015,7 @@ export function ChannelNotesScreen({
   };
 
   const openDeleteConfirm = () => {
-    if (!effectiveCanWrite || selectedNoteId === undefined) return;
+    if (!canSubmitWrite || selectedNoteId === undefined) return;
     const detailState = store.getSnapshot().activeDetailStates[selectedNoteId];
     if (detailState?.status === "loading" || detailState?.status === "error") return;
     const detail = store.activeDetails.get(selectedNoteId);
@@ -993,7 +1030,7 @@ export function ChannelNotesScreen({
 
   const confirmDelete = async () => {
     if (
-      !effectiveCanWrite ||
+      !canSubmitWrite ||
       draft.kind !== "deleteConfirm" ||
       draft.submitting ||
       draft.error === "conflict"
@@ -1058,7 +1095,7 @@ export function ChannelNotesScreen({
   };
 
   const restoreNote = async () => {
-    if (!effectiveCanRestore || selectedNoteId === undefined) return;
+    if (!canSubmitRestore || selectedNoteId === undefined) return;
     const detail = store.deletedDetails.get(selectedNoteId);
     if (!detail) return;
     const noteId = detail.id;
@@ -1116,7 +1153,7 @@ export function ChannelNotesScreen({
   };
 
   const prepareReorder = async () => {
-    if (!effectiveCanWrite) return;
+    if (!canSubmitWrite) return;
     abortReorderPrepare();
     const controller = new AbortController();
     reorderPrepareAbortRef.current = controller;
@@ -1147,7 +1184,7 @@ export function ChannelNotesScreen({
   };
 
   const submitReorder = async () => {
-    if (!effectiveCanWrite || reorder.kind !== "ready") return;
+    if (!canSubmitWrite || reorder.kind !== "ready") return;
     const expectedIds = [...reorder.expectedIds];
     const draftIds = [...reorder.draftIds];
     const requestId = allocateRequestId();
@@ -1172,6 +1209,7 @@ export function ChannelNotesScreen({
   };
 
   const confirmFullPageList = async () => {
+    if (isEncryptionChecking) return;
     const token = createGuard.beginConfirmScan();
     if (!token) return;
     setCreateConfirmResult(null);
@@ -1354,7 +1392,11 @@ export function ChannelNotesScreen({
               variant="outline"
               size="sm"
               className="self-start"
-              onClick={() => void store.loadActiveDetail(selectedNoteId, { force: true })}
+              disabled={isEncryptionChecking}
+              onClick={() => {
+                if (!isEncryptionChecking)
+                  void store.loadActiveDetail(selectedNoteId, { force: true });
+              }}
             >
               {t("notes.retry")}
             </Button>
@@ -1370,7 +1412,8 @@ export function ChannelNotesScreen({
     }
     const detailReloading = activeDetailState?.status === "loading";
     const detailReloadFailed = activeDetailState?.status === "error";
-    const detailActionDisabled = saving || detailReloading || detailReloadFailed;
+    const detailActionDisabled =
+      saving || detailReloading || detailReloadFailed || isEncryptionChecking;
     return (
       <div className="flex flex-col gap-4 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1389,7 +1432,9 @@ export function ChannelNotesScreen({
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => dispatchDraft({ type: "START_EDIT", note: activeDetail })}
+                onClick={() => {
+                  if (canSubmitWrite) dispatchDraft({ type: "START_EDIT", note: activeDetail });
+                }}
                 disabled={detailActionDisabled}
               >
                 {t("notes.edit")}
@@ -1413,7 +1458,11 @@ export function ChannelNotesScreen({
             <Button
               variant="outline"
               size="sm"
-              onClick={() => void store.loadActiveDetail(selectedNoteId, { force: true })}
+              disabled={isEncryptionChecking}
+              onClick={() => {
+                if (!isEncryptionChecking)
+                  void store.loadActiveDetail(selectedNoteId, { force: true });
+              }}
             >
               {t("notes.retry")}
             </Button>
@@ -1490,7 +1539,11 @@ export function ChannelNotesScreen({
               variant="outline"
               size="sm"
               className="self-start"
-              onClick={() => void store.loadDeletedDetail(selectedNoteId, { force: true })}
+              disabled={isEncryptionChecking}
+              onClick={() => {
+                if (!isEncryptionChecking)
+                  void store.loadDeletedDetail(selectedNoteId, { force: true });
+              }}
             >
               {t("notes.retry")}
             </Button>
@@ -1525,7 +1578,7 @@ export function ChannelNotesScreen({
               variant="outline"
               size="sm"
               onClick={() => void restoreNote()}
-              disabled={saving}
+              disabled={saving || isEncryptionChecking}
             >
               {draft.kind === "restoring" && draft.noteId === deletedDetail.id
                 ? t("notes.restoring")
@@ -1571,11 +1624,15 @@ export function ChannelNotesScreen({
       <div className="flex flex-col gap-3 p-4">
         {effectiveCanWrite ? (
           <div className="flex flex-wrap gap-2">
-            <Button onClick={startCreate} disabled={createBlocked}>
+            <Button onClick={startCreate} disabled={createBlocked || isEncryptionChecking}>
               {t("notes.newNote")}
             </Button>
             {snapshot.activeOrderIds.length > 1 ? (
-              <Button variant="outline" onClick={() => void prepareReorder()} disabled={draftBusy}>
+              <Button
+                variant="outline"
+                onClick={() => void prepareReorder()}
+                disabled={draftBusy || isEncryptionChecking}
+              >
                 {t("notes.reorder")}
               </Button>
             ) : null}
@@ -1590,7 +1647,14 @@ export function ChannelNotesScreen({
             <p role="alert" className="min-w-0 flex-1 text-sm text-destructive">
               {notesStoreErrorText(t, snapshot.activeError ?? "unknown")}
             </p>
-            <Button variant="outline" size="sm" onClick={() => void store.refreshActive()}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isEncryptionChecking}
+              onClick={() => {
+                if (!isEncryptionChecking) void store.refreshActive();
+              }}
+            >
               {t("notes.retry")}
             </Button>
           </div>
@@ -1633,8 +1697,14 @@ export function ChannelNotesScreen({
               variant="outline"
               size="sm"
               className="self-start"
-              disabled={snapshot.activeLoadingMore || snapshot.activeStatus === "loading"}
-              onClick={() => void store.loadMoreActive()}
+              disabled={
+                snapshot.activeLoadingMore ||
+                snapshot.activeStatus === "loading" ||
+                isEncryptionChecking
+              }
+              onClick={() => {
+                if (!isEncryptionChecking) void store.loadMoreActive();
+              }}
             >
               {t("notes.loadMore")}
             </Button>
@@ -1665,7 +1735,14 @@ export function ChannelNotesScreen({
             <p role="alert" className="min-w-0 flex-1 text-sm text-destructive">
               {notesStoreErrorText(t, snapshot.deletedError ?? "unknown")}
             </p>
-            <Button variant="outline" size="sm" onClick={() => void store.refreshDeleted()}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={isEncryptionChecking}
+              onClick={() => {
+                if (!isEncryptionChecking) void store.refreshDeleted();
+              }}
+            >
               {t("notes.retry")}
             </Button>
           </div>
@@ -1708,8 +1785,14 @@ export function ChannelNotesScreen({
               variant="outline"
               size="sm"
               className="self-start"
-              disabled={snapshot.deletedLoadingMore || snapshot.deletedStatus === "loading"}
-              onClick={() => void store.loadMoreDeleted()}
+              disabled={
+                snapshot.deletedLoadingMore ||
+                snapshot.deletedStatus === "loading" ||
+                isEncryptionChecking
+              }
+              onClick={() => {
+                if (!isEncryptionChecking) void store.loadMoreDeleted();
+              }}
             >
               {t("notes.loadMore")}
             </Button>
@@ -1738,7 +1821,7 @@ export function ChannelNotesScreen({
       return (
         <ReorderPanel
           state={reorder}
-          canWrite={effectiveCanWrite}
+          canWrite={canSubmitWrite}
           readOnlyHint={editorReadOnlyHint}
           getTitle={(id) => store.activeSummaries.get(id)?.title ?? id}
           onMoveUp={(index) => dispatchReorder({ type: "MOVE_UP", index })}
@@ -1762,7 +1845,7 @@ export function ChannelNotesScreen({
           }
           readOnlyHint={editorReadOnlyHint}
           saving={isSaving}
-          saveDisabled={isSaving || createBlocked || !effectiveCanWrite}
+          saveDisabled={isSaving || createBlocked || !canSubmitWrite}
           onChangeTitle={(title) => {
             setCreateConfirmResult(null);
             dispatchDraft({ type: "SET_TITLE", title });
@@ -1778,12 +1861,14 @@ export function ChannelNotesScreen({
         <ConflictPanel
           state={draft}
           canRead={canRead}
-          canWrite={effectiveCanWrite}
+          canWrite={canSubmitWrite}
+          canReloadLatest={!isEncryptionChecking}
           accessRevoked={snapshot.accessRevoked}
           readOnlyHint={editorReadOnlyHint}
           onOverwrite={submitSave}
           onApplyLatest={() => dispatchDraft({ type: "CONFLICT_APPLY_LATEST" })}
           onReloadLatest={() => {
+            if (isEncryptionChecking) return;
             const requestId = allocateRequestId();
             dispatchDraft({ type: "CONFLICT_FETCH_STARTED", requestId });
             void resolveConflictLatest(draft.noteId, requestId);
@@ -1804,7 +1889,7 @@ export function ChannelNotesScreen({
           }
           readOnlyHint={editorReadOnlyHint}
           saving={isSaving}
-          saveDisabled={isSaving || !effectiveCanWrite}
+          saveDisabled={isSaving || !canSubmitWrite}
           onChangeTitle={(title) => dispatchDraft({ type: "SET_TITLE", title })}
           onChangeContent={(content) => dispatchDraft({ type: "SET_CONTENT", content })}
           onSave={submitSave}
@@ -1905,6 +1990,7 @@ export function ChannelNotesScreen({
       <CreateGuardBanner
         snapshot={createGuardSnapshot}
         confirmResult={createConfirmResult}
+        confirmDisabled={isEncryptionChecking}
         onConfirm={confirmFullPageList}
         onOpenExistingNote={openExistingNote}
       />
@@ -1957,7 +2043,7 @@ export function ChannelNotesScreen({
         cancelLabel={t("notes.cancel")}
         pending={deleteConfirm?.submitting ?? false}
         confirmDisabled={
-          !effectiveCanWrite ||
+          !canSubmitWrite ||
           deleteConfirm?.error === "conflict" ||
           deleteDetailState?.status === "loading" ||
           deleteDetailState?.status === "error"
@@ -1971,9 +2057,13 @@ export function ChannelNotesScreen({
                 ? notesDraftErrorText(t, deleteConfirm.error)
                 : undefined
         }
-        retryLabel={deleteReloadFailed && !snapshot.accessRevoked ? t("notes.retry") : undefined}
+        retryLabel={
+          deleteReloadFailed && !snapshot.accessRevoked && !isEncryptionChecking
+            ? t("notes.retry")
+            : undefined
+        }
         onRetry={
-          deleteReloadFailed && deleteConfirm && !snapshot.accessRevoked
+          deleteReloadFailed && deleteConfirm && !snapshot.accessRevoked && !isEncryptionChecking
             ? () => void store.loadActiveDetail(deleteConfirm.noteId, { force: true })
             : undefined
         }

@@ -2132,4 +2132,63 @@ describe("notesStore — cross-collection mutations, visibility refresh, and aut
     expect(genStore.getSnapshot().activeOrderIds).toEqual(["n2"]);
     expect(genStore.activeSummaries.has("n1")).toBe(false);
   });
+
+  it("reloads viewed active note on visibilitychange only when it is loaded and absent from refreshed activeSummaries", async () => {
+    const listenerHolder: { fn?: () => void } = {};
+    vi.stubGlobal("document", {
+      visibilityState: "visible",
+      addEventListener: vi.fn((_ev: string, fn: () => void) => {
+        listenerHolder.fn = fn;
+      }),
+      removeEventListener: vi.fn(),
+    });
+
+    const listNotes = vi
+      .fn<ChannelNotesApi["listNotes"]>()
+      .mockResolvedValueOnce([makeSummary("n1", 0)])
+      .mockResolvedValueOnce([makeSummary("n1", 0)])
+      .mockResolvedValueOnce([makeSummary("n1", 0)])
+      .mockRejectedValueOnce(new Error("network"));
+    const getNote = vi
+      .fn<ChannelNotesApi["getNote"]>()
+      .mockResolvedValueOnce(makeDetail("n51", { version: 1, content: "v1" }))
+      .mockResolvedValueOnce(makeDetail("n1", { version: 1, content: "n1-v1" }))
+      .mockResolvedValueOnce(makeDetail("n51", { version: 2, content: "v2" }));
+
+    const store = acquireNotesStore(
+      makeScope({ channelId: "ch-vis-viewed-detail" }),
+      makeMockApi({ listNotes, getNote }),
+    );
+    await store.refreshActive();
+    await store.loadActiveDetail("n51");
+    await store.loadActiveDetail("n1");
+    expect(getNote).toHaveBeenCalledTimes(2);
+
+    let viewedId: string | undefined = "n51";
+    const detach = store.attachVisibilityRefresh({
+      getViewedActiveNoteId: () => viewedId,
+    });
+
+    try {
+      // Viewed note n51 is absent from refreshed activeSummaries -> force reloads detail
+      listenerHolder.fn?.();
+      await vi.waitFor(() => expect(getNote).toHaveBeenCalledTimes(3));
+      expect(store.activeDetails.get("n51")?.content).toBe("v2");
+
+      // Viewed note n1 IS present in activeSummaries -> no extra detail fetch here
+      viewedId = "n1";
+      listenerHolder.fn?.();
+      await vi.waitFor(() => expect(listNotes).toHaveBeenCalledTimes(3));
+      expect(getNote).toHaveBeenCalledTimes(3);
+
+      // Failed active refresh does not trigger detail reload for n51
+      viewedId = "n51";
+      listenerHolder.fn?.();
+      await vi.waitFor(() => expect(listNotes).toHaveBeenCalledTimes(4));
+      expect(getNote).toHaveBeenCalledTimes(3);
+    } finally {
+      detach();
+      vi.unstubAllGlobals();
+    }
+  });
 });

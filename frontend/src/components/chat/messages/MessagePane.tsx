@@ -130,6 +130,7 @@ export function MessagePane({
   channelName,
   targetMessageId,
   isActive = true,
+  onHasCiphertextChange,
 }: {
   channelId: string;
   isMember: boolean;
@@ -146,6 +147,8 @@ export function MessagePane({
   targetMessageId?: string;
   /** チャットが表示されているか。ノートのタブを見ている間は既読位置を進めない。 */
   isActive?: boolean;
+  /** フィード（IndexedDB キャッシュ含む）に暗号文が含まれるかの変化を親へ通知する。 */
+  onHasCiphertextChange?: (hasCiphertext: boolean) => void;
 }) {
   const { t } = useTranslation();
   const { messages, channelUsers, config } = useCollections();
@@ -168,13 +171,17 @@ export function MessagePane({
   // 新しい方から `MESSAGE_PAGE_SIZE` 件だけを同期し、上端付近で `loadOlder()` が古い方へ 1 ページずつ広げる。
   const messagesQuery = useMessageFeed(channelId);
   const feed = messagesQuery.data ?? [];
+  const hasCiphertext = feed.some((row) => row.ciphertext != null);
+  useEffect(() => {
+    onHasCiphertextChange?.(hasCiphertext);
+  }, [hasCiphertext, onHasCiphertextChange]);
   const channelUpload = useAttachmentUpload(channelId);
   const e2ee = useE2ee();
   const { downgraded, checkingEncryption, treatAsEncrypted } = useEncryptedDisplay({
     channelId,
     channelName,
     encrypted,
-    hasCiphertext: feed.some((row) => row.ciphertext != null),
+    hasCiphertext,
   });
   // 暗号化チャンネルには、送る直前に Megolm で暗号化して送る（docs/e2ee.md）。このタブが暗号ストアを
   // 開いていない（別のタブが開いている、登録中、使えないブラウザー）あいだは、平文を送らないよう

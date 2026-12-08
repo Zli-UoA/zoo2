@@ -1997,4 +1997,152 @@ describe("ChannelNotesScreen", () => {
 
     view.unmount();
   });
+
+  it("preserves unsaved editor draft and pauses API calls while isEncryptionChecking is true, then allows saving once settled", async () => {
+    const i18n = createI18n("en");
+    const listNotes = vi.fn<ChannelNotesApi["listNotes"]>(async () => [
+      makeSummary("n1", 0, { title: "Original Title", version: 1 }),
+    ]);
+    const getNote = vi.fn<ChannelNotesApi["getNote"]>(async () =>
+      makeDetail("n1", { title: "Original Title", content: "Original body", version: 1 }),
+    );
+    const updateNote = vi.fn<ChannelNotesApi["updateNote"]>(async (_ch, _id, payload) =>
+      makeDetail("n1", {
+        title: payload.title,
+        content: payload.content,
+        version: payload.version + 1,
+      }),
+    );
+    const api = makeMockApi({ listNotes, getNote, updateNote });
+
+    const baseProps = {
+      channelId: "ch-enc-check-draft",
+      userId: "user-1",
+      apiBaseUrl: "https://zoo.example",
+      api,
+      tab: "active" as const,
+      selectedNoteId: "n1",
+      canRead: true,
+      isMember: true,
+      isArchived: false,
+      onNavigateTab: vi.fn(),
+    };
+
+    const view = render(
+      <I18nextProvider i18n={i18n}>
+        <ChannelNotesScreen {...baseProps} isEncryptionChecking={false} />
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Edit$/i })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /^Edit$/i }));
+    fireEvent.change(screen.getByLabelText(/Title/i), { target: { value: "Unsaved Draft Title" } });
+    fireEvent.change(screen.getByLabelText(/Content/i), {
+      target: { value: "Unsaved Draft Body" },
+    });
+
+    const listCallsBefore = listNotes.mock.calls.length;
+    const getCallsBefore = getNote.mock.calls.length;
+
+    // Web Lock takeover flips isEncryptionChecking=true while user is editing
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <ChannelNotesScreen {...baseProps} isEncryptionChecking={true} />
+      </I18nextProvider>,
+    );
+
+    expect((screen.getByLabelText(/Title/i) as HTMLInputElement).value).toBe("Unsaved Draft Title");
+    expect((screen.getByLabelText(/Content/i) as HTMLTextAreaElement).value).toBe(
+      "Unsaved Draft Body",
+    );
+    const saveButtonDuringCheck = screen.getByRole("button", { name: /^Save$/i });
+    expect((saveButtonDuringCheck as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Visibility refresh must also stay paused during isEncryptionChecking
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    try {
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+    expect(listNotes).toHaveBeenCalledTimes(listCallsBefore);
+    expect(getNote).toHaveBeenCalledTimes(getCallsBefore);
+    expect(updateNote).not.toHaveBeenCalled();
+
+    // Once encryption check confirms non-encrypted, Save re-enables and preserves the draft
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <ChannelNotesScreen {...baseProps} isEncryptionChecking={false} />
+      </I18nextProvider>,
+    );
+
+    const saveButtonAfterCheck = screen.getByRole("button", { name: /^Save$/i });
+    expect((saveButtonAfterCheck as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(saveButtonAfterCheck);
+
+    await waitFor(() =>
+      expect(updateNote).toHaveBeenCalledWith(
+        "ch-enc-check-draft",
+        "n1",
+        { title: "Unsaved Draft Title", content: "Unsaved Draft Body", version: 1 },
+        {},
+      ),
+    );
+    await waitFor(() => expect(screen.getByText("Unsaved Draft Body")).toBeTruthy());
+    view.unmount();
+  });
+
+  it("reloads viewed active note on visibilitychange when the note is absent from first-page summaries (51st+ note updated or deleted)", async () => {
+    const listNotes = vi.fn<ChannelNotesApi["listNotes"]>(async () => [
+      makeSummary("n-1", 0, { title: "First Page Note", version: 1 }),
+    ]);
+    const getNote = vi
+      .fn<ChannelNotesApi["getNote"]>()
+      .mockResolvedValueOnce(
+        makeDetail("n-51", { title: "Note 51", content: "Old 51st body", version: 1 }),
+      )
+      .mockResolvedValueOnce(
+        makeDetail("n-51", { title: "Note 51", content: "Fresh 51st body", version: 2 }),
+      )
+      .mockRejectedValueOnce(new ApiError(404, "Not Found"));
+
+    const view = renderNotes({
+      channelId: "ch-vis-absent-summary",
+      selectedNoteId: "n-51",
+      api: makeMockApi({ listNotes, getNote }),
+    });
+
+    await waitFor(() => expect(screen.getByText("Old 51st body")).toBeTruthy());
+    expect(getNote).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    try {
+      // 1. Remote update on a 51st+ note absent from page 1 summaries
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor(() => expect(screen.getByText("Fresh 51st body")).toBeTruthy());
+      expect(getNote).toHaveBeenCalledTimes(2);
+
+      // 2. Remote deletion while tab was hidden -> 404 verification transitions to notFound
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor(() => expect(screen.getByText(/Note not found/i)).toBeTruthy());
+      expect(getNote).toHaveBeenCalledTimes(3);
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+
+    view.unmount();
+  });
 });

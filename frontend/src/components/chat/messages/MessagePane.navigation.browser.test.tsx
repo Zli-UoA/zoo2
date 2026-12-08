@@ -841,4 +841,38 @@ describe("background suppression while hidden (isActive=false)", () => {
 
     await waitFor(() => expect(fixture.closeThread).toHaveBeenCalledTimes(1));
   });
+
+  it("reports feed ciphertext via onHasCiphertextChange even while isActive is false", async () => {
+    const onHasCiphertextChange = vi.fn();
+    fixture.feed = [fixture.root];
+
+    const { rerender } = render(
+      <LocaleProvider>
+        <MessagePane
+          channelId="general"
+          isMember
+          isActive={false}
+          onHasCiphertextChange={onHasCiphertextChange}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => expect(onHasCiphertextChange).toHaveBeenLastCalledWith(false));
+
+    fixture.feed = [
+      { ...fixture.root, ciphertext: "opaque-megolm-ciphertext" } as typeof fixture.root,
+    ];
+    rerender(
+      <LocaleProvider>
+        <MessagePane
+          channelId="general"
+          isMember
+          isActive={false}
+          onHasCiphertextChange={onHasCiphertextChange}
+        />
+      </LocaleProvider>,
+    );
+
+    await waitFor(() => expect(onHasCiphertextChange).toHaveBeenLastCalledWith(true));
+  });
 });
