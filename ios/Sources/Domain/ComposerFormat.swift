@@ -87,6 +87,10 @@ enum ComposerFormat: CaseIterable, Sendable {
     /// インラインコードは改行をまたげないので、空でない行ごとに囲む。
     private static func inlineCode(_ text: Text, _ start: Int, _ end: Int) -> Result {
         let selected = text.slice(start, end)
+        // 選択がなければ空の組を入れ、間にキャレットを置く。
+        if selected.isEmpty {
+            return Result(value: text.replacing(start, end, with: "``"), selectionStart: start + 1, selectionEnd: start + 1)
+        }
         let lines = selected.components(separatedBy: "\n")
         let filled = lines.filter { !$0.isEmpty }
         let wrapped = !filled.isEmpty && filled.allSatisfy { count($0) >= 2 && $0.hasPrefix("`") && $0.hasSuffix("`") }
@@ -101,12 +105,16 @@ enum ComposerFormat: CaseIterable, Sendable {
                       selectionStart: single ? start + 1 : start, selectionEnd: single ? end + 1 : start + count(next))
     }
 
-    private static func quote(_ text: Text, _ start: Int, _ end: Int) -> Result {
+    /// 選択が触れる最初の行頭と最後の行末。改行の直後で終わる選択は、次の行まで含めない。
+    private static func lineRange(_ text: Text, _ start: Int, _ end: Int) -> (Int, Int) {
         var lineStart = start
         while lineStart > 0, text.char(at: lineStart - 1) != newline { lineStart -= 1 }
-        // 改行の直後で終わる選択は、次の行まで含めない。
         let lastChar = end > start && text.char(at: end - 1) == newline ? end - 1 : end
-        let lineEnd = text.indexOfNewline(from: lastChar) ?? text.length
+        return (lineStart, text.indexOfNewline(from: lastChar) ?? text.length)
+    }
+
+    private static func quote(_ text: Text, _ start: Int, _ end: Int) -> Result {
+        let (lineStart, lineEnd) = lineRange(text, start, end)
         let lines = text.slice(lineStart, lineEnd).components(separatedBy: "\n")
         let allQuoted = lines.allSatisfy { $0.hasPrefix("> ") }
         let next = lines.map { allQuoted ? String($0.dropFirst(2)) : "> \($0)" }.joined(separator: "\n")
@@ -116,6 +124,7 @@ enum ComposerFormat: CaseIterable, Sendable {
     private static let fenceOpen = "```\n"
     private static let fenceClose = "\n```"
 
+    /// フェンスは独立した行に置く必要があるので、選択行の全体を囲む。適用で改行を足さないため、同じ操作で元に戻る。
     private static func codeBlock(_ text: Text, _ start: Int, _ end: Int) -> Result {
         let selected = text.slice(start, end)
         let o = count(fenceOpen), c = count(fenceClose)
@@ -123,14 +132,14 @@ enum ComposerFormat: CaseIterable, Sendable {
             let inner = (selected as NSString).substring(with: NSRange(location: o, length: count(selected) - o - c))
             return Result(value: text.replacing(start, end, with: inner), selectionStart: start, selectionEnd: start + count(inner))
         }
-        if start >= o, end + c <= text.length, text.slice(start - o, start) == fenceOpen, text.slice(end, end + c) == fenceClose {
-            return Result(value: text.replacing(start - o, end + c, with: selected), selectionStart: start - o, selectionEnd: start - o + count(selected))
+        let (lineStart, lineEnd) = lineRange(text, start, end)
+        let inner = text.slice(lineStart, lineEnd)
+        if lineStart >= o, lineEnd + c <= text.length, text.slice(lineStart - o, lineStart) == fenceOpen, text.slice(lineEnd, lineEnd + c) == fenceClose {
+            return Result(value: text.replacing(lineStart - o, lineEnd + c, with: inner),
+                          selectionStart: lineStart - o, selectionEnd: lineStart - o + count(inner))
         }
-        let before = start > 0 && text.char(at: start - 1) != newline ? "\n" : ""
-        let after = end < text.length && text.char(at: end) != newline ? "\n" : ""
-        let open = before + fenceOpen, close = fenceClose + after
-        return Result(value: text.replacing(start, end, with: open + selected + close),
-                      selectionStart: start + count(open), selectionEnd: end + count(open))
+        return Result(value: text.replacing(lineStart, lineEnd, with: fenceOpen + inner + fenceClose),
+                      selectionStart: lineStart + o, selectionEnd: lineStart + o + count(inner))
     }
 
     private static let wholeLink = try! NSRegularExpression(pattern: #"^\[([^\]]*)\]\([^)\s]*\)$"#)
@@ -143,6 +152,18 @@ enum ComposerFormat: CaseIterable, Sendable {
         if let match = wholeLink.firstMatch(in: selected, range: full) {
             let label = (selected as NSString).substring(with: match.range(at: 1))
             return Result(value: text.replacing(start, end, with: label), selectionStart: start, selectionEnd: start + count(label))
+        }
+        // URL欄だけを選んでいる（リンクを作った直後）場合はリンクを外す。
+        if start >= 2, end < text.length, text.slice(start - 2, start) == "](", text.char(at: end) == UniChar(UInt8(ascii: ")")) {
+            let open = text.ns.range(of: "[", options: .backwards, range: NSRange(location: 0, length: start - 2))
+            if open.location != NSNotFound {
+                let label = text.slice(open.location + 1, start - 2)
+                let invalid = label.contains("]") || label.utf16.contains(newline)
+                if !invalid, selected.rangeOfCharacter(from: .whitespacesAndNewlines) == nil {
+                    return Result(value: text.replacing(open.location, end + 1, with: label),
+                                  selectionStart: open.location, selectionEnd: open.location + count(label))
+                }
+            }
         }
         let rest = text.slice(from: end)
         if start > 0, text.char(at: start - 1) == UniChar(UInt8(ascii: "[")),

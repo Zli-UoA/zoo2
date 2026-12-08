@@ -99,11 +99,28 @@ struct ComposerFormatTests {
         #expect(run("a\nb", 0, 2, .quote).value == "> a\nb")
     }
 
-    @Test("コードブロックを独立した行にする")
-    func codeBlockOnOwnLines() {
-        let result = run("x y z", 2, 3, .codeBlock)
-        #expect(result.value == "x \n```\ny\n```\n z")
-        #expect(result.selected == "y")
+    @Test("選択がなければ空のコードを入れてキャレットを間に置く")
+    func inlineCodeEmpty() {
+        let result = run("ab", 1, 1, .inlineCode)
+        #expect(result.value == "a``b")
+        #expect(result.start == 2)
+        #expect(result.end == 2)
+    }
+
+    @Test("コードブロックは選択行の全体を囲み、改行を足さない")
+    func codeBlockWrapsWholeLine() {
+        let result = run("a b c", 2, 3, .codeBlock)
+        #expect(result.value == "```\na b c\n```")
+        #expect(result.selected == "a b c")
+    }
+
+    @Test("行の途中で作ったコードブロックは余分な改行を残さず戻る")
+    func codeBlockRoundTrip() {
+        let made = run("abc", 1, 2, .codeBlock)
+        #expect(run(made.value, made.start, made.end, .codeBlock).value == "abc")
+        let inText = run("x\nabc\ny", 3, 4, .codeBlock)
+        #expect(inText.value == "x\n```\nabc\n```\ny")
+        #expect(run(inText.value, inText.start, inText.end, .codeBlock).value == "x\nabc\ny")
     }
 
     @Test("コードブロックはフェンスを含む選択でも含まない選択でも外せる")
@@ -112,6 +129,15 @@ struct ComposerFormatTests {
         #expect(made.value == "```\na\n```")
         #expect(run(made.value, made.start, made.end, .codeBlock).value == "a")
         #expect(run(made.value, 0, made.value.utf16.count, .codeBlock).value == "a")
+    }
+
+    @Test("リンクを作った直後に同じ操作でラベルへ戻す")
+    func linkRoundTrip() {
+        let made = run("docs", 0, 4, .link)
+        #expect(made.selected == "https://")
+        let back = run(made.value, made.start, made.end, .link)
+        #expect(back.value == "docs")
+        #expect(back.selected == "docs")
     }
 
     @Test("リンクのURL部分を選択する")
