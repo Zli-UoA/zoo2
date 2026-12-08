@@ -126,11 +126,17 @@ pub fn apply(
 /// 選択の中、またはすぐ外にある記号の組を外す。
 fn unwrap(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Option<FormatResult> {
     let selected = &value[start..end];
+    // 組の記号が、中にもう一度現れる（`**A** と **B**` の先頭と末尾など）なら、選択全体を囲む 1 組では
+    // ない。
+    let has =
+        |haystack: &[char], needle: &[char]| haystack.windows(needle.len()).any(|w| w == needle);
     for (open, close) in pairs {
         let (open, close) = (chars(open), chars(close));
         if selected.len() >= open.len() + close.len()
             && selected.starts_with(&open)
             && selected.ends_with(&close)
+            && !has(&selected[open.len()..selected.len() - close.len()], &open)
+            && !has(&selected[open.len()..selected.len() - close.len()], &close)
         {
             let inner = text(&selected[open.len()..selected.len() - close.len()]);
             let inner_len = len(&inner);
@@ -144,6 +150,8 @@ fn unwrap(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Option<Fo
             && value[start - open.len()..start] == open[..]
             && value.len() >= end + close.len()
             && value[end..end + close.len()] == close[..]
+            && !has(selected, &open)
+            && !has(selected, &close)
         {
             let from = start - open.len();
             return Some(result(
@@ -310,7 +318,21 @@ fn wrap_lines(
 fn strip_pairs(line: &str, (open, close): Pair) -> String {
     let mut out = String::new();
     let mut rest = line;
-    while let Some(start) = rest.find(open) {
+    while !rest.is_empty() {
+        let next_open = rest.find(open);
+        let next_code = rest.find('`');
+        // インラインコードの中は、書式の記号ではなく文字なので、そのまま残す。
+        if let Some(tick) = next_code
+            && next_open.is_none_or(|o| tick < o)
+            && let Some(end) = rest[tick + 1..].find('`')
+            && end > 0
+        {
+            let stop = tick + 1 + end + 1;
+            out.push_str(&rest[..stop]);
+            rest = &rest[stop..];
+            continue;
+        }
+        let Some(start) = next_open else { break };
         let after = &rest[start + open.len()..];
         if let Some(end) = after.find(close) {
             out.push_str(&rest[..start]);
@@ -332,11 +354,17 @@ fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -
         return removed;
     }
     let (open, close) = apply;
-    let middle = format!("{open}{}{close}", text(&value[start..end]));
+    // 選択の中ですでに囲まれた部分は、全体の組にまとめる（`**A** と **B**` → `**A と B**`）。
+    let inner = if open == "`" {
+        text(&value[start..end])
+    } else {
+        strip_pairs(&text(&value[start..end]), apply)
+    };
+    let middle = format!("{open}{inner}{close}");
     result(
         splice(value, start, end, &middle),
         start + len(open),
-        end + len(open),
+        start + len(open) + len(&inner),
     )
 }
 
@@ -686,6 +714,21 @@ mod tests {
         // 選択外の `**B**` は壊さず、選択内の `**A**` は行全体の太字にまとめる。
         let v = value("**A** と\n次は **B**", 0, 11, Format::Bold);
         assert_eq!(v, "**A と**\n**次は ****B**");
+    }
+
+    #[test]
+    fn merging_keeps_code_and_does_not_unwrap_separate_runs() {
+        // コード例の中の `**` は、書式の記号ではない。
+        assert_eq!(
+            value("例: `**x**`\n説明", 0, 13, Format::Bold),
+            "**例: `**x**`**\n**説明**"
+        );
+        // 別々の太字区間の先頭と末尾を、1 組として外さない。
+        assert_eq!(
+            value("**A** と **B**\n次は **C**", 0, 22, Format::Bold),
+            "**A と B**\n**次は C**"
+        );
+        assert_eq!(value("**A** と **B**", 0, 13, Format::Bold), "**A と B**");
     }
 
     #[test]
