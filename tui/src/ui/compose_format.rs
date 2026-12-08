@@ -335,10 +335,17 @@ fn wrap_lines(
     if none_wrapped && let Some(removed) = unwrap(value, start, end, pairs) {
         return removed;
     }
+    // 各行断片の位置（行全体のコード範囲を求めるため）。
+    let mut offset = start;
     let next = lines
         .iter()
         .enumerate()
-        .map(|(index, line)| match enclosing(line) {
+        .map(|(index, line)| {
+            let from = offset;
+            offset += len(line) + 1;
+            (from, index, line)
+        })
+        .map(|(from, index, line)| match enclosing(line) {
             _ if line.is_empty() => String::new(),
             _ if in_code_block(index) => line.to_string(),
             Some((open, close)) if all_wrapped => {
@@ -347,7 +354,14 @@ fn wrap_lines(
             // すでに囲まれている行は、そのまま残す（二重に付けない）。
             Some(_) => line.to_string(),
             // 行の中ですでに囲まれた部分は、行全体の組にまとめる（`**A** と` → `**A と**`）。
-            None => format!("{}{}{}", apply.0, strip_pairs(line, apply), apply.1),
+            None => {
+                let inner = if apply.0 == "`" {
+                    strip_backticks(line)
+                } else {
+                    strip_pairs_in(line, apply, &clipped_spans(value, from, from + len(line)))
+                };
+                format!("{}{}{}", apply.0, inner, apply.1)
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -369,10 +383,6 @@ fn strip_backticks(line: &str) -> String {
             true
         })
         .collect()
-}
-
-fn strip_pairs(line: &str, apply: Pair) -> String {
-    strip_pairs_in(line, apply, &code_spans(line))
 }
 
 /// 行の中のインラインコード（対になる `` ` `` から `` ` `` まで。空の `` `` `` は除く）のバイト範囲。
@@ -441,23 +451,7 @@ fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -
     // コードブロックの行は原文なので、中の記号に触れない。それ以外は、選択の中で閉じている同じ書式の
     // 記号（`**A** と` → `**A と**`、別々のコード区間）を、1 組にまとめる。
     let selected = text(&value[start..end]);
-    // 選択と重なるインラインコードは、行全体から求める（選択の外にある `` ` `` も数える）。中の記号に触れない。
-    let line_start = value[..start]
-        .iter()
-        .rposition(|c| *c == '\n')
-        .map_or(0, |i| i + 1);
-    let line_end = value[end..]
-        .iter()
-        .position(|c| *c == '\n')
-        .map_or(value.len(), |i| end + i);
-    let full = text(&value[line_start..line_end]);
-    let byte = |n: usize| full.char_indices().nth(n).map_or(full.len(), |(i, _)| i);
-    let (from, to) = (byte(start - line_start), byte(end - line_start));
-    let spans: Vec<(usize, usize)> = code_spans(&full)
-        .into_iter()
-        .filter(|&(s, e)| s < to && e > from)
-        .map(|(s, e)| (s.max(from) - from, e.min(to) - from))
-        .collect();
+    let spans = clipped_spans(value, start, end);
     let inner = if in_code_block_at(value, start) {
         selected
     } else if open == "`" {
@@ -471,6 +465,27 @@ fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -
         start + len(open),
         start + len(open) + len(&inner),
     )
+}
+
+/// 1 行の中の範囲 `start..end` と重なるインラインコードのバイト範囲（範囲の先頭が 0）。
+/// 範囲の外にある `` ` `` も数えるため、行全体から求める。
+fn clipped_spans(value: &[char], start: usize, end: usize) -> Vec<(usize, usize)> {
+    let line_start = value[..start]
+        .iter()
+        .rposition(|c| *c == '\n')
+        .map_or(0, |i| i + 1);
+    let line_end = value[end..]
+        .iter()
+        .position(|c| *c == '\n')
+        .map_or(value.len(), |i| end + i);
+    let full = text(&value[line_start..line_end]);
+    let byte = |n: usize| full.char_indices().nth(n).map_or(full.len(), |(i, _)| i);
+    let (from, to) = (byte(start - line_start), byte(end - line_start));
+    code_spans(&full)
+        .into_iter()
+        .filter(|&(s, e)| s < to && e > from)
+        .map(|(s, e)| (s.max(from) - from, e.min(to) - from))
+        .collect()
 }
 
 /// `pos` のある行が、閉じたコードブロックの中か。
@@ -1012,6 +1027,18 @@ mod tests {
         let _ = value(&long, 0, n, Format::Italic);
         let _ = value(&format!("<i>{long}</i>"), 0, n + 7, Format::Italic);
         assert!(started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn multi_line_formats_respect_code_and_merge_backticks() {
+        assert_eq!(
+            value("説明\n例: `a ** b ** c` ", 0, 20, Format::Bold),
+            "**説明**\n**例: `a ** b ** c` **"
+        );
+        assert_eq!(
+            value("a `b` c\nd", 0, 9, Format::InlineCode),
+            "`a b c`\n`d`"
+        );
     }
 
     #[test]
