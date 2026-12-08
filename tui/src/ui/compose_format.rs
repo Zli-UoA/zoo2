@@ -109,10 +109,10 @@ pub fn apply(
         Format::Quote => quote(&chars, start, end),
         Format::CodeBlock => code_block(&chars, start, end),
         Format::Link => link(&chars, start, end),
-        Format::InlineCode => {
-            let (from, to) = expand_to_code(&chars, start, end);
-            inline_code(&chars, from, to)
-        }
+        Format::InlineCode => match expand_to_code(&chars, start, end) {
+            Expanded::Range(from, to) => inline_code(&chars, from, to),
+            Expanded::Inside(open, close) => split_code(&chars, start, end, open, close),
+        },
         // `*x*` は日本語に効かず太字の `**` と区別もできないので、斜体はタグにする。
         Format::Italic => wrap(&chars, start, end, ("<i>", "</i>"), &[("<i>", "</i>")]),
         Format::Strike => wrap(
@@ -493,9 +493,9 @@ fn clipped_spans(value: &[char], start: usize, end: usize) -> Vec<(usize, usize)
 
 /// 選択の端が既存のインラインコードの途中にあれば、そのコード全体まで広げる
 /// （コードの一部だけを残して記号が余らないように）。選択なしのときは広げない。
-fn expand_to_code(value: &[char], start: usize, end: usize) -> (usize, usize) {
+fn expand_to_code(value: &[char], start: usize, end: usize) -> Expanded {
     if start == end {
-        return (start, end);
+        return Expanded::Range(start, end);
     }
     // `pos` を、途中で横切るコード区間の（行頭からでなく、文書全体での）文字位置。
     // 端の位置をバイト位置にしてから、その区間の端だけを文字位置に戻す（区間ごとに数え直さない）。
@@ -524,12 +524,41 @@ fn expand_to_code(value: &[char], start: usize, end: usize) -> (usize, usize) {
     let from_span = span_at(start);
     let to_span = span_at(end);
     // 選択が 1 つのコードの中に収まるなら、その一部だけを扱う（広げない）。
-    if from_span.is_some() && from_span == to_span {
-        return (start, end);
+    if let (Some((open, close)), true) = (from_span, from_span == to_span) {
+        return Expanded::Inside(open, close);
     }
-    (
+    Expanded::Range(
         from_span.map_or(start, |(s, _)| s),
         to_span.map_or(end, |(_, e)| e),
+    )
+}
+
+/// 選択の扱い。
+enum Expanded {
+    /// この範囲に適用する（コードの途中から始まる・コードをまたぐ選択は、コード全体まで広げた範囲）。
+    Range(usize, usize),
+    /// 1 つのコード（開きの記号の位置、閉じの記号の次の位置）の中に収まる。
+    Inside(usize, usize),
+}
+
+/// コードの一部だけを選んだとき、その部分のコードを外す。選択の左右に残る空でない部分は、
+/// それぞれ別のコードとして囲み直す（`` `abc` `` の `b` → `` `a`b`c` ``、`a` → `` a`bc` ``）。
+fn split_code(value: &[char], start: usize, end: usize, open: usize, close: usize) -> FormatResult {
+    let side = |part: &[char]| {
+        if part.is_empty() {
+            String::new()
+        } else {
+            format!("`{}`", text(part))
+        }
+    };
+    let left = side(&value[open + 1..start]);
+    let right = side(&value[end..close - 1]);
+    let selected = text(&value[start..end]);
+    let start_at = open + len(&left);
+    result(
+        splice(value, open, close, &format!("{left}{selected}{right}")),
+        start_at,
+        start_at + len(&selected),
     )
 }
 
@@ -1102,6 +1131,13 @@ mod tests {
         let started = std::time::Instant::now();
         let _ = value(&long, 100, 104, Format::InlineCode);
         assert!(started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn partly_selected_code_is_split_around_the_selection() {
+        assert_eq!(value("`abc`", 1, 2, Format::InlineCode), "a`bc`");
+        assert_eq!(value("`abc`", 2, 4, Format::InlineCode), "`a`bc");
+        assert_eq!(value("`abc`", 1, 4, Format::InlineCode), "abc");
     }
 
     #[test]
