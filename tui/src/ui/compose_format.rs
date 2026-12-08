@@ -436,11 +436,15 @@ fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -
         return removed;
     }
     let (open, close) = apply;
-    // インラインコードだけは、選択の中の別々のコード区間（`` `A` と `B` ``）を 1 組にまとめる。
-    let inner = if open == "`" {
-        strip_backticks(&text(&value[start..end]))
+    // コードブロックの行は原文なので、中の記号に触れない。それ以外は、選択の中で閉じている同じ書式の
+    // 記号（`**A** と` → `**A と**`、別々のコード区間）を、1 組にまとめる。
+    let selected = text(&value[start..end]);
+    let inner = if in_code_block_at(value, start) {
+        selected
+    } else if open == "`" {
+        strip_backticks(&selected)
     } else {
-        text(&value[start..end])
+        strip_pairs(&selected, apply)
     };
     let middle = format!("{open}{inner}{close}");
     result(
@@ -448,6 +452,16 @@ fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -
         start + len(open),
         start + len(open) + len(&inner),
     )
+}
+
+/// `pos` のある行が、閉じたコードブロックの中か。
+fn in_code_block_at(value: &[char], pos: usize) -> bool {
+    let row = value[..pos].iter().filter(|c| **c == '\n').count();
+    let doc_lines: Vec<String> = text(value).split('\n').map(str::to_string).collect();
+    super::compose_highlight::classify(&doc_lines)
+        .get(row)
+        .and_then(|cls| cls.first())
+        .is_some_and(|cls| cls.code)
 }
 
 /// インラインコードは MFM で改行をまたげないので、空でない行ごとに囲む。
@@ -933,6 +947,17 @@ mod tests {
         let started = std::time::Instant::now();
         let _ = value(&long, 0, n, Format::Bold);
         assert!(started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn single_line_merges_outside_code_blocks_only() {
+        assert_eq!(value("**A** と **B**", 0, 14, Format::Bold), "**A と B**");
+        // コードブロックの中の行は、原文のまま囲む。
+        let block = "```\nconst s = `hello`;\n```";
+        assert_eq!(
+            value(block, 4, 22, Format::InlineCode),
+            "```\n`const s = `hello`;`\n```"
+        );
     }
 
     #[test]
