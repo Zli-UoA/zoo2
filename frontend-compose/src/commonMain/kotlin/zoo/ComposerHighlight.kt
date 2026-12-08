@@ -6,50 +6,56 @@ enum class ComposerHighlightKind { Marker, Bold, Italic, Strike, Code, Link, Quo
 /** [start, end) を [kind] で装飾する。文字列は変えない（表示だけ）。重なる範囲は入れ子の書式。 */
 data class ComposerHighlight(val start: Int, val end: Int, val kind: ComposerHighlightKind)
 
-/** 長い本文で入力が重くならないよう、これを超える本文は装飾しない。 */
-private const val highlightLimit = 10_000
+/** 極端に長い本文で入力が重くならないための安全弁。通常の下書きでは届かない。 */
+private const val highlightLimit = 200_000
 
-private class Rule(val regex: Regex, val open: Int, val close: Int, val kind: ComposerHighlightKind)
+private class Rule(
+    val opener: String,
+    val regex: Regex,
+    val open: Int,
+    val close: Int,
+    val kind: ComposerHighlightKind,
+    /** 閉じ記号が文字列に 1 つもなくなったら、以降の開き記号は調べない（長文の再走査を避ける）。 */
+    val closer: String? = null,
+)
 
 // Web の `composerHighlight.ts` と同じ判定。先に並べたものを優先する。
 private val rules = listOf(
-    Rule(Regex("`([^`\\n]+)`"), 1, 1, ComposerHighlightKind.Code),
-    Rule(Regex("\\*\\*(?=\\S)([\\s\\S]+?)\\*\\*"), 2, 2, ComposerHighlightKind.Bold),
-    Rule(Regex("<i>([\\s\\S]+?)</i>"), 3, 4, ComposerHighlightKind.Italic),
-    Rule(Regex("<s>([\\s\\S]+?)</s>"), 3, 4, ComposerHighlightKind.Strike),
-    Rule(Regex("~~([^~\\n]+?)~~"), 2, 2, ComposerHighlightKind.Strike),
-    Rule(Regex("\\*([A-Za-z0-9 \\t\u3000]+?)\\*(?!\\*)"), 1, 1, ComposerHighlightKind.Italic),
+    Rule("`", Regex("`([^`\\n]+)`"), 1, 1, ComposerHighlightKind.Code),
+    Rule("**", Regex("\\*\\*(?=\\S)([\\s\\S]+?)\\*\\*"), 2, 2, ComposerHighlightKind.Bold, "**"),
+    Rule("<b>", Regex("<b>([\\s\\S]+?)</b>"), 3, 4, ComposerHighlightKind.Bold, "</b>"),
+    Rule("<i>", Regex("<i>([\\s\\S]+?)</i>"), 3, 4, ComposerHighlightKind.Italic, "</i>"),
+    Rule("<s>", Regex("<s>([\\s\\S]+?)</s>"), 3, 4, ComposerHighlightKind.Strike, "</s>"),
+    Rule("~~", Regex("~~([^~\\n]+?)~~"), 2, 2, ComposerHighlightKind.Strike),
+    Rule("*", Regex("\\*([A-Za-z0-9 \\t\u3000]+?)\\*(?!\\*)"), 1, 1, ComposerHighlightKind.Italic),
 )
 private val plain = Regex("<plain>[\\s\\S]*?</plain>")
-private val link = Regex("\\[([^\\]\\n]*)]\\((https?://[^)\\s]+)\\)")
+private const val none = Int.MAX_VALUE
+
+private class Range(val start: Int, val end: Int, val open: Int, val close: Int, val block: Boolean)
 
 /**
  * 入力欄の本文から、装飾する範囲を返す純関数。閉じた記法だけが対象で、閉じていない間は何も返さない。
  * 何を書式とみなすかは Web 版（`composerHighlight.ts`）と同じ: `*x*` は ASCII の英数字と空白だけ、`~~`・インラインコードは 1 行内、
- * `**`・`<i>`・`<s>` は行をまたげる。閉じた `<plain>…</plain>` とコードの中は装飾しない。
+ * `**`・`<b>`・`<i>`・`<s>` は行をまたげる。コード・コードブロック・閉じた `<plain>…</plain>` の中は装飾しない。
+ * 閉じ記号がもうないと分かった種類は以降の開き記号を調べず、長文でも二乗にならない。
  */
 fun composerHighlights(text: String): List<ComposerHighlight> {
     if (text.isEmpty() || text.length > highlightLimit) return emptyList()
     val out = mutableListOf<ComposerHighlight>()
-    val inBlock = BooleanArray(text.length)
     fun add(start: Int, end: Int, kind: ComposerHighlightKind) { if (end > start) out += ComposerHighlight(start, end, kind) }
-
-    // コードブロック: 行頭の ``` から、行全体が ``` の行まで。
-    var offset = 0
-    var openStart = -1
-    var openEnd = 0
-    for (line in text.split('\n')) {
-        val lineEnd = offset + line.length
-        if (openStart < 0) {
-            if (line.startsWith("```")) { openStart = offset; openEnd = lineEnd }
-        } else if (line.trimEnd() == "```") {
-            add(openStart, lineEnd, ComposerHighlightKind.Block)
-            add(openStart, openEnd, ComposerHighlightKind.Marker)
-            add(offset, lineEnd, ComposerHighlightKind.Marker)
-            for (k in openStart until lineEnd) inBlock[k] = true
-            openStart = -1
-        }
-        offset = lineEnd + 1
+    val inBlock = BooleanArray(text.length)
+    // コードブロックと閉じた <plain> は、先に始まる方が後の方を飲み込む（MFM の解析順）。
+    val ranges = (codeBlocks(text) + plainRanges(text)).sortedBy { it.start }
+    var taken = 0
+    for (range in ranges) {
+        if (range.start < taken) continue
+        taken = range.end
+        for (k in range.start until range.end) inBlock[k] = true
+        if (!range.block) continue
+        add(range.start, range.end, ComposerHighlightKind.Block)
+        add(range.start, range.open, ComposerHighlightKind.Marker)
+        add(range.close, range.end, ComposerHighlightKind.Marker)
     }
     var i = 0
     while (i < text.length) {
@@ -62,7 +68,7 @@ fun composerHighlights(text: String): List<ComposerHighlight> {
     // 引用: 行頭の `> `。
     var lineStart = 0
     for (line in text.split('\n')) {
-        if (!inBlock.getOrElse(lineStart) { false } && line.startsWith("> ")) {
+        if (lineStart < text.length && !inBlock[lineStart] && line.startsWith("> ")) {
             add(lineStart, lineStart + 2, ComposerHighlightKind.Marker)
             add(lineStart + 2, lineStart + line.length, ComposerHighlightKind.Quote)
         }
@@ -71,42 +77,136 @@ fun composerHighlights(text: String): List<ComposerHighlight> {
     return out
 }
 
+private fun indexOrNone(text: String, needle: String, from: Int) = text.indexOf(needle, from).let { if (it < 0) none else it }
+
 private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHighlight>) {
-    val slice = text.substring(0, to)
     fun add(start: Int, end: Int, kind: ComposerHighlightKind) { if (end > start) out += ComposerHighlight(start, end, kind) }
+    val gone = HashSet<String>()
+    var noBracketBefore = -1
+    var lineEnd = -1
+    var nextClose = -1
+    var nextOpen = -1
+    var noUrlBefore = -1
     var i = from
     while (i < to) {
         var matched = false
-        val ch = slice[i]
-        if (ch == '<') {
-            val p = plain.matchAt(slice, i)
-            if (p != null) { i += p.value.length; continue }
+        val ch = text[i]
+        if (ch == '<' && "</plain>" !in gone && text.startsWith("<plain>", i)) {
+            val p = plain.matchAt(text, i)
+            if (p != null && i + p.value.length <= to) { i += p.value.length; continue }
+            val c = indexOrNone(text, "</plain>", i + 7)
+            if (c >= to) gone += "</plain>"
         }
         if (ch == '`' || ch == '*' || ch == '<' || ch == '~') {
             for (rule in rules) {
-                val m = rule.regex.matchAt(slice, i) ?: continue
-                val end = i + m.value.length
+                if (!text.startsWith(rule.opener, i)) continue
+                if (rule.closer != null && rule.closer in gone) continue
+                val m = rule.regex.matchAt(text, i)
+                val end = if (m != null) i + m.value.length else -1
+                if (m == null || end > to) {
+                    if (rule.closer != null) {
+                        val c = indexOrNone(text, rule.closer, i + rule.opener.length)
+                        if (c >= to) gone += rule.closer
+                    }
+                    continue
+                }
                 add(i, i + rule.open, ComposerHighlightKind.Marker)
                 add(end - rule.close, end, ComposerHighlightKind.Marker)
                 add(i + rule.open, end - rule.close, rule.kind)
+                // コードの中は装飾しない。
                 if (rule.kind != ComposerHighlightKind.Code) scan(text, i + rule.open, end - rule.close, out)
                 i = end
                 matched = true
                 break
             }
-        } else if (ch == '[') {
-            val m = link.matchAt(slice, i)
-            if (m != null) {
-                val end = i + m.value.length
-                val labelEnd = i + 1 + m.groupValues[1].length
-                add(i, i + 1, ComposerHighlightKind.Marker)
-                add(i + 1, labelEnd, ComposerHighlightKind.Link)
-                scan(text, i + 1, labelEnd, out)
-                add(labelEnd, end, ComposerHighlightKind.Marker)
-                i = end
-                matched = true
+        } else if (ch == '[' && i >= noBracketBefore) {
+            // 行末・次の `]`・次の `[` の位置は、位置が進んだときだけ探し直す（長文でも線形に保つ）。
+            if (lineEnd < i) lineEnd = indexOrNone(text, "\n", i)
+            if (nextClose < i + 1) nextClose = indexOrNone(text, "]", i + 1)
+            if (nextOpen < i + 1) nextOpen = indexOrNone(text, "[", i + 1)
+            val close = nextClose
+            if (close == none || close > lineEnd) {
+                // この行の残りに `]` はない。同じ行の次の `[` は調べない。
+                noBracketBefore = lineEnd
+            } else if (nextOpen > close && text.getOrNull(close + 1) == '(') {
+                // ラベルに `[` は含められない。url は `http(s)://` に続く 1 文字以上で、`)` か空白で終わる。
+                val urlStart = close + 2
+                val scheme = if (text.startsWith("https://", urlStart)) 8 else if (text.startsWith("http://", urlStart)) 7 else 0
+                if (scheme != 0 && urlStart + scheme >= noUrlBefore) {
+                    var e = urlStart + scheme
+                    while (e < text.length && text[e] != ')' && !text[e].isWhitespace()) e++
+                    if (e < text.length && text[e] == ')') {
+                        if (e > urlStart + scheme && e + 1 <= to) {
+                            val end = e + 1
+                            add(i, i + 1, ComposerHighlightKind.Marker)
+                            add(i + 1, close, ComposerHighlightKind.Link)
+                            scan(text, i + 1, close, out)
+                            add(close, end, ComposerHighlightKind.Marker)
+                            i = end
+                            matched = true
+                        }
+                    } else {
+                        // 空白か文字列の終わりまで `)` がない。そこまでの url は同じく成立しない。
+                        noUrlBefore = e
+                    }
+                }
             }
         }
         if (!matched) i++
     }
+}
+
+/** コードブロックの範囲（開始フェンスの行頭から、閉じフェンスの行末まで）。 */
+private fun codeBlocks(text: String): List<Range> {
+    val blocks = mutableListOf<Range>()
+    var offset = 0
+    var openStart = -1
+    var openEnd = 0
+    for (line in text.split('\n')) {
+        val lineEnd = offset + line.length
+        if (openStart < 0) {
+            if (line.startsWith("```")) { openStart = offset; openEnd = lineEnd }
+        } else if (line.trimEnd() == "```") {
+            blocks += Range(openStart, lineEnd, openEnd, offset, true)
+            openStart = -1
+        }
+        offset = lineEnd + 1
+    }
+    return blocks
+}
+
+/**
+ * 先に範囲を確定する `<plain>…</plain>`。改行をまたぐものだけ（引用・フェンスの判定に効くため）。
+ * 1 行で閉じるものは [scan] が先に始まる記号の順で扱う。インラインコードの中で始まるものは除く。
+ * 閉じ記号がなければそこで打ち切る（走査を線形に保つ）。
+ */
+private fun plainRanges(text: String): List<Range> {
+    val ranges = mutableListOf<Range>()
+    var from = 0
+    var close = -1
+    var newline = -1
+    var tick = -1
+    var scanned = 0
+    var ticks = 0
+    while (true) {
+        val start = text.indexOf("<plain>", from)
+        if (start == -1) break
+        if (close < start + 7) {
+            val c = text.indexOf("</plain>", start + 7)
+            if (c == -1) break
+            close = c
+        }
+        if (newline < start + 7) newline = indexOrNone(text, "\n", start + 7)
+        if (newline > close) { from = close + 8; continue }
+        while (scanned < start) {
+            val c = text[scanned]
+            if (c == '\n') ticks = 0 else if (c == '`') ticks++
+            scanned++
+        }
+        if (tick < start + 7) tick = indexOrNone(text, "`", start + 7)
+        if (ticks % 2 == 1 && tick < newline) { from = start + 7; continue }
+        ranges += Range(start, close + 8, start, close + 8, false)
+        from = close + 8
+    }
+    return ranges
 }

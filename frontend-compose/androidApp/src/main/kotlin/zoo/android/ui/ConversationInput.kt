@@ -9,6 +9,7 @@ import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TransformedText
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
+import zoo.ComposerHighlight
 import zoo.ComposerHighlightKind
 import zoo.composerHighlights
 import androidx.compose.foundation.background
@@ -481,10 +482,18 @@ internal fun CharacterCount(text: String, limit: Int, colors: AndroidColors) {
  * 文字列は変えず（送信内容・キャレット・選択範囲・IME 変換・読み上げは元のまま）、スタイルだけを付ける。
  */
 internal class ComposerHighlightTransformation(private val colors: AndroidColors) : VisualTransformation {
+    // 下書きが同じ間（キャレットや選択だけが動くとき）は、再解析しない。
+    private var cachedText = ""
+    private var cachedHighlights = emptyList<ComposerHighlight>()
+
     override fun filter(text: AnnotatedString): TransformedText {
+        if (text.text != cachedText) {
+            cachedHighlights = composerHighlights(text.text)
+            cachedText = text.text
+        }
         val styled = buildAnnotatedString {
             append(text.text)
-            composerHighlights(text.text).forEach { h ->
+            cachedHighlights.forEach { h ->
                 val style = when (h.kind) {
                     ComposerHighlightKind.Marker -> SpanStyle(color = colors.inputHint)
                     ComposerHighlightKind.Bold -> SpanStyle(fontWeight = FontWeight.Bold)

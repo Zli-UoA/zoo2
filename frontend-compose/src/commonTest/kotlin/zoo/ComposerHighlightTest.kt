@@ -78,6 +78,41 @@ class ComposerHighlightTest {
         assertEquals(listOf("a"), kinds("<plain>**a**", ComposerHighlightKind.Bold))
     }
 
+    @Test fun theBTagIsBold() {
+        assertEquals(listOf("重要"), kinds("<b>重要</b>", ComposerHighlightKind.Bold))
+        assertEquals(listOf("<b>", "</b>"), kinds("<b>重要</b>", ComposerHighlightKind.Marker))
+    }
+
+    @Test fun multiLinePlainLeavesQuotesAndFencesAlone() {
+        listOf("<plain>\n> 引用の例\n</plain>", "<plain>\n```\na\n```\n</plain>").forEach {
+            assertTrue(composerHighlights(it).isEmpty(), it)
+        }
+        // フェンスが先に始まれば、中の <plain> はただの文字。
+        val fenced = "```\n<plain>x</plain>\n```"
+        assertEquals(listOf(fenced), kinds(fenced, ComposerHighlightKind.Block))
+    }
+
+    @Test fun inlineCodeWinsOverAPlainStartedInsideIt() {
+        assertEquals(listOf("<plain>"), kinds("`<plain>` **b** </plain>", ComposerHighlightKind.Code))
+        assertEquals(listOf("b"), kinds("`<plain>` **b** </plain>", ComposerHighlightKind.Bold))
+    }
+
+    @Test fun aLongLinkDestinationIsStillALink() {
+        val url = "https://" + "a".repeat(5000)
+        assertEquals(listOf("l"), kinds("[l]($url)", ComposerHighlightKind.Link))
+    }
+
+    @Test fun stayFastOnLongTextFullOfUnclosedOpeners() {
+        listOf(
+            "[".repeat(50_000), "[a](http://".repeat(5_000), "<i>".repeat(20_000), "<plain>".repeat(10_000),
+            "<b>a ".repeat(10_000), "**a ".repeat(10_000), "[".repeat(50_000) + "]", "[0],".repeat(20_000),
+            "`<plain>\n".repeat(5_000) + "</plain>",
+        ).forEach { text ->
+            val took = kotlin.time.measureTime { composerHighlights(text) }
+            assertTrue(took.inWholeMilliseconds < 3000, "${text.take(12)} took $took")
+        }
+    }
+
     @Test fun mfmOnlySyntaxIsNotDecorated() {
         listOf("$[spin x]", "@user", "#tag", ":smile:", "<center>a</center>").forEach {
             assertTrue(composerHighlights(it).isEmpty(), it)
