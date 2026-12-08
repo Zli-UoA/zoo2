@@ -20,8 +20,8 @@ internal data class CachedChannelList(
     val users: Map<String, Row>,
     val memberships: List<Row>,
 ) {
-    fun sections(userId: String, locale: String, translate: (String) -> String): List<ChannelSection> =
-        channelSections(channels, users, memberships, userId, locale, translate = translate)
+    fun sections(account: ShareAccount, locale: String, translate: (String) -> String): List<ChannelSection> =
+        channelSections(channels, users, memberships, account.userId, locale, account.server, translate = translate)
 }
 
 /** Reads the account's normal Shape snapshots without opening subscriptions. */

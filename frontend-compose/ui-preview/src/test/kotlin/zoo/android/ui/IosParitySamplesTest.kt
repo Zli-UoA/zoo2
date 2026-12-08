@@ -95,7 +95,7 @@ class IosParitySamplesTest {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)
         val screen = AndroidScreen.Channels(listOf(
-            ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営"))),
+            ChannelSection("ピン留め", listOf(ChannelItem("ops", "運営")), ChannelSectionKind.Pinned),
             ChannelSection("参加中", listOf(
                 ChannelItem("dev", "開発", unread = true, threads = listOf(
                     ChannelThreadItem("t1", "リリース手順の見直し", 12),
@@ -103,7 +103,7 @@ class IosParitySamplesTest {
                 )),
                 ChannelItem("random", "雑談", threads = listOf(ChannelThreadItem("t3", "週末の予定", 5))),
             )),
-            ChannelSection("ダイレクトメッセージ", listOf(ChannelItem("dm", "みずき", isUserName = true)), dm = true),
+            ChannelSection("ダイレクトメッセージ", listOf(ChannelItem("dm", "みずき", isUserName = true)), ChannelSectionKind.DirectMessages),
         ), moreThreads = true)
         ui.setContent { AndroidScreens(screen, dark, true, dispatch = { actions += it }, language = "ja") { _, _ -> } }
         capture("channels-threads-light")
@@ -114,6 +114,13 @@ class IosParitySamplesTest {
         ui.runOnIdle {
             assertEquals(listOf(AndroidUiAction.OpenChannelThread("dev", "t1"), AndroidUiAction.LoadMoreThreads), actions.takeLast(2))
         }
+        ui.onNodeWithText("ピン留め").performClick()
+        ui.onNodeWithText("参加中").performClick()
+        ui.onNodeWithText("さらに表示").assertIsDisplayed()
+        ui.onNodeWithText("ダイレクトメッセージ").performClick()
+        ui.onNodeWithText("さらに表示").assertDoesNotExist()
+        ui.onNodeWithText("参加中").performClick()
+        ui.onNodeWithText("さらに表示").assertIsDisplayed()
     }
 
     @Test
@@ -127,6 +134,8 @@ class IosParitySamplesTest {
         ui.onNodeWithText("さらに表示").assertDoesNotExist()
         ui.onNodeWithText("再試行").performClick()
         ui.runOnIdle { assertEquals(AndroidUiAction.RetryThreads, actions.last()) }
+        ui.onNodeWithText("参加中").performClick()
+        ui.onNodeWithTag("threads-error").assertDoesNotExist()
     }
 
     @Test
