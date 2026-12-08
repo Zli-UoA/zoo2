@@ -30,6 +30,21 @@ private val FILE_NAME = Regex("[A-Za-z0-9._-]+")
 private val REQUIRED = listOf("zoo_deepfilter_wasm_bg.wasm", "model.bin", "deepfilter-worklet.js")
 // 配信物は合わせて約 20MB。壊れた manifest で大きなファイルを書き続けないよう上限を置く
 private const val MAX_TOTAL_BYTES = 64L * 1024 * 1024
+// manifest はファイル 4 つほどの一覧。配信の誤りで大きな応答が返っても、メモリに読み続けない
+internal const val MAX_MANIFEST_BYTES = 64 * 1024
+
+/** manifest の本文を、上限まで読む。超えたら失敗にする（呼び出し側が取得の失敗として扱う）。 */
+internal suspend fun readManifest(channel: io.ktor.utils.io.ByteReadChannel): String {
+    val output = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(8 * 1024)
+    while (true) {
+        val count = channel.readAvailable(buffer)
+        if (count < 0) break
+        check(output.size() + count <= MAX_MANIFEST_BYTES) { "manifest is too large" }
+        output.write(buffer, 0, count)
+    }
+    return output.toString(Charsets.UTF_8.name())
+}
 
 /** Web の `parseDeepFilterManifest` と同じ検証。版とファイル名はパスに使うので、決まった形だけを受け付ける。 */
 internal fun parseDeepFilterManifest(value: JsonElement): DeepFilterManifest {
@@ -111,7 +126,7 @@ internal class DeepFilterDownload(
         try {
             val manifest = http.prepareGet(endpoint(base, "${DEEPFILTER_PATH}manifest.json")).execute { response ->
                 check(response.status.value == 200) { "manifest: ${response.status.value}" }
-                parseDeepFilterManifest(json.parseToJsonElement(response.bodyAsText()))
+                parseDeepFilterManifest(json.parseToJsonElement(readManifest(response.bodyAsChannel())))
             }
             if (installed()?.version != manifest.version) install(manifest, showProgress = !ready)
             state = DeepFilterState(DeepFilterStatus.Ready, 1f)

@@ -373,6 +373,11 @@ export async function denoiseMicrophone(
       current?.destroy();
       rawTrack.stop();
       void context.close().catch(() => {});
+      // 通話が使っていたマイクなら、表示も戻す（準備中のまま止めると、後の状態の更新は届かない）
+      if (output && adopted === output) {
+        adopted = null;
+        setDenoiseStatus("off");
+      }
     };
     const stop = track.stop.bind(track);
     track.stop = () => {

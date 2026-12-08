@@ -5,6 +5,7 @@ import {
   DEEPFILTER_MODEL,
   DEEPFILTER_WASM,
   DEEPFILTER_WORKLET,
+  forgetDeepFilterAssets,
   loadDeepFilterAssets,
   parseDeepFilterManifest,
   verifyDeepFilterFile,
@@ -78,14 +79,15 @@ describe("verifyDeepFilterFile", () => {
 
 describe("loadDeepFilterAssets", () => {
   let served: Record<string, Uint8Array | object>;
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  const serve = async (input: RequestInfo | URL) => {
     const path = new URL(input instanceof Request ? input.url : input.toString()).pathname;
     const body = served[path];
     if (!body) return new Response(null, { status: 404 });
     return body instanceof Uint8Array
       ? new Response(body.slice())
       : new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
-  });
+  };
+  const fetchMock = vi.fn(serve);
   const compiled = {} as WebAssembly.Module;
 
   beforeEach(async () => {
@@ -101,6 +103,8 @@ describe("loadDeepFilterAssets", () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     fetchMock.mockClear();
+    // 取得の止まり方を変えたテストの後も、既定の応答に戻す
+    fetchMock.mockImplementation(serve);
   });
 
   it("manifest の版のファイルを取って照合し、コンパイルした wasm とモデルを返す", async () => {
@@ -205,5 +209,18 @@ describe("loadDeepFilterAssets", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("worklet を読めなかった配信物を忘れると、次の呼び出しで manifest から取り直す", async () => {
+    served["/denoise/forget/manifest.json"] = await manifestFor();
+    served[`/denoise/forget/${version}/${DEEPFILTER_WASM}`] = wasm;
+    served[`/denoise/forget/${version}/${DEEPFILTER_MODEL}`] = model;
+    const first = await loadDeepFilterAssets("/denoise/forget/");
+    // 同じ版を使い続けている間は取り直さない
+    await loadDeepFilterAssets("/denoise/forget/");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    forgetDeepFilterAssets(first);
+    await loadDeepFilterAssets("/denoise/forget/");
+    expect(fetchMock).toHaveBeenCalledTimes(6);
   });
 });

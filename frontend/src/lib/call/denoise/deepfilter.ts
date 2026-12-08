@@ -185,7 +185,19 @@ async function pruneCache(cache: Cache | null, keep: Set<string>): Promise<void>
   } catch {}
 }
 
-let loading: { base: string; promise: Promise<DeepFilterAssets> } | null = null;
+let loading: {
+  base: string;
+  promise: Promise<DeepFilterAssets>;
+  assets?: DeepFilterAssets;
+} | null = null;
+
+/**
+ * 取得済みの配信物を、次の取得で使わないようにする。worklet を読めなかったとき（配信元が新しい版に
+ * 入れ替わり、古い版の URL がもう無いなど）に呼び、次の試行で manifest から取り直させる。
+ */
+export function forgetDeepFilterAssets(assets: DeepFilterAssets): void {
+  if (loading?.assets === assets) loading = null;
+}
 
 /**
  * 配信物を取得する。`base` は manifest.json を置いたディレクトリ（末尾は /）。
@@ -216,7 +228,14 @@ export function loadDeepFilterAssets(base: string): Promise<DeepFilterAssets> {
     const module = await WebAssembly.compile(wasm);
     return { workletUrl: urlOf(DEEPFILTER_WORKLET), module, model };
   })();
-  loading = { base, promise };
+  const entry: NonNullable<typeof loading> = { base, promise };
+  loading = entry;
+  promise.then(
+    (assets) => {
+      entry.assets = assets;
+    },
+    () => {},
+  );
   promise.catch(() => {
     // 片方の取得が失敗したら、もう片方の取得も止める
     watch.abort();
@@ -248,6 +267,9 @@ export async function createDeepFilterNode(
         );
       }),
     ]);
+  } catch (error) {
+    forgetDeepFilterAssets(assets);
+    throw error;
   } finally {
     clearTimeout(moduleTimer);
   }

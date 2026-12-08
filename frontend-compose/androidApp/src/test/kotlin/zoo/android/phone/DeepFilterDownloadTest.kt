@@ -116,4 +116,16 @@ class DeepFilterDownloadTest {
             assertEquals(emptyList<File>(), dir.walk().filter { it.isFile }.toList())
         } finally { dir.deleteRecursively() }
     }
+
+    @Test fun oversizedManifestFailsWithoutInstalling() = runTest {
+        val dir = createTempDirectory().toFile()
+        try {
+            val huge = " ".repeat(MAX_MANIFEST_BYTES + 1)
+            val download = DeepFilterDownload(dir, "https://zoo.example", HttpClient(MockEngine { respond(huge) }), this)
+            download.ensure()
+            download.join()
+            assertEquals(DeepFilterStatus.Failed, download.state.status)
+            assertNull(download.installed())
+        } finally { dir.deleteRecursively() }
+    }
 }
