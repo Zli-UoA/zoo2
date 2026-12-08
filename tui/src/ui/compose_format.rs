@@ -497,8 +497,9 @@ fn expand_to_code(value: &[char], start: usize, end: usize) -> (usize, usize) {
     if start == end {
         return (start, end);
     }
-    // `pos` を含む行の、コード範囲（行頭からの文字数）。
-    let spans_at = |pos: usize| {
+    // `pos` を、途中で横切るコード区間の（行頭からでなく、文書全体での）文字位置。
+    // 端の位置をバイト位置にしてから、その区間の端だけを文字位置に戻す（区間ごとに数え直さない）。
+    let span_at = |pos: usize| -> Option<(usize, usize)> {
         let ls = value[..pos]
             .iter()
             .rposition(|c| *c == '\n')
@@ -508,23 +509,28 @@ fn expand_to_code(value: &[char], start: usize, end: usize) -> (usize, usize) {
             .position(|c| *c == '\n')
             .map_or(value.len(), |i| pos + i);
         let full = text(&value[ls..le]);
-        let spans: Vec<(usize, usize)> = code_spans(&full)
-            .into_iter()
-            .map(|(s, e)| (full[..s].chars().count(), full[..e].chars().count()))
-            .collect();
-        (ls, spans)
+        let byte = full
+            .char_indices()
+            .nth(pos - ls)
+            .map_or(full.len(), |(i, _)| i);
+        let &(s, e) = code_spans(&full)
+            .iter()
+            .find(|&&(s, e)| s < byte && byte < e)?;
+        Some((
+            ls + full[..s].chars().count(),
+            ls + full[..e].chars().count(),
+        ))
     };
-    let (ls, spans) = spans_at(start);
-    let from = spans
-        .iter()
-        .find(|&&(s, e)| s < start - ls && start - ls < e)
-        .map_or(start, |&(s, _)| ls + s);
-    let (ls, spans) = spans_at(end);
-    let to = spans
-        .iter()
-        .find(|&&(s, e)| s < end - ls && end - ls < e)
-        .map_or(end, |&(_, e)| ls + e);
-    (from, to)
+    let from_span = span_at(start);
+    let to_span = span_at(end);
+    // 選択が 1 つのコードの中に収まるなら、その一部だけを扱う（広げない）。
+    if from_span.is_some() && from_span == to_span {
+        return (start, end);
+    }
+    (
+        from_span.map_or(start, |(s, _)| s),
+        to_span.map_or(end, |(_, e)| e),
+    )
 }
 
 /// `pos` のある行が、閉じたコードブロックの中か。
@@ -1087,6 +1093,15 @@ mod tests {
             value("`abc` と `def`\n次", 2, 16, Format::InlineCode),
             "`abc と def`\n`次`"
         );
+    }
+
+    #[test]
+    fn a_selection_inside_one_code_span_is_not_expanded() {
+        assert_eq!(value("`abc`", 2, 3, Format::InlineCode), "`a`b`c`");
+        let long = format!("{}z", "`x` a ".repeat(20000));
+        let started = std::time::Instant::now();
+        let _ = value(&long, 100, 104, Format::InlineCode);
+        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]
