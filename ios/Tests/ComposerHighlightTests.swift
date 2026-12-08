@@ -151,6 +151,7 @@ struct ComposerHighlightTests {
             String(repeating: "```x\n", count: 20_000),
             String(repeating: "**a ", count: 20_000),
             String(repeating: "`a ", count: 20_000),
+            String(repeating: "`<plain>`\n", count: 20_000) + "</plain>",
             String(repeating: "[a](https://(", count: 10_000),
             String(repeating: "[a](https://x", count: 10_000),
         ]

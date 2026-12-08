@@ -106,6 +106,7 @@ enum ComposerHighlight {
             var plain: (start: Int, end: Int)?
             var inline: (start: Int, close: Int)?
             var inlineDone = false
+            var plainClose: Int?
             var fenceDone = false, plainDone = false
             var lineIndex = 0
             var at = 0
@@ -123,7 +124,13 @@ enum ComposerHighlight {
                     plain = nil
                     var position = at
                     while position < units.count, !has("<plain>", at: position) { position += 1 }
-                    if position < units.count, let close = find("</plain>", from: position + 7, multiline: true) {
+                    // 見つけた閉じタグは、それより前から探した場合も同じ位置なので再利用する（探し直しで二乗にならないように）。
+                    var close: Int?
+                    if position < units.count {
+                        if let cached = plainClose, cached >= position + 7 { close = cached }
+                        else { close = find("</plain>", from: position + 7, multiline: true); plainClose = close }
+                    }
+                    if position < units.count, let close {
                         plain = (position, close + 8)
                     } else { plainDone = true }  // 閉じタグがなければ、以降の開始タグも成立しない
                 }
