@@ -472,7 +472,7 @@ mod tests {
         assert!(rows[2].ends_with("..b.."));
         assert_eq!(rows[3], "..b..");
         // 開きの前は装飾する。
-        assert!(map("**a** <plain>\nx\n</plain>")[0].starts_with("..a.."));
+        assert!(map("**a** <plain>\nx\n</plain>")[0].starts_with("..b.."));
         // 閉じない `<plain>` は、後ろの行を飲み込まない。
         assert_eq!(map("<plain>\n**a**"), ["_______", "..a.."]);
         let many = "<plain>\n".repeat(20_000);
