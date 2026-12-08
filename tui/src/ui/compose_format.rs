@@ -109,7 +109,10 @@ pub fn apply(
         Format::Quote => quote(&chars, start, end),
         Format::CodeBlock => code_block(&chars, start, end),
         Format::Link => link(&chars, start, end),
-        Format::InlineCode => inline_code(&chars, start, end),
+        Format::InlineCode => {
+            let (from, to) = expand_to_code(&chars, start, end);
+            inline_code(&chars, from, to)
+        }
         // `*x*` は日本語に効かず太字の `**` と区別もできないので、斜体はタグにする。
         Format::Italic => wrap(&chars, start, end, ("<i>", "</i>"), &[("<i>", "</i>")]),
         Format::Strike => wrap(
@@ -486,6 +489,42 @@ fn clipped_spans(value: &[char], start: usize, end: usize) -> Vec<(usize, usize)
         .filter(|&(s, e)| s < to && e > from)
         .map(|(s, e)| (s.max(from) - from, e.min(to) - from))
         .collect()
+}
+
+/// 選択の端が既存のインラインコードの途中にあれば、そのコード全体まで広げる
+/// （コードの一部だけを残して記号が余らないように）。選択なしのときは広げない。
+fn expand_to_code(value: &[char], start: usize, end: usize) -> (usize, usize) {
+    if start == end {
+        return (start, end);
+    }
+    // `pos` を含む行の、コード範囲（行頭からの文字数）。
+    let spans_at = |pos: usize| {
+        let ls = value[..pos]
+            .iter()
+            .rposition(|c| *c == '\n')
+            .map_or(0, |i| i + 1);
+        let le = value[pos..]
+            .iter()
+            .position(|c| *c == '\n')
+            .map_or(value.len(), |i| pos + i);
+        let full = text(&value[ls..le]);
+        let spans: Vec<(usize, usize)> = code_spans(&full)
+            .into_iter()
+            .map(|(s, e)| (full[..s].chars().count(), full[..e].chars().count()))
+            .collect();
+        (ls, spans)
+    };
+    let (ls, spans) = spans_at(start);
+    let from = spans
+        .iter()
+        .find(|&&(s, e)| s < start - ls && start - ls < e)
+        .map_or(start, |&(s, _)| ls + s);
+    let (ls, spans) = spans_at(end);
+    let to = spans
+        .iter()
+        .find(|&&(s, e)| s < end - ls && end - ls < e)
+        .map_or(end, |&(_, e)| ls + e);
+    (from, to)
 }
 
 /// `pos` のある行が、閉じたコードブロックの中か。
@@ -1038,6 +1077,15 @@ mod tests {
         assert_eq!(
             value("a `b` c\nd", 0, 9, Format::InlineCode),
             "`a b c`\n`d`"
+        );
+    }
+
+    #[test]
+    fn inline_code_expands_to_cover_partly_selected_code() {
+        // `abc` の途中から選んでも、既存のコードをまとめて 1 組にする。
+        assert_eq!(
+            value("`abc` と `def`\n次", 2, 16, Format::InlineCode),
+            "`abc と def`\n`次`"
         );
     }
 
