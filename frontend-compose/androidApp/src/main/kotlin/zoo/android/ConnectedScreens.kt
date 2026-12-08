@@ -100,6 +100,7 @@ internal fun ConnectedScreens(
         homeScroll.open(homeAccountKey, homeTimeline)
     }
     val pageState = key(session.config.apiBaseUrl, session.config.userId) { rememberSaveableStateHolder() }
+    val themeTopicFolderState = remember(platform) { platform.loadThemeTopicFolderState() }
     DisposableEffect(state) { onDispose { state.close() } }
     LaunchedEffect(state, notificationNavigation) {
         if (notificationNavigation != 0) state.openedFromNotification()
@@ -108,6 +109,9 @@ internal fun ConnectedScreens(
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }
     val channelLinks = rememberChannelLinks(session, platform, state::workspaceEmojiIndex, state::setLinkEmojiDemand, openChannelLink)
     val env = platform.env
+    LaunchedEffect(state, env.online, env.visible) {
+        if (env.online && env.visible) state.refreshThemeTopics()
+    }
     val forwardedMessage = rememberForwardedMessages(session, state.forwardedMessages, env.visible && env.online, openChannelLink)
     val channels by session.repo.channels.rows.collectAsState()
     val users by session.repo.users.rows.collectAsState()
@@ -990,7 +994,8 @@ internal fun ConnectedScreens(
             "channel:$channelId", session.t("common.loading"), env.online,
             loadingDetail = session.t("threads.loadingDetails.channel"))
         else -> AndroidScreen.Channels(channelSections, state.joinedThreads.hasMore,
-            threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading)
+            threadsFailed = state.joinedThreads.error, threadsLoading = state.joinedThreads.loading,
+            themeTopics = state.themeTopics)
     }
     val historySend = when (screen) {
         is AndroidScreen.Conversation -> screen.input.lastSend
@@ -1027,6 +1032,7 @@ internal fun ConnectedScreens(
         channelSections, state.joinedThreads.hasMore,
         selected = currentThread ?: channelId, threadsFailed = state.joinedThreads.error,
         threadsLoading = state.joinedThreads.loading,
+        themeTopics = state.themeTopics,
     ) else null
     // 全画面の PDF が会話や一覧を覆っている間は、裏の画面のための取得（参加中のスレッド・入力中）を止め、閉じたら再開する。
     val documentCovering = state.documentPreview != null
@@ -1259,6 +1265,7 @@ internal fun ConnectedScreens(
                     AndroidScreens(screen, env.dark, env.visible && env.focused && !documentCovering, channelListState = channelListState,
                         dispatch = dispatch,
                         language = env.locale, interaction = state.interaction.snapshot(), pageState = pageState, sidebar = sidebar,
+                        themeTopicFolderState = themeTopicFolderState,
                         homeScroll = homeTimeline to homeListScroll,
                         homeHeader = homeScroll.header(homeAccountKey, homeTimeline),
                         remoteAudioLevel = { phone.remoteAudioLevel },

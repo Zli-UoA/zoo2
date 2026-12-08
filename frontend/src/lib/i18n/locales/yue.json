@@ -1,4 +1,14 @@
 {
+  "themeTopics": {
+    "title": "主題話題",
+    "description": "將名稱以已登記字頭加連字號開頭嘅已加入頻道放入同一個資料夾。",
+    "prefix": "字頭",
+    "displayName": "顯示名稱",
+    "add": "新增",
+    "remove": "移除",
+    "invalid": "請輸入唔重複嘅字頭，最多用 78 個頻道名稱可以用嘅字元，顯示名稱最多 80 個字元。",
+    "saved": "主題話題已儲存。"
+  },
   "notes": {
     "backToList": "返去筆記清單",
     "tabsLabel": "筆記清單",

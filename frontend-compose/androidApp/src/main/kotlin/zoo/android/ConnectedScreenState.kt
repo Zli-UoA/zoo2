@@ -1279,6 +1279,23 @@ internal class ConnectedScreenState(
             .filterNot { it.flag("archived") }.map { it.text("channel_id") }
     }
 
+    var themeTopics by mutableStateOf(emptyList<ThemeTopic>())
+        private set
+
+    suspend fun refreshThemeTopics() {
+        try {
+            themeTopics = app.api.request("/api/workspace/theme-topics").jsonObject.array("topics").rows().mapNotNull { row ->
+                val prefix = row.text("prefix")
+                val name = row.text("name")
+                if (prefix.isNotEmpty() && name.isNotEmpty()) ThemeTopic(prefix, name) else null
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A failed registry refresh must not hide joined channels or their last known folders.
+        }
+    }
+
     suspend fun loadThread(id: String, operation: String? = null) {
         val path = "/api/threads/${id.encodeURLParameter()}"
         val result = if (operation == null) app.api.request(path)

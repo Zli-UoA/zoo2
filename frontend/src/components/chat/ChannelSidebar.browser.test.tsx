@@ -1,10 +1,11 @@
 import "../../styles.css";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { ApiError } from "../../lib/api/client";
 import { usePinnedChannels } from "../../hooks/usePinnedChannels";
+import { ThemeTopicsProvider, useThemeTopics, type ThemeTopic } from "../../hooks/useThemeTopics";
 import { ChannelSidebar } from "./ChannelSidebar";
 import type { ChannelRow } from "../../lib/electric/types";
 import type { ThreadSummary } from "../../hooks/useThreadIndex";
@@ -24,6 +25,7 @@ const fixture = vi.hoisted(() => ({
   del: vi.fn(),
   patch: vi.fn(),
   selectedId: null as string | null,
+  userId: "me",
   users: [] as Array<Record<string, unknown>>,
   pins: [] as Array<{
     user_id: string;
@@ -86,7 +88,7 @@ vi.mock("../../hooks/useThread", () => ({
   }),
 }));
 vi.mock("../../hooks/useCurrentUser", () => ({
-  useCurrentUser: () => ({ currentUserId: "me", isLoading: false }),
+  useCurrentUser: () => ({ currentUserId: fixture.userId, isLoading: false }),
 }));
 vi.mock("../../hooks/useRealtime", () => ({
   useUsers: () => ({ data: fixture.users, isLoading: false }),
@@ -161,6 +163,7 @@ function mockedPinnedChannels() {
 }
 
 beforeEach(() => {
+  fixture.userId = "me";
   fixture.memberships = [{ user_id: "other", channel_id: "general" }];
   fixture.syncError = false;
   fixture.threads = [];
@@ -187,6 +190,142 @@ beforeEach(() => {
   }));
   vi.mocked(usePinnedChannels).mockReset();
   vi.mocked(usePinnedChannels).mockImplementation(mockedPinnedChannels);
+});
+
+it("共有した登録からフォルダを開き、同じチャンネル ID へ移動する", async () => {
+  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
+  const path = "/api/workspace/theme-topics";
+  let resolveRegistry!: (registry: { topics: ThemeTopic[] }) => void;
+  const pendingRegistry = () =>
+    new Promise<{ topics: ThemeTopic[] }>((resolve) => {
+      resolveRegistry = resolve;
+    });
+  const pending = pendingRegistry();
+  fixture.get.mockImplementation(async (url: string) =>
+    url === path ? pending : { items: [], next_cursor: null },
+  );
+  function RegistryCount() {
+    const registry = useThemeTopics();
+    return <div data-testid="registry-count">{registry?.topics?.length}</div>;
+  }
+  const view = () => (
+    <LocaleProvider>
+      <ThemeTopicsProvider>
+        <RegistryCount />
+        <ChannelSidebar
+          channels={[{ ...generalChannel, channel_name: "dev-api" }]}
+          loading={false}
+          error={false}
+        />
+      </ThemeTopicsProvider>
+    </LocaleProvider>
+  );
+  const { rerender } = render(view());
+  expect(await screen.findByRole("link", { name: "dev-api" })).toBeVisible();
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(fixture.get.mock.calls.filter(([url]) => url === path)).toHaveLength(1);
+  resolveRegistry({ topics: [{ prefix: "dev", name: "開発" }] });
+  const folder = await screen.findByRole("button", { name: "開発" });
+  expect(screen.getByTestId("registry-count").textContent).toBe("1");
+  await userEvent.click(folder);
+  expect(screen.queryByRole("link", { name: "dev-api" })).toBeNull();
+  await userEvent.click(folder);
+  await userEvent.click(screen.getByRole("link", { name: "dev-api" }));
+  expect(fixture.navigate).toHaveBeenCalledWith(
+    expect.objectContaining({ params: { channelId: "general" } }),
+  );
+
+  const previousAccount = pendingRegistry();
+  let oldSignal: AbortSignal | undefined;
+  fixture.get.mockImplementation(async (url: string, options?: { signal: AbortSignal }) => {
+    if (url !== path) return { items: [], next_cursor: null };
+    if (fixture.userId === "me") {
+      oldSignal = options?.signal;
+      return previousAccount;
+    }
+    return { topics: [{ prefix: "dev", name: "技術" }] };
+  });
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(oldSignal).toBeUndefined();
+  hidden.mockRestore();
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(oldSignal?.aborted).toBe(false);
+  fixture.userId = "other";
+  fixture.memberships = [{ user_id: "other", channel_id: "general" }];
+  rerender(view());
+  await waitFor(() => expect(oldSignal?.aborted).toBe(true));
+  expect(await screen.findByRole("button", { name: "技術" })).toBeVisible();
+  await act(async () => {
+    resolveRegistry({ topics: [{ prefix: "dev", name: "古い設定" }] });
+    await previousAccount;
+  });
+  expect(screen.queryByRole("button", { name: "古い設定" })).toBeNull();
+});
+
+it("テーマトピックの開閉を接続先とアカウントごとに復元する", async () => {
+  const apiBaseUrl = "https://theme-folders.example.test";
+  const otherApiBaseUrl = "https://other-theme-folders.example.test";
+  const storageKey = `zoo-theme-topic-folder:v1:${JSON.stringify([apiBaseUrl, "me", "dev"])}`;
+  localStorage.removeItem(storageKey);
+  fixture.config = { apiBaseUrl };
+  fixture.memberships = [
+    { user_id: "me", channel_id: "general" },
+    { user_id: "other", channel_id: "general" },
+  ];
+  let name = "開発";
+  fixture.get.mockImplementation(async (path: string) =>
+    path === "/api/workspace/theme-topics"
+      ? { topics: [{ prefix: "dev", name }] }
+      : { items: [], next_cursor: null },
+  );
+  const view = (showSidebar = true) => (
+    <LocaleProvider>
+      <ThemeTopicsProvider>
+        {showSidebar && (
+          <ChannelSidebar
+            channels={[{ ...generalChannel, channel_name: "dev-api" }]}
+            loading={false}
+            error={false}
+          />
+        )}
+      </ThemeTopicsProvider>
+    </LocaleProvider>
+  );
+  try {
+    const first = render(view());
+    const folder = await screen.findByRole("button", { name });
+    expect(folder).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(folder);
+    first.rerender(view(false));
+    first.rerender(view());
+    expect(await screen.findByRole("button", { name })).toHaveAttribute("aria-expanded", "false");
+    first.unmount();
+
+    name = "技術";
+    const restarted = render(view());
+    expect(await screen.findByRole("button", { name })).toHaveAttribute("aria-expanded", "false");
+
+    fixture.userId = "other";
+    restarted.rerender(view());
+    expect(await screen.findByRole("button", { name })).toHaveAttribute("aria-expanded", "true");
+
+    fixture.userId = "me";
+    fixture.config = { apiBaseUrl: otherApiBaseUrl };
+    restarted.rerender(view());
+    expect(await screen.findByRole("button", { name })).toHaveAttribute("aria-expanded", "true");
+
+    fixture.config = { apiBaseUrl };
+    restarted.rerender(view());
+    const restored = await screen.findByRole("button", { name });
+    expect(restored).toHaveAttribute("aria-expanded", "false");
+    await userEvent.click(restored);
+    restarted.rerender(view(false));
+    restarted.rerender(view());
+    expect(await screen.findByRole("button", { name })).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    localStorage.removeItem(storageKey);
+  }
 });
 
 it.each([true, false])("ピン留めと通常の一覧を同時に表示する（ピンあり: %s）", (hasPins) => {

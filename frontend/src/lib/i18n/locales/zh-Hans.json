@@ -1,4 +1,14 @@
 {
+  "themeTopics": {
+    "title": "主题话题",
+    "description": "将名称以已注册前缀加连字符开头的已加入频道归入同一个文件夹。",
+    "prefix": "前缀",
+    "displayName": "显示名称",
+    "add": "添加",
+    "remove": "删除",
+    "invalid": "请输入不重复的前缀，最多使用 78 个频道名称允许的字符，显示名称最多 80 个字符。",
+    "saved": "主题话题已保存。"
+  },
   "notes": {
     "backToList": "返回笔记列表",
     "tabsLabel": "笔记列表",

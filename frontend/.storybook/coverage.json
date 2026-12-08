@@ -2,6 +2,10 @@
   "$comment": "Required visible states, not a percentage of visual correctness. Composed coverage is explained; controller exclusions are counted separately.",
   "stories": [
     {
+      "file": "src/components/layout/ThemeTopicsSettings.stories.tsx",
+      "states": ["RegisterAndRename", "Empty", "Loading", "LoadError", "SaveError"]
+    },
+    {
       "file": "src/components/layout/OnboardingTour.stories.tsx",
       "states": ["FirstVisit", "CompleteAndReplay", "Skip", "Mobile", "SlackSetup"]
     },
@@ -158,6 +162,8 @@
       "file": "src/components/chat/ChannelSidebar.stories.tsx",
       "states": [
         "Default",
+        "ThemeFolders",
+        "MobileThemeFolders",
         "Empty",
         "Loading",
         "LoadError",
@@ -1133,6 +1139,10 @@
       "story": "src/components/layout/DefaultChannelsSettings.stories.tsx"
     },
     {
+      "file": "src/components/layout/ThemeTopicsSettings.tsx",
+      "story": "src/components/layout/ThemeTopicsSettings.stories.tsx"
+    },
+    {
       "file": "src/components/SyncStatus.tsx",
       "story": "src/components/SyncStatus.stories.tsx"
     },
@@ -1285,6 +1295,7 @@
     {
       "file": "src/components/chat/ChannelSidebar.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
+      "reason": "ThemeFolders・MobileThemeFolders で長いフォルダ名、複数の直下チャンネル、スレッドを含むツリーを表示し、親子アイコンの段差と枝の終点、開閉前後のシェブロンの有無と行の寸法を確認する。開閉の復元とアカウント・接続先ごとの分離は ChannelSidebar.browser.test.tsx で検証する。",
       "checks": [
         "src/lib/electric/collections.persistence.test.ts",
         "src/components/chat/ChannelSidebar.browser.test.tsx"
