@@ -300,13 +300,6 @@ internal fun ConversationInput(
                     }
                 },
                 {
-                    if (toolbarVisible) ComposerFormatToolbar(colors, enabled = value.composition == null) { format ->
-                        val edit = applyComposerFormat(value.text, value.selection, format)
-                        change(TextFieldValue(edit.text, edit.selection))
-                        focusRequester.requestFocus()
-                    }
-                },
-                {
                     Row(
                         Modifier.fillMaxWidth()
                             .padding(horizontal = if (showTools) 0.dp else AndroidControlSize.inputEdgeInset),
@@ -359,16 +352,26 @@ internal fun ConversationInput(
                                 Modifier.fillMaxWidth().padding(horizontal = AndroidControlSize.inputEdgeInset),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (!state.live) {
-                                    UiIconButton(UiIcon.Attach, androidLabel("android.composer.attach", "添付"), colors.inputText, { onTool(InputTool.Attach) })
-                                    val toggleLabel = if (toolbarOpen) androidLabel("composer.hideFormatting", "書式設定を閉じる")
-                                        else androidLabel("composer.showFormatting", "書式設定を表示する")
-                                    UiIconButton(UiIcon.Format, toggleLabel, colors.inputText, { setToolbarOpen(!toolbarOpen) },
-                                        fill = if (toolbarOpen) colors.suggestionSelected else Color.Transparent,
-                                        modifier = Modifier.testTag("format-toggle").semantics { toggleableState = androidx.compose.ui.state.ToggleableState(toolbarOpen) })
-                                    UiIconButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors.inputText, { onTool(InputTool.Emoji) }, enabled = value.composition == null)
+                                if (toolbarVisible) {
+                                    // 操作行をその場で書式行に切り替える。フォーカスと選択範囲、IME 変換は入力欄に残す。
+                                    UiIconButton(UiIcon.Close, androidLabel("composer.hideFormatting", "書式設定を閉じる"), colors.inputText,
+                                        { setToolbarOpen(false); focusRequester.requestFocus() },
+                                        fill = colors.suggestionSelected, modifier = Modifier.testTag("format-close"))
+                                    ComposerFormatRow(colors, enabled = value.composition == null, Modifier.weight(1f)) { format ->
+                                        val edit = applyComposerFormat(value.text, value.selection, format)
+                                        change(TextFieldValue(edit.text, edit.selection))
+                                        focusRequester.requestFocus()
+                                    }
+                                } else {
+                                    if (!state.live) {
+                                        UiIconButton(UiIcon.Attach, androidLabel("android.composer.attach", "添付"), colors.inputText, { onTool(InputTool.Attach) })
+                                        UiIconButton(UiIcon.Format, androidLabel("composer.showFormatting", "書式設定を表示する"), colors.inputText,
+                                            { setToolbarOpen(true); focusRequester.requestFocus() },
+                                            modifier = Modifier.testTag("format-toggle"))
+                                        UiIconButton(UiIcon.Emoji, androidLabel("reactions.tabEmoji", "絵文字"), colors.inputText, { onTool(InputTool.Emoji) }, enabled = value.composition == null)
+                                    }
+                                    Spacer(Modifier.weight(1f))
                                 }
-                                Spacer(Modifier.weight(1f))
                                 SendAction(state, colors, onTool)
                             }
                         }
@@ -377,7 +380,7 @@ internal fun ConversationInput(
             ),
         ) { slots, constraints ->
             val (noticesSlot, suggestionsSlot, handleSlot) = slots
-            val (toolbarSlot, editorSlot, controlsSlot) = slots.drop(3)
+            val (editorSlot, controlsSlot) = slots.drop(3)
             val available = constraints.copy(minWidth = 0, minHeight = 0)
             fun List<Measurable>.measureWithin(height: Int, fill: Boolean = false) =
                 singleOrNull()?.measure(available.copy(minHeight = if (fill) height else 0, maxHeight = height))
@@ -388,8 +391,6 @@ internal fun ConversationInput(
             var remaining = spaceAfter(available.maxHeight, controls?.height ?: 0)
             val handle = handleSlot.measureWithin(remaining)
             remaining = spaceAfter(remaining, handle?.height ?: 0)
-            val toolbar = toolbarSlot.measureWithin(remaining)
-            remaining = spaceAfter(remaining, toolbar?.height ?: 0)
             // Keep room for the editor even when recipient warnings take multiple lines.
             val editorMinimum = (23.sp.roundToPx() + 16.dp.roundToPx()).coerceAtLeast(AndroidControlSize.target.roundToPx())
             val notices = noticesSlot.measureWithin(
@@ -411,7 +412,7 @@ internal fun ConversationInput(
             }
             suggestionsVisible = suggestions != null
 
-            val placed = listOfNotNull(notices, suggestions, handle, toolbar, editor)
+            val placed = listOfNotNull(notices, suggestions, handle, editor)
             val usedHeight = placed.sumOf { it.height } + (controls?.height ?: 0)
             val layoutHeight = usedHeight.coerceIn(constraints.minHeight, constraints.maxHeight)
             layout(constraints.maxWidth, layoutHeight) {
@@ -439,23 +440,18 @@ private fun SendAction(state: InputState, colors: AndroidColors, onTool: (InputT
 }
 
 
-/** Slack 風の書式ツールバー。選択範囲へ MFM の記法を入れる。IME 変換中は呼び出し側が無効にする。 */
+/** Slack モバイル風の書式行。操作行の代わりに出し、選択範囲へ MFM の記法を入れる。IME 変換中は呼び出し側が無効にする。 */
 @Composable
-private fun ComposerFormatToolbar(colors: AndroidColors, enabled: Boolean, onFormat: (ComposerFormat) -> Unit) {
+private fun ComposerFormatRow(colors: AndroidColors, enabled: Boolean, modifier: Modifier, onFormat: (ComposerFormat) -> Unit) {
     val label = androidLabel("composer.formatting", "書式設定")
-    // 入力欄と同じ枠の上端に置く、薄い背景の帯。下に区切り線を引く。
-    Column(Modifier.fillMaxWidth().background(colors.inputBoundary.copy(alpha = 0.35f)).testTag("format-toolbar")
-        .semantics { contentDescription = label }) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = AndroidControlSize.inputEdgeInset).horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ComposerFormat.entries.forEach { format ->
-                UiIconButton(format.icon(), androidLabel(format.titleKey, format.titleFallback), colors.inputText,
-                    { onFormat(format) }, enabled = enabled, modifier = Modifier.testTag("format-${format.name}"))
-            }
+    Row(
+        modifier.testTag("format-toolbar").horizontalScroll(rememberScrollState()).semantics { contentDescription = label },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        ComposerFormat.entries.forEach { format ->
+            UiIconButton(format.icon(), androidLabel(format.titleKey, format.titleFallback), colors.inputText,
+                { onFormat(format) }, enabled = enabled, modifier = Modifier.testTag("format-${format.name}"))
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(colors.inputBoundary))
     }
 }
 

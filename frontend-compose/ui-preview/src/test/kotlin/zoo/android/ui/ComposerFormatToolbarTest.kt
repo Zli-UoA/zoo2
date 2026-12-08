@@ -36,20 +36,24 @@ class ComposerFormatToolbarTest {
         }
     }
 
-    @Test fun theToolbarStartsClosedAndTheToggleOpensAndClosesIt() {
+    @Test fun theFormatRowReplacesTheActionRowInPlace() {
         show()
         ui.onNodeWithTag("format-toolbar").assertDoesNotExist()
+        ui.onNodeWithContentDescription("絵文字").assertExists()
         ui.onNodeWithContentDescription("書式設定を表示する").performClick()
         ui.onNodeWithTag("format-toolbar").assertIsDisplayed()
-        ui.onNodeWithContentDescription("書式設定を閉じる").performClick()
+        ui.onNodeWithContentDescription("絵文字").assertDoesNotExist()
+        ui.onNodeWithContentDescription("送信").assertExists()
+        ui.onNodeWithTag("format-close").performClick()
         ui.onNodeWithTag("format-toolbar").assertDoesNotExist()
+        ui.onNodeWithContentDescription("絵文字").assertExists()
     }
 
     @Test fun theToolbarOffersTheSevenFormatsInOrder() {
         open = true
         show()
         listOf("太字", "斜体", "取り消し線", "リンク", "引用", "コード", "コードブロック").forEach {
-            ui.onNodeWithContentDescription(it).assertIsDisplayed().assertHasClickAction()
+            ui.onNodeWithContentDescription(it).assertExists().assertHasClickAction()
         }
     }
 
@@ -71,8 +75,8 @@ class ComposerFormatToolbarTest {
         assertEquals("https://", text.substring(selection!!.min, selection!!.max))
     }
 
-    @Test fun capturesTheOpenToolbarInLightAndDark() {
-        open = true
+    @Test fun capturesTheActionRowAndTheFormatRowInLightAndDark() {
+        open = false
         text = "週末に<i>書式</i>を試す"
         selection = TextRange(3, 7)
         var dark by mutableStateOf(false)
@@ -87,8 +91,9 @@ class ComposerFormatToolbarTest {
                 }
             }
         }
-        listOf(false, true).forEach { isDark ->
+        listOf(false to false, true to false, false to true, true to true).forEach { (isDark, formatRow) ->
             dark = isDark
+            open = formatRow
             ui.waitForIdle()
             ui.runOnIdle {
                 val view = ui.activity.findViewById<android.view.View>(android.R.id.content)
@@ -96,7 +101,7 @@ class ComposerFormatToolbarTest {
                 try {
                     view.draw(android.graphics.Canvas(bitmap))
                     val out = java.io.File("build/reports/android-ui").apply { mkdirs() }
-                    out.resolve("composer-format-toolbar-${if (isDark) "dark" else "light"}.png").outputStream()
+                    out.resolve("composer-${if (formatRow) "format-toolbar" else "actions"}-${if (isDark) "dark" else "light"}.png").outputStream()
                         .use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
                 } finally { bitmap.recycle() }
             }
