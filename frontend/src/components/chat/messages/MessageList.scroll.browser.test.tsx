@@ -2367,4 +2367,67 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
 
     view.unmount();
   });
+
+  it("pauses unread boundary pagination while isActive=false and resumes when returning to Chat", async () => {
+    const messages = Array.from({ length: 20 }, (_, index) =>
+      makeMessage(`unr-${index}`, index + 30, 2, "chan-hidden-unread"),
+    );
+    // last_read_at is older than the oldest loaded message (index 30), so decideUnreadLoad returns "load".
+    const olderBoundaryIso = new Date(Date.UTC(2026, 0, 1, 0, 5)).toISOString();
+    fetchSpy.mockImplementation(async (input: RequestInfo | URL) => {
+      const url =
+        typeof input === "string" ? input : input instanceof Request ? input.url : String(input);
+      if (url.includes("/read-state")) {
+        return new Response(JSON.stringify({ last_read_at: olderBoundaryIso }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    const onLoadOlder = vi.fn();
+    const view = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-unread", messages, {
+                currentUserId: "viewer",
+                hasOlder: true,
+                onLoadOlder,
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(onLoadOlder).not.toHaveBeenCalled();
+
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-unread", messages, {
+                currentUserId: "viewer",
+                hasOlder: true,
+                onLoadOlder,
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await waitFor(() => {
+      expect(onLoadOlder).toHaveBeenCalled();
+    });
+
+    view.unmount();
+  });
 });

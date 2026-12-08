@@ -121,4 +121,46 @@ describe("noteAccess", () => {
       });
     }
   });
+
+  it("blocks notes when encryption downgrade is detected or encryption check is still pending", () => {
+    const plainChannel = { is_dm: false, encrypted: false };
+    expect(isNotesSupportedChannel(plainChannel, { treatAsEncrypted: true })).toBe(false);
+    expect(isNotesSupportedChannel(plainChannel, { checkingEncryption: true })).toBe(false);
+    expect(
+      isNotesSupportedChannel(plainChannel, {
+        treatAsEncrypted: false,
+        checkingEncryption: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      deriveNotesCapabilities({
+        channel: plainChannel,
+        canRead: true,
+        isMember: true,
+        isArchived: false,
+        treatAsEncrypted: true,
+      }),
+    ).toEqual({
+      supported: false,
+      canViewActive: false,
+      canViewDeleted: false,
+      canWrite: false,
+    });
+
+    expect(
+      deriveNotesCapabilities({
+        channel: plainChannel,
+        canRead: true,
+        isMember: true,
+        isArchived: false,
+        checkingEncryption: true,
+      }),
+    ).toEqual({
+      supported: false,
+      canViewActive: false,
+      canViewDeleted: false,
+      canWrite: false,
+    });
+  });
 });

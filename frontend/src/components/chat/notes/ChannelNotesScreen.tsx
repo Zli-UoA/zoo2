@@ -76,7 +76,6 @@ export interface ChannelNotesScreenProps {
     noteId?: string,
     options?: { internal?: boolean; replace?: boolean },
   ) => void | Promise<void>;
-  onBackToChat: () => void | Promise<void>;
   onDirtyChange?: (dirty: boolean) => void;
   onNavigationCancel?: () => void;
 }
@@ -575,7 +574,6 @@ export function ChannelNotesScreen({
   isMembershipSyncing = false,
   isArchived,
   onNavigateTab,
-  onBackToChat,
   onDirtyChange,
   onNavigationCancel,
 }: ChannelNotesScreenProps) {
@@ -720,6 +718,20 @@ export function ChannelNotesScreen({
     if (canViewDeleted) void store.refreshDeleted();
   }, [store, canRead, tab, canViewDeleted]);
 
+  const autoReloadedDetailVersionRef = useRef<{ noteId: string; version: number } | null>(null);
+  const activeSummaryVersion =
+    tab === "active" && selectedNoteId !== undefined
+      ? store.activeSummaries.get(selectedNoteId)?.version
+      : undefined;
+  const activeDetailVersion =
+    tab === "active" && selectedNoteId !== undefined
+      ? store.activeDetails.get(selectedNoteId)?.version
+      : undefined;
+  const activeDetailLoadStatus =
+    tab === "active" && selectedNoteId !== undefined
+      ? snapshot.activeDetailStates[selectedNoteId]?.status
+      : undefined;
+
   useEffect(() => {
     if (!canRead || selectedNoteId === undefined) return;
     if (tab === "active") {
@@ -728,6 +740,46 @@ export function ChannelNotesScreen({
     }
     if (canViewDeleted) void store.loadDeletedDetail(selectedNoteId);
   }, [store, canRead, tab, selectedNoteId, canViewDeleted]);
+
+  useEffect(() => {
+    if (
+      !canRead ||
+      tab !== "active" ||
+      selectedNoteId === undefined ||
+      draft.kind !== "idle" ||
+      isNotesReorderActive(reorder) ||
+      activeSummaryVersion === undefined ||
+      activeDetailVersion === undefined
+    ) {
+      return;
+    }
+    if (activeSummaryVersion <= activeDetailVersion) {
+      if (autoReloadedDetailVersionRef.current?.noteId === selectedNoteId) {
+        autoReloadedDetailVersionRef.current = null;
+      }
+      return;
+    }
+    if (activeDetailLoadStatus === "loading") return;
+    const lastAuto = autoReloadedDetailVersionRef.current;
+    if (lastAuto?.noteId === selectedNoteId && lastAuto.version === activeSummaryVersion) {
+      return;
+    }
+    autoReloadedDetailVersionRef.current = {
+      noteId: selectedNoteId,
+      version: activeSummaryVersion,
+    };
+    void store.loadActiveDetail(selectedNoteId, { force: true });
+  }, [
+    store,
+    canRead,
+    tab,
+    selectedNoteId,
+    draft.kind,
+    reorder,
+    activeSummaryVersion,
+    activeDetailVersion,
+    activeDetailLoadStatus,
+  ]);
 
   useEffect(() => {
     if (effectiveCanWrite || isMembershipSyncing) return;
@@ -955,7 +1007,19 @@ export function ChannelNotesScreen({
       await api.deleteNote(channelId, noteId, { version: pinnedVersion }, {});
     } catch (error) {
       if (error instanceof ApiError && error.status === 404) {
-        store.applyDeletedNote(noteId);
+        const outcome = await store.verifyActiveNoteDeleted(noteId);
+        if (outcome.kind === "revoked") {
+          dispatchDraft({ type: "DELETE_SUCCEEDED", requestId });
+          return;
+        }
+        if (outcome.kind === "error") {
+          dispatchDraft({
+            type: "DELETE_FAILED",
+            requestId,
+            error: mapDeleteError(outcome.error),
+          });
+          return;
+        }
         dispatchDraft({ type: "DELETE_SUCCEEDED", requestId });
         if (
           mountedRef.current &&
@@ -1797,13 +1861,6 @@ export function ChannelNotesScreen({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <header className="flex items-center gap-2 border-b border-border px-4 py-3">
-        <Button variant="ghost" size="sm" onClick={() => void onBackToChat()}>
-          <ArrowLeftIcon aria-hidden="true" />
-          {t("notes.backToChat")}
-        </Button>
-        <h1 className="text-lg font-semibold">{t("notes.title")}</h1>
-      </header>
       <div
         role="tablist"
         aria-label={t("notes.tabsLabel")}

@@ -13,14 +13,26 @@ export interface NotesCapabilities {
   readonly canWrite: boolean;
 }
 
-export interface NotesCapabilityInput extends NotesChannelPermissionInput {
+export interface NotesEncryptionState {
+  readonly treatAsEncrypted?: boolean;
+  readonly checkingEncryption?: boolean;
+}
+
+export interface NotesCapabilityInput extends NotesChannelPermissionInput, NotesEncryptionState {
   readonly channel: Pick<ChannelRow, "is_dm" | "encrypted"> | null;
 }
 
 export function isNotesSupportedChannel(
   channel: Pick<ChannelRow, "is_dm" | "encrypted"> | null,
+  encryption?: NotesEncryptionState,
 ): boolean {
-  return channel !== null && !channel.is_dm && channel.encrypted !== true;
+  return (
+    channel !== null &&
+    !channel.is_dm &&
+    channel.encrypted !== true &&
+    encryption?.treatAsEncrypted !== true &&
+    encryption?.checkingEncryption !== true
+  );
 }
 
 export function deriveSupportedChannelNotesCapabilities(
@@ -34,7 +46,7 @@ export function deriveSupportedChannelNotesCapabilities(
 }
 
 export function deriveNotesCapabilities(input: NotesCapabilityInput): NotesCapabilities {
-  const supported = isNotesSupportedChannel(input.channel);
+  const supported = isNotesSupportedChannel(input.channel, input);
   if (!supported) {
     return {
       supported: false,

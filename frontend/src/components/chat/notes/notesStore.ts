@@ -58,6 +58,11 @@ export interface CollectAllActivePagesResult {
   readonly notes: NoteSummary[];
 }
 
+export type VerifyDeleteNotFoundResult =
+  | { readonly kind: "deleted" }
+  | { readonly kind: "revoked" }
+  | { readonly kind: "error"; readonly error: unknown };
+
 export interface NotesStore {
   readonly activeSummaries: Collection<NoteSummary, string>;
   readonly deletedSummaries: Collection<DeletedNoteSummary, string>;
@@ -77,6 +82,7 @@ export interface NotesStore {
   loadMoreDeleted(): Promise<void>;
   loadActiveDetail(noteId: string, options?: { force?: boolean }): Promise<NoteDetail | null>;
   loadDeletedDetail(noteId: string, options?: { force?: boolean }): Promise<NoteDetail | null>;
+  verifyActiveNoteDeleted(noteId: string): Promise<VerifyDeleteNotFoundResult>;
   applyCreatedNote(note: NoteDetail): void;
   applyUpdatedNote(note: NoteDetail): void;
   applyDeletedNote(noteId: string): void;
@@ -726,6 +732,37 @@ class MutableNotesStore implements NotesStore {
     }
     this.setActiveDetailState(note.id, { status: "ready", error: null });
     this.publish();
+  };
+
+  verifyActiveNoteDeleted = async (noteId: string): Promise<VerifyDeleteNotFoundResult> => {
+    if (this.disposed) return { kind: "deleted" };
+    const epoch = this.activeEpoch;
+    const controller = this.track(this.activeControllers);
+    try {
+      await this.api.listNotes(this.scope.channelId, {
+        limit: 1,
+        signal: controller.signal,
+      });
+    } catch (verifyError) {
+      if (epoch !== this.activeEpoch || controller.signal.aborted) {
+        return { kind: "error", error: verifyError };
+      }
+      if (
+        verifyError instanceof ApiError &&
+        (verifyError.status === 403 || verifyError.status === 404)
+      ) {
+        this.handleActiveAccessRevoked(verifyError.status);
+        return { kind: "revoked" };
+      }
+      return { kind: "error", error: verifyError };
+    } finally {
+      this.activeControllers.delete(controller);
+    }
+    if (epoch !== this.activeEpoch || this.disposed) {
+      return { kind: "deleted" };
+    }
+    this.applyDeletedNote(noteId);
+    return { kind: "deleted" };
   };
 
   applyDeletedNote = (noteId: string): void => {

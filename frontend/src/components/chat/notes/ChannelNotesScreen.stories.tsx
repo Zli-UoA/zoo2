@@ -263,8 +263,6 @@ type NotesStoryArgs = Pick<
   "channelId" | "userId" | "apiBaseUrl" | "api" | "canRead" | "isMember" | "isArchived"
 >;
 
-const noopBackToChat = () => {};
-
 /** 実画面のタブ・選択ノートをローカル状態でつなぎ、一覧から詳細までの操作を再現する。 */
 function NotesStoryHarness({
   channelId,
@@ -296,7 +294,6 @@ function NotesStoryHarness({
         isMember={isMember}
         isArchived={isArchived}
         onNavigateTab={handleNavigateTab}
-        onBackToChat={noopBackToChat}
       />
     </div>
   );
@@ -317,7 +314,6 @@ const meta = {
     isMember: true,
     isArchived: false,
     onNavigateTab: () => {},
-    onBackToChat: () => {},
   },
   beforeEach: () => {
     resetAllNotesStores();
@@ -506,7 +502,6 @@ export const Mobile: Story = {
     const canvas = within(canvasElement);
     await expect(window.innerWidth).toBeLessThan(500);
     await canvas.findByRole("button", { name: DEPLOY_TITLE });
-    await expect(canvas.getByRole("button", { name: "チャットに戻る" })).toBeVisible();
     await expect(canvas.getByRole("tab", { name: "有効" })).toBeVisible();
     await userEvent.click(canvas.getByRole("button", { name: DEPLOY_TITLE }));
     await expect(canvas.getByRole("heading", { level: 2, name: DEPLOY_TITLE })).toBeVisible();

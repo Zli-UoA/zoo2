@@ -121,7 +121,6 @@ function makeMockApi(overrides: Partial<ChannelNotesApi> = {}): ChannelNotesApi 
 function renderNotes(overrides: Partial<ChannelNotesScreenProps> = {}) {
   const api = overrides.api ?? makeMockApi();
   const onNavigateTab = overrides.onNavigateTab ?? vi.fn();
-  const onBackToChat = overrides.onBackToChat ?? vi.fn();
   const props: ChannelNotesScreenProps = {
     channelId: "ch-1",
     userId: "user-1",
@@ -133,14 +132,12 @@ function renderNotes(overrides: Partial<ChannelNotesScreenProps> = {}) {
     isMember: true,
     isArchived: false,
     onNavigateTab,
-    onBackToChat,
     ...overrides,
   };
   const i18n = createI18n("en");
   return {
     api,
     onNavigateTab,
-    onBackToChat,
     ...render(
       <I18nextProvider i18n={i18n}>
         <ChannelNotesScreen {...props} />
@@ -324,7 +321,6 @@ describe("ChannelNotesScreen", () => {
       isMember: true,
       isArchived: false,
       onNavigateTab,
-      onBackToChat: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -386,7 +382,6 @@ describe("ChannelNotesScreen", () => {
       isMember: true,
       isArchived: false,
       onNavigateTab: vi.fn(),
-      onBackToChat: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -642,7 +637,6 @@ describe("ChannelNotesScreen", () => {
       isMember: true,
       isArchived: false,
       onNavigateTab: vi.fn(),
-      onBackToChat: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -686,7 +680,6 @@ describe("ChannelNotesScreen", () => {
       isMember: true,
       isArchived: false,
       onNavigateTab: vi.fn(),
-      onBackToChat: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -780,7 +773,6 @@ describe("ChannelNotesScreen", () => {
       isMembershipSyncing: true,
       isArchived: false,
       onNavigateTab,
-      onBackToChat: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -903,7 +895,6 @@ describe("ChannelNotesScreen", () => {
       isMember: true,
       isArchived: false,
       onNavigateTab: vi.fn(),
-      onBackToChat: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -948,7 +939,6 @@ describe("ChannelNotesScreen", () => {
       isMember: true,
       isArchived: false,
       onNavigateTab: vi.fn(),
-      onBackToChat: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -1134,7 +1124,6 @@ describe("ChannelNotesScreen", () => {
           isMember={true}
           isArchived={false}
           onNavigateTab={onNavigateTab}
-          onBackToChat={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1164,7 +1153,6 @@ describe("ChannelNotesScreen", () => {
           isMember={true}
           isArchived={false}
           onNavigateTab={onNavigateTab}
-          onBackToChat={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1190,7 +1178,6 @@ describe("ChannelNotesScreen", () => {
       isMembershipSyncing: false,
       isArchived: false,
       onNavigateTab: vi.fn(),
-      onBackToChat: vi.fn(),
     };
     const view = render(
       <I18nextProvider i18n={i18n}>
@@ -1374,7 +1361,6 @@ describe("ChannelNotesScreen", () => {
       isMember: true,
       isArchived: false,
       onNavigateTab: vi.fn(),
-      onBackToChat: vi.fn(),
     };
 
     const view = render(
@@ -1445,7 +1431,6 @@ describe("ChannelNotesScreen", () => {
       isMember: true,
       isArchived: false,
       onNavigateTab,
-      onBackToChat: vi.fn(),
       onDirtyChange,
     };
 
@@ -1496,7 +1481,6 @@ describe("ChannelNotesScreen", () => {
       isMember: true,
       isArchived: false,
       onNavigateTab: vi.fn(),
-      onBackToChat: vi.fn(),
       onNavigationCancel,
     };
 
@@ -1562,7 +1546,6 @@ describe("ChannelNotesScreen", () => {
       isMember: true,
       isArchived: false,
       onNavigateTab,
-      onBackToChat: vi.fn(),
     };
 
     const view = render(
@@ -1637,7 +1620,6 @@ describe("ChannelNotesScreen", () => {
           isMember={true}
           isArchived={false}
           onNavigateTab={vi.fn()}
-          onBackToChat={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1695,7 +1677,6 @@ describe("ChannelNotesScreen", () => {
           isMember={true}
           isArchived={false}
           onNavigateTab={onNavigateTab}
-          onBackToChat={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1745,7 +1726,6 @@ describe("ChannelNotesScreen", () => {
           isMember={true}
           isArchived={false}
           onNavigateTab={vi.fn()}
-          onBackToChat={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1768,7 +1748,6 @@ describe("ChannelNotesScreen", () => {
           isMembershipSyncing={false}
           isArchived={false}
           onNavigateTab={vi.fn()}
-          onBackToChat={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1811,7 +1790,6 @@ describe("ChannelNotesScreen", () => {
           isMember={true}
           isArchived={false}
           onNavigateTab={vi.fn()}
-          onBackToChat={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1837,7 +1815,6 @@ describe("ChannelNotesScreen", () => {
           isMembershipSyncing={false}
           isArchived={false}
           onNavigateTab={vi.fn()}
-          onBackToChat={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1877,7 +1854,6 @@ describe("ChannelNotesScreen", () => {
           isMember={true}
           isArchived={false}
           onNavigateTab={vi.fn()}
-          onBackToChat={vi.fn()}
         />
       </I18nextProvider>,
     );
@@ -1901,6 +1877,123 @@ describe("ChannelNotesScreen", () => {
     // Save remains blocked until list confirmation succeeds
     fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
     expect(createNote).toHaveBeenCalledTimes(1);
+
+    view.unmount();
+  });
+
+  it("checks list API on delete 404 and revokes cached channel notes when channel access was lost", async () => {
+    const onNavigateTab = vi.fn();
+    let listCalls = 0;
+    const listNotes = vi.fn<ChannelNotesApi["listNotes"]>(async () => {
+      listCalls += 1;
+      if (listCalls === 1) {
+        return [
+          makeSummary("n1", 0, { title: "Target Note", version: 1 }),
+          makeSummary("n2", 1, { title: "Other Secret Note", version: 1 }),
+        ];
+      }
+      throw new ApiError(404, "Channel not accessible");
+    });
+    const getNote = vi.fn<ChannelNotesApi["getNote"]>(async () =>
+      makeDetail("n1", { title: "Target Note", content: "Secret body", version: 1 }),
+    );
+    const deleteNote = vi.fn<ChannelNotesApi["deleteNote"]>(async () => {
+      throw new ApiError(404, "Channel not accessible");
+    });
+
+    const i18n = createI18n("en");
+    const api = makeMockApi({ listNotes, getNote, deleteNote });
+    const view = render(
+      <I18nextProvider i18n={i18n}>
+        <ChannelNotesScreen
+          channelId="ch-del-404-revoked"
+          userId="user-1"
+          apiBaseUrl="https://zoo.example"
+          api={api}
+          tab="active"
+          selectedNoteId="n1"
+          canRead={true}
+          isMember={true}
+          isArchived={false}
+          onNavigateTab={onNavigateTab}
+        />
+      </I18nextProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText("Secret body")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: /Delete/i }));
+    const confirmBtns = screen.getAllByRole("button", { name: /Delete/i });
+    fireEvent.click(confirmBtns[confirmBtns.length - 1]!);
+
+    await waitFor(() => expect(screen.getByRole("alert")).toBeTruthy());
+    expect(onNavigateTab).not.toHaveBeenCalled();
+
+    // Even when returning to the active list, cached sibling titles must be wiped
+    view.rerender(
+      <I18nextProvider i18n={i18n}>
+        <ChannelNotesScreen
+          channelId="ch-del-404-revoked"
+          userId="user-1"
+          apiBaseUrl="https://zoo.example"
+          api={api}
+          tab="active"
+          selectedNoteId={undefined}
+          canRead={true}
+          isMember={true}
+          isArchived={false}
+          onNavigateTab={onNavigateTab}
+        />
+      </I18nextProvider>,
+    );
+
+    expect(screen.queryByText("Other Secret Note")).toBeNull();
+    expect(screen.getByRole("alert")).toBeTruthy();
+
+    view.unmount();
+  });
+
+  it("reloads the viewed active note detail when a visibility refresh delivers a newer summary version", async () => {
+    let listCall = 0;
+    const listNotes = vi.fn<ChannelNotesApi["listNotes"]>(async () => {
+      listCall += 1;
+      return [
+        makeSummary("n1", 0, {
+          title: listCall === 1 ? "Title v1" : "Title v2",
+          version: listCall === 1 ? 1 : 2,
+        }),
+      ];
+    });
+    const getNote = vi
+      .fn<ChannelNotesApi["getNote"]>()
+      .mockResolvedValueOnce(
+        makeDetail("n1", { title: "Title v1", content: "Old detail body", version: 1 }),
+      )
+      .mockResolvedValueOnce(
+        makeDetail("n1", { title: "Title v2", content: "Updated detail body", version: 2 }),
+      );
+
+    const view = renderNotes({
+      channelId: "ch-vis-detail-reload",
+      selectedNoteId: "n1",
+      api: makeMockApi({ listNotes, getNote }),
+    });
+
+    await waitFor(() => expect(screen.getByText("Old detail body")).toBeTruthy());
+    expect(getNote).toHaveBeenCalledTimes(1);
+
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      value: "visible",
+    });
+    try {
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor(() => expect(screen.getByText("Updated detail body")).toBeTruthy());
+      expect(getNote).toHaveBeenCalledTimes(2);
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
 
     view.unmount();
   });

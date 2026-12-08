@@ -8,10 +8,12 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
 } from "react";
 
 import { useCurrentUser } from "../../hooks/useCurrentUser";
+import { useEncryptedDisplay } from "../../hooks/useEncryptedDisplay";
 import {
   useActiveChannels,
   useAllUsers,
@@ -35,6 +37,35 @@ import { deriveNotesCapabilities } from "./notes/noteAccess";
 import { PaneHeader } from "../layout/PaneHeader";
 
 const LOADING_ROWS = [0, 1, 2, 3];
+
+/**
+ * `MessagePane` が既に同期しているチャンネルのメッセージ集合に暗号文が含まれるかを監視する。
+ * `CollectionsProvider` の外（単体テスト等）や `channelId === null` の場合は同期を始めず `false` を返す。
+ */
+function useOptionalChannelHasCiphertext(channelId: string | null): boolean {
+  const collections = useOptionalCollections();
+  const collection =
+    channelId && typeof collections?.messages === "function"
+      ? collections.messages(channelId)
+      : null;
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      if (!collection) return () => {};
+      const handle = collection.subscribeChanges(onChange, { includeInitialState: false });
+      return () => handle.unsubscribe();
+    },
+    [collection],
+  );
+  return useSyncExternalStore(
+    subscribe,
+    () => {
+      if (!collection) return false;
+      for (const row of collection.values()) if (row.ciphertext != null) return true;
+      return false;
+    },
+    () => false,
+  );
+}
 
 function ChannelLoading() {
   return (
@@ -97,15 +128,28 @@ export function ChannelScreen({
   );
   // 権限判定（閲覧可否・参加状態・保留中）は `useChannelAccess` に集約する。
   const access = useChannelAccess(channel);
+  const showMainBody = !access.isMembershipPending && access.canRead;
+  const channelHasCiphertext = useOptionalChannelHasCiphertext(
+    showMainBody && channel && !channel.is_dm ? channel.id : null,
+  );
+  // 暗号化済み・格下げ検知・確認中のチャンネルには平文ノートを送信させない。
+  const { treatAsEncrypted, checkingEncryption } = useEncryptedDisplay({
+    channelId: channel && !channel.is_dm ? channel.id : null,
+    channelName: channel?.channel_name,
+    encrypted: channel?.encrypted === true,
+    hasCiphertext: channelHasCiphertext,
+    holdWhileOpening: true,
+  });
   const notesCapabilities = deriveNotesCapabilities({
     channel,
     canRead: access.canRead,
     isMember: access.isMember,
     isArchived: access.isArchived,
+    treatAsEncrypted,
+    checkingEncryption,
   });
   const notesSupported = notesCapabilities.supported;
   const hasNotesTabParam = notesTab === "active" || notesTab === "deleted";
-  const showMainBody = !access.isMembershipPending && access.canRead;
   const canMountNotesNow = !access.isMembershipPending && notesCapabilities.canViewActive;
   const [retainedNotesChannelId, setRetainedNotesChannelId] = useState<string | null>(() =>
     canMountNotesNow && hasNotesTabParam ? channelId : null,
@@ -184,8 +228,9 @@ export function ChannelScreen({
   }, [access.members, channel, currentUserId, locale, t, usersQuery.data]);
 
   // ノートを使えないチャンネル（DM・暗号化）では、ノートの検索条件を即座に落とす。
+  // 暗号化状態の確認中（checkingEncryption）は結果が出るまで URL を消さない。
   useEffect(() => {
-    if (channel === null || notesSupported) return;
+    if (channel === null || notesSupported || checkingEncryption) return;
     if (notesTab === undefined && noteId === undefined) return;
     void router?.navigate({
       to: "/channels/$channelId",
@@ -194,14 +239,14 @@ export function ChannelScreen({
       state: (prev) => prev,
       replace: true,
     });
-  }, [channel, channelId, noteId, notesSupported, notesTab, router]);
+  }, [channel, channelId, checkingEncryption, noteId, notesSupported, notesTab, router]);
 
   const navigateToChat = () => {
     void router?.navigate({
       to: "/channels/$channelId",
       params: { channelId },
       search: (prev) => stripNotesSearch(prev),
-      state: (prev) => prev,
+      state: (prev) => ({ ...prev, zooThreadParent: undefined }),
     });
   };
 
@@ -214,7 +259,7 @@ export function ChannelScreen({
         notes: "active" as const,
         note: undefined,
       }),
-      state: (prev) => prev,
+      state: (prev) => ({ ...prev, zooThreadParent: undefined }),
     });
   };
 
@@ -437,16 +482,8 @@ export function ChannelScreen({
                       notes: nextTab,
                       note: nextNoteId,
                     }),
-                    state: (prev) => prev,
-                  });
-                }}
-                onBackToChat={async () => {
-                  pendingChannelTabFocusRef.current = null;
-                  await router?.navigate({
-                    to: "/channels/$channelId",
-                    params: { channelId },
-                    search: (prev) => stripNotesSearch(prev),
-                    state: (prev) => prev,
+                    state: (prev) =>
+                      options?.replace ? prev : { ...prev, zooThreadParent: undefined },
                   });
                 }}
                 onDirtyChange={handleNotesDirtyChange}

@@ -305,7 +305,7 @@ export function MessageList({
   // 既読位置が、いま読み込んでいる範囲より古いときは、既読位置を含むまで読み足す (未読の区切りを置くため)。
   // 未読が多すぎるときのために、読み足す回数には上限がある。
   useEffect(() => {
-    if (readBoundary === null || readBoundary <= 0 || messages.length === 0) return;
+    if (!isActive || readBoundary === null || readBoundary <= 0 || messages.length === 0) return;
     const decision = decideUnreadLoad({
       readBoundary,
       oldestCreatedAt: parseUtcTimestamp(messages[0]!.created_at).getTime(),
@@ -321,7 +321,7 @@ export function MessageList({
       // 上限までに、既読位置まで届かなかった。未読の先頭は、読み込んでいない範囲にある。
       toast.info(t("threads.unreadTooOld"), { id: "unread-too-old" });
     }
-  }, [readBoundary, messages, hasOlder, isLoadingOlder, onLoadOlder, t]);
+  }, [isActive, readBoundary, messages, hasOlder, isLoadingOlder, onLoadOlder, t]);
 
   const stalled = useLoadingTimeout(
     (isLoading || readStateLoading) && messages.length === 0 && !isOffline,
