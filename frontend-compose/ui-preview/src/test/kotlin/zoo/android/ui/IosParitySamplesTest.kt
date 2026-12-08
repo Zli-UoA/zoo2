@@ -1,5 +1,6 @@
 package zoo.android.ui
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
@@ -10,8 +11,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -121,6 +126,89 @@ class IosParitySamplesTest {
         ui.onNodeWithText("さらに表示").assertDoesNotExist()
         ui.onNodeWithText("参加中").performClick()
         ui.onNodeWithText("さらに表示").assertIsDisplayed()
+    }
+
+    @Test
+    fun themeFolderTogglesAndOpensItsOriginalChannelAndThread() = checkThemeFolder(captureSamples = true)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+    fun themeFolderOnNarrowScreen() = checkThemeFolder(captureSamples = false)
+
+    @Test
+    @Config(qualifiers = "ja-rJP-w600dp-h760dp-xhdpi")
+    fun themeFolderOnWideScreen() = checkThemeFolder(captureSamples = false)
+
+    private fun checkThemeFolder(captureSamples: Boolean) {
+        val actions = mutableListOf<AndroidUiAction>()
+        var dark by mutableStateOf(false)
+        var fontScale by mutableStateOf(1f)
+        val preferences = ui.activity.getSharedPreferences("preferences", Context.MODE_PRIVATE)
+        val primaryKey = "https://zoo.example:alice:theme-topic-folders:v1"
+        var folderState by mutableStateOf(ThemeTopicFolderState(preferences, primaryKey))
+        var folderName by mutableStateOf("開発部")
+        val screen = AndroidScreen.Channels(listOf(
+            ChannelSection("参加中", listOf(
+                ChannelItem("dev", "開発-api", unread = true, threads = listOf(ChannelThreadItem("t1", "リリース手順", 2))),
+                ChannelItem("design", "開発-design", threads = listOf(ChannelThreadItem("t2", "コンポーネントの整理", 1))),
+                ChannelItem("random", "雑談"),
+            )),
+        ))
+        ui.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
+                AndroidScreens(screen.copy(themeTopics = listOf(ThemeTopic("開発", folderName))), dark, true,
+                    dispatch = { actions += it }, language = "ja", themeTopicFolderState = folderState) { _, _ -> }
+            }
+        }
+        val folder = { ui.onNodeWithText(folderName) }
+        val general = ui.onNodeWithText("雑談")
+        fun rowFontSize(title: String) = mutableListOf<TextLayoutResult>().also { layouts ->
+            ui.onNodeWithText(title, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        }.single().layoutInput.style.fontSize
+        fun assertFolderRowSize() {
+            val generalBounds = general.getUnclippedBoundsInRoot()
+            folder().assertHeightIsEqualTo(generalBounds.bottom - generalBounds.top)
+            assertEquals(rowFontSize("雑談"), rowFontSize(folderName))
+            assertEquals(ui.onNodeWithText("参加中").getUnclippedBoundsInRoot().bottom, folder().getUnclippedBoundsInRoot().top)
+        }
+        folder().assertHeightIsAtLeast(48.dp).assert(
+            SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.StateDescription, "未読"),
+        )
+        assertFolderRowSize()
+        if (captureSamples) capture("channels-theme-topics-light")
+        ui.runOnIdle { dark = true }
+        folder().performClick()
+        ui.onNodeWithText("開発-api").assertDoesNotExist()
+        ui.onNodeWithText("開発-design").assertDoesNotExist()
+        ui.onNodeWithText("リリース手順").assertDoesNotExist()
+        general.assertIsDisplayed()
+        assertFolderRowSize()
+        if (captureSamples) capture("channels-theme-topics-collapsed-dark")
+        ui.runOnIdle {
+            folderName = "技術部の設計資料とリリースに向けた長いフォルダ名"
+            folderState = ThemeTopicFolderState(preferences, primaryKey)
+            fontScale = 1.8f
+        }
+        folder().assertIsDisplayed()
+        ui.onNodeWithText("開発-api").assertDoesNotExist()
+        assertFolderRowSize()
+        for (otherKey in listOf("https://zoo.example:bob", "https://other.example:alice")) {
+            ui.runOnIdle { folderState = ThemeTopicFolderState(preferences, "$otherKey:theme-topic-folders:v1") }
+            ui.onNodeWithText("開発-api").assertIsDisplayed()
+        }
+        ui.runOnIdle { folderState = ThemeTopicFolderState(preferences, primaryKey) }
+        ui.onNodeWithText("開発-api").assertDoesNotExist()
+        folder().performClick()
+        ui.runOnIdle { folderState = ThemeTopicFolderState(preferences, primaryKey) }
+        ui.onNodeWithText("開発-api").assertIsDisplayed()
+        ui.onNodeWithText("開発-design").assertIsDisplayed()
+        assertFolderRowSize()
+        if (captureSamples) capture("channels-theme-topics-large-text-dark")
+        ui.onNodeWithText("開発-api").performClick()
+        ui.onNodeWithText("リリース手順").performClick()
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenChannel("dev"), AndroidUiAction.OpenChannelThread("dev", "t1")), actions) }
     }
 
     @Test

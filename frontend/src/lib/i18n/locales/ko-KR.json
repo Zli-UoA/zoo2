@@ -1,4 +1,14 @@
 {
+  "themeTopics": {
+    "title": "테마 토픽",
+    "description": "참여 중인 채널 이름이 등록된 접두사와 하이픈으로 시작하면 같은 폴더에 모읍니다.",
+    "prefix": "접두사",
+    "displayName": "표시 이름",
+    "add": "추가",
+    "remove": "삭제",
+    "invalid": "채널 이름에 사용할 수 있는 문자 78자 이내로 서로 다른 접두사를 입력하고 표시 이름은 80자 이내로 입력하세요.",
+    "saved": "테마 토픽을 저장했습니다."
+  },
   "notes": {
     "backToList": "노트 목록으로 돌아가기",
     "tabsLabel": "노트 목록",
@@ -560,6 +570,11 @@
     "collapse": "입력창 접기",
     "dragHandle": "입력창 손잡이를 위아래로 스와이프",
     "formatting": "서식",
+    "showFormatting": "서식 표시",
+    "hideFormatting": "서식 닫기",
+    "link": "링크",
+    "quote": "인용",
+    "inlineCode": "코드",
     "bold": "굵게",
     "italic": "기울임꼴",
     "strike": "취소선",
@@ -2538,6 +2553,7 @@
     "translating": "번역 중…",
     "showOriginal": "원문 보기",
     "showTranslation": "번역 보기",
+    "suggest": "번역하기",
     "attribution": "PLaMo 3 Translate로 번역함",
     "translateDraft": "초안 번역",
     "translateDraftTo": "번역할 언어",

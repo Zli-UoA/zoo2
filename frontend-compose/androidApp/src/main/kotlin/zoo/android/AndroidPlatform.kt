@@ -144,6 +144,11 @@ internal class AndroidPlatform(
     var e2ee: zoo.crypto.E2eeDeviceManager? = null
 
     private val prefs = activity.getSharedPreferences("preferences", 0)
+    private fun accountPreferenceKey(key: String) = "$base:$userId:$key"
+
+    fun loadThemeTopicFolderState() =
+        zoo.android.ui.ThemeTopicFolderState(prefs, accountPreferenceKey("theme-topic-folders:v1"))
+
     var navigationCacheLimit by mutableIntStateOf(prefs.getInt("navigation-cache-limit", 8).takeIf {
         it in navigationCacheLimits
     } ?: 8)
@@ -692,12 +697,12 @@ internal class AndroidPlatform(
                 "{}"
             }
             "capabilities" -> "{\"pushSupported\":false,\"installAvailable\":false}"
-            "storageRead" -> prefs.getString("$base:$userId:$payload", "").orEmpty()
+            "storageRead" -> prefs.getString(accountPreferenceKey(payload), "").orEmpty()
             "storageWrite" -> {
                 val data = json.parseToJsonElement(payload).jsonObject
                 prefs
                     .edit()
-                    .putString("$base:$userId:${data.text("key")}", data.text("value"))
+                    .putString(accountPreferenceKey(data.text("key")), data.text("value"))
                     .apply()
                 "{}"
             }

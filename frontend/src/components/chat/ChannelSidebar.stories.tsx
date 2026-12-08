@@ -4,13 +4,17 @@ import { http, HttpResponse } from "msw";
 import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 
 import { StoryShell } from "../../../.storybook/shell";
+import { ThemeTopicsProvider } from "../../hooks/useThemeTopics";
 import {
+  createStoryConfig,
+  DEFAULT_CURRENT_USER_ID,
   storyChannelUsers,
   storyChannels,
   storyCollections,
   storyMessages,
 } from "../../../.storybook/fixtures";
 import { ChannelSidebar } from "./ChannelSidebar";
+import { themeTopicFolderStorageKey } from "./themeTopicFolders";
 
 const meta = {
   title: "Features/Channels/Sidebar",
@@ -41,6 +45,113 @@ export default meta;
 type Story = StoryObj<typeof meta>;
 
 export const Default: Story = {};
+
+const themedChannels = [
+  { ...storyChannels[1], channel_name: "design-research", is_private: true },
+  { ...storyChannels[2], channel_name: "design-system", is_private: false },
+  { ...storyChannels[0], id: "private-unjoined", channel_name: "design-private", is_private: true },
+];
+const themeFolderName = "デザイン・リサーチとデザインシステムの作業共有";
+const threadRoot = storyMessages.find((message) => message.id === "message-thread-root")!;
+const threadEntry = {
+  id: threadRoot.id,
+  channel_id: threadRoot.channel_id,
+  content: threadRoot.content,
+  thread_archive_at: null as string | null,
+  reply_count: storyMessages.filter((message) => message.parent_id === threadRoot.id).length,
+};
+
+export const ThemeFolders: Story = {
+  beforeEach: () => {
+    const key = themeTopicFolderStorageKey(
+      createStoryConfig().apiBaseUrl,
+      DEFAULT_CURRENT_USER_ID,
+      "design",
+    );
+    const previous = localStorage.getItem(key);
+    localStorage.removeItem(key);
+    return () => {
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    };
+  },
+  args: { channels: [storyChannels[0], ...themedChannels] },
+  decorators: [
+    (Story) => (
+      <ThemeTopicsProvider>
+        <Story />
+      </ThemeTopicsProvider>
+    ),
+  ],
+  parameters: {
+    a11y: { test: "error" },
+    msw: {
+      handlers: [
+        http.get("*/api/workspace/theme-topics", () =>
+          HttpResponse.json({ topics: [{ prefix: "design", name: themeFolderName }] }),
+        ),
+        http.get("*/api/threads", () =>
+          HttpResponse.json({
+            items: [{ ...threadEntry, channel_id: themedChannels[0].id }],
+            next_cursor: null,
+          }),
+        ),
+      ],
+    },
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const folder = await canvas.findByRole("button", { name: themeFolderName });
+    const channel = canvas.getByRole("link", { name: "design-research" });
+    const lastChannel = canvas.getByRole("link", { name: "design-system" });
+    const thread = await canvas.findByRole("link", { name: /リリースノートの下書き/ });
+    const general = canvas.getByRole("link", { name: "general" });
+    const folderIcon = folder.querySelector(".lucide-folder")!;
+    const connector = canvasElement.querySelector('[data-slot="theme-topic-connector"]')!;
+    const normalSection = canvas.getByRole("button", { name: /^チャンネル$/ });
+    const expectChannelRowSize = async () => {
+      await expect(folder.getBoundingClientRect().height).toBe(
+        general.getBoundingClientRect().height,
+      );
+      await expect(getComputedStyle(folder).fontSize).toBe(getComputedStyle(general).fontSize);
+    };
+    await expect(channel).toHaveAttribute("href", "/channels/channel-design");
+    await expect(folder.querySelector(".lucide-chevron-right")).not.toBeInTheDocument();
+    await expect(normalSection.querySelector(".lucide-chevron-right")).toBeVisible();
+    const iconBounds = folderIcon.getBoundingClientRect();
+    const connectorBounds = connector.getBoundingClientRect();
+    await expect(iconBounds.left).toBe(general.querySelector("svg")!.getBoundingClientRect().left);
+    await expect(connectorBounds.left).toBe(iconBounds.left + iconBounds.width / 2);
+    const childIcon = channel.querySelector("svg")!.getBoundingClientRect();
+    await expect(childIcon.left - iconBounds.left).toBeCloseTo(iconBounds.width * 1.5);
+    await expect(childIcon.left - connectorBounds.right).toBeCloseTo(iconBounds.width / 4);
+    await expect(
+      connectorBounds.top + parseFloat(getComputedStyle(connector, "::before").top),
+    ).toBe(iconBounds.bottom);
+    await expect(lastChannel).toBeVisible();
+    await expect(thread.getBoundingClientRect().top).toBeLessThan(
+      lastChannel.getBoundingClientRect().top,
+    );
+    await expectChannelRowSize();
+    await userEvent.click(folder);
+    await expect(folder).toHaveAttribute("aria-expanded", "false");
+    await expect(folder.querySelector(".lucide-chevron-right")).not.toBeInTheDocument();
+    await expect(connector).not.toBeVisible();
+    await expect(channel).not.toBeVisible();
+    await expect(lastChannel).not.toBeVisible();
+    await expect(thread).not.toBeVisible();
+    await expect(general).toBeVisible();
+    await expectChannelRowSize();
+    await expect(canvas.queryByRole("link", { name: "design-private" })).not.toBeInTheDocument();
+    await userEvent.keyboard("{Enter}");
+    await expect(channel).toBeVisible();
+  }),
+};
+
+export const MobileThemeFolders: Story = {
+  ...ThemeFolders,
+  globals: { viewport: { value: "mobile" } },
+};
 
 export const Empty: Story = {
   args: {
@@ -104,15 +215,6 @@ export const UnreadAndArchived: Story = {
     await expect(screen.queryByRole("img", { name: "アーカイブ済み" })).not.toBeInTheDocument();
     await expect(screen.queryByRole("link", { name: /old-announcements/ })).not.toBeInTheDocument();
   }),
-};
-
-const threadRoot = storyMessages.find((message) => message.id === "message-thread-root")!;
-const threadEntry = {
-  id: threadRoot.id,
-  channel_id: threadRoot.channel_id,
-  content: threadRoot.content,
-  thread_archive_at: null as string | null,
-  reply_count: storyMessages.filter((message) => message.parent_id === threadRoot.id).length,
 };
 
 export const Threads: Story = {

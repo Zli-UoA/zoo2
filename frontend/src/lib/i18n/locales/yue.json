@@ -1,4 +1,14 @@
 {
+  "themeTopics": {
+    "title": "主題話題",
+    "description": "將名稱以已登記字頭加連字號開頭嘅已加入頻道放入同一個資料夾。",
+    "prefix": "字頭",
+    "displayName": "顯示名稱",
+    "add": "新增",
+    "remove": "移除",
+    "invalid": "請輸入唔重複嘅字頭，最多用 78 個頻道名稱可以用嘅字元，顯示名稱最多 80 個字元。",
+    "saved": "主題話題已儲存。"
+  },
   "notes": {
     "backToList": "返去筆記清單",
     "tabsLabel": "筆記清單",
@@ -560,6 +570,11 @@
     "collapse": "收起編輯器",
     "dragHandle": "上下掃輸入框頂部嘅拖曳列",
     "formatting": "格式",
+    "showFormatting": "顯示格式設定",
+    "hideFormatting": "閂埋格式設定",
+    "link": "連結",
+    "quote": "引用",
+    "inlineCode": "代碼",
     "bold": "粗體",
     "italic": "斜體",
     "strike": "刪除線",
@@ -2538,6 +2553,7 @@
     "translating": "翻譯緊…",
     "showOriginal": "顯示原文",
     "showTranslation": "顯示翻譯",
+    "suggest": "翻譯成繁體中文",
     "attribution": "由 PLaMo 3 Translate 翻譯",
     "translateDraft": "翻譯草稿",
     "translateDraftTo": "翻譯成",

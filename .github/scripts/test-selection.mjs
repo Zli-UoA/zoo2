@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { classifyTranslationChanges, isFrontendLocale, isFrontendTestInput, isLightweightChange, readChanges, testBaseSha, usesSelectiveTests, validateChangedTranslations, workflowChanges } from './test-selection-diff.mjs';
 import { routeTestTargets, testLeg } from './backend-e2e-selection.mjs';
 import { isRelatedFrontendModule, isVitestInput } from './frontend-test-selection.mjs';
-import { isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
+import { fixtureTestChange, isStorybookVitestInput } from './frontend-test-selection-paths.mjs';
 import { playwrightOwners } from './playwright-test-selection.mjs';
 import { PR_WORKFLOWS } from './merge-queue-changes.mjs';
 import { selectOtherJobs } from './test-selection-jobs.mjs';
@@ -176,7 +176,8 @@ function selectPullRequest(changes, full) {
 }
 
 export function selectWorkflowPlan(eventName, workflow, changes, base) {
-  const relevant = workflowChanges(workflow, changes, eventName);
+  // An edit to a test fixture outside frontend/ selects the same jobs as an edit to the test that reads it.
+  const relevant = workflowChanges(workflow, changes, eventName)?.map(fixtureTestChange);
   const otherChanges = eventName === 'pull_request' && relevant?.length
     ? relevant.filter(change => !isLightweightChange(change) && isFrontendTestInput(change.path))
     : relevant;

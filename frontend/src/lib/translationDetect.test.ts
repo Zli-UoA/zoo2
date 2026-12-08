@@ -1,0 +1,226 @@
+import { describe, expect, it } from "vite-plus/test";
+
+import { notifyAuthSessionEnded } from "./auth";
+
+import {
+  charsetTables,
+  detectableText,
+  detectionCacheSize,
+  detectMessageScript,
+  detectScript,
+  shouldSuggestTranslation,
+} from "./translationDetect";
+
+describe("detectScript", () => {
+  it.each([
+    ["明日の会議は十時からです。", "ja"],
+    ["東京都千代田区丸の内一丁目", "ja"],
+    ["コーヒーブレイクにしよう", "ja"],
+    ["내일 회의는 열 시부터입니다.", "ko"],
+    ["明天的会议从十点开始，请准时参加。", "zh"],
+    ["明天的會議從十點開始，請準時參加。", "zh"],
+    ["The meeting starts at ten tomorrow.", "latin"],
+    ["La réunion commence à dix heures demain.", "latin"],
+    ["Привет, как дела сегодня?", "other"],
+  ] as const)("%s → %s", (text, expected) => {
+    expect(detectScript(text)).toBe(expected);
+  });
+
+  it("decides kanji-only text by the character set tables", () => {
+    // 3 つの表すべてにある字だけの文は、日本語か中国語か決めない。
+    expect(detectScript("東京都千代田区永田町")).toBeNull();
+    // JIS X 0208 にだけある字（日本の新字体・国字）があれば日本語。
+    expect(detectScript("本日休業、明日営業再開予定")).toBe("ja");
+    expect(detectScript("会議室予約済")).toBe("ja");
+    expect(detectScript("駅前広場集合")).toBe("ja");
+    // GB2312 にだけある字（简体字）、Big5 にだけある字（繁体字）があれば中国語。
+    expect(detectScript("服务器已经重启")).toBe("zh");
+    // 「歷」「鄉」は Big5 にだけある。「們」「這」「經」は JIS X 0208 にもあるので、手がかりにならない。
+    expect(detectScript("經歷鄉鎮")).toBe("zh");
+    expect(detectScript("經濟發展報告")).toBeNull();
+    // 日本語と中国語の手がかりが両方ある（気 と 们）なら決めない。
+    expect(detectScript("天気预报们说")).toBeNull();
+    // 全角の「，」「；」は中国語の手がかり。「！」「？」は日本語でも使うので手がかりにしない。
+    expect(detectScript("東京大学，京都大学")).toBe("zh");
+    expect(detectScript("東京大学！京都大学？")).toBeNull();
+    // 「這」は日本語でも使う。
+    expect(detectScript("腹這い姿勢保持訓練")).toBe("ja");
+    // 中国語にしかない字があれば中国語。
+    expect(detectScript("我们明天开会讨论这个问题")).toBe("zh");
+    expect(detectScript("你今天晚上有空嗎？我們一起吃飯吧")).toBe("zh");
+  });
+
+  it("does not take a few kana as Japanese", () => {
+    // ラテン文字が主なら、かな 1 字が混ざっていてもラテン文字。
+    expect(detectScript("the の particle is hard")).toBe("latin");
+    // かなが 2 字以上あれば、ラテン文字が多くても日本語。
+    expect(detectScript("Docker image を rebuild して push した")).toBe("ja");
+    // 中国語の字がある文に「の」が 1 字だけ混ざっても、中国語のまま。
+    expect(detectScript("我们明天の会议从十点开始")).toBe("zh");
+    // かなが 2 字以上あれば日本語。
+    expect(detectScript("这个のデザインです")).toBe("ja");
+  });
+
+  it("decides short posts only by kana or hangul", () => {
+    expect(detectScript("了解です")).toBe("ja");
+    expect(detectScript("안녕하세요")).toBe("ko");
+    // ラテン文字・ほかの文字は 8 文字未満なら判定しない。
+    expect(detectScript("ok thx")).toBeNull();
+    expect(detectScript("Привет")).toBeNull();
+    expect(detectScript("👍👍👍👍👍👍👍👍👍")).toBeNull();
+    // 漢字が 3 字以下なら、中国語の手がかりがあっても判定しない。
+    expect(detectScript("谢谢你")).toBeNull();
+  });
+
+  it("does not let shared function words or a few kana decide the language", () => {
+    // 「都」「在」は中国語の機能語だが、日本語の熟語にも出る。かな 1 字の文では日本語のまま。
+    expect(detectScript("東京都内の在庫状況")).toBe("ja");
+    // かなが 2 字でも 5% 未満の中国語の長文は、日本語とも中国語とも決めない。
+    expect(
+      detectScript(
+        "今天我们在会上讨论了下周的发布计划。请大家在明天下午之前确认日文版产品名称「ゆき」的最终写法。",
+      ),
+    ).toBeNull();
+  });
+
+  it("uses Chinese function words and punctuation", () => {
+    expect(detectScript("服务器已经重启了，麻烦大家确认一下。")).toBe("zh");
+    // 繁体字の文は、機能語が 2 種類以上あれば中国語（的・了）。
+    expect(detectScript("我已經吃飽了，你們先走吧")).toBe("zh");
+    // 機能語 1 種類だけの漢字だけの文は、日本語の見出しにもある（了）。
+    expect(detectScript("作業完了報告書提出")).toBeNull();
+  });
+
+  it("does not decide mixed scripts", () => {
+    // キリル文字とラテン文字が半々。
+    expect(detectScript("Привет hello мир world")).toBeNull();
+    // ラテン文字の用語が多くても、ハングルが 3 割あれば朝鮮語。
+    expect(detectScript("release 배포 deploy 완료 merge 승인 대기")).toBe("ko");
+  });
+
+  it("ignores code, URLs, mentions and custom emoji", () => {
+    // 除いた残りはかなだけ（ラテン文字の URL などは数えない）。
+    expect(
+      detectScript(
+        "@alice.smith https://example.com/some/long/path?query=value `npm install` :party_parrot: を見てね",
+      ),
+    ).toBe("ja");
+    expect(
+      detectScript("@alice.smith https://example.com/some/long/path `npm install` :party_parrot:"),
+    ).toBeNull();
+    expect(
+      detectScript(
+        "@alice https://example.com/some/long/path `const value = 1` これを見てください、お願いします",
+      ),
+    ).toBe("ja");
+    expect(
+      detectScript(
+        "```\nconst value = compute();\nreturn value;\n```\n修正しました、確認お願いします",
+      ),
+    ).toBe("ja");
+    expect(
+      detectScript("[記事](https://example.com/very/long/english/path) を読んでおいてください"),
+    ).toBe("ja");
+  });
+
+  it("ignores MFM decoration tags and user icons", () => {
+    expect(detectScript("<center>明日休業</center>")).toBeNull();
+    expect(detectScript("<small><b>明日</b>休業</small>")).toBeNull();
+    expect(detectScript(":@alicewonder:")).toBeNull();
+    expect(detectScript(":@alicewonder@social.example: :@bob:")).toBeNull();
+    // タグの中身は判定に使う。
+    expect(detectScript("<center>The release is done today</center>")).toBe("latin");
+    // `<plain>` の中は記法も文字のまま表示するので、判定に使う。
+    expect(detectScript("<plain>Use <small></small></plain>")).toBe("latin");
+    // コードの中の `<plain>` は記法ではない。`<plain>` の中のバッククォートも文字のまま。
+    expect(detectScript("`<plain>Hello world</plain>`")).toBeNull();
+    expect(detectScript("```\n<plain>Hello world</plain>\n```")).toBeNull();
+    expect(detectScript("<plain>`Hello` world again</plain>")).toBe("latin");
+    expect(
+      detectableText("<b>x</b> <plain>:@bob: <b></plain> `y`").replace(/\s+/g, " ").trim(),
+    ).toBe("x :@bob: <b>");
+  });
+
+  it("ignores remote emoji and MFM function names", () => {
+    expect(detectScript(":party@social.example:")).toBeNull();
+    expect(detectScript(":party@social.example: :blobcat@misskey.example:")).toBeNull();
+    expect(detectScript("$[unixtime 1700000000]")).toBeNull();
+    expect(detectScript("$[unixtime.format=long 1700000000]")).toBeNull();
+    expect(detectScript("$[x2 $[spin.speed=2s ok]]")).toBeNull();
+    // 関数の中身は判定に使う。
+    expect(detectScript("$[tada The release is done today]")).toBe("latin");
+    // 日時に変換できない `unixtime` は原文のまま表示されるので、中身を判定に使う。
+    expect(detectScript("$[unixtime tomorrow morning]")).toBe("latin");
+    expect(detectScript("$[unixtime.format=long see you tomorrow]")).toBe("latin");
+  });
+
+  it("counts only letters toward the minimum", () => {
+    // `Ⅳ` は Script=Latin だが文字（\p{L}）ではない。
+    expect(detectScript("Chapter Ⅳ")).toBeNull();
+    expect(detectScript("Chapters Ⅳ")).toBe("latin");
+    // 単独の濁点・半濁点も文字ではない。
+    expect(detectScript("Chapter゛")).toBeNull();
+    expect(detectScript("Chapter゜")).toBeNull();
+  });
+
+  it("keeps the email-like text and labels of links", () => {
+    expect(detectableText("[label](https://x.test/a) mail a@b.test")).toBe(
+      "[label]  mail a@b.test",
+    );
+  });
+});
+
+describe("charsetTables", () => {
+  it("builds the kanji of JIS X 0208, GB2312 and Big5", () => {
+    const tables = charsetTables();
+    expect(tables?.jis.size).toBe(6355);
+    expect(tables?.gb2312.size).toBe(6763);
+    expect(tables?.big5.size).toBeGreaterThan(13000);
+    expect(tables?.jis.has("駅")).toBe(true);
+    expect(tables?.gb2312.has("们")).toBe(true);
+    expect(tables?.big5.has("們")).toBe(true);
+  });
+});
+
+describe("shouldSuggestTranslation", () => {
+  it("suggests only for a different family", () => {
+    expect(shouldSuggestTranslation("latin", "ja")).toBe(true);
+    expect(shouldSuggestTranslation("ja", "en")).toBe(true);
+    expect(shouldSuggestTranslation("ko", "zh-Hans")).toBe(true);
+    expect(shouldSuggestTranslation("ja", "ja")).toBe(false);
+    expect(shouldSuggestTranslation(null, "ja")).toBe(false);
+    // ほかの文字の言語は、翻訳モデルが受けるか確かめていないので勧めない。
+    expect(shouldSuggestTranslation("other", "ja")).toBe(false);
+  });
+
+  it("groups Chinese and Korean locales", () => {
+    for (const locale of ["zh-Hans", "zh-Hant", "yue"] as const) {
+      expect(shouldSuggestTranslation("zh", locale)).toBe(false);
+    }
+    for (const locale of ["ko-KR", "ko-KP"] as const) {
+      expect(shouldSuggestTranslation("ko", locale)).toBe(false);
+    }
+  });
+
+  it("does not suggest Latin-script posts in the English UI", () => {
+    expect(shouldSuggestTranslation("latin", "en")).toBe(false);
+  });
+});
+
+describe("detectMessageScript", () => {
+  it("returns the same result for the same message and content", () => {
+    const text = "The meeting starts at ten tomorrow.";
+    expect(detectMessageScript("m1", text)).toBe("latin");
+    expect(detectMessageScript("m1", text)).toBe("latin");
+    expect(detectMessageScript("m1", "明日の会議は十時からです。")).toBe("ja");
+  });
+});
+
+describe("detectMessageScript cache", () => {
+  it("is cleared when the auth session ends", () => {
+    expect(detectMessageScript("m-session", "The meeting starts at ten tomorrow.")).toBe("latin");
+    expect(detectionCacheSize()).toBeGreaterThan(0);
+    notifyAuthSessionEnded("reset");
+    expect(detectionCacheSize()).toBe(0);
+  });
+});

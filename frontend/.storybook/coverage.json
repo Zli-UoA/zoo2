@@ -2,6 +2,10 @@
   "$comment": "Required visible states, not a percentage of visual correctness. Composed coverage is explained; controller exclusions are counted separately.",
   "stories": [
     {
+      "file": "src/components/layout/ThemeTopicsSettings.stories.tsx",
+      "states": ["RegisterAndRename", "Empty", "Loading", "LoadError", "SaveError"]
+    },
+    {
       "file": "src/components/layout/OnboardingTour.stories.tsx",
       "states": ["FirstVisit", "CompleteAndReplay", "Skip", "Mobile", "SlackSetup"]
     },
@@ -158,6 +162,8 @@
       "file": "src/components/chat/ChannelSidebar.stories.tsx",
       "states": [
         "Default",
+        "ThemeFolders",
+        "MobileThemeFolders",
         "Empty",
         "Loading",
         "LoadError",
@@ -321,6 +327,8 @@
     {
       "file": "src/components/chat/messages/Composer.stories.tsx",
       "states": [
+        "LiveFormatting",
+        "FormattingToolbar",
         "Default",
         "SingleLineActionsAlignWithText",
         "SingleLineActionsAlignWithTextMobile",
@@ -459,6 +467,9 @@
         "Translated",
         "TranslationCollapsed",
         "TranslatedMobile",
+        "TranslationSuggested",
+        "TranslationSuggestedOpened",
+        "TranslationSuggestedMobile",
         "TranslationHiddenInEncryptedChannel"
       ]
     },
@@ -1128,6 +1139,11 @@
       "story": "src/components/layout/DefaultChannelsSettings.stories.tsx"
     },
     {
+      "file": "src/components/layout/ThemeTopicsSettings.tsx",
+      "story": "src/components/layout/ThemeTopicsSettings.stories.tsx",
+      "checks": ["src/components/chat/ChannelSidebar.browser.test.tsx"]
+    },
+    {
       "file": "src/components/SyncStatus.tsx",
       "story": "src/components/SyncStatus.stories.tsx"
     },
@@ -1280,6 +1296,7 @@
     {
       "file": "src/components/chat/ChannelSidebar.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
+      "reason": "ThemeFolders・MobileThemeFolders で長いフォルダ名、複数の直下チャンネル、スレッドを含むツリーを表示し、親子アイコンの段差と枝の終点、開閉前後のシェブロンの有無と行の寸法を確認する。開閉の復元とアカウント・接続先ごとの分離は ChannelSidebar.browser.test.tsx で検証する。",
       "checks": [
         "src/lib/electric/collections.persistence.test.ts",
         "src/components/chat/ChannelSidebar.browser.test.tsx"
@@ -1374,6 +1391,16 @@
     {
       "file": "src/components/chat/WelcomePanel.tsx",
       "story": "src/components/chat/WelcomePanel.stories.tsx"
+    },
+    {
+      "file": "src/components/chat/messages/ComposerHighlightMirror.tsx",
+      "story": "src/components/chat/messages/Composer.stories.tsx",
+      "reason": "LiveFormatting が、記号を打つと装飾されることと、文字列が変わらないことを検証する"
+    },
+    {
+      "file": "src/components/chat/messages/ComposerFormatToolbar.tsx",
+      "story": "src/components/chat/messages/Composer.stories.tsx",
+      "reason": "FormattingToolbar が開閉・太字・翻訳ボタンの位置を検証する"
     },
     {
       "file": "src/components/chat/messages/ComposerEmojiButton.tsx",
@@ -2043,7 +2070,7 @@
       "file": "src/components/chat/messages/MessageTranslation.tsx",
       "story": "src/components/chat/messages/MessageRow.stories.tsx",
       "composed": true,
-      "reason": "Translated・TranslationCollapsed・TranslatedMobile で、MessageRow の本文の下に出す訳文・出典・原文の切り替えを確認する。"
+      "reason": "Translated・TranslationCollapsed・TranslatedMobile で、MessageRow の本文の下に出す訳文・出典・原文の切り替えを、TranslationSuggested・TranslationSuggestedOpened・TranslationSuggestedMobile で表示言語と違う本文に自動で出す「翻訳する」を確認する。"
     },
     {
       "file": "src/components/chat/messages/ComposerTranslateButton.tsx",

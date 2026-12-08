@@ -1922,7 +1922,8 @@ async fn test_slack_owner_does_not_go_to_a_creator_leaving_at_the_same_time() ->
     let team = format!("TSYNC{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let db = init_db(&config.database_url).await?;
+    // 退出側・apply・ロック待ちの確認で、接続を 3 本使う (DB_MAX_POOL_SIZE によらない)
+    let db = init_db_with_pool(&config.database_url, 3).await?;
     let state = AppState::new(db, config);
     let app = create_router(state.clone());
 
@@ -2009,7 +2010,8 @@ async fn test_slack_owner_updates_only_the_channels_it_locked() -> anyhow::Resul
     let team = format!("TSYNC{}", &uuid::Uuid::new_v4().simple().to_string()[..8]);
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
-    let db = init_db(&config.database_url).await?;
+    // 退出側・apply・ロック待ちの確認で、接続を 3 本使う (DB_MAX_POOL_SIZE によらない)
+    let db = init_db_with_pool(&config.database_url, 3).await?;
     let state = AppState::new(db, config);
     let app = create_router(state.clone());
 

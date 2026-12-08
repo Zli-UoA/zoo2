@@ -695,6 +695,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             ConnectedScreens(current.session, platform, current.phone.controller,
+                reconnects = current.shapeReconnects,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,
                 cachedLinkPreviews = cachedLinkPreviews,

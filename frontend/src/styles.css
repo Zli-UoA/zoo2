@@ -391,6 +391,55 @@ body {
   max-width: 100%;
   overflow-x: auto;
 }
+/*
+ * 入力欄の即時装飾。textarea の文字は透明にして、同じ位置に重ねた表示層（ミラー）に装飾を描く。
+ * 文字の送り幅が変わるとキャレットがずれるので、太字は文字の縁取り、斜体は合成の斜体、
+ * コードは等幅にせず背景だけで表す。
+ */
+.composer-hl-field textarea {
+  position: relative;
+  color: transparent;
+  caret-color: var(--foreground);
+  scrollbar-width: none;
+}
+.composer-hl-field textarea::selection {
+  background: color-mix(in oklab, var(--primary) 25%, transparent);
+  color: transparent;
+}
+.composer-hl-mirror {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.composer-hl-bold {
+  -webkit-text-stroke: 0.045em currentColor;
+}
+.composer-hl-italic {
+  font-synthesis: style;
+  font-style: italic;
+}
+.composer-hl-strike {
+  text-decoration: line-through;
+}
+.composer-hl-link {
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+.composer-hl-code {
+  border-radius: 0.2rem;
+  background: var(--muted);
+}
+.composer-hl-quote {
+  color: var(--muted-foreground);
+}
+.composer-hl-block {
+  background: var(--muted);
+}
+.composer-hl-marker {
+  color: var(--muted-foreground);
+  -webkit-text-stroke: 0;
+  opacity: 0.7;
+}
 .mfm-code {
   max-width: 100%;
   overflow-x: auto;
