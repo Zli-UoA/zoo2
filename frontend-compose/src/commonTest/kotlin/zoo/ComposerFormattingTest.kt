@@ -248,4 +248,14 @@ class ComposerFormattingTest {
     @Test fun strikeEndingInABackslashComesOff() {
         assertEquals("C:\\", run("~~C:\\~~", 0, 7, ComposerFormat.Strike).text)
     }
+
+    @Test fun unwrappingABlockKeepsTheBreakBeforeTheNextParagraph() {
+        val text = "```\nabc\n```\n補足"
+        assertEquals("abc\n補足", run(text, 0, 12, ComposerFormat.CodeBlock).text)
+    }
+
+    @Test fun twoLinesWithATildeOnEachEndAreWrappedWithTheTagNotUnwrapped() {
+        val text = "~~対象\nC:\\~~"
+        assertEquals("<s>$text</s>", run(text, 0, text.length, ComposerFormat.Strike).text)
+    }
 }
