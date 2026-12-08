@@ -288,7 +288,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     return list;
   };
   const pendingEarlyCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
-  const iceServersRef = useRef<RTCIceServer[]>([{ urls: "stun:stun.l.google.com:19302" }]);
+  const iceServersRef = useRef<RTCIceServer[]>([{ urls: "stun:stun.cloudflare.com:3478" }]);
   const callGenerationRef = useRef(0);
   const leftSessionIdsRef = useRef<Set<string>>(new Set());
   const cachedAuthHeadersRef = useRef<Headers | null>(null);
@@ -1528,7 +1528,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             const rawParticipants = Array.isArray(data.participants) ? data.participants : [];
             const roomParticipants = rawParticipants.filter(isCallParticipant);
             const ice = (data.ice_servers as RTCIceServer[]) ?? [
-              { urls: "stun:stun.l.google.com:19302" },
+              { urls: "stun:stun.cloudflare.com:3478" },
             ];
             iceServersRef.current = ice;
             const roomMode: RoomMode = data.mode === "sfu" ? "sfu" : "mesh";

@@ -305,6 +305,9 @@ impl SlackConfig {
     }
 }
 
+/// `WEBRTC_ICE_SERVERS_JSON` が未設定のときの STUN（Cloudflare。無料で、近くの拠点が答える）。
+pub const DEFAULT_STUN_URL: &str = "stun:stun.cloudflare.com:3478";
+
 #[derive(Clone)]
 pub struct Config {
     pub database_url: String,
@@ -480,7 +483,7 @@ impl Config {
         let webrtc_ice_servers_json = env::var("WEBRTC_ICE_SERVERS_JSON")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| r#"[{"urls":["stun:stun.l.google.com:19302"]}]"#.to_string());
+            .unwrap_or_else(|| format!(r#"[{{"urls":["{DEFAULT_STUN_URL}"]}}]"#));
 
         let s3_endpoint =
             env::var("S3_ENDPOINT").unwrap_or_else(|_| "http://localhost:9000".to_string());

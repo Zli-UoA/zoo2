@@ -29,6 +29,8 @@ pub struct Metrics {
     frontend_web_vitals_seconds: Histogram<f64>,
     frontend_electric_sync_events_total: Counter<u64>,
     frontend_webrtc_events_total: Counter<u64>,
+    call_turn_credentials_total: Counter<u64>,
+    call_turn_wait_timeouts_total: Counter<u64>,
     message_components_total: Counter<u64>,
 }
 
@@ -95,6 +97,14 @@ impl Metrics {
             frontend_webrtc_events_total: meter
                 .u64_counter("zoo_frontend_webrtc_events")
                 .with_description("Frontend WebRTC connectivity/quality events.")
+                .build(),
+            call_turn_credentials_total: meter
+                .u64_counter("zoo_call_turn_credentials")
+                .with_description("TURN credential generations for calls by result.")
+                .build(),
+            call_turn_wait_timeouts_total: meter
+                .u64_counter("zoo_call_turn_wait_timeouts")
+                .with_description("Call joins that stopped waiting for TURN credentials and continued without TURN.")
                 .build(),
             message_components_total: meter
                 .u64_counter("zoo_message_components")
@@ -388,6 +398,24 @@ pub fn record_frontend_webrtc(state: &'static str) {
     };
     m.frontend_webrtc_events_total
         .add(1, &[KeyValue::new("state", state)]);
+}
+
+/// 通話の TURN の認証情報の発行の結果（`ok`・`error`）。発行 1 回につき 1 回だけ数える。
+pub fn record_call_turn_credentials(result: &'static str) {
+    let Some(m) = METRICS.get() else {
+        return;
+    };
+    m.call_turn_credentials_total
+        .add(1, &[KeyValue::new("result", result)]);
+}
+
+/// 入室した人が、TURN の認証情報の発行を待ちきれず、TURN なしで進んだ回数。
+/// 1 回の発行を何人も待つので、発行の結果とは別に数える。
+pub fn record_call_turn_wait_timeout() {
+    let Some(m) = METRICS.get() else {
+        return;
+    };
+    m.call_turn_wait_timeouts_total.add(1, &[]);
 }
 
 #[cfg(test)]

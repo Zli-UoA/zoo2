@@ -28,17 +28,23 @@ async fn main() -> anyhow::Result<()> {
     }
 
     backend::emoji_service::service_url()?;
-    if let Some(sfu) =
-        backend::call_sfu::CallSfuConfig::from_env().map_err(|e| anyhow::anyhow!(e))?
-    {
+    let call_sfu = backend::call_sfu::CallSfuConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;
+    if let Some(sfu) = &call_sfu {
         tracing::info!(config = ?sfu, "Call SFU enabled");
+    }
+
+    // TURN は、ここで確かめた設定を AppState に渡したときだけ使う（`AppState::new` は環境変数から読まない）。
+    let call_turn =
+        backend::call_turn::CallTurnConfig::from_env().map_err(|e| anyhow::anyhow!(e))?;
+    if let Some(turn) = &call_turn {
+        tracing::info!(config = ?turn, "Call TURN enabled");
     }
 
     // データベース接続初期化 (Toasty ORM)
     let db = init_db(&config.database_url).await?;
 
     // アプリケーション状態構築
-    let state = AppState::new(db, config.clone());
+    let state = AppState::with_call_configs(db, config.clone(), call_sfu, call_turn);
 
     // 開発・ステージング環境の場合、S3 バケットの存在を確認し必要に応じて作成
     if config.environment != "production" {

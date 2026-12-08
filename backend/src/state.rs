@@ -126,6 +126,8 @@ pub struct AppState {
     pub call_registry: CallRegistry,
     /// 通話の SFU（docs/calls-sfu.md）。`CALL_SFUS_JSON` が未設定なら `None` で、通話は mesh だけ。
     pub call_sfu: Option<crate::call_sfu::CallSfu>,
+    /// 通話の TURN（docs/calls.md）。`CF_TURN_KEY_ID` と `CF_TURN_API_TOKEN` が未設定なら `None` で、STUN だけ。
+    pub call_turn: Option<crate::call_turn::CallTurn>,
     pub shape_streams: crate::routes::shape_limit::ShapeStreamLimiter,
 }
 
@@ -143,6 +145,20 @@ impl AppState {
         config: Config,
         call_sfu: Option<crate::call_sfu::CallSfuConfig>,
     ) -> Self {
+        // TURN は環境変数から読まない。発行は本物の Cloudflare を呼ぶので、手元の `.env` に TURN の
+        // 設定があっても、テストが発行を頼まないようにする。本番は main が確かめた設定を
+        // `with_call_configs` に渡す。
+        Self::with_call_configs(db, config, call_sfu, None)
+    }
+
+    /// `with_call_sfu_config` と同じだが、通話の TURN の設定も受け取る。`new` と `with_call_sfu_config` は
+    /// TURN を使わないので、TURN を使うのは、main（起動時に確かめた設定）と、mock を渡すテストだけ。
+    pub fn with_call_configs(
+        db: toasty::Db,
+        config: Config,
+        call_sfu: Option<crate::call_sfu::CallSfuConfig>,
+        call_turn: Option<crate::call_turn::CallTurnConfig>,
+    ) -> Self {
         let http_client = Self::default_http_client();
         let electric_client = Self::default_electric_client();
         let s3_client = crate::storage::create_s3_client(&config.s3);
@@ -156,6 +172,10 @@ impl AppState {
         }
         call_registry.start_listener(config.database_url.clone());
         call_registry.start_sweeper(db.clone());
+        let call_turn = call_turn.map(crate::call_turn::CallTurn::new);
+        if let Some(turn) = &call_turn {
+            turn.warm_up();
+        }
 
         Self {
             remote_counts: Default::default(),
@@ -170,6 +190,7 @@ impl AppState {
             user_cache,
             call_registry,
             call_sfu,
+            call_turn,
             shape_streams: Default::default(),
         }
     }
@@ -190,6 +211,7 @@ impl AppState {
             user_cache: UserResolutionCache::new(),
             call_registry: CallRegistry::new(),
             call_sfu: None,
+            call_turn: None,
             shape_streams: Default::default(),
             config,
         }
@@ -243,6 +265,7 @@ impl AppState {
             user_cache,
             call_registry,
             call_sfu: None,
+            call_turn: None,
             shape_streams: Default::default(),
         }
     }
@@ -275,6 +298,7 @@ impl AppState {
             user_cache,
             call_registry,
             call_sfu: None,
+            call_turn: None,
             shape_streams: Default::default(),
         }
     }
@@ -305,6 +329,7 @@ impl AppState {
             user_cache,
             call_registry,
             call_sfu: None,
+            call_turn: None,
             shape_streams: Default::default(),
         }
     }
