@@ -85,4 +85,32 @@ describe("AudioCallMedia.replaceMicrophone", () => {
     expect(oldTrack.stop).toHaveBeenCalled();
     expect(next.stop).toHaveBeenCalled();
   });
+
+  it("取り消しを待つあいだは古いマイクを送らせ、ミュートは新旧の両方に反映する", async () => {
+    const oldTrack = fakeTrack("old");
+    const next = fakeTrack("new");
+    // 古いトラックへ戻す replaceTrack を、テストが解決するまで待たせる
+    let finishRollback = () => {};
+    const accepted = fakePeer(() => false);
+    accepted.sender.replaceTrack.mockImplementation(async (track: MediaStreamTrack | null) => {
+      if (track === oldTrack) await new Promise<void>((resolve) => (finishRollback = resolve));
+      accepted.sender.track = track;
+    });
+    const rejected = fakePeer((track) => track === next);
+    const media = mediaWith(oldTrack, [accepted, rejected]);
+    const replacing = media.replaceMicrophone(fakeStream(next));
+    await vi.waitFor(() => expect(accepted.sender.replaceTrack).toHaveBeenCalledWith(oldTrack));
+    // このあいだに参加したピア（peer()）は、送信中のマイク（this.stream）として古いトラックを使う
+    expect(media.micTrack()).toBe(oldTrack);
+    // まだ新しいトラックを送っている送信側があるので、ミュートは両方に反映する
+    media.mute(true);
+    expect(oldTrack.enabled).toBe(false);
+    expect(next.enabled).toBe(false);
+    finishRollback();
+    await expect(replacing).resolves.toBe(false);
+    expect(accepted.sender.track).toBe(oldTrack);
+    expect(oldTrack.enabled).toBe(false);
+    expect(next.stop).toHaveBeenCalled();
+    expect(oldTrack.stop).not.toHaveBeenCalled();
+  });
 });

@@ -130,6 +130,25 @@ class PhoneControllerTest {
         assertEquals(sent + 1, f.commands.count { it == "audio.processing" })
         assertFalse(f.controller.audioProcessingFailed)
     }
+    @Test fun lateAppliedAudioProcessingClearsTheFailure() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2", "user_id" to "alice"))), "max_participants" to 6))
+        runCurrent()
+        val next = CallAudioProcessing(echoCancellation = false)
+        f.controller.updateAudioProcessing(next)
+        runCurrent()
+        // audio.processing が待ち時間を過ぎて失敗の扱いになった
+        f.events.getValue("channel")("audio_processing_failed", obj())
+        assertTrue(f.controller.audioProcessingFailed)
+        // 前の設定で取得したマイクの状態では、失敗の表示を消さない
+        f.events.getValue("channel")("denoise_status", obj("status" to "active", "processing" to CallAudioProcessing().toRow()))
+        assertTrue(f.controller.audioProcessingFailed)
+        // 後から今の設定で取り直せたら、失敗の表示を消す
+        f.events.getValue("channel")("denoise_status", obj("status" to "active", "processing" to next.toRow()))
+        assertFalse(f.controller.audioProcessingFailed)
+    }
     @Test fun audioProcessingChangedWhileConnectingIsUsedForTheCall() = runTest {
         val f = Fixture(backgroundScope)
         f.controller.callChannel("general", "General")

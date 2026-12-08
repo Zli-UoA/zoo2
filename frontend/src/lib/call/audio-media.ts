@@ -24,6 +24,8 @@ export class AudioCallMedia {
   private stream: MediaStream | null = null;
   private peers = new Map<string, Peer>();
   private replacing: MediaStream | null = null;
+  // 差し替えの取り消し中の新しいマイク。戻し終えるまで、まだ送っている送信側があるのでミュートを反映する
+  private cancelling: MediaStream | null = null;
   private early = new Map<string, RTCIceCandidateInit[]>();
   private left = new Set<string>();
   private members = new Set<string>();
@@ -346,6 +348,11 @@ export class AudioCallMedia {
       return false;
     }
     if (results.some((ok) => !ok)) {
+      // 戻すのを待つあいだに参加したピアには古いトラックを送らせるよう、先に古いマイクへ戻す。
+      // 差し替え中のミュート操作は引き継ぎ、戻し終えるまでは新しい方にもミュートを反映する
+      if (previousTrack) previousTrack.enabled = track.enabled;
+      if (this.stream === stream) this.stream = previous;
+      this.cancelling = stream;
       // 待っているあいだに増えたピアも含め、新しいトラックを送っている送信側をすべて古いトラックへ戻す
       await Promise.all(
         [...this.peers.values()].map(({ pc }) => {
@@ -356,15 +363,10 @@ export class AudioCallMedia {
         }),
       );
       settle();
+      if (this.cancelling === stream) this.cancelling = null;
       stream.getTracks().forEach((t) => t.stop());
       // 取り消しを待つあいだに閉じられたら、古いマイクも止める
-      if (this.closed) {
-        previous.getTracks().forEach((t) => t.stop());
-        return false;
-      }
-      // 差し替え中のミュート操作を引き継ぐ
-      if (previousTrack) previousTrack.enabled = track.enabled;
-      if (this.stream === stream) this.stream = previous;
+      if (this.closed) previous.getTracks().forEach((t) => t.stop());
       return false;
     }
     settle();
@@ -374,7 +376,7 @@ export class AudioCallMedia {
   }
   mute(muted: boolean) {
     // 差し替え中は、まだ古いトラックを送っている送信側があるので、古いマイクにも反映する
-    for (const stream of [this.stream, this.replacing]) {
+    for (const stream of [this.stream, this.replacing, this.cancelling]) {
       stream?.getAudioTracks().forEach((track) => {
         track.enabled = !muted;
       });
@@ -384,6 +386,8 @@ export class AudioCallMedia {
     this.closed = true;
     this.replacing?.getTracks().forEach((track) => track.stop());
     this.replacing = null;
+    this.cancelling?.getTracks().forEach((track) => track.stop());
+    this.cancelling = null;
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
     this.peers.forEach((p) => this.closePeer(p));
