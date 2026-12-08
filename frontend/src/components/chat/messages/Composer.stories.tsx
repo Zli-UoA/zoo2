@@ -330,12 +330,14 @@ export const TranslateDraft: Story = {
     const input = canvas.getByRole("textbox", { name: "メッセージを送信" });
     await userEvent.type(input, "リリース会議でお会いしましょう。");
     await userEvent.click(canvas.getByRole("button", { name: "下書きを翻訳" }));
-    await expect(
-      await screen.findByRole("menuitem", { name: "日本語（です・ます）" }),
-    ).toBeVisible();
+    // メニューは開くアニメーションの間は見えないので、見えるまで待つ。
+    await waitFor(() =>
+      expect(screen.getByRole("menuitem", { name: "日本語（です・ます）" })).toBeVisible(),
+    );
     await expect(screen.getByRole("menuitem", { name: "日本語（だ・である）" })).toBeVisible();
     await userEvent.click(screen.getByRole("menuitem", { name: "英語" }));
     await waitFor(() => expect(input).toHaveValue("See you at the release meeting."));
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     await userEvent.click(canvas.getByRole("button", { name: "翻訳を元に戻す" }));
     await expect(input).toHaveValue("リリース会議でお会いしましょう。");
   }),

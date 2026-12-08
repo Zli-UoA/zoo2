@@ -1135,6 +1135,8 @@ export const Translated: Story = {
   play: playForImplementation(async ({ canvasElement }) => {
     await openMoreMenu(canvasElement);
     await userEvent.click(screen.getByRole("menuitem", { name: "翻訳" }));
+    // メニューが閉じきる（フォーカスガードが消える）まで待ってから、a11y の検査に渡す。
+    await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
     const canvas = within(canvasElement);
     await expect(await canvas.findByText("PLaMo 3 Translate による翻訳")).toBeVisible();
     await expect(canvas.getByText("Today's release").tagName).toBe("STRONG");
