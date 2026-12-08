@@ -97,18 +97,33 @@ fn multi_line_plain(
     if last_close_row.is_none_or(|last| last <= row) {
         return None;
     }
-    let mut from = 0;
-    while let Some(open) = find(chars, from, chars.len(), "<plain>") {
-        match find(chars, open + "<plain>".len(), chars.len(), "</plain>") {
-            // 同じ行で閉じる `<plain>` は、行の中の解析が扱う。
-            Some(close) => from = close + "</plain>".len(),
-            None => {
-                let close_row = (row + 1..lines.len()).find(|&r| lines[r].contains("</plain>"))?;
-                let tail: Vec<char> = lines[close_row].chars().collect();
-                let close = find(&tail, 0, tail.len(), "</plain>")?;
-                return Some((open, close_row, close + "</plain>".len()));
+    // 行を前から見る。インラインコードの中で始まる `<plain>` は、コードが優先する。
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '`'
+            && let Some(close) = find(chars, i + 1, chars.len(), "`")
+            && close > i + 1
+        {
+            i = close + 1;
+            continue;
+        }
+        if starts_with(chars, i, chars.len(), "<plain>") {
+            match find(chars, i + "<plain>".len(), chars.len(), "</plain>") {
+                // 同じ行で閉じる `<plain>` は、行の中の解析が扱う。
+                Some(close) => {
+                    i = close + "</plain>".len();
+                    continue;
+                }
+                None => {
+                    let close_row =
+                        (row + 1..lines.len()).find(|&r| lines[r].contains("</plain>"))?;
+                    let tail: Vec<char> = lines[close_row].chars().collect();
+                    let close = find(&tail, 0, tail.len(), "</plain>")?;
+                    return Some((i, close_row, close + "</plain>".len()));
+                }
             }
         }
+        i += 1;
     }
     None
 }
@@ -156,9 +171,6 @@ fn rfind(chars: &[char], start: usize, end: usize, pat: &str) -> Option<usize> {
         .find(|&i| starts_with(chars, i, end, pat))
 }
 
-/// リンクの URL の最大の長さ。
-const MAX_URL: usize = 2000;
-
 fn mark(out: &mut [Cls], from: usize, to: usize, base: Cls) {
     for cls in &mut out[from..to] {
         *cls = base;
@@ -179,6 +191,15 @@ fn inline(chars: &[char], start: usize, end: usize, base: Cls, out: &mut [Cls], 
         .iter()
         .map(|(_, close, _)| rfind(chars, start, end, close))
         .collect();
+    // 位置 `j` 以降で最初の `)` か空白（なければ `end`）。リンクの URL の終わりを、繰り返し走査せずに引く。
+    let mut url_stop = vec![end; end - start + 1];
+    for j in (start..end).rev() {
+        url_stop[j - start] = if chars[j] == ')' || chars[j].is_whitespace() {
+            j
+        } else {
+            url_stop[j + 1 - start]
+        };
+    }
     let reachable = |last: Option<usize>, from: usize| last.is_some_and(|l| l >= from);
     let mut i = start;
     'scan: while i < end {
@@ -210,14 +231,13 @@ fn inline(chars: &[char], start: usize, end: usize, base: Cls, out: &mut [Cls], 
         if chars[i] == '[' || (chars[i] == '?' && chars.get(i + 1) == Some(&'[')) {
             let open = if chars[i] == '?' { i + 1 } else { i };
             // ラベルは `[` を含まず、最初の `]` で決まる。そこに `(` が続かなければ、先を探さない。
-            // URL は空白を含まず、`)` までを MAX_URL 文字まで探す。
+            // URL は空白を含まず `)` まで（長さの上限はない）。`)` か空白の位置は、あらかじめ求めた表で引く。
             if let Some(mid) = (open + 1..end)
                 .find(|&j| chars[j] == ']' || chars[j] == '[')
                 .filter(|&j| chars[j] == ']')
                 && starts_with(chars, mid, end, "](")
-                && let Some(close) = (mid + 2..end.min(mid + 2 + MAX_URL))
-                    .find(|&j| chars[j] == ')' || chars[j].is_whitespace())
-                    .filter(|&j| chars[j] == ')')
+                && let Some(close) =
+                    Some(url_stop[mid + 2 - start]).filter(|&j| j < end && chars[j] == ')')
                 && is_web_url(&chars[mid + 2..close])
             {
                 mark(out, i, open + 1, base);
@@ -421,6 +441,8 @@ mod tests {
             "`a ".repeat(20_000),
             "*a ".repeat(20_000),
             "[a](https://x ".repeat(5_000),
+            "[a](h".repeat(30_000),
+            "[a](h".repeat(30_000) + " )",
             "[".repeat(25_000) + &"]".repeat(25_000),
             (0..10_000)
                 .map(|n| format!("[{n}]"))
@@ -433,6 +455,19 @@ mod tests {
         // 近い対は、長い行でも装飾する。
         let row = classify(&[format!("{}**b**", "x".repeat(5_000))]).remove(0);
         assert!(row[5_002].bold);
+    }
+
+    #[test]
+    fn code_wins_over_plain_and_urls_have_no_length_limit() {
+        // インラインコードの中の `<plain>` は、行をまたぐ記法を始めない。
+        assert_eq!(map("`<plain>`\n**a**\n</plain>")[1], "..b..");
+        // URL に長さの上限はない。
+        let url = format!("[a](https://{})", "x".repeat(5_000));
+        let row = classify(&[url]).remove(0);
+        assert!(row[0].marker && row[1].link && !row[1].marker);
+        // ラベルに `[` を含むときは、後ろの `[` から始まるリンクだけを装飾する。
+        let row = classify(&["[a[b](https://x)".to_string()]).remove(0);
+        assert!(!row[0].marker && row[2].marker && row[3].link);
     }
 
     #[test]
