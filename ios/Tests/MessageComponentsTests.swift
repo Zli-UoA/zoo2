@@ -145,6 +145,21 @@ struct MessageComponentsTests {
         #expect(ComponentControlView.localDateTime("2026-01-01T09:00", timeZone: tokyo) == "2026-01-01T09:00")
     }
 
+    @Test("横軸のラベルは、幅に収まる数だけに間引く")
+    func axisLabelThinning() {
+        // 少数なら全て出す。
+        #expect(ChartAxis.labelIndices(count: 3, width: 320, minimumLabelWidth: 48) == [0, 1, 2])
+        #expect(ChartAxis.labelIndices(count: 0, width: 320, minimumLabelWidth: 48).isEmpty)
+        // 1,440 件でも、幅に収まる数（320 / 48 = 6）で、先頭と末尾を含み、昇順で重ならない。
+        let many = ChartAxis.labelIndices(count: 1440, width: 320, minimumLabelWidth: 48)
+        #expect(many.count == 6 && many.first == 0 && many.last == 1439)
+        #expect(many == many.sorted() && Set(many).count == many.count)
+        #expect(ChartAxis.labelIndices(count: 10, width: 20, minimumLabelWidth: 48) == [0])
+        // ちょうど収まる件数は間引かない。
+        #expect(ChartAxis.labelIndices(count: 6, width: 320, minimumLabelWidth: 48).count == 6)
+        #expect(ChartAxis.labelIndices(count: 7, width: 320, minimumLabelWidth: 48).count == 6)
+    }
+
     @Test("Plan・TaskCard の sources は件数を切り詰めない")
     func taskSourcesAreNotTruncated() throws {
         let sources: [JSONValue] = (0..<30).map { .object(["url": .string("https://example.test/\($0)"), "text": .string("s\($0)")]) }

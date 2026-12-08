@@ -308,3 +308,16 @@ extension TableCell {
 extension GridCell {
     init(component: Component) { self.init(width: nil, align: nil, component: component) }
 }
+
+/// グラフの横軸ラベルの間引き。データ点には全カテゴリを使い、ラベルだけを表示幅に収まる数にする。
+enum ChartAxis {
+    /// 表示するラベルの添字（昇順）。幅に収まるなら全て。収まらないときは、先頭と末尾を含めて等間隔に選ぶ。
+    static func labelIndices(count: Int, width: Double, minimumLabelWidth: Double) -> [Int] {
+        guard count > 0 else { return [] }
+        let slots = max(1, Int((width / max(1, minimumLabelWidth)).rounded(.down)))
+        if count <= slots { return Array(0..<count) }
+        if slots == 1 { return [0] }
+        var seen = Set<Int>()
+        return (0..<slots).map { Int((Double($0) * Double(count - 1) / Double(slots - 1)).rounded()) }.filter { seen.insert($0).inserted }
+    }
+}

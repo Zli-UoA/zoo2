@@ -105,16 +105,41 @@ struct ComponentChartView: View {
                 }
             }
             .aspectRatio(320.0 / 140.0, contentMode: .fit)
-            HStack(spacing: 4) {
-                ForEach(Array(categories.enumerated()), id: \.offset) { index, category in
-                    Text(category).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    if index < categories.count - 1 { Spacer(minLength: 2) }
-                }
-            }
+            axisLabels(categories)
             legend(series.enumerated().map { ($0.offset, $0.element.name) })
             let axes = [c.string("y_label"), c.string("x_label")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " / ")
             if !axes.isEmpty { Text(axes).font(.caption).foregroundStyle(.secondary) }
         }
+    }
+
+    private static let minimumLabelWidth: Double = 48
+
+    /// 横軸のラベル。幅に収まるときは従来どおり左右に並べ、収まらないときは間引いて、対応するデータ点と同じ x 位置に置く。
+    private func axisLabels(_ categories: [String]) -> some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let indices = ChartAxis.labelIndices(count: categories.count, width: width, minimumLabelWidth: Self.minimumLabelWidth)
+            if indices.count == categories.count {
+                HStack(spacing: 4) {
+                    ForEach(Array(categories.enumerated()), id: \.offset) { index, category in
+                        Text(category).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        if index < categories.count - 1 { Spacer(minLength: 2) }
+                    }
+                }
+            } else {
+                let pad: CGFloat = 4
+                let slot = width / CGFloat(max(1, indices.count))
+                ZStack(alignment: .topLeading) {
+                    ForEach(indices, id: \.self) { index in
+                        let x = pad + (width - 2 * pad) * (CGFloat(index) + 0.5) / CGFloat(max(1, categories.count))
+                        Text(categories[index]).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            .frame(width: slot)
+                            .position(x: min(max(x, slot / 2), width - slot / 2), y: geometry.size.height / 2)
+                    }
+                }
+            }
+        }
+        .frame(height: 16)
     }
 
     private static func uniqueLabels(_ series: [ChartSeries]) -> [String] {
