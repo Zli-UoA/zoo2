@@ -365,6 +365,9 @@ export const TranslateDraft: Story = {
     await userEvent.click(screen.getByRole("menuitem", { name: "英語" }));
     await waitFor(() => expect(input).toHaveValue("See you at the release meeting."));
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    // ツールバーを閉じて開き直しても、「元に戻す」は残る。
+    await userEvent.click(canvas.getByRole("button", { name: "書式設定を閉じる" }));
+    await userEvent.click(canvas.getByRole("button", { name: "書式設定を表示する" }));
     await userEvent.click(canvas.getByRole("button", { name: "翻訳を元に戻す" }));
     await expect(input).toHaveValue("リリース会議でお会いしましょう。");
   }),

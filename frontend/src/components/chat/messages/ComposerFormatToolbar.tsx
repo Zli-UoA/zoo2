@@ -9,6 +9,7 @@ import {
   StrikethroughIcon,
   type LucideIcon,
 } from "lucide-react";
+import { cn } from "cn";
 import { useTranslation } from "react-i18next";
 import { Button } from "../../ui/button";
 import { applyComposerFormat, type ComposerFormat } from "./composerFormat";
@@ -32,13 +33,14 @@ const ITEMS: readonly { format: ComposerFormat; icon: LucideIcon; label: FormatL
   { format: "codeBlock", icon: SquareCodeIcon, label: "composer.code" },
 ];
 
-/** Slack 風の書式ツールバー。選択範囲に MFM の記法を挿入し、末尾に `children`（下書き翻訳）を置く。 */
+/** Slack 風の書式ツールバー。入力欄と同じ枠の上端に置く帯（`ComposerField` の `header`）。選択範囲に MFM の記法を挿入し、末尾に `children`（下書き翻訳）を置く。 */
 export function ComposerFormatToolbar({
   textareaRef,
   value,
   onChange,
   disabled,
   isComposing,
+  hidden = false,
   children,
 }: {
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -46,6 +48,8 @@ export function ComposerFormatToolbar({
   onChange: (value: string) => void;
   disabled?: boolean;
   isComposing?: () => boolean;
+  /** 閉じていても部品は残す。children（下書き翻訳）が持つ「元に戻す」や進行中の翻訳を、開閉で失わないため。 */
+  hidden?: boolean;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -69,7 +73,11 @@ export function ComposerFormatToolbar({
     <div
       role="toolbar"
       aria-label={t("composer.formatting")}
-      className="mb-1 flex flex-wrap items-center gap-0.5 rounded-lg border bg-muted/40 px-1 py-0.5"
+      hidden={hidden}
+      className={cn(
+        "flex-wrap items-center gap-0.5 rounded-t-xl border-b bg-muted/40 px-1.5 py-1",
+        hidden ? "hidden" : "flex",
+      )}
     >
       {ITEMS.map(({ format, icon: Icon, label }) => (
         <Button

@@ -636,27 +636,30 @@ export function Composer({
           ))}
         </ul>
       ) : null}
-      {showFormatting ? (
-        <ComposerFormatToolbar
-          textareaRef={textareaRef}
-          value={value}
-          disabled={disabled}
-          isComposing={() => composingRef.current}
-          onChange={changeDraft}
-        >
-          {translationChannelId ? (
-            <ComposerTranslateButton
-              className="size-7! md:size-7!"
-              channelId={translationChannelId}
-              value={value}
-              disabled={disabled}
-              isComposing={() => composingRef.current}
-              onChange={changeDraft}
-            />
-          ) : null}
-        </ComposerFormatToolbar>
-      ) : null}
-      <ComposerField>
+      {/* 閉じても外さない。翻訳ボタンの状態（元に戻す・進行中の翻訳）を開閉で失わないため。 */}
+      <ComposerField
+        header={
+          <ComposerFormatToolbar
+            hidden={!showFormatting}
+            textareaRef={textareaRef}
+            value={value}
+            disabled={disabled}
+            isComposing={() => composingRef.current}
+            onChange={changeDraft}
+          >
+            {translationChannelId ? (
+              <ComposerTranslateButton
+                className="size-7! md:size-7!"
+                channelId={translationChannelId}
+                value={value}
+                disabled={disabled}
+                isComposing={() => composingRef.current}
+                onChange={changeDraft}
+              />
+            ) : null}
+          </ComposerFormatToolbar>
+        }
+      >
         <Button
           type="button"
           variant="ghost"

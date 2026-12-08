@@ -3,6 +3,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { applyComposerFormat, type ComposerFormat } from "./composerFormat";
 
+function run(value: string, start: number, end: number, format: ComposerFormat) {
+  const r = applyComposerFormat(value, start, end, format);
+  return { ...r, selected: r.value.slice(r.selectionStart, r.selectionEnd) };
+}
+
 describe("applyComposerFormat", () => {
   it("wraps the selection", () => {
     expect(applyComposerFormat("hello world", 6, 11, "bold")).toEqual({
@@ -20,37 +25,102 @@ describe("applyComposerFormat", () => {
   });
 
   it("toggles off when the selection includes the markers", () => {
-    const r = applyComposerFormat("**x**", 0, 5, "bold");
-    expect(r).toEqual({ value: "x", selectionStart: 0, selectionEnd: 1 });
+    expect(applyComposerFormat("**x**", 0, 5, "bold")).toEqual({
+      value: "x",
+      selectionStart: 0,
+      selectionEnd: 1,
+    });
   });
 
   it("toggles off when the markers surround the selection", () => {
-    const r = applyComposerFormat("a *b* c", 3, 4, "italic");
-    expect(r).toEqual({ value: "a b c", selectionStart: 2, selectionEnd: 3 });
+    expect(applyComposerFormat("a <i>b</i> c", 5, 6, "italic")).toEqual({
+      value: "a b c",
+      selectionStart: 2,
+      selectionEnd: 3,
+    });
   });
 
-  it("quotes every selected line and toggles back", () => {
-    const quoted = applyComposerFormat("a\nb\nc", 0, 3, "quote");
-    expect(quoted.value).toBe("> a\n> b\nc");
-    const back = applyComposerFormat(
-      quoted.value,
-      quoted.selectionStart,
-      quoted.selectionEnd,
-      "quote",
-    );
-    expect(back.value).toBe("a\nb\nc");
+  describe("italic", () => {
+    it("uses the tag form, which also works around Japanese text", () => {
+      expect(run("重要", 0, 2, "italic").value).toBe("<i>重要</i>");
+    });
+
+    it("keeps bold markers apart from the italic ones", () => {
+      const r = run("**text**", 2, 6, "italic");
+      expect(r.value).toBe("**<i>text</i>**");
+      expect(r.selected).toBe("text");
+      expect(run(r.value, r.selectionStart, r.selectionEnd, "italic").value).toBe("**text**");
+    });
   });
 
-  it("starts a code block on its own lines", () => {
-    const r = applyComposerFormat("x y z", 2, 3, "codeBlock");
-    expect(r.value).toBe("x \n```\ny\n```\n z");
-    expect(r.value.slice(r.selectionStart, r.selectionEnd)).toBe("y");
+  describe("strike", () => {
+    it("uses ~~ for one line and <s> across lines", () => {
+      expect(run("a", 0, 1, "strike").value).toBe("~~a~~");
+      expect(run("A\nB", 0, 3, "strike").value).toBe("<s>A\nB</s>");
+    });
+
+    it("toggles either form off", () => {
+      expect(run("<s>A\nB</s>", 3, 6, "strike").value).toBe("A\nB");
+      expect(run("~~a~~", 0, 5, "strike").value).toBe("a");
+    });
   });
 
-  it("selects the url placeholder of a link", () => {
-    const r = applyComposerFormat("see docs", 4, 8, "link");
-    expect(r.value).toBe("see [docs](https://)");
-    expect(r.value.slice(r.selectionStart, r.selectionEnd)).toBe("https://");
+  describe("inlineCode", () => {
+    it("wraps each non-empty line, because inline code cannot cross a line break", () => {
+      expect(run("A\n\nB", 0, 4, "inlineCode").value).toBe("`A`\n\n`B`");
+    });
+
+    it("toggles every wrapped line off", () => {
+      expect(run("`A`\n`B`", 0, 7, "inlineCode").value).toBe("A\nB");
+      expect(run("x `y` z", 3, 4, "inlineCode").value).toBe("x y z");
+    });
+  });
+
+  describe("quote", () => {
+    it("quotes every selected line and toggles back", () => {
+      const quoted = applyComposerFormat("a\nb\nc", 0, 3, "quote");
+      expect(quoted.value).toBe("> a\n> b\nc");
+      expect(
+        applyComposerFormat(quoted.value, quoted.selectionStart, quoted.selectionEnd, "quote")
+          .value,
+      ).toBe("a\nb\nc");
+    });
+
+    it("does not touch the line before a caret at the start", () => {
+      expect(run("\na", 0, 0, "quote").value).toBe("> \na");
+    });
+
+    it("leaves out the next line when the selection ends right after a line break", () => {
+      expect(run("a\nb", 0, 2, "quote").value).toBe("> a\nb");
+    });
+  });
+
+  describe("codeBlock", () => {
+    it("starts a code block on its own lines", () => {
+      const r = run("x y z", 2, 3, "codeBlock");
+      expect(r.value).toBe("x \n```\ny\n```\n z");
+      expect(r.selected).toBe("y");
+    });
+
+    it("toggles off whether the selection includes the fences or not", () => {
+      const made = run("a", 0, 1, "codeBlock");
+      expect(made.value).toBe("```\na\n```");
+      expect(run(made.value, made.selectionStart, made.selectionEnd, "codeBlock").value).toBe("a");
+      expect(run(made.value, 0, made.value.length, "codeBlock").value).toBe("a");
+    });
+  });
+
+  describe("link", () => {
+    it("selects the url placeholder", () => {
+      const r = run("see docs", 4, 8, "link");
+      expect(r.value).toBe("see [docs](https://)");
+      expect(r.selected).toBe("https://");
+    });
+
+    it("removes the link around a selected label or the whole link", () => {
+      expect(run("[docs](https://a.b)", 1, 5, "link").value).toBe("docs");
+      expect(run("[docs](https://a.b)", 0, 19, "link").value).toBe("docs");
+    });
   });
 
   it.each<[ComposerFormat, string]>([
@@ -62,8 +132,18 @@ describe("applyComposerFormat", () => {
     ["codeBlock", "blockCode"],
     ["link", "link"],
   ])("%s produces MFM that parses as %s", (format, type) => {
-    const { value } = applyComposerFormat("text", 0, 4, format);
+    const { value } = applyComposerFormat("重要", 0, 2, format);
     const withUrl = format === "link" ? value.replace("https://)", "https://a.b)") : value;
     expect(parse(withUrl).map((n) => n.type)).toContain(type);
   });
+
+  it.each<ComposerFormat>(["bold", "italic", "strike", "inlineCode", "quote"])(
+    "%s over two lines still parses as the format",
+    (format) => {
+      const { value } = applyComposerFormat("A\nB", 0, 3, format);
+      const types = parse(value).map((n) => n.type);
+      expect(types).toContain(format);
+      expect(types).not.toEqual(["text"]);
+    },
+  );
 });
