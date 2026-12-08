@@ -120,8 +120,21 @@ class DeepFilterDownloadTest {
     @Test fun oversizedManifestFailsWithoutInstalling() = runTest {
         val dir = createTempDirectory().toFile()
         try {
-            val huge = " ".repeat(MAX_MANIFEST_BYTES + 1)
-            val download = DeepFilterDownload(dir, "https://zoo.example", HttpClient(MockEngine { respond(huge) }), this)
+            // 有効な manifest の末尾に空白を足して、上限を 1 バイト超える（配信物は正しいものを返す）。
+            // 上限がなければ取得できてしまうので、上限を外す回帰を検出できる
+            val text = manifest().toString()
+            val padded = text + " ".repeat(MAX_MANIFEST_BYTES + 1 - text.toByteArray().size)
+            assertEquals(MAX_MANIFEST_BYTES + 1, padded.toByteArray().size)
+            val engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path == "/denoise/dfn/manifest.json" -> respond(padded)
+                    path.startsWith("/denoise/dfn/$version/") -> files[path.substringAfterLast('/')]?.let { respond(it) }
+                        ?: respond("", HttpStatusCode.NotFound)
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+            val download = DeepFilterDownload(dir, "https://zoo.example", HttpClient(engine), this)
             download.ensure()
             download.join()
             assertEquals(DeepFilterStatus.Failed, download.state.status)
