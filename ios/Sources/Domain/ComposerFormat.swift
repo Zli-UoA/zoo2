@@ -118,6 +118,11 @@ enum ComposerFormat: CaseIterable, Sendable {
         let lines = text.slice(lineStart, lineEnd).components(separatedBy: "\n")
         let allQuoted = lines.allSatisfy { $0.hasPrefix("> ") }
         let next = lines.map { allQuoted ? String($0.dropFirst(2)) : "> \($0)" }.joined(separator: "\n")
+        // キャレットだけのときは範囲を選ばず、記号の直後に置く（最初の入力で記号が置き換わらないように）。
+        if start == end, lines.count == 1 {
+            let caret = max(lineStart, start + count(next) - count(lines[0]))
+            return Result(value: text.replacing(lineStart, lineEnd, with: next), selectionStart: caret, selectionEnd: caret)
+        }
         return Result(value: text.replacing(lineStart, lineEnd, with: next), selectionStart: lineStart, selectionEnd: lineStart + count(next))
     }
 

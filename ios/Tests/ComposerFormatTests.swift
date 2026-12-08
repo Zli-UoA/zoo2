@@ -94,6 +94,17 @@ struct ComposerFormatTests {
         #expect(run("\na", 0, 0, .quote).value == "> \na")
     }
 
+    @Test("キャレットだけで引用すると記号の直後にキャレットを置く")
+    func quoteCaretAfterMarker() {
+        let empty = run("", 0, 0, .quote)
+        #expect(empty.value == "> ")
+        #expect(empty.start == 2)
+        #expect(empty.end == 2)
+        let mid = run("abc", 1, 1, .quote)
+        #expect(mid.value == "> abc")
+        #expect(mid.start == 3)
+    }
+
     @Test("改行の直後で終わる選択は次の行を含めない")
     func quoteExcludesNextLine() {
         #expect(run("a\nb", 0, 2, .quote).value == "> a\nb")
