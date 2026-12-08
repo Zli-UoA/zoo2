@@ -321,6 +321,7 @@
     {
       "file": "src/components/chat/messages/Composer.stories.tsx",
       "states": [
+        "LiveFormatting",
         "FormattingToolbar",
         "Default",
         "SingleLineActionsAlignWithText",
@@ -1375,6 +1376,11 @@
     {
       "file": "src/components/chat/WelcomePanel.tsx",
       "story": "src/components/chat/WelcomePanel.stories.tsx"
+    },
+    {
+      "file": "src/components/chat/messages/ComposerHighlightMirror.tsx",
+      "story": "src/components/chat/messages/Composer.stories.tsx",
+      "reason": "LiveFormatting が、記号を打つと装飾されることと、文字列が変わらないことを検証する"
     },
     {
       "file": "src/components/chat/messages/ComposerFormatToolbar.tsx",

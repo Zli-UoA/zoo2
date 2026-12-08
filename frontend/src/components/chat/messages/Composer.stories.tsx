@@ -313,6 +313,25 @@ export const KitchenBody: Story = {
   },
 };
 
+/** 記号を打つと、その場で装飾される（基本の書式だけ。記号は薄く残る）。送る文字列は変わらない。 */
+export const LiveFormatting: Story = {
+  parameters: { a11y: { test: "error" } },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const input = canvas.getByRole("textbox", { name: "メッセージを送信" });
+    await userEvent.type(input, "**太字**と<i>斜体</i>と~~消す~~と`code`");
+    const mirror = canvasElement.querySelector(".composer-hl-mirror");
+    await expect(mirror).toHaveAttribute("aria-hidden", "true");
+    await expect(mirror?.textContent).toBe("**太字**と<i>斜体</i>と~~消す~~と`code`");
+    await expect(mirror?.querySelectorAll(".composer-hl-bold").length).toBeGreaterThan(0);
+    await expect(mirror?.querySelectorAll(".composer-hl-italic").length).toBeGreaterThan(0);
+    await expect(mirror?.querySelectorAll(".composer-hl-strike").length).toBeGreaterThan(0);
+    await expect(mirror?.querySelectorAll(".composer-hl-code").length).toBeGreaterThan(0);
+    // 入力した文字列そのものは変わらない。
+    await expect(input).toHaveValue("**太字**と<i>斜体</i>と~~消す~~と`code`");
+  }),
+};
+
 /** 「書式設定を表示する」でツールバーを開き、選択範囲に MFM の記法を入れる。翻訳はツールバーの末尾。 */
 export const FormattingToolbar: Story = {
   parameters: { a11y: { test: "error" } },
