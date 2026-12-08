@@ -1,0 +1,105 @@
+package zoo.android.ui
+
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextRange
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "ja-rJP-w320dp-h640dp-xhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ComposerFormatToolbarTest {
+    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+
+    private var text by mutableStateOf("hello world")
+    private var selection by mutableStateOf<TextRange?>(TextRange(6, 11))
+    private var open by mutableStateOf(false)
+
+    private fun show() = ui.setContent {
+        CompositionLocalProvider(LocalComposerFormatToolbar provides ComposerFormatToolbarState(open) { open = it }) {
+            ConversationInput(InputState(text, selection = selection), AndroidColors(false),
+                textChanged = { text = it }, onTool = {}, onSelection = { selection = it })
+        }
+    }
+
+    @Test fun theToolbarStartsClosedAndTheToggleOpensAndClosesIt() {
+        show()
+        ui.onNodeWithTag("format-toolbar").assertDoesNotExist()
+        ui.onNodeWithContentDescription("書式設定を表示する").performClick()
+        ui.onNodeWithTag("format-toolbar").assertIsDisplayed()
+        ui.onNodeWithContentDescription("書式設定を閉じる").performClick()
+        ui.onNodeWithTag("format-toolbar").assertDoesNotExist()
+    }
+
+    @Test fun theToolbarOffersTheSevenFormatsInOrder() {
+        open = true
+        show()
+        listOf("太字", "斜体", "取り消し線", "リンク", "引用", "コード", "コードブロック").forEach {
+            ui.onNodeWithContentDescription(it).assertIsDisplayed().assertHasClickAction()
+        }
+    }
+
+    @Test fun boldWrapsTheSelectionAndKeepsItSelected() {
+        open = true
+        show()
+        ui.onNodeWithTag("format-Bold").performClick()
+        ui.waitForIdle()
+        assertEquals("hello **world**", text)
+        assertEquals(TextRange(8, 13), selection)
+    }
+
+    @Test fun linkSelectsTheUrlPlaceholder() {
+        open = true
+        show()
+        ui.onNodeWithTag("format-Link").performClick()
+        ui.waitForIdle()
+        assertEquals("hello [world](https://)", text)
+        assertEquals("https://", text.substring(selection!!.min, selection!!.max))
+    }
+
+    @Test fun capturesTheOpenToolbarInLightAndDark() {
+        open = true
+        text = "週末に<i>書式</i>を試す"
+        selection = TextRange(3, 7)
+        var dark by mutableStateOf(false)
+        ui.setContent {
+            CompositionLocalProvider(LocalComposerFormatToolbar provides ComposerFormatToolbarState(open) { open = it }) {
+                androidx.compose.foundation.layout.Box(
+                    androidx.compose.ui.Modifier.fillMaxSize().background(if (dark) Color(0xff0b0b0b) else Color.White),
+                    contentAlignment = androidx.compose.ui.Alignment.BottomCenter,
+                ) {
+                    ConversationInput(InputState(text, selection = selection), AndroidColors(dark),
+                        textChanged = { text = it }, onTool = {}, onSelection = { selection = it })
+                }
+            }
+        }
+        listOf(false, true).forEach { isDark ->
+            dark = isDark
+            ui.waitForIdle()
+            ui.runOnIdle {
+                val view = ui.activity.findViewById<android.view.View>(android.R.id.content)
+                val bitmap = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+                try {
+                    view.draw(android.graphics.Canvas(bitmap))
+                    val out = java.io.File("build/reports/android-ui").apply { mkdirs() }
+                    out.resolve("composer-format-toolbar-${if (isDark) "dark" else "light"}.png").outputStream()
+                        .use { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }
+                } finally { bitmap.recycle() }
+            }
+        }
+    }
+}

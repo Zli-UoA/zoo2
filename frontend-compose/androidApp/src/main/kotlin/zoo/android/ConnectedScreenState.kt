@@ -2644,7 +2644,7 @@ internal class ConnectedScreenState(
                     }
                 } finally { saving = false }
             }
-            InputTool.Format, InputTool.Emoji -> inputMenu = tool
+            InputTool.Emoji -> inputMenu = tool
         }
     }
 

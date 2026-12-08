@@ -195,7 +195,8 @@ Android専用の変更で共有APIの契約が変わらない場合、React・TU
 
 [Androidの手順](android.md#ビルド)でビルド・単体テスト・lintを実行する。
 現行のCompose画面は `ui-preview` の `AndroidSamplesTest` で検証する。画面遷移、通知の自動既読、投稿と絵文字ピッカー、タップ領域を確認し、ライト・ダークのキャプチャを生成する。
-`ComposerFormattingTest` は日本語・逆向き選択・入れ子・コードブロック・絵文字の挿入を検査する。
+会話入力の「Aa」トグルは入力欄の上に書式ツールバーを開閉し、開閉は端末に保存する（既定は閉）。ツールバーは太字・斜体・取り消し線・リンク・引用・コード・コードブロックの順に並べ、Web の `composerFormat.ts` と同じ MFM 記法を選択範囲へ入れる。囲み系は付いていれば外し、リンクは `https://` を選択状態にする。IME 変換中は書式ボタンを無効にする。下線・箇条書き・番号リストは MFM に記法がないため置かない（Zli-UoA/zoo2#902）。
+`ComposerFormattingTest` は Web の `composerFormat.test.ts` と同じ変換ケースと、日本語・逆向き選択・絵文字の挿入を検査する。`ComposerFormatToolbarTest` は開閉と各ボタンの操作を検査する。
 実機のIME・TalkBack・配布前の画面確認は別途行う。テスト追加だけを検証済みとは扱わない。
 
 ## 表示確認用キャプチャ

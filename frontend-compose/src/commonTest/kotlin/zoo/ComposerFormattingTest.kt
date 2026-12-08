@@ -4,30 +4,124 @@ import androidx.compose.ui.text.TextRange
 import kotlin.test.*
 
 class ComposerFormattingTest {
+    private fun run(text: String, start: Int, end: Int, format: ComposerFormat) =
+        applyComposerFormat(text, TextRange(start, end), format)
+    private fun ComposerEdit.selected() = text.substring(selection.min, selection.max)
+
+    @Test fun wrapsTheSelection() {
+        assertEquals(ComposerEdit("hello **world**", TextRange(8, 13)), run("hello world", 6, 11, ComposerFormat.Bold))
+    }
     @Test fun reversedJapaneseSelectionKeepsTheSelectedTextAndSurroundingDraft() {
-        val edit = formatComposerText("前日本語後", TextRange(4, 1), ComposerFormat.Bold)
-        assertEquals("前<b>日本語</b>後", edit.text)
-        assertEquals(TextRange(4, 7), edit.selection)
-        assertEquals("bold", parseInline(edit.text).first { it.kind == "bold" }.kind)
+        val edit = applyComposerFormat("前日本語後", TextRange(4, 1), ComposerFormat.Bold)
+        assertEquals("前**日本語**後", edit.text)
+        assertEquals("日本語", edit.selected())
     }
-    @Test fun emptySelectionPlacesCaretBetweenMarkers() {
-        val edit = formatComposerText("前後", TextRange(1), ComposerFormat.Italic)
-        assertEquals("前<i></i>後", edit.text)
-        assertEquals(TextRange(4), edit.selection)
+    @Test fun putsTheCaretBetweenMarkersWhenNothingIsSelected() {
+        val edit = run("ab", 1, 1, ComposerFormat.Strike)
+        assertEquals("a~~~~b", edit.text)
+        assertEquals(TextRange(3), edit.selection)
     }
-    @Test fun nestedFormattingDoesNotProduceTheMfmTripleAsteriskEffect() {
-        val bold = formatComposerText("文字", TextRange(0, 2), ComposerFormat.Bold)
-        val italic = formatComposerText(bold.text, bold.selection, ComposerFormat.Italic)
-        assertEquals("<b><i>文字</i></b>", italic.text)
-        assertEquals("bold", parseInline(italic.text).single().kind)
-        assertEquals("italic", parseInline(parseInline(italic.text).single().value).single().kind)
+    @Test fun togglesOffWhenTheSelectionIncludesTheMarkers() {
+        assertEquals(ComposerEdit("x", TextRange(0, 1)), run("**x**", 0, 5, ComposerFormat.Bold))
     }
-    @Test fun codeBlockGetsLineBoundariesWithoutRemovingBackticksOrJapanese() {
-        val edit = formatComposerText("前a`b\n日本語後", TextRange(1, 8), ComposerFormat.Code)
-        assertEquals("前\n```\na`b\n日本語\n```\n後", edit.text)
-        assertEquals("a`b\n日本語", edit.text.substring(edit.selection.min, edit.selection.max))
-        val fenced = "```\n既存のコード\n```"
-        assertEquals(fenced, formatComposerText(fenced, TextRange(0, fenced.length), ComposerFormat.Code).text)
+    @Test fun togglesOffWhenTheMarkersSurroundTheSelection() {
+        assertEquals(ComposerEdit("a b c", TextRange(2, 3)), run("a <i>b</i> c", 5, 6, ComposerFormat.Italic))
+    }
+
+    @Test fun italicUsesTheTagFormWhichAlsoWorksAroundJapanese() {
+        assertEquals("<i>重要</i>", run("重要", 0, 2, ComposerFormat.Italic).text)
+    }
+    @Test fun italicKeepsBoldMarkersApart() {
+        val edit = run("**text**", 2, 6, ComposerFormat.Italic)
+        assertEquals("**<i>text</i>**", edit.text)
+        assertEquals("text", edit.selected())
+        assertEquals("**text**", run(edit.text, edit.selection.min, edit.selection.max, ComposerFormat.Italic).text)
+    }
+
+    @Test fun strikeUsesTildesForOneLineAndTagsAcrossLines() {
+        assertEquals("~~a~~", run("a", 0, 1, ComposerFormat.Strike).text)
+        assertEquals("<s>A\nB</s>", run("A\nB", 0, 3, ComposerFormat.Strike).text)
+    }
+    @Test fun strikeTogglesEitherFormOff() {
+        assertEquals("A\nB", run("<s>A\nB</s>", 3, 6, ComposerFormat.Strike).text)
+        assertEquals("a", run("~~a~~", 0, 5, ComposerFormat.Strike).text)
+    }
+
+    @Test fun inlineCodeWrapsEachNonEmptyLine() {
+        assertEquals("`A`\n\n`B`", run("A\n\nB", 0, 4, ComposerFormat.InlineCode).text)
+    }
+    @Test fun inlineCodeTogglesEveryWrappedLineOff() {
+        assertEquals("A\nB", run("`A`\n`B`", 0, 7, ComposerFormat.InlineCode).text)
+        assertEquals("x y z", run("x `y` z", 3, 4, ComposerFormat.InlineCode).text)
+    }
+    @Test fun inlineCodeWrapsASingleSelection() {
+        val edit = run("abc", 1, 2, ComposerFormat.InlineCode)
+        assertEquals("a`b`c", edit.text)
+        assertEquals("b", edit.selected())
+    }
+
+    @Test fun quotesEverySelectedLineAndTogglesBack() {
+        val quoted = run("a\nb\nc", 0, 3, ComposerFormat.Quote)
+        assertEquals("> a\n> b\nc", quoted.text)
+        assertEquals("a\nb\nc", applyComposerFormat(quoted.text, quoted.selection, ComposerFormat.Quote).text)
+    }
+    @Test fun quoteDoesNotTouchTheLineBeforeACaretAtTheStart() {
+        assertEquals("> \na", run("\na", 0, 0, ComposerFormat.Quote).text)
+    }
+    @Test fun quoteLeavesOutTheNextLineWhenTheSelectionEndsRightAfterALineBreak() {
+        assertEquals("> a\nb", run("a\nb", 0, 2, ComposerFormat.Quote).text)
+    }
+
+    @Test fun codeBlockWrapsTheWholeLineSoNoLineBreakOfItsOwnIsAdded() {
+        val edit = run("a b c", 2, 3, ComposerFormat.CodeBlock)
+        assertEquals("```\na b c\n```", edit.text)
+        assertEquals("a b c", edit.selected())
+    }
+    @Test fun codeBlockMadeInTheMiddleOfALineComesOffWithoutLeftoverLineBreaks() {
+        val made = run("abc", 1, 2, ComposerFormat.CodeBlock)
+        assertEquals("abc", run(made.text, made.selection.min, made.selection.max, ComposerFormat.CodeBlock).text)
+        val inText = run("x\nabc\ny", 3, 4, ComposerFormat.CodeBlock)
+        assertEquals("x\n```\nabc\n```\ny", inText.text)
+        assertEquals("x\nabc\ny", run(inText.text, inText.selection.min, inText.selection.max, ComposerFormat.CodeBlock).text)
+    }
+    @Test fun codeBlockTogglesOffWhetherTheSelectionIncludesTheFencesOrNot() {
+        val made = run("a", 0, 1, ComposerFormat.CodeBlock)
+        assertEquals("```\na\n```", made.text)
+        assertEquals("a", run(made.text, made.selection.min, made.selection.max, ComposerFormat.CodeBlock).text)
+        assertEquals("a", run(made.text, 0, made.text.length, ComposerFormat.CodeBlock).text)
+    }
+    @Test fun inlineCodeWithNothingSelectedInsertsAnEmptyPairAndPlacesTheCaretBetween() {
+        val edit = run("ab", 1, 1, ComposerFormat.InlineCode)
+        assertEquals("a``b", edit.text)
+        assertEquals(TextRange(2), edit.selection)
+    }
+    @Test fun linkJustMadeComesOffWithTheSameButton() {
+        val made = run("docs", 0, 4, ComposerFormat.Link)
+        assertEquals("https://", made.selected())
+        val back = run(made.text, made.selection.min, made.selection.max, ComposerFormat.Link)
+        assertEquals("docs", back.text)
+        assertEquals("docs", back.selected())
+    }
+
+    @Test fun selectsTheUrlPlaceholderOfALink() {
+        val edit = run("see docs", 4, 8, ComposerFormat.Link)
+        assertEquals("see [docs](https://)", edit.text)
+        assertEquals("https://", edit.selected())
+    }
+    @Test fun removesTheLinkAroundASelectedLabelOrTheWholeLink() {
+        assertEquals("docs", run("[docs](https://a.b)", 1, 5, ComposerFormat.Link).text)
+        assertEquals("docs", run("[docs](https://a.b)", 0, 19, ComposerFormat.Link).text)
+    }
+
+    @Test fun everyFormatProducesMfmThatParsesAsTheSameKind() {
+        val kinds = mapOf(
+            ComposerFormat.Bold to "bold", ComposerFormat.Italic to "italic", ComposerFormat.Strike to "strike",
+            ComposerFormat.InlineCode to "code", ComposerFormat.Link to "link",
+        )
+        kinds.forEach { (format, kind) ->
+            val text = run("重要", 0, 2, format).text.replace("https://)", "https://a.b)")
+            assertTrue(parseInline(text).any { it.kind == kind }, "$format → $text → ${parseInline(text)}")
+        }
     }
     @Test fun emojiInsertionReplacesSelectionAndKeepsTheUtf16CaretAfterTheEmoji() {
         val edit = insertComposerText("前日本語後", TextRange(1, 4), "😀")
