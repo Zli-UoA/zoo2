@@ -3,6 +3,7 @@ package zoo.android
 import android.app.Activity
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.MockEngineConfig
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -10,6 +11,14 @@ import io.ktor.http.encodedPath
 import io.ktor.http.headersOf
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -23,16 +32,30 @@ import zoo.android.ui.ThemeTopic
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
+@OptIn(ExperimentalCoroutinesApi::class)
 class ThemeTopicRegistryTest {
-    @Test fun connectedRegistryKeepsLastSuccessfulResponseAfterFailure() = runTest {
+    @Test fun connectedRegistryRefreshesOnReconnectAndKeepsLastSuccessfulResponseAfterFailure() = runTest {
         var requests = 0
-        val http = HttpClient(MockEngine { request ->
-            assertEquals("/api/workspace/theme-topics", request.url.encodedPath)
-            requests++
-            if (requests == 1) respond("""{"topics":[{"prefix":"dev","name":"開発部"}]}""",
-                headers = headersOf(HttpHeaders.ContentType, "application/json"))
-            else respond("", HttpStatusCode.ServiceUnavailable)
-        })
+        var cancelled = false
+        val http = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                if (request.url.encodedPath != "/api/workspace/theme-topics") {
+                    return@addHandler respond("", HttpStatusCode.NotFound)
+                }
+                val json = headersOf(HttpHeaders.ContentType, "application/json")
+                when (++requests) {
+                    1 -> respond("""{"topics":[{"prefix":"dev","name":"開発部"}]}""", headers = json)
+                    2 -> try {
+                        awaitCancellation()
+                    } finally {
+                        cancelled = true
+                    }
+                    3 -> respond("""{"topics":[{"prefix":"dev","name":"技術部"}]}""", headers = json)
+                    else -> respond("", HttpStatusCode.ServiceUnavailable)
+                }
+            }
+        }))
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val config = zoo.Config("https://zoo.test", "/api/shapes", "me", false)
         val platform = AndroidPlatform(activity, http, DeviceAuth(http), config.apiBaseUrl, "me",
@@ -43,14 +66,27 @@ class ThemeTopicRegistryTest {
         val session = Session(Repository(config, transport, http, backgroundScope, synchronize = false), backgroundScope, platform.env)
         val phone = AndroidPhoneHost(activity, session, http) {}
         val state = ConnectedScreenState(session, platform, phone.controller)
+        val reconnects = MutableStateFlow(0L)
+        val refresh = backgroundScope.launch { state.observeThemeTopics(reconnects) }
         try {
             assertEquals(emptyList(), state.themeTopics)
-            state.refreshThemeTopics()
+            runCurrent()
             assertEquals(listOf(ThemeTopic("dev", "開発部")), state.themeTopics)
-            state.refreshThemeTopics()
-            assertEquals(listOf(ThemeTopic("dev", "開発部")), state.themeTopics)
+            assertEquals(1, requests)
+            reconnects.value++
+            runCurrent()
             assertEquals(2, requests)
+            reconnects.value++
+            runCurrent()
+            assertTrue(cancelled)
+            assertEquals(3, requests)
+            assertEquals(listOf(ThemeTopic("dev", "技術部")), state.themeTopics)
+            reconnects.value++
+            runCurrent()
+            assertEquals(4, requests)
+            assertEquals(listOf(ThemeTopic("dev", "技術部")), state.themeTopics)
         } finally {
+            refresh.cancelAndJoin()
             state.close()
             http.close()
         }

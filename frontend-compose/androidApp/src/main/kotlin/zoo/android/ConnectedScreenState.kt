@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -1282,7 +1283,11 @@ internal class ConnectedScreenState(
     var themeTopics by mutableStateOf(emptyList<ThemeTopic>())
         private set
 
-    suspend fun refreshThemeTopics() {
+    suspend fun observeThemeTopics(reconnects: StateFlow<Long>) {
+        reconnects.collectLatest { refreshThemeTopics() }
+    }
+
+    private suspend fun refreshThemeTopics() {
         try {
             themeTopics = app.api.request("/api/workspace/theme-topics").jsonObject.array("topics").rows().mapNotNull { row ->
                 val prefix = row.text("prefix")

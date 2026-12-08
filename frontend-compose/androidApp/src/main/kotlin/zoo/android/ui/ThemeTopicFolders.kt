@@ -30,7 +30,7 @@ internal fun themeTopicFolders(channels: List<ChannelItem>, topics: List<ThemeTo
         for (channel in channels) {
             // Search from the right so the longest registered prefix wins.
             val name = channel.title
-            var boundary = name.lastIndexOf('-', name.length - 2)
+            var boundary = name.lastIndexOf('-')
             var topic: ThemeTopic? = null
             while (boundary > 0) {
                 topic = topicsByPrefix[name.substring(0, boundary)]

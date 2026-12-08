@@ -27,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -49,6 +50,7 @@ internal fun ConnectedScreens(
     session: Session,
     platform: AndroidPlatform,
     phone: PhoneController,
+    reconnects: StateFlow<Long>,
     enableNotifications: () -> Unit,
     background: () -> Unit,
     settingsVersion: Int = 0,
@@ -109,8 +111,8 @@ internal fun ConnectedScreens(
     val openChannelLink = remember(state) { { target: ChannelLinkTarget, parent: String? -> state.openChannelLink(target, parent) } }
     val channelLinks = rememberChannelLinks(session, platform, state::workspaceEmojiIndex, state::setLinkEmojiDemand, openChannelLink)
     val env = platform.env
-    LaunchedEffect(state, env.online, env.visible) {
-        if (env.online && env.visible) state.refreshThemeTopics()
+    LaunchedEffect(state, reconnects, env.online, env.visible) {
+        if (env.online && env.visible) state.observeThemeTopics(reconnects)
     }
     val forwardedMessage = rememberForwardedMessages(session, state.forwardedMessages, env.visible && env.online, openChannelLink)
     val channels by session.repo.channels.rows.collectAsState()

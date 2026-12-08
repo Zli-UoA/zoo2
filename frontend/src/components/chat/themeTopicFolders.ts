@@ -10,7 +10,7 @@ export function themeTopicFolders(channels: ChannelRow[], topics: readonly Theme
     let topic: ThemeTopic | undefined;
     // Search from the right so the longest registered prefix wins.
     for (
-      let boundary = name.lastIndexOf("-", name.length - 2);
+      let boundary = name.lastIndexOf("-");
       boundary > 0;
       boundary = name.lastIndexOf("-", boundary - 1)
     ) {

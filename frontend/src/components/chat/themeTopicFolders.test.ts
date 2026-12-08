@@ -12,6 +12,7 @@ it("groups existing channels by the longest case-sensitive registered prefix bef
     "開発-web",
     "Design-system",
     "unused-a",
+    "開発-api-",
   ];
   const channels = names.map((channel_name) => ({
     ...storyChannels[0],
@@ -23,10 +24,10 @@ it("groups existing channels by the longest case-sensitive registered prefix bef
   expect(
     themeTopicFolders(channels, [development, api, { prefix: "design", name: "Design" }]),
   ).toEqual([
-    { topic: development, channels: [channels[0], channels[5]] },
+    { topic: development, channels: [channels[0], channels[3], channels[5]] },
     { channel: channels[1] },
-    { topic: api, channels: [channels[2]] },
-    ...[3, 4, 6, 7].map((index) => ({ channel: channels[index] })),
+    { topic: api, channels: [channels[2], channels[8]] },
+    ...[4, 6, 7].map((index) => ({ channel: channels[index] })),
   ]);
   expect(themeTopicFolders(channels, [])).toEqual(channels.map((channel) => ({ channel })));
 });
