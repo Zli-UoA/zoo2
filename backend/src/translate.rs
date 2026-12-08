@@ -46,6 +46,9 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
 
 /// 目印。`protect` は本文にもとからある `[[n]]` も目印にするので、戻すときに取り違えない。
 static MARKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[(\d+)\]\]").expect("marker"));
+/// ラベルの `]` と目印の間に入った空白（改行は除く）。
+static LINK_GAP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\][^\S\n]+\[\[(\d+)\]\]").expect("link gap"));
 /// 本文の今の位置から始まる、訳させない部分（URL とメンションは `leading_url`・`mention_len`）。
 static PROTECTED_HEAD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -218,10 +221,26 @@ fn leading_url(text: &str) -> Option<&str> {
 /// `protect` の目印を元に戻す。目印が欠けたり、重なったり、一覧にない番号があったりしたら `None`
 /// （URL やコードが消えたり増えたりした訳を、成功として返さないため）。
 pub fn restore(text: &str, kept: &[String]) -> Option<String> {
+    // ラベル付きリンクの宛先（`protect` が `(url)` を括弧ごと目印にしたもの）は、ラベルの `]` の
+    // 直後に無いとリンクにならない。訳で `] [[n]]` と空白が入ったら詰め、それでも `]` の直後に
+    // 無ければ、リンクが壊れた訳として扱う。
+    let is_destination = |index: usize| kept.get(index).is_some_and(|k| k.starts_with('('));
+    let text = LINK_GAP.replace_all(text, |caps: &regex::Captures<'_>| {
+        let marker = &caps[0][caps[0].rfind("[[").expect("marker")..];
+        if caps[1].parse::<usize>().is_ok_and(is_destination) {
+            format!("]{marker}")
+        } else {
+            caps[0].to_string()
+        }
+    });
     let mut seen = vec![false; kept.len()];
-    for caps in MARKER.captures_iter(text) {
+    for caps in MARKER.captures_iter(&text) {
         let index = caps[1].parse::<usize>().ok().filter(|i| *i < kept.len())?;
         if std::mem::replace(&mut seen[index], true) {
+            return None;
+        }
+        let start = caps.get(0).expect("match").start();
+        if is_destination(index) && !text[..start].ends_with(']') {
             return None;
         }
     }
@@ -230,7 +249,7 @@ pub fn restore(text: &str, kept: &[String]) -> Option<String> {
     }
     Some(
         MARKER
-            .replace_all(text, |caps: &regex::Captures<'_>| {
+            .replace_all(&text, |caps: &regex::Captures<'_>| {
                 kept[caps[1].parse::<usize>().expect("checked marker")].clone()
             })
             .into_owned(),
@@ -437,6 +456,19 @@ mod tests {
         assert_eq!(restore("[[0]]", &kept), None);
         assert_eq!(restore("[[0]] [[0]] [[1]]", &kept), None);
         assert_eq!(restore("[[0]] [[1]] [[2]]", &kept), None);
+    }
+
+    #[test]
+    fn restore_keeps_link_destinations_next_to_their_labels() {
+        let kept = ["(https://x.test/東京)".to_string(), "@bob".to_string()];
+        // 訳でラベルと宛先の間に空白が入っても詰める。目印が宛先でなければ詰めない。
+        assert_eq!(
+            restore("[Tokyo] [[0]] [hi] [[1]]", &kept).as_deref(),
+            Some("[Tokyo](https://x.test/東京) [hi] @bob")
+        );
+        // ラベルから離れた宛先は、リンクが壊れた訳。
+        assert_eq!(restore("[Tokyo] see [[0]] [[1]]", &kept), None);
+        assert_eq!(restore("[[0]] [[1]]", &kept), None);
     }
 
     #[test]
