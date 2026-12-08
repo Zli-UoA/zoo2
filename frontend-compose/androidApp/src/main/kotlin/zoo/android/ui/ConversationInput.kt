@@ -490,7 +490,7 @@ internal class ComposerHighlightTransformation(private val colors: AndroidColors
                     ComposerHighlightKind.Bold -> SpanStyle(fontWeight = FontWeight.Bold)
                     ComposerHighlightKind.Italic -> SpanStyle(fontStyle = FontStyle.Italic)
                     ComposerHighlightKind.Strike -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                    ComposerHighlightKind.Code -> SpanStyle(fontFamily = FontFamily.Monospace, background = colors.inputBoundary.copy(alpha = 0.5f))
+                    ComposerHighlightKind.Code, ComposerHighlightKind.Block -> SpanStyle(background = colors.inputBoundary.copy(alpha = 0.5f))
                     ComposerHighlightKind.Link -> SpanStyle(color = colors.link, textDecoration = TextDecoration.Underline)
                     ComposerHighlightKind.Quote -> SpanStyle(color = colors.secondary)
                 }
