@@ -14,7 +14,7 @@ export function ThemeTopicsSettings() {
   const { t } = useTranslation();
   const registry = useThemeTopics();
   const [draft, setDraft] = useState<Draft[] | null>(null);
-  const [status, setStatus] = useState<"idle" | "saving" | "saved" | "invalid" | "failed">("idle");
+  const [status, setStatus] = useState<"idle" | "saved" | "invalid" | "failed">("idle");
   const nextKey = useRef(0);
   if (!registry) return null;
 
@@ -32,7 +32,7 @@ export function ThemeTopicsSettings() {
           className="space-y-3"
           onSubmit={async (event) => {
             event.preventDefault();
-            if (!draft || status === "saving") return;
+            if (!draft || registry.saving) return;
             const topics = rows.map(({ prefix, name }) => ({
               prefix: prefix.trim(),
               name: name.trim(),
@@ -52,7 +52,7 @@ export function ThemeTopicsSettings() {
               setStatus("invalid");
               return;
             }
-            setStatus("saving");
+            setStatus("idle");
             try {
               await registry.save(topics);
               setDraft(null);
@@ -62,7 +62,7 @@ export function ThemeTopicsSettings() {
             }
           }}
         >
-          <fieldset disabled={status === "saving"} className="space-y-3">
+          <fieldset disabled={registry.saving} className="space-y-3">
             {rows.map((row) => (
               <div key={row.key} className="flex flex-wrap items-end gap-2">
                 <label className="grid min-w-32 flex-1 gap-1 text-sm">
@@ -114,7 +114,7 @@ export function ThemeTopicsSettings() {
                 {t("themeTopics.add")}
               </Button>
               <Button type="submit" disabled={!draft}>
-                {t(status === "saving" ? "notes.saving" : "common.save")}
+                {t(registry.saving ? "notes.saving" : "common.save")}
               </Button>
             </div>
           </fieldset>

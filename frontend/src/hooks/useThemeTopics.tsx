@@ -1,5 +1,6 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
@@ -16,6 +17,7 @@ type Registry = { topics: ThemeTopic[] };
 type ThemeTopicsValue = {
   topics: ThemeTopic[] | null;
   loadFailed: boolean;
+  saving: boolean;
   reload: () => void;
   save: (topics: ThemeTopic[]) => Promise<void>;
 };
@@ -53,14 +55,19 @@ function ThemeTopicsSession({
 }) {
   const [topics, setTopics] = useState<ThemeTopic[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
-  const [revision, setRevision] = useState(0);
+  const [saving, setSaving] = useState(false);
   const reading = useRef<AbortController | null>(null);
   const writing = useRef<AbortController | null>(null);
+  const reloadPending = useRef(false);
 
-  useEffect(() => {
-    if (!enabled) return;
-    const reload = () => {
-      if (document.hidden || !navigator.onLine || reading.current || writing.current) return;
+  const reload = useCallback(
+    function reload() {
+      if (!enabled || document.hidden || !navigator.onLine) return;
+      if (reading.current || writing.current) {
+        reloadPending.current = true;
+        return;
+      }
+      reloadPending.current = false;
       const request = new AbortController();
       reading.current = request;
       setLoadFailed(false);
@@ -73,9 +80,16 @@ function ThemeTopicsSession({
           if (!request.signal.aborted) setLoadFailed(true);
         })
         .finally(() => {
-          if (reading.current === request) reading.current = null;
+          if (reading.current !== request) return;
+          reading.current = null;
+          if (reloadPending.current) reload();
         });
-    };
+    },
+    [client, enabled],
+  );
+
+  useEffect(() => {
+    if (!enabled) return;
     reload();
     document.addEventListener("visibilitychange", reload);
     window.addEventListener("online", reload);
@@ -84,22 +98,29 @@ function ThemeTopicsSession({
       window.removeEventListener("online", reload);
       reading.current?.abort();
       reading.current = null;
+      reloadPending.current = false;
+      if (writing.current) {
+        writing.current.abort();
+        writing.current = null;
+        setSaving(false);
+      }
     };
-  }, [client, enabled, revision]);
-
-  useEffect(() => () => writing.current?.abort(), [client]);
+  }, [enabled, reload]);
 
   return (
     <ThemeTopicsContext.Provider
       value={{
         topics,
         loadFailed,
-        reload: () => setRevision((previous) => previous + 1),
+        saving,
+        reload,
         save: async (nextTopics) => {
+          if (writing.current) throw new Error("Theme topics are already being saved");
           reading.current?.abort();
           reading.current = null;
           const request = new AbortController();
           writing.current = request;
+          setSaving(true);
           try {
             const registry = await client.request<Registry>(PATH, {
               method: "PATCH",
@@ -108,7 +129,11 @@ function ThemeTopicsSession({
             });
             if (!request.signal.aborted) setTopics(registry.topics);
           } finally {
-            if (writing.current === request) writing.current = null;
+            if (writing.current === request) {
+              writing.current = null;
+              setSaving(false);
+              if (reloadPending.current) reload();
+            }
           }
         },
       }}

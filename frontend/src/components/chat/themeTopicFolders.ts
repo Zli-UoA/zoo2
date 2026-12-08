@@ -1,6 +1,14 @@
 import type { ThemeTopic } from "../../hooks/useThemeTopics";
 import type { ChannelRow } from "../../lib/electric/types";
 
+export function themeTopicFolderStorageKey(
+  apiBaseUrl: string,
+  userId: string | null,
+  prefix: string,
+) {
+  return `zoo-theme-topic-folder:v1:${JSON.stringify([apiBaseUrl, userId, prefix])}`;
+}
+
 export function themeTopicFolders(channels: ChannelRow[], topics: readonly ThemeTopic[]) {
   const topicsByPrefix = new Map(topics.map((topic) => [topic.prefix, topic]));
   const folders = new Map<string, ChannelRow[]>();

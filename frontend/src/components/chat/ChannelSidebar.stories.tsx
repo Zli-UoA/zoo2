@@ -6,12 +6,15 @@ import { expect, screen, userEvent, waitFor, within } from "storybook/test";
 import { StoryShell } from "../../../.storybook/shell";
 import { ThemeTopicsProvider } from "../../hooks/useThemeTopics";
 import {
+  createStoryConfig,
+  DEFAULT_CURRENT_USER_ID,
   storyChannelUsers,
   storyChannels,
   storyCollections,
   storyMessages,
 } from "../../../.storybook/fixtures";
 import { ChannelSidebar } from "./ChannelSidebar";
+import { themeTopicFolderStorageKey } from "./themeTopicFolders";
 
 const meta = {
   title: "Features/Channels/Sidebar",
@@ -59,6 +62,19 @@ const threadEntry = {
 };
 
 export const ThemeFolders: Story = {
+  beforeEach: () => {
+    const key = themeTopicFolderStorageKey(
+      createStoryConfig().apiBaseUrl,
+      DEFAULT_CURRENT_USER_ID,
+      "design",
+    );
+    const previous = localStorage.getItem(key);
+    localStorage.removeItem(key);
+    return () => {
+      if (previous === null) localStorage.removeItem(key);
+      else localStorage.setItem(key, previous);
+    };
+  },
   args: { channels: [storyChannels[0], ...themedChannels] },
   decorators: [
     (Story) => (

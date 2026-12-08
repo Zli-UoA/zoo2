@@ -6,7 +6,9 @@ import { LocaleProvider } from "../i18n/LocaleProvider";
 import { ApiError } from "../../lib/api/client";
 import { usePinnedChannels } from "../../hooks/usePinnedChannels";
 import { ThemeTopicsProvider, useThemeTopics, type ThemeTopic } from "../../hooks/useThemeTopics";
+import { ThemeTopicsSettings } from "../layout/ThemeTopicsSettings";
 import { ChannelSidebar } from "./ChannelSidebar";
+import { themeTopicFolderStorageKey } from "./themeTopicFolders";
 import type { ChannelRow } from "../../lib/electric/types";
 import type { ThreadSummary } from "../../hooks/useThreadIndex";
 
@@ -114,6 +116,7 @@ vi.mock("../../lib/api/client", async (importOriginal) => {
       post: fixture.post,
       delete: fixture.del,
       patch: fixture.patch,
+      request: fixture.patch,
     }),
   };
 });
@@ -201,9 +204,11 @@ it("共有した登録からフォルダを開き、同じチャンネル ID へ
       resolveRegistry = resolve;
     });
   const pending = pendingRegistry();
-  fixture.get.mockImplementation(async (url: string) =>
-    url === path ? pending : { items: [], next_cursor: null },
-  );
+  let registryCalls = 0;
+  fixture.get.mockImplementation(async (url: string) => {
+    if (url !== path) return { items: [], next_cursor: null };
+    return ++registryCalls === 1 ? pending : { topics: [{ prefix: "dev", name: "開発" }] };
+  });
   function RegistryCount() {
     const registry = useThemeTopics();
     return <div data-testid="registry-count">{registry?.topics?.length}</div>;
@@ -223,8 +228,12 @@ it("共有した登録からフォルダを開き、同じチャンネル ID へ
   const { rerender } = render(view());
   expect(await screen.findByRole("link", { name: "dev-api" })).toBeVisible();
   document.dispatchEvent(new Event("visibilitychange"));
+  window.dispatchEvent(new Event("online"));
   expect(fixture.get.mock.calls.filter(([url]) => url === path)).toHaveLength(1);
-  resolveRegistry({ topics: [{ prefix: "dev", name: "開発" }] });
+  resolveRegistry({ topics: [{ prefix: "dev", name: "更新前の設定" }] });
+  await waitFor(() =>
+    expect(fixture.get.mock.calls.filter(([url]) => url === path)).toHaveLength(2),
+  );
   const folder = await screen.findByRole("button", { name: "開発" });
   expect(screen.getByTestId("registry-count").textContent).toBe("1");
   await userEvent.click(folder);
@@ -266,7 +275,7 @@ it("共有した登録からフォルダを開き、同じチャンネル ID へ
 it("テーマトピックの開閉を接続先とアカウントごとに復元する", async () => {
   const apiBaseUrl = "https://theme-folders.example.test";
   const otherApiBaseUrl = "https://other-theme-folders.example.test";
-  const storageKey = `zoo-theme-topic-folder:v1:${JSON.stringify([apiBaseUrl, "me", "dev"])}`;
+  const storageKey = themeTopicFolderStorageKey(apiBaseUrl, "me", "dev");
   localStorage.removeItem(storageKey);
   fixture.config = { apiBaseUrl };
   fixture.memberships = [
@@ -326,6 +335,42 @@ it("テーマトピックの開閉を接続先とアカウントごとに復元�
   } finally {
     localStorage.removeItem(storageKey);
   }
+});
+
+it("設定画面を開き直しても進行中のテーマトピック保存を共有する", async () => {
+  const path = "/api/workspace/theme-topics";
+  let resolveSave!: (registry: { topics: ThemeTopic[] }) => void;
+  const pending = new Promise<{ topics: ThemeTopic[] }>((resolve) => {
+    resolveSave = resolve;
+  });
+  fixture.get.mockResolvedValue({ topics: [{ prefix: "design", name: "デザイン" }] });
+  fixture.patch.mockReturnValue(pending);
+  const view = (showSettings: boolean) => (
+    <LocaleProvider>
+      <ThemeTopicsProvider>{showSettings && <ThemeTopicsSettings />}</ThemeTopicsProvider>
+    </LocaleProvider>
+  );
+  const { rerender } = render(view(true));
+  const name = await screen.findByRole("textbox", { name: "表示名" });
+  fireEvent.change(name, { target: { value: "デザイン部" } });
+  await userEvent.click(screen.getByRole("button", { name: "保存" }));
+  expect(fixture.patch).toHaveBeenCalledExactlyOnceWith(
+    path,
+    expect.objectContaining({
+      method: "PATCH",
+      body: { topics: [{ prefix: "design", name: "デザイン部" }] },
+    }),
+  );
+
+  rerender(view(false));
+  rerender(view(true));
+  const reopened = screen.getByRole("textbox", { name: "表示名" });
+  expect(reopened).toBeDisabled();
+  expect(screen.getByRole("button", { name: "保存中…" })).toBeDisabled();
+  await act(async () => resolveSave({ topics: [{ prefix: "design", name: "デザイン部" }] }));
+  expect(reopened).toBeEnabled();
+  expect(reopened).toHaveValue("デザイン部");
+  expect(fixture.patch).toHaveBeenCalledTimes(1);
 });
 
 it.each([true, false])("ピン留めと通常の一覧を同時に表示する（ピンあり: %s）", (hasPins) => {

@@ -1140,7 +1140,8 @@
     },
     {
       "file": "src/components/layout/ThemeTopicsSettings.tsx",
-      "story": "src/components/layout/ThemeTopicsSettings.stories.tsx"
+      "story": "src/components/layout/ThemeTopicsSettings.stories.tsx",
+      "checks": ["src/components/chat/ChannelSidebar.browser.test.tsx"]
     },
     {
       "file": "src/components/SyncStatus.tsx",

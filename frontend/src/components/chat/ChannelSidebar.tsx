@@ -32,7 +32,7 @@ import { ChannelThreadItems } from "./ChannelThreadItems";
 import { ChannelListItem } from "./ChannelListItem";
 import { ChannelPinMenu } from "./ChannelPinMenu";
 import { PinnedSection } from "./PinnedSection";
-import { themeTopicFolders } from "./themeTopicFolders";
+import { themeTopicFolders, themeTopicFolderStorageKey } from "./themeTopicFolders";
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4];
 
@@ -241,11 +241,11 @@ export function ChannelSidebar({
               entries.map((entry) => {
                 if ("channel" in entry) return renderChannel(entry.channel);
                 const unread = entry.channels.some((channel) => unreadChannelIds.has(channel.id));
-                const folderKey = `zoo-theme-topic-folder:v1:${JSON.stringify([
+                const folderKey = themeTopicFolderStorageKey(
                   config.apiBaseUrl,
                   currentUserId,
                   entry.topic.prefix,
-                ])}`;
+                );
                 return (
                   <CollapsibleSection
                     key={folderKey}
