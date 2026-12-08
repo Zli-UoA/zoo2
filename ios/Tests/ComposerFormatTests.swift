@@ -162,6 +162,22 @@ struct ComposerFormatTests {
         #expect(run(made.value, 0, made.value.utf16.count, .codeBlock).value == "a")
     }
 
+    @Test("括弧を含むURLのリンクもラベルに戻せる")
+    func linkWithParentheses() {
+        let value = "[資料](https://example.test/a(b))"
+        #expect(run(value, 1, 3, .link).value == "資料")
+        #expect(run(value, 0, value.utf16.count, .link).value == "資料")
+    }
+
+    @Test("キャレットだけのコードブロックを外してもキャレットは元の位置")
+    func codeBlockCaretToggleOff() {
+        let made = run("abc", 1, 1, .codeBlock)
+        let back = run(made.value, made.start, made.end, .codeBlock)
+        #expect(back.value == "abc")
+        #expect(back.start == 1)
+        #expect(back.end == 1)
+    }
+
     @Test("リンクを作った直後に同じ操作でラベルへ戻す")
     func linkRoundTrip() {
         let made = run("docs", 0, 4, .link)

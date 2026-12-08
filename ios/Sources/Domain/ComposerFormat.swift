@@ -147,8 +147,11 @@ enum ComposerFormat: CaseIterable, Sendable {
         let (lineStart, lineEnd) = lineRange(text, start, end)
         let inner = text.slice(lineStart, lineEnd)
         if lineStart >= o, lineEnd + c <= text.length, text.slice(lineStart - o, lineStart) == fenceOpen, text.slice(lineEnd, lineEnd + c) == fenceClose {
+            // キャレットだけのときは、元の文字位置にキャレットを戻す。
+            let caret = start - o
             return Result(value: text.replacing(lineStart - o, lineEnd + c, with: inner),
-                          selectionStart: lineStart - o, selectionEnd: lineStart - o + count(inner))
+                          selectionStart: start == end ? caret : lineStart - o,
+                          selectionEnd: start == end ? caret : lineStart - o + count(inner))
         }
         let value = text.replacing(lineStart, lineEnd, with: fenceOpen + inner + fenceClose)
         // キャレットだけのときは、フェンス内の元の位置にキャレットを戻す。
@@ -159,14 +162,29 @@ enum ComposerFormat: CaseIterable, Sendable {
         return Result(value: value, selectionStart: lineStart + o, selectionEnd: lineStart + o + count(inner))
     }
 
-    private static let wholeLink = try! NSRegularExpression(pattern: #"^\[([^\]]*)\]\([^)\s]*\)$"#)
-    private static let linkTail = try! NSRegularExpression(pattern: #"^\]\([^)\s]*\)"#)
+    private static let wholeLink = try! NSRegularExpression(pattern: #"^\[([^\]]*)\]\("#)
+    private static let linkTail = try! NSRegularExpression(pattern: #"^\]\("#)
+
+    /// `(` の直後から、対応する `)` の次の位置までのUTF-16長。括弧は深さを数え、空白があれば nil（MfmDocument の解析と同じ）。
+    private static func destinationLength(_ text: String) -> Int? {
+        var nesting = 0
+        for (index, unit) in text.utf16.enumerated() {
+            if unit == 32 || unit == 10 || unit == 9 { return nil }
+            if unit == 40 { nesting += 1 }
+            if unit == 41 {
+                if nesting == 0 { return index + 1 }
+                nesting -= 1
+            }
+        }
+        return nil
+    }
 
     private static func link(_ text: Text, _ start: Int, _ end: Int) -> Result {
         let selected = text.slice(start, end)
         // 選択したリンク全体、またはラベルだけを選んだ場合はリンクを外す。
         let full = NSRange(location: 0, length: count(selected))
-        if let match = wholeLink.firstMatch(in: selected, range: full) {
+        if let match = wholeLink.firstMatch(in: selected, range: full),
+           destinationLength((selected as NSString).substring(from: match.range.length)) == count(selected) - match.range.length {
             let label = (selected as NSString).substring(with: match.range(at: 1))
             return Result(value: text.replacing(start, end, with: label), selectionStart: start, selectionEnd: start + count(label))
         }
@@ -184,8 +202,9 @@ enum ComposerFormat: CaseIterable, Sendable {
         }
         let rest = text.slice(from: end)
         if start > 0, text.char(at: start - 1) == UniChar(UInt8(ascii: "[")),
-           let tail = linkTail.firstMatch(in: rest, range: NSRange(location: 0, length: count(rest))) {
-            return Result(value: text.replacing(start - 1, end + tail.range.length, with: selected),
+           let tail = linkTail.firstMatch(in: rest, range: NSRange(location: 0, length: count(rest))),
+           let length = destinationLength((rest as NSString).substring(from: tail.range.length)) {
+            return Result(value: text.replacing(start - 1, end + tail.range.length + length, with: selected),
                           selectionStart: start - 1, selectionEnd: start - 1 + count(selected))
         }
         let url = "https://"
