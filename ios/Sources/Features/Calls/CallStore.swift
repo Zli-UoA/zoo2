@@ -24,6 +24,10 @@ final class CallStore {
     private(set) var ready = false
     private(set) var peerStates: [String: CallPeerState] = [:]
     private(set) var heartbeatRetrying = false
+    /// 最後に heartbeat が成功した時刻と、その後の連続失敗回数（通信状況の表示用）。
+    private(set) var lastHeartbeatAt: Date?
+    private(set) var heartbeatFailures = 0
+    private(set) var microphoneState: String?
     private(set) var iceServerKinds: [String] = []
     private(set) var retryChannel: Channel?
     private var retryMuted = false
@@ -95,6 +99,7 @@ final class CallStore {
         let result = await media.diagnostics()
         guard !Task.isCancelled, sessionID == session else { return }
         diagnostics = result
+        microphoneState = media.microphoneState
     }
 
     @discardableResult
@@ -367,9 +372,12 @@ final class CallStore {
                             try await client.callCommand(channelID: channelID, action: "heartbeat", body: ["session_id": .string(session)])
                             guard sessionID == session, !Task.isCancelled else { return }
                             heartbeatRetrying = false
+                            lastHeartbeatAt = Date()
+                            heartbeatFailures = 0
                             break
                         } catch {
                             guard sessionID == session, !Task.isCancelled else { return }
+                            heartbeatFailures += 1
                             guard CallRetryPolicy.isTransient(error), attempt < 2 else { throw error }
                             heartbeatRetrying = true
                             try await Task.sleep(for: retryDelay * (attempt + 1))
@@ -437,6 +445,7 @@ final class CallStore {
         liveActivity?.finish(); liveActivity = nil
         channel = nil; participants = []; ready = false; muted = false; speakerEnabled = false; changingMute = false
         peerStates = [:]; diagnostics = []; iceServerKinds = []; heartbeatRetrying = false; retryChannel = nil
+        lastHeartbeatAt = nil; heartbeatFailures = 0; microphoneState = nil
         retryMuted = false; retrySpeaker = false
         inviting = false; cancellingInvitations = []; invitationError = nil; invitationNotice = nil
         submittedInvitations = []; invitationsSeenWhileSending = []

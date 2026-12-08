@@ -26,8 +26,16 @@ final class CallBannerLayoutUITests: XCTestCase {
         screenshot.lifetime = .keepAlways
         add(screenshot)
         XCTAssertTrue(server.waitForExistence(timeout: 5), app.debugDescription)
-        XCTAssertEqual(server.label, "通話情報の接続：接続済み")
-        XCTAssertEqual(app.staticTexts["call-diagnostics-ice"].label, "接続サーバー：なし")
+        XCTAssertEqual(server.label, "接続済み")
+        XCTAssertEqual(app.staticTexts["call-diagnostics-state"].label, "参加者を待機中")
+        XCTAssertEqual(app.staticTexts["call-diagnostics-muted"].label, "なし")
+        XCTAssertEqual(app.staticTexts["call-diagnostics-mic"].label, "-")
+        let heartbeat = app.staticTexts["call-diagnostics-heartbeat"]
+        XCTAssertTrue(heartbeat.waitForExistence(timeout: 5))
+        XCTAssertNotNil(heartbeat.label.wholeMatch(of: /\d+s/), heartbeat.label)
+        XCTAssertEqual(app.staticTexts["call-diagnostics-heartbeat-failures"].label, "0")
+        XCTAssertEqual(app.staticTexts["call-diagnostics-ice"].label, "-")
+        XCTAssertTrue(app.staticTexts["call-diagnostics-no-peers"].exists)
         if !diagnostics.isHittable { app.swipeDown() }
         diagnostics.tap()
         app.buttons["call-end"].tap()

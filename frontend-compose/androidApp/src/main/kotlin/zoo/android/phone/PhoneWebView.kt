@@ -97,7 +97,7 @@ internal class PhoneWebView(
         } else event(value.text("event"), payload)
     }
     override suspend fun command(method: String, payload: Row) = withContext(Dispatchers.Main.immediate) {
-        check(method in setOf("rtc.start", "rtc.event", "rtc.sfu.reply", "mute"))
+        check(method in setOf("rtc.start", "rtc.event", "rtc.sfu.reply", "mute", "diag.watch"))
         withTimeout(15_000) {
             loaded.await(); check(!closed)
             val id = ++serial; val done = CompletableDeferred<Unit>(); commands[id] = done

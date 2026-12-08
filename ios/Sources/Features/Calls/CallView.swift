@@ -199,17 +199,36 @@ private struct CallDiagnosticsSection: View {
         Section {
             DisclosureGroup("通話の通信状況", isExpanded: $expanded) {
                 if expanded {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("通話情報の接続：\(store.ready ? "接続済み" : "未接続")")
-                            .accessibilityIdentifier("call-diagnostics-server")
-                        Text("接続サーバー：\(store.iceServerKinds.isEmpty ? "なし" : store.iceServerKinds.joined(separator: "・"))")
-                            .accessibilityIdentifier("call-diagnostics-ice")
-                        ForEach(store.diagnostics) { peer in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(store.participants.first { $0.id == peer.id }?.name ?? "参加者").bold()
-                                Text("\(peer.state.label)・ICE：\(peer.iceState)")
-                                Text("経路：\(peer.route)")
-                                Text("音声受信：\(peer.receivedBytes) B・送信：\(peer.sentBytes) B")
+                    VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("自分").bold()
+                            CallDiagnosticsRow(label: "接続状態", value: store.connectionStatus, id: "call-diagnostics-state")
+                            CallDiagnosticsRow(label: "ミュート", value: store.muted ? "あり" : "なし", id: "call-diagnostics-muted")
+                            // マイクのデバイス名は表示しない。トラックの状態だけを出す。
+                            CallDiagnosticsRow(label: "マイク", value: store.microphoneState ?? "-", id: "call-diagnostics-mic")
+                        }
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("サーバー").bold()
+                            CallDiagnosticsRow(label: "通話サーバー", value: store.ready ? "接続済み" : "未接続", id: "call-diagnostics-server")
+                            TimelineView(.periodic(from: .now, by: 1)) { context in
+                                CallDiagnosticsRow(label: "最終 heartbeat",
+                                                   value: CallDiagnosticsFormat.heartbeat(lastSuccess: store.lastHeartbeatAt, now: context.date),
+                                                   id: "call-diagnostics-heartbeat")
+                            }
+                            CallDiagnosticsRow(label: "失敗回数", value: "\(store.heartbeatFailures)", id: "call-diagnostics-heartbeat-failures")
+                            CallDiagnosticsRow(label: "ICE サーバー",
+                                               value: store.iceServerKinds.isEmpty ? "-" : store.iceServerKinds.joined(separator: ", "),
+                                               id: "call-diagnostics-ice")
+                        }
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("参加者との通信").bold()
+                            if store.diagnostics.isEmpty {
+                                Text("接続中の参加者はいません").foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("call-diagnostics-no-peers")
+                            }
+                            ForEach(store.diagnostics) { peer in
+                                CallPeerDiagnosticsView(
+                                    name: store.participants.first { $0.id == peer.id }?.name ?? "参加者", peer: peer)
                             }
                         }
                     }
@@ -226,6 +245,59 @@ private struct CallDiagnosticsSection: View {
             }
             .accessibilityIdentifier("call-diagnostics")
         }
+    }
+}
+
+private struct CallDiagnosticsRow: View {
+    let label: String
+    let value: String
+    var id: String?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(label).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Text(value).fontWeight(.medium).lineLimit(1).truncationMode(.tail)
+                .accessibilityIdentifier(id ?? "")
+        }
+    }
+}
+
+private struct CallPeerDiagnosticsView: View {
+    let name: String
+    let peer: CallPeerDiagnostics
+
+    private var qualityColor: Color {
+        switch peer.stats.quality {
+        case .good: .green
+        case .fair: .orange
+        case .poor: .red
+        case .unknown: .secondary.opacity(0.4)
+        }
+    }
+
+    var body: some View {
+        let stats = peer.stats
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Circle().fill(qualityColor).frame(width: 8, height: 8).accessibilityHidden(true)
+                Text(name).fontWeight(.medium).lineLimit(1)
+                Spacer(minLength: 0)
+                Text(stats.quality.label).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("call-diagnostics-peer-quality-\(peer.id)")
+            }
+            CallDiagnosticsRow(label: "接続状態", value: "\(peer.state.label) / \(peer.iceState)")
+            CallDiagnosticsRow(label: "経路", value: stats.candidateType ?? "-")
+            CallDiagnosticsRow(label: "遅延", value: CallDiagnosticsFormat.ms(stats.rttMs))
+            CallDiagnosticsRow(label: "パケットロス", value: CallDiagnosticsFormat.percent(stats.lossRatio))
+            CallDiagnosticsRow(label: "ジッタ", value: CallDiagnosticsFormat.ms(stats.jitterMs))
+            CallDiagnosticsRow(label: "受信", value: CallDiagnosticsFormat.kbps(stats.inboundKbps))
+            CallDiagnosticsRow(label: "送信", value: CallDiagnosticsFormat.kbps(stats.outboundKbps))
+        }
+        .padding(8)
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.25)))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("call-diagnostics-peer-\(peer.id)")
     }
 }
 

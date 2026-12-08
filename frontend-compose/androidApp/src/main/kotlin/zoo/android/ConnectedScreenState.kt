@@ -1953,6 +1953,7 @@ internal class ConnectedScreenState(
             AndroidUiAction.HangUp -> phone.hangup()
             AndroidUiAction.MuteCall -> phone.mute()
             AndroidUiAction.SpeakerCall -> phone.speaker()
+            is AndroidUiAction.WatchCallDiagnostics -> phone.watchDiagnostics(action.on)
             is AndroidUiAction.InviteToCall -> phone.inviteToChannelCall(action.userId)
             is AndroidUiAction.CancelCallInvite -> phone.cancelChannelInvite(action.id)
             AndroidUiAction.StartCall -> if (channel != null && !channel.present("archive_at") && app.env.online) {
