@@ -1,4 +1,14 @@
 {
+  "themeTopics": {
+    "title": "主題話題",
+    "description": "將名稱以已登記前綴加連字號開頭的已加入頻道歸入同一個資料夾。",
+    "prefix": "前綴",
+    "displayName": "顯示名稱",
+    "add": "新增",
+    "remove": "移除",
+    "invalid": "請輸入不重複的前綴，最多使用 78 個頻道名稱允許的字元，顯示名稱最多 80 個字元。",
+    "saved": "主題話題已儲存。"
+  },
   "notes": {
     "backToList": "返回筆記列表",
     "tabsLabel": "筆記列表",

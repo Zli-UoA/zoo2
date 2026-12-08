@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -113,6 +115,8 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
@@ -213,6 +217,7 @@ internal sealed interface AndroidScreen {
         val threadsFailed: Boolean = false,
         /** 参加中のスレッドを取得中（「再試行」「さらに表示」を押せなくする）。 */
         val threadsLoading: Boolean = false,
+        val themeTopics: List<ThemeTopic> = emptyList(),
     ) : AndroidScreen
     data class Notifications(val items: List<InboxItem>, val nextCursor: String? = null, val loadFailed: Boolean = false, val appendFailed: Boolean = false) : AndroidScreen
     data class Bubble(val entries: List<TimelineItem>, val input: InputState, val participants: List<String> = emptyList()) : AndroidScreen
@@ -438,6 +443,7 @@ internal fun AndroidScreens(
     pageState: SaveableStateHolder = rememberSaveableStateHolder(),
     /** 幅の広い画面で、会話の横に並べるチャンネル一覧。 */
     sidebar: AndroidScreen.Channels? = null,
+    themeTopicFolderState: ThemeTopicFolderState? = null,
     /** チャンネル一覧のスクロール位置。会話ごとの保存状態の外（呼び出し側）で持つ。 */
     channelListState: LazyListState = rememberLazyListState(),
     homeScroll: Pair<String, LazyListState>? = null,
@@ -475,6 +481,7 @@ internal fun AndroidScreens(
         LocalHapticFeedback provides if (interaction.haptics) systemHaptics else SilentHaptics,
         LocalChannelListState provides channelListState,
         LocalCollapsedChannelSections provides collapsedChannelSections,
+        LocalThemeTopicFolderState provides themeTopicFolderState,
     ) {
         val render: @Composable (AndroidScreen) -> Unit = { visibleScreen ->
             pageState.SaveableStateProvider(visibleScreen.routeKey()) {
@@ -908,6 +915,7 @@ private fun FeedLoadError(message: String, colors: AndroidColors, retry: () -> U
 
 private val LocalChannelListState = staticCompositionLocalOf<LazyListState?> { null }
 private val LocalCollapsedChannelSections = staticCompositionLocalOf<MutableState<ArrayList<String>>?> { null }
+private val LocalThemeTopicFolderState = staticCompositionLocalOf<ThemeTopicFolderState?> { null }
 
 @Composable
 internal fun ColumnScope.BubblePage(
@@ -987,9 +995,25 @@ internal fun ColumnScope.ChannelPage(
     val collapsedState: MutableState<ArrayList<String>> = LocalCollapsedChannelSections.current
         ?: rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var collapsedSections by collapsedState
+    val themeTopicFolderState = LocalThemeTopicFolderState.current
     val scroll = LocalChannelListState.current ?: rememberLazyListState()
     val visibleScroll = if (screen.sections.any { it.channels.isNotEmpty() }) scroll else rememberLazyListState()
     val canShowThreads = screen.sections.any { it.kind.name !in collapsedSections && it.channels.isNotEmpty() }
+    fun LazyListScope.channelRows(channel: ChannelItem, connector: ChannelFolderConnector? = null) {
+        val indent = if (connector == null) Modifier else Modifier.padding(start = AndroidControlSize.icon)
+        item(key = channel.id) {
+            val modifier = if (connector == null) indent else Modifier.channelFolderConnector(colors, connector).then(indent)
+            ChannelListRow(channel, colors, selected = channel.id == screen.selected, modifier = modifier) {
+                dispatch(AndroidUiAction.OpenChannel(channel.id))
+            }
+        }
+        items(channel.threads, key = { "thread:${it.id}" }) { thread ->
+            val modifier = if (connector == ChannelFolderConnector.Channel) {
+                Modifier.channelFolderConnector(colors, ChannelFolderConnector.Continuation).then(indent)
+            } else indent
+            ChannelThreadRow(channel.id, thread, colors, dispatch, current = thread.id == screen.selected, modifier = modifier)
+        }
+    }
     LazyColumn(Modifier.weight(1f), state = visibleScroll, contentPadding = PaddingValues(vertical = 8.dp)) {
         screen.sections.forEach { section ->
             val sectionKey = section.kind.name
@@ -1002,15 +1026,37 @@ internal fun ColumnScope.ChannelPage(
                     collapsedSections = ArrayList(if (expanded) collapsedSections + sectionKey else collapsedSections - sectionKey)
                 }
             }
-            if (expanded) section.channels.forEach { channel ->
-                item(key = channel.id) {
-                    ChannelListRow(channel, colors, selected = channel.id == screen.selected) {
-                        dispatch(AndroidUiAction.OpenChannel(channel.id))
+            if (!expanded) return@forEach
+            if (section.kind == ChannelSectionKind.Joined && screen.themeTopics.isNotEmpty()) {
+                themeTopicFolders(section.channels, screen.themeTopics).forEach { entry ->
+                    when (entry) {
+                        is ChannelListEntry.Channel -> channelRows(entry.channel)
+                        is ChannelListEntry.Folder -> {
+                            val folderKey = "theme-topic:${entry.topic.prefix}"
+                            val folderOpen = themeTopicFolderState?.isOpen(entry.topic.prefix) ?: (folderKey !in collapsedSections)
+                            item(key = folderKey) {
+                                ChannelSectionHeader(entry.topic.name, colors, folderOpen, onCreateDm = null,
+                                    modifier = if (folderOpen) Modifier.channelFolderConnector(colors, ChannelFolderConnector.Folder) else Modifier,
+                                    icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::unread),
+                                ) {
+                                    if (themeTopicFolderState != null) {
+                                        themeTopicFolderState.setOpen(entry.topic.prefix, !folderOpen)
+                                    } else {
+                                        collapsedSections = ArrayList(if (folderOpen) collapsedSections + folderKey else collapsedSections - folderKey)
+                                    }
+                                }
+                            }
+                            if (folderOpen) entry.channels.forEachIndexed { index, channel ->
+                                val connector = if (index == entry.channels.lastIndex) {
+                                    ChannelFolderConnector.LastChannel
+                                } else ChannelFolderConnector.Channel
+                                channelRows(channel, connector)
+                            }
+                        }
                     }
                 }
-                items(channel.threads, key = { "thread:${it.id}" }) { thread ->
-                    ChannelThreadRow(channel.id, thread, colors, dispatch, current = thread.id == screen.selected)
-                }
+            } else {
+                section.channels.forEach { channelRows(it) }
             }
         }
         if (canShowThreads && screen.threadsFailed) item(key = "threads:error") {
@@ -1034,24 +1080,37 @@ internal fun ColumnScope.ChannelPage(
 
 @Composable
 private fun ChannelSectionHeader(
-    title: String, colors: AndroidColors, expanded: Boolean, onCreateDm: (() -> Unit)?, onToggle: () -> Unit,
+    title: String, colors: AndroidColors, expanded: Boolean, onCreateDm: (() -> Unit)?,
+    modifier: Modifier = Modifier, icon: UiIcon? = null, unread: Boolean = false, onToggle: () -> Unit,
 ) {
     val open = androidLabel("common.open", "開く")
     val close = androidLabel("cards.showLess", "折りたたむ")
+    val unreadLabel = androidLabel("notifications.unreadStatus", "未読")
     Row(
-        Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = AndroidControlSize.target)
+        modifier.fillMaxWidth()
+            .then(if (icon == null) Modifier.padding(top = 8.dp) else Modifier)
+            .heightIn(min = AndroidControlSize.target)
             .clickable(role = Role.Button, onClickLabel = if (expanded) close else open, onClick = onToggle)
             .semantics {
                 heading()
+                if (unread) stateDescription = unreadLabel
                 val toggleSection = {
                     onToggle()
                     true
                 }
                 if (expanded) collapse(close, toggleSection) else expand(open, toggleSection)
-            }.padding(horizontal = 16.dp),
+            }.padding(horizontal = channelSectionInset),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(title, Modifier.weight(1f), color = colors.secondary, fontSize = 13.sp, fontWeight = AndroidWeights.label)
+        if (icon != null) {
+            UiGlyph(icon, colors.secondary, AndroidControlSize.inlineIcon)
+            Spacer(Modifier.width(AndroidControlSize.compactTextInset))
+        }
+        Text(title, Modifier.weight(1f),
+            color = if (unread) colors.unreadConversationName else colors.secondary,
+            fontSize = if (icon == null) 13.sp else TextUnit.Unspecified,
+            fontWeight = if (unread) AndroidWeights.unreadConversation else AndroidWeights.label,
+            maxLines = if (icon != null) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         if (onCreateDm != null) {
             UiIconButton(UiIcon.Add, androidLabel("android.channels.createDm", "DMを作成"), colors.secondary,
                 onCreateDm, iconSize = AndroidControlSize.inlineIcon)
@@ -1062,15 +1121,36 @@ private fun ChannelSectionHeader(
     }
 }
 
+private val channelSectionInset = 16.dp
 private val channelListStartPadding = 12.dp
 private val channelListEndPadding = 16.dp
 private val channelListIconGap = 10.dp
 
+private enum class ChannelFolderConnector { Folder, Channel, LastChannel, Continuation }
+
+private fun Modifier.channelFolderConnector(colors: AndroidColors, connector: ChannelFolderConnector) = drawWithContent {
+    drawContent()
+    val folderIconCenter = channelSectionInset + AndroidControlSize.inlineIcon / 2
+    val ltr = layoutDirection == LayoutDirection.Ltr
+    val x = if (ltr) folderIconCenter.toPx() else size.width - folderIconCenter.toPx()
+    val centerY = size.height / 2
+    val top = if (connector == ChannelFolderConnector.Folder) centerY + AndroidControlSize.inlineIcon.toPx() / 2 else 0f
+    val bottom = if (connector == ChannelFolderConnector.LastChannel) centerY else size.height
+    val stroke = 1.dp.toPx()
+    drawLine(colors.inputBoundary, Offset(x, top), Offset(x, bottom), strokeWidth = stroke)
+    if (connector == ChannelFolderConnector.Channel || connector == ChannelFolderConnector.LastChannel) {
+        val childIconInset = AndroidControlSize.icon + channelListStartPadding + (AndroidControlSize.icon - AndroidControlSize.inlineIcon) / 2
+        val branchEnd = (childIconInset - 4.dp).toPx()
+        drawLine(colors.inputBoundary, Offset(x, centerY), Offset(if (ltr) branchEnd else size.width - branchEnd, centerY), strokeWidth = stroke)
+    }
+}
+
 @Composable
-private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected: Boolean, onOpen: () -> Unit) {
+private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected: Boolean,
+    modifier: Modifier = Modifier, onOpen: () -> Unit) {
     val unreadLabel = androidLabel("notifications.unreadStatus", "未読")
     Row(
-        Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+        modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
             .then(if (selected) Modifier.background(colors.headerLight, RoundedCornerShape(10.dp)) else Modifier)
             .clickable(role = Role.Button, onClick = onOpen)
             .semantics {
@@ -1104,11 +1184,12 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
 @Composable
 private fun ChannelThreadRow(
     channelId: String, thread: ChannelThreadItem, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit, current: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     val label = androidLabel("threads.sidebarOpen", "スレッドを開く: ${thread.title}（${thread.replies} 件の返信）",
         "title" to thread.title, "count" to thread.replies.toString())
     Row(
-        Modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
+        modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
             .then(if (current) Modifier.background(colors.headerLight, RoundedCornerShape(10.dp)) else Modifier)
             .clickable(role = Role.Button) { dispatch(AndroidUiAction.OpenChannelThread(channelId, thread.id)) }
             .semantics(mergeDescendants = true) { contentDescription = label; selected = current }

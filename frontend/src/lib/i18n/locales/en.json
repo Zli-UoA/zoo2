@@ -1,4 +1,14 @@
 {
+  "themeTopics": {
+    "title": "Theme topics",
+    "description": "Group joined channels whose names start with a registered prefix followed by a hyphen.",
+    "prefix": "Prefix",
+    "displayName": "Display name",
+    "add": "Add",
+    "remove": "Remove",
+    "invalid": "Use a unique prefix of up to 78 channel-name characters and a display name of up to 80 characters.",
+    "saved": "Theme topics saved."
+  },
   "notes": {
     "backToList": "Back to notes",
     "tabsLabel": "Note lists",

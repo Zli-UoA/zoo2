@@ -37,6 +37,7 @@ import { AppsPanel } from "../chat/AppsDialog";
 import { CallSettingsDevices } from "../call/CallSettingsDevices";
 import { CallSoundsSwitch } from "../call/CallSoundsSwitch";
 import { DefaultChannelsSettings } from "./DefaultChannelsSettings";
+import { ThemeTopicsSettings } from "./ThemeTopicsSettings";
 import { WorkspaceMembers } from "./WorkspaceMembers";
 import { EncryptionTab } from "../e2ee/EncryptionTab";
 import { SlackImportPanel } from "./SlackImportPanel";
@@ -258,6 +259,7 @@ export function ZooSettings() {
           <Tabs.Panel value="members" className="min-h-0 space-y-4">
             <h2 className="sr-only">{t("members.title")}</h2>
             {isAdmin ? <DefaultChannelsSettings /> : null}
+            {isAdmin ? <ThemeTopicsSettings /> : null}
             <WorkspaceMembers />
           </Tabs.Panel>
           <Tabs.Panel value="slack" className="min-h-0">

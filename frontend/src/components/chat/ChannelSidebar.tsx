@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
 import { cn } from "cn";
-import { HashIcon, PlusIcon, SearchIcon } from "lucide-react";
+import { FolderIcon, HashIcon, PlusIcon, SearchIcon } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 
 import { useThreadIndex } from "../../hooks/useThreadIndex";
@@ -9,10 +9,12 @@ import { useUnread } from "../../hooks/useUnread";
 import { useChannelLeaveDates } from "../../hooks/useChannelLeaveDates";
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { usePinnedChannels } from "../../hooks/usePinnedChannels";
+import { useThemeTopics } from "../../hooks/useThemeTopics";
 import { useUsers } from "../../hooks/useRealtime";
 import { useCollections } from "../../lib/electric/collections-context";
 import type { ChannelRow } from "../../lib/electric/types";
 import type { ChannelUserWriteMetadata } from "../../lib/electric/writes";
+import { readStorageValue, writeStorageValue } from "../../lib/storage";
 import { nowIso } from "../../lib/time";
 import { SyncStatus } from "../SyncStatus";
 import { useShell } from "../layout/shell-context";
@@ -20,6 +22,7 @@ import { Button } from "../ui/button";
 import { ScrollArea } from "../ui/scroll-area";
 import { CollapsibleSection } from "../ui/collapsible-section";
 import { Skeleton } from "../ui/skeleton";
+import { sidebarItemSizeClassName } from "../ui/sidebar-row-styles";
 import { ChannelBrowserDialog } from "./ChannelBrowserDialog";
 import { filterJoinedChannels } from "./channelSearch";
 import { CreateChannelDialog } from "./CreateChannelDialog";
@@ -29,6 +32,7 @@ import { ChannelThreadItems } from "./ChannelThreadItems";
 import { ChannelListItem } from "./ChannelListItem";
 import { ChannelPinMenu } from "./ChannelPinMenu";
 import { PinnedSection } from "./PinnedSection";
+import { themeTopicFolders, themeTopicFolderStorageKey } from "./themeTopicFolders";
 
 const SKELETON_ROWS = [0, 1, 2, 3, 4];
 
@@ -46,10 +50,11 @@ export function ChannelSidebar({
 }) {
   const { t } = useTranslation();
   const shell = useShell();
-  const { channelUsers } = useCollections();
+  const { channelUsers, config } = useCollections();
   const usersQuery = useUsers();
   const { currentUserId, isLoading: currentUserLoading } = useCurrentUser();
   const pins = usePinnedChannels();
+  const topics = useThemeTopics()?.topics;
   const { unreadChannelIds } = useUnread();
   const [createOpen, setCreateOpen] = useState(false);
   const [browserOpen, setBrowserOpen] = useState(false);
@@ -90,6 +95,10 @@ export function ChannelSidebar({
     () => filterJoinedChannels(regularChannels, joinedChannelIds),
     [regularChannels, joinedChannelIds],
   );
+  const entries = useMemo(
+    () => themeTopicFolders(sidebarChannels, topics ?? []),
+    [sidebarChannels, topics],
+  );
   const joinChannel = useCallback(
     async (channelId: string) => {
       if (!currentUserId) {
@@ -114,6 +123,46 @@ export function ChannelSidebar({
         (channel) => channel.is_dm && !channel.deleted_at && joinedChannelIds.has(channel.id),
       ),
     [channels, joinedChannelIds],
+  );
+  const renderChannel = (
+    channel: ChannelRow,
+    folderPosition?: { first: boolean; last: boolean },
+  ) => (
+    <div key={channel.id} className={folderPosition ? "relative pl-6" : undefined}>
+      <ChannelListItem
+        channel={channel}
+        active={shell.selectedChannelId === channel.id}
+        unread={unreadChannelIds.has(channel.id)}
+        onOpen={() => shell.showChat()}
+        actions={<ChannelPinMenu channelId={channel.id} itemLabel={channel.channel_name} />}
+        compactActions={folderPosition !== undefined}
+      />
+      <ChannelThreadItems
+        channel={channel}
+        threads={threadIndex.threads}
+        onObserveThread={threadIndex.observeThread}
+      />
+      {folderPosition && (
+        <div
+          aria-hidden="true"
+          data-slot="theme-topic-connector"
+          className={cn(
+            "pointer-events-none absolute top-0 left-4 w-3 before:absolute before:left-0 before:top-0 before:border-l before:border-border",
+            folderPosition.first && "before:-top-2.5 md:before:-top-2",
+            folderPosition.last
+              ? cn(sidebarItemSizeClassName, "before:bottom-1/2")
+              : "-bottom-0.5 before:bottom-0",
+          )}
+        >
+          <div
+            className={cn(
+              "absolute inset-x-0 top-0 after:absolute after:inset-x-0 after:top-1/2 after:border-t after:border-border",
+              sidebarItemSizeClassName,
+            )}
+          />
+        </div>
+      )}
+    </div>
   );
 
   return (
@@ -189,28 +238,48 @@ export function ChannelSidebar({
                 </Button>
               </div>
             ) : (
-              sidebarChannels.map((channel) => {
-                const isUnread = unreadChannelIds.has(channel.id);
-                const isActive = shell.selectedChannelId === channel.id;
+              entries.map((entry) => {
+                if ("channel" in entry) return renderChannel(entry.channel);
+                const unread = entry.channels.some((channel) => unreadChannelIds.has(channel.id));
+                const folderKey = themeTopicFolderStorageKey(
+                  config.apiBaseUrl,
+                  currentUserId,
+                  entry.topic.prefix,
+                );
                 return (
-                  <div key={channel.id}>
-                    <ChannelListItem
-                      channel={channel}
-                      active={isActive}
-                      unread={isUnread}
-                      onOpen={() => shell.showChat()}
-                      actions={
-                        <ChannelPinMenu channelId={channel.id} itemLabel={channel.channel_name} />
-                      }
-                    />
-                    {!channel.is_dm ? (
-                      <ChannelThreadItems
-                        channel={channel}
-                        threads={threadIndex.threads}
-                        onObserveThread={threadIndex.observeThread}
+                  <CollapsibleSection
+                    key={folderKey}
+                    title={entry.topic.name}
+                    triggerVariant="item"
+                    defaultOpen={() =>
+                      !currentUserId || readStorageValue(folderKey) !== "collapsed"
+                    }
+                    onOpenChange={(open) => {
+                      if (currentUserId)
+                        writeStorageValue(folderKey, open ? "expanded" : "collapsed");
+                    }}
+                    icon={
+                      <FolderIcon
+                        className={
+                          unread ? "fill-sidebar-primary/25 text-sidebar-primary" : undefined
+                        }
                       />
-                    ) : null}
-                  </div>
+                    }
+                    ariaLabel={
+                      unread
+                        ? `${entry.topic.name} · ${t("notifications.unreadStatus")}`
+                        : undefined
+                    }
+                  >
+                    <div className="flex flex-col gap-0.5">
+                      {entry.channels.map((channel, index) =>
+                        renderChannel(channel, {
+                          first: index === 0,
+                          last: index === entry.channels.length - 1,
+                        }),
+                      )}
+                    </div>
+                  </CollapsibleSection>
                 );
               })
             )}
