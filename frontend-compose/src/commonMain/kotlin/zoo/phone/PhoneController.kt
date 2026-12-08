@@ -105,6 +105,8 @@ class PhoneController(
     var audioProcessing by mutableStateOf(initialAudioProcessing); private set
     /** 直近のマイク取得で AI ノイズ除去を使えなかったか（WebView が AudioWorklet などに非対応）。 */
     var denoiseUnavailable by mutableStateOf(false); private set
+    /** 通話中の音声処理の変更を反映できなかった（エンジンは変更前の設定のマイクで続けている）。 */
+    var audioProcessingFailed by mutableStateOf(false); private set
     private val audioProcessingLock = Mutex()
     private var roomCapacity = 0
     private val outgoingDeadlines = mutableMapOf<String, TimeMark>()
@@ -641,7 +643,7 @@ class PhoneController(
         peerStats = emptyMap(); micTrackState = null; iceServerKinds = emptyList(); heartbeatOkAt = null; heartbeatFailures = 0; heartbeatAgeSeconds = null
         outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
-        dm?.close(); dm = null; sessionId = null; call = null; busy = false
+        dm?.close(); dm = null; sessionId = null; call = null; busy = false; audioProcessingFailed = false
         if (previous != null) telecom.ended(previous.id)
     }
     fun mute(value: Boolean = !(call?.muted ?: false)) {
@@ -668,6 +670,14 @@ class PhoneController(
         if (next == audioProcessing || !lifetime.isActive) return
         audioProcessing = next
         saveAudioProcessing(next)
+        sendAudioProcessing(next)
+    }
+    /** 反映に失敗した設定を、もう一度エンジンへ送る。 */
+    fun retryAudioProcessing() {
+        if (!audioProcessingFailed || !lifetime.isActive) return
+        sendAudioProcessing(audioProcessing)
+    }
+    private fun sendAudioProcessing(next: CallAudioProcessing) {
         // 応答前・接続待ちの変更も送る（エンジンは受けた設定を覚え、マイクの取得後に照合して取り直す）
         val current = call ?: return
         val epoch = callEpoch
@@ -676,10 +686,13 @@ class PhoneController(
             try {
                 // 待っている間に新しい変更があれば、最新の設定だけを送る
                 if (epoch != callEpoch || audioProcessing != next) return@launch
+                // エンジンがまだなければ、その後の rtc.start に最新の設定が載る
                 val engine = (if (current.kind == "sip") sip else dm) ?: return@launch
-                try { withTimeout(15_000) { engine.command("audio.processing", next.toRow()) } }
-                catch (cancel: CancellationException) { if (cancel is TimeoutCancellationException) return@launch; throw cancel }
-                catch (_: Exception) {}
+                val applied = try { withTimeout(15_000) { engine.command("audio.processing", next.toRow()) }; true }
+                catch (cancel: CancellationException) { if (cancel !is TimeoutCancellationException) throw cancel; false }
+                catch (_: Exception) { false }
+                // 失敗しても保存した設定は残す。画面に失敗を出し、もう一度反映できるようにする
+                if (epoch == callEpoch && audioProcessing == next) audioProcessingFailed = !applied
             } finally { audioProcessingLock.unlock() }
         }
     }

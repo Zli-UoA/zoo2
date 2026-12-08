@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 const denoiseMicrophone = vi.fn(
   async (_stream: MediaStream) => ({ processed: true }) as unknown as MediaStream,
 );
-const setDenoiseStatus = vi.fn();
-vi.mock("./denoise/pipeline", () => ({ denoiseMicrophone, setDenoiseStatus }));
+const markDenoiseStatus = vi.fn((stream: MediaStream) => stream);
+vi.mock("./denoise/pipeline", () => ({ denoiseMicrophone, markDenoiseStatus }));
 
 const { acquireCallMicrophone } = await import("./rtc-audio");
 
@@ -46,7 +46,7 @@ describe("acquireCallMicrophone の音声処理", () => {
     const { stream } = await acquireCallMicrophone("", true, { ...processing, denoise: "off" });
     expect(stream).toBe(raw);
     expect(denoiseMicrophone).not.toHaveBeenCalled();
-    expect(setDenoiseStatus).toHaveBeenCalledWith("off");
+    expect(markDenoiseStatus).toHaveBeenCalledWith(stream, "off");
   });
 
   it("指定のマイクが無ければ既定のマイクに同じ処理をかける", async () => {

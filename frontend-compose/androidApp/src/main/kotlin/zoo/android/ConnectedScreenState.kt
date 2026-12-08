@@ -47,6 +47,7 @@ internal fun topPage(path: String): TopPage = when (path.substringBefore('?').su
 private const val CALL_NOISE_SUPPRESSION = "call-noise-suppression"
 private const val CALL_ECHO_CANCELLATION = "call-echo-cancellation"
 private const val CALL_AUTO_GAIN_CONTROL = "call-auto-gain-control"
+private const val CALL_AUDIO_RETRY = "call-audio-retry"
 
 internal class ConnectedScreenState(
     private val app: Session,
@@ -1580,6 +1581,11 @@ internal class ConnectedScreenState(
                     app.t("call.denoiseDescription")))
                 if (phone.denoiseUnavailable && current.denoise != "off")
                     add(SettingsEntry.Information("call-denoise-unavailable", app.t("call.denoiseUnavailable")))
+                // 通話中の変更を反映できなかったら知らせ、同じ設定をもう一度反映できるようにする
+                if (phone.audioProcessingFailed) {
+                    add(SettingsEntry.Information("call-audio-failed", app.t("call.audioProcessingFailed")))
+                    add(SettingsEntry.Destination(CALL_AUDIO_RETRY, app.t("call.audioProcessingRetry")))
+                }
             }),
             SettingsGroup("", listOf(
                 SettingsEntry.Toggle(CALL_NOISE_SUPPRESSION, app.t("call.noiseSuppressionLabel"), current.noiseSuppression),
@@ -1904,6 +1910,7 @@ internal class ConnectedScreenState(
                         }
                     }
                 action.id.startsWith("engine:") -> app.searchPreferences.save(action.id.substringAfter(':'))
+                action.id == CALL_AUDIO_RETRY -> phone.retryAudioProcessing()
                 action.id.startsWith("call-denoise:") -> action.id.substringAfter(':')
                     .takeIf { it in CallAudioProcessing.DENOISE_MODES }
                     ?.let { phone.updateAudioProcessing(phone.audioProcessing.copy(denoise = it)) }

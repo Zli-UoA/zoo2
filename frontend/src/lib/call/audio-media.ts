@@ -8,6 +8,7 @@ import {
   closePeerConnection,
   replaceSenderTrack,
 } from "./rtc-audio";
+import { adoptMicrophone } from "./denoise/pipeline";
 const REDUCED_AUDIO_BITRATE = 2 ** 14;
 const QUALITY_SAMPLE_INTERVAL_MS = 3_000;
 
@@ -51,6 +52,7 @@ export class AudioCallMedia {
       return;
     }
     this.stream = stream;
+    adoptMicrophone(stream);
   }
   event(event: string, data: Record<string, unknown>, existingPeerId?: string) {
     this.queue = this.queue
@@ -367,12 +369,16 @@ export class AudioCallMedia {
     }
     settle();
     previous.getTracks().forEach((t) => t.stop());
+    adoptMicrophone(stream);
     return true;
   }
   mute(muted: boolean) {
-    this.stream?.getAudioTracks().forEach((track) => {
-      track.enabled = !muted;
-    });
+    // 差し替え中は、まだ古いトラックを送っている送信側があるので、古いマイクにも反映する
+    for (const stream of [this.stream, this.replacing]) {
+      stream?.getAudioTracks().forEach((track) => {
+        track.enabled = !muted;
+      });
+    }
   }
   close() {
     this.closed = true;

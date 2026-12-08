@@ -43,10 +43,10 @@ let audioProcessing = parseCallAudioProcessing(null);
 // 送信中のマイクを取得したときの設定。取得待ちのあいだに変わったら、取得後に取り直す。
 let usedProcessing: CallAudioProcessing | null = null;
 async function acquireWith(processing: CallAudioProcessing) {
-  const { stream } = await acquireCallMicrophone("", true, processing);
-  emit("denoise_status", { status: getDenoiseStatus() });
-  return stream;
+  return (await acquireCallMicrophone("", true, processing)).stream;
 }
+// 送るマイクが決まったら（開始・差し替えの成功）、その AI ノイズ除去の状態を Kotlin へ知らせる
+const emitDenoiseStatus = () => emit("denoise_status", { status: getDenoiseStatus() });
 // 通話開始時のマイク（AudioCallMedia の取得）。取得中に別の通話へ移っていたら、設定を記録しない。
 async function acquireMicrophone() {
   const processing = audioProcessing;
@@ -84,9 +84,15 @@ function reacquireMicrophone() {
     }
     // mesh の差し替えに失敗すると新しいマイクは止まるので、SFU も古いマイクの複製に戻す
     // 待っているあいだに SFU へ移っていれば、その SFU も新しいマイクの複製を送っているので、今の SFU を読み直す。
-    if (await current.replaceMicrophone(stream)) usedProcessing = processing;
-    else if (media === current && sfu && before?.readyState === "live")
+    if (await current.replaceMicrophone(stream)) {
+      usedProcessing = processing;
+      emitDenoiseStatus();
+      return;
+    }
+    if (media === current && sfu && before?.readyState === "live")
       await sfu.replaceMicrophone(before.clone()).catch(() => {});
+    // 通話が続いていれば、Kotlin が反映の失敗を表示できるよう、失敗として返す
+    if (media === current) throw new Error("microphone replacement failed");
   });
   microphoneQueue = run.catch(() => {});
   return run;
@@ -282,6 +288,7 @@ window.ZooPhone = {
         media = next;
         usedProcessing = null;
         await next.start();
+        if (media === next) emitDenoiseStatus();
         // マイクの取得待ちのあいだに届いた設定の変更を反映する
         if (media === next) void reacquireMicrophone().catch(() => {});
         if (media === next && value.room_state)

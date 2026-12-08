@@ -1,7 +1,7 @@
 import { expect, it } from "vite-plus/test";
 import { page } from "vite-plus/test/browser/context";
 
-import { denoiseMicrophone, getDenoiseStatus } from "./pipeline";
+import { adoptMicrophone, denoiseMicrophone, getDenoiseStatus } from "./pipeline";
 
 async function userGesture(run: () => Promise<unknown>) {
   const button = document.createElement("button");
@@ -32,6 +32,8 @@ it("passes a real microphone-like track through RNNoise and releases it on stop"
   await userGesture(async () => {
     processed = await denoiseMicrophone(new MediaStream([rawTrack]));
   });
+  // 表示は、通話がこのストリームを使うと決めたとき（adoptMicrophone）に切り替わる
+  adoptMicrophone(processed!);
   expect(getDenoiseStatus()).toBe("active");
   const track = processed!.getAudioTracks()[0]!;
   expect(track).not.toBe(rawTrack);

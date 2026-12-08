@@ -13,6 +13,7 @@ class PhoneControllerTest {
         val heartbeatSentAt = mutableListOf<Long>()
         val requests = mutableListOf<String>()
         val commands = mutableListOf<String>()
+        val failingCommands = mutableSetOf<String>()
         val payloads = mutableListOf<Row>()
         val bodies = mutableMapOf<String, Row?>()
         val events = mutableMapOf<String, (String, Row) -> Unit>()
@@ -74,6 +75,7 @@ class PhoneControllerTest {
             object : PhoneMedia {
                 override suspend fun command(method: String, payload: Row) {
                     commands.add(method); payloads.add(payload)
+                    if (method in failingCommands) error("$method failed")
                     if (kind == "sip" && method == "rtc.start" && payload["room_state"]?.jsonObject?.text("offerer_session_id") == payload.text("session_id")) callback("signal", obj("signal" to obj("type" to "offer", "sdp" to "v=0")))
                     if (kind == "sip" && method == "rtc.event" && payload["data"]?.jsonObject?.get("signal")?.jsonObject?.text("type") == "offer") callback("signal", obj("signal" to obj("type" to "answer", "sdp" to "v=0")))
                 }
@@ -88,6 +90,27 @@ class PhoneControllerTest {
         }, prepare = { check(permission) }, waiting = { native.add("waiting:$it") }, uuid = { "id-${++number}" }, heartbeatClock = scheduler.timeSource,
             saveAudioProcessing = { savedAudio.add(it) })
         fun invitation() = obj("id" to "invite", "channel_id" to "dm", "invitee_id" to "alice", "inviter_name" to "Bob", "status" to "pending", "expires_at" to "2030-01-01T00:00:30Z")
+    }
+    @Test fun audioProcessingFailureIsShownAndCanBeAppliedAgain() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2", "user_id" to "alice"))), "max_participants" to 6))
+        runCurrent()
+        // エンジンが取り直しに失敗したら、保存した設定は残して失敗を出す
+        f.failingCommands += "audio.processing"
+        f.controller.updateAudioProcessing(CallAudioProcessing(echoCancellation = false))
+        runCurrent()
+        assertTrue(f.controller.audioProcessingFailed)
+        assertEquals(listOf(CallAudioProcessing(echoCancellation = false)), f.savedAudio)
+        // 同じ設定をもう一度送れて、成功したら失敗の表示を消す
+        f.failingCommands.clear()
+        val sent = f.commands.count { it == "audio.processing" }
+        f.controller.retryAudioProcessing()
+        runCurrent()
+        assertEquals(sent + 1, f.commands.count { it == "audio.processing" })
+        assertEquals(CallAudioProcessing(echoCancellation = false), CallAudioProcessing.parse(f.payloads.last()))
+        assertFalse(f.controller.audioProcessingFailed)
     }
     @Test fun audioProcessingChangedWhileConnectingIsUsedForTheCall() = runTest {
         val f = Fixture(backgroundScope)

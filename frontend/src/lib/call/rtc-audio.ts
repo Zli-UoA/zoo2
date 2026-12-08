@@ -4,7 +4,7 @@ import {
   callAudioConstraints,
   loadCallAudioProcessing,
 } from "./call-audio-processing";
-import { denoiseMicrophone, setDenoiseStatus } from "./denoise/pipeline";
+import { denoiseMicrophone, markDenoiseStatus } from "./denoise/pipeline";
 
 /**
  * 通話のマイクを取得し、設定どおりの音声処理をかける。`processing` を省くと保存済みの設定を使う
@@ -17,10 +17,8 @@ export async function acquireCallMicrophone(
 ): Promise<{ stream: MediaStream; fellBack: boolean }> {
   const base = callAudioConstraints(processing);
   const finish = async (stream: MediaStream, fellBack: boolean) => {
-    if (processing.denoise === "off") {
-      setDenoiseStatus("off");
-      return { stream, fellBack };
-    }
+    // 状態はストリームに記録するだけで、表示は使うと決めた側（adoptMicrophone）が切り替える
+    if (processing.denoise === "off") return { stream: markDenoiseStatus(stream, "off"), fellBack };
     return { stream: await denoiseMicrophone(stream), fellBack };
   };
   let fellBack = false;

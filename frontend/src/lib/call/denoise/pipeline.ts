@@ -33,6 +33,20 @@ export function subscribeDenoiseStatus(onChange: () => void): () => void {
   return () => listeners.delete(onChange);
 }
 
+// 取得したストリームごとの状態。表示（getDenoiseStatus）は、通話が実際に使うと決めた時点で
+// adoptMicrophone で切り替える（取り直しを破棄・取り消したときに、使用中の状態を上書きしない）。
+const streamStatus = new WeakMap<MediaStream, DenoiseStatus>();
+
+export function markDenoiseStatus(stream: MediaStream, next: DenoiseStatus): MediaStream {
+  streamStatus.set(stream, next);
+  return stream;
+}
+
+/** 通話がこのストリームを送ると決めたときに呼び、表示する状態をそのストリームのものにする。 */
+export function adoptMicrophone(stream: MediaStream): void {
+  setDenoiseStatus(streamStatus.get(stream) ?? "off");
+}
+
 // RNNoise は 48kHz 前提
 const SAMPLE_RATE = 48_000;
 // 自動再生の制限などで resume() が解決しないことがあるので、待つ上限を置く
@@ -66,6 +80,12 @@ function loadWasm(): Promise<ArrayBuffer> {
     .then(({ loadRnnoise }) =>
       loadRnnoise({ url: rnnoiseAssets.wasm, simdUrl: rnnoiseAssets.simdWasm }),
     )
+    .then((binary) => {
+      // loadRnnoise は HTTP の状態を見ないので、404 の HTML などをそのまま返すことがある。
+      // worklet の中で失敗すると無音になるので、ここで確かめて失敗にする（キャッシュもしない）。
+      if (!WebAssembly.validate(binary)) throw new Error("invalid RNNoise wasm");
+      return binary;
+    })
     .catch((error: unknown) => {
       // 一時的な失敗で以後ずっと使えなくならないよう、次の取得でやり直す
       wasmBinary = null;
@@ -104,8 +124,7 @@ export async function denoiseMicrophone(raw: MediaStream): Promise<MediaStream> 
   const rawTrack = raw.getAudioTracks()[0];
   const AudioContextClass = audioContextClass();
   if (!rawTrack || !AudioContextClass || typeof AudioWorkletNode === "undefined") {
-    setDenoiseStatus("unavailable");
-    return raw;
+    return markDenoiseStatus(raw, "unavailable");
   }
   let ctx: AudioContext | null = null;
   let node: RnnoiseWorkletNode | null = null;
@@ -155,14 +174,12 @@ export async function denoiseMicrophone(raw: MediaStream): Promise<MediaStream> 
     // 送信側の都合で途中で止まったとき（端末の取り外しなど）に、マイクを握ったままにしない
     rawTrack.addEventListener("ended", () => track.stop(), { once: true });
     sourceLabels.set(track, rawTrack.label);
-    setDenoiseStatus("active");
-    return new MediaStream([track]);
+    return markDenoiseStatus(new MediaStream([track]), "active");
   } catch {
     try {
       node?.destroy();
     } catch {}
     void ctx?.close().catch(() => {});
-    setDenoiseStatus("unavailable");
-    return raw;
+    return markDenoiseStatus(raw, "unavailable");
   }
 }

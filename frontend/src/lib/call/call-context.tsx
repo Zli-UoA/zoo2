@@ -3,7 +3,7 @@ import {
   sameCallAudioProcessing,
   subscribeCallAudioProcessing,
 } from "./call-audio-processing";
-import { microphoneLabel } from "./denoise/pipeline";
+import { adoptMicrophone, microphoneLabel } from "./denoise/pipeline";
 import { openCallStream, readCallEvents } from "./signaling";
 import {
   acquireCallMicrophone as acquireMicStream,
@@ -837,6 +837,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       newTrack.enabled = !isMutedRef.current;
       localVolumeCleanupRef.current?.();
       localStreamRef.current = newStream;
+      adoptMicrophone(newStream);
       localVolumeCleanupRef.current = createVolumeMeter(newStream, (speaking) => {
         updateSpeakingUser(effectiveUserId, speaking && !isMutedRef.current);
       });
@@ -1279,6 +1280,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       }
 
       localStreamRef.current = stream;
+      adoptMicrophone(stream);
       appliedProcessingRef.current = usedProcessing;
       setIsMuted(false);
       isMutedRef.current = false;
