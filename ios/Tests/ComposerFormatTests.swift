@@ -178,6 +178,15 @@ struct ComposerFormatTests {
         #expect(back.end == 1)
     }
 
+    @Test("複数行コードブロックの内側のキャレットでも外せる")
+    func codeBlockUnwrapsEnclosing() {
+        let made = run("a\nb", 0, 3, .codeBlock)
+        #expect(made.value == "```\na\nb\n```")
+        let back = run(made.value, 5, 5, .codeBlock)
+        #expect(back.value == "a\nb")
+        #expect(back.start == 1)
+    }
+
     @Test("リンクを作った直後に同じ操作でラベルへ戻す")
     func linkRoundTrip() {
         let made = run("docs", 0, 4, .link)
