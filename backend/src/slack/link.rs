@@ -658,12 +658,12 @@ pub async fn move_content(
              FROM channel_user WHERE user_id=$1 ON CONFLICT DO NOTHING",
             "DELETE FROM channel_user WHERE user_id=$1",
             // Slack で作った人として、プレースホルダが持っていた取り込みチャンネルの所有者も本人へ移す (`owner`)。
-            // ゲストはチャンネルを作れないので、ゲストには移さない。非公開チャンネルは、本人がメンバーのときだけ
-            // (上で参加を移した後。退出した人に管理の権限を渡さない)。Slack チャンネルが 2 つ以上対応する取り込み先は、
+            // ゲストはチャンネルを作れないので、ゲストには移さない。本人がメンバーのときだけ (上で参加を移した後。
+            // 公開・非公開とも。メンバーでない人に管理の権限を渡さない)。Slack チャンネルが 2 つ以上対応する取り込み先は、
             // `owner::apply` と同じく所有者を変えない (管理者だけが管理できる状態を保つ。2 件目の対応で打ち切る)。
             // チャンネルの行は `lock_moves` で取ってある
             "UPDATE channels SET created_user_id=$2 WHERE created_user_id=$1 AND slack_import_kind='created' \
-             AND (NOT is_private OR EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=$2 AND m.channel_id=channels.id)) \
+             AND EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=$2 AND m.channel_id=channels.id) \
              AND NOT EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=channels.id OFFSET 1)",
         ]);
     }

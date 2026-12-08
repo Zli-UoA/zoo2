@@ -11,10 +11,14 @@
 //!   作れないので変えない。作った人の対応 (`slack_users`) がまだなければ、何もしない (対応ができた後の同期でそろう)。
 //! - 1 つの Zoo チャンネルに Slack チャンネルが 2 つ以上対応している (別の取り込みで既存のチャンネルとして
 //!   選ばれた) ときは、どれが作ったものか区別できないので変えない (同期のたびに所有者が入れ替わらないように)。
-//! - 非公開チャンネルでは、作った人が取り込み先のメンバー (`channel_user`) のときだけ所有者にする。退出した
-//!   人に、非公開の履歴を公開に変えられる権限を渡さない。
+//! - 作った人が取り込み先のメンバー (`channel_user`) のときだけ所有者にする (公開・非公開とも)。Zoo では所有者は
+//!   退出できない (`routes::channels` の退出) ので、所有者はいつもメンバーで、メンバーでない人に非公開の履歴を
+//!   公開に変えられる権限を渡さない (公開で付けた後に非公開へ切り替えられても同じ)。
 
-use crate::{apps::one, error::AppError};
+use crate::{
+    apps::{one, query},
+    error::AppError,
+};
 
 /// 作った人の Slack ID を記録する (分かっていれば上書きしない)。`creator` が空なら何もしない
 pub async fn record_creator(
@@ -45,7 +49,7 @@ const TARGETS: &str = "FROM slack_channels sc \
      AND c.created_user_id<>su.user_id AND u.guest_kind NOT IN ('single','multi') \
      AND NOT EXISTS(SELECT 1 FROM slack_channels other WHERE other.channel_id=c.id \
        AND (other.team_id,other.slack_channel_id)<>(sc.team_id,sc.slack_channel_id)) \
-     AND (NOT c.is_private OR EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=su.user_id AND m.channel_id=c.id))";
+     AND EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=su.user_id AND m.channel_id=c.id)";
 
 /// ワークスペース `team` の取り込みで作ったチャンネルの所有者を、作った人の Zoo ユーザーにそろえる。
 /// `slack_channel` が空でなければ、そのチャンネルだけ。変えたチャンネルの数を返す。
@@ -73,6 +77,15 @@ pub async fn apply(
     }
     super::link::lock_links(tx).await?;
     super::worker::suppress_app_events(tx).await?;
+    // 退出 (`routes::channels` の退出。チャンネルの行を `FOR UPDATE` で取ってから所有者を確かめる) と直列にするため、
+    // 先にチャンネルの行を取り、メンバーかどうかは取った後の別の文 (新しいスナップショット) で読み直す。1 つの
+    // UPDATE の中では、行のロックを待った後も、副問い合わせは待つ前の (退出前の) 参加の行を見るため
+    query(
+        tx,
+        &format!("SELECT json_build_object('id',c.id)::text {TARGETS} ORDER BY c.id FOR NO KEY UPDATE OF c"),
+        &[team, slack_channel],
+    )
+    .await?;
     let changed = one(
         tx,
         &format!(
