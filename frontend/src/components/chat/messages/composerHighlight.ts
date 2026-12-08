@@ -41,6 +41,9 @@ const RULES: readonly Rule[] = [
   { regex: /\*([A-Za-z0-9 \t　]+?)\*(?!\*)/y, open: 1, close: 1, style: HIGHLIGHT.italic },
 ];
 
+// `<plain>…</plain>` の中は、記号も含めて文字として表示される（MFM）。装飾しない。
+const PLAIN = /<plain>[\s\S]*?<\/plain>/y;
+
 const LINK = /\[([^\]\n]*)\]\((https?:\/\/[^)\s]+)\)/y;
 
 function paint(flags: Uint8Array, start: number, end: number, value: number) {
@@ -55,6 +58,14 @@ function scanInline(text: string, flags: Uint8Array, from: number, to: number, i
     let matched = false;
     // 記号で始まる位置だけを調べる。
     const ch = slice[i];
+    if (ch === "<") {
+      PLAIN.lastIndex = i;
+      const plain = PLAIN.exec(slice);
+      if (plain) {
+        i += plain[0].length;
+        continue;
+      }
+    }
     if (ch === "`" || ch === "*" || ch === "<" || ch === "~") {
       for (const rule of RULES) {
         rule.regex.lastIndex = i;

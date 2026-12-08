@@ -91,6 +91,20 @@ describe("highlightComposerText", () => {
     expect(highlightComposerText("```\na")).toEqual([seg("```\na")]);
   });
 
+  it("leaves the inside of a closed <plain> alone, markers included", () => {
+    expect(highlightComposerText("<plain>**重要**</plain>")).toEqual([
+      seg("<plain>**重要**</plain>"),
+    ]);
+    expect(highlightComposerText("<plain>`x`</plain> **b**").map((s) => s.flags)).toEqual([
+      0,
+      M | H.bold,
+      H.bold,
+      M | H.bold,
+    ]);
+    // 閉じていない <plain> は、まだ記法ではない。
+    expect(highlightComposerText("<plain>**a**")[2]).toEqual(seg("a", H.bold));
+  });
+
   it("does not style MFM-only syntax", () => {
     for (const text of ["$[spin x]", "@user", "#tag", ":smile:", "<center>a</center>"]) {
       expect(highlightComposerText(text)).toEqual([seg(text)]);
