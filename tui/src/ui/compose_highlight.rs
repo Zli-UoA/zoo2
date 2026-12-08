@@ -474,7 +474,7 @@ mod tests {
         // 開きの前は装飾する。
         assert!(map("**a** <plain>\nx\n</plain>")[0].starts_with("..b.."));
         // 閉じない `<plain>` は、後ろの行を飲み込まない。
-        assert_eq!(map("<plain>\n**a**"), ["_______", "..a.."]);
+        assert_eq!(map("<plain>\n**a**"), ["_______", "..b.."]);
         let many = "<plain>\n".repeat(20_000);
         assert_eq!(
             classify(&many.lines().map(str::to_string).collect::<Vec<_>>()).len(),
