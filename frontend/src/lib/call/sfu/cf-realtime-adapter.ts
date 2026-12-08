@@ -440,7 +440,20 @@ export class CfRealtimeAdapter implements SfuAdapter {
       this.mic = track;
       return;
     }
-    await this.sender.replaceTrack(track);
+    // 閉じた接続の replaceTrack は解決しないことがあるので、close() で待ちを解く（waiters に入れる）
+    const sender = this.sender;
+    await new Promise<void>((resolve, reject) => {
+      const finish = (error?: Error) => {
+        this.waiters.delete(finish);
+        if (error) reject(error);
+        else resolve();
+      };
+      this.waiters.add(finish);
+      sender.replaceTrack(track).then(
+        () => finish(),
+        (error: unknown) => finish(error instanceof Error ? error : new Error(String(error))),
+      );
+    });
   }
 
   async setMuted(muted: boolean): Promise<void> {

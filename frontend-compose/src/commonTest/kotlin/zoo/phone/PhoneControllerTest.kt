@@ -89,6 +89,18 @@ class PhoneControllerTest {
             saveAudioProcessing = { savedAudio.add(it) })
         fun invitation() = obj("id" to "invite", "channel_id" to "dm", "invitee_id" to "alice", "inviter_name" to "Bob", "status" to "pending", "expires_at" to "2030-01-01T00:00:30Z")
     }
+    @Test fun audioProcessingChangedWhileConnectingIsUsedForTheCall() = runTest {
+        val f = Fixture(backgroundScope)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        // 接続待ち（active になる前）に変えた設定は、その通話の rtc.start に載せる
+        f.controller.updateAudioProcessing(CallAudioProcessing(denoise = "off"))
+        runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2", "user_id" to "alice"))), "max_participants" to 6))
+        runCurrent()
+        assertEquals("rtc.start", f.commands.first())
+        assertEquals(CallAudioProcessing(denoise = "off"), CallAudioProcessing.parse(f.payloads.first()["audio_processing"]?.jsonObject))
+    }
     @Test fun audioProcessingIsSavedSentAtStartAndAppliedDuringCall() = runTest {
         val f = Fixture(backgroundScope)
         assertEquals(CallAudioProcessing(), f.controller.audioProcessing)

@@ -144,9 +144,13 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 | 自動音量調整 | オン | `getUserMedia` の `autoGainControl` |
 
 - **取得の流れ**: `acquireCallMicrophone`（`frontend/src/lib/call/rtc-audio.ts`）が、標準の 3 つを `getUserMedia` の制約にし、AI ノイズ除去がオンなら `denoise/pipeline.ts` でマイクのトラック → `AudioContext`（48kHz）→ `RnnoiseWorkletNode` → `MediaStreamAudioDestinationNode` のトラックを返す。mesh・LiveKit・Cloudflare・SIP・Android の通話エンジンは、この戻り値を送るので、経路ごとの処理はない。
-- **使えないとき**: AudioWorklet がない、`AudioContext` が動かない（自動再生の制限など）、48kHz で作れない、マイクとサンプルレートが合わない、worklet や wasm を読めないときは、処理なしのマイクを送って通話を続け、「この環境では AI ノイズ除去を使えない」と表示する。
+- **使えないとき**: AudioWorklet がない、`AudioContext` が動かない（自動再生の制限など）、48kHz で作れない、マイクとサンプルレートが合わない、worklet や wasm を読めない・5 秒以内に読み終わらないときは、処理なしのマイクを送って通話を続け、「この環境では AI ノイズ除去を使えない」と表示する。
 - **後片付け**: 返したトラックの `stop()` で、元のマイクと `AudioContext` も止める。複製（`clone()`）はこの後片付けを引き継がないので、SFU に送る複製は元のトラックより先に止める（各経路はそうしている。元を先に止めても、複製が無音になるだけで、マイクは解放される）。
-- **通話中の変更**: Web は設定を変えると、マイクを選び直したときと同じ経路（`switchMicrophone`）で、同じマイクを新しい設定で取り直して差し替える。Android は `PhoneController.updateAudioProcessing` が通話エンジンへ `audio.processing` を送り、エンジンが取り直して mesh と SFU の送信を差し替える。差し替えの間、一瞬音が途切れることがある。
+- **通話中の変更**: Web の DM・チャンネル通話は、マイクを選び直したときと同じ経路（`switchMicrophone`）で、同じマイクを新しい設定で取り直して差し替える。Web の SIP は `lib/sip/driver.ts` が設定の変更を購読し、取り直して `AudioCallMedia.replaceMicrophone` で差し替える。Android は `PhoneController.updateAudioProcessing` が通話エンジンへ `audio.processing` を送り（応答前・接続待ちも送る）、エンジンが取り直して mesh と SFU の送信を差し替える。差し替えの間、一瞬音が途切れることがある。
+- **接続待ちの変更**: マイクの許可待ちなど、取得中に設定が変わることがある。どの経路も取得に使った設定を覚え、取得の完了後に最新の設定と照合して、違えば取り直す。
+- **差し替えの失敗**: 送信側が新しいトラックを拒んだら、差し替え済みの送信を古いトラックへ戻し、新しく取得したマイクを止めて、古いマイクのまま通話を続ける（古いマイクは差し替えがすべて成功してから止める）。
+- **通信状況のマイク名**: 処理後のトラックは Web Audio の出力で名前がないので、元のマイクの名前（`microphoneLabel`）を出す。
+- **配信**: Web の worklet と wasm は `assets/` に出すが、PWA の事前取得の一覧（`pwa-assets.json`）からは外す（通話を使わない人に配らない）。使ったときに取得し、Service Worker がキャッシュする。
 - **保存先**: Web は `localStorage` の `zoo-call-audio-processing`（端末ごと）。Android は `SharedPreferences` の `call-audio-processing`。Android の通話エンジン（WebView）は保存先を持たないので、Kotlin が `rtc.start` の `audio_processing` と `audio.processing` で毎回渡す。
 - **Android の WebView**: worklet と wasm は `engine.js` とは別のファイルとして APK の `assets/phone/denoise/` に入れ、`PhoneWebView` が固定のパス（`/__zoo_phone__/denoise/…`）だけを返す。CSP は `script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'`。`'self'` は外に出ない偽のオリジン（`zoo-phone.invalid`）で、許可していないパスは 403 にする。
 - **負荷と遅延**: RNNoise は 10ms ごとの軽いモデルで、PC ではコア 1 つの数 % 程度。音声の遅れは 10〜20ms ほど増える。

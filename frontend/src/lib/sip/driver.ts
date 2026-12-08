@@ -1,6 +1,12 @@
 import type { ApiClient } from "../api/client";
 import type { AppConfig } from "../config";
 import { AudioCallMedia } from "../call/audio-media";
+import {
+  type CallAudioProcessing,
+  loadCallAudioProcessing,
+  sameCallAudioProcessing,
+  subscribeCallAudioProcessing,
+} from "../call/call-audio-processing";
 import { acquireCallMicrophone } from "../call/rtc-audio";
 import { openCallStream, readCallEvents } from "../call/signaling";
 import { applySink, loadSelectedDevice } from "../call/call-devices";
@@ -46,8 +52,39 @@ export function createPhoneDriverFactory(api: ApiClient, config: AppConfig): Sip
         events.answered();
       }
     };
+    // 通話中（接続待ちを含む）に音声処理の設定が変わったら、マイクを取り直して差し替える（docs/calls.md）。
+    // 取得時の設定を覚えておき、取得後と変更のたびに最新の保存値と照合する。
+    let usedProcessing: CallAudioProcessing | null = null;
+    let microphoneQueue: Promise<void> = Promise.resolve();
+    const acquireMicrophone = async () => {
+      const processing = loadCallAudioProcessing();
+      const mine = generation;
+      const { stream } = await acquireCallMicrophone(loadSelectedDevice("mic"), true, processing);
+      // 取得中に通話が変わっていたら、次の通話の記録を上書きしない
+      if (mine === generation) usedProcessing = processing;
+      return stream;
+    };
+    const refreshMicrophone = () => {
+      microphoneQueue = microphoneQueue
+        .then(async () => {
+          const current = media;
+          const latest = loadCallAudioProcessing();
+          if (!current || !usedProcessing || sameCallAudioProcessing(latest, usedProcessing))
+            return;
+          const { stream } = await acquireCallMicrophone(loadSelectedDevice("mic"), true, latest);
+          if (media !== current || closed) {
+            stream.getTracks().forEach((track) => track.stop());
+            return;
+          }
+          // 失敗したら古いマイクのまま続ける（次の変更で取り直す）
+          if (await current.replaceMicrophone(stream)) usedProcessing = latest;
+        })
+        .catch(() => {});
+    };
+    const unsubscribeProcessing = subscribeCallAudioProcessing(refreshMicrophone);
     const stopMedia = () => {
       ++generation;
+      usedProcessing = null;
       media?.close();
       media = null;
       candidates = [];
@@ -63,6 +100,7 @@ export function createPhoneDriverFactory(api: ApiClient, config: AppConfig): Sip
     const disconnect = async () => {
       if (closed) return;
       closed = true;
+      unsubscribeProcessing();
       abort.abort();
       stopMedia();
       incoming = null;
@@ -147,7 +185,7 @@ export function createPhoneDriverFactory(api: ApiClient, config: AppConfig): Sip
             active();
           } else if (event === "failed") fail();
         },
-        async () => (await acquireCallMicrophone(loadSelectedDevice("mic"))).stream,
+        acquireMicrophone,
         connection.relay_only !== false,
         async (audio) => {
           await applySink(audio, loadSelectedDevice("speaker"));
@@ -157,6 +195,8 @@ export function createPhoneDriverFactory(api: ApiClient, config: AppConfig): Sip
       try {
         await next.start();
         if (mine !== generation || closed) return;
+        // マイクの許可待ちのあいだに設定が変わっていたら、最新の設定で取り直す
+        refreshMicrophone();
         await next.event("room_state", {
           participants: [{ session_id: connection.peer_id }],
           offerer_session_id: number ? connection.session_id : connection.peer_id,

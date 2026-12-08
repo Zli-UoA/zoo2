@@ -3,6 +3,7 @@ import {
   sameCallAudioProcessing,
   subscribeCallAudioProcessing,
 } from "./call-audio-processing";
+import { microphoneLabel } from "./denoise/pipeline";
 import { openCallStream, readCallEvents } from "./signaling";
 import {
   acquireCallMicrophone as acquireMicStream,
@@ -256,6 +257,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
   // 最後に適用/要求したマイク ID。保存イベントとの二重切替を防ぐ
   const appliedMicIdRef = useRef(selectedMicId);
+  // 通話のマイクに反映済みの音声処理の設定（docs/calls.md の「マイクの音声処理」）
+  const appliedProcessingRef = useRef(loadCallAudioProcessing());
+  const enqueueProcessingRef = useRef<(() => void) | null>(null);
   // 実際に送信へ使われているマイク（切替失敗時に選択値を戻す先）
   const activeMicIdRef = useRef(selectedMicId);
 
@@ -744,8 +748,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       // 予約時と異なる通話（退出・再参加を挟んだ場合）への要求は破棄する
       if (gen !== expectedGen) return true;
       let newStream: MediaStream;
+      // 取得に使う設定。差し替えまで済んだら、通話に反映済みの設定として記録する
+      const processing = loadCallAudioProcessing();
       try {
-        newStream = (await acquireMicStream(deviceId, false)).stream;
+        newStream = (await acquireMicStream(deviceId, false, processing)).stream;
       } catch {
         // 取得中に退出・再参加した場合は、旧通話の失敗として扱わない
         if (callGenerationRef.current !== gen) return true;
@@ -836,6 +842,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       });
       for (const track of oldStream.getTracks()) track.stop();
       activeMicIdRef.current = deviceId;
+      appliedProcessingRef.current = processing;
+      // 取り直しのあいだに設定がまた変わっていたら、もう一度取り直す
+      if (!sameCallAudioProcessing(loadCallAudioProcessing(), processing))
+        enqueueProcessingRef.current?.();
       return true;
     },
     [effectiveUserId, sfuMicSync, t, updateSpeakingUser],
@@ -904,20 +914,19 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   );
 
   // 音声処理（AI ノイズ除去・標準の 3 つの処理）を変えたら、通話中のマイクを同じ設定で取り直して差し替える。
-  // 取り直しはマイク切替と同じキューで行うので、切替中の操作と競合しない
-  const appliedProcessingRef = useRef(loadCallAudioProcessing());
-  useEffect(
-    () =>
-      subscribeCallAudioProcessing(() => {
-        const next = loadCallAudioProcessing();
-        if (sameCallAudioProcessing(next, appliedProcessingRef.current)) return;
-        appliedProcessingRef.current = next;
-        if (localStreamRef.current && sessionIdRef.current) {
-          void enqueueMicSwitch(appliedMicIdRef.current, callGenerationRef.current);
-        }
-      }),
-    [enqueueMicSwitch],
-  );
+  // 取り直しはマイク切替と同じキューで行うので、切替中の操作と競合しない。
+  // 比べる相手は通話に反映済みの設定（appliedProcessingRef）で、取り直しが成功したときだけ更新する。
+  // 失敗したら古い設定のままなので、次の変更で取り直す。
+  useEffect(() => {
+    const enqueue = () => {
+      if (sameCallAudioProcessing(loadCallAudioProcessing(), appliedProcessingRef.current)) return;
+      if (localStreamRef.current && sessionIdRef.current) {
+        void enqueueMicSwitch(appliedMicIdRef.current, callGenerationRef.current);
+      }
+    };
+    enqueueProcessingRef.current = enqueue;
+    return subscribeCallAudioProcessing(enqueue);
+  }, [enqueueMicSwitch]);
 
   const getCallDiagnostics = useCallback(async (): Promise<CallDiagnostics> => {
     const now = Date.now();
@@ -955,7 +964,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       connectionState,
       isMuted,
       micTrackState: track ? (track.enabled ? track.readyState : "disabled") : null,
-      micLabel: track?.label || null,
+      micLabel: (track && microphoneLabel(track)) || null,
       sseConnected: connectionState === "connected",
       lastHeartbeatOkAt: heartbeatOkAtRef.current,
       heartbeatFailures: heartbeatFailuresRef.current,
@@ -1214,10 +1223,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       let stream: MediaStream;
       let usedMicId = "";
       let micFellBack = false;
+      let usedProcessing = loadCallAudioProcessing();
       try {
         usedMicId = appliedMicIdRef.current;
         activeMicIdRef.current = usedMicId;
-        const acquired = await acquireMicStream(usedMicId, true);
+        usedProcessing = loadCallAudioProcessing();
+        const acquired = await acquireMicStream(usedMicId, true, usedProcessing);
         stream = acquired.stream;
         micFellBack = acquired.fellBack;
       } catch (err: unknown) {
@@ -1261,6 +1272,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       }
 
       localStreamRef.current = stream;
+      appliedProcessingRef.current = usedProcessing;
       setIsMuted(false);
       isMutedRef.current = false;
 
@@ -1272,8 +1284,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       const mySessionId = crypto.randomUUID();
       sessionIdRef.current = mySessionId;
 
-      // マイク取得待ちの間に選択が変わっていた場合は、最新の選択へ切り替える
-      if (appliedMicIdRef.current !== usedMicId) {
+      // マイク取得待ちの間に選択や音声処理の設定が変わっていた場合は、最新の選択・設定で取り直す
+      if (
+        appliedMicIdRef.current !== usedMicId ||
+        !sameCallAudioProcessing(loadCallAudioProcessing(), usedProcessing)
+      ) {
         const latestMicId = appliedMicIdRef.current;
         void enqueueMicSwitch(latestMicId, currentGen);
       }

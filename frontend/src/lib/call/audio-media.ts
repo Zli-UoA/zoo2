@@ -5,6 +5,7 @@ import {
   answerAudioOffer,
   applyAudioAnswer,
   addAudioCandidate,
+  closePeerConnection,
   replaceSenderTrack,
 } from "./rtc-audio";
 const REDUCED_AUDIO_BITRATE = 2 ** 14;
@@ -21,6 +22,7 @@ interface Peer {
 export class AudioCallMedia {
   private stream: MediaStream | null = null;
   private peers = new Map<string, Peer>();
+  private replacing: MediaStream | null = null;
   private early = new Map<string, RTCIceCandidateInit[]>();
   private left = new Set<string>();
   private members = new Set<string>();
@@ -119,7 +121,8 @@ export class AudioCallMedia {
   }
   private closePeer(peer: Peer) {
     window.clearTimeout(peer.bitrateTimer);
-    peer.pc.close();
+    // 差し替え中の replaceTrack も解放する（閉じた接続の replaceTrack は解決しないことがある）
+    closePeerConnection(peer.pc);
     peer.audio.pause();
     peer.audio.srcObject = null;
   }
@@ -301,25 +304,59 @@ export class AudioCallMedia {
   }
   /**
    * 送信中のマイクを差し替える（音声処理の設定変更など）。ミュートの状態を引き継ぎ、
-   * すべてのピアの送信を新しいトラックにしてから、古いマイクを止める。閉じていれば新しい方を止める。
+   * すべてのピアの送信を新しいトラックにしてから、古いマイクを止める。
+   * どれかのピアが差し替えを拒んだら、差し替えたピアを古いトラックへ戻し、新しい方を止めて false を返す
+   * （古いマイクのまま通話を続ける）。閉じていれば新しい方を止める。
    */
-  async replaceMicrophone(stream: MediaStream): Promise<void> {
+  async replaceMicrophone(stream: MediaStream): Promise<boolean> {
     const track = stream.getAudioTracks()[0];
     const previous = this.stream;
+    const previousTrack = previous?.getAudioTracks()[0] ?? null;
     if (this.closed || !track || !previous) {
       stream.getTracks().forEach((t) => t.stop());
-      return;
+      return false;
     }
-    track.enabled = previous.getAudioTracks()[0]?.enabled ?? true;
+    track.enabled = previousTrack?.enabled ?? true;
     this.stream = stream;
-    await Promise.all(
-      [...this.peers.values()].map(({ pc }) => {
-        const sender = pc.getSenders().find((s) => s.track?.kind === "audio");
-        return sender ? replaceSenderTrack(pc, sender, track).catch(() => false) : false;
+    // 差し替えのあいだに close() されたら、古いマイクも止められるよう覚えておく
+    this.replacing = previous;
+    const audioSender = (pc: RTCPeerConnection) =>
+      pc.getSenders().find((s) => s.track?.kind === "audio");
+    const results = await Promise.all(
+      [...this.peers.values()].map(async ({ pc }) => {
+        const sender = audioSender(pc);
+        // 閉じた接続は false（差し替えなし）で、失敗ではない
+        return sender
+          ? replaceSenderTrack(pc, sender, track).then(
+              () => true,
+              () => false,
+            )
+          : true;
       }),
     );
+    if (this.replacing === previous) this.replacing = null;
+    if (this.closed) {
+      previous.getTracks().forEach((t) => t.stop());
+      return false;
+    }
+    if (results.some((ok) => !ok)) {
+      // 待っているあいだに増えたピアも含め、新しいトラックを送っている送信側をすべて古いトラックへ戻す
+      await Promise.all(
+        [...this.peers.values()].map(({ pc }) => {
+          const sender = audioSender(pc);
+          return sender?.track === track
+            ? replaceSenderTrack(pc, sender, previousTrack).catch(() => false)
+            : false;
+        }),
+      );
+      // 差し替え中のミュート操作を引き継ぐ
+      if (previousTrack) previousTrack.enabled = track.enabled;
+      if (this.stream === stream) this.stream = previous;
+      stream.getTracks().forEach((t) => t.stop());
+      return false;
+    }
     previous.getTracks().forEach((t) => t.stop());
-    if (this.closed) stream.getTracks().forEach((t) => t.stop());
+    return true;
   }
   mute(muted: boolean) {
     this.stream?.getAudioTracks().forEach((track) => {
@@ -328,6 +365,8 @@ export class AudioCallMedia {
   }
   close() {
     this.closed = true;
+    this.replacing?.getTracks().forEach((track) => track.stop());
+    this.replacing = null;
     this.stream?.getTracks().forEach((track) => track.stop());
     this.stream = null;
     this.peers.forEach((p) => this.closePeer(p));

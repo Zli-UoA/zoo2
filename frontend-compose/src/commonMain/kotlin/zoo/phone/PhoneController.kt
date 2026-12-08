@@ -668,7 +668,8 @@ class PhoneController(
         if (next == audioProcessing || !lifetime.isActive) return
         audioProcessing = next
         saveAudioProcessing(next)
-        val current = call?.takeIf { it.status == "active" } ?: return
+        // 応答前・接続待ちの変更も送る（エンジンは受けた設定を覚え、マイクの取得後に照合して取り直す）
+        val current = call ?: return
         val epoch = callEpoch
         scope.launch {
             audioProcessingLock.lock()

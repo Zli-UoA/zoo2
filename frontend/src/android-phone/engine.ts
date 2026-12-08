@@ -1,5 +1,9 @@
 import { AudioCallMedia } from "../lib/call/audio-media";
-import { parseCallAudioProcessing } from "../lib/call/call-audio-processing";
+import {
+  type CallAudioProcessing,
+  parseCallAudioProcessing,
+  sameCallAudioProcessing,
+} from "../lib/call/call-audio-processing";
 import type { PeerStatsSample } from "../lib/call/call-diagnostics";
 import { getDenoiseStatus } from "../lib/call/denoise/pipeline";
 import { acquireCallMicrophone } from "../lib/call/rtc-audio";
@@ -36,9 +40,19 @@ const emit = (event: string, payload?: unknown) =>
   window.ZooNativePhone.postMessage(JSON.stringify({ token, event, payload }));
 // WebView には保存先がないので、音声処理の設定は Kotlin から rtc.start と audio.processing で受け取る。
 let audioProcessing = parseCallAudioProcessing(null);
-async function acquireMicrophone() {
-  const { stream } = await acquireCallMicrophone("", true, audioProcessing);
+// 送信中のマイクを取得したときの設定。取得待ちのあいだに変わったら、取得後に取り直す。
+let usedProcessing: CallAudioProcessing | null = null;
+async function acquireWith(processing: CallAudioProcessing) {
+  const { stream } = await acquireCallMicrophone("", true, processing);
   emit("denoise_status", { status: getDenoiseStatus() });
+  return stream;
+}
+// 通話開始時のマイク（AudioCallMedia の取得）。取得中に別の通話へ移っていたら、設定を記録しない。
+async function acquireMicrophone() {
+  const processing = audioProcessing;
+  const owner = media;
+  const stream = await acquireWith(processing);
+  if (media === owner) usedProcessing = processing;
   return stream;
 }
 // 設定の変更は 1 件ずつ、受け取った最新の設定で取り直す。
@@ -46,16 +60,33 @@ let microphoneQueue: Promise<void> = Promise.resolve();
 function reacquireMicrophone() {
   const run = microphoneQueue.then(async () => {
     const current = media;
-    if (!current) return;
-    const stream = await acquireMicrophone();
+    // マイクの取得待ち（rtc.start の途中）なら、取得後の照合で取り直す
+    if (!current || !current.micTrack() || !usedProcessing) return;
+    if (sameCallAudioProcessing(audioProcessing, usedProcessing)) return;
+    const processing = audioProcessing;
+    const stream = await acquireWith(processing);
     const track = stream.getAudioTracks()[0];
     if (media !== current || !track) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
     // SFU へは複製を送る（switchToSfu と同じ）。mesh の古いマイクを止める前に差し替える。
-    if (sfu) await sfu.replaceMicrophone(track.clone());
-    await current.replaceMicrophone(stream);
+    // 差し替えに失敗したら、新しいマイクを解放して古いマイクのまま続ける。
+    const before = current.micTrack();
+    const currentSfu = sfu;
+    if (currentSfu) {
+      try {
+        await currentSfu.replaceMicrophone(track.clone());
+      } catch (error) {
+        stream.getTracks().forEach((t) => t.stop());
+        throw error;
+      }
+    }
+    // mesh の差し替えに失敗すると新しいマイクは止まるので、SFU も古いマイクの複製に戻す
+    // 待っているあいだに SFU へ移っていれば、その SFU も新しいマイクの複製を送っているので、今の SFU を読み直す。
+    if (await current.replaceMicrophone(stream)) usedProcessing = processing;
+    else if (media === current && sfu && before?.readyState === "live")
+      await sfu.replaceMicrophone(before.clone()).catch(() => {});
   });
   microphoneQueue = run.catch(() => {});
   return run;
@@ -249,7 +280,10 @@ window.ZooPhone = {
           },
         );
         media = next;
+        usedProcessing = null;
         await next.start();
+        // マイクの取得待ちのあいだに届いた設定の変更を反映する
+        if (media === next) void reacquireMicrophone().catch(() => {});
         if (media === next && value.room_state)
           await dispatch("room_state", value.room_state as Record<string, unknown>);
       } else if (method === "rtc.event") {

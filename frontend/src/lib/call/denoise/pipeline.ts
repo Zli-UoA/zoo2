@@ -37,6 +37,26 @@ export function subscribeDenoiseStatus(onChange: () => void): () => void {
 const SAMPLE_RATE = 48_000;
 // 自動再生の制限などで resume() が解決しないことがあるので、待つ上限を置く
 const RESUME_TIMEOUT_MS = 1_500;
+// wasm・worklet の読み込みが止まっても通話を始められるよう、待つ上限を置く（超えたら処理なしで送る）
+const LOAD_TIMEOUT_MS = 5_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("timed out")), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+// 処理後のトラックは Web Audio の出力で、label が空になる。通信状況でマイク名を出せるよう、元のマイクの名前を覚える。
+const sourceLabels = new WeakMap<MediaStreamTrack, string>();
+
+/** マイクの名前。ノイズ除去をかけたトラックなら、元のマイクの名前を返す。 */
+export function microphoneLabel(track: MediaStreamTrack): string {
+  return sourceLabels.get(track) ?? track.label;
+}
 
 const loadLibrary = () => import("@sapphi-red/web-noise-suppressor");
 
@@ -92,15 +112,20 @@ export async function denoiseMicrophone(raw: MediaStream): Promise<MediaStream> 
   try {
     ctx = new AudioContextClass({ sampleRate: SAMPLE_RATE });
     if (ctx.sampleRate !== SAMPLE_RATE) throw new Error("unsupported sample rate");
-    const [binary] = await Promise.all([
-      loadWasm(),
-      ctx.audioWorklet.addModule(rnnoiseAssets.worklet),
-    ]);
+    const loading = loadWasm();
+    const [binary] = await withTimeout(
+      Promise.all([loading, ctx.audioWorklet.addModule(rnnoiseAssets.worklet)]),
+      LOAD_TIMEOUT_MS,
+    ).catch((error: unknown) => {
+      // 止まったままの読み込みを次の取得で待ち直さないよう、捨てて取り直させる
+      if (wasmBinary === loading) wasmBinary = null;
+      throw error;
+    });
     // 動いていない AudioContext からは無音しか出ないので、そのときは処理なしで送る
     if (!(await ensureRunning(ctx))) throw new Error("AudioContext is not running");
     // マイクと AudioContext のサンプルレートが違うと例外になるブラウザがある（そのときも処理なしで送る）
     const source = ctx.createMediaStreamSource(raw);
-    const library = await loadLibrary();
+    const library = await withTimeout(loadLibrary(), LOAD_TIMEOUT_MS);
     node = new library.RnnoiseWorkletNode(ctx, { maxChannels: 1, wasmBinary: binary });
     const destination = ctx.createMediaStreamDestination();
     source.connect(node);
@@ -129,6 +154,7 @@ export async function denoiseMicrophone(raw: MediaStream): Promise<MediaStream> 
     };
     // 送信側の都合で途中で止まったとき（端末の取り外しなど）に、マイクを握ったままにしない
     rawTrack.addEventListener("ended", () => track.stop(), { once: true });
+    sourceLabels.set(track, rawTrack.label);
     setDenoiseStatus("active");
     return new MediaStream([track]);
   } catch {
