@@ -23,8 +23,11 @@ use crate::error::AppError;
 pub const TARGET_LANGS: &[&str] = &["ja", "en", "zh-hans", "zh-hant", "ko"];
 /// 一度に訳せる本文の上限（文字数）。メッセージ本文の上限より小さい長文は、CPU では時間がかかりすぎる。
 pub const MAX_TEXT_CHARS: usize = 4000;
-/// 同時に訳す数の上限。llama.cpp server の `--parallel` と合わせる。
-pub const MAX_CONCURRENT: usize = 2;
+/// 1 プロセスあたりの、同時に訳す数の上限。本番の backend は 2 レプリカなので、全体で 2 件になり、
+/// llama.cpp server の `--parallel 2` と合う。超えた分を翻訳サーバーの中で待たせると、30 秒の
+/// タイムアウトに近づいて 502 になるので、backend で 429 にする。レプリカ数か `--parallel` を
+/// 変えるときは、合わせて見直す。
+pub const MAX_CONCURRENT: usize = 1;
 /// 訳文のキャッシュの件数。
 const CACHE_CAPACITY: usize = 2000;
 /// 生成するトークン数の上限。
