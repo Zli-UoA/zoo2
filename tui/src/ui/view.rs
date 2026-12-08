@@ -1039,26 +1039,139 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     if let Some(typing) = typing_line(app) {
         block = block.title_bottom(Line::styled(typing, Style::new().fg(ACCENT)).left_aligned());
     }
-    let cursor = if insert {
-        Style::new().add_modifier(Modifier::REVERSED)
-    } else {
-        Style::new()
-    };
-    app.composer.set_cursor_style(cursor);
-    if insert && app.format_bar {
+    // 枠は自分で描き、中の文字は書式を装飾しながら描く。
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let text_area = if insert && app.format_bar {
         // 書式バーは、入力欄と同じ枠の中の上部に出す。
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        app.composer.set_block(Block::default());
         let bar_height = (bar_lines.len() as u16).min(inner.height.saturating_sub(1));
         let [bar, rest] =
             Layout::vertical([Constraint::Length(bar_height), Constraint::Min(1)]).areas(inner);
         frame.render_widget(Paragraph::new(bar_lines), bar);
-        frame.render_widget(&app.composer, rest);
+        rest
     } else {
-        app.composer.set_block(block);
-        frame.render_widget(&app.composer, area);
+        inner
+    };
+    // `tui-textarea` の表示位置の状態（ページ送りなどが使う）を保つため、見えない先に描いておく。
+    app.composer.remove_block();
+    let mut scratch = ratatui::buffer::Buffer::empty(text_area);
+    ratatui::widgets::Widget::render(&app.composer, text_area, &mut scratch);
+    let lines = draw_composer_text(&app.composer, text_area, insert, &mut app.composer_scroll);
+    frame.render_widget(Paragraph::new(lines), text_area);
+}
+
+/// 入力欄の印に当てる端末の装飾。斜体や取り消し線に対応しない端末でも区別できるよう、色も添える。
+fn highlight_style(cls: super::compose_highlight::Cls) -> Style {
+    let mut style = Style::new();
+    if cls.quote {
+        style = style.fg(Color::Green);
     }
+    if cls.link {
+        style = style.fg(Color::Cyan).add_modifier(Modifier::UNDERLINED);
+    }
+    if cls.code {
+        style = style.fg(Color::Yellow);
+    }
+    if cls.bold {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    if cls.italic {
+        style = style.fg(Color::Magenta).add_modifier(Modifier::ITALIC);
+    }
+    if cls.strike {
+        style = style.fg(Color::Red).add_modifier(Modifier::CROSSED_OUT);
+    }
+    if cls.marker {
+        // 記号は消さずに薄く残す。
+        style = style.fg(Color::DarkGray).remove_modifier(Modifier::BOLD);
+    }
+    style
+}
+
+/// 入力欄の表示行。表示幅（全角は 2 桁）で桁を数え、キャレットが見えるように、縦横に送る
+/// （`scroll` は先頭の行と、左端の桁）。選択とキャレットは反転で示す。
+fn draw_composer_text(
+    composer: &tui_textarea::TextArea<'static>,
+    area: Rect,
+    focused: bool,
+    scroll: &mut (usize, usize),
+) -> Vec<Line<'static>> {
+    use unicode_width::UnicodeWidthChar;
+    let width = usize::from(area.width);
+    let height = usize::from(area.height);
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let lines = composer.lines();
+    let classes = super::compose_highlight::classify(lines);
+    let (cursor_row, cursor_col) = composer.cursor();
+    let cell_width = |c: char| c.width().unwrap_or(0);
+    let cursor_x: usize = lines[cursor_row]
+        .chars()
+        .take(cursor_col)
+        .map(cell_width)
+        .sum();
+    let cursor_w = lines[cursor_row]
+        .chars()
+        .nth(cursor_col)
+        .map_or(1, cell_width)
+        .max(1);
+    let (mut top, mut left) = *scroll;
+    if cursor_row < top {
+        top = cursor_row;
+    } else if cursor_row >= top + height {
+        top = cursor_row + 1 - height;
+    }
+    if cursor_x < left {
+        left = cursor_x;
+    } else if cursor_x + cursor_w > left + width {
+        left = cursor_x + cursor_w - width;
+    }
+    top = top.min(lines.len().saturating_sub(1));
+    *scroll = (top, left);
+    let selection = composer.selection_range();
+    let selected = |row: usize, col: usize| {
+        selection.is_some_and(|(from, to)| (row, col) >= from && (row, col) < to)
+    };
+    let selection_style = Style::new().bg(Color::LightBlue);
+    let cursor_style = Style::new().add_modifier(Modifier::REVERSED);
+    let mut out = Vec::new();
+    for row in top..lines.len().min(top + height) {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        let push = |text: char, style: Style, spans: &mut Vec<Span<'static>>| {
+            if let Some(last) = spans.last_mut()
+                && last.style == style
+            {
+                last.content.to_mut().push(text);
+            } else {
+                spans.push(Span::styled(text.to_string(), style));
+            }
+        };
+        let mut x = 0;
+        for (col, ch) in lines[row].chars().enumerate() {
+            let w = cell_width(ch);
+            // 左に隠れる文字と、右にはみ出す文字は出さない。
+            if x < left || x + w > left + width {
+                x += w;
+                continue;
+            }
+            let mut style = highlight_style(classes[row][col]);
+            if selected(row, col) {
+                style = style.patch(selection_style);
+            }
+            if focused && row == cursor_row && col == cursor_col {
+                style = style.patch(cursor_style);
+            }
+            push(ch, style, &mut spans);
+            x += w;
+        }
+        // 行末のキャレット。
+        if focused && row == cursor_row && cursor_col >= lines[row].chars().count() {
+            push(' ', cursor_style, &mut spans);
+        }
+        out.push(Line::from(spans));
+    }
+    out
 }
 
 /// 入力欄の書式のツールバー (`Ctrl+T`)。キーを押すと、選択範囲（なければキャレット位置）に当てる。
@@ -1603,6 +1716,119 @@ mod tests {
         assert!(text.contains("[k]コードブロック") && text.contains("Esc"));
         assert!(lines.iter().all(|line| line.width() <= 30));
         assert_eq!(format_bar_lines(100).len(), 1);
+    }
+
+    /// 入力欄の中の、`text` が始まるセル。
+    fn find_cell(buffer: &ratatui::buffer::Buffer, text: &str) -> (u16, u16) {
+        for y in 0..buffer.area.height {
+            let mut row = String::new();
+            let mut x = 0;
+            while x < buffer.area.width {
+                let symbol = buffer[(x, y)].symbol();
+                row.push_str(symbol);
+                x += symbol.width().max(1) as u16;
+            }
+            if let Some(byte) = row.find(text) {
+                let x = row[..byte]
+                    .chars()
+                    .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(1))
+                    .sum::<usize>();
+                return (x as u16, y);
+            }
+        }
+        panic!("{text} が画面にない");
+    }
+
+    #[tokio::test]
+    async fn composer_decorates_basic_formats_and_keeps_the_text() {
+        let mut app = app();
+        app.mode = Mode::Insert;
+        app.composer
+            .insert_str("a **太字** `c` ~~x~~ <i>y</i> [l](https://z)");
+        app.composer.move_cursor(tui_textarea::CursorMove::Head);
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        // 記号は消さずに薄く残す。
+        let (x, y) = find_cell(buffer, "**太字**");
+        assert_eq!(buffer[(x, y)].symbol(), "*");
+        assert_eq!(buffer[(x, y)].fg, Color::DarkGray);
+        // 中身は太字。全角の幅（2 桁）で数えても、位置が合う。
+        let bold = buffer[(x + 2, y)].style();
+        assert!(bold.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(x + 2, y)].symbol(), "太");
+        assert!(
+            buffer[(x + 4, y)]
+                .style()
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
+        assert_eq!(buffer[(x + 6, y)].fg, Color::DarkGray);
+        let (cx, cy) = find_cell(buffer, "c` ");
+        assert_eq!(buffer[(cx, cy)].fg, Color::Yellow);
+        let (sx, sy) = find_cell(buffer, "x~~");
+        assert!(
+            buffer[(sx, sy)]
+                .style()
+                .add_modifier
+                .contains(Modifier::CROSSED_OUT)
+        );
+        let (ix, iy) = find_cell(buffer, "y</i>");
+        assert!(
+            buffer[(ix, iy)]
+                .style()
+                .add_modifier
+                .contains(Modifier::ITALIC)
+        );
+        let (lx, ly) = find_cell(buffer, "l](");
+        assert!(
+            buffer[(lx, ly)]
+                .style()
+                .add_modifier
+                .contains(Modifier::UNDERLINED)
+        );
+        // 閉じていない記号は装飾しない。
+        app.composer = tui_textarea::TextArea::default();
+        app.composer.insert_str("**x");
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let (x, y) = find_cell(buffer, "**x");
+        assert_eq!(buffer[(x + 2, y)].fg, Color::Reset);
+        assert!(
+            !buffer[(x + 2, y)]
+                .style()
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
+        // 送る文字列は変わらない。
+        assert_eq!(app.composer.lines().join("\n"), "**x");
+    }
+
+    #[tokio::test]
+    async fn composer_draws_the_caret_and_scrolls_with_wide_characters() {
+        let mut app = app();
+        app.mode = Mode::Insert;
+        let text = "あ".repeat(80);
+        app.composer.insert_str(&text);
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        // 行末のキャレットが見える（反転した空白）。
+        let caret_cells = (0..buffer.area.width)
+            .flat_map(|x| (0..buffer.area.height).map(move |y| (x, y)))
+            .filter(|&(x, y)| {
+                buffer[(x, y)]
+                    .style()
+                    .add_modifier
+                    .contains(Modifier::REVERSED)
+                    && buffer[(x, y)].symbol() == " "
+            })
+            .count();
+        assert_eq!(caret_cells, 1);
+        assert!(app.composer_scroll.1 > 0);
+        // 全角の文字が枠からはみ出さない。
+        let (_, y) = find_cell(buffer, "あ");
+        assert_eq!(buffer[(39, y)].symbol(), "│");
     }
 
     #[tokio::test]

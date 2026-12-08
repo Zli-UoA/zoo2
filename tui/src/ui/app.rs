@@ -326,6 +326,8 @@ pub struct App {
     pub composer: TextArea<'static>,
     /// 入力欄の書式のツールバー (`Ctrl+T`) を開いている。
     pub format_bar: bool,
+    /// 入力欄の表示の先頭の行と、左端の桁（キャレットが見えるように送る）。
+    pub composer_scroll: (usize, usize),
     /// 直前の書式の適用を 1 回の `Ctrl+U` で戻すための、適用前の入力欄。
     format_undo: Option<FormatUndo>,
     pub target: Target,
@@ -454,6 +456,7 @@ impl App {
             newest_shown: None,
             composer: new_composer(),
             format_bar: false,
+            composer_scroll: (0, 0),
             format_undo: None,
             target: Target::Channel,
             failed_drafts: Vec::new(),
