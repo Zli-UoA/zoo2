@@ -26,6 +26,8 @@ pub fn classify(lines: &[String]) -> Vec<Vec<Cls>> {
         .iter()
         .map(|line| vec![Cls::default(); line.chars().count()])
         .collect();
+    // `</plain>` がある最後の行。これより後ろの行の `<plain>` は、行をまたいで閉じない。
+    let last_plain_close = lines.iter().rposition(|line| line.contains("</plain>"));
     let mut row = 0;
     while row < lines.len() {
         if lines[row].starts_with("```") {
@@ -60,10 +62,55 @@ pub fn classify(lines: &[String]) -> Vec<Vec<Cls>> {
             }
             base.quote = true;
         }
+        // 行をまたぐ `<plain>…</plain>`（開きは行末まで閉じず、閉じは後ろの行にある）。中の行は、
+        // 引用もフェンスも記号も装飾しない。コードブロックと `<plain>` は、先に始まる方が後の方を飲み込む。
+        if let Some((open, close_row, close_col)) =
+            multi_line_plain(lines, row, &chars, last_plain_close)
+        {
+            inline(&chars, body_start, open, base, &mut out[row], 0);
+            let tail: Vec<char> = lines[close_row].chars().collect();
+            inline(
+                &tail,
+                close_col,
+                tail.len(),
+                Cls::default(),
+                &mut out[close_row],
+                0,
+            );
+            row = close_row + 1;
+            continue;
+        }
         inline(&chars, body_start, chars.len(), base, &mut out[row], 0);
         row += 1;
     }
     out
+}
+
+/// `chars`（`lines[row]`）の、同じ行で閉じない最初の `<plain>` が、後ろの行で閉じるなら、その開きの位置と、
+/// 閉じる行と、閉じ記号の直後の桁。
+fn multi_line_plain(
+    lines: &[String],
+    row: usize,
+    chars: &[char],
+    last_close_row: Option<usize>,
+) -> Option<(usize, usize, usize)> {
+    if last_close_row.is_none_or(|last| last <= row) {
+        return None;
+    }
+    let mut from = 0;
+    while let Some(open) = find(chars, from, chars.len(), "<plain>") {
+        match find(chars, open + "<plain>".len(), chars.len(), "</plain>") {
+            // 同じ行で閉じる `<plain>` は、行の中の解析が扱う。
+            Some(close) => from = close + "</plain>".len(),
+            None => {
+                let close_row = (row + 1..lines.len()).find(|&r| lines[r].contains("</plain>"))?;
+                let tail: Vec<char> = lines[close_row].chars().collect();
+                let close = find(&tail, 0, tail.len(), "</plain>")?;
+                return Some((open, close_row, close + "</plain>".len()));
+            }
+        }
+    }
+    None
 }
 
 const MAX_DEPTH: usize = 4;
@@ -402,6 +449,37 @@ mod tests {
         // 閉じていない `<plain>` は、まだ記法ではない。
         let row = classify(&["<plain>**a**".to_string()]).remove(0);
         assert!(row[7].marker && row[9].bold);
+    }
+
+    #[test]
+    fn multi_line_plain_swallows_quotes_and_fences_and_is_swallowed_by_a_fence() {
+        assert_eq!(
+            map("<plain>\n> 引用\n</plain>"),
+            ["_______", "____", "________"]
+        );
+        assert_eq!(
+            map("<plain>\n```\na\n```\n</plain>"),
+            ["_______", "___", "_", "___", "________"]
+        );
+        // フェンスが先に始まれば、中の `<plain>` はただの文字。
+        assert_eq!(
+            map("```\n<plain>x</plain>\n```"),
+            ["...", "cccccccccccccccc", "..."]
+        );
+        // 閉じたあとの行は、また装飾する。
+        let rows = map("<plain>\n**a**\n</plain> **b**\n**c**");
+        assert_eq!(rows[1], "_____");
+        assert!(rows[2].ends_with("..b.."));
+        assert_eq!(rows[3], "..b..");
+        // 開きの前は装飾する。
+        assert!(map("**a** <plain>\nx\n</plain>")[0].starts_with("..a.."));
+        // 閉じない `<plain>` は、後ろの行を飲み込まない。
+        assert_eq!(map("<plain>\n**a**"), ["_______", "..a.."]);
+        let many = "<plain>\n".repeat(20_000);
+        assert_eq!(
+            classify(&many.lines().map(str::to_string).collect::<Vec<_>>()).len(),
+            20_000
+        );
     }
 
     #[test]

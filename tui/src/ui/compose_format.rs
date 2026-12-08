@@ -180,7 +180,14 @@ fn unwrap_split(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Opt
     for (open, close) in pairs {
         let (open, close) = (chars(open), chars(close));
         // 開きは選択の先頭、閉じは選択のすぐ後ろ。
-        if selected.starts_with(&open) && value[end..].starts_with(&close) {
+        // 選択の中ですでに閉じている記号（`**A**` など）は、選択全体を囲む組とはみなさない。
+        let has = |haystack: &[char], needle: &[char]| {
+            haystack.windows(needle.len()).any(|w| w == needle)
+        };
+        if selected.starts_with(&open)
+            && value[end..].starts_with(&close)
+            && !has(&selected[open.len()..], &close)
+        {
             let inner = text(&selected[open.len()..]);
             let inner_len = len(&inner);
             return Some(result(
@@ -194,6 +201,7 @@ fn unwrap_split(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Opt
             && value[..start].ends_with(&open)
             && selected.ends_with(&close)
             && selected.len() >= close.len()
+            && !has(&selected[..selected.len() - close.len()], &open)
         {
             let inner = text(&selected[..selected.len() - close.len()]);
             let inner_len = len(&inner);
@@ -646,6 +654,14 @@ mod tests {
         // 片側のタグを含めて選んでも、`<s>…</s>` を外す。
         assert_eq!(value("<s>A\nB</s>", 0, 6, Format::Strike), "A\nB");
         assert_eq!(value("<s>A\nB</s>", 3, 10, Format::Strike), "A\nB");
+    }
+
+    #[test]
+    fn closed_markers_inside_the_selection_are_not_paired_with_outside_ones() {
+        // 選択の先頭の `A` は閉じていて、選択直後の `B` の開き記号とは組にならない。
+        let v = value("**A** と\n次は **B**", 0, 11, Format::Bold);
+        assert!(v.ends_with("**B**") && v.starts_with("**"), "{v}");
+        assert_ne!(v, "A** と\n次は B**");
     }
 
     #[test]
