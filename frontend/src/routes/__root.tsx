@@ -32,6 +32,10 @@ export const Route = createRootRoute({
       {
         title: "Zoo",
       },
+      { property: "og:title", content: "Zoo" },
+      { property: "og:type", content: "website" },
+      { property: "og:image", content: "https://zli.chat/icons/icon-512.png" },
+      { property: "og:image:alt", content: "Zoo" },
     ],
     links: [
       { rel: "shortcut icon", href: "/favicon.ico" },

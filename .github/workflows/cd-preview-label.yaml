@@ -1,6 +1,6 @@
 name: Preview label
 # The site1 Flux Operator deploys open PRs that carry the preview label (zoo2-infra docs/preview.md).
-# Ready same-repository PRs that change the frontend get the label; a PR converted back to draft loses it to free a slot.
+# Ready same-repository PRs that change the frontend get the label, except Dependabot PRs.
 # PRs that change only backend, migrate, docs and the like get no preview. If a push first adds a frontend change, it gets the label then.
 # pull_request_target supplies a token that can label; this workflow never checks out or runs PR code.
 on:
@@ -33,10 +33,11 @@ jobs:
             const {data: pr} = await github.rest.pulls.get({...context.repo, pull_number: context.payload.pull_request.number});
             if (pr.state !== 'open') return;
             const labeled = pr.labels.some(l => l.name === 'preview');
-            if (pr.draft) {
+            const isDependabot = pr.user.login === 'dependabot[bot]';
+            if (pr.draft || isDependabot) {
               if (labeled) {
                 await github.rest.issues.removeLabel({...context.repo, issue_number: pr.number, name: 'preview'});
-                core.notice('Removed the preview label from a draft');
+                core.notice(`Removed the preview label from ${isDependabot ? 'a Dependabot PR' : 'a draft'}`);
               }
               return;
             }
