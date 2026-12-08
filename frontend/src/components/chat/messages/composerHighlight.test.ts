@@ -195,6 +195,11 @@ describe("highlightComposerText", () => {
     expect(highlightComposerText(text).some((x) => x.flags & H.quote)).toBe(false);
   });
 
+  it("judges inline code before skipping a one-line <plain> that starts inside it", () => {
+    const text = "`<plain>` の使用例：<plain>通常の文字</plain>、<plain>`x`\n> 引用の例\n</plain>";
+    expect(highlightComposerText(text).some((x) => x.flags & H.quote)).toBe(false);
+  });
+
   it("styles a link with a very long url", () => {
     const text = `[a](https://x.y/${"a".repeat(3000)})`;
     const segs = highlightComposerText(text);

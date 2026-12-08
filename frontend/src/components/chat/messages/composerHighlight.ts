@@ -244,17 +244,18 @@ function plainRanges(text: string): { start: number; end: number }[] {
       if (c === "\n") ticks = 0;
       else if (c === "`") ticks++;
     }
-    if (newline > close) {
-      from = close + 8;
-      scanned = Math.max(scanned, close + 8);
-      continue;
-    }
     if (tick < start + 7) {
       const t = text.indexOf("`", start + 7);
       tick = t === -1 ? inf : t;
     }
+    // インラインコードの中で始まるものは、1 行で閉じるものも含めて、読み飛ばさない。
     if (ticks % 2 === 1 && tick < newline) {
       from = start + 7;
+      continue;
+    }
+    if (newline > close) {
+      from = close + 8;
+      scanned = Math.max(scanned, close + 8);
       continue;
     }
     ranges.push({ start, end: close + 8 });
