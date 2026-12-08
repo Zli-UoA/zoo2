@@ -119,6 +119,34 @@ Prometheus メトリクスおよび Loki ラベルのカーディナリティ爆
   - `zoo_frontend_web_vitals_seconds` (`metric`, `route`)
   - `zoo_frontend_electric_sync_events_total` (`shape`, `state`)
   - `zoo_frontend_webrtc_events_total` (`state`)
+  - `zoo_frontend_call_connect_seconds` (`platform`, `mode`, `outcome`, `candidate_type`)：通話に入ってから、最初の相手とつながるまでの秒数。Web・Android・iOS が送る。
+
+### 通話の接続時間（`call_connect`）
+
+「初回の接続が遅い」の原因を切り分けるため、Web・Android・iOS は、通話に入るたびに 1 件の `call_connect` を `POST /api/telemetry` に送る。backend は `event=frontend_call_connect` のログ（`zoo_frontend`）と、上のヒストグラムに記録する。
+
+| 項目 | 意味 |
+| --- | --- |
+| `platform` | `web`・`android`・`ios` |
+| `mode` | `mesh`（今は mesh だけを送る。SFU の部屋は送らない） |
+| `outcome` | `connected`（最初の相手とつながった）・`failed`（つながる前に失敗した）・`abandoned`（つながる前に自分で抜けた） |
+| `media_ms` | 入室の操作から、マイクが取れるまで。Android はマイクを `room_state` のあとに取るので、`room_state_ms` より大きくなる。iOS はマイクの許可が取れるまで |
+| `room_state_ms` | 入室の操作から、`room_state` が届くまで |
+| `connected_ms` | `room_state` から、最初の相手と `connected` になるまで |
+| `total_ms` | `room_state_ms` と `connected_ms` の和（backend が計算する） |
+| `peers` | `room_state` の時点でいた、自分以外の人数（64 で頭打ち） |
+| `candidate_type` | 最初につながった経路の candidate の種類（`host`・`srflx`・`prflx`・`relay`・`unknown`）。主に自分側の種類で、相手側が relay のときも `relay` にする。取れなければ `unknown` |
+
+- 自分しかいない部屋に入ったときは送らない（相手が来るまでの待ちが混ざるため）。
+- 値がない項目は、ログでは `-1` になる。10 分を超える値と負の値は捨てる。
+- IP、ユーザー ID、session ID は送らない。
+- 本番の Loki は、zoo2-infra の `kubernetes/monitoring/logs/config.alloy` で許可した項目だけを残す。この表の項目は、そこにも足してある。
+
+例（Loki）：
+
+```logql
+{namespace="zoo2", container="backend"} |= "frontend_call_connect" | json
+```
 
 ## 5. 本番クラスタ（`Zli-UoA/zoo2-infra`）反映時の参照ポイント
 

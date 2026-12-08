@@ -70,6 +70,11 @@ class PhoneController(
     private val saveAudioProcessing: (CallAudioProcessing) -> Unit = {},
     /** 高品質の AI ノイズ除去の取得元。null なら高品質は使えず、選んでも軽量で代わりをする。 */
     val deepFilter: DeepFilterSource? = null,
+    /**
+     * 入室から最初の相手とつながるまでの計測（`call_connect`）を送る。送信は呼び出し側で行い、通話の処理を待たせない。
+     * 送る値に IP・ユーザー ID・session ID は入れない。
+     */
+    private val reportCallConnect: (CallConnectReport) -> Unit = {},
 ) {
     private val lifetime = SupervisorJob(parent.coroutineContext[Job])
     private val scope = CoroutineScope(parent.coroutineContext + lifetime)
@@ -147,6 +152,11 @@ class PhoneController(
     private var setupExpiry: Job? = null
     private var inviteExpiry: Job? = null
     private val seenInvites = linkedSetOf<String>()
+    private val connectClock = heartbeatClock.markNow()
+    /** 入室から最初の相手とつながるまでの計測。1 入室につき 1 回だけ送る（Web の `connect-timing.ts` と同じ決まり）。 */
+    private val connectTimer = CallConnectTimer { connectClock.elapsedNow().inWholeMilliseconds }
+    /** 音声エンジンが知らせた、相手ごとの最初の経路の candidate の種類。キーは session ID。 */
+    private val peerCandidates = mutableMapOf<String, CompletableDeferred<String>>()
     private fun data(value: JsonElement) = value.jsonObject["data"]?.jsonObject ?: error("Invalid phone response")
     private suspend fun api(path: String, method: String = "GET", body: Row? = null) = withTimeout(15_000) { request(path, method, body) }
     private fun path(id: String) = "/api/sip/lines/${id.encodeURLPathPart()}"
@@ -307,6 +317,7 @@ class PhoneController(
         if (!lifetime.isActive || call != null || busy) return
         val next = PhoneCall(uuid(), kind, channelId, label, if (kind == "dm") "dialing" else "connecting", peerUserId = peerUserId)
         call = next; val epoch = ++callEpoch
+        connectTimer.start()
         operation(epoch) {
             prepare(); if (epoch != callEpoch) return@operation
             telecom.outgoing(next); telecom.startAudio(next.id)
@@ -316,7 +327,7 @@ class PhoneController(
     fun answer() {
         val next = call?.takeIf { it.status == "incoming" } ?: return
         if (busy) return
-        if (next.kind != "sip") answeringInvite = invite?.text("id")
+        if (next.kind != "sip") { answeringInvite = invite?.text("id"); connectTimer.start() }
         val epoch = callEpoch
         operation(epoch) {
             prepare()
@@ -349,6 +360,7 @@ class PhoneController(
         setupExpiry = scope.launch {
             delay(45_000)
             if (epoch == callEpoch && call?.status != "active") {
+                connectFailed()
                 hangup()
                 if (next.kind == "channel") error = true
             }
@@ -363,6 +375,10 @@ class PhoneController(
                         early.add(event to value); return@stream
                     }
                     if (event == "room_state" && dm == null) {
+                        connectTimer.roomState(
+                            value["participants"]?.rows().orEmpty().count { it.text("session_id") != session },
+                            if (value.text("mode") == "sfu") "sfu" else "mesh",
+                        )
                         roomConnected = true
                         val presenceStarted = heartbeatClock.markNow()
                         val engine = media(next.kind) { type, payload ->
@@ -373,11 +389,16 @@ class PhoneController(
                                 // 接続待ちに受けた設定を、マイクの取得後に反映できなかった（audio.processing は成功を返している）
                                 "audio_processing_failed" -> audioProcessingFailedNow()
                                 "ended" -> hangup()
-                                "failed" -> { hangup(); error = true }
+                                "failed" -> { connectFailed(); hangup(); error = true }
+                                "media_ready" -> connectTimer.media()
+                                "peer_candidate" -> peerCandidate(payload.text("session_id")).complete(callCandidateType(payload.text("candidate_type")))
                                 "peer_state" -> {
                                     val id = payload.text("session_id")
                                     if (participants.any { it.text("session_id") == id }) {
-                                        peerStates = peerStates + (id to payload.text("state"))
+                                        val state = payload.text("state")
+                                        peerStates = peerStates + (id to state)
+                                        if (state == "connected") peerConnected(id)
+                                        else if (state == "failed") connectFailed()
                                     }
                                 }
                                 "peer_stats" -> updatePeerStats(payload)
@@ -404,11 +425,12 @@ class PhoneController(
                     }
                     early.clear()
                 }
-                if (epoch == callEpoch) { hangup(); error = true }
-            } catch (timeout: TimeoutCancellationException) { if (epoch == callEpoch) { hangup(); error = true } }
+                if (epoch == callEpoch) { connectFailed(); hangup(); error = true }
+            } catch (timeout: TimeoutCancellationException) { if (epoch == callEpoch) { connectFailed(); hangup(); error = true } }
             catch (cancel: CancellationException) { throw cancel }
             catch (failure: Exception) {
                 if (epoch == callEpoch) {
+                    connectFailed()
                     roomFull = next.kind == "channel" && !roomConnected && failure is ApiException && failure.status == 409
                     hangup()
                     error = true
@@ -536,11 +558,11 @@ class PhoneController(
                 }
             }
         } catch (_: TimeoutCancellationException) {
-            if (epoch == callEpoch) { hangup(); error = true }
+            if (epoch == callEpoch) { connectFailed(); hangup(); error = true }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (_: Exception) {
-            if (epoch == callEpoch) { hangup(); error = true }
+            if (epoch == callEpoch) { connectFailed(); hangup(); error = true }
         }
     }
     private fun signal(channel: String, session: String, epoch: Int, payload: Row) {
@@ -559,9 +581,9 @@ class PhoneController(
                         delay(200L * attempt)
                     }
                 }
-            } catch (timeout: TimeoutCancellationException) { if (!advisory && epoch == callEpoch) { hangup(); error = true } }
+            } catch (timeout: TimeoutCancellationException) { if (!advisory && epoch == callEpoch) { connectFailed(); hangup(); error = true } }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { if (!advisory && epoch == callEpoch) { hangup(); error = true } }
+            catch (_: Exception) { if (!advisory && epoch == callEpoch) { connectFailed(); hangup(); error = true } }
         }
     }
     /** The media engine delegates authenticated SFU requests here (docs/calls-sfu.md). */
@@ -590,9 +612,9 @@ class PhoneController(
         busy = true; clearError()
         scope.launch {
             try { if (epoch == callEpoch) block() }
-            catch (timeout: TimeoutCancellationException) { if (epoch == callEpoch) { if (fatal) finishFailedCall(); error = true } }
+            catch (timeout: TimeoutCancellationException) { if (epoch == callEpoch) { if (fatal) { connectFailed(); finishFailedCall() }; error = true } }
             catch (cancel: CancellationException) { throw cancel }
-            catch (_: Exception) { if (epoch == callEpoch) { val sipCall = call?.kind == "sip"; if (fatal) { finishFailedCall(); if (sipCall) disconnectSip() }; error = true } }
+            catch (_: Exception) { if (epoch == callEpoch) { val sipCall = call?.kind == "sip"; if (fatal) { connectFailed(); finishFailedCall(); if (sipCall) disconnectSip() }; error = true } }
             finally { if (epoch == callEpoch) busy = false }
         }
     }
@@ -656,8 +678,27 @@ class PhoneController(
         val value = (payload["level"] as? JsonPrimitive)?.floatOrNull ?: return
         if (value.isFinite()) remoteAudioLevel = value.coerceIn(0f, 1f)
     }
+    private fun peerCandidate(id: String) = peerCandidates.getOrPut(id) { CompletableDeferred() }
+    /** 最初の相手と `connected` になった。経路の種類はエンジンの `peer_candidate` を少し待ってから足す（来なければ `unknown`）。 */
+    private fun peerConnected(id: String) {
+        val report = connectTimer.connected() ?: return
+        val candidate = peerCandidate(id)
+        scope.launch {
+            val type = withTimeoutOrNull(5_000) { candidate.await() } ?: "unknown"
+            sendCallConnect(report.copy(candidateType = type))
+        }
+    }
+    /** つながる前に失敗した（つながった後や送らない入室では何もしない）。 */
+    private fun connectFailed() { connectTimer.failed()?.let(::sendCallConnect) }
+    private fun sendCallConnect(report: CallConnectReport) {
+        // 計測の送信は補助なので、失敗しても通話は続ける。
+        try { reportCallConnect(report) } catch (_: Exception) {}
+    }
     private fun finishCall() {
         val previous = call
+        // つながる前に抜けた。失敗を先に送っていれば何もしない。
+        connectTimer.abandon()?.let(::sendCallConnect)
+        peerCandidates.clear()
         remoteAudioLevel = 0f
         ++callEpoch; inviteExpiry?.cancel(); inviteExpiry = null; invite = null; answeringInvite = null; setupExpiry?.cancel(); setupExpiry = null
         callJob?.cancel(); callJob = null; heartbeat?.cancel(); heartbeat = null

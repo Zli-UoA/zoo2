@@ -7,7 +7,7 @@ import {
 import type { PeerStatsSample } from "../lib/call/call-diagnostics";
 import { getDenoiseStatus, subscribeDenoiseStatus } from "../lib/call/denoise/pipeline";
 import { acquireCallMicrophone } from "../lib/call/rtc-audio";
-import { collectPeerStats, iceServerKinds } from "./diagnostics";
+import { collectPeerStats, iceServerKinds, peerCandidateType } from "./diagnostics";
 import { AndroidSfuCall } from "./sfu-call";
 
 declare global {
@@ -289,12 +289,23 @@ window.ZooPhone = {
             onPeerState: (id, state) => {
               if (media === next && !localSfuReady.has(id))
                 emit("peer_state", { session_id: id, state });
+              // 入室から最初の相手とつながるまでの計測（Kotlin の call_connect）に、経路の種類を知らせる。
+              if (media === next && state === "connected") {
+                const pc = next.peerConnections().find(([peer]) => peer === id)?.[1];
+                if (pc)
+                  void peerCandidateType(pc).then((type) => {
+                    if (media === next)
+                      emit("peer_candidate", { session_id: id, candidate_type: type });
+                  });
+              }
             },
           },
         );
         media = next;
         usedProcessing = null;
         await next.start();
+        // マイクが取れた（Kotlin の call_connect の media_ms）
+        if (media === next) emit("media_ready", {});
         if (media === next) emitDenoiseStatus();
         // マイクの取得待ちのあいだに届いた設定の変更を反映する。その audio.processing は取得前に成功を返して
         // いるので、ここで失敗したら Kotlin へ知らせ、失敗の表示と「もう一度反映する」を出させる

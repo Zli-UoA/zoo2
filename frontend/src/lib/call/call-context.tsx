@@ -58,7 +58,8 @@ import {
   type CallDiagnostics,
   type PeerStatsSample,
 } from "./call-diagnostics";
-import { reportWebrtcEvent } from "../telemetry/capture";
+import { reportCallConnect, reportWebrtcEvent } from "../telemetry/capture";
+import { CallConnectTimer, toCandidateType } from "./connect-timing";
 import { apiPath } from "../api/path";
 import { CfRealtimeAdapter, type CfTracksResponse } from "./sfu/cf-realtime-adapter";
 import { createSfuMicSync, type SfuMicSync } from "./sfu/mic-sync";
@@ -299,6 +300,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const pendingEarlyCandidatesRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const iceServersRef = useRef<RTCIceServer[]>([{ urls: "stun:stun.cloudflare.com:3478" }]);
   const callGenerationRef = useRef(0);
+  // 入室から最初の相手とつながるまでの計測（1 入室につき 1 回だけ送る）
+  const connectTimerRef = useRef<CallConnectTimer | null>(null);
+  connectTimerRef.current ??= new CallConnectTimer(reportCallConnect);
   const leftSessionIdsRef = useRef<Set<string>>(new Set());
   const cachedAuthHeadersRef = useRef<Headers | null>(null);
   const lastHandledOffersRef = useRef<
@@ -454,6 +458,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     async (options?: { advanceGen?: boolean; abortJoin?: boolean; silent?: boolean }) => {
       const advanceGen = options?.advanceGen ?? true;
       const abortJoin = options?.abortJoin ?? true;
+      connectTimerRef.current?.abandon();
 
       // 世代を進めて古い非同期コールバックや SSE ループを無効化 ([P1])
       if (advanceGen) {
@@ -669,6 +674,15 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       pc.addEventListener("connectionstatechange", () => {
         if (pc.connectionState === "failed") {
           reportWebrtcEvent({ state: "connection_failed" });
+          connectTimerRef.current?.failed();
+        } else if (pc.connectionState === "connected") {
+          connectTimerRef.current?.connected(
+            pc.getStats().then((report) => {
+              const items: Record<string, unknown>[] = [];
+              report.forEach((v) => items.push(v as Record<string, unknown>));
+              return toCandidateType(summarizeStats(items, performance.now()).candidateType);
+            }),
+          );
         }
       });
       const entry: PeerEntry = {
@@ -1222,6 +1236,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       setCurrentChannelId(channelId);
       setConnectionState("connecting");
       setError(null);
+      connectTimerRef.current?.start();
 
       // マイク取得前の既存状態クリーンアップ ([P1])
       cleanupPeers();
@@ -1280,6 +1295,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       }
 
       localStreamRef.current = stream;
+      connectTimerRef.current?.media();
       adoptMicrophone(stream);
       appliedProcessingRef.current = usedProcessing;
       setIsMuted(false);
@@ -1588,6 +1604,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               sessionUserMapRef.current.set(p.session_id, p.user_id);
               knownSessionIdsRef.current.add(p.session_id);
             }
+            connectTimerRef.current?.roomState(
+              validRoomParticipants.filter((p) => p.session_id !== mySessionId).length,
+              roomMode,
+            );
 
             setParticipants((prev) => {
               const map = new Map<string, CallParticipant>();

@@ -87,7 +87,16 @@ internal class AndroidPhoneHost(
         initialAudioProcessing = readCallAudioProcessing(preferences),
         saveAudioProcessing = { saveCallAudioProcessing(preferences, it) },
         deepFilter = deepFilter,
+        reportCallConnect = ::sendCallConnect,
     )
+    /** 入室から最初の相手とつながるまでの計測を送る（`POST /api/telemetry`）。失敗はログだけにして、通話は待たせない。 */
+    private fun sendCallConnect(report: CallConnectReport) {
+        app.scope.launch {
+            try { app.api.request("/api/telemetry", "POST", report.toTelemetryBody()) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (failure: Exception) { android.util.Log.w("ZooTelemetry", "call_connect の送信に失敗しました: ${failure::class.simpleName}") }
+        }
+    }
     private val sipAvailability: Job
     private val state: Job
     init {
