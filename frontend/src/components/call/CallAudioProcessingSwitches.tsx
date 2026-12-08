@@ -44,18 +44,18 @@ interface ViewProps {
   onChange: (patch: Partial<CallAudioProcessing>) => void;
 }
 
-const NOTICE_KEYS = {
-  unavailable: "call.denoiseUnavailable",
-  loading: "call.denoiseDeepFilterLoading",
-  fallback: "call.denoiseDeepFilterFallback",
-  overloaded: "call.denoiseDeepFilterOverloaded",
-} as const satisfies Record<DenoiseNotice, string>;
-
 /** 表示だけを担う部分。Story からも状態を直接渡して使う。 */
 export function CallAudioProcessingView({ processing, notice, variant, onChange }: ViewProps) {
   const { t } = useTranslation();
   const selectId = useId();
   const detailed = variant === "settings";
+  // キーを表で引くと x18n が追えないので、訳文をリテラルキーから作る。
+  const notices: Record<DenoiseNotice, string> = {
+    unavailable: t("call.denoiseUnavailable"),
+    loading: t("call.denoiseDeepFilterLoading"),
+    fallback: t("call.denoiseDeepFilterFallback"),
+    overloaded: t("call.denoiseDeepFilterOverloaded"),
+  };
   const standard: { key: StandardKey; label: string }[] = [
     { key: "noiseSuppression", label: t("call.noiseSuppressionLabel") },
     { key: "echoCancellation", label: t("call.echoCancellationLabel") },
@@ -95,7 +95,7 @@ export function CallAudioProcessingView({ processing, notice, variant, onChange 
                 : "text-xs text-muted-foreground"
             }
           >
-            {t(NOTICE_KEYS[notice])}
+            {notices[notice]}
           </p>
         ) : null}
       </div>
