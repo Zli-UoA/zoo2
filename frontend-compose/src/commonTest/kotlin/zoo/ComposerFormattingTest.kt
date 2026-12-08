@@ -187,4 +187,14 @@ class ComposerFormattingTest {
         val text = "```\n```kotlin\nval x = 1\n```"
         assertEquals("```kotlin\nval x = 1", run(text, 0, text.length, ComposerFormat.CodeBlock).text)
     }
+
+    @Test fun anOpeningFenceLineAloneIsNotWrappedAgain() {
+        val text = "```kotlin\nval x = 1\n```"
+        assertEquals(text, run(text, 0, 5, ComposerFormat.CodeBlock).text)
+    }
+
+    @Test fun boldOnAnItalicWithAFullWidthSpaceKeepsItItalicButAnEscapedAsteriskIsLeftAlone() {
+        assertEquals("<i><b>A\u3000B</b></i>", run("*A\u3000B*", 1, 4, ComposerFormat.Bold).text)
+        assertEquals("\\*<b>abc</b>*", run("\\*abc*", 2, 5, ComposerFormat.Bold).text)
+    }
 }
