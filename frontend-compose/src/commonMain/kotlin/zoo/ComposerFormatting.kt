@@ -28,7 +28,7 @@ private typealias MarkerPair = Pair<String, String>
  * 斜体は `<i>`、複数行の取り消し線は `<s>` を使う。
  */
 private fun ComposerFormat.pairs(): List<MarkerPair> = when (this) {
-    ComposerFormat.Bold -> listOf("**" to "**")
+    ComposerFormat.Bold -> listOf("**" to "**", "<b>" to "</b>")
     ComposerFormat.Italic -> listOf("<i>" to "</i>")
     ComposerFormat.Strike -> listOf("~~" to "~~", "<s>" to "</s>")
     else -> emptyList()
@@ -63,7 +63,10 @@ private fun unwrapComposerText(text: String, start: Int, end: Int, pairs: List<M
 private fun wrapComposerText(text: String, start: Int, end: Int, format: ComposerFormat): ComposerEdit {
     unwrapComposerText(text, start, end, format.pairs())?.let { return it }
     val selected = text.substring(start, end)
-    val (open, close) = format.applyPair('\n' in selected)
+    // 隣のアスタリスク（`*abc*` の斜体など）と並ぶと `***` になり、MFM では別の効果になるので、太字は `<b>` で囲む。
+    val touchesAsterisk = format == ComposerFormat.Bold &&
+        (text.getOrNull(start - 1) == '*' || text.getOrNull(end) == '*' || selected.startsWith("*") || selected.endsWith("*"))
+    val (open, close) = if (touchesAsterisk) "<b>" to "</b>" else format.applyPair('\n' in selected)
     return ComposerEdit(text.replaceSpan(start, end, open + selected + close), TextRange(start + open.length, end + open.length))
 }
 
@@ -73,7 +76,13 @@ private val wrappedLine = Regex("^`.*`$")
 private fun inlineCodeComposerText(text: String, start: Int, end: Int): ComposerEdit {
     val selected = text.substring(start, end)
     // 何も選んでいなければ、空の組を入れて間にキャレットを置く。
-    if (selected.isEmpty()) return ComposerEdit(text.replaceSpan(start, end, "``"), TextRange(start + 1))
+    if (selected.isEmpty()) {
+        // キャレットが空の組の間にあれば、その組を外す（もう一度押すと元に戻る）。
+        if (start > 0 && start < text.length && text[start - 1] == '`' && text[start] == '`' &&
+            text.getOrNull(start - 2) != '`' && text.getOrNull(start + 1) != '`'
+        ) return ComposerEdit(text.replaceSpan(start - 1, start + 1, ""), TextRange(start - 1))
+        return ComposerEdit(text.replaceSpan(start, end, "``"), TextRange(start + 1))
+    }
     val lines = selected.split("\n")
     val filled = lines.filter { it.isNotEmpty() }
     if (filled.isNotEmpty() && filled.all { it.length >= 2 && wrappedLine.matches(it) }) {
@@ -102,7 +111,10 @@ private fun quoteComposerText(text: String, start: Int, end: Int): ComposerEdit 
     val lines = text.substring(lineStart, lineEnd).split("\n")
     val allQuoted = lines.all { it.startsWith("> ") }
     val next = lines.joinToString("\n") { if (allQuoted) it.drop(2) else "> $it" }
-    return ComposerEdit(text.replaceSpan(lineStart, lineEnd, next), TextRange(lineStart, lineStart + next.length))
+    // 何も選んでいなければ、引用記号の増減に合わせてキャレットを動かし、そのまま入力を続けられるようにする。
+    val selection = if (start == end) TextRange(if (allQuoted) maxOf(lineStart, start - 2) else start + 2)
+        else TextRange(lineStart, lineStart + next.length)
+    return ComposerEdit(text.replaceSpan(lineStart, lineEnd, next), selection)
 }
 
 private const val FenceOpen = "```\n"
@@ -121,20 +133,35 @@ private fun codeBlockComposerText(text: String, start: Int, end: Int): ComposerE
         val from = lineStart - FenceOpen.length
         return ComposerEdit(text.replaceSpan(from, lineEnd + FenceClose.length, inner), TextRange(from, from + inner.length))
     }
+    // 既存のフェンスを含む行をさらに囲むと、元のフェンスが新しいブロックを閉じて表示が崩れる。下書きはそのまま残す。
+    if (inner.split("\n").any { it.startsWith("```") }) return ComposerEdit(text, TextRange(start, end))
     return ComposerEdit(
         text.replaceSpan(lineStart, lineEnd, FenceOpen + inner + FenceClose),
         TextRange(lineStart + FenceOpen.length, lineStart + FenceOpen.length + inner.length),
     )
 }
 
-private val linkPattern = Regex("^\\[([^\\]]*)]\\([^)\\s]*\\)$")
-private val linkTail = Regex("^]\\([^)\\s]*\\)")
+/** `(` の直後 [from] から始まる行き先の終わり（`)` の位置）。http(s) は表示側と同じく丸括弧を対にし、それ以外は最初の `)` まで。 */
+private fun linkDestination(text: String, from: Int): Int? {
+    linkDestinationEnd(text, from) { true }?.let { return it }
+    val close = text.indexOf(')', from)
+    return close.takeIf { it >= 0 && text.substring(from, it).none(Char::isWhitespace) }
+}
+
+/** `[ラベル](行き先)` の全体なら、ラベルを返す。 */
+private fun wholeLinkLabel(selected: String): String? {
+    if (!selected.startsWith("[")) return null
+    val labelEnd = selected.indexOf("](")
+    if (labelEnd < 1) return null
+    val label = selected.substring(1, labelEnd)
+    if (label.contains(']')) return null
+    return label.takeIf { linkDestination(selected, labelEnd + 2) == selected.lastIndex }
+}
 
 private fun linkComposerText(text: String, start: Int, end: Int): ComposerEdit {
     val selected = text.substring(start, end)
     // 選んだリンク全体、またはラベルだけを選んだときは外す。
-    linkPattern.matchEntire(selected)?.let {
-        val label = it.groupValues[1]
+    wholeLinkLabel(selected)?.let { label ->
         return ComposerEdit(text.replaceSpan(start, end, label), TextRange(start, start + label.length))
     }
     // URL だけを選んでいるとき（リンクを作った直後）も外す。
@@ -145,10 +172,10 @@ private fun linkComposerText(text: String, start: Int, end: Int): ComposerEdit {
             return ComposerEdit(text.replaceSpan(open, end + 1, label), TextRange(open, open + label.length))
         }
     }
-    val tail = linkTail.find(text.substring(end))
-    if (start > 0 && text[start - 1] == '[' && tail != null) {
+    val tailEnd = if (text.startsWith("](", end)) linkDestination(text, end + 2) else null
+    if (start > 0 && text[start - 1] == '[' && tailEnd != null) {
         return ComposerEdit(
-            text.replaceSpan(start - 1, end + tail.value.length, selected),
+            text.replaceSpan(start - 1, tailEnd + 1, selected),
             TextRange(start - 1, start - 1 + selected.length),
         )
     }

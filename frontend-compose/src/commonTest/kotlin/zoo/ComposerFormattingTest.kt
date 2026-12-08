@@ -128,4 +128,41 @@ class ComposerFormattingTest {
         assertEquals("前😀後", edit.text)
         assertEquals(TextRange(3), edit.selection)
     }
+
+    @Test fun quoteWithoutASelectionKeepsTypingAfterTheMarker() {
+        val edit = run("予定", 2, 2, ComposerFormat.Quote)
+        assertEquals("> 予定", edit.text)
+        assertEquals(TextRange(4), edit.selection)
+        val back = run(edit.text, 4, 4, ComposerFormat.Quote)
+        assertEquals("予定", back.text)
+        assertEquals(TextRange(2), back.selection)
+        assertEquals(TextRange(2), run("", 0, 0, ComposerFormat.Quote).selection)
+    }
+
+    @Test fun codeBlockLeavesTheDraftAloneWhenTheLinesAlreadyContainAFence() {
+        val text = "説明\n```\ncode\n```"
+        val edit = run(text, 0, text.length, ComposerFormat.CodeBlock)
+        assertEquals(text, edit.text)
+        assertEquals(TextRange(0, text.length), edit.selection)
+    }
+
+    @Test fun unlinkingKeepsTheWholeDestinationWithParentheses() {
+        val text = "[資料](https://example.com/A_(B))"
+        assertEquals("資料", run(text, 1, 3, ComposerFormat.Link).text)
+        assertEquals("資料", run(text, 0, text.length, ComposerFormat.Link).text)
+    }
+
+    @Test fun boldOnAnItalicAsteriskUsesTheBTagAndComesOffAgain() {
+        val edit = run("*abc*", 1, 4, ComposerFormat.Bold)
+        assertEquals("*<b>abc</b>*", edit.text)
+        assertEquals("*abc*", run(edit.text, edit.selection.min, edit.selection.max, ComposerFormat.Bold).text)
+    }
+
+    @Test fun pressingInlineCodeTwiceWithoutASelectionRemovesTheEmptyPair() {
+        val first = run("ab", 1, 1, ComposerFormat.InlineCode)
+        assertEquals("a``b", first.text)
+        val second = run(first.text, first.selection.min, first.selection.max, ComposerFormat.InlineCode)
+        assertEquals("ab", second.text)
+        assertEquals(TextRange(1), second.selection)
+    }
 }

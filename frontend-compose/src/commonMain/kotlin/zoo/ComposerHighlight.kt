@@ -7,25 +7,28 @@ enum class ComposerHighlightKind { Marker, Bold, Italic, Strike, Code, Link, Quo
 data class ComposerHighlight(val start: Int, val end: Int, val kind: ComposerHighlightKind)
 
 /** 極端に長い本文で入力が重くならないための安全弁。通常の下書きでは届かない。 */
-private const val highlightLimit = 200_000
+private const val highlightLimit = 60_000
 
 private class Rule(
     val opener: String,
-    val regex: Regex,
+    val regex: Regex?,
     val open: Int,
     val close: Int,
     val kind: ComposerHighlightKind,
     /** 閉じ記号が文字列に 1 つもなくなったら、以降の開き記号は調べない（長文の再走査を避ける）。 */
     val closer: String? = null,
+    /** 閉じ記号を、インラインコードの中を読み飛ばして探す（MFM と同じ。コード内の記号で外側が閉じない）。 */
+    val skipsCode: Boolean = false,
+    val nonSpaceStart: Boolean = false,
 )
 
 // Web の `composerHighlight.ts` と同じ判定。先に並べたものを優先する。
 private val rules = listOf(
     Rule("`", Regex("`([^`\\n]+)`"), 1, 1, ComposerHighlightKind.Code),
-    Rule("**", Regex("\\*\\*(?=\\S)([\\s\\S]+?)\\*\\*"), 2, 2, ComposerHighlightKind.Bold, "**"),
-    Rule("<b>", Regex("<b>([\\s\\S]+?)</b>"), 3, 4, ComposerHighlightKind.Bold, "</b>"),
-    Rule("<i>", Regex("<i>([\\s\\S]+?)</i>"), 3, 4, ComposerHighlightKind.Italic, "</i>"),
-    Rule("<s>", Regex("<s>([\\s\\S]+?)</s>"), 3, 4, ComposerHighlightKind.Strike, "</s>"),
+    Rule("**", null, 2, 2, ComposerHighlightKind.Bold, "**", skipsCode = true, nonSpaceStart = true),
+    Rule("<b>", null, 3, 4, ComposerHighlightKind.Bold, "</b>", skipsCode = true),
+    Rule("<i>", null, 3, 4, ComposerHighlightKind.Italic, "</i>", skipsCode = true),
+    Rule("<s>", null, 3, 4, ComposerHighlightKind.Strike, "</s>", skipsCode = true),
     Rule("~~", Regex("~~([^~\\n]+?)~~"), 2, 2, ComposerHighlightKind.Strike),
     Rule("*", Regex("\\*([A-Za-z0-9 \\t\u3000]+?)\\*(?!\\*)"), 1, 1, ComposerHighlightKind.Italic),
 )
@@ -97,13 +100,18 @@ private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHigh
             val c = indexOrNone(text, "</plain>", i + 7)
             if (c >= to) gone += "</plain>"
         }
+        if (ch == '\\' && i + 1 < to && text[i + 1] in inlineEscapes) {
+            // エスケープした記号は、記法として読まない。
+            i += 2
+            continue
+        }
         if (ch == '`' || ch == '*' || ch == '<' || ch == '~') {
             for (rule in rules) {
                 if (!text.startsWith(rule.opener, i)) continue
                 if (rule.closer != null && rule.closer in gone) continue
-                val m = rule.regex.matchAt(text, i)
-                val end = if (m != null) i + m.value.length else -1
-                if (m == null || end > to) {
+                if (rule.opener == "*" && i > 0 && text[i - 1].isLetterOrDigit()) continue
+                val end = if (rule.skipsCode) pairedEnd(text, i, rule) else rule.regex!!.matchAt(text, i)?.let { i + it.value.length } ?: -1
+                if (end < 0 || end > to) {
                     if (rule.closer != null) {
                         val c = indexOrNone(text, rule.closer, i + rule.opener.length)
                         if (c >= to) gone += rule.closer
@@ -133,11 +141,10 @@ private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHigh
                 val urlStart = close + 2
                 val scheme = if (text.startsWith("https://", urlStart)) 8 else if (text.startsWith("http://", urlStart)) 7 else 0
                 if (scheme != 0 && urlStart + scheme >= noUrlBefore) {
-                    var e = urlStart + scheme
-                    while (e < text.length && text[e] != ')' && !text[e].isWhitespace()) e++
-                    if (e < text.length && text[e] == ')') {
-                        if (e > urlStart + scheme && e + 1 <= to) {
-                            val end = e + 1
+                    val destination = linkDestinationEnd(text, urlStart) { true }
+                    if (destination != null) {
+                        if (destination > urlStart + scheme && destination + 1 <= to) {
+                            val end = destination + 1
                             add(i, i + 1, ComposerHighlightKind.Marker)
                             add(i + 1, close, ComposerHighlightKind.Link)
                             scan(text, i + 1, close, out)
@@ -146,7 +153,9 @@ private fun scan(text: String, from: Int, to: Int, out: MutableList<ComposerHigh
                             matched = true
                         }
                     } else {
-                        // 空白か文字列の終わりまで `)` がない。そこまでの url は同じく成立しない。
+                        // 空白か文字列の終わりまで対応する `)` がない。そこまでの url は同じく成立しない。
+                        var e = urlStart + scheme
+                        while (e < text.length && !text[e].isWhitespace()) e++
                         noUrlBefore = e
                     }
                 }
@@ -209,4 +218,24 @@ private fun plainRanges(text: String): List<Range> {
         from = close + 8
     }
     return ranges
+}
+
+/** [rule] の閉じ記号の直後の位置。インラインコード（1 行内の `…`）の中は読み飛ばす。閉じなければ -1。 */
+private fun pairedEnd(text: String, at: Int, rule: Rule): Int {
+    val bodyStart = at + rule.opener.length
+    if (rule.nonSpaceStart && (bodyStart >= text.length || text[bodyStart].isWhitespace())) return -1
+    var k = bodyStart
+    while (k < text.length) {
+        if (k > bodyStart && text.startsWith(rule.closer!!, k)) return k + rule.closer.length
+        if (text[k] == '`') {
+            val j = text.indexOf('`', k + 1)
+            val newline = text.indexOf('\n', k + 1)
+            if (j > k + 1 && (newline < 0 || newline > j)) {
+                k = j + 1
+                continue
+            }
+        }
+        k++
+    }
+    return -1
 }

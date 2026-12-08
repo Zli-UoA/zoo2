@@ -131,4 +131,21 @@ class ComposerHighlightTest {
         val text = "a **b** `c` <i>d</i>\n> q [l](https://x.y)\n```\nz\n```\n~~s~~ *e*"
         composerHighlights(text).forEach { assertTrue(it.start >= 0 && it.end <= text.length && it.start < it.end) }
     }
+
+    @Test fun aClosingMarkerInsideCodeDoesNotEndTheOuterBold() {
+        val text = "**手順 `a**b` を確認**"
+        assertEquals(listOf("手順 `a**b` を確認"), kinds(text, ComposerHighlightKind.Bold))
+        assertEquals(listOf("a**b"), kinds(text, ComposerHighlightKind.Code))
+    }
+
+    @Test fun anAsteriskInsideAWordAndAnEscapedMarkerAreLiteral() {
+        assertTrue(composerHighlights("a*b*c").isEmpty())
+        assertTrue(kinds("\\**x**", ComposerHighlightKind.Bold).isEmpty())
+    }
+
+    @Test fun aLinkDestinationWithBalancedParenthesesIsOneLink() {
+        val text = "[資料](https://example.com/A_(B)) 後"
+        assertEquals(listOf("](https://example.com/A_(B))"), kinds(text, ComposerHighlightKind.Marker).drop(1))
+        assertEquals(listOf("資料"), kinds(text, ComposerHighlightKind.Link))
+    }
 }
