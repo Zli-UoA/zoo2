@@ -1993,10 +1993,16 @@ impl App {
         let (row, col) = position(result.selection_start);
         let selection = (result.selection_end != result.selection_start).then(|| {
             let (end_row, end_col) = position(result.selection_end);
-            (
+            let (start, end) = (
                 (row as usize, col as usize),
                 (end_row as usize, end_col as usize),
-            )
+            );
+            // 逆向きの選択は、適用後も向きを保つ（キャレットは先頭側）。
+            if before_selection.is_some_and(|(anchor, caret)| anchor > caret) {
+                (end, start)
+            } else {
+                (start, end)
+            }
         });
         self.composer = composer_with_lines(lines.clone(), (row as usize, col as usize), selection);
         self.composer.set_yank_text(yank.clone());

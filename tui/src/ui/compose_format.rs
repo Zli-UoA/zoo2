@@ -173,7 +173,15 @@ fn wrap_each_line(
         })
     });
     // どの行も囲まれていなければ、選択全体の中か外にある 1 組（Web 版の `<s>…</s>` など）を外す。
+    // ただし、行ごとに完結した記号が混ざっている選択（`**A**` と `B` など）では、別の行の記号と
+    // 組み合わせて外さない。
+    let any_line_wrapped = lines.iter().filter(|line| !line.is_empty()).any(|line| {
+        pairs.iter().any(|(open, close)| {
+            len(line) >= len(open) + len(close) && line.starts_with(open) && line.ends_with(close)
+        })
+    });
     if unwrapped.is_none()
+        && !any_line_wrapped
         && let Some(removed) = unwrap(value, start, end, pairs)
     {
         return removed;
@@ -183,6 +191,13 @@ fn wrap_each_line(
         .map(|line| match unwrapped {
             _ if line.is_empty() => String::new(),
             Some((open, close)) => line[open.len()..line.len() - close.len()].to_string(),
+            // すでに囲まれている行は、そのまま残す（二重に付けない）。
+            None if len(line) >= len(apply.0) + len(apply.1)
+                && line.starts_with(apply.0)
+                && line.ends_with(apply.1) =>
+            {
+                line.to_string()
+            }
             None => format!("{}{line}{}", apply.0, apply.1),
         })
         .collect::<Vec<_>>()
@@ -277,6 +292,15 @@ const FENCE_CLOSE: &str = "\n```";
 /// コードブロックは行を単位にするので、選択がかかる行の全体を囲む。適用で改行を足さないため、
 /// 同じ操作で元の行に戻る。
 fn code_block(value: &[char], start: usize, end: usize) -> FormatResult {
+    let mut result = code_block_lines(value, start, end);
+    // 選択なしなら、適用でも解除でも、本文を選択状態にせずキャレットだけを置く。
+    if start == end {
+        result.selection_start = result.selection_end;
+    }
+    result
+}
+
+fn code_block_lines(value: &[char], start: usize, end: usize) -> FormatResult {
     let open = chars(FENCE_OPEN);
     let close = chars(FENCE_CLOSE);
     let selected = &value[start..end];
@@ -492,6 +516,23 @@ mod tests {
         // 選択全体を囲む `<s>…</s>` は、複数行でも外せる。
         assert_eq!(value("<s>A\nB</s>", 3, 6, Format::Strike), "A\nB");
         assert_eq!(value("<s>A\nB</s>", 0, 11, Format::Strike), "A\nB");
+    }
+
+    #[test]
+    fn mixed_lines_are_not_unwrapped_across_each_other() {
+        assert_eq!(
+            value("**A**\nB\n**C**", 0, 13, Format::Bold),
+            "**A**\n**B**\n**C**"
+        );
+        // 選択なしで外したときも、キャレットだけを元の行の末尾に置く。
+        let made = apply("abc", 3, 3, Format::CodeBlock);
+        let back = apply(
+            &made.value,
+            made.selection_start,
+            made.selection_end,
+            Format::CodeBlock,
+        );
+        assert_eq!(back, result("abc".into(), 3, 3));
     }
 
     #[test]
