@@ -58,9 +58,15 @@ enum ComposerHighlight {
             asteriskItalic()
         }
 
+        /// 一時配列を作らずに比較する（長文で位置ごとに呼ばれるため）。
         func has(_ token: String, at index: Int) -> Bool {
-            let needle = Array(token.utf16)
-            return index >= 0 && index + needle.count <= units.count && units[index..<index + needle.count].elementsEqual(needle)
+            guard index >= 0 else { return false }
+            var position = index
+            for unit in token.utf16 {
+                guard position < units.count, units[position] == unit else { return false }
+                position += 1
+            }
+            return true
         }
 
         /// 行の範囲 [先頭, 行末)。
@@ -91,17 +97,21 @@ enum ComposerHighlight {
 
         mutating func codeBlocks() {
             let all = lines()
+            let closers = all.indices.filter { line(all[$0], equals: "```") }
+            var next = 0  // closers の中で、現在の行より後ろの最初の位置
             var index = 0
             while index < all.count {
                 let (start, end) = all[index]
-                if has("```", at: start), start + 3 <= end,
-                   let close = ((index + 1)..<all.count).first(where: { line(all[$0], equals: "```") }) {
-                    // 改行も含めてブロック全体を塗り、開始・終了のフェンス行は記号として薄くする。
-                    mark(start..<all[close].1, .codeBlock, mask: true)
-                    mark(start..<end, .marker, mask: true)
-                    mark(all[close].0..<all[close].1, .marker, mask: true)
-                    index = close + 1
-                } else { index += 1 }
+                guard has("```", at: start), start + 3 <= end else { index += 1; continue }
+                while next < closers.count, closers[next] <= index { next += 1 }
+                // 閉じフェンスがもうなければ、以降の開始フェンスも成立しない。
+                guard next < closers.count else { break }
+                let close = closers[next]
+                // 改行も含めてブロック全体を塗り、開始・終了のフェンス行は記号として薄くする。
+                mark(start..<all[close].1, .codeBlock, mask: true)
+                mark(start..<end, .marker, mask: true)
+                mark(all[close].0..<all[close].1, .marker, mask: true)
+                index = close + 1
             }
         }
 
@@ -161,8 +171,8 @@ enum ComposerHighlight {
             while at < units.count {
                 guard units[at] == 91, !masked[at] else { at += 1; continue }
                 var close = at + 1
-                while close < units.count, units[close] != 93, units[close] != Self.newline, !masked[close] { close += 1 }
-                // 同じ行に `]` がなければ、その行の残りの `[` も成立しない。
+                while close < units.count, units[close] != 93, units[close] != 91, units[close] != Self.newline, !masked[close] { close += 1 }
+                // ラベルに `[` は含められない。`]` が同じ行になければ、次の `[`（または行末）から調べ直す。
                 if close >= units.count || units[close] != 93 { at = max(at + 1, close); continue }
                 guard close > at + 1, has("](", at: close),
                       has("http://", at: close + 2) || has("https://", at: close + 2),
@@ -178,7 +188,8 @@ enum ComposerHighlight {
         func destinationEnd(from: Int) -> Int? {
             var nesting = 0
             var at = from
-            while at < units.count {
+            // URL は 2000 文字まで（長い断片で走査が膨らまないように）。
+            while at < units.count, at - from <= 2000 {
                 let unit = units[at]
                 if unit == 32 || unit == 9 || unit == Self.newline || masked[at] { return nil }
                 if unit == 40 { nesting += 1 }

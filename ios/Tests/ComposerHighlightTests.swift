@@ -143,6 +143,27 @@ struct ComposerHighlightTests {
         #expect(styles("**a <plain>b</plain> c**", of: "a ") == .bold)
     }
 
+    @Test("閉じ記号のない大量の断片でも長文の走査が二乗にならない")
+    func pathologicalInputsStayFast() {
+        let inputs = [
+            String(repeating: "[", count: 50_000),
+            String(repeating: "[a](https://x ", count: 10_000),
+            String(repeating: "```x\n", count: 20_000),
+            String(repeating: "**a ", count: 20_000),
+            String(repeating: "`a ", count: 20_000),
+        ]
+        for text in inputs {
+            let start = Date()
+            _ = ComposerHighlight.spans(in: text)
+            #expect(Date().timeIntervalSince(start) < 2)
+        }
+    }
+
+    @Test("<b> も太字として装飾する")
+    func tagBold() {
+        #expect(styles("<b>x</b>", of: "x") == .bold)
+    }
+
     @Test("書式は入れ子にできる")
     func nested() {
         #expect(styles("**<i>x</i>**", of: "x") == [.bold, .italic])

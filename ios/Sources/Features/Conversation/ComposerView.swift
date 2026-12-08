@@ -605,12 +605,17 @@ final class MfmInputTextView: UITextView {
         }
     }
     private var hasHighlight = false
+    private var highlightCache: (text: String, spans: [ComposerHighlight.Span])?
 
     /// 基本の書式を表示だけ装飾する。本文・選択範囲は変えず、IME変換中（未確定文字列がある間）は触らない。
     /// 変換が確定したあとの `textViewDidChange` で改めて適用する。
     func applyHighlight() {
         guard markedTextRange == nil, let base = font else { return }
-        let spans = ComposerHighlight.spans(in: text ?? "")
+        let current = text ?? ""
+        // 下書きが同じなら再解析しない。
+        let spans: [ComposerHighlight.Span]
+        if let cached = highlightCache, cached.text == current { spans = cached.spans }
+        else { spans = ComposerHighlight.spans(in: current); highlightCache = (current, spans) }
         // 装飾が要らず、直前にも装飾していないときは何もしない（ちらつきと再レイアウトを避ける）。
         if spans.isEmpty, !hasHighlight { return }
         hasHighlight = !spans.isEmpty
