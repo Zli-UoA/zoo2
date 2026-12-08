@@ -20,6 +20,17 @@ dependencyResolutionManagement {
             }
             filter { includeModule("io.github.kai-z-jp", "electric4k-source") }
         }
+        exclusiveContent {
+            forRepository {
+                ivy {
+                    name = "MfmKtGitHubReleases"
+                    url = uri("https://github.com/samunohito/mfm.kt/releases/download/")
+                    patternLayout { artifact("v[revision]/mfm-[revision].[ext]") }
+                    metadataSources { artifact() }
+                }
+            }
+            filter { includeModule("com.github.samunohito", "mfm.kt") }
+        }
     }
 }
 rootProject.name = "zoo-compose"
