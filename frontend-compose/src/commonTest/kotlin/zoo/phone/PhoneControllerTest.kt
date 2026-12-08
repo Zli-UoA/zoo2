@@ -146,14 +146,27 @@ class PhoneControllerTest {
         runCurrent()
         assertEquals(obj("on" to false), f.payloads[f.commands.lastIndexOf("diag.watch")])
         assertTrue(f.controller.peerStats.isEmpty())
-        // heartbeat の成功を記録する（10 秒後に送る）。
+        // heartbeat の失敗を数え、再試行で成功したら 0 に戻す（Web・iOS と同じ連続の失敗回数）。
         assertEquals(null, f.controller.heartbeatOkAt)
-        advanceTimeBy(10_001); runCurrent()
+        f.heartbeatTimeouts = 1
+        advanceTimeBy(10_001 + 15_000); runCurrent()
+        assertEquals(null, f.controller.heartbeatOkAt)
+        assertEquals(1, f.controller.heartbeatFailures)
+        advanceTimeBy(1_001); runCurrent()
         assertTrue(f.controller.heartbeatOkAt != null)
         assertEquals(0, f.controller.heartbeatFailures)
+        assertEquals(0L, f.controller.heartbeatAgeSeconds)
+        // 開いている間は、統計が届かなくても経過秒数を進める。
+        f.controller.watchDiagnostics(true)
+        advanceTimeBy(3_001); runCurrent()
+        assertEquals(3L, f.controller.heartbeatAgeSeconds)
+        f.controller.watchDiagnostics(false)
+        advanceTimeBy(2_000); runCurrent()
+        assertEquals(3L, f.controller.heartbeatAgeSeconds)
         f.controller.hangup()
         runCurrent()
         assertEquals(null, f.controller.heartbeatOkAt)
+        assertEquals(null, f.controller.heartbeatAgeSeconds)
         f.controller.close()
     }
 

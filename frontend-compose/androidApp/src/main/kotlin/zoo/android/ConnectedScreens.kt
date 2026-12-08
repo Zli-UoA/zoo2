@@ -564,22 +564,25 @@ internal fun ConnectedScreens(
     val callAvatar = rememberCallImage(session, caller?.text("avatar_url"))
     var minimized by remember(call?.id, callPresentation) { mutableStateOf(false) }
     val callScreen = call?.let {
+        // SFU は相手ごとではなく、Cloudflare との接続 1 本（Web と同じく別の行に出す）。実測値が見えるよう先頭に置く。
+        val sfuStats = phone.peerStats.filterKeys { it.startsWith("sfu-") }.toSortedMap().values
         val status = if (call.kind == "sip" || call.status == "incoming") null else CallConnection(
-            phone.roomConnected, phone.remoteParticipants.map { participant ->
-                val id = participant.text("session_id")
-                CallPeer(
-                    participant.text("display_name").ifBlank { participant.text("user_name") },
-                    phone.peerStates[id],
-                    muted = participant.flag("is_muted"),
-                    stats = phone.peerStats[id],
-                )
-            } + phone.peerStats.filterKeys { it.startsWith("sfu-") }.toSortedMap().values.map {
-                // SFU は相手ごとではなく、Cloudflare との接続 1 本（Web と同じく別の行に出す）。
-                CallPeer("SFU", it.connectionState, stats = it)
-            },
+            phone.roomConnected, sfuStats.map { CallPeer("SFU", it.connectionState, stats = it) } +
+                phone.remoteParticipants.map { participant ->
+                    val id = participant.text("session_id")
+                    val stats = phone.peerStats[id]
+                    CallPeer(
+                        participant.text("display_name").ifBlank { participant.text("user_name") },
+                        phone.peerStates[id],
+                        muted = participant.flag("is_muted"),
+                        stats = stats,
+                        // SFU に移ってメッシュの接続がなくなった相手は、測れないので数値の行を出さない。
+                        measured = stats != null || sfuStats.isEmpty(),
+                    )
+                },
             callConnected = call.status == "active",
             micTrackState = phone.micTrackState,
-            heartbeatAgeSeconds = phone.heartbeatOkAt?.elapsedNow()?.inWholeSeconds,
+            heartbeatAgeSeconds = phone.heartbeatAgeSeconds,
             heartbeatFailures = phone.heartbeatFailures,
             iceServerKinds = phone.iceServerKinds,
         )

@@ -90,7 +90,10 @@ class PhoneController(
     /** 最後に heartbeat が成功した時刻と、失敗した回数（再試行を含む）。 */
     var heartbeatOkAt by mutableStateOf<TimeMark?>(null); private set
     var heartbeatFailures by mutableStateOf(0); private set
+    /** 最後に heartbeat が成功してからの秒数。通信状況を開いている間は 1 秒ごとに進める。 */
+    var heartbeatAgeSeconds by mutableStateOf<Long?>(null); private set
     private var diagnosticsWatched = false
+    private var diagnosticsClock: Job? = null
     var outgoingInvites by mutableStateOf<List<Row>>(emptyList()); private set
     var inviteBusy by mutableStateOf(false); private set
     var inviteError by mutableStateOf(false); private set
@@ -475,7 +478,11 @@ class PhoneController(
                         try {
                             withTimeout(if (attempt == 1) 15_000 else 5_000) { request(path, "POST", body) }
                             lastRenewal = sent
-                            if (epoch == callEpoch) heartbeatOkAt = heartbeatClock.markNow()
+                            if (epoch == callEpoch) {
+                                // Web・iOS と同じく、失敗回数は連続した失敗の数（成功したら 0 に戻す）。
+                                heartbeatOkAt = heartbeatClock.markNow(); heartbeatFailures = 0
+                                updateHeartbeatAge()
+                            }
                             break
                         } catch (timeout: TimeoutCancellationException) {
                             if (epoch == callEpoch) heartbeatFailures++
@@ -569,8 +576,16 @@ class PhoneController(
     fun watchDiagnostics(on: Boolean) {
         if (diagnosticsWatched == on) return
         diagnosticsWatched = on
+        diagnosticsClock?.cancel(); diagnosticsClock = null
         if (!on) { peerStats = emptyMap(); micTrackState = null }
+        else diagnosticsClock = scope.launch {
+            // 統計が変わらなくても（一人で待機中など）、経過秒数は進める。
+            while (true) { updateHeartbeatAge(); delay(1_000) }
+        }
         dm?.let { sendDiagnosticsWatch(it, on) }
+    }
+    private fun updateHeartbeatAge() {
+        heartbeatAgeSeconds = heartbeatOkAt?.elapsedNow()?.inWholeSeconds
     }
     private fun sendDiagnosticsWatch(engine: PhoneMedia, on: Boolean) {
         val epoch = callEpoch
@@ -611,7 +626,7 @@ class PhoneController(
         ++callEpoch; inviteExpiry?.cancel(); inviteExpiry = null; invite = null; answeringInvite = null; setupExpiry?.cancel(); setupExpiry = null
         callJob?.cancel(); callJob = null; heartbeat?.cancel(); heartbeat = null
         roomConnected = false; participants = emptyList(); peerStates = emptyMap()
-        peerStats = emptyMap(); micTrackState = null; iceServerKinds = emptyList(); heartbeatOkAt = null; heartbeatFailures = 0
+        peerStats = emptyMap(); micTrackState = null; iceServerKinds = emptyList(); heartbeatOkAt = null; heartbeatFailures = 0; heartbeatAgeSeconds = null
         outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
         dm?.close(); dm = null; sessionId = null; call = null; busy = false

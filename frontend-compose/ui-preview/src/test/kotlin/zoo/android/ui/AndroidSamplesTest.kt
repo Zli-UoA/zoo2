@@ -2288,6 +2288,30 @@ class AndroidSamplesTest {
     }
 
     @Test
+    fun connectionSheetShowsSfuFirstAndOmitsUnmeasuredPeers() {
+        val sfu = CallPeerStats("connected", "connected", "srflx", 48.0, .0, 4.0, 64.0, 30.0)
+        ui.setContent {
+            CallPage(
+                AndroidScreen.Call("雑談", incoming = false, active = true, channelRoom = true, participantCount = 8,
+                    connection = CallConnection(true, listOf(
+                        CallPeer("SFU", "connected", stats = sfu),
+                        CallPeer("はる", "connected", measured = false),
+                    ))),
+                AndroidColors(false), motion = false, remoteAudioLevel = { 0f }, dispatch = {},
+            )
+        }
+        ui.onNodeWithContentDescription("その他の操作").performClick()
+        ui.onNodeWithText("通信状況").performClick()
+        ui.onNodeWithTag("call-connection-sheet").performScrollToNode(hasText("はる"))
+        ui.onNodeWithText("SFU").assertExists()
+        ui.onNodeWithText("良好").assertExists()
+        // SFU の 1 本だけが数値を持ち、測れない参加者には品質も数値も出さない。
+        ui.onNodeWithText("計測中").assertDoesNotExist()
+        ui.onAllNodesWithText("経路").assertCountEquals(1)
+        capture("channel-call-connection-sfu-light", bottomDialog = true)
+    }
+
+    @Test
     fun capturesChannelIncomingCallWithCallerAndRoom() {
         ui.setContent {
             CallPage(AndroidScreen.Call("はる", incoming = true, hasUser = true, incomingChannel = "雑談"),

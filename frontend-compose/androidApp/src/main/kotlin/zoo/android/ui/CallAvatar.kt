@@ -28,6 +28,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
 import zoo.phone.CallPeerStats
@@ -125,6 +128,8 @@ internal data class CallPeer(
     val muted: Boolean = false,
     /** 通信状況のシートを開いている間だけ入る（WebView の音声エンジンが 2 秒ごとに集計する）。 */
     val stats: CallPeerStats? = null,
+    /** false なら測れない（SFU に移ってメッシュの接続がない）ので、品質と数値の行を出さない。 */
+    val measured: Boolean = true,
 )
 
 /** 通信状況（Web の CallStatusPanel と同じ項目）。IP・mDNS 名・TURN の URL は持たない。 */
@@ -299,10 +304,23 @@ private fun ConnectionSheet(
     close: () -> Unit,
     dispatch: (AndroidUiAction) -> Unit,
 ) {
-    // 開いている間だけ、音声エンジンに統計を集めてもらう（Web と同じく 2 秒ごと）。
-    DisposableEffect(Unit) {
-        dispatch(AndroidUiAction.WatchCallDiagnostics(true))
-        onDispose { dispatch(AndroidUiAction.WatchCallDiagnostics(false)) }
+    // 開いていて、画面が見えている間だけ、音声エンジンに統計を集めてもらう（Web と同じく 2 秒ごと）。
+    // ホームに戻るなどで Activity が止まったら止め、シートを開いたまま戻ったら再開する。
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> dispatch(AndroidUiAction.WatchCallDiagnostics(true))
+                Lifecycle.Event.ON_STOP -> dispatch(AndroidUiAction.WatchCallDiagnostics(false))
+                else -> Unit
+            }
+        }
+        // 追加した時点で STARTED 以上なら、ON_START がすぐに届く。
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            dispatch(AndroidUiAction.WatchCallDiagnostics(false))
+        }
     }
     val title = androidLabel("call.statusButton", "通信状況")
     val connected = androidLabel("call.diagConnected", "接続済み")
@@ -351,10 +369,10 @@ private fun ConnectionSheet(
                 Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(Modifier.size(8.dp).background(quality.color, CircleShape))
+                        Box(Modifier.size(8.dp).background(if (peer.measured) quality.color else CallQuality.Unknown.color, CircleShape))
                         Text(if (peer.muted) "${peer.name} · $mutedLabel" else peer.name, Modifier.weight(1f),
                             color = colors.foreground, fontSize = 15.sp, fontWeight = AndroidWeights.emphasis)
-                        Text(qualities.getValue(quality), color = colors.secondary, fontSize = 13.sp)
+                        if (peer.measured) Text(qualities.getValue(quality), color = colors.secondary, fontSize = 13.sp)
                     }
                     val state = stats?.let { "${it.connectionState} / ${it.iceState}" } ?: when (peer.state) {
                         "connected" -> connected
@@ -362,7 +380,7 @@ private fun ConnectionSheet(
                         else -> connecting
                     }
                     DiagnosticsRow(stateLabel, state, colors)
-                    for ((key, label) in rows) {
+                    if (peer.measured) for ((key, label) in rows) {
                         val value = when (key) {
                             "route" -> stats?.candidateType ?: "-"
                             "rtt" -> formatCallMs(stats?.rttMs)
