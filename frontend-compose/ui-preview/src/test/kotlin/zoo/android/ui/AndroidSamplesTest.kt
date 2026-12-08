@@ -413,7 +413,7 @@ class AndroidSamplesTest {
             ChannelSection("ダイレクトメッセージ", listOf(
                 ChannelItem("dm", "はる", unread = true, isUserName = true, direct = true, avatar = "fixture-avatar"),
                 ChannelItem("read-dm", "ゆい", isUserName = true, direct = true),
-                ChannelItem("group-dm", "展示の準備", unread = true, direct = true),
+                ChannelItem("group-dm", "展示の準備", unread = true, direct = true, groupDm = true),
             ), ChannelSectionKind.DirectMessages),
         ))
         val inbox = AndroidScreen.Notifications(listOf(

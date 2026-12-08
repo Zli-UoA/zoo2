@@ -81,6 +81,18 @@ internal fun Context.localeText(locale: String): (String) -> String {
     return { key -> translateDictionary(dictionary, locale, key, emptyMap()) }
 }
 
+private const val GroupDmPrefix = "dm:group:"
+private val directDmName = Regex("e?dm:([^:]+):([^:]+)")
+
+private fun directDmPeerId(channelName: String, userId: String): String? {
+    val (first, second) = directDmName.matchEntire(channelName)?.destructured ?: return null
+    return when {
+        first == userId && second != userId -> second
+        second == userId && first != userId -> first
+        else -> null
+    }
+}
+
 internal fun channelSections(
     channels: List<Row>, users: Map<String, Row>, members: List<Row>, userId: String, locale: String,
     apiBaseUrl: String,
@@ -98,11 +110,21 @@ internal fun channelSections(
     val peersByChannel = members.filter { it.text("user_id") != userId }.groupBy { it.text("channel_id") }
     fun item(row: Row): ChannelItem {
         val id = row.text("id")
-        val peer = if (row.flag("is_dm")) peersByChannel[id]?.singleOrNull()?.let { users[it.text("user_id")] } else null
+        val channelName = row.text("channel_name")
+        val direct = row.flag("is_dm")
+        val groupDm = direct && channelName.startsWith(GroupDmPrefix)
+        val peer = if (direct && !groupDm) directDmPeerId(channelName, userId)?.let(users::get) else null
         val userName = peer?.let(::author)?.takeIf { it.isNotBlank() }
-        return ChannelItem(id, userName ?: row.text("channel_name"), hasUnread(id), userName != null, threads = threads(id),
-            direct = row.flag("is_dm"), handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
-            avatar = peer?.let { timelineAvatarUrl(apiBaseUrl, it) })
+        val title = when {
+            groupDm -> peersByChannel[id].orEmpty().mapNotNull { users[it.text("user_id")]?.let(::author) }
+                .filter { it.isNotBlank() }.sortedWith { left, right -> compareLocaleText(left, right, locale) }
+                .joinToString(", ").ifBlank { translate("dms.untitled") }
+            direct -> userName ?: translate("dms.untitled")
+            else -> channelName
+        }
+        return ChannelItem(id, title, hasUnread(id), userName != null, threads = threads(id),
+            direct = direct, handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
+            avatar = peer?.let { timelineAvatarUrl(apiBaseUrl, it) }, groupDm = groupDm)
     }
     val activeById = active.associateBy { it.text("id") }
     val unpinned = active.filterNot { it.text("id") in pins }

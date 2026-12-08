@@ -114,6 +114,13 @@ class IosParitySamplesTest {
         ui.runOnIdle {
             assertEquals(listOf(AndroidUiAction.OpenChannelThread("dev", "t1"), AndroidUiAction.LoadMoreThreads), actions.takeLast(2))
         }
+        ui.onNodeWithText("ピン留め").performClick()
+        ui.onNodeWithText("参加中").performClick()
+        ui.onNodeWithText("さらに表示").assertIsDisplayed()
+        ui.onNodeWithText("ダイレクトメッセージ").performClick()
+        ui.onNodeWithText("さらに表示").assertDoesNotExist()
+        ui.onNodeWithText("参加中").performClick()
+        ui.onNodeWithText("さらに表示").assertIsDisplayed()
     }
 
     @Test
@@ -127,6 +134,8 @@ class IosParitySamplesTest {
         ui.onNodeWithText("さらに表示").assertDoesNotExist()
         ui.onNodeWithText("再試行").performClick()
         ui.runOnIdle { assertEquals(AndroidUiAction.RetryThreads, actions.last()) }
+        ui.onNodeWithText("参加中").performClick()
+        ui.onNodeWithTag("threads-error").assertDoesNotExist()
     }
 
     @Test

@@ -183,6 +183,7 @@ internal data class ChannelItem(
     val direct: Boolean = false,
     val handle: String? = null,
     val avatar: String? = null,
+    val groupDm: Boolean = false,
 )
 internal data class ChannelThreadItem(val id: String, val title: String, val replies: Int)
 internal enum class ChannelSectionKind { Pinned, Joined, DirectMessages }
@@ -988,6 +989,7 @@ internal fun ColumnScope.ChannelPage(
     var collapsedSections by collapsedState
     val scroll = LocalChannelListState.current ?: rememberLazyListState()
     val visibleScroll = if (screen.sections.any { it.channels.isNotEmpty() }) scroll else rememberLazyListState()
+    val canShowThreads = screen.sections.any { it.kind.name !in collapsedSections && it.channels.isNotEmpty() }
     LazyColumn(Modifier.weight(1f), state = visibleScroll, contentPadding = PaddingValues(vertical = 8.dp)) {
         screen.sections.forEach { section ->
             val sectionKey = section.kind.name
@@ -1011,7 +1013,7 @@ internal fun ColumnScope.ChannelPage(
                 }
             }
         }
-        if (screen.threadsFailed) item(key = "threads:error") {
+        if (canShowThreads && screen.threadsFailed) item(key = "threads:error") {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp).testTag("threads-error"),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(androidLabel("threads.indexError", "スレッド一覧を取得できませんでした。"), Modifier.weight(1f),
@@ -1020,7 +1022,7 @@ internal fun ColumnScope.ChannelPage(
                     style = TextActionStyle.Plain, icon = UiIcon.Refresh) { dispatch(AndroidUiAction.RetryThreads) }
             }
         }
-        if (screen.moreThreads && !screen.threadsFailed) item(key = "threads:more") {
+        if (canShowThreads && screen.moreThreads && !screen.threadsFailed) item(key = "threads:more") {
             Box(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp), contentAlignment = Alignment.CenterStart) {
                 TextAction(androidLabel("threads.more", "さらに表示"), colors, enabled = !screen.threadsLoading,
                     style = TextActionStyle.Plain, icon = UiIcon.Refresh) { dispatch(AndroidUiAction.LoadMoreThreads) }
@@ -1080,9 +1082,10 @@ private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected
     ) {
         Box(Modifier.size(AndroidControlSize.icon), contentAlignment = Alignment.Center) {
             when {
+                channel.groupDm -> UiGlyph(UiIcon.Groups, colors.secondary)
                 channel.isUserName || channel.avatar != null ->
                     TimelineAvatar(channel.title, channel.avatar, colors, size = AndroidControlSize.icon)
-                channel.direct -> UiGlyph(UiIcon.Groups, colors.secondary)
+                channel.direct -> UiGlyph(UiIcon.Person, colors.secondary)
                 else -> UiGlyph(UiIcon.Channels, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
             }
         }
