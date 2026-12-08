@@ -2234,4 +2234,137 @@ describe("MessageList and ThreadPane initial bottom landing & channel switch", (
 
     view.unmount();
   });
+
+  it("retains pending hidden new-message notification for earlier messages when only the latest is deleted before reactivation", async () => {
+    const initial = Array.from({ length: 40 }, (_, index) =>
+      makeMessage(`hkeep-${index}`, index, 2, "chan-hidden-partial-delete"),
+    );
+
+    const view = render(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-partial-delete", initial, {
+                currentUserId: "viewer",
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await waitFor(() => {
+      const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]');
+      expect(scroller?.querySelector('[data-message-id="hkeep-39"]')).toBeTruthy();
+    });
+
+    const scroller = document.querySelector<HTMLElement>('[data-testid="message-scroll"]')!;
+    scroller.dispatchEvent(new Event("wheel"));
+    scroller.scrollTop = 200;
+    scroller.dispatchEvent(new Event("scroll"));
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+
+    // Hide MessageList
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-partial-delete", initial, {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    const m1 = {
+      ...makeMessage("hkeep-40", 40, 2, "chan-hidden-partial-delete"),
+      user_id: "other-user",
+      content: "SURVIVING_HIDDEN_M1",
+    };
+    const m2 = {
+      ...makeMessage("hkeep-41", 41, 2, "chan-hidden-partial-delete"),
+      user_id: "other-user",
+      content: "DELETED_HIDDEN_M2",
+    };
+
+    // Receive M1, then M2 while hidden
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-partial-delete", [...initial, m1], {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-partial-delete", [...initial, m1, m2], {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    // Delete only M2 while still hidden
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-partial-delete", [...initial, m1], {
+                currentUserId: "viewer",
+                isActive: false,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    // Reactivate MessageList -> new-messages button appears and live region announces M1 (not M2)
+    view.rerender(
+      <CollectionsProvider value={testCollections}>
+        <LocaleProvider>
+          <div style={{ width: 640, height: 420, display: "flex", flexDirection: "column" }}>
+            <MessageList
+              {...listProps("chan-hidden-partial-delete", [...initial, m1], {
+                currentUserId: "viewer",
+                isActive: true,
+              })}
+            />
+          </div>
+        </LocaleProvider>
+      </CollectionsProvider>,
+    );
+
+    await waitFor(() => {
+      const btn = Array.from(document.querySelectorAll("button")).find((el) =>
+        /新着メッセージ|New messages/i.test(el.textContent ?? ""),
+      );
+      expect(btn).toBeTruthy();
+      expect(document.body.textContent ?? "").toContain("SURVIVING_HIDDEN_M1");
+      expect(document.body.textContent ?? "").not.toContain("DELETED_HIDDEN_M2");
+    });
+
+    view.unmount();
+  });
 });

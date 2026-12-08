@@ -610,7 +610,7 @@ function MessageScrollViewport({
   }, [editingId]);
   const [hasNewBelow, setHasNewBelow] = useState(false);
   const snapshotRef = useRef<ScrollSnapshot>({ firstId: null, lastId: null });
-  const pendingHiddenNewMessageIdRef = useRef<string | null>(null);
+  const pendingHiddenNewMessageIdsRef = useRef<Set<string>>(new Set());
   const scrollAnchorRef = useRef<{ id: string; offset: number } | null>(null);
   const restoringAnchorRef = useRef(false);
   const captureScrollAnchor = useCallback(() => {
@@ -1099,16 +1099,28 @@ function MessageScrollViewport({
     if (!isActive) {
       const hiddenChange = classifyScrollChange(snapshotRef.current, next, new Set(ids));
       if (hiddenChange === "append") {
-        const lastHiddenItem = items[items.length - 1];
-        if (lastHiddenItem && lastHiddenItem.message.user_id !== currentUserId) {
-          pendingHiddenNewMessageIdRef.current = lastHiddenItem.message.id;
+        const previousLastId = snapshotRef.current.lastId;
+        const previousLastIndex = previousLastId
+          ? items.findIndex((item) => item.message.id === previousLastId)
+          : -1;
+        const startIndex = previousLastIndex >= 0 ? previousLastIndex + 1 : items.length - 1;
+        for (let i = Math.max(0, startIndex); i < items.length; i++) {
+          const appendedItem = items[i];
+          if (appendedItem && appendedItem.message.user_id !== currentUserId) {
+            pendingHiddenNewMessageIdsRef.current.add(appendedItem.message.id);
+          }
         }
+      } else if (hiddenChange === "replace" || hiddenChange === "initial") {
+        pendingHiddenNewMessageIdsRef.current.clear();
       }
       snapshotRef.current = next;
       return;
     }
-    const hiddenNewMessageId = pendingHiddenNewMessageIdRef.current;
-    pendingHiddenNewMessageIdRef.current = null;
+    const hiddenNewMessageIds =
+      pendingHiddenNewMessageIdsRef.current.size > 0
+        ? new Set(pendingHiddenNewMessageIdsRef.current)
+        : null;
+    pendingHiddenNewMessageIdsRef.current.clear();
     if (element.clientWidth > 0 && element.clientHeight > 0) {
       latestMetricsRef.current = { width: element.clientWidth, height: element.clientHeight };
     }
@@ -1250,11 +1262,18 @@ function MessageScrollViewport({
       }
     }
 
-    if (hiddenNewMessageId && !notifiedNewBelow && !atBottomRef.current) {
-      const currentHiddenItem = items.find((item) => item.message.id === hiddenNewMessageId);
-      if (currentHiddenItem) {
+    if (hiddenNewMessageIds && !notifiedNewBelow && !atBottomRef.current) {
+      let latestHiddenItem: MessageItem | undefined;
+      for (let i = items.length - 1; i >= 0; i--) {
+        const item = items[i];
+        if (item && hiddenNewMessageIds.has(item.message.id)) {
+          latestHiddenItem = item;
+          break;
+        }
+      }
+      if (latestHiddenItem) {
         setHasNewBelow(true);
-        onLiveAnnouncementChange(newMessageAnnouncement(currentHiddenItem.message, t));
+        onLiveAnnouncementChange(newMessageAnnouncement(latestHiddenItem.message, t));
       }
     }
 
