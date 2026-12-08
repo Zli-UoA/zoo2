@@ -417,7 +417,9 @@ fn find_outside_code(line: &str, from: usize, needle: &str) -> Option<usize> {
     let mut i = from;
     loop {
         let close = line[i..].find(needle).map(|k| k + i);
-        let tick = line[i..].find('`').map(|k| k + i);
+        // バッククォートは、閉じ記号より前だけを探す（なければ残り全体を何度も走査しない）。
+        let limit = close.unwrap_or(line.len());
+        let tick = line[i..limit].find('`').map(|k| k + i);
         match (close, tick) {
             (Some(c), Some(t)) if t < c => match line[t + 1..].find('`') {
                 Some(end) if end > 0 => i = t + 1 + end + 1,
@@ -439,7 +441,18 @@ fn wrap(value: &[char], start: usize, end: usize, apply: Pair, pairs: &[Pair]) -
     // コードブロックの行は原文なので、中の記号に触れない。それ以外は、選択の中で閉じている同じ書式の
     // 記号（`**A** と` → `**A と**`、別々のコード区間）を、1 組にまとめる。
     let selected = text(&value[start..end]);
-    let inner = if in_code_block_at(value, start) {
+    // 選択がインラインコードの中（直前に開きのバッククォートがある）なら、中の記号に触れない。
+    let line_start = value[..start]
+        .iter()
+        .rposition(|c| *c == '\n')
+        .map_or(0, |i| i + 1);
+    let inside_inline_code = value[line_start..start]
+        .iter()
+        .filter(|c| **c == '`')
+        .count()
+        % 2
+        == 1;
+    let inner = if inside_inline_code || in_code_block_at(value, start) {
         selected
     } else if open == "`" {
         strip_backticks(&selected)
@@ -548,7 +561,7 @@ fn code_block_lines(value: &[char], start: usize, end: usize) -> FormatResult {
     // 中にフェンスの行がない（1 組のブロックだけを囲んでいる）。
     let single = |inner: &[char]| {
         let inner = text(inner);
-        !inner.contains(FENCE_CLOSE) && !inner.starts_with("```")
+        !inner.split('\n').any(|line| line.trim_end() == "```")
     };
     let selected = &value[start..end];
     // 選択がフェンスを含む → 外す。
@@ -622,6 +635,10 @@ fn link_tail(rest: &[char]) -> Option<usize> {
 
 fn link(value: &[char], start: usize, end: usize) -> FormatResult {
     let selected = &value[start..end];
+    // 改行をまたぐ選択は、リンクにも解除にもせず、本文を変えない。
+    if selected.contains(&'\n') {
+        return result(text(value), start, end);
+    }
     // 選択したリンク全体、またはラベルだけを選んだ場合は、ラベルに戻す。
     if selected.first() == Some(&'[')
         && let Some(close) = selected.iter().position(|c| *c == ']')
@@ -958,6 +975,21 @@ mod tests {
             value(block, 4, 22, Format::InlineCode),
             "```\n`const s = `hello`;`\n```"
         );
+    }
+
+    #[test]
+    fn third_review_round() {
+        // 選択がコードの中なら、中の記号を取り除かない。
+        assert_eq!(
+            value("例: `a ** b ** c` ", 4, 15, Format::Bold),
+            "例: `**a ** b ** c**` "
+        );
+        // 文字どおりの ```rust の 1 行も、囲んで解除できる。
+        let wrapped = value("```rust", 0, 7, Format::CodeBlock);
+        assert_eq!(wrapped, "```\n```rust\n```");
+        // 改行をまたぐリンクは、解除もしない。
+        let link = "[A\nB](https://a.b)";
+        assert_eq!(value(link, 0, link.chars().count(), Format::Link), link);
     }
 
     #[test]

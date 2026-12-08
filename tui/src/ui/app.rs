@@ -1992,6 +1992,15 @@ impl App {
         };
         let value = lines.join("\n");
         let result = compose_format::apply(&value, start, end, format);
+        // 本文も選択も変わらない操作は、入力欄にも取り消し履歴にも触れない。
+        if result.value == value && result.selection_start == start && result.selection_end == end {
+            if format == compose_format::Format::Link
+                && value.chars().take(end).skip(start).any(|c| c == '\n')
+            {
+                self.notify("リンクは 1 行の選択にだけ付けられます");
+            }
+            return;
+        }
         // `tui-textarea` の座標は `u16`。収まらない位置は、折り返さず書式を当てない。
         let fits = |(row, col): (usize, usize)| {
             row <= usize::from(u16::MAX) && col <= usize::from(u16::MAX)
