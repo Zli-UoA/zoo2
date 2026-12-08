@@ -29,7 +29,8 @@ struct ComposerView: View {
             store.typing.activity(store.canPost && !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, parentID: parentID)
         })
     }
-    private var expanded: Bool { focused }
+    // 書式行を開いている間は、フォーカスがなくても操作行を入力欄の下に出す。
+    private var expanded: Bool { focused || showingFormatting }
     private var placeholder: String {
         if parentID != nil { return "スレッドに返信" }
         let name = workspace.name(for: store.channel)
@@ -85,12 +86,6 @@ struct ComposerView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .accessibilityIdentifier("typing-indicator")
                 }
-                // 書式バーは入力欄と同じ枠の内側の上部に置く。
-                VStack(alignment: .leading, spacing: 0) {
-                if showingFormatting {
-                    formatToolbar
-                    Divider()
-                }
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .center, spacing: 8) {
                         if !expanded { additionSpace; formatToggle }
@@ -106,17 +101,20 @@ struct ComposerView: View {
                     }
                     .padding(.horizontal, expanded ? 12 : 0)
                     if expanded {
-                        HStack(spacing: 4) {
-                            additionSpace
-                            formatToggle
-                            Spacer(minLength: 0)
-                            sendButton
-                        }.foregroundStyle(.secondary).padding(.top, 4)
+                        if showingFormatting {
+                            formatRow.padding(.top, 4)
+                        } else {
+                            HStack(spacing: 4) {
+                                additionSpace
+                                formatToggle
+                                Spacer(minLength: 0)
+                                sendButton
+                            }.foregroundStyle(.secondary).padding(.top, 4)
+                        }
                     }
                 }
                 // フォーカスが外れても同じボタンを保ち、表示中のメニューを閉じない。
-                .overlay(alignment: expanded ? .bottomLeading : .leading) { additions }
-                }
+                .overlay(alignment: expanded ? .bottomLeading : .leading) { if !showingFormatting { additions } }
                 .padding(expanded ? 8 : CompactComposerInsets.border)
                 .glassEffect(.regular, in: RoundedRectangle(cornerRadius: expanded ? 24 : 28))
                 .overlay(alignment: .top) {
@@ -176,29 +174,41 @@ struct ComposerView: View {
         .accessibilityIdentifier("composer-format-toggle")
     }
 
-    private var formatToolbar: some View {
+    /// 操作行（＋ / Aa）を置き換える書式行。左端の閉じるボタン、書式ボタン、右端の送信ボタンの順。
+    private var formatRow: some View {
         let items: [(ComposerFormat, String, String)] = [
             (.bold, "bold", "太字"), (.italic, "italic", "斜体"), (.strike, "strikethrough", "取り消し線"),
             (.link, "link", "リンク"), (.quote, "text.quote", "引用"),
             (.inlineCode, "chevron.left.forwardslash.chevron.right", "コード"), (.codeBlock, "curlybraces", "コードブロック"),
         ]
-        return ScrollView(.horizontal) {
-            HStack(spacing: 0) {
-                ForEach(items, id: \.0) { format, symbol, label in
-                    Button { applyFormat(format) } label: {
-                        Image(systemName: symbol).font(.system(size: 17))
-                            .foregroundStyle(formatDisabled ? Color.secondary : Color.primary)
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
+        return HStack(spacing: 4) {
+            Button { showingFormatting = false } label: {
+                Image(systemName: "xmark").font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(AppDesign.link)
+                    .frame(width: 32, height: 32)
+                    .background(AppDesign.accentBackground, in: Circle())
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("書式設定を閉じる").accessibilityIdentifier("composer-format-toggle")
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) {
+                    ForEach(items, id: \.0) { format, symbol, label in
+                        Button { applyFormat(format) } label: {
+                            Image(systemName: symbol).font(.system(size: 17))
+                                .foregroundStyle(formatDisabled ? Color.secondary : Color.primary)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).disabled(formatDisabled)
+                        .accessibilityLabel(label).accessibilityIdentifier("composer-format-\(label)")
                     }
-                    .buttonStyle(.plain).disabled(formatDisabled)
-                    .accessibilityLabel(label).accessibilityIdentifier("composer-format-\(label)")
                 }
-            }.padding(.horizontal, 4)
+            }
+            .scrollIndicators(.hidden)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("書式設定").accessibilityIdentifier("composer-format-toolbar")
+            sendButton
         }
-        .scrollIndicators(.hidden).fixedSize(horizontal: false, vertical: true)
-        .background(Color(.tertiarySystemFill), in: UnevenRoundedRectangle(topLeadingRadius: 16, topTrailingRadius: 16))
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("書式設定").accessibilityIdentifier("composer-format-toolbar")
     }
 
     private func applyFormat(_ format: ComposerFormat) {
