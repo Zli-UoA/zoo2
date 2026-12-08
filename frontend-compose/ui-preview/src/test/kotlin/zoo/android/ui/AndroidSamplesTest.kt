@@ -40,6 +40,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import zoo.phone.CallPeerStats
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
@@ -2227,16 +2228,21 @@ class AndroidSamplesTest {
     fun capturesChannelCallAndSharedConnectionSheet() {
         var channel by mutableStateOf(true)
         var selection by mutableStateOf<AndroidUiAction?>(null)
+        val watches = mutableListOf<Boolean>()
+        // 架空の値。IP・URL は持たない（通信状況には出さない）。
+        val stats = CallPeerStats("connected", "connected", "relay", 182.0, .012, 9.4, 31.6, 29.8)
         ui.setContent {
             val call = AndroidScreen.Call(
                 if (channel) "雑談" else "はる", incoming = false, active = true, minimize = true,
                 participantCount = 2.takeIf { channel }, channelRoom = channel,
-                connection = CallConnection(true, listOf(CallPeer("はる", "connected", muted = channel))),
+                connection = CallConnection(true, listOf(CallPeer("はる", "connected", muted = channel, stats = stats)),
+                    micTrackState = "live", heartbeatAgeSeconds = 4, heartbeatFailures = 1,
+                    iceServerKinds = listOf("stun", "turn", "turns")),
                 invites = CallInvites(listOf(CallInviteOption("aki", "あき")), emptyList(), 4, false, false)
                     .takeIf { channel },
             )
             CallPage(call, AndroidColors(dark = !channel), motion = false, remoteAudioLevel = { 0f },
-                dispatch = { selection = it })
+                dispatch = { if (it is AndroidUiAction.WatchCallDiagnostics) watches += it.on else selection = it })
         }
         ui.onNodeWithText("2人が参加中").assertIsDisplayed()
         ui.onNodeWithText("通信状況").assertDoesNotExist()
@@ -2249,10 +2255,19 @@ class AndroidSamplesTest {
         captureMenu("channel-call-menu-light")
         ui.onNodeWithText("通信状況").performClick()
         ui.onNodeWithText("通話サーバー").assertIsDisplayed()
-        ui.onNodeWithText("はる").assertIsDisplayed()
-        ui.onNodeWithText("接続済み · ミュート中").assertIsDisplayed()
+        ui.onNodeWithText("4s").assertIsDisplayed()
+        ui.onNodeWithText("STUN, TURN, TURNS").assertIsDisplayed()
+        ui.onNodeWithText("はる · ミュート中").assertIsDisplayed()
+        ui.onNodeWithText("やや不安定").assertIsDisplayed()
+        ui.onNodeWithTag("call-connection-sheet").performScrollToNode(hasText("30 kbps"))
+        ui.onNodeWithText("relay").assertIsDisplayed()
+        ui.onNodeWithText("182 ms").assertIsDisplayed()
+        ui.onNodeWithText("1.2%").assertIsDisplayed()
+        ui.onNodeWithText("32 kbps").assertIsDisplayed()
+        ui.runOnIdle { assertEquals(listOf(true), watches) }
         capture("channel-call-connection-light", bottomDialog = true)
         ui.onNodeWithContentDescription("閉じる").performClick()
+        ui.runOnIdle { assertEquals(listOf(true, false), watches) }
         ui.onNodeWithContentDescription("その他の操作").performClick()
         ui.onNodeWithText("メンバーを招待").performClick()
         ui.onNodeWithText("あき").performClick()

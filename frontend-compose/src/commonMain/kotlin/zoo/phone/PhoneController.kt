@@ -25,6 +25,20 @@ data class PhoneCall(
     val presentationLabel: String
         get() = if (status == "incoming" && channelLabel.isNotBlank()) "$label · #$channelLabel" else label
 }
+/**
+ * 通信状況（docs/android.md）の、相手ごとの音声接続の値。WebView の音声エンジンが Web と同じ式で集計する。
+ * IP・mDNS 名・TURN の URL・SDP は持たない。
+ */
+data class CallPeerStats(
+    val connectionState: String,
+    val iceState: String,
+    val candidateType: String?,
+    val rttMs: Double?,
+    val lossRatio: Double?,
+    val jitterMs: Double?,
+    val inboundKbps: Double?,
+    val outboundKbps: Double?,
+)
 data class SipRegistration(val lineId: String? = null, val status: String = "offline")
 interface PhoneMedia {
     suspend fun command(method: String, payload: Row = obj())
@@ -69,6 +83,14 @@ class PhoneController(
     var roomConnected by mutableStateOf(false); private set
     var participants by mutableStateOf<List<Row>>(emptyList()); private set
     var peerStates by mutableStateOf<Map<String, String>>(emptyMap()); private set
+    /** 通信状況のシートを開いている間だけ届く（[watchDiagnostics]）。キーは session ID、SFU は `sfu-0` など。 */
+    var peerStats by mutableStateOf<Map<String, CallPeerStats>>(emptyMap()); private set
+    var micTrackState by mutableStateOf<String?>(null); private set
+    var iceServerKinds by mutableStateOf<List<String>>(emptyList()); private set
+    /** 最後に heartbeat が成功した時刻と、失敗した回数（再試行を含む）。 */
+    var heartbeatOkAt by mutableStateOf<TimeMark?>(null); private set
+    var heartbeatFailures by mutableStateOf(0); private set
+    private var diagnosticsWatched = false
     var outgoingInvites by mutableStateOf<List<Row>>(emptyList()); private set
     var inviteBusy by mutableStateOf(false); private set
     var inviteError by mutableStateOf(false); private set
@@ -320,6 +342,7 @@ class PhoneController(
                                         peerStates = peerStates + (id to payload.text("state"))
                                     }
                                 }
+                                "peer_stats" -> updatePeerStats(payload)
                                 "signal" -> signal(next.target, session, epoch, payload)
                                 "sfu_request" -> sfuRequest(next.target, session, epoch, payload)
                             }
@@ -328,6 +351,7 @@ class PhoneController(
                         engine.command("rtc.start", obj("session_id" to session, "ice_servers" to (value["ice_servers"] ?: JsonArray(emptyList())),
                             "peer_user_id" to next.peerUserId, "keep_room_open" to (next.kind == "channel")))
                         if (epoch != callEpoch) return@stream
+                        if (diagnosticsWatched) sendDiagnosticsWatch(engine, true)
                         if (next.kind == "channel") {
                             setupExpiry?.cancel()
                             call = call?.copy(status = "active")
@@ -451,12 +475,15 @@ class PhoneController(
                         try {
                             withTimeout(if (attempt == 1) 15_000 else 5_000) { request(path, "POST", body) }
                             lastRenewal = sent
+                            if (epoch == callEpoch) heartbeatOkAt = heartbeatClock.markNow()
                             break
                         } catch (timeout: TimeoutCancellationException) {
+                            if (epoch == callEpoch) heartbeatFailures++
                             if (attempt == 3) throw timeout
                         } catch (cancel: CancellationException) {
                             throw cancel
                         } catch (failure: Exception) {
+                            if (epoch == callEpoch) heartbeatFailures++
                             val status = (failure as? ApiException)?.status
                             val permanent = status != null && status < 500 && status != 408 && status != 429
                             if (permanent || attempt == 3) throw failure
@@ -538,6 +565,41 @@ class PhoneController(
         }
         finishCall()
     }
+    /** 通信状況のシートを開いたら true、閉じたら false。開いている間だけ、音声エンジンが 2 秒ごとに統計を送る。 */
+    fun watchDiagnostics(on: Boolean) {
+        if (diagnosticsWatched == on) return
+        diagnosticsWatched = on
+        if (!on) { peerStats = emptyMap(); micTrackState = null }
+        dm?.let { sendDiagnosticsWatch(it, on) }
+    }
+    private fun sendDiagnosticsWatch(engine: PhoneMedia, on: Boolean) {
+        val epoch = callEpoch
+        scope.launch {
+            // 通信状況は補助の表示なので、送れなくても通話は続ける。
+            try { if (epoch == callEpoch) engine.command("diag.watch", obj("on" to on)) }
+            catch (cancel: CancellationException) { throw cancel }
+            catch (_: Exception) {}
+        }
+    }
+    private fun updatePeerStats(payload: Row) {
+        if (!diagnosticsWatched) return
+        fun JsonObject.number(key: String) = (this[key] as? JsonPrimitive)?.doubleOrNull?.takeIf { it.isFinite() }
+        fun JsonObject.textOrNull(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
+        val present = participants.map { it.text("session_id") }.toSet()
+        peerStats = (payload["peers"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { peer ->
+            val id = peer.text("session_id")
+            // 在室中の相手と SFU の接続だけを出す（閉じかけの接続は出さない）。
+            if (id !in present && !id.startsWith("sfu-")) return@mapNotNull null
+            id to CallPeerStats(
+                peer.text("connection_state"), peer.text("ice_state"), peer.textOrNull("candidate_type"),
+                peer.number("rtt_ms"), peer.number("loss_ratio"), peer.number("jitter_ms"),
+                peer.number("inbound_kbps"), peer.number("outbound_kbps"),
+            )
+        }.toMap()
+        micTrackState = payload.textOrNull("mic_track_state")
+        iceServerKinds = (payload["ice_server_kinds"] as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.filter { it in setOf("stun", "turn", "turns") }
+    }
     private fun updateRemoteAudio(kind: String, payload: Row) {
         if (call?.let { it.kind == kind && it.status == "active" } != true) return
         val value = (payload["level"] as? JsonPrimitive)?.floatOrNull ?: return
@@ -549,6 +611,7 @@ class PhoneController(
         ++callEpoch; inviteExpiry?.cancel(); inviteExpiry = null; invite = null; answeringInvite = null; setupExpiry?.cancel(); setupExpiry = null
         callJob?.cancel(); callJob = null; heartbeat?.cancel(); heartbeat = null
         roomConnected = false; participants = emptyList(); peerStates = emptyMap()
+        peerStats = emptyMap(); micTrackState = null; iceServerKinds = emptyList(); heartbeatOkAt = null; heartbeatFailures = 0
         outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
         dm?.close(); dm = null; sessionId = null; call = null; busy = false

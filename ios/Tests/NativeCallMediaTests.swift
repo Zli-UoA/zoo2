@@ -262,8 +262,17 @@ struct NativeCallMediaTests {
         let diagnostics = await pair.first.diagnostics()
         #expect(diagnostics.count == 1)
         #expect(diagnostics.first?.state == .connected)
-        #expect(diagnostics.first?.route == "直接接続")
+        #expect(diagnostics.first?.stats.candidateType == "host")
         #expect(diagnostics.first?.iceState == "接続済み")
+        #expect(diagnostics.first?.stats.inboundKbps == nil)
+        #expect(pair.first.microphoneState == "live")
+        // 2回目の取得では前回の累計バイト数との差からビットレートを求める。
+        try await Task.sleep(for: .milliseconds(200))
+        let next = await pair.first.diagnostics()
+        #expect(next.first?.stats.inboundKbps != nil)
+        #expect(next.first?.stats.outboundKbps != nil)
+        pair.first.mute(true)
+        #expect(pair.first.microphoneState == "disabled")
     }
 
     @Test("最初のICE候補を失っても再交渉し、候補より先に新offerを送る")
@@ -323,5 +332,120 @@ struct NativeCallMediaTests {
         #expect(failed)
         media.close()
         #expect(await media.diagnostics().isEmpty)
+    }
+}
+
+@Suite("通話の通信状況の集計")
+struct CallStatsSummaryTests {
+    private func entry(_ type: String, _ values: [String: Any]) -> CallStatsEntry {
+        CallStatsEntry(type: type, values: values)
+    }
+
+    private func report(received: Int, sent: Int, local: String = "host", remote: String = "host",
+                        rtt: Double? = 0.05) -> [String: CallStatsEntry] {
+        var pair: [String: Any] = ["localCandidateId": "L", "remoteCandidateId": "R"]
+        if let rtt { pair["currentRoundTripTime"] = rtt }
+        return [
+            "T": entry("transport", ["selectedCandidatePairId": "P"]),
+            "P": entry("candidate-pair", pair),
+            "L": entry("local-candidate", ["candidateType": local]),
+            "R": entry("remote-candidate", ["candidateType": remote]),
+            "I": entry("inbound-rtp", ["kind": "audio", "packetsReceived": 90, "packetsLost": 10,
+                                       "jitter": 0.02, "bytesReceived": received]),
+            "O": entry("outbound-rtp", ["kind": "audio", "bytesSent": sent]),
+        ]
+    }
+
+    @Test("使用中の候補ペアから遅延・経路、受信統計からロス率とジッタを求める")
+    func summarize() {
+        let summary = CallStatsSummary.summarize(report(received: 1000, sent: 500), at: 1, previous: nil)
+        #expect(summary.rttMs == 50)
+        #expect(summary.candidateType == "host")
+        #expect(summary.lossRatio == 0.1)
+        #expect(summary.jitterMs == 20)
+        #expect(summary.inboundKbps == nil)
+        #expect(summary.outboundKbps == nil)
+        #expect(summary.sample == CallStatsSample(at: 1, bytesReceived: 1000, bytesSent: 500))
+    }
+
+    @Test("前回の累計バイト数との差からkbpsを求め、減少や時間差なしでは求めない")
+    func bitrate() {
+        let first = CallStatsSummary.summarize(report(received: 0, sent: 0), at: 0, previous: nil)
+        let second = CallStatsSummary.summarize(report(received: 25000, sent: 12500), at: 2, previous: first.sample)
+        #expect(second.inboundKbps == 100)
+        #expect(second.outboundKbps == 50)
+        let reset = CallStatsSummary.summarize(report(received: 10, sent: 10), at: 4, previous: second.sample)
+        #expect(reset.inboundKbps == nil)
+        let sameTime = CallStatsSummary.summarize(report(received: 30000, sent: 15000), at: 2, previous: second.sample)
+        #expect(sameTime.inboundKbps == nil)
+    }
+
+    @Test("どちらかの候補が中継なら経路をrelayとする", arguments: [["relay", "host"], ["host", "relay"], ["srflx", "relay"]])
+    func relayRoute(candidates: [String]) {
+        let stats = report(received: 0, sent: 0, local: candidates[0], remote: candidates[1])
+        let summary = CallStatsSummary.summarize(stats, at: 0, previous: nil)
+        #expect(summary.candidateType == "relay")
+    }
+
+    @Test("候補ペアに遅延がなければremote-inbound-rtpの往復時間を使う")
+    func rttFallback() {
+        var stats = report(received: 0, sent: 0, rtt: nil)
+        stats["RI"] = entry("remote-inbound-rtp", ["roundTripTime": 0.2])
+        #expect(CallStatsSummary.summarize(stats, at: 0, previous: nil).rttMs == 200)
+        stats["P"] = entry("candidate-pair", ["localCandidateId": "L", "remoteCandidateId": "R", "currentRoundTripTime": 0.03])
+        #expect(CallStatsSummary.summarize(stats, at: 0, previous: nil).rttMs == 30)
+    }
+
+    @Test("選択されていない候補ペアは集計しない")
+    func ignoresUnselectedPair() {
+        var stats = report(received: 0, sent: 0)
+        stats["Q"] = entry("candidate-pair", ["localCandidateId": "X", "currentRoundTripTime": 0.9])
+        stats["X"] = entry("local-candidate", ["candidateType": "relay"])
+        let summary = CallStatsSummary.summarize(stats, at: 0, previous: nil)
+        #expect(summary.rttMs == 50)
+        #expect(summary.candidateType == "host")
+    }
+
+    @Test("transportがない場合はselectedのペアを使い、統計が空なら値なしとする")
+    func selectedFlagFallbackAndEmpty() {
+        var stats = report(received: 0, sent: 0)
+        stats["T"] = nil
+        stats["P"] = entry("candidate-pair", ["localCandidateId": "L", "remoteCandidateId": "R",
+                                              "currentRoundTripTime": 0.1, "selected": true])
+        #expect(CallStatsSummary.summarize(stats, at: 0, previous: nil).rttMs == 100)
+        let empty = CallStatsSummary.summarize([:], at: 0, previous: nil)
+        #expect(empty.rttMs == nil && empty.lossRatio == nil && empty.jitterMs == nil && empty.candidateType == nil)
+        #expect(empty.quality == .unknown)
+    }
+
+    @Test("負のパケットロスは0として扱う")
+    func negativeLoss() {
+        var stats = report(received: 0, sent: 0)
+        stats["I"] = entry("inbound-rtp", ["kind": "audio", "packetsReceived": 100, "packetsLost": -3])
+        #expect(CallStatsSummary.summarize(stats, at: 0, previous: nil).lossRatio == 0)
+    }
+
+    @Test("Webと同じ閾値で品質を判定する")
+    func quality() {
+        #expect(CallQuality(rttMs: nil, lossRatio: nil) == .unknown)
+        #expect(CallQuality(rttMs: 100, lossRatio: 0.01) == .good)
+        #expect(CallQuality(rttMs: 150, lossRatio: 0.03) == .good)
+        #expect(CallQuality(rttMs: 151, lossRatio: nil) == .fair)
+        #expect(CallQuality(rttMs: nil, lossRatio: 0.031) == .fair)
+        #expect(CallQuality(rttMs: 401, lossRatio: 0) == .poor)
+        #expect(CallQuality(rttMs: 0, lossRatio: 0.11) == .poor)
+        #expect(CallQuality.unknown.label == "計測中")
+    }
+
+    @Test("Webと同じ表記で整形する")
+    func format() {
+        #expect(CallDiagnosticsFormat.ms(nil) == "-")
+        #expect(CallDiagnosticsFormat.ms(49.6) == "50 ms")
+        #expect(CallDiagnosticsFormat.percent(0.1) == "10.0%")
+        #expect(CallDiagnosticsFormat.kbps(99.6) == "100 kbps")
+        let now = Date(timeIntervalSince1970: 100)
+        #expect(CallDiagnosticsFormat.heartbeat(lastSuccess: nil, now: now) == "-")
+        #expect(CallDiagnosticsFormat.heartbeat(lastSuccess: now.addingTimeInterval(-4), now: now) == "4s")
+        #expect(CallDiagnosticsFormat.heartbeat(lastSuccess: now.addingTimeInterval(1), now: now) == "0s")
     }
 }
