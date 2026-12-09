@@ -487,6 +487,6 @@ describe("CallBar の映像", () => {
     mockCallState.sendQuality = "paused";
     mockCallState.participants = [{ ...self, is_video_on: true }, bob];
     renderCallBar();
-    expect(screen.getByText("回線が不安定なため、カメラの映像を止めています")).toBeDefined();
+    expect(screen.getByText("回線が不安定な相手へのカメラ映像を止めています")).toBeDefined();
   });
 });

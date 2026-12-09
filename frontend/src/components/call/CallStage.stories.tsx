@@ -140,7 +140,7 @@ export const QualityPaused: Story = {
     ],
   },
   play: playForImplementation(async () => {
-    await expect(await screen.findByText(/カメラの映像を止めています/)).toBeVisible();
+    await expect(await screen.findByText(/相手へのカメラ映像を止めています/)).toBeVisible();
   }),
 };
 

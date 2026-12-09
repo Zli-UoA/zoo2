@@ -375,6 +375,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     video?: PeerVideo;
     /** この相手への送信の段階（media-quality.ts）。 */
     quality?: LinkQuality;
+    /** この相手の送信に実際に設定できた段階（人数と CPU の上限を含む）。表示はこれで決める。 */
+    appliedLevel?: QualityLevel;
   }
   const peersRef = useRef<Map<string, PeerEntry>>(new Map());
   // SFU モード（docs/calls-sfu.md）。mesh の peersRef とは別に、SFU のアダプタと話者ごとの音声を持つ。
@@ -839,6 +841,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     if (!video) return;
     const level = entry.quality?.level ?? "high";
     const count = videoPeerCount();
+    let failed = false;
     await Promise.all(
       VIDEO_SLOTS.map(async (slot) => {
         const sender = video[slot].sender;
@@ -851,9 +854,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           );
         } catch {
           // ネゴシエーション前は設定できないことがある。つながったあとで設定し直す。
+          failed = true;
         }
       }),
     );
+    // 設定を拒まれたら、表示は前に設定できた段階のまま（送っていない段階を出さない）
+    if (!failed) entry.appliedLevel = effectiveLevel(level, count, cpuLimitedRef.current);
   }, []);
 
   /** 送信中のカメラと画面を、相手の transceiver に付ける（ピアを作り直したとき・途中参加のとき）。 */
@@ -1271,6 +1277,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     async (slot: VideoSlot, track: MediaStreamTrack | null, sync = true): Promise<boolean> => {
       const prev = localVideoRef.current[slot];
       const sessionId = sessionIdRef.current;
+      const gen = callGenerationRef.current;
       const flag = slot === "camera" ? "is_video_on" : "is_screen_sharing";
       const show = (value: MediaStreamTrack | null) => {
         localVideoRef.current[slot] = value;
@@ -1283,27 +1290,38 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       show(track);
       // 接続中のピアが差し替えを拒んだら（交渉済みの条件に合わないなど）、全ピアを元の track に戻す。
       // 接続が閉じて差し替えが打ち切られたものは、拒否として扱わない
-      const applied: PeerEntry[] = [];
       let rejected = false;
       await Promise.all(
         [...peersRef.current.values()].map(async (entry) => {
           const video = entry.video;
           if (!video) return;
           try {
-            if (await replaceSenderTrack(entry.pc, video[slot].sender, track)) {
-              applied.push(entry);
+            if (await replaceSenderTrack(entry.pc, video[slot].sender, track))
               await applyPeerEncodings(entry);
-            }
           } catch {
             if (entry.pc.signalingState !== "closed") rejected = true;
           }
         }),
       );
       if (rejected && track) {
+        // 差し替えを待つ間に退出・SFU への切り替えがあった（新しい track は外され、止められている）。
+        // 元の track も戻さずに止める
+        if (
+          callGenerationRef.current !== gen ||
+          sessionIdRef.current !== sessionId ||
+          localVideoRef.current[slot] !== track
+        ) {
+          track.stop();
+          if (prev && prev !== track) prev.stop();
+          return false;
+        }
+        // 新しい track を載せた送信側をすべて元に戻す（差し替えの間に参加し、新しい track で
+        // つながったピアも含める）
         await Promise.all(
-          applied.map(async (entry) => {
-            if (entry.video)
-              await replaceSenderTrack(entry.pc, entry.video[slot].sender, prev).catch(() => false);
+          [...peersRef.current.values()].map(async (entry) => {
+            const sender = entry.video?.[slot].sender;
+            if (sender && sender.track === track)
+              await replaceSenderTrack(entry.pc, sender, prev).catch(() => false);
           }),
         );
         show(prev);
@@ -1488,6 +1506,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           commit();
           return;
         }
+        // 取得を待つ間のオン・オフの操作を見分ける
+        const opSeq = videoOpSeqRef.current.camera;
         let track: MediaStreamTrack;
         try {
           // 選んだカメラが使えないときは、別のカメラに替えずに失敗にする（今の映像を送り続ける）
@@ -1499,8 +1519,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         if (
           callGenerationRef.current !== gen ||
           localVideoRef.current.camera !== current ||
-          // 取得を待つ間にオフにした。切り替え先の映像は送らない
-          !wantVideoRef.current.camera
+          // 取得を待つ間にオフにした（オフ・オンと押したときも）。切り替え先の映像は送らず、選択だけを
+          // 確定して、後のオンの処理に送信を任せる
+          !wantVideoRef.current.camera ||
+          videoOpSeqRef.current.camera !== opSeq
         ) {
           track.stop();
           if (callGenerationRef.current === gen) commit();
@@ -1591,10 +1613,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         lastCount = count;
         await Promise.all((all ? entries : [...changed]).map((e) => applyPeerEncodings(e)));
         if (disposed) return;
-        // 表示は実際に送っている段階（人数と CPU の上限を含む）で決める
+        // 表示は実際に設定できた段階（人数と CPU の上限を含む）で決める
         let worst: QualityLevel | null = null;
         for (const e of entries) {
-          const level = effectiveLevel(e.quality?.level ?? "high", count, cpu);
+          const level = e.appliedLevel ?? "high";
           worst = worst ? lowerLevel(worst, level) : level;
         }
         setSendQuality(worst);

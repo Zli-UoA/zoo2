@@ -863,7 +863,7 @@
     "screenOf": "{{name}} 的螢幕",
     "qualityMedium": "正在以較低畫質傳送視訊",
     "qualityLow": "正在以大幅降低的畫質傳送視訊",
-    "qualityPaused": "網路不穩定，已暫停攝影機畫面",
+    "qualityPaused": "已暫停向網路不穩定的對方傳送攝影機畫面",
     "qualityScreenPaused": "網路不穩定，螢幕分享正以極低影格率繼續"
   },
   "bubbleChat": {
