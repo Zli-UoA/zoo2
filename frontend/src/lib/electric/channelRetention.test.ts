@@ -124,4 +124,16 @@ describe("createChannelRetention", () => {
     expect(spy).not.toHaveBeenCalled();
     spy.mockRestore();
   });
+
+  it("releases an unreferenced channel immediately, but never one that is still retained or busy", () => {
+    const t = setup({ busy: new Set(["busy"]) });
+    const releaseUsed = t.open("used");
+    t.open("busy")();
+    t.open("free")();
+    t.retention.release("used");
+    t.retention.release("busy");
+    t.retention.release("free");
+    expect(t.cleaned).toEqual(["free"]);
+    releaseUsed();
+  });
 });

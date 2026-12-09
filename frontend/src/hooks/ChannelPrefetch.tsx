@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { useReleaseChannelOnUnmount } from "./useRetainChannel";
 import { useActiveChannels, useMessageFeed } from "./useRealtime";
 import { useOptionalUnread, type ChannelReadState } from "./useUnread";
 import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
@@ -51,10 +52,14 @@ function PrefetchChannel({
 }) {
   const feed = useMessageFeed(channelId, { pageSize });
   // 初回同期が済んだら (失敗でも) 終える。取得した行は端末に保存されるので、購読は外してよい。
-  const settled = !feed.isInitialSyncLoading || feed.isSyncError;
+  // 初回の取得失敗 (isLoadingError / isCrashed) でも終える。終えないと枠が空かず、後続が始まらない。
+  const settled =
+    !feed.isInitialSyncLoading || feed.isSyncError || feed.isLoadingError || feed.isCrashed;
   useEffect(() => {
     if (settled) onDone(channelId);
   }, [settled, channelId, onDone]);
+  // 先読みだけが使っていた接続は、購読を外したらすぐ閉じる (同時の接続数を積み上げない)。
+  useReleaseChannelOnUnmount(channelId);
   return null;
 }
 
@@ -84,6 +89,12 @@ function useStaggeredStart(channelIdList: readonly string[], enabled: boolean) {
         const kept = new Set([...current].filter((id) => done.has(id)));
         return kept.size === current.size ? current : kept;
       });
+      return;
+    }
+    // 候補から外れた未完了のものは開始済みから外す。戻ったときは空き枠と間隔を待つ。
+    const wanted = new Set(channelIds);
+    if ([...started].some((id) => !wanted.has(id) && !done.has(id))) {
+      setStarted((current) => new Set([...current].filter((id) => wanted.has(id) || done.has(id))));
       return;
     }
     const inFlight = channelIds.filter((id) => started.has(id) && !done.has(id)).length;

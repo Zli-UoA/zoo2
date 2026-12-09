@@ -14,3 +14,13 @@ export function useRetainChannel(channelId: string | null | undefined): void {
     return collections.retainChannel?.(channelId);
   }, [collections, channelId]);
 }
+
+/**
+ * 先読み用。取得をやめて参照が外れたら、そのチャンネルのコレクション (同期の接続) を閉じる。
+ * 本表示が使っている間や書き込み待ちの間は、`releaseChannel` が解放しない。
+ * 宣言順の都合で、取得する hook の保持解除の後に実行される。
+ */
+export function useReleaseChannelOnUnmount(channelId: string): void {
+  const collections = useCollections();
+  useEffect(() => () => collections.releaseChannel?.(channelId), [collections, channelId]);
+}

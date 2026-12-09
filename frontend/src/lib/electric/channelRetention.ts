@@ -83,5 +83,14 @@ export function createChannelRetention({
     };
   };
 
-  return { retain, touch, evict, requestEvict };
+  /**
+   * 参照が0のチャンネルを、猶予や上限を待たずに解放する (先読みだけが使った接続を閉じる)。
+   * 本表示が使っている間 (参照あり) や、確定待ちの書き込みがある間は解放しない。
+   */
+  const release = (channelId: string) => {
+    if ((refs.get(channelId) ?? 0) > 0 || !cached().has(channelId)) return;
+    if (cleanup(channelId)) lastUsed.delete(channelId);
+  };
+
+  return { retain, touch, evict, requestEvict, release };
 }

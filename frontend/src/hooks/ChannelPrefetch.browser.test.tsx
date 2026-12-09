@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   online: true,
   channelsLoading: false,
   syncing: true,
+  loadingError: false,
   channels: [] as { id: string; is_private: boolean }[],
   unread: null as {
     isStale?: boolean;
@@ -19,9 +20,15 @@ vi.mock("./useRealtime", () => ({
   useActiveChannels: () => ({ data: mocks.channels, isInitialSyncLoading: mocks.channelsLoading }),
   useMessageFeed: (channelId: string, options: { pageSize: number }) => {
     mocks.feed(channelId, options);
-    return { isInitialSyncLoading: mocks.syncing, isSyncError: false };
+    return {
+      isInitialSyncLoading: mocks.syncing,
+      isSyncError: false,
+      isLoadingError: mocks.loadingError,
+      isCrashed: false,
+    };
   },
 }));
+vi.mock("./useRetainChannel", () => ({ useReleaseChannelOnUnmount: () => {} }));
 vi.mock("./useUnread", () => ({ useOptionalUnread: () => mocks.unread }));
 vi.mock("../lib/offline/offline-context", () => ({
   useOfflineStatus: () => ({ isOnline: mocks.online }),
@@ -41,6 +48,7 @@ describe("channel prefetch", () => {
     mocks.channels = [];
     mocks.channelsLoading = false;
     mocks.syncing = true;
+    mocks.loadingError = false;
     setVisibility("visible");
   });
 
@@ -63,6 +71,14 @@ describe("channel prefetch", () => {
     mocks.syncing = false;
     view.rerender(<ChannelPrefetcher channelIds={["a", "b", "c", "d"]} pageSize={50} />);
     await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50 }), {
+      timeout: 8000,
+    });
+  });
+
+  it("frees the slot when the initial load fails, so later channels still start", async () => {
+    mocks.loadingError = true;
+    render(<ChannelPrefetcher channelIds={["a", "b", "c"]} pageSize={50} />);
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("c", { pageSize: 50 }), {
       timeout: 8000,
     });
   });

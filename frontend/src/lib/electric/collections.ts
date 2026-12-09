@@ -449,6 +449,8 @@ export interface CollectionsBundle {
    * `cleanup()` してキャッシュから外す (SSE 接続とメモリを積み上げない)。
    */
   retainChannel: (channelId: string) => () => void;
+  /** 参照が0のチャンネルのコレクションを、猶予を待たずに解放する (先読みの後始末)。 */
+  releaseChannel: (channelId: string) => void;
   /** `channel_id` 単位で生成しキャッシュした messages コレクションを返す。 */
   messages: (channelId: string) => MessagesCollection;
   /** `channel_id` 単位で生成しキャッシュした message_reactions コレクションを返す。 */
@@ -609,6 +611,7 @@ export function getCollections(
       return collection;
     },
     retainChannel: channelRetention.retain,
+    releaseChannel: channelRetention.release,
     reactions: (channelId) => {
       channelRetention.touch(channelId);
       let collection = reactionCache.get(channelId);
