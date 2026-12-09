@@ -119,8 +119,11 @@ export function ChannelPinMenu({
               }),
             );
           }}
+          onTouchEnd={(event) => {
+            // 長押しの指を離したときに、同じタッチでリンクの遷移やメニューの外側の押下を起こさない。
+            if (menuOpen.current) event.preventDefault();
+          }}
           onClickCapture={(event) => {
-            // 長押しのあと、同じタッチの click が行のリンクを開かないようにする。
             if (menuOpen.current) {
               event.preventDefault();
               event.stopPropagation();

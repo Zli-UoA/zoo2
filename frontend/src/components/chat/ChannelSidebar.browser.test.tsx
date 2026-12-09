@@ -649,7 +649,7 @@ it("opens the row context menu on touch hold and cancels it on a scroll gesture"
 
   fireEvent.touchStart(link, { touches: [touch] });
   expect(await screen.findByRole("menu")).toBeVisible();
-  fireEvent.touchEnd(link, { touches: [] });
+  expect(fireEvent.touchEnd(link, { touches: [] })).toBe(false);
   fireEvent.click(link);
   expect(fixture.navigate).not.toHaveBeenCalled();
   await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留め" }));
