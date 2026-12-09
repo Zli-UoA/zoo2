@@ -421,6 +421,12 @@ final class NativeCallMedia: NSObject, CallMedia {
                     attachLocalVideo(id, peer: peer)
                     videoChanged()
                 }
+                if videoEnabled, peer.video == nil, value.z != nil || value.mids != nil {
+                    // 映像のオファーなのに、mids を対応付けられない。映像を受け取れないまま交渉を終えず、音声だけで作り直してもらう。
+                    drop(id)
+                    signal?(id, CallSignal(type: "video_declined"))
+                    return
+                }
                 try await flush(peer)
                 let answer = try await description(peer.connection, offer: false)
                 try await setDescription(peer.connection, sdp: answer, type: .answer, local: true)

@@ -480,6 +480,8 @@ final class CallStore {
                     ])
                 }
             } catch { return }
+            // 応答を待つ間に通話が終わっていたら、次の通話の保留値を消さない。
+            guard sessionID == session else { return }
             if pendingVideoState == value { pendingVideoState = nil }
         }
     }
