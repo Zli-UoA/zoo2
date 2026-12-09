@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { encodingFor, gradeLink, LinkQuality, sampleLink, type LinkSample } from "./media-quality";
+import {
+  effectiveLevel,
+  encodingFor,
+  gradeLink,
+  LinkQuality,
+  sampleLink,
+  type LinkSample,
+} from "./media-quality";
 
 function sample(over: Partial<LinkSample> & { at: number }): LinkSample {
   return {
@@ -69,7 +76,13 @@ describe("gradeLink", () => {
   const prev = sample({ at: 0, packetsSent: 0, packetsLost: 0 });
   it("uses the loss between two samples, not the total", () => {
     const next = sample({ at: 2000, packetsSent: 200, packetsLost: 10 });
-    expect(gradeLink(prev, next, 50, 0)).toMatchObject({ grade: "bad", lossRatio: 10 / 210 });
+    expect(gradeLink(prev, next, 50, 0)).toMatchObject({ grade: "bad", lossRatio: 10 / 200 });
+  });
+  it("counts the lost packets within the packets sent (10 of 100 is 10%)", () => {
+    const next = sample({ at: 2000, packetsSent: 100, packetsLost: 10 });
+    expect(gradeLink(prev, next, 50, 0)).toMatchObject({ grade: "severe", lossRatio: 0.1 });
+    const three = sample({ at: 2000, packetsSent: 100, packetsLost: 3 });
+    expect(gradeLink(prev, three, 50, 0)).toMatchObject({ grade: "bad", lossRatio: 0.03 });
   });
   it("judges RTT by its rise over the lowest RTT, so a far link is not always bad", () => {
     const next = sample({ at: 2000, packetsSent: 200, rttMs: 450 });
@@ -156,5 +169,15 @@ describe("encodingFor", () => {
     expect(encodingFor("screen", "high", 3)).toEqual(encodingFor("screen", "medium", 1));
     expect(encodingFor("camera", "high", 1, true)).toEqual(encodingFor("camera", "medium", 1));
     expect(encodingFor("camera", "high", 4, true)).toEqual(encodingFor("camera", "low", 1));
+  });
+});
+
+describe("effectiveLevel", () => {
+  it("is what is actually sent, so the sender's tile shows a cap even on a good link", () => {
+    expect(effectiveLevel("high", 1)).toBe("high");
+    expect(effectiveLevel("high", 3)).toBe("medium");
+    expect(effectiveLevel("high", 1, true)).toBe("medium");
+    expect(effectiveLevel("high", 3, true)).toBe("low");
+    expect(effectiveLevel("paused", 3, true)).toBe("paused");
   });
 });

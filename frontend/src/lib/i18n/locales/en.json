@@ -850,6 +850,7 @@
     "cameraNotFound": "No camera was found.",
     "cameraFailed": "Could not start the camera.",
     "cameraSwitchFailed": "Could not switch the camera",
+    "cameraFellBack": "The selected camera was not found, so the default camera is being used",
     "screenShareStart": "Share screen",
     "screenShareStop": "Stop sharing screen",
     "screenShareFailed": "Could not share the screen.",

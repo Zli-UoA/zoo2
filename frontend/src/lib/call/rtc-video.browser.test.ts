@@ -9,6 +9,7 @@ import {
   packSdp,
   sdpOfSignal,
   signalBytes,
+  probeMeshVideo,
   supportsMeshVideo,
   unpackSdp,
   videoMidsOf,
@@ -51,8 +52,9 @@ function connect(a: RTCPeerConnection, b: RTCPeerConnection) {
   };
 }
 
-it("this browser can carry mesh video", () => {
+it("this browser can carry mesh video, compression included", async () => {
   expect(supportsMeshVideo()).toBe(true);
+  expect(await probeMeshVideo()).toBe(true);
 });
 
 it("round-trips a packed SDP and reads either form of a signal", async () => {

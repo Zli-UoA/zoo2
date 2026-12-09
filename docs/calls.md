@@ -146,11 +146,15 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 
 ### 対応の申告とネゴシエーション
 
-- 実行時の検査（`supportsMeshVideo`。`setCodecPreferences`・`setParameters`・`CompressionStream`・VP8 の送受信）が通ったクライアントだけが、`GET /call/stream?video=1` で申告する。`call_presence.video_capable` に入る。
+- 実行時の検査（`probeMeshVideo`。`setCodecPreferences`・`setParameters`・VP8 の送受信に加え、`deflate-raw` で実際に圧縮・展開できること）が通ったクライアントだけが、`GET /call/stream?video=1` で申告する。`call_presence.video_capable` に入る。
 - オファー側（session_id の小さい側）は、相手が `video_capable` のときだけ、音声に加えて camera・screen の 2 本の video transceiver（`sendrecv`、VP8＋rtx）を足す（`lib/call/rtc-video.ts`）。アンサー側は、オファーのシグナルに入った `mids`（`{camera, screen}`）で transceiver を対応付ける。
 - オン・オフは `replaceTrack` だけで行い、再ネゴシエーションしない。ピアを作り直すとき（途中参加など）は、いまのカメラ・画面のトラックを付け直す。
 - 映像対応の相手との offer・answer は、SDP を `deflate-raw`＋base64 で縮めて `{type, z, mids}` で送る（音声＋映像 2 本で、SDP 約 4.4 KB がシグナル約 1.5 KB）。シグナルの上限（6500 バイト）を超えるとき、または 400 が返ったときは、音声だけのオファーで作り直す。バックエンドはシグナルの中身を見ない。
-- 映像の状態は `POST /call/state` の `is_video_on`・`is_screen_sharing`（省略したら今の値を保つ）で送る。表示は、相手の状態がオンで、映像のトラックが届いているときだけ。
+- 映像の状態は `POST /call/state` の `is_video_on`・`is_screen_sharing`（省略したら今の値を保つ）で送る。表示は、相手の状態がオンで、映像のトラックが届いているときだけ。送れなかったら、成功するか退出するまで heartbeat（10 秒）ごとに送り直す。
+- 損失の率は、区間の `packetsLost` ÷ `packetsSent`（送った数には失われた分も含まれる）。
+- アンサー側が映像付きのオファーを扱えないとき（圧縮した SDP を展開できない、アンサーが上限を超える、アンサーの送信が 400 になる）は、`{type: "video_declined"}` を返す。オファー側は、その相手とは以後、音声だけでオファーし直す。
+- 映像のオン・オフは、押した時点でどの通話（世代とセッション）への、どちらの操作かを決めてから、1 本のキューで処理する。退出したあとの操作は捨てる。停止はキューを待たずに送信トラックを止め、サーバーへの通知の応答も待たない。
+- 通話中にカメラを切り替えたときは、選んだカメラが取れた時点で選択を確定する。取れなければ、今のカメラのまま知らせる。保存したカメラが見つからずに既定のカメラで始めたときは、そのことを知らせる。
 
 ### 画面共有
 
@@ -179,9 +183,9 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
   | low | 1/4・8fps・100 kbps | 1/1.5・2fps・400 kbps |
   | paused | 送らない（`active = false`） | 1/2・1fps・200 kbps（止めない） |
 
-- 相手が 3 人以上なら、どのピアも `medium` までにする（エンコードは相手の数だけ動くため）。CPU が原因の制限（`qualityLimitationReason = "cpu"`、Chrome 系）が出たら、30 秒の間、全ピアを `medium` までにする。
+- 相手が 3 人以上なら、どのピアも `medium` までにする（エンコードは相手の数だけ動くため）。CPU が原因の制限（`qualityLimitationReason = "cpu"`、Chrome 系）が出たら、30 秒の間、全ピアを `medium`（相手が 3 人以上なら `low`）までにする。
 - `degradationPreference` は画面共有で `maintain-resolution`、カメラで `balanced`（Chrome 系だけで効く）。音声のビットレートは変えない。
-- 自分の映像の段階を下げているときは、自分のタイルに理由を出す。段階の変化は、テレメトリーに既存の `poor_quality`・`recovered` で送る（新しい状態を足すと、古いバックエンドがバッチごと拒むため）。
+- 自分の映像の段階を下げているときは、自分のタイルに理由を出す。表示するのは、人数と CPU の上限を含めて実際に送っている段階。段階の変化は、テレメトリーに既存の `poor_quality`・`recovered` で送る（新しい状態を足すと、古いバックエンドがバッチごと拒むため）。
 
 #### ポーリング
 

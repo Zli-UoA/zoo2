@@ -96,8 +96,9 @@ export function gradeLink(
 ): LinkReading {
   const sent = next.packetsSent - prev.packetsSent;
   const lost = next.packetsLost - prev.packetsLost;
-  // Too few packets (a muted, paused link) says nothing about loss.
-  const lossRatio = sent >= 20 && lost >= 0 ? lost / (sent + lost) : null;
+  // Too few packets (a muted, paused link) says nothing about loss. The packets sent include the lost
+  // ones, so the sent count is the denominator.
+  const lossRatio = sent >= 20 && lost >= 0 ? Math.min(1, lost / sent) : null;
   const rttRiseMs =
     next.rttMs !== null && minRttMs !== null ? Math.max(0, next.rttMs - minRttMs) : null;
   const starved =
@@ -218,8 +219,17 @@ export function encodingFor(
   peerCount: number,
   cpuLimited = false,
 ): VideoEncoding {
+  return ENCODINGS[slot][effectiveLevel(level, peerCount, cpuLimited)];
+}
+
+/** The level actually sent: the link's level, capped by the number of peers and by the CPU. */
+export function effectiveLevel(
+  level: QualityLevel,
+  peerCount: number,
+  cpuLimited = false,
+): QualityLevel {
   let effective = level;
   if (peerCount >= CROWD_PEERS) effective = lowerLevel(effective, "medium");
   if (cpuLimited) effective = lowerLevel(effective, peerCount >= CROWD_PEERS ? "low" : "medium");
-  return ENCODINGS[slot][effective];
+  return effective;
 }

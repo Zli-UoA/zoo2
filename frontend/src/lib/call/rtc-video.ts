@@ -146,6 +146,26 @@ export async function unpackSdp(packed: string): Promise<string> {
   );
 }
 
+let meshVideoProbe: Promise<boolean> | null = null;
+
+/**
+ * Whether this client can carry mesh video, checked for real: besides the APIs, the compressed signal
+ * format has to round-trip (some engines expose CompressionStream without "deflate-raw"). Peers only
+ * send `video=1` when this resolves true. Checked once per page.
+ */
+export function probeMeshVideo(): Promise<boolean> {
+  meshVideoProbe ??= (async () => {
+    if (!supportsMeshVideo()) return false;
+    const sample = "v=0\r\no=- 0 0 IN IP4 127.0.0.1\r\n";
+    try {
+      return (await unpackSdp(await packSdp(sample))) === sample;
+    } catch {
+      return false;
+    }
+  })();
+  return meshVideoProbe;
+}
+
 /**
  * Upper bound of the signal JSON the backend accepts (MAX_SIGNAL_PAYLOAD_SIZE). A video offer larger than
  * this is replaced with an audio-only one, so the pair still talks.
@@ -169,7 +189,20 @@ export async function sdpOfSignal(signal: { sdp?: unknown; z?: unknown }): Promi
   return null;
 }
 
-export async function acquireCamera(deviceId = ""): Promise<MediaStreamTrack> {
+export interface AcquiredCamera {
+  track: MediaStreamTrack;
+  /** The chosen camera could not be used and the default one was taken instead. */
+  fellBack: boolean;
+}
+
+/**
+ * Opens a camera. A saved camera that is gone falls back to the default one (and says so) unless
+ * `exact` is set, as when the user picks a camera during a call and expects that one or none.
+ */
+export async function acquireCamera(
+  deviceId = "",
+  { exact = false }: { exact?: boolean } = {},
+): Promise<AcquiredCamera> {
   const base: MediaTrackConstraints = {
     width: { ideal: CAMERA_CAPTURE.width },
     height: { ideal: CAMERA_CAPTURE.height },
@@ -178,18 +211,23 @@ export async function acquireCamera(deviceId = ""): Promise<MediaStreamTrack> {
   const get = (video: MediaTrackConstraints) =>
     navigator.mediaDevices.getUserMedia({ audio: false, video });
   let stream: MediaStream;
+  let fellBack = false;
   try {
     stream = await get(deviceId ? { ...base, deviceId: { exact: deviceId } } : base);
   } catch (error) {
-    // A saved camera that is gone falls back to the default one.
-    if (!deviceId || !["OverconstrainedError", "NotFoundError"].includes((error as Error).name))
+    if (
+      exact ||
+      !deviceId ||
+      !["OverconstrainedError", "NotFoundError"].includes((error as Error).name)
+    )
       throw error;
     stream = await get(base);
+    fellBack = true;
   }
   const track = stream.getVideoTracks()[0];
   if (!track) throw new DOMException("No camera track", "NotFoundError");
   track.contentHint = "motion";
-  return track;
+  return { track, fellBack };
 }
 
 export async function acquireScreen(): Promise<MediaStreamTrack> {

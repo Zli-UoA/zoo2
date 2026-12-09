@@ -850,6 +850,7 @@
     "cameraNotFound": "搵唔到鏡頭。",
     "cameraFailed": "開唔到鏡頭。",
     "cameraSwitchFailed": "轉唔到鏡頭",
+    "cameraFellBack": "搵唔到揀咗嘅攝影機，而家用緊預設攝影機",
     "screenShareStart": "分享畫面",
     "screenShareStop": "停止分享畫面",
     "screenShareFailed": "分享唔到畫面。",
