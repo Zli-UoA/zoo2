@@ -74,8 +74,8 @@ export class AndroidVideo {
   /** オフ・SFU への切り替えで進める。開きかけのカメラは、取得後にこれが変わっていたら送らずに止める。 */
   private generation = 0;
   private closed = false;
-  /** 相手ごとの回線の判定。接続を作り直したら数え直すよう、判定した接続も覚える。 */
-  private quality = new Map<string, { pc: RTCPeerConnection; link: LinkQuality }>();
+  /** 接続ごとの回線の判定。作り直した接続は数え直し、退出した相手の接続は手放す（WeakMap）。 */
+  private quality = new WeakMap<RTCPeerConnection, LinkQuality>();
   private applied = new Map<string, QualityLevel>();
   /** 送信の設定を拒まれた相手。次のポーリングで、段階が変わらなくてもかけ直す。 */
   private failed = new Set<string>();
@@ -204,6 +204,11 @@ export class AndroidVideo {
     const level = this.qualityOf(id)?.sendLevel ?? "high";
     const count = this.encodingPeerCount();
     const encoding = encodingFor(slot, level, count, this.cpuLimited);
+    // 待つ間にカメラを止めて開き直した・接続を作り直したら、古い結果を記録しない
+    const camera = this.camera;
+    const pc = this.media.videoPeers().find((p) => p.id === id)?.pc;
+    const current = () =>
+      this.camera === camera && this.media.videoPeers().some((p) => p.id === id && p.pc === pc);
     try {
       // 受信側が止めるよう頼んだ種類は送らない（段階はそのまま覚えておき、再開したら戻す。Web と同じ）
       await applyVideoEncoding(
@@ -213,10 +218,11 @@ export class AndroidVideo {
       );
     } catch (error) {
       // 拒まれたら前に設定できた段階のまま、次のポーリングでかけ直す
-      this.failed.add(id);
+      if (current()) this.failed.add(id);
       throw error;
     }
     // 設定できたときだけ、表示の段階を進める
+    if (!current()) return;
     this.applied.set(`${id}:${slot}`, effectiveLevel(level, count, this.cpuLimited));
   }
 
@@ -233,7 +239,7 @@ export class AndroidVideo {
   private stopQuality() {
     if (this.timer !== undefined) clearInterval(this.timer);
     this.timer = undefined;
-    this.quality.clear();
+    this.quality = new WeakMap();
     this.applied.clear();
     this.failed.clear();
     this.previewHidden = false;
@@ -265,9 +271,8 @@ export class AndroidVideo {
             return;
           const items: Record<string, unknown>[] = [];
           report.forEach((v) => items.push(v as Record<string, unknown>));
-          let entry = this.quality.get(id);
-          if (entry?.pc !== pc) this.quality.set(id, (entry = { pc, link: new LinkQuality() }));
-          const quality = entry.link;
+          let quality = this.quality.get(pc);
+          if (!quality) this.quality.set(pc, (quality = new LinkQuality()));
           if (quality.push(sampleLink(items, now))) changed.push(id);
         }),
       );
@@ -308,9 +313,8 @@ export class AndroidVideo {
 
   /** 今の接続について判定した回線（作り直した接続には、前の接続の判定を使わない）。 */
   private qualityOf(id: string): LinkQuality | undefined {
-    const entry = this.quality.get(id);
     const pc = this.media.videoPeers().find((p) => p.id === id)?.pc;
-    return entry && entry.pc === pc ? entry.link : undefined;
+    return pc ? this.quality.get(pc) : undefined;
   }
 
   /**
