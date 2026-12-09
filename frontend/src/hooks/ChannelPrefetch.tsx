@@ -54,11 +54,16 @@ function useDocumentVisible(): boolean {
 function PrefetchChannel({
   channelId,
   pageSize,
+  handover,
   onDone,
+  onLeave,
 }: {
   channelId: string;
   pageSize: number;
+  /** 先頭の保持分か。そうなら、閉じるのを遅らせて、作り直された部品へ引き継ぐ。 */
+  handover: boolean;
   onDone: (channelId: string, ok: boolean) => void;
+  onLeave: (channelId: string) => void;
 }) {
   const feed = useMessageFeed(channelId, { pageSize });
   // 初回同期が済んだら終える。取得した行は端末に保存されるので、購読は外してよい。
@@ -71,7 +76,15 @@ function PrefetchChannel({
   }, [settled, failed, channelId, onDone]);
   useDiscardChannelOnFailure(channelId, failed, PREFETCH_OWN_REFS);
   // 先読みだけが使っていた接続は、購読を外したらすぐ閉じる (同時の接続数を積み上げない)。
-  useReleaseChannelOnUnmount(channelId, PREFETCH_HANDOVER_MS);
+  // 引き継ぐのは先頭の保持分だけ。後ろの分は、完了のたびに既定の短い待ちで閉じる (接続を積み上げない)。
+  useReleaseChannelOnUnmount(channelId, handover ? PREFETCH_HANDOVER_MS : undefined);
+  // 引き継ぎの期限は、購読を外した時刻から数える (同期完了の時刻ではない)。
+  useEffect(
+    () => () => {
+      if (handover) onLeave(channelId);
+    },
+    [handover, channelId, onLeave],
+  );
   return null;
 }
 
@@ -102,6 +115,7 @@ const warmedFor = (scope: object) => {
   return records;
 };
 const warmedKey = (pageSize: number, channelId: string) => `${pageSize}:${channelId}`;
+const leftKey = (pageSize: number, channelId: string) => `left:${pageSize}:${channelId}`;
 export function resetPrefetchRecords(): void {
   warmedByScope = new WeakMap();
 }
@@ -125,9 +139,13 @@ function useStaggeredStart(channelIdList: readonly string[], enabled: boolean, p
     const at = Date.now();
     return new Set(
       channelIdList.filter((id, index) => {
-        const age = at - (warmedFor(scope).get(warmedKey(pageSize, id)) ?? -Infinity);
-        // 後ろの分は保存済みなので取り直さない。先頭の保持分は、閉じる前なら同じコレクションへ戻る。
-        return index >= PREFETCH_KEEP_COUNT ? age < WARMED_TTL_MS : age < PREFETCH_HANDOVER_MS;
+        const records = warmedFor(scope);
+        // 後ろの分は保存済みなので取り直さない。先頭の保持分は、購読を外してから短時間なら
+        // 閉じる前の同じコレクションへ戻る。
+        if (index >= PREFETCH_KEEP_COUNT) {
+          return at - (records.get(warmedKey(pageSize, id)) ?? -Infinity) < WARMED_TTL_MS;
+        }
+        return at - (records.get(leftKey(pageSize, id)) ?? -Infinity) < PREFETCH_HANDOVER_MS;
       }),
     );
   });
@@ -147,7 +165,11 @@ function useStaggeredStart(channelIdList: readonly string[], enabled: boolean, p
         return next;
       });
     },
-    [pageSize],
+    [pageSize, scope],
+  );
+  const markLeft = useCallback(
+    (id: string) => warmedFor(scope).set(leftKey(pageSize, id), Date.now()),
+    [pageSize, scope],
   );
   useEffect(() => {
     if (!enabled) {
@@ -188,7 +210,7 @@ function useStaggeredStart(channelIdList: readonly string[], enabled: boolean, p
     (id, index) =>
       started.has(id) && (!done.has(id) || (index < PREFETCH_KEEP_COUNT && !failed.has(id))),
   );
-  return { active, markDone };
+  return { active, markDone, markLeft };
 }
 
 /**
@@ -204,7 +226,11 @@ export function ChannelPrefetcher({
 }) {
   const { isOnline } = useOfflineStatus();
   const visible = useDocumentVisible();
-  const { active, markDone } = useStaggeredStart(channelIds, isOnline && visible, pageSize);
+  const { active, markDone, markLeft } = useStaggeredStart(
+    channelIds,
+    isOnline && visible,
+    pageSize,
+  );
   if (!isOnline || !visible) return null;
   return (
     <>
@@ -213,7 +239,9 @@ export function ChannelPrefetcher({
           key={channelId}
           channelId={channelId}
           pageSize={pageSize}
+          handover={channelIds.indexOf(channelId) < PREFETCH_KEEP_COUNT}
           onDone={markDone}
+          onLeave={markLeft}
         />
       ))}
     </>
