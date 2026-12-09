@@ -2739,6 +2739,11 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
     // 同期は現在のETagを返し、共有カタログがない環境でも成功する。
     let synced = ok(&f.app, "POST", "/api/emojis/sync", &f.owner, Value::Null).await;
     assert_eq!(synced["etag"], etag.as_str());
+    // 登録可能な名前 `sync` は、固定の同期ルートがあっても取得・削除できる（405にならない）。
+    for method in ["GET", "DELETE"] {
+        let (status, _) = request(&f.app, method, "/api/emojis/sync", &f.owner, Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+    }
     Ok(())
 }
 

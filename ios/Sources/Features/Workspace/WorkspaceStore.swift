@@ -180,7 +180,9 @@ final class WorkspaceStore {
         images = RemoteImageStore(namespace: client.serverURL + "|" + user.id, disk: imageDisk, session: imageSession)
         self.calls = calls ?? CallStore(client: client, userID: user.id)
         recentEmojis = RecentEmojiStore(server: client.serverURL, userID: user.id, defaults: recentEmojiDefaults)
-        emojiCatalogStore = EmojiCatalogStore(server: client.serverURL, userID: user.id, defaults: recentEmojiDefaults)
+        // 端末に保存するのは本番（標準の UserDefaults）だけ。テストの注入先では保存しない。
+        emojiCatalogStore = recentEmojiDefaults === UserDefaults.standard
+            ? EmojiCatalogStore(server: client.serverURL, userID: user.id) : nil
         inbox = InboxStore(client: client, userID: user.id)
         channelNotifications = ChannelNotifications(client: client, userID: user.id)
         threads = ChannelThreads(client: client)
@@ -673,7 +675,9 @@ final class WorkspaceStore {
     /// 表示データにあるのに一覧にない名前は、追加された可能性があるので再検証する。一覧が未取得なら何もしない。
     /// 同じETagのまま同じ名前では再試行せず、全体で最短5分間隔にする。
     private func noteUnknownEmoji(_ name: String) {
-        guard active, emojisCheckedAt != nil, emojiMissTask == nil, emojisByKey[":\(name):"] == nil else { return }
+        // 連合リアクション（`apub:`）はワークスペースの一覧にない。
+        guard active, emojisCheckedAt != nil, emojiMissTask == nil, !name.hasPrefix("apub:"),
+              emojisByKey[":\(name):"] == nil else { return }
         if let tried = emojiMisses[name], tried == emojiEtag { return }
         if let at = emojiMissAt, Date().timeIntervalSince(at) < 300 { return }
         emojiMissAt = Date()

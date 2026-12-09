@@ -87,8 +87,14 @@ beforeAll(async () => {
   await document.fonts.ready;
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // スタンプ一覧は24時間保持するため、テスト間で持ち越さない。モックされたテストでは何もしない。
+  try {
+    await (await import("../lib/emoji/workspace")).resetWorkspaceEmojiCache();
+  } catch {
+    // workspace がモックされているテスト。
+  }
   mockServer.resetHandlers();
   localStorage.clear();
   localStorage.setItem("zoo-locale", "ja");

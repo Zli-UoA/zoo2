@@ -33,7 +33,13 @@ pub fn router() -> Router<AppState> {
         .route("/api/emoji-shortcodes", get(emoji_shortcodes))
         .route("/api/emoji-accounts", get(emoji_accounts))
         .route("/api/emojis", get(emojis).post(put_emoji))
-        .route("/api/emojis/sync", post(sync_emojis))
+        // 静的ルートでも、登録可能な名前 `sync` の取得・削除は名前指定のハンドラーへ渡す。
+        .route(
+            "/api/emojis/sync",
+            post(sync_emojis)
+                .get(sync_named_emoji)
+                .delete(remove_sync_named_emoji),
+        )
         .route(
             "/api/emojis/upload",
             get(upload_named_emoji)
@@ -627,7 +633,7 @@ async fn emojis(
     let (body, etag) = emoji_catalog(&s).await?;
     let cache = [
         (header::ETAG, etag.clone()),
-        (header::CACHE_CONTROL, "private, no-cache".to_owned()),
+        (header::CACHE_CONTROL, super::REVALIDATE.to_owned()),
     ];
     if etag_matches(&headers, &etag) {
         return Ok((axum::http::StatusCode::NOT_MODIFIED, cache).into_response());
@@ -649,6 +655,12 @@ async fn sync_emojis(State(s): State<AppState>, a: Actor) -> Result<Json<Value>,
 // Static upload routes must retain GET/DELETE for the valid shortcode `upload`.
 async fn upload_named_emoji(s: State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
     emoji(s, a, Path("upload".to_owned())).await
+}
+async fn sync_named_emoji(s: State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
+    emoji(s, a, Path("sync".to_owned())).await
+}
+async fn remove_sync_named_emoji(s: State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
+    remove_emoji(s, a, Path("sync".to_owned())).await
 }
 async fn remove_upload_named_emoji(s: State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
     remove_emoji(s, a, Path("upload".to_owned())).await

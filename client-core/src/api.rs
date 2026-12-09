@@ -372,18 +372,12 @@ impl ApiClient {
             .unwrap_or_default();
         Ok((shortcodes, emoji_names(&custom?)))
     }
-    /// カスタム絵文字の一覧が前回（`etag`）から変わったときだけ、標準ショートコードと合わせて返す。
-    /// 変更がなければ `None`（304）。一覧は変わらない前提で、呼び出し側が長い間隔で呼ぶ。
-    pub async fn emoji_catalog_if_changed(
+    /// カスタム絵文字の名前が前回（`etag`）から変わったときだけ、名前の集合と新しい ETag を返す。
+    /// 変更がなければ `None`（304）。標準ショートコードの更新とは独立に呼ぶ。
+    pub async fn emoji_names_if_changed(
         &self,
         etag: Option<&str>,
-    ) -> Result<
-        Option<(
-            std::collections::HashMap<String, String>,
-            std::collections::HashSet<String>,
-            Option<String>,
-        )>,
-    > {
+    ) -> Result<Option<(std::collections::HashSet<String>, Option<String>)>> {
         let mut request = self
             .http
             .get(format!("{}/api/emojis", self.base_url))
@@ -403,11 +397,13 @@ impl ApiClient {
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
         let custom: Vec<Value> = response.json().await?;
-        let standard = self.get::<Value>("/api/emoji-shortcodes").await.ok();
-        let shortcodes = standard
-            .and_then(|value| serde_json::from_value(value["shortcodes"].clone()).ok())
-            .unwrap_or_default();
-        Ok(Some((shortcodes, emoji_names(&custom), etag)))
+        Ok(Some((emoji_names(&custom), etag)))
+    }
+
+    /// 標準のショートコード辞書（`/api/emoji-shortcodes`）。
+    pub async fn emoji_shortcodes(&self) -> Result<std::collections::HashMap<String, String>> {
+        let value: Value = self.get("/api/emoji-shortcodes").await?;
+        Ok(serde_json::from_value(value["shortcodes"].clone())?)
     }
 
     /// 共有カタログの再検証を依頼する（`POST /api/emojis/sync`）。

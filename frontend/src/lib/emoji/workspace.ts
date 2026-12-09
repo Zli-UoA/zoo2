@@ -3,7 +3,7 @@ import { createConfiguredApiClient, type ApiClient } from "../api/client";
 import { joinUrl, resolvePublicConfig, type AppConfig } from "../config";
 import { useOptionalCollections } from "../electric/collections-context";
 import { resolveOfflineNamespace } from "../offline/identity";
-import { readEmojiCatalog, writeEmojiCatalog } from "./catalogStore";
+import { clearEmojiCatalogs, readEmojiCatalog, writeEmojiCatalog } from "./catalogStore";
 
 export interface WorkspaceEmoji {
   width?: number | null;
@@ -36,9 +36,17 @@ interface CatalogState {
   lastMissAt: number;
   listeners: Set<() => void>;
   channel?: BroadcastChannel;
+  /** 編集通知を受けたが、まだ再検証していない。表示中の部品がなくても失わない。 */
+  stale: boolean;
 }
 
-const states = new WeakMap<AppConfig, CatalogState>();
+let states = new WeakMap<AppConfig, CatalogState>();
+
+/** テスト用: メモリと端末に保存した一覧を捨てる。 */
+export async function resetWorkspaceEmojiCache(): Promise<void> {
+  states = new WeakMap();
+  await clearEmojiCatalogs();
+}
 
 function catalogState(config: AppConfig): CatalogState {
   let state = states.get(config);
@@ -53,6 +61,7 @@ function catalogState(config: AppConfig): CatalogState {
     misses: new Map(),
     lastMissAt: 0,
     listeners: new Set(),
+    stale: false,
   };
   created.hydrated = readEmojiCatalog<WorkspaceEmoji>(key).then((stored) => {
     if (stored && created.checkedAt === 0) {
@@ -71,12 +80,22 @@ function catalogState(config: AppConfig): CatalogState {
       }
     };
   }
+  // 設定画面などピッカーが開いていないときの編集も失わず、次に使う部品が再検証する。
+  window.addEventListener("workspace-emojis-changed", () => {
+    created.stale = true;
+    if (created.listeners.size > 0 || created.request) {
+      void refreshCatalog(config, createConfiguredApiClient(config), {
+        force: true,
+        broadcast: true,
+      }).catch(() => {});
+    }
+  });
   states.set(config, created);
   return created;
 }
 
 const isFresh = (state: CatalogState) =>
-  state.checkedAt > 0 && Date.now() - state.checkedAt < EMOJI_CATALOG_FRESH_MS;
+  !state.stale && state.checkedAt > 0 && Date.now() - state.checkedAt < EMOJI_CATALOG_FRESH_MS;
 
 interface RefreshOptions {
   /** 期限内でも再検証する（自分の編集・同期ボタン・他タブの通知・未知の名前）。 */
@@ -91,15 +110,24 @@ interface RefreshOptions {
 /** 進行中の取得は共有し、複数の部品が同時に呼んでも接続・リクエストを増やさない。 */
 export async function refreshCatalog(
   config: AppConfig,
-  client: Pick<ApiClient, "get" | "post">,
+  client: Pick<ApiClient, "get" | "request">,
   options: RefreshOptions = {},
 ): Promise<void> {
   const state = catalogState(config);
   await state.hydrated;
-  if (!options.force && !options.sync && isFresh(state)) return;
-  if (state.request) return state.request;
+  const forced = options.force || options.sync;
+  if (!forced && isFresh(state)) return;
+  if (state.request) {
+    const inflight = state.request;
+    if (!forced) return inflight;
+    // 進行中の取得は編集より前に始まった可能性がある。終わってから、あらためて再検証する。
+    await inflight.catch(() => {});
+    if (state.request && state.request !== inflight) return state.request;
+  }
+  state.stale = false;
   const request = (async () => {
-    if (options.sync) await client.post("/api/emojis/sync");
+    // 応答は `{ etag }` で、書き込みの `data`・`txid` 形式ではないため `request` で読む。
+    if (options.sync) await client.request("/api/emojis/sync", { method: "POST" });
     let status = 0;
     let etag: string | null = null;
     const body = await client.get<WorkspaceEmoji[] | undefined>("/api/emojis", {
@@ -136,7 +164,8 @@ export async function refreshCatalog(
  */
 export function noteUnknownEmoji(config: AppConfig, name: string): void {
   const state = states.get(config);
-  if (!state || state.checkedAt === 0) return;
+  // 連合リアクション（`apub:`）はワークスペースの一覧にない。
+  if (!state || state.checkedAt === 0 || name.startsWith("apub:")) return;
   if (state.emojis.some((emoji) => emoji.name === name || emoji.aliases?.includes(name))) return;
   if (state.request || (state.misses.has(name) && state.misses.get(name) === state.etag)) return;
   if (Date.now() - state.lastMissAt < EMOJI_MISS_INTERVAL_MS) return;
@@ -201,16 +230,13 @@ export function useWorkspaceEmojis(enabled = true) {
     const onVisible = () => {
       if (document.visibilityState !== "hidden") void run({});
     };
-    const onChanged = () => retry();
-    window.addEventListener("workspace-emojis-changed", onChanged);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       active = false;
       state.listeners.delete(notify);
-      window.removeEventListener("workspace-emojis-changed", onChanged);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [enabled, state, run, retry]);
+  }, [enabled, state, run]);
 
   return {
     emojis: state.emojis,

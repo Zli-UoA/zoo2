@@ -200,8 +200,9 @@ class Session(
                 listOf(emoji.text("name")) + emoji.array("aliases").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
             }
         }
+        // 連合リアクション（`apub:`）はワークスペースの一覧にないので、再検証の理由にしない。
         val unknown = names.map { it.trim(':') }.filter {
-            it.isNotBlank() && it !in emojiNames && !(emojiMisses.containsKey(it) && emojiMisses[it] == workspaceEmojiEtag)
+            it.isNotBlank() && !it.startsWith("apub:") && it !in emojiNames && !(emojiMisses.containsKey(it) && emojiMisses[it] == workspaceEmojiEtag)
         }
         if (unknown.isEmpty()) return
         val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
