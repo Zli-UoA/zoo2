@@ -1,0 +1,225 @@
+/**
+ * Adapts the video a mesh peer sends to the state of that peer's link (docs/calls.md「通信状況に応じた調整」).
+ *
+ * The browser's congestion control (GCC) already sizes the bitrate. This decides what to give up first:
+ * the camera before the screen, frame rate before resolution on the screen. Each peer has its own
+ * connection, so a slow peer gets less without lowering what the others receive.
+ *
+ * The stats are read as differences between two samples. The diagnostics panel (call-diagnostics.ts)
+ * shows totals since the call began, which never recover once a burst of loss is in them.
+ */
+import type { VideoEncoding, VideoSlot } from "./rtc-video";
+
+export type QualityLevel = "high" | "medium" | "low" | "paused";
+const LEVELS: readonly QualityLevel[] = ["high", "medium", "low", "paused"];
+
+export const QUALITY_POLL_MS = 2000;
+/** Consecutive bad samples before stepping down (about 4 seconds). */
+const DOWN_SAMPLES = 2;
+/** Good samples before stepping up (about 10 seconds), doubled after a step up that failed. */
+const UP_SAMPLES = 5;
+const MAX_UP_SAMPLES = 40;
+/** A step down this soon after a step up means the step up failed. */
+const FAILED_UP_WINDOW = 3;
+
+/** Same thresholds as `assessQuality` in call-diagnostics.ts, so the panel and the adaptation agree. */
+const LOSS_BAD = 0.03;
+const LOSS_SEVERE = 0.1;
+/** RTT is compared with the lowest RTT seen on the link, so a far or relayed peer is not always "bad". */
+const RTT_RISE_BAD_MS = 150;
+const RTT_RISE_SEVERE_MS = 400;
+/** Stepping up needs about half of the step-down thresholds. */
+const LOSS_GOOD = 0.015;
+const RTT_RISE_GOOD_MS = 75;
+
+export interface LinkSample {
+  at: number;
+  packetsSent: number;
+  packetsLost: number;
+  rttMs: number | null;
+  /** Chromium only. */
+  availableOutgoingBitrate: number | null;
+  /** Chromium and Safari. */
+  limitation: "none" | "bandwidth" | "cpu" | "other" | null;
+}
+
+/** Reads the totals of every RTP stream this connection sends (audio included, so a paused camera still measures). */
+export function sampleLink(items: Record<string, unknown>[], at: number): LinkSample {
+  let packetsSent = 0;
+  let packetsLost = 0;
+  let rttMs: number | null = null;
+  let available: number | null = null;
+  let limitation: LinkSample["limitation"] = null;
+  const byId = new Map<string, Record<string, unknown>>();
+  for (const s of items) if (typeof s.id === "string") byId.set(s.id, s);
+  for (const s of items) {
+    if (s.type === "remote-inbound-rtp") {
+      const local = typeof s.localId === "string" ? byId.get(s.localId) : undefined;
+      const sent = typeof local?.packetsSent === "number" ? local.packetsSent : null;
+      if (sent !== null) {
+        packetsSent += sent;
+        if (typeof s.packetsLost === "number") packetsLost += Math.max(0, s.packetsLost);
+      }
+      if (typeof s.roundTripTime === "number") {
+        const ms = s.roundTripTime * 1000;
+        rttMs = rttMs === null ? ms : Math.max(rttMs, ms);
+      }
+    } else if (s.type === "outbound-rtp" && s.kind === "video") {
+      const reason = s.qualityLimitationReason;
+      if (reason === "cpu" || (reason === "bandwidth" && limitation !== "cpu")) limitation = reason;
+      else if (limitation === null && typeof reason === "string")
+        limitation = reason === "none" ? "none" : "other";
+    } else if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") {
+      if (typeof s.availableOutgoingBitrate === "number") available = s.availableOutgoingBitrate;
+      if (rttMs === null && typeof s.currentRoundTripTime === "number")
+        rttMs = s.currentRoundTripTime * 1000;
+    }
+  }
+  return { at, packetsSent, packetsLost, rttMs, availableOutgoingBitrate: available, limitation };
+}
+
+export type LinkGrade = "good" | "ok" | "bad" | "severe";
+
+export interface LinkReading {
+  grade: LinkGrade;
+  lossRatio: number | null;
+  rttRiseMs: number | null;
+  cpuLimited: boolean;
+}
+
+/** Grades the link between two samples. `minRttMs` is the lowest RTT seen on this link so far. */
+export function gradeLink(
+  prev: LinkSample,
+  next: LinkSample,
+  minRttMs: number | null,
+  sendingBitrate: number,
+): LinkReading {
+  const sent = next.packetsSent - prev.packetsSent;
+  const lost = next.packetsLost - prev.packetsLost;
+  // Too few packets (a muted, paused link) says nothing about loss.
+  const lossRatio = sent >= 20 && lost >= 0 ? lost / (sent + lost) : null;
+  const rttRiseMs =
+    next.rttMs !== null && minRttMs !== null ? Math.max(0, next.rttMs - minRttMs) : null;
+  const starved =
+    next.availableOutgoingBitrate !== null &&
+    sendingBitrate > 0 &&
+    next.availableOutgoingBitrate < sendingBitrate * 0.8;
+  const loss = lossRatio ?? 0;
+  const rise = rttRiseMs ?? 0;
+  let grade: LinkGrade;
+  if (loss >= LOSS_SEVERE || rise >= RTT_RISE_SEVERE_MS) grade = "severe";
+  else if (
+    loss >= LOSS_BAD ||
+    rise >= RTT_RISE_BAD_MS ||
+    next.limitation === "bandwidth" ||
+    starved
+  )
+    grade = "bad";
+  else if (loss < LOSS_GOOD && rise < RTT_RISE_GOOD_MS) grade = "good";
+  else grade = "ok";
+  return { grade, lossRatio, rttRiseMs, cpuLimited: next.limitation === "cpu" };
+}
+
+export function lowerLevel(a: QualityLevel, b: QualityLevel): QualityLevel {
+  return LEVELS.indexOf(a) >= LEVELS.indexOf(b) ? a : b;
+}
+
+function step(level: QualityLevel, by: 1 | -1, floor: QualityLevel = "paused"): QualityLevel {
+  const current = LEVELS.indexOf(level);
+  const i = Math.min(LEVELS.length - 1, Math.max(0, current + by));
+  // Stepping down never goes past `floor`, and never raises a level that is already below it.
+  if (by === 1 && i > LEVELS.indexOf(floor))
+    return LEVELS[Math.max(current, LEVELS.indexOf(floor))];
+  return LEVELS[i];
+}
+
+/**
+ * The level of one peer's link, with hysteresis: down after two bad samples in a row, up one step after
+ * a run of good samples. A step up that is followed by a step down soon after doubles the wait for the
+ * next step up, so the level does not swing on a link that sits near a threshold.
+ */
+export class LinkQuality {
+  level: QualityLevel = "high";
+  /** The latest reading, for the CPU cap that applies to every peer. */
+  reading: LinkReading | null = null;
+  private prev: LinkSample | null = null;
+  private minRttMs: number | null = null;
+  private badRun = 0;
+  private goodRun = 0;
+  private upSamples = UP_SAMPLES;
+  private sinceUp = Infinity;
+
+  /** Feeds a sample. Returns the new level when it changed. */
+  push(
+    sample: LinkSample,
+    sendingBitrate: number,
+  ): { level: QualityLevel; reading: LinkReading } | null {
+    const prev = this.prev;
+    this.prev = sample;
+    if (sample.rttMs !== null)
+      this.minRttMs = this.minRttMs === null ? sample.rttMs : Math.min(this.minRttMs, sample.rttMs);
+    if (!prev) return null;
+    const reading = gradeLink(prev, sample, this.minRttMs, sendingBitrate);
+    this.reading = reading;
+    this.sinceUp++;
+    const before = this.level;
+    if (reading.grade === "bad" || reading.grade === "severe") {
+      this.goodRun = 0;
+      this.badRun++;
+      if (this.badRun >= DOWN_SAMPLES) {
+        this.badRun = 0;
+        // Plain "bad" keeps a little video; only a severe link pauses the camera.
+        this.level = step(this.level, 1, reading.grade === "severe" ? "paused" : "low");
+        if (this.level !== before && this.sinceUp <= FAILED_UP_WINDOW)
+          this.upSamples = Math.min(MAX_UP_SAMPLES, this.upSamples * 2);
+      }
+    } else {
+      this.badRun = 0;
+      this.goodRun = reading.grade === "good" ? this.goodRun + 1 : 0;
+      if (this.goodRun >= this.upSamples && this.level !== "high") {
+        this.goodRun = 0;
+        this.level = step(this.level, -1);
+        this.sinceUp = 0;
+      } else if (this.goodRun >= MAX_UP_SAMPLES) {
+        // A long stable run at the top forgets earlier failed attempts.
+        this.upSamples = UP_SAMPLES;
+      }
+    }
+    return this.level === before ? null : { level: this.level, reading };
+  }
+}
+
+/** Peers above which every sender is capped, since each peer runs its own encoder. */
+const CROWD_PEERS = 3;
+
+const ENCODINGS: Record<VideoSlot, Record<QualityLevel, VideoEncoding>> = {
+  camera: {
+    high: { active: true, scaleResolutionDownBy: 1, maxFramerate: 15, maxBitrate: 400_000 },
+    medium: { active: true, scaleResolutionDownBy: 2, maxFramerate: 12, maxBitrate: 200_000 },
+    low: { active: true, scaleResolutionDownBy: 4, maxFramerate: 8, maxBitrate: 100_000 },
+    paused: { active: false, scaleResolutionDownBy: 4, maxFramerate: 8, maxBitrate: 100_000 },
+  },
+  // The screen keeps its resolution (text stays readable) and gives up frame rate first.
+  screen: {
+    high: { active: true, scaleResolutionDownBy: 1, maxFramerate: 15, maxBitrate: 1_500_000 },
+    medium: { active: true, scaleResolutionDownBy: 1.5, maxFramerate: 5, maxBitrate: 800_000 },
+    low: { active: true, scaleResolutionDownBy: 1.5, maxFramerate: 2, maxBitrate: 400_000 },
+    paused: { active: true, scaleResolutionDownBy: 2, maxFramerate: 1, maxBitrate: 200_000 },
+  },
+};
+
+/**
+ * The encoding for a slot. `peerCount` caps the level at `medium` with three or more peers, and
+ * `cpuLimited` caps it one more step: every peer has its own encoder.
+ */
+export function encodingFor(
+  slot: VideoSlot,
+  level: QualityLevel,
+  peerCount: number,
+  cpuLimited = false,
+): VideoEncoding {
+  let effective = level;
+  if (peerCount >= CROWD_PEERS) effective = lowerLevel(effective, "medium");
+  if (cpuLimited) effective = lowerLevel(effective, peerCount >= CROWD_PEERS ? "low" : "medium");
+  return ENCODINGS[slot][effective];
+}

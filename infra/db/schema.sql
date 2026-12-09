@@ -1503,6 +1503,13 @@ CREATE TABLE call_presence (
   -- The LiveKit identity of this assignment ('{session_id}.{n}', new for each assignment). The departure
   -- worker removes exactly this identity, so a late removal never matches a later assignment's connection.
   livekit_identity text,
+  -- The client can send and receive camera and screen video in mesh rooms (docs/calls.md). Peers add
+  -- video m-lines only when both sides can. iOS, Android and older web clients never set it.
+  video_capable boolean NOT NULL DEFAULT false,
+  -- The participant is sending camera video or sharing a screen. Only mesh rooms carry video, so the
+  -- switch to SFU clears both and update_state keeps them false in SFU rooms.
+  is_video_on boolean NOT NULL DEFAULT false,
+  is_screen_sharing boolean NOT NULL DEFAULT false,
   PRIMARY KEY (channel_id, session_id),
   CONSTRAINT call_presence_channel_id_fkey
     FOREIGN KEY (channel_id) REFERENCES channels (id)

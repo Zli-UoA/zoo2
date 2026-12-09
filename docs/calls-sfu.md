@@ -16,12 +16,14 @@
 - 入室のたびに、チャンネル行のロックの下で、次の 2 つを満たすか調べる。満たせば `sfu` に切り替える。SFU が無効（`CALL_SFUS_JSON` が空）なら切り替えない。
   - 在室の人数が `CALL_SFU_THRESHOLD`（既定 4）を超えている。
   - 在室の全員が SFU に対応している。
+  - 誰もカメラや画面共有を送っていない。SFU は音声だけなので、映像の間は mesh の定員（6 人）まで切り替えを保留する（[ビデオと画面共有](calls.md#ビデオと画面共有)）。切り替えるときは、同じトランザクションで部屋の映像の状態を false にする。
 - 空室の判定、定員の判定、切り替えの判定は、どれも入室のトランザクションの開始時刻（`transaction_timestamp()`）で在室を数える。途中で期限の切れた人を、ある判定では在室、別の判定では不在と数えないため。
 - 切り替えは、入室と同じトランザクションで `mode_changed` を通知する。切り替えたあと、人数が減っても `mesh` には戻さない（空になるまで）。
 - SFU に対応しているかは、クライアントが `GET /call/stream?sfu=1` で申告する。対応していないクライアント（iOS、古い Android や Web）がいる間は `mesh` のままで、定員も 6 人のまま。
 - `sfu` の部屋に対応していないクライアントが入ろうとしたら、409 `CALL_SFU_UNSUPPORTED` を返す。
 - iOS は SFU の部屋に入れない。そのため、`sfu` の部屋への呼び出しでは、iOS の着信（VoIP）を送らない（`apns/calls.rs`。送る時点の mode で判定する）。Web・Android への通知は送る。呼び出しのあとで部屋が `sfu` に切り替わった場合は、iOS には着信が届いていて、応答して入ろうとすると 409 になる。
 - iOS がフォアグラウンドのときは、呼び出しを Electric の shape から読み、アプリが自分で着信を出す（zoo2-ios の `SystemCallController`）。呼び出しの行は Web・Android と共通なので、この経路の着信は止められず、応答すると 409 になる。iOS が SFU に対応するまでの既知の制約で、iOS 側で 409 `CALL_SFU_UNSUPPORTED` を受けたときの案内は、iOS の対応と合わせて行う。
+- 入室で切り替わるときは、その入室を SFU の定員で判定する（mesh の部屋が 6 人のときの 7 人目も入れる）。
 - 定員は `capacity(mode)`。`mesh` は 6、`sfu` は `CALL_SFU_MAX_PARTICIPANTS`（既定 50、6 以上）。呼び出しの空きの計算も同じ定員を使う。SFU の定員を mesh 以上にするのは、mesh のときに予約した呼び出しの席が、切り替えで足りなくならないようにするため。
 - 入室した人の SSE には、`room_state` の `mode` と `epoch` が入る。`mode_changed` の `max_participants` は切り替え後の定員で、在室中のクライアントが招待枠の更新に使う。自分の入室で切り替わったときは、`mode_changed` が `room_state` より先に届くことがある。
 
@@ -97,6 +99,8 @@
 | Android | 専用 WebView の WebRTC で Cloudflare に接続する。API は既存の Kotlin の認証済み HTTP 経路で呼ぶ（`sfu_request` → `rtc.sfu.reply`。操作は 4 つに限る） |
 | iOS | 未対応。`sfu=1` を付けないので、iOS がいる部屋は mesh のまま |
 | TUI | 通話の機能がない |
+
+- SFU の部屋は音声だけ。映像（カメラ・画面共有）は mesh の部屋だけで送る。SFU の部屋では、`update_state` が映像の状態を false に丸め、クライアントはボタンを無効にする。
 
 - mesh の部屋で `mode_changed` を受けたら SFU に接続する。Android は SFU 受信の準備ができた相手について mesh の再生を止め、既存の通話シグナルで受信準備を通知する。互いの受信準備が確認できた相手との mesh 接続を閉じる。通知に対応していない相手へは、相手の退出または通話終了まで mesh の送信経路を維持する。
 - `rtc-audio.ts` と `audio-media.ts` は SIP と共有している。SFU の処理は、別のファイルに分けて置いた。Android は `AudioCallMedia` でメッシュのマイクと参加者ごとの音声経路を管理する。

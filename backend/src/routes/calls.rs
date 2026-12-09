@@ -36,6 +36,14 @@ pub struct CallParticipant {
     pub display_name: String,
     pub is_muted: bool,
     pub joined_at: String,
+    /// The client can carry camera and screen video in mesh rooms (`?video=1`). Peers add video m-lines
+    /// only when both sides can. `default` keeps events from replicas that predate these fields readable.
+    #[serde(default)]
+    pub video_capable: bool,
+    #[serde(default)]
+    pub is_video_on: bool,
+    #[serde(default)]
+    pub is_screen_sharing: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -45,6 +53,10 @@ pub struct PublicCallParticipant {
     pub display_name: String,
     pub is_muted: bool,
     pub joined_at: String,
+    #[serde(default)]
+    pub is_video_on: bool,
+    #[serde(default)]
+    pub is_screen_sharing: bool,
 }
 
 impl From<&CallParticipant> for PublicCallParticipant {
@@ -55,6 +67,8 @@ impl From<&CallParticipant> for PublicCallParticipant {
             display_name: p.display_name.clone(),
             is_muted: p.is_muted,
             joined_at: p.joined_at.clone(),
+            is_video_on: p.is_video_on,
+            is_screen_sharing: p.is_screen_sharing,
         }
     }
 }
@@ -88,6 +102,11 @@ pub struct SignalPayload {
 pub struct UpdateStatePayload {
     pub session_id: Uuid,
     pub is_muted: bool,
+    /// Omitted by clients that predate video; the stored value is kept then.
+    #[serde(default)]
+    pub is_video_on: Option<bool>,
+    #[serde(default)]
+    pub is_screen_sharing: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,11 +125,18 @@ pub struct StreamQuery {
     /// `1` なら、このクライアントは SFU に対応している（docs/calls-sfu.md）。古いクライアントは付けない。
     #[serde(default)]
     pub sfu: Option<String>,
+    /// `1` なら、このクライアントは mesh の部屋でカメラと画面の映像を送受信できる（docs/calls.md）。
+    #[serde(default)]
+    pub video: Option<String>,
 }
 
 impl StreamQuery {
     pub fn sfu_capable(&self) -> bool {
         matches!(self.sfu.as_deref(), Some("1" | "true"))
+    }
+
+    pub fn video_capable(&self) -> bool {
+        matches!(self.video.as_deref(), Some("1" | "true"))
     }
 }
 
@@ -1284,7 +1310,9 @@ async fn get_call_status(
             'user_name', user_name,
             'display_name', display_name,
             'is_muted', is_muted,
-            'joined_at', joined_at
+            'joined_at', joined_at,
+            'is_video_on', is_video_on,
+            'is_screen_sharing', is_screen_sharing
          )::text
          FROM call_presence
          WHERE channel_id = $1 AND expires_at > statement_timestamp()
@@ -1475,7 +1503,30 @@ async fn call_stream(
                 return Err(e);
             }
         };
-    let capacity = crate::call_sfu::capacity(sfu, room_mode_before);
+    // mesh の部屋でも、この入室で SFU に切り替わるなら SFU の定員で数える。映像の間は mesh の定員まで
+    // 切り替えを保留するので、映像が止まったあとの入室で切り替えられるようにする。
+    let switches_now = if room_mode_before == RoomMode::Mesh && sfu_capable {
+        match join_switches_to_sfu(&mut tx, sfu, &channel_id, &as_of).await {
+            Ok(v) => v,
+            Err(e) => {
+                state
+                    .call_registry
+                    .unregister_local_session_if_user(&query.session_id, &user.id)
+                    .await;
+                return Err(e);
+            }
+        }
+    } else {
+        false
+    };
+    let capacity = crate::call_sfu::capacity(
+        sfu,
+        if switches_now {
+            RoomMode::Sfu
+        } else {
+            room_mode_before
+        },
+    );
 
     // 4. call_presence に挿入 (定員を超えないことを条件付きでアトミックに検証・挿入)
     let now_str = crate::models::now_utc_millis().to_string();
@@ -1484,10 +1535,10 @@ async fn call_stream(
     let insert_query = format!(
         "INSERT INTO call_presence (
             channel_id, session_id, user_id, user_name, display_name, is_muted, joined_at, expires_at,
-            sfu_capable
+            sfu_capable, video_capable
          )
          SELECT $1, $2::uuid, $3, $4, $5, false, $6, statement_timestamp() + interval '{CALL_PRESENCE_TTL_SECONDS} seconds',
-                $7::boolean
+                $7::boolean, $9::boolean
          WHERE (
              -- 在室の判定は、部屋の準備（prepare_room_for_join）と SFU への切り替えと同じ時点で行う。
              SELECT count(*) FROM call_presence
@@ -1511,6 +1562,7 @@ async fn call_stream(
         .bind(now_str.clone())
         .bind(sfu_capable.to_string())
         .bind(as_of.clone())
+        .bind(query.video_capable().to_string())
         .exec(&mut tx)
         .await;
 
@@ -1546,6 +1598,9 @@ async fn call_stream(
         display_name: user.display_name.clone(),
         is_muted: false,
         joined_at: now_str,
+        video_capable: query.video_capable(),
+        is_video_on: false,
+        is_screen_sharing: false,
     };
     let join_event = CallDistributedEvent::ParticipantJoined {
         channel_id: channel_id.clone(),
@@ -1596,7 +1651,10 @@ async fn call_stream(
             'user_name', user_name,
             'display_name', display_name,
             'is_muted', is_muted,
-            'joined_at', joined_at
+            'joined_at', joined_at,
+            'video_capable', video_capable,
+            'is_video_on', is_video_on,
+            'is_screen_sharing', is_screen_sharing
          )::text
          FROM call_presence
          WHERE channel_id = $1 AND expires_at > statement_timestamp()
@@ -1906,12 +1964,28 @@ async fn update_state(
     authorize_call_access(&mut db, &channel_id, &user).await?;
 
     // UPDATE と通知発行を単一クエリ内でアトミックに実行 ([P2])
+    // 映像は mesh の部屋だけで送る。SFU の部屋では映像の状態を false に丸める。部屋の行を FOR SHARE で
+    // 読むので、同時に SFU へ切り替える入室（call_rooms を UPDATE する）とは直列になり、切り替え後の
+    // mode を見る。部屋の行がない（SFU を使わない設定や、空の部屋）なら mesh。
     let update_query = format!(
-        "WITH updated AS (
+        "WITH room AS (
+             SELECT mode FROM call_rooms WHERE channel_id = $1 FOR SHARE
+         ),
+         updated AS (
              UPDATE call_presence
-             SET is_muted = $4, expires_at = statement_timestamp() + interval '{CALL_PRESENCE_TTL_SECONDS} seconds'
+             SET is_muted = $4,
+                 is_video_on = CASE
+                     WHEN COALESCE((SELECT mode FROM room), 'mesh') = 'sfu' THEN false
+                     ELSE COALESCE(NULLIF($5, '')::boolean, is_video_on)
+                 END,
+                 is_screen_sharing = CASE
+                     WHEN COALESCE((SELECT mode FROM room), 'mesh') = 'sfu' THEN false
+                     ELSE COALESCE(NULLIF($6, '')::boolean, is_screen_sharing)
+                 END,
+                 expires_at = statement_timestamp() + interval '{CALL_PRESENCE_TTL_SECONDS} seconds'
              WHERE channel_id = $1 AND session_id = $2::uuid AND user_id = $3 AND expires_at > statement_timestamp()
-             RETURNING channel_id, session_id::text, user_id, user_name, display_name, is_muted, joined_at
+             RETURNING channel_id, session_id::text, user_id, user_name, display_name, is_muted, joined_at,
+                       video_capable, is_video_on, is_screen_sharing
          ),
          notified AS (
              SELECT session_id, pg_notify(
@@ -1925,7 +1999,10 @@ async fn update_state(
                          'user_name', user_name,
                          'display_name', display_name,
                          'is_muted', is_muted,
-                         'joined_at', joined_at
+                         'joined_at', joined_at,
+                         'video_capable', video_capable,
+                         'is_video_on', is_video_on,
+                         'is_screen_sharing', is_screen_sharing
                      )
                  )::text
              )
@@ -1939,6 +2016,12 @@ async fn update_state(
         .bind(body.session_id.to_string())
         .bind(user.id)
         .bind(body.is_muted)
+        .bind(body.is_video_on.map(|v| v.to_string()).unwrap_or_default())
+        .bind(
+            body.is_screen_sharing
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+        )
         .exec(&mut db)
         .await?;
 
@@ -2037,6 +2120,10 @@ async fn list_active_calls(
         display_name: String,
         is_muted: bool,
         joined_at: String,
+        #[serde(default)]
+        is_video_on: bool,
+        #[serde(default)]
+        is_screen_sharing: bool,
     }
 
     // 単一クエリで channels と channel_user を JOIN し、ユーザーがアクセス可能なチャンネルのみを一度に取得 ([P1] guest制限 & [P2] N+1 解消)
@@ -2047,7 +2134,9 @@ async fn list_active_calls(
             'user_name', cp.user_name,
             'display_name', cp.display_name,
             'is_muted', cp.is_muted,
-            'joined_at', cp.joined_at
+            'joined_at', cp.joined_at,
+            'is_video_on', cp.is_video_on,
+            'is_screen_sharing', cp.is_screen_sharing
          )::text
          FROM call_presence cp
          INNER JOIN channels c ON c.id = cp.channel_id
@@ -2083,6 +2172,8 @@ async fn list_active_calls(
                     display_name: r.display_name,
                     is_muted: r.is_muted,
                     joined_at: r.joined_at,
+                    is_video_on: r.is_video_on,
+                    is_screen_sharing: r.is_screen_sharing,
                 });
         }
     }
@@ -2260,8 +2351,42 @@ async fn prepare_room_for_join(
     Ok((room.mode, room.epoch, as_of))
 }
 
+/// SFU に対応したクライアントが mesh の部屋に入ると、その入室で SFU に切り替わるか。条件は
+/// `maybe_switch_to_sfu` と同じで、入室する本人を足した人数で判定する。`prepare_room_for_join` が部屋の行を
+/// ロックしているので、判定から切り替えまでの間に映像の状態（`update_state` は部屋の行を FOR SHARE で読む）
+/// は変わらない。
+async fn join_switches_to_sfu(
+    tx: &mut toasty::Transaction<'_>,
+    sfu: Option<&CallSfu>,
+    channel_id: &str,
+    as_of: &str,
+) -> Result<bool, AppError> {
+    let Some(sfu) = sfu else {
+        return Ok(false);
+    };
+    let rows = toasty::sql::query(format!(
+        "SELECT (count(*) + 1 > {} AND COALESCE(bool_and(sfu_capable), true)
+                 AND NOT COALESCE(bool_or(is_video_on OR is_screen_sharing), false))::text
+         FROM call_presence
+         WHERE channel_id = $1 AND expires_at > $2::timestamptz",
+        sfu.config.threshold
+    ))
+    .bind(channel_id.to_string())
+    .bind(as_of.to_string())
+    .exec(&mut *tx)
+    .await?;
+    Ok(rows.into_iter().any(|row| {
+        matches!(
+            row,
+            toasty::stmt::Value::Record(rec)
+                if matches!(rec.fields.first(), Some(toasty::stmt::Value::String(s)) if s == "true")
+        )
+    }))
+}
+
 /// 入室のあと、mesh の部屋が条件を満たしていれば SFU モードに切り替える（同じトランザクション）。
-/// 条件は、在室の人数が `threshold` を超え、全員が SFU に対応していること。
+/// 条件は、在室の人数が `threshold` を超え、全員が SFU に対応していて、誰も映像を送っていないこと。
+/// 映像は mesh だけで送るので、映像の間は mesh の定員まで切り替えを保留する（docs/calls-sfu.md）。
 async fn maybe_switch_to_sfu(
     tx: &mut toasty::Transaction<'_>,
     sfu: Option<&CallSfu>,
@@ -2274,11 +2399,12 @@ async fn maybe_switch_to_sfu(
     };
     let rows = toasty::sql::query(format!(
         "UPDATE call_rooms r SET mode = 'sfu'
-         FROM (SELECT count(*) AS n, bool_and(sfu_capable) AS all_capable
+         FROM (SELECT count(*) AS n, bool_and(sfu_capable) AS all_capable,
+                      bool_or(is_video_on OR is_screen_sharing) AS any_video
                FROM call_presence
                WHERE channel_id = $1 AND expires_at > $2::timestamptz) live
          WHERE r.channel_id = $1 AND r.mode = 'mesh'
-           AND live.n > {} AND live.all_capable
+           AND live.n > {} AND live.all_capable AND NOT live.any_video
          RETURNING json_build_object('mode', r.mode, 'epoch', r.epoch, 'track_version', r.track_version)::text",
         sfu.config.threshold
     ))
@@ -2297,6 +2423,16 @@ async fn maybe_switch_to_sfu(
                 (m, e)
             });
     };
+    // 判定と同時に映像を始めた人がいても、SFU の部屋に映像の状態を残さない。クライアントは mode_changed
+    // で映像を止め、表示も mesh のときだけにする。
+    toasty::sql::statement(
+        "UPDATE call_presence SET is_video_on = false, is_screen_sharing = false
+         WHERE channel_id = $1 AND expires_at > $2::timestamptz AND (is_video_on OR is_screen_sharing)",
+    )
+    .bind(channel_id.to_string())
+    .bind(as_of.to_string())
+    .exec(&mut *tx)
+    .await?;
     let event = CallDistributedEvent::ModeChanged {
         channel_id: channel_id.to_string(),
         mode: RoomMode::Sfu,
@@ -2390,6 +2526,9 @@ mod tests {
             display_name: "Bob".into(),
             is_muted: false,
             joined_at: "2026-10-28T00:00:01Z".into(),
+            video_capable: true,
+            is_video_on: false,
+            is_screen_sharing: false,
         };
 
         // ParticipantJoined イベントのディスパッチテスト

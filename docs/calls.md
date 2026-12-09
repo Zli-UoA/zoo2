@@ -132,6 +132,81 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 - **mac**: トーストを出し、招待が終わったら閉じる。クリックは受け取れない（他の通知と同じ）ので、ボタンはなく、応答は画面（ダイアログ）で行う。
 - **古い版との組み合わせ**: 古い Web と新しいアプリ: 合図は無視されるが、ウィンドウが前に出て、ダイアログで応答できる。新しい Web と古いアプリ: `zoo_take_call_accept` がなく、何もしない。`PROTOCOL_VERSION` は上げない。
 
+## ビデオと画面共有
+
+カメラと画面共有は、mesh（P2P、最大 6 人）の部屋だけで送る。SFU の部屋は音声だけ（[通話の SFU](calls-sfu.md#部屋の-mode)）。入室時のカメラはオフ。
+
+### 範囲
+
+| クライアント | 映像 |
+| --- | --- |
+| Web（React）・デスクトップ版（Tauri） | カメラと画面共有の送受信 |
+| Android・iOS | 未対応。`video=1` を付けないので、相手は映像の m-line を足さず、音声だけでつながる |
+| TUI | 通話の機能がない |
+
+### 対応の申告とネゴシエーション
+
+- 実行時の検査（`supportsMeshVideo`。`setCodecPreferences`・`setParameters`・`CompressionStream`・VP8 の送受信）が通ったクライアントだけが、`GET /call/stream?video=1` で申告する。`call_presence.video_capable` に入る。
+- オファー側（session_id の小さい側）は、相手が `video_capable` のときだけ、音声に加えて camera・screen の 2 本の video transceiver（`sendrecv`、VP8＋rtx）を足す（`lib/call/rtc-video.ts`）。アンサー側は、オファーのシグナルに入った `mids`（`{camera, screen}`）で transceiver を対応付ける。
+- オン・オフは `replaceTrack` だけで行い、再ネゴシエーションしない。ピアを作り直すとき（途中参加など）は、いまのカメラ・画面のトラックを付け直す。
+- 映像対応の相手との offer・answer は、SDP を `deflate-raw`＋base64 で縮めて `{type, z, mids}` で送る（音声＋映像 2 本で、SDP 約 4.4 KB がシグナル約 1.5 KB）。シグナルの上限（6500 バイト）を超えるとき、または 400 が返ったときは、音声だけのオファーで作り直す。バックエンドはシグナルの中身を見ない。
+- 映像の状態は `POST /call/state` の `is_video_on`・`is_screen_sharing`（省略したら今の値を保つ）で送る。表示は、相手の状態がオンで、映像のトラックが届いているときだけ。
+
+### 画面共有
+
+- `getDisplayMedia({ video: true, audio: false, selfBrowserSurface: "exclude" })`、`contentHint = "detail"`。ブラウザー側で共有を止めたら（`ended`）、状態もオフに戻す。
+- `getDisplayMedia` がない環境では、ボタンを無効にして理由を出す。
+
+### 通信状況に応じた調整（`lib/call/media-quality.ts`）
+
+- 自分が映像を送っている間、各ピアの映像の `remote-inbound-rtp` を **区間の差分** で読み、損失率と RTT を求める。RTT は、接続後の最小値からの増加で見る（TURN や遠距離で常に悪いと判定しないため）。
+- 段階は `high`・`medium`・`low`・`paused` の 4 つ。
+
+  | 判定 | 条件 |
+  | --- | --- |
+  | 悪い | 損失 3% 以上、または RTT の増加 150 ms 以上 |
+  | とても悪い | 損失 10% 以上、または RTT の増加 400 ms 以上 |
+  | 良い | 損失 1.5% 未満、かつ RTT の増加 75 ms 未満 |
+
+  - 悪い判定が 2 回続いたら 1 段下げる。「悪い」では `low` まで、「とても悪い」では `paused` まで下げる。
+  - 良い判定が 5 回（約 10 秒）続いたら 1 段上げる。上げた直後（3 回以内）に下げたら、次に上げるまでの回数を倍にする（上限 40 回）。
+- 段階ごとに、ピアごとの sender の `maxBitrate`・`maxFramerate`・`scaleResolutionDownBy`・`active` を `setParameters` で変える。
+
+  | 段階 | カメラ | 画面共有 |
+  | --- | --- | --- |
+  | high | 等倍・15fps・400 kbps | 等倍・15fps・1.5 Mbps |
+  | medium | 1/2・12fps・200 kbps | 1/1.5・5fps・800 kbps |
+  | low | 1/4・8fps・100 kbps | 1/1.5・2fps・400 kbps |
+  | paused | 送らない（`active = false`） | 1/2・1fps・200 kbps（止めない） |
+
+- 相手が 3 人以上なら、どのピアも `medium` までにする（エンコードは相手の数だけ動くため）。CPU が原因の制限（`qualityLimitationReason = "cpu"`、Chrome 系）が出たら、30 秒の間、全ピアを `medium` までにする。
+- `degradationPreference` は画面共有で `maintain-resolution`、カメラで `balanced`（Chrome 系だけで効く）。音声のビットレートは変えない。
+- 自分の映像の段階を下げているときは、自分のタイルに理由を出す。段階の変化は、テレメトリーに既存の `poor_quality`・`recovered` で送る（新しい状態を足すと、古いバックエンドがバッチごと拒むため）。
+
+#### ポーリング
+
+- **必要な理由**: 送信側の統計は、ブラウザーが通知してくれないので、読みに行くしかない。
+- **頻度**: 2 秒ごと。前の取得が終わる前には、次を始めない。
+- **動く条件**: 自分がカメラか画面共有を送っていて、mesh の部屋で、接続済みのピアがある間だけ。
+- **止まる条件**: 映像を止めたとき、SFU に切り替わったとき、退出・切断したとき。タブが非表示でも送信は続くので、非表示では止めない。
+- 読むのは手元の `getStats` だけで、サーバーへのリクエストは増えない。
+
+### SFU との関係
+
+- 誰かが映像を送っている間は、SFU に切り替えない。6 人まで mesh のまま入れる。7 人目は満員になる。映像が止まったあとの入室で、条件を満たせば SFU に切り替わる。
+- 切り替えと同じトランザクションで、その部屋の `is_video_on`・`is_screen_sharing` を false にする。`update_state` は部屋の行を `FOR SHARE` で読み、SFU の部屋では false に丸める。
+- クライアントは `mode_changed` で `sfu` を受けたら、自分の映像を止める。SFU の部屋では、ボタンを無効にして理由を出す。
+
+### 転送量と TURN
+
+- 映像は、ピアごとにエンコードして送る。6 人の部屋で全員がカメラ（high）を送ると、1 人の上りは最大 5 × 400 kbps = 2 Mbps。画面共有は 1 本 1.5 Mbps。
+- TURN を中継した場合は、上の「費用」のとおり転送量に課金される。カメラ 400 kbps を 1 時間中継すると、片方向で約 180 MB。
+
+### デスクトップ版
+
+- リモートの UI（React）には、`PermissionKind::DisplayCapture` も許可する（`desktop-tauri/src-tauri/src/window.rs`）。wry がこの種類を出すのは WebKitGTK（Linux）だけ。
+- macOS（WKWebView）と Windows（WebView2）は、WebView 自身の許可の経路で動く。`getDisplayMedia` がなければ、画面共有のボタンを無効にする（`supportsScreenShare`）。macOS では、OS の「画面収録」の許可も要る。
+
 ## マイクの音声処理
 
 通話（DM・チャンネル・SIP）のマイクには、送る前に次の処理をかける。利用者が Web の設定の通話タブと通話バーの「オーディオデバイス」、Android の設定（通話 → 音声処理）と通話中の右上のメニューから切り替える。

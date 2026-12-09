@@ -6,9 +6,12 @@ import {
   HeadphonesIcon,
   MicIcon,
   MicOffIcon,
+  MonitorUpIcon,
   PhoneOffIcon,
   Settings2Icon,
   UserPlusIcon,
+  VideoIcon,
+  VideoOffIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
@@ -26,6 +29,7 @@ import { isLocale } from "../../lib/i18n/locale";
 import { Button } from "../ui/button";
 import { CallDeviceSelects } from "../call/CallDeviceSelects";
 import { CallInvitePicker, type CallInviteCandidate } from "../call/CallInvitePicker";
+import { CallStage, type StageTile } from "../call/CallStage";
 import { CallStatusPanel } from "../call/CallStatusPanel";
 import { formatDmDisplayName, resolveDmDisplayName } from "./dm";
 
@@ -57,7 +61,20 @@ export function CallBar({ channels = [] }: CallBarProps) {
     selectedSpeakerId,
     setMicrophone,
     setSpeaker,
+    currentSessionId,
+    roomMode,
+    videoSupported,
+    screenShareSupported,
+    localCamera,
+    localScreen,
+    remoteVideos,
+    toggleCamera,
+    toggleScreenShare,
+    selectedCameraId,
+    setCamera,
+    sendQuality,
   } = useCall();
+  const [stageCollapsed, setStageCollapsed] = useState(false);
 
   // 通話中だけ招待候補の名前が必要。起動時の全件 Shape は購読しない。
   const users = useAllUsers(connectionState !== "idle").data ?? [];
@@ -134,118 +151,221 @@ export function CallBar({ channels = [] }: CallBarProps) {
     return formatDmDisplayName(resolved, t);
   }, [channel, currentUserId, locale, memberships, t, users]);
 
+  // 映像のタイル。映像は mesh の部屋だけで送るので、SFU の部屋では出さない。
+  const stageTiles = useMemo<StageTile[]>(() => {
+    if (roomMode !== "mesh") return [];
+    const tiles: StageTile[] = [];
+    for (const p of participants) {
+      const isSelf = p.session_id === currentSessionId;
+      const remote = isSelf ? null : remoteVideos.get(p.session_id);
+      // 映像の m-line がない相手（映像に対応していない組み合わせ）からは届かない
+      if (!isSelf && !remote) continue;
+      const common = {
+        name: p.display_name || p.user_name,
+        avatarUrl: users.find((user) => user.id === p.user_id)?.avatar_url,
+        isMuted: p.is_muted,
+        isSpeaking: speakingUserIds.has(p.user_id),
+      };
+      const screen = isSelf ? localScreen : (remote?.screen ?? null);
+      const camera = isSelf ? localCamera : (remote?.camera ?? null);
+      if (isSelf ? screen : p.is_screen_sharing)
+        tiles.push({
+          ...common,
+          key: `${p.session_id}:screen`,
+          kind: "screen",
+          track: screen,
+          quality: isSelf ? sendQuality : null,
+        });
+      if (isSelf ? camera : p.is_video_on)
+        tiles.push({
+          ...common,
+          key: `${p.session_id}:camera`,
+          kind: "camera",
+          track: camera,
+          isSelf,
+          // 段階の表示は自分のタイルに 1 つだけ出す
+          quality: isSelf && !screen ? sendQuality : null,
+        });
+    }
+    return tiles;
+  }, [
+    currentSessionId,
+    localCamera,
+    localScreen,
+    participants,
+    remoteVideos,
+    roomMode,
+    sendQuality,
+    speakingUserIds,
+    users,
+  ]);
+
   if (!currentChannelId || connectionState === "idle") {
     return null;
   }
 
+  const videoDisabledReason =
+    roomMode === "sfu"
+      ? t("call.videoUnavailableSfu")
+      : connectionState !== "connected"
+        ? t("call.connecting")
+        : null;
+  const cameraLabel = localCamera ? t("call.cameraOff") : t("call.cameraOn");
+  const screenLabel = !screenShareSupported
+    ? t("call.screenShareUnsupported")
+    : localScreen
+      ? t("call.screenShareStop")
+      : t("call.screenShareStart");
+
   return (
-    <aside
-      aria-label={t("call.inCall")}
-      className="fixed bottom-4 right-4 left-4 z-50 flex items-center justify-between gap-3 rounded-2xl border bg-card/95 px-4 py-2.5 shadow-xl backdrop-blur supports-backdrop-filter:bg-card/85 md:left-auto md:w-96"
-    >
-      <div className="flex min-w-0 items-center gap-3">
-        <div className="relative flex size-3 shrink-0 items-center justify-center">
-          {connectionState === "connected" ? (
-            <>
-              <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-75" />
-              <span className="relative inline-flex size-2.5 rounded-full bg-success" />
-            </>
-          ) : (
-            <span className="relative inline-flex size-2.5 animate-pulse rounded-full bg-warning" />
-          )}
-        </div>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <HeadphonesIcon
-              className="size-3.5 shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-            <Link
-              to="/channels/$channelId"
-              params={{ channelId: currentChannelId }}
-              className="truncate text-xs font-semibold hover:underline"
-            >
-              {channelName}
-            </Link>
+    <div className="fixed bottom-4 right-4 left-4 z-50 flex flex-col gap-2 md:left-auto md:w-[28rem]">
+      <CallStage
+        tiles={stageTiles}
+        collapsed={stageCollapsed}
+        onCollapsedChange={setStageCollapsed}
+      />
+      <aside
+        aria-label={t("call.inCall")}
+        className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-2xl border bg-card/95 px-4 py-2.5 shadow-xl backdrop-blur supports-backdrop-filter:bg-card/85"
+      >
+        <div className="flex min-w-0 flex-1 basis-40 items-center gap-3">
+          <div className="relative flex size-3 shrink-0 items-center justify-center">
+            {connectionState === "connected" ? (
+              <>
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-success opacity-75" />
+                <span className="relative inline-flex size-2.5 rounded-full bg-success" />
+              </>
+            ) : (
+              <span className="relative inline-flex size-2.5 animate-pulse rounded-full bg-warning" />
+            )}
           </div>
 
-          {channelOutgoing.map((invite) => (
-            <div
-              key={invite.id}
-              className="mt-0.5 flex items-center gap-1 text-micro text-muted-foreground"
-            >
-              <span className="min-w-0 truncate">
-                {t("call.calling", { name: userName(invite.invitee_id) })}
-              </span>
-              <button
-                type="button"
-                className="-m-1 shrink-0 rounded-full p-1.5 hover:bg-muted"
-                aria-label={t("call.cancelInvite", { name: userName(invite.invitee_id) })}
-                title={t("call.cancelInvite", { name: userName(invite.invitee_id) })}
-                onClick={() => void cancelCallInvite(inviteApi, invite.id).catch(() => {})}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <HeadphonesIcon
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Link
+                to="/channels/$channelId"
+                params={{ channelId: currentChannelId }}
+                className="truncate text-xs font-semibold hover:underline"
               >
-                <XIcon className="size-3" aria-hidden="true" />
-              </button>
+                {channelName}
+              </Link>
             </div>
-          ))}
 
-          <div className="mt-0.5 flex items-center gap-1">
-            <span className="text-micro text-muted-foreground">
-              {connectionState === "connecting"
-                ? t("call.connecting")
-                : t("call.participantCount", { count: participants.length })}
-            </span>
-            <div className="flex -space-x-1 overflow-hidden">
-              {participants.slice(0, 4).map((p) => {
-                const isSpeaking = speakingUserIds.has(p.user_id);
-                const statusDetails: string[] = [];
-                if (isSpeaking) statusDetails.push(t("call.speaking"));
-                if (p.is_muted) statusDetails.push(t("call.muted"));
-                const label =
-                  statusDetails.length > 0
-                    ? `${p.display_name} (${statusDetails.join(", ")})`
-                    : p.display_name;
+            {channelOutgoing.map((invite) => (
+              <div
+                key={invite.id}
+                className="mt-0.5 flex items-center gap-1 text-micro text-muted-foreground"
+              >
+                <span className="min-w-0 truncate">
+                  {t("call.calling", { name: userName(invite.invitee_id) })}
+                </span>
+                <button
+                  type="button"
+                  className="-m-1 shrink-0 rounded-full p-1.5 hover:bg-muted"
+                  aria-label={t("call.cancelInvite", { name: userName(invite.invitee_id) })}
+                  title={t("call.cancelInvite", { name: userName(invite.invitee_id) })}
+                  onClick={() => void cancelCallInvite(inviteApi, invite.id).catch(() => {})}
+                >
+                  <XIcon className="size-3" aria-hidden="true" />
+                </button>
+              </div>
+            ))}
 
-                return (
-                  <div
-                    key={p.session_id}
-                    role="img"
-                    aria-label={label}
-                    title={label}
-                    className={`relative flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-2xs font-medium transition-shadow ${
-                      isSpeaking ? "ring-2 ring-success" : ""
-                    }`}
-                  >
-                    <AppAvatar
-                      label={p.display_name}
-                      src={users.find((user) => user.id === p.user_id)?.avatar_url}
-                      className="size-5"
-                    />
-                    {p.is_muted ? (
-                      <span
-                        aria-hidden="true"
-                        className="absolute -bottom-0.5 -right-0.5 rounded-full bg-destructive p-0.5 text-destructive-foreground"
-                      >
-                        <MicOffIcon className="size-2" />
-                      </span>
-                    ) : null}
+            <div className="mt-0.5 flex items-center gap-1">
+              <span className="text-micro text-muted-foreground">
+                {connectionState === "connecting"
+                  ? t("call.connecting")
+                  : t("call.participantCount", { count: participants.length })}
+              </span>
+              <div className="flex -space-x-1 overflow-hidden">
+                {participants.slice(0, 4).map((p) => {
+                  const isSpeaking = speakingUserIds.has(p.user_id);
+                  const statusDetails: string[] = [];
+                  if (isSpeaking) statusDetails.push(t("call.speaking"));
+                  if (p.is_muted) statusDetails.push(t("call.muted"));
+                  const label =
+                    statusDetails.length > 0
+                      ? `${p.display_name} (${statusDetails.join(", ")})`
+                      : p.display_name;
+
+                  return (
+                    <div
+                      key={p.session_id}
+                      role="img"
+                      aria-label={label}
+                      title={label}
+                      className={`relative flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-2xs font-medium transition-shadow ${
+                        isSpeaking ? "ring-2 ring-success" : ""
+                      }`}
+                    >
+                      <AppAvatar
+                        label={p.display_name}
+                        src={users.find((user) => user.id === p.user_id)?.avatar_url}
+                        className="size-5"
+                      />
+                      {p.is_muted ? (
+                        <span
+                          aria-hidden="true"
+                          className="absolute -bottom-0.5 -right-0.5 rounded-full bg-destructive p-0.5 text-destructive-foreground"
+                        >
+                          <MicOffIcon className="size-2" />
+                        </span>
+                      ) : null}
+                    </div>
+                  );
+                })}
+                {participants.length > 4 ? (
+                  <div className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-3xs text-muted-foreground">
+                    +{participants.length - 4}
                   </div>
-                );
-              })}
-              {participants.length > 4 ? (
-                <div className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-3xs text-muted-foreground">
-                  +{participants.length - 4}
-                </div>
-              ) : null}
+                ) : null}
+              </div>
             </div>
           </div>
         </div>
-      </div>
 
-      <div className="flex shrink-0 items-center gap-1.5">
-        {channel && !channel.is_dm ? (
-          <Popover.Root onOpenChange={(open) => !open && setInviteError(null)}>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {channel && !channel.is_dm ? (
+            <Popover.Root onOpenChange={(open) => !open && setInviteError(null)}>
+              <Popover.Trigger
+                render={
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="icon-lg"
+                    shape="circle"
+                    aria-label={t("call.inviteButton")}
+                    title={t("call.inviteButton")}
+                    disabled={connectionState !== "connected"}
+                  />
+                }
+              >
+                <UserPlusIcon className="size-4" />
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Positioner side="top" align="end" sideOffset={8} className="z-[60]">
+                  <Popover.Popup className="w-[min(20rem,calc(100vw-2rem))] rounded-xl border bg-popover p-4 text-popover-foreground shadow-xl outline-none">
+                    <Popover.Title className="mb-3 text-sm font-semibold">
+                      {t("call.inviteButton")}
+                    </Popover.Title>
+                    <CallInvitePicker
+                      candidates={inviteCandidates}
+                      slots={inviteSlots}
+                      busy={inviteBusy}
+                      error={inviteError}
+                      onInvite={(ids) => void sendInvites(ids)}
+                    />
+                  </Popover.Popup>
+                </Popover.Positioner>
+              </Popover.Portal>
+            </Popover.Root>
+          ) : null}
+
+          <Popover.Root>
             <Popover.Trigger
               render={
                 <Button
@@ -253,117 +373,126 @@ export function CallBar({ channels = [] }: CallBarProps) {
                   variant="secondary"
                   size="icon-lg"
                   shape="circle"
-                  aria-label={t("call.inviteButton")}
-                  title={t("call.inviteButton")}
-                  disabled={connectionState !== "connected"}
+                  aria-label={t("call.statusButton")}
+                  title={t("call.statusButton")}
                 />
               }
             >
-              <UserPlusIcon className="size-4" />
+              <ActivityIcon className="size-4" />
             </Popover.Trigger>
             <Popover.Portal>
               <Popover.Positioner side="top" align="end" sideOffset={8} className="z-[60]">
-                <Popover.Popup className="w-[min(20rem,calc(100vw-2rem))] rounded-xl border bg-popover p-4 text-popover-foreground shadow-xl outline-none">
+                <Popover.Popup className="max-h-[70vh] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border bg-popover p-4 text-popover-foreground shadow-xl outline-none">
                   <Popover.Title className="mb-3 text-sm font-semibold">
-                    {t("call.inviteButton")}
+                    {t("call.statusButton")}
                   </Popover.Title>
-                  <CallInvitePicker
-                    candidates={inviteCandidates}
-                    slots={inviteSlots}
-                    busy={inviteBusy}
-                    error={inviteError}
-                    onInvite={(ids) => void sendInvites(ids)}
+                  <CallStatusPanel />
+                </Popover.Popup>
+              </Popover.Positioner>
+            </Popover.Portal>
+          </Popover.Root>
+
+          <Popover.Root>
+            <Popover.Trigger
+              render={
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="icon-lg"
+                  shape="circle"
+                  aria-label={t("call.devicesButton")}
+                  title={t("call.devicesButton")}
+                />
+              }
+            >
+              <Settings2Icon className="size-4" />
+            </Popover.Trigger>
+            <Popover.Portal>
+              <Popover.Positioner side="top" align="end" sideOffset={8} className="z-[60]">
+                <Popover.Popup className="max-h-[70vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border bg-popover p-4 text-popover-foreground shadow-xl outline-none">
+                  <Popover.Title className="mb-3 text-sm font-semibold">
+                    {t("call.devicesButton")}
+                  </Popover.Title>
+                  <CallDeviceSelects
+                    variant="panel"
+                    micId={selectedMicId}
+                    speakerId={selectedSpeakerId}
+                    onMicChange={(id) => void setMicrophone(id)}
+                    onSpeakerChange={(id) => void setSpeaker(id)}
+                    cameraId={selectedCameraId}
+                    onCameraChange={videoSupported ? (id) => void setCamera(id) : undefined}
                   />
                 </Popover.Popup>
               </Popover.Positioner>
             </Popover.Portal>
           </Popover.Root>
+
+          {videoSupported ? (
+            <>
+              <Button
+                type="button"
+                variant={localCamera ? "default" : "secondary"}
+                size="icon-lg"
+                shape="circle"
+                aria-pressed={!!localCamera}
+                aria-label={videoDisabledReason ?? cameraLabel}
+                title={videoDisabledReason ?? cameraLabel}
+                disabled={!!videoDisabledReason}
+                onClick={() => void toggleCamera()}
+              >
+                {localCamera ? (
+                  <VideoIcon className="size-4" />
+                ) : (
+                  <VideoOffIcon className="size-4" />
+                )}
+              </Button>
+              <Button
+                type="button"
+                variant={localScreen ? "default" : "secondary"}
+                size="icon-lg"
+                shape="circle"
+                aria-pressed={!!localScreen}
+                aria-label={videoDisabledReason ?? screenLabel}
+                title={videoDisabledReason ?? screenLabel}
+                disabled={!!videoDisabledReason || !screenShareSupported}
+                onClick={() => void toggleScreenShare()}
+              >
+                <MonitorUpIcon className="size-4" />
+              </Button>
+            </>
+          ) : null}
+
+          <Button
+            type="button"
+            variant={isMuted ? "destructive" : "secondary"}
+            size="icon-lg"
+            shape="circle"
+            aria-label={isMuted ? t("call.unmute") : t("call.mute")}
+            title={isMuted ? t("call.unmute") : t("call.mute")}
+            onClick={() => void toggleMute()}
+          >
+            {isMuted ? <MicOffIcon className="size-4" /> : <MicIcon className="size-4" />}
+          </Button>
+
+          <Button
+            type="button"
+            variant="destructive"
+            size="icon-lg"
+            shape="circle"
+            aria-label={t("call.leave")}
+            title={t("call.leave")}
+            onClick={() => void leaveCall()}
+          >
+            <PhoneOffIcon className="size-4" />
+          </Button>
+        </div>
+        {localScreen ? (
+          <p role="status" className="flex w-full items-center gap-1.5 text-micro text-success">
+            <MonitorUpIcon className="size-3 shrink-0" aria-hidden="true" />
+            {t("call.sharingScreen")}
+          </p>
         ) : null}
-
-        <Popover.Root>
-          <Popover.Trigger
-            render={
-              <Button
-                type="button"
-                variant="secondary"
-                size="icon-lg"
-                shape="circle"
-                aria-label={t("call.statusButton")}
-                title={t("call.statusButton")}
-              />
-            }
-          >
-            <ActivityIcon className="size-4" />
-          </Popover.Trigger>
-          <Popover.Portal>
-            <Popover.Positioner side="top" align="end" sideOffset={8} className="z-[60]">
-              <Popover.Popup className="max-h-[70vh] w-[min(22rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border bg-popover p-4 text-popover-foreground shadow-xl outline-none">
-                <Popover.Title className="mb-3 text-sm font-semibold">
-                  {t("call.statusButton")}
-                </Popover.Title>
-                <CallStatusPanel />
-              </Popover.Popup>
-            </Popover.Positioner>
-          </Popover.Portal>
-        </Popover.Root>
-
-        <Popover.Root>
-          <Popover.Trigger
-            render={
-              <Button
-                type="button"
-                variant="secondary"
-                size="icon-lg"
-                shape="circle"
-                aria-label={t("call.devicesButton")}
-                title={t("call.devicesButton")}
-              />
-            }
-          >
-            <Settings2Icon className="size-4" />
-          </Popover.Trigger>
-          <Popover.Portal>
-            <Popover.Positioner side="top" align="end" sideOffset={8} className="z-[60]">
-              <Popover.Popup className="max-h-[70vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto rounded-xl border bg-popover p-4 text-popover-foreground shadow-xl outline-none">
-                <Popover.Title className="mb-3 text-sm font-semibold">
-                  {t("call.devicesButton")}
-                </Popover.Title>
-                <CallDeviceSelects
-                  variant="panel"
-                  micId={selectedMicId}
-                  speakerId={selectedSpeakerId}
-                  onMicChange={(id) => void setMicrophone(id)}
-                  onSpeakerChange={(id) => void setSpeaker(id)}
-                />
-              </Popover.Popup>
-            </Popover.Positioner>
-          </Popover.Portal>
-        </Popover.Root>
-
-        <Button
-          type="button"
-          variant={isMuted ? "destructive" : "secondary"}
-          size="icon-lg"
-          shape="circle"
-          aria-label={isMuted ? t("call.unmute") : t("call.mute")}
-          title={isMuted ? t("call.unmute") : t("call.mute")}
-          onClick={() => void toggleMute()}
-        >
-          {isMuted ? <MicOffIcon className="size-4" /> : <MicIcon className="size-4" />}
-        </Button>
-
-        <Button
-          type="button"
-          variant="destructive"
-          size="icon-lg"
-          shape="circle"
-          aria-label={t("call.leave")}
-          title={t("call.leave")}
-          onClick={() => void leaveCall()}
-        >
-          <PhoneOffIcon className="size-4" />
-        </Button>
-      </div>
-    </aside>
+      </aside>
+    </div>
   );
 }

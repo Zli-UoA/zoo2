@@ -79,11 +79,32 @@ async fn open_stream(
     Option<Value>,
     Option<axum::body::BodyDataStream>,
 )> {
-    let sfu = if capable { "&sfu=1" } else { "" };
+    open_stream_with(
+        app,
+        actor,
+        channel,
+        session,
+        if capable { "&sfu=1" } else { "" },
+    )
+    .await
+}
+
+/// `open_stream` に、任意の追加クエリ（`&sfu=1&video=1` など）を付けて入室する。
+async fn open_stream_with(
+    app: &Router,
+    actor: &str,
+    channel: &str,
+    session: uuid::Uuid,
+    extra_query: &str,
+) -> anyhow::Result<(
+    StatusCode,
+    Option<Value>,
+    Option<axum::body::BodyDataStream>,
+)> {
     let req = Request::builder()
         .method("GET")
         .uri(format!(
-            "/api/channels/{channel}/call/stream?session_id={session}{sfu}"
+            "/api/channels/{channel}/call/stream?session_id={session}{extra_query}"
         ))
         .header("X-Dev-User", actor)
         .body(Body::empty())?;
@@ -2499,5 +2520,159 @@ async fn join_latency() -> anyhow::Result<()> {
     for line in &report {
         println!("{line}");
     }
+    Ok(())
+}
+
+/// 映像を送っている間は SFU に切り替えず、mesh の定員まで入れる。SFU の部屋では映像の状態を保たない。
+#[tokio::test]
+async fn sfu_switch_waits_while_video_is_on() -> anyhow::Result<()> {
+    let cf = MockServer::start().await;
+    let sfus = json!({"cloudflare": {"api_base": cf.uri()}}).to_string();
+    let sfu_config = backend::call_sfu::CallSfuConfig::from_lookup(&|name| match name {
+        "CALL_SFUS_JSON" => Some(sfus.clone()),
+        "CF_REALTIME_APP_ID" => Some("app".into()),
+        "CF_REALTIME_APP_SECRET" => Some("secret".into()),
+        "CALL_SFU_THRESHOLD" => Some("4".into()),
+        "CALL_SFU_MAX_PARTICIPANTS" => Some("50".into()),
+        _ => None,
+    })
+    .map_err(anyhow::Error::msg)?
+    .expect("sfu config");
+
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let mut db = init_db(&config.database_url).await?;
+    let state = AppState::with_call_sfu_config(db.clone(), config.clone(), Some(sfu_config));
+    let app = create_router(state.clone());
+    for _ in 0..50 {
+        if state.call_registry.is_listening() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    state.call_registry.set_db(db.clone()).await;
+
+    let users: Vec<String> = (0..8).map(|_| uuid::Uuid::new_v4().to_string()).collect();
+    let channel = uuid::Uuid::new_v4().to_string();
+    for (i, id) in users.iter().enumerate() {
+        toasty::sql::statement(
+            "INSERT INTO users (id, user_name, display_name) VALUES ($1, $1, $2)",
+        )
+        .bind(id.as_str())
+        .bind(format!("User{i}"))
+        .exec(&mut db)
+        .await?;
+    }
+    toasty::sql::statement(
+        "INSERT INTO channels (id, channel_name, created_user_id, is_private) VALUES ($1, $1, $2, false)",
+    )
+    .bind(channel.as_str())
+    .bind(users[0].as_str())
+    .exec(&mut db)
+    .await?;
+
+    let sessions: Vec<uuid::Uuid> = (0..8).map(|_| uuid::Uuid::new_v4()).collect();
+    let mut streams = Vec::new();
+    for i in 0..4 {
+        let (status, room, stream) =
+            open_stream_with(&app, &users[i], &channel, sessions[i], "&sfu=1&video=1").await?;
+        assert_eq!(status, StatusCode::OK, "join {i}");
+        let room = room.expect("room_state");
+        assert_eq!(room["mode"], "mesh", "join {i}");
+        streams.push(stream);
+    }
+    let video_flag = |sid: uuid::Uuid, column: &'static str| {
+        format!(
+            "SELECT {column}::text FROM call_presence WHERE channel_id = $1 AND session_id = '{sid}'"
+        )
+    };
+    assert_eq!(
+        text(&mut db, &video_flag(sessions[0], "video_capable"), &channel).await?,
+        "true"
+    );
+
+    // カメラを始める。
+    let state_uri = format!("/api/channels/{channel}/call/state");
+    let (status, _) = request(
+        &app,
+        &users[0],
+        "POST",
+        &state_uri,
+        Some(json!({"session_id": sessions[0], "is_muted": false, "is_video_on": true})),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    // 映像の項目を送らない古いクライアントのミュートは、映像の状態を変えない。
+    let (status, _) = request(
+        &app,
+        &users[0],
+        "POST",
+        &state_uri,
+        Some(json!({"session_id": sessions[0], "is_muted": true})),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        text(&mut db, &video_flag(sessions[0], "is_video_on"), &channel).await?,
+        "true"
+    );
+
+    // 映像の間は、閾値を超えても mesh の定員（6 人）まで mesh のまま。
+    for i in 4..6 {
+        let (status, room, stream) =
+            open_stream_with(&app, &users[i], &channel, sessions[i], "&sfu=1&video=1").await?;
+        assert_eq!(status, StatusCode::OK, "join {i}");
+        assert_eq!(room.expect("room_state")["mode"], "mesh", "join {i}");
+        streams.push(stream);
+    }
+    let (status, _, _) =
+        open_stream_with(&app, &users[6], &channel, sessions[6], "&sfu=1&video=1").await?;
+    assert_eq!(status, StatusCode::CONFLICT, "mesh room is full");
+
+    // 映像を止めたあとの入室で SFU に切り替わる。
+    let (status, _) = request(
+        &app,
+        &users[0],
+        "POST",
+        &state_uri,
+        Some(json!({"session_id": sessions[0], "is_muted": true, "is_video_on": false})),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let (status, room, stream) =
+        open_stream_with(&app, &users[6], &channel, sessions[6], "&sfu=1&video=1").await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(room.expect("room_state")["mode"], "sfu");
+    streams.push(stream);
+
+    // SFU の部屋では、映像を始める要求を受けても false のまま。
+    let (status, _) = request(
+        &app,
+        &users[1],
+        "POST",
+        &state_uri,
+        Some(json!({"session_id": sessions[1], "is_muted": false, "is_screen_sharing": true, "is_video_on": true})),
+        None,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        count(
+            &mut db,
+            "SELECT count(*) FROM call_presence WHERE channel_id = $1 AND (is_video_on OR is_screen_sharing)",
+            &channel
+        )
+        .await?,
+        0
+    );
+
+    drop(streams);
+    toasty::sql::statement("DELETE FROM call_presence WHERE channel_id = $1")
+        .bind(channel.as_str())
+        .exec(&mut db)
+        .await?;
     Ok(())
 }
