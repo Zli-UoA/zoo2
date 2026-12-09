@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   feedInitialSyncLoading: false,
   isOnline: true,
   reactions: [] as MessageReactionRow[],
+  displayReactions: [] as MessageReactionRow[],
+  legacy: false,
   reactionsLoading: false,
   reactionsError: false,
   insertReaction: vi.fn(),
@@ -50,30 +52,46 @@ vi.mock("../../hooks/useRealtime", () => ({
     loadOlder: mocks.loadOlder,
   }),
   useUsers: () => ({ data: [], isLoading: false }),
-  useMessageReactions: () => ({
-    data: mocks.reactions,
+  useMessageReactions: (_channelId: string, enabled: boolean) => ({
+    data: enabled ? mocks.reactions : undefined,
     isLoading: mocks.reactionsLoading,
     isLoadingError: mocks.reactionsError,
     isCrashed: false,
   }),
 }));
-vi.mock("../../lib/electric/collections-context", () => ({
-  useCollections: () => ({
-    messages: () => ({
-      get: (id: string) => {
-        const row = mocks.messages.find((item) => item.id === id);
-        return row
-          ? { ...row, parent_id: null, deleted_at: null, thread_archive_at: null }
-          : undefined;
-      },
+vi.mock("../../lib/electric/collections-context", () => {
+  const collection = {
+    get: (id: string) => {
+      const row = mocks.messages.find((item) => item.id === id);
+      return row
+        ? {
+            ...row,
+            parent_id: null,
+            deleted_at: null,
+            thread_archive_at: null,
+            display_data: {
+              emojis: {},
+              attachments: [],
+              reactions: mocks.displayReactions,
+              reply_count: 0,
+            },
+          }
+        : undefined;
+    },
+    // 旧キャッシュ行 (display_data なし) の検出に使う、サーバー確定済みの状態。
+    base: {
+      get: (id: string) =>
+        mocks.legacy ? mocks.messages.find((item) => item.id === id) : undefined,
+    },
+    utils: {},
+  };
+  return {
+    useCollections: () => ({
+      messages: () => collection,
+      reactionActions: { add: mocks.insertReaction, remove: mocks.deleteReaction },
     }),
-    reactions: () => ({
-      values: () => mocks.reactions.values(),
-      insert: mocks.insertReaction,
-      delete: mocks.deleteReaction,
-    }),
-  }),
-}));
+  };
+});
 vi.mock("../../hooks/useCurrentUser", () => ({
   useCurrentUser: () => ({ currentUserId: "me" }),
 }));
@@ -133,6 +151,8 @@ afterEach(() => {
   mocks.feedInitialSyncLoading = false;
   mocks.isOnline = true;
   mocks.reactions = [];
+  mocks.displayReactions = [];
+  mocks.legacy = false;
   mocks.reactionsLoading = false;
   mocks.reactionsError = false;
   mocks.insertReaction.mockReset();
@@ -194,6 +214,8 @@ it.each([
     label: "reactions loading",
     props: {},
     setup: () => {
+      mocks.legacy = true;
+      mocks.messages = [message("m1", "2026-01-01T10:00:00Z")];
       mocks.reactionsLoading = true;
     },
   },
@@ -201,6 +223,8 @@ it.each([
     label: "reactions error",
     props: {},
     setup: () => {
+      mocks.legacy = true;
+      mocks.messages = [message("m1", "2026-01-01T10:00:00Z")];
       mocks.reactionsError = true;
     },
   },
@@ -251,8 +275,8 @@ it("re-enables reacting once the message feed finishes loading", () => {
 
 it("adds and toggles reactions via ReactionPicker without moving the read boundary", async () => {
   mocks.messages = [message("m1", "2026-01-01T10:00:00Z")];
-  mocks.insertReaction.mockReturnValue({ when: () => Promise.resolve() });
-  mocks.deleteReaction.mockReturnValue({ when: () => Promise.resolve() });
+  mocks.insertReaction.mockResolvedValue(undefined);
+  mocks.deleteReaction.mockResolvedValue(undefined);
   const onBoundaryMessage = vi.fn();
 
   render(
@@ -278,10 +302,11 @@ it("adds and toggles reactions via ReactionPicker without moving the read bounda
   });
   expect(mocks.insertReaction).toHaveBeenCalledWith(
     expect.objectContaining({ message_id: "m1", user_id: "me", emoji: "🎉" }),
+    expect.anything(),
   );
   expect(onBoundaryMessage).toHaveBeenCalledTimes(1);
 
-  mocks.reactions = [
+  mocks.displayReactions = [
     {
       id: "r-own",
       message_id: "m1",
@@ -293,7 +318,10 @@ it("adds and toggles reactions via ReactionPicker without moving the read bounda
   await act(async () => {
     listProps.onReaction("m1", "👍");
   });
-  expect(mocks.deleteReaction).toHaveBeenCalledWith("r-own");
+  expect(mocks.deleteReaction).toHaveBeenCalledWith(
+    expect.objectContaining({ id: "r-own" }),
+    expect.anything(),
+  );
   expect(onBoundaryMessage).toHaveBeenCalledTimes(1);
 });
 

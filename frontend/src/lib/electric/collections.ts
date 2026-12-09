@@ -27,12 +27,16 @@ import type {
   UserPinnedChannelRow,
   UserRow,
 } from "./types";
+import { hasPendingWrites } from "../../hooks/useWriteRunner";
+import { createChannelRetention } from "./channelRetention";
+import { optimisticReactionsFor } from "./optimisticReactions";
 import {
   createChannelNotificationSettingsWrites,
   createChannelUserWrites,
   createChannelWrites,
   createMessageWrites,
-  createReactionWrites,
+  createReactionActions,
+  type ReactionActions,
   createNotificationWrites,
   type WriteDependencies,
 } from "./writes";
@@ -366,20 +370,15 @@ function attachmentsCollection(channelId: string, config: AppConfig) {
   return collection;
 }
 
-function reactionsCollection(
-  channelId: string,
-  config: AppConfig,
-  dependencies: WriteDependencies,
-) {
-  const writes = createReactionWrites(dependencies);
+// `display_data` を持たない旧キャッシュ行の表示にだけ使う読み取り専用のコレクション。
+// 追加・解除は `reactionActions` (REST + `messages` の同期待ち) で行う。
+function reactionsCollection(channelId: string, config: AppConfig) {
   const collection = createCollection(
     electricCollectionOptions<MessageReactionRow>({
       id: `message_reactions:${channelId}`,
       getKey: (row) => row.id,
       defaultIndexType: BasicIndex,
       shapeOptions: shapeOptions("messageReactions", config, { channelId }),
-      onInsert: writes.onInsert,
-      onDelete: writes.onDelete,
     }),
   );
   // メッセージ単位のチップ集計と、自分のリアクション判定で引く。
@@ -444,10 +443,22 @@ export interface CollectionsBundle {
   userPinnedChannels: (userId: string) => UserPinnedChannelsCollection;
   /** 自分が呼んだ・呼ばれた、呼び出し中の通話の招待。ユーザー単位で生成しキャッシュする。 */
   callInvites: (userId: string) => CallInvitesCollection;
+  /**
+   * チャンネル別コレクション (messages / reactions / attachments) を使っている間、解放されないように
+   * 保持する。戻り値で解放する。参照が 0 のチャンネルは、アイドルの上限を超えたとき最も古いものから
+   * `cleanup()` してキャッシュから外す (SSE 接続とメモリを積み上げない)。
+   */
+  retainChannel: (channelId: string) => () => void;
+  /** 参照が0のチャンネルのコレクションを、猶予を待たずに解放する (先読みの後始末)。 */
+  releaseChannel: (channelId: string, delayMs?: number) => void;
+  /** 同期に失敗した先読みのコレクションを、本表示が使っていなければすぐ捨てる。 */
+  discardChannel: (channelId: string, ownRefs?: number) => void;
   /** `channel_id` 単位で生成しキャッシュした messages コレクションを返す。 */
   messages: (channelId: string) => MessagesCollection;
   /** `channel_id` 単位で生成しキャッシュした message_reactions コレクションを返す。 */
   reactions: (channelId: string) => ReactionsCollection;
+  /** リアクションの追加・解除 (REST と `messages` の同期待ち)。 */
+  reactionActions: ReactionActions;
   attachments: (channelId: string) => AttachmentsCollection;
 }
 
@@ -513,6 +524,27 @@ export function getCollections(
   const messageCache = new Map<string, MessagesCollection>();
   const reactionCache = new Map<string, ReactionsCollection>();
   const attachmentCache = new Map<string, AttachmentsCollection>();
+  const channelRetention = createChannelRetention({
+    cleanup: (channelId) => {
+      const messages = messageCache.get(channelId);
+      // 確定待ちの書き込みは、手動の cleanup() で待機が壊れるため解放しない。
+      if (
+        hasPendingWrites(channelId) ||
+        (messages && optimisticReactionsFor(messages).hasPending())
+      ) {
+        return false;
+      }
+      for (const cache of [messageCache, reactionCache, attachmentCache] as const) {
+        const collection = cache.get(channelId);
+        if (!collection) continue;
+        cache.delete(channelId);
+        void collection.cleanup();
+      }
+      return true;
+    },
+    cached: () =>
+      new Set([...messageCache.keys(), ...reactionCache.keys(), ...attachmentCache.keys()]),
+  });
   // 現在ユーザーは `useCurrentUser` と同じストアから引く（OIDC では
   // `/api/users/me` の解決後に値が入る）。退出の本人確認は書き込み時に
   // getCurrentUserId() で最新値を読む。
@@ -542,6 +574,7 @@ export function getCollections(
     users,
     allUsers,
     channelUsers: channelUsersCollection(resolved, dependencies, persistence),
+    reactionActions: createReactionActions(dependencies),
     channelNotificationSettings: (userId) => {
       let collection = notificationSettingsCache.get(userId);
       if (!collection) {
@@ -579,15 +612,20 @@ export function getCollections(
       }
       return collection;
     },
+    retainChannel: channelRetention.retain,
+    releaseChannel: channelRetention.release,
+    discardChannel: channelRetention.discard,
     reactions: (channelId) => {
+      channelRetention.touch(channelId);
       let collection = reactionCache.get(channelId);
       if (!collection) {
-        collection = reactionsCollection(channelId, resolved, dependencies);
+        collection = reactionsCollection(channelId, resolved);
         reactionCache.set(channelId, collection);
       }
       return collection;
     },
     messages: (channelId) => {
+      channelRetention.touch(channelId);
       let collection = messageCache.get(channelId);
       if (!collection) {
         collection = messagesCollection(channelId, resolved, dependencies, persistence);
@@ -596,6 +634,7 @@ export function getCollections(
       return collection;
     },
     attachments: (channelId) => {
+      channelRetention.touch(channelId);
       let collection = attachmentCache.get(channelId);
       if (!collection) {
         collection = attachmentsCollection(channelId, resolved);

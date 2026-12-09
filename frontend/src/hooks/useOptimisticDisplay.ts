@@ -1,7 +1,9 @@
 import { useWorkspaceEmojis } from "../lib/emoji/workspace";
 import { useMemo, useSyncExternalStore } from "react";
+import { useRetainChannel } from "./useRetainChannel";
 import { useCollections } from "../lib/electric/collections-context";
 import { displayChanges, optimisticDisplay } from "../lib/electric/optimisticDisplay";
+import { optimisticReactionsFor } from "../lib/electric/optimisticReactions";
 import type { MessageDisplayData } from "../lib/electric/types";
 
 /**
@@ -42,30 +44,37 @@ function useCollectionVersion(collection: {
   return useSyncExternalStore(subscription.subscribe, subscription.getSnapshot, () => 0);
 }
 
-/** Share the same local overlay between the timeline, thread root and replies. */
+/**
+ * Share the same local overlay between the timeline, thread root and replies.
+ *
+ * Reactions are not read from the `message_reactions` Shape. Their display rows already come
+ * with `messages.display_data`, and pending adds/removes live in the local optimistic store.
+ */
 export function useOptimisticDisplay<T extends { id: string; display_data?: MessageDisplayData }>(
   channelId: string | null,
   data: T[] | undefined,
 ): T[] | undefined {
-  const { messages, reactions } = useCollections();
+  const { messages } = useCollections();
+  useRetainChannel(channelId);
   const messageTable = channelId ? messages(channelId) : null;
-  const reactionTable = channelId ? reactions(channelId) : null;
   const messageVersion = useCollectionVersion(
     messageTable ?? { subscribeChanges: () => ({ unsubscribe: () => {} }) },
   );
-  const reactionVersion = useCollectionVersion(
-    reactionTable ?? { subscribeChanges: () => ({ unsubscribe: () => {} }) },
+  const reactionStore = messageTable ? optimisticReactionsFor(messageTable) : null;
+  const reactionVersion = useSyncExternalStore(
+    (listener) => reactionStore?.subscribe(listener) ?? (() => {}),
+    () => reactionStore?.getVersion() ?? 0,
+    () => 0,
   );
   const changes = useMemo(() => {
-    if (!messageTable || !reactionTable) return undefined;
+    if (!messageTable || !reactionStore) return undefined;
     // `base` is TanStack DB's public authoritative state, before optimistic writes.
     // Read the virtual tables directly, so an unfinished initial live query never
     // looks like an optimistic deletion of all the base rows.
     const localMessages = new Map(messageTable.entries());
-    const localReactions = new Map(reactionTable.entries());
-    return displayChanges(messageTable.base, localMessages, reactionTable.base, localReactions);
+    return displayChanges(messageTable.base, localMessages, reactionStore.changes());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [messageTable, reactionTable, messageVersion, reactionVersion]);
+  }, [messageTable, reactionStore, messageVersion, reactionVersion]);
   const pendingCustom = [...(changes?.reactions.values() ?? [])].some((rows) =>
     [...rows.values()].some((row) => row?.emoji.startsWith(":")),
   );
