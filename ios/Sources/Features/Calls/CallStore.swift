@@ -379,6 +379,9 @@ final class CallStore {
     /// カメラのボタンを使えるか。mesh の部屋で、映像に対応した通話だけ。
     var videoAvailable: Bool { ready && roomMode != "sfu" && media?.videoAvailable == true }
 
+    /// 切り替えのボタンを出すか。カメラがオンで、2 台以上あるときだけ（Android と同じ）。
+    var cameraSwitchable: Bool { videoAvailable && cameraOn && media?.cameraSwitchable == true }
+
     var videoTiles: [CallVideoTile] {
         _ = videoRevision
         guard ready, roomMode != "sfu", let media else { return [] }

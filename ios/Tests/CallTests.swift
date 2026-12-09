@@ -162,6 +162,8 @@ final class FakeCallMedia: CallMedia {
     var cameraCalls: [(on: Bool, front: Bool)] = []
     var cameraFailure: Error?
     var videoAvailable: Bool { video }
+    var switchable = true
+    var cameraSwitchable: Bool { switchable }
     func setCamera(_ on: Bool, front: Bool) async throws {
         cameraCalls.append((on, front))
         if on, let cameraFailure { throw cameraFailure }
@@ -244,6 +246,8 @@ struct CallStoreTests {
         defer { store.shutdown() }
         await withCheckedContinuation { done in client.delivered = { done.resume() }; store.start(channel: channel) }
         #expect(store.videoAvailable)
+        // 切り替えはカメラがオンのときだけ出す。
+        #expect(!store.cameraSwitchable)
         func videoStates() -> [JSONValue] {
             client.commandBodies.filter { $0.0 == "state" }.compactMap { $0.1["is_video_on"] }
         }
@@ -253,6 +257,10 @@ struct CallStoreTests {
         #expect(store.cameraOn)
         #expect(media.cameraCalls.first.map { $0.on && $0.front } == true)
         #expect(videoStates() == [.bool(true)])
+        #expect(store.cameraSwitchable)
+        media.switchable = false
+        #expect(!store.cameraSwitchable)
+        media.switchable = true
         store.switchCamera()
         while store.changingCamera, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
         #expect(!store.cameraFront)

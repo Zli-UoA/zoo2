@@ -29,6 +29,8 @@ protocol CallMedia: AnyObject {
     var localCamera: RTCVideoTrack? { get }
     /// 自分のカメラのタイルに出す段階。
     var cameraTileQuality: CallTileQuality? { get }
+    /// 前面と背面を切り替えられるか（カメラが 2 台以上あるか）。
+    var cameraSwitchable: Bool { get }
 }
 
 extension CallMedia {
@@ -40,6 +42,7 @@ extension CallMedia {
     func remoteVideo(peerID: String) -> CallRemoteVideo? { nil }
     var localCamera: RTCVideoTrack? { nil }
     var cameraTileQuality: CallTileQuality? { nil }
+    var cameraSwitchable: Bool { false }
 }
 
 struct CallRemoteVideo {
@@ -717,6 +720,7 @@ final class NativeCallMedia: NSObject, CallMedia {
     }
 
     var localCamera: RTCVideoTrack? { cameraOn ? cameraTrack : nil }
+    var cameraSwitchable: Bool { RTCCameraVideoCapturer.captureDevices().count >= 2 }
 
     func remoteVideo(peerID: String) -> CallRemoteVideo? {
         guard let video = peers[peerID]?.video else { return nil }

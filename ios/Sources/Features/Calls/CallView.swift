@@ -176,17 +176,23 @@ struct CallView: View {
                         }
                     }
                     Section {
-                        Button(store.muted ? "ミュートを解除" : "ミュート", systemImage: store.muted ? "mic.slash" : "mic") { store.toggleMute() }
-                            .disabled(!store.ready || store.changingMute).accessibilityIdentifier("call-mute")
+                        // 並びは Android と同じく 切り替え・スピーカー・カメラ・ミュート（ミュートは最後）。
+                        let showsCamera = store.channel != nil && store.ready && (store.roomMode == "sfu" || store.videoAvailable)
+                        if showsCamera, store.cameraSwitchable {
+                            Button("前面と背面のカメラを切り替える", systemImage: "arrow.triangle.2.circlepath.camera") { store.switchCamera() }
+                                .disabled(store.changingCamera)
+                                .accessibilityIdentifier("call-camera-switch")
+                        }
                         Button(store.speakerEnabled ? "スピーカーをオフ" : "スピーカーをオン", systemImage: "speaker.wave.2") { store.toggleSpeaker() }
                             .disabled(!store.ready)
-                        if store.channel != nil, store.ready, store.roomMode == "sfu" || store.videoAvailable {
+                        if showsCamera {
                             Button(store.cameraOn || store.changingCamera ? "カメラをオフにする" : "カメラをオンにする",
                                    systemImage: store.cameraOn ? "video.slash" : "video") { store.toggleCamera() }
                                 .disabled(!store.videoAvailable).accessibilityIdentifier("call-camera")
-                            Button("前面と背面のカメラを切り替える", systemImage: "arrow.triangle.2.circlepath.camera") { store.switchCamera() }
-                                .disabled(!store.videoAvailable || !store.cameraOn || store.changingCamera)
-                                .accessibilityIdentifier("call-camera-switch")
+                        }
+                        Button(store.muted ? "ミュートを解除" : "ミュート", systemImage: store.muted ? "mic.slash" : "mic") { store.toggleMute() }
+                            .disabled(!store.ready || store.changingMute).accessibilityIdentifier("call-mute")
+                        if showsCamera {
                             if store.roomMode == "sfu" {
                                 Text("大人数の通話では映像を使えません").font(.caption).foregroundStyle(.secondary)
                             }
