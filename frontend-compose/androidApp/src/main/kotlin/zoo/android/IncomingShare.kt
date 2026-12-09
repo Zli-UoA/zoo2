@@ -124,7 +124,8 @@ internal fun channelSections(
         }
         return ChannelItem(id, title, hasUnread(id), userName != null, threads = threads(id),
             direct = direct, handle = peer?.text("user_name")?.takeIf { it.isNotBlank() }?.let { "@" + it.removePrefix("@") },
-            avatar = peer?.let { timelineAvatarUrl(apiBaseUrl, it) }, groupDm = groupDm)
+            avatar = peer?.let { timelineAvatarUrl(apiBaseUrl, it) }, groupDm = groupDm,
+            isPrivate = row.flag("is_private"), encrypted = row.flag("encrypted"))
     }
     val activeById = active.associateBy { it.text("id") }
     val unpinned = active.filterNot { it.text("id") in pins }

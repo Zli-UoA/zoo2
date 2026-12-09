@@ -116,7 +116,6 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
 import androidx.compose.ui.unit.sp
@@ -188,6 +187,8 @@ internal data class ChannelItem(
     val handle: String? = null,
     val avatar: String? = null,
     val groupDm: Boolean = false,
+    val isPrivate: Boolean = false,
+    val encrypted: Boolean = false,
 )
 internal data class ChannelThreadItem(val id: String, val title: String, val replies: Int)
 internal enum class ChannelSectionKind { Pinned, Joined, DirectMessages }
@@ -1099,18 +1100,19 @@ private fun ChannelSectionHeader(
                     true
                 }
                 if (expanded) collapse(close, toggleSection) else expand(open, toggleSection)
-            }.padding(horizontal = channelSectionInset),
+            }.then(
+                if (icon == null) Modifier.padding(horizontal = channelSectionInset)
+                else Modifier.padding(start = channelListStartPadding, end = channelListEndPadding)
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
-            UiGlyph(icon, colors.secondary, AndroidControlSize.inlineIcon)
-            Spacer(Modifier.width(AndroidControlSize.compactTextInset))
+            ChannelRowIconSlot { UiGlyph(icon, colors.secondary, AndroidControlSize.inlineIcon) }
+            Spacer(Modifier.width(channelListIconGap))
+            ChannelRowTitle(title, colors, unread, Modifier.weight(1f))
+        } else {
+            Text(title, Modifier.weight(1f), color = colors.secondary, fontSize = 13.sp, fontWeight = AndroidWeights.label)
         }
-        Text(title, Modifier.weight(1f),
-            color = if (unread) colors.unreadConversationName else colors.secondary,
-            fontSize = if (icon == null) 13.sp else TextUnit.Unspecified,
-            fontWeight = if (unread) AndroidWeights.unreadConversation else AndroidWeights.label,
-            maxLines = if (icon != null) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
         if (onCreateDm != null) {
             UiIconButton(UiIcon.Add, androidLabel("android.channels.createDm", "DMを作成"), colors.secondary,
                 onCreateDm, iconSize = AndroidControlSize.inlineIcon)
@@ -1130,7 +1132,7 @@ private enum class ChannelFolderConnector { Folder, Channel, LastChannel, Contin
 
 private fun Modifier.channelFolderConnector(colors: AndroidColors, connector: ChannelFolderConnector) = drawWithContent {
     drawContent()
-    val folderIconCenter = channelSectionInset + AndroidControlSize.inlineIcon / 2
+    val folderIconCenter = channelListStartPadding + AndroidControlSize.icon / 2
     val ltr = layoutDirection == LayoutDirection.Ltr
     val x = if (ltr) folderIconCenter.toPx() else size.width - folderIconCenter.toPx()
     val centerY = size.height / 2
@@ -1148,36 +1150,57 @@ private fun Modifier.channelFolderConnector(colors: AndroidColors, connector: Ch
 @Composable
 private fun ChannelListRow(channel: ChannelItem, colors: AndroidColors, selected: Boolean,
     modifier: Modifier = Modifier, onOpen: () -> Unit) {
-    val unreadLabel = androidLabel("notifications.unreadStatus", "未読")
+    val status = buildList {
+        if (channel.unread) add(androidLabel("notifications.unreadStatus", "未読"))
+        if (!channel.direct && channel.isPrivate) add(androidLabel("channelLink.privateChannel", "非公開チャンネル"))
+        if (!channel.direct && channel.encrypted) add(androidLabel("e2ee.badge", "暗号化"))
+    }.joinToString(", ")
     Row(
         modifier.fillMaxWidth().heightIn(min = AndroidControlSize.target)
             .then(if (selected) Modifier.background(colors.headerLight, RoundedCornerShape(10.dp)) else Modifier)
             .clickable(role = Role.Button, onClick = onOpen)
             .semantics {
-                if (channel.unread) stateDescription = unreadLabel
+                if (status.isNotEmpty()) stateDescription = status
                 this.selected = selected
             }.padding(start = channelListStartPadding, end = channelListEndPadding),
         horizontalArrangement = Arrangement.spacedBy(channelListIconGap),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(AndroidControlSize.icon), contentAlignment = Alignment.Center) {
+        ChannelRowIconSlot {
             when {
                 channel.groupDm -> UiGlyph(UiIcon.Groups, colors.secondary)
                 channel.isUserName || channel.avatar != null ->
                     TimelineAvatar(channel.title, channel.avatar, colors, size = AndroidControlSize.icon)
                 channel.direct -> UiGlyph(UiIcon.Person, colors.secondary)
-                else -> UiGlyph(UiIcon.Channels, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+                else -> {
+                    val icon = when {
+                        channel.encrypted -> UiIcon.ChannelLockKeyhole
+                        channel.isPrivate -> UiIcon.ChannelLock
+                        else -> UiIcon.ChannelHash
+                    }
+                    UiGlyph(icon, colors.secondary, iconSize = AndroidControlSize.inlineIcon)
+                }
             }
         }
-        Text(
-            channel.title,
-            Modifier.weight(1f),
-            color = if (channel.unread) colors.unreadConversationName else colors.readConversationName,
-            fontWeight = if (channel.unread) AndroidWeights.unreadConversation else AndroidWeights.body,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        ChannelRowTitle(channel.title, colors, channel.unread, Modifier.weight(1f))
     }
+}
+
+@Composable
+private fun ChannelRowIconSlot(content: @Composable BoxScope.() -> Unit) {
+    Box(Modifier.size(AndroidControlSize.icon), contentAlignment = Alignment.Center, content = content)
+}
+
+@Composable
+private fun ChannelRowTitle(title: String, colors: AndroidColors, unread: Boolean, modifier: Modifier) {
+    Text(
+        title,
+        modifier,
+        color = if (unread) colors.unreadConversationName else colors.readConversationName,
+        fontWeight = if (unread) AndroidWeights.unreadConversation else AndroidWeights.body,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+    )
 }
 
 /** チャンネルの下に字下げして並べる、参加中のスレッド（Web のサイドバーと iOS のチャンネル一覧と同じ）。 */
