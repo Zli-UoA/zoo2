@@ -202,7 +202,7 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 ### SFU との関係
 
 - 誰かが映像を送っている間は、SFU に切り替えない。6 人まで mesh のまま入れる。7 人目は満員になる。映像が止まったあとの入室で、条件を満たせば SFU に切り替わる。
-- 切り替えと同じトランザクションで、その部屋の `is_video_on`・`is_screen_sharing` を false にする。`update_state` は部屋の行を `FOR SHARE` で読み、SFU の部屋では false に丸める。
+- 切り替えと同じトランザクションで、その部屋の `is_video_on`・`is_screen_sharing` を false にする。`update_state` は部屋の行を `FOR SHARE` で読み、SFU の部屋では false に丸める。SFU が無効な設定では、入室と同じく、部屋の行に以前の `mode = 'sfu'` が残っていても mesh と見て丸めない。
 - クライアントは `mode_changed` で `sfu` を受けたら、自分の映像を止める。SFU の部屋では、ボタンを無効にして理由を出す。
 
 ### 転送量と TURN

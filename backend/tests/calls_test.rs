@@ -2207,3 +2207,67 @@ async fn test_heartbeat_waits_for_a_join_and_does_not_revive_an_expired_session(
         .await?;
     Ok(())
 }
+
+/// SFU が無効なら、部屋の行に以前の mode = 'sfu' が残っていても、状態の更新は入室と同じく mesh と見て、
+/// 映像の状態を false に丸めない。
+#[tokio::test]
+async fn test_update_state_keeps_video_when_sfu_is_disabled() -> anyhow::Result<()> {
+    let mut w = invite_world().await?;
+    let app = create_router(AppState::with_call_sfu_config(
+        w.db.clone(),
+        w.state.config.clone(),
+        None,
+    ));
+    let (channel, bob) = (w.public_ch.clone(), w.bob.clone());
+    let session = uuid::Uuid::new_v4();
+    toasty::sql::statement(
+        "INSERT INTO call_rooms (channel_id, mode) VALUES ($1, 'sfu')
+         ON CONFLICT (channel_id) DO UPDATE SET mode = 'sfu'",
+    )
+    .bind(channel.as_str())
+    .exec(&mut w.db)
+    .await?;
+    toasty::sql::statement(
+        "INSERT INTO call_presence (
+            channel_id, session_id, user_id, user_name, display_name, is_muted, joined_at, expires_at,
+            video_capable
+         ) VALUES ($1, $2::uuid, $3, $3, $3, false, '2026-01-01T00:00:00Z',
+                   statement_timestamp() + interval '10 minutes', true)",
+    )
+    .bind(channel.as_str())
+    .bind(session.to_string())
+    .bind(bob.as_str())
+    .exec(&mut w.db)
+    .await?;
+    let (status, _) = request(
+        &app,
+        &bob,
+        "POST",
+        &format!("/api/channels/{channel}/call/state"),
+        Some(serde_json::json!({
+            "session_id": session, "is_muted": false, "is_video_on": true, "is_screen_sharing": true
+        })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK);
+    let rows = toasty::sql::query(
+        "SELECT (is_video_on AND is_screen_sharing)::text FROM call_presence WHERE session_id = $1::uuid",
+    )
+    .bind(session.to_string())
+    .exec(&mut w.db)
+    .await?;
+    let on = rows.into_iter().next().is_some_and(|row| {
+        matches!(row, toasty::stmt::Value::Record(r)
+            if matches!(r.fields.first(), Some(toasty::stmt::Value::String(s)) if s == "true"))
+    });
+    assert!(on, "video was cleared by a leftover SFU room row");
+    toasty::sql::statement("DELETE FROM call_presence WHERE session_id = $1::uuid")
+        .bind(session.to_string())
+        .exec(&mut w.db)
+        .await?;
+    toasty::sql::statement("DELETE FROM call_rooms WHERE channel_id = $1")
+        .bind(channel.as_str())
+        .exec(&mut w.db)
+        .await?;
+    Ok(())
+}

@@ -2026,9 +2026,13 @@ async fn update_state(
          WHERE channel_id = $1 AND session_id = $2::uuid AND user_id = $3
            AND expires_at > statement_timestamp()
          FOR UPDATE";
+    // SFU が無効なら、入室（prepare_room_for_join）と同じく、部屋の行に以前の mode = 'sfu' が残っていても
+    // mesh と見る（映像の状態を false に丸めない）。
+    let sfu_enabled = state.call_sfu.is_some();
     let update_query = format!(
         "WITH room AS (
-             SELECT mode FROM call_rooms WHERE channel_id = $1 FOR SHARE
+             SELECT CASE WHEN {sfu_enabled} THEN mode ELSE 'mesh' END AS mode
+             FROM call_rooms WHERE channel_id = $1 FOR SHARE
          ),
          updated AS (
              UPDATE call_presence
