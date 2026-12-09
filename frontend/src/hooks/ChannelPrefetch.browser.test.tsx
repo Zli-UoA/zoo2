@@ -1,7 +1,12 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { ChannelPrefetcher, resetPrefetchRecords, UnreadChannelPrefetch } from "./ChannelPrefetch";
+import {
+  ChannelPrefetcher,
+  prefetchTiming,
+  resetPrefetchRecords,
+  UnreadChannelPrefetch,
+} from "./ChannelPrefetch";
 
 const mocks = vi.hoisted(() => ({
   feed: vi.fn(),
@@ -45,6 +50,9 @@ function setVisibility(state: "visible" | "hidden") {
 }
 
 describe("channel prefetch", () => {
+  // 遅い環境でも間隔の累積で時間切れにならないよう、待ちを縮める。
+  prefetchTiming.staggerMs = 20;
+  prefetchTiming.idleTimeoutMs = 20;
   afterEach(() => {
     cleanup();
     resetPrefetchRecords();

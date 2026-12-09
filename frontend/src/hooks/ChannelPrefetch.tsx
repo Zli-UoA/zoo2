@@ -125,6 +125,13 @@ export function resetPrefetchRecords(): void {
 
 /** 先読みを始める間隔。表示中の画面の取得と競合しないよう、1件ずつ空き時間に始める。 */
 export const PREFETCH_STAGGER_MS = 400;
+/** 空き時間待ちの期限。 */
+export const PREFETCH_IDLE_TIMEOUT_MS = 1_000;
+/** テストで間隔を縮めるための値 (通常は既定のまま)。 */
+export const prefetchTiming = {
+  staggerMs: PREFETCH_STAGGER_MS,
+  idleTimeoutMs: PREFETCH_IDLE_TIMEOUT_MS,
+};
 
 /**
  * ブラウザの空き時間に、まだ始めていないチャンネルを `PREFETCH_CONCURRENCY` 件までずつ始める。
@@ -205,18 +212,34 @@ function useStaggeredStart(channelIdList: readonly string[], enabled: boolean, p
     const next = channelIds.find((id) => !started.has(id));
     if (next === undefined || inFlight >= PREFETCH_CONCURRENCY) return;
     // 忙しい間も先読みが止まらないよう、空き時間待ちには期限を付ける。
-    const ric = (
-      window as {
-        requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
-      }
-    ).requestIdleCallback;
-    const idle = ric ? (cb: () => void) => ric.call(window, cb, { timeout: 1_000 }) : undefined;
-    const add = () => setStarted((current) => new Set(current).add(next));
+    // 候補が入れ替わったら、待機中のタイマーも空き時間の予約も取り消す (古い予約で上限を超えない)。
+    const win = window as {
+      requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+    let cancelled = false;
+    let idleHandle: number | undefined;
+    const add = () => {
+      if (!cancelled) setStarted((current) => new Set(current).add(next));
+    };
     const timer = window.setTimeout(
-      () => (idle ? idle(add) : add()),
-      started.size === 0 ? 0 : PREFETCH_STAGGER_MS,
+      () => {
+        if (cancelled) return;
+        if (win.requestIdleCallback) {
+          idleHandle = win.requestIdleCallback.call(window, add, {
+            timeout: prefetchTiming.idleTimeoutMs,
+          });
+        } else {
+          add();
+        }
+      },
+      started.size === 0 ? 0 : prefetchTiming.staggerMs,
     );
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      if (idleHandle !== undefined) win.cancelIdleCallback?.call(window, idleHandle);
+    };
   }, [channelIds, started, done, failed, enabled]);
   const active = channelIds.filter(
     (id, index) =>
