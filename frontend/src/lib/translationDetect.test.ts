@@ -98,6 +98,9 @@ describe("detectScript", () => {
     expect(detectScript("Zoomは10時、Teamsは11時")).toBe("ja");
     expect(detectScript("1つ、2つ、3つ")).toBe("ja");
     expect(detectScript("え? な?")).toBe("ja");
+    // 括弧で補足する本文のかなも数える。
+    expect(detectScript("Zoomは（月）、Teamsは（火）")).toBe("ja");
+    expect(detectScript("Zoomは(月)、Teamsは(火)")).toBe("ja");
   });
 
   it("does not let shared function words or a few kana decide the language", () => {

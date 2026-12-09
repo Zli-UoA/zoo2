@@ -200,24 +200,26 @@ const ZH_CUE_SCORE = 2;
 const ZH_PUNCTUATION = /[，；“”]/u;
 /** かなの前後にあれば、そのかなを本文の一部とみなす文字（かな・漢字・長音記号）。 */
 const JAPANESE_LETTER = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ーｰ]/u;
-/**
- * かなの前後にあっても、本文として扱う文字（空白・数字・句読点・かぎ括弧）。顔文字に多い括弧・中黒・記号
- * （`(`・`)`・`・`・`∀`・`◕`）は入れない。
- */
-const TEXT_BOUNDARY = /[\s\p{N}、。，．,.!?！？:;：；「」『』…〜~"'”’]/u;
+/** 顔文字の目印になる記号（`◕`・`∀`・`´`・`｀` など。Unicode の記号 `\p{S}`）。 */
+const KAOMOJI_SYMBOL = /\p{S}/u;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}\s]/u;
 
 /**
- * 前後にかな・漢字のないかなが、顔文字などの記号に接していれば数えない（`(ノ◕ヮ◕)ノ`）。
- * 空白・ラテン文字・数字・句読点に挟まれたかな（`Docker image を rebuild`、`Zoomは10時`、`1つ、2つ`、
- * `え? な?`）は数える。
+ * 顔文字の中のかな（`(ノ◕ヮ◕)ノ`・`ヽ(・∀・)ノ`）なら true。前後にかな・漢字がなく、前後のどちらかが文字・数字・
+ * 空白でなく、同じ語（空白で区切った範囲）に記号（`\p{S}`）があるかなを、顔文字の中のかなとみなす。
+ * 記号のない語のかなは数える（`Zoomは（月）`、`え? な?`、`Docker image を rebuild`、`Zoomは10時`）。
  */
 function isKaomojiKana(chars: string[], i: number): boolean {
   const prev = chars[i - 1];
   const next = chars[i + 1];
   if ((prev && JAPANESE_LETTER.test(prev)) || (next && JAPANESE_LETTER.test(next))) return false;
-  const textual = (ch: string | undefined) =>
-    ch === undefined || LETTER.test(ch) || TEXT_BOUNDARY.test(ch);
-  return !(textual(prev) && textual(next));
+  const textual = (ch: string | undefined) => ch === undefined || LETTER_OR_DIGIT.test(ch);
+  if (textual(prev) && textual(next)) return false;
+  for (let j = i - 1; j >= 0 && !/\s/u.test(chars[j]); j--)
+    if (KAOMOJI_SYMBOL.test(chars[j])) return true;
+  for (let j = i + 1; j < chars.length && !/\s/u.test(chars[j]); j++)
+    if (KAOMOJI_SYMBOL.test(chars[j])) return true;
+  return false;
 }
 // 長音記号「ー」「ｰ」は Script=Common だが文字（\p{L}）で、かなと一緒に使う。
 const KANA_COMMON = /[ーｰ]/u;

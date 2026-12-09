@@ -83,7 +83,7 @@ function measure(locale: Locale, family: DetectedScript): { counts: Counts; erro
 export function describeCorpus(environment: string): void {
   describe(`translation detection corpus (${environment})`, () => {
     it("has well-formed rows", () => {
-      expect(corpus.length).toBeGreaterThanOrEqual(216);
+      expect(corpus.length).toBeGreaterThanOrEqual(217);
       for (const row of corpus) {
         expect(typeof row.text).toBe("string");
         expect(["ja", "latin", "zh", "ko", "other", null]).toContain(row.expected);
@@ -111,8 +111,8 @@ export function describeCorpus(environment: string): void {
       "zh-Hans": { falseOffer: 0, missed: 40, falseOfferLong: 0, missedLong: 14 },
       "ko-KR": { falseOffer: 0, missed: 56, falseOfferLong: 0, missedLong: 18 },
     };
-    /** 系統の正解数の下限（203 件中）。 */
-    const MIN_CORRECT = 148;
+    /** 系統の正解数の下限（204 件中）。 */
+    const MIN_CORRECT = 149;
 
     it("keeps the family accuracy", () => {
       const correct = corpus.filter(
