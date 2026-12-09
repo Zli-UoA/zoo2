@@ -909,6 +909,43 @@ describe("通話の画面", () => {
     }
   });
 
+  it("別のウィンドウで画面の選択を取り消し、メインで共有を始めたら、閉じても止めない", async () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const win = frame.contentWindow as Window;
+    const open = vi.spyOn(window, "open").mockReturnValue(win);
+    const pip = Object.getOwnPropertyDescriptor(window, "documentPictureInPicture");
+    Object.defineProperty(window, "documentPictureInPicture", {
+      value: undefined,
+      configurable: true,
+    });
+    try {
+      const { show } = renderShell("ch-1");
+      const pane = await screen.findByRole("region", { name: "通話" });
+      await userEvent.click(within(pane).getAllByRole("button", { name: "別ウィンドウで開く" })[0]);
+      const windowPane = await within(win.document.body).findByRole("region", { name: "通話" });
+      // 別のウィンドウで押したが、画面の選択を取り消した（共有は始まらない）
+      const activation = vi.spyOn(navigator.userActivation, "isActive", "get");
+      activation.mockReturnValue(false);
+      await userEvent.click(within(windowPane).getByRole("button", { name: "画面を共有する" }));
+      // メインのウィンドウの通話バーから始めた（メインのウィンドウに操作の許可がある）
+      activation.mockReturnValue(true);
+      await userEvent.click(screen.getByRole("button", { name: "画面を共有する" }));
+      activation.mockRestore();
+      expect(mockCallState.toggleScreenShare).toHaveBeenLastCalledWith(undefined);
+      mockCallState = { ...mockCallState, localScreen: canvasTrack() };
+      show("ch-1");
+      await act(async () => win.dispatchEvent(new Event("pagehide")));
+      expect(await screen.findByRole("region", { name: "通話" })).toBeDefined();
+      expect(mockCallState.stopScreenShare).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+      if (pip) Object.defineProperty(window, "documentPictureInPicture", pip);
+      else delete (window as { documentPictureInPicture?: unknown }).documentPictureInPicture;
+      frame.remove();
+    }
+  });
+
   it("通話の画面の部品が外れたら、別のウィンドウを閉じる", async () => {
     const frame = document.createElement("iframe");
     document.body.append(frame);

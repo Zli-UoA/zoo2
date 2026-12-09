@@ -317,7 +317,9 @@ export function CallBar({ channels = [] }: CallBarProps) {
           const win = callScreen.popout;
           const mainActive = navigator.userActivation?.isActive ?? true;
           const fromPopout = !!win && !mainActive;
-          if (fromPopout) screenCaptureWindowRef.current = win;
+          // 押すたびに、どこで取ったかを記録し直す（メインのウィンドウで始めた共有を、前に
+          // 選択を取り消した別のウィンドウの記録で止めない）
+          screenCaptureWindowRef.current = fromPopout ? win : null;
           void toggleScreenShare(fromPopout ? win.navigator.mediaDevices : undefined);
         },
       }

@@ -1,6 +1,8 @@
 import { useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
 
+import { useCallScreen } from "../call/call-screen-context";
+
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { requestAcceptCallInvite } from "../../lib/call/call-invites";
 import {
@@ -32,6 +34,7 @@ export function DesktopBridge({ channelId }: { channelId: string | null }) {
 
 function DesktopBridgeInner({ channelId }: { channelId: string | null }) {
   const router = useRouter();
+  const { setChatOpen } = useCallScreen();
   const collections = useCollections();
   const { currentUserId } = useCurrentUser();
 
@@ -95,6 +98,9 @@ function DesktopBridgeInner({ channelId }: { channelId: string | null }) {
     let stop: (() => void) | null = null;
     let cancelled = false;
     void desktopListen<DesktopOpenTarget>("zoo://open", (target) => {
+      // 通話の画面がチャットを格納していても、通知を押したら本文を出す。同じ URL（表示中の
+      // メッセージ）への移動では、移動したことが画面に伝わらないので、ここで開く
+      setChatOpen(true);
       void router.navigate({
         to: "/channels/$channelId",
         params: { channelId: target.channel_id },
@@ -108,7 +114,7 @@ function DesktopBridgeInner({ channelId }: { channelId: string | null }) {
       cancelled = true;
       stop?.();
     };
-  }, [router]);
+  }, [router, setChatOpen]);
 
   // 着信のトーストの「応答」。イベントは「印を取りに来て」の合図にすぎず、応答するのは、Rust 側の
   // 印（`zoo_take_call_accept`）を一度だけ取れたときだけ。起動の直後にも、押されたまま残った印を取る。
