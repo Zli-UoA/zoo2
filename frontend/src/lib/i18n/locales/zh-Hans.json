@@ -867,7 +867,8 @@
     "qualityMedium": "正在以较低画质发送视频",
     "qualityLow": "正在以大幅降低的画质发送视频",
     "qualityPaused": "已暂停向网络不稳定的对方发送摄像头画面",
-    "qualityScreenPaused": "网络不稳定，屏幕共享正以极低帧率继续"
+    "qualityScreenPaused": "网络不稳定，屏幕共享正以极低帧率继续",
+    "receivePaused": "接收跟不上，已暂停此人的摄像头画面"
   },
   "bubbleChat": {
     "navTitle": "Bubble",

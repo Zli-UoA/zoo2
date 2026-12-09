@@ -867,7 +867,8 @@
     "qualityMedium": "而家用較低畫質傳送視像",
     "qualityLow": "而家用大幅降低咗嘅畫質傳送視像",
     "qualityPaused": "已經暫停向網絡唔穩定嘅對方傳送鏡頭畫面",
-    "qualityScreenPaused": "網絡唔穩定，分享畫面而家用好低嘅幀率繼續緊"
+    "qualityScreenPaused": "網絡唔穩定，分享畫面而家用好低嘅幀率繼續緊",
+    "receivePaused": "接收追唔上，已經暫停咗呢個人嘅鏡頭畫面"
   },
   "bubbleChat": {
     "navTitle": "Bubble",

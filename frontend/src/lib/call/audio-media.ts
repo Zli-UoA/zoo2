@@ -9,8 +9,20 @@ import {
   replaceSenderTrack,
 } from "./rtc-audio";
 import { adoptMicrophone } from "./denoise/pipeline";
+import {
+  candidateForOtherGeneration,
+  createIceRestartOffer,
+  ICE_MAX_RESTARTS,
+  ICE_RESTART_REQUEST,
+  IceRecovery,
+} from "./ice-recovery";
 const REDUCED_AUDIO_BITRATE = 2 ** 14;
 const QUALITY_SAMPLE_INTERVAL_MS = 3_000;
+/**
+ * つなぎ直しの試行の上限（ICE restart 2 回と作り直し 2 回）。超えたら、今までどおり `failed` を出す
+ * （Android は通話を終える）。ICE_RESTART_TIMEOUT_MS ごとに試すので、あきらめるまで 40 秒ほど。
+ */
+const RECOVERY_ATTEMPTS = ICE_MAX_RESTARTS + 2;
 
 /** Audio-only WebRTC mesh using zoo2's existing channel-call signaling protocol. */
 interface Peer {
@@ -19,6 +31,7 @@ interface Peer {
   candidates: RTCIceCandidateInit[];
   bitrateTimer?: number;
   answer?: { offer: string; sdp: string };
+  recovery?: IceRecovery;
 }
 export class AudioCallMedia {
   private stream: MediaStream | null = null;
@@ -35,6 +48,8 @@ export class AudioCallMedia {
   private hadRemote = false;
   private connected = false;
   private offerer: string | undefined;
+  // つなぎ直しのシグナルを送ってきた相手。作り直した接続のオファーに応答できる（iOS は作り直さない）
+  private recoveryPeers = new Set<string>();
   constructor(
     private session: string,
     private iceServers: RTCIceServer[],
@@ -45,6 +60,11 @@ export class AudioCallMedia {
     private options: {
       keepRoomOpen?: boolean;
       onPeerState?: (id: string, state: RTCPeerConnectionState) => void;
+      /**
+       * ICE が切れたら、同じ接続で ICE restart し、戻らなければ作り直す（docs/calls.md「接続が切れたときの
+       * つなぎ直し」）。相手が zoo2 の通話クライアントのときだけ（SIP の中継は再オファーを扱わない）。
+       */
+      iceRecovery?: boolean;
     } = {},
   ) {}
   async start() {
@@ -124,13 +144,62 @@ export class AudioCallMedia {
     peer.bitrateTimer = window.setTimeout(sample, 0);
   }
   private closePeer(peer: Peer) {
+    peer.recovery?.dispose();
     window.clearTimeout(peer.bitrateTimer);
     // 差し替え中の replaceTrack も解放する（閉じた接続の replaceTrack は解決しないことがある）
     closePeerConnection(peer.pc);
     peer.audio.pause();
     peer.audio.srcObject = null;
   }
-  private peer(id: string): Peer {
+  /** この相手とのオファー側か（room_state の offerer_session_id、なければ session_id の小さい方）。 */
+  private isOfferer(id: string) {
+    return this.offerer ? this.offerer === this.session : this.session < id;
+  }
+  /** つなぎ直しの処理も、シグナルと同じキューで 1 件ずつ行う（オファーが重ならないように）。 */
+  private run<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(task);
+    this.queue = next.then(
+      () => {},
+      () => {},
+    );
+    return next;
+  }
+  private watchIce(id: string, peer: Peer, attemptsSoFar: number) {
+    const current = () => !this.closed && this.peers.get(id) === peer;
+    const canRebuild = () => this.recoveryPeers.has(id);
+    const recovery = new IceRecovery({
+      pc: peer.pc,
+      offerer: this.isOfferer(id),
+      attemptsSoFar,
+      maxAttempts: RECOVERY_ATTEMPTS,
+      canRebuild,
+      restart: () =>
+        this.run(async () => {
+          if (!current()) return false;
+          const offer = await createIceRestartOffer(peer.pc, { rollback: !canRebuild() });
+          if (!offer?.sdp || !current()) return false;
+          this.signal(id, { type: "offer", sdp: offer.sdp, restart: true });
+          return true;
+        }),
+      rebuild: () =>
+        this.run(async () => {
+          if (!current()) return;
+          this.peers.delete(id);
+          this.closePeer(peer);
+          const next = this.peer(id, recovery.attemptCount);
+          const offer = await createAudioOffer(next.pc);
+          this.signal(id, { type: "offer", sdp: offer.sdp, rebuild: true });
+        }),
+      request: async () => {
+        if (current()) this.signal(id, { type: ICE_RESTART_REQUEST });
+      },
+      giveUp: () => {
+        if (current() && !this.options.keepRoomOpen) this.emit("failed");
+      },
+    });
+    peer.recovery = recovery;
+  }
+  private peer(id: string, recoveryAttempts = 0): Peer {
     const existing = this.peers.get(id);
     if (existing) return existing;
     if (!this.stream || this.closed || this.peers.size >= 5 || this.left.has(id))
@@ -169,8 +238,11 @@ export class AudioCallMedia {
           this.emit("connected");
         }
       }
-      if (pc.connectionState === "failed" && !this.options.keepRoomOpen) this.emit("failed");
+      // つなぎ直す間は失敗にしない（あきらめたときに giveUp が出す）
+      if (pc.connectionState === "failed" && !this.options.keepRoomOpen && !peer.recovery)
+        this.emit("failed");
     };
+    if (this.options.iceRecovery) this.watchIce(id, peer, recoveryAttempts);
     return peer;
   }
   private signal(id: string, signal: unknown) {
@@ -248,11 +320,33 @@ export class AudioCallMedia {
       if (!id || id === this.session || this.left.has(id)) return;
       if (!data.signal || typeof data.signal !== "object" || Array.isArray(data.signal)) return;
       const s = data.signal as { type?: unknown; sdp?: unknown; candidate?: RTCIceCandidateInit };
+      const flags = s as { restart?: unknown; rebuild?: unknown };
+      if (
+        s.type === ICE_RESTART_REQUEST ||
+        (s.type === "offer" && (flags.restart === true || flags.rebuild === true))
+      )
+        this.recoveryPeers.add(id);
+      if (s.type === ICE_RESTART_REQUEST) {
+        // 相手（アンサー側）から見て接続が切れている。オファー側として ICE restart する
+        if (this.isOfferer(id)) this.peers.get(id)?.recovery?.requested();
+        return;
+      }
       if (s.type === "offer" && typeof s.sdp === "string" && s.sdp) {
-        const p = this.peer(id);
+        let p = this.peer(id);
         if (p.answer?.offer === s.sdp) {
           this.signal(id, { type: "answer", sdp: p.answer.sdp });
           return;
+        }
+        // 自分のオファーが応答待ちなら、相手（iOS のつなぎ直し）のオファーは受けない。相手が取り下げる
+        if (this.isOfferer(id) && p.pc.signalingState === "have-local-offer") return;
+        // 相手が接続を作り直した（別の DTLS）。こちらも作り直して応答する
+        if (flags.rebuild === true && p.pc.remoteDescription) {
+          const attempts = p.recovery?.attemptCount ?? 0;
+          // 新しい接続の候補がオファーより先に届いて、古い接続に保留されていることがある
+          const held = p.candidates;
+          this.retirePeer(id);
+          p = this.peer(id, attempts);
+          p.candidates.push(...held);
         }
         const answer = await answerAudioOffer(p.pc, s.sdp, p.candidates);
         p.answer = { offer: s.sdp, sdp: answer.sdp! };
@@ -273,7 +367,9 @@ export class AudioCallMedia {
             s.candidate.sdpMLineIndex >= 0))
       ) {
         const p = this.peers.get(id);
-        if (p?.pc.remoteDescription) await addAudioCandidate(p.pc, s.candidate);
+        // ICE restart の新しい候補が、その ufrag を載せたオファー・アンサーより先に届いたら、適用まで待つ
+        if (p?.pc.remoteDescription && !candidateForOtherGeneration(p.pc, s.candidate))
+          await addAudioCandidate(p.pc, s.candidate);
         else {
           const pending = p?.candidates ?? this.early.get(id) ?? [];
           if (pending.length >= 128 || this.early.size >= 6) return;
@@ -395,5 +491,6 @@ export class AudioCallMedia {
     this.early.clear();
     this.members.clear();
     this.participantUsers.clear();
+    this.recoveryPeers.clear();
   }
 }

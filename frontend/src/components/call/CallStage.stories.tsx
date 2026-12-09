@@ -164,6 +164,21 @@ export const QualityReduced: Story = {
   }),
 };
 
+/** 受信が追いつかず、相手にカメラを止めてもらっているとき、相手のタイルに理由を出す。 */
+export const ReceivePaused: Story = {
+  args: {
+    tiles: [
+      { ...bob, key: "b", kind: "camera", receivePaused: true, track: null },
+      { ...carol, key: "c", kind: "camera", track: null, paint: ["Carol", 30] },
+    ],
+  },
+  play: playForImplementation(async () => {
+    await expect(
+      await screen.findByText(/受信が追いつかないため、この人のカメラ映像を止めています/),
+    ).toBeVisible();
+  }),
+};
+
 /** 名前が長くても、タイルの中で切り詰める。 */
 export const LongNames: Story = {
   args: {

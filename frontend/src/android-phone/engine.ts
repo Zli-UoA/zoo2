@@ -286,6 +286,7 @@ window.ZooPhone = {
           undefined,
           {
             keepRoomOpen,
+            iceRecovery: true,
             onPeerState: (id, state) => {
               if (media === next && !localSfuReady.has(id))
                 emit("peer_state", { session_id: id, state });

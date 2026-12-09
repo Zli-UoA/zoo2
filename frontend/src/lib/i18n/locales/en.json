@@ -867,7 +867,8 @@
     "qualityMedium": "Sending your video at reduced quality",
     "qualityLow": "Sending your video at much lower quality",
     "qualityPaused": "Your camera is paused for people whose connection is unstable",
-    "qualityScreenPaused": "Your screen is still shared, at a very low frame rate because the connection is unstable"
+    "qualityScreenPaused": "Your screen is still shared, at a very low frame rate because the connection is unstable",
+    "receivePaused": "This camera is paused because your connection or device can't keep up"
   },
   "bubbleChat": {
     "navTitle": "Bubble",

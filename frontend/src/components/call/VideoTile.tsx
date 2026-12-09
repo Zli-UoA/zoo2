@@ -1,5 +1,5 @@
 import { MicOffIcon, MonitorUpIcon, WifiLowIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { QualityLevel } from "../../lib/call/media-quality";
@@ -18,7 +18,42 @@ export interface VideoTileProps {
   isSelf?: boolean;
   /** 自分の送信の段階。下げているときに理由を出す（自分のタイルだけ）。 */
   quality?: QualityLevel | null;
+  /** 受信の回線やデコードが追いつかないため、相手にカメラを止めてもらっている（相手のタイルだけ）。 */
+  receivePaused?: boolean;
+  /**
+   * タイルが画面に出ているか（折りたたみ・スクロールで隠れたら false）。出ていない相手の映像は、
+   * 送信側に止めてもらう（docs/calls.md「受信側からの停止の依頼」）。
+   */
+  onVisibleChange?: (visible: boolean) => void;
   className?: string;
+}
+
+/** タイルが画面に出ているかを知らせる。外したときは出ていないと知らせる。 */
+function useVisibility(
+  ref: RefObject<HTMLElement | null>,
+  onVisibleChange: ((visible: boolean) => void) | undefined,
+) {
+  const callbackRef = useRef(onVisibleChange);
+  callbackRef.current = onVisibleChange;
+  const enabled = !!onVisibleChange;
+  useEffect(() => {
+    const el = ref.current;
+    if (!enabled || !el) return;
+    const report = (visible: boolean) => callbackRef.current?.(visible);
+    if (typeof IntersectionObserver === "undefined") {
+      report(true);
+      return () => report(false);
+    }
+    const observer = new IntersectionObserver((entries) => {
+      const last = entries[entries.length - 1];
+      if (last) report(last.isIntersecting);
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      report(false);
+    };
+  }, [enabled, ref]);
 }
 
 /** 届いているフレームがあるか。相手が止めた・回線で止めたときは `mute` になる。 */
@@ -53,11 +88,15 @@ export function VideoTile({
   isSpeaking,
   isSelf,
   quality,
+  receivePaused,
+  onVisibleChange,
   className,
 }: VideoTileProps) {
   const { t } = useTranslation();
   const videoRef = useRef<HTMLVideoElement>(null);
+  const figureRef = useRef<HTMLElement>(null);
   const live = useTrackLive(track);
+  useVisibility(figureRef, onVisibleChange);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -78,10 +117,13 @@ export function VideoTile({
         ? t("call.qualityLow")
         : quality === "medium"
           ? t("call.qualityMedium")
-          : null;
+          : receivePaused
+            ? t("call.receivePaused")
+            : null;
 
   return (
     <figure
+      ref={figureRef}
       aria-label={label}
       className={cn(
         "relative m-0 flex aspect-video min-w-0 items-center justify-center overflow-hidden rounded-xl bg-muted",
