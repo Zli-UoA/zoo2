@@ -2,6 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
+import { hashedDatabaseName } from "../lib/offline/identity";
 import { clearReadPositions, readPositionsNamespace } from "../lib/offline/readPositions";
 import { loadReadStates, resumeReadStates, saveReadStates } from "../lib/offline/readStatesCache";
 import { READ_STATE_CHANGED, UnreadProvider, useUnread } from "./useUnread";
@@ -183,4 +184,23 @@ it("keeps unread rows first when trimming the saved list", () => {
   }));
   saveReadStates(namespace, [...read, state("only-unread", "2026-01-01")]);
   expect(loadReadStates(namespace)?.some((s) => s.channel_id === "only-unread")).toBe(true);
+});
+
+it("refuses to save after another tab cleared the list, until this tab resumes", () => {
+  window.localStorage.clear();
+  const namespace = readPositionsNamespace({ apiBaseUrl: "", devUserId: null }, "erin");
+  resumeReadStates(namespace);
+  saveReadStates(namespace, [state("mine", "2026-01-01")]);
+  expect(loadReadStates(namespace)).not.toBeNull();
+  // Another tab logs out: it clears the shared storage and advances the shared generation.
+  window.localStorage.setItem(
+    `${hashedDatabaseName("zoo.read-states.v1.", namespace)}.generation`,
+    "7",
+  );
+  window.localStorage.removeItem(hashedDatabaseName("zoo.read-states.v1.", namespace));
+  saveReadStates(namespace, [state("stale", "2026-01-01")]);
+  expect(loadReadStates(namespace)).toBeNull();
+  resumeReadStates(namespace);
+  saveReadStates(namespace, [state("fresh", "2026-01-01")]);
+  expect(loadReadStates(namespace)?.map((s) => s.channel_id)).toEqual(["fresh"]);
 });

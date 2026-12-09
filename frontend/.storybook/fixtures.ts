@@ -154,6 +154,15 @@ export function createStoryCollections(input: StoryCollectionsInput = {}): Colle
     );
   }
 
+  const storyReactions = (channelId: string) => {
+    let collection = reactionCache.get(channelId);
+    if (!collection) {
+      collection = createStoryReactionCollection([]);
+      reactionCache.set(channelId, collection);
+    }
+    return collection;
+  };
+
   const bundle = {
     config,
     channels,
@@ -211,39 +220,42 @@ export function createStoryCollections(input: StoryCollectionsInput = {}): Colle
     },
     // Storybook には REST も Electric も無い。リアクションの追加・解除は、メッセージの
     // display_data に直接反映する (本番は REST の応答が messages の変更として届く)。
+    // display_data を持たない投稿は、表示元の reactions コレクションに反映する。
     reactionActions: {
       add: async (row: MessageReactionRow) => {
-        for (const collection of messageCache.values()) {
+        for (const [channelId, collection] of messageCache) {
           const message = collection.get(row.message_id);
-          if (!message?.display_data) continue;
+          if (!message) continue;
           const { display_data } = message;
-          collection.update(row.message_id, (draft) => {
-            draft.display_data = { ...display_data, reactions: [...display_data.reactions, row] };
-          });
+          if (display_data) {
+            collection.update(row.message_id, (draft) => {
+              draft.display_data = { ...display_data, reactions: [...display_data.reactions, row] };
+            });
+          } else {
+            storyReactions(channelId).insert(row);
+          }
         }
       },
       remove: async (row: MessageReactionRow) => {
-        for (const collection of messageCache.values()) {
+        for (const [channelId, collection] of messageCache) {
           const message = collection.get(row.message_id);
-          if (!message?.display_data) continue;
+          if (!message) continue;
           const { display_data } = message;
-          collection.update(row.message_id, (draft) => {
-            draft.display_data = {
-              ...display_data,
-              reactions: display_data.reactions.filter((reaction) => reaction.id !== row.id),
-            };
-          });
+          if (display_data) {
+            collection.update(row.message_id, (draft) => {
+              draft.display_data = {
+                ...display_data,
+                reactions: display_data.reactions.filter((reaction) => reaction.id !== row.id),
+              };
+            });
+          } else if (storyReactions(channelId).has(row.id)) {
+            storyReactions(channelId).delete(row.id);
+          }
         }
       },
     } as unknown as CollectionsBundle["reactionActions"],
-    reactions: (channelId: string) => {
-      let collection = reactionCache.get(channelId);
-      if (!collection) {
-        collection = createStoryReactionCollection([]);
-        reactionCache.set(channelId, collection);
-      }
-      return collection as unknown as ReturnType<CollectionsBundle["reactions"]>;
-    },
+    reactions: (channelId: string) =>
+      storyReactions(channelId) as unknown as ReturnType<CollectionsBundle["reactions"]>,
     attachments: (channelId: string) => {
       let collection = attachmentCache.get(channelId);
       if (!collection) {

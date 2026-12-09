@@ -23,10 +23,26 @@ export const READ_STATES_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 // ログアウト・アカウント切替で消した後、同じ画面に残ったポーリングや既読操作が前の利用者の
 // 一覧を保存し直さないよう、その名前空間への保存を止める。次の有効なセッション
 // (`UnreadProvider` の作り直し) で `resumeReadStates` により再開する。
+//
+// localStorage はタブ間で共有されるので、止める印は世代 (localStorage に置く) でも持つ。
+// 別のタブで消されると世代が進み、このタブの保存は、次に `resumeReadStates` するまで拒否される。
 const blocked = new Set<string>();
+const sessionGenerations = new Map<string, number>();
+
+const generationKey = (namespace: string) => `${storageKey(namespace)}.generation`;
+
+function storedGeneration(namespace: string): number {
+  try {
+    const value = Number(window.localStorage.getItem(generationKey(namespace)));
+    return Number.isFinite(value) ? value : 0;
+  } catch {
+    return 0;
+  }
+}
 
 export function resumeReadStates(namespace: string): void {
   blocked.delete(namespace);
+  sessionGenerations.set(namespace, storedGeneration(namespace));
 }
 
 function storageKey(namespace: string): string {
@@ -61,6 +77,11 @@ export function loadReadStates(namespace: string): CachedReadState[] | null {
 
 export function saveReadStates(namespace: string, states: readonly CachedReadState[]): void {
   if (blocked.has(namespace)) return;
+  const generation = storedGeneration(namespace);
+  const session = sessionGenerations.get(namespace);
+  // 別のタブのログアウト・アカウント切替で世代が進んでいたら、このセッションからは保存しない。
+  if (session !== undefined && session !== generation) return;
+  sessionGenerations.set(namespace, generation);
   try {
     window.localStorage.setItem(
       storageKey(namespace),
@@ -79,6 +100,11 @@ export function saveReadStates(namespace: string, states: readonly CachedReadSta
 
 export function clearReadStates(namespace: string): void {
   blocked.add(namespace);
+  try {
+    window.localStorage.setItem(generationKey(namespace), String(storedGeneration(namespace) + 1));
+  } catch {
+    // Blocked storage is inaccessible.
+  }
   try {
     window.localStorage.removeItem(storageKey(namespace));
   } catch {
