@@ -196,6 +196,41 @@ export interface AcquiredCamera {
 }
 
 /**
+ * Capture constraints for the camera, most specific first. WebKit (Safari and the macOS desktop app)
+ * rejects some of them on some cameras with OverconstrainedError ("Invalid constraint") before asking
+ * for permission, so each rejected set is retried with a looser one. The sender's encoding still caps
+ * the frame rate and bitrate (`applyVideoEncoding`).
+ */
+export const CAMERA_CONSTRAINTS: readonly MediaTrackConstraints[] = [
+  {
+    width: { ideal: CAMERA_CAPTURE.width },
+    height: { ideal: CAMERA_CAPTURE.height },
+    frameRate: { ideal: CAMERA_CAPTURE.frameRate, max: 30 },
+  },
+  { width: { ideal: CAMERA_CAPTURE.width }, height: { ideal: CAMERA_CAPTURE.height } },
+  {},
+];
+
+/** Opens the camera with the first constraint set it accepts. `device` selects the camera. */
+async function getCameraStream(device: MediaTrackConstraints): Promise<MediaStream> {
+  let lastError: unknown;
+  for (const constraints of CAMERA_CONSTRAINTS) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { ...constraints, ...device },
+      });
+    } catch (error) {
+      // Only a rejected constraint is worth a looser try. A missing chosen camera is also
+      // OverconstrainedError; the looser sets keep the deviceId, so it fails the same way at the end.
+      if ((error as Error).name !== "OverconstrainedError") throw error;
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
+/**
  * Opens a camera. A saved camera that is gone falls back to the default one (and says so) unless
  * `exact` is set, as when the user picks a camera during a call and expects that one or none.
  */
@@ -203,17 +238,10 @@ export async function acquireCamera(
   deviceId = "",
   { exact = false }: { exact?: boolean } = {},
 ): Promise<AcquiredCamera> {
-  const base: MediaTrackConstraints = {
-    width: { ideal: CAMERA_CAPTURE.width },
-    height: { ideal: CAMERA_CAPTURE.height },
-    frameRate: { ideal: CAMERA_CAPTURE.frameRate, max: 30 },
-  };
-  const get = (video: MediaTrackConstraints) =>
-    navigator.mediaDevices.getUserMedia({ audio: false, video });
   let stream: MediaStream;
   let fellBack = false;
   try {
-    stream = await get(deviceId ? { ...base, deviceId: { exact: deviceId } } : base);
+    stream = await getCameraStream(deviceId ? { deviceId: { exact: deviceId } } : {});
   } catch (error) {
     if (
       exact ||
@@ -221,7 +249,7 @@ export async function acquireCamera(
       !["OverconstrainedError", "NotFoundError"].includes((error as Error).name)
     )
       throw error;
-    stream = await get(base);
+    stream = await getCameraStream({});
     fellBack = true;
   }
   const track = stream.getVideoTracks()[0];
