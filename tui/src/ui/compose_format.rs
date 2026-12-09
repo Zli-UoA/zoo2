@@ -134,6 +134,17 @@ pub fn apply(
 /// インラインコードと閉じた `<plain>…</plain>` の中の記号は、書式の記号ではないので数えず、
 /// 解除する組の両端も、その外になければならない。
 fn unwrap(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Option<FormatResult> {
+    unwrap_with(value, start, end, pairs, false)
+}
+
+/// `outer_only` のときは、選択のすぐ外にある組だけを外す（選択に含まれる記号は本文として残す）。
+fn unwrap_with(
+    value: &[char],
+    start: usize,
+    end: usize,
+    pairs: &[Pair],
+    outer_only: bool,
+) -> Option<FormatResult> {
     let selected = &value[start..end];
     let selected_text = text(selected);
     // 解除する記号がバッククォート自身のときは、コードの区切りそのものなので保護しない。
@@ -157,7 +168,8 @@ fn unwrap(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Option<Fo
     };
     for (open, close) in pairs {
         let (open_chars, close_chars) = (chars(open), chars(close));
-        if selected.len() >= open_chars.len() + close_chars.len()
+        if !outer_only
+            && selected.len() >= open_chars.len() + close_chars.len()
             && selected.starts_with(&open_chars)
             && selected.ends_with(&close_chars)
             && !covers(&spans, 0)
@@ -279,13 +291,37 @@ fn wrap_lines(
         return result(text(value), start, end);
     }
     // 行を囲んでいる組。`**A** **B**` のように、中ですでに閉じている記号を含むものは、行全体を囲む
-    // 組とはみなさない。
+    // 組とはみなさない。インラインコードと閉じた `<plain>` の中の記号は、数えない。
     let enclosing = |line: &str| -> Option<Pair> {
         pairs.iter().copied().find(|(open, close)| {
-            len(line) >= len(open) + len(close)
-                && line.starts_with(open)
-                && line.ends_with(close)
-                && !line[open.len()..line.len() - close.len()].contains(open)
+            if len(line) < len(open) + len(close)
+                || !line.starts_with(open)
+                || !line.ends_with(close)
+            {
+                return false;
+            }
+            let inner = &line[open.len()..line.len() - close.len()];
+            if *open == "`" {
+                return !inner.contains(open);
+            }
+            let spans = protected_spans(line);
+            let close_at = line.len() - close.len();
+            !spans.iter().any(|&(s, e)| s <= close_at && close_at < e)
+                && outside_code(
+                    inner,
+                    open,
+                    &spans
+                        .iter()
+                        .filter(|&&(s, e)| s < line.len() - close.len() && e > open.len())
+                        .map(|&(s, e)| {
+                            (
+                                s.max(open.len()) - open.len(),
+                                e.min(line.len() - close.len()) - open.len(),
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                )
+                .is_empty()
         })
     };
     // 選択が記号の途中から始まる・記号の手前で終わるときは、広げた行が記号で完結する場合に限り、
@@ -631,13 +667,10 @@ fn in_code_block_at(value: &[char], pos: usize) -> bool {
 /// インラインコードは MFM で改行をまたげないので、空でない行ごとに囲む。
 /// `raw` は、コードブロックの中。原文なので、既存のバッククォートは外さず、選択をそのまま囲む。
 fn inline_code(value: &[char], start: usize, end: usize, raw: bool) -> FormatResult {
-    let unwrap = |value: &[char], start, end, pairs: &[Pair]| {
-        if raw {
-            None
-        } else {
-            unwrap(value, start, end, pairs)
-        }
-    };
+    // コードブロックの中は、選択に含まれるバッククォートを外さない。直前にこの操作で付けた、選択の
+    // すぐ外の 1 組だけを外す（繰り返しで増えない）。
+    let unwrap =
+        |value: &[char], start, end, pairs: &[Pair]| unwrap_with(value, start, end, pairs, raw);
     if start == end {
         // キャレットの両側に記号があれば外し、なければ 2 個入れて間にキャレットを置く。
         return unwrap(value, start, end, &[("`", "`")])
@@ -942,6 +975,25 @@ mod tests {
             value("```\n`abc`\n```", 4, 9, Format::InlineCode),
             "```\n``abc``\n```"
         );
+    }
+
+    #[test]
+    fn multi_line_toggle_ignores_marks_inside_plain_and_repeats_in_code_blocks() {
+        let text = "p <plain>**x**</plain>\nq";
+        let once = value(text, 0, 24, Format::Bold);
+        assert_eq!(once, "**p <plain>**x**</plain>**\n**q**");
+        assert_eq!(value(&once, 0, 32, Format::Bold), text);
+        // コードブロックの中で同じ選択に繰り返しても、バッククォートは増えず、戻る。
+        let fenced = "```\nabc\n```";
+        let first = apply(fenced, 4, 7, Format::InlineCode);
+        assert_eq!(first.value, "```\n`abc`\n```");
+        let second = apply(
+            &first.value,
+            first.selection_start,
+            first.selection_end,
+            Format::InlineCode,
+        );
+        assert_eq!(second.value, fenced);
     }
 
     #[test]
