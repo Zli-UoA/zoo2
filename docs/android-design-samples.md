@@ -32,6 +32,7 @@
 | --- | --- | --- |
 | チャンネルヘッダー | [名前と説明の比較の右側](images/android-design/reference/channel-header.png)。名前が主、説明は通常ウェイトで一行、長い場合は末尾を省略。名前から設定を開く。 | [会話ヘッダー](images/android-design/channel-editor-idle.png) |
 | 待機 → 入力中 | [入力の変化](images/android-design/reference/composer-focus.png)。タップで入力欄が広がり、上端のつまみはドラッグに追従する。 | [待機](images/android-design/channel-editor-idle.png)・[入力中](images/android-design/channel-editor-focused.png) |
+| 書式行 | 入力欄の下の操作行（添付・Aa・絵文字）を、その場で書式行に切り替える。左端に円形の閉じるボタン、続けて太字・斜体・取り消し線・リンク・引用・コード・コードブロック、右端に送信。 | 通常: [ライト](images/android-design/composer-actions-light.png)・[ダーク](images/android-design/composer-actions-dark.png) / 書式行: [ライト](images/android-design/composer-format-toolbar-light.png)・[ダーク](images/android-design/composer-format-toolbar-dark.png) |
 | 全画面入力 | [操作列と書式アイコン](images/android-design/reference/composer-fullscreen.png)。操作列は下端に置く。 | [全画面](images/android-design/channel-editor-expanded.png) |
 | アイコン操作 | [投稿、送信、装飾](images/android-design/reference/icon-actions.png)。識別できる操作はアイコンで表示し、読み上げ名を付ける。 | [320dp ライト](images/android-design/primitives-320-light.png)・[320dp ダーク・文字倍率180%](images/android-design/primitives-320-large-text-dark.png)・[600dp ダーク](images/android-design/primitives-600-dark.png) |
 

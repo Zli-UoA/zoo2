@@ -1407,11 +1407,6 @@ internal fun ConnectedScreens(
         }
         }
     }
-    if (state.inputMenu == InputTool.Format) {
-        FormattingDialog(onDismiss = { state.inputMenu = null }) { value ->
-            state.insertText(screen, channelId.orEmpty(), value)
-        }
-    }
     state.confirmingEntry?.takeIf { it.operation == EntryOperation.Delete }?.let { action ->
         val status = state.operationStatus(action)
         val sending = status == EntryOperationStatus.Sending
