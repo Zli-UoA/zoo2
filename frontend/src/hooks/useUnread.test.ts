@@ -210,15 +210,12 @@ it("removes what it wrote when another tab clears between the generation check a
   const namespace = readPositionsNamespace({ apiBaseUrl: "", devUserId: null }, "frank");
   const key = hashedDatabaseName("zoo.read-states.v1.", namespace);
   resumeReadStates(namespace);
-  const original = Storage.prototype.setItem;
-  const spy = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
-    this: Storage,
-    name: string,
-    value: string,
-  ) {
-    original.call(this, name, value);
+  const storage = window.localStorage;
+  const original = storage.setItem.bind(storage);
+  const spy = vi.spyOn(storage, "setItem").mockImplementation((name: string, value: string) => {
+    original(name, value);
     // 別のタブが、この書き込みの直後 (確認の後) にログアウトして世代を進める。
-    if (name === key) original.call(this, `${key}.generation`, "9");
+    if (name === key) original(`${key}.generation`, "9");
   });
   try {
     saveReadStates(namespace, [state("stale", "2026-01-01")]);
