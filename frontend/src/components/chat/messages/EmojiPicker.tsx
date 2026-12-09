@@ -10,12 +10,14 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
   type CSSProperties,
   type KeyboardEvent,
   type MutableRefObject,
+  type RefObject,
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
@@ -23,6 +25,7 @@ import { cn } from "cn";
 
 import { EMOJIBASE_DATA_URL, SUPPORTED_EMOJI_VERSION } from "../../../lib/emoji/data";
 import { resolveEmojiDataLocale } from "../../../lib/emoji/locale";
+import { MAX_TRACKED_EMOJIS, loadFrequentEmojis } from "../../../lib/emoji/recents";
 import { rankStandardEmojis } from "../../../lib/emoji/rank";
 import { resolveMultilingualEmojiData } from "../../../lib/emoji/resolver";
 import { useLocale } from "../../i18n/LocaleProvider";
@@ -54,7 +57,10 @@ const KeyboardNavigationContext = createContext<{ current: number }>({
 const RankedPickerContext = createContext<{
   onSelect: (emoji: string) => void;
   keys: MutableRefObject<((event: KeyboardEvent<HTMLDivElement>) => boolean) | null>;
-}>({ onSelect: () => {}, keys: { current: null } });
+  /** 検索欄の aria-activedescendant に出す、選択中の候補の ID。 */
+  activeId: string | undefined;
+  setActiveId: (id: string | undefined) => void;
+}>({ onSelect: () => {}, keys: { current: null }, activeId: undefined, setActiveId: () => {} });
 
 /** Owns the frimousse state (search, skin tone, keyboard navigation) for its children. */
 export function EmojiPickerRoot({
@@ -72,6 +78,7 @@ export function EmojiPickerRoot({
   const { locale } = useLocale();
   const keyboardNavigationAt = useRef(0);
   const rankedKeys = useRef<((event: KeyboardEvent<HTMLDivElement>) => boolean) | null>(null);
+  const [activeId, setActiveId] = useState<string | undefined>();
 
   // Base UI Dialog stops arrow-key propagation at the popup, but frimousse
   // listens on document for grid navigation. Re-dispatch the key on document
@@ -87,8 +94,15 @@ export function EmojiPickerRoot({
         !event.target.closest("[frimousse-search], [frimousse-viewport]")
       )
         return;
+      // IME の変換中は矢印・Enter を変換に任せ、一覧の選択へ回さない。
+      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+        event.stopPropagation();
+        return;
+      }
       // 検索中の自前の一覧が矢印・Enter を受ける（frimousse の一覧は表示していない）。
-      if (gridVisible && rankedKeys.current?.(event)) return;
+      // 検索欄からのキーだけを対象にし、一覧内のボタン（カスタム絵文字など）の Enter は奪わない。
+      if (gridVisible && event.target.closest("[frimousse-search]") && rankedKeys.current?.(event))
+        return;
       if (!gridVisible) {
         // frimousse listens on document; keep Enter/arrows from reaching it
         // so they cannot select an emoji that is not on screen.
@@ -117,7 +131,7 @@ export function EmojiPickerRoot({
     },
     [keyboardNavigationAt, gridVisible],
   );
-  const rankedContext = { onSelect, keys: rankedKeys };
+  const rankedContext = { onSelect, keys: rankedKeys, activeId, setActiveId };
 
   return (
     <KeyboardNavigationContext.Provider value={keyboardNavigationAt}>
@@ -148,6 +162,7 @@ export function EmojiSearchBar({
   onQueryChange: (query: string) => void;
 }) {
   const { t } = useTranslation();
+  const { activeId } = useContext(RankedPickerContext);
   return (
     <div className="flex shrink-0 items-center gap-2">
       <div className="relative min-w-0 flex-1">
@@ -162,6 +177,7 @@ export function EmojiSearchBar({
           className={cn(inputClassName(), "w-full pl-8")}
           placeholder={t("reactions.searchEmoji")}
           aria-label={t("reactions.searchEmoji")}
+          aria-activedescendant={activeId}
           autoFocus
         />
       </div>
@@ -217,7 +233,7 @@ export function EmojiGrid({
       className="min-h-0 flex-1 rounded-lg border border-border"
     >
       {query.trim() !== "" ? (
-        <RankedEmojiList query={query} hideEmpty={hideEmpty} />
+        <RankedEmojiList query={query} hideEmpty={hideEmpty} viewportRef={viewportRef} />
       ) : (
         <>
           <Frimousse.Loading className="block p-3 text-center text-xs text-muted-foreground">
@@ -266,13 +282,24 @@ export function EmojiGrid({
   );
 }
 
+/** 取得済みの標準絵文字データ。検索を始め直すたびに読み込み中へ戻らないよう言語ごとに共有する。 */
+const standardEmojiCache = new Map<string, EmojiData>();
+
 /** ピッカーと同じ言語・絵文字バージョンの標準絵文字データ（多言語の検索語つき）。 */
-function useStandardEmojiData(): EmojiData | null {
+function useStandardEmojiData() {
   const { locale } = useLocale();
-  const [data, setData] = useState<EmojiData | null>(null);
   const emojiLocale = resolveEmojiDataLocale(locale);
+  const [data, setData] = useState<EmojiData | null>(standardEmojiCache.get(emojiLocale) ?? null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    const cached = standardEmojiCache.get(emojiLocale);
+    if (cached) {
+      setData(cached);
+      return;
+    }
     const controller = new AbortController();
+    setFailed(false);
     void Promise.resolve(
       resolveMultilingualEmojiData(emojiLocale, {
         emojibaseUrl: EMOJIBASE_DATA_URL,
@@ -281,30 +308,71 @@ function useStandardEmojiData(): EmojiData | null {
       }),
     ).then(
       (value) => {
-        if (!controller.signal.aborted) setData(value);
+        if (controller.signal.aborted) return;
+        standardEmojiCache.set(emojiLocale, value);
+        setData(value);
       },
-      () => {},
+      () => {
+        if (!controller.signal.aborted) setFailed(true);
+      },
     );
     return () => controller.abort();
-  }, [emojiLocale]);
-  return data;
+  }, [emojiLocale, attempt]);
+  return { data, failed, retry: () => setAttempt((value) => value + 1) };
 }
 
-/** 検索中の標準絵文字。完全一致 → 前方一致 → 部分一致の順で、矢印キーと Enter で選べる。 */
-function RankedEmojiList({ query, hideEmpty }: { query: string; hideEmpty: boolean }) {
+const RANKED_ROW_HEIGHT_FALLBACK = 40;
+const RANKED_OVERSCAN_ROWS = 4;
+const RANKED_FALLBACK_VIEWPORT = 400;
+
+/**
+ * 検索中の標準絵文字。完全一致 → 前方一致 → 部分一致の順で、矢印キーと Enter で選べる。
+ * 短い検索語では候補が千件を超えるため、表示範囲付近の行だけを描画する。
+ */
+function RankedEmojiList({
+  query,
+  hideEmpty,
+  viewportRef,
+}: {
+  query: string;
+  hideEmpty: boolean;
+  viewportRef: RefObject<HTMLDivElement | null>;
+}) {
   const { t } = useTranslation();
-  const data = useStandardEmojiData();
+  const { data, failed, retry } = useStandardEmojiData();
   const [skinTone] = useSkinTone();
-  const { onSelect, keys } = useContext(RankedPickerContext);
+  const { onSelect, keys, setActiveId } = useContext(RankedPickerContext);
+  const idPrefix = useId();
   const [active, setActive] = useState(0);
+  const [scroll, setScroll] = useState({ top: 0, height: 0 });
+  const [rowHeight, setRowHeight] = useState(RANKED_ROW_HEIGHT_FALLBACK);
+  const firstRow = useRef<HTMLDivElement>(null);
   const results = useMemo(
     () => (data ? rankStandardEmojis(data.emojis, query) : []),
     [data, query],
   );
   const glyph = (entry: (typeof results)[number]) =>
     (skinTone !== "none" ? entry.skins?.[skinTone] : undefined) ?? entry.emoji;
+  const rowCount = Math.ceil(results.length / COLUMNS);
 
   useEffect(() => setActive(0), [query]);
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const update = () => setScroll({ top: viewport.scrollTop, height: viewport.clientHeight });
+    update();
+    viewport.addEventListener("scroll", update, { passive: true });
+    const observer = new ResizeObserver(update);
+    observer.observe(viewport);
+    return () => {
+      viewport.removeEventListener("scroll", update);
+      observer.disconnect();
+    };
+  }, [viewportRef]);
+  useEffect(() => {
+    const height = firstRow.current?.offsetHeight;
+    if (height && height !== rowHeight) setRowHeight(height);
+  });
   useEffect(() => {
     keys.current = (event) => {
       if (results.length === 0) return false;
@@ -328,12 +396,28 @@ function RankedEmojiList({ query, hideEmpty }: { query: string; hideEmpty: boole
       keys.current = null;
     };
   });
+  // 選択中の行が表示範囲から出たら、その行が見える位置までスクロールする。
   useEffect(() => {
-    document
-      .querySelector<HTMLElement>("[data-ranked-emoji][data-active]")
-      ?.scrollIntoView({ block: "nearest" });
-  }, [active]);
+    const viewport = viewportRef.current;
+    if (!viewport || results.length === 0) return;
+    const rowTop = Math.floor(active / COLUMNS) * rowHeight;
+    if (rowTop < viewport.scrollTop) viewport.scrollTop = rowTop;
+    else if (rowTop + rowHeight > viewport.scrollTop + viewport.clientHeight)
+      viewport.scrollTop = rowTop + rowHeight - viewport.clientHeight;
+  }, [active, rowHeight, results.length, viewportRef]);
+  const activeId = results.length > 0 ? `${idPrefix}-${active}` : undefined;
+  useEffect(() => {
+    setActiveId(activeId);
+    return () => setActiveId(undefined);
+  }, [activeId, setActiveId]);
 
+  if (failed && !data) {
+    return (
+      <p role="alert" className="p-3 text-center text-xs text-destructive">
+        {t("home.controlsError")} <Button onClick={retry}>{t("home.refresh")}</Button>
+      </p>
+    );
+  }
   if (!data) {
     return (
       <span className="block p-3 text-center text-xs text-muted-foreground">
@@ -348,30 +432,93 @@ function RankedEmojiList({ query, hideEmpty }: { query: string; hideEmpty: boole
       </span>
     );
   }
+  const viewportHeight = scroll.height || RANKED_FALLBACK_VIEWPORT;
+  const firstVisible = Math.max(0, Math.floor(scroll.top / rowHeight) - RANKED_OVERSCAN_ROWS);
+  const lastVisible = Math.min(
+    rowCount - 1,
+    Math.ceil((scroll.top + viewportHeight) / rowHeight) + RANKED_OVERSCAN_ROWS,
+  );
+  const rows: number[] = [];
+  for (let row = firstVisible; row <= lastVisible; row++) rows.push(row);
   return (
     <div
       role="grid"
       aria-label={t("reactions.searchEmoji")}
-      className="grid grid-cols-8 gap-1 px-1 py-1"
+      aria-rowcount={rowCount}
+      aria-colcount={COLUMNS}
+      className="pt-(--ranked-top) pb-(--ranked-bottom)"
+      style={
+        {
+          "--ranked-top": `${firstVisible * rowHeight}px`,
+          "--ranked-bottom": `${Math.max(0, rowCount - 1 - lastVisible) * rowHeight}px`,
+        } as CSSProperties
+      }
     >
-      {results.map((entry, index) => (
-        <button
-          key={entry.emoji}
-          type="button"
-          role="gridcell"
-          tabIndex={-1}
-          aria-label={entry.label}
-          aria-selected={index === active || undefined}
-          data-ranked-emoji=""
-          data-active={index === active ? "" : undefined}
-          className={cn(emojiButtonClassName, "flex-none", index === active && "bg-accent")}
-          onPointerDown={(event) => event.preventDefault()}
-          onPointerEnter={() => setActive(index)}
-          onClick={() => onSelect(glyph(entry))}
+      {rows.map((row, position) => (
+        <div
+          key={row}
+          ref={position === 0 ? firstRow : undefined}
+          role="row"
+          aria-rowindex={row + 1}
+          className="grid grid-cols-8 gap-1 px-1"
         >
-          {glyph(entry)}
-        </button>
+          {results.slice(row * COLUMNS, row * COLUMNS + COLUMNS).map((entry, column) => {
+            const index = row * COLUMNS + column;
+            return (
+              <button
+                key={entry.emoji}
+                id={`${idPrefix}-${index}`}
+                type="button"
+                role="gridcell"
+                tabIndex={-1}
+                aria-label={entry.label}
+                aria-colindex={column + 1}
+                aria-selected={index === active || undefined}
+                data-active={index === active ? "" : undefined}
+                data-ranked-emoji=""
+                className={cn(emojiButtonClassName, "flex-none", index === active && "bg-accent")}
+                onPointerDown={(event) => event.preventDefault()}
+                onPointerEnter={() => setActive(index)}
+                onClick={() => onSelect(glyph(entry))}
+              >
+                {glyph(entry)}
+              </button>
+            );
+          })}
+        </div>
       ))}
+    </div>
+  );
+}
+
+/** 標準絵文字だけで構成した「よく使う」欄。画像やカスタム絵文字の値は含めない。 */
+function FrequentStandardEmojis({ onSelect }: { onSelect: (emoji: string) => void }) {
+  const { t } = useTranslation();
+  const [values, setValues] = useState<string[]>([]);
+  useEffect(() => {
+    setValues(
+      loadFrequentEmojis(MAX_TRACKED_EMOJIS)
+        .filter((value) => !value.startsWith(":") && !value.includes(":"))
+        .slice(0, 8),
+    );
+  }, []);
+  if (values.length === 0) return null;
+  return (
+    <div role="group" aria-label={t("reactions.frequent")} className="shrink-0">
+      <p className="mb-2 text-xs text-muted-foreground">{t("reactions.frequent")}</p>
+      <div className="flex flex-wrap gap-1">
+        {values.map((emoji) => (
+          <button
+            key={emoji}
+            type="button"
+            aria-label={emoji}
+            className="flex size-11 items-center justify-center rounded-lg text-2xl leading-none outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50"
+            onClick={() => onSelect(emoji)}
+          >
+            {emoji}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -382,6 +529,7 @@ export function EmojiPicker({ onSelect }: { onSelect: (emoji: string) => void })
   return (
     <EmojiPickerRoot onSelect={onSelect}>
       <EmojiSearchBar query={query} onQueryChange={setQuery} />
+      {query.trim() === "" ? <FrequentStandardEmojis onSelect={onSelect} /> : null}
       <EmojiGrid query={query} />
     </EmojiPickerRoot>
   );

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  EMOJI_USAGE_STORAGE_KEY,
   MAX_RECENT_EMOJIS,
+  MAX_TRACKED_EMOJIS,
   RECENT_EMOJIS_STORAGE_KEY,
   addRecentEmoji,
   loadFrequentEmojis,
@@ -96,5 +98,20 @@ describe("recent emojis", () => {
     const storage = { getItem: () => '{"a":"x","b":-1,"c":3}' };
     expect(loadFrequentEmojis(8, storage)).toEqual(["c"]);
     expect(loadFrequentEmojis(8, { getItem: () => "[1]" })).toEqual([]);
+  });
+
+  it("keeps the emoji just used when more than 200 are tracked", () => {
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => void map.set(key, value),
+    };
+    const usage = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [`e${i}`, 5]));
+    map.set(EMOJI_USAGE_STORAGE_KEY, JSON.stringify(usage));
+    addRecentEmoji("new", storage);
+    addRecentEmoji("new", storage);
+    const saved = JSON.parse(map.get(EMOJI_USAGE_STORAGE_KEY)!) as Record<string, number>;
+    expect(Object.keys(saved)).toHaveLength(MAX_TRACKED_EMOJIS);
+    expect(saved.new).toBe(2);
   });
 });

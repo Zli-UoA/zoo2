@@ -19,7 +19,7 @@ import {
   EmojiSearchBar,
   useCustomEmojiSearch,
 } from "./EmojiPicker";
-import { addRecentEmoji, loadFrequentEmojis } from "../../../lib/emoji/recents";
+import { MAX_TRACKED_EMOJIS, addRecentEmoji, loadFrequentEmojis } from "../../../lib/emoji/recents";
 import { useKitchenCatalog } from "../../../hooks/useKitchenCatalog";
 import { RecentReactions } from "./RecentReactions";
 
@@ -48,12 +48,18 @@ export function ReactionPicker({
   };
 
   const [query, setQuery] = useState("");
-  const { catalog: kitchenCatalog } = useKitchenCatalog(open);
   const [frequent, setFrequent] = useState<string[]>([]);
+  // Emoji Kitchen の組み合わせが頻出欄に入るときだけカタログを取得する（タブ側は開いたときに取得する）。
+  const { catalog: kitchenCatalog } = useKitchenCatalog(
+    open && frequent.some((emoji) => emoji.startsWith("kitchen:")),
+  );
   useEffect(() => {
     if (!open) return;
     // チャットのリアクション API は画像付き（apub:）の値を受け付けないので除外する。
-    setFrequent(loadFrequentEmojis().filter((emoji) => !emoji.startsWith("apub:")));
+    // 表示できない値で上位が埋まらないよう、全件から選べるものを残し、件数制限は RecentReactions で行う。
+    setFrequent(
+      loadFrequentEmojis(MAX_TRACKED_EMOJIS).filter((emoji) => !emoji.startsWith("apub:")),
+    );
   }, [open]);
   const [dialogElement, setDialogElement] = useState<HTMLDivElement | null>(null);
   const customEmojis = useCustomEmojiSearch(query);

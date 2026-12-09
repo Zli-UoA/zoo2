@@ -35,14 +35,16 @@ vi.mock("frimousse", async () => {
   function Root({
     children,
     onEmojiSelect,
+    onKeyDown,
   }: {
     children?: ReactNode;
     onEmojiSelect?: (emoji: { emoji: string; label: string }) => void;
+    onKeyDown?: ComponentProps<"div">["onKeyDown"];
   }) {
     return element(
       SelectContext.Provider,
       { value: onEmojiSelect },
-      element("div", null, children),
+      element("div", { onKeyDown }, children),
     );
   }
   // The grid only exists on the emoji panels, like the real frimousse viewport.
@@ -78,8 +80,10 @@ vi.mock("frimousse", async () => {
     useSkinTone: () => ["none", () => {}, []],
     EmojiPicker: {
       Root,
-      Search: ({ value, onChange, placeholder }: ComponentProps<"input">) =>
+      Search: ({ value, onChange, placeholder, ...rest }: ComponentProps<"input">) =>
         element("input", {
+          ...rest,
+          "frimousse-search": "",
           type: "search",
           value,
           onChange,
@@ -222,6 +226,31 @@ describe("ReactionPicker", () => {
     );
     expect(shown).toEqual(["smile", "smile face", "big smile"]);
     await click(document.querySelector("[data-ranked-emoji]")!);
+    expect(selected).toEqual(["😀"]);
+  });
+
+  it("keeps Enter for the IME and points the search box at the active result", async () => {
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="絵文字を検索"]')!;
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "smile",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    for (let i = 0; i < 5; i++) await flush(() => Promise.resolve());
+    const first = document.querySelector("[data-ranked-emoji]")!;
+    expect(input.getAttribute("aria-activedescendant")).toBe(first.id);
+    // 変換を確定する Enter では選択しない。
+    await flush(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+      ),
+    );
+    expect(selected).toEqual([]);
+    await flush(() =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+    );
     expect(selected).toEqual(["😀"]);
   });
 

@@ -81,11 +81,12 @@ export function loadFrequentEmojis(
     .map((entry) => entry.emoji);
 }
 
-function trimUsage(usage: Record<string, number>): Record<string, number> {
+/** 上限を超えたら回数の少ないものから捨てる。今回使った絵文字は必ず残す（新しいものが育たなくなるため）。 */
+function trimUsage(usage: Record<string, number>, keep: string): Record<string, number> {
   const entries = Object.entries(usage);
   if (entries.length <= MAX_TRACKED_EMOJIS) return usage;
-  entries.sort((a, b) => b[1] - a[1]);
-  return Object.fromEntries(entries.slice(0, MAX_TRACKED_EMOJIS));
+  const others = entries.filter(([emoji]) => emoji !== keep).sort((a, b) => b[1] - a[1]);
+  return Object.fromEntries([[keep, usage[keep]!], ...others.slice(0, MAX_TRACKED_EMOJIS - 1)]);
 }
 
 /** Moves `emoji` to the front, counts the use, deduplicates and caps the list, then persists it. */
@@ -99,7 +100,7 @@ export function addRecentEmoji(emoji: string, storage?: RecentsStorage | null): 
   try {
     const target = storage === undefined ? window.localStorage : storage;
     target?.setItem(RECENT_EMOJIS_STORAGE_KEY, JSON.stringify(recents));
-    target?.setItem(EMOJI_USAGE_STORAGE_KEY, JSON.stringify(trimUsage(usage)));
+    target?.setItem(EMOJI_USAGE_STORAGE_KEY, JSON.stringify(trimUsage(usage, emoji)));
   } catch {
     // Recents are best-effort when storage is unavailable.
   }
