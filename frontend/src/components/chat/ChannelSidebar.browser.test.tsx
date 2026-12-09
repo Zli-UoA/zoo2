@@ -675,7 +675,7 @@ it("copies the row's link without navigating and reports a denied clipboard writ
   }
 });
 
-it("updates an unread folder while closed and preserves the unread labels on channel and DM links", async () => {
+it.each([true, false])("keeps focus when the last unread row disappears (%s)", async (inside) => {
   fixture.memberships = [
     { user_id: "me", channel_id: "general" },
     { user_id: "me", channel_id: "design" },
@@ -723,6 +723,9 @@ it("updates an unread folder while closed and preserves the unread labels on cha
   fixture.activeChannelId = "design";
   rerender(view());
   expect(child).toHaveAttribute("aria-current", "page");
+  const outsideButton = screen.getByRole("button", { name: "チャンネルを探す" });
+  if (!inside) outsideButton.focus();
+  expect(inside ? child : outsideButton).toHaveFocus();
   fixture.unreadChannelIds = new Set();
   rerender(view());
   expect(screen.getByRole("button", { name: "開発" })).toBe(folder);
@@ -730,6 +733,7 @@ it("updates an unread folder while closed and preserves the unread labels on cha
   expect(child).not.toBeInTheDocument();
   expect(region.querySelector('[data-slot="theme-topic-connector"]')).toBeNull();
   expect(fixture.navigate).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(inside ? folder : outsideButton).toHaveFocus());
   expect(screen.queryByRole("img", { name: "未読メッセージあり" })).toBeNull();
   await userEvent.click(folder);
   expect(within(region).getByRole("link", { name: "dev-api" })).toHaveAttribute(

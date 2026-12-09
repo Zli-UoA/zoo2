@@ -130,11 +130,28 @@ export function ChannelSidebar({
       ),
     [channels, joinedChannelIds],
   );
+  const restoreFolderFocus = useCallback((row: HTMLDivElement | null) => {
+    if (!row) return;
+    return () => {
+      if (!row.contains(document.activeElement)) return;
+      const heading = row.closest("section")?.querySelector<HTMLButtonElement>("h2 button");
+      // 行を削除する処理が終わるまで待ち、フォーカスが別の操作に移っていたらそのままにする。
+      queueMicrotask(() => {
+        if (!row.isConnected && heading?.isConnected && document.activeElement === document.body) {
+          heading.focus();
+        }
+      });
+    };
+  }, []);
   const renderChannel = (
     channel: ChannelRow,
     folderPosition?: { first: boolean; last: boolean },
   ) => (
-    <div key={channel.id} className={folderPosition ? "relative pl-6" : undefined}>
+    <div
+      key={channel.id}
+      ref={folderPosition ? restoreFolderFocus : undefined}
+      className={folderPosition ? "relative pl-6" : undefined}
+    >
       <ChannelListItem
         channel={channel}
         active={shell.selectedChannelId === channel.id}
