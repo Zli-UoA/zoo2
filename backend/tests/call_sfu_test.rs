@@ -2753,7 +2753,7 @@ async fn sfu_switch_waits_while_video_is_on() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `holder` の接続（省略時は誰か）に止められている、`pattern` に合う問い合わせの数。
+/// `holders`（カンマ区切りの PID。省略時は誰か）のどれかに止められている、`pattern` に合う問い合わせの数。
 async fn blocked_queries(
     db: &mut toasty::Db,
     pattern: &str,
@@ -2763,7 +2763,7 @@ async fn blocked_queries(
         "SELECT count(*)::text FROM pg_stat_activity
          WHERE datname = current_database() AND pid <> pg_backend_pid()
            AND cardinality(pg_blocking_pids(pid)) > 0
-           AND (NULLIF($2, '') IS NULL OR $2::int = ANY(pg_blocking_pids(pid)))
+           AND (NULLIF($2, '') IS NULL OR string_to_array($2, ',')::int[] && pg_blocking_pids(pid))
            AND query ILIKE $1",
     )
     .bind(pattern.to_string())
@@ -2910,6 +2910,16 @@ async fn join_waits_for_heartbeats_in_flight() -> anyhow::Result<()> {
         })
         .collect();
     wait_blocked(&mut db, "%UPDATE call_presence%", Some(&hold_pid), 2).await?;
+    // 止めた heartbeat の接続。入室がこれらに止められていることを確かめる（同じ DB のほかのテストの待ちと
+    // 取り違えない）。
+    let heartbeat_pids = text(
+        &mut db,
+        "SELECT string_agg(pid::text, ',') FROM pg_stat_activity
+         WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))
+           AND query ILIKE '%UPDATE call_presence%'",
+        &hold_pid,
+    )
+    .await?;
     // 待っている間に、元の期限が過ぎる。
     tokio::time::sleep(Duration::from_millis(2300)).await;
 
@@ -2925,7 +2935,13 @@ async fn join_waits_for_heartbeats_in_flight() -> anyhow::Result<()> {
                 .map(|(status, _, _)| status)
         })
     };
-    wait_blocked(&mut db, "%FROM channels WHERE id = $1 FOR UPDATE%", None, 1).await?;
+    wait_blocked(
+        &mut db,
+        "%FROM channels WHERE id = $1 FOR UPDATE%",
+        Some(&heartbeat_pids),
+        1,
+    )
+    .await?;
     hold_tx.commit().await?;
     for hb in heartbeats {
         let (status, _) = hb.await??;
