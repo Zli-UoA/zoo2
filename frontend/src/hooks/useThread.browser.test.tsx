@@ -36,7 +36,8 @@ it("does not access message or reaction collections while the thread is closed",
   expect(access.reactions).not.toHaveBeenCalled();
   view.rerender(<Probe root="root" />);
   await waitFor(() => expect(access.messages).toHaveBeenCalledWith("c1"));
-  await waitFor(() => expect(access.reactions).toHaveBeenCalledWith("c1"));
+  // 表示用のリアクションは display_data に同梱されるため、全履歴の Shape は開かない。
+  expect(access.reactions).not.toHaveBeenCalled();
   view.unmount();
   await Promise.all([messages.cleanup(), reactions.cleanup(), users.cleanup()]);
 });

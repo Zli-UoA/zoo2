@@ -26,7 +26,10 @@ extension NativeChatClient {
 
     func observeCall(channelID: String, sessionID: String, receive: @MainActor (CallEvent) async throws -> Void) async throws {
         guard UUID(uuidString: channelID) != nil, UUID(uuidString: sessionID) != nil else { throw ZooError.invalidResponse }
-        var request = try await api.request("api/channels/\(channelID)/call/stream", query: ["session_id": sessionID])
+        // 映像を送受信できるなら申告する（docs/calls.md「対応の申告とネゴシエーション」）。CallStore も同じ値で送受信する。
+        var query = ["session_id": sessionID]
+        if CallSdpPacking.isAvailable { query["video"] = "1" }
+        var request = try await api.request("api/channels/\(channelID)/call/stream", query: query)
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         let (bytes, response) = try await api.transport.session.bytes(for: request)
         guard let response = response as? HTTPURLResponse else { throw ZooError.invalidResponse }

@@ -43,6 +43,8 @@ const fixture = vi.hoisted(() => {
     channels: [] as Record<string, unknown>[],
     memberships: [] as { user_id: string; channel_id: string; joined_at: string }[],
     users: [] as { id: string; display_name: string; user_name: string }[],
+    // サーバー確定済みで display_data を持たない旧キャッシュ行の id。
+    legacyIds: [] as string[],
     reactions: [] as {
       id: string;
       message_id: string;
@@ -82,6 +84,9 @@ const collection = {
   insert: fixture.insert,
   get: (id: string) => fixture.collectionRows.find((row) => row.id === id),
   values: () => fixture.empty.values(),
+  // サーバー確定済みの状態。ここに行が無ければ、旧キャッシュ行として別 Shape を購読しない。
+  base: { get: (id: string) => (fixture.legacyIds.includes(id) ? { id } : undefined) },
+  utils: {},
 };
 const collectionsBundle = {
   messages: () => collection,
@@ -323,6 +328,7 @@ beforeEach(() => {
   fixture.memberships = [];
   fixture.users = [];
   fixture.reactions = [];
+  fixture.legacyIds = [];
   fixture.closeThread.mockClear();
   fixture.openThread.mockClear();
   fixture.loadOlder.mockClear();
@@ -559,6 +565,8 @@ describe("links and threads whose rows are older than the loaded range", () => {
 
   it("passes resolved reaction user names to the message list", async () => {
     fixture.users = [{ id: "alice", display_name: "Alice", user_name: "alice" }];
+    // display_data の無い旧キャッシュ行だけが、message_reactions の Shape にフォールバックする。
+    fixture.legacyIds = ["old-root"];
     fixture.reactions = [
       {
         id: "r1",

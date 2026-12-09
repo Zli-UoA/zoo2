@@ -308,6 +308,7 @@ PDFは `application/pdf` で判定し、MIME型が未設定または汎用バイ
 ## 音声通話
 
 `WorkspaceStore` の `CallStore` が画面遷移から独立して通話を保持し、`NativeCallMedia` がネイティブWebRTCの音声接続を管理します。
+カメラの映像の送受信と、相手の画面共有の表示も同じ接続で扱います。シグナル・画質の調整は [通話の仕様](../../docs/calls.md#ios) を参照してください。
 Webと同じ最大6人のP2Pメッシュで、サーバーの `room_state.ice_servers` をそのまま利用します。
 SSE接続自体が入室となり、初期状態より先のイベントを保留し、セッションIDの辞書順で小さい側からOfferを送ります。
 SDPの適用前に届いたICE候補を保留し、重複Offerには保存済みAnswerを返します。

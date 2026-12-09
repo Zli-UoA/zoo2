@@ -50,6 +50,10 @@ function useOptionalChannelHasCiphertext(channelId: string | null): boolean {
     channelId && typeof collections?.messages === "function"
       ? collections.messages(channelId)
       : null;
+  useEffect(() => {
+    if (!channelId) return;
+    return collections?.retainChannel?.(channelId);
+  }, [collections, channelId]);
   const subscribe = useCallback(
     (onChange: () => void) => {
       if (!collection) return () => {};

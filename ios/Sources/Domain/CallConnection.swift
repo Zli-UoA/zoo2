@@ -54,6 +54,8 @@ struct CallStatsSample: Sendable, Equatable {
 struct CallStatsEntry {
     let type: String
     let values: [String: Any]
+    /// 統計自体のタイムスタンプ（`RTCStatistics.timestamp_us`）。受信報告の新しさを見分ける。
+    var timestampUs: Double? = nil
 }
 
 /// 統計レポートから取り出した表示用の値。IP アドレス・候補の文字列・SDP は保持しない。

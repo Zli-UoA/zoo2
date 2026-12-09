@@ -1,6 +1,18 @@
 import AVFAudio
+import AVFoundation
 import Foundation
 import Observation
+@preconcurrency import WebRTC
+
+/// 通話画面の映像タイル。相手の状態がオンで、映像のトラックが届いているときだけ出す。
+struct CallVideoTile: Identifiable {
+    enum Kind { case camera, screen, own }
+    let id: String
+    let track: RTCVideoTrack
+    let name: String
+    let kind: Kind
+    var note: String?
+}
 
 @Observable @MainActor
 final class CallStore {
@@ -8,6 +20,7 @@ final class CallStore {
     private let userID: String
     private let makeMedia: @MainActor () -> any CallMedia
     private let permission: @MainActor () async -> Bool
+    private let cameraPermission: @MainActor () async -> Bool
     private let makeLiveActivity: @MainActor () -> any CallLiveActivity
     private let retryDelay: Duration
     private let recoveryWaitLimit: Duration
@@ -49,6 +62,21 @@ final class CallStore {
     private(set) var invitationError: String?
     private(set) var invitationNotice: String?
     private(set) var maxParticipants = 6
+    /// 部屋の方式（`mesh` / `sfu`）。SFU の部屋では映像を送らない。
+    private(set) var roomMode = "mesh"
+    private(set) var cameraOn = false
+    private(set) var cameraFront = true
+    private(set) var changingCamera = false
+    private(set) var cameraError: String?
+    /// 映像の transceiver・送るカメラ・段階が変わるたびに増える（`videoTiles` の再計算用）。
+    private(set) var videoRevision = 0
+    @ObservationIgnored private var cameraTask: Task<Void, Never>?
+    /// `is_video_on` の送信に失敗した値。次の heartbeat で最新の値だけを送り直す。
+    @ObservationIgnored private var pendingVideoState: Bool?
+    @ObservationIgnored private var sendingVideoState = false
+    /// `/call/state` の送信を直列にする。ミュートとカメラの操作が重なっても、サーバーに届く順が入れ替わらないようにする。
+    @ObservationIgnored private var stateLockHeld = false
+    @ObservationIgnored private var stateWaiters: [CheckedContinuation<Void, Never>] = []
     var error: String?
     var showingCall = false
     @ObservationIgnored var canStart: ((Bool) -> Bool)?
@@ -75,11 +103,13 @@ final class CallStore {
     init(client: any CallClient, userID: String,
          makeMedia: @escaping @MainActor () -> any CallMedia = { NativeCallMedia() },
          permission: @escaping @MainActor () async -> Bool = { await AVAudioApplication.requestRecordPermission() },
+         cameraPermission: @escaping @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .video) },
          retryDelay: Duration = .seconds(1), sessionJournal: (any CallSessionJournal)? = nil,
          recoveryWaitLimit: Duration = .seconds(2),
          makeLiveActivity: @escaping @MainActor () -> any CallLiveActivity = { NativeCallLiveActivity() },
          reportConnect: @escaping @MainActor (CallConnectReport) -> Void = { _ in }) {
         self.client = client; self.userID = userID; self.makeMedia = makeMedia; self.permission = permission
+        self.cameraPermission = cameraPermission
         self.reportConnect = reportConnect
         self.retryDelay = retryDelay
         self.recoveryWaitLimit = recoveryWaitLimit
@@ -241,6 +271,13 @@ final class CallStore {
                         startHeartbeat(channelID: channel.id, session: session)
                         let engine = makeMedia()
                         (engine as? NativeCallMedia)?.systemAudio = usesSystemAudio
+                        // 申告（`?video=1`）と同じ値で送受信する。
+                        (engine as? NativeCallMedia)?.videoEnabled = CallSdpPacking.isAvailable
+                        roomMode = room.mode ?? "mesh"
+                        engine.setVideoObserver { [weak self] in
+                            guard let self, sessionID == session else { return }
+                            videoRevision &+= 1
+                        }
                         try (engine as? NativeCallMedia)?.setSystemAudioActive(systemAudioActive)
                         media = engine
                         engine.onPeerState = { [weak self] id, state in
@@ -331,9 +368,123 @@ final class CallStore {
             if id == session { finish(); return }
             participants.removeAll { $0.id == id }
             peerStates[id] = nil
+        case .modeChanged(let mode):
+            roomMode = mode
+            // SFU の部屋では映像を送らない。サーバーも同じトランザクションで映像の状態をオフにする。
+            if mode == "sfu", cameraOn || changingCamera { stopCamera(notify: false) }
         default: break
         }
         try await media?.handle(event)
+    }
+
+    // MARK: - 映像（docs/calls.md「ビデオと画面共有」）
+
+    /// カメラのボタンを使えるか。mesh の部屋で、映像に対応した通話だけ。
+    var videoAvailable: Bool { ready && roomMode != "sfu" && media?.videoAvailable == true }
+
+    /// 切り替えのボタンを出すか。カメラがオンで、2 台以上あるときだけ（Android と同じ）。
+    var cameraSwitchable: Bool { videoAvailable && cameraOn && media?.cameraSwitchable == true }
+
+    var videoTiles: [CallVideoTile] {
+        _ = videoRevision
+        guard ready, roomMode != "sfu", let media else { return [] }
+        var tiles: [CallVideoTile] = []
+        for person in participants where person.id != sessionID {
+            guard let video = media.remoteVideo(peerID: person.id) else { continue }
+            if person.is_screen_sharing, let track = video.screen {
+                tiles.append(CallVideoTile(id: "\(person.id):screen", track: track, name: "\(person.name) の画面", kind: .screen))
+            }
+            if person.is_video_on, let track = video.camera {
+                tiles.append(CallVideoTile(id: "\(person.id):camera", track: track, name: person.name, kind: .camera))
+            }
+        }
+        if cameraOn, let track = media.localCamera {
+            tiles.append(CallVideoTile(id: "own", track: track, name: "自分", kind: .own,
+                                       note: media.cameraTileQuality?.cameraNote))
+        }
+        // 画面共有を先に、自分のカメラを最後に並べる。
+        return tiles.filter { $0.kind == .screen } + tiles.filter { $0.kind == .camera } + tiles.filter { $0.kind == .own }
+    }
+
+    func toggleCamera() {
+        if cameraOn || changingCamera { stopCamera() } else { startCamera(front: cameraFront) }
+    }
+
+    /// 前面と背面のカメラを切り替える。オフのときは、次に使う向きだけを変える。
+    func switchCamera() {
+        guard cameraOn else { cameraFront.toggle(); return }
+        startCamera(front: !cameraFront)
+    }
+
+    /// カメラの起動と切り替えは 1 本のキューで順に処理する。
+    private func startCamera(front: Bool) {
+        guard videoAvailable, let channel, let session = sessionID, let media else { return }
+        cameraError = nil
+        changingCamera = true
+        let previous = cameraTask
+        cameraTask = Task { [weak self] in
+            await previous?.value
+            guard let self, sessionID == session, !Task.isCancelled else { return }
+            defer { if sessionID == session { changingCamera = false } }
+            guard await cameraPermission() else {
+                if sessionID == session { cameraError = "カメラの使用が許可されていません。設定でカメラへのアクセスを許可してください。" }
+                return
+            }
+            guard sessionID == session, !Task.isCancelled, videoAvailable else { return }
+            let switching = cameraOn
+            do {
+                try await media.setCamera(true, front: front)
+            } catch {
+                guard sessionID == session, !(error is CancellationError) else { return }
+                cameraError = switch error as? CallCameraError {
+                case .notFound: "カメラが見つかりませんでした。"
+                default: switching ? "カメラを切り替えられませんでした" : "カメラを開始できませんでした。"
+                }
+                return
+            }
+            guard sessionID == session, !Task.isCancelled else { return }
+            cameraFront = front
+            guard !cameraOn else { return }
+            cameraOn = true
+            sendVideoState(channelID: channel.id, session: session)
+        }
+    }
+
+    /// 止めるときはキューを待たずに送信を止める。
+    private func stopCamera(notify: Bool = true) {
+        cameraTask?.cancel(); cameraTask = nil
+        changingCamera = false
+        let wasOn = cameraOn
+        cameraOn = false
+        if let media { Task { try? await media.setCamera(false, front: true) } }
+        guard notify, wasOn, let channel, let session = sessionID else { return }
+        sendVideoState(channelID: channel.id, session: session)
+    }
+
+    private func sendVideoState(channelID: String, session: String) {
+        pendingVideoState = cameraOn
+        Task { [weak self] in await self?.flushVideoState(channelID: channelID, session: session) }
+    }
+
+    /// 最新の `is_video_on` を送る。失敗したら次の heartbeat（10 秒）で送り直す（送信中には積まない）。
+    private func flushVideoState(channelID: String, session: String) async {
+        // 退出済みのタスクが、次の通話の送信中フラグを変えない。
+        guard sessionID == session, !sendingVideoState else { return }
+        sendingVideoState = true
+        defer { if sessionID == session { sendingVideoState = false } }
+        while sessionID == session, !Task.isCancelled, let value = pendingVideoState {
+            do {
+                try await withStateLock {
+                    // 待っている間に変わったミュートを上書きしないよう、送る時点の最新の値を使う。
+                    try await client.callCommand(channelID: channelID, action: "state", body: [
+                        "session_id": .string(session), "is_muted": .bool(muted), "is_video_on": .bool(value),
+                    ])
+                }
+            } catch { return }
+            // 応答を待つ間に通話が終わっていたら、次の通話の保留値を消さない。
+            guard sessionID == session else { return }
+            if pendingVideoState == value { pendingVideoState = nil }
+        }
     }
 
     private func reportConnection(id: String, state: CallPeerState) {
@@ -397,6 +548,9 @@ final class CallStore {
                             heartbeatRetrying = false
                             lastHeartbeatAt = Date()
                             heartbeatFailures = 0
+                            if pendingVideoState != nil {
+                                Task { [weak self] in await self?.flushVideoState(channelID: channelID, session: session) }
+                            }
                             break
                         } catch {
                             guard sessionID == session, !Task.isCancelled else { return }
@@ -426,13 +580,24 @@ final class CallStore {
         }
     }
 
+    private func withStateLock<T>(_ body: () async throws -> T) async rethrows -> T {
+        if stateLockHeld { await withCheckedContinuation { stateWaiters.append($0) } } else { stateLockHeld = true }
+        defer {
+            if stateWaiters.isEmpty { stateLockHeld = false } else { stateWaiters.removeFirst().resume() }
+        }
+        return try await body()
+    }
+
     private func sendMute(channelID: String, session: String, value: Bool) async throws {
         for attempt in 0..<3 {
             try Task.checkCancellation()
             guard sessionID == session else { throw CancellationError() }
             do {
-                try await client.callCommand(channelID: channelID, action: "state",
-                                             body: ["session_id": .string(session), "is_muted": .bool(value)])
+                try await withStateLock {
+                    // 待っている間にミュートが変わっていたら、最新の値を送る。
+                    try await client.callCommand(channelID: channelID, action: "state",
+                                                 body: ["session_id": .string(session), "is_muted": .bool(muted)])
+                }
                 return
             } catch {
                 guard CallRetryPolicy.isTransient(error), attempt < 2 else { throw error }
@@ -470,6 +635,9 @@ final class CallStore {
         channel = nil; participants = []; ready = false; muted = false; speakerEnabled = false; changingMute = false
         peerStates = [:]; diagnostics = []; iceServerKinds = []; heartbeatRetrying = false; retryChannel = nil
         lastHeartbeatAt = nil; heartbeatFailures = 0; microphoneState = nil
+        cameraTask?.cancel(); cameraTask = nil
+        roomMode = "mesh"; cameraOn = false; cameraFront = true; changingCamera = false; cameraError = nil
+        pendingVideoState = nil; sendingVideoState = false
         retryMuted = false; retrySpeaker = false
         inviting = false; cancellingInvitations = []; invitationError = nil; invitationNotice = nil
         submittedInvitations = []; invitationsSeenWhileSending = []
