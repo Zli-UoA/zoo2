@@ -2,16 +2,19 @@
 CREATE OR REPLACE FUNCTION refresh_next_display() RETURNS boolean LANGUAGE plpgsql SET jit=off AS $$
 -- 1回の呼び出しで、新規の行 (attempts=0) を最大32行、最初の行から約50ms以内に始められる分だけ
 -- 1トランザクションで投影する。再試行の行 (attempts>0) は、呼び出し側が行ごとに広げた
--- statement_timeout で動くため、必ず単独で (先頭の1行として) 処理し、新規の行とは混ぜない。
+-- statement_timeout で動くため、必ず単独で (ループで最初に取得した行として) 処理し、
+-- 新規の行とは混ぜない。先頭の行が編集中でスキップされた場合も、後続の再試行の行は次の呼び出しに回す。
 -- 50ms は GUC zoo.display_refresh_budget_ms で上書きできる (テスト用)。
 -- 表示名の変更などで同じ投稿者の全投稿を書き直すとき、行ごとに別トランザクションにすると、
 -- Electric が行ごとに別の更新として配信し、購読側の要求数が行数に比例して増える。
 -- ロックの保持は、この呼び出しの間に限る (呼び出し側の statement_timeout が上限)。
-DECLARE job record; started timestamptz := clock_timestamp(); processed integer := 0;
+DECLARE job record; started timestamptz := clock_timestamp(); processed integer := 0; fetched integer := 0;
   budget interval := COALESCE(NULLIF(current_setting('zoo.display_refresh_budget_ms',true),'')::integer,50) * interval '1 millisecond';
 BEGIN
   FOR job IN SELECT * FROM display_refresh_queue WHERE kind IN ('message','notification') AND retry_at<=statement_timestamp() ORDER BY retry_at,kind,target,generation LIMIT 32 FOR UPDATE SKIP LOCKED LOOP
-    EXIT WHEN processed>0 AND (job.attempts>0 OR clock_timestamp()-started>budget);
+    -- 再試行の行は、先頭に取得した行でなければ (処理できたかに関わらず) 次の呼び出しに回す。
+    EXIT WHEN (fetched>0 AND job.attempts>0) OR (processed>0 AND clock_timestamp()-started>budget);
+    fetched := fetched+1;
     BEGIN
     IF job.kind='message' THEN
       IF EXISTS(SELECT 1 FROM messages WHERE id=job.target) THEN

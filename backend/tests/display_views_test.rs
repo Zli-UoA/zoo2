@@ -648,6 +648,114 @@ async fn a_retried_row_is_never_batched_with_fresh_rows() -> anyhow::Result<()> 
 }
 
 #[tokio::test]
+async fn a_retried_row_waits_for_its_own_call_when_the_first_row_is_busy() -> anyhow::Result<()> {
+    use futures_util::FutureExt as _;
+    let _guard = DISPLAY_TESTS.lock().await;
+    let config = Config::from_env();
+    let client = queue_client(&config.database_url).await?;
+    let locker = queue_client(&config.database_url).await?;
+    let others = queue_client(&config.database_url).await?;
+    let prefix = format!("busyfirst-{}", uuid::Uuid::new_v4().simple());
+    let busy = format!("{prefix}-a");
+    let retried = format!("{prefix}-z");
+    client.execute("INSERT INTO users(id,user_name,display_name,is_bot) VALUES($1::text,$1::text,'Before',false)", &[&prefix]).await?;
+    client.execute("INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES($1::text,$1::text,$1::text,false)", &[&prefix]).await?;
+    for id in [&busy, &retried] {
+        client
+            .execute(
+                "INSERT INTO messages(id,user_id,channel_id,content) VALUES($1,$2,$2,'body')",
+                &[id, &prefix],
+            )
+            .await?;
+    }
+    client
+        .execute(
+            "UPDATE users SET display_name='After' WHERE id=$1",
+            &[&prefix],
+        )
+        .await?;
+    client
+        .execute(
+            "DELETE FROM display_refresh_queue WHERE starts_with(target,$1)",
+            &[&prefix],
+        )
+        .await?;
+    client
+        .execute(
+            "INSERT INTO display_refresh_queue(kind,target) VALUES('message',$1)",
+            &[&busy],
+        )
+        .await?;
+    client.execute("INSERT INTO display_refresh_queue(kind,target,attempts,retry_at) VALUES('message',$1,1,clock_timestamp()-interval '1 second')", &[&retried]).await?;
+    isolate_queue(&others, &prefix).await?;
+    // 先頭の行の投稿を別の接続が編集中にする。
+    locker.batch_execute("BEGIN").await?;
+    locker
+        .query_one("SELECT id FROM messages WHERE id=$1 FOR UPDATE", &[&busy])
+        .await?;
+    let name = |id: String| {
+        let client = &client;
+        async move {
+            anyhow::Ok(
+                client
+                    .query_one(
+                        "SELECT display_data->'author'->>'display_name' FROM messages WHERE id=$1",
+                        &[&id],
+                    )
+                    .await?
+                    .get::<_, String>(0),
+            )
+        }
+    };
+    let result = std::panic::AssertUnwindSafe(async {
+        // 先頭の行を飛ばしても、再試行の行を新規の行の予算で処理しない。
+        client
+            .query_one("SELECT refresh_next_display()", &[])
+            .await?;
+        assert_eq!(
+            name(retried.clone()).await?,
+            "Before",
+            "a retried row must not run on a fresh row's budget"
+        );
+        assert_eq!(
+            client
+                .query_one(
+                    "SELECT attempts FROM display_refresh_queue WHERE target=$1",
+                    &[&retried]
+                )
+                .await?
+                .get::<_, i32>(0),
+            1
+        );
+        locker.batch_execute("COMMIT").await?;
+        // 先頭の行が空けば、新規の行、続いて再試行の行が、それぞれ次の呼び出しで処理される。
+        assert!(
+            client
+                .query_one("SELECT refresh_next_display()", &[])
+                .await?
+                .get::<_, bool>(0)
+        );
+        assert_eq!(name(busy.clone()).await?, "After");
+        assert!(
+            client
+                .query_one("SELECT refresh_next_display()", &[])
+                .await?
+                .get::<_, bool>(0)
+        );
+        assert_eq!(name(retried.clone()).await?, "After");
+        anyhow::Ok(())
+    })
+    .catch_unwind()
+    .await;
+    let _ = locker.batch_execute("ROLLBACK").await;
+    others.batch_execute("COMMIT").await?;
+    client
+        .execute("DELETE FROM messages WHERE channel_id=$1", &[&prefix])
+        .await?;
+    result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[tokio::test]
 async fn a_consumed_job_does_not_block_or_erase_a_new_generation() -> anyhow::Result<()> {
     let _guard = DISPLAY_TESTS.lock().await;
     let config = Config::from_env();
