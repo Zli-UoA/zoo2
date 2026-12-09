@@ -57,9 +57,25 @@ it("通知を押したら、通話の画面が格納したチャットを開く�
   await vi.waitFor(() => expect(mocks.open).not.toBeNull());
   await act(async () => mocks.open?.({ channel_id: "ch-1", message_id: "msg-1" }));
   expect(screen.getByText("chat:open")).toBeDefined();
-  expect(mocks.navigate).toHaveBeenCalledWith({
-    to: "/channels/$channelId",
-    params: { channelId: "ch-1" },
-    search: { message: "msg-1" },
-  });
+  // 押すたびに新しい移動先を履歴の状態に残す（同じ URL でも、チャットを開いた後にそのメッセージへ移る）
+  const jumpOf = (call: number) => {
+    const options = mocks.navigate.mock.calls[call]?.[0] as {
+      to: string;
+      params: unknown;
+      search: unknown;
+      state: (prev: Record<string, unknown>) => {
+        zooMessageJump?: { messageId: string; nonce: number };
+      };
+    };
+    expect(options).toMatchObject({
+      to: "/channels/$channelId",
+      params: { channelId: "ch-1" },
+      search: { message: "msg-1" },
+    });
+    return options.state({}).zooMessageJump;
+  };
+  const first = jumpOf(0);
+  expect(first?.messageId).toBe("msg-1");
+  await act(async () => mocks.open?.({ channel_id: "ch-1", message_id: "msg-1" }));
+  expect(jumpOf(1)?.nonce).not.toBe(first?.nonce);
 });

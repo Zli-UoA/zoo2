@@ -2,6 +2,7 @@ import { useRouter } from "@tanstack/react-router";
 import { useEffect } from "react";
 
 import { useCallScreen } from "../call/call-screen-context";
+import { nextJumpNonce } from "../layout/navigation";
 
 import { useCurrentUser } from "../../hooks/useCurrentUser";
 import { requestAcceptCallInvite } from "../../lib/call/call-invites";
@@ -101,10 +102,16 @@ function DesktopBridgeInner({ channelId }: { channelId: string | null }) {
       // 通話の画面がチャットを格納していても、通知を押したら本文を出す。同じ URL（表示中の
       // メッセージ）への移動では、移動したことが画面に伝わらないので、ここで開く
       setChatOpen(true);
+      const messageId = target.message_id ?? undefined;
       void router.navigate({
         to: "/channels/$channelId",
         params: { channelId: target.channel_id },
-        search: { message: target.message_id ?? undefined },
+        search: { message: messageId },
+        // 押すたびに、そのメッセージへ移り直す（一覧は一度移ったメッセージへの移動を省くので、
+        // 同じ URL でも、チャットを開いた後に移るよう、履歴の状態に移動先を残す）
+        state: messageId
+          ? (prev) => ({ ...prev, zooMessageJump: { messageId, nonce: nextJumpNonce() } })
+          : undefined,
       });
     }).then((unlisten) => {
       if (cancelled) unlisten();
