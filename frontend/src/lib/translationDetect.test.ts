@@ -1,3 +1,4 @@
+import { parse, toString } from "mfm-js";
 import { describe, expect, it } from "vite-plus/test";
 
 import { notifyAuthSessionEnded } from "./auth";
@@ -241,6 +242,39 @@ describe("detectScript", () => {
     // 単独の濁点・半濁点も文字ではない。
     expect(detectScript("Chapter゛")).toBeNull();
     expect(detectScript("Chapter゜")).toBeNull();
+  });
+
+  it("does not suggest translation for hashtags only", () => {
+    // ハッシュタグ（チャンネルへのリンク）は訳さないので、判定から除く。
+    expect(detectScript("#s_academic")).toBeNull();
+    expect(detectScript("#general #random")).toBeNull();
+    expect(detectScript("#日本語のタグ")).toBeNull();
+    expect(detectScript("#s_academic 見てね")).toBe("ja");
+    expect(detectScript("See #s_academic for details")).toBe("latin");
+  });
+
+  it("removes the same hashtags as the MFM parser", () => {
+    // mfm-js（MfmContent.tsx）がハッシュタグとして表示するものだけを除く。
+    const cases = [
+      "#s_academic",
+      "#general #random",
+      "#日本語 のタグ",
+      "see #tag(nested) and #tag[x] and #タグ「かぎ」",
+      "#tag(open",
+      "issue#123 and abc#tag",
+      "#123 is a number",
+      "#a#b",
+      "tags: #one, #two. #three! #four?",
+      "（#全角括弧）と「#かぎ」",
+      "#tag（全角）続き",
+    ];
+    for (const text of cases) {
+      const expected = parse(text)
+        .map((node) => (node.type === "hashtag" ? " " : toString(node)))
+        .join("");
+      const letters = (value: string) => value.replace(/\s+/gu, "");
+      expect(letters(detectableText(text)), text).toBe(letters(expected));
+    }
   });
 
   it("keeps the email-like text and labels of links", () => {

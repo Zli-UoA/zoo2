@@ -55,11 +55,20 @@ const MFM_TAG = /<\/?(?:center|small|b|i|s)>/g;
 // もう一方の記法を解釈しない（`` `<plain>x</plain>` `` はコード）。コードは判定から除き、`<plain>` の中は
 // MFM を解析せず記法も文字のまま表示する（MfmContent.tsx の `plain`）ので、中身をそのまま判定に使う。
 const CODE_OR_PLAIN = /```[\s\S]*?```|`[^`\n]+`|<plain>([\s\S]*?)<\/plain>/g;
+// MFM のハッシュタグ（チャンネルへのリンクとして表示する。MfmContent.tsx の `hashtag`）。mfm-js 0.28 の
+// `hashtag` と同じ条件: 前が英数字でない `#` に続き、空白・`.,!?'"#:/[]【】()「」（）<>` 以外の字が並ぶ。
+// 対応する括弧（`()`・`[]`・`「」`・`（）`）は 1 段まで中に含む。数字だけのもの（`#1`）はハッシュタグにしない。
+const HASHTAG_CHAR = `[^\\s\\u3000.,!?'"#:/\\[\\]【】()「」（）<>]`;
+const HASHTAG = new RegExp(
+  `(?<![A-Za-z0-9])#(?:${HASHTAG_CHAR}|\\(${HASHTAG_CHAR}*\\)|\\[${HASHTAG_CHAR}*\\]|「${HASHTAG_CHAR}*」|（${HASHTAG_CHAR}*）)+`,
+  "gu",
+);
+const DIGITS_TAG = /^#[0-9]+$/;
 // ユーザーのアイコンを出す `:@user:`（client-types/src/mfm.rs）。
 const USER_EMOJI = /:@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?:/g;
 
 /**
- * 判定に使う本文。コード・URL・メンション・カスタム絵文字・MFM の関数名と装飾のタグを除く。
+ * 判定に使う本文。コード・URL・メンション・ハッシュタグ・カスタム絵文字・MFM の関数名と装飾のタグを除く。
  * `<plain>` の中身は、表示と同じく文字のまま残す。
  */
 export function detectableText(text: string): string {
@@ -81,6 +90,7 @@ function stripMarkup(text: string): string {
     .replace(USER_EMOJI, " ")
     .replace(LINK_DESTINATION, "] ")
     .replace(URL, " ")
+    .replace(HASHTAG, (tag) => (DIGITS_TAG.test(tag) ? tag : " "))
     .replace(MENTION, "$1 ")
     .replace(CUSTOM_EMOJI, " ");
 }

@@ -2548,5 +2548,30 @@
     "text": "Too cold (-5 °F)",
     "expected": "latin",
     "category": "en-short"
+  },
+  {
+    "text": "#s_academic",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "#general #random",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "#日本語のタグ",
+    "expected": null,
+    "category": "none"
+  },
+  {
+    "text": "#s_academic 見てね",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "See #s_academic for details",
+    "expected": "latin",
+    "category": "en-short"
   }
 ]
