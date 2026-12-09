@@ -76,6 +76,8 @@ export class AndroidVideo {
   private closed = false;
   private quality = new Map<string, LinkQuality>();
   private applied = new Map<string, QualityLevel>();
+  /** 送信の設定を拒まれた相手。次のポーリングで、段階が変わらなくてもかけ直す。 */
+  private failed = new Set<string>();
   private cpuLimited = false;
   private cpuHoldUntil = 0;
   private lastCount = -1;
@@ -171,8 +173,14 @@ export class AndroidVideo {
     // 音声の保護の間は `audio`（映像を止める。Web と同じ）
     const level = this.quality.get(id)?.sendLevel ?? "high";
     const count = this.media.videoPeers().length;
-    await applyVideoEncoding(sender, slot, encodingFor(slot, level, count, this.cpuLimited));
-    // 設定できたときだけ、表示の段階を進める（拒まれたら前に設定できた段階のまま）
+    try {
+      await applyVideoEncoding(sender, slot, encodingFor(slot, level, count, this.cpuLimited));
+    } catch (error) {
+      // 拒まれたら前に設定できた段階のまま、次のポーリングでかけ直す
+      this.failed.add(id);
+      throw error;
+    }
+    // 設定できたときだけ、表示の段階を進める
     this.applied.set(`${id}:${slot}`, effectiveLevel(level, count, this.cpuLimited));
   }
 
@@ -191,6 +199,7 @@ export class AndroidVideo {
     this.timer = undefined;
     this.quality.clear();
     this.applied.clear();
+    this.failed.clear();
     this.cpuLimited = false;
     this.cpuHoldUntil = 0;
     this.lastCount = -1;
@@ -227,6 +236,11 @@ export class AndroidVideo {
       const all = cpu !== this.cpuLimited || count !== this.lastCount;
       this.cpuLimited = cpu;
       this.lastCount = count;
+      // 前に拒まれた相手も、成功するまでかけ直す（設定済みの相手にはかけない）
+      for (const { id } of peers)
+        if (this.failed.has(id) && !changed.includes(id)) changed.push(id);
+      for (const id of changed) this.failed.delete(id);
+      if (all) this.failed.clear();
       if (all || changed.length) await this.media.refreshVideoEncodings(all ? undefined : changed);
       // 表示は、実際に設定できた段階のうち、いちばん低いもの
       const worst = summarizeSendLevels(
@@ -252,6 +266,8 @@ export class AndroidVideo {
       screen: boolean;
       self: boolean;
       note: string;
+      /** どの相手にも届いていない映像。プレビューを映さず、名前と理由だけを出す（Web と同じ方針） */
+      hidden: boolean;
     }[] = [];
     const byId = new Map(this.participants().map((p) => [p.session_id, p]));
     for (const { id, video } of this.media.videoPeers()) {
@@ -267,6 +283,7 @@ export class AndroidVideo {
           screen: false,
           self: false,
           note: "",
+          hidden: false,
         });
       if (p.is_screen_sharing && screen)
         wanted.push({
@@ -276,6 +293,7 @@ export class AndroidVideo {
           screen: true,
           self: false,
           note: "",
+          hidden: false,
         });
     }
     if (this.camera) {
@@ -298,6 +316,8 @@ export class AndroidVideo {
         screen: false,
         self: true,
         note,
+        // `paused`・`audio` は、どの相手にもカメラを送っていない（`audioSome` は一部に届いている）
+        hidden: this.sendLevel === "paused" || this.sendLevel === "audio",
       });
     }
     const stage = this.ensureStage();
@@ -327,6 +347,7 @@ export class AndroidVideo {
       }
       tile.video.style.objectFit = w.screen ? "contain" : "cover";
       tile.video.style.transform = w.self && this.facing === "user" ? "scaleX(-1)" : "none";
+      tile.video.style.visibility = w.hidden ? "hidden" : "visible";
       tile.label.textContent = w.label;
       tile.note.textContent = w.note;
       tile.note.style.display = w.note ? "block" : "none";

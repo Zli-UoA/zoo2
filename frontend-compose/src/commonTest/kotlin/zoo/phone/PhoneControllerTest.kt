@@ -40,6 +40,8 @@ class PhoneControllerTest {
         var heartbeatDelay = 0L
         var signalTimeouts = 0
         var stateTimeouts = 0
+        /** `POST /call/state` をこれが完了するまで止める。 */
+        var stateGate: CompletableDeferred<Unit>? = null
         /** カメラの起動が PhoneWebView の 15 秒の制限を超える。 */
         var cameraTimeout = false
         var sfuTimeout = false
@@ -78,6 +80,7 @@ class PhoneControllerTest {
                 path.contains("/call/sfu/") && sfuTimeout -> { delay(20_000); obj() }
                 path.endsWith("/call/signal") && signalTimeouts > 0 -> { signalTimeouts--; delay(20_000); obj() }
                 path.endsWith("/call/state") && stateTimeouts > 0 -> { stateTimeouts--; delay(20_000); obj() }
+                path.endsWith("/call/state") && stateGate != null -> { stateGate?.await(); obj() }
                 path.endsWith("/command") -> {
                     val action = body?.text("action").orEmpty(); phoneActions.add(action)
                     if (action == "call") pendingPhoneCall?.await()
@@ -523,6 +526,16 @@ class PhoneControllerTest {
         advanceTimeBy(10_500); runCurrent()
         assertEquals(before + 1, f.requests.count { it == "POST /api/channels/general/call/state" })
         assertEquals(obj("session_id" to "id-2", "is_muted" to false, "is_video_on" to true), f.bodies["/api/channels/general/call/state"])
+        // カメラの状態を送っている間にミュートしても、要求を重ねず、送り終えてから最新の値を送る
+        val gate = CompletableDeferred<Unit>()
+        f.stateGate = gate
+        f.controller.toggleCamera(); runCurrent()
+        val sending = f.requests.count { it == "POST /api/channels/general/call/state" }
+        f.controller.mute(true); runCurrent()
+        assertEquals(sending, f.requests.count { it == "POST /api/channels/general/call/state" })
+        f.stateGate = null; gate.complete(Unit); runCurrent()
+        assertEquals(sending + 1, f.requests.count { it == "POST /api/channels/general/call/state" })
+        assertEquals(obj("session_id" to "id-2", "is_muted" to true, "is_video_on" to false), f.bodies["/api/channels/general/call/state"])
         f.controller.hangup(); runCurrent()
         f.controller.close()
     }

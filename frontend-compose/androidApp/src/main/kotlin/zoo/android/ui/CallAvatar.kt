@@ -11,6 +11,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -320,21 +322,25 @@ private fun VideoCallPage(
     call: AndroidScreen.Call, status: String, video: @Composable () -> Unit, colors: AndroidColors,
     dispatch: (AndroidUiAction) -> Unit, openSheet: (CallSheet) -> Unit,
 ) {
-    Column(
-        Modifier.fillMaxSize().background(colors.background).padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(call.caller, color = colors.foreground, fontSize = 20.sp, fontWeight = AndroidWeights.emphasis, maxLines = 1,
-                    overflow = TextOverflow.Ellipsis)
-                Text(status, color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    BoxWithConstraints(Modifier.fillMaxSize().background(colors.background).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        // 低い画面・大きい文字でも終了ボタンを画面内に残す。操作は高さの半分までにして、超えたら操作だけをスクロールする
+        val controlsMax = maxHeight / 2
+        Column(
+            Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(call.caller, color = colors.foreground, fontSize = 20.sp, fontWeight = AndroidWeights.emphasis, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
+                    Text(status, color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                CallMenu(call, colors, dispatch, openSheet)
             }
-            CallMenu(call, colors, dispatch, openSheet)
+            Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(Color.Black).testTag("call-video")) { video() }
+            Box(Modifier.heightIn(max = controlsMax).verticalScroll(rememberScrollState())) { CallControls(call, colors, dispatch) }
         }
-        Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(Color.Black).testTag("call-video")) { video() }
-        CallControls(call, colors, dispatch)
     }
 }
 

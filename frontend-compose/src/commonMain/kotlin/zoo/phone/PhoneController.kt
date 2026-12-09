@@ -139,7 +139,8 @@ class PhoneController(
     val videoVisible: Boolean get() = remoteVideoTiles > 0 || cameraOn
     private val cameraLock = Mutex()
     private var cameraPending = 0
-    private var videoStateJob: Job? = null
+    private var callStateJob: Job? = null
+    private var callStateSending = false
     /** 通話のマイクにかける音声処理。変更は保存し、通話中ならエンジンへ送って反映する。 */
     var audioProcessing by mutableStateOf(initialAudioProcessing); private set
     /**
@@ -487,7 +488,7 @@ class PhoneController(
             "mode_changed" -> {
                 // SFU の部屋では映像を送らない。サーバーは切り替えと同時に映像の状態を false にする
                 sfuRoom = value.text("mode") == "sfu"
-                if (sfuRoom && cameraOn) { cameraOn = false; videoStateJob?.cancel() }
+                if (sfuRoom && cameraOn) cameraOn = false
                 // つながる前に SFU へ切り替わった入室は送らない（つながった後なら、送り済みなので何もしない）
                 if (value.text("mode") == "sfu") connectTimer.cancel()
                 value["max_participants"]?.jsonPrimitive?.intOrNull?.let { roomCapacity = it }
@@ -741,30 +742,39 @@ class PhoneController(
         sendVideoState(channel, session, epoch)
     }
     /**
-     * 自分の映像の状態をサーバーへ送る。最新の値だけを送り、失敗したら 10 秒ごとに送り直す
-     * （Web は次の heartbeat で送り直す。成功するか退出するまで続ける）。`is_muted` は API の必須項目なので、
-     * 送るたびに今のミュートの状態を入れる。個々の要求のタイムアウトも失敗として送り直す。
+     * 自分のミュートと映像の状態をサーバーへ送る（`POST /call/state`）。ミュートとカメラで 1 本の経路を使い、
+     * 送るたびに最新の値を読む。送っている間に値が変わったら、送り終えてから最新の値を送り直す
+     * （古い値の要求が新しい値を上書きしないよう、要求は重ねない）。失敗・タイムアウトでは 10 秒ごとに送り直す
+     * （Web は次の heartbeat で送り直す。成功するか退出するまで続ける）。
      */
+    private fun sendCallState(channel: String, session: String, epoch: Int) {
+        if (callStateSending && callStateJob?.isActive == true) return
+        callStateJob?.cancel()
+        callStateJob = scope.launch {
+            while (epoch == callEpoch) {
+                val muted = call?.muted ?: false
+                val video = cameraOn
+                try {
+                    callStateSending = true
+                    api("/api/channels/${channel.encodeURLPathPart()}/call/state", "POST",
+                        obj("session_id" to session, "is_muted" to muted, "is_video_on" to video))
+                } catch (cancel: CancellationException) {
+                    // api() の 15 秒の制限は送り直す。通話の終了によるキャンセルはここで止める
+                    if (cancel !is TimeoutCancellationException) throw cancel
+                    callStateSending = false; delay(10_000); continue
+                } catch (_: Exception) {
+                    callStateSending = false; delay(10_000); continue
+                } finally { callStateSending = false }
+                if (muted == (call?.muted ?: false) && video == cameraOn) return@launch
+            }
+        }
+    }
     private fun sendVideoState(channel: String, session: String, epoch: Int) {
         val value = cameraOn
         participants = participants.map { participant ->
             if (participant.text("session_id") == session) JsonObject(participant + obj("is_video_on" to value)) else participant
         }
-        videoStateJob?.cancel()
-        videoStateJob = scope.launch {
-            while (epoch == callEpoch && cameraOn == value) {
-                try {
-                    val muted = call?.muted ?: false
-                    api("/api/channels/${channel.encodeURLPathPart()}/call/state", "POST",
-                        obj("session_id" to session, "is_muted" to muted, "is_video_on" to value))
-                    return@launch
-                } catch (cancel: CancellationException) {
-                    // api() の 15 秒の制限は送り直す。通話の終了・次の操作によるキャンセルはここで止める
-                    if (cancel !is TimeoutCancellationException) throw cancel
-                    delay(10_000)
-                } catch (_: Exception) { delay(10_000) }
-            }
-        }
+        sendCallState(channel, session, epoch)
     }
     /** 通信状況のシートを開いたら true、閉じたら false。開いている間だけ、音声エンジンが 2 秒ごとに統計を送る。 */
     fun watchDiagnostics(on: Boolean) {
@@ -842,7 +852,7 @@ class PhoneController(
         peerStats = emptyMap(); micTrackState = null; iceServerKinds = emptyList(); heartbeatOkAt = null; heartbeatFailures = 0; heartbeatAgeSeconds = null
         outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
-        videoStateJob?.cancel(); videoStateJob = null; cameraPending = 0
+        callStateJob?.cancel(); callStateJob = null; callStateSending = false; cameraPending = 0
         videoAvailable = false; sfuRoom = false; cameraOn = false; cameraFacing = "user"; cameraBusy = false; cameraError = false; remoteVideoTiles = 0
         dm?.close(); dm = null; sessionId = null; call = null; busy = false; audioProcessingFailed = false; audioProcessingUnconfirmed = false
         if (previous != null) telecom.ended(previous.id)
@@ -860,7 +870,9 @@ class PhoneController(
                     else participant
                 }
             }
-            if (current.kind != "sip" && epoch == callEpoch) api("/api/channels/${current.target.encodeURLPathPart()}/call/state", "POST", obj("session_id" to sessionId, "is_muted" to value))
+            // カメラの状態と同じ経路で送る（重なった古い要求がミュートを上書きしないように）
+            val session = sessionId
+            if (current.kind != "sip" && epoch == callEpoch && session != null) sendCallState(current.target, session, epoch)
         }
     }
     /**
