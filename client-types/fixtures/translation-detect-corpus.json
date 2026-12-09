@@ -2478,5 +2478,15 @@
     "text": "等你回来再讨论",
     "expected": "zh",
     "category": "zh-hans-heldout"
+  },
+  {
+    "text": "Zoomは？Teamsは？🤔",
+    "expected": "ja",
+    "category": "mixed-ja"
+  },
+  {
+    "text": "Great job everyone ヽ(・ω・)ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
   }
 ]

@@ -121,6 +121,14 @@ describe("detectScript", () => {
     // 括弧で補足する本文のかなも数える。
     expect(detectScript("Zoomは（月）、Teamsは（火）")).toBe("ja");
     expect(detectScript("Zoomは(月)、Teamsは(火)")).toBe("ja");
+    // 括弧の外のかなは、離れた位置の絵文字があっても数える。
+    expect(detectScript("Zoomは？Teamsは？🤔")).toBe("ja");
+    // 記号を含まない顔（`ω`・`Д`）と、括弧の外側の腕のかなも顔文字として除く。
+    expect(detectScript("Great job everyone ヽ(・ω・)ノ")).toBe("latin");
+    expect(detectScript("Bye everyone, see you (・ω・)ノシ")).toBe("latin");
+    expect(detectScript("So tired today (´Д｀)ﾊｧ…")).toBe("latin");
+    // 顔文字の後ろに続く日本語は残す。
+    expect(detectScript("(^^)ありがとう")).toBe("ja");
   });
 
   it("does not let shared function words or a few kana decide the language", () => {

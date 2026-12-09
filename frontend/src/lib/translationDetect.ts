@@ -9,7 +9,7 @@ import type { Locale } from "./i18n/locale";
  * - `ko`: ハングルが 2 字以上、かつ 3 割以上。
  * - `other`: かな・ハングル・漢字・ラテン文字以外の文字（キリル文字・アラビア文字など）が半分以上。
  * - `ja`: かなが 2 字以上、かつ 5% 以上（ラテン文字が多くても）。中国語の手がかりがなければ、かな 1 字でも
- *   （ラテン文字が 7 割未満のとき）。顔文字の中のかな（`(ノ◕ヮ◕)ノ`）は数えない。
+ *   （ラテン文字が 7 割未満のとき）。顔文字（`(ノ◕ヮ◕)ノ`・`ヽ(・ω・)ノ`）のかなは数えない。
  * - 漢字が半分以上で 4 字以上（かなが 2 字未満）の文は、文字コードの表による漢字の手がかりで決める。
  *   日本語の手がかりだけなら `ja`、中国語の手がかりだけなら `zh`（簡体字と繁体字は区別しない）。
  * - `latin`: ラテン文字が 7 割以上で 8 文字以上。英語かどうかは見分けない。
@@ -209,28 +209,37 @@ const ZH_TRADITIONAL_FORMS = new Set(
  * `！`・`？`・`：` は数えない。
  */
 const ZH_PUNCTUATION = /[，；“”]/u;
-/** かなの前後にあれば、そのかなを本文の一部とみなす文字（かな・漢字・長音記号）。 */
-const JAPANESE_LETTER = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ーｰ]/u;
-/** 顔文字の目印になる記号（`◕`・`∀`・`´`・`｀` など。Unicode の記号 `\p{S}`）。 */
-const KAOMOJI_SYMBOL = /\p{S}/u;
-const LETTER_OR_DIGIT = /[\p{L}\p{N}\s]/u;
+/**
+ * 顔文字。括弧（半角・全角）で囲んだ 12 字までの顔と、その外側に付く 4 字までのかなの腕（`ヽ(・ω・)ノ`・
+ * `(・ω・)ノシ`・`(´Д｀)ﾊｧ`）。腕は、外側が文字・数字でないときだけ含める（`Zoomは(^^)` の「は」は腕にしない）。
+ * 中身が顔かどうかは `isKaomojiFace` で決める。
+ */
+const KAOMOJI =
+  /(?:(?<![\p{L}\p{N}])[\p{Script=Hiragana}\p{Script=Katakana}]{1,4})?[(（]([^()（）\n]{1,12})[)）](?:[\p{Script=Hiragana}\p{Script=Katakana}]{1,4}(?![\p{L}\p{N}]))?/gu;
+/** 顔の部品になる字（記号 `\p{S}` と、`ω`・`Д`・`ﾟ`・`_` など文字や句読点に分類される部品）。 */
+const KAOMOJI_PART = /[\p{S}ωДﾟﾞ゜゛｡_]/u;
+/** 2 字続けば語とみなす文字（顔の部品を除く）。 */
+const WORD_LETTER = /[\p{L}\p{N}]/u;
+
+/** 括弧の中身が顔なら true。顔の部品があり、2 字以上続く語（`月曜`・`要確認`・`#12`）がない。 */
+function isKaomojiFace(inner: string): boolean {
+  if (!KAOMOJI_PART.test(inner)) return false;
+  let run = 0;
+  for (const ch of inner) {
+    run = WORD_LETTER.test(ch) && !KAOMOJI_PART.test(ch) ? run + 1 : 0;
+    if (run >= 2) return false;
+  }
+  return true;
+}
 
 /**
- * 顔文字の中のかな（`(ノ◕ヮ◕)ノ`・`ヽ(・∀・)ノ`）なら true。前後にかな・漢字がなく、前後のどちらかが文字・数字・
- * 空白でなく、同じ語（空白で区切った範囲）に記号（`\p{S}`）があるかなを、顔文字の中のかなとみなす。
- * 記号のない語のかなは数える（`Zoomは（月）`、`え? な?`、`Docker image を rebuild`、`Zoomは10時`）。
+ * 顔文字を除く（`(ノ◕ヮ◕)ノ` のかなを日本語として数えない）。顔文字でない括弧（`Zoomは（月）`・`PR(#12)`・
+ * `(一旦)`）と、括弧の外のかな（`Zoomは？Teamsは？🤔`）は残す。正規表現の 1 回の走査で、本文の長さに比例する。
  */
-function isKaomojiKana(chars: string[], i: number): boolean {
-  const prev = chars[i - 1];
-  const next = chars[i + 1];
-  if ((prev && JAPANESE_LETTER.test(prev)) || (next && JAPANESE_LETTER.test(next))) return false;
-  const textual = (ch: string | undefined) => ch === undefined || LETTER_OR_DIGIT.test(ch);
-  if (textual(prev) && textual(next)) return false;
-  for (let j = i - 1; j >= 0 && !/\s/u.test(chars[j]); j--)
-    if (KAOMOJI_SYMBOL.test(chars[j])) return true;
-  for (let j = i + 1; j < chars.length && !/\s/u.test(chars[j]); j++)
-    if (KAOMOJI_SYMBOL.test(chars[j])) return true;
-  return false;
+function stripKaomoji(text: string): string {
+  return text.replace(KAOMOJI, (match: string, inner: string) =>
+    isKaomojiFace(inner) ? " " : match,
+  );
 }
 // 長音記号「ー」「ｰ」は Script=Common だが文字（\p{L}）で、かなと一緒に使う。
 const KANA_COMMON = /[ーｰ]/u;
@@ -244,21 +253,14 @@ export function detectScript(text: string): DetectedScript | null {
   let other = 0;
   let zhPunctuation = false;
   const kanji: string[] = [];
-  // 符号位置ごとに見る（前後の字を見るので配列にする）。
-  const chars = Array.from(detectableText(text));
-  for (const [i, ch] of chars.entries()) {
+  // 顔文字は文字として数えない。
+  for (const ch of stripKaomoji(detectableText(text))) {
     if (ZH_PUNCTUATION.test(ch)) zhPunctuation = true;
     // 文字（`\p{L}`）だけを数える。ローマ数字（Ⅳ）や単独の濁点「゛」などの記号は数えない。
     if (!LETTER.test(ch)) continue;
-    if (KANA.test(ch) || KANA_COMMON.test(ch)) {
-      // 顔文字の中のかなは、文字としても数えない。
-      if (isKaomojiKana(chars, i)) continue;
-      letters += 1;
-      kana += 1;
-      continue;
-    }
     letters += 1;
-    if (HANGUL.test(ch)) hangul += 1;
+    if (KANA.test(ch) || KANA_COMMON.test(ch)) kana += 1;
+    else if (HANGUL.test(ch)) hangul += 1;
     else if (HAN.test(ch)) {
       han += 1;
       kanji.push(ch);

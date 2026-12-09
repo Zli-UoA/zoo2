@@ -83,7 +83,7 @@ function measure(locale: Locale, family: DetectedScript): { counts: Counts; erro
 export function describeCorpus(environment: string): void {
   describe(`translation detection corpus (${environment})`, () => {
     it("has well-formed rows", () => {
-      expect(corpus.length).toBeGreaterThanOrEqual(496);
+      expect(corpus.length).toBeGreaterThanOrEqual(498);
       for (const row of corpus) {
         expect(typeof row.text).toBe("string");
         expect(["ja", "latin", "zh", "ko", "other", null]).toContain(row.expected);
@@ -96,11 +96,11 @@ export function describeCorpus(environment: string): void {
      * 分類名に `heldout` を含む例文は、規則の調整に使わない（その組の結果を見て規則を変えない）。ほかの例文は
      * 規則の調整にも使ったので、実際の投稿より甘めに出る。
      * - ja の UI で誤って出すのは 0 件（日本語の利用者に、日本語の投稿へ「翻訳する」を出さない）。
-     * - ja の UI の出し漏れ（54 件、長い文 27 件）: 文字コードの表・旧字体・機能語でも手がかりのない中国語
+     * - ja の UI の出し漏れ（47 件、長い文 20 件）: 文字コードの表・旧字体・機能語でも手がかりのない中国語
      *   （`今天天氣真好`、`他昨天去了北京`）、3 字以下の中国語、8 文字未満のラテン文字（`ok thx`）、かな 2 字以上を
-     *   含む英文と顔文字（`What does よろしく mean`、`(・ω・)ノシ`）、かな 1 字を含む英文（決めない）、ほかの文字の
+     *   含む英文と括弧の外にかなの多い顔文字（`What does よろしく mean`、`ｷﾀ━(ﾟ∀ﾟ)━!`）、かな 1 字を含む英文（決めない）、ほかの文字の
      *   言語（自動では勧めない）、かなを 2 字含むが 5% 未満の中国語。
-     * - en の UI の誤って出す 12 件: かな 2 字以上を含む英文と、かなが 2 字続く顔文字（`(・ω・)ノシ`・`(´Д｀)ﾊｧ`）を
+     * - en の UI の誤って出す 4 件: かな 2 字以上を含む英文と、括弧の外にかなの多い顔文字（`ｷﾀ━(ﾟ∀ﾟ)━!`）を
      *   日本語とみなすため。出し漏れ 147 件の多くは、英語以外のラテン文字の言語（文字の種類では見分けない）と、
      *   漢字だけの文。
      * - zh・ko の UI の出し漏れ: 手がかりのない漢字だけの日本語（`東京都千代田区永田町`・`担当者不在時連絡先`・
@@ -108,13 +108,13 @@ export function describeCorpus(environment: string): void {
      *   漢字だけの日本語は、中国語と取り違えるより、判定しない（出さない）側に倒す。
      */
     const LIMITS: Record<string, Counts> = {
-      ja: { falseOffer: 0, missed: 54, falseOfferLong: 0, missedLong: 27 },
-      en: { falseOffer: 12, missed: 147, falseOfferLong: 11, missedLong: 57 },
-      "zh-Hans": { falseOffer: 0, missed: 120, falseOfferLong: 0, missedLong: 38 },
-      "ko-KR": { falseOffer: 0, missed: 143, falseOfferLong: 0, missedLong: 44 },
+      ja: { falseOffer: 0, missed: 47, falseOfferLong: 0, missedLong: 20 },
+      en: { falseOffer: 4, missed: 147, falseOfferLong: 3, missedLong: 57 },
+      "zh-Hans": { falseOffer: 0, missed: 121, falseOfferLong: 0, missedLong: 39 },
+      "ko-KR": { falseOffer: 0, missed: 144, falseOfferLong: 0, missedLong: 45 },
     };
-    /** 系統の正解数の下限（483 件中）。 */
-    const MIN_CORRECT = 331;
+    /** 系統の正解数の下限（485 件中）。 */
+    const MIN_CORRECT = 340;
 
     it("keeps the family accuracy", () => {
       const correct = corpus.filter(
