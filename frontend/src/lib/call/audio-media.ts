@@ -182,6 +182,8 @@ export class AudioCallMedia {
       restart: () =>
         this.run(async () => {
           if (!current()) return false;
+          // 新しい候補は setLocalDescription の直後から出る。オファーを作る前に復旧中にしておく
+          peer.recovering = true;
           const offer = await createIceRestartOffer(peer.pc, { rollback: !canRebuild() });
           if (!offer?.sdp || !current()) return false;
           this.signal(id, { type: "offer", sdp: offer.sdp, restart: true }, true);
@@ -192,12 +194,14 @@ export class AudioCallMedia {
           if (!current()) return;
           this.peers.delete(id);
           this.closePeer(peer);
-          const next = this.peer(id, recovery.attemptCount);
+          const next = this.peer(id, recovery.attemptCount, true);
           const offer = await createAudioOffer(next.pc);
           this.signal(id, { type: "offer", sdp: offer.sdp, rebuild: true }, true);
         }),
       request: async () => {
-        if (current()) this.signal(id, { type: ICE_RESTART_REQUEST }, true);
+        if (!current()) return;
+        peer.recovering = true;
+        this.signal(id, { type: ICE_RESTART_REQUEST }, true);
       },
       giveUp: () => {
         if (current() && !this.options.keepRoomOpen) this.emit("failed");
@@ -205,7 +209,8 @@ export class AudioCallMedia {
     });
     peer.recovery = recovery;
   }
-  private peer(id: string, recoveryAttempts = 0): Peer {
+  /** `recovering`: this connection replaces one that dropped (see Peer.recovering). */
+  private peer(id: string, recoveryAttempts = 0, recovering = false): Peer {
     const existing = this.peers.get(id);
     if (existing) return existing;
     if (!this.stream || this.closed || this.peers.size >= 5 || this.left.has(id))
@@ -217,7 +222,7 @@ export class AudioCallMedia {
       pc,
       audio,
       candidates: this.early.get(id) ?? [],
-      recovering: recoveryAttempts > 0,
+      recovering: recovering || recoveryAttempts > 0,
     };
     this.early.delete(id);
     this.peers.set(id, peer);
@@ -352,8 +357,12 @@ export class AudioCallMedia {
       if (
         s.type === ICE_RESTART_REQUEST ||
         (s.type === "offer" && (flags.restart === true || flags.rebuild === true))
-      )
+      ) {
         this.recoveryPeers.add(id);
+        // 相手がつなぎ直している。こちらが出すアンサー・候補も、送れなくても通話を終えない
+        const existing = this.peers.get(id);
+        if (existing) existing.recovering = true;
+      }
       if (s.type === ICE_RESTART_REQUEST) {
         // 相手（アンサー側）から見て接続が切れている。オファー側として ICE restart する
         if (this.isOfferer(id)) this.peers.get(id)?.recovery?.requested();
@@ -361,12 +370,15 @@ export class AudioCallMedia {
       }
       if (s.type === "offer" && typeof s.sdp === "string" && s.sdp) {
         let p = this.peer(id);
+        if (flags.restart === true || flags.rebuild === true) p.recovering = true;
         if (p.answer?.offer === s.sdp) {
           this.signal(id, { type: "answer", sdp: p.answer.sdp }, p.recovering);
           return;
         }
         // 自分のオファーが応答待ちなら、相手（iOS のつなぎ直し）のオファーは受けない。相手が取り下げる
         if (this.isOfferer(id) && p.pc.signalingState === "have-local-offer") return;
+        // 2 つめ以降のオファー（iOS の印のない ICE restart も）は、つなぎ直し
+        if (p.pc.remoteDescription) p.recovering = true;
         // 相手が接続を作り直した（別の DTLS の指紋）。こちらも作り直して応答する。
         // 指紋が同じなら、相手は同じ接続で ICE restart している（iOS は restart の印を付けない）
         if (
@@ -378,7 +390,7 @@ export class AudioCallMedia {
           // 新しい接続の候補がオファーより先に届いて、古い接続に保留されていることがある
           const held = p.candidates;
           this.retirePeer(id);
-          p = this.peer(id, attempts);
+          p = this.peer(id, attempts, true);
           p.candidates.push(...held);
         }
         const answer = await answerAudioOffer(p.pc, s.sdp, p.candidates);

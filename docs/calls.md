@@ -269,7 +269,7 @@ mesh の相手との接続（ICE）が切れたら、退出・入室し直さず
 - **候補の順序**: シグナルは 1 件ずつ別の POST なので、ICE restart の新しい候補が、その ufrag を載せたオファー・アンサーより先に届くことがある。候補の `usernameFragment` が今の相手の description と違えば、次の description を適用するまで保留する（作り直すときは、新しい接続に引き継ぐ）。
 - **Android**（`AudioCallMedia`、`iceRecovery: true`）: 同じ方法でつなぎ直す。ICE restart 2 回と作り直し 2 回（約 40 秒）で戻らなければ、今までどおり `failed` を出す（DM は通話を終える）。ICE が切れている間は `failed` を出さない。ICE がつながったまま DTLS だけが失敗したときは、ICE restart では戻らないので、今までどおりすぐ `failed` を出す。
   - 有効にするのは DM・チャンネル（mesh）だけ。Kotlin（`PhoneController`）が `rtc.start` に `ice_recovery: true` を載せる。SIP（`GatewayPhone` と Web の `lib/sip/driver.ts`）では使わない（`GatewayPhone` はオファーを発信の `action: "call"` として送るので、つなぎ直しのオファーが同じ番号への再発信になる）。
-  - 一度つながった相手（と作り直した接続）へのシグナルは `advisory: true` を付けて出す。Kotlin は、送れなくても通話を終えない（`PhoneController.signal`）。送れなかった依頼・オファー・候補は、つなぎ直しの次の試行で送り直し、通話を終えるかどうかは試行の上限で決める。最初の接続のシグナルは、今までどおり送れなければ通話を終える。
+  - つなぎ直し中の相手へのシグナルは `advisory: true` を付けて出す。つなぎ直し中とみなすのは、一度つながった相手、作り直した接続（相手の `rebuild: true` に応じて作り直したものも）、自分が ICE restart のオファーや `ice_restart_request` を出し始めた相手、`restart`/`rebuild` 付きのオファー・`ice_restart_request`・2 つめ以降のオファーを受けた相手（最初の接続に失敗して ICE restart した場合も含む）。Kotlin は、送れなくても通話を終えない（`PhoneController.signal`）。送れなかった依頼・オファー・候補は、つなぎ直しの次の試行で送り直し、通話を終えるかどうかは試行の上限で決める。最初の接続のシグナルは、今までどおり送れなければ通話を終える。
 - 古い Web クライアントは `ice_restart_request` を無視し、`restart: true` のオファーにも接続を作り直して応答する。その応答を同じ接続に適用できないときは、ICE restart を 2 回試したあとの作り直しでつながる（古い Web とは映像の相手として、作り直しを使う）。
 - テレメトリーは、今までどおり `ice_failed`・`connection_failed` を送る（新しい状態を足すと、古いバックエンドがバッチごと拒むため）。
 
