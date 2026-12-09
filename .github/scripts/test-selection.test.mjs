@@ -437,12 +437,17 @@ test('Only Android call implementation changes trigger an APK update', () => {
   }
 });
 
-test('an edit to the translation detection corpus selects the same jobs as an edit to its test', () => {
+test('an edit to the translation detection corpus selects the same jobs as an edit to its tests', () => {
   const corpus = selectWorkflowPlan('pull_request', 'ci-frontend', [{ status: 'M', path: 'client-types/fixtures/translation-detect-corpus.json' }]);
-  const testFile = selectWorkflowPlan('pull_request', 'ci-frontend', [{ status: 'M', path: 'frontend/src/lib/translationDetect.corpus.test.ts' }]);
+  const testFile = selectWorkflowPlan('pull_request', 'ci-frontend', [
+    { status: 'M', path: 'frontend/src/lib/translationDetect.corpus.test.ts' },
+    { status: 'M', path: 'frontend/src/lib/translationDetect.corpus.browser.test.ts' },
+  ]);
   assert.deepEqual(corpus, testFile);
+  // The suite runs in both the unit (Node) and browser projects.
   assert.equal(corpus.frontend.unit, true);
-  for (const suite of ['container', 'catalog', 'storybook', 'browser']) assert.equal(corpus.frontend[suite], false, suite);
+  assert.equal(corpus.frontend.browser, true);
+  for (const suite of ['container', 'catalog', 'storybook']) assert.equal(corpus.frontend[suite], false, suite);
   assert.equal(corpus.storybookPreview, false);
   assert.equal(corpus.clients.tui, false);
 });
