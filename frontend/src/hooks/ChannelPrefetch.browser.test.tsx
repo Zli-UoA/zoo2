@@ -139,6 +139,20 @@ describe("channel prefetch", () => {
     expect(refetched.has("f")).toBe(false);
   });
 
+  it("resubscribes the kept head at once when the prefetcher is remounted before they are closed", async () => {
+    mocks.syncing = false;
+    const ids = ["a", "b", "c", "d"];
+    const first = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("d", { pageSize: 50 }), {
+      timeout: 8000,
+    });
+    first.unmount();
+    mocks.feed.mockClear();
+    render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    // 開始待ちなしで、4件とも同じ描画で購読が戻る。
+    expect(new Set(mocks.feed.mock.calls.map(([id]) => id))).toEqual(new Set(ids));
+  });
+
   it("does not reuse the records of another account (another collections bundle)", async () => {
     mocks.syncing = false;
     const ids = ["a", "b", "c", "d", "e", "f"];

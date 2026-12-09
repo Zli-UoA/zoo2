@@ -20,9 +20,12 @@ export function useRetainChannel(channelId: string | null | undefined): void {
  * 本表示が使っている間や書き込み待ちの間は、`releaseChannel` が解放しない。
  * 宣言順の都合で、取得する hook の保持解除の後に実行される。
  */
-export function useReleaseChannelOnUnmount(channelId: string): void {
+export function useReleaseChannelOnUnmount(channelId: string, delayMs?: number): void {
   const collections = useCollections();
-  useEffect(() => () => collections.releaseChannel?.(channelId), [collections, channelId]);
+  useEffect(
+    () => () => collections.releaseChannel?.(channelId, delayMs),
+    [collections, channelId, delayMs],
+  );
 }
 
 /** 先読みの同期に失敗したら、停止したコレクションを本表示へ渡さないよう、すぐ捨てる。 */

@@ -71,7 +71,7 @@ function PrefetchChannel({
   }, [settled, failed, channelId, onDone]);
   useDiscardChannelOnFailure(channelId, failed, PREFETCH_OWN_REFS);
   // 先読みだけが使っていた接続は、購読を外したらすぐ閉じる (同時の接続数を積み上げない)。
-  useReleaseChannelOnUnmount(channelId);
+  useReleaseChannelOnUnmount(channelId, PREFETCH_HANDOVER_MS);
   return null;
 }
 
@@ -86,6 +86,11 @@ const PREFETCH_OWN_REFS = 2;
  * 端末へ保存済みの後ろの分を、短時間のうちに取り直さない。保持4件の購読は引き継がない。
  */
 const WARMED_TTL_MS = 10 * 60 * 1000;
+/**
+ * 先頭の保持分は、先読みの部品が作り直される (画面の切替) あいだ、この時間だけ閉じずに待つ。
+ * 作り直された部品は、この間に済んだ記録のある先頭分を、開始待ちなしで同じコレクションへ再購読する。
+ */
+export const PREFETCH_HANDOVER_MS = 30_000;
 // 保存先 (アカウントごとの CollectionsBundle) と同じ範囲で持つ。別アカウントの記録は使わない。
 let warmedByScope = new WeakMap<object, Map<string, number>>();
 const warmedFor = (scope: object) => {
@@ -119,11 +124,11 @@ function useStaggeredStart(channelIdList: readonly string[], enabled: boolean, p
   const [initial] = useState<ReadonlySet<string>>(() => {
     const at = Date.now();
     return new Set(
-      channelIdList.filter(
-        (id, index) =>
-          index >= PREFETCH_KEEP_COUNT &&
-          at - (warmedFor(scope).get(warmedKey(pageSize, id)) ?? 0) < WARMED_TTL_MS,
-      ),
+      channelIdList.filter((id, index) => {
+        const age = at - (warmedFor(scope).get(warmedKey(pageSize, id)) ?? -Infinity);
+        // 後ろの分は保存済みなので取り直さない。先頭の保持分は、閉じる前なら同じコレクションへ戻る。
+        return index >= PREFETCH_KEEP_COUNT ? age < WARMED_TTL_MS : age < PREFETCH_HANDOVER_MS;
+      }),
     );
   });
   const [started, setStarted] = useState<ReadonlySet<string>>(initial);

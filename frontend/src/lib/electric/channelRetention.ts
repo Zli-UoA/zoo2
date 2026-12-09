@@ -90,7 +90,7 @@ export function createChannelRetention({
    * 先読みのアンマウントと本表示のマウントは同じコミットで起きうるので、本表示の保持登録
    * (effect) が済むまで判定を遅らせ、参照と書き込み待ちを再確認する。
    */
-  const release = (channelId: string) => {
+  const release = (channelId: string, delayMs = RELEASE_DEFER_MS) => {
     const requestedAt = now();
     schedule(() => {
       if ((refs.get(channelId) ?? 0) > 0 || !cached().has(channelId)) return;
@@ -98,7 +98,7 @@ export function createChannelRetention({
       // 閉じずに LRU へ任せる。
       if ((lastUsed.get(channelId) ?? 0) > requestedAt) return;
       if (cleanup(channelId)) lastUsed.delete(channelId);
-    }, RELEASE_DEFER_MS);
+    }, delayMs);
   };
 
   /**

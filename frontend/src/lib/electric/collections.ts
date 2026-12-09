@@ -450,7 +450,7 @@ export interface CollectionsBundle {
    */
   retainChannel: (channelId: string) => () => void;
   /** 参照が0のチャンネルのコレクションを、猶予を待たずに解放する (先読みの後始末)。 */
-  releaseChannel: (channelId: string) => void;
+  releaseChannel: (channelId: string, delayMs?: number) => void;
   /** 同期に失敗した先読みのコレクションを、本表示が使っていなければすぐ捨てる。 */
   discardChannel: (channelId: string, ownRefs?: number) => void;
   /** `channel_id` 単位で生成しキャッシュした messages コレクションを返す。 */
