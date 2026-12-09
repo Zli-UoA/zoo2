@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { startMockServer } from "../../test/browser-setup";
 
-import type { CallParticipant } from "../../lib/call/types";
+import type { CallParticipant, SendQuality } from "../../lib/call/types";
 import type { ChannelRow } from "../../lib/electric/types";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { CallBar } from "./CallBar";
@@ -50,7 +50,7 @@ function videoDefaults() {
     toggleScreenShare: vi.fn(),
     selectedCameraId: "",
     setCamera: vi.fn(),
-    sendQuality: null as "high" | "medium" | "low" | "paused" | "audio" | "audioSome" | null,
+    sendQuality: null as SendQuality | null,
   };
 }
 
@@ -484,27 +484,39 @@ describe("CallBar の映像", () => {
 
   it("送信の段階を下げたら、自分のタイルに理由を出す", () => {
     mockCallState.localCamera = canvasTrack();
-    mockCallState.sendQuality = "paused";
+    mockCallState.sendQuality = { camera: "paused", screen: null };
     mockCallState.participants = [{ ...self, is_video_on: true }, bob];
     renderCallBar();
     expect(screen.getByText("回線が不安定な相手へのカメラ映像を止めています")).toBeDefined();
   });
 
-  it("音声を守るために映像を止めたら、画面共有のタイルにそのことを出す", () => {
+  it("カメラと画面の段階は、それぞれのタイルに出す", () => {
     mockCallState.localCamera = canvasTrack();
     mockCallState.localScreen = canvasTrack();
-    mockCallState.sendQuality = "audio";
+    mockCallState.sendQuality = { camera: "high", screen: "paused" };
     mockCallState.participants = [{ ...self, is_video_on: true, is_screen_sharing: true }, bob];
     renderCallBar();
-    // 段階の表示は自分のタイルに 1 つだけ。理由はアバターのホバー・フォーカスで出す
+    expect(
+      screen.getByText("回線が不安定なため、画面共有のコマ数を大きく下げて続けています"),
+    ).toBeDefined();
+    expect(screen.queryByText("回線が不安定な相手へのカメラ映像を止めています")).toBeNull();
+  });
+
+  it("音声を守るために映像を止めたら、カメラと画面のタイルにそのことを出す", () => {
+    mockCallState.localCamera = canvasTrack();
+    mockCallState.localScreen = canvasTrack();
+    mockCallState.sendQuality = { camera: "audio", screen: "audio" };
+    mockCallState.participants = [{ ...self, is_video_on: true, is_screen_sharing: true }, bob];
+    renderCallBar();
+    // カメラと画面のタイルそれぞれに、アバターを出し、理由はホバー・フォーカスで出す
     expect(
       screen.getAllByRole("img", { name: "回線が不安定なため、音声を優先して映像を止めています" }),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
   });
 
   it("一部の相手だけ映像を止めたら、プレビューは出したまま、そのことを出す", () => {
     mockCallState.localCamera = canvasTrack();
-    mockCallState.sendQuality = "audioSome";
+    mockCallState.sendQuality = { camera: "audioSome", screen: null };
     mockCallState.participants = [{ ...self, is_video_on: true }, bob];
     renderCallBar();
     expect(

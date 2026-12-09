@@ -174,7 +174,7 @@ export function CallBar({ channels = [] }: CallBarProps) {
           key: `${p.session_id}:screen`,
           kind: "screen",
           track: screen,
-          quality: isSelf ? sendQuality : null,
+          quality: isSelf ? (sendQuality?.screen ?? null) : null,
         });
       if (isSelf ? camera : p.is_video_on)
         tiles.push({
@@ -183,8 +183,8 @@ export function CallBar({ channels = [] }: CallBarProps) {
           kind: "camera",
           track: camera,
           isSelf,
-          // 段階の表示は自分のタイルに 1 つだけ出す
-          quality: isSelf && !screen ? sendQuality : null,
+          // 段階は、カメラと画面それぞれのタイルに、その種類の段階を出す
+          quality: isSelf ? (sendQuality?.camera ?? null) : null,
         });
     }
     return tiles;

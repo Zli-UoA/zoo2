@@ -358,9 +358,9 @@ export class LinkQuality {
  * What the sender's own tile shows: the lowest level sent to any peer, or `audioSome` when the audio
  * guard stopped the video to some peers only (the others still receive it).
  */
-export type SendQuality = QualityLevel | "audioSome";
+export type TileQuality = QualityLevel | "audioSome";
 
-export function summarizeSendLevels(levels: readonly QualityLevel[]): SendQuality | null {
+export function summarizeSendLevels(levels: readonly QualityLevel[]): TileQuality | null {
   if (levels.length === 0) return null;
   const worst = levels.reduce(lowerLevel);
   return worst === "audio" && levels.some((l) => l !== "audio") ? "audioSome" : worst;

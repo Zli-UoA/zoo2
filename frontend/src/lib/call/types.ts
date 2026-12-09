@@ -1,5 +1,11 @@
 import type { CallDiagnostics } from "./call-diagnostics";
-import type { SendQuality } from "./media-quality";
+import type { TileQuality } from "./media-quality";
+
+/**
+ * 送信の段階を、カメラと画面で別々に持つ（片方の設定だけが拒まれても、もう片方の表示を誤らない）。
+ * 音声の保護が一部の相手だけなら `audioSome`（media-quality.ts の summarizeSendLevels）。
+ */
+export type SendQuality = { camera: TileQuality | null; screen: TileQuality | null };
 import type { RoomMode } from "./sfu/types";
 
 export interface PublicCallParticipant {
@@ -110,6 +116,9 @@ export interface CallContextValue {
   toggleScreenShare: () => Promise<void>;
   selectedCameraId: string;
   setCamera: (deviceId: string) => Promise<void>;
-  /** 映像を送っている相手のうち、いちばん低い送信の段階（docs/calls.md）。映像を送っていなければ null。 */
+  /**
+   * カメラと画面ごとに、映像を送っている相手のうち、いちばん低い送信の段階（docs/calls.md）。
+   * その映像を送っていなければ null。
+   */
   sendQuality: SendQuality | null;
 }

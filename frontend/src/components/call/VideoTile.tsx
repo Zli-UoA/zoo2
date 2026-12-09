@@ -2,7 +2,7 @@ import { MicOffIcon, MonitorUpIcon, WifiLowIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { SendQuality } from "../../lib/call/media-quality";
+import type { TileQuality } from "../../lib/call/media-quality";
 import { cn } from "../../lib/utils";
 import { AppAvatar } from "../chat/AppIdentity";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
@@ -18,7 +18,7 @@ export interface VideoTileProps {
   /** 自分のカメラ。鏡像で表示する。 */
   isSelf?: boolean;
   /** 自分の送信の段階。下げているときに理由を出す（自分のタイルだけ）。 */
-  quality?: SendQuality | null;
+  quality?: TileQuality | null;
   className?: string;
 }
 

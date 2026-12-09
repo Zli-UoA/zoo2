@@ -42,7 +42,6 @@ import {
   QUALITY_POLL_MS,
   sampleLink,
   type QualityLevel,
-  type SendQuality,
   summarizeSendLevels,
 } from "./media-quality";
 import { visiblePoll } from "../visiblePoll";
@@ -70,6 +69,7 @@ import {
   type CallContextValue,
   type CallParticipant,
   type RemoteVideo,
+  type SendQuality,
 } from "./types";
 import {
   playCallSound,
@@ -385,8 +385,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     encodingQueue?: Promise<void>;
     /** 前回の設定が失敗した。次のポーリングでかけ直す。 */
     encodingFailed?: boolean;
-    /** この相手の送信に実際に設定できた段階（人数と CPU の上限、音声の保護を含む）。表示はこれで決める。 */
-    appliedLevel?: QualityLevel;
+    /**
+     * この相手の送信に、カメラと画面ごとに実際に設定できた段階（人数と CPU の上限、音声の保護を含む）。
+     * 表示はこれで決める。
+     */
+    appliedLevel?: Partial<Record<VideoSlot, QualityLevel>>;
   }
   const peersRef = useRef<Map<string, PeerEntry>>(new Map());
   // SFU モード（docs/calls-sfu.md）。mesh の peersRef とは別に、SFU のアダプタと話者ごとの音声を持つ。
@@ -862,6 +865,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         : Promise.resolve();
       const video = entry.video;
       const count = videoPeerCount();
+      const effective = effectiveLevel(level, count, cpuLimitedRef.current);
       await Promise.all([
         applyAudio,
         ...(video ? VIDEO_SLOTS : []).map(async (slot) => {
@@ -873,6 +877,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               slot,
               encodingFor(slot, level, count, cpuLimitedRef.current),
             );
+            // 設定できた種類だけ、表示の段階を進める（拒まれたら前に設定できた段階のまま）
+            entry.appliedLevel = { ...entry.appliedLevel, [slot]: effective };
           } catch {
             // ネゴシエーション前は設定できないことがある。つながったあとで設定し直す。
             failed = true;
@@ -880,8 +886,6 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         }),
       ]);
       entry.encodingFailed = failed;
-      // 設定を拒まれたら、表示は前に設定できた段階のまま（送っていない段階を出さない）
-      if (!failed) entry.appliedLevel = effectiveLevel(level, count, cpuLimitedRef.current);
     };
     const next = (entry.encodingQueue ?? Promise.resolve()).then(run, run);
     entry.encodingQueue = next;
@@ -1333,16 +1337,17 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       );
       if (rejected && track) {
         // 差し替えを待つ間に退出・SFU への切り替えがあった（新しい track は外され、止められている）。
-        // 元の track も戻さずに止める
-        if (
+        // 元の track も戻さずに止める。巻き戻しを待つ間のことがあるので、戻す直前にも確かめる
+        const left = () =>
           callGenerationRef.current !== gen ||
           sessionIdRef.current !== sessionId ||
-          localVideoRef.current[slot] !== track
-        ) {
+          localVideoRef.current[slot] !== track;
+        const abandon = () => {
           track.stop();
           if (prev && prev !== track) prev.stop();
           return false;
-        }
+        };
+        if (left()) return abandon();
         // 新しい track を載せた送信側をすべて元に戻す（差し替えの間に参加し、新しい track で
         // つながったピアも含める）
         await Promise.all(
@@ -1352,6 +1357,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               await replaceSenderTrack(entry.pc, sender, prev).catch(() => false);
           }),
         );
+        if (left()) return abandon();
         show(prev);
         track.stop();
         return false;
@@ -1655,11 +1661,20 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           ),
         );
         if (disposed) return;
-        // 表示は実際に設定できた段階（人数と CPU の上限、音声の保護を含む）で決める。映像を送っていなければ出さない。
+        // 表示は、カメラと画面ごとに、実際に設定できた段階（人数と CPU の上限、音声の保護を含む）で決める。
         // 音声の保護が一部の相手だけなら、ほかの相手には映像が届いているので、そのことが分かる表示にする
-        const levels: QualityLevel[] = [];
-        for (const e of entries) if (e.video) levels.push(e.appliedLevel ?? "high");
-        setSendQuality(hasLocalVideoRef.current ? summarizeSendLevels(levels) : null);
+        const shown: SendQuality = { camera: null, screen: null };
+        for (const slot of VIDEO_SLOTS) {
+          const levels: QualityLevel[] = [];
+          for (const e of entries) {
+            if (!e.video?.[slot].sender.track) continue;
+            levels.push(e.appliedLevel?.[slot] ?? "high");
+          }
+          shown[slot] = summarizeSendLevels(levels);
+        }
+        setSendQuality((prev) =>
+          prev && prev.camera === shown.camera && prev.screen === shown.screen ? prev : shown,
+        );
       } finally {
         inFlight = false;
       }
