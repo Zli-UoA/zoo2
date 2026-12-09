@@ -28,6 +28,21 @@ export function changeMessageMatcher<T extends Row<unknown>>(
     isChangeMessage(message) && message.headers.operation === operation && matches(message.value);
 }
 
+/**
+ * 複数の操作 (insert / update) のどちらでも一致とみなす。購読の snapshot が確定後の状態を
+ * `insert` として返す場合、`awaitMatch` は受信済みの insert と照合しないため、後から届く
+ * 変更を待つと取りこぼす。
+ */
+export function anyChangeMessageMatcher<T extends Row<unknown>>(
+  operations: readonly TxidOperation[],
+  matches: (value: T) => boolean,
+): ChangeMatcher<T> {
+  return (message) =>
+    isChangeMessage(message) &&
+    operations.includes(message.headers.operation) &&
+    matches(message.value);
+}
+
 export interface TxidSyncTarget<T extends Row<unknown>> {
   awaitTxId: ElectricCollectionUtils<T>["awaitTxId"];
   awaitMatch: ElectricCollectionUtils<T>["awaitMatch"];

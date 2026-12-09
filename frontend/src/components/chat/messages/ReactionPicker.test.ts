@@ -35,14 +35,16 @@ vi.mock("frimousse", async () => {
   function Root({
     children,
     onEmojiSelect,
+    onKeyDown,
   }: {
     children?: ReactNode;
     onEmojiSelect?: (emoji: { emoji: string; label: string }) => void;
+    onKeyDown?: ComponentProps<"div">["onKeyDown"];
   }) {
     return element(
       SelectContext.Provider,
       { value: onEmojiSelect },
-      element("div", null, children),
+      element("div", { onKeyDown }, children),
     );
   }
   // The grid only exists on the emoji panels, like the real frimousse viewport.
@@ -64,11 +66,24 @@ vi.mock("frimousse", async () => {
     );
   }
   return {
-    defaultEmojiDataResolver: vi.fn(),
+    defaultEmojiDataResolver: vi.fn(async () => ({
+      locale: "ja",
+      categories: [{ index: 0, label: "Smileys" }],
+      skinTones: {},
+      emojis: [
+        { emoji: "🙂", category: 0, label: "smile face", version: 1, tags: [] },
+        { emoji: "😄", category: 0, label: "big smile", version: 1, tags: [] },
+        { emoji: "😀", category: 0, label: "smile", version: 1, tags: [] },
+        { emoji: "🐱", category: 0, label: "cat", version: 1, tags: [] },
+      ],
+    })),
+    useSkinTone: () => ["none", () => {}, []],
     EmojiPicker: {
       Root,
-      Search: ({ value, onChange, placeholder }: ComponentProps<"input">) =>
+      Search: ({ value, onChange, placeholder, ...rest }: ComponentProps<"input">) =>
         element("input", {
+          ...rest,
+          "frimousse-search": "",
           type: "search",
           value,
           onChange,
@@ -127,6 +142,11 @@ let openChanges: boolean[];
 
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  // 多言語の検索語（search-index.json）は取得できない前提にして、ローカライズ済みデータだけで検索する。
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => ({ ok: false })),
+  );
   localStorage.clear();
   localStorage.setItem("zoo-locale", "ja");
   selected = [];
@@ -191,6 +211,73 @@ describe("ReactionPicker", () => {
     ).map((b) => b.getAttribute("aria-label"));
     expect(shown.slice(0, 3)).toEqual([":kusa:", ":kusaa:", ":xkusa:"]);
   });
+  it("orders standard emoji search results exact, prefix, then substring", async () => {
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="絵文字を検索"]')!;
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "smile",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    for (let i = 0; i < 5; i++) await flush(() => Promise.resolve());
+    const shown = Array.from(document.querySelectorAll("[data-ranked-emoji]")).map((b) =>
+      b.getAttribute("aria-label"),
+    );
+    expect(shown).toEqual(["smile", "smile face", "big smile"]);
+    await click(document.querySelector("[data-ranked-emoji]")!);
+    expect(selected).toEqual(["😀"]);
+  });
+
+  it("keeps Enter for the IME and points the search box at the active result", async () => {
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="絵文字を検索"]')!;
+    await flush(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "smile",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    for (let i = 0; i < 5; i++) await flush(() => Promise.resolve());
+    const first = document.querySelector("[data-ranked-emoji]")!;
+    expect(input.getAttribute("aria-activedescendant")).toBe(first.id);
+    // 変換を確定する Enter では選択しない。
+    await flush(() =>
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true }),
+      ),
+    );
+    expect(selected).toEqual([]);
+    await flush(() =>
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })),
+    );
+    expect(selected).toEqual(["😀"]);
+  });
+
+  it("shows frequently used emoji above the grid and selects them", async () => {
+    await flush(() => root.unmount());
+    localStorage.setItem("zoo-emoji-usage", JSON.stringify({ "👍": 3, "🎉": 2, "🔥": 1 }));
+    root = createRoot(container);
+    await flush(() =>
+      root.render(
+        createElement(LocaleProvider, {
+          children: createElement(ReactionPicker, {
+            open: true,
+            onOpenChange: () => {},
+            onSelect: (emoji: string) => selected.push(emoji),
+          }),
+        }),
+      ),
+    );
+    const group = document.querySelector('[role="group"][aria-label="よく使う絵文字"]')!;
+    expect(group).not.toBeNull();
+    expect(
+      Array.from(group.querySelectorAll("button")).map((b) => b.getAttribute("aria-label")),
+    ).toHaveLength(2);
+    await click(group.querySelector("button")!);
+    expect(selected).toEqual(["👍"]);
+  });
+
   it("shows all tabs and selects an emoji while recording it as recent", async () => {
     const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
     expect(tabs.map((tab) => tab.textContent)).toEqual([

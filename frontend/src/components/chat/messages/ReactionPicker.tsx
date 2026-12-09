@@ -1,6 +1,6 @@
 import { kitchenShortcode } from "../../../lib/emoji/kitchen";
 import { Tabs } from "@base-ui/react/tabs";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -19,7 +19,9 @@ import {
   EmojiSearchBar,
   useCustomEmojiSearch,
 } from "./EmojiPicker";
-import { addRecentEmoji } from "../../../lib/emoji/recents";
+import { MAX_TRACKED_EMOJIS, addRecentEmoji, loadFrequentEmojis } from "../../../lib/emoji/recents";
+import { useKitchenCatalog } from "../../../hooks/useKitchenCatalog";
+import { RecentReactions, useAvailableReactions } from "./RecentReactions";
 
 type ReactionTab = "emoji" | "kitchen" | "custom";
 
@@ -46,6 +48,21 @@ export function ReactionPicker({
   };
 
   const [query, setQuery] = useState("");
+  const [frequent, setFrequent] = useState<string[]>([]);
+  // Emoji Kitchen の組み合わせが頻出欄に入るときだけカタログを取得する（タブ側は開いたときに取得する）。
+  // 実際に表示する8件で判定する（9位以下の Kitchen のために取得しない）。
+  const shownFrequent = useAvailableReactions(frequent, 8);
+  const { catalog: kitchenCatalog } = useKitchenCatalog(
+    open && shownFrequent.some((emoji) => emoji.startsWith("kitchen:")),
+  );
+  useEffect(() => {
+    if (!open) return;
+    // チャットのリアクション API は画像付き（apub:）の値を受け付けないので除外する。
+    // 表示できない値で上位が埋まらないよう、全件から選べるものを残し、件数制限は RecentReactions で行う。
+    setFrequent(
+      loadFrequentEmojis(MAX_TRACKED_EMOJIS).filter((emoji) => !emoji.startsWith("apub:")),
+    );
+  }, [open]);
   const [dialogElement, setDialogElement] = useState<HTMLDivElement | null>(null);
   const customEmojis = useCustomEmojiSearch(query);
   // While searching, emoji and custom emoji results are shown together.
@@ -56,7 +73,10 @@ export function ReactionPicker({
     if (value.trim() !== "" && tab === "kitchen") setTab("emoji");
   };
   const searchResults = (
-    <EmojiGrid hideEmpty={searching && (customEmojis.filtered.length > 0 || customEmojis.failed)}>
+    <EmojiGrid
+      query={query}
+      hideEmpty={searching && (customEmojis.filtered.length > 0 || customEmojis.failed)}
+    >
       {searching ? <CustomEmojiMatches search={customEmojis} onSelect={select} /> : null}
     </EmojiGrid>
   );
@@ -104,6 +124,17 @@ export function ReactionPicker({
             </Tabs.List>
             <Tabs.Panel value="emoji" className="flex min-h-0 flex-1 flex-col">
               {/* A panel that is leaving must not render a second copy of the results. */}
+              {tab === "emoji" && !searching && shownFrequent.length > 0 ? (
+                <div className="mb-3 shrink-0">
+                  <RecentReactions
+                    values={shownFrequent}
+                    catalog={kitchenCatalog}
+                    onSelect={select}
+                    label={t("reactions.frequent")}
+                    limit={8}
+                  />
+                </div>
+              ) : null}
               {tab === "emoji" ? searchResults : null}
             </Tabs.Panel>
             <Tabs.Panel value="custom" className="min-h-0 flex-1">
