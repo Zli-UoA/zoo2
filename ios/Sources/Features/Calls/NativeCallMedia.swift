@@ -141,7 +141,11 @@ final class NativeCallMedia: NSObject, CallMedia {
             return mids.isValid ? mids : nil
         }
     }
-    private let factory = RTCPeerConnectionFactory(encoderFactory: nil, decoderFactory: nil)
+    // 映像を送受信するため、VP8 などの既定のコーデックを持つ factory を使う（nil だと映像のコーデックがなく、m=video を交渉できない）。
+    private let factory = RTCPeerConnectionFactory(
+        encoderFactory: RTCDefaultVideoEncoderFactory(),
+        decoderFactory: RTCDefaultVideoDecoderFactory()
+    )
     private let constraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
     private var peers: [String: Peer] = [:]
     private var early: [String: [CallSignal.Candidate]] = [:]
