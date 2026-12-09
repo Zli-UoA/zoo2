@@ -350,6 +350,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   // カメラの選択の連番（setCamera）。requested は最後に選んだもの、committed は表示と保存値に反映したもの。
   // 表示は、実際に送っているカメラ（またはオフのときの次に使うカメラ）に合わせる
   const cameraSelectSeqRef = useRef(0);
+  // ストレージの購読（setCamera より前で登録する）から setCamera を呼ぶため
+  const setCameraRef = useRef<(deviceId: string) => Promise<void>>(async () => {});
   const cameraCommittedSeqRef = useRef(0);
   // サーバーへの状態（ミュート・映像）の送信が失敗した。次の heartbeat で 1 件だけ送り直す
   const stateSyncFailedRef = useRef(false);
@@ -1220,7 +1222,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         const speakerId = loadSelectedDevice("speaker");
         setSelectedMicId(micId);
         setSelectedSpeakerId(speakerId);
-        setSelectedCameraId(loadSelectedDevice("camera"));
+        // カメラは切替の処理を通す。送信中なら取り直しに成功してから表示を変え、表示は送っているカメラに合わせる
+        const cameraId = loadSelectedDevice("camera");
+        if (cameraId !== cameraIdRef.current) void setCameraRef.current(cameraId);
         if (micId !== appliedMicIdRef.current) {
           appliedMicIdRef.current = micId;
           // 通話外・切断後の選択も「より新しい要求」として扱い、進行中の切替失敗で上書きされないようにする
@@ -1256,28 +1260,53 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
   /** 枠（カメラ・画面）の送信トラックを替え、全ピアに反映してサーバーへ状態を送る。 */
   const setLocalVideo = useCallback(
-    async (slot: VideoSlot, track: MediaStreamTrack | null, sync = true) => {
+    async (slot: VideoSlot, track: MediaStreamTrack | null, sync = true): Promise<boolean> => {
       const prev = localVideoRef.current[slot];
-      localVideoRef.current[slot] = track;
-      if (slot === "camera") setLocalCamera(track);
-      else setLocalScreen(track);
       const sessionId = sessionIdRef.current;
       const flag = slot === "camera" ? "is_video_on" : "is_screen_sharing";
-      setParticipants((list) =>
-        list.map((p) => (p.session_id === sessionId ? { ...p, [flag]: !!track } : p)),
-      );
+      const show = (value: MediaStreamTrack | null) => {
+        localVideoRef.current[slot] = value;
+        if (slot === "camera") setLocalCamera(value);
+        else setLocalScreen(value);
+        setParticipants((list) =>
+          list.map((p) => (p.session_id === sessionId ? { ...p, [flag]: !!value } : p)),
+        );
+      };
+      show(track);
+      // 接続中のピアが差し替えを拒んだら（交渉済みの条件に合わないなど）、全ピアを元の track に戻す。
+      // 接続が閉じて差し替えが打ち切られたものは、拒否として扱わない
+      const applied: PeerEntry[] = [];
+      let rejected = false;
       await Promise.all(
         [...peersRef.current.values()].map(async (entry) => {
           const video = entry.video;
           if (!video) return;
-          if (await replaceSenderTrack(entry.pc, video[slot].sender, track).catch(() => false))
-            await applyPeerEncodings(entry);
+          try {
+            if (await replaceSenderTrack(entry.pc, video[slot].sender, track)) {
+              applied.push(entry);
+              await applyPeerEncodings(entry);
+            }
+          } catch {
+            if (entry.pc.signalingState !== "closed") rejected = true;
+          }
         }),
       );
+      if (rejected && track) {
+        await Promise.all(
+          applied.map(async (entry) => {
+            if (entry.video)
+              await replaceSenderTrack(entry.pc, entry.video[slot].sender, prev).catch(() => false);
+          }),
+        );
+        show(prev);
+        track.stop();
+        return false;
+      }
       if (prev && prev !== track) prev.stop();
       const channelId = currentChannelIdRef.current;
       // 応答は待たない。待つと、次の操作（特に停止）が応答の遅れの分だけ遅れる。送信は直列で、送る時点の状態を読む
       if (sync && channelId && sessionId) void syncMuteStateToServer(channelId, sessionId);
+      return true;
     },
     [applyPeerEncodings, syncMuteStateToServer],
   );
@@ -1317,23 +1346,38 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       wantVideoRef.current[slot] = want;
       // 止めた track は何も送らない。ピアからの取り外しとサーバーへの通知はキューで続ける
       if (!want) localVideoRef.current[slot]?.stop();
+      // 画面の選択は、クリックの処理の中で開く（キューを待つと、操作による許可が切れて開けない）。
+      // 採用はキューで行い、使わなかったら止める
+      const screenPick = slot === "screen" && want ? acquireScreen() : null;
+      screenPick?.catch(() => {});
+      const discardPick = () =>
+        void screenPick?.then(
+          (track) => track.stop(),
+          () => {},
+        );
       const stale = () =>
         callGenerationRef.current !== gen ||
         sessionIdRef.current !== session ||
         roomModeRef.current !== "mesh";
       return enqueueVideo(async () => {
-        if (stale()) return;
+        if (stale()) {
+          discardPick();
+          return;
+        }
         if (!wantVideoRef.current[slot]) {
+          discardPick();
           if (localVideoRef.current[slot]) await setLocalVideo(slot, null);
           return;
         }
         // オフの操作で止めた track は、キューがまだ外していなくても「無い」と扱い、取り直す
         // （キューが別の取得を待つ間にオフ・オンを続けて押すと、止まった track が残るため）
-        if (localVideoRef.current[slot]?.readyState === "live") return;
+        if (localVideoRef.current[slot]?.readyState === "live") {
+          discardPick();
+          return;
+        }
         let acquired: AcquiredCamera | MediaStreamTrack;
         try {
-          acquired =
-            slot === "camera" ? await acquireCamera(cameraIdRef.current) : await acquireScreen();
+          acquired = screenPick ? await screenPick : await acquireCamera(cameraIdRef.current);
         } catch (err) {
           if (stale()) return;
           if (wantVideoRef.current[slot] === want) wantVideoRef.current[slot] = false;
@@ -1358,7 +1402,6 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           track.stop();
           return;
         }
-        if ("track" in acquired && acquired.fellBack) toast.warning(t("call.cameraFellBack"));
         // ブラウザーの「共有を停止」やカメラの取り外しで止まったら、状態も戻す
         track.addEventListener("ended", () => {
           if (localVideoRef.current[slot] !== track) return;
@@ -1367,7 +1410,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             if (localVideoRef.current[slot] === track) await setLocalVideo(slot, null);
           });
         });
-        await setLocalVideo(slot, track);
+        if (!(await setLocalVideo(slot, track))) {
+          if (wantVideoRef.current[slot] === want) wantVideoRef.current[slot] = false;
+          toast.error(t(slot === "camera" ? "call.cameraFailed" : "call.screenShareFailed"));
+          return;
+        }
+        if ("track" in acquired && acquired.fellBack) toast.warning(t("call.cameraFellBack"));
       });
     },
     [enqueueVideo, setLocalVideo, t],
@@ -1383,9 +1431,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       const commit = () => {
         if (cameraCommittedSeqRef.current > seq) return;
         cameraCommittedSeqRef.current = seq;
-        saveSelectedDevice("camera", deviceId);
-        setSelectedCameraId(deviceId);
+        // 保存は同じタブの購読にも届くので、先に反映しておく（購読から setCamera を呼び直さない）
         cameraIdRef.current = deviceId;
+        setSelectedCameraId(deviceId);
+        saveSelectedDevice("camera", deviceId);
       };
       // カメラを送っていない（起動中でもない）なら、選ぶだけ
       if (!wantVideoRef.current.camera) {
@@ -1394,6 +1443,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       }
       // 送信中または起動中。起動と同じキューに積むので、起動が済んでから選んだカメラに替える
       const gen = callGenerationRef.current;
+      const session = sessionIdRef.current;
       return enqueueVideo(async () => {
         // 後から選び直していれば、その要求に任せる
         if (callGenerationRef.current !== gen || cameraSelectSeqRef.current !== seq) return;
@@ -1433,12 +1483,20 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             if (localVideoRef.current.camera === track) await setLocalVideo("camera", null);
           });
         });
-        await setLocalVideo("camera", track, false);
+        const switched = await setLocalVideo("camera", track, false);
+        // 差し替えを待つ間に退出していたら、古い通話の選択を保存しない
+        if (callGenerationRef.current !== gen || sessionIdRef.current !== session) return;
+        if (!switched) {
+          toast.error(t("call.cameraSwitchFailed"));
+          return;
+        }
         commit();
       });
     },
     [enqueueVideo, setLocalVideo, t],
   );
+
+  setCameraRef.current = setCamera;
 
   // 映像を送っている間だけ、相手ごとの回線の状態を読み、送信の段階を決める（media-quality.ts）。
   // 止める条件: 映像を止めた・SFU に移った・退出した。タブが非表示でも送信は続くので止めない。
@@ -1475,12 +1533,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             const items: Record<string, unknown>[] = [];
             report.forEach((v) => items.push(v as Record<string, unknown>));
             const quality = (entry.quality ??= new LinkQuality());
-            const sending = VIDEO_SLOTS.reduce((sum, slot) => {
-              const enc = encodingFor(slot, quality.level, count, cpuLimitedRef.current);
-              return entry.video?.[slot].sender.track && enc.active ? sum + enc.maxBitrate : sum;
-            }, 0);
             const before = quality.level;
-            const result = quality.push(sampleLink(items, now), sending);
+            const result = quality.push(sampleLink(items, now));
             if (!result) return;
             changed.add(entry);
             if (result.level === "high") reportWebrtcEvent({ state: "recovered" });

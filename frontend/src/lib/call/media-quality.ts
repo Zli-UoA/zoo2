@@ -39,6 +39,15 @@ export interface LinkSample {
   rttMs: number | null;
   /** Chromium only. */
   availableOutgoingBitrate: number | null;
+  /** Bytes sent on every outbound stream, to measure the actual send rate. */
+  bytesSent: number;
+  /**
+   * Each remote report's loss for its own report interval (`fractionLost`) and how many reports came
+   * in (`reportsReceived`), by remote stream id. The local `packetsSent` moves on its own clock while
+   * `packetsLost` only moves when a receiver report arrives, so comparing the two splits one interval's
+   * loss across polls. Empty where the browser gives neither.
+   */
+  reports: Record<string, { count: number; fractionLost: number }>;
   /** Chromium and Safari. */
   limitation: "none" | "bandwidth" | "cpu" | "other" | null;
 }
@@ -47,9 +56,13 @@ export interface LinkSample {
 export function sampleLink(items: Record<string, unknown>[], at: number): LinkSample {
   let packetsSent = 0;
   let packetsLost = 0;
-  let rttMs: number | null = null;
+  let bytesSent = 0;
+  // The remote reports' RTT is the one to judge; the candidate pair's is only a fallback.
+  let remoteRttMs: number | null = null;
+  let pairRttMs: number | null = null;
   let available: number | null = null;
   let limitation: LinkSample["limitation"] = null;
+  const reports: LinkSample["reports"] = {};
   const byId = new Map<string, Record<string, unknown>>();
   for (const s of items) if (typeof s.id === "string") byId.set(s.id, s);
   for (const s of items) {
@@ -60,22 +73,53 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
         packetsSent += sent;
         if (typeof s.packetsLost === "number") packetsLost += Math.max(0, s.packetsLost);
       }
+      if (
+        typeof s.id === "string" &&
+        typeof s.reportsReceived === "number" &&
+        typeof s.fractionLost === "number"
+      )
+        reports[s.id] = { count: s.reportsReceived, fractionLost: s.fractionLost };
       if (typeof s.roundTripTime === "number") {
         const ms = s.roundTripTime * 1000;
-        rttMs = rttMs === null ? ms : Math.max(rttMs, ms);
+        remoteRttMs = remoteRttMs === null ? ms : Math.max(remoteRttMs, ms);
       }
-    } else if (s.type === "outbound-rtp" && s.kind === "video") {
+    } else if (s.type === "outbound-rtp") {
+      if (typeof s.bytesSent === "number") bytesSent += s.bytesSent;
+      if (s.kind !== "video") continue;
       const reason = s.qualityLimitationReason;
       if (reason === "cpu" || (reason === "bandwidth" && limitation !== "cpu")) limitation = reason;
       else if (limitation === null && typeof reason === "string")
         limitation = reason === "none" ? "none" : "other";
     } else if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") {
       if (typeof s.availableOutgoingBitrate === "number") available = s.availableOutgoingBitrate;
-      if (rttMs === null && typeof s.currentRoundTripTime === "number")
-        rttMs = s.currentRoundTripTime * 1000;
+      if (typeof s.currentRoundTripTime === "number") pairRttMs = s.currentRoundTripTime * 1000;
     }
   }
-  return { at, packetsSent, packetsLost, rttMs, availableOutgoingBitrate: available, limitation };
+  return {
+    at,
+    packetsSent,
+    packetsLost,
+    rttMs: remoteRttMs ?? pairRttMs,
+    availableOutgoingBitrate: available,
+    bytesSent,
+    reports,
+    limitation,
+  };
+}
+
+/**
+ * The loss over the poll, from the reports that came in since the last one: their mean `fractionLost`.
+ * A stream's first report is only a baseline. `undefined` when the browser gives no such reports.
+ */
+function reportedLoss(prev: LinkSample, next: LinkSample): number | null | undefined {
+  const ids = Object.keys(next.reports);
+  if (ids.length === 0) return undefined;
+  const fresh = ids.filter((id) => {
+    const before = prev.reports[id];
+    return before !== undefined && next.reports[id].count > before.count;
+  });
+  if (fresh.length === 0) return null;
+  return fresh.reduce((sum, id) => sum + next.reports[id].fractionLost, 0) / fresh.length;
 }
 
 export type LinkGrade = "good" | "ok" | "bad" | "severe";
@@ -92,22 +136,32 @@ export function gradeLink(
   prev: LinkSample,
   next: LinkSample,
   minRttMs: number | null,
-  sendingBitrate: number,
 ): LinkReading {
   const sent = next.packetsSent - prev.packetsSent;
   const lost = next.packetsLost - prev.packetsLost;
-  // Too few packets (a muted, paused link) says nothing about loss. The packets sent include the lost
-  // ones, so the sent count is the denominator.
-  const lossRatio = sent >= 20 && lost >= 0 ? Math.min(1, lost / sent) : null;
+  // Too few packets (a muted, paused link) says nothing about loss. Prefer each report's own interval
+  // (fractionLost); otherwise the deltas, where the packets sent include the lost ones.
+  const fromReports = reportedLoss(prev, next);
+  const lossRatio =
+    sent < 20
+      ? null
+      : fromReports !== undefined
+        ? fromReports
+        : lost >= 0
+          ? Math.min(1, lost / sent)
+          : null;
   const rttRiseMs =
     next.rttMs !== null && minRttMs !== null ? Math.max(0, next.rttMs - minRttMs) : null;
-  // The estimate follows what is actually sent, so a still screen share keeps it low on a good link.
-  // Only count it when the encoder itself says it is held back (not "none").
+  // The estimate follows what is actually sent, so compare it with the measured send rate, not the
+  // encoder caps (a still screen share sends far less than its cap). And only when the encoder itself
+  // says it is held back (not "none").
+  const seconds = (next.at - prev.at) / 1000;
+  const sendingBps = seconds > 0 ? ((next.bytesSent - prev.bytesSent) * 8) / seconds : 0;
   const starved =
     next.limitation !== "none" &&
     next.availableOutgoingBitrate !== null &&
-    sendingBitrate > 0 &&
-    next.availableOutgoingBitrate < sendingBitrate * 0.8;
+    sendingBps > 0 &&
+    next.availableOutgoingBitrate < sendingBps * 0.8;
   const loss = lossRatio ?? 0;
   const rise = rttRiseMs ?? 0;
   let grade: LinkGrade;
@@ -154,16 +208,13 @@ export class LinkQuality {
   private sinceUp = Infinity;
 
   /** Feeds a sample. Returns the new level when it changed. */
-  push(
-    sample: LinkSample,
-    sendingBitrate: number,
-  ): { level: QualityLevel; reading: LinkReading } | null {
+  push(sample: LinkSample): { level: QualityLevel; reading: LinkReading } | null {
     const prev = this.prev;
     this.prev = sample;
     if (sample.rttMs !== null)
       this.minRttMs = this.minRttMs === null ? sample.rttMs : Math.min(this.minRttMs, sample.rttMs);
     if (!prev) return null;
-    const reading = gradeLink(prev, sample, this.minRttMs, sendingBitrate);
+    const reading = gradeLink(prev, sample, this.minRttMs);
     this.reading = reading;
     this.sinceUp++;
     const before = this.level;

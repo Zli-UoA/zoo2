@@ -861,9 +861,10 @@
     "showVideo": "영상 표시",
     "hideVideo": "영상 숨기기",
     "screenOf": "{{name}}의 화면",
-    "qualityMedium": "회선이 혼잡하여 영상 화질을 낮추고 있습니다",
-    "qualityLow": "회선이 불안정하여 영상 화질을 크게 낮추고 있습니다",
-    "qualityPaused": "회선이 불안정하여 촬영기 영상을 멈추었습니다"
+    "qualityMedium": "영상 화질을 낮추어 보내고 있습니다",
+    "qualityLow": "영상 화질을 크게 낮추어 보내고 있습니다",
+    "qualityPaused": "회선이 불안정하여 촬영기 영상을 멈추었습니다",
+    "qualityScreenPaused": "회선이 불안정하여 화면 공유를 매우 낮은 화면수로 계속하고 있습니다"
   },
   "bubbleChat": {
     "navTitle": "Bubble",

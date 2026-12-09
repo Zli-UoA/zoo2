@@ -1643,6 +1643,52 @@ async fn call_stream(
             }
         };
 
+    // SFU に切り替わる見込みで SFU の定員で数えたのに、mesh のままだった場合（見込みのあと、期限の切れかけた
+    // 映像の参加者の heartbeat がコミットされて在室に戻り、切り替えが保留になったなど）は、mesh の定員で
+    // 数え直す。超えていれば、この入室を取り消す（ロールバックで、挿入と参加の通知も無くなる）。
+    if switches_now && room_mode_now != RoomMode::Sfu {
+        let mesh_capacity = crate::call_sfu::capacity(sfu, RoomMode::Mesh);
+        let over = toasty::sql::query(format!(
+            "SELECT ((
+                 SELECT count(*) FROM call_presence
+                 WHERE channel_id = $1 AND expires_at > $2::timestamptz
+             ) + (
+                 SELECT count(*) FROM call_invites i
+                 WHERE i.channel_id = $1 AND i.invitee_id <> $3 AND {reserved}
+             ) > {mesh_capacity})::text"
+        ))
+        .bind(channel_id.clone())
+        .bind(as_of.clone())
+        .bind(user.id.clone())
+        .exec(&mut tx)
+        .await;
+        let over = match over {
+            Ok(rows) => rows.into_iter().any(|row| {
+                matches!(
+                    row,
+                    toasty::stmt::Value::Record(rec)
+                        if matches!(rec.fields.first(), Some(toasty::stmt::Value::String(s)) if s == "true")
+                )
+            }),
+            Err(e) => {
+                state
+                    .call_registry
+                    .unregister_local_session_if_user(&query.session_id, &user.id)
+                    .await;
+                return Err(AppError::from(e));
+            }
+        };
+        if over {
+            state
+                .call_registry
+                .unregister_local_session_if_user(&query.session_id, &user.id)
+                .await;
+            return Err(AppError::Conflict(format!(
+                "Call room is full (max {mesh_capacity} participants)"
+            )));
+        }
+    }
+
     // 6. 自身を含む現在の有効参加者一覧を取得
     let rows = toasty::sql::query(
         "SELECT json_build_object(

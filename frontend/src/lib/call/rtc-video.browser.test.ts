@@ -103,10 +103,16 @@ it(
       expect(answerVideo).not.toBeNull();
       const answer = await answerer.createAnswer();
       await answerer.setLocalDescription(answer);
-      expect(signalBytes({ type: "answer", z: await packSdp(answer.sdp!) })).toBeLessThanOrEqual(
-        MAX_SIGNAL_BYTES,
-      );
-      await offerer.setRemoteDescription(answer);
+      // The answer goes out compressed, as call-context sends it, with its signal_id.
+      const answerSignal = {
+        type: "answer",
+        z: await packSdp(answer.sdp!),
+        signal_id: crypto.randomUUID(),
+      };
+      expect(signalBytes(answerSignal)).toBeLessThanOrEqual(MAX_SIGNAL_BYTES);
+      const answerSdp = await sdpOfSignal(answerSignal);
+      expect(answerSdp).toBe(answer.sdp);
+      await offerer.setRemoteDescription({ type: "answer", sdp: answerSdp! });
       await flush();
 
       offerer.onnegotiationneeded = () => renegotiations.push("offerer");

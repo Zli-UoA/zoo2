@@ -1,24 +1,26 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { expect, screen, userEvent, waitFor } from "storybook/test";
 
 import { playForImplementation } from "../../../.storybook/play-for-implementation";
 import { StoryShell } from "../../../.storybook/shell";
 import { CallStage, type StageTile } from "./CallStage";
 
-/** A live video track drawn on a canvas, so the stories need no camera or screen permission. */
-function paintedTrack(
-  label: string,
-  hue: number,
-  width = 640,
-  height = 360,
-): MediaStreamTrack | null {
-  if (typeof document === "undefined") return null;
+type Paint = [label: string, hue: number, width?: number, height?: number];
+
+/**
+ * A live video track drawn on a canvas, so the stories need no camera or screen permission. Returns
+ * a function that stops the drawing and the track.
+ */
+function paintedTrack([label, hue, width = 640, height = 360]: Paint): {
+  track: MediaStreamTrack | null;
+  stop: () => void;
+} {
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d");
-  if (!ctx || typeof canvas.captureStream !== "function") return null;
+  if (!ctx || typeof canvas.captureStream !== "function") return { track: null, stop: () => {} };
   const draw = () => {
     ctx.fillStyle = `hsl(${hue} 45% 35%)`;
     ctx.fillRect(0, 0, width, height);
@@ -27,19 +29,42 @@ function paintedTrack(
     ctx.fillText(label, width / 12, height / 2);
   };
   draw();
-  const stream = canvas.captureStream(5);
+  const track = canvas.captureStream(5).getVideoTracks()[0] ?? null;
   // captureStream sends a frame only after a draw; keep drawing so the track stays live.
-  window.setInterval(draw, 200);
-  return stream.getVideoTracks()[0] ?? null;
+  const timer = window.setInterval(draw, 200);
+  return {
+    track,
+    stop: () => {
+      window.clearInterval(timer);
+      track?.stop();
+    },
+  };
 }
+
+/** A tile whose track is painted while the story is shown (`paint`), instead of a real track. */
+type StoryTile = StageTile & { paint?: Paint };
 
 const alice: Omit<StageTile, "key" | "kind" | "track"> = { name: "Alice" };
 const bob: Omit<StageTile, "key" | "kind" | "track"> = { name: "Bob", isSpeaking: true };
 const carol: Omit<StageTile, "key" | "kind" | "track"> = { name: "Carol", isMuted: true };
 
-function StatefulStage({ tiles }: { tiles: StageTile[] }) {
+function StatefulStage({ tiles }: { tiles: StoryTile[] }) {
   const [collapsed, setCollapsed] = useState(false);
-  return <CallStage tiles={tiles} collapsed={collapsed} onCollapsedChange={setCollapsed} />;
+  // Paint the tracks only while this story is mounted, and stop them when it goes away.
+  const [painted, setPainted] = useState<Map<string, MediaStreamTrack | null>>(new Map());
+  useEffect(() => {
+    const made = tiles
+      .filter((tile) => tile.paint)
+      .map((tile) => ({ key: tile.key, ...paintedTrack(tile.paint!) }));
+    setPainted(new Map(made.map(({ key, track }) => [key, track])));
+    return () => {
+      for (const { stop } of made) stop();
+    };
+  }, [tiles]);
+  const shown = tiles.map(({ paint, ...tile }) =>
+    paint ? { ...tile, track: painted.get(tile.key) ?? null } : tile,
+  );
+  return <CallStage tiles={shown} collapsed={collapsed} onCollapsedChange={setCollapsed} />;
 }
 
 const meta = {
@@ -64,8 +89,8 @@ type Story = StoryObj<typeof meta>;
 export const Cameras: Story = {
   args: {
     tiles: [
-      { ...alice, key: "a", kind: "camera", isSelf: true, track: paintedTrack("Alice", 200) },
-      { ...bob, key: "b", kind: "camera", track: paintedTrack("Bob", 20) },
+      { ...alice, key: "a", kind: "camera", isSelf: true, track: null, paint: ["Alice", 200] },
+      { ...bob, key: "b", kind: "camera", track: null, paint: ["Bob", 20] },
     ],
   },
   play: playForImplementation(async () => {
@@ -78,10 +103,10 @@ export const Cameras: Story = {
 export const ScreenShare: Story = {
   args: {
     tiles: [
-      { ...bob, key: "bs", kind: "screen", track: paintedTrack("Slides", 260, 1280, 720) },
-      { ...alice, key: "a", kind: "camera", isSelf: true, track: paintedTrack("Alice", 200) },
-      { ...bob, key: "b", kind: "camera", track: paintedTrack("Bob", 20) },
-      { ...carol, key: "c", kind: "camera", track: paintedTrack("Carol", 120) },
+      { ...bob, key: "bs", kind: "screen", track: null, paint: ["Slides", 260, 1280, 720] },
+      { ...alice, key: "a", kind: "camera", isSelf: true, track: null, paint: ["Alice", 200] },
+      { ...bob, key: "b", kind: "camera", track: null, paint: ["Bob", 20] },
+      { ...carol, key: "c", kind: "camera", track: null, paint: ["Carol", 120] },
     ],
   },
   play: playForImplementation(async () => {
@@ -109,7 +134,8 @@ export const QualityPaused: Story = {
         kind: "camera",
         isSelf: true,
         quality: "paused",
-        track: paintedTrack("Alice", 200),
+        track: null,
+        paint: ["Alice", 200],
       },
     ],
   },
@@ -127,10 +153,15 @@ export const QualityReduced: Story = {
         key: "as",
         kind: "screen",
         quality: "medium",
-        track: paintedTrack("Code", 160, 1280, 720),
+        track: null,
+        paint: ["Code", 160, 1280, 720],
       },
     ],
   },
+  play: playForImplementation(async () => {
+    // 原因（回線・人数・CPU）を断定せず、画質を下げていることだけを出す
+    await expect(await screen.findByText(/画質を下げて送っています/)).toBeVisible();
+  }),
 };
 
 /** 名前が長くても、タイルの中で切り詰める。 */
@@ -156,7 +187,7 @@ export const LongNames: Story = {
 /** 隠すボタンで畳み、もう一度押すと戻る。 */
 export const Collapse: Story = {
   args: {
-    tiles: [{ ...bob, key: "b", kind: "camera", track: paintedTrack("Bob", 20) }],
+    tiles: [{ ...bob, key: "b", kind: "camera", track: null, paint: ["Bob", 20] }],
   },
   play: playForImplementation(async () => {
     await userEvent.click(await screen.findByRole("button", { name: "映像を隠す" }));

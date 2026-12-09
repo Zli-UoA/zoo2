@@ -15,6 +15,8 @@ function sample(over: Partial<LinkSample> & { at: number }): LinkSample {
     packetsLost: 0,
     rttMs: 50,
     availableOutgoingBitrate: null,
+    bytesSent: 0,
+    reports: {},
     limitation: "none",
     ...over,
   };
@@ -32,7 +34,7 @@ function feed(
     sent += 100;
     lost += s.lost;
     at += 2000;
-    q.push(sample({ at, packetsSent: sent, packetsLost: lost, rttMs: s.rttMs ?? 50 }), 400_000);
+    q.push(sample({ at, packetsSent: sent, packetsLost: lost, rttMs: s.rttMs ?? 50 }));
     levels.push(q.level);
   }
   return { levels, end: { sent, lost, at } };
@@ -72,43 +74,98 @@ describe("sampleLink", () => {
   });
 });
 
+describe("sampleLink RTT", () => {
+  it("prefers the remote reports' RTT to the candidate pair's, whatever the order", () => {
+    const pair = {
+      id: "p",
+      type: "candidate-pair",
+      nominated: true,
+      state: "succeeded",
+      currentRoundTripTime: 0.25,
+    };
+    const remote = { id: "rv", type: "remote-inbound-rtp", roundTripTime: 0.05 };
+    expect(sampleLink([pair, remote], 1).rttMs).toBe(50);
+    expect(sampleLink([remote, pair], 1).rttMs).toBe(50);
+    expect(sampleLink([pair], 1).rttMs).toBe(250);
+  });
+});
+
 describe("gradeLink", () => {
   const prev = sample({ at: 0, packetsSent: 0, packetsLost: 0 });
   it("uses the loss between two samples, not the total", () => {
     const next = sample({ at: 2000, packetsSent: 200, packetsLost: 10 });
-    expect(gradeLink(prev, next, 50, 0)).toMatchObject({ grade: "bad", lossRatio: 10 / 200 });
+    expect(gradeLink(prev, next, 50)).toMatchObject({ grade: "bad", lossRatio: 10 / 200 });
   });
   it("counts the lost packets within the packets sent (10 of 100 is 10%)", () => {
     const next = sample({ at: 2000, packetsSent: 100, packetsLost: 10 });
-    expect(gradeLink(prev, next, 50, 0)).toMatchObject({ grade: "severe", lossRatio: 0.1 });
+    expect(gradeLink(prev, next, 50)).toMatchObject({ grade: "severe", lossRatio: 0.1 });
     const three = sample({ at: 2000, packetsSent: 100, packetsLost: 3 });
-    expect(gradeLink(prev, three, 50, 0)).toMatchObject({ grade: "bad", lossRatio: 0.03 });
+    expect(gradeLink(prev, three, 50)).toMatchObject({ grade: "bad", lossRatio: 0.03 });
   });
   it("judges RTT by its rise over the lowest RTT, so a far link is not always bad", () => {
     const next = sample({ at: 2000, packetsSent: 200, rttMs: 450 });
-    expect(gradeLink(prev, next, 420, 0).grade).toBe("good");
-    expect(gradeLink(prev, next, 40, 0).grade).toBe("severe");
+    expect(gradeLink(prev, next, 420).grade).toBe("good");
+    expect(gradeLink(prev, next, 40).grade).toBe("severe");
   });
   it("ignores loss when too few packets were sent", () => {
     const next = sample({ at: 2000, packetsSent: 5, packetsLost: 5 });
-    expect(gradeLink(prev, next, 50, 0).lossRatio).toBeNull();
+    expect(gradeLink(prev, next, 50).lossRatio).toBeNull();
   });
-  it("treats an estimate below what is being sent as bad", () => {
+  it("treats an estimate below the measured send rate as bad", () => {
+    // 400 kbps for 2 seconds is 100,000 bytes; the estimate is half that.
     const next = sample({
       at: 2000,
       packetsSent: 200,
+      bytesSent: 100_000,
       availableOutgoingBitrate: 200_000,
-      limitation: "bandwidth",
+      limitation: "other",
     });
-    expect(gradeLink(prev, next, 50, 400_000).grade).toBe("bad");
-    // A still screen sends little, so the estimate stays low on a good link. The encoder is not held back.
+    expect(gradeLink(prev, next, 50).grade).toBe("bad");
+  });
+  it("does not take the encoder caps for the send rate (a still screen share)", () => {
+    // 150 kbps actually sent under a 1.5 Mbps cap, with a 900 kbps estimate: the link is fine.
     const still = sample({
       at: 2000,
       packetsSent: 200,
+      bytesSent: 37_500,
+      availableOutgoingBitrate: 900_000,
+      limitation: "other",
+    });
+    expect(gradeLink(prev, still, 50).grade).not.toBe("bad");
+    // The encoder is not held back: a low estimate alone is not a bad link.
+    const idle = sample({
+      at: 2000,
+      packetsSent: 200,
+      bytesSent: 100_000,
       availableOutgoingBitrate: 200_000,
       limitation: "none",
     });
-    expect(gradeLink(prev, still, 50, 1_500_000).grade).not.toBe("bad");
+    expect(gradeLink(prev, idle, 50).grade).not.toBe("bad");
+  });
+  it("reads loss from each new report's own interval, with the first report as a baseline", () => {
+    const first = sample({
+      at: 2000,
+      packetsSent: 100,
+      reports: { rv: { count: 1, fractionLost: 0.5 } },
+    });
+    // A stream's first report says nothing about this poll.
+    expect(gradeLink(prev, first, 50).lossRatio).toBeNull();
+    // Two polls' loss arriving in one late report is that report's fraction, not all of it in one poll.
+    const late = sample({
+      at: 4000,
+      packetsSent: 200,
+      packetsLost: 12,
+      reports: { rv: { count: 2, fractionLost: 0.06 } },
+    });
+    expect(gradeLink(first, late, 50)).toMatchObject({ lossRatio: 0.06, grade: "bad" });
+    // No new report since the last poll: no loss reading.
+    const quiet = sample({
+      at: 6000,
+      packetsSent: 300,
+      packetsLost: 12,
+      reports: { rv: { count: 2, fractionLost: 0.06 } },
+    });
+    expect(gradeLink(late, quiet, 50).lossRatio).toBeNull();
   });
 });
 

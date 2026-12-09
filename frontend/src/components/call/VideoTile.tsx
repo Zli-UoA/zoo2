@@ -72,7 +72,8 @@ export function VideoTile({
   const label = kind === "screen" ? t("call.screenOf", { name }) : name;
   const qualityNote =
     quality === "paused"
-      ? t("call.qualityPaused")
+      ? // 画面共有は止めずに、ごく低いコマ数で続ける（media-quality.ts）
+        t(kind === "screen" ? "call.qualityScreenPaused" : "call.qualityPaused")
       : quality === "low"
         ? t("call.qualityLow")
         : quality === "medium"

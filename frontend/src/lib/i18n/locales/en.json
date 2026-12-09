@@ -861,9 +861,10 @@
     "showVideo": "Show video",
     "hideVideo": "Hide video",
     "screenOf": "{{name}}'s screen",
-    "qualityMedium": "Video quality is reduced because the connection is busy",
-    "qualityLow": "Video quality is much lower because the connection is unstable",
-    "qualityPaused": "Your camera is paused because the connection is unstable"
+    "qualityMedium": "Sending your video at reduced quality",
+    "qualityLow": "Sending your video at much lower quality",
+    "qualityPaused": "Your camera is paused because the connection is unstable",
+    "qualityScreenPaused": "Your screen is still shared, at a very low frame rate because the connection is unstable"
   },
   "bubbleChat": {
     "navTitle": "Bubble",

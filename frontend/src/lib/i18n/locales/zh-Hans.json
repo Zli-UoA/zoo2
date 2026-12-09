@@ -861,9 +861,10 @@
     "showVideo": "显示视频",
     "hideVideo": "隐藏视频",
     "screenOf": "{{name}} 的屏幕",
-    "qualityMedium": "网络拥堵，已降低视频画质",
-    "qualityLow": "网络不稳定，已大幅降低视频画质",
-    "qualityPaused": "网络不稳定，已暂停摄像头画面"
+    "qualityMedium": "正在以较低画质发送视频",
+    "qualityLow": "正在以大幅降低的画质发送视频",
+    "qualityPaused": "网络不稳定，已暂停摄像头画面",
+    "qualityScreenPaused": "网络不稳定，屏幕共享正以极低帧率继续"
   },
   "bubbleChat": {
     "navTitle": "Bubble",
