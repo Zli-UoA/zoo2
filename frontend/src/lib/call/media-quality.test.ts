@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  audioBitrateFor,
   effectiveLevel,
   encodingFor,
   gradeLink,
   LinkQuality,
+  REDUCED_AUDIO_BITRATE,
   sampleLink,
+  summarizeSendLevels,
   type LinkSample,
 } from "./media-quality";
 
@@ -28,6 +31,7 @@ function feed(
   start = { sent: 0, lost: 0, at: 0 },
 ) {
   const levels: string[] = [];
+  const sendLevels: string[] = [];
   let { sent, lost, at } = start;
   for (const s of steps) {
     sent += 100;
@@ -39,11 +43,14 @@ function feed(
         packetsSent: sent,
         reports: { rv: { seq: at, fractionLost: s.lost / 100 } },
         rttMs: s.rttMs ?? 50,
+        // Each poll brings a new RTT measurement
+        rtts: { rv: { seq: at, rttMs: s.rttMs ?? 50 } },
       }),
     );
     levels.push(q.level);
+    sendLevels.push(q.sendLevel);
   }
-  return { levels, end: { sent, lost, at } };
+  return { levels, sendLevels, end: { sent, lost, at } };
 }
 
 describe("sampleLink", () => {
@@ -300,6 +307,373 @@ describe("LinkQuality", () => {
   });
 });
 
+describe("LinkQuality audio guard", () => {
+  const severe = (n: number) => Array.from({ length: n }, () => ({ lost: 20 }));
+  const good = (n: number) => Array.from({ length: n }, () => ({ lost: 0 }));
+
+  it("stops all video after three severe samples in a row, not two", () => {
+    const q = new LinkQuality();
+    const { sendLevels } = feed(q, [{ lost: 0 }, ...severe(3)]);
+    expect(sendLevels).toEqual(["high", "high", "medium", "audio"]);
+    expect(q.audioOnly).toBe(true);
+    // The ladder waits at its bottom, so the video comes back at the lowest step
+    expect(q.level).toBe("paused");
+  });
+  it("does not stop the video on a merely bad link, however long", () => {
+    const q = new LinkQuality();
+    feed(
+      q,
+      Array.from({ length: 20 }, () => ({ lost: 6 })),
+    );
+    expect(q.audioOnly).toBe(false);
+    expect(q.sendLevel).toBe("low");
+  });
+  it("starts over when a severe run is broken by a better sample", () => {
+    const q = new LinkQuality();
+    feed(q, [{ lost: 0 }, ...severe(2), { lost: 6 }, ...severe(2)]);
+    expect(q.audioOnly).toBe(false);
+  });
+  it("keeps a severe run across polls without a new report", () => {
+    const q = new LinkQuality();
+    const reportAt = (at: number, seq: number) =>
+      sample({ at, packetsSent: at / 20, reports: { rv: { seq, fractionLost: 0.2 } } });
+    for (const [at, seq] of [
+      [0, 1],
+      [2000, 2],
+      [4000, 2],
+      [6000, 3],
+      [8000, 3],
+    ])
+      q.push(reportAt(at, seq));
+    expect(q.audioOnly).toBe(false);
+    q.push(reportAt(10000, 4));
+    expect(q.audioOnly).toBe(true);
+  });
+  it("also guards on a rising RTT (queueing), with no loss", () => {
+    const q = new LinkQuality();
+    feed(q, [{ lost: 0 }, ...Array.from({ length: 3 }, () => ({ lost: 0, rttMs: 500 }))]);
+    expect(q.sendLevel).toBe("audio");
+  });
+  it("lets the video back after about 10 good seconds, from paused, and does not climb while guarded", () => {
+    const q = new LinkQuality();
+    const down = feed(q, [{ lost: 0 }, ...severe(3)]);
+    const { sendLevels } = feed(q, good(5), down.end);
+    expect(sendLevels).toEqual(["audio", "audio", "audio", "audio", "paused"]);
+  });
+  it("needs good samples to let the video back, not merely ok ones", () => {
+    const q = new LinkQuality();
+    const down = feed(q, [{ lost: 0 }, ...severe(3)]);
+    // 2% loss is neither bad nor good
+    feed(
+      q,
+      Array.from({ length: 10 }, () => ({ lost: 2 })),
+      down.end,
+    );
+    expect(q.sendLevel).toBe("audio");
+  });
+  it("waits twice as long after a release that failed", () => {
+    const q = new LinkQuality();
+    let r = feed(q, [{ lost: 0 }, ...severe(3)]);
+    r = feed(q, good(5), r.end);
+    expect(q.audioOnly).toBe(false);
+    r = feed(q, severe(3), r.end);
+    expect(q.audioOnly).toBe(true);
+    const { sendLevels } = feed(q, good(10), r.end);
+    expect(sendLevels.indexOf("paused")).toBe(9);
+  });
+  it("forgets failed releases after a long calm run", () => {
+    const q = new LinkQuality();
+    let r = feed(q, [{ lost: 0 }, ...severe(3)]);
+    r = feed(q, good(5), r.end);
+    r = feed(q, severe(3), r.end);
+    r = feed(q, good(10), r.end);
+    r = feed(q, good(40), r.end);
+    r = feed(q, severe(3), r.end);
+    const { sendLevels } = feed(q, good(5), r.end);
+    expect(sendLevels[4]).toBe("paused");
+  });
+  it("reports the change of send level when the guard turns on and off", () => {
+    const q = new LinkQuality();
+    const r = feed(q, [{ lost: 0 }, ...severe(2)]);
+    r.end.at += 2000;
+    r.end.sent += 100;
+    const on = q.push(
+      sample({
+        at: r.end.at,
+        packetsSent: r.end.sent,
+        reports: { rv: { seq: r.end.at, fractionLost: 0.2 } },
+      }),
+    );
+    expect(on?.level).toBe("audio");
+  });
+});
+
+describe("RTT of stopped streams", () => {
+  /** Stats of a link whose audio reports keep coming and whose (stopped) video report is frozen. */
+  const stats = (at: number, n: number, audioRtt: number, videoRtt: number, videoN: number) =>
+    sampleLink(
+      [
+        { id: "a", type: "outbound-rtp", kind: "audio", packetsSent: n * 100 },
+        { id: "v", type: "outbound-rtp", kind: "video", packetsSent: 5000 },
+        {
+          id: "ra",
+          type: "remote-inbound-rtp",
+          localId: "a",
+          reportsReceived: n,
+          roundTripTimeMeasurements: n,
+          fractionLost: 0,
+          roundTripTime: audioRtt / 1000,
+        },
+        {
+          id: "rv",
+          type: "remote-inbound-rtp",
+          localId: "v",
+          reportsReceived: videoN,
+          roundTripTimeMeasurements: videoN,
+          fractionLost: 0,
+          roundTripTime: videoRtt / 1000,
+        },
+      ],
+      at,
+    );
+
+  it("judges only the RTTs measured since the last poll", () => {
+    const q = new LinkQuality();
+    q.push(stats(0, 1, 50, 50, 1));
+    // The video's last report says 500 ms, then the video stops and its report never changes again
+    q.push(stats(2000, 2, 50, 500, 2));
+    const readings = [3, 4, 5].map((n) => (q.push(stats(n * 2000, n, 50, 500, 2)), q.reading));
+    for (const r of readings) expect(r?.rttRiseMs).toBe(0);
+  });
+  it("lets the video back once the audio's own RTT is good, whatever the stopped video's last RTT", () => {
+    const q = new LinkQuality();
+    q.push(stats(0, 1, 50, 50, 1));
+    // Severe: both streams report a high RTT, so the guard stops the video
+    for (const n of [2, 3, 4]) q.push(stats(n * 2000, n, 600, 600, n));
+    expect(q.audioOnly).toBe(true);
+    // The video report stays at 600 ms; the audio recovers
+    for (const n of [5, 6, 7, 8, 9]) q.push(stats(n * 2000, n, 50, 600, 4));
+    expect(q.audioOnly).toBe(false);
+  });
+  it("keeps the runs over polls with no new RTT when the loss is not read (no fractionLost)", () => {
+    // RTT measured every 4 seconds, polled every 2; no fractionLost at all
+    const at = (t: number, n: number, rtt: number) =>
+      sampleLink(
+        [
+          { id: "a", type: "outbound-rtp", kind: "audio", packetsSent: t / 20 },
+          {
+            id: "ra",
+            type: "remote-inbound-rtp",
+            localId: "a",
+            roundTripTimeMeasurements: n,
+            roundTripTime: rtt / 1000,
+          },
+        ],
+        t,
+      );
+    const q = new LinkQuality();
+    q.push(at(0, 1, 50));
+    const polls: [number, number][] = [
+      [2000, 1],
+      [4000, 2],
+      [6000, 2],
+      [8000, 3],
+      [10000, 3],
+    ];
+    for (const [t, n] of polls) q.push(at(t, n, 500));
+    expect(q.reading?.pending).toBe(true);
+    expect(q.audioOnly).toBe(false);
+    q.push(at(12000, 4, 500));
+    expect(q.audioOnly).toBe(true);
+  });
+  it("breaks the calm run on a starved poll, even with no new RTT", () => {
+    // No fractionLost; the RTT is measured every other poll
+    const at = (t: number, n: number, rtt: number, available: number | null = null) =>
+      sampleLink(
+        [
+          {
+            id: "a",
+            type: "outbound-rtp",
+            kind: "audio",
+            packetsSent: t / 20,
+            bytesSent: t * 10,
+          },
+          {
+            id: "ra",
+            type: "remote-inbound-rtp",
+            localId: "a",
+            roundTripTimeMeasurements: n,
+            roundTripTime: rtt / 1000,
+          },
+          ...(available === null
+            ? []
+            : [
+                {
+                  id: "p",
+                  type: "candidate-pair",
+                  nominated: true,
+                  state: "succeeded",
+                  availableOutgoingBitrate: available,
+                },
+              ]),
+        ],
+        t,
+      );
+    const q = new LinkQuality();
+    q.push(at(0, 1, 50));
+    // Severe three times: guarded
+    for (const n of [2, 3, 4]) q.push(at(n * 2000, n, 600));
+    expect(q.audioOnly).toBe(true);
+    // Four good polls
+    for (const n of [5, 6, 7, 8]) q.push(at(n * 2000, n, 50));
+    expect(q.reading?.grade).toBe("good");
+    // A poll with no new RTT, but the bandwidth limit says bad
+    q.push(at(18000, 8, 50, 1000));
+    expect(q.reading?.grade).toBe("bad");
+    expect(q.reading?.pending).toBe(false);
+    q.push(at(20000, 9, 50));
+    expect(q.audioOnly).toBe(true);
+  });
+  it("keeps the severe run over a bandwidth-only bad poll, and guards on steady loss", () => {
+    // Loss reports every 4 seconds say 20%; the video stays bandwidth-limited all along
+    const at = (t: number, n: number) =>
+      sampleLink(
+        [
+          { id: "a", type: "outbound-rtp", kind: "audio", packetsSent: t / 20 },
+          {
+            id: "v",
+            type: "outbound-rtp",
+            kind: "video",
+            packetsSent: 0,
+            qualityLimitationReason: "bandwidth",
+          },
+          {
+            id: "ra",
+            type: "remote-inbound-rtp",
+            localId: "a",
+            reportsReceived: n,
+            roundTripTimeMeasurements: n,
+            fractionLost: 0.2,
+            roundTripTime: 0.05,
+          },
+        ],
+        t,
+      );
+    const q = new LinkQuality();
+    q.push(at(0, 1));
+    const grades: string[] = [];
+    for (const [t, n] of [
+      [2000, 2],
+      [4000, 2],
+      [6000, 3],
+      [8000, 3],
+    ]) {
+      q.push(at(t, n));
+      grades.push(q.reading!.grade);
+    }
+    expect(grades).toEqual(["severe", "bad", "severe", "bad"]);
+    expect(q.audioOnly).toBe(false);
+    q.push(at(10000, 4));
+    expect(q.audioOnly).toBe(true);
+  });
+  /** A candidate pair without `responsesReceived` (no remote report has an RTT). */
+  const bareP = (t: number, rtt: number) =>
+    sampleLink(
+      [
+        { id: "a", type: "outbound-rtp", kind: "audio", packetsSent: t / 20 },
+        {
+          id: "p",
+          type: "candidate-pair",
+          nominated: true,
+          state: "succeeded",
+          currentRoundTripTime: rtt / 1000,
+        },
+      ],
+      t,
+    );
+  it("does not count a candidate pair's RTT again while its value stays the same", () => {
+    // No responsesReceived: one slow measurement stays on the pair over four polls
+    const q = new LinkQuality();
+    q.push(bareP(0, 50));
+    for (const t of [2000, 4000, 6000, 8000]) q.push(bareP(t, 500));
+    expect(q.reading?.pending).toBe(true);
+    expect(q.audioOnly).toBe(false);
+  });
+  it("guards on a candidate pair's RTT that keeps changing, without responsesReceived", () => {
+    const q = new LinkQuality();
+    q.push(bareP(0, 50));
+    q.push(bareP(2000, 500));
+    q.push(bareP(4000, 550));
+    expect(q.audioOnly).toBe(false);
+    q.push(bareP(6000, 600));
+    expect(q.reading?.severeEvidence).toBe(true);
+    expect(q.audioOnly).toBe(true);
+  });
+  it("counts the candidate pair's RTT once per STUN response", () => {
+    const pair = (t: number, responses: number, rtt: number) =>
+      sampleLink(
+        [
+          { id: "a", type: "outbound-rtp", kind: "audio", packetsSent: t / 20 },
+          {
+            id: "p",
+            type: "candidate-pair",
+            nominated: true,
+            state: "succeeded",
+            currentRoundTripTime: rtt / 1000,
+            responsesReceived: responses,
+          },
+        ],
+        t,
+      );
+    const q = new LinkQuality();
+    q.push(pair(0, 1, 50));
+    // One slow response stays on the pair over three polls
+    q.push(pair(2000, 2, 500));
+    q.push(pair(4000, 2, 500));
+    q.push(pair(6000, 2, 500));
+    expect(q.audioOnly).toBe(false);
+    expect(q.reading?.pending).toBe(true);
+  });
+  it("falls back to the candidate pair's RTT without remote reports", () => {
+    const s = sampleLink(
+      [
+        {
+          id: "p",
+          type: "candidate-pair",
+          nominated: true,
+          state: "succeeded",
+          currentRoundTripTime: 0.08,
+        },
+      ],
+      0,
+    );
+    expect(s.rtts).toEqual({ "candidate-pair": { seq: 0, rttMs: 80, byValue: true } });
+    expect(s.rttMs).toBe(80);
+  });
+});
+
+describe("summarizeSendLevels", () => {
+  it("shows the lowest level, and says when the video stopped for some peers only", () => {
+    expect(summarizeSendLevels("camera", [])).toBeNull();
+    expect(summarizeSendLevels("camera", ["high", "low"])).toBe("low");
+    expect(summarizeSendLevels("camera", ["audio", "audio"])).toBe("audio");
+    expect(summarizeSendLevels("camera", ["high", "audio"])).toBe("audioSome");
+    expect(summarizeSendLevels("screen", ["paused", "audio"])).toBe("audioSome");
+  });
+  it("does not say some peers still get the camera when the others' camera is paused", () => {
+    // A paused camera is not sent, so no peer receives it
+    expect(summarizeSendLevels("camera", ["paused", "audio"])).toBe("audio");
+  });
+});
+
+describe("audio bitrate", () => {
+  it("caps Opus only while the guard is on", () => {
+    expect(audioBitrateFor("audio")).toBe(REDUCED_AUDIO_BITRATE);
+    for (const level of ["high", "medium", "low", "paused"] as const)
+      expect(audioBitrateFor(level)).toBeNull();
+  });
+});
+
 describe("encodingFor", () => {
   it("lowers the camera resolution and keeps the screen resolution at medium", () => {
     expect(encodingFor("camera", "medium", 1).scaleResolutionDownBy).toBe(2);
@@ -308,6 +682,12 @@ describe("encodingFor", () => {
   it("pauses only the camera", () => {
     expect(encodingFor("camera", "paused", 1).active).toBe(false);
     expect(encodingFor("screen", "paused", 1).active).toBe(true);
+  });
+  it("stops the camera and the screen while the audio is guarded, whatever the caps", () => {
+    for (const slot of ["camera", "screen"] as const) {
+      expect(encodingFor(slot, "audio", 1).active).toBe(false);
+      expect(encodingFor(slot, "audio", 4, true).active).toBe(false);
+    }
   });
   it("caps every sender with three or more peers and when the CPU is the limit", () => {
     expect(encodingFor("screen", "high", 3)).toEqual(encodingFor("screen", "medium", 1));
@@ -323,5 +703,6 @@ describe("effectiveLevel", () => {
     expect(effectiveLevel("high", 1, true)).toBe("medium");
     expect(effectiveLevel("high", 3, true)).toBe("low");
     expect(effectiveLevel("paused", 3, true)).toBe("paused");
+    expect(effectiveLevel("audio", 3, true)).toBe("audio");
   });
 });

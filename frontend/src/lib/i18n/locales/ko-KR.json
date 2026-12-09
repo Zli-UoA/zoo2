@@ -869,7 +869,9 @@
     "qualityMedium": "영상 화질을 낮춰서 보내고 있습니다",
     "qualityLow": "영상 화질을 크게 낮춰서 보내고 있습니다",
     "qualityPaused": "회선이 불안정한 상대에게는 카메라 영상을 멈췄습니다",
-    "qualityScreenPaused": "회선이 불안정하여 화면 공유를 매우 낮은 프레임 속도로 계속하고 있습니다"
+    "qualityScreenPaused": "회선이 불안정하여 화면 공유를 매우 낮은 프레임 속도로 계속하고 있습니다",
+    "qualityAudioOnly": "회선이 불안정하여 음성을 우선하고 영상을 멈췄습니다",
+    "qualityAudioSome": "회선이 불안정한 상대에게는 음성을 우선하고 영상을 멈췄습니다"
   },
   "bubbleChat": {
     "navTitle": "Bubble",

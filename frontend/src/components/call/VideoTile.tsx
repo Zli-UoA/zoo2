@@ -2,9 +2,10 @@ import { MicOffIcon, MonitorUpIcon, WifiLowIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { QualityLevel } from "../../lib/call/media-quality";
+import type { TileQuality } from "../../lib/call/media-quality";
 import { cn } from "../../lib/utils";
 import { AppAvatar } from "../chat/AppIdentity";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 
 export interface VideoTileProps {
   name: string;
@@ -17,7 +18,7 @@ export interface VideoTileProps {
   /** 自分のカメラ。鏡像で表示する。 */
   isSelf?: boolean;
   /** 自分の送信の段階。下げているときに理由を出す（自分のタイルだけ）。 */
-  quality?: QualityLevel | null;
+  quality?: TileQuality | null;
   className?: string;
 }
 
@@ -70,15 +71,23 @@ export function VideoTile({
   }, [track]);
 
   const label = kind === "screen" ? t("call.screenOf", { name }) : name;
-  const qualityNote =
-    quality === "paused"
-      ? // 画面共有は止めずに、ごく低いコマ数で続ける（media-quality.ts）
-        t(kind === "screen" ? "call.qualityScreenPaused" : "call.qualityPaused")
-      : quality === "low"
-        ? t("call.qualityLow")
-        : quality === "medium"
-          ? t("call.qualityMedium")
-          : null;
+  // 音声の保護: 相手には映像を送らず、音声だけを送っている（media-quality.ts）。手元のプレビューは映るが、
+  // 相手に届いていないので、ぼかした背景にアバターを出し、理由はホバー・フォーカスで出す
+  const audioOnly = quality === "audio";
+  const showVideo = live && !audioOnly;
+  const qualityNote = audioOnly
+    ? null
+    : quality === "audioSome"
+      ? // 一部の相手だけ止めている。ほかの相手には映像が届いているので、プレビューはそのまま出す
+        t("call.qualityAudioSome")
+      : quality === "paused"
+        ? // 画面共有は止めずに、ごく低いコマ数で続ける（media-quality.ts）
+          t(kind === "screen" ? "call.qualityScreenPaused" : "call.qualityPaused")
+        : quality === "low"
+          ? t("call.qualityLow")
+          : quality === "medium"
+            ? t("call.qualityMedium")
+            : null;
 
   return (
     <figure
@@ -99,10 +108,40 @@ export function VideoTile({
           "size-full",
           kind === "screen" ? "object-contain" : "object-cover",
           isSelf && kind === "camera" ? "-scale-x-100" : "",
-          live ? "" : "invisible",
+          showVideo ? "" : "invisible",
         )}
       />
-      {live ? null : (
+      {audioOnly ? (
+        <div className="absolute inset-0 flex items-center justify-center">
+          {avatarUrl ? (
+            <img
+              src={avatarUrl}
+              alt=""
+              aria-hidden="true"
+              className="absolute inset-0 size-full scale-125 object-cover opacity-60 blur-2xl"
+            />
+          ) : null}
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  // キーボードでもフォーカスして理由を読めるようにする
+                  tabIndex={0}
+                  role="img"
+                  aria-label={t("call.qualityAudioOnly")}
+                  className="relative rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <AppAvatar label={name} src={avatarUrl} className="size-12" aria-hidden />
+                  <span className="absolute -right-1 -bottom-1 flex size-5 items-center justify-center rounded-full bg-background text-warning ring-1 ring-border">
+                    <WifiLowIcon className="size-3" aria-hidden="true" />
+                  </span>
+                </span>
+              }
+            />
+            <TooltipContent>{t("call.qualityAudioOnly")}</TooltipContent>
+          </Tooltip>
+        </div>
+      ) : live ? null : (
         <div className="absolute inset-0 flex items-center justify-center">
           <AppAvatar label={name} src={avatarUrl} className="size-12" aria-hidden />
         </div>
@@ -120,15 +159,27 @@ export function VideoTile({
           />
         ) : null}
       </figcaption>
-      {qualityNote ? (
-        <p
-          role="status"
-          className="absolute top-1.5 right-1.5 left-1.5 flex items-start gap-1 rounded-md bg-background/85 px-1.5 py-1 text-2xs text-foreground backdrop-blur"
-        >
-          <WifiLowIcon className="mt-px size-3 shrink-0 text-warning" aria-hidden="true" />
-          <span>{qualityNote}</span>
-        </p>
-      ) : null}
+      {/*
+        段階の表示とスクリーンリーダーへの通知。ライブリージョンは常に置き、文言だけを変える（現れたときの
+        内容は読み上げない読み上げソフトがあるため）。音声の保護（全員）の理由は、見た目はツールチップだけ
+      */}
+      <p
+        role="status"
+        className={
+          qualityNote
+            ? "absolute top-1.5 right-1.5 left-1.5 flex items-start gap-1 rounded-md bg-background/85 px-1.5 py-1 text-2xs text-foreground backdrop-blur"
+            : "sr-only"
+        }
+      >
+        {qualityNote ? (
+          <>
+            <WifiLowIcon className="mt-px size-3 shrink-0 text-warning" aria-hidden="true" />
+            <span>{qualityNote}</span>
+          </>
+        ) : audioOnly ? (
+          t("call.qualityAudioOnly")
+        ) : null}
+      </p>
     </figure>
   );
 }

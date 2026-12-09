@@ -9,6 +9,7 @@ import {
   closePeerConnection,
   replaceSenderTrack,
 } from "./rtc-audio";
+import { REDUCED_AUDIO_BITRATE } from "./media-quality";
 import { adoptMicrophone } from "./denoise/pipeline";
 import {
   addVideoTransceivers,
@@ -23,7 +24,6 @@ import {
   type VideoSlot,
   videoMidsOf,
 } from "./rtc-video";
-const REDUCED_AUDIO_BITRATE = 2 ** 14;
 const QUALITY_SAMPLE_INTERVAL_MS = 3_000;
 
 /** Audio-only WebRTC mesh using zoo2's existing channel-call signaling protocol. */

@@ -11,6 +11,7 @@ use ratatui::{
     widgets::{Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap},
 };
 
+use super::compose_format::Format;
 use super::{
     app::{App, Focus, Mode, SidebarItem, Target},
     e2ee_chat::{self, ChannelEncryption, CreateForm, CreateKind},
@@ -35,7 +36,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // 画面の近くに出ているリンク先は、描くたびに集め直す。
     app.links.visible.clear();
     app.parsed_links.next_frame();
-    let composer_height = (app.composer.lines().len() as u16).clamp(1, 6) + 2;
+    // 書式バーは、狭い端末では折り返して、全項目が見えるだけの行数を取る。
+    let bar_lines = if app.mode == Mode::Insert && app.format_bar {
+        bar_lines_for(
+            app,
+            usize::from(frame.area().width.saturating_sub(2)),
+            frame.area().height,
+        )
+    } else {
+        Vec::new()
+    };
+    let composer_height =
+        (app.composer.lines().len() as u16).clamp(1, 6) + 2 + bar_lines.len() as u16;
     // 長い表示（増えた配布先、配れない相手）は、タイムラインと同じ折り返し（表示幅で切る）で自分で
     // 折り返し、その行数を高さにする（画面の半分まで）。`Paragraph` の語ごとの折り返しでは、行数が
     // 表示幅から計算した数より増えて、末尾が切れることがあるため。収まらなければ人数だけを出し、
@@ -49,7 +61,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let notice = encryption_notice(app, usize::from(frame.area().width), usize::from(room));
     let notice_height = notice.len() as u16;
     let [main, notice_area, composer, status] = Layout::vertical([
-        Constraint::Min(5),
+        // 書式バーを開いているときは、全キーを見せるため、タイムラインを最小限（1 行）まで縮める。
+        Constraint::Min(if bar_lines.is_empty() { 5 } else { 1 }),
         Constraint::Length(notice_height),
         Constraint::Length(composer_height),
         Constraint::Length(1),
@@ -1006,6 +1019,15 @@ fn draw_thread(frame: &mut Frame, app: &mut App, area: Rect) {
 
 fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     let insert = app.mode == Mode::Insert;
+    let bar_lines = if insert && app.format_bar {
+        bar_lines_for(
+            app,
+            usize::from(area.width.saturating_sub(2)),
+            frame.area().height,
+        )
+    } else {
+        Vec::new()
+    };
     let target = match &app.target {
         Target::Channel => app
             .current
@@ -1017,7 +1039,7 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
         Target::Edit(_) => " メッセージを編集 ".to_string(),
     };
     let hint = if insert {
-        " Enter: 送信 / Alt+Enter: 改行 / Esc: 戻る "
+        " Enter: 送信 / Alt+Enter: 改行 / Ctrl+T: 書式 / Esc: 戻る "
     } else {
         " i: 書く "
     };
@@ -1026,14 +1048,300 @@ fn draw_composer(frame: &mut Frame, app: &mut App, area: Rect) {
     if let Some(typing) = typing_line(app) {
         block = block.title_bottom(Line::styled(typing, Style::new().fg(ACCENT)).left_aligned());
     }
-    app.composer.set_block(block);
-    let cursor = if insert {
-        Style::new().add_modifier(Modifier::REVERSED)
+    // 枠は自分で描き、中の文字は書式を装飾しながら描く。
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let text_area = if insert && app.format_bar {
+        // 書式バーは、入力欄と同じ枠の中の上部に出す。
+        let bar_height = (bar_lines.len() as u16).min(inner.height.saturating_sub(1));
+        let [bar, rest] =
+            Layout::vertical([Constraint::Length(bar_height), Constraint::Min(1)]).areas(inner);
+        frame.render_widget(Paragraph::new(bar_lines), bar);
+        rest
     } else {
-        Style::new()
+        inner
     };
-    app.composer.set_cursor_style(cursor);
-    frame.render_widget(&app.composer, area);
+    // `tui-textarea` の表示位置の状態（ページ送りなどが使う）を保つため、見えない先に描いておく。
+    app.composer.remove_block();
+    let mut scratch = ratatui::buffer::Buffer::empty(text_area);
+    ratatui::widgets::Widget::render(&app.composer, text_area, &mut scratch);
+    let lines = draw_composer_text(&app.composer, text_area, insert, &mut app.composer_scroll);
+    frame.render_widget(Paragraph::new(lines), text_area);
+}
+
+/// 入力欄の印に当てる端末の装飾。斜体や取り消し線に対応しない端末でも区別できるよう、色も添える。
+fn highlight_style(cls: super::compose_highlight::Cls) -> Style {
+    let mut style = Style::new();
+    if cls.quote {
+        style = style.fg(Color::Green);
+    }
+    if cls.link {
+        style = style.fg(Color::Cyan).add_modifier(Modifier::UNDERLINED);
+    }
+    if cls.code {
+        style = style.fg(Color::Yellow);
+    }
+    if cls.bold {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+    if cls.italic {
+        style = style.fg(Color::Magenta).add_modifier(Modifier::ITALIC);
+    }
+    if cls.strike {
+        style = style.fg(Color::Red).add_modifier(Modifier::CROSSED_OUT);
+    }
+    if cls.marker {
+        // 記号は消さずに薄く残す。
+        style = style.fg(Color::DarkGray).remove_modifier(Modifier::BOLD);
+    }
+    style
+}
+
+/// 入力欄の表示行。表示幅（全角は 2 桁）で桁を数え、キャレットが見えるように、縦横に送る
+/// （`scroll` は先頭の行と、左端の桁）。選択とキャレットは反転で示す。
+fn draw_composer_text(
+    composer: &tui_textarea::TextArea<'static>,
+    area: Rect,
+    focused: bool,
+    scroll: &mut (usize, usize),
+) -> Vec<Line<'static>> {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    let width = usize::from(area.width);
+    let height = usize::from(area.height);
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let lines = composer.lines();
+    let classes = super::compose_highlight::classify(lines);
+    let (cursor_row, cursor_col) = composer.cursor();
+    let selection = composer.selection_range();
+    // 行を書記素クラスタに分けて、表示の桁に並べる。タブは `tui-textarea` と同じ 4 桁の区切りまで空白にする。
+    let layout = |line: &str| -> (Vec<Cluster>, usize) {
+        let mut clusters = Vec::new();
+        let mut x = 0;
+        let mut col = 0;
+        for text in line.graphemes(true) {
+            let chars = text.chars().count();
+            let w = if text == "\t" {
+                TAB_WIDTH - x % TAB_WIDTH
+            } else {
+                text.width()
+            };
+            clusters.push(Cluster {
+                text: text.to_string(),
+                col,
+                chars,
+                x,
+                w,
+            });
+            x += w;
+            col += chars;
+        }
+        (clusters, x)
+    };
+    let (cursor_clusters, cursor_end) = layout(&lines[cursor_row]);
+    let (cursor_x, cursor_w) = cursor_clusters
+        .iter()
+        .find(|c| c.col <= cursor_col && cursor_col < c.col + c.chars)
+        .map_or((cursor_end, 1), |c| (c.x, c.w.max(1)));
+    let (mut top, mut left) = *scroll;
+    if cursor_row < top {
+        top = cursor_row;
+    } else if cursor_row >= top + height {
+        top = cursor_row + 1 - height;
+    }
+    if cursor_x < left {
+        left = cursor_x;
+    } else if cursor_x + cursor_w > left + width {
+        left = cursor_x + cursor_w - width;
+    }
+    top = top.min(lines.len().saturating_sub(1));
+    *scroll = (top, left);
+    let selected = |row: usize, col: usize| {
+        selection.is_some_and(|(from, to)| (row, col) >= from && (row, col) < to)
+    };
+    let selection_style = Style::new().bg(Color::LightBlue);
+    let cursor_style = Style::new().add_modifier(Modifier::REVERSED);
+    let push = |text: &str, style: Style, spans: &mut Vec<Span<'static>>| {
+        if let Some(last) = spans.last_mut()
+            && last.style == style
+        {
+            last.content.to_mut().push_str(text);
+        } else {
+            spans.push(Span::styled(text.to_string(), style));
+        }
+    };
+    let mut out = Vec::new();
+    for row in top..lines.len().min(top + height) {
+        let mut spans: Vec<Span<'static>> = Vec::new();
+        let (clusters, line_end) = layout(&lines[row]);
+        for cluster in &clusters {
+            // 左に隠れる文字と、右にはみ出す文字は出さない。タブは、表示範囲に入る桁だけ空白にする。
+            let tab = cluster.text == "\t";
+            let visible_from = cluster.x.max(left);
+            let visible_to = (cluster.x + cluster.w).min(left + width);
+            if tab {
+                if visible_from >= visible_to {
+                    continue;
+                }
+            } else if cluster.x < left && cluster.x + cluster.w > left {
+                // 左端にかかる文字は出せないが、表示範囲に残る桁は空けて、後ろの桁をずらさない。
+                let mut style = highlight_style(classes[row][cluster.col]);
+                if selected(row, cluster.col) {
+                    style = style.patch(selection_style);
+                }
+                push(&" ".repeat(cluster.x + cluster.w - left), style, &mut spans);
+                continue;
+            } else if cluster.x < left || cluster.x + cluster.w > left + width {
+                continue;
+            }
+            let mut style = highlight_style(classes[row][cluster.col]);
+            if selected(row, cluster.col) {
+                style = style.patch(selection_style);
+            }
+            if focused
+                && row == cursor_row
+                && cluster.col <= cursor_col
+                && cursor_col < cluster.col + cluster.chars
+            {
+                style = style.patch(cursor_style);
+            }
+            if tab {
+                push(&" ".repeat(visible_to - visible_from), style, &mut spans);
+            } else {
+                push(&cluster.text, style, &mut spans);
+            }
+        }
+        // 行末のキャレット。
+        if focused
+            && row == cursor_row
+            && cursor_col >= lines[row].chars().count()
+            && line_end >= left
+            && line_end < left + width
+        {
+            push(" ", cursor_style, &mut spans);
+        }
+        out.push(Line::from(spans));
+    }
+    out
+}
+
+/// タブの区切りの桁数（`tui-textarea` の既定）。
+const TAB_WIDTH: usize = 4;
+
+/// 入力欄の 1 行を分けた、書記素クラスタ 1 個。
+struct Cluster {
+    text: String,
+    /// 行の中での、先頭の文字の位置。
+    col: usize,
+    /// 文字の数。
+    chars: usize,
+    /// 表示の桁と幅。
+    x: usize,
+    w: usize,
+}
+
+/// 書式バーの行。画面の高さから、タイムライン（最小 1 行）・状態表示・入力欄の枠と本文を引いた残りに収める。
+fn bar_lines_for(app: &App, width: usize, frame_height: u16) -> Vec<Line<'static>> {
+    let text_rows = app.composer.lines().len().clamp(1, 6);
+    let room = usize::from(frame_height).saturating_sub(1 + 1 + 2 + text_rows);
+    format_bar_lines(width, room.max(1))
+}
+
+/// 入力欄の書式のツールバー (`Ctrl+T`)。キーを押すと、選択範囲（なければキャレット位置）に当てる。
+/// `max_lines` に収まらないときは、キーだけの表示にし、それでも収まらなければ、キーの間の空白も詰める。
+fn format_bar_lines(width: usize, max_lines: usize) -> Vec<Line<'static>> {
+    use unicode_width::UnicodeWidthStr;
+    let mut items: Vec<Vec<Span<'static>>> =
+        vec![vec![Span::styled(" 書式", Style::new().fg(ACCENT))]];
+    for format in Format::ALL {
+        items.push(vec![
+            Span::styled(format!("[{}]", format.key()), Style::new().fg(ACCENT)),
+            Span::raw(format.label()),
+        ]);
+    }
+    items.push(vec![Span::styled("Esc: 閉じる", DIM)]);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut current: Vec<Span<'static>> = Vec::new();
+    let mut used = 0;
+    for item in items {
+        let item_width: usize = item.iter().map(|span| span.content.width()).sum();
+        if item_width > width && width >= 2 {
+            // 1 項目だけでも幅に収まらないときは、キーを残して、ラベルを折り返す。
+            if !current.is_empty() {
+                lines.push(Line::from(std::mem::take(&mut current)));
+            }
+            let mut line_width = 0;
+            for span in item {
+                let mut chunk = String::new();
+                for c in span.content.chars() {
+                    let w = unicode_width::UnicodeWidthChar::width(c).unwrap_or(0);
+                    if line_width + w > width && line_width > 0 {
+                        if !chunk.is_empty() {
+                            current.push(Span::styled(std::mem::take(&mut chunk), span.style));
+                        }
+                        lines.push(Line::from(std::mem::take(&mut current)));
+                        line_width = 0;
+                    }
+                    chunk.push(c);
+                    line_width += w;
+                }
+                if !chunk.is_empty() {
+                    current.push(Span::styled(chunk, span.style));
+                }
+            }
+            used = line_width;
+            continue;
+        }
+        if !current.is_empty() && used + 1 + item_width > width {
+            lines.push(Line::from(std::mem::take(&mut current)));
+            used = 0;
+        }
+        if !current.is_empty() {
+            current.push(Span::raw(" "));
+            used += 1;
+        }
+        used += item_width;
+        current.extend(item);
+    }
+    lines.push(Line::from(current));
+    if lines.len() <= max_lines {
+        return lines;
+    }
+    // 縦に収まらないほど折り返すときは、キーだけの短い表示にする。まだ収まらなければ空白も詰める。
+    let keys = |gap: usize| {
+        let mut compact: Vec<Line<'static>> = Vec::new();
+        let mut current: Vec<Span<'static>> = Vec::new();
+        let mut used = 0;
+        for format in Format::ALL {
+            let key = format!("[{}]", format.key());
+            let need = key.len() + if used > 0 { gap } else { 0 };
+            if used > 0 && used + need > width {
+                compact.push(Line::from(std::mem::take(&mut current)));
+                used = 0;
+            }
+            if used > 0 && gap > 0 {
+                current.push(Span::raw(" ".repeat(gap)));
+                used += gap;
+            }
+            used += key.len();
+            current.push(Span::styled(key, Style::new().fg(ACCENT)));
+        }
+        compact.push(Line::from(current));
+        compact
+    };
+    let spaced = keys(1);
+    if spaced.len() <= max_lines {
+        return spaced;
+    }
+    let tight = keys(0);
+    if tight.len() <= max_lines {
+        return tight;
+    }
+    // 1 行しかないときは、括弧も省いて、キーの文字だけを並べる。
+    let letters: String = Format::ALL.iter().map(|format| format.key()).collect();
+    vec![Line::styled(letters, Style::new().fg(ACCENT))]
 }
 
 /// 入力欄の送り先 (タイムラインかスレッド) で入力中の人。
@@ -1124,6 +1432,7 @@ const HELP: &[(&str, &str)] = &[
     ("Esc", "選択を外す / スレッドを閉じる"),
     ("o", "選択中のメッセージのリンクを開く"),
     ("i", "書く (スレッドでは返信)"),
+    ("Ctrl+T (入力中)", "書式のツールバーを開く (b i s l q c k)"),
     ("e", "自分のメッセージを編集"),
     ("d", "自分のメッセージを削除"),
     ("r", "リアクションを付ける / 外す"),
@@ -1535,6 +1844,222 @@ mod tests {
             screen.push('\n');
         }
         screen
+    }
+
+    #[test]
+    fn format_bar_wraps_on_a_narrow_terminal() {
+        let lines = format_bar_lines(40, 3);
+        assert!(lines.len() > 1);
+        let text: String = lines.iter().map(|line| line.to_string()).collect();
+        assert!(text.contains("[k]コードブロック") && text.contains("Esc"));
+        assert!(lines.iter().all(|line| line.width() <= 40));
+        assert_eq!(format_bar_lines(100, 3).len(), 1);
+        // 縦に収まらないほど狭いときは、キーだけの表示にする（キーは全部見える）。
+        let compact = format_bar_lines(12, 3);
+        let text: String = compact.iter().map(|line| line.to_string()).collect();
+        for key in ["[b]", "[i]", "[s]", "[l]", "[q]", "[c]", "[k]"] {
+            assert!(text.contains(key));
+        }
+        assert!(compact.len() <= 3);
+        // 縦に余裕があれば、狭くても書式名を残す。
+        let roomy = format_bar_lines(32, 10);
+        let text: String = roomy.iter().map(|line| line.to_string()).collect();
+        assert!(text.contains("[c]") && text.contains("[k]コードブロック"));
+        // 高さが 2 行しかなくても、キーの間の空白を詰めて全部見せる。
+        let tight = format_bar_lines(12, 2);
+        let text: String = tight.iter().map(|line| line.to_string()).collect();
+        for key in ["[b]", "[i]", "[s]", "[l]", "[q]", "[c]", "[k]"] {
+            assert!(text.contains(key));
+        }
+        assert!(tight.len() <= 2);
+        // 1 行しかなくても、キーの文字は全部見える。
+        let one = format_bar_lines(12, 1);
+        assert_eq!(one.len(), 1);
+        let text = one[0].to_string();
+        for key in ["b", "i", "s", "l", "q", "c", "k"] {
+            assert!(text.contains(key));
+        }
+    }
+
+    /// 入力欄の中の、`text` が始まるセル。
+    fn find_cell(buffer: &ratatui::buffer::Buffer, text: &str) -> (u16, u16) {
+        for y in 0..buffer.area.height {
+            let mut row = String::new();
+            let mut x = 0;
+            while x < buffer.area.width {
+                let symbol = buffer[(x, y)].symbol();
+                row.push_str(symbol);
+                x += symbol.width().max(1) as u16;
+            }
+            if let Some(byte) = row.find(text) {
+                let x = row[..byte]
+                    .chars()
+                    .map(|c| unicode_width::UnicodeWidthChar::width(c).unwrap_or(1))
+                    .sum::<usize>();
+                return (x as u16, y);
+            }
+        }
+        panic!("{text} が画面にない");
+    }
+
+    #[tokio::test]
+    async fn composer_decorates_basic_formats_and_keeps_the_text() {
+        let mut app = app();
+        app.mode = Mode::Insert;
+        app.composer
+            .insert_str("a **太字** `c` ~~x~~ <i>y</i> [l](https://z)");
+        app.composer.move_cursor(tui_textarea::CursorMove::Head);
+        let mut terminal = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        // 記号は消さずに薄く残す。
+        let (x, y) = find_cell(buffer, "**太字**");
+        assert_eq!(buffer[(x, y)].symbol(), "*");
+        assert_eq!(buffer[(x, y)].fg, Color::DarkGray);
+        // 中身は太字。全角の幅（2 桁）で数えても、位置が合う。
+        let bold = buffer[(x + 2, y)].style();
+        assert!(bold.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(buffer[(x + 2, y)].symbol(), "太");
+        assert!(
+            buffer[(x + 4, y)]
+                .style()
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
+        assert_eq!(buffer[(x + 6, y)].fg, Color::DarkGray);
+        let (cx, cy) = find_cell(buffer, "c` ");
+        assert_eq!(buffer[(cx, cy)].fg, Color::Yellow);
+        let (sx, sy) = find_cell(buffer, "x~~");
+        assert!(
+            buffer[(sx, sy)]
+                .style()
+                .add_modifier
+                .contains(Modifier::CROSSED_OUT)
+        );
+        let (ix, iy) = find_cell(buffer, "y</i>");
+        assert!(
+            buffer[(ix, iy)]
+                .style()
+                .add_modifier
+                .contains(Modifier::ITALIC)
+        );
+        let (lx, ly) = find_cell(buffer, "l](");
+        assert!(
+            buffer[(lx, ly)]
+                .style()
+                .add_modifier
+                .contains(Modifier::UNDERLINED)
+        );
+        // 閉じていない記号は装飾しない。
+        app.composer = tui_textarea::TextArea::default();
+        app.composer.insert_str("**x");
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let (x, y) = find_cell(buffer, "**x");
+        assert_eq!(buffer[(x + 2, y)].fg, Color::Reset);
+        assert!(
+            !buffer[(x + 2, y)]
+                .style()
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
+        // 送る文字列は変わらない。
+        assert_eq!(app.composer.lines().join("\n"), "**x");
+    }
+
+    #[tokio::test]
+    async fn composer_expands_tabs_and_counts_emoji_clusters_as_one_glyph() {
+        let mut tab_app = app();
+        tab_app.mode = Mode::Insert;
+        tab_app.composer.insert_str("A\tB");
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut tab_app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        // `A` の次の桁（4 桁の区切り）に `B` が来る。タブは詰まらない。
+        let (x, y) = find_cell(buffer, "A");
+        assert_eq!(buffer[(x + 4, y)].symbol(), "B");
+        // 20 桁の入力欄に、2 桁の絵文字 5 個と行末のキャレットは収まる（送らない）。
+        let mut emoji_app = app();
+        emoji_app.mode = Mode::Insert;
+        emoji_app.composer.insert_str("👩\u{200d}💻".repeat(5));
+        let mut terminal = Terminal::new(TestBackend::new(22, 12)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut emoji_app)).unwrap();
+        assert_eq!(emoji_app.composer_scroll.1, 0);
+    }
+
+    #[tokio::test]
+    async fn composer_draws_the_caret_and_scrolls_with_wide_characters() {
+        let mut app = app();
+        app.mode = Mode::Insert;
+        let text = "あ".repeat(80);
+        app.composer.insert_str(&text);
+        let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        let buffer = terminal.backend().buffer();
+        // 行末のキャレットが見える（反転した空白）。
+        let caret_cells = (0..buffer.area.width)
+            .flat_map(|x| (0..buffer.area.height).map(move |y| (x, y)))
+            .filter(|&(x, y)| {
+                buffer[(x, y)]
+                    .style()
+                    .add_modifier
+                    .contains(Modifier::REVERSED)
+                    && buffer[(x, y)].symbol() == " "
+            })
+            .count();
+        assert_eq!(caret_cells, 1);
+        assert!(app.composer_scroll.1 > 0);
+        // 全角の文字が枠からはみ出さない。
+        let (_, y) = find_cell(buffer, "あ");
+        assert_eq!(buffer[(39, y)].symbol(), "│");
+    }
+
+    #[tokio::test]
+    async fn composer_shows_the_format_bar_while_it_is_open() {
+        let mut app = app();
+        app.mode = Mode::Insert;
+        app.composer.insert_str("see docs");
+        let closed = render(&mut app);
+        assert!(closed.contains("Ctrl+T: 書式"));
+        assert!(!closed.contains("[b]太字"));
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('t'),
+            KeyModifiers::CONTROL,
+        )));
+        let open = render(&mut app);
+        assert!(open.contains("[b]太字"));
+        assert!(open.contains("[k]コードブロック"));
+        assert!(open.contains("see docs"));
+    }
+
+    #[tokio::test]
+    async fn format_bar_shows_every_key_on_a_small_screen() {
+        let mut app = app();
+        app.mode = Mode::Insert;
+        app.composer.insert_str("x");
+        app.on_terminal_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('t'),
+            KeyModifiers::CONTROL,
+        )));
+        for height in [9, 6] {
+            let mut terminal = Terminal::new(TestBackend::new(14, height)).unwrap();
+            terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut screen = String::new();
+            for y in 0..buffer.area.height {
+                for x in 0..buffer.area.width {
+                    screen.push_str(buffer[(x, y)].symbol());
+                }
+                screen.push('\n');
+            }
+            if height == 9 {
+                for key in ["[b]", "[i]", "[s]", "[l]", "[q]", "[c]", "[k]"] {
+                    assert!(screen.contains(key), "{key} が見えない:\n{screen}");
+                }
+            } else {
+                assert!(screen.contains("bislqck"), "{screen}");
+            }
+        }
     }
 
     fn press(app: &mut App, code: KeyCode) {

@@ -10,9 +10,10 @@ import {
   effectiveLevel,
   encodingFor,
   LinkQuality,
-  lowerLevel,
   QUALITY_POLL_MS,
   type QualityLevel,
+  summarizeSendLevels,
+  type TileQuality,
   sampleLink,
 } from "../lib/call/media-quality";
 import { applyVideoEncoding, CAMERA_CAPTURE, type VideoSlot } from "../lib/call/rtc-video";
@@ -35,6 +36,10 @@ export interface VideoLabels {
   qualityMedium: string;
   qualityLow: string;
   qualityPaused: string;
+  /** 音声の保護（docs/calls.md「音声の保護」）で、すべての相手への映像を止めている。 */
+  qualityAudioOnly: string;
+  /** 音声の保護で、一部の相手への映像を止めている。 */
+  qualityAudioSome: string;
 }
 
 export function parseVideoLabels(value: unknown): VideoLabels {
@@ -47,6 +52,8 @@ export function parseVideoLabels(value: unknown): VideoLabels {
     qualityMedium: text("quality_medium", ""),
     qualityLow: text("quality_low", ""),
     qualityPaused: text("quality_paused", ""),
+    qualityAudioOnly: text("quality_audio_only", ""),
+    qualityAudioSome: text("quality_audio_some", ""),
   };
 }
 
@@ -72,7 +79,7 @@ export class AndroidVideo {
   private lastCount = -1;
   private timer: ReturnType<typeof setInterval> | undefined;
   private inFlight = false;
-  private sendLevel: QualityLevel | null = null;
+  private sendLevel: TileQuality | null = null;
   private stage: HTMLDivElement | null = null;
   private tiles = new Map<string, Tile>();
   private lastTiles = "";
@@ -140,7 +147,8 @@ export class AndroidVideo {
   }
 
   private async encode(id: string, slot: VideoSlot, sender: RTCRtpSender) {
-    const level = this.quality.get(id)?.level ?? "high";
+    // 音声の保護の間は `audio`（映像を止める。Web と同じ）
+    const level = this.quality.get(id)?.sendLevel ?? "high";
     const count = this.media.videoPeers().length;
     await applyVideoEncoding(sender, slot, encodingFor(slot, level, count, this.cpuLimited));
     // 設定できたときだけ、表示の段階を進める（拒まれたら前に設定できた段階のまま）
@@ -200,11 +208,10 @@ export class AndroidVideo {
       this.lastCount = count;
       if (all || changed.length) await this.media.refreshVideoEncodings(all ? undefined : changed);
       // 表示は、実際に設定できた段階のうち、いちばん低いもの
-      let worst: QualityLevel | null = null;
-      for (const { id } of peers) {
-        const level = this.applied.get(`${id}:camera`) ?? "high";
-        worst = worst ? lowerLevel(worst, level) : level;
-      }
+      const worst = summarizeSendLevels(
+        "camera",
+        peers.map(({ id }) => this.applied.get(`${id}:camera`) ?? "high"),
+      );
       if (worst !== this.sendLevel) {
         this.sendLevel = worst;
         this.render();
@@ -258,7 +265,11 @@ export class AndroidVideo {
             ? this.labels.qualityLow
             : this.sendLevel === "paused"
               ? this.labels.qualityPaused
-              : "";
+              : this.sendLevel === "audio"
+                ? this.labels.qualityAudioOnly
+                : this.sendLevel === "audioSome"
+                  ? this.labels.qualityAudioSome
+                  : "";
       wanted.push({
         key: "self",
         track: this.camera,

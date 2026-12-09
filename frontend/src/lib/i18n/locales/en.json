@@ -869,7 +869,9 @@
     "qualityMedium": "Sending your video at reduced quality",
     "qualityLow": "Sending your video at much lower quality",
     "qualityPaused": "Your camera is paused for people whose connection is unstable",
-    "qualityScreenPaused": "Your screen is still shared, at a very low frame rate because the connection is unstable"
+    "qualityScreenPaused": "Your screen is still shared, at a very low frame rate because the connection is unstable",
+    "qualityAudioOnly": "Your video is paused so your voice gets through on an unstable connection",
+    "qualityAudioSome": "Your video is paused for some people on an unstable connection, so your voice gets through"
   },
   "bubbleChat": {
     "navTitle": "Bubble",
