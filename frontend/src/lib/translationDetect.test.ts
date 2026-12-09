@@ -37,14 +37,23 @@ describe("detectScript", () => {
     expect(detectScript("服务器已经重启")).toBe("zh");
     // 「歷」「鄉」は Big5 にだけある。
     expect(detectScript("經歷鄉鎮")).toBe("zh");
-    // 「經」「發」は JIS X 0208 にもあるが、日本語では新字体（経・発）で書く旧字体なので、中国語の手がかりにする。
-    expect(detectScript("經濟發展報告")).toBe("zh");
+    // 「經」「發」は JIS X 0208 にもあるが、日本語では新字体（経・発）で書く旧字体。機能語・口語の語・句読点と
+    // 一緒にあれば中国語の手がかりにする。旧字体だけ（固有名詞にもある）では決めない。
+    expect(detectScript("經濟發展報告")).toBeNull();
+    expect(detectScript("經濟發展報告已經寄出")).toBe("zh");
     expect(detectScript("我們明天見")).toBe("zh");
     expect(detectScript("我覺得還不錯")).toBe("zh");
     expect(detectScript("有空的時候聯絡我")).toBe("zh");
     expect(detectScript("收到，謝謝")).toBe("zh");
     // 人名に出る旧字体（德・邊・齋 など）は手がかりにしない。
     expect(detectScript("德永課長不在")).toBeNull();
+    // 旧字体だけの固有名詞は、機能語や句読点がなければ決めない。
+    expect(detectScript("氣志團万博")).toBeNull();
+    // 中国語の口語の 2 字の語（今天・已經・大家 など）は 1 点の機能語と同じに数える。
+    expect(detectScript("今天天氣真好")).toBe("zh");
+    expect(detectScript("報告已經寄出")).toBe("zh");
+    // 日本語でも使う「不用」は数えない。
+    expect(detectScript("不用品，回収予約")).not.toBe("zh");
     // 日本語と中国語の手がかりが両方ある（気 と 们）なら決めない。
     expect(detectScript("天気预报们说")).toBeNull();
     // 全角の「，」「“”」は日本語でも使うので、それだけでは中国語にしない（「！」「？」は数えない）。
@@ -129,6 +138,10 @@ describe("detectScript", () => {
     expect(detectScript("So tired today (´Д｀)ﾊｧ…")).toBe("latin");
     // 顔文字の後ろに続く日本語は残す。
     expect(detectScript("(^^)ありがとう")).toBe("ja");
+    // 顔文字に接した挨拶は残す。腕にするのは、腕に使うかなと半角カタカナだけ。
+    expect(detectScript("おはよう(^^)")).toBe("ja");
+    // 語を記号でつないだ括弧（曜日の範囲など）は顔文字にしない。
+    expect(detectScript("9:00-18:00 (월~금)")).toBe("ko");
   });
 
   it("does not let shared function words or a few kana decide the language", () => {

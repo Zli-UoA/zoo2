@@ -2488,5 +2488,30 @@
     "text": "Great job everyone ヽ(・ω・)ノ",
     "expected": "latin",
     "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "おはよう(^^)",
+    "expected": "ja",
+    "category": "ja-short"
+  },
+  {
+    "text": "9:00-18:00 (월~금)",
+    "expected": "ko",
+    "category": "ko"
+  },
+  {
+    "text": "氣志團万博",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "不用品，回収予約",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "不用意発言注意",
+    "expected": "ja",
+    "category": "ja-kanji"
   }
 ]

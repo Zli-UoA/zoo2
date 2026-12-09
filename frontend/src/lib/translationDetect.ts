@@ -196,10 +196,41 @@ const ZH_FUNCTION_WORDS = new Set("你她們们這这嗎吗呢吧啊很沒麼么
 const ZH_COMMON_FUNCTION_WORDS = new Set("的了是我他那哪不在有也都就要個对對謝谢還给給过過什没");
 const ZH_CUE_SCORE = 2;
 /**
+ * 中国語の口語に多く、日本語ではまず使わない 2 字の語（日本語では 今日・明日・午後・一緒 などと書く）。
+ * 1 点の機能語と同じに数える（同じ語は 1 回だけ）。
+ */
+const ZH_WORDS = [
+  "今天",
+  "明天",
+  "昨天",
+  "已經",
+  "已经",
+  "下午",
+  "上午",
+  "時候",
+  "时候",
+  "沒有",
+  "没有",
+  "可以",
+  "知道",
+  "一下",
+  "一起",
+  "開會",
+  "开会",
+  "請假",
+  "请假",
+  "謝謝",
+  "谢谢",
+  "麻煩",
+  "麻烦",
+  "大家",
+];
+/**
  * 日本語では新字体で書く、繁体字の旧字体（會→会、經→経、說→説 など）。JIS X 0208 にもあるので表では
- * 手がかりにならないが、日本語の文にはほとんど出ないので、1 字でも中国語の手がかりにする。日本語でも使う字
- * （現・還・幾 など）と、人名に旧字体で出る字（邊・齋・廣・國・學・德・應・與・實・關 など）は入れない。
- * かなが 1 字ある文では決め手にしない（`腹這い`）。
+ * 手がかりにならないが、日本語の文には固有名詞（`氣志團万博`）のほかほとんど出ない。旧字体に加えて、中国語の
+ * 機能語か句読点（`ZH_FUNCTION_WORDS`・`ZH_COMMON_FUNCTION_WORDS`・`ZH_PUNCTUATION`）が 1 つ以上あるときに、
+ * 中国語の手がかりにする（`我們明天見`・`收到，謝謝`）。日本語でも使う字（現・還・幾 など）と、人名に旧字体で
+ * 出る字（邊・齋・廣・國・學・德・應・與・實・關 など）は入れない。かなが 1 字ある文では決め手にしない（`腹這い`）。
  */
 const ZH_TRADITIONAL_FORMS = new Set(
   "會經說點氣來對覺聯們這從寫處號聽讀錢歲樣體傳發變圖團斷擔據裡舊單收",
@@ -210,20 +241,26 @@ const ZH_TRADITIONAL_FORMS = new Set(
  */
 const ZH_PUNCTUATION = /[，；“”]/u;
 /**
- * 顔文字。括弧（半角・全角）で囲んだ 12 字までの顔と、その外側に付く 4 字までのかなの腕（`ヽ(・ω・)ノ`・
- * `(・ω・)ノシ`・`(´Д｀)ﾊｧ`）。腕は、外側が文字・数字でないときだけ含める（`Zoomは(^^)` の「は」は腕にしない）。
+ * 顔文字。括弧（半角・全角）で囲んだ 12 字までの顔と、その外側に付く腕（`ヽ(・ω・)ノ`・`(・ω・)ノシ`・
+ * `(´Д｀)ﾊｧ`）。腕は、腕に使う全角のかな（ヽ・ヾ・ノ・シ・っ・ゞ・ヘ）2 字までか、半角カタカナ 4 字までで、外側が
+ * 文字・数字でないときだけ含める。挨拶など普通のかな（`おはよう(^^)`、`Zoomは(^^)` の「は」）は腕にしない。
  * 中身が顔かどうかは `isKaomojiFace` で決める。
  */
 const KAOMOJI =
-  /(?:(?<![\p{L}\p{N}])[\p{Script=Hiragana}\p{Script=Katakana}]{1,4})?[(（]([^()（）\n]{1,12})[)）](?:[\p{Script=Hiragana}\p{Script=Katakana}]{1,4}(?![\p{L}\p{N}]))?/gu;
-/** 顔の部品になる字（記号 `\p{S}` と、`ω`・`Д`・`ﾟ`・`_` など文字や句読点に分類される部品）。 */
-const KAOMOJI_PART = /[\p{S}ωДﾟﾞ゜゛｡_]/u;
+  /(?:(?<![\p{L}\p{N}])(?:[ヽヾノシっゞヘ]{1,2}|[\uFF66-\uFF9F]{1,4}))?[(（]([^()（）\n]{1,12})[)）](?:(?:[ヽヾノシっゞヘ]{1,2}|[\uFF66-\uFF9F]{1,4})(?![\p{L}\p{N}]))?/gu;
+/**
+ * 顔の部品になる字（記号 `\p{S}` と、`ω`・`Д`・`ﾟ`・`_` など文字や句読点に分類される部品）。語をつなぐ記号
+ * （`~`・`〜`・`-`・`+`・`=`・`/` など。`(월~금)`・`(A+B)`）は入れない。
+ */
+const KAOMOJI_PART = /(?![~〜～\-+=<>|/$%&＋＝＜＞｜])[\p{S}ωДﾟﾞ゜゛｡_]/u;
+/** 顔に出ない文字（ハングル・ラテン文字）。中身にあれば顔にしない（`(월~금)`）。 */
+const NOT_KAOMOJI_LETTER = /[\p{Script=Hangul}\p{Script=Latin}]/u;
 /** 2 字続けば語とみなす文字（顔の部品を除く）。 */
 const WORD_LETTER = /[\p{L}\p{N}]/u;
 
 /** 括弧の中身が顔なら true。顔の部品があり、2 字以上続く語（`月曜`・`要確認`・`#12`）がない。 */
 function isKaomojiFace(inner: string): boolean {
-  if (!KAOMOJI_PART.test(inner)) return false;
+  if (!KAOMOJI_PART.test(inner) || NOT_KAOMOJI_LETTER.test(inner)) return false;
   let run = 0;
   for (const ch of inner) {
     run = WORD_LETTER.test(ch) && !KAOMOJI_PART.test(ch) ? run + 1 : 0;
@@ -254,7 +291,8 @@ export function detectScript(text: string): DetectedScript | null {
   let zhPunctuation = false;
   const kanji: string[] = [];
   // 顔文字は文字として数えない。
-  for (const ch of stripKaomoji(detectableText(text))) {
+  const body = stripKaomoji(detectableText(text));
+  for (const ch of body) {
     if (ZH_PUNCTUATION.test(ch)) zhPunctuation = true;
     // 文字（`\p{L}`）だけを数える。ローマ数字（Ⅳ）や単独の濁点「゛」などの記号は数えない。
     if (!LETTER.test(ch)) continue;
@@ -283,6 +321,11 @@ export function detectScript(text: string): DetectedScript | null {
     const functionWords = new Set<string>();
     let score = zhPunctuation ? 1 : 0;
     let strongScore = score;
+    for (const word of ZH_WORDS)
+      if (body.includes(word)) {
+        score += 1;
+        strongScore += 1;
+      }
     for (const ch of kanji) {
       const sign = t ? kanjiSign(ch, t) : null;
       if (sign === "ja") jaSign = true;
@@ -298,6 +341,8 @@ export function detectScript(text: string): DetectedScript | null {
     // 1 点の機能語が 1 つ以上要る（0.5 点の字と句読点だけでは決めない）。
     zhFunctionWords = score >= ZH_CUE_SCORE && strongScore > (zhPunctuation ? 1 : 0);
     zhStrongFunctionWords = strongScore >= ZH_CUE_SCORE;
+    // 旧字体だけ（固有名詞）では決めない。機能語か句読点が 1 つ以上要る。
+    zhTraditionalForm &&= score > 0;
   }
   if (hangul >= HANGUL_MIN && hangul / letters >= HANGUL_RATIO) return "ko";
   if (letters >= MIN_DETECT_LETTERS && other / letters >= OTHER_RATIO) return "other";
