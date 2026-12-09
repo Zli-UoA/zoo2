@@ -6,6 +6,7 @@ import { ChannelPrefetcher, resetPrefetchRecords, UnreadChannelPrefetch } from "
 const mocks = vi.hoisted(() => ({
   feed: vi.fn(),
   online: true,
+  scope: {} as object,
   channelsLoading: false,
   syncing: true,
   loadingError: false,
@@ -31,6 +32,7 @@ vi.mock("./useRealtime", () => ({
 vi.mock("./useRetainChannel", () => ({
   useReleaseChannelOnUnmount: () => {},
   useDiscardChannelOnFailure: () => {},
+  useCollectionsScope: () => mocks.scope,
 }));
 vi.mock("./useUnread", () => ({ useOptionalUnread: () => mocks.unread }));
 vi.mock("../lib/offline/offline-context", () => ({
@@ -46,6 +48,7 @@ describe("channel prefetch", () => {
   afterEach(() => {
     cleanup();
     resetPrefetchRecords();
+    mocks.scope = {};
     mocks.feed.mockReset();
     mocks.online = true;
     mocks.unread = null;
@@ -134,6 +137,22 @@ describe("channel prefetch", () => {
     const refetched = new Set(mocks.feed.mock.calls.map(([id]) => id));
     expect(refetched.has("e")).toBe(false);
     expect(refetched.has("f")).toBe(false);
+  });
+
+  it("does not reuse the records of another account (another collections bundle)", async () => {
+    mocks.syncing = false;
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    const first = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50 }), {
+      timeout: 10000,
+    });
+    first.unmount();
+    mocks.feed.mockClear();
+    mocks.scope = {};
+    render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50 }), {
+      timeout: 10000,
+    });
   });
 
   it("does not open connections while offline or hidden, and starts when it comes back", async () => {

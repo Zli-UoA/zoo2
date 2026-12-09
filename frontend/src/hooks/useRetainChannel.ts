@@ -36,3 +36,8 @@ export function useDiscardChannelOnFailure(
     if (failed) collections.discardChannel?.(channelId, ownRefs);
   }, [collections, channelId, failed]);
 }
+
+/** 保存先 (アカウントごとの `CollectionsBundle`) と同じ範囲で記録を持つための鍵。 */
+export function useCollectionsScope(): object {
+  return useCollections();
+}

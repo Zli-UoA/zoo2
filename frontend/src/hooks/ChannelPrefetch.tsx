@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { useDiscardChannelOnFailure, useReleaseChannelOnUnmount } from "./useRetainChannel";
+import {
+  useCollectionsScope,
+  useDiscardChannelOnFailure,
+  useReleaseChannelOnUnmount,
+} from "./useRetainChannel";
 import { useActiveChannels, useMessageFeed } from "./useRealtime";
 import { useOptionalUnread, type ChannelReadState } from "./useUnread";
 import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
@@ -82,10 +86,19 @@ const PREFETCH_OWN_REFS = 2;
  * 端末へ保存済みの後ろの分を、短時間のうちに取り直さない。保持4件の購読は引き継がない。
  */
 const WARMED_TTL_MS = 10 * 60 * 1000;
-const warmed = new Map<string, number>();
+// 保存先 (アカウントごとの CollectionsBundle) と同じ範囲で持つ。別アカウントの記録は使わない。
+let warmedByScope = new WeakMap<object, Map<string, number>>();
+const warmedFor = (scope: object) => {
+  let records = warmedByScope.get(scope);
+  if (!records) {
+    records = new Map();
+    warmedByScope.set(scope, records);
+  }
+  return records;
+};
 const warmedKey = (pageSize: number, channelId: string) => `${pageSize}:${channelId}`;
 export function resetPrefetchRecords(): void {
-  warmed.clear();
+  warmedByScope = new WeakMap();
 }
 
 /** 先読みを始める間隔。表示中の画面の取得と競合しないよう、1件ずつ空き時間に始める。 */
@@ -97,6 +110,7 @@ export const PREFETCH_STAGGER_MS = 400;
  * 続けて対象のものは維持され、新しく入ったものだけが間隔を空けて始まる。
  */
 function useStaggeredStart(channelIdList: readonly string[], enabled: boolean, pageSize: number) {
+  const scope = useCollectionsScope();
   // 親の再描画で配列が作り直されても、中身が同じなら待機をやり直さない。
   const key = channelIdList.join("\n");
   // oxlint-disable-next-line react-hooks/exhaustive-deps
@@ -108,7 +122,7 @@ function useStaggeredStart(channelIdList: readonly string[], enabled: boolean, p
       channelIdList.filter(
         (id, index) =>
           index >= PREFETCH_KEEP_COUNT &&
-          at - (warmed.get(warmedKey(pageSize, id)) ?? 0) < WARMED_TTL_MS,
+          at - (warmedFor(scope).get(warmedKey(pageSize, id)) ?? 0) < WARMED_TTL_MS,
       ),
     );
   });
@@ -118,7 +132,7 @@ function useStaggeredStart(channelIdList: readonly string[], enabled: boolean, p
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
   const markDone = useCallback(
     (id: string, ok: boolean) => {
-      if (ok) warmed.set(warmedKey(pageSize, id), Date.now());
+      if (ok) warmedFor(scope).set(warmedKey(pageSize, id), Date.now());
       setDone((current) => (current.has(id) ? current : new Set(current).add(id)));
       setFailed((current) => {
         if (ok === !current.has(id)) return current;
