@@ -46,6 +46,8 @@ class PhoneControllerTest {
         var cameraTimeout = false
         /** カメラの開始をこれが完了するまで止め、完了したら取り消された開始として失敗させる（エンジンと同じ）。 */
         var cameraStartGate: CompletableDeferred<Unit>? = null
+        /** カメラのオフをこれが完了するまで止める。 */
+        var cameraStopGate: CompletableDeferred<Unit>? = null
         var sfuTimeout = false
         var streamTimeout = false
         var phoneStreamTimeout = false
@@ -101,6 +103,7 @@ class PhoneControllerTest {
                     if (method in hangingCommands) awaitCancellation()
                     if (method == "video.camera" && cameraTimeout && payload.flag("on")) withTimeout(15_000) { awaitCancellation() }
                     if (method == "video.camera" && payload.flag("on")) cameraStartGate?.let { it.await(); error("camera request cancelled") }
+                    if (method == "video.camera" && !payload.flag("on")) cameraStopGate?.await()
                     if (kind == "sip" && method == "rtc.start" && payload["room_state"]?.jsonObject?.text("offerer_session_id") == payload.text("session_id")) callback("signal", obj("signal" to obj("type" to "offer", "sdp" to "v=0")))
                     if (kind == "sip" && method == "rtc.event" && payload["data"]?.jsonObject?.get("signal")?.jsonObject?.text("type") == "offer") callback("signal", obj("signal" to obj("type" to "answer", "sdp" to "v=0")))
                 }
@@ -572,6 +575,27 @@ class PhoneControllerTest {
         f.cameraStartGate = null; gate.complete(Unit); runCurrent()
         assertFalse(f.controller.cameraOn)
         assertFalse(f.controller.cameraError)
+        assertFalse(f.controller.cameraBusy)
+        // 開始の途中で止めた要求が届かなければ、撮影が続いているかもしれないのでオンの表示にする（もう一度押せる）
+        val gate2 = CompletableDeferred<Unit>()
+        f.cameraStartGate = gate2
+        f.controller.toggleCamera(); runCurrent()
+        f.failingCommands.add("video.camera")
+        f.controller.toggleCamera(); runCurrent()
+        f.failingCommands.remove("video.camera")
+        f.cameraStartGate = null; gate2.complete(Unit); runCurrent()
+        assertTrue(f.controller.cameraOn)
+        assertFalse(f.controller.cameraBusy)
+        // 止める応答を待つ間は操作中（切り替えを受け付けない）で、重ねて押しても要求は 1 件
+        val stopGate = CompletableDeferred<Unit>()
+        f.cameraStopGate = stopGate
+        val before = f.commands.count { it == "video.camera" }
+        f.controller.toggleCamera(); runCurrent()
+        assertTrue(f.controller.cameraBusy)
+        f.controller.toggleCamera(); runCurrent()
+        assertEquals(before + 1, f.commands.count { it == "video.camera" })
+        f.cameraStopGate = null; stopGate.complete(Unit); runCurrent()
+        assertFalse(f.controller.cameraOn)
         assertFalse(f.controller.cameraBusy)
         // バックグラウンドに移ったら止める
         f.controller.toggleCamera(); runCurrent()

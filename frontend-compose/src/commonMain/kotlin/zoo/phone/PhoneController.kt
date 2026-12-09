@@ -143,6 +143,7 @@ class PhoneController(
     private var cameraPending = 0
     /** 利用者がカメラを止めるたびに進める。取り消した開始・切り替えの応答で、状態をオンに戻さない。 */
     private var cameraStops = 0
+    private var cameraStopJob: Job? = null
     private var callStateJob: Job? = null
     private var callStateSending = false
     /** 通話のマイクにかける音声処理。変更は保存し、通話中ならエンジンへ送って反映する。 */
@@ -752,20 +753,29 @@ class PhoneController(
     fun toggleCamera() { if (cameraOn || cameraBusy) stopCamera() else setCamera(true) }
     /**
      * カメラをすぐに止める（docs/calls.md「止まる条件」）。開始・切り替えの途中でも、直列の処理を待たずに
-     * エンジンへオフを送る（エンジンのオフはキューを待たず、開きかけの要求も取り消す）。止めた応答を受けられ
-     * なければ、オンの表示のままにする（もう一度押せる。エンジンが止めれば camera_ended でオフになる）。
+     * エンジンへオフを送る（エンジンのオフはキューを待たず、開きかけの要求も取り消す）。止める要求は 1 件に
+     * まとめ、応答を待つ間は操作中（cameraBusy）にして切り替えを受け付けない。止めた応答を受けられなければ、
+     * オンの表示にする（撮影が続いているかもしれないので、もう一度押して止められる。エンジンが止めれば
+     * camera_ended でオフになる）。
      */
     fun stopCamera() {
         val current = call?.takeIf { it.kind != "sip" && it.status == "active" } ?: return
         val engine = dm ?: return
         val session = sessionId ?: return
+        if (cameraStopJob?.isActive == true) return
         val epoch = callEpoch
         cameraStops++
         cameraError = false
-        scope.launch {
-            val stopped = stopEngineCamera(engine)
-            if (epoch != callEpoch || !stopped) return@launch
-            if (cameraOn) { cameraOn = false; sendVideoState(current.target, session, epoch) }
+        cameraPending++; cameraBusy = true
+        cameraStopJob = scope.launch {
+            try {
+                val stopped = stopEngineCamera(engine)
+                if (epoch != callEpoch) return@launch
+                if (!stopped) { cameraOn = true; return@launch }
+                if (cameraOn) { cameraOn = false; sendVideoState(current.target, session, epoch) }
+            } finally {
+                if (epoch == callEpoch && --cameraPending == 0) cameraBusy = false
+            }
         }
     }
     /** アプリがバックグラウンドに移った。Android がカメラを止めるのを待たず、こちらから止める。 */
@@ -888,7 +898,7 @@ class PhoneController(
         peerStats = emptyMap(); micTrackState = null; iceServerKinds = emptyList(); heartbeatOkAt = null; heartbeatFailures = 0; heartbeatAgeSeconds = null
         outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
-        callStateJob?.cancel(); callStateJob = null; callStateSending = false; cameraPending = 0
+        callStateJob?.cancel(); callStateJob = null; callStateSending = false; cameraStopJob?.cancel(); cameraStopJob = null; cameraPending = 0
         videoAvailable = false; sfuRoom = false; cameraOn = false; cameraFacing = "user"; cameraSwitchable = true; cameraBusy = false; cameraError = false; remoteVideoTiles = 0
         dm?.close(); dm = null; sessionId = null; call = null; busy = false; audioProcessingFailed = false; audioProcessingUnconfirmed = false
         if (previous != null) telecom.ended(previous.id)
