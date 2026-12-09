@@ -147,6 +147,8 @@ describe("detectScript", () => {
     expect(detectScript("Good night (T_T)ノ")).toBe("latin");
     // 単位の括弧は顔文字にしない。ラテン文字を口に使う顔文字は除く。
     expect(detectScript("Celsius (°C)")).toBe("latin");
+    expect(detectScript("Too cold (0°C)")).toBe("latin");
+    expect(detectScript("Too cold (-5 °F)")).toBe("latin");
     expect(detectScript("Good night (^o^)ノ")).toBe("latin");
   });
 

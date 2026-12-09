@@ -2538,5 +2538,15 @@
     "text": "Good night (^o^)ノ",
     "expected": "latin",
     "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Too cold (0°C)",
+    "expected": "latin",
+    "category": "en-short"
+  },
+  {
+    "text": "Too cold (-5 °F)",
+    "expected": "latin",
+    "category": "en-short"
   }
 ]
