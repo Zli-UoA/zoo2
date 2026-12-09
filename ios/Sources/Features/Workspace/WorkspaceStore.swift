@@ -682,9 +682,12 @@ final class WorkspaceStore {
         if let at = emojiMissAt, Date().timeIntervalSince(at) < 300 { return }
         emojiMissAt = Date()
         if emojiMisses.count > 512 { emojiMisses.removeAll() }
-        emojiMisses[name] = emojiEtag
+        let tried = emojiEtag
+        emojiMisses[name] = tried
         emojiMissTask = Task { [weak self] in
             await self?.loadEmojis(force: true)
+            // 失敗した再検証は確認済みにしない（5分後に同じ名前でやり直せる）。
+            if self?.emojiError != nil, self?.emojiMisses[name] == tried { self?.emojiMisses[name] = nil }
             self?.emojiMissTask = nil
         }
     }

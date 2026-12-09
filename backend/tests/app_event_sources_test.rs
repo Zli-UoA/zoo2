@@ -2724,16 +2724,30 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
         let app = f.app.clone();
         async move { app.oneshot(r.body(Body::empty()).unwrap()).await.unwrap() }
     };
-    let first = get(None).await;
-    assert_eq!(first.status(), StatusCode::OK);
-    assert_eq!(first.headers()["cache-control"], "private, no-cache");
-    let etag = first.headers()["etag"].to_str()?.to_owned();
-    // 弱いETagと複数値でも一致し、本文なしの304になる。
-    for header in [etag.clone(), format!("\"other\", W/{etag}"), "*".into()] {
-        let cached = get(Some(header)).await;
-        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
-        assert_eq!(cached.headers()["etag"], etag.as_str());
+    // 他のテストが同じDBの一覧を変えると、ETagが途中で変わる。一覧が落ち着くまで取り直す。
+    let mut stable = None;
+    for _ in 0..20 {
+        let first = get(None).await;
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(first.headers()["cache-control"], "private, no-cache");
+        let etag = first.headers()["etag"].to_str()?.to_owned();
+        let mut matched = true;
+        // 弱いETagと複数値でも一致し、本文なしの304になる。
+        for header in [etag.clone(), format!("\"other\", W/{etag}"), "*".into()] {
+            let cached = get(Some(header)).await;
+            if cached.status() != StatusCode::NOT_MODIFIED {
+                matched = false;
+                break;
+            }
+            assert_eq!(cached.headers()["etag"], etag.as_str());
+        }
+        if matched {
+            stable = Some(etag);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     }
+    let etag = stable.expect("the emoji catalog never settled");
     let changed = get(Some("\"stale\"".into())).await;
     assert_eq!(changed.status(), StatusCode::OK);
     // 同期は現在のETagを返し、共有カタログがない環境でも成功する。

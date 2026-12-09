@@ -209,11 +209,15 @@ class Session(
         if (now - emojiMissAt < 5 * 60_000L) return
         emojiMissAt = now
         if (emojiMisses.size > 512) emojiMisses.clear()
-        unknown.forEach { emojiMisses[it] = workspaceEmojiEtag }
+        val tried = workspaceEmojiEtag
+        unknown.forEach { emojiMisses[it] = tried }
         scope.launch {
             try { loadWorkspaceEmojis(force = true) }
             catch (cancelled: CancellationException) { throw cancelled }
-            catch (_: Exception) {}
+            catch (_: Exception) {
+                // 失敗した再検証は確認済みにしない（5分後に同じ名前でやり直せる）。
+                unknown.forEach { if (emojiMisses[it] == tried) emojiMisses.remove(it) }
+            }
         }
     }
 

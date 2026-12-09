@@ -408,7 +408,13 @@ impl ApiClient {
 
     /// 共有カタログの再検証を依頼する（`POST /api/emojis/sync`）。
     pub async fn sync_emojis(&self) -> Result<()> {
-        self.send(Method::POST, "/api/emojis/sync", None).await?;
+        self.send_with_timeout(
+            Method::POST,
+            "/api/emojis/sync",
+            None,
+            Some(std::time::Duration::from_secs(30)),
+        )
+        .await?;
         Ok(())
     }
 

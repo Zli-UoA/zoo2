@@ -122,6 +122,11 @@ struct ReactionPicker: View {
                                 Button("スタンプ一覧を再読み込み") { Task { await workspace.loadEmojis(force: true) } }
                             }
                         }
+                        if workspace.emojiError == nil, category == .custom {
+                            Section {
+                                Button("スタンプ一覧を更新") { Task { await workspace.loadEmojis(force: true) } }
+                            }
+                        }
                         if let error = workspace.emojiAccountError, category == .accounts || !query.isEmpty {
                             Section {
                                 Text(error).font(.callout)

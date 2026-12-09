@@ -1091,7 +1091,10 @@ impl App {
                 self.emoji_catalog_running = false;
                 if custom_ok {
                     self.emoji_etag = etag.or(self.emoji_etag.take());
-                    self.emoji_checked_at = jiff::Timestamp::now().as_second();
+                    // 標準辞書が失敗した確認は「確認済み」にしない（再起動後すぐ取り直す）。
+                    if ok {
+                        self.emoji_checked_at = jiff::Timestamp::now().as_second();
+                    }
                     self.save_emoji_catalog();
                 }
                 self.emoji_catalog_next = Some(

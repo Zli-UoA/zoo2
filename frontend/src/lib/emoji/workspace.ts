@@ -38,6 +38,8 @@ interface CatalogState {
   channel?: BroadcastChannel;
   /** 編集通知を受けたが、まだ再検証していない。表示中の部品がなくても失わない。 */
   stale: boolean;
+  /** 進行中の取得が `POST /api/emojis/sync` を含むか。 */
+  requestSynced: boolean;
 }
 
 let states = new WeakMap<AppConfig, CatalogState>();
@@ -62,6 +64,7 @@ function catalogState(config: AppConfig): CatalogState {
     lastMissAt: 0,
     listeners: new Set(),
     stale: false,
+    requestSynced: false,
   };
   created.hydrated = readEmojiCatalog<WorkspaceEmoji>(key).then((stored) => {
     if (stored && created.checkedAt === 0) {
@@ -74,11 +77,14 @@ function catalogState(config: AppConfig): CatalogState {
   // 編集を知らせる。一覧を使う部品がなくても期限を切り（保存済みの一覧も）、他タブにも伝える。
   const markStale = (announce: boolean) => {
     created.stale = true;
-    void writeEmojiCatalog(created.key, {
-      emojis: created.emojis,
-      etag: created.etag,
-      checkedAt: 0,
-    });
+    // 保存の書き換えは編集した側だけが行う（通知を受けた側が古い一覧を書き戻さない）。
+    if (announce) {
+      void writeEmojiCatalog(created.key, {
+        emojis: created.emojis,
+        etag: created.etag,
+        checkedAt: 0,
+      });
+    }
     if (announce) created.channel?.postMessage(created.key);
     if (created.listeners.size > 0 || created.request) {
       void refreshCatalog(config, createConfiguredApiClient(config), {
@@ -130,9 +136,11 @@ export async function refreshCatalog(
     if (!forced) return inflight;
     // 進行中の取得は編集より前に始まった可能性がある。終わってから、あらためて再検証する。
     await inflight.catch(() => {});
-    if (state.request && state.request !== inflight) return state.request;
+    // 合流先が同期のPOSTを含むときだけ、同期要求を合流させる。
+    if (state.request && state.request !== inflight && (!options.sync || state.requestSynced)) {
+      return state.request;
+    }
   }
-  state.stale = false;
   const request = (async () => {
     // 応答は `{ etag }` で、書き込みの `data`・`txid` 形式ではないため `request` で読む。
     if (options.sync) await client.request("/api/emojis/sync", { method: "POST" });
@@ -147,6 +155,8 @@ export async function refreshCatalog(
       },
     });
     state.checkedAt = Date.now();
+    // 再検証に成功してはじめて期限切れの印を外す（失敗なら次の機会にもう一度確認する）。
+    state.stale = false;
     if (status !== 304 && Array.isArray(body)) {
       const changed = etag === null || etag !== state.etag;
       state.emojis = body;
@@ -161,8 +171,10 @@ export async function refreshCatalog(
     state.listeners.forEach((notify) => notify());
   })().finally(() => {
     state.request = undefined;
+    state.requestSynced = false;
   });
   state.request = request;
+  state.requestSynced = Boolean(options.sync);
   return request;
 }
 
@@ -184,11 +196,15 @@ function noteUnknownAfterHydration(config: AppConfig, state: CatalogState, name:
   if (state.request || (state.misses.has(name) && state.misses.get(name) === state.etag)) return;
   if (Date.now() - state.lastMissAt < EMOJI_MISS_INTERVAL_MS) return;
   state.lastMissAt = Date.now();
-  state.misses.set(name, state.etag);
+  const tried = state.etag;
+  state.misses.set(name, tried);
   void refreshCatalog(config, createConfiguredApiClient(config), {
     force: true,
     broadcast: true,
-  }).catch(() => {});
+  }).catch(() => {
+    // 失敗した再検証は確認済みにしない（5分後に同じ名前でやり直せる）。
+    if (state.misses.get(name) === tried) state.misses.delete(name);
+  });
 }
 
 export function useWorkspaceEmojis(enabled = true) {
