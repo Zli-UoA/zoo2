@@ -141,7 +141,8 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 | クライアント | 映像 |
 | --- | --- |
 | Web（React）・デスクトップ版（Tauri） | カメラと画面共有の送受信 |
-| Android・iOS | 未対応。`video=1` を付けないので、相手は映像の m-line を足さず、音声だけでつながる |
+| Android | 未対応。`video=1` を付けないので、相手は映像の m-line を足さず、音声だけでつながる |
+| iOS | カメラの送受信と、相手の画面共有の受信（下の「iOS」）。画面共有の送信は未対応（[#946](https://github.com/Zli-UoA/zoo2/issues/946)） |
 | TUI | 通話の機能がない |
 
 ### 対応の申告とネゴシエーション
@@ -259,6 +260,20 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 
 - リモートの UI（React）には、`PermissionKind::DisplayCapture` も許可する（`desktop-tauri/src-tauri/src/window.rs`）。wry がこの種類を出すのは WebKitGTK（Linux）だけ。
 - macOS（WKWebView）と Windows（WebView2）は、WebView 自身の許可の経路で動く。`getDisplayMedia` がなければ、画面共有のボタンを無効にする（`supportsScreenShare`）。macOS では、OS の「画面収録」の許可も要る。
+
+### iOS
+
+iOS はネイティブの WebRTC（stasel/WebRTC）で、Web と同じシグナル・段階・表を Swift で持つ（`ios/Sources/Domain/CallVideo.swift`、通話エンジンは `ios/Sources/Features/Calls/NativeCallMedia.swift`）。Web・デスクトップ版と混ざった部屋でも、カメラは双方向に、画面共有は Web・デスクトップ版から iOS へ届く。映像が届くのは映像に対応した参加者どうしだけで、Android の参加者とは音声だけでつながる（Android は `video=1` を付けない）。
+
+- **申告**: `deflate-raw` の圧縮と展開が往復すること（`CallSdpPacking.isAvailable`。Apple の `zlib` 形式はヘッダーのない raw deflate で、ブラウザーの `deflate-raw` と同じ）を確かめ、通れば `GET /call/stream?video=1` で申告する。通話エンジンにも同じ値を渡す（申告と送受信で同じ値）。
+- **ネゴシエーション**: オファー側（session_id の小さい側）は、相手が `video_capable` のときだけ camera・screen の 2 本の video transceiver（`sendrecv`、VP8＋rtx）を足し、圧縮した SDP を `{type, z, mids}` で送る。アンサー側は `mids` で transceiver を対応付け、`{type: "answer", z}` を返す。上限（6500 バイト）を超える・展開できない・`mids` を映像の transceiver に対応付けられないときは `video_declined` を返す・受けて、オファー側が音声だけでつなぎ直す。相手が作り直した接続のオファー（SDP の `o=` 行のセッション ID が違う）を受けたら、古い接続は閉じて作り直す。ICE の再接続のオファーにも `z`・`mids` を付ける（Web は再接続のオファーも新しい接続で受けるため）。サーバーが 400 を返したときに音声だけで作り直す処理はない（送る前に上限と比べる）。ICE の再接続のオファーを辞退された・上限を超えたときは、session_id の大きい側でも、その相手との接続だけを音声だけで作り直してオファーする（通話は終えない）。
+- **カメラ**: 通話画面のカメラのボタンで、カメラの権限を求めてから `RTCCameraVideoCapturer` で取る（640×360 以上でいちばん小さい形式、15fps。`RTCVideoSource` で 640×360 に縮める）。前面・背面の切り替えは、同じ capturer で開き直す（切り替えのボタンは、カメラがオンでカメラが 2 台以上あるときだけ出す）。通話の操作は Android と同じく、切り替え・スピーカー・カメラ・ミュートの順に並べる（音声だけの通話も同じ順）。送信のオン・オフは `sender.track` の差し替え（`replaceTrack` と同じ）だけで、再ネゴシエーションしない。途中で参加した相手には、今のカメラを付ける。成功したあとで `POST /call/state` の `is_video_on` を送り、失敗したら次の heartbeat（10 秒）で最新の値だけを送り直す。
+- **止まる条件**: カメラをオフにした、SFU に切り替わった（`mode_changed`。ボタンも無効にして「大人数の通話では映像を使えません」を出す）、退出した。アプリがバックグラウンドに移ると、iOS がカメラを止める（キャプチャーが中断される）。前面に戻ると再開する。状態（`is_video_on`）はオンのまま。
+- **表示**: 映像があるときは、通話画面の上半分に `RTCMTLVideoView` のタイルを並べる（Android と同じく、画面共有を先に、自分のカメラを最後に。1 枚なら 1 列、4 枚までなら 2 列、それより多ければ 3 列）。相手の `is_video_on`・`is_screen_sharing` がオンで、映像のトラックが届いているときだけ出す。自分の前面カメラは左右を反転して出す。
+- **画質の調整**: Web と同じ段階と表（上の「通信状況に応じた調整」）を `CallLinkQuality` で判定し、音声の保護の段階 `audio` で、その相手へのカメラを止める。カメラを送っている間だけ 2 秒ごとに相手ごとの `statistics` を読み、`RTCRtpSender.parameters` を設定する（カメラを止める・SFU に移る・退出すると止まる。サーバーへのリクエストは増えない）。設定は例外を返さないので、読み直して設定できた段階だけを自分のタイルに出す。音声の保護の間の Opus の上限は、iOS ではかけない（映像を止めるだけ）。受信報告は `reportsReceived`、なければ統計自体のタイムスタンプ（`timestamp_us`）で新しさを見分ける。受信側の `video_pause` は、相手ごとに最新の `seq` と希望を持ち、カメラを止めるよう頼まれた相手には送らない（段階の判定は続け、送信の人数にも数えない）。画面共有は送らないので `screen` は使わない。ミュートとカメラの `POST /call/state` は直列に送り、送る時点の最新の `is_muted` を使う。
+- **CallKit**: 着信・発信は従来どおり音声通話として扱い（`supportsVideo = false`）、カメラは通話画面から任意でオンにする。
+- **文言**: iOS の画面は翻訳の仕組みを持たず日本語で書いているので、Web の `call.*` と同じ日本語の文言を使う。
+- **画面共有の送信**: ReplayKit の Broadcast Upload Extension（別ターゲット・別プロセス・本体へのフレームの受け渡し）が要るため、[#946](https://github.com/Zli-UoA/zoo2/issues/946) に分けた。
 
 ## 接続が切れたときのつなぎ直し（mesh）
 

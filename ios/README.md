@@ -1,7 +1,7 @@
 # Zoo の iOS アプリ
 
 SwiftUI と Swift で実装した Zoo の iPhone・iPad アプリです。iOS／iPadOS 26 以降に対応し、
-チャンネル・DM・スレッドでのチャット、全文検索、添付ファイル、音声通話、通知を利用できます。
+チャンネル・DM・スレッドでのチャット、全文検索、添付ファイル、音声通話（カメラの映像と、相手の画面共有の表示を含む）、通知を利用できます。
 iPhoneと幅の狭いiPadでは「チャンネル」「DM」「通知」「検索」「プロフィール」の5タブを使います。
 iPadの通常幅では切り替えボタン・会話一覧・本文を並べ、縦・横・上下逆向きの表示に対応します。
 REST API と Electric の差分同期で `https://zli.chat` に直接接続します。
@@ -160,7 +160,7 @@ Watchからの拒否と音声送受信は未検証です。今回の移行PRで�
 - `URLSession` によるHTTPS通信とElectricのSSE差分同期。SSEに接続できない場合はロングポーリングへ切り替えます。
 - SwiftDataによる履歴・同期位置の保存と、添付・公開画像のディスクキャッシュ。
 - デバイスコード認証、Keychainによるトークン保存、通常通知・VoIP通知の登録と解除、通知サービス拡張。
-- WebRTC 157.0.0による音声通話、CallKit・PushKit、WatchConnectivity、SiriKit・App Intents、ActivityKit・WidgetKit。
+- WebRTC 157.0.0による音声通話とカメラの映像（[通話の仕様](../docs/calls.md#ios)）、CallKit・PushKit、WatchConnectivity、SiriKit・App Intents、ActivityKit・WidgetKit。
 - Swift Testing の単体・結合テスト、XCTest の画面操作テスト。
 
 チャットAPIの照合記録は2026-11-19の `Zli-UoA/zoo2` main `35cf0be3` です。
