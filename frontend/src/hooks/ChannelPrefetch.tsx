@@ -73,7 +73,9 @@ export function UnreadChannelPrefetch({ activeChannelId }: { activeChannelId: st
   const unread = useOptionalUnread();
   const channelsQuery = useActiveChannels();
   // 保存済みの行は古い可能性がある (公開→非公開の変更)。ネットワーク同期が済むまで保留する。
-  if (!unread || channelsQuery.isInitialSyncLoading) return null;
+  // 控え由来の一覧 (isStale) には、不在中に閲覧権限を失ったチャンネルが残りうる (ゲストの参加など。
+  // direct モードでは Shape が認可しない)。参加中に絞られたサーバーの応答が届くまで保留する。
+  if (!unread || unread.isStale || channelsQuery.isInitialSyncLoading) return null;
   // 控えには閲覧権限を失ったチャンネルが残りうる。direct モードでは Shape が認可しないため、
   // 公開と確認できたチャンネルだけを先読みする (未解決・非公開は先読みしない)。
   const publicIds = new Set(

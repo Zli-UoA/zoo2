@@ -8,7 +8,10 @@ const mocks = vi.hoisted(() => ({
   online: true,
   channelsLoading: false,
   channels: [] as { id: string; is_private: boolean }[],
-  unread: null as { unreadStates: { channel_id: string; last_read_at: string | null }[] } | null,
+  unread: null as {
+    isStale?: boolean;
+    unreadStates: { channel_id: string; last_read_at: string | null }[];
+  } | null,
 }));
 
 vi.mock("./useRealtime", () => ({
@@ -79,6 +82,13 @@ describe("channel prefetch", () => {
     mocks.unread = { unreadStates: [{ channel_id: "pub", last_read_at: null }] };
     mocks.channels = [{ id: "pub", is_private: false }];
     mocks.channelsLoading = true;
+    render(<UnreadChannelPrefetch activeChannelId="active" />);
+    expect(mocks.feed).not.toHaveBeenCalled();
+  });
+
+  it("waits while the unread list is still the stale cache", () => {
+    mocks.unread = { isStale: true, unreadStates: [{ channel_id: "pub", last_read_at: null }] };
+    mocks.channels = [{ id: "pub", is_private: false }];
     render(<UnreadChannelPrefetch activeChannelId="active" />);
     expect(mocks.feed).not.toHaveBeenCalled();
   });
