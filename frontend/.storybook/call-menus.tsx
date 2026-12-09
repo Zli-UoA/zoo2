@@ -1,5 +1,6 @@
 import { ActivityIcon, Settings2Icon, UserPlusIcon } from "lucide-react";
 import type { ReactNode } from "react";
+import { useTranslation } from "react-i18next";
 
 import { CallMenu, CallMoreMenu } from "../src/components/call/CallControls";
 import { CallInvitePicker } from "../src/components/call/CallInvitePicker";
@@ -37,11 +38,12 @@ export function StoryCallMenus({
   /** 通信状況とオーディオデバイスを出さない（通話の画面では `StoryCallMoreMenu` に入れる）。 */
   grouped?: boolean;
 }) {
+  const { t } = useTranslation();
   return (
     <>
       {isDm ? null : (
         <CallMenu
-          label="メンバーを招待"
+          label={t("call.inviteButton")}
           icon={<UserPlusIcon className="size-4" />}
           disabled={disabled}
         >
@@ -57,10 +59,10 @@ export function StoryCallMenus({
       )}
       {grouped ? null : (
         <>
-          <CallMenu label="通信状況" icon={<ActivityIcon className="size-4" />} wide>
+          <CallMenu label={t("call.statusButton")} icon={<ActivityIcon className="size-4" />} wide>
             {statusPlaceholder}
           </CallMenu>
-          <CallMenu label="オーディオデバイス" icon={<Settings2Icon className="size-4" />}>
+          <CallMenu label={t("call.devicesButton")} icon={<Settings2Icon className="size-4" />}>
             {devicesPlaceholder}
           </CallMenu>
         </>

@@ -4,7 +4,7 @@ import {
   PictureInPicture2Icon,
   XIcon,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "../../lib/utils";
@@ -50,10 +50,27 @@ export function CallPane({
   // undefined: 自動（画面共有があれば最初の画面共有）、null: 一覧、文字列: 選んだタイル
   const [chosenKey, setChosenKey] = useState<string | null | undefined>(undefined);
   const autoKey = tiles.find((tile) => tile.kind === "screen")?.key ?? null;
-  const focusedKey =
+  const liveKey =
     chosenKey === undefined || (chosenKey !== null && !tiles.some((tile) => tile.key === chosenKey))
       ? autoKey
       : chosenKey;
+  // タイルを全画面で出している間は、並べ方を変えない。注目表示と一覧ではタイルの親が違うので、
+  // 画面共有が始まるなどで並べ方が変わるとタイルを作り直し、全画面が解けてしまう。
+  const sectionRef = useRef<HTMLElement>(null);
+  const [frozenKey, setFrozenKey] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    const onChange = () => {
+      const el = document.fullscreenElement;
+      const inside = !!el && !!sectionRef.current?.contains(el);
+      setFrozenKey((prev) => (inside ? (prev === undefined ? liveKey : prev) : undefined));
+    };
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, [liveKey]);
+  const focusedKey =
+    frozenKey !== undefined && (frozenKey === null || tiles.some((tile) => tile.key === frozenKey))
+      ? frozenKey
+      : liveKey;
   const focused = tiles.find((tile) => tile.key === focusedKey) ?? null;
   const others = focused ? tiles.filter((tile) => tile.key !== focused.key) : tiles;
 
@@ -74,6 +91,7 @@ export function CallPane({
 
   return (
     <section
+      ref={sectionRef}
       aria-label={t("call.paneLabel")}
       // 低いとき（スマートフォンでチャットに入力している間など）は、見出しと小さいタイルの列を
       // 畳み、画面共有を読める高さを残す
