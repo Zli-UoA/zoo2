@@ -131,7 +131,10 @@ struct CallView: View {
                     if !tiles.isEmpty {
                         // 映像があるときは、映像の面を上に広く取る（Android と同じ）。
                         Section {
-                            CallVideoStage(tiles: tiles, mirrorsOwn: store.cameraFront)
+                            CallVideoStage(tiles: tiles, mirrorsOwn: store.cameraFront, switchCamera: store.cameraSwitchable ? {
+                                // 開始・切り替え・停止の途中は何もしない（Android と同じ）。
+                                if !store.changingCamera { store.switchCamera() }
+                            } : nil)
                                 .containerRelativeFrame(.vertical) { length, _ in length * 0.5 }
                                 .listRowInsets(EdgeInsets())
                         }
@@ -176,13 +179,8 @@ struct CallView: View {
                         }
                     }
                     Section {
-                        // 並びは Android と同じく 切り替え・スピーカー・カメラ・ミュート（ミュートは最後）。
+                        // 並びは Android と同じく スピーカー・カメラ・ミュート（ミュートは最後）。切り替えは自分の映像の右上に置く。
                         let showsCamera = store.channel != nil && store.ready && (store.roomMode == "sfu" || store.videoAvailable)
-                        if showsCamera, store.cameraSwitchable {
-                            Button("前面と背面のカメラを切り替える", systemImage: "arrow.triangle.2.circlepath.camera") { store.switchCamera() }
-                                .disabled(store.changingCamera)
-                                .accessibilityIdentifier("call-camera-switch")
-                        }
                         Button(store.speakerEnabled ? "スピーカーをオフ" : "スピーカーをオン", systemImage: "speaker.wave.2") { store.toggleSpeaker() }
                             .disabled(!store.ready)
                         if showsCamera {
@@ -225,6 +223,8 @@ struct CallView: View {
 private struct CallVideoStage: View {
     let tiles: [CallVideoTile]
     let mirrorsOwn: Bool
+    /// 自分の映像の右上に出す、前面と背面の切り替え。nil なら出さない（カメラが 1 台だけ）。
+    let switchCamera: (() -> Void)?
 
     var body: some View {
         GeometryReader { proxy in
@@ -235,7 +235,7 @@ private struct CallVideoStage: View {
             let height = (proxy.size.height - spacing * CGFloat(rows - 1)) / CGFloat(rows)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: spacing), count: columns), spacing: spacing) {
                 ForEach(tiles) { tile in
-                    CallVideoTileView(tile: tile, mirrored: tile.kind == .own && mirrorsOwn)
+                    CallVideoTileView(tile: tile, mirrored: tile.kind == .own && mirrorsOwn, switchCamera: tile.kind == .own ? switchCamera : nil)
                         .frame(width: width, height: height)
                 }
             }
@@ -250,6 +250,7 @@ private struct CallVideoStage: View {
 private struct CallVideoTileView: View {
     let tile: CallVideoTile
     let mirrored: Bool
+    let switchCamera: (() -> Void)?
 
     var body: some View {
         CallVideoRenderer(track: tile.track, fit: tile.kind == .screen)
@@ -270,6 +271,22 @@ private struct CallVideoTileView: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("call-video-\(tile.id)")
+            .overlay(alignment: .topTrailing) {
+                if let switchCamera {
+                    Button(action: switchCamera) {
+                        Image(systemName: "arrow.triangle.2.circlepath.camera")
+                            .font(.system(size: 20))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(.black.opacity(0.55), in: Circle())
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("前面と背面のカメラを切り替える")
+                    .accessibilityIdentifier("call-camera-switch")
+                }
+            }
     }
 }
 
