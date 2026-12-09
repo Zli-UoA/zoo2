@@ -854,7 +854,6 @@
     "cameraFailed": "无法启动摄像头。",
     "cameraSwitchFailed": "无法切换摄像头",
     "cameraFellBack": "找不到所选摄像头，正在使用默认摄像头",
-    "cameraSwitch": "切换",
     "cameraSwitchDescription": "切换前置和后置摄像头",
     "screenShareStart": "共享屏幕",
     "screenShareStop": "停止共享屏幕",

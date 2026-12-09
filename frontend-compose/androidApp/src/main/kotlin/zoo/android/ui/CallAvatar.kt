@@ -285,15 +285,9 @@ internal fun CallPage(
 @Composable
 private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit, end: Boolean = true) {
     Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        // 4 つ並ぶと狭い幅に収まらないので、折り返す（ミュートは折り返しても右端）
+        // 大きい文字などで狭い幅に収まらなければ、折り返す（ミュートは折り返しても右端）
         if (call.active) CallControlRow(Modifier.fillMaxWidth(), gap = if (call.camera != null) 8.dp else 20.dp) {
-            // 並びは左から 切り替え・スピーカー・カメラ・ミュート（ミュートは右端）
-            call.camera?.let { camera ->
-                if (camera.on && camera.switchable) CallToggle(androidLabel("call.cameraSwitch", "切り替え"), UiIcon.CameraSwitch, false, colors,
-                    enabled = !camera.busy, description = androidLabel("call.cameraSwitchDescription", "前面と背面のカメラを切り替える"), switch = false) {
-                    dispatch(AndroidUiAction.SwitchCamera)
-                }
-            }
+            // 並びは左から スピーカー・カメラ・ミュート（ミュートは右端）。前面・背面の切り替えは、自分の映像の右上に置く
             CallToggle(androidLabel("call.speakerLabel", "スピーカー"), if (call.speaker) UiIcon.Speaker else UiIcon.SpeakerOff, call.speaker, colors) {
                 dispatch(AndroidUiAction.SpeakerCall)
             }

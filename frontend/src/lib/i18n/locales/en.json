@@ -854,7 +854,6 @@
     "cameraFailed": "Could not start the camera.",
     "cameraSwitchFailed": "Could not switch the camera",
     "cameraFellBack": "The selected camera was not found, so the default camera is being used",
-    "cameraSwitch": "Flip",
     "cameraSwitchDescription": "Switch between the front and back cameras",
     "screenShareStart": "Share screen",
     "screenShareStop": "Stop sharing screen",

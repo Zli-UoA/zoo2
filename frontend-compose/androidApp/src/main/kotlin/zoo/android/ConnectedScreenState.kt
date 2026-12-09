@@ -2073,7 +2073,6 @@ internal class ConnectedScreenState(
             AndroidUiAction.MuteCall -> phone.mute()
             AndroidUiAction.SpeakerCall -> phone.speaker()
             AndroidUiAction.ToggleCamera -> phone.toggleCamera()
-            AndroidUiAction.SwitchCamera -> phone.switchCamera()
             AndroidUiAction.DismissCameraError -> phone.clearCameraError()
             is AndroidUiAction.WatchCallDiagnostics -> phone.watchDiagnostics(action.on)
             is AndroidUiAction.InviteToCall -> phone.inviteToChannelCall(action.userId)

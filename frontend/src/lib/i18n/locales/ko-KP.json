@@ -854,7 +854,6 @@
     "cameraFailed": "촬영기를 시작할수 없습니다.",
     "cameraSwitchFailed": "촬영기를 전환할수 없습니다",
     "cameraFellBack": "선택한 촬영기를 찾을수 없어 기본 촬영기를 리용합니다",
-    "cameraSwitch": "바꾸기",
     "cameraSwitchDescription": "앞면과 뒤면 촬영기를 바꾸기",
     "screenShareStart": "화면 공유",
     "screenShareStop": "화면 공유 중지",

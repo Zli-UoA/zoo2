@@ -40,6 +40,8 @@ export interface VideoLabels {
   qualityAudioOnly: string;
   /** 音声の保護で、一部の相手への映像を止めている。 */
   qualityAudioSome: string;
+  /** 自分の映像の右上の、前面・背面の切り替えボタン（読み上げ用）。 */
+  switchCamera: string;
 }
 
 export function parseVideoLabels(value: unknown): VideoLabels {
@@ -54,8 +56,13 @@ export function parseVideoLabels(value: unknown): VideoLabels {
     qualityPaused: text("quality_paused", ""),
     qualityAudioOnly: text("quality_audio_only", ""),
     qualityAudioSome: text("quality_audio_some", ""),
+    switchCamera: text("switch_camera", "Switch camera"),
   };
 }
+
+/** 切り替えボタンのアイコン（Android の UiIcon.CameraSwitch と同じ Material Icons の cameraswitch）。 */
+const CAMERA_SWITCH_ICON =
+  "M16 7h-1l-1-1h-4L9 7H8c-1.1 0-2 .9-2 2v6c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V9c0-1.1-.9-2-2-2zm0 8H8V9h1.83l1-1h2.34l1 1H16v6zM12 14c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zM8.57.51l4.48 4.48V2.04c4.72.47 8.48 4.23 8.95 8.95h2C23.34 3.02 15.49-1.59 8.57.51zM10.95 21.96C6.23 21.49 2.47 17.73 2 13.01H0c.66 7.97 8.51 12.58 15.43 10.48l-4.48-4.48v2.95z";
 
 /** CPU が足りないと見たら、この間は全員の送信を抑えたままにする（Web と同じ）。 */
 const CPU_HOLD_MS = 30_000;
@@ -65,11 +72,15 @@ interface Tile {
   video: HTMLVideoElement;
   label: HTMLSpanElement;
   note: HTMLSpanElement;
+  /** 自分の映像だけに付ける、前面・背面の切り替えボタン。 */
+  switcher?: HTMLButtonElement;
 }
 
 export class AndroidVideo {
   private camera: MediaStreamTrack | null = null;
   private facing: CameraFacing = "user";
+  /** 前面・背面を切り替えられるか。数えられなければ出したまま（失敗したら前のカメラに戻す）。 */
+  private switchable = true;
   private queue: Promise<void> = Promise.resolve();
   /** オフ・SFU への切り替えで進める。開きかけのカメラは、取得後にこれが変わっていたら送らずに止める。 */
   private generation = 0;
@@ -131,7 +142,7 @@ export class AndroidVideo {
         // 切り替え先のカメラがない・開けない。前の向きのカメラを開き直して、相手への映像を続ける
         track = await openCamera(previous, false);
         opened = previous;
-        this.emit("camera_switchable", { switchable: false });
+        this.switchable = false;
       }
       // 開いている間に止められた（オフ・SFU への切り替え・退出）なら、送らずに止める
       if (this.closed || generation !== this.generation) {
@@ -163,7 +174,7 @@ export class AndroidVideo {
   }
 
   /**
-   * 前面・背面を切り替えられるか（カメラが 2 台以上あるか）を Kotlin へ知らせる。カメラの許可のあとでないと
+   * 前面・背面を切り替えられるか（カメラが 2 台以上あるか）を数え、自分の映像の切り替えボタンに反映する。カメラの許可のあとでないと
    * 一覧が揃わないので、カメラを開いたあとに数える。数えられなければ知らせない（切り替えは出したまま）。
    */
   private async reportSwitchable() {
@@ -171,7 +182,10 @@ export class AndroidVideo {
       const devices = await navigator.mediaDevices.enumerateDevices();
       if (this.closed || !this.camera) return;
       const cameras = devices.filter((d) => d.kind === "videoinput").length;
-      if (cameras > 0) this.emit("camera_switchable", { switchable: cameras > 1 });
+      if (cameras > 0) {
+        this.switchable = cameras > 1;
+        this.render();
+      }
     } catch {
       // 一覧を読めない WebView では、切り替えを出したままにする（失敗したら前のカメラに戻す）
     }
@@ -443,6 +457,9 @@ export class AndroidVideo {
       tile.label.textContent = w.label;
       tile.note.textContent = w.note;
       tile.note.style.display = w.note ? "block" : "none";
+      // 自分の映像の右上に、前面・背面の切り替えを置く（カメラが 2 台以上あるときだけ）
+      if (w.self && this.switchable && !tile.switcher) tile.switcher = this.makeSwitcher(tile.root);
+      if (tile.switcher) tile.switcher.style.display = w.self && this.switchable ? "flex" : "none";
     }
     const summary = `${wanted.filter((w) => !w.self).length}:${this.camera ? 1 : 0}`;
     if (summary !== this.lastTiles) {
@@ -452,6 +469,54 @@ export class AndroidVideo {
         local: this.camera !== null,
       });
     }
+  }
+
+  /** 押したら Kotlin に切り替えを頼む（状態の送信と向きの決定は Kotlin が持つ）。 */
+  private makeSwitcher(root: HTMLDivElement): HTMLButtonElement {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("aria-label", this.labels.switchCamera);
+    button.title = this.labels.switchCamera;
+    // 押せる範囲は 48px（Android の最小の操作領域）、見た目の円は 36px
+    Object.assign(button.style, {
+      position: "absolute",
+      top: "0",
+      right: "0",
+      width: "48px",
+      height: "48px",
+      padding: "6px",
+      border: "0",
+      background: "transparent",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      cursor: "pointer",
+      WebkitTapHighlightColor: "transparent",
+    });
+    const circle = document.createElement("span");
+    Object.assign(circle.style, {
+      width: "36px",
+      height: "36px",
+      borderRadius: "50%",
+      background: "rgba(0,0,0,0.55)",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+    });
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "20");
+    svg.setAttribute("height", "20");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("fill", "#fff");
+    path.setAttribute("d", CAMERA_SWITCH_ICON);
+    svg.append(path);
+    circle.append(svg);
+    button.append(circle);
+    button.addEventListener("click", () => this.emit("camera_switch_request", {}));
+    root.append(button);
+    return button;
   }
 
   private ensureStage(): HTMLDivElement {

@@ -495,10 +495,12 @@ class PhoneControllerTest {
         f.cameraPermission = true
         f.controller.toggleCamera(); runCurrent()
         assertTrue(f.controller.cameraOn)
-        // カメラが 1 台だけなら、切り替えを出さない
-        assertTrue(f.controller.cameraSwitchable)
-        f.events.getValue("channel")("camera_switchable", obj("switchable" to false))
-        assertFalse(f.controller.cameraSwitchable)
+        // 自分の映像の右上の切り替えボタン（エンジンが描く）から頼まれたら、反対の向きで開き直す
+        val facing = f.controller.cameraFacing
+        val requested = if (facing == "user") "environment" else "user"
+        f.events.getValue("channel")("camera_switch_request", obj()); runCurrent()
+        assertEquals(obj("on" to true, "facing" to requested), f.payloads[f.commands.lastIndexOf("video.camera")])
+        assertEquals(requested, f.controller.cameraFacing)
         // オフにできたか確かめられないときは、オンの表示のまま（もう一度押せる）
         f.failingCommands.add("video.camera")
         val stops = f.commands.count { it == "video.camera" }

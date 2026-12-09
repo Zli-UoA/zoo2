@@ -854,7 +854,6 @@
     "cameraFailed": "無法啟動攝影機。",
     "cameraSwitchFailed": "無法切換攝影機",
     "cameraFellBack": "找不到所選的攝影機，正在使用預設攝影機",
-    "cameraSwitch": "切換",
     "cameraSwitchDescription": "切換前置與後置攝影機",
     "screenShareStart": "分享螢幕",
     "screenShareStop": "停止分享螢幕",

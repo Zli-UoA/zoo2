@@ -128,8 +128,6 @@ class PhoneController(
     var cameraOn by mutableStateOf(false); private set
     /** 使うカメラ。"user"（前面）か "environment"（背面）。 */
     var cameraFacing by mutableStateOf("user"); private set
-    /** 前面・背面を切り替えられるか（エンジンが数えたカメラが 2 台以上）。分からないうちは true。 */
-    var cameraSwitchable by mutableStateOf(true); private set
     /** 直前のカメラの操作でエンジンが報告した向き（`camera_facing`）。 */
     private var reportedFacing: String? = null
     var cameraBusy by mutableStateOf(false); private set
@@ -446,7 +444,8 @@ class PhoneController(
                                 // 権限の取り消し・SFU への切り替えなどで、エンジンがカメラを止めた
                                 "camera_ended" -> cameraStopped(next.target, session, epoch)
                                 // 実際に開いたカメラの向き（要求と違うことがある。次の切り替えはこの反対を要求する）
-                                "camera_switchable" -> cameraSwitchable = payload.flag("switchable")
+                                // 自分の映像の右上の切り替えボタン（エンジンの WebView が描く）。操作中は受け付けない
+                                "camera_switch_request" -> if (!cameraBusy) switchCamera()
                                 "camera_facing" -> payload.text("facing").takeIf { it == "user" || it == "environment" }?.let { reportedFacing = it; cameraFacing = it }
                                 "signal" -> signal(next.target, session, epoch, payload)
                                 "sfu_request" -> sfuRequest(next.target, session, epoch, payload)
@@ -908,7 +907,7 @@ class PhoneController(
         outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
         callStateJob?.cancel(); callStateJob = null; callStateSending = false; cameraStopJob?.cancel(); cameraStopJob = null; cameraOnUnsent = false; cameraPending = 0
-        videoAvailable = false; sfuRoom = false; cameraOn = false; cameraFacing = "user"; cameraSwitchable = true; cameraBusy = false; cameraError = false; remoteVideoTiles = 0
+        videoAvailable = false; sfuRoom = false; cameraOn = false; cameraFacing = "user"; cameraBusy = false; cameraError = false; remoteVideoTiles = 0
         dm?.close(); dm = null; sessionId = null; call = null; busy = false; audioProcessingFailed = false; audioProcessingUnconfirmed = false
         if (previous != null) telecom.ended(previous.id)
     }

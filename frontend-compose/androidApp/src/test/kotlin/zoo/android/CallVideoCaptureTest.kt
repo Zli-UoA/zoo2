@@ -15,7 +15,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import zoo.android.ui.UiGlyph
+import zoo.android.ui.UiIcon
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -51,14 +56,19 @@ class CallVideoCaptureTest {
                 Tile("あき の画面", Color(0xff2d3b2d), Modifier.weight(1f))
             }
             Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Tile("自分", Color(0xff4a3b3b), Modifier.weight(1f))
+                Tile("自分", Color(0xff4a3b3b), Modifier.weight(1f), switcher = true)
             }
         }
     }
 
     @androidx.compose.runtime.Composable
-    private fun Tile(name: String, fill: Color, modifier: Modifier) {
+    private fun Tile(name: String, fill: Color, modifier: Modifier, switcher: Boolean = false) {
         Box(modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).background(fill)) {
+            // エンジンが自分の映像の右上に描く切り替えボタン（48px の範囲に 36px の円）
+            if (switcher) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(36.dp).background(Color.Black.copy(alpha = .55f), CircleShape),
+                contentAlignment = Alignment.Center) {
+                UiGlyph(UiIcon.CameraSwitch, Color.White, 20.dp)
+            }
             Text(name, Modifier.padding(8.dp).background(Color.Black.copy(alpha = .55f), RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 2.dp),
                 color = Color.White, fontSize = 13.sp)
         }

@@ -420,7 +420,6 @@ internal sealed interface AndroidUiAction {
     data object MuteCall : AndroidUiAction
     data object SpeakerCall : AndroidUiAction
     data object ToggleCamera : AndroidUiAction
-    data object SwitchCamera : AndroidUiAction
     data object DismissCameraError : AndroidUiAction
     /** 通信状況のシートを開いた（true）・閉じた（false）。開いている間だけ統計を集める。 */
     data class WatchCallDiagnostics(val on: Boolean) : AndroidUiAction
@@ -2178,6 +2177,4 @@ internal data class CallCamera(
     val enabled: Boolean,
     val error: Boolean = false,
     val disabledReason: String? = null,
-    /** 前面・背面を切り替えられる（カメラが 2 台以上）。false なら切り替えのボタンを出さない。 */
-    val switchable: Boolean = true,
 )

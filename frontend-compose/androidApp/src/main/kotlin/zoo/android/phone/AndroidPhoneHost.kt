@@ -137,6 +137,7 @@ internal class AndroidPhoneHost(
                 "quality_paused" to app.t("call.qualityPaused"),
                 "quality_audio_only" to app.t("call.qualityAudioOnly"),
                 "quality_audio_some" to app.t("call.qualityAudioSome"),
+                "switch_camera" to app.t("call.cameraSwitchDescription"),
             )
         },
     )

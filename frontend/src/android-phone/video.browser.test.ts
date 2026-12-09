@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vite-plus/test";
 import { AudioCallMedia } from "../lib/call/audio-media";
 import { probeMeshVideo, unpackSdp } from "../lib/call/rtc-video";
+import { AndroidVideo, parseVideoLabels } from "./video";
 
 function canvasTrack() {
   const canvas = document.createElement("canvas");
@@ -213,6 +214,53 @@ it("stops only the requesting peer's camera on video_pause and drops an older re
     expect(a.videoPausedBy("b", "camera")).toBe(false);
     await vi.waitFor(() => expect(encoded.at(-1)).toEqual({ slot: "camera", paused: false }));
   } finally {
+    camera.stop();
+    camera.track.stop();
+    await close();
+  }
+});
+
+it("puts the front/back switch on the self tile only when two cameras exist, and asks Kotlin on tap", async () => {
+  const { a, close } = await pair(true, true);
+  const camera = canvasTrack();
+  const getUserMedia = vi
+    .spyOn(navigator.mediaDevices, "getUserMedia")
+    .mockImplementation(async () => new MediaStream([camera.track.clone()]));
+  const devices = (count: number) =>
+    vi
+      .spyOn(navigator.mediaDevices, "enumerateDevices")
+      .mockResolvedValue(
+        Array.from(
+          { length: count },
+          (_, i) => ({ kind: "videoinput", deviceId: `c${i}` }) as MediaDeviceInfo,
+        ),
+      );
+  const emitted: string[] = [];
+  const video = new AndroidVideo(
+    a,
+    (event) => emitted.push(event),
+    parseVideoLabels({ switch_camera: "前面と背面のカメラを切り替える" }),
+    () => [],
+  );
+  const switcher = () =>
+    document.querySelector<HTMLButtonElement>(
+      'button[aria-label="前面と背面のカメラを切り替える"]',
+    );
+  try {
+    devices(1);
+    await video.setCamera(true);
+    // カメラが 1 台なら出さない
+    await vi.waitFor(() => expect(switcher()?.style.display ?? "none").toBe("none"));
+    await video.setCamera(false);
+    devices(2);
+    await video.setCamera(true);
+    await vi.waitFor(() => expect(switcher()?.style.display).toBe("flex"));
+    switcher()!.click();
+    expect(emitted).toContain("camera_switch_request");
+  } finally {
+    video.close();
+    getUserMedia.mockRestore();
+    vi.restoreAllMocks();
     camera.stop();
     camera.track.stop();
     await close();
