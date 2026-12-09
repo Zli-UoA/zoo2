@@ -79,19 +79,30 @@ describe("recent emojis", () => {
     expect(addRecentEmoji("🎉", storage)).toEqual(["🎉", "👍"]);
   });
 
-  it("lists frequently used emojis by count, newest first on ties, ignoring one-off use", () => {
+  it("lists frequently used emojis by count, newest first on ties", () => {
     const map = new Map<string, string>();
     const storage = {
       getItem: (key: string) => map.get(key) ?? null,
       setItem: (key: string, value: string) => void map.set(key, value),
     };
     for (const emoji of ["🎉", "👍", "👍", "🔥", "🔥", "😂", "👍"]) addRecentEmoji(emoji, storage);
-    // 👍 3 回、🔥 2 回、🎉 と 😂 は 1 回だけなので対象外。
-    expect(loadFrequentEmojis(8, storage)).toEqual(["👍", "🔥"]);
+    // 👍 3 回、🔥 2 回、🎉 と 😂 は 1 回（同数なら新しい 😂 が先）。
+    expect(loadFrequentEmojis(8, storage)).toEqual(["👍", "🔥", "😂", "🎉"]);
     addRecentEmoji("🎉", storage);
     // 🔥 と 🎉 は同数で、🎉 の方が新しい。
-    expect(loadFrequentEmojis(8, storage)).toEqual(["👍", "🎉", "🔥"]);
+    expect(loadFrequentEmojis(8, storage)).toEqual(["👍", "🎉", "🔥", "😂"]);
     expect(loadFrequentEmojis(1, storage)).toEqual(["👍"]);
+  });
+
+  it("treats history from before counting as one use so a new user sees it", () => {
+    const map = new Map<string, string>([
+      [RECENT_EMOJIS_STORAGE_KEY, JSON.stringify(["🎉", "👍"])],
+    ]);
+    const storage = {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => void map.set(key, value),
+    };
+    expect(loadFrequentEmojis(8, storage)).toEqual(["🎉", "👍"]);
   });
 
   it("ignores malformed usage data", () => {

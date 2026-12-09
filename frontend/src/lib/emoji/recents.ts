@@ -62,7 +62,7 @@ function loadEmojiUsage(storage?: Pick<Storage, "getItem"> | null): Record<strin
 
 /**
  * 使用回数の多い順に返す。同数のときは最近使った方を先にする。
- * 回数は 2 回以上使ったものだけを対象にし、1 回だけの絵文字は「最近」に任せる。
+ * 回数を数える前から残っている最近の履歴は 1 回として扱うので、使い始めでも空にならない。
  */
 export function loadFrequentEmojis(
   limit = MAX_RECENT_EMOJIS,
@@ -70,8 +70,9 @@ export function loadFrequentEmojis(
 ): string[] {
   const usage = loadEmojiUsage(storage);
   const recents = loadRecentEmojis(storage);
-  return Object.entries(usage)
-    .filter(([, count]) => count >= 2)
+  const counts = new Map(Object.entries(usage));
+  for (const emoji of recents) if (!counts.has(emoji)) counts.set(emoji, 1);
+  return [...counts]
     .map(([emoji, count]) => {
       const recency = recents.indexOf(emoji);
       return { emoji, count, recency: recency === -1 ? Number.MAX_SAFE_INTEGER : recency };

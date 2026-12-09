@@ -273,7 +273,7 @@ describe("ReactionPicker", () => {
     expect(group).not.toBeNull();
     expect(
       Array.from(group.querySelectorAll("button")).map((b) => b.getAttribute("aria-label")),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
     await click(group.querySelector("button")!);
     expect(selected).toEqual(["👍"]);
   });
