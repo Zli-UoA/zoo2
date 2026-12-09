@@ -458,6 +458,20 @@ internal class AndroidPlatform(
         editInput().putString("recent-emojis", JsonArray(values.map(::JsonPrimitive)).toString()).apply()
     }
 
+    /** 絵文字ごとの使用回数（「よく使う絵文字」用）。アカウント単位で端末に残す。 */
+    fun readEmojiUsage(): Map<String, Int> =
+        accountInput.getString("emoji-usage", null)?.let { saved ->
+            runCatching {
+                json.parseToJsonElement(saved).jsonObject.mapNotNull { (key, value) ->
+                    value.jsonPrimitive.intOrNull?.takeIf { it > 0 }?.let { key to it }
+                }.toMap()
+            }.getOrNull()
+        }.orEmpty()
+
+    fun writeEmojiUsage(usage: Map<String, Int>) {
+        editInput().putString("emoji-usage", JsonObject(usage.mapValues { JsonPrimitive(it.value) }).toString()).apply()
+    }
+
     override fun imageFrames(bytes: ByteArray): kotlinx.coroutines.flow.Flow<androidx.compose.ui.graphics.ImageBitmap> =
         kotlinx.coroutines.flow.flow {
             emit(withContext(Dispatchers.Default) { decodeOrientedBitmap(bytes).asImageBitmap() })

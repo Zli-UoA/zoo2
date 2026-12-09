@@ -418,6 +418,8 @@ pub struct App {
     emoji_checked_at: i64,
     /// 一覧の保存先。テストでは `None`（保存しない）。
     emoji_cache: Option<std::path::PathBuf>,
+    emoji_usage: super::emoji_usage::Usage,
+    emoji_usage_path: Option<std::path::PathBuf>,
     typing_poll: PollGate,
     /// 本文のアプリ内リンクの、リンク先の取得。
     pub links: LinkedCache,
@@ -538,6 +540,8 @@ impl App {
             emoji_custom: HashSet::new(),
             emoji_checked_at: 0,
             emoji_cache: None,
+            emoji_usage: super::emoji_usage::Usage::default(),
+            emoji_usage_path: None,
             typing_poll: PollGate::new(Duration::from_millis(1500), Duration::from_secs(5)),
             decryptions: Decryptions::default(),
             recipients: HashMap::new(),
@@ -1724,6 +1728,61 @@ impl App {
             }
         }
         self.emoji_cache = Some(path);
+    }
+
+    /// 絵文字の使用回数を端末から復元する（接続先とユーザーが違う保存は使わない）。
+    pub fn restore_emoji_usage(&mut self, path: std::path::PathBuf) {
+        self.emoji_usage = super::emoji_usage::load(&path, &self.api_base_url, &self.me.id);
+        self.emoji_usage_path = Some(path);
+    }
+
+    /// リアクションを付けたときに、その絵文字の使用回数を数えて保存する。
+    fn record_emoji_use(&mut self, emoji: &str) {
+        self.emoji_usage.record(emoji);
+        if let Some(path) = &self.emoji_usage_path {
+            super::emoji_usage::save(path, &self.emoji_usage);
+        }
+    }
+
+    /// 検索語に合うリアクション候補を、完全一致 → 前方一致 → 部分一致の順に返す。
+    pub fn reaction_candidates(&self, query: &str) -> Vec<super::emoji_usage::Candidate> {
+        let mut candidates: Vec<super::emoji_usage::Candidate> = self
+            .emoji_custom
+            .iter()
+            .map(|name| super::emoji_usage::Candidate {
+                name: name.clone(),
+                emoji: format!(":{name}:"),
+            })
+            .collect();
+        candidates.sort_by(|a, b| a.name.cmp(&b.name));
+        if self.emoji_shortcodes.is_empty() {
+            candidates.extend(emojis::iter().filter_map(|emoji| {
+                emoji.shortcode().map(|name| super::emoji_usage::Candidate {
+                    name: name.to_owned(),
+                    emoji: emoji.as_str().to_owned(),
+                })
+            }));
+        } else {
+            let mut shared: Vec<_> = self
+                .emoji_shortcodes
+                .iter()
+                .filter(|(name, _)| !self.emoji_custom.contains(*name))
+                .map(|(name, emoji)| super::emoji_usage::Candidate {
+                    name: name.clone(),
+                    emoji: emoji.clone(),
+                })
+                .collect();
+            shared.sort_by(|a, b| a.name.cmp(&b.name));
+            candidates.extend(shared);
+        }
+        super::emoji_usage::rank_candidates(&candidates, query)
+    }
+
+    /// 入力が空のとき、「よく使う」に出す絵文字（回数の多い順）。
+    pub fn frequent_reactions(&self) -> Vec<String> {
+        let mut values = self.emoji_usage.frequent();
+        values.truncate(super::emoji_usage::FREQUENT_LIMIT);
+        values
     }
 
     fn save_emoji_catalog(&self) {
@@ -2960,10 +3019,34 @@ impl App {
             KeyCode::Esc => self.mode = Mode::Normal,
             KeyCode::Enter => {
                 self.mode = Mode::Normal;
-                match resolve_emoji(&input) {
+                // 完全に解決できなければ、検索の最上位（完全一致 → 前方一致 → 部分一致）を付ける。
+                let emoji = resolve_emoji(&input).or_else(|| {
+                    self.reaction_candidates(&input)
+                        .into_iter()
+                        .next()
+                        .map(|candidate| candidate.emoji)
+                });
+                match emoji {
                     Some(emoji) => self.toggle_reaction(message_id, emoji),
                     None => self.notify(format!("絵文字が見つかりません: {input}")),
                 }
+            }
+            KeyCode::Tab => {
+                // 入力が空なら「よく使う」を順に、入力があれば検索の最上位へ補完する。
+                let next = if input.trim().is_empty() {
+                    let frequent = self.frequent_reactions();
+                    let current = frequent.iter().position(|value| *value == input);
+                    frequent.get(current.map_or(0, |index| index + 1)).cloned()
+                } else {
+                    self.reaction_candidates(&input)
+                        .into_iter()
+                        .next()
+                        .map(|candidate| candidate.name)
+                };
+                if let Some(next) = next {
+                    input = next;
+                }
+                self.mode = Mode::React { message_id, input };
             }
             KeyCode::Backspace => {
                 input.pop();
@@ -2996,6 +3079,7 @@ impl App {
                 api.remove_reaction(&message_id, &emoji).await
             });
         } else {
+            self.record_emoji_use(&emoji);
             let id = uuid::Uuid::new_v4().to_string();
             self.spawn_api("リアクション", async move {
                 api.add_reaction(&id, &message_id, &emoji).await

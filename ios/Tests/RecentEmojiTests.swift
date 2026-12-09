@@ -65,3 +65,42 @@ struct RecentEmojiTests {
         #expect(workspace.recentEmojis.values == ["🎉", "👍"])
     }
 }
+
+@MainActor
+@Suite("よく使う絵文字と検索順")
+struct FrequentEmojiTests {
+    @Test("使用回数の多い順で、同数なら最近使った方を先にし、1回だけのものは含めない")
+    func frequentOrder() {
+        let history = RecentEmojiStore(server: "s", userID: "u", defaults: nil)
+        for emoji in ["🎉", "👍", "👍", "🔥", "🔥", "😂", "👍"] { history.record(emoji) }
+        #expect(history.frequent() == ["👍", "🔥"])
+        history.record("🎉")
+        #expect(history.frequent() == ["👍", "🎉", "🔥"])
+    }
+
+    @Test("回数を永続化し、200件を超えても今回使ったものを残す")
+    func usagePersistence() throws {
+        let suite = "frequent-emoji-tests-" + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let history = RecentEmojiStore(server: "s", userID: "u", defaults: defaults)
+        for n in 0..<RecentEmojiStore.trackedLimit { for _ in 0..<5 { history.record(":e\(n):") } }
+        history.record(":new:")
+        history.record(":new:")
+        #expect(history.usage.count == RecentEmojiStore.trackedLimit)
+        #expect(history.usage[":new:"] == 2)
+        #expect(RecentEmojiStore(server: "s", userID: "u", defaults: defaults).usage == history.usage)
+    }
+
+    @Test("検索は完全一致、前方一致、部分一致、キーワードの順に並べる")
+    func searchOrder() {
+        let items = [
+            ("a", "big smile", [String]()), ("b", "smiley face", []), ("c", "grin", ["smile"]),
+            ("d", "smile", []), ("e", "smiles", ["x"]), ("f", "other", []),
+        ]
+        let result = EmojiSearchRank.filtered(items, query: "smile", names: { [$0.1] }, keywords: { $0.2 })
+        #expect(result.map(\.0) == ["d", "e", "b", "a", "c"])
+        #expect(EmojiSearchRank.filtered(items, query: "  ", names: { [$0.1] }).count == items.count)
+        #expect(EmojiSearchRank.filtered(items, query: "ＳＭＩＬＥ", names: { [$0.1] }).map(\.0).first == "d")
+    }
+}

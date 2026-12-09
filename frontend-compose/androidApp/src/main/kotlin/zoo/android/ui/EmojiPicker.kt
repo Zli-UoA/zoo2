@@ -96,6 +96,8 @@ internal fun EmojiPicker(
     custom: List<EmojiChoice>,
     recent: List<String> = emptyList(),
     recentCategory: String = androidLabel("reactions.recent", "最近使った絵文字"),
+    usage: Map<String, Int> = emptyMap(),
+    frequentCategory: String = androidLabel("reactions.frequent", "よく使う絵文字"),
     customLoading: Boolean = false,
     customError: Boolean = false,
     retryCustom: (() -> Unit)? = null,
@@ -134,6 +136,16 @@ internal fun EmojiPicker(
         val catalog = custom.associateBy { it.value }
         recent.mapNotNull(catalog::get)
     }
+    // 使える絵文字に絞ってから上位を取る（カタログにない値で上位が埋まらないように）。
+    val frequentValues = remember(usage, recent) { frequentEmojiValues(usage, recent) }
+    val frequentUnicode = remember(frequentValues, unicode) {
+        val catalog = unicode.associateBy { it.value }
+        frequentValues.mapNotNull(catalog::get).take(FREQUENT_EMOJI_LIMIT)
+    }
+    val frequentCustom = remember(frequentValues, custom) {
+        val catalog = custom.associateBy { it.value }
+        frequentValues.mapNotNull(catalog::get).take(FREQUENT_EMOJI_LIMIT)
+    }
     val choices = remember(tab, unicode, custom, recentUnicode, recentCustom) {
         when (tab) {
             EmojiTab.Unicode -> (recentUnicode + unicode)
@@ -143,20 +155,18 @@ internal fun EmojiPicker(
         }
     }
     val filtered = remember(choices, query) { rankEmojiChoices(choices, query) }
-    val sections = remember(filtered, tab, query, unicode, custom, recentUnicode, recentCustom, recentCategory) {
+    val sections = remember(filtered, tab, query, unicode, custom, recentUnicode, recentCustom, recentCategory,
+        frequentUnicode, frequentCustom, frequentCategory) {
         when {
-            tab == EmojiTab.Unicode && query.isNotBlank() -> {
-                val matchesByCategory = filtered.groupBy { it.category }
-                unicode.map { it.category }.distinct().mapNotNull { category ->
-                    matchesByCategory[category]?.let { category to it }
-                }
-            }
+            // 検索中は、カテゴリではなく一致の強い順（完全一致 → 前方一致 → 部分一致）のまま並べる。
             query.isNotBlank() -> listOf("" to filtered)
             tab == EmojiTab.Unicode -> buildList {
+                if (frequentUnicode.isNotEmpty()) add(frequentCategory to frequentUnicode)
                 if (recentUnicode.isNotEmpty()) add(recentCategory to recentUnicode)
                 addAll(unicode.groupBy { it.category }.toList())
             }
             else -> buildList {
+                if (frequentCustom.isNotEmpty()) add(frequentCategory to frequentCustom)
                 if (recentCustom.isNotEmpty()) add(recentCategory to recentCustom)
                 addAll(custom.groupBy { it.category }.toList())
             }

@@ -1364,15 +1364,32 @@ fn typing_line(app: &App) -> Option<String> {
 
 fn draw_status(frame: &mut Frame, app: &App, area: Rect) {
     let line = if let Mode::React { input, .. } = &app.mode {
-        Line::from(vec![
+        let mut spans = vec![
             Span::styled(" リアクション: ", Style::new().fg(ACCENT)),
             Span::raw(input.clone()),
             Span::styled("▏", Style::new().fg(ACCENT)),
-            Span::styled(
-                "  例: thumbsup, :tada:, 👍  Enter: 付ける/外す / Esc: やめる",
-                DIM,
-            ),
-        ])
+        ];
+        // 入力が空なら「よく使う」、入力があれば検索の上位（完全一致 → 前方一致 → 部分一致）を出す。
+        let hint = if input.trim().is_empty() {
+            let frequent = app.frequent_reactions();
+            (!frequent.is_empty()).then(|| format!("  よく使う: {}", frequent.join(" ")))
+        } else {
+            let found: Vec<String> = app
+                .reaction_candidates(input)
+                .into_iter()
+                .take(6)
+                .map(|candidate| format!("{} {}", candidate.emoji, candidate.name))
+                .collect();
+            (!found.is_empty()).then(|| format!("  候補: {}", found.join("  ")))
+        };
+        if let Some(hint) = hint {
+            spans.push(Span::styled(sanitize_display(&hint).into_owned(), DIM));
+        }
+        spans.push(Span::styled(
+            "  Tab: 補完 / Enter: 付ける・外す / Esc: やめる",
+            DIM,
+        ));
+        Line::from(spans)
     } else if let Mode::Search(query) = &app.mode {
         Line::from(vec![
             Span::styled(" 検索: ", Style::new().fg(ACCENT)),

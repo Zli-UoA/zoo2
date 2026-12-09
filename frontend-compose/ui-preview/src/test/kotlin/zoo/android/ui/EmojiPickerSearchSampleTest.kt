@@ -87,7 +87,7 @@ class EmojiPickerSearchSampleTest {
     }
 
     @Test
-    fun unicodeSearchKeepsCategoryOrderAndRanksNameMatchesFirst() {
+    fun unicodeSearchRanksExactThenPrefixThenSubstringAcrossCategories() {
         val faces = "スマイリーと感情"
         val animals = "動物と自然"
         val choices = listOf(
@@ -103,15 +103,33 @@ class EmojiPickerSearchSampleTest {
             )
         }
         ui.onNodeWithTag("emoji-search").performTextInput("r")
-        ui.onNodeWithText(faces).assertIsDisplayed()
-        ui.onNodeWithText(animals).assertIsDisplayed()
+        // 検索中はカテゴリで区切らず、一致の強い順のまま並べる。
+        ui.onNodeWithText(faces).assertDoesNotExist()
+        ui.onNodeWithText(animals).assertDoesNotExist()
         val names = choices.map { it.name }.toSet()
         val order = ui.onAllNodes(hasClickAction()).fetchSemanticsNodes().mapNotNull { node ->
             if (SemanticsProperties.ContentDescription in node.config) {
                 node.config[SemanticsProperties.ContentDescription].firstOrNull()
             } else null
         }.filter { it in names }
-        assertEquals(listOf("grinning", "rhinoceros", "gorilla", "phoenix"), order)
+        assertEquals(listOf("rhinoceros", "gorilla", "grinning", "phoenix"), order)
+    }
+
+    @Test
+    fun frequentEmojiAppearsAboveRecentOnlyWhenUsedTwice() {
+        val cat = EmojiChoice("🐱", "🐱", "cat", category = "動物と自然")
+        val dog = EmojiChoice("🐶", "🐶", "dog", category = "動物と自然")
+        ui.setContent {
+            EmojiPicker(
+                "絵文字", AndroidColors(false), unicode = listOf(cat, dog), recent = listOf(dog.value, cat.value),
+                usage = mapOf(cat.value to 3, dog.value to 1), custom = emptyList(),
+                loadKitchen = { null }, loadImage = { null }, dismiss = {}, select = {},
+            )
+        }
+        ui.onNodeWithText("よく使う絵文字").assertIsDisplayed()
+        // よく使う（猫）、最近（犬・猫）、カテゴリ（猫・犬）で、猫は3回、犬は2回見える。
+        ui.onAllNodesWithContentDescription("cat").assertCountEquals(3)
+        ui.onAllNodesWithContentDescription("dog").assertCountEquals(2)
     }
 
     @Test

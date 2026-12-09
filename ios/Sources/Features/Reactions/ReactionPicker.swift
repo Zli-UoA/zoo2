@@ -24,7 +24,7 @@ struct ReactionPicker: View {
 
     private var standard: [(String, String)] {
         guard !query.isEmpty || category == .standard else { return [] }
-        var options = Self.standard.filter { query.isEmpty || $0.0 == query || $0.1.localizedCaseInsensitiveContains(query) }
+        var options = EmojiSearchRank.filtered(Self.standard, query: query, names: { [$0.1, $0.0] })
         if options.isEmpty, query.count == 1, query.utf8.count <= 256,
            query.unicodeScalars.contains(where: { ($0.properties.isEmoji && !$0.isASCII) || $0.value == 0x20E3 }) {
             options.append((query, query))
@@ -32,20 +32,33 @@ struct ReactionPicker: View {
         return options
     }
 
+    /// 2回以上使った絵文字を回数の多い順に。標準（Unicode）は標準タブ、スタンプはカスタムタブに出す。
+    private var frequentStandard: [String] {
+        guard query.isEmpty, category == .standard else { return [] }
+        return Array(workspace.recentEmojis.frequent().filter { !$0.hasPrefix(":") }.prefix(Self.frequentLimit))
+    }
+
+    private var frequentCustom: [WorkspaceEmoji] {
+        guard query.isEmpty, category == .custom else { return [] }
+        let byName = Dictionary(workspace.emojis.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        return Array(workspace.recentEmojis.frequent().compactMap { value -> WorkspaceEmoji? in
+            guard value.hasPrefix(":"), value.hasSuffix(":"), !value.hasPrefix(":@") else { return nil }
+            return byName[String(value.dropFirst().dropLast())]
+        }.prefix(Self.frequentLimit))
+    }
+
+    private static let frequentLimit = 8
+
     private var custom: [WorkspaceEmoji] {
         guard !query.isEmpty || category == .custom else { return [] }
         let name = query.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
-        return workspace.emojis.filter { emoji in
-            name.isEmpty || ([emoji.name, emoji.category] + emoji.aliases).contains { $0.localizedCaseInsensitiveContains(name) }
-        }
+        return EmojiSearchRank.filtered(workspace.emojis, query: name, names: { [$0.name] }, keywords: { [$0.category] + $0.aliases })
     }
 
     private var accounts: [EmojiAccount] {
         guard !query.isEmpty || category == .accounts else { return [] }
         let name = query.trimmingCharacters(in: CharacterSet(charactersIn: ":@"))
-        return workspace.emojiAccounts.filter {
-            name.isEmpty || $0.username.localizedCaseInsensitiveContains(name) || $0.display_name.localizedCaseInsensitiveContains(name)
-        }
+        return EmojiSearchRank.filtered(workspace.emojiAccounts, query: name, names: { [$0.username, $0.display_name] })
     }
 
     var body: some View {
@@ -67,6 +80,38 @@ struct ReactionPicker: View {
                     KitchenPicker(select: select)
                 } else {
                     AppList {
+                        if !frequentStandard.isEmpty {
+                            Section("よく使う絵文字") {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 4)], spacing: 4) {
+                                    ForEach(frequentStandard, id: \.self) { emoji in
+                                        Button { select(emoji) } label: {
+                                            Text(emoji).font(.title2)
+                                                .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain).accessibilityLabel(emoji)
+                                        .accessibilityIdentifier("frequent-reaction-\(emoji)")
+                                    }
+                                }
+                            }
+                        }
+                        if !frequentCustom.isEmpty {
+                            Section("よく使う絵文字") {
+                                ForEach(frequentCustom) { emoji in
+                                    Button { select(":\(emoji.name):") } label: {
+                                        HStack(spacing: AppDesign.spacing) {
+                                            CachedRemoteImage(url: emoji.imageURL, policy: .stored) { image in
+                                                if let image { image.resizable().scaledToFit() }
+                                                else { Image(systemName: "face.smiling").foregroundStyle(.secondary) }
+                                            }
+                                            .frame(width: 36, height: 32).accessibilityHidden(true)
+                                            Text(":\(emoji.name):").foregroundStyle(.primary)
+                                        }
+                                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                    }
+                                    .accessibilityIdentifier("frequent-reaction-:\(emoji.name):")
+                                }
+                            }
+                        }
                         if !standard.isEmpty {
                             Section("絵文字") {
                                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 44), spacing: 4)], spacing: 4) {

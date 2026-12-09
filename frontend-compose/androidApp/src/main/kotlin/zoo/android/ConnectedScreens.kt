@@ -1361,6 +1361,7 @@ internal fun ConnectedScreens(
     }
     // 最近使った絵文字（標準とカスタム）。アカウント単位で端末に残す（iOS と同じ）。
     val recentEmojis = remember(session) { mutableStateListOf<String>().apply { addAll(platform.readRecentEmojis()) } }
+    var emojiUsage by remember(session) { mutableStateOf(platform.readEmojiUsage()) }
     if (pickerOpen) {
         val unicode by produceState(emptyList<EmojiChoice>(), emojiCatalog) { value = emojiCatalog.unicode() }
         val dismiss = { state.inputMenu = null; state.confirmingEntry = null }
@@ -1375,6 +1376,8 @@ internal fun ConnectedScreens(
             },
             recent = recentEmojis.toList(),
             recentCategory = session.t("reactions.recent"),
+            usage = emojiUsage,
+            frequentCategory = session.t("reactions.frequent"),
             customLoading = session.workspaceEmojiLoading,
             customError = session.workspaceEmojiError,
             retryCustom = { session.scope.launch { session.loadWorkspaceEmojis(force = true) } },
@@ -1396,6 +1399,8 @@ internal fun ConnectedScreens(
                 recentEmojis.add(0, choice.value)
                 while (recentEmojis.size > MAX_RECENT_EMOJIS) recentEmojis.removeAt(recentEmojis.lastIndex)
                 platform.writeRecentEmojis(recentEmojis.toList())
+                emojiUsage = recordEmojiUse(emojiUsage, choice.value)
+                platform.writeEmojiUsage(emojiUsage)
             }
             if (reaction != null) {
                 dismiss()
