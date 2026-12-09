@@ -4909,7 +4909,7 @@ async fn test_slack_import_does_not_commit_archive_owners_after_losing_the_lease
     let mut config = Config::from_env();
     config.dev_auth_enabled = true;
     config.slack.import_bot_token = None;
-    let db = init_db_with_pool(&config.database_url, 4).await?;
+    let mut db = init_db_with_pool(&config.database_url, 4).await?;
     let state = AppState::new(db.clone(), config.clone());
     ensure_bucket_exists(&state.s3_client, &config.s3.bucket).await;
     let app = create_router(state.clone());
@@ -4949,6 +4949,20 @@ async fn test_slack_import_does_not_commit_archive_owners_after_losing_the_lease
     let job = run["id"].as_str().unwrap().to_string();
     let bob = backend::slack::user_id(&team, "U2");
 
+    // ワーカーを動かす前に、作った人 (bob) のメンバー単位の advisory lock を持っておく。bob の ID は Slack の ID から
+    // 決まるので、行ができる前から取れる。完了時に作った人をまとめてロックする文 (`lock_members_batch`) が、ここで
+    // 必ず待つ (作った人の行が現れる瞬間を捉えなくてよい)
+    let mut holder = db.transaction().await?;
+    let pid = query(
+        &mut holder,
+        "SELECT json_build_object('pid',pg_backend_pid(),\
+         'locked',pg_advisory_xact_lock(3, hashtext($1::text)) IS NULL)::text",
+        &[&bob],
+    )
+    .await?[0]["pid"]
+        .as_i64()
+        .unwrap();
+
     // ワーカーを別のタスクで回す。止める合図が来たら、その回で終わる
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker = {
@@ -4968,64 +4982,33 @@ async fn test_slack_import_does_not_commit_archive_owners_after_losing_the_lease
         })
     };
 
-    // 作った人 (bob) の users の行を持ち、完了時に作った人をまとめてロックする文 (`lock_members_batch`) が待つまで
-    // 待つ。ほかの文が待ったら、放してやり直す
-    let mut held = None;
-    for _ in 0..400 {
-        let status = sql(
+    // ワーカーが、完了時のまとめたロックで待つまで待つ
+    let mut waiting = None;
+    for _ in 0..3000 {
+        let blocked = sql(
             &state,
-            "SELECT json_build_object('status',status,'bob',EXISTS(SELECT 1 FROM users WHERE id=$2))::text \
-             FROM slack_import_jobs WHERE id=$1",
-            &[&job, &bob],
+            "SELECT json_build_object('query',(SELECT query FROM pg_stat_activity \
+             WHERE $1::integer=ANY(pg_blocking_pids(pid)) LIMIT 1),\
+             'status',(SELECT status FROM slack_import_jobs WHERE id=$2))::text",
+            &[&pid.to_string(), &job],
         )
         .await?;
         anyhow::ensure!(
-            status[0]["status"] != "completed" && status[0]["status"] != "failed",
-            "the import finished before the completion was held: {status:?}"
+            blocked[0]["status"] != "completed" && blocked[0]["status"] != "failed",
+            "the import finished without waiting for the creator: {blocked:?}"
         );
-        if status[0]["bob"] != true {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            continue;
-        }
-        // 取ったトランザクションを繰り返しの外へ持ち出すので、接続はテストの終わりまで残す
-        let holder_db: &'static mut toasty::Db = Box::leak(Box::new(state.db.clone()));
-        let mut holder = holder_db.transaction().await?;
-        let pid = query(
-            &mut holder,
-            "SELECT json_build_object('pid',pg_backend_pid(),\
-             'locked',(SELECT count(*) FROM (SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE) x))::text",
-            &[&bob],
-        )
-        .await?[0]["pid"]
-            .as_i64()
-            .unwrap();
-        let mut waiting = None;
-        for _ in 0..40 {
-            let blocked = sql(
-                &state,
-                "SELECT json_build_object('query',(SELECT query FROM pg_stat_activity \
-                 WHERE $1::integer=ANY(pg_blocking_pids(pid)) LIMIT 1))::text",
-                &[&pid.to_string()],
-            )
-            .await?;
-            if let Some(query) = blocked[0]["query"].as_str() {
-                waiting = Some(query.to_string());
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        if waiting
-            .as_deref()
-            .is_some_and(|query| query.contains("COLLATE \"C\" FOR NO KEY UPDATE"))
-        {
-            held = Some(holder);
+        if let Some(query) = blocked[0]["query"].as_str() {
+            waiting = Some(query.to_string());
             break;
         }
-        holder.commit().await?;
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    let holder =
-        held.ok_or_else(|| anyhow::anyhow!("the completion never waited for the creator"))?;
+    let waiting =
+        waiting.ok_or_else(|| anyhow::anyhow!("the completion never waited for the creator"))?;
+    anyhow::ensure!(
+        waiting.contains("pg_advisory_xact_lock(3, hashtext(id))"),
+        "the worker waited for the creator somewhere other than the completion: {waiting}"
+    );
 
     // 待っている間に、ほかのワーカーがジョブを取り直した (リースが変わった) ことにする
     sql(
