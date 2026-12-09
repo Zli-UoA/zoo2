@@ -42,6 +42,27 @@ export async function acquireCallMicrophone(
   }
   return finish(await navigator.mediaDevices.getUserMedia({ audio: base, video: false }), fellBack);
 }
+/**
+ * 音声の送信側に、優先度（`priority`・`networkPriority` = high）と Opus の上限をかける。`maxBitrate` が
+ * null ならブラウザーの既定に戻す。ネゴシエーション前で encodings がなければ何もせず false を返す
+ * （つながったあとでかけ直す）。対応していない項目は、ブラウザーが無視する（Firefox は priority を持たない）。
+ */
+export async function applyAudioEncoding(
+  sender: RTCRtpSender,
+  maxBitrate: number | null,
+): Promise<boolean> {
+  const params = sender.getParameters();
+  if (!params.encodings || params.encodings.length === 0) return false;
+  for (const e of params.encodings) {
+    e.priority = "high";
+    e.networkPriority = "high";
+    if (maxBitrate === null) delete e.maxBitrate;
+    else e.maxBitrate = maxBitrate;
+  }
+  await sender.setParameters(params);
+  return true;
+}
+
 export function createAudioPeer(iceServers: RTCIceServer[], relay = false) {
   return new RTCPeerConnection({
     iceServers,
