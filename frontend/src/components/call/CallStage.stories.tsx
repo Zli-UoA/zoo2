@@ -164,6 +164,26 @@ export const QualityReduced: Story = {
   }),
 };
 
+/** 回線がとても悪く、音声を守るためにカメラと画面共有を止めているとき、そのことを出す。 */
+export const QualityAudioOnly: Story = {
+  args: {
+    tiles: [
+      {
+        ...alice,
+        key: "as",
+        kind: "screen",
+        quality: "audio",
+        track: null,
+        paint: ["Code", 160, 1280, 720],
+      },
+      { ...alice, key: "a", kind: "camera", isSelf: true, track: null, paint: ["Alice", 200] },
+    ],
+  },
+  play: playForImplementation(async () => {
+    await expect(await screen.findByText(/音声を優先して映像を止めています/)).toBeVisible();
+  }),
+};
+
 /** 名前が長くても、タイルの中で切り詰める。 */
 export const LongNames: Story = {
   args: {

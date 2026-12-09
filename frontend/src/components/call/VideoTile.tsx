@@ -71,14 +71,17 @@ export function VideoTile({
 
   const label = kind === "screen" ? t("call.screenOf", { name }) : name;
   const qualityNote =
-    quality === "paused"
-      ? // 画面共有は止めずに、ごく低いコマ数で続ける（media-quality.ts）
-        t(kind === "screen" ? "call.qualityScreenPaused" : "call.qualityPaused")
-      : quality === "low"
-        ? t("call.qualityLow")
-        : quality === "medium"
-          ? t("call.qualityMedium")
-          : null;
+    quality === "audio"
+      ? // 音声の保護: この相手には映像を送らず、音声だけを送っている（media-quality.ts）
+        t("call.qualityAudioOnly")
+      : quality === "paused"
+        ? // 画面共有は止めずに、ごく低いコマ数で続ける（media-quality.ts）
+          t(kind === "screen" ? "call.qualityScreenPaused" : "call.qualityPaused")
+        : quality === "low"
+          ? t("call.qualityLow")
+          : quality === "medium"
+            ? t("call.qualityMedium")
+            : null;
 
   return (
     <figure

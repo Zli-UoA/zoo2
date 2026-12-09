@@ -8,6 +8,7 @@ import { adoptMicrophone, microphoneLabel } from "./denoise/pipeline";
 import { openCallStream, readCallEvents } from "./signaling";
 import {
   acquireCallMicrophone as acquireMicStream,
+  applyAudioEncoding,
   createAudioPeer,
   applyAudioAnswer,
   closePeerConnection,
@@ -35,6 +36,7 @@ import {
 } from "./rtc-video";
 import {
   effectiveLevel,
+  audioBitrateFor,
   encodingFor,
   LinkQuality,
   lowerLevel,
@@ -833,14 +835,25 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     return n;
   };
 
-  /** 相手への送信の段階を、カメラと画面の送信側に反映する。 */
+  /**
+   * 相手への送信の段階を、音声・カメラ・画面の送信側に反映する。音声は常に優先度を high にし、
+   * 音声の保護（段階 `audio`）の間だけ Opus の上限をかける。
+   */
   const applyPeerEncodings = useCallback(async (entry: PeerEntry) => {
+    const level = entry.quality?.sendLevel ?? "high";
+    const audioSender = entry.pc.getSenders().find((s) => s.track?.kind === "audio");
+    const applyAudio = audioSender
+      ? applyAudioEncoding(audioSender, audioBitrateFor(level)).catch(() => false)
+      : Promise.resolve(false);
     const video = entry.video;
-    if (!video) return;
-    const level = entry.quality?.level ?? "high";
+    if (!video) {
+      await applyAudio;
+      return;
+    }
     const count = videoPeerCount();
-    await Promise.all(
-      VIDEO_SLOTS.map(async (slot) => {
+    await Promise.all([
+      applyAudio,
+      ...VIDEO_SLOTS.map(async (slot) => {
         const sender = video[slot].sender;
         if (!sender.track) return;
         try {
@@ -853,7 +866,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           // ネゴシエーション前は設定できないことがある。つながったあとで設定し直す。
         }
       }),
-    );
+    ]);
   }, []);
 
   /** 送信中のカメラと画面を、相手の transceiver に付ける（ピアを作り直したとき・途中参加のとき）。 */
@@ -925,7 +938,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
       if (localStreamRef.current) {
         for (const track of localStreamRef.current.getAudioTracks()) {
-          pc.addTrack(track, localStreamRef.current);
+          const sender = pc.addTrack(track, localStreamRef.current);
+          // 音声の優先度は最初からかける（つながったときの applyPeerEncodings でもかけ直す）
+          void applyAudioEncoding(sender, null).catch(() => false);
         }
       }
       // オファー側だけが映像の transceiver を足す。アンサー側は相手のオファーから受け取る。
@@ -1533,11 +1548,17 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
 
   setCameraRef.current = setCamera;
 
-  // 映像を送っている間だけ、相手ごとの回線の状態を読み、送信の段階を決める（media-quality.ts）。
-  // 止める条件: 映像を止めた・SFU に移った・退出した。タブが非表示でも送信は続くので止めない。
+  // mesh の通話中は、相手ごとの回線の状態を読み、送信の段階と音声の保護を決める（media-quality.ts、
+  // docs/calls.md「音声の保護」）。音声だけの通話でも、Opus の上限のために読む。
+  // 止める条件: SFU に移った・退出した・切断した。タブが非表示でも送信は続くので止めない。
   const hasLocalVideo = !!localCamera || !!localScreen;
+  const hasLocalVideoRef = useRef(hasLocalVideo);
+  hasLocalVideoRef.current = hasLocalVideo;
   useEffect(() => {
-    if (!hasLocalVideo || roomMode !== "mesh" || connectionState !== "connected") {
+    if (!hasLocalVideo) setSendQuality(null);
+  }, [hasLocalVideo]);
+  useEffect(() => {
+    if (roomMode !== "mesh" || connectionState !== "connected") {
       setSendQuality(null);
       return;
     }
@@ -1552,7 +1573,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       inFlight = true;
       try {
         const entries = [...peersRef.current.values()].filter(
-          (e) => e.video && e.pc.connectionState === "connected",
+          (e) => e.pc.connectionState === "connected",
         );
         const now = performance.now();
         const changed = new Set<PeerEntry>();
@@ -1568,10 +1589,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             const items: Record<string, unknown>[] = [];
             report.forEach((v) => items.push(v as Record<string, unknown>));
             const quality = (entry.quality ??= new LinkQuality());
-            const before = quality.level;
+            const before = quality.sendLevel;
             const result = quality.push(sampleLink(items, now));
             if (!result) return;
             changed.add(entry);
+            // テレメトリーは、映像を送受信する相手の段階の変化だけ（音声だけの相手は数を変えない）
+            if (!entry.video) return;
             if (result.level === "high") reportWebrtcEvent({ state: "recovered" });
             else if (before === "high")
               reportWebrtcEvent({
@@ -1591,13 +1614,14 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         lastCount = count;
         await Promise.all((all ? entries : [...changed]).map((e) => applyPeerEncodings(e)));
         if (disposed) return;
-        // 表示は実際に送っている段階（人数と CPU の上限を含む）で決める
+        // 表示は実際に送っている段階（人数と CPU の上限、音声の保護を含む）で決める。映像を送っていなければ出さない
         let worst: QualityLevel | null = null;
         for (const e of entries) {
-          const level = effectiveLevel(e.quality?.level ?? "high", count, cpu);
+          if (!e.video) continue;
+          const level = effectiveLevel(e.quality?.sendLevel ?? "high", count, cpu);
           worst = worst ? lowerLevel(worst, level) : level;
         }
-        setSendQuality(worst);
+        setSendQuality(hasLocalVideoRef.current ? worst : null);
       } finally {
         inFlight = false;
       }
@@ -1607,7 +1631,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       disposed = true;
       window.clearInterval(id);
     };
-  }, [applyPeerEncodings, connectionState, hasLocalVideo, roomMode]);
+  }, [applyPeerEncodings, connectionState, roomMode]);
 
   const getCallDiagnostics = useCallback(async (): Promise<CallDiagnostics> => {
     const now = Date.now();

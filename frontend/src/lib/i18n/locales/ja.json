@@ -864,7 +864,8 @@
     "qualityMedium": "映像の画質を下げて送っています",
     "qualityLow": "映像の画質を大きく下げて送っています",
     "qualityPaused": "回線が不安定なため、カメラの映像を止めています",
-    "qualityScreenPaused": "回線が不安定なため、画面共有のコマ数を大きく下げて続けています"
+    "qualityScreenPaused": "回線が不安定なため、画面共有のコマ数を大きく下げて続けています",
+    "qualityAudioOnly": "回線が不安定なため、音声を優先して映像を止めています"
   },
   "bubbleChat": {
     "navTitle": "Bubble",

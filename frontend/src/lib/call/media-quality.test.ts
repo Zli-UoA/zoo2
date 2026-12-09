@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  audioBitrateFor,
   effectiveLevel,
   encodingFor,
   gradeLink,
   LinkQuality,
+  REDUCED_AUDIO_BITRATE,
   sampleLink,
   type LinkSample,
 } from "./media-quality";
@@ -28,6 +30,7 @@ function feed(
   start = { sent: 0, lost: 0, at: 0 },
 ) {
   const levels: string[] = [];
+  const sendLevels: string[] = [];
   let { sent, lost, at } = start;
   for (const s of steps) {
     sent += 100;
@@ -42,8 +45,9 @@ function feed(
       }),
     );
     levels.push(q.level);
+    sendLevels.push(q.sendLevel);
   }
-  return { levels, end: { sent, lost, at } };
+  return { levels, sendLevels, end: { sent, lost, at } };
 }
 
 describe("sampleLink", () => {
@@ -300,6 +304,115 @@ describe("LinkQuality", () => {
   });
 });
 
+describe("LinkQuality audio guard", () => {
+  const severe = (n: number) => Array.from({ length: n }, () => ({ lost: 20 }));
+  const good = (n: number) => Array.from({ length: n }, () => ({ lost: 0 }));
+
+  it("stops all video after three severe samples in a row, not two", () => {
+    const q = new LinkQuality();
+    const { sendLevels } = feed(q, [{ lost: 0 }, ...severe(3)]);
+    expect(sendLevels).toEqual(["high", "high", "medium", "audio"]);
+    expect(q.audioOnly).toBe(true);
+    // The ladder waits at its bottom, so the video comes back at the lowest step
+    expect(q.level).toBe("paused");
+  });
+  it("does not stop the video on a merely bad link, however long", () => {
+    const q = new LinkQuality();
+    feed(
+      q,
+      Array.from({ length: 20 }, () => ({ lost: 6 })),
+    );
+    expect(q.audioOnly).toBe(false);
+    expect(q.sendLevel).toBe("low");
+  });
+  it("starts over when a severe run is broken by a better sample", () => {
+    const q = new LinkQuality();
+    feed(q, [{ lost: 0 }, ...severe(2), { lost: 6 }, ...severe(2)]);
+    expect(q.audioOnly).toBe(false);
+  });
+  it("keeps a severe run across polls without a new report", () => {
+    const q = new LinkQuality();
+    const reportAt = (at: number, seq: number) =>
+      sample({ at, packetsSent: at / 20, reports: { rv: { seq, fractionLost: 0.2 } } });
+    for (const [at, seq] of [
+      [0, 1],
+      [2000, 2],
+      [4000, 2],
+      [6000, 3],
+      [8000, 3],
+    ])
+      q.push(reportAt(at, seq));
+    expect(q.audioOnly).toBe(false);
+    q.push(reportAt(10000, 4));
+    expect(q.audioOnly).toBe(true);
+  });
+  it("also guards on a rising RTT (queueing), with no loss", () => {
+    const q = new LinkQuality();
+    feed(q, [{ lost: 0 }, ...Array.from({ length: 3 }, () => ({ lost: 0, rttMs: 500 }))]);
+    expect(q.sendLevel).toBe("audio");
+  });
+  it("lets the video back after about 10 good seconds, from paused, and does not climb while guarded", () => {
+    const q = new LinkQuality();
+    const down = feed(q, [{ lost: 0 }, ...severe(3)]);
+    const { sendLevels } = feed(q, good(5), down.end);
+    expect(sendLevels).toEqual(["audio", "audio", "audio", "audio", "paused"]);
+  });
+  it("needs good samples to let the video back, not merely ok ones", () => {
+    const q = new LinkQuality();
+    const down = feed(q, [{ lost: 0 }, ...severe(3)]);
+    // 2% loss is neither bad nor good
+    feed(
+      q,
+      Array.from({ length: 10 }, () => ({ lost: 2 })),
+      down.end,
+    );
+    expect(q.sendLevel).toBe("audio");
+  });
+  it("waits twice as long after a release that failed", () => {
+    const q = new LinkQuality();
+    let r = feed(q, [{ lost: 0 }, ...severe(3)]);
+    r = feed(q, good(5), r.end);
+    expect(q.audioOnly).toBe(false);
+    r = feed(q, severe(3), r.end);
+    expect(q.audioOnly).toBe(true);
+    const { sendLevels } = feed(q, good(10), r.end);
+    expect(sendLevels.indexOf("paused")).toBe(9);
+  });
+  it("forgets failed releases after a long calm run", () => {
+    const q = new LinkQuality();
+    let r = feed(q, [{ lost: 0 }, ...severe(3)]);
+    r = feed(q, good(5), r.end);
+    r = feed(q, severe(3), r.end);
+    r = feed(q, good(10), r.end);
+    r = feed(q, good(40), r.end);
+    r = feed(q, severe(3), r.end);
+    const { sendLevels } = feed(q, good(5), r.end);
+    expect(sendLevels[4]).toBe("paused");
+  });
+  it("reports the change of send level when the guard turns on and off", () => {
+    const q = new LinkQuality();
+    const r = feed(q, [{ lost: 0 }, ...severe(2)]);
+    r.end.at += 2000;
+    r.end.sent += 100;
+    const on = q.push(
+      sample({
+        at: r.end.at,
+        packetsSent: r.end.sent,
+        reports: { rv: { seq: r.end.at, fractionLost: 0.2 } },
+      }),
+    );
+    expect(on?.level).toBe("audio");
+  });
+});
+
+describe("audio bitrate", () => {
+  it("caps Opus only while the guard is on", () => {
+    expect(audioBitrateFor("audio")).toBe(REDUCED_AUDIO_BITRATE);
+    for (const level of ["high", "medium", "low", "paused"] as const)
+      expect(audioBitrateFor(level)).toBeNull();
+  });
+});
+
 describe("encodingFor", () => {
   it("lowers the camera resolution and keeps the screen resolution at medium", () => {
     expect(encodingFor("camera", "medium", 1).scaleResolutionDownBy).toBe(2);
@@ -308,6 +421,12 @@ describe("encodingFor", () => {
   it("pauses only the camera", () => {
     expect(encodingFor("camera", "paused", 1).active).toBe(false);
     expect(encodingFor("screen", "paused", 1).active).toBe(true);
+  });
+  it("stops the camera and the screen while the audio is guarded, whatever the caps", () => {
+    for (const slot of ["camera", "screen"] as const) {
+      expect(encodingFor(slot, "audio", 1).active).toBe(false);
+      expect(encodingFor(slot, "audio", 4, true).active).toBe(false);
+    }
   });
   it("caps every sender with three or more peers and when the CPU is the limit", () => {
     expect(encodingFor("screen", "high", 3)).toEqual(encodingFor("screen", "medium", 1));
@@ -323,5 +442,6 @@ describe("effectiveLevel", () => {
     expect(effectiveLevel("high", 1, true)).toBe("medium");
     expect(effectiveLevel("high", 3, true)).toBe("low");
     expect(effectiveLevel("paused", 3, true)).toBe("paused");
+    expect(effectiveLevel("audio", 3, true)).toBe("audio");
   });
 });

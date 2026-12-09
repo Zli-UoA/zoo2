@@ -5,13 +5,20 @@
  * the camera before the screen, frame rate before resolution on the screen. Each peer has its own
  * connection, so a slow peer gets less without lowering what the others receive.
  *
+ * On a link bad enough to put the audio at risk, it stops the video to this peer altogether (the
+ * `audio` level, docs/calls.md「音声の保護」) and caps the Opus bitrate, so the voice still gets through.
+ *
  * The stats are read as differences between two samples. The diagnostics panel (call-diagnostics.ts)
  * shows totals since the call began, which never recover once a burst of loss is in them.
  */
 import type { VideoEncoding, VideoSlot } from "./rtc-video";
 
-export type QualityLevel = "high" | "medium" | "low" | "paused";
-const LEVELS: readonly QualityLevel[] = ["high", "medium", "low", "paused"];
+/**
+ * What is sent to one peer. `high` to `paused` is the video ladder. `audio` sends no video at all, to
+ * keep the audio going; only the audio guard of `LinkQuality` sets it, never a step of the ladder.
+ */
+export type QualityLevel = "high" | "medium" | "low" | "paused" | "audio";
+const LEVELS: readonly QualityLevel[] = ["high", "medium", "low", "paused", "audio"];
 
 export const QUALITY_POLL_MS = 2000;
 /** Consecutive bad samples before stepping down (about 4 seconds). */
@@ -31,6 +38,17 @@ const RTT_RISE_SEVERE_MS = 400;
 /** Stepping up needs about half of the step-down thresholds. */
 const LOSS_GOOD = 0.015;
 const RTT_RISE_GOOD_MS = 75;
+
+/**
+ * Severe samples in a row before the video to a peer stops to keep the audio (about 6 seconds). One
+ * more than the ladder's step down, so a short burst only lowers the video.
+ */
+const GUARD_SAMPLES = 3;
+/** Good samples before the video comes back (about 10 seconds), doubled after a return that failed. */
+const RELEASE_SAMPLES = 5;
+const MAX_RELEASE_SAMPLES = 40;
+/** The guard coming back this soon (about 30 seconds) after a release means the release failed. */
+const FAILED_RELEASE_WINDOW = 15;
 
 export interface LinkSample {
   at: number;
@@ -201,7 +219,14 @@ function step(level: QualityLevel, by: 1 | -1, floor: QualityLevel = "paused"): 
  * next step up, so the level does not swing on a link that sits near a threshold.
  */
 export class LinkQuality {
+  /** The video ladder (`high` to `paused`). */
   level: QualityLevel = "high";
+  /**
+   * The audio guard: the link has been severe long enough that the video to this peer is stopped
+   * and the audio bitrate capped. While it is on, the ladder stays at `paused` and does not step up
+   * (the link looks better only because the video is off).
+   */
+  audioOnly = false;
   /** The latest reading, for the CPU cap that applies to every peer. */
   reading: LinkReading | null = null;
   private prev: LinkSample | null = null;
@@ -210,8 +235,17 @@ export class LinkQuality {
   private goodRun = 0;
   private upSamples = UP_SAMPLES;
   private sinceUp = Infinity;
+  private severeRun = 0;
+  private calmRun = 0;
+  private releaseSamples = RELEASE_SAMPLES;
+  private sinceRelease = Infinity;
 
-  /** Feeds a sample. Returns the new level when it changed. */
+  /** What is sent: `audio` while the guard is on, else the ladder's level. */
+  get sendLevel(): QualityLevel {
+    return this.audioOnly ? "audio" : this.level;
+  }
+
+  /** Feeds a sample. Returns the new send level when it changed. */
   push(sample: LinkSample): { level: QualityLevel; reading: LinkReading } | null {
     const prev = this.prev;
     this.prev = sample;
@@ -221,7 +255,8 @@ export class LinkQuality {
     const reading = gradeLink(prev, sample, this.minRttMs);
     this.reading = reading;
     this.sinceUp++;
-    const before = this.level;
+    const before = this.sendLevel;
+    this.guard(reading);
     if (reading.grade === "bad" || reading.grade === "severe") {
       this.goodRun = 0;
       this.badRun++;
@@ -238,7 +273,9 @@ export class LinkQuality {
     } else {
       this.badRun = 0;
       this.goodRun = reading.grade === "good" ? this.goodRun + 1 : 0;
-      if (this.goodRun >= this.upSamples && this.level !== "high") {
+      if (this.audioOnly) {
+        this.goodRun = 0;
+      } else if (this.goodRun >= this.upSamples && this.level !== "high") {
         this.goodRun = 0;
         this.level = step(this.level, -1);
         this.sinceUp = 0;
@@ -247,7 +284,38 @@ export class LinkQuality {
         this.upSamples = UP_SAMPLES;
       }
     }
-    return this.level === before ? null : { level: this.level, reading };
+    return this.sendLevel === before ? null : { level: this.sendLevel, reading };
+  }
+
+  /** The audio guard's own hysteresis, on the same readings as the ladder. */
+  private guard(reading: LinkReading) {
+    this.sinceRelease++;
+    if (reading.grade === "severe") {
+      this.calmRun = 0;
+      this.severeRun++;
+      if (!this.audioOnly && this.severeRun >= GUARD_SAMPLES) {
+        this.audioOnly = true;
+        this.severeRun = 0;
+        // The video comes back from the bottom of the ladder
+        this.level = "paused";
+        this.goodRun = 0;
+        if (this.sinceRelease <= FAILED_RELEASE_WINDOW)
+          this.releaseSamples = Math.min(MAX_RELEASE_SAMPLES, this.releaseSamples * 2);
+      }
+    } else if (reading.lossPending) {
+      // No new loss report: keep both runs, as the ladder does
+    } else {
+      this.severeRun = 0;
+      this.calmRun = reading.grade === "good" ? this.calmRun + 1 : 0;
+      if (this.audioOnly && this.calmRun >= this.releaseSamples) {
+        this.audioOnly = false;
+        this.calmRun = 0;
+        this.sinceRelease = 0;
+      } else if (!this.audioOnly && this.calmRun >= MAX_RELEASE_SAMPLES) {
+        // A long calm run forgets earlier failed releases.
+        this.releaseSamples = RELEASE_SAMPLES;
+      }
+    }
   }
 }
 
@@ -260,6 +328,7 @@ const ENCODINGS: Record<VideoSlot, Record<QualityLevel, VideoEncoding>> = {
     medium: { active: true, scaleResolutionDownBy: 2, maxFramerate: 12, maxBitrate: 200_000 },
     low: { active: true, scaleResolutionDownBy: 4, maxFramerate: 8, maxBitrate: 100_000 },
     paused: { active: false, scaleResolutionDownBy: 4, maxFramerate: 8, maxBitrate: 100_000 },
+    audio: { active: false, scaleResolutionDownBy: 4, maxFramerate: 8, maxBitrate: 100_000 },
   },
   // The screen keeps its resolution (text stays readable) and gives up frame rate first.
   screen: {
@@ -267,6 +336,8 @@ const ENCODINGS: Record<VideoSlot, Record<QualityLevel, VideoEncoding>> = {
     medium: { active: true, scaleResolutionDownBy: 1.5, maxFramerate: 5, maxBitrate: 800_000 },
     low: { active: true, scaleResolutionDownBy: 1.5, maxFramerate: 2, maxBitrate: 400_000 },
     paused: { active: true, scaleResolutionDownBy: 2, maxFramerate: 1, maxBitrate: 200_000 },
+    // Only the audio guard stops the screen.
+    audio: { active: false, scaleResolutionDownBy: 2, maxFramerate: 1, maxBitrate: 200_000 },
   },
 };
 
@@ -293,4 +364,18 @@ export function effectiveLevel(
   if (peerCount >= CROWD_PEERS) effective = lowerLevel(effective, "medium");
   if (cpuLimited) effective = lowerLevel(effective, peerCount >= CROWD_PEERS ? "low" : "medium");
   return effective;
+}
+
+/**
+ * The Opus cap on a bad link, in bits per second: wideband speech and in-band FEC still fit. The Android
+ * engine (audio-media.ts) and the web mesh's audio guard use the same value.
+ */
+export const REDUCED_AUDIO_BITRATE = 2 ** 14;
+
+/**
+ * The Opus bitrate cap for a level: `REDUCED_AUDIO_BITRATE` while the audio guard is on, the same cap
+ * as the Android engine (audio-media.ts). `null` leaves the browser's own bitrate.
+ */
+export function audioBitrateFor(level: QualityLevel): number | null {
+  return level === "audio" ? REDUCED_AUDIO_BITRATE : null;
 }

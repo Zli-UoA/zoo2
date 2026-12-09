@@ -50,7 +50,7 @@ function videoDefaults() {
     toggleScreenShare: vi.fn(),
     selectedCameraId: "",
     setCamera: vi.fn(),
-    sendQuality: null as "high" | "medium" | "low" | "paused" | null,
+    sendQuality: null as "high" | "medium" | "low" | "paused" | "audio" | null,
   };
 }
 
@@ -488,5 +488,17 @@ describe("CallBar の映像", () => {
     mockCallState.participants = [{ ...self, is_video_on: true }, bob];
     renderCallBar();
     expect(screen.getByText("回線が不安定なため、カメラの映像を止めています")).toBeDefined();
+  });
+
+  it("音声を守るために映像を止めたら、画面共有のタイルにそのことを出す", () => {
+    mockCallState.localCamera = canvasTrack();
+    mockCallState.localScreen = canvasTrack();
+    mockCallState.sendQuality = "audio";
+    mockCallState.participants = [{ ...self, is_video_on: true, is_screen_sharing: true }, bob];
+    renderCallBar();
+    // 段階の表示は自分のタイルに 1 つだけ
+    expect(
+      screen.getAllByText("回線が不安定なため、音声を優先して映像を止めています"),
+    ).toHaveLength(1);
   });
 });
