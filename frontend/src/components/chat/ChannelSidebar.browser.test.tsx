@@ -285,8 +285,10 @@ it("テーマトピックの開閉を接続先とアカウントごとに復元�
   fixture.config = { apiBaseUrl };
   fixture.memberships = [
     { user_id: "me", channel_id: "general" },
+    { user_id: "me", channel_id: "design" },
     { user_id: "other", channel_id: "general" },
   ];
+  fixture.unreadChannelIds = new Set(["design"]);
   let name = "開発";
   fixture.get.mockImplementation(async (path: string) =>
     path === "/api/workspace/theme-topics"
@@ -298,7 +300,10 @@ it("テーマトピックの開閉を接続先とアカウントごとに復元�
       <ThemeTopicsProvider>
         {showSidebar && (
           <ChannelSidebar
-            channels={[{ ...generalChannel, channel_name: "dev-api" }]}
+            channels={[
+              { ...generalChannel, channel_name: "dev-api" },
+              { ...designChannel, channel_name: "dev-design" },
+            ]}
             loading={false}
             error={false}
           />
@@ -308,17 +313,25 @@ it("テーマトピックの開閉を接続先とアカウントごとに復元�
   );
   try {
     const first = render(view());
-    const folder = await screen.findByRole("button", { name });
+    const folder = await screen.findByRole("button", { name: `${name} · 未読` });
     expect(folder).toHaveAttribute("aria-expanded", "true");
     await userEvent.click(folder);
     first.rerender(view(false));
     first.rerender(view());
-    expect(await screen.findByRole("button", { name })).toHaveAttribute("aria-expanded", "false");
+    expect(await screen.findByRole("button", { name: `${name} · 未読` })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    expect(screen.getByRole("link", { name: /dev-design.*未読/ })).toBeVisible();
+    expect(screen.queryByRole("link", { name: "dev-api" })).toBeNull();
     first.unmount();
 
     name = "技術";
     const restarted = render(view());
-    expect(await screen.findByRole("button", { name })).toHaveAttribute("aria-expanded", "false");
+    expect(await screen.findByRole("button", { name: `${name} · 未読` })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
 
     fixture.userId = "other";
     restarted.rerender(view());
@@ -327,16 +340,23 @@ it("テーマトピックの開閉を接続先とアカウントごとに復元�
     fixture.userId = "me";
     fixture.config = { apiBaseUrl: otherApiBaseUrl };
     restarted.rerender(view());
-    expect(await screen.findByRole("button", { name })).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByRole("button", { name: `${name} · 未読` })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
 
     fixture.config = { apiBaseUrl };
     restarted.rerender(view());
-    const restored = await screen.findByRole("button", { name });
+    const restored = await screen.findByRole("button", { name: `${name} · 未読` });
     expect(restored).toHaveAttribute("aria-expanded", "false");
     await userEvent.click(restored);
     restarted.rerender(view(false));
     restarted.rerender(view());
-    expect(await screen.findByRole("button", { name })).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByRole("button", { name: `${name} · 未読` })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+    expect(screen.getByRole("link", { name: "dev-api" })).toBeVisible();
   } finally {
     localStorage.removeItem(storageKey);
   }
@@ -687,11 +707,35 @@ it("updates an unread folder while closed and preserves the unread labels on cha
   }
   expect(screen.queryByRole("button", { name: /のチャンネル操作/ })).toBeNull();
   await userEvent.click(folder);
+  const region = screen.getByRole("region", { name: "開発 · 未読" });
+  const child = within(region).getByRole("link", { name: /dev-api.*未読/ });
+  expect(folder).toHaveAttribute("aria-expanded", "false");
+  await userEvent.tab();
+  expect(child).toHaveFocus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  expect(await screen.findByRole("menuitem", { name: "ピン留めを解除" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(child).toHaveFocus());
+  await userEvent.keyboard("{Enter}");
+  expect(fixture.navigate).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ params: { channelId: "design" } }),
+  );
+  fixture.activeChannelId = "design";
+  rerender(view());
+  expect(child).toHaveAttribute("aria-current", "page");
   fixture.unreadChannelIds = new Set();
   rerender(view());
   expect(screen.getByRole("button", { name: "開発" })).toBe(folder);
   expect(folder).toHaveAttribute("aria-expanded", "false");
+  expect(child).not.toBeInTheDocument();
+  expect(region.querySelector('[data-slot="theme-topic-connector"]')).toBeNull();
+  expect(fixture.navigate).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("img", { name: "未読メッセージあり" })).toBeNull();
+  await userEvent.click(folder);
+  expect(within(region).getByRole("link", { name: "dev-api" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
 });
 
 it("opens the row context menu on touch hold and cancels it on a scroll gesture", async () => {

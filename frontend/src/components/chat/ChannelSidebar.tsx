@@ -237,7 +237,10 @@ export function ChannelSidebar({
             ) : (
               entries.map((entry) => {
                 if ("channel" in entry) return renderChannel(entry.channel);
-                const unread = entry.channels.some((channel) => unreadChannelIds.has(channel.id));
+                const unreadChannels = entry.channels.filter((channel) =>
+                  unreadChannelIds.has(channel.id),
+                );
+                const unread = unreadChannels.length > 0;
                 const folderKey = themeTopicFolderStorageKey(
                   config.apiBaseUrl,
                   currentUserId,
@@ -263,14 +266,19 @@ export function ChannelSidebar({
                         : undefined
                     }
                   >
-                    <div className="flex flex-col gap-0.5">
-                      {entry.channels.map((channel, index) =>
-                        renderChannel(channel, {
-                          first: index === 0,
-                          last: index === entry.channels.length - 1,
-                        }),
-                      )}
-                    </div>
+                    {(open) => {
+                      const visibleChannels = open ? entry.channels : unreadChannels;
+                      return (
+                        <div className="flex flex-col gap-0.5">
+                          {visibleChannels.map((channel, index) =>
+                            renderChannel(channel, {
+                              first: index === 0,
+                              last: index === visibleChannels.length - 1,
+                            }),
+                          )}
+                        </div>
+                      );
+                    }}
                   </CollapsibleSection>
                 );
               })
