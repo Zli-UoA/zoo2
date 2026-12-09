@@ -532,6 +532,73 @@ describe("RTT of stopped streams", () => {
     q.push(at(20000, 9, 50));
     expect(q.audioOnly).toBe(true);
   });
+  it("keeps the severe run over a bandwidth-only bad poll, and guards on steady loss", () => {
+    // Loss reports every 4 seconds say 20%; the video stays bandwidth-limited all along
+    const at = (t: number, n: number) =>
+      sampleLink(
+        [
+          { id: "a", type: "outbound-rtp", kind: "audio", packetsSent: t / 20 },
+          {
+            id: "v",
+            type: "outbound-rtp",
+            kind: "video",
+            packetsSent: 0,
+            qualityLimitationReason: "bandwidth",
+          },
+          {
+            id: "ra",
+            type: "remote-inbound-rtp",
+            localId: "a",
+            reportsReceived: n,
+            roundTripTimeMeasurements: n,
+            fractionLost: 0.2,
+            roundTripTime: 0.05,
+          },
+        ],
+        t,
+      );
+    const q = new LinkQuality();
+    q.push(at(0, 1));
+    const grades: string[] = [];
+    for (const [t, n] of [
+      [2000, 2],
+      [4000, 2],
+      [6000, 3],
+      [8000, 3],
+    ]) {
+      q.push(at(t, n));
+      grades.push(q.reading!.grade);
+    }
+    expect(grades).toEqual(["severe", "bad", "severe", "bad"]);
+    expect(q.audioOnly).toBe(false);
+    q.push(at(10000, 4));
+    expect(q.audioOnly).toBe(true);
+  });
+  it("counts the candidate pair's RTT once per STUN response", () => {
+    const pair = (t: number, responses: number, rtt: number) =>
+      sampleLink(
+        [
+          { id: "a", type: "outbound-rtp", kind: "audio", packetsSent: t / 20 },
+          {
+            id: "p",
+            type: "candidate-pair",
+            nominated: true,
+            state: "succeeded",
+            currentRoundTripTime: rtt / 1000,
+            responsesReceived: responses,
+          },
+        ],
+        t,
+      );
+    const q = new LinkQuality();
+    q.push(pair(0, 1, 50));
+    // One slow response stays on the pair over three polls
+    q.push(pair(2000, 2, 500));
+    q.push(pair(4000, 2, 500));
+    q.push(pair(6000, 2, 500));
+    expect(q.audioOnly).toBe(false);
+    expect(q.reading?.pending).toBe(true);
+  });
   it("falls back to the candidate pair's RTT without remote reports", () => {
     const s = sampleLink(
       [
@@ -552,11 +619,15 @@ describe("RTT of stopped streams", () => {
 
 describe("summarizeSendLevels", () => {
   it("shows the lowest level, and says when the video stopped for some peers only", () => {
-    expect(summarizeSendLevels([])).toBeNull();
-    expect(summarizeSendLevels(["high", "low"])).toBe("low");
-    expect(summarizeSendLevels(["audio", "audio"])).toBe("audio");
-    expect(summarizeSendLevels(["high", "audio"])).toBe("audioSome");
-    expect(summarizeSendLevels(["paused", "audio"])).toBe("audioSome");
+    expect(summarizeSendLevels("camera", [])).toBeNull();
+    expect(summarizeSendLevels("camera", ["high", "low"])).toBe("low");
+    expect(summarizeSendLevels("camera", ["audio", "audio"])).toBe("audio");
+    expect(summarizeSendLevels("camera", ["high", "audio"])).toBe("audioSome");
+    expect(summarizeSendLevels("screen", ["paused", "audio"])).toBe("audioSome");
+  });
+  it("does not say some peers still get the camera when the others' camera is paused", () => {
+    // A paused camera is not sent, so no peer receives it
+    expect(summarizeSendLevels("camera", ["paused", "audio"])).toBe("audio");
   });
 });
 

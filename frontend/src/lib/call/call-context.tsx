@@ -1676,7 +1676,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
             if (!e.video?.[slot].sender.track) continue;
             levels.push(e.appliedLevel?.[slot] ?? "high");
           }
-          shown[slot] = summarizeSendLevels(levels);
+          shown[slot] = summarizeSendLevels(slot, levels);
         }
         setSendQuality((prev) =>
           prev && prev.camera === shown.camera && prev.screen === shown.screen ? prev : shown,

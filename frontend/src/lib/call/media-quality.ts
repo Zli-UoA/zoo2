@@ -85,6 +85,8 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
   // The remote reports' RTT is the one to judge; the candidate pair's is only a fallback.
   let remoteRttMs: number | null = null;
   let pairRttMs: number | null = null;
+  // The STUN responses received on the pair, which grow with each new RTT measurement on it
+  let pairSeq: number | null = null;
   let available: number | null = null;
   let limitation: LinkSample["limitation"] = null;
   const reports: LinkSample["reports"] = {};
@@ -127,9 +129,15 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
         limitation = reason === "none" ? "none" : "other";
     } else if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") {
       if (typeof s.availableOutgoingBitrate === "number") available = s.availableOutgoingBitrate;
-      if (typeof s.currentRoundTripTime === "number") pairRttMs = s.currentRoundTripTime * 1000;
+      if (typeof s.currentRoundTripTime === "number") {
+        pairRttMs = s.currentRoundTripTime * 1000;
+        if (typeof s.responsesReceived === "number") pairSeq = s.responsesReceived;
+      }
     }
   }
+  // Without a remote report's RTT, the candidate pair's, counted only when a new STUN response came in
+  if (Object.keys(rtts).length === 0 && pairRttMs !== null && pairSeq !== null)
+    rtts["candidate-pair"] = { seq: pairSeq, rttMs: pairRttMs };
   return {
     at,
     packetsSent,
@@ -137,7 +145,7 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
     availableOutgoingBitrate: available,
     bytesSent,
     reports,
-    // Without a remote report (or in a browser without one), fall back to the candidate pair's RTT
+    // Absent only when no RTT can be told apart as new: `rttMs` is then read on every poll
     ...(Object.keys(rtts).length > 0 ? { rtts } : {}),
     limitation,
   };
@@ -191,6 +199,8 @@ export interface LinkReading {
    * link whose reports come slower than the polls still steps down (or guards) on a steady problem.
    */
   pending: boolean;
+  /** A new loss report or a new RTT measurement came in (the bandwidth estimate does not count). */
+  observed: boolean;
   rttRiseMs: number | null;
   cpuLimited: boolean;
 }
@@ -242,6 +252,7 @@ export function gradeLink(
     lossPending,
     // A bad or severe grade is itself an observation (the bandwidth estimate, say), never pending
     pending: (grade === "good" || grade === "ok") && (lossPending || (rttPending && !lossFresh)),
+    observed: lossFresh || rtt !== null,
     rttRiseMs,
     cpuLimited: next.limitation === "cpu",
   };
@@ -352,7 +363,9 @@ export class LinkQuality {
     } else if (reading.pending) {
       // No new loss report: keep both runs, as the ladder does
     } else {
-      this.severeRun = 0;
+      // A bad poll that brought no new loss or RTT (only the bandwidth estimate) says nothing about the
+      // loss or delay that made the earlier polls severe: it keeps the severe run, but breaks the calm one
+      if (reading.grade !== "bad" || reading.observed) this.severeRun = 0;
       this.calmRun = reading.grade === "good" ? this.calmRun + 1 : 0;
       if (this.audioOnly && this.calmRun >= this.releaseSamples) {
         this.audioOnly = false;
@@ -372,10 +385,15 @@ export class LinkQuality {
  */
 export type TileQuality = QualityLevel | "audioSome";
 
-export function summarizeSendLevels(levels: readonly QualityLevel[]): TileQuality | null {
+export function summarizeSendLevels(
+  slot: VideoSlot,
+  levels: readonly QualityLevel[],
+): TileQuality | null {
   if (levels.length === 0) return null;
   const worst = levels.reduce(lowerLevel);
-  return worst === "audio" && levels.some((l) => l !== "audio") ? "audioSome" : worst;
+  if (worst !== "audio") return worst;
+  // `audioSome` only while some peer still receives this kind of video (a paused camera does not)
+  return levels.some((l) => ENCODINGS[slot][l].active) ? "audioSome" : "audio";
 }
 
 /** Peers above which every sender is capped, since each peer runs its own encoder. */
