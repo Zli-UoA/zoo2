@@ -43,6 +43,7 @@ erDiagram
       text slack_channel_id PK
       text channel_id FK
       text last_ts
+      text creator_slack_user_id
       timestamptz created_at
       timestamptz updated_at
     }

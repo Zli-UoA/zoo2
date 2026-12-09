@@ -221,6 +221,10 @@ struct Task {
     /// 直近 24 時間の履歴の再確認の時期か (最後に確認してから 30 分以上たった)
     #[serde(default)]
     recheck_due: bool,
+    /// Slack でチャンネルを作った人 (`slack_channels.creator_slack_user_id`)。分からなければ、同期の最初の
+    /// `conversations.info` から記録する (取り込みで作ったチャンネルの所有者にする。`owner`)
+    #[serde(default)]
+    creator: Option<String>,
 }
 
 /// 1 回の処理の結果
@@ -705,6 +709,14 @@ async fn sync_channel(s: &AppState, key: &[u8; 32], task: &Task) -> Result<Step,
     if task.encrypted {
         return Ok(Step::Park(86_400, "encrypted_channel".into()));
     }
+    // 作った人が分かっていれば、Slack の API は要らないので、読めるトークンがなくて待ちに入る前に所有者を
+    // そろえる (取り込みの後で作った人の対応やゲストの区分が変わったとき)。そろっていれば小さい確認だけで戻る
+    if task.creator.is_some() {
+        let mut db = s.db.clone();
+        let mut tx = db.transaction().await.map_err(AppError::from)?;
+        super::owner::apply(&mut tx, &task.team_id, &task.slack_channel_id).await?;
+        tx.commit().await.map_err(AppError::from)?;
+    }
     let tokens = load_tokens(s, task).await?;
     if tokens.is_empty() {
         return Ok(Step::Park(
@@ -728,8 +740,26 @@ async fn sync_channel(s: &AppState, key: &[u8; 32], task: &Task) -> Result<Step,
 
     // 再開のときも、毎回確かめる。保存した途中経過のあとで、取り込み先が公開に変わっていることがある。
     // 非公開の Slack チャンネルの履歴を、公開の zoo チャンネルに入れない
-    let mut slack_private = false;
-    refresh_slack_privacy(&mut slack, &task.slack_channel_id, &mut slack_private).await?;
+    // 同じ `conversations.info` で、作った人がまだ分からなければ記録する
+    let info = slack
+        .get("conversations.info", &[("channel", &task.slack_channel_id)])
+        .await?;
+    let mut slack_private = channel_is_private(&info["channel"]);
+    if task.creator.is_none()
+        && let Some(creator) = info["channel"]["creator"]
+            .as_str()
+            .filter(|c| !c.is_empty())
+    {
+        let mut tx = db.transaction().await.map_err(AppError::from)?;
+        super::owner::record_creator(&mut tx, &task.team_id, &task.slack_channel_id, creator)
+            .await?;
+        tx.commit().await.map_err(AppError::from)?;
+        // 下で待ちに入る (非公開のチャンネルを読めるトークンがない) と `finish` まで進まないので、記録したら
+        // すぐにそろえる
+        let mut tx = db.transaction().await.map_err(AppError::from)?;
+        super::owner::apply(&mut tx, &task.team_id, &task.slack_channel_id).await?;
+        tx.commit().await.map_err(AppError::from)?;
+    }
     if slack_private && !task.private {
         return Ok(Step::Park(
             6 * 3600,
@@ -1344,6 +1374,11 @@ async fn finish(s: &AppState, task: &Task, progress: &Progress) -> Result<Step, 
     // 付け替えは別のトランザクションで行う (ZIP の取り込みと同じ)。上の既読の行の書き込みがチャンネルの行を
     // 外部キーで読むので、同じトランザクションだと、そのあとでメンバー単位のロックを取ることになり、
     // ロックの順 (メンバー単位、チャンネルの行。#367) が逆になる
+    // 取り込みで作ったチャンネルなら、所有者を Slack で作った人にそろえる (作った人の対応が後からできた場合も、
+    // ここでそろう)。このチャンネルの 1 行だけを主キーで見るので、同期のたびに呼んでも軽い
+    let mut tx = db.transaction().await.map_err(AppError::from)?;
+    super::owner::apply(&mut tx, &task.team_id, &task.slack_channel_id).await?;
+    tx.commit().await.map_err(AppError::from)?;
     if relinked {
         // 連携した人の投稿は、小さいトランザクションに分けて移す (連携の API では移さない)
         super::link::drain_team(&mut db, &task.team_id).await?;
@@ -1684,6 +1719,7 @@ mod tests {
             swept_recent: false,
             run_light: false,
             recheck_due: false,
+            creator: None,
         };
         let progress = Progress {
             phase: "history".into(),

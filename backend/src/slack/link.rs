@@ -573,8 +573,9 @@ async fn enqueue_move(
 }
 
 /// `move_content` で付け替える人たちのロックを、ロックの順 (docs/e2ee.md の「membership_epoch と送信の順序」) で
-/// まとめて取る：プレースホルダと本人のメンバー単位のロック (昇順)、プレースホルダの参加チャンネルの行
-/// (`id` の昇順、`FOR NO KEY UPDATE`)。チャンネルの行のロックは、暗号化への切り替え (`FOR UPDATE`) とも直列になる。
+/// まとめて取る：プレースホルダと本人のメンバー単位のロック (昇順)、プレースホルダの参加チャンネルと、プレースホルダが
+/// 所有者の取り込みチャンネル (`owner`。`idx_channels_created_user_id` で引く) の行 (`id` の昇順、
+/// `FOR NO KEY UPDATE`)。チャンネルの行のロックは、暗号化への切り替え (`FOR UPDATE`) とも直列になる。
 /// 同じトランザクションで何人分も付け替えるときは、最初に全員分を 1 回で取る (1 人ずつ取ると、前の人の
 /// チャンネルの行を持ったまま次の人のメンバー単位のロックを待ち、順が逆になる)。
 pub async fn lock_moves(
@@ -589,7 +590,10 @@ pub async fn lock_moves(
         tx,
         "SELECT json_build_object('id',id)::text FROM channels \
          WHERE id IN (SELECT channel_id FROM channel_user \
-           WHERE user_id IN (SELECT jsonb_array_elements_text($1::jsonb))) \
+           WHERE user_id IN (SELECT jsonb_array_elements_text($1::jsonb)) \
+           UNION SELECT o.id FROM channels o \
+           WHERE o.created_user_id=ANY(ARRAY(SELECT jsonb_array_elements_text($1::jsonb))) \
+           AND o.slack_import_kind='created') \
          ORDER BY id FOR NO KEY UPDATE",
         &[&froms],
     )
@@ -653,6 +657,14 @@ pub async fn move_content(
             "INSERT INTO channel_user(user_id,channel_id,joined_at) SELECT $2,channel_id,joined_at \
              FROM channel_user WHERE user_id=$1 ON CONFLICT DO NOTHING",
             "DELETE FROM channel_user WHERE user_id=$1",
+            // Slack で作った人として、プレースホルダが持っていた取り込みチャンネルの所有者も本人へ移す (`owner`)。
+            // ゲストはチャンネルを作れないので、ゲストには移さない。本人がメンバーのときだけ (上で参加を移した後。
+            // 公開・非公開とも。メンバーでない人に管理の権限を渡さない)。Slack チャンネルが 2 つ以上対応する取り込み先は、
+            // `owner::apply` と同じく所有者を変えない (管理者だけが管理できる状態を保つ。2 件目の対応で打ち切る)。
+            // チャンネルの行は `lock_moves` で取ってある
+            "UPDATE channels SET created_user_id=$2 WHERE created_user_id=$1 AND slack_import_kind='created' \
+             AND EXISTS(SELECT 1 FROM channel_user m WHERE m.user_id=$2 AND m.channel_id=channels.id) \
+             AND NOT EXISTS(SELECT 1 FROM slack_channels sc WHERE sc.channel_id=channels.id OFFSET 1)",
         ]);
     }
     statements.extend([
