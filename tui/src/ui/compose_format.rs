@@ -162,25 +162,22 @@ fn unwrap_with(
     let selected_text = text(selected);
     // 解除する記号がバッククォート自身のときは、コードの区切りそのものなので保護しない。
     let backtick = pairs.iter().any(|(open, _)| *open == "`");
-    let spans = if backtick {
+    let all = if backtick {
         Vec::new()
-    } else if selected.contains(&'\n') {
-        // 各行の保護範囲を、行全体から求める（選択の外にある `` ` `` も数える）。
-        let mut spans = Vec::new();
-        let mut byte = 0;
-        for (from, line) in line_starts(start, &selected_text) {
-            spans.extend(
-                clipped_spans(value, from, from + len(line))
-                    .into_iter()
-                    .map(|(s, e)| (s + byte, e + byte)),
-            );
-            byte += line.len() + 1;
-        }
-        spans
     } else {
-        clipped_spans(value, start, end)
+        doc_spans(value)
     };
-    let covers = |spans: &[(usize, usize)], p: usize| spans.iter().any(|&(s, e)| s <= p && p < e);
+    // 選択の中の保護範囲（`selected_text` のバイト位置）。
+    let offsets: Vec<usize> = selected_text
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain(std::iter::once(selected_text.len()))
+        .collect();
+    let spans: Vec<(usize, usize)> = all
+        .iter()
+        .filter(|&&(s, e)| s < end && e > start)
+        .map(|&(s, e)| (offsets[s.max(start) - start], offsets[e.min(end) - start]))
+        .collect();
     // `inner`（選択のバイト範囲 `lo..hi`）に、`needle` が書式の記号として現れるか。
     let has = |lo: usize, hi: usize, needle: &str| {
         let inner: Vec<(usize, usize)> = spans
@@ -196,8 +193,8 @@ fn unwrap_with(
             && selected.len() >= open_chars.len() + close_chars.len()
             && selected.starts_with(&open_chars)
             && selected.ends_with(&close_chars)
-            && !covers(&spans, 0)
-            && !covers(&spans, selected_text.len() - close.len())
+            && !covered(&all, start)
+            && !covered(&all, end - close_chars.len())
             && !has(open.len(), selected_text.len() - close.len(), open)
             && !has(open.len(), selected_text.len() - close.len(), close)
         {
@@ -213,8 +210,8 @@ fn unwrap_with(
             && value[start - open_chars.len()..start] == open_chars[..]
             && value.len() >= end + close_chars.len()
             && value[end..end + close_chars.len()] == close_chars[..]
-            && (backtick
-                || (!protected_at(value, start - open_chars.len()) && !protected_at(value, end)))
+            && !covered(&all, start - open_chars.len())
+            && !covered(&all, end)
             && !has(0, selected_text.len(), open)
             && !has(0, selected_text.len(), close)
         {
@@ -264,15 +261,20 @@ fn wrap_each_line(
 fn unwrap_split(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Option<FormatResult> {
     let selected = &value[start..end];
     for (open, close) in pairs {
+        // バッククォート自身は、コードの区切りなので保護しない。
+        let all = if *open == "`" {
+            Vec::new()
+        } else {
+            doc_spans(value)
+        };
         let (open, close) = (chars(open), chars(close));
         // 開きは選択の先頭、閉じは選択のすぐ後ろ。
         // 選択の中ですでに閉じている記号（`**A**` など）は、選択全体を囲む組とはみなさない。
-        let has = |haystack: &[char], needle: &[char]| {
-            haystack.windows(needle.len()).any(|w| w == needle)
-        };
         if selected.starts_with(&open)
             && value[end..].starts_with(&close)
-            && !has(&selected[open.len()..], &close)
+            && !covered(&all, start)
+            && !covered(&all, end)
+            && !has_mark(value, &all, start + open.len(), end, &close)
         {
             let inner = text(&selected[open.len()..]);
             let inner_len = len(&inner);
@@ -287,7 +289,9 @@ fn unwrap_split(value: &[char], start: usize, end: usize, pairs: &[Pair]) -> Opt
             && value[..start].ends_with(&open)
             && selected.ends_with(&close)
             && selected.len() >= close.len()
-            && !has(&selected[..selected.len() - close.len()], &open)
+            && !covered(&all, start - open.len())
+            && !covered(&all, end - close.len())
+            && !has_mark(value, &all, start, end - close.len(), &open)
         {
             let inner = text(&selected[..selected.len() - close.len()]);
             let inner_len = len(&inner);
@@ -509,6 +513,11 @@ fn protected_spans(line: &str) -> Vec<(usize, usize)> {
         spans.push((o, c + "</plain>".len()));
         i = c + "</plain>".len();
     }
+    merge_spans(spans)
+}
+
+/// 範囲を昇順に並べ、重なるものを 1 つにまとめる。
+fn merge_spans(mut spans: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     spans.sort_unstable();
     let mut merged: Vec<(usize, usize)> = Vec::new();
     for (s, e) in spans {
@@ -518,6 +527,56 @@ fn protected_spans(line: &str) -> Vec<(usize, usize)> {
         }
     }
     merged
+}
+
+/// 本文全体の、記号に触れない範囲（文字位置）。インラインコードは行ごと、閉じた `<plain>…</plain>` は
+/// 改行をまたいでも 1 つとして数える。
+fn doc_spans(value: &[char]) -> Vec<(usize, usize)> {
+    let full = text(value);
+    let offsets: Vec<usize> = full
+        .char_indices()
+        .map(|(i, _)| i)
+        .chain(std::iter::once(full.len()))
+        .collect();
+    let to_char = |byte: usize| offsets.binary_search(&byte).unwrap_or_else(|i| i);
+    let mut spans = Vec::new();
+    let mut base = 0;
+    for line in full.split('\n') {
+        spans.extend(
+            code_spans(line)
+                .into_iter()
+                .map(|(s, e)| (base + s, base + e)),
+        );
+        base += line.len() + 1;
+    }
+    let mut i = 0;
+    while let Some(o) = full[i..].find("<plain>").map(|k| k + i) {
+        let Some(c) = full[o..].find("</plain>").map(|k| k + o) else {
+            break;
+        };
+        spans.push((o, c + "</plain>".len()));
+        i = c + "</plain>".len();
+    }
+    merge_spans(spans)
+        .into_iter()
+        .map(|(s, e)| (to_char(s), to_char(e)))
+        .collect()
+}
+
+fn covered(spans: &[(usize, usize)], pos: usize) -> bool {
+    spans.iter().any(|&(s, e)| s <= pos && pos < e)
+}
+
+/// `value[from..to]` に、`needle` が書式の記号として（`spans` の外に）現れるか。
+fn has_mark(
+    value: &[char],
+    spans: &[(usize, usize)],
+    from: usize,
+    to: usize,
+    needle: &[char],
+) -> bool {
+    needle.len() <= to.saturating_sub(from)
+        && (from..=to - needle.len()).any(|p| value[p..].starts_with(needle) && !covered(spans, p))
 }
 
 /// `needle` の出現位置のうち、`spans`（昇順）の外にあるもの。1 回の走査で求める。
@@ -631,26 +690,6 @@ fn expand_to_code(value: &[char], start: usize, end: usize) -> Expanded {
 
 /// `pos` を、途中で横切る（両端の記号は含まない）インラインコードの、文書全体での文字位置の範囲。
 /// 位置をバイト位置にしてから、その区間の端だけを文字位置に戻す（区間ごとに数え直さない）。
-/// 文字位置 `pos` が、その行のインラインコードか閉じた `<plain>…</plain>` の中（両端を含む）にあるか。
-fn protected_at(value: &[char], pos: usize) -> bool {
-    let ls = value[..pos]
-        .iter()
-        .rposition(|c| *c == '\n')
-        .map_or(0, |i| i + 1);
-    let le = value[pos..]
-        .iter()
-        .position(|c| *c == '\n')
-        .map_or(value.len(), |i| pos + i);
-    let full = text(&value[ls..le]);
-    let byte = full
-        .char_indices()
-        .nth(pos - ls)
-        .map_or(full.len(), |(i, _)| i);
-    protected_spans(&full)
-        .iter()
-        .any(|&(s, e)| s <= byte && byte < e)
-}
-
 fn code_span_at(value: &[char], pos: usize) -> Option<(usize, usize)> {
     let ls = value[..pos]
         .iter()
@@ -1078,6 +1117,16 @@ mod tests {
         let text = "**a**\n**x `y**`";
         // コード内の `**` は残り、2 行目は組で囲まれる（1 行目はすでに太字）。
         assert_eq!(value(text, 0, 14, Format::Bold), "**a**\n****x `y****`");
+    }
+
+    #[test]
+    fn split_unwrap_and_multi_line_plain_respect_protected_marks() {
+        // 開き記号だけを含む選択でも、コード内の `**` を外さない。
+        let out = value("X `**x`\ny**", 3, 9, Format::Bold);
+        assert_eq!(out, "X `****x`**\n**y****");
+        // 改行をまたぐ `<plain>` の中の `<s>` は数えず、外側の 1 組だけを外す。
+        let text = "<s><plain>\n<s>\n</plain></s>";
+        assert_eq!(value(text, 0, 29, Format::Strike), "<plain>\n<s>\n</plain>");
     }
 
     #[test]

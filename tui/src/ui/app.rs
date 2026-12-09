@@ -239,6 +239,8 @@ struct FormatUndo {
     yank: String,
     /// 適用した書式。
     format: compose_format::Format,
+    /// その適用が記号を付けた（外したのではない）か。
+    added: bool,
     /// 適用後の本文。そのあとに書き足していなければ、戻せる。
     after: Vec<String>,
     /// 適用後のキャレットと選択（やり直したあとに戻す）。
@@ -2050,6 +2052,8 @@ impl App {
         let repeat = self.format_undo.as_ref().is_some_and(|undo| {
             let ordered = |(a, b): ((usize, usize), (usize, usize))| (a.min(b), a.max(b));
             undo.format == format
+                && undo.added
+                && (undo.after_selection.is_some() || undo.after_cursor == self.composer.cursor())
                 && undo.after.as_slice() == self.composer.lines()
                 && undo.after_selection.map(ordered)
                     == self
@@ -2134,6 +2138,7 @@ impl App {
             after_cursor: selection.map_or((row, col), |(_, caret)| caret),
             after_selection: selection,
             format,
+            added: result.value.chars().count() > value.chars().count(),
             after: lines,
         });
     }
