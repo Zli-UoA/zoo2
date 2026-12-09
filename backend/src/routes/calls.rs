@@ -1967,6 +1967,15 @@ async fn update_state(
     // 映像は mesh の部屋だけで送る。SFU の部屋では映像の状態を false に丸める。部屋の行を FOR SHARE で
     // 読むので、同時に SFU へ切り替える入室（call_rooms を UPDATE する）とは直列になり、切り替え後の
     // mode を見る。部屋の行がない（SFU を使わない設定や、空の部屋）なら mesh。
+    //
+    // ロックの順は、自分の call_presence の行 → call_rooms にする。SFU の join・publish・退出
+    // （call_sfu.rs の own_presence(.., true) → bump_tracks、削除のトリガー）と同じ順で、逆順だと
+    // デッドロックになる。先に取るのは行ロックだけで、行は変えないので、切り替えの入室（call_rooms →
+    // 映像の状態の UPDATE）はこの行を待たない（変わっていない行は条件に合わず、飛ばされる）。
+    let lock_query = "SELECT session_id::text FROM call_presence
+         WHERE channel_id = $1 AND session_id = $2::uuid AND user_id = $3
+           AND expires_at > statement_timestamp()
+         FOR UPDATE";
     let update_query = format!(
         "WITH room AS (
              SELECT mode FROM call_rooms WHERE channel_id = $1 FOR SHARE
@@ -2011,6 +2020,16 @@ async fn update_state(
          SELECT count(*)::text FROM notified"
     );
 
+    let mut tx = db.transaction().await?;
+    let locked = toasty::sql::query(lock_query)
+        .bind(channel_id.clone())
+        .bind(body.session_id.to_string())
+        .bind(user.id.clone())
+        .exec(&mut tx)
+        .await?;
+    if locked.is_empty() {
+        return Err(AppError::NotFound("Session not found in call".into()));
+    }
     let rows = toasty::sql::query(update_query)
         .bind(channel_id)
         .bind(body.session_id.to_string())
@@ -2022,8 +2041,9 @@ async fn update_state(
                 .map(|v| v.to_string())
                 .unwrap_or_default(),
         )
-        .exec(&mut db)
+        .exec(&mut tx)
         .await?;
+    tx.commit().await?;
 
     let count: i64 = rows
         .into_iter()

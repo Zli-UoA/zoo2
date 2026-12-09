@@ -1327,7 +1327,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           if (localVideoRef.current[slot]) await setLocalVideo(slot, null);
           return;
         }
-        if (localVideoRef.current[slot]) return;
+        // オフの操作で止めた track は、キューがまだ外していなくても「無い」と扱い、取り直す
+        // （キューが別の取得を待つ間にオフ・オンを続けて押すと、止まった track が残るため）
+        if (localVideoRef.current[slot]?.readyState === "live") return;
         let acquired: AcquiredCamera | MediaStreamTrack;
         try {
           acquired =

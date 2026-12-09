@@ -101,7 +101,10 @@ export function gradeLink(
   const lossRatio = sent >= 20 && lost >= 0 ? Math.min(1, lost / sent) : null;
   const rttRiseMs =
     next.rttMs !== null && minRttMs !== null ? Math.max(0, next.rttMs - minRttMs) : null;
+  // The estimate follows what is actually sent, so a still screen share keeps it low on a good link.
+  // Only count it when the encoder itself says it is held back (not "none").
   const starved =
+    next.limitation !== "none" &&
     next.availableOutgoingBitrate !== null &&
     sendingBitrate > 0 &&
     next.availableOutgoingBitrate < sendingBitrate * 0.8;

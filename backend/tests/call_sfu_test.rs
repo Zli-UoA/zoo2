@@ -2669,6 +2669,47 @@ async fn sfu_switch_waits_while_video_is_on() -> anyhow::Result<()> {
         0
     );
 
+    // update_state のロックの順は、SFU の join・publish・退出（自分の call_presence の行 → call_rooms）と
+    // 同じ。join と同じ順でロックを取るトランザクションの最中に update_state を出しても、デッドロックしない。
+    let mut join_db = db.clone();
+    let mut join_tx = join_db.transaction().await?;
+    toasty::sql::query(
+        "SELECT session_id::text FROM call_presence
+         WHERE channel_id = $1 AND session_id = $2::uuid FOR UPDATE",
+    )
+    .bind(channel.as_str())
+    .bind(sessions[2].to_string())
+    .exec(&mut join_tx)
+    .await?;
+    let concurrent = {
+        let app = app.clone();
+        let user = users[2].clone();
+        let uri = state_uri.clone();
+        let session = sessions[2];
+        tokio::spawn(async move {
+            request(
+                &app,
+                &user,
+                "POST",
+                &uri,
+                Some(json!({"session_id": session, "is_muted": true, "is_video_on": false})),
+                None,
+            )
+            .await
+        })
+    };
+    // update_state が行ロックを待つところまで進めてから、join と同じく call_rooms を更新する。
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    toasty::sql::statement(
+        "UPDATE call_rooms SET track_version = track_version + 1 WHERE channel_id = $1",
+    )
+    .bind(channel.as_str())
+    .exec(&mut join_tx)
+    .await?;
+    join_tx.commit().await?;
+    let (status, _) = concurrent.await??;
+    assert_eq!(status, StatusCode::OK, "update_state alongside an SFU join");
+
     drop(streams);
     toasty::sql::statement("DELETE FROM call_presence WHERE channel_id = $1")
         .bind(channel.as_str())

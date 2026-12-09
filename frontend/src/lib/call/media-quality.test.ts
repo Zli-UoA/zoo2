@@ -94,8 +94,21 @@ describe("gradeLink", () => {
     expect(gradeLink(prev, next, 50, 0).lossRatio).toBeNull();
   });
   it("treats an estimate below what is being sent as bad", () => {
-    const next = sample({ at: 2000, packetsSent: 200, availableOutgoingBitrate: 200_000 });
+    const next = sample({
+      at: 2000,
+      packetsSent: 200,
+      availableOutgoingBitrate: 200_000,
+      limitation: "bandwidth",
+    });
     expect(gradeLink(prev, next, 50, 400_000).grade).toBe("bad");
+    // A still screen sends little, so the estimate stays low on a good link. The encoder is not held back.
+    const still = sample({
+      at: 2000,
+      packetsSent: 200,
+      availableOutgoingBitrate: 200_000,
+      limitation: "none",
+    });
+    expect(gradeLink(prev, still, 50, 1_500_000).grade).not.toBe("bad");
   });
 });
 
