@@ -1,7 +1,15 @@
 import { useTranslation } from "react-i18next";
 import { ContextMenu } from "@base-ui/react/context-menu";
 import { useRef, type ReactElement } from "react";
-import { ArrowDownIcon, ArrowUpIcon, MoreHorizontalIcon, PinIcon, PinOffIcon } from "lucide-react";
+import {
+  ArrowDownIcon,
+  ArrowUpIcon,
+  LinkIcon,
+  MoreHorizontalIcon,
+  PinIcon,
+  PinOffIcon,
+} from "lucide-react";
+import { toast } from "sonner";
 
 import { usePinnedChannels } from "../../hooks/usePinnedChannels";
 import { Button } from "../ui/button";
@@ -132,6 +140,23 @@ export function ChannelPinMenu({
         />
         <DropdownMenuContent aria-label={label} finalFocus={() => rowRef.current}>
           {items}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            className="min-h-11"
+            onClick={async () => {
+              const link = rowRef.current;
+              if (!(link instanceof HTMLAnchorElement)) return;
+              try {
+                await navigator.clipboard.writeText(link.href);
+                toast.success(t("channels.linkCopied"));
+              } catch {
+                toast.error(t("channels.linkCopyFailed"));
+              }
+            }}
+          >
+            <LinkIcon />
+            {t("channels.copyLink")}
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </ContextMenu.Root>
     );

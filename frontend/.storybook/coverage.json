@@ -129,7 +129,15 @@
     },
     {
       "file": "src/components/chat/ChannelListItem.stories.tsx",
-      "states": ["Default", "Active", "Unread", "Nsfw", "DropIndicator", "ActiveCall"]
+      "states": [
+        "Default",
+        "Active",
+        "Unread",
+        "ActiveUnread",
+        "Nsfw",
+        "DropIndicator",
+        "ActiveCall"
+      ]
     },
     {
       "file": "src/components/chat/ChannelScreen.stories.tsx",
@@ -202,6 +210,7 @@
         "Default",
         "Active",
         "Unread",
+        "ActiveUnread",
         "DropIndicator",
         "LongName",
         "UserAvatar",
@@ -1293,7 +1302,7 @@
       "file": "src/components/chat/ChannelPinMenu.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
       "composed": true,
-      "reason": "Pinned Story でピン留め行の Shift+F10 メニューから下へ移動すると PATCH /api/channel-pins/order が呼ばれることを確認する。右クリックとピン留め・解除、フォーカス復帰は ChannelSidebar.browser.test.tsx、DM のボタンは DmSection の PinFromMenu でも確認する。"
+      "reason": "Pinned Story でピン留め行の Shift+F10 メニューから下へ移動すると PATCH /api/channel-pins/order が呼ばれることを確認する。右クリック、ピン留め・解除、フォーカス復帰、チャンネルリンクのコピーと失敗時の通知は ChannelSidebar.browser.test.tsx、DM のボタンは DmSection の PinFromMenu でも確認する。"
     },
     {
       "file": "src/components/chat/ChannelSidebar.tsx",

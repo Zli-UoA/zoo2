@@ -2,6 +2,7 @@ import "../../styles.css";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vite-plus/test";
+import { toast } from "sonner";
 import { LocaleProvider } from "../i18n/LocaleProvider";
 import { ApiError } from "../../lib/api/client";
 import { usePinnedChannels } from "../../hooks/usePinnedChannels";
@@ -27,6 +28,7 @@ const fixture = vi.hoisted(() => ({
   del: vi.fn(),
   patch: vi.fn(),
   selectedId: null as string | null,
+  activeChannelId: "general",
   userId: "me",
   users: [] as Array<Record<string, unknown>>,
   pins: [] as Array<{
@@ -126,7 +128,7 @@ vi.mock("../../lib/call/call-context", () => ({
 }));
 vi.mock("../layout/shell-context", () => ({
   useShell: () => ({
-    selectedChannelId: "general",
+    selectedChannelId: fixture.activeChannelId,
     threadRootId: fixture.selectedId,
     showChat: vi.fn(),
   }),
@@ -172,6 +174,7 @@ beforeEach(() => {
   fixture.syncError = false;
   fixture.threads = [];
   fixture.selectedId = null;
+  fixture.activeChannelId = "general";
   fixture.navigate.mockClear();
   fixture.config = {};
   fixture.users = [];
@@ -590,6 +593,66 @@ it("shows pinned channels and unpins them from the row menu", async () => {
   await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留めを解除" }));
   expect(fixture.unpinChannel).toHaveBeenCalledWith("general");
   expect(fixture.navigate).not.toHaveBeenCalled();
+});
+
+it("distinguishes unread styling on a selected channel or DM without changing the selected background", async () => {
+  fixture.memberships = [
+    { user_id: "me", channel_id: generalChannel.id },
+    { user_id: "me", channel_id: dmChannel.id },
+  ];
+  const view = () => (
+    <LocaleProvider>
+      <ChannelSidebar channels={[generalChannel, dmChannel]} loading={false} error={false} />
+    </LocaleProvider>
+  );
+  const { rerender } = render(view());
+  for (const channelId of [generalChannel.id, dmChannel.id]) {
+    fixture.activeChannelId = channelId;
+    fixture.unreadChannelIds = new Set();
+    rerender(view());
+    const selected = screen.getByRole("link", { current: "page" });
+    const { fontWeight, backgroundColor } = getComputedStyle(selected);
+    fixture.unreadChannelIds = new Set([channelId]);
+    rerender(view());
+    expect(screen.getByRole("link", { current: "page" })).toBe(selected);
+    expect(Number(getComputedStyle(selected).fontWeight)).toBeGreaterThan(Number(fontWeight));
+    expect(getComputedStyle(selected).backgroundColor).toBe(backgroundColor);
+  }
+});
+
+it("copies the row's link without navigating and reports a denied clipboard write", async () => {
+  fixture.memberships = [{ user_id: "me", channel_id: generalChannel.id }];
+  const copy = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockResolvedValueOnce(undefined)
+    .mockRejectedValueOnce(new DOMException("Clipboard denied", "NotAllowedError"));
+  const copied = vi.spyOn(toast, "success");
+  const failed = vi.spyOn(toast, "error");
+  try {
+    render(
+      <LocaleProvider>
+        <ChannelSidebar channels={[generalChannel]} loading={false} error={false} />
+      </LocaleProvider>,
+    );
+    const link = await screen.findByRole<HTMLAnchorElement>("link", { name: "general" });
+    fireEvent.contextMenu(link);
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "チャンネルリンクをコピー" }),
+    );
+    expect(copy).toHaveBeenCalledWith(link.href);
+    expect(copied).toHaveBeenCalledWith("チャンネルリンクをコピーしました");
+    fireEvent.contextMenu(link);
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "チャンネルリンクをコピー" }),
+    );
+    expect(failed).toHaveBeenCalledWith("チャンネルリンクをコピーできませんでした");
+    expect(copied).toHaveBeenCalledTimes(1);
+    expect(fixture.navigate).not.toHaveBeenCalled();
+  } finally {
+    copy.mockRestore();
+    copied.mockRestore();
+    failed.mockRestore();
+  }
 });
 
 it("updates an unread folder while closed and preserves the unread labels on channel and DM links", async () => {
