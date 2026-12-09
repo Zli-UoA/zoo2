@@ -38,6 +38,8 @@ interface CatalogState {
   channel?: BroadcastChannel;
   /** 編集通知を受けたが、まだ再検証していない。表示中の部品がなくても失わない。 */
   stale: boolean;
+  /** 編集通知の回数。取得の開始後に届いた編集を、その取得の成功で消さないために使う。 */
+  editSeq: number;
   /** 進行中の取得が `POST /api/emojis/sync` を含むか。 */
   requestSynced: boolean;
 }
@@ -64,6 +66,7 @@ function catalogState(config: AppConfig): CatalogState {
     lastMissAt: 0,
     listeners: new Set(),
     stale: false,
+    editSeq: 0,
     requestSynced: false,
   };
   created.hydrated = readEmojiCatalog<WorkspaceEmoji>(key).then((stored) => {
@@ -77,6 +80,7 @@ function catalogState(config: AppConfig): CatalogState {
   // 編集を知らせる。一覧を使う部品がなくても期限を切り（保存済みの一覧も）、他タブにも伝える。
   const markStale = (announce: boolean) => {
     created.stale = true;
+    created.editSeq += 1;
     // 保存の書き換えは編集した側だけが行う（通知を受けた側が古い一覧を書き戻さない）。
     if (announce) {
       void writeEmojiCatalog(created.key, {
@@ -131,16 +135,19 @@ export async function refreshCatalog(
   await state.hydrated;
   const forced = options.force || options.sync;
   if (!forced && isFresh(state)) return;
-  if (state.request) {
+  if (state.request && !forced) return state.request;
+  // 進行中の取得は編集より前に始まった可能性がある。終わってから、あらためて再検証する。
+  // 待つ間に別の取得が始まっていれば、それも終わるまで待つ（古い応答が後から上書きしない）。
+  while (state.request) {
     const inflight = state.request;
-    if (!forced) return inflight;
-    // 進行中の取得は編集より前に始まった可能性がある。終わってから、あらためて再検証する。
     await inflight.catch(() => {});
     // 合流先が同期のPOSTを含むときだけ、同期要求を合流させる。
-    if (state.request && state.request !== inflight && (!options.sync || state.requestSynced)) {
+    if (state.request && state.request !== inflight && state.requestSynced && options.sync) {
       return state.request;
     }
+    if (state.request === inflight) break;
   }
+  const startedAt = state.editSeq;
   const request = (async () => {
     // 応答は `{ etag }` で、書き込みの `data`・`txid` 形式ではないため `request` で読む。
     if (options.sync) await client.request("/api/emojis/sync", { method: "POST" });
@@ -156,7 +163,8 @@ export async function refreshCatalog(
     });
     state.checkedAt = Date.now();
     // 再検証に成功してはじめて期限切れの印を外す（失敗なら次の機会にもう一度確認する）。
-    state.stale = false;
+    // 取得の開始後に届いた編集は、その後の再検証が成功するまで残す。
+    state.stale = state.editSeq !== startedAt;
     if (status !== 304 && Array.isArray(body)) {
       const changed = etag === null || etag !== state.etag;
       state.emojis = body;
@@ -166,7 +174,7 @@ export async function refreshCatalog(
     void writeEmojiCatalog(state.key, {
       emojis: state.emojis,
       etag: state.etag,
-      checkedAt: state.checkedAt,
+      checkedAt: state.stale ? 0 : state.checkedAt,
     });
     state.listeners.forEach((notify) => notify());
   })().finally(() => {

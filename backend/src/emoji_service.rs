@@ -312,7 +312,7 @@ pub async fn sync(state: &AppState) -> Result<(), AppError> {
         let mut projected = PROJECTED.lock().await;
         if projected
             .as_ref()
-            .is_some_and(|(o, v)| o == origin.as_str() && *v == version)
+            .is_some_and(|(o, v)| o == origin.as_str() && *v >= version)
         {
             return Ok(());
         }

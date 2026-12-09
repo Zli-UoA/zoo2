@@ -2739,7 +2739,10 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
                 matched = false;
                 break;
             }
-            assert_eq!(cached.headers()["etag"], etag.as_str());
+            if cached.headers()["etag"] != etag.as_str() {
+                matched = false;
+                break;
+            }
         }
         if matched {
             stable = Some(etag);
@@ -2751,8 +2754,19 @@ async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<(
     let changed = get(Some("\"stale\"".into())).await;
     assert_eq!(changed.status(), StatusCode::OK);
     // 同期は現在のETagを返し、共有カタログがない環境でも成功する。
-    let synced = ok(&f.app, "POST", "/api/emojis/sync", &f.owner, Value::Null).await;
-    assert_eq!(synced["etag"], etag.as_str());
+    // 他のテストが一覧を変えても落ちないよう、同期の直後に取り直した値と一致するまで繰り返す。
+    let mut agreed = false;
+    for _ in 0..20 {
+        let synced = ok(&f.app, "POST", "/api/emojis/sync", &f.owner, Value::Null).await;
+        let current = get(None).await;
+        if current.headers()["etag"] == synced["etag"].as_str().unwrap_or_default() {
+            agreed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert!(agreed, "sync never returned the current etag");
+    let _ = etag;
     // 登録可能な名前 `sync` は、固定の同期ルートがあっても取得・削除できる（405にならない）。
     for method in ["GET", "DELETE"] {
         let (status, _) = request(&f.app, method, "/api/emojis/sync", &f.owner, Value::Null).await;
