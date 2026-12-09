@@ -96,7 +96,7 @@ TURN には Cloudflare Realtime TURN を使います（k8s にグローバル IP
 - Web（React）: 着信ダイアログ・呼び出し音・招待の UI・Web Push の応答/拒否ボタン（下の「Web の動き」）。バックエンドの PR で、通知一覧の「不在着信」のカードと、Service Worker の `call_invite_end`（出ている通知を閉じる）を先に入れてある。
 - デスクトップ版（Tauri）: トースト。Linux と Windows は応答/拒否のボタン付き（下の「デスクトップ版の動き」）。
 - TUI: 通話の機能がないので、呼び出しも扱わない。`message_id` が NULL の行（不在着信）を読み飛ばさず扱えるよう、`client-types` の型だけ合わせた。
-- Compose（Android）: DMとチャンネルのヘッダーから音声通話に参加する。チャンネル通話中はメンバーの招待・取り消しができる。ログイン後にセッション全体で招待Shapeを1本購読し、Android Telecomに着信を通知する。応答後に既存のaccept APIと通話SSEへ参加する。DM発信中の呼び出し音はZooが再生し、招待の終了または接続・切断で停止する。再生は最長30秒。音声はWebRTC。SIP通話との同時通話は受け付けない。バックグラウンド待ち受けの条件は [Android版](android.md#sipdm通話とandroid-telecom) を参照。不在着信は従来どおりAndroidの通知一覧・未読数から除く。
+- Compose（Android）: DMとチャンネルのヘッダーから通話に参加する（カメラの送受信は下の「ビデオと画面共有」）。チャンネル通話中はメンバーの招待・取り消しができる。ログイン後にセッション全体で招待Shapeを1本購読し、Android Telecomに着信を通知する。応答後に既存のaccept APIと通話SSEへ参加する。DM発信中の呼び出し音はZooが再生し、招待の終了または接続・切断で停止する。再生は最長30秒。音声はWebRTC。SIP通話との同時通話は受け付けない。バックグラウンド待ち受けの条件は [Android版](android.md#sipdm通話とandroid-telecom) を参照。不在着信は従来どおりAndroidの通知一覧・未読数から除く。
 
 ## Web の動き
 
@@ -141,7 +141,7 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 | クライアント | 映像 |
 | --- | --- |
 | Web（React）・デスクトップ版（Tauri） | カメラと画面共有の送受信 |
-| Android | 未対応。`video=1` を付けないので、相手は映像の m-line を足さず、音声だけでつながる |
+| Android | カメラの送受信と、相手の画面共有の受信（下の「Android」）。画面共有の送信は未対応（[#938](https://github.com/Zli-UoA/zoo2/issues/938)） |
 | iOS | カメラの送受信と、相手の画面共有の受信（下の「iOS」）。画面共有の送信は未対応（[#946](https://github.com/Zli-UoA/zoo2/issues/946)） |
 | TUI | 通話の機能がない |
 
@@ -256,6 +256,21 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 - `acquireCamera`（`frontend/src/lib/call/rtc-video.ts`）は、`CAMERA_CONSTRAINTS` を詳しい順に試す（640×360・15fps（上限 30fps）→ 解像度だけ → 制約なし）。WebKit（Safari・macOS のデスクトップ版）は、カメラによって制約を `OverconstrainedError`（"Invalid constraint"）で拒み、許可を尋ねる前に失敗するため。緩めて試すのは `OverconstrainedError` のときだけで、許可の拒否などはそのまま知らせる。送信のフレームレートとビットレートは、送信側の設定（`maxFramerate`・`maxBitrate`）で抑える。
 - 選んだカメラ（`deviceId`）は、緩めた制約でも指定し続ける。保存したカメラがなければ、既定のカメラで開いて知らせる。
 
+### Android
+
+Android の通話エンジン（`frontend/src/android-phone/`、WebView で動く）は、Web と同じ `rtc-video.ts`・`media-quality.ts` を使い、Web と同じシグナルで映像を送受信する。Web・デスクトップ版と混ざった部屋でも、カメラは双方向に、画面共有は Web・デスクトップ版から Android へ届く。
+
+- **申告**: WebView が Chromium 103 以上（`deflate-raw` の `CompressionStream` がある）なら、`GET /call/stream?video=1` で申告し、`rtc.start` にも `video: true` を渡す（`callVideoSupported`。申告と送受信で同じ値）。エンジンは `probeMeshVideo` でも検査し、通らなければ映像の transceiver を採らずに答える（Web の映像のない側と同じ）。検査の結果は `video_available` で Kotlin に返し、カメラのボタンを出すかを決める。
+- **ネゴシエーション**: `AudioCallMedia`（`lib/call/audio-media.ts`）が、Web の `call-context.tsx` と同じ形で扱う。オファー側は相手が `video_capable` のときだけ camera・screen の transceiver を足し、圧縮した SDP を `{type, z, mids}` で送る。アンサー側は `mids` で対応付け、圧縮したアンサーを返す。上限を超えるとき・展開できないときは `video_declined` を返す・受けて、音声だけでつなぎ直す。相手が作り直したオファー（音声だけなど）を受けたら、古い接続は閉じて作り直す。映像の受信トラックで、音声の再生先を上書きしない。
+- **送信できない場合**: サーバーが 400 を返したときに音声だけで作り直す処理は、Android にはない（シグナルの送信は Kotlin が行い、結果をエンジンに返さないため）。大きさは送る前に上限（6500 バイト）と比べるので、通常は起きない。
+- **カメラ**: 通話画面のカメラのボタンで、`CAMERA` の権限を求めてから、エンジンの `video.camera`（`{on, facing}`）を送る。エンジンは WebView の `getUserMedia`（`facingMode`、640×360・15fps）で取り、`replaceTrack` だけで送信を切り替える。WebView にカメラを渡すのは、利用者がカメラを操作している DM・チャンネルの通話の間だけ（`PhoneWebView` の `mayCaptureVideo`）。切り替え（前面・背面）は、多くの端末が 2 台を同時に開けないので、前のカメラを止めてから開く（一瞬映像が途切れる）。成功したあとで `POST /call/state` の `is_video_on` を送る。送信に失敗したら、10 秒ごとに最新の値だけを送り直す。
+- **止まる条件**: カメラをオフにした、SFU に切り替わった（エンジンが止めて `camera_ended` を返す）、カメラのトラックが終わった（権限の取り消しなど）、退出した。アプリがバックグラウンドに移ると、アプリからカメラを止めて状態をオフにする（フォアグラウンドサービスの種類に `camera` を足していないので、Android も止めるが、トラックを終わらせずに止める端末があるため）。復帰しても自動では再開しない。開始・切り替えの途中でもオフにでき、エンジンは開きかけの要求を取り消す（取り消した開始の応答では状態をオンに戻さない）。
+- **表示**: 映像タイルは、エンジンの WebView の中で描く（`android-phone/video.ts`。相手の状態がオンで、映像のトラックがあるときだけ。画面共有を先に、自分のカメラを最後に並べる）。Kotlin は映像があるあいだ、その WebView を通話画面に埋め込む（`CallVideoSurface`）。低い画面・大きい文字でも終了ボタンが画面に残るよう、操作と終了ボタンの高さを先に取り、見出しと映像は残りに置く。終了ボタンはスクロールの外の下端に置き、ほかの操作は画面の高さの半分まで、見出しは 1/4 までにして、超えたらそれぞれをスクロールする。WebView は音声も動かしているので、画面を離れても閉じない。小窓（PiP）には映像を出さない。文言は WebView に翻訳がないので、`rtc.start` の `video_labels` で渡す。
+- **画質の調整**: Web と同じ段階と表（上の「通信状況に応じた調整」）。音声の保護の段階 `audio` も同じ `LinkQuality` で決め、その相手へのカメラを止める。カメラを送っている間だけ 2 秒ごとに `getStats` を読み、カメラを止める・SFU に移る・退出すると止まる。段階を下げているときは、自分のタイルに出す（音声の保護は「音声を優先して映像を止めています」）。つながっている映像の相手の全員へのカメラを止めている（`paused`・`audio`）ときは、自分のタイルにプレビューを映さず、名前と理由だけを出す（Web はアバターを出す。WebView にはアバターの画像がないため）。送信の設定を拒まれた相手には、段階が変わらなくても次のポーリングでかけ直す。音声のビットレートの上限は、これまでどおり `audio-media.ts` の自分の判定でかける（下の「Android の音声ビットレート」）。
+- **受信側からの停止の依頼・つなぎ直し**: 送信側として `video_pause` に応じる（Web と同じく、依頼された種類だけその相手の sender を `active = false` にし、カメラも画面も止めるよう頼まれた相手は人数による上限に数えず、自分のタイルの段階にも含めない）。Android からは依頼を送らない（受信側の判定はまだない）。ICE のつなぎ直し（下の「接続が切れたときのつなぎ直し」）では、映像の相手への ICE restart のオファーも圧縮して `mids` を付け、作り直した接続には送信中のカメラを付け直す。
+- **切り替えと失敗**: 前面・背面の切り替えのボタンは、自分の映像の右上に置く（エンジンが描き、押されたら `camera_switch_request` で Kotlin に頼む。開始・切り替え・停止の途中は受け付けない）。低い画面ではタイルが小さく押せないので、通話画面の右上のメニューにも置く。操作の列には置かない（スピーカー・カメラ・ミュートの順で、ミュートが右端）。ボタンは、エンジンがカメラを開いたあとに数えたカメラが 2 台以上のときだけ出す（数えられなければ出したまま。切り替えに失敗して前のカメラに戻したら、その通話の間は台数にかかわらず出さない）。切り替え先を開けなければ、前の向きのカメラを開き直して送り続ける（向きを報告しないカメラでも、前の向きのまま扱う）。オフにする指示は 1 件にまとめ、応答を待つ間は切り替えを受け付けない。応答を受けられなければ（初回を含めて 2 回まで試す。開始・切り替えに失敗したあとの取り消しも同じ）、開始の途中で止めた場合も含めてオンの表示にし、もう一度オフにできるようにする。映像を申告したのに実行時の検査に通らなかった端末は、映像付きのオファーに `video_declined` を返し、音声だけでつなぎ直してもらう。
+- **画面共有の送信**: Android の WebView には `getDisplayMedia` がなく、`MediaProjection` の映像を WebView の WebRTC に渡す方法もないので、送れない（ボタンを出さない）。対応の方法は [#938](https://github.com/Zli-UoA/zoo2/issues/938) に残す。
+
 ### デスクトップ版
 
 - リモートの UI（React）には、`PermissionKind::DisplayCapture` も許可する（`desktop-tauri/src-tauri/src/window.rs`）。wry がこの種類を出すのは WebKitGTK（Linux）だけ。
@@ -263,7 +278,7 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 
 ### iOS
 
-iOS はネイティブの WebRTC（stasel/WebRTC）で、Web と同じシグナル・段階・表を Swift で持つ（`ios/Sources/Domain/CallVideo.swift`、通話エンジンは `ios/Sources/Features/Calls/NativeCallMedia.swift`）。Web・デスクトップ版と混ざった部屋でも、カメラは双方向に、画面共有は Web・デスクトップ版から iOS へ届く。映像が届くのは映像に対応した参加者どうしだけで、Android の参加者とは音声だけでつながる（Android は `video=1` を付けない）。
+iOS はネイティブの WebRTC（stasel/WebRTC）で、Web と同じシグナル・段階・表を Swift で持つ（`ios/Sources/Domain/CallVideo.swift`、通話エンジンは `ios/Sources/Features/Calls/NativeCallMedia.swift`）。Web・デスクトップ版と混ざった部屋でも、カメラは双方向に、画面共有は Web・デスクトップ版から iOS へ届く。Android とも、同じシグナルでカメラを送り合う。映像が届くのは映像に対応した参加者どうしだけ。
 
 - **申告**: `deflate-raw` の圧縮と展開が往復すること（`CallSdpPacking.isAvailable`。Apple の `zlib` 形式はヘッダーのない raw deflate で、ブラウザーの `deflate-raw` と同じ）を確かめ、通れば `GET /call/stream?video=1` で申告する。通話エンジンにも同じ値を渡す（申告と送受信で同じ値）。
 - **ネゴシエーション**: オファー側（session_id の小さい側）は、相手が `video_capable` のときだけ camera・screen の 2 本の video transceiver（`sendrecv`、VP8＋rtx）を足し、圧縮した SDP を `{type, z, mids}` で送る。アンサー側は `mids` で transceiver を対応付け、`{type: "answer", z}` を返す。上限（6500 バイト）を超える・展開できない・`mids` を映像の transceiver に対応付けられないときは `video_declined` を返す・受けて、オファー側が音声だけでつなぎ直す。相手が作り直した接続のオファー（SDP の `o=` 行のセッション ID が違う）を受けたら、古い接続は閉じて作り直す。ICE の再接続のオファーにも `z`・`mids` を付ける（Web は再接続のオファーも新しい接続で受けるため）。サーバーが 400 を返したときに音声だけで作り直す処理はない（送る前に上限と比べる）。ICE の再接続のオファーを辞退された・上限を超えたときは、session_id の大きい側でも、その相手との接続だけを音声だけで作り直してオファーする（通話は終えない）。

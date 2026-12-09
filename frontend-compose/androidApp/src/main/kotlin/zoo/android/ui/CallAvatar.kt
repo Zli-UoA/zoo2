@@ -11,9 +11,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -25,7 +33,17 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceAtLeast
+import androidx.compose.ui.unit.coerceAtMost
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -79,10 +97,19 @@ internal fun CallAvatar(
 }
 
 @Composable
-internal fun CallToggle(label: String, icon: UiIcon, active: Boolean, colors: AndroidColors, toggle: () -> Unit) {
+internal fun CallToggle(
+    label: String, icon: UiIcon, active: Boolean, colors: AndroidColors, enabled: Boolean = true,
+    /** 読み上げの名前。ラベルだけでは操作が分からないとき（カメラのオン・オフなど）に渡す。 */
+    description: String? = null,
+    /** false ならオン・オフのない操作（カメラの切り替えなど）。読み上げでスイッチではなくボタンにする。 */
+    switch: Boolean = true, toggle: () -> Unit,
+) {
     Column(
         Modifier.widthIn(min = 76.dp).heightIn(min = AndroidControlSize.target)
-            .toggleable(active, role = Role.Switch) { toggle() }.padding(vertical = 4.dp),
+            .then(if (switch) Modifier.toggleable(active, enabled = enabled, role = Role.Switch) { toggle() }
+                else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = toggle))
+            .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
+            .alpha(if (enabled) 1f else .45f).padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -209,7 +236,9 @@ internal fun CallPage(
     val status = call.participantCount?.let {
         androidLabel("call.participantCount", "${it}人が参加中", "count" to it.toString())
     } ?: call.status ?: if (call.incoming) androidLabel("sip.status.incoming", "着信中") else androidLabel("call.inCall", "通話中")
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val video = call.video.takeIf { !call.incoming && call.active }
+    if (video != null) VideoCallPage(call, status, video, colors, dispatch) { sheet = it }
+    else BoxWithConstraints(Modifier.fillMaxSize()) {
         val detail = if (call.incomingChannel.isBlank()) call.caller else {
             val caller = androidLabel("call.incomingChannel", "${call.caller} さんが通話に招待しています", "name" to call.caller)
             "#${call.incomingChannel}\n$caller"
@@ -235,18 +264,7 @@ internal fun CallPage(
                     IncomingCallAction(answerLabel, UiIcon.Phone, Color(0xff1b743d), colors) { dispatch(AndroidUiAction.Answer) }
                     IncomingCallAction(dismissLabel, UiIcon.PhoneOff, Color(0xffbc3037), colors) { dispatch(AndroidUiAction.HangUp) }
                 }
-            } else Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (call.active) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally)) {
-                    CallToggle(androidLabel("call.mute", "ミュート"), if (call.muted) UiIcon.MicOff else UiIcon.Mic, call.muted, colors) {
-                        dispatch(AndroidUiAction.MuteCall)
-                    }
-                    CallToggle(androidLabel("call.speakerLabel", "スピーカー"), if (call.speaker) UiIcon.Speaker else UiIcon.SpeakerOff, call.speaker, colors) {
-                        dispatch(AndroidUiAction.SpeakerCall)
-                    }
-                }
-                TextAction(androidLabel("android.call.end", "通話を終了"), colors, style = TextActionStyle.Neutral, modifier = Modifier.fillMaxWidth(),
-                    icon = UiIcon.PhoneOff, labelWeight = AndroidWeights.emphasis) { dispatch(AndroidUiAction.HangUp) }
-            }
+            } else CallControls(call, colors, dispatch)
         }
     }
 
@@ -256,6 +274,152 @@ internal fun CallPage(
         CallSheet.Invites -> call.invites?.let { InviteSheet(it, colors, close, dispatch) }
         CallSheet.AudioProcessing -> call.audioProcessing?.let { AudioProcessingSheet(it, colors, close, dispatch) }
         null -> Unit
+    }
+}
+
+/**
+ * 通話中の操作（ミュート・スピーカー・カメラ）と終了。音声だけの画面と映像の画面で共有する。
+ * 映像の画面は、操作だけをスクロールさせ、終了ボタンを外の下端に置くので `end = false` で呼ぶ。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit, end: Boolean = true) {
+    Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 大きい文字などで狭い幅に収まらなければ、折り返す（ミュートは折り返しても右端）
+        if (call.active) CallControlRow(Modifier.fillMaxWidth(), gap = if (call.camera != null) 8.dp else 20.dp) {
+            // 並びは左から スピーカー・カメラ・ミュート（ミュートは右端）。前面・背面の切り替えは、自分の映像の右上に置く
+            CallToggle(androidLabel("call.speakerLabel", "スピーカー"), if (call.speaker) UiIcon.Speaker else UiIcon.SpeakerOff, call.speaker, colors) {
+                dispatch(AndroidUiAction.SpeakerCall)
+            }
+            call.camera?.let { camera ->
+                CallToggle(androidLabel("call.cameraLabel", "カメラ"), if (camera.on) UiIcon.Videocam else UiIcon.VideocamOff, camera.on, colors,
+                    // 開始・切り替えの途中もオフにできる（押すとすぐ止める）
+                    enabled = camera.enabled || camera.on || camera.busy,
+                    description = if (camera.on || camera.busy) androidLabel("call.cameraOff", "カメラをオフにする") else androidLabel("call.cameraOn", "カメラをオンにする")) {
+                    dispatch(AndroidUiAction.ToggleCamera)
+                }
+            }
+            CallToggle(androidLabel("call.mute", "ミュート"), if (call.muted) UiIcon.MicOff else UiIcon.Mic, call.muted, colors) {
+                dispatch(AndroidUiAction.MuteCall)
+            }
+        }
+        call.camera?.let { camera ->
+            val message = when {
+                camera.error -> androidLabel("call.cameraFailed", "カメラを開始できませんでした。")
+                !camera.enabled -> camera.disabledReason
+                else -> null
+            }
+            if (message != null) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(message, Modifier.weight(1f), color = colors.secondary, fontSize = 13.sp, textAlign = TextAlign.Center)
+                if (camera.error) UiIconButton(UiIcon.Close, androidLabel("common.close", "閉じる"), colors.secondary,
+                    { dispatch(AndroidUiAction.DismissCameraError) })
+            }
+        }
+        if (end) CallEndAction(colors, dispatch)
+    }
+}
+
+/**
+ * 通話の操作を 1 行に並べる。収まらなければ、同じ幅の列の格子にして、最後の行を埋める（ミュートを右下に置く）。
+ * FlowRow は行ごとに中央へ寄せるので、折り返すと最後のミュートが右端から外れる。
+ */
+@Composable
+private fun CallControlRow(modifier: Modifier, gap: Dp, content: @Composable () -> Unit) {
+    Layout(content, modifier, remember(gap) { CallControlRowPolicy(gap) })
+}
+
+/** 内容の幅（IntrinsicSize.Max）は 1 行に並べた幅にする。既定の求め方では、格子に折り返した幅になる。 */
+private class CallControlRowPolicy(private val gap: Dp) : MeasurePolicy {
+    override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int =
+        measurables.sumOf { it.maxIntrinsicWidth(height) } + gap.roundToPx() * (measurables.size - 1).coerceAtLeast(0)
+
+    override fun IntrinsicMeasureScope.minIntrinsicWidth(measurables: List<IntrinsicMeasurable>, height: Int): Int =
+        measurables.maxOfOrNull { it.minIntrinsicWidth(height) } ?: 0
+
+    override fun MeasureScope.measure(measurables: List<Measurable>, constraints: Constraints): MeasureResult {
+        val items = measurables.map { it.measure(constraints.copy(minWidth = 0, minHeight = 0)) }
+        val gapPx = gap.roundToPx()
+        val rowGap = 8.dp.roundToPx()
+        val cell = items.maxOfOrNull { it.width } ?: 0
+        val width = if (constraints.hasBoundedWidth) constraints.maxWidth else items.sumOf { it.width } + gapPx * (items.size - 1).coerceAtLeast(0)
+        val n = items.size
+        // 1 行に収まらなければ、収まる列数で行数を決め、各行の数をならす（4 つなら 2 × 2）
+        val fit = ((width + gapPx) / (cell + gapPx).coerceAtLeast(1)).coerceIn(1, n.coerceAtLeast(1))
+        val columns = if (items.sumOf { it.width } + gapPx * (n - 1) <= width) n.coerceAtLeast(1)
+            else ((n + fit - 1) / fit).let { rowCount -> (n + rowCount - 1) / rowCount }
+        // 後ろから詰めて、最後の行（ミュートを含む）を埋める
+        val rows = items.reversed().chunked(columns).map { it.reversed() }.reversed()
+        val heights = rows.map { row -> row.maxOf { it.height } }
+        val height = heights.sum() + rowGap * (rows.size - 1).coerceAtLeast(0)
+        return layout(width, height) {
+            var y = 0
+            rows.forEachIndexed { index, row ->
+                // 1 行なら内容の幅で中央に、格子なら同じ幅の列にそろえる（最後の行は埋まっているので右端がミュート）
+                val gridWidth = if (rows.size == 1) row.sumOf { it.width } + gapPx * (row.size - 1) else columns * cell + gapPx * (columns - 1)
+                val left = (width - gridWidth) / 2
+                if (rows.size == 1) {
+                    var x = left
+                    row.forEach { it.placeRelative(x, y + (heights[index] - it.height) / 2); x += it.width + gapPx }
+                } else {
+                    // 埋まっていない最初の行は、列の格子の中で中央に寄せる
+                    val offset = (columns - row.size) * (cell + gapPx) / 2
+                    row.forEachIndexed { i, item ->
+                        val x = left + offset + i * (cell + gapPx) + (cell - item.width) / 2
+                        item.placeRelative(x, y + (heights[index] - item.height) / 2)
+                    }
+                }
+                y += heights[index] + rowGap
+            }
+        }
+    }
+}
+
+@Composable
+private fun CallEndAction(colors: AndroidColors, dispatch: (AndroidUiAction) -> Unit) {
+    TextAction(androidLabel("android.call.end", "通話を終了"), colors, style = TextActionStyle.Neutral, modifier = Modifier.fillMaxWidth(),
+        icon = UiIcon.PhoneOff, labelWeight = AndroidWeights.emphasis) { dispatch(AndroidUiAction.HangUp) }
+}
+
+/**
+ * 映像がある通話の画面。相手の映像タイルと自分のカメラ（通話エンジンの WebView が描く）を上に広く取り、
+ * 操作は音声だけの画面と同じものを下に置く。
+ */
+@Composable
+private fun VideoCallPage(
+    call: AndroidScreen.Call, status: String, video: @Composable () -> Unit, colors: AndroidColors,
+    dispatch: (AndroidUiAction) -> Unit, openSheet: (CallSheet) -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(colors.background).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        // 低い画面・横向き・大きい文字でも終了ボタンを常に画面内に残す。Column は重みのない子を先に測るので、
+        // 操作と終了ボタンを重みのない下の組にして先に高さを取り、見出しと映像は残りの高さ（重み）に置く。
+        // 操作は高さの半分（終了ボタンの分を除く）まで、見出しは 1/4 までにし、超えたらそれぞれをスクロールする
+        val headerMax = maxHeight / 4
+        // 操作は高さの半分（終了ボタンの分を除く。小さくても 1 段分）まで。ただし終了ボタンと間隔の分は必ず残す
+        val controlsMax = (maxHeight / 2 - AndroidControlSize.target).coerceAtLeast(AndroidControlSize.target)
+            .coerceAtMost((maxHeight - AndroidControlSize.target - 12.dp).coerceAtLeast(0.dp))
+        Column(
+            Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.fillMaxWidth().weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxWidth().heightIn(max = headerMax).verticalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(call.caller, color = colors.foreground, fontSize = 20.sp, fontWeight = AndroidWeights.emphasis, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        Text(status, color = colors.secondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    CallMenu(call, colors, dispatch, openSheet)
+                }
+                Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(Color.Black).testTag("call-video")) { video() }
+            }
+            // 通話の主要操作は内容幅で中央に置く（docs/android-design.md）。終了ボタンは操作と同じ幅にする
+            Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.heightIn(max = controlsMax).verticalScroll(rememberScrollState())) { CallControls(call, colors, dispatch, end = false) }
+                CallEndAction(colors, dispatch)
+            }
+        }
     }
 }
 
@@ -270,6 +434,13 @@ private fun CallMenu(
     Box {
         UiIconButton(UiIcon.More, androidLabel("messages.more", "その他の操作"), colors.foreground, { expanded = true })
         DropdownMenu(expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
+            // 前面・背面の切り替えは自分の映像の右上にも置くが、低い画面ではタイルが小さく押せないので、メニューにも置く
+            call.camera?.takeIf { it.on && it.switchable && !it.busy }?.let {
+                MenuOption(androidLabel("call.cameraSwitchDescription", "前面と背面のカメラを切り替える"), colors, UiIcon.CameraSwitch) {
+                    expanded = false
+                    dispatch(AndroidUiAction.SwitchCamera)
+                }
+            }
             if (call.invites != null) MenuOption(androidLabel("call.inviteButton", "メンバーを招待"), colors, UiIcon.Person) {
                 expanded = false
                 openSheet(CallSheet.Invites)
