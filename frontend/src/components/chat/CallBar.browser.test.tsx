@@ -719,6 +719,74 @@ describe("通話の画面", () => {
     });
   });
 
+  it("通話の画面でも、呼び出し中の相手を表示し、取り消せる", async () => {
+    mockInviteRequest.mockClear();
+    mockOutgoing = [
+      {
+        id: "00000000-0000-4000-8000-000000000002",
+        channel_id: "ch-1",
+        inviter_id: "user-alice",
+        invitee_id: "user-charlie",
+        status: "pending",
+      },
+    ];
+    renderShell("ch-1");
+    const pane = await screen.findByRole("region", { name: "通話" });
+    expect(within(pane).getByText("Charlie さんを呼び出し中…")).toBeDefined();
+    await userEvent.click(
+      within(pane).getByRole("button", { name: "Charlie さんの呼び出しを取り消す" }),
+    );
+    expect(mockInviteRequest).toHaveBeenCalledWith(
+      "/api/call-invites/00000000-0000-4000-8000-000000000002/cancel",
+      { method: "POST" },
+    );
+  });
+
+  it("入室前から続いている画面共有は案内せず、止めてもう一度始めたら案内する", async () => {
+    // 通話先が先に決まり、参加者の一覧はあとから届く
+    mockCallState = { ...mockCallState, connectionState: "connecting", participants: [] };
+    const ui = () => (
+      <LocaleProvider>
+        <CallScreenProvider>
+          <CallBar channels={channels} />
+          <Toaster />
+        </CallScreenProvider>
+      </LocaleProvider>
+    );
+    const { rerender } = render(ui());
+    const update = async (next: Partial<typeof mockCallState>) => {
+      mockCallState = { ...mockCallState, ...next };
+      await act(async () => rerender(ui()));
+    };
+    await update({ participants: [self, { ...bob, is_screen_sharing: true }] });
+    await update({ connectionState: "connected" });
+    expect(screen.queryByText("Bobさんが画面共有を始めました")).toBeNull();
+    await update({ participants: [self, bob] });
+    await update({ participants: [self, { ...bob, is_screen_sharing: true }] });
+    expect(await screen.findByText("Bobさんが画面共有を始めました")).toBeDefined();
+  });
+
+  it("相手がカメラを切ってアバターに替わったら、映像が出ていないと知らせる", async () => {
+    mockCallState = {
+      ...mockCallState,
+      participants: [self, { ...bob, is_video_on: true }],
+      remoteVideos: new Map([[bob.session_id, { camera: canvasTrack(), screen: null }]]),
+    };
+    const { show } = renderShell("ch-1");
+    await screen.findByRole("region", { name: "通話" });
+    const setVisible = mockCallState.setRemoteVideoVisible;
+    await waitFor(() => expect(setVisible).toHaveBeenCalledWith(bob.session_id, "camera", true));
+    mockCallState = {
+      ...mockCallState,
+      participants: [self, bob],
+      remoteVideos: new Map([[bob.session_id, { camera: null, screen: null }]]),
+    };
+    show("ch-1");
+    await waitFor(() =>
+      expect(setVisible).toHaveBeenLastCalledWith(bob.session_id, "camera", false),
+    );
+  });
+
   it("通話の画面を出しているときは、画面共有の案内を出さない", async () => {
     const { show } = renderShell("ch-1");
     await screen.findByRole("region", { name: "通話" });

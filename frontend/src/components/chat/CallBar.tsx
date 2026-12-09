@@ -226,23 +226,29 @@ export function CallBar({ channels = [] }: CallBarProps) {
         .map((p) => ({ sessionId: p.session_id, name: p.display_name || p.user_name })),
     [currentSessionId, participants],
   );
-  const announcedShares = useRef<{ channelId: string | null; sessions: Set<string> }>({
+  // 比べる基準は、通話に入って最初に届いた参加者の一覧（自分が入っている一覧）。通話先は
+  // 参加者より先に決まるので、通話先が変わった時点の空の一覧を基準にすると、入室前から続く
+  // 共有を「始めた」と案内してしまう。
+  const announcedShares = useRef<{ channelId: string | null; sessions: Set<string> | null }>({
     channelId: null,
-    sessions: new Set(),
+    sessions: null,
   });
   const screenOpenRef = useRef(callScreen.open);
   screenOpenRef.current = callScreen.open;
+  const roomStateReady =
+    connectionState !== "idle" && participants.some((p) => p.session_id === currentSessionId);
   useEffect(() => {
-    const known = announcedShares.current;
+    if (announcedShares.current.channelId !== currentChannelId)
+      announcedShares.current = { channelId: currentChannelId, sessions: null };
+    if (!currentChannelId || !roomStateReady) return;
+    const known = announcedShares.current.sessions;
     const current = new Set(sharingSessions.map((share) => share.sessionId));
-    // 通話に入った時点ですでに共有している人は案内しない（共有の開始ではない）
-    if (known.channelId !== currentChannelId) {
-      announcedShares.current = { channelId: currentChannelId, sessions: current };
-      return;
-    }
+    announcedShares.current = { channelId: currentChannelId, sessions: current };
+    // 最初の一覧では、すでに共有している人を案内しない（共有の開始ではない）
+    if (!known) return;
     for (const share of sharingSessions) {
-      if (known.sessions.has(share.sessionId) || screenOpenRef.current || !currentChannelId)
-        continue;
+      // 共有を止めた人は一覧から外れるので、次に始めたときにもう一度案内する
+      if (known.has(share.sessionId) || screenOpenRef.current) continue;
       const channelId = currentChannelId;
       toast(t("call.screenShareStarted", { name: share.name }), {
         id: `call-screen-share:${share.sessionId}`,
@@ -255,9 +261,7 @@ export function CallBar({ channels = [] }: CallBarProps) {
         },
       });
     }
-    // 共有を止めた人は忘れ、次に始めたときにもう一度案内する
-    announcedShares.current = { channelId: currentChannelId, sessions: current };
-  }, [currentChannelId, restoreCallScreen, router, sharingSessions, t]);
+  }, [currentChannelId, restoreCallScreen, roomStateReady, router, sharingSessions, t]);
 
   if (!currentChannelId || connectionState === "idle") {
     return null;
@@ -301,6 +305,11 @@ export function CallBar({ channels = [] }: CallBarProps) {
         />
       </CallMenu>
     ) : null;
+  const outgoingInvites = channelOutgoing.map((invite) => ({
+    id: invite.id,
+    name: userName(invite.invitee_id),
+    onCancel: () => void cancelCallInvite(inviteApi, invite.id).catch(() => {}),
+  }));
   const statusPanel = <CallStatusPanel />;
   const deviceSelects = (
     <CallDeviceSelects
@@ -328,6 +337,7 @@ export function CallBar({ channels = [] }: CallBarProps) {
         chatOpen={callScreen.chatOpen}
         onChatOpenChange={callScreen.setChatOpen}
         onMinimize={callScreen.minimize}
+        outgoing={outgoingInvites}
         controls={
           <CallControls
             isMuted={isMuted}
@@ -356,11 +366,7 @@ export function CallBar({ channels = [] }: CallBarProps) {
         isMuted: p.is_muted,
         isSpeaking: speakingUserIds.has(p.user_id),
       }))}
-      outgoing={channelOutgoing.map((invite) => ({
-        id: invite.id,
-        name: userName(invite.invitee_id),
-        onCancel: () => void cancelCallInvite(inviteApi, invite.id).catch(() => {}),
-      }))}
+      outgoing={outgoingInvites}
       sharingScreen={!!localScreen}
       onOpenCallScreen={restoreCallScreen}
       stage={

@@ -1,9 +1,15 @@
-import { MessageSquareIcon, MessageSquareOffIcon, PictureInPicture2Icon } from "lucide-react";
+import {
+  MessageSquareIcon,
+  MessageSquareOffIcon,
+  PictureInPicture2Icon,
+  XIcon,
+} from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
+import type { CallBarOutgoingInvite } from "./CallBarView";
 import type { StageTile } from "./CallStage";
 import { VideoTile } from "./VideoTile";
 
@@ -18,6 +24,8 @@ export interface CallPaneProps {
   onChatOpenChange: (open: boolean) => void;
   /** 通話の画面を閉じて、右下の通話バーに戻す。 */
   onMinimize?: () => void;
+  /** 呼び出し中の相手。通話バーと同じく、取り消せる。 */
+  outgoing?: CallBarOutgoingInvite[];
   /** 下端の操作（`CallControls`）。招待・通信状況・オーディオデバイスもここに入れる。 */
   controls: ReactNode;
   className?: string;
@@ -34,6 +42,7 @@ export function CallPane({
   chatOpen,
   onChatOpenChange,
   onMinimize,
+  outgoing = [],
   controls,
   className,
 }: CallPaneProps) {
@@ -66,9 +75,14 @@ export function CallPane({
   return (
     <section
       aria-label={t("call.paneLabel")}
-      className={cn("flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background", className)}
+      // 低いとき（スマートフォンでチャットに入力している間など）は、見出しと小さいタイルの列を
+      // 畳み、画面共有を読める高さを残す
+      className={cn(
+        "flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background [container-name:callpane] [container-type:size]",
+        className,
+      )}
     >
-      <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
+      <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4 [@container_callpane_(max-height:24rem)]:hidden">
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold">{channelName}</h2>
           <p className="truncate text-micro text-muted-foreground">{status}</p>
@@ -86,6 +100,26 @@ export function CallPane({
           </Button>
         ) : null}
       </header>
+      {outgoing.length > 0 ? (
+        <ul className="flex shrink-0 flex-wrap gap-x-4 gap-y-1 border-b px-4 py-1.5 text-xs text-muted-foreground">
+          {outgoing.map((invite) => (
+            <li key={invite.id} className="flex min-w-0 items-center gap-1">
+              <span className="min-w-0 truncate">{t("call.calling", { name: invite.name })}</span>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                shape="circle"
+                aria-label={t("call.cancelInvite", { name: invite.name })}
+                title={t("call.cancelInvite", { name: invite.name })}
+                onClick={invite.onCancel}
+              >
+                <XIcon />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
 
       <div className="@container flex min-h-0 flex-1 flex-col gap-2 p-3">
         {focused ? (
@@ -95,7 +129,7 @@ export function CallPane({
               {renderTile(focused, "w-[min(100cqw,calc(100cqh*16/9))]")}
             </div>
             {others.length > 0 ? (
-              <ul className="flex shrink-0 gap-2 overflow-x-auto pb-1">
+              <ul className="flex shrink-0 gap-2 overflow-x-auto pb-1 [@container_callpane_(max-height:30rem)]:hidden">
                 {others.map((tile) => (
                   <li key={tile.key} className="w-36 shrink-0 @lg:w-44">
                     {renderTile(tile)}
@@ -127,7 +161,7 @@ export function CallPane({
       </div>
 
       {/* 操作はすべて下にまとめる（見出しには、通話の画面を閉じるボタンだけを置く） */}
-      <footer className="flex shrink-0 flex-wrap items-center justify-center gap-1.5 border-t px-4 py-3">
+      <footer className="flex shrink-0 flex-wrap items-center justify-center gap-1.5 border-t px-4 py-3 [@container_callpane_(max-height:24rem)]:py-1.5">
         <Button
           type="button"
           variant={chatOpen ? "default" : "secondary"}
@@ -165,31 +199,35 @@ export interface CallChannelLayoutProps {
 export function CallChannelLayout({ chat, call, chatOpen }: CallChannelLayoutProps) {
   // 通話の画面を出し入れしても本文（入力中の文面・スクロール位置）を作り直さないよう、
   // チャットの要素は常に同じ位置に置き、並び順は order で変える。
+  // 横に並べるのは、チャットにスレッド（幅 20rem）を開いても投稿一覧の幅が残る広さ（72rem）から。
+  // それより狭いときは、通話を上、チャットを下に重ねる。
   return (
-    <div className="flex h-full min-h-0 flex-col md:flex-row">
-      <div
-        hidden={Boolean(call) && !chatOpen}
-        className={
-          !call
-            ? "flex min-h-0 min-w-0 flex-1 flex-col"
-            : chatOpen
-              ? "order-2 flex min-h-0 min-w-0 flex-1 flex-col md:order-1"
-              : "hidden"
-        }
-      >
-        {chat}
-      </div>
-      {call ? (
+    <div className="@container/call-channel h-full min-h-0">
+      <div className="flex h-full min-h-0 flex-col @6xl/call-channel:flex-row">
         <div
+          hidden={Boolean(call) && !chatOpen}
           className={
-            chatOpen
-              ? "order-1 flex h-[45%] min-h-0 shrink-0 border-b md:order-2 md:h-auto md:w-[min(55%,48rem)] md:border-b-0 md:border-l"
-              : "flex min-h-0 min-w-0 flex-1"
+            !call
+              ? "flex min-h-0 min-w-0 flex-1 flex-col"
+              : chatOpen
+                ? "order-2 flex min-h-0 min-w-0 flex-1 flex-col @6xl/call-channel:order-1"
+                : "hidden"
           }
         >
-          {call}
+          {chat}
         </div>
-      ) : null}
+        {call ? (
+          <div
+            className={
+              chatOpen
+                ? "order-1 flex h-1/2 min-h-0 shrink-0 border-b @6xl/call-channel:order-2 @6xl/call-channel:h-auto @6xl/call-channel:w-[min(45%,36rem)] @6xl/call-channel:border-b-0 @6xl/call-channel:border-l"
+                : "flex min-h-0 min-w-0 flex-1"
+            }
+          >
+            {call}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }

@@ -42,7 +42,9 @@ function useVisibility(
   onVisibleChange: ((visible: boolean) => void) | undefined,
 ) {
   const callbackRef = useRef(onVisibleChange);
-  callbackRef.current = onVisibleChange;
+  // 映像のタイルがアバターに替わると、コールバックは undefined になる。監視を外すときの
+  // 「出ていない」は、監視していたときのコールバックへ届ける（届かないと受信の統計を取り続ける）
+  if (onVisibleChange) callbackRef.current = onVisibleChange;
   const enabled = !!onVisibleChange;
   useEffect(() => {
     const el = ref.current;
