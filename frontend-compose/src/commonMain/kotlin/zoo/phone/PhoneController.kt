@@ -687,25 +687,45 @@ class PhoneController(
             try {
                 cameraLock.withLock {
                     if (epoch != callEpoch) return@withLock
+                    var sent = false
                     try {
                         if (on) prepareCamera()
                         if (epoch != callEpoch) return@withLock
+                        sent = true
                         engine.command("video.camera", obj("on" to on, "facing" to face))
                         if (epoch != callEpoch) return@withLock
                         cameraFacing = face
                         if (cameraOn != on) { cameraOn = on; sendVideoState(current.target, session, epoch) }
-                    } catch (cancel: CancellationException) { throw cancel }
-                    catch (_: Exception) {
-                        if (epoch != callEpoch) return@withLock
-                        // 切り替えに失敗したら、エンジンは前のカメラも止めている
-                        if (on) cameraError = true
-                        if (cameraOn) { cameraOn = false; sendVideoState(current.target, session, epoch) }
-                    }
+                    } catch (cancel: CancellationException) {
+                        // 応答の 15 秒の制限（PhoneWebView）は CancellationException の派生。エンジンの処理は続いているので、失敗として扱う
+                        if (cancel !is TimeoutCancellationException) throw cancel
+                        cameraFailed(engine, on, sent, current.target, session, epoch)
+                    } catch (_: Exception) { cameraFailed(engine, on, sent, current.target, session, epoch) }
                 }
             } finally {
                 if (epoch == callEpoch && --cameraPending == 0) cameraBusy = false
             }
         }
+    }
+    /**
+     * カメラの操作が失敗・タイムアウトしたとき。エンジンは前のカメラも止めている。タイムアウトでは
+     * エンジンがまだカメラを開いている途中のことがあるので、オフの指示で開きかけの要求も無効にする
+     * （オフはエンジンのキューを待たずに返る）。
+     */
+    private suspend fun cameraFailed(engine: PhoneMedia, on: Boolean, sent: Boolean, channel: String, session: String, epoch: Int) {
+        if (epoch != callEpoch) return
+        if (on) {
+            // 権限の拒否などでエンジンへ送る前に失敗したときは、取り消すものがない
+            if (sent) {
+                try { engine.command("video.camera", obj("on" to false)) }
+                catch (cancel: CancellationException) { if (cancel !is TimeoutCancellationException) throw cancel }
+                catch (_: Exception) {}
+            }
+            if (epoch != callEpoch) return
+            // SFU へ移ったために無効になった要求は、失敗として表示しない
+            if (!sfuRoom) cameraError = true
+        }
+        if (cameraOn) { cameraOn = false; sendVideoState(channel, session, epoch) }
     }
     fun toggleCamera() = setCamera(!cameraOn)
     fun switchCamera() { if (cameraOn) setCamera(true, if (cameraFacing == "user") "environment" else "user") }
@@ -717,7 +737,8 @@ class PhoneController(
     }
     /**
      * 自分の映像の状態をサーバーへ送る。最新の値だけを送り、失敗したら 10 秒ごとに送り直す
-     * （Web は次の heartbeat で送り直す。成功するか退出するまで続ける）。
+     * （Web は次の heartbeat で送り直す。成功するか退出するまで続ける）。`is_muted` は API の必須項目なので、
+     * 送るたびに今のミュートの状態を入れる。個々の要求のタイムアウトも失敗として送り直す。
      */
     private fun sendVideoState(channel: String, session: String, epoch: Int) {
         val value = cameraOn
@@ -728,10 +749,15 @@ class PhoneController(
         videoStateJob = scope.launch {
             while (epoch == callEpoch && cameraOn == value) {
                 try {
-                    api("/api/channels/${channel.encodeURLPathPart()}/call/state", "POST", obj("session_id" to session, "is_video_on" to value))
+                    val muted = call?.muted ?: false
+                    api("/api/channels/${channel.encodeURLPathPart()}/call/state", "POST",
+                        obj("session_id" to session, "is_muted" to muted, "is_video_on" to value))
                     return@launch
-                } catch (cancel: CancellationException) { throw cancel }
-                catch (_: Exception) { delay(10_000) }
+                } catch (cancel: CancellationException) {
+                    // api() の 15 秒の制限は送り直す。通話の終了・次の操作によるキャンセルはここで止める
+                    if (cancel !is TimeoutCancellationException) throw cancel
+                    delay(10_000)
+                } catch (_: Exception) { delay(10_000) }
             }
         }
     }

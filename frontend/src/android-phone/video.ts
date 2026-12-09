@@ -71,6 +71,8 @@ export class AndroidVideo {
   private camera: MediaStreamTrack | null = null;
   private facing: CameraFacing = "user";
   private queue: Promise<void> = Promise.resolve();
+  /** オフ・SFU への切り替えで進める。開きかけのカメラは、取得後にこれが変わっていたら送らずに止める。 */
+  private generation = 0;
   private closed = false;
   private quality = new Map<string, LinkQuality>();
   private applied = new Map<string, QualityLevel>();
@@ -93,23 +95,29 @@ export class AndroidVideo {
     media.videoEncoder = (id, slot, sender) => this.encode(id, slot, sender);
   }
 
-  /** カメラのオン・オフと切り替え。1 本のキューで順に処理する（Web と同じ）。失敗は呼び出し側へ返す。 */
+  /**
+   * カメラのオン・オフと切り替え。1 本のキューで順に処理する（Web と同じ）。失敗は呼び出し側へ返す。
+   * オフはキューを待たずに送信を止め、開きかけの要求も無効にする（Kotlin の応答待ちのタイムアウト後の取り消しにも使う）。
+   */
   setCamera(on: boolean, facing: CameraFacing = this.facing): Promise<void> {
-    // 止めるときはキューを待たずに送信を止める（Web と同じ）
-    if (!on) this.stopCamera();
+    if (!on) {
+      this.cancelCamera();
+      return Promise.resolve();
+    }
+    const generation = this.generation;
     const run = this.queue.then(async () => {
-      if (this.closed) return;
-      if (!on) {
-        this.stopCamera();
-        return;
-      }
+      if (this.closed || generation !== this.generation)
+        throw new Error("camera request cancelled");
       if (this.camera && this.facing === facing && this.camera.readyState === "live") return;
+      // 向きの切り替えでは、要求した向きのカメラだけを受け入れる（別のカメラを黙って送り続けない）
+      const switching = this.camera !== null && this.facing !== facing;
       // 多くの端末は 2 台のカメラを同時に開けないので、前のカメラを止めてから開く
       this.stopCamera();
-      const track = await openCamera(facing);
-      if (this.closed) {
+      const track = await openCamera(facing, switching);
+      // 開いている間に止められた（オフ・SFU への切り替え・退出）なら、送らずに止める
+      if (this.closed || generation !== this.generation) {
         track.stop();
-        return;
+        throw new Error("camera request cancelled");
       }
       this.camera = track;
       this.facing = facing;
@@ -123,11 +131,18 @@ export class AndroidVideo {
         if (this.camera === track) this.stopCamera();
         throw new Error("camera replacement failed");
       }
+      if (this.camera !== track) throw new Error("camera request cancelled");
       this.watchQuality();
       this.render();
     });
     this.queue = run.catch(() => {});
     return run;
+  }
+
+  /** 送っているカメラと、開きかけの要求をすべて止める（オフ・SFU への切り替え）。 */
+  cancelCamera() {
+    this.generation++;
+    this.stopCamera();
   }
 
   /** 送っているカメラを止める（SFU への切り替え・退出でも呼ぶ）。 */
@@ -356,11 +371,12 @@ export class AndroidVideo {
   }
 }
 
-async function openCamera(facing: CameraFacing): Promise<MediaStreamTrack> {
+async function openCamera(facing: CameraFacing, exact: boolean): Promise<MediaStreamTrack> {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
     video: {
-      facingMode: { ideal: facing },
+      // 最初は向きを優先するだけ（片側にしかカメラがない端末でも開く）。切り替えでは向きを必須にする
+      facingMode: exact ? { exact: facing } : { ideal: facing },
       width: { ideal: CAMERA_CAPTURE.width },
       height: { ideal: CAMERA_CAPTURE.height },
       frameRate: { ideal: CAMERA_CAPTURE.frameRate, max: 30 },
@@ -368,6 +384,12 @@ async function openCamera(facing: CameraFacing): Promise<MediaStreamTrack> {
   });
   const track = stream.getVideoTracks()[0];
   if (!track) throw new DOMException("No camera track", "NotFoundError");
+  // 向きを報告する端末で、別の向きのカメラが返ったら失敗にする
+  const actual = track.getSettings().facingMode;
+  if (exact && actual && actual !== facing) {
+    for (const t of stream.getTracks()) t.stop();
+    throw new DOMException("Camera facing unavailable", "OverconstrainedError");
+  }
   track.contentHint = "motion";
   return track;
 }

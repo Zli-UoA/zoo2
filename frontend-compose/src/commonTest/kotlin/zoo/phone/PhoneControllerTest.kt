@@ -39,6 +39,9 @@ class PhoneControllerTest {
         var heartbeatStatus: Int? = null
         var heartbeatDelay = 0L
         var signalTimeouts = 0
+        var stateTimeouts = 0
+        /** カメラの起動が PhoneWebView の 15 秒の制限を超える。 */
+        var cameraTimeout = false
         var sfuTimeout = false
         var streamTimeout = false
         var phoneStreamTimeout = false
@@ -74,6 +77,7 @@ class PhoneControllerTest {
                 }
                 path.contains("/call/sfu/") && sfuTimeout -> { delay(20_000); obj() }
                 path.endsWith("/call/signal") && signalTimeouts > 0 -> { signalTimeouts--; delay(20_000); obj() }
+                path.endsWith("/call/state") && stateTimeouts > 0 -> { stateTimeouts--; delay(20_000); obj() }
                 path.endsWith("/command") -> {
                     val action = body?.text("action").orEmpty(); phoneActions.add(action)
                     if (action == "call") pendingPhoneCall?.await()
@@ -90,6 +94,7 @@ class PhoneControllerTest {
                     commands.add(method); payloads.add(payload)
                     if (method in failingCommands) error("$method failed")
                     if (method in hangingCommands) awaitCancellation()
+                    if (method == "video.camera" && cameraTimeout && payload.flag("on")) withTimeout(15_000) { awaitCancellation() }
                     if (kind == "sip" && method == "rtc.start" && payload["room_state"]?.jsonObject?.text("offerer_session_id") == payload.text("session_id")) callback("signal", obj("signal" to obj("type" to "offer", "sdp" to "v=0")))
                     if (kind == "sip" && method == "rtc.event" && payload["data"]?.jsonObject?.get("signal")?.jsonObject?.text("type") == "offer") callback("signal", obj("signal" to obj("type" to "answer", "sdp" to "v=0")))
                 }
@@ -437,7 +442,7 @@ class PhoneControllerTest {
         assertEquals(obj("on" to true, "facing" to "user"), f.payloads[f.commands.lastIndexOf("video.camera")])
         assertTrue(f.controller.cameraOn)
         assertTrue(f.controller.videoVisible)
-        assertEquals(obj("session_id" to "id-2", "is_video_on" to true), f.bodies["/api/channels/general/call/state"])
+        assertEquals(obj("session_id" to "id-2", "is_muted" to false, "is_video_on" to true), f.bodies["/api/channels/general/call/state"])
         f.controller.switchCamera(); runCurrent()
         assertEquals(obj("on" to true, "facing" to "environment"), f.payloads[f.commands.lastIndexOf("video.camera")])
         assertEquals("environment", f.controller.cameraFacing)
@@ -477,7 +482,7 @@ class PhoneControllerTest {
         // 権限の取り消しなどで、エンジンがカメラを止めた
         f.events.getValue("channel")("camera_ended", obj()); runCurrent()
         assertFalse(f.controller.cameraOn)
-        assertEquals(obj("session_id" to "id-2", "is_video_on" to false), f.bodies["/api/channels/general/call/state"])
+        assertEquals(obj("session_id" to "id-2", "is_muted" to false, "is_video_on" to false), f.bodies["/api/channels/general/call/state"])
         // 映像に対応しない端末では、申告しない値をエンジンに渡す
         f.controller.hangup(); runCurrent()
         f.controller.close()
@@ -486,6 +491,35 @@ class PhoneControllerTest {
         plain.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2"))), "max_participants" to 6)); runCurrent()
         assertFalse(plain.payloads.first().flag("video"))
         plain.controller.close()
+    }
+
+    @Test fun cameraTimeoutStopsTheEngineRequestAndStateTimeoutsAreRetried() = runTest {
+        val f = Fixture(backgroundScope, video = true)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2"))), "max_participants" to 6))
+        runCurrent()
+        f.events.getValue("channel")("video_available", obj("available" to true))
+        // 応答がタイムアウトしても、エンジンは開きかけのカメラを続けているので、オフの指示で無効にする
+        f.cameraTimeout = true
+        f.controller.toggleCamera(); advanceTimeBy(16_000); runCurrent()
+        assertEquals(obj("on" to false), f.payloads[f.commands.lastIndexOf("video.camera")])
+        assertFalse(f.controller.cameraOn)
+        assertTrue(f.controller.cameraError)
+        assertFalse(f.controller.cameraBusy)
+        // 状態の送信がタイムアウトしたら、ミュートの状態を含めて送り直す
+        f.cameraTimeout = false
+        f.controller.clearCameraError()
+        f.stateTimeouts = 1
+        f.controller.toggleCamera(); runCurrent()
+        assertTrue(f.controller.cameraOn)
+        advanceTimeBy(15_500); runCurrent()
+        val before = f.requests.count { it == "POST /api/channels/general/call/state" }
+        advanceTimeBy(10_500); runCurrent()
+        assertEquals(before + 1, f.requests.count { it == "POST /api/channels/general/call/state" })
+        assertEquals(obj("session_id" to "id-2", "is_muted" to false, "is_video_on" to true), f.bodies["/api/channels/general/call/state"])
+        f.controller.hangup(); runCurrent()
+        f.controller.close()
     }
 
     @Test fun diagnosticsAreCollectedOnlyWhileWatchedAndKeepOnlyPresentPeers() = runTest {

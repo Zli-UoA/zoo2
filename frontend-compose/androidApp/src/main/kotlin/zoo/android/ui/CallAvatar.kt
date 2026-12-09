@@ -88,11 +88,14 @@ internal fun CallAvatar(
 internal fun CallToggle(
     label: String, icon: UiIcon, active: Boolean, colors: AndroidColors, enabled: Boolean = true,
     /** 読み上げの名前。ラベルだけでは操作が分からないとき（カメラのオン・オフなど）に渡す。 */
-    description: String? = null, toggle: () -> Unit,
+    description: String? = null,
+    /** false ならオン・オフのない操作（カメラの切り替えなど）。読み上げでスイッチではなくボタンにする。 */
+    switch: Boolean = true, toggle: () -> Unit,
 ) {
     Column(
         Modifier.widthIn(min = 76.dp).heightIn(min = AndroidControlSize.target)
-            .toggleable(active, enabled = enabled, role = Role.Switch) { toggle() }
+            .then(if (switch) Modifier.toggleable(active, enabled = enabled, role = Role.Switch) { toggle() }
+                else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = toggle))
             .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
             .alpha(if (enabled) 1f else .45f).padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -286,7 +289,7 @@ private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispat
                     dispatch(AndroidUiAction.ToggleCamera)
                 }
                 if (camera.on) CallToggle(androidLabel("call.cameraSwitch", "切り替え"), UiIcon.CameraSwitch, false, colors,
-                    enabled = !camera.busy, description = androidLabel("call.cameraSwitchDescription", "前面と背面のカメラを切り替える")) {
+                    enabled = !camera.busy, description = androidLabel("call.cameraSwitchDescription", "前面と背面のカメラを切り替える"), switch = false) {
                     dispatch(AndroidUiAction.SwitchCamera)
                 }
             }

@@ -211,9 +211,11 @@ async function switchToSfu() {
   if (sfuMode) return;
   sfuMode = true;
   // SFU の部屋では映像を送らない（docs/calls-sfu.md）。Kotlin は mode_changed でも状態をオフにする
-  if (video?.cameraOn) {
-    video.stopCamera();
-    emit("camera_ended", {});
+  // カメラを開いている途中の要求も無効にする（取得後に送らずに止める）
+  if (video) {
+    const wasOn = video.cameraOn;
+    video.cancelCamera();
+    if (wasOn) emit("camera_ended", {});
   }
   // 参加者ごとに SFU の再生を開始し、双方の準備ができるまでメッシュを維持する。
   const source = media?.micTrack();
