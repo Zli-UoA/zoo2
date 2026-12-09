@@ -20,12 +20,16 @@ export function isStorybookVitestInput(path, project) {
 export const isDedicatedPlaywrightTypecheckInput = path =>
   /^frontend\/(?:e2e\/(?:oidc|e2ee)\.spec\.ts|playwright\.(?:oidc|e2ee)\.config\.ts)$/.test(path);
 
-// Data files outside frontend/ that a test reads with fs (not an import Vitest can follow).
-// An edit to one is treated as an edit to the test that reads it, for both job and test selection.
+// Data files outside frontend/ that tests import. Test selection only follows modules under frontend/,
+// so an edit to one is treated as an edit to the tests that read it, for both job and test selection.
+// The translation detection corpus runs in both the unit (Node) and browser projects.
 const fixtureTests = new Map([
-  ['client-types/fixtures/translation-detect-corpus.json', 'frontend/src/lib/translationDetect.corpus.test.ts'],
+  ['client-types/fixtures/translation-detect-corpus.json', [
+    'frontend/src/lib/translationDetect.corpus.test.ts',
+    'frontend/src/lib/translationDetect.corpus.browser.test.ts',
+  ]],
 ]);
 
-export const fixtureTestChange = change => fixtureTests.has(change.path) && change.status === 'M'
-  ? { ...change, path: fixtureTests.get(change.path) }
-  : change;
+export const fixtureTestChanges = change => fixtureTests.has(change.path) && change.status === 'M'
+  ? fixtureTests.get(change.path).map(path => ({ ...change, path }))
+  : [change];

@@ -25,7 +25,7 @@ on:
       # frontend が link: 依存で読む E2EE の wasm（@zoo/crypto-wasm）。
       - "crates/zoo-crypto/**"
       - "crates/zoo-crypto-wasm/**"
-      # 言語判定の例文集（frontend/src/lib/translationDetect.corpus.test.ts が読む）。
+      # 言語判定の例文集（frontend/src/lib/translationDetect.corpusSuite.ts が読む）。
       - "client-types/fixtures/translation-detect-corpus.json"
       - "rust-toolchain.toml"
       - "infra/Dockerfile-frontend-deploy*"

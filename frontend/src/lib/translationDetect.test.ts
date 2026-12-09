@@ -18,7 +18,7 @@ describe("detectScript", () => {
     ["コーヒーブレイクにしよう", "ja"],
     ["내일 회의는 열 시부터입니다.", "ko"],
     ["明天的会议从十点开始，请准时参加。", "zh"],
-    ["明天的會議從十點開始，請準時參加。", "zh"],
+    ["明天的會議從十點開始，我們請大家準時參加。", "zh"],
     ["The meeting starts at ten tomorrow.", "latin"],
     ["La réunion commence à dix heures demain.", "latin"],
     ["Привет, как дела сегодня?", "other"],
@@ -40,9 +40,13 @@ describe("detectScript", () => {
     expect(detectScript("經濟發展報告")).toBeNull();
     // 日本語と中国語の手がかりが両方ある（気 と 们）なら決めない。
     expect(detectScript("天気预报们说")).toBeNull();
-    // 全角の「，」「；」は中国語の手がかり。「！」「？」は日本語でも使うので手がかりにしない。
-    expect(detectScript("東京大学，京都大学")).toBe("zh");
+    // 全角の「，」「“”」は日本語でも使うので、それだけでは中国語にしない（「！」「？」は数えない）。
+    expect(detectScript("東京大学，京都大学")).toBeNull();
+    expect(detectScript("東京，大阪，名古屋")).toBeNull();
+    expect(detectScript("“重要”連絡事項")).toBeNull();
     expect(detectScript("東京大学！京都大学？")).toBeNull();
+    // 句読点と中国語の機能語が合わせて 2 点以上あれば中国語。
+    expect(detectScript("你們明天來嗎，大家一起")).toBe("zh");
     // 「這」は日本語でも使う。
     expect(detectScript("腹這い姿勢保持訓練")).toBe("ja");
     // 中国語にしかない字があれば中国語。
@@ -70,6 +74,23 @@ describe("detectScript", () => {
     expect(detectScript("👍👍👍👍👍👍👍👍👍")).toBeNull();
     // 漢字が 3 字以下なら、中国語の手がかりがあっても判定しない。
     expect(detectScript("谢谢你")).toBeNull();
+  });
+
+  it("does not take kanji-only Japanese with shared function words as Chinese", () => {
+    // 不・在・有・要 は中国語の機能語だが、日本語の熟語にも多い。漢字だけの日本語は中国語にしない。
+    expect(detectScript("担当者不在時連絡先")).not.toBe("zh");
+    expect(detectScript("在庫不足確認")).not.toBe("zh");
+    expect(detectScript("有給休暇申請")).not.toBe("zh");
+    // 踊り字「々」は手がかりにしない（ブラウザーの big5 は HKSCS も復号する）。
+    expect(detectScript("佐々木部長")).not.toBe("zh");
+  });
+
+  it("does not count kana in kaomoji", () => {
+    expect(detectScript("Great job everyone (ノ◕ヮ◕)ノ")).toBe("latin");
+    expect(detectScript("Thanks for the quick fix ヽ(・∀・)ノ")).toBe("latin");
+    // 空白に挟まれたかな、括弧の中の日本語は数える。
+    expect(detectScript("Docker image を rebuild して push した")).toBe("ja");
+    expect(detectScript("(ノートを見て)")).toBe("ja");
   });
 
   it("does not let shared function words or a few kana decide the language", () => {
@@ -174,8 +195,12 @@ describe("charsetTables", () => {
   it("builds the kanji of JIS X 0208, GB2312 and Big5", () => {
     const tables = charsetTables();
     expect(tables?.jis.size).toBe(6355);
-    expect(tables?.gb2312.size).toBe(6763);
+    // GB2312 の 6763 字から「〇」を除く（日中の手がかりにしない）。
+    expect(tables?.gb2312.size).toBe(6762);
+    // Big5 の常用字 5401 字と次常用字 7652 字（重複の 2 字を含む）。HKSCS などの拡張は入れない。
     expect(tables?.big5.size).toBeGreaterThan(13000);
+    expect(tables?.big5.size).toBeLessThan(13060);
+    expect(tables?.big5.has("々")).toBe(false);
     expect(tables?.jis.has("駅")).toBe(true);
     expect(tables?.gb2312.has("们")).toBe(true);
     expect(tables?.big5.has("們")).toBe(true);

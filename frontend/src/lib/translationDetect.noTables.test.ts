@@ -23,7 +23,8 @@ describe("detectScript without the character set decoders", () => {
     expect(charsetTables()).toBeNull();
     // 表がなければ、漢字だけの文は機能語・句読点の手がかりでだけ決める。
     expect(detectScript("会議室予約済")).toBeNull();
-    expect(detectScript("服务器已经重启了，麻烦大家确认一下。")).toBe("zh");
+    expect(detectScript("服务器已经重启了，麻烦大家确认一下。")).toBeNull();
+    expect(detectScript("你們這個怎麼用，大家知道嗎")).toBe("zh");
     expect(detectScript("明日の会議は十時からです。")).toBe("ja");
   });
 });

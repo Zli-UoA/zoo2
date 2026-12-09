@@ -858,5 +858,190 @@
     "text": "今天我们在会上讨论了下周的发布计划。请大家在明天下午之前确认日文版产品名称「ゆき」的最终写法。",
     "expected": "zh",
     "category": "mixed-zh"
+  },
+  {
+    "text": "担当者不在時連絡先",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "在庫不足確認",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "有給休暇申請",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "佐々木部長",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "東京，大阪，名古屋",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "“重要”連絡事項",
+    "expected": "ja",
+    "category": "ja-kanji"
+  },
+  {
+    "text": "Great job everyone (ノ◕ヮ◕)ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Thanks for the quick fix ヽ(・∀・)ノ",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "Deploy finished, see you tomorrow (´・ω・`)",
+    "expected": "latin",
+    "category": "mixed-en-kaomoji"
+  },
+  {
+    "text": "経費精算締切",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "年末年始休業案内",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "定例会議議事録",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "新入社員研修日程",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "本番環境障害報告",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "来週月曜日午前十時集合",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "品質管理部門",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "人事評価面談",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "交通費申請書提出",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "要確認事項一覧",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "在宅勤務申請",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "不具合修正完了",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "有効期限切",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "山田太郎",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "鈴木一郎課長",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "渡辺部長宛",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "高橋様",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "佐藤花子",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "大阪府大阪市北区梅田",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "北海道札幌市中央区",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "福岡県福岡市博多区",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "名古屋駅前広場",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "横浜市役所",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "京都府立大学",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "神奈川県川崎市",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "野々村",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "了解",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
+  },
+  {
+    "text": "承知",
+    "expected": "ja",
+    "category": "ja-kanji-heldout"
   }
 ]

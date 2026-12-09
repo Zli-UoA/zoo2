@@ -9,7 +9,7 @@ import type { Locale } from "./i18n/locale";
  * - `ko`: ハングルが 2 字以上、かつ 3 割以上。
  * - `other`: かな・ハングル・漢字・ラテン文字以外の文字（キリル文字・アラビア文字など）が半分以上。
  * - `ja`: かなが 2 字以上、かつ 5% 以上（ラテン文字が多くても）。中国語の手がかりがなければ、かな 1 字でも
- *   （ラテン文字が 7 割未満のとき）。
+ *   （ラテン文字が 7 割未満のとき）。顔文字の中のかな（`(ノ◕ヮ◕)ノ`）は数えない。
  * - 漢字が半分以上で 4 字以上（かなが 2 字未満）の文は、文字コードの表による漢字の手がかりで決める。
  *   日本語の手がかりだけなら `ja`、中国語の手がかりだけなら `zh`（簡体字と繁体字は区別しない）。
  * - `latin`: ラテン文字が 7 割以上で 8 文字以上。英語かどうかは見分けない。
@@ -104,17 +104,36 @@ function range(from: number, to: number): number[] {
   return Array.from({ length: to - from + 1 }, (_, i) => from + i);
 }
 
-/** `encoding` で、`leads` × `trails` の 2 バイトを 1 字ずつ復号し、漢字だけを集める。 */
-function decodeKanji(encoding: string, leads: number[], trails: number[]): Set<string> {
+/** `leads` × `trails` の 2 バイトの符号のうち、`from` 以上 `to` 以下のもの（`0xA440` のように書く）。 */
+function codes(leads: number[], trails: number[], from = 0, to = 0xffff): number[] {
+  const result: number[] = [];
+  for (const lead of leads)
+    for (const trail of trails) {
+      const code = (lead << 8) | trail;
+      if (code >= from && code <= to) result.push(code);
+    }
+  return result;
+}
+
+/**
+ * 表に入っていても、日中の手がかりにしない字（踊り字・しめ・同の字点・漢数字のゼロ）。日中どちらの文でも使う。
+ * 「々」などは Big5 の拡張の範囲にもあり、表に入ると中国語の手がかりになってしまう（`佐々木部長`）。
+ */
+const NEUTRAL_KANJI = new Set("々〆仝〇");
+
+/** `encoding` で、2 バイトの符号を 1 字ずつ復号し、漢字だけを集める。 */
+function decodeKanji(encoding: string, codes: number[]): Set<string> {
   // 1 字ずつ改行で区切って 1 回で復号する（未定義のバイトは U+FFFD になり、漢字ではないので捨てる）。
   const bytes: number[] = [];
-  for (const lead of leads) for (const trail of trails) bytes.push(lead, trail, 0x0a);
+  for (const code of codes) bytes.push(code >> 8, code & 0xff, 0x0a);
   const decoded = new TextDecoder(encoding).decode(new Uint8Array(bytes));
   const kanji = new Set<string>();
   for (const line of decoded.split("\n"))
-    if ([...line].length === 1 && HAN.test(line)) kanji.add(line);
+    if ([...line].length === 1 && HAN.test(line) && !NEUTRAL_KANJI.has(line)) kanji.add(line);
   return kanji;
 }
+
+const BIG5_TRAILS = [...range(0x40, 0x7e), ...range(0xa1, 0xfe)];
 
 let tables: CharsetTables | null | undefined;
 /**
@@ -129,13 +148,19 @@ export function charsetTables(): CharsetTables | null {
       // Shift_JIS の漢字: 先頭 0x88–0x9F・0xE0–0xEA、2 バイト目 0x40–0x7E・0x80–0xFC。
       jis: decodeKanji(
         "shift_jis",
-        [...range(0x88, 0x9f), ...range(0xe0, 0xea)],
-        [...range(0x40, 0x7e), ...range(0x80, 0xfc)],
+        codes(
+          [...range(0x88, 0x9f), ...range(0xe0, 0xea)],
+          [...range(0x40, 0x7e), ...range(0x80, 0xfc)],
+        ),
       ),
       // GB2312 の漢字: gbk の先頭 0xB0–0xF7、2 バイト目 0xA1–0xFE。
-      gb2312: decodeKanji("gbk", range(0xb0, 0xf7), range(0xa1, 0xfe)),
-      // Big5 の漢字: 先頭 0xA4–0xF9、2 バイト目 0x40–0x7E・0xA1–0xFE。
-      big5: decodeKanji("big5", range(0xa4, 0xf9), [...range(0x40, 0x7e), ...range(0xa1, 0xfe)]),
+      gb2312: decodeKanji("gbk", codes(range(0xb0, 0xf7), range(0xa1, 0xfe))),
+      // Big5 の漢字: 常用字 0xA440–0xC67E と次常用字 0xC940–0xF9D5 だけ（2 バイト目 0x40–0x7E・0xA1–0xFE）。
+      // WHATWG の big5 は HKSCS を含むので、ほかの範囲（ETEN の拡張・HKSCS）は使わない。
+      big5: decodeKanji("big5", [
+        ...codes(range(0xa4, 0xc6), BIG5_TRAILS, 0xa440, 0xc67e),
+        ...codes(range(0xc9, 0xf9), BIG5_TRAILS, 0xc940, 0xf9d5),
+      ]),
     };
   } catch {
     tables = null;
@@ -160,14 +185,36 @@ export function kanjiSign(ch: string, t: CharsetTables): "ja" | "zh" | null {
 }
 
 /**
- * 中国語の機能語。日本語の漢字だけの文にも 1 字なら出る（的・了・不・在 など）ので、2 種類以上あるときだけ
- * 中国語の手がかりにする（表を使えない環境でも使う）。
+ * 中国語の機能語。日本語の熟語にほとんど出ない字（你・們・嗎・呢 など）は 1 点、日本語の熟語にも多い字
+ * （不・在・有・要・的・了 など。`担当者不在時連絡先`・`有給休暇申請`・`具体的`・`完了`）は 0.5 点とし、
+ * 中国語の句読点（1 点）と合わせて `ZH_CUE_SCORE` 点以上のときだけ中国語の手がかりにする（同じ字は 1 回だけ
+ * 数える。表を使えない環境でも使う）。
  */
-const ZH_FUNCTION_WORDS = new Set(
-  "的了是我你他她們那哪嗎呢吧啊很沒不在有也都就要個麼什怎謝對還給讓過",
-);
-/** 中国語の句読点。`！`・`？`・`：` は日本語でも使うので入れない。 */
+const ZH_FUNCTION_WORDS = new Set("你她們们這这嗎吗呢吧啊很沒没麼么什怎讓让");
+const ZH_COMMON_FUNCTION_WORDS = new Set("的了是我他那哪不在有也都就要個对對謝谢還给給过過");
+const ZH_CUE_SCORE = 2;
+/**
+ * 中国語の句読点。日本語でも横書きの `，` や `“”` を使うので、これだけでは決め手にしない。
+ * `！`・`？`・`：` は数えない。
+ */
 const ZH_PUNCTUATION = /[，；“”]/u;
+/** かなの前後にあれば、そのかなを本文の一部とみなす文字（かな・漢字・長音記号）。 */
+const JAPANESE_LETTER = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}ーｰ]/u;
+/** かなの前後にあっても、本文として扱う区切り（空白・日本語の句読点と括弧）。 */
+const TEXT_BOUNDARY = /[\s、。，．「」『』（）・！？…]/u;
+
+/**
+ * 前後にかな・漢字のないかなが、顔文字などの記号に挟まれていれば数えない（`(ノ◕ヮ◕)ノ`）。
+ * 空白やラテン文字に挟まれたかな（`Docker image を rebuild`）は数える。
+ */
+function isKaomojiKana(chars: string[], i: number): boolean {
+  const prev = chars[i - 1];
+  const next = chars[i + 1];
+  if ((prev && JAPANESE_LETTER.test(prev)) || (next && JAPANESE_LETTER.test(next))) return false;
+  const textual = (ch: string | undefined) =>
+    ch === undefined || LETTER.test(ch) || TEXT_BOUNDARY.test(ch);
+  return !(textual(prev) && textual(next));
+}
 // 長音記号「ー」「ｰ」は Script=Common だが文字（\p{L}）で、かなと一緒に使う。
 const KANA_COMMON = /[ーｰ]/u;
 
@@ -180,13 +227,21 @@ export function detectScript(text: string): DetectedScript | null {
   let other = 0;
   let zhPunctuation = false;
   const kanji: string[] = [];
-  for (const ch of detectableText(text)) {
+  // 符号位置ごとに見る（前後の字を見るので配列にする）。
+  const chars = Array.from(detectableText(text));
+  for (const [i, ch] of chars.entries()) {
     if (ZH_PUNCTUATION.test(ch)) zhPunctuation = true;
     // 文字（`\p{L}`）だけを数える。ローマ数字（Ⅳ）や単独の濁点「゛」などの記号は数えない。
     if (!LETTER.test(ch)) continue;
+    if (KANA.test(ch) || KANA_COMMON.test(ch)) {
+      // 顔文字の中のかなは、文字としても数えない。
+      if (isKaomojiKana(chars, i)) continue;
+      letters += 1;
+      kana += 1;
+      continue;
+    }
     letters += 1;
-    if (KANA.test(ch) || KANA_COMMON.test(ch)) kana += 1;
-    else if (HANGUL.test(ch)) hangul += 1;
+    if (HANGUL.test(ch)) hangul += 1;
     else if (HAN.test(ch)) {
       han += 1;
       kanji.push(ch);
@@ -196,20 +251,24 @@ export function detectScript(text: string): DetectedScript | null {
   if (letters === 0) return null;
   // 漢字の手がかりは、かなが 2 字未満のときだけ要る。かなの多い日本語では表を作らない。
   let jaSign = false;
-  // 文字コードの表と句読点による手がかり（1 字・1 つでも決め手になる）。
-  let zhSign = zhPunctuation;
-  // 中国語の機能語 2 種類以上。日中で共用する字（都・在 など）なので、日本語の熟語でも数えてしまう。
+  // 文字コードの表による中国語の手がかり（1 字でも決め手になる）。
+  let zhSign = false;
+  // 中国語の機能語と句読点の点数が `ZH_CUE_SCORE` 以上。句読点や機能語 1 つだけでは決め手にしない。
   let zhFunctionWords = false;
   if (kana < KANA_MIN && kanji.length > 0) {
     const t = charsetTables();
     const functionWords = new Set<string>();
+    let score = zhPunctuation ? 1 : 0;
     for (const ch of kanji) {
       const sign = t ? kanjiSign(ch, t) : null;
       if (sign === "ja") jaSign = true;
       else if (sign === "zh") zhSign = true;
-      if (ZH_FUNCTION_WORDS.has(ch)) functionWords.add(ch);
+      if (functionWords.has(ch)) continue;
+      functionWords.add(ch);
+      if (ZH_FUNCTION_WORDS.has(ch)) score += 1;
+      else if (ZH_COMMON_FUNCTION_WORDS.has(ch)) score += 0.5;
     }
-    zhFunctionWords = functionWords.size >= 2;
+    zhFunctionWords = score >= ZH_CUE_SCORE;
   }
   if (hangul >= HANGUL_MIN && hangul / letters >= HANGUL_RATIO) return "ko";
   if (letters >= MIN_DETECT_LETTERS && other / letters >= OTHER_RATIO) return "other";
@@ -219,9 +278,8 @@ export function detectScript(text: string): DetectedScript | null {
   // かなが 2 字以上でも 5% 未満の文は、日本語とも中国語とも決めない（中国語の長文に「ゆき」を混ぜたなど。
   // 漢字の手がかりも調べていない）。ラテン文字が主ならラテン文字。
   if (kana >= KANA_MIN) return latinText ? "latin" : null;
-  // かな 1 字は、表・句読点による中国語の手がかりがなく、ラテン文字が主でなければ日本語（`丸の内一丁目`）。
-  // 機能語（都・在 など）だけでは覆さない（`東京都内の在庫状況`）。
-  if (kana === 1 && !zhSign && latin / letters < LATIN_RATIO) return "ja";
+  // かな 1 字は、中国語の手がかりがなく、ラテン文字が主でなければ日本語（`丸の内一丁目`、`東京都内の在庫状況`）。
+  if (kana === 1 && !zhSign && !zhFunctionWords && latin / letters < LATIN_RATIO) return "ja";
   if (han / letters >= HAN_RATIO) {
     // 漢字が主の文は、日本語か中国語の片方の手がかりだけがあるときに決める。どちらもない、または両方ある
     // （`東京都千代田区永田町`）ときは決めない。
