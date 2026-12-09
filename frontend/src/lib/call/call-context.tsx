@@ -347,6 +347,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const videoQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   // 押した操作から決まる、枠ごとの希望（オンかオフか）。キューの処理は、この希望に合わせる
   const wantVideoRef = useRef<Record<VideoSlot, boolean>>({ camera: false, screen: false });
+  // 枠ごとの操作の連番。失敗や停止で希望をオフに戻すのは、そのあとに操作がないときだけ（オフ・オンと
+  // 続けて押した最後のオンを取り消さない）
+  const videoOpSeqRef = useRef<Record<VideoSlot, number>>({ camera: 0, screen: 0 });
   // 選んだがまだ採用していない画面（キューが前の処理を待っている間）を捨てる関数。停止・退出・SFU への
   // 切り替えですぐ止める（まだ選択中なら、選ばれた時点で止める）
   const pendingScreenPicksRef = useRef(new Set<() => void>());
@@ -1349,6 +1352,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         return Promise.resolve();
       const want = !wantVideoRef.current[slot];
       wantVideoRef.current[slot] = want;
+      const seq = ++videoOpSeqRef.current[slot];
+      /** この操作のあとに操作がなければ、希望をオフに戻す */
+      const giveUp = () => {
+        if (videoOpSeqRef.current[slot] === seq) wantVideoRef.current[slot] = false;
+      };
       // 止めた track は何も送らない。ピアからの取り外しとサーバーへの通知はキューで続ける
       if (!want) {
         localVideoRef.current[slot]?.stop();
@@ -1408,7 +1416,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               : await acquireCamera(cameraIdRef.current);
         } catch (err) {
           if (stale()) return;
-          if (wantVideoRef.current[slot] === want) wantVideoRef.current[slot] = false;
+          giveUp();
           const name = (err as Error).name;
           if (slot === "screen") {
             // 共有する画面を選ばずに閉じたときも NotAllowedError になる。知らせない。
@@ -1433,7 +1441,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         }
         // 採用を待つ間に、ブラウザーの「共有を停止」などで止まっていた
         if (track.readyState !== "live") {
-          if (wantVideoRef.current[slot] === want) wantVideoRef.current[slot] = false;
+          giveUp();
           return;
         }
         // ブラウザーの「共有を停止」やカメラの取り外しで止まったら、状態も戻す
@@ -1445,13 +1453,13 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           });
         });
         if (!(await setLocalVideo(slot, track))) {
-          if (wantVideoRef.current[slot] === want) wantVideoRef.current[slot] = false;
+          giveUp();
           toast.error(t(slot === "camera" ? "call.cameraFailed" : "call.screenShareFailed"));
           return;
         }
         // 送り始めるまでの間に止まった（ended の通知は、送信中と登録する前に来て無視されている）
         if (track.readyState !== "live" && localVideoRef.current[slot] === track) {
-          if (wantVideoRef.current[slot] === want) wantVideoRef.current[slot] = false;
+          giveUp();
           await setLocalVideo(slot, null);
           return;
         }

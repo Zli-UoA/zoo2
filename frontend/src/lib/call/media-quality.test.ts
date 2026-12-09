@@ -146,7 +146,7 @@ describe("gradeLink", () => {
     const first = sample({
       at: 2000,
       packetsSent: 100,
-      reports: { rv: { count: 1, fractionLost: 0.5 } },
+      reports: { rv: { seq: 1, fractionLost: 0.5 } },
     });
     // A stream's first report says nothing about this poll.
     expect(gradeLink(prev, first, 50).lossRatio).toBeNull();
@@ -155,7 +155,7 @@ describe("gradeLink", () => {
       at: 4000,
       packetsSent: 200,
       packetsLost: 12,
-      reports: { rv: { count: 2, fractionLost: 0.06 } },
+      reports: { rv: { seq: 2, fractionLost: 0.06 } },
     });
     expect(gradeLink(first, late, 50)).toMatchObject({ lossRatio: 0.06, grade: "bad" });
     // No new report since the last poll: no loss reading.
@@ -163,7 +163,7 @@ describe("gradeLink", () => {
       at: 6000,
       packetsSent: 300,
       packetsLost: 12,
-      reports: { rv: { count: 2, fractionLost: 0.06 } },
+      reports: { rv: { seq: 2, fractionLost: 0.06 } },
     });
     expect(gradeLink(late, quiet, 50).lossRatio).toBeNull();
   });
@@ -171,38 +171,52 @@ describe("gradeLink", () => {
 
 describe("sampleLink reports", () => {
   const out = { id: "v", type: "outbound-rtp", kind: "video", packetsSent: 300 };
-  it("counts reports by reportsReceived, else by roundTripTimeMeasurements", () => {
-    const remote = { id: "rv", type: "remote-inbound-rtp", localId: "v", fractionLost: 0.02 };
+  const remote = {
+    id: "rv",
+    type: "remote-inbound-rtp",
+    localId: "v",
+    fractionLost: 0.02,
+    timestamp: 5000,
+  };
+  it("tells new reports by reportsReceived, else roundTripTimeMeasurements, else timestamp", () => {
     expect(sampleLink([out, { ...remote, reportsReceived: 4 }], 1).reports).toEqual({
-      rv: { count: 4, fractionLost: 0.02 },
+      rv: { seq: 4, fractionLost: 0.02 },
     });
     expect(sampleLink([out, { ...remote, roundTripTimeMeasurements: 3 }], 1).reports).toEqual({
-      rv: { count: 3, fractionLost: 0.02 },
+      rv: { seq: 3, fractionLost: 0.02 },
     });
-    expect(sampleLink([out, remote], 1).reports).toEqual({
-      rv: { count: null, fractionLost: 0.02 },
-    });
+    expect(sampleLink([out, remote], 1).reports).toEqual({ rv: { seq: 5000, fractionLost: 0.02 } });
   });
-  it("uses fractionLost as it stands, not the deltas, when the reports are not counted", () => {
-    const at = (t: number, sent: number, lost: number) =>
+  it("reads a report only once when the browser does not count its reports", () => {
+    const at = (t: number, sent: number, lost: number, reportAt: number, fractionLost: number) =>
       sampleLink(
         [
           { ...out, packetsSent: sent },
-          {
-            id: "rv",
-            type: "remote-inbound-rtp",
-            localId: "v",
-            packetsLost: lost,
-            fractionLost: 0.01,
-          },
+          { ...remote, packetsLost: lost, fractionLost, timestamp: reportAt },
         ],
         t,
       );
+    const first = at(0, 0, 0, 0, 0);
     // A late report moved packetsLost by 12 in one poll, but its own interval lost only 1%.
-    expect(gradeLink(at(0, 0, 0), at(2000, 100, 12), 50)).toMatchObject({
-      lossRatio: 0.01,
-      lossPending: false,
-    });
+    const late = at(2000, 100, 12, 1900, 0.01);
+    expect(gradeLink(first, late, 50)).toMatchObject({ lossRatio: 0.01, lossPending: false });
+    // The same report on the next poll is not read again.
+    const again = at(4000, 200, 12, 1900, 0.01);
+    expect(gradeLink(late, again, 50)).toMatchObject({ lossRatio: null, lossPending: true });
+  });
+  it("does not step down on one lossy report read over two polls", () => {
+    const q = new LinkQuality();
+    const at = (t: number, reportAt: number, fractionLost: number) =>
+      sampleLink(
+        [
+          { ...out, packetsSent: t / 20 },
+          { ...remote, fractionLost, timestamp: reportAt },
+        ],
+        t,
+      );
+    for (const s of [at(0, 0, 0), at(2000, 1900, 0.06), at(4000, 1900, 0.06), at(6000, 5900, 0)])
+      q.push(s);
+    expect(q.level).toBe("high");
   });
 });
 
@@ -211,7 +225,7 @@ describe("LinkQuality", () => {
     const q = new LinkQuality();
     // Reports every 4 seconds, polls every 2: each report says 6% loss.
     const reportAt = (at: number, count: number) =>
-      sample({ at, packetsSent: at / 20, reports: { rv: { count, fractionLost: 0.06 } } });
+      sample({ at, packetsSent: at / 20, reports: { rv: { seq: count, fractionLost: 0.06 } } });
     const levels = [
       reportAt(0, 1),
       reportAt(2000, 2),

@@ -42,13 +42,13 @@ export interface LinkSample {
   /** Bytes sent on every outbound stream, to measure the actual send rate. */
   bytesSent: number;
   /**
-   * Each remote report's loss for its own report interval (`fractionLost`) and how many reports came
-   * in (`reportsReceived`, or else the standard `roundTripTimeMeasurements`; `null` when the browser
-   * gives neither), by remote stream id. The local `packetsSent` moves on its own clock while
-   * `packetsLost` only moves when a receiver report arrives, so comparing the two splits one interval's
-   * loss across polls. Empty where the browser gives no `fractionLost`.
+   * Each remote report's loss for its own report interval (`fractionLost`) and a value that grows with
+   * each new report (`seq`: `reportsReceived`, else the standard `roundTripTimeMeasurements`, else the
+   * time the report arrived, `timestamp`), by remote stream id. The local `packetsSent` moves on its own
+   * clock while `packetsLost` only moves when a receiver report arrives, so comparing the two splits one
+   * interval's loss across polls. Empty where the browser gives no `fractionLost`.
    */
-  reports: Record<string, { count: number | null; fractionLost: number }>;
+  reports: Record<string, { seq: number; fractionLost: number }>;
   /** Chromium and Safari. */
   limitation: "none" | "bandwidth" | "cpu" | "other" | null;
 }
@@ -75,13 +75,15 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
         if (typeof s.packetsLost === "number") packetsLost += Math.max(0, s.packetsLost);
       }
       if (typeof s.id === "string" && typeof s.fractionLost === "number") {
-        const count =
+        const seq =
           typeof s.reportsReceived === "number"
             ? s.reportsReceived
             : typeof s.roundTripTimeMeasurements === "number"
               ? s.roundTripTimeMeasurements
-              : null;
-        reports[s.id] = { count, fractionLost: s.fractionLost };
+              : typeof s.timestamp === "number"
+                ? s.timestamp
+                : null;
+        if (seq !== null) reports[s.id] = { seq, fractionLost: s.fractionLost };
       }
       if (typeof s.roundTripTime === "number") {
         const ms = s.roundTripTime * 1000;
@@ -113,20 +115,15 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
 
 /**
  * The loss over the poll, from the reports that came in since the last one: their mean `fractionLost`.
- * A stream's first report is only a baseline, and `null` means no new report came in. Where the browser
- * does not count its reports, the latest report's `fractionLost` is used as it stands (it is the loss of
- * that report's own interval, so reading it twice does not inflate it). `undefined` when the browser
- * gives no `fractionLost` at all.
+ * A stream's first report is only a baseline, and `null` means no new report came in (a report is never
+ * read twice). `undefined` when the browser gives no `fractionLost` at all.
  */
 function reportedLoss(prev: LinkSample, next: LinkSample): number | null | undefined {
   const ids = Object.keys(next.reports);
   if (ids.length === 0) return undefined;
-  if (ids.some((id) => next.reports[id].count === null))
-    return ids.reduce((sum, id) => sum + next.reports[id].fractionLost, 0) / ids.length;
   const fresh = ids.filter((id) => {
     const before = prev.reports[id];
-    const count = next.reports[id].count;
-    return before?.count != null && count !== null && count > before.count;
+    return before !== undefined && next.reports[id].seq > before.seq;
   });
   if (fresh.length === 0) return null;
   return fresh.reduce((sum, id) => sum + next.reports[id].fractionLost, 0) / fresh.length;

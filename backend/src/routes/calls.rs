@@ -1969,7 +1969,9 @@ async fn send_signal(
         ));
     }
 
-    // 送信元の有効期限をアトミックに延長確認
+    // 送信元の有効期限をアトミックに延長確認（入室の定員の判定と直列にする）
+    let mut tx = db.transaction().await?;
+    lock_channel_for_presence(&mut tx, &channel_id).await?;
     let update_res = toasty::sql::query(format!(
         "UPDATE call_presence
          SET expires_at = statement_timestamp() + interval '{CALL_PRESENCE_TTL_SECONDS} seconds'
@@ -1979,8 +1981,9 @@ async fn send_signal(
     .bind(channel_id.clone())
     .bind(body.session_id.to_string())
     .bind(user.id)
-    .exec(&mut db)
+    .exec(&mut tx)
     .await?;
+    tx.commit().await?;
 
     if update_res.is_empty() {
         return Err(AppError::Forbidden(
@@ -2067,6 +2070,8 @@ async fn update_state(
     );
 
     let mut tx = db.transaction().await?;
+    // 期限も延ばすので、入室の定員の判定と直列にする（チャンネル行 → 自分の行 → call_rooms の順）
+    lock_channel_for_presence(&mut tx, &channel_id).await?;
     let locked = toasty::sql::query(lock_query)
         .bind(channel_id.clone())
         .bind(body.session_id.to_string())
@@ -2111,6 +2116,23 @@ async fn update_state(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// 在室の期限を延ばす前に、チャンネル行を `FOR KEY SHARE` でロックする（heartbeat・シグナルの送信・状態の更新）。
+/// 入室はチャンネル行を `FOR UPDATE` でロックしてから、基準時刻で在室を数え、定員と SFU への切り替えを
+/// 判定する。延長がこのロックを取らないと、基準時刻より前に始まって未コミットの延長が、判定のあとで
+/// コミットされ、期限切れと数えた人が在室に戻る（mesh の定員を超える）。このロックで、延長は入室の判定と
+/// 直列になる。入室を待った延長は、そのあとの文の時刻で期限を確かめるので、入室が期限切れと数えた人を
+/// 戻さない。`KEY SHARE` は、メッセージの投稿などのチャンネル行の更新（`NO KEY UPDATE`）とは競合しない。
+async fn lock_channel_for_presence(
+    tx: &mut toasty::Transaction<'_>,
+    channel_id: &str,
+) -> Result<(), AppError> {
+    toasty::sql::query("SELECT 1 FROM channels WHERE id = $1 FOR KEY SHARE")
+        .bind(channel_id.to_string())
+        .exec(&mut *tx)
+        .await?;
+    Ok(())
+}
+
 async fn heartbeat(
     State(state): State<AppState>,
     user: AuthUser,
@@ -2127,12 +2149,15 @@ async fn heartbeat(
          RETURNING session_id::text"
     );
 
+    let mut tx = db.transaction().await?;
+    lock_channel_for_presence(&mut tx, &channel_id).await?;
     let rows = toasty::sql::query(hb_query)
         .bind(channel_id)
         .bind(body.session_id.to_string())
         .bind(user.id)
-        .exec(&mut db)
+        .exec(&mut tx)
         .await?;
+    tx.commit().await?;
 
     if rows.is_empty() {
         return Err(AppError::NotFound("Session not found in call".into()));
