@@ -13,6 +13,12 @@ export const CATCHUP_PREFETCH_COUNT = 100;
 export const UNREAD_PREFETCH_COUNT = 100;
 /** 同時に同期する先読みの数。残りは、終わったものから順に始める (接続を積み上げない)。 */
 export const PREFETCH_CONCURRENCY = 2;
+/**
+ * 先頭からこの件数までは、同期が済んでも購読を保つ。本表示が開いたとき、同じコレクション
+ * (同期済みの状態) を引き継ぎ、既読境界の確定を待たせない。それより後ろは、端末への保存だけ
+ * 済ませて接続を閉じる (接続を積み上げない)。
+ */
+export const PREFETCH_KEEP_COUNT = 4;
 
 function compareByLastRead(a: ChannelReadState, b: ChannelReadState): number {
   if (a.last_read_at === b.last_read_at) return a.channel_id.localeCompare(b.channel_id);
@@ -109,7 +115,9 @@ function useStaggeredStart(channelIdList: readonly string[], enabled: boolean) {
     );
     return () => window.clearTimeout(timer);
   }, [channelIds, started, done, enabled]);
-  const active = channelIds.filter((id) => started.has(id) && !done.has(id));
+  const active = channelIds.filter(
+    (id, index) => started.has(id) && (!done.has(id) || index < PREFETCH_KEEP_COUNT),
+  );
   return { active, markDone };
 }
 

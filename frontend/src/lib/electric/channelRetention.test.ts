@@ -133,7 +133,14 @@ describe("createChannelRetention", () => {
     t.retention.release("used");
     t.retention.release("busy");
     t.retention.release("free");
+    // 判定は遅らせる (本表示の保持登録が同じコミットで遅れて来ても、消さない)。
+    expect(t.cleaned).toEqual([]);
+    const late = t.retention.retain("late");
+    t.cached.add("late");
+    t.retention.release("late");
+    t.flush();
     expect(t.cleaned).toEqual(["free"]);
+    late();
     releaseUsed();
   });
 });

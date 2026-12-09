@@ -2,6 +2,8 @@
 export const MAX_IDLE_CHANNELS = 8;
 /** 最後に取得されてから、この時間は解放しない (保持の登録が描画より遅れる呼び出しの保護)。 */
 export const IDLE_GRACE_MS = 30_000;
+/** 先読みの解放を遅らせる時間。本表示の保持登録が先に済むようにする。 */
+export const RELEASE_DEFER_MS = 1_000;
 
 export interface ChannelRetentionOptions {
   /** チャンネルのコレクションを解放する。確定待ちの書き込みなどで解放できなければ false。 */
@@ -85,11 +87,14 @@ export function createChannelRetention({
 
   /**
    * 参照が0のチャンネルを、猶予や上限を待たずに解放する (先読みだけが使った接続を閉じる)。
-   * 本表示が使っている間 (参照あり) や、確定待ちの書き込みがある間は解放しない。
+   * 先読みのアンマウントと本表示のマウントは同じコミットで起きうるので、本表示の保持登録
+   * (effect) が済むまで判定を遅らせ、参照と書き込み待ちを再確認する。
    */
   const release = (channelId: string) => {
-    if ((refs.get(channelId) ?? 0) > 0 || !cached().has(channelId)) return;
-    if (cleanup(channelId)) lastUsed.delete(channelId);
+    schedule(() => {
+      if ((refs.get(channelId) ?? 0) > 0 || !cached().has(channelId)) return;
+      if (cleanup(channelId)) lastUsed.delete(channelId);
+    }, RELEASE_DEFER_MS);
   };
 
   return { retain, touch, evict, requestEvict, release };

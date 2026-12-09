@@ -83,6 +83,18 @@ describe("channel prefetch", () => {
     });
   });
 
+  it("keeps only the nearest channels subscribed after their sync, and closes the rest", async () => {
+    mocks.syncing = false;
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    const view = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50 }), {
+      timeout: 10000,
+    });
+    mocks.feed.mockClear();
+    view.rerender(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))]).toEqual(["a", "b", "c", "d"]);
+  });
+
   it("does not open connections while offline or hidden, and starts when it comes back", async () => {
     mocks.online = false;
     const view = render(<ChannelPrefetcher channelIds={["a"]} pageSize={50} />);
