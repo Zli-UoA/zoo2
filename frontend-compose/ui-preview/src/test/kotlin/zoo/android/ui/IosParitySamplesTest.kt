@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
@@ -138,6 +139,104 @@ class IosParitySamplesTest {
     @Test
     @Config(qualifiers = "ja-rJP-w600dp-h760dp-xhdpi")
     fun themeFolderOnWideScreen() = checkThemeFolder(captureSamples = false)
+
+    @Test
+    fun themeFolderUsesChannelReadAppearanceWhenExpandedAndCollapsed() {
+        val channels = listOf(
+            ChannelItem("public-read", "お知らせ"),
+            ChannelItem("public-unread", "雑談", unread = true),
+            ChannelItem("private-read", "運営", isPrivate = true),
+            ChannelItem("private-unread", "世話役", unread = true, isPrivate = true),
+            ChannelItem("encrypted", "暗号化連絡", isPrivate = true, encrypted = true),
+            ChannelItem("folder-public-read", "展示-資料"),
+            ChannelItem("folder-public-unread", "展示-準備", unread = true),
+            ChannelItem("folder-private-read", "展示-予算", isPrivate = true),
+            ChannelItem("folder-private-unread", "展示-運営", unread = true, isPrivate = true),
+        )
+        var dark by mutableStateOf(false)
+        val initiallyUnread = channels.filter { it.unread }.map { it.id }.toSet()
+        val folderUnread = setOf("folder-public-unread", "folder-private-unread")
+        var unread by mutableStateOf(initiallyUnread)
+        ui.setContent {
+            val screen = AndroidScreen.Channels(
+                listOf(ChannelSection("参加中", channels.map { it.copy(unread = it.id in unread) })),
+                themeTopics = listOf(ThemeTopic("展示-", "展示企画")),
+            )
+            AndroidScreens(screen, dark, true, dispatch = {}, language = "ja") { _, _ -> }
+        }
+        fun titleNode(title: String) = ui.onNodeWithText(title, useUnmergedTree = true)
+        fun titleLayout(title: String) = mutableListOf<TextLayoutResult>().also { layouts ->
+            titleNode(title).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        }.single()
+        val folderName = "展示企画"
+        val folder = ui.onNodeWithText(folderName)
+        val folderTitleWidth = titleLayout(folderName).layoutInput.constraints.maxWidth
+        val status = SemanticsProperties.StateDescription
+        fun assertFolder(unread: Boolean) {
+            val channelName = if (unread) "雑談" else "お知らせ"
+            val reference = titleLayout(channelName)
+            val layout = titleLayout(folderName)
+            assertEquals(reference.layoutInput.style, layout.layoutInput.style)
+            assertEquals(reference.firstBaseline, layout.firstBaseline)
+            assertEquals(folderTitleWidth, layout.layoutInput.constraints.maxWidth)
+            val folderTextBounds = titleNode(folderName).getUnclippedBoundsInRoot()
+            val channelTextBounds = titleNode(channelName).getUnclippedBoundsInRoot()
+            assertEquals(channelTextBounds.left, folderTextBounds.left)
+            assertEquals(
+                channelTextBounds.top - ui.onNodeWithText(channelName).getUnclippedBoundsInRoot().top,
+                folderTextBounds.top - folder.getUnclippedBoundsInRoot().top,
+            )
+            folder.assert(
+                if (unread) SemanticsMatcher.expectValue(status, "未読")
+                else SemanticsMatcher.keyNotDefined(status),
+            )
+        }
+        for (theme in listOf("light", "dark")) {
+            ui.runOnIdle {
+                dark = theme == "dark"
+                unread = initiallyUnread
+            }
+            assertFolder(unread = true)
+            for ((outer, inner) in listOf("お知らせ" to "展示-資料", "雑談" to "展示-準備",
+                "運営" to "展示-予算", "世話役" to "展示-運営")) {
+                assertEquals(titleLayout(outer).layoutInput.style, titleLayout(inner).layoutInput.style)
+            }
+            for ((readName, unreadName) in listOf("お知らせ" to "雑談", "展示-資料" to "展示-準備")) {
+                val readTitle = titleLayout(readName).layoutInput
+                val unreadTitle = titleLayout(unreadName).layoutInput
+                assertEquals(readTitle.constraints.maxWidth, unreadTitle.constraints.maxWidth)
+                assertEquals(AndroidWeights.body, readTitle.style.fontWeight)
+                assertEquals(AndroidWeights.unreadConversation, unreadTitle.style.fontWeight)
+                assertEquals(AndroidColors(dark).readConversationName, readTitle.style.color)
+                assertEquals(AndroidColors(dark).unreadConversationName, unreadTitle.style.color)
+                ui.onNodeWithText(readName).assert(SemanticsMatcher.keyNotDefined(status))
+                ui.onNodeWithText(unreadName).assert(SemanticsMatcher.expectValue(status, "未読"))
+            }
+            ui.onNodeWithText("運営").assert(SemanticsMatcher.expectValue(status, "非公開チャンネル"))
+            ui.onNodeWithText("展示-運営").assert(SemanticsMatcher.expectValue(status, "未読, 非公開チャンネル"))
+            ui.onNodeWithText("暗号化連絡").assert(SemanticsMatcher.expectValue(status, "非公開チャンネル, 暗号化"))
+            capture("channels-folder-mixed-$theme")
+
+            ui.runOnIdle { unread = initiallyUnread - folderUnread }
+            assertFolder(unread = false)
+            ui.onNodeWithText("展示-準備").assertIsDisplayed().assert(SemanticsMatcher.keyNotDefined(status))
+            capture("channels-folder-read-$theme")
+            ui.runOnIdle { unread = initiallyUnread }
+            folder.performClick()
+            ui.onNodeWithText("展示-準備").assertDoesNotExist()
+            assertFolder(unread = true)
+            capture("channels-folder-mixed-collapsed-$theme")
+            ui.runOnIdle { unread = unread - "folder-public-unread" }
+            assertFolder(unread = true)
+            ui.runOnIdle { unread = unread - "folder-private-unread" }
+            assertFolder(unread = false)
+            capture("channels-folder-read-collapsed-$theme")
+
+            folder.performClick()
+            ui.onNodeWithText("展示-準備").assertIsDisplayed().assert(SemanticsMatcher.keyNotDefined(status))
+            assertFolder(unread = false)
+        }
+    }
 
     private fun checkThemeFolder(captureSamples: Boolean) {
         val actions = mutableListOf<AndroidUiAction>()

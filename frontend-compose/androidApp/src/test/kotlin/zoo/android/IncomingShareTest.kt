@@ -62,12 +62,21 @@ class IncomingShareTest {
             cache.write(shapeCacheKey(config, name), JsonArray(rows.toList()).toString())
 
         save("channels", channel("dev", "開発"), channel("dm", "dm:me:peer", dm = true), channel("unjoined", "未参加"),
+            obj("id" to "private", "channel_name" to "運営", "is_private" to true),
+            obj("id" to "encrypted", "channel_name" to "暗号化", "is_private" to true, "encrypted" to true),
             obj("id" to "archived", "channel_name" to "アーカイブ済み", "archive_at" to "2026-11-01"))
-        save("channel_users", member("dev"), member("dm"), member("dm", "peer"), member("archived"))
+        save("channel_users", member("dev"), member("dm"), member("dm", "peer"), member("private"), member("encrypted"), member("archived"))
         save("users", obj("id" to "peer", "display_name" to "はる", "user_name" to "haru", "avatar_url" to "/avatars/haru.png"))
 
         val destinations = app.cachedShareDestinations(account, "ja").flatMap { it.channels }
-        assertEquals(listOf("dev", "dm"), destinations.map { it.id })
+        assertEquals(setOf("dev", "private", "encrypted", "dm"), destinations.map { it.id }.toSet())
+        val byId = destinations.associateBy { it.id }
+        assertFalse(byId.getValue("dev").isPrivate)
+        assertFalse(byId.getValue("dev").encrypted)
+        assertTrue(byId.getValue("private").isPrivate)
+        assertFalse(byId.getValue("private").encrypted)
+        assertTrue(byId.getValue("encrypted").isPrivate)
+        assertTrue(byId.getValue("encrypted").encrypted)
         assertEquals("@haru", destinations.last().handle)
         assertEquals("https://zoo.example/avatars/haru.png", destinations.last().avatar)
         assertTrue(destinations.last().direct)

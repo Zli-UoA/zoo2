@@ -13,6 +13,8 @@
 | Webhook・Slack のカード | [ライト](images/android-design/rebuild/webhook-slack-cards-light.png) | [ダーク](images/android-design/rebuild/webhook-slack-cards-dark.png) |
 | チャンネル一覧 | [ライト](images/android-design/rebuild/channels-light.png) | [ダーク](images/android-design/rebuild/channels-dark.png) |
 | テーマトピック | [ライト・展開](images/android-design/rebuild/channels-theme-topics-light.png) | [ダーク・折りたたみ](images/android-design/rebuild/channels-theme-topics-collapsed-dark.png) |
+| フォルダ内に未読あり | [展開](images/android-design/rebuild/channels-folder-mixed-light.png)・[折りたたみ](images/android-design/rebuild/channels-folder-mixed-collapsed-light.png) | [展開](images/android-design/rebuild/channels-folder-mixed-dark.png)・[折りたたみ](images/android-design/rebuild/channels-folder-mixed-collapsed-dark.png) |
+| フォルダ内がすべて既読 | [展開](images/android-design/rebuild/channels-folder-read-light.png)・[折りたたみ](images/android-design/rebuild/channels-folder-read-collapsed-light.png) | [展開](images/android-design/rebuild/channels-folder-read-dark.png)・[折りたたみ](images/android-design/rebuild/channels-folder-read-collapsed-dark.png) |
 | 通知 | [ライト](images/android-design/rebuild/notifications-light.png) | [ダーク](images/android-design/rebuild/notifications-dark.png) |
 | Bubble | [ライト](images/android-design/rebuild/bubble-light.png) | [ダーク](images/android-design/rebuild/bubble-dark.png) |
 | 設定 | [ライト](images/android-design/rebuild/settings-light.png) | [ダーク](images/android-design/rebuild/settings-dark.png) |
