@@ -131,7 +131,7 @@ struct CallView: View {
                     if !tiles.isEmpty {
                         // 映像があるときは、映像の面を上に広く取る（Android と同じ）。
                         Section {
-                            CallVideoStage(tiles: tiles, mirrorsOwn: store.cameraFront, switchCamera: store.cameraSwitchable ? {
+                            CallVideoStage(tiles: tiles, mirrorsOwn: store.cameraFront, changingCamera: store.changingCamera, switchCamera: store.cameraSwitchable ? {
                                 // 開始・切り替え・停止の途中は何もしない（Android と同じ）。
                                 if !store.changingCamera { store.switchCamera() }
                             } : nil)
@@ -237,6 +237,8 @@ struct CallView: View {
 private struct CallVideoStage: View {
     let tiles: [CallVideoTile]
     let mirrorsOwn: Bool
+    /// カメラの開始・切り替えの途中。切り替えのボタンを無効にする（VoiceOver にも伝わる）。
+    let changingCamera: Bool
     /// 自分の映像の右上に出す、前面と背面の切り替え。nil なら出さない（カメラが 1 台だけ）。
     let switchCamera: (() -> Void)?
 
@@ -249,7 +251,7 @@ private struct CallVideoStage: View {
             let height = (proxy.size.height - spacing * CGFloat(rows - 1)) / CGFloat(rows)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: spacing), count: columns), spacing: spacing) {
                 ForEach(tiles) { tile in
-                    CallVideoTileView(tile: tile, mirrored: tile.kind == .own && mirrorsOwn, switchCamera: tile.kind == .own ? switchCamera : nil)
+                    CallVideoTileView(tile: tile, mirrored: tile.kind == .own && mirrorsOwn, changingCamera: changingCamera, switchCamera: tile.kind == .own ? switchCamera : nil)
                         .frame(width: width, height: height)
                 }
             }
@@ -264,6 +266,7 @@ private struct CallVideoStage: View {
 private struct CallVideoTileView: View {
     let tile: CallVideoTile
     let mirrored: Bool
+    let changingCamera: Bool
     let switchCamera: (() -> Void)?
 
     var body: some View {
@@ -297,6 +300,8 @@ private struct CallVideoTileView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .disabled(changingCamera)
+                    .opacity(changingCamera ? 0.5 : 1)
                     .accessibilityLabel("前面と背面のカメラを切り替える")
                     .accessibilityIdentifier("call-camera-switch")
                 }

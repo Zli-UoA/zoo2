@@ -163,13 +163,15 @@ final class FakeCallMedia: CallMedia {
     var cameraFailure: Error?
     /// この向きのカメラだけ開けない。
     var failingFront: Bool?
+    /// 開けない向きのカメラで失敗する直前に呼ぶ（切り替えの途中の操作を挟む）。
+    var beforeFailure: (() -> Void)?
     var videoAvailable: Bool { video }
     var switchable = true
     var cameraSwitchable: Bool { switchable }
     func setCamera(_ on: Bool, front: Bool) async throws {
         cameraCalls.append((on, front))
         if on, let cameraFailure { throw cameraFailure }
-        if on, front == failingFront { throw CallCameraError.notFound }
+        if on, front == failingFront { beforeFailure?(); throw CallCameraError.notFound }
     }
 }
 
@@ -296,6 +298,28 @@ struct CallStoreTests {
         // 背面を試してから、前面に戻す。
         #expect(media.cameraCalls.suffix(2).map { "\($0.on)-\($0.front)" } == ["true-false", "true-true"])
         #expect(!store.cameraSwitchable)
+    }
+
+    @Test("切り替えの途中でカメラをオフにしたら、切り替えに失敗しても前のカメラへ戻さない")
+    func cameraSwitchFailureAfterStop() async throws {
+        let client = FakeCallClient()
+        let media = FakeCallMedia()
+        media.video = true
+        media.failingFront = false
+        client.events = [.room(CallRoom(participants: [], max_participants: 6, ice_servers: [], mode: "mesh"))]
+        let store = CallStore(client: client, userID: "me", makeMedia: { media }, permission: { true }, cameraPermission: { true })
+        defer { store.shutdown() }
+        await withCheckedContinuation { done in client.delivered = { done.resume() }; store.start(channel: channel) }
+        store.toggleCamera()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !store.cameraOn || store.changingCamera, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        media.beforeFailure = { [weak store] in store?.toggleCamera() }
+        store.switchCamera()
+        while !media.cameraCalls.contains(where: { !$0.on }), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!store.cameraOn && !store.changingCamera)
+        // 背面を試したあとは、止めるだけで前面を開き直さない。
+        #expect(media.cameraCalls.dropFirst().map { "\($0.on)-\($0.front)" } == ["true-false", "false-true"])
     }
 
     @Test("カメラを使えない・SFU の部屋では映像を送らない")

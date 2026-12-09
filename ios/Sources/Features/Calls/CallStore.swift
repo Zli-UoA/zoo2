@@ -442,11 +442,15 @@ final class CallStore {
                     cameraError = error as? CallCameraError == .notFound ? "カメラが見つかりませんでした。" : "カメラを開始できませんでした。"
                     return
                 }
+                // 待つ間にカメラをオフにした・退出したら、前のカメラへ戻さない（戻すと送信が再開する）。
+                guard !Task.isCancelled, cameraOn else { return }
                 cameraError = "カメラを切り替えられませんでした"
                 cameraSwitchFailed = true
                 // 前のカメラへ戻す。戻せなければカメラを止める。
                 do {
                     try await media.setCamera(true, front: cameraFront)
+                    // 戻す間にオフにしていたら、戻したカメラも止める。
+                    if Task.isCancelled || !cameraOn || sessionID != session { try? await media.setCamera(false, front: true) }
                 } catch {
                     guard sessionID == session, !(error is CancellationError) else { return }
                     stopCamera()
