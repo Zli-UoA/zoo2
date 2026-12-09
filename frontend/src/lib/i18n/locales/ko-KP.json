@@ -871,7 +871,8 @@
     "qualityPaused": "회선이 불안정한 상대에게는 촬영기 영상을 멈추었습니다",
     "qualityScreenPaused": "회선이 불안정하여 화면 공유를 매우 낮은 화면수로 계속하고 있습니다",
     "qualityAudioOnly": "회선이 불안정하여 음성을 우선하고 영상을 멈추었습니다",
-    "qualityAudioSome": "회선이 불안정한 상대에게는 음성을 우선하고 영상을 멈추었습니다"
+    "qualityAudioSome": "회선이 불안정한 상대에게는 음성을 우선하고 영상을 멈추었습니다",
+    "receivePaused": "수신이 따라가지 못하여 이 사람의 촬영기 영상을 멈추었습니다"
   },
   "bubbleChat": {
     "navTitle": "Bubble",

@@ -173,9 +173,15 @@ export class AndroidVideo {
   private async encode(id: string, slot: VideoSlot, sender: RTCRtpSender) {
     // 音声の保護の間は `audio`（映像を止める。Web と同じ）
     const level = this.quality.get(id)?.sendLevel ?? "high";
-    const count = this.media.videoPeers().length;
+    const count = this.encodingPeerCount();
+    const encoding = encodingFor(slot, level, count, this.cpuLimited);
     try {
-      await applyVideoEncoding(sender, slot, encodingFor(slot, level, count, this.cpuLimited));
+      // 受信側が止めるよう頼んだ種類は送らない（段階はそのまま覚えておき、再開したら戻す。Web と同じ）
+      await applyVideoEncoding(
+        sender,
+        slot,
+        this.media.videoPausedBy(id, slot) ? { ...encoding, active: false } : encoding,
+      );
     } catch (error) {
       // 拒まれたら前に設定できた段階のまま、次のポーリングでかけ直す
       this.failed.add(id);
@@ -234,7 +240,7 @@ export class AndroidVideo {
       if (peers.some((p) => this.quality.get(p.id)?.reading?.cpuLimited))
         this.cpuHoldUntil = now + CPU_HOLD_MS;
       const cpu = now < this.cpuHoldUntil;
-      const count = this.media.videoPeers().length;
+      const count = this.encodingPeerCount();
       const all = cpu !== this.cpuLimited || count !== this.lastCount;
       this.cpuLimited = cpu;
       this.lastCount = count;
@@ -245,9 +251,12 @@ export class AndroidVideo {
       if (all) this.failed.clear();
       if (all || changed.length) await this.media.refreshVideoEncodings(all ? undefined : changed);
       // 表示は、実際に設定できた段階のうち、いちばん低いもの
+      // 受信側の依頼で止めている相手は、回線の段階の表示に含めない（Web と同じ）
       const worst = summarizeSendLevels(
         "camera",
-        peers.map(({ id }) => this.applied.get(`${id}:camera`) ?? "high"),
+        peers
+          .filter(({ id }) => !this.media.videoPausedBy(id, "camera"))
+          .map(({ id }) => this.applied.get(`${id}:camera`) ?? "high"),
       );
       // 段階の要約が同じでも、全員に止めたか（プレビューを隠すか）は変わりうる
       const hidden = this.cameraReachesNobody();
@@ -262,12 +271,30 @@ export class AndroidVideo {
   }
 
   /**
+   * エンコードする相手の数（人数による上限に使う）。カメラも画面も止めるよう頼まれた相手には送らないので、
+   * 数えない（Web と同じ）。
+   */
+  private encodingPeerCount(): number {
+    return this.media
+      .videoPeers()
+      .filter(
+        ({ id }) =>
+          !(this.media.videoPausedBy(id, "camera") && this.media.videoPausedBy(id, "screen")),
+      ).length;
+  }
+
+  /**
    * つながっている映像の相手がいて、その全員へのカメラの設定が送信停止（`paused`・`audio`）なら true。
    * `summarizeSendLevels` は最も低い段階を返すので、一部の相手にだけ止めているときも `paused` になる。
    * そのときはほかの相手に届いているので、プレビューを出したままにする。
    */
   private cameraReachesNobody(): boolean {
-    const peers = this.media.videoPeers().filter((p) => p.pc.connectionState === "connected");
+    // 受信側の依頼で止めている相手は、回線のために止めたのではないので数えない
+    const peers = this.media
+      .videoPeers()
+      .filter(
+        (p) => p.pc.connectionState === "connected" && !this.media.videoPausedBy(p.id, "camera"),
+      );
     if (peers.length === 0) return false;
     return peers.every(({ id }) => {
       const level = this.applied.get(`${id}:camera`);

@@ -121,4 +121,11 @@ export interface CallContextValue {
    * その映像を送っていなければ null。
    */
   sendQuality: SendQuality | null;
+  /**
+   * 相手の映像のタイルが画面に出ているかを知らせる。出ていない映像は、送信側に止めてもらう
+   * （docs/calls.md「受信側からの停止の依頼」）。
+   */
+  setRemoteVideoVisible: (sessionId: string, slot: "camera" | "screen", visible: boolean) => void;
+  /** 受信の回線やデコードが追いつかないため、カメラを止めてもらっている相手の session_id。 */
+  receivePausedVideo: ReadonlySet<string>;
 }

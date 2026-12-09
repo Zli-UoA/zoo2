@@ -871,7 +871,8 @@
     "qualityPaused": "已暂停向网络不稳定的对方发送摄像头画面",
     "qualityScreenPaused": "网络不稳定，屏幕共享正以极低帧率继续",
     "qualityAudioOnly": "网络不稳定，已暂停视频以优先保证语音",
-    "qualityAudioSome": "对网络不稳定的对象，已暂停视频以优先保证语音"
+    "qualityAudioSome": "对网络不稳定的对象，已暂停视频以优先保证语音",
+    "receivePaused": "接收跟不上，已暂停此人的摄像头画面"
   },
   "bubbleChat": {
     "navTitle": "Bubble",

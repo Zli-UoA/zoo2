@@ -168,3 +168,40 @@ it("offers audio only to a peer that did not declare video", async () => {
     await close();
   }
 });
+
+it("stops only the requesting peer's camera on video_pause and drops an older request", async () => {
+  const { a, close } = await pair(true, true);
+  const camera = canvasTrack();
+  try {
+    await vi.waitFor(() => expect(a.videoPeers()[0]?.pc.signalingState).toBe("stable"), {
+      timeout: 10_000,
+    });
+    const encoded: { slot: string; paused: boolean }[] = [];
+    a.videoEncoder = async (id, slot) => {
+      encoded.push({ slot, paused: a.videoPausedBy(id, slot) });
+    };
+    expect(await a.setLocalVideo("camera", camera.track)).toBe(true);
+    await a.event("signal", {
+      from_session_id: "b",
+      signal: { type: "video_pause", seq: 2, camera: true, screen: false },
+    });
+    expect(a.videoPausedBy("b", "camera")).toBe(true);
+    await vi.waitFor(() => expect(encoded.at(-1)).toEqual({ slot: "camera", paused: true }));
+    // 順が入れ替わって届いた古い依頼は捨てる
+    await a.event("signal", {
+      from_session_id: "b",
+      signal: { type: "video_pause", seq: 1, camera: false, screen: false },
+    });
+    expect(a.videoPausedBy("b", "camera")).toBe(true);
+    await a.event("signal", {
+      from_session_id: "b",
+      signal: { type: "video_pause", seq: 3, camera: false, screen: false },
+    });
+    expect(a.videoPausedBy("b", "camera")).toBe(false);
+    await vi.waitFor(() => expect(encoded.at(-1)).toEqual({ slot: "camera", paused: false }));
+  } finally {
+    camera.stop();
+    camera.track.stop();
+    await close();
+  }
+});

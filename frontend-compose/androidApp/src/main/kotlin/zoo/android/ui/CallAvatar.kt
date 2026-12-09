@@ -349,8 +349,11 @@ private fun VideoCallPage(
                 CallMenu(call, colors, dispatch, openSheet)
             }
             Box(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(16.dp)).background(Color.Black).testTag("call-video")) { video() }
-            Box(Modifier.heightIn(max = controlsMax).verticalScroll(rememberScrollState())) { CallControls(call, colors, dispatch, end = false) }
-            CallEndAction(colors, dispatch)
+            // 通話の主要操作は内容幅で中央に置く（docs/android-design.md）。終了ボタンは操作と同じ幅にする
+            Column(Modifier.width(IntrinsicSize.Max), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.heightIn(max = controlsMax).verticalScroll(rememberScrollState())) { CallControls(call, colors, dispatch, end = false) }
+                CallEndAction(colors, dispatch)
+            }
         }
     }
 }
