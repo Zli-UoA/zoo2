@@ -355,6 +355,8 @@ function RankedEmojiList({
   const glyph = (entry: (typeof results)[number]) =>
     (skinTone !== "none" ? entry.skins?.[skinTone] : undefined) ?? entry.emoji;
   const rowCount = Math.ceil(results.length / COLUMNS);
+  const resultCount = useRef(0);
+  resultCount.current = results.length;
 
   useEffect(() => {
     // 検索語が変わったら、選択もスクロールも先頭へ戻す（前の位置の候補を確定しないように）。
@@ -410,6 +412,25 @@ function RankedEmojiList({
     else if (rowTop + rowHeight > viewport.scrollTop + viewport.clientHeight)
       viewport.scrollTop = rowTop + rowHeight - viewport.clientHeight;
   }, [active, rowHeight, results.length, viewportRef]);
+  // 手動スクロールで選択中の行が画面外に出たら、見えている行へ選択を移す（Enter が画面外の候補を
+  // 確定しないように）。スクロール位置の変化でだけ動かし、検索語の変更直後の古い位置では動かさない。
+  // カスタム候補だけが見える位置（一覧の末尾より下）では、現在の選択を保つ。
+  useEffect(() => {
+    if (scroll.height === 0) return;
+    const topRow = Math.floor(scroll.top / rowHeight);
+    if (topRow > rowCount - 1) return;
+    const bottomRow = Math.min(
+      rowCount - 1,
+      Math.floor((scroll.top + scroll.height - 1) / rowHeight),
+    );
+    setActive((current) => {
+      const row = Math.floor(current / COLUMNS);
+      if (row >= topRow && row <= bottomRow) return current;
+      const target = row < topRow ? topRow : bottomRow;
+      return Math.min(target * COLUMNS + (current % COLUMNS), resultCount.current - 1);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- scroll.top の変化だけで動かす。
+  }, [scroll.top]);
   const activeId = results.length > 0 ? `${idPrefix}-${active}` : undefined;
   useEffect(() => {
     setActiveId(activeId);
