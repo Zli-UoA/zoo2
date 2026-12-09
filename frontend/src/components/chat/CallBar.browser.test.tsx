@@ -672,8 +672,9 @@ describe("通話の画面", () => {
   it("小さくすると右下に戻し、通話バーの拡大のボタンでもう一度開く", async () => {
     renderShell("ch-1");
     const pane = await screen.findByRole("region", { name: "通話" });
+    // 見出しのボタン（低い画面で下端に出すものは、CSS の container query で出し分ける）
     await userEvent.click(
-      within(pane).getByRole("button", { name: "通話の画面を閉じて小さく表示" }),
+      within(pane).getAllByRole("button", { name: "通話の画面を閉じて小さく表示" })[0],
     );
     await waitFor(() => expect(screen.queryByRole("region", { name: "通話" })).toBeNull());
     expect(screen.getByText("チャンネル ch-1 の本文")).toBeVisible();
