@@ -51,6 +51,8 @@ function videoDefaults() {
     selectedCameraId: "",
     setCamera: vi.fn(),
     sendQuality: null as SendQuality | null,
+    setRemoteVideoVisible: vi.fn(),
+    receivePausedVideo: new Set<string>() as ReadonlySet<string>,
   };
 }
 
@@ -466,6 +468,33 @@ describe("CallBar の映像", () => {
       "aria-pressed",
       "true",
     );
+  });
+
+  it("相手のタイルが画面に出ているかを知らせ、パネルを畳んだら出ていないと知らせる", async () => {
+    const remoteScreen = canvasTrack();
+    mockCallState.participants = [self, { ...bob, is_screen_sharing: true }];
+    mockCallState.remoteVideos = new Map([
+      [bob.session_id, { camera: null, screen: remoteScreen }],
+    ]);
+    renderCallBar();
+    const visible = mockCallState.setRemoteVideoVisible;
+    await vi.waitFor(() =>
+      expect(visible).toHaveBeenLastCalledWith(bob.session_id, "screen", true),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "映像を隠す" }));
+    await vi.waitFor(() =>
+      expect(visible).toHaveBeenLastCalledWith(bob.session_id, "screen", false),
+    );
+  });
+
+  it("受信が追いつかず止めてもらっている相手のカメラには、理由を出す", () => {
+    mockCallState.participants = [self, { ...bob, is_video_on: true }];
+    mockCallState.remoteVideos = new Map([[bob.session_id, { camera: null, screen: null }]]);
+    mockCallState.receivePausedVideo = new Set([bob.session_id]);
+    renderCallBar();
+    expect(
+      screen.getByText("受信が追いつかないため、この人のカメラ映像を止めています"),
+    ).toBeDefined();
   });
 
   it("映像の m-line がない相手の映像は出さない", () => {

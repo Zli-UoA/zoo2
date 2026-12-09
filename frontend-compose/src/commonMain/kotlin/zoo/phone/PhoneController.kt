@@ -408,7 +408,7 @@ class PhoneController(
                         }
                         dm = engine
                         engine.command("rtc.start", obj("session_id" to session, "ice_servers" to (value["ice_servers"] ?: JsonArray(emptyList())),
-                            "peer_user_id" to next.peerUserId, "keep_room_open" to (next.kind == "channel"),
+                            "peer_user_id" to next.peerUserId, "keep_room_open" to (next.kind == "channel"), "ice_recovery" to true,
                             "audio_processing" to engineAudioProcessing().toRow()))
                         if (epoch != callEpoch) return@stream
                         if (diagnosticsWatched) sendDiagnosticsWatch(engine, true)
