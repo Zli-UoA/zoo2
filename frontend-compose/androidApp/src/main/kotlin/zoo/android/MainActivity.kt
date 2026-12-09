@@ -34,6 +34,8 @@ import zoo.android.ui.ChannelSection
 import zoo.android.ui.ShareDestinationListState
 import zoo.android.ui.DialogAction
 import zoo.android.ui.LocalAndroidTranslation
+import zoo.android.ui.ComposerFormatToolbarState
+import zoo.android.ui.LocalComposerFormatToolbar
 import zoo.android.ui.UiIcon
 import zoo.android.update.UpdatePreferences
 import zoo.android.update.UpdateScheduler
@@ -196,8 +198,20 @@ class MainActivity : ComponentActivity() {
         DocumentPreviewFiles.directory(cacheDir)
         val translator = AppTranslator(this)
         // ログイン前の画面や設定画面でも、表示言語の辞書で翻訳する。ログイン後は Session の翻訳に置き換える。
+        val preferences = getSharedPreferences("preferences", MODE_PRIVATE)
         setContent {
-            CompositionLocalProvider(LocalAndroidTranslation provides { key, args -> translator.t(key, *args) }) { AndroidApp() }
+            // 書式ツールバーの開閉は端末に保存する。既定は閉。
+            var formatToolbarOpen by remember { mutableStateOf(preferences.getBoolean(ComposerFormatToolbarPreference, false)) }
+            val formatToolbar = remember(formatToolbarOpen) {
+                ComposerFormatToolbarState(formatToolbarOpen) {
+                    formatToolbarOpen = it
+                    preferences.edit().putBoolean(ComposerFormatToolbarPreference, it).apply()
+                }
+            }
+            CompositionLocalProvider(
+                LocalAndroidTranslation provides { key, args -> translator.t(key, *args) },
+                LocalComposerFormatToolbar provides formatToolbar,
+            ) { AndroidApp() }
         }
         // A first draw is queued before any update bookkeeping opens disk-backed stores.
         window.decorView.postOnAnimation {
@@ -695,6 +709,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             ConnectedScreens(current.session, platform, current.phone.controller,
+                reconnects = current.shapeReconnects,
                 settingsVersion = notificationSettingsVersion,
                 savedHomeDisplay = savedHomeDisplay,
                 cachedLinkPreviews = cachedLinkPreviews,
@@ -945,3 +960,5 @@ private class RunningSession(
 /** 端末名（`display_name`）。本人の端末一覧（#362）にだけ出る。例：`Zoo Android（Pixel 8）`。 */
 private fun e2eeDisplayName(): String =
     "Zoo Android（${android.os.Build.MODEL.orEmpty().ifBlank { "Android" }.take(100)}）"
+
+private const val ComposerFormatToolbarPreference = "composer-format-toolbar-open"

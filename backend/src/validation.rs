@@ -19,6 +19,15 @@ pub(crate) const RESERVED_USER_NAMES: &[&str] =
 /// - Unicode の文字・結合文字・数字と半角ハイフン (`-`)・アンダースコア (`_`) のみ許可
 /// - 予約語 (`all`, `channel`, `everyone`, `here`, `general`) の禁止
 pub fn validate_channel_name(name: &str) -> Result<(), AppError> {
+    validate_channel_name_part(name, true)
+}
+
+/// A prefix can itself be a reserved name when a longer channel name can use it.
+pub fn validate_channel_name_prefix(prefix: &str) -> Result<(), AppError> {
+    validate_channel_name_part(prefix, false)
+}
+
+fn validate_channel_name_part(name: &str, check_reserved: bool) -> Result<(), AppError> {
     if name.trim().is_empty() {
         return Err(AppError::BadRequest(
             "Channel name cannot be empty or only whitespace".to_string(),
@@ -31,7 +40,7 @@ pub fn validate_channel_name(name: &str) -> Result<(), AppError> {
         )));
     }
 
-    if RESERVED_CHANNEL_NAMES.contains(&name) {
+    if check_reserved && RESERVED_CHANNEL_NAMES.contains(&name) {
         return Err(AppError::BadRequest(format!(
             "Channel name '{name}' is reserved"
         )));

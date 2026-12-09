@@ -19,6 +19,7 @@ export function ChannelListItem({
   unread = false,
   onOpen,
   actions,
+  compactActions = false,
   draggable = false,
   dragging = false,
   onDragStart,
@@ -35,6 +36,8 @@ export function ChannelListItem({
   onOpen: () => void;
   /** 行の右端に出すメニューなど。リンクの外に置き、入れ子の操作要素を作らない。 */
   actions?: ReactNode;
+  /** 字下げした行で、単独のメニューと名前の表示幅を確保する。 */
+  compactActions?: boolean;
   draggable?: boolean;
   dragging?: boolean;
   onDragStart?: (event: DragEvent<HTMLDivElement>) => void;
@@ -91,7 +94,7 @@ export function ChannelListItem({
         className={cn(
           "min-w-0 flex-1",
           sidebarItemClassName(active, unread),
-          actions && "pr-16 max-md:pr-20",
+          actions && (compactActions ? "pr-11 md:pr-9" : "pr-16 max-md:pr-20"),
         )}
       >
         {channel.encrypted ? (

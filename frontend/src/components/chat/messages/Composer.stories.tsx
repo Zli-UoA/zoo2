@@ -47,6 +47,11 @@ const meta = {
     mentionUsers,
     mentionMemberIds: new Set(["user-alice", "user-bob"]),
   },
+  // 書式ツールバーの開閉は localStorage に残るので、Story ごとに閉じた状態から始める。
+  beforeEach: () => {
+    localStorage.removeItem("zoo2.composer.formatting");
+    return () => localStorage.removeItem("zoo2.composer.formatting");
+  },
   decorators: [
     (Story) => (
       <div className={storySurfaces["Features/Chat/Composer"]}>
@@ -308,6 +313,46 @@ export const KitchenBody: Story = {
   },
 };
 
+/** 記号を打つと、その場で装飾される（基本の書式だけ。記号は薄く残る）。送る文字列は変わらない。 */
+export const LiveFormatting: Story = {
+  parameters: { a11y: { test: "error" } },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const input = canvas.getByRole("textbox", { name: "メッセージを送信" });
+    await userEvent.type(input, "**太字**と<i>斜体</i>と~~消す~~と`code`");
+    const mirror = canvasElement.querySelector(".composer-hl-mirror");
+    await expect(mirror).toHaveAttribute("aria-hidden", "true");
+    await expect(mirror?.textContent).toBe("**太字**と<i>斜体</i>と~~消す~~と`code`");
+    await expect(mirror?.querySelectorAll(".composer-hl-bold").length).toBeGreaterThan(0);
+    await expect(mirror?.querySelectorAll(".composer-hl-italic").length).toBeGreaterThan(0);
+    await expect(mirror?.querySelectorAll(".composer-hl-strike").length).toBeGreaterThan(0);
+    await expect(mirror?.querySelectorAll(".composer-hl-code").length).toBeGreaterThan(0);
+    // 入力した文字列そのものは変わらない。
+    await expect(input).toHaveValue("**太字**と<i>斜体</i>と~~消す~~と`code`");
+  }),
+};
+
+/** 「書式設定を表示する」でツールバーを開き、選択範囲に MFM の記法を入れる。翻訳はツールバーの末尾。 */
+export const FormattingToolbar: Story = {
+  parameters: { a11y: { test: "error" } },
+  beforeEach: enableTranslationLab,
+  args: { translationChannelId: "channel-1" },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const input = canvas.getByRole("textbox", { name: "メッセージを送信" });
+    await userEvent.type(input, "大事な話");
+    await userEvent.click(canvas.getByRole("button", { name: "書式設定を表示する" }));
+    const toolbar = canvas.getByRole("toolbar", { name: "書式設定" });
+    const buttons = within(toolbar).getAllByRole("button");
+    await expect(buttons.at(-1)).toHaveAccessibleName("下書きを翻訳");
+    (input as HTMLTextAreaElement).setSelectionRange(0, 4);
+    await userEvent.click(within(toolbar).getByRole("button", { name: "太字" }));
+    await expect(input).toHaveValue("**大事な話**");
+    await userEvent.click(canvas.getByRole("button", { name: "書式設定を閉じる" }));
+    await expect(canvas.queryByRole("toolbar")).not.toBeInTheDocument();
+  }),
+};
+
 /**
  * 下書きの翻訳（Labs の「メッセージ翻訳」）。訳先を選ぶと下書きを置き換え、手を入れるまでは元に戻せる。
  * 日本語は文体（です・ます／だ・である）を選べる。
@@ -328,6 +373,7 @@ export const TranslateDraft: Story = {
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     const input = canvas.getByRole("textbox", { name: "メッセージを送信" });
+    await userEvent.click(canvas.getByRole("button", { name: "書式設定を表示する" }));
     await userEvent.type(input, "リリース会議でお会いしましょう。");
     await userEvent.click(canvas.getByRole("button", { name: "下書きを翻訳" }));
     // メニューは開くアニメーションの間は見えないので、見えるまで待つ。
@@ -338,6 +384,9 @@ export const TranslateDraft: Story = {
     await userEvent.click(screen.getByRole("menuitem", { name: "英語" }));
     await waitFor(() => expect(input).toHaveValue("See you at the release meeting."));
     await waitFor(() => expect(screen.queryByRole("menu")).not.toBeInTheDocument());
+    // ツールバーを閉じて開き直しても、「元に戻す」は残る。
+    await userEvent.click(canvas.getByRole("button", { name: "書式設定を閉じる" }));
+    await userEvent.click(canvas.getByRole("button", { name: "書式設定を表示する" }));
     await userEvent.click(canvas.getByRole("button", { name: "翻訳を元に戻す" }));
     await expect(input).toHaveValue("リリース会議でお会いしましょう。");
   }),
@@ -349,6 +398,9 @@ export const TranslateDraftEmpty: Story = {
   beforeEach: enableTranslationLab,
   args: { translationChannelId: "channel-1" },
   play: playForImplementation(async ({ canvasElement }) => {
+    await userEvent.click(
+      within(canvasElement).getByRole("button", { name: "書式設定を表示する" }),
+    );
     await expect(
       within(canvasElement).getByRole("button", { name: "下書きを翻訳" }),
     ).toBeDisabled();
@@ -362,6 +414,7 @@ export const TranslateDraftMenu: Story = {
   args: { translationChannelId: "channel-1" },
   play: playForImplementation(async ({ canvasElement }) => {
     const canvas = within(canvasElement);
+    await userEvent.click(canvas.getByRole("button", { name: "書式設定を表示する" }));
     await userEvent.type(
       canvas.getByRole("textbox", { name: "メッセージを送信" }),
       "リリース会議でお会いしましょう。",

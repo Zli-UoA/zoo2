@@ -1,0 +1,278 @@
+import { subscribeAuthSessionEnded } from "./auth";
+import type { Locale } from "./i18n/locale";
+
+/**
+ * メッセージ本文の言語を、文字の種類だけで大まかに見分ける（ライブラリも通信も使わない）。
+ * 受信メッセージに「翻訳する」を自動で出すかを決めるためのもので、訳先は決めない（docs/translation.md）。
+ * 規則の良し悪しは、例文集（client-types/fixtures/translation-detect-corpus.json）の合計で見る。
+ *
+ * - `ko`: ハングルが 2 字以上、かつ 3 割以上。
+ * - `other`: かな・ハングル・漢字・ラテン文字以外の文字（キリル文字・アラビア文字など）が半分以上。
+ * - `ja`: かなが 2 字以上、かつ 5% 以上（ラテン文字が多くても）。中国語の手がかりがなければ、かな 1 字でも
+ *   （ラテン文字が 7 割未満のとき）。
+ * - 漢字が半分以上で 4 字以上（かなが 2 字未満）の文は、文字コードの表による漢字の手がかりで決める。
+ *   日本語の手がかりだけなら `ja`、中国語の手がかりだけなら `zh`（簡体字と繁体字は区別しない）。
+ * - `latin`: ラテン文字が 7 割以上で 8 文字以上。英語かどうかは見分けない。
+ * - `null`: 決めきれない（短い、混ざっている、漢字の手がかりがない・両方ある、など）。
+ */
+export type DetectedScript = "ja" | "ko" | "zh" | "latin" | "other";
+
+/** ラテン文字・ほかの文字の投稿は、比べる文字がこの数より少なければ判定しない（`ok thx` など）。 */
+export const MIN_DETECT_LETTERS = 8;
+/** かなが文字のこの割合以上なら日本語。漢字の多い日本語でも、助詞・送りがなでこの程度はある。 */
+export const KANA_RATIO = 0.05;
+/**
+ * この数以上のかながあれば、中国語の手がかりやラテン文字の多さにかかわらず日本語とする
+ * （`Docker image を rebuild して push した`）。中国語の文に「の」を 1 字混ぜた書き方は日本語にしない。
+ */
+export const KANA_MIN = 2;
+/** ハングルが文字のこの割合以上（2 字以上）なら朝鮮語。短い挨拶（`안녕하세요`）も判定する。 */
+export const HANGUL_RATIO = 0.3;
+export const HANGUL_MIN = 2;
+/** 漢字が文字のこの割合以上なら中国語の候補。 */
+export const HAN_RATIO = 0.5;
+/** 漢字が主の文を決めるのに要る漢字の数。`谢谢你` のような 3 字以下は、手がかりがあっても決めない。 */
+export const HAN_MIN = 4;
+/** ラテン文字が文字のこの割合以上ならラテン文字の言語。 */
+export const LATIN_RATIO = 0.7;
+/** かな・ハングル・漢字・ラテン文字以外の文字がこの割合以上なら、ほかの言語。 */
+export const OTHER_RATIO = 0.5;
+
+// 訳さない部分（backend の `protect` と同じ考え方）。判定の前に取り除く。
+const LINK_DESTINATION = /\]\(https?:\/\/[^\s)]*\)/g;
+const URL = /https?:\/\/[A-Za-z0-9._,/:%#@$&?!~=+\-()[\]]+/g;
+const MENTION = /(^|[\s([{<（「『"'。、*>])@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?/g;
+// リモートの絵文字（`:name@host:`）も含める。
+const CUSTOM_EMOJI = /:[A-Za-z0-9_+-]+(?:@[A-Za-z0-9.-]+)?:/g;
+// MFM の関数 `$[name.args text]`。関数名と引数は除き、中身の文字は残す。`unixtime` は中身が整数の
+// ときだけ日時として表示するので、そのときだけまるごと除く。整数でなければ原文のまま表示するので、
+// 中身は判定に残す（MfmContent.tsx の `unixtime`、client-types/src/mfm.rs の `function`）。
+const MFM_UNIXTIME = /\$\[unixtime(?:\.[^\s\]]*)? *-?\d+ *\]/g;
+const MFM_FUNCTION = /\$\[[^\s\]]+ ?/g;
+// 装飾のタグ（MfmContent.tsx と backend/src/translate.rs の `OPENERS` にあるもの）。中身は残す。
+const MFM_TAG = /<\/?(?:center|small|b|i|s)>/g;
+// コード（ブロック・インライン）と `<plain>` は、本文の先頭から出現順に見る。先に始まった区間の内側では、
+// もう一方の記法を解釈しない（`` `<plain>x</plain>` `` はコード）。コードは判定から除き、`<plain>` の中は
+// MFM を解析せず記法も文字のまま表示する（MfmContent.tsx の `plain`）ので、中身をそのまま判定に使う。
+const CODE_OR_PLAIN = /```[\s\S]*?```|`[^`\n]+`|<plain>([\s\S]*?)<\/plain>/g;
+// ユーザーのアイコンを出す `:@user:`（client-types/src/mfm.rs）。
+const USER_EMOJI = /:@[A-Za-z0-9._-]+(?:@[A-Za-z0-9.-]+)?:/g;
+
+/**
+ * 判定に使う本文。コード・URL・メンション・カスタム絵文字・MFM の関数名と装飾のタグを除く。
+ * `<plain>` の中身は、表示と同じく文字のまま残す。
+ */
+export function detectableText(text: string): string {
+  let result = "";
+  let last = 0;
+  for (const match of text.matchAll(CODE_OR_PLAIN)) {
+    const plain = match[1];
+    result += `${stripMarkup(text.slice(last, match.index))} ${plain ?? ""} `;
+    last = match.index + match[0].length;
+  }
+  return result + stripMarkup(text.slice(last));
+}
+
+function stripMarkup(text: string): string {
+  return text
+    .replace(MFM_UNIXTIME, " ")
+    .replace(MFM_FUNCTION, " ")
+    .replace(MFM_TAG, " ")
+    .replace(USER_EMOJI, " ")
+    .replace(LINK_DESTINATION, "] ")
+    .replace(URL, " ")
+    .replace(MENTION, "$1 ")
+    .replace(CUSTOM_EMOJI, " ");
+}
+
+const KANA = /[\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const HANGUL = /\p{Script=Hangul}/u;
+const HAN = /\p{Script=Han}/u;
+const LATIN = /\p{Script=Latin}/u;
+const LETTER = /\p{L}/u;
+/** 文字コードの表から作る、漢字の集合。 */
+export type CharsetTables = {
+  /** JIS X 0208 の第 1・第 2 水準の漢字。 */
+  jis: Set<string>;
+  /** GB2312 の漢字（簡体字）。 */
+  gb2312: Set<string>;
+  /** Big5 の漢字（繁体字）。 */
+  big5: Set<string>;
+};
+
+function range(from: number, to: number): number[] {
+  return Array.from({ length: to - from + 1 }, (_, i) => from + i);
+}
+
+/** `encoding` で、`leads` × `trails` の 2 バイトを 1 字ずつ復号し、漢字だけを集める。 */
+function decodeKanji(encoding: string, leads: number[], trails: number[]): Set<string> {
+  // 1 字ずつ改行で区切って 1 回で復号する（未定義のバイトは U+FFFD になり、漢字ではないので捨てる）。
+  const bytes: number[] = [];
+  for (const lead of leads) for (const trail of trails) bytes.push(lead, trail, 0x0a);
+  const decoded = new TextDecoder(encoding).decode(new Uint8Array(bytes));
+  const kanji = new Set<string>();
+  for (const line of decoded.split("\n"))
+    if ([...line].length === 1 && HAN.test(line)) kanji.add(line);
+  return kanji;
+}
+
+let tables: CharsetTables | null | undefined;
+/**
+ * 漢字の日中の手がかりに使う、文字コードの表。バンドルには入れず、最初に要るときにブラウザーの
+ * `TextDecoder`（WHATWG Encoding の標準の shift_jis・gbk・big5）で 1 回だけ作る。
+ * どれかを復号できない環境では `null`（表を使わない規則で判定する）。
+ */
+export function charsetTables(): CharsetTables | null {
+  if (tables !== undefined) return tables;
+  try {
+    tables = {
+      // Shift_JIS の漢字: 先頭 0x88–0x9F・0xE0–0xEA、2 バイト目 0x40–0x7E・0x80–0xFC。
+      jis: decodeKanji(
+        "shift_jis",
+        [...range(0x88, 0x9f), ...range(0xe0, 0xea)],
+        [...range(0x40, 0x7e), ...range(0x80, 0xfc)],
+      ),
+      // GB2312 の漢字: gbk の先頭 0xB0–0xF7、2 バイト目 0xA1–0xFE。
+      gb2312: decodeKanji("gbk", range(0xb0, 0xf7), range(0xa1, 0xfe)),
+      // Big5 の漢字: 先頭 0xA4–0xF9、2 バイト目 0x40–0x7E・0xA1–0xFE。
+      big5: decodeKanji("big5", range(0xa4, 0xf9), [...range(0x40, 0x7e), ...range(0xa1, 0xfe)]),
+    };
+  } catch {
+    tables = null;
+  }
+  return tables;
+}
+
+/**
+ * 漢字 1 字の手がかり。
+ * - `ja`: JIS X 0208 にだけある字（済・駅・気・込 など、日本の新字体と国字）。
+ * - `zh`: JIS X 0208 になく、GB2312 か Big5 にある字（们・这・务 は簡体字、歷・鄉 は繁体字）。
+ *   繁体字でも、們・這・經 のように JIS X 0208（第 2 水準）にある字は手がかりにならない。
+ * - `null`: 3 つともにある字、どれにもない字など。手がかりにしない。
+ * 簡体字（GB2312 にだけある）と繁体字（Big5 にだけある）も区別できるが、訳先の系統は同じ zh なので分けない。
+ */
+export function kanjiSign(ch: string, t: CharsetTables): "ja" | "zh" | null {
+  const jis = t.jis.has(ch);
+  const zh = t.gb2312.has(ch) || t.big5.has(ch);
+  if (jis && !zh) return "ja";
+  if (!jis && zh) return "zh";
+  return null;
+}
+
+/**
+ * 中国語の機能語。日本語の漢字だけの文にも 1 字なら出る（的・了・不・在 など）ので、2 種類以上あるときだけ
+ * 中国語の手がかりにする（表を使えない環境でも使う）。
+ */
+const ZH_FUNCTION_WORDS = new Set(
+  "的了是我你他她們那哪嗎呢吧啊很沒不在有也都就要個麼什怎謝對還給讓過",
+);
+/** 中国語の句読点。`！`・`？`・`：` は日本語でも使うので入れない。 */
+const ZH_PUNCTUATION = /[，；“”]/u;
+// 長音記号「ー」「ｰ」は Script=Common だが文字（\p{L}）で、かなと一緒に使う。
+const KANA_COMMON = /[ーｰ]/u;
+
+export function detectScript(text: string): DetectedScript | null {
+  let letters = 0;
+  let kana = 0;
+  let hangul = 0;
+  let han = 0;
+  let latin = 0;
+  let other = 0;
+  let zhPunctuation = false;
+  const kanji: string[] = [];
+  for (const ch of detectableText(text)) {
+    if (ZH_PUNCTUATION.test(ch)) zhPunctuation = true;
+    // 文字（`\p{L}`）だけを数える。ローマ数字（Ⅳ）や単独の濁点「゛」などの記号は数えない。
+    if (!LETTER.test(ch)) continue;
+    letters += 1;
+    if (KANA.test(ch) || KANA_COMMON.test(ch)) kana += 1;
+    else if (HANGUL.test(ch)) hangul += 1;
+    else if (HAN.test(ch)) {
+      han += 1;
+      kanji.push(ch);
+    } else if (LATIN.test(ch)) latin += 1;
+    else other += 1;
+  }
+  if (letters === 0) return null;
+  // 漢字の手がかりは、かなが 2 字未満のときだけ要る。かなの多い日本語では表を作らない。
+  let jaSign = false;
+  // 文字コードの表と句読点による手がかり（1 字・1 つでも決め手になる）。
+  let zhSign = zhPunctuation;
+  // 中国語の機能語 2 種類以上。日中で共用する字（都・在 など）なので、日本語の熟語でも数えてしまう。
+  let zhFunctionWords = false;
+  if (kana < KANA_MIN && kanji.length > 0) {
+    const t = charsetTables();
+    const functionWords = new Set<string>();
+    for (const ch of kanji) {
+      const sign = t ? kanjiSign(ch, t) : null;
+      if (sign === "ja") jaSign = true;
+      else if (sign === "zh") zhSign = true;
+      if (ZH_FUNCTION_WORDS.has(ch)) functionWords.add(ch);
+    }
+    zhFunctionWords = functionWords.size >= 2;
+  }
+  if (hangul >= HANGUL_MIN && hangul / letters >= HANGUL_RATIO) return "ko";
+  if (letters >= MIN_DETECT_LETTERS && other / letters >= OTHER_RATIO) return "other";
+  // かなが 2 字以上あれば、ラテン文字が多くても日本語（技術用語の多い日本語）。
+  if (kana >= KANA_MIN && kana / letters >= KANA_RATIO) return "ja";
+  const latinText = letters >= MIN_DETECT_LETTERS && latin / letters >= LATIN_RATIO;
+  // かなが 2 字以上でも 5% 未満の文は、日本語とも中国語とも決めない（中国語の長文に「ゆき」を混ぜたなど。
+  // 漢字の手がかりも調べていない）。ラテン文字が主ならラテン文字。
+  if (kana >= KANA_MIN) return latinText ? "latin" : null;
+  // かな 1 字は、表・句読点による中国語の手がかりがなく、ラテン文字が主でなければ日本語（`丸の内一丁目`）。
+  // 機能語（都・在 など）だけでは覆さない（`東京都内の在庫状況`）。
+  if (kana === 1 && !zhSign && latin / letters < LATIN_RATIO) return "ja";
+  if (han / letters >= HAN_RATIO) {
+    // 漢字が主の文は、日本語か中国語の片方の手がかりだけがあるときに決める。どちらもない、または両方ある
+    // （`東京都千代田区永田町`）ときは決めない。
+    if (han < HAN_MIN) return null;
+    const zh = zhSign || zhFunctionWords;
+    if (jaSign && !zh) return "ja";
+    if (zh && !jaSign) return "zh";
+    return null;
+  }
+  return latinText ? "latin" : null;
+}
+
+/** UI のロケールの系統（訳先の対応と同じまとめ方）。 */
+const FAMILY_BY_LOCALE: Record<Locale, Exclude<DetectedScript, "other">> = {
+  ja: "ja",
+  en: "latin",
+  "zh-Hans": "zh",
+  "zh-Hant": "zh",
+  yue: "zh",
+  "ko-KR": "ko",
+  "ko-KP": "ko",
+};
+
+const MEMO_LIMIT = 1000;
+const memo = new Map<string, DetectedScript | null>();
+// 本文をキーに持つので、ログアウトなどでセッションが終わったら捨てる（訳文のキャッシュと同じ）。
+subscribeAuthSessionEnded(() => memo.clear());
+
+/** テスト用。覚えている判定の件数。 */
+export function detectionCacheSize(): number {
+  return memo.size;
+}
+
+/** `detectScript` をメッセージ ID と本文ごとに覚えておく（行の再描画・再マウントで数え直さない）。 */
+export function detectMessageScript(messageId: string, content: string): DetectedScript | null {
+  const key = `${messageId}\0${content}`;
+  if (memo.has(key)) return memo.get(key) ?? null;
+  const detected = detectScript(content);
+  if (memo.size >= MEMO_LIMIT) memo.delete(memo.keys().next().value as string);
+  memo.set(key, detected);
+  return detected;
+}
+
+/**
+ * 本文の判定と UI の言語が違う系統なら、翻訳を勧める。決めきれないとき、同じ系統のとき、ほかの文字の
+ * 言語のときは勧めない。
+ * en の UI では、英語以外のラテン文字の言語を見分けられないので、ラテン文字の投稿には勧めない。
+ */
+export function shouldSuggestTranslation(detected: DetectedScript | null, locale: Locale): boolean {
+  // ほかの文字の言語は、翻訳モデル（PLaMo 3 Translate）が入力として受けるかを確かめていないので、
+  // 自動では勧めない（メニューの「翻訳」は使える）。
+  if (detected === null || detected === "other") return false;
+  return detected !== FAMILY_BY_LOCALE[locale];
+}

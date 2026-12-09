@@ -1,11 +1,14 @@
 import { ComposerEmojiButton } from "./ComposerEmojiButton";
+import { ComposerFormatToolbar } from "./ComposerFormatToolbar";
+import { ComposerHighlightMirror } from "./ComposerHighlightMirror";
 import { ComposerTranslateButton } from "./ComposerTranslateButton";
 import { Input } from "../../ui/input";
 import { Textarea } from "../../ui/textarea";
 import { ComposerField } from "./ComposerField";
 import { useTranslation } from "react-i18next";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ClipboardEvent } from "react";
-import { PaperclipIcon, SendIcon, XIcon } from "lucide-react";
+import { PaperclipIcon, SendIcon, TypeIcon, XIcon } from "lucide-react";
+import { readStorageValue, writeStorageValue } from "../../../lib/storage";
 
 import type { TFunction } from "i18next";
 import {
@@ -151,6 +154,8 @@ interface ComposerProps {
  * メッセージ入力。複数行 autosize、⌘/Ctrl+Enter 送信 / Enter 改行。
  * 送信は楽観更新に任せ、入力欄は即座にクリアする。確定に失敗したら下書きを戻す。
  */
+const FORMATTING_STORAGE_KEY = "zoo2.composer.formatting";
+
 export function Composer({
   onTyping,
   commands = [],
@@ -243,6 +248,20 @@ export function Composer({
     setDismissed(true);
     onTyping?.(true);
     pendingSuggestionCaret.current = next.caret;
+  }
+  const [showFormatting, setShowFormatting] = useState(
+    () => readStorageValue(FORMATTING_STORAGE_KEY) === "1",
+  );
+  function toggleFormatting() {
+    const next = !showFormatting;
+    setShowFormatting(next);
+    writeStorageValue(FORMATTING_STORAGE_KEY, next ? "1" : "0");
+  }
+  function changeDraft(next: string) {
+    draftVersion.current++;
+    setValue(next);
+    setDismissed(true);
+    onTyping?.(true);
   }
   const [platform] = useState(() => detectComposerPlatform());
   // タッチ端末には Ctrl / Cmd が無いため、キーボードショートカットを案内しない。
@@ -618,7 +637,43 @@ export function Composer({
           ))}
         </ul>
       ) : null}
-      <ComposerField>
+      {/* 閉じても外さない。翻訳ボタンの状態（元に戻す・進行中の翻訳）を開閉で失わないため。 */}
+      <ComposerField
+        header={
+          <ComposerFormatToolbar
+            hidden={!showFormatting}
+            textareaRef={textareaRef}
+            value={value}
+            disabled={disabled}
+            isComposing={() => composingRef.current}
+            onChange={changeDraft}
+          >
+            {translationChannelId ? (
+              <ComposerTranslateButton
+                className="size-7! md:size-7!"
+                channelId={translationChannelId}
+                value={value}
+                disabled={disabled}
+                isComposing={() => composingRef.current}
+                onChange={changeDraft}
+              />
+            ) : null}
+          </ComposerFormatToolbar>
+        }
+      >
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-lg"
+          className="size-11! shrink-0 md:mt-1 md:size-9!"
+          aria-pressed={showFormatting}
+          aria-label={t(showFormatting ? "composer.hideFormatting" : "composer.showFormatting")}
+          title={t(showFormatting ? "composer.hideFormatting" : "composer.showFormatting")}
+          disabled={disabled}
+          onClick={toggleFormatting}
+        >
+          <TypeIcon />
+        </Button>
         <ComposerEmojiButton
           className="md:mt-1"
           textareaRef={textareaRef}
@@ -632,21 +687,6 @@ export function Composer({
             onTyping?.(true);
           }}
         />
-        {translationChannelId ? (
-          <ComposerTranslateButton
-            className="md:mt-1"
-            channelId={translationChannelId}
-            value={value}
-            disabled={disabled}
-            isComposing={() => composingRef.current}
-            onChange={(next) => {
-              draftVersion.current++;
-              setValue(next);
-              setDismissed(true);
-              onTyping?.(true);
-            }}
-          />
-        ) : null}
         {onUploadAttachment ? (
           <>
             <input
@@ -674,96 +714,106 @@ export function Composer({
             </Button>
           </>
         ) : null}
-        <Textarea
-          ref={textareaRef}
-          rows={1}
-          value={value}
-          disabled={disabled}
-          placeholder={resolvedPlaceholder}
-          aria-label={resolvedAriaLabel}
-          className={`min-w-0 flex-1 resize-none rounded-none border-0 text-base leading-6 shadow-none focus-visible:ring-0 md:text-sm max-h-[200px] min-h-11 px-2 py-2.5 ${
-            value.length === 0
-              ? "field-sizing-fixed overflow-y-hidden"
-              : "field-sizing-content overflow-y-auto"
-          }`}
-          aria-autocomplete="list"
-          aria-controls={options.length ? listId : undefined}
-          aria-activedescendant={options.length ? `${listId}-${selectedOption}` : undefined}
-          onPaste={handlePaste}
-          onCompositionStart={() => {
-            composingRef.current = true;
-            setDismissed(false);
-          }}
-          onCompositionEnd={(event) => {
-            composingRef.current = false;
-            updateDraft(event.currentTarget, false);
-          }}
-          onInput={(event) => {
-            if (composingRef.current || (event.nativeEvent as InputEvent).isComposing)
-              updateDraft(event.currentTarget, true);
-          }}
-          onSelect={(event) =>
-            setCaret(
-              composingRef.current ||
-                event.currentTarget.selectionStart === event.currentTarget.selectionEnd
-                ? event.currentTarget.selectionEnd
-                : -1,
-            )
-          }
-          onChange={(event) => {
-            const native = event.nativeEvent as Partial<InputEvent>;
-            const isComposing = composingRef.current || Boolean(native.isComposing);
-            updateDraft(event.currentTarget, isComposing, native.inputType === "insertFromPaste");
-          }}
-          onBlur={() => {
-            setDismissed(true);
-            onTyping?.(false);
-          }}
-          onKeyDown={(event) => {
-            // IME owns Enter, arrows, Tab and Escape while composing. Safari may only report 229.
-            if (
-              composingRef.current ||
-              event.nativeEvent.isComposing ||
-              event.nativeEvent.keyCode === 229
-            )
-              return;
-            if (options.length && !event.metaKey && !event.ctrlKey) {
-              if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                event.preventDefault();
-                setActiveOption(
-                  (selectedOption + (event.key === "ArrowDown" ? 1 : -1) + options.length) %
-                    options.length,
-                );
-                return;
-              }
-              if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
-                event.preventDefault();
-                selectOption(options[selectedOption]!);
-                return;
-              }
-              if (event.key === "Escape") {
-                event.preventDefault();
-                setDismissed(true);
-                return;
-              }
-            }
-            if (
-              shouldSendFromKey(
-                {
-                  key: event.key,
-                  metaKey: event.metaKey,
-                  ctrlKey: event.ctrlKey,
-                  shiftKey: event.shiftKey,
-                  isComposing: event.nativeEvent.isComposing,
-                },
-                platform,
+        <div className="composer-hl-field relative min-w-0 flex-1">
+          {value.length > 0 ? (
+            <ComposerHighlightMirror
+              value={value}
+              textareaRef={textareaRef}
+              disabled={disabled}
+              className="px-2 py-2.5 text-base leading-6 md:text-sm"
+            />
+          ) : null}
+          <Textarea
+            ref={textareaRef}
+            rows={1}
+            value={value}
+            disabled={disabled}
+            placeholder={resolvedPlaceholder}
+            aria-label={resolvedAriaLabel}
+            className={`min-w-0 flex-1 resize-none rounded-none border-0 text-base leading-6 shadow-none focus-visible:ring-0 md:text-sm max-h-[200px] min-h-11 px-2 py-2.5 ${
+              value.length === 0
+                ? "field-sizing-fixed overflow-y-hidden"
+                : "field-sizing-content overflow-y-auto"
+            }`}
+            aria-autocomplete="list"
+            aria-controls={options.length ? listId : undefined}
+            aria-activedescendant={options.length ? `${listId}-${selectedOption}` : undefined}
+            onPaste={handlePaste}
+            onCompositionStart={() => {
+              composingRef.current = true;
+              setDismissed(false);
+            }}
+            onCompositionEnd={(event) => {
+              composingRef.current = false;
+              updateDraft(event.currentTarget, false);
+            }}
+            onInput={(event) => {
+              if (composingRef.current || (event.nativeEvent as InputEvent).isComposing)
+                updateDraft(event.currentTarget, true);
+            }}
+            onSelect={(event) =>
+              setCaret(
+                composingRef.current ||
+                  event.currentTarget.selectionStart === event.currentTarget.selectionEnd
+                  ? event.currentTarget.selectionEnd
+                  : -1,
               )
-            ) {
-              event.preventDefault();
-              void submit();
             }
-          }}
-        />
+            onChange={(event) => {
+              const native = event.nativeEvent as Partial<InputEvent>;
+              const isComposing = composingRef.current || Boolean(native.isComposing);
+              updateDraft(event.currentTarget, isComposing, native.inputType === "insertFromPaste");
+            }}
+            onBlur={() => {
+              setDismissed(true);
+              onTyping?.(false);
+            }}
+            onKeyDown={(event) => {
+              // IME owns Enter, arrows, Tab and Escape while composing. Safari may only report 229.
+              if (
+                composingRef.current ||
+                event.nativeEvent.isComposing ||
+                event.nativeEvent.keyCode === 229
+              )
+                return;
+              if (options.length && !event.metaKey && !event.ctrlKey) {
+                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+                  event.preventDefault();
+                  setActiveOption(
+                    (selectedOption + (event.key === "ArrowDown" ? 1 : -1) + options.length) %
+                      options.length,
+                  );
+                  return;
+                }
+                if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
+                  event.preventDefault();
+                  selectOption(options[selectedOption]!);
+                  return;
+                }
+                if (event.key === "Escape") {
+                  event.preventDefault();
+                  setDismissed(true);
+                  return;
+                }
+              }
+              if (
+                shouldSendFromKey(
+                  {
+                    key: event.key,
+                    metaKey: event.metaKey,
+                    ctrlKey: event.ctrlKey,
+                    shiftKey: event.shiftKey,
+                    isComposing: event.nativeEvent.isComposing,
+                  },
+                  platform,
+                )
+              ) {
+                event.preventDefault();
+                void submit();
+              }
+            }}
+          />
+        </div>
         <Button
           type="submit"
           size="icon-lg"

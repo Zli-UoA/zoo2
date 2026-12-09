@@ -1,4 +1,14 @@
 {
+  "themeTopics": {
+    "title": "주제 토픽",
+    "description": "가입한 통로의 이름이 입력한 접두사(례: z-, z_)로 시작하면 해당 등록부에 모읍니다. 여러 개가 일치하면 가장 긴 접두사를 씁니다.",
+    "prefix": "접두사",
+    "displayName": "표시이름",
+    "add": "추가",
+    "remove": "삭제",
+    "invalid": "통로 이름에 쓸수 있는 문자 1~80자로 서로 다른 접두사를 입력하고 표시이름은 80자 이내로 입력하십시오.",
+    "saved": "주제 토픽을 보관하였습니다."
+  },
   "notes": {
     "backToList": "노트 목록으로 돌아가기",
     "tabsLabel": "노트 목록",
@@ -560,6 +570,11 @@
     "collapse": "입력칸 접기",
     "dragHandle": "입력칸 손잡이를 우아래로 밀기",
     "formatting": "서식",
+    "showFormatting": "서식 표시",
+    "hideFormatting": "서식 닫기",
+    "link": "련결",
+    "quote": "인용",
+    "inlineCode": "코드",
     "bold": "굵은 글씨",
     "italic": "기울임 글씨",
     "strike": "취소선",
@@ -2559,6 +2574,7 @@
     "translating": "번역하는중…",
     "showOriginal": "원문 보기",
     "showTranslation": "번역문 보기",
+    "suggest": "번역하기",
     "attribution": "PLaMo 3 Translate로 번역함",
     "translateDraft": "초안 번역",
     "translateDraftTo": "번역할 언어",

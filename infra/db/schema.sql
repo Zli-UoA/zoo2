@@ -32,6 +32,8 @@ CREATE TABLE channels (
 );
 
 CREATE INDEX idx_channels_is_dm ON channels (is_dm);
+-- Slack の連携でプレースホルダが持つチャンネルの所有者を本人へ移すときに、所有者で引く
+CREATE INDEX idx_channels_created_user_id ON channels (created_user_id);
 
 
 CREATE TABLE messages (
@@ -906,7 +908,7 @@ CREATE TABLE conversation_views(user_id text NOT NULL REFERENCES users(id),chann
 CREATE TABLE channel_pins(channel_id text NOT NULL REFERENCES channels(id),item_type text NOT NULL CHECK(item_type IN('message','file')),item_id text NOT NULL,created_by text NOT NULL REFERENCES users(id),created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(channel_id,item_type,item_id));
 CREATE TABLE saved_items(user_id text NOT NULL REFERENCES users(id),item_type text NOT NULL CHECK(item_type IN('message','channel','file')),item_id text NOT NULL,channel_id text REFERENCES channels(id),created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(user_id,item_type,item_id));
 CREATE TABLE workspace_emojis(width integer,height integer,image_id text,name text PRIMARY KEY,url text NOT NULL,created_by text NOT NULL REFERENCES users(id),updated_at timestamptz NOT NULL DEFAULT now(),category text NOT NULL DEFAULT '',aliases jsonb NOT NULL DEFAULT '[]'::jsonb);
-CREATE TABLE workspace_settings(id text PRIMARY KEY CHECK(id='workspace'),name text NOT NULL DEFAULT 'Zoo',preferences text NOT NULL DEFAULT '{}',profile_fields text NOT NULL DEFAULT '[]');
+CREATE TABLE workspace_settings(id text PRIMARY KEY CHECK(id='workspace'),name text NOT NULL DEFAULT 'Zoo',preferences text NOT NULL DEFAULT '{}',profile_fields text NOT NULL DEFAULT '[]',theme_topics jsonb NOT NULL DEFAULT '[]');
 INSERT INTO workspace_settings(id) VALUES('workspace');
 CREATE TABLE usergroups(id text PRIMARY KEY,name text NOT NULL,handle text NOT NULL UNIQUE,description text NOT NULL DEFAULT '',active boolean NOT NULL DEFAULT true,created_by text NOT NULL REFERENCES users(id),created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE usergroup_members(group_id text NOT NULL REFERENCES usergroups(id),user_id text NOT NULL REFERENCES users(id),PRIMARY KEY(group_id,user_id));
@@ -2075,6 +2077,10 @@ CREATE TABLE slack_channels (
   slack_channel_id text NOT NULL,
   channel_id text NOT NULL,
   last_ts text,
+  -- Slack でチャンネルを作った人の Slack ID。取り込みで作ったチャンネル (slack_import_kind='created') の所有者
+  -- (channels.created_user_id) を、この人の Zoo ユーザー (未連携ならプレースホルダ) にそろえる。
+  -- NULL はまだ分からない (この列より前の取り込み)。同期が conversations.info で取り直して埋める
+  creator_slack_user_id text,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (team_id, slack_channel_id),

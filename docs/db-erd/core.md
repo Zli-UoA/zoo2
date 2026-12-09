@@ -629,5 +629,6 @@ erDiagram
       text name
       text preferences
       text profile_fields
+      jsonb theme_topics
     }
 ```

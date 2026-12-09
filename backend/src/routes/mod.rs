@@ -34,6 +34,7 @@ pub mod shape_limit;
 pub mod shapes;
 pub mod sip;
 pub mod telemetry;
+pub mod theme_topics;
 pub mod threads;
 pub mod translate;
 pub mod typing;
@@ -95,6 +96,7 @@ pub fn create_router(state: AppState) -> Router {
     Router::new()
         .merge(health::router())
         .merge(default_channels::router())
+        .merge(theme_topics::router())
         .merge(home::router())
         .merge(crate::activitypub::router())
         .merge(crate::apps::management::router())

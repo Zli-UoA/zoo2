@@ -1,4 +1,14 @@
 {
+  "themeTopics": {
+    "title": "主题话题",
+    "description": "将已加入的频道按名称开头归入文件夹。请输入实际使用的前缀，例如 z- 或 z_。匹配多个前缀时使用最长的一个。",
+    "prefix": "前缀",
+    "displayName": "显示名称",
+    "add": "添加",
+    "remove": "删除",
+    "invalid": "请输入不重复的前缀，使用 1 至 80 个频道名称允许的字符。显示名称最多 80 个字符。",
+    "saved": "主题话题已保存。"
+  },
   "notes": {
     "backToList": "返回笔记列表",
     "tabsLabel": "笔记列表",
@@ -560,6 +570,11 @@
     "collapse": "收起编辑器",
     "dragHandle": "上下滑动输入框顶部的拖动条",
     "formatting": "格式",
+    "showFormatting": "显示格式设置",
+    "hideFormatting": "关闭格式设置",
+    "link": "链接",
+    "quote": "引用",
+    "inlineCode": "代码",
     "bold": "粗体",
     "italic": "斜体",
     "strike": "删除线",
@@ -2559,6 +2574,7 @@
     "translating": "正在翻译…",
     "showOriginal": "显示原文",
     "showTranslation": "显示译文",
+    "suggest": "翻译",
     "attribution": "由 PLaMo 3 Translate 翻译",
     "translateDraft": "翻译草稿",
     "translateDraftTo": "翻译为",
