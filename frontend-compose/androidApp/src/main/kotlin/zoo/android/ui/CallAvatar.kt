@@ -290,8 +290,9 @@ private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispat
             }
             call.camera?.let { camera ->
                 CallToggle(androidLabel("call.cameraLabel", "カメラ"), if (camera.on) UiIcon.Videocam else UiIcon.VideocamOff, camera.on, colors,
-                    enabled = camera.enabled && !camera.busy,
-                    description = if (camera.on) androidLabel("call.cameraOff", "カメラをオフにする") else androidLabel("call.cameraOn", "カメラをオンにする")) {
+                    // 開始・切り替えの途中もオフにできる（押すとすぐ止める）
+                    enabled = camera.enabled || camera.on || camera.busy,
+                    description = if (camera.on || camera.busy) androidLabel("call.cameraOff", "カメラをオフにする") else androidLabel("call.cameraOn", "カメラをオンにする")) {
                     dispatch(AndroidUiAction.ToggleCamera)
                 }
                 if (camera.on && camera.switchable) CallToggle(androidLabel("call.cameraSwitch", "切り替え"), UiIcon.CameraSwitch, false, colors,

@@ -141,6 +141,8 @@ class PhoneController(
     val videoVisible: Boolean get() = remoteVideoTiles > 0 || cameraOn
     private val cameraLock = Mutex()
     private var cameraPending = 0
+    /** 利用者がカメラを止めるたびに進める。取り消した開始・切り替えの応答で、状態をオンに戻さない。 */
+    private var cameraStops = 0
     private var callStateJob: Job? = null
     private var callStateSending = false
     /** 通話のマイクにかける音声処理。変更は保存し、通話中ならエンジンへ送って反映する。 */
@@ -689,27 +691,29 @@ class PhoneController(
         if (on && (!videoAvailable || !cameraSupported || sfuRoom)) return
         val face = if (facing == "environment") "environment" else "user"
         val epoch = callEpoch
+        val stops = cameraStops
         cameraError = false
         cameraPending++; cameraBusy = true
         scope.launch {
             try {
                 cameraLock.withLock {
-                    if (epoch != callEpoch) return@withLock
+                    if (epoch != callEpoch || stops != cameraStops) return@withLock
                     var sent = false
                     try {
                         if (on) prepareCamera()
-                        if (epoch != callEpoch) return@withLock
+                        if (epoch != callEpoch || stops != cameraStops) return@withLock
                         sent = true
                         reportedFacing = null
                         engine.command("video.camera", obj("on" to on, "facing" to face))
-                        if (epoch != callEpoch) return@withLock
+                        // 待つ間に利用者が止めた（stopCamera）。エンジンは開きかけの要求も取り消している
+                        if (epoch != callEpoch || stops != cameraStops) return@withLock
                         if (on && reportedFacing == null) cameraFacing = face
                         if (cameraOn != on) { cameraOn = on; sendVideoState(current.target, session, epoch) }
                     } catch (cancel: CancellationException) {
                         // 応答の 15 秒の制限（PhoneWebView）は CancellationException の派生。エンジンの処理は続いているので、失敗として扱う
                         if (cancel !is TimeoutCancellationException) throw cancel
-                        cameraFailed(engine, on, sent, current.target, session, epoch)
-                    } catch (_: Exception) { cameraFailed(engine, on, sent, current.target, session, epoch) }
+                        if (stops == cameraStops) cameraFailed(engine, on, sent, current.target, session, epoch)
+                    } catch (_: Exception) { if (stops == cameraStops) cameraFailed(engine, on, sent, current.target, session, epoch) }
                 }
             } finally {
                 if (epoch == callEpoch && --cameraPending == 0) cameraBusy = false
@@ -742,7 +746,28 @@ class PhoneController(
         }
         return false
     }
-    fun toggleCamera() = setCamera(!cameraOn)
+    /** オン、または開始・切り替えの途中ならすぐに止める。止まっていればオンにする。 */
+    fun toggleCamera() { if (cameraOn || cameraBusy) stopCamera() else setCamera(true) }
+    /**
+     * カメラをすぐに止める（docs/calls.md「止まる条件」）。開始・切り替えの途中でも、直列の処理を待たずに
+     * エンジンへオフを送る（エンジンのオフはキューを待たず、開きかけの要求も取り消す）。止めた応答を受けられ
+     * なければ、オンの表示のままにする（もう一度押せる。エンジンが止めれば camera_ended でオフになる）。
+     */
+    fun stopCamera() {
+        val current = call?.takeIf { it.kind != "sip" && it.status == "active" } ?: return
+        val engine = dm ?: return
+        val session = sessionId ?: return
+        val epoch = callEpoch
+        cameraStops++
+        cameraError = false
+        scope.launch {
+            val stopped = stopEngineCamera(engine)
+            if (epoch != callEpoch || !stopped) return@launch
+            if (cameraOn) { cameraOn = false; sendVideoState(current.target, session, epoch) }
+        }
+    }
+    /** アプリがバックグラウンドに移った。Android がカメラを止めるのを待たず、こちらから止める。 */
+    fun stopCameraInBackground() { if (cameraOn || cameraBusy) stopCamera() }
     fun switchCamera() { if (cameraOn) setCamera(true, if (cameraFacing == "user") "environment" else "user") }
     fun clearCameraError() { cameraError = false }
     private fun cameraStopped(channel: String, session: String, epoch: Int) {

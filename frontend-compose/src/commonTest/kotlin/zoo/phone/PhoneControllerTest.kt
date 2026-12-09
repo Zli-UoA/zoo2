@@ -44,6 +44,8 @@ class PhoneControllerTest {
         var stateGate: CompletableDeferred<Unit>? = null
         /** カメラの起動が PhoneWebView の 15 秒の制限を超える。 */
         var cameraTimeout = false
+        /** カメラの開始をこれが完了するまで止め、完了したら取り消された開始として失敗させる（エンジンと同じ）。 */
+        var cameraStartGate: CompletableDeferred<Unit>? = null
         var sfuTimeout = false
         var streamTimeout = false
         var phoneStreamTimeout = false
@@ -98,6 +100,7 @@ class PhoneControllerTest {
                     if (method in failingCommands) error("$method failed")
                     if (method in hangingCommands) awaitCancellation()
                     if (method == "video.camera" && cameraTimeout && payload.flag("on")) withTimeout(15_000) { awaitCancellation() }
+                    if (method == "video.camera" && payload.flag("on")) cameraStartGate?.let { it.await(); error("camera request cancelled") }
                     if (kind == "sip" && method == "rtc.start" && payload["room_state"]?.jsonObject?.text("offerer_session_id") == payload.text("session_id")) callback("signal", obj("signal" to obj("type" to "offer", "sdp" to "v=0")))
                     if (kind == "sip" && method == "rtc.event" && payload["data"]?.jsonObject?.get("signal")?.jsonObject?.text("type") == "offer") callback("signal", obj("signal" to obj("type" to "answer", "sdp" to "v=0")))
                 }
@@ -497,7 +500,7 @@ class PhoneControllerTest {
         f.controller.toggleCamera(); runCurrent()
         assertTrue(f.controller.cameraOn)
         assertFalse(f.controller.cameraError)
-        assertEquals(stops + 3, f.commands.count { it == "video.camera" })
+        assertEquals(stops + 2, f.commands.count { it == "video.camera" })
         f.failingCommands.remove("video.camera")
         // 権限の取り消しなどで、エンジンがカメラを止めた
         f.events.getValue("channel")("camera_ended", obj()); runCurrent()
@@ -548,6 +551,34 @@ class PhoneControllerTest {
         f.stateGate = null; gate.complete(Unit); runCurrent()
         assertEquals(sending + 1, f.requests.count { it == "POST /api/channels/general/call/state" })
         assertEquals(obj("session_id" to "id-2", "is_muted" to true, "is_video_on" to false), f.bodies["/api/channels/general/call/state"])
+        f.controller.hangup(); runCurrent()
+        f.controller.close()
+    }
+
+    @Test fun cameraCanBeStoppedWhileStartingAndInTheBackground() = runTest {
+        val f = Fixture(backgroundScope, video = true)
+        f.controller.callChannel("general", "General")
+        runCurrent()
+        f.streamEvent!!("room_state", obj("participants" to JsonArray(listOf(obj("session_id" to "id-2"))), "max_participants" to 6))
+        runCurrent()
+        f.events.getValue("channel")("video_available", obj("available" to true))
+        // 開始の途中で止めると、オフをすぐ送り、取り消した開始の応答でオンに戻さない
+        val gate = CompletableDeferred<Unit>()
+        f.cameraStartGate = gate
+        f.controller.toggleCamera(); runCurrent()
+        assertTrue(f.controller.cameraBusy)
+        f.controller.toggleCamera(); runCurrent()
+        assertEquals(obj("on" to false), f.payloads[f.commands.lastIndexOf("video.camera")])
+        f.cameraStartGate = null; gate.complete(Unit); runCurrent()
+        assertFalse(f.controller.cameraOn)
+        assertFalse(f.controller.cameraError)
+        assertFalse(f.controller.cameraBusy)
+        // バックグラウンドに移ったら止める
+        f.controller.toggleCamera(); runCurrent()
+        assertTrue(f.controller.cameraOn)
+        f.controller.stopCameraInBackground(); runCurrent()
+        assertFalse(f.controller.cameraOn)
+        assertEquals(obj("session_id" to "id-2", "is_muted" to false, "is_video_on" to false), f.bodies["/api/channels/general/call/state"])
         f.controller.hangup(); runCurrent()
         f.controller.close()
     }

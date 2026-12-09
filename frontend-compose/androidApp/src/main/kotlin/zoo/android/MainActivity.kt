@@ -693,6 +693,8 @@ class MainActivity : ComponentActivity() {
                 }
                 val unbindLifecycle = networkLifecycle.bind(current.networkRevisionAtStart) { visible, returning, resumed ->
                     platform.visible(visible)
+                    // バックグラウンドではカメラを止める（docs/calls.md「止まる条件」）。復帰しても自動では再開しない
+                    if (!visible) current.phone.controller.stopCameraInBackground()
                     updateNetworkStatus(returning)
                     if (resumed) {
                         notificationSettingsVersion++
