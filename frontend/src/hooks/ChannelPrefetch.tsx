@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   useCollectionsScope,
@@ -63,7 +63,7 @@ function PrefetchChannel({
   /** 先頭の保持分か。そうなら、閉じるのを遅らせて、作り直された部品へ引き継ぐ。 */
   handover: boolean;
   onDone: (channelId: string, ok: boolean) => void;
-  onLeave: (channelId: string) => void;
+  onLeave: (channelId: string, synced: boolean) => void;
 }) {
   const feed = useMessageFeed(channelId, { pageSize });
   // 初回同期が済んだら終える。取得した行は端末に保存されるので、購読は外してよい。
@@ -78,10 +78,13 @@ function PrefetchChannel({
   // 先読みだけが使っていた接続は、購読を外したらすぐ閉じる (同時の接続数を積み上げない)。
   // 引き継ぐのは先頭の保持分だけ。後ろの分は、完了のたびに既定の短い待ちで閉じる (接続を積み上げない)。
   useReleaseChannelOnUnmount(channelId, handover ? PREFETCH_HANDOVER_MS : undefined);
-  // 引き継ぎの期限は、購読を外した時刻から数える (同期完了の時刻ではない)。
+  // 引き継ぎの期限は、購読を外した時刻から数える (同期完了の時刻ではない)。初回同期に成功して
+  // いるときだけ記録し、同期中・失敗のときは前の記録も消す (再取得は通常の空き枠と間隔に従う)。
+  const syncedRef = useRef(false);
+  syncedRef.current = settled && !failed;
   useEffect(
     () => () => {
-      if (handover) onLeave(channelId);
+      if (handover) onLeave(channelId, syncedRef.current);
     },
     [handover, channelId, onLeave],
   );
@@ -168,7 +171,11 @@ function useStaggeredStart(channelIdList: readonly string[], enabled: boolean, p
     [pageSize, scope],
   );
   const markLeft = useCallback(
-    (id: string) => warmedFor(scope).set(leftKey(pageSize, id), Date.now()),
+    (id: string, synced: boolean) => {
+      const records = warmedFor(scope);
+      if (synced) records.set(leftKey(pageSize, id), Date.now());
+      else records.delete(leftKey(pageSize, id));
+    },
     [pageSize, scope],
   );
   useEffect(() => {

@@ -153,6 +153,20 @@ describe("channel prefetch", () => {
     expect(new Set(mocks.feed.mock.calls.map(([id]) => id))).toEqual(new Set(ids));
   });
 
+  it("does not hand over a channel that was still syncing when it was unsubscribed", async () => {
+    mocks.syncing = true; // 同期が終わらないまま購読が外れる
+    const ids = ["a", "b"];
+    const first = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("b", { pageSize: 50 }), {
+      timeout: 5000,
+    });
+    first.unmount();
+    mocks.feed.mockClear();
+    render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    // 引き継ぎにならないので、開始待ちなしでは (同じ描画では) 戻らない。
+    expect(mocks.feed.mock.calls.map(([id]) => id)).toEqual([]);
+  });
+
   it("does not reuse the records of another account (another collections bundle)", async () => {
     mocks.syncing = false;
     const ids = ["a", "b", "c", "d", "e", "f"];
