@@ -484,6 +484,54 @@ describe("RTT of stopped streams", () => {
     q.push(at(12000, 4, 500));
     expect(q.audioOnly).toBe(true);
   });
+  it("breaks the calm run on a starved poll, even with no new RTT", () => {
+    // No fractionLost; the RTT is measured every other poll
+    const at = (t: number, n: number, rtt: number, available: number | null = null) =>
+      sampleLink(
+        [
+          {
+            id: "a",
+            type: "outbound-rtp",
+            kind: "audio",
+            packetsSent: t / 20,
+            bytesSent: t * 10,
+          },
+          {
+            id: "ra",
+            type: "remote-inbound-rtp",
+            localId: "a",
+            roundTripTimeMeasurements: n,
+            roundTripTime: rtt / 1000,
+          },
+          ...(available === null
+            ? []
+            : [
+                {
+                  id: "p",
+                  type: "candidate-pair",
+                  nominated: true,
+                  state: "succeeded",
+                  availableOutgoingBitrate: available,
+                },
+              ]),
+        ],
+        t,
+      );
+    const q = new LinkQuality();
+    q.push(at(0, 1, 50));
+    // Severe three times: guarded
+    for (const n of [2, 3, 4]) q.push(at(n * 2000, n, 600));
+    expect(q.audioOnly).toBe(true);
+    // Four good polls
+    for (const n of [5, 6, 7, 8]) q.push(at(n * 2000, n, 50));
+    expect(q.reading?.grade).toBe("good");
+    // A poll with no new RTT, but the bandwidth limit says bad
+    q.push(at(18000, 8, 50, 1000));
+    expect(q.reading?.grade).toBe("bad");
+    expect(q.reading?.pending).toBe(false);
+    q.push(at(20000, 9, 50));
+    expect(q.audioOnly).toBe(true);
+  });
   it("falls back to the candidate pair's RTT without remote reports", () => {
     const s = sampleLink(
       [

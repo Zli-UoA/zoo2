@@ -187,7 +187,7 @@ export interface LinkReading {
   lossPending: boolean;
   /**
    * Nothing new was observed: no new loss report (`lossPending`), or, where the loss is not read at all
-   * (no `fractionLost`), no new RTT measurement either. The hysteresis keeps its runs as they are, so a
+   * (no `fractionLost`), no new RTT measurement either; and nothing bad was seen. The hysteresis keeps its runs as they are, so a
    * link whose reports come slower than the polls still steps down (or guards) on a steady problem.
    */
   pending: boolean;
@@ -240,7 +240,8 @@ export function gradeLink(
     grade,
     lossRatio,
     lossPending,
-    pending: lossPending || (rttPending && !lossFresh),
+    // A bad or severe grade is itself an observation (the bandwidth estimate, say), never pending
+    pending: (grade === "good" || grade === "ok") && (lossPending || (rttPending && !lossFresh)),
     rttRiseMs,
     cpuLimited: next.limitation === "cpu",
   };
