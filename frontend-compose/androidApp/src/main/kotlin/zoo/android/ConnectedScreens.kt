@@ -622,6 +622,7 @@ internal fun ConnectedScreens(
             camera = if (call.kind != "sip" && call.status == "active" && phone.videoAvailable && phone.cameraSupported) CallCamera(
                 on = phone.cameraOn, busy = phone.cameraBusy, enabled = !phone.sfuRoom, error = phone.cameraError,
                 disabledReason = session.t("call.videoUnavailableSfu").takeIf { phone.sfuRoom },
+                switchable = phone.cameraSwitchable,
             ) else null,
             video = callVideoView().takeIf { phone.videoVisible && call.kind != "sip" && call.status == "active" }?.let { view ->
                 { CallVideoSurface(view) }

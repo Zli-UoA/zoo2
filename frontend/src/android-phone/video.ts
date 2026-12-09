@@ -81,6 +81,8 @@ export class AndroidVideo {
   private facing: CameraFacing = "user";
   /** 前面・背面を切り替えられるか。数えられなければ出したまま（失敗したら前のカメラに戻す）。 */
   private switchable = true;
+  /** 要求した向きを開けずに前のカメラへ戻した。台数が 2 台以上でも、この通話の間は切り替えを出さない。 */
+  private switchFailed = false;
   private queue: Promise<void> = Promise.resolve();
   /** オフ・SFU への切り替えで進める。開きかけのカメラは、取得後にこれが変わっていたら送らずに止める。 */
   private generation = 0;
@@ -142,7 +144,8 @@ export class AndroidVideo {
         // 切り替え先のカメラがない・開けない。前の向きのカメラを開き直して、相手への映像を続ける
         track = await openCamera(previous, false);
         opened = previous;
-        this.switchable = false;
+        this.switchFailed = true;
+        this.setSwitchable(false);
       }
       // 開いている間に止められた（オフ・SFU への切り替え・退出）なら、送らずに止める
       if (this.closed || generation !== this.generation) {
@@ -174,7 +177,7 @@ export class AndroidVideo {
   }
 
   /**
-   * 前面・背面を切り替えられるか（カメラが 2 台以上あるか）を数え、自分の映像の切り替えボタンに反映する。カメラの許可のあとでないと
+   * 前面・背面を切り替えられるか（カメラが 2 台以上あるか）を数え、自分の映像の切り替えボタンと Kotlin に知らせる。カメラの許可のあとでないと
    * 一覧が揃わないので、カメラを開いたあとに数える。数えられなければ知らせない（切り替えは出したまま）。
    */
   private async reportSwitchable() {
@@ -182,13 +185,18 @@ export class AndroidVideo {
       const devices = await navigator.mediaDevices.enumerateDevices();
       if (this.closed || !this.camera) return;
       const cameras = devices.filter((d) => d.kind === "videoinput").length;
-      if (cameras > 0) {
-        this.switchable = cameras > 1;
-        this.render();
-      }
+      if (cameras > 0) this.setSwitchable(cameras > 1 && !this.switchFailed);
     } catch {
       // 一覧を読めない WebView では、切り替えを出したままにする（失敗したら前のカメラに戻す）
     }
+  }
+
+  /** 切り替えを出すかを、自分のタイルのボタンと Kotlin（通話のメニュー）にそろえる。 */
+  private setSwitchable(value: boolean) {
+    if (value === this.switchable) return;
+    this.switchable = value;
+    this.emit("camera_switchable", { switchable: value });
+    this.render();
   }
 
   /** 送っているカメラと、開きかけの要求をすべて止める（オフ・SFU への切り替え）。 */

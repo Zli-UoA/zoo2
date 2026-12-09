@@ -434,6 +434,13 @@ private fun CallMenu(
     Box {
         UiIconButton(UiIcon.More, androidLabel("messages.more", "その他の操作"), colors.foreground, { expanded = true })
         DropdownMenu(expanded, onDismissRequest = { expanded = false }, containerColor = colors.background) {
+            // 前面・背面の切り替えは自分の映像の右上にも置くが、低い画面ではタイルが小さく押せないので、メニューにも置く
+            call.camera?.takeIf { it.on && it.switchable && !it.busy }?.let {
+                MenuOption(androidLabel("call.cameraSwitchDescription", "前面と背面のカメラを切り替える"), colors, UiIcon.CameraSwitch) {
+                    expanded = false
+                    dispatch(AndroidUiAction.SwitchCamera)
+                }
+            }
             if (call.invites != null) MenuOption(androidLabel("call.inviteButton", "メンバーを招待"), colors, UiIcon.Person) {
                 expanded = false
                 openSheet(CallSheet.Invites)

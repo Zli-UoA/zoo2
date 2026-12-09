@@ -499,6 +499,10 @@ class PhoneControllerTest {
         val facing = f.controller.cameraFacing
         val requested = if (facing == "user") "environment" else "user"
         f.events.getValue("channel")("camera_switch_request", obj()); runCurrent()
+        // 切り替えに失敗して前のカメラに戻したら、エンジンが知らせる（通話のメニューの切り替えを消す）
+        assertTrue(f.controller.cameraSwitchable)
+        f.events.getValue("channel")("camera_switchable", obj("switchable" to false))
+        assertFalse(f.controller.cameraSwitchable)
         assertEquals(obj("on" to true, "facing" to requested), f.payloads[f.commands.lastIndexOf("video.camera")])
         assertEquals(requested, f.controller.cameraFacing)
         // オフにできたか確かめられないときは、オンの表示のまま（もう一度押せる）
