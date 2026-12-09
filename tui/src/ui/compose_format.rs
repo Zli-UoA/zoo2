@@ -546,17 +546,34 @@ fn doc_spans(value: &[char]) -> Vec<(usize, usize)> {
     let mut pos = 0;
     // 閉じのないバッククォートがあった行の終わりまでは、コードを探さない。
     let mut no_code_until = 0;
+    // 次の `<plain>`・改行の位置と、閉じのない `<plain>` があったか。探し直しを避けて、1 回の走査で終える。
+    let mut next_plain: Option<usize> = None;
+    let mut plain_done = false;
+    let mut next_newline: Option<usize> = None;
+    let mut newline_done = false;
+    let mut next_tick: Option<usize> = None;
+    let mut tick_done = false;
+    let mut unclosed = false;
     loop {
-        let rest = &full[pos..];
-        let code = rest
-            .char_indices()
-            .find(|&(i, c)| c == '`' && pos + i >= no_code_until)
-            .map(|(i, _)| pos + i);
-        let plain = rest.find("<plain>").map(|i| pos + i);
+        if !plain_done && next_plain.is_none_or(|p| p < pos) {
+            next_plain = full[pos..].find("<plain>").map(|i| pos + i);
+            plain_done = next_plain.is_none();
+        }
+        let from = pos.max(no_code_until);
+        if !tick_done && next_tick.is_none_or(|t| t < from) {
+            next_tick = full[from..].find('`').map(|i| from + i);
+            tick_done = next_tick.is_none();
+        }
+        let code = next_tick.filter(|&t| t >= from);
+        let plain = next_plain.filter(|&p| p >= pos);
         match (code, plain) {
             (None, None) => break,
             (Some(t), p) if p.is_none_or(|p| t < p) => {
-                let line_end = full[t..].find('\n').map_or(full.len(), |i| t + i);
+                if !newline_done && next_newline.is_none_or(|n| n < t) {
+                    next_newline = full[t..].find('\n').map(|i| t + i);
+                    newline_done = next_newline.is_none();
+                }
+                let line_end = next_newline.filter(|&n| n >= t).unwrap_or(full.len());
                 match full[t + 1..line_end].find('`') {
                     Some(len) if len > 0 => {
                         let end = t + 1 + len + 1;
@@ -570,13 +587,19 @@ fn doc_spans(value: &[char]) -> Vec<(usize, usize)> {
                     }
                 }
             }
-            (_, Some(o)) => match full[o + "<plain>".len()..].find("</plain>") {
+            (_, Some(o)) => match (!unclosed)
+                .then(|| full[o + "<plain>".len()..].find("</plain>"))
+                .flatten()
+            {
                 Some(k) => {
                     let end = o + "<plain>".len() + k + "</plain>".len();
                     spans.push((o, end));
                     pos = end;
                 }
-                None => pos = o + "<plain>".len(),
+                None => {
+                    unclosed = true;
+                    pos = o + "<plain>".len();
+                }
             },
             (Some(_), None) => unreachable!(),
         }
@@ -1183,6 +1206,16 @@ mod tests {
             value(text, start, start + 1, Format::Bold),
             "<plain>****例**** と `</plain>、次は `code`"
         );
+    }
+
+    #[test]
+    fn many_code_spans_and_unclosed_plain_tags_stay_linear() {
+        let code = format!("{}z", "`x` a ".repeat(40000));
+        let started = std::time::Instant::now();
+        let _ = value(&code, 100, 104, Format::Bold);
+        let plain = format!("{}z", "<plain>a ".repeat(40000));
+        let _ = value(&plain, 100, 104, Format::Bold);
+        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]
