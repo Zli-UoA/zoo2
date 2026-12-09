@@ -540,36 +540,46 @@ fn doc_spans(value: &[char]) -> Vec<(usize, usize)> {
         .chain(std::iter::once(full.len()))
         .collect();
     let to_char = |byte: usize| offsets.binary_search(&byte).unwrap_or_else(|i| i);
+    // 本文の先頭から順に、インラインコード（行の中）と閉じた `<plain>…</plain>` を見つける。
+    // `<plain>` に入ったら、最初の `</plain>` までは、バッククォートも文字として扱う。
     let mut spans = Vec::new();
-    let mut base = 0;
-    for line in full.split('\n') {
-        spans.extend(
-            code_spans(line)
-                .into_iter()
-                .map(|(s, e)| (base + s, base + e)),
-        );
-        base += line.len() + 1;
-    }
-    // コードの中に書かれた `<plain>` の区切りは、区切りとして数えない。
-    let code = spans.clone();
-    let in_code = |byte: usize| code.iter().any(|&(s, e)| s <= byte && byte < e);
-    let tag = |from: usize, name: &str| {
-        let mut at = from;
-        while let Some(p) = full[at..].find(name).map(|k| k + at) {
-            if !in_code(p) {
-                return Some(p);
+    let mut pos = 0;
+    // 閉じのないバッククォートがあった行の終わりまでは、コードを探さない。
+    let mut no_code_until = 0;
+    loop {
+        let rest = &full[pos..];
+        let code = rest
+            .char_indices()
+            .find(|&(i, c)| c == '`' && pos + i >= no_code_until)
+            .map(|(i, _)| pos + i);
+        let plain = rest.find("<plain>").map(|i| pos + i);
+        match (code, plain) {
+            (None, None) => break,
+            (Some(t), p) if p.is_none_or(|p| t < p) => {
+                let line_end = full[t..].find('\n').map_or(full.len(), |i| t + i);
+                match full[t + 1..line_end].find('`') {
+                    Some(len) if len > 0 => {
+                        let end = t + 1 + len + 1;
+                        spans.push((t, end));
+                        pos = end;
+                    }
+                    Some(_) => pos = t + 1,
+                    None => {
+                        no_code_until = line_end;
+                        pos = t + 1;
+                    }
+                }
             }
-            at = p + name.len();
+            (_, Some(o)) => match full[o + "<plain>".len()..].find("</plain>") {
+                Some(k) => {
+                    let end = o + "<plain>".len() + k + "</plain>".len();
+                    spans.push((o, end));
+                    pos = end;
+                }
+                None => pos = o + "<plain>".len(),
+            },
+            (Some(_), None) => unreachable!(),
         }
-        None
-    };
-    let mut i = 0;
-    while let Some(o) = tag(i, "<plain>") {
-        let Some(c) = tag(o + "<plain>".len(), "</plain>") else {
-            break;
-        };
-        spans.push((o, c + "</plain>".len()));
-        i = c + "</plain>".len();
     }
     merge_spans(spans)
         .into_iter()
@@ -1163,6 +1173,16 @@ mod tests {
             true,
         );
         assert_eq!(second.value, code);
+    }
+
+    #[test]
+    fn backticks_inside_plain_do_not_hide_its_closing_tag() {
+        let text = "<plain>**例** と `</plain>、次は `code`";
+        let start = text.chars().position(|c| c == '例').unwrap();
+        assert_eq!(
+            value(text, start, start + 1, Format::Bold),
+            "<plain>****例**** と `</plain>、次は `code`"
+        );
     }
 
     #[test]
