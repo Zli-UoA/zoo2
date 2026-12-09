@@ -1474,6 +1474,16 @@ async fn test_expired_invite_of_empty_room_is_left_for_the_missed_call() -> anyh
     let (_, body) = invite(&w, &alice, &w.public_ch.clone(), &[&bob]).await?;
     let id = body["invites"][0]["id"].as_str().unwrap().to_string();
 
+    // 並列のテストやバックグラウンドの定期処理の `sweep`（`FOR UPDATE ... SKIP LOCKED`）が、この招待を
+    // 先に `missed` にしないように、別の接続で `FOR KEY SHARE` のロックを持っておく。
+    // 取り消しの UPDATE（キーの列を変えない）はこのロックと競合しないので、待たずに走る。
+    let mut guard_db = w.state.db.clone();
+    let mut guard_tx = guard_db.transaction().await?;
+    toasty::sql::query("SELECT id::text FROM call_invites WHERE id = $1::uuid FOR KEY SHARE")
+        .bind(id.as_str())
+        .exec(&mut guard_tx)
+        .await?;
+
     toasty::sql::statement("UPDATE call_invites SET expires_at = statement_timestamp() - interval '1 second' WHERE id = $1::uuid")
         .bind(id.as_str())
         .exec(&mut w.db)
@@ -1485,14 +1495,11 @@ async fn test_expired_invite_of_empty_room_is_left_for_the_missed_call() -> anyh
     .exec(&mut w.db)
     .await?;
     // 不在着信の処理より先に取り消しが走っても（1 回の上限を超えて残った行など）、取り消さない。
-    // 並列のテストやバックグラウンドの定期処理が全チャンネルの `sweep` を走らせると、先に `missed` になることがある。
-    // それは正しい結果なので、ここでは「取り消されていない」ことだけを確かめる。
     backend::call_invites::cancel_orphaned(&mut w.db, &w.public_ch.clone()).await;
-    let status = invite_status(&mut w.db, &id).await?;
-    assert!(
-        status == "pending" || status == "missed",
-        "expired invite must not be cancelled: {status}"
-    );
+    assert_eq!(invite_status(&mut w.db, &id).await?, "pending");
+
+    // ロックを外すと、`sweep` の不在着信の処理が `missed` にする。
+    guard_tx.commit().await?;
     sweep_until(&mut w.db, &id, "missed").await?;
     Ok(())
 }
