@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -529,5 +529,49 @@ describe("CallBar の映像", () => {
       screen.getByText("回線が不安定なため、画面共有のコマ数を大きく下げて続けています"),
     ).toBeDefined();
     expect(screen.queryByText("回線が不安定な相手へのカメラ映像を止めています")).toBeNull();
+  });
+
+  it("音声を守るために映像を止めたら、カメラと画面のタイルにそのことを出す", () => {
+    mockCallState.localCamera = canvasTrack();
+    mockCallState.localScreen = canvasTrack();
+    mockCallState.sendQuality = { camera: "audio", screen: "audio" };
+    mockCallState.participants = [{ ...self, is_video_on: true, is_screen_sharing: true }, bob];
+    renderCallBar();
+    // カメラと画面のタイルそれぞれに、アバターを出し、理由はホバー・フォーカスで出す
+    expect(
+      screen.getAllByRole("img", { name: "回線が不安定なため、音声を優先して映像を止めています" }),
+    ).toHaveLength(2);
+  });
+
+  it("映像の段階の通知は、変わる前から置いたライブリージョンで行う", () => {
+    mockCallState.localCamera = canvasTrack();
+    mockCallState.sendQuality = { camera: "high", screen: null };
+    mockCallState.participants = [{ ...self, is_video_on: true }, bob];
+    const view = renderCallBar();
+    const tile = () => within(screen.getByRole("figure", { name: "Alice" }));
+    const status = tile().getByRole("status");
+    expect(status.textContent).toBe("");
+    mockCallState.sendQuality = { camera: "audio", screen: null };
+    view.rerender(
+      <LocaleProvider>
+        <CallBar channels={channels} />
+      </LocaleProvider>,
+    );
+    // 同じ要素の文言が変わる（新しく現れた要素の内容は読み上げない読み上げソフトがある）
+    expect(tile().getByRole("status")).toBe(status);
+    expect(status.textContent).toBe("回線が不安定なため、音声を優先して映像を止めています");
+  });
+
+  it("一部の相手だけ映像を止めたら、プレビューは出したまま、そのことを出す", () => {
+    mockCallState.localCamera = canvasTrack();
+    mockCallState.sendQuality = { camera: "audioSome", screen: null };
+    mockCallState.participants = [{ ...self, is_video_on: true }, bob];
+    renderCallBar();
+    expect(
+      screen.getByText("回線が不安定な相手には、音声を優先して映像を止めています"),
+    ).toBeDefined();
+    expect(
+      screen.queryByRole("img", { name: "回線が不安定なため、音声を優先して映像を止めています" }),
+    ).toBeNull();
   });
 });

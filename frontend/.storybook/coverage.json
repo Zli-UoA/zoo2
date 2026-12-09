@@ -1260,7 +1260,7 @@
       "file": "src/components/call/VideoTile.tsx",
       "story": "src/components/call/CallStage.stories.tsx",
       "composed": true,
-      "reason": "映像のタイルは CallStage の中だけで使う。Cameras で鏡像と発話の枠、WaitingForVideo で映像が届かないときのアバター、QualityPaused と QualityReduced で送信の段階の表示、ReceivePaused で受信側から止めてもらっている表示、LongNames で名前の切り詰めを確認する。",
+      "reason": "映像のタイルは CallStage の中だけで使う。Cameras で鏡像と発話の枠、WaitingForVideo で映像が届かないときのアバター、QualityPaused・QualityReduced・QualityAudioOnly で送信の段階の表示、ReceivePaused で受信側から止めてもらっている表示、LongNames で名前の切り詰めを確認する。",
       "checks": ["src/components/chat/CallBar.browser.test.tsx"]
     },
     {

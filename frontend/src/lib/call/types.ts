@@ -1,8 +1,11 @@
 import type { CallDiagnostics } from "./call-diagnostics";
-import type { QualityLevel } from "./media-quality";
+import type { TileQuality } from "./media-quality";
 
-/** 送信の段階を、カメラと画面で別々に持つ（片方の設定だけが拒まれても、もう片方の表示を誤らない）。 */
-export type SendQuality = { camera: QualityLevel | null; screen: QualityLevel | null };
+/**
+ * 送信の段階を、カメラと画面で別々に持つ（片方の設定だけが拒まれても、もう片方の表示を誤らない）。
+ * 音声の保護が一部の相手だけなら `audioSome`（media-quality.ts の summarizeSendLevels）。
+ */
+export type SendQuality = { camera: TileQuality | null; screen: TileQuality | null };
 import type { RoomMode } from "./sfu/types";
 
 export interface PublicCallParticipant {

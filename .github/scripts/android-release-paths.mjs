@@ -16,6 +16,7 @@ export const isAndroidReleaseInput = pathMatcher([
   'frontend-compose/electric4k/*.gradle.kts',
   'frontend/src/android-phone/**',
   'frontend/src/lib/call/audio-media.ts',
+  'frontend/src/lib/call/media-quality.ts',
   'frontend/src/lib/call/rtc-audio.ts',
   'frontend/src/lib/call/sfu/cf-realtime-adapter.ts',
   'frontend/src/lib/call/sfu/types.ts',

@@ -8,6 +8,7 @@ import {
   closePeerConnection,
   replaceSenderTrack,
 } from "./rtc-audio";
+import { REDUCED_AUDIO_BITRATE } from "./media-quality";
 import { adoptMicrophone } from "./denoise/pipeline";
 import {
   candidateForOtherGeneration,
@@ -16,7 +17,6 @@ import {
   ICE_RESTART_REQUEST,
   IceRecovery,
 } from "./ice-recovery";
-const REDUCED_AUDIO_BITRATE = 2 ** 14;
 const QUALITY_SAMPLE_INTERVAL_MS = 3_000;
 /**
  * つなぎ直しの試行の上限（ICE restart 2 回と作り直し 2 回）。超えたら、今までどおり `failed` を出す
