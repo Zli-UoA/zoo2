@@ -118,6 +118,8 @@ export interface CallContextValue {
    * 始めるとき。省略するとメインのウィンドウ）。
    */
   toggleScreenShare: (devices?: MediaDevices) => Promise<void>;
+  /** 画面共有を止める（共有していなければ何もしない）。別のウィンドウで取った共有を、閉じるときに止める。 */
+  stopScreenShare: () => Promise<void>;
   selectedCameraId: string;
   setCamera: (deviceId: string) => Promise<void>;
   /**

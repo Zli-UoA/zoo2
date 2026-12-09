@@ -106,8 +106,11 @@ export function ChannelScreen({
 }) {
   const { t } = useTranslation();
   const shell = useShell();
-  // 通話中のチャンネルでは、本文の横（既定ではチャットを格納して全幅）に通話の画面を出す
-  const callScreen = useCallScreenSlot(channelId);
+  // 通話中のチャンネルでは、本文の横（既定ではチャットを格納して全幅）に通話の画面を出す。
+  // メッセージ・スレッド・ノートを指定して開いたとき（通知・検索・リンク）は、チャットを開く
+  const chatTarget =
+    [targetMessageId, shell.threadRootId, notesTab, noteId].filter(Boolean).join(":") || undefined;
+  const callScreen = useCallScreenSlot(channelId, chatTarget);
   const { locale } = useLocale();
   const { currentUserId, isLoading: currentUserLoading } = useCurrentUser();
   // Storybook と RouterProvider の外のテストでも描画できるよう、警告を出さずに任意で扱う。

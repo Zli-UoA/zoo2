@@ -158,6 +158,7 @@ const defaultCallContext: CallContextValue = {
   remoteVideos: new Map(),
   toggleCamera: async () => {},
   toggleScreenShare: async () => {},
+  stopScreenShare: async () => {},
   selectedCameraId: "",
   setCamera: async () => {},
   sendQuality: null,
@@ -1729,6 +1730,11 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     (devices?: MediaDevices) => startOrStopVideo("screen", devices),
     [startOrStopVideo],
   );
+  /** 画面共有を止める。止めると決めた後（共有していない・停止の途中）なら何もしない。 */
+  const stopScreenShare = useCallback(
+    () => (wantVideoRef.current.screen ? startOrStopVideo("screen") : Promise.resolve()),
+    [startOrStopVideo],
+  );
 
   /** カメラの選択。通話中にカメラを送っていれば取り直し、取れたときだけ選択を確定する。 */
   const setCamera = useCallback(
@@ -3012,6 +3018,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         remoteVideos,
         toggleCamera,
         toggleScreenShare,
+        stopScreenShare,
         selectedCameraId,
         setCamera,
         sendQuality,

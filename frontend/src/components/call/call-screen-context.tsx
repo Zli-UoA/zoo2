@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 
@@ -93,9 +94,24 @@ export function CallScreenProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const [popout, setPopout] = useState<Window | null>(null);
+  // 外れた後に開けたウィンドウと、外れるときに開いているウィンドウは閉じる（空のまま残さない）
+  const mountedRef = useRef(true);
+  const popoutRef = useRef<Window | null>(null);
+  useEffect(() => {
+    popoutRef.current = popout;
+  }, [popout]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      popoutRef.current?.close();
+    };
+  }, []);
   const openPopout = useCallback((title: string) => {
     void openCallWindow(title).then((win) => {
-      if (win) setPopout(win);
+      if (!win) return;
+      if (mountedRef.current) setPopout(win);
+      else win.close();
     });
   }, []);
   const closePopout = useCallback(() => {
@@ -189,10 +205,17 @@ export function useCallScreen(): CallScreenContextValue {
  * チャンネルの画面で使う。通話中のチャンネルで通話の画面を出すなら、差し込み口の ref と
  * チャットの開閉を返す。
  */
-export function useCallScreenSlot(channelId: string) {
+export function useCallScreenSlot(
+  channelId: string,
+  /**
+   * 利用者がチャットの中のもの（メッセージ・スレッド・ノート）を指定して開いたときの、その指定。
+   * 指定が変わったら、チャットを開く（格納したままでは、指定したものが見えない）。
+   */
+  chatTarget?: string,
+) {
   const screen = useCallScreen();
   const { currentChannelId, connectionState } = useCall();
-  const { setViewing } = screen;
+  const { setViewing, setChatOpen } = screen;
   useEffect(() => {
     setViewing(channelId, true);
     return () => setViewing(channelId, false);
@@ -203,6 +226,9 @@ export function useCallScreenSlot(channelId: string) {
     screen.viewingChannelId === channelId &&
     screen.minimizedChannelId !== channelId &&
     !screen.popout;
+  useEffect(() => {
+    if (shown && chatTarget) setChatOpen(true);
+  }, [chatTarget, setChatOpen, shown]);
   return {
     /** 差し込み口を出すか。 */
     shown,

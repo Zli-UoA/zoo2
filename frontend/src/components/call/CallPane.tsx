@@ -100,7 +100,11 @@ export function CallPane({
         {...tile}
         allowFullscreen={!inWindow}
         activateLabel={isFocused ? t("call.unfocusTile") : t("call.focusTile", { name: label })}
-        onActivate={() => setChosenKey(isFocused ? null : key)}
+        // 全画面の間は並べ方を固定しているので、押しても注目を変えない（変えると、全画面を
+        // 抜けたときに、押した覚えのない並べ方に替わる）
+        onActivate={
+          frozenKey === undefined ? () => setChosenKey(isFocused ? null : key) : undefined
+        }
         className={className}
       />
     );

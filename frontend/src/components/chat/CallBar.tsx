@@ -61,6 +61,7 @@ export function CallBar({ channels = [] }: CallBarProps) {
     remoteVideos,
     toggleCamera,
     toggleScreenShare,
+    stopScreenShare,
     selectedCameraId,
     setCamera,
     sendQuality,
@@ -73,6 +74,20 @@ export function CallBar({ channels = [] }: CallBarProps) {
   const restoreCallScreen = callScreen.restore;
   // 別のウィンドウに出している間は、そのウィンドウが見えているかで、映像を止めてもらうかを決める
   // （メインのタブを隠しても、別のウィンドウで見続けられる）
+  // 別のウィンドウで取った画面共有は、そのウィンドウを閉じたら止める（閉じた文書のトラックには、
+  // 終わりの知らせ（ended）が届かないことがある）
+  const screenCaptureWindowRef = useRef<Window | null>(null);
+  const popoutWindow = callScreen.popout;
+  useEffect(() => {
+    const from = screenCaptureWindowRef.current;
+    if (!from || from === popoutWindow) return;
+    screenCaptureWindowRef.current = null;
+    void stopScreenShare();
+  }, [popoutWindow, stopScreenShare]);
+  useEffect(() => {
+    // 自分で止めた・共有が終わったら、覚えたウィンドウを忘れる
+    if (!localScreen) screenCaptureWindowRef.current = null;
+  }, [localScreen]);
   const popoutDocument = callScreen.popout?.document ?? null;
   useEffect(() => {
     setVideoDocument(popoutDocument);
@@ -301,7 +316,9 @@ export function CallBar({ channels = [] }: CallBarProps) {
         onToggle: () => {
           const win = callScreen.popout;
           const mainActive = navigator.userActivation?.isActive ?? true;
-          void toggleScreenShare(win && !mainActive ? win.navigator.mediaDevices : undefined);
+          const fromPopout = !!win && !mainActive;
+          if (fromPopout) screenCaptureWindowRef.current = win;
+          void toggleScreenShare(fromPopout ? win.navigator.mediaDevices : undefined);
         },
       }
     : undefined;

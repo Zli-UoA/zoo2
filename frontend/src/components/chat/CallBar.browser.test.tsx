@@ -53,6 +53,7 @@ function videoDefaults() {
     >(),
     toggleCamera: vi.fn(),
     toggleScreenShare: vi.fn(),
+    stopScreenShare: vi.fn(),
     selectedCameraId: "",
     setCamera: vi.fn(),
     sendQuality: null as SendQuality | null,
@@ -583,8 +584,8 @@ describe("CallBar の映像", () => {
 });
 
 /** 通話の画面を差し込むチャンネルの画面の代わり。 */
-function ChannelStub({ channelId }: { channelId: string }) {
-  const slot = useCallScreenSlot(channelId);
+function ChannelStub({ channelId, chatTarget }: { channelId: string; chatTarget?: string }) {
+  const slot = useCallScreenSlot(channelId, chatTarget);
   return (
     <CallChannelLayout
       chatOpen={slot.chatOpen}
@@ -612,18 +613,21 @@ describe("通話の画面", () => {
     joined_at: "2026-01-01T00:00:01Z",
   };
 
-  function renderShell(channelId: string | null) {
-    const ui = (id: string | null) => (
+  function renderShell(channelId: string | null, chatTarget?: string) {
+    const ui = (id: string | null, target?: string) => (
       <LocaleProvider>
         <CallScreenProvider>
-          {id ? <ChannelStub channelId={id} /> : null}
+          {id ? <ChannelStub channelId={id} chatTarget={target} /> : null}
           <CallBar channels={channels} />
           <Toaster />
         </CallScreenProvider>
       </LocaleProvider>
     );
-    const result = render(ui(channelId));
-    return { ...result, show: (id: string | null) => result.rerender(ui(id)) };
+    const result = render(ui(channelId, chatTarget));
+    return {
+      ...result,
+      show: (id: string | null, target?: string) => result.rerender(ui(id, target)),
+    };
   }
 
   beforeEach(() => {
@@ -813,7 +817,9 @@ describe("通話の画面", () => {
       expect(await screen.findByRole("figure", { name: "Bob の画面" })).toBeDefined();
       // 作り直していない（作り直すと全画面が解ける）
       expect(screen.getByRole("figure", { name: "Bob" })).toBe(bobTile);
-      expect(screen.getByRole("button", { name: "Bob の画面を大きく表示" })).toBeDefined();
+      // 全画面の間は、タイルを押しても注目を変えない（抜けたときに並べ方が替わらないように）
+      expect(screen.queryByRole("button", { name: "Bob の画面を大きく表示" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "一覧の表示に戻す" })).toBeNull();
     } finally {
       fullscreen.mockRestore();
     }
@@ -903,6 +909,34 @@ describe("通話の画面", () => {
     }
   });
 
+  it("通話の画面の部品が外れたら、別のウィンドウを閉じる", async () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const win = frame.contentWindow as Window;
+    const close = vi.spyOn(win, "close");
+    const open = vi.spyOn(window, "open").mockReturnValue(win);
+    const pip = Object.getOwnPropertyDescriptor(window, "documentPictureInPicture");
+    Object.defineProperty(window, "documentPictureInPicture", {
+      value: undefined,
+      configurable: true,
+    });
+    try {
+      const { unmount } = renderShell("ch-1");
+      const pane = await screen.findByRole("region", { name: "通話" });
+      await userEvent.click(within(pane).getAllByRole("button", { name: "別ウィンドウで開く" })[0]);
+      await within(win.document.body).findByRole("region", { name: "通話" });
+      expect(close).not.toHaveBeenCalled();
+      unmount();
+      expect(close).toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+      close.mockRestore();
+      if (pip) Object.defineProperty(window, "documentPictureInPicture", pip);
+      else delete (window as { documentPictureInPicture?: unknown }).documentPictureInPicture;
+      frame.remove();
+    }
+  });
+
   it("別のウィンドウのタイルは、そのウィンドウで見えているかを確かめる", async () => {
     mockCallState = {
       ...mockCallState,
@@ -950,6 +984,20 @@ describe("通話の画面", () => {
     }
   });
 
+  it("メッセージを指定して通話のチャンネルを開いたら、チャットを開く", async () => {
+    const { show } = renderShell("ch-1");
+    await screen.findByRole("region", { name: "通話" });
+    expect(screen.getByText("チャンネル ch-1 の本文")).not.toBeVisible();
+    // 通知などで、開いているチャンネルのメッセージへ移った
+    show("ch-1", "msg-1");
+    await waitFor(() => expect(screen.getByText("チャンネル ch-1 の本文")).toBeVisible());
+    // ほかのチャンネルからメッセージを指定して移ったときも開く
+    show("ch-2");
+    show("ch-1", "msg-2");
+    await waitFor(() => expect(screen.getByText("チャンネル ch-1 の本文")).toBeVisible());
+    expect(screen.getByRole("region", { name: "通話" })).toBeDefined();
+  });
+
   it("別のウィンドウを閉じたら、メインのウィンドウに戻す", async () => {
     const frame = document.createElement("iframe");
     document.body.append(frame);
@@ -961,12 +1009,22 @@ describe("通話の画面", () => {
       configurable: true,
     });
     try {
-      renderShell("ch-1");
+      const { show } = renderShell("ch-1");
       const pane = await screen.findByRole("region", { name: "通話" });
       await userEvent.click(within(pane).getAllByRole("button", { name: "別ウィンドウで開く" })[0]);
-      await within(win.document.body).findByRole("region", { name: "通話" });
+      const windowPane = await within(win.document.body).findByRole("region", { name: "通話" });
+      // 別のウィンドウで画面共有を始めた
+      const activation = vi.spyOn(navigator.userActivation, "isActive", "get");
+      activation.mockReturnValue(false);
+      await userEvent.click(within(windowPane).getByRole("button", { name: "画面を共有する" }));
+      activation.mockRestore();
+      mockCallState = { ...mockCallState, localScreen: canvasTrack() };
+      show("ch-1");
+      expect(mockCallState.stopScreenShare).not.toHaveBeenCalled();
       await act(async () => win.dispatchEvent(new Event("pagehide")));
       expect(await screen.findByRole("region", { name: "通話" })).toBeDefined();
+      // そのウィンドウで取った共有は、閉じたら止める
+      expect(mockCallState.stopScreenShare).toHaveBeenCalledTimes(1);
     } finally {
       open.mockRestore();
       if (pip) Object.defineProperty(window, "documentPictureInPicture", pip);
