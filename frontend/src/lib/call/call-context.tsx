@@ -162,6 +162,7 @@ const defaultCallContext: CallContextValue = {
   setCamera: async () => {},
   sendQuality: null,
   setRemoteVideoVisible: () => {},
+  setVideoDocument: () => {},
   receivePausedVideo: new Set(),
 };
 
@@ -447,6 +448,13 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   );
   // 相手のカメラのタイルが画面に出ている間だけ、受信の状態を読む
   const [watchingRemoteCamera, setWatchingRemoteCamera] = useState(false);
+  // 相手の映像のタイルを描いている文書（別のウィンドウ）。null ならメインの文書
+  const videoDocumentRef = useRef<Document | null>(null);
+  const [videoDocument, setVideoDocumentState] = useState<Document | null>(null);
+  const setVideoDocument = useCallback((doc: Document | null) => {
+    videoDocumentRef.current = doc;
+    setVideoDocumentState(doc);
+  }, []);
   // 送った依頼の通し番号。この通話の間は増えるだけなので、送信側は遅れて届いた古い依頼を捨てられる
   const pauseSeqRef = useRef(0);
   // 相手ごとに、最後に届けた依頼と、そのときの接続（作り直したら送り直す）
@@ -582,8 +590,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         const mySessionId = sessionIdRef.current;
         if (!channelId || !mySessionId || roomModeRef.current !== "mesh") return;
         const gen = callGenerationRef.current;
-        const documentVisible =
-          typeof document === "undefined" || document.visibilityState === "visible";
+        // タイルを描いている文書（別のウィンドウに出している間は、その文書）が見えているか
+        const viewDocument =
+          videoDocumentRef.current ?? (typeof document === "undefined" ? null : document);
+        const documentVisible = !viewDocument || viewDocument.visibilityState === "visible";
         for (const [sid, entry] of peersRef.current) {
           if (!entry.video || entry.pc.connectionState !== "connected") continue;
           const pause = desiredPause({
@@ -1605,7 +1615,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
    * 退出して別の通話に入ったあとで、古い操作を新しい通話に当てないため。停止は、キューを待たずにすぐ送信を止める。
    */
   const startOrStopVideo = useCallback(
-    (slot: VideoSlot) => {
+    (slot: VideoSlot, devices?: MediaDevices) => {
       const gen = callGenerationRef.current;
       const session = sessionIdRef.current;
       if (!session || roomModeRef.current !== "mesh" || !sessionVideoRef.current)
@@ -1626,7 +1636,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       // 採用はキューで行う。採用しないと決まったら（停止・退出を含む）、キューを待たずに止める
       const screenPick =
         slot === "screen" && want
-          ? pendingTrack(acquireScreen(), pendingScreenPicksRef.current)
+          ? pendingTrack(acquireScreen(devices), pendingScreenPicksRef.current)
           : null;
       const discardPick = () => screenPick?.discard();
       const stale = () =>
@@ -1715,7 +1725,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     [enqueueVideo, setLocalVideo, t],
   );
   const toggleCamera = useCallback(() => startOrStopVideo("camera"), [startOrStopVideo]);
-  const toggleScreenShare = useCallback(() => startOrStopVideo("screen"), [startOrStopVideo]);
+  const toggleScreenShare = useCallback(
+    (devices?: MediaDevices) => startOrStopVideo("screen", devices),
+    [startOrStopVideo],
+  );
 
   /** カメラの選択。通話中にカメラを送っていれば取り直し、取れたときだけ選択を確定する。 */
   const setCamera = useCallback(
@@ -1909,15 +1922,20 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     [syncVideoDemand],
   );
 
-  // タブを隠したら映像を止めてもらい、戻したら再開してもらう
+  // タブ（別のウィンドウに出している間は、そのウィンドウ）を隠したら映像を止めてもらい、
+  // 戻したら再開してもらう
   useEffect(() => {
+    const target = videoDocument ?? document;
     const onVisibility = () => syncVideoDemand(0);
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, [syncVideoDemand]);
+    target.addEventListener("visibilitychange", onVisibility);
+    // 描く文書が替わったら、その文書の見え方で送り直す
+    syncVideoDemand(0);
+    return () => target.removeEventListener("visibilitychange", onVisibility);
+  }, [syncVideoDemand, videoDocument]);
 
   // 受信の回線とデコードの状態を読み、見られないほど悪い相手のカメラを止めてもらう（video-demand.ts）。
-  // 動く条件: mesh の部屋で接続済み、相手のカメラのタイルが画面に出ていて、タブが表示されている間。
+  // 動く条件: mesh の部屋で接続済み、相手のカメラのタイルが画面に出ていて、タブ（別のウィンドウに
+  // 出している間は、そのウィンドウ）が表示されている間。
   // 止まる条件: タイルが消えた・タブを隠した・SFU に移った・退出した。読むのは手元の getStats だけ。
   useEffect(() => {
     if (!watchingRemoteCamera || roomMode !== "mesh" || connectionState !== "connected") return;
@@ -1964,10 +1982,10 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         }
         return true;
       },
-      { interval: QUALITY_POLL_MS },
+      { interval: QUALITY_POLL_MS, document: videoDocument ?? undefined },
     );
     return () => polling.dispose();
-  }, [connectionState, roomMode, syncVideoDemand, watchingRemoteCamera]);
+  }, [connectionState, roomMode, syncVideoDemand, videoDocument, watchingRemoteCamera]);
 
   const getCallDiagnostics = useCallback(async (): Promise<CallDiagnostics> => {
     const now = Date.now();
@@ -2998,6 +3016,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         setCamera,
         sendQuality,
         setRemoteVideoVisible,
+        setVideoDocument,
         receivePausedVideo,
       }}
     >

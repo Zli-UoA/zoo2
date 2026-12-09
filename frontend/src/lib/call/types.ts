@@ -113,7 +113,11 @@ export interface CallContextValue {
   /** session_id ごとの相手の映像。 */
   remoteVideos: Map<string, RemoteVideo>;
   toggleCamera: () => Promise<void>;
-  toggleScreenShare: () => Promise<void>;
+  /**
+   * 画面共有を始める・止める。`devices` は押したウィンドウの `mediaDevices`（別のウィンドウから
+   * 始めるとき。省略するとメインのウィンドウ）。
+   */
+  toggleScreenShare: (devices?: MediaDevices) => Promise<void>;
   selectedCameraId: string;
   setCamera: (deviceId: string) => Promise<void>;
   /**
@@ -126,6 +130,11 @@ export interface CallContextValue {
    * （docs/calls.md「受信側からの停止の依頼」）。
    */
   setRemoteVideoVisible: (sessionId: string, slot: "camera" | "screen", visible: boolean) => void;
+  /**
+   * 相手の映像のタイルを描いている文書（別のウィンドウに出している間はその文書、null ならメインの
+   * 文書）。その文書が隠れている間は、映像を止めてもらう。
+   */
+  setVideoDocument: (doc: Document | null) => void;
   /** 受信の回線やデコードが追いつかないため、カメラを止めてもらっている相手の session_id。 */
   receivePausedVideo: ReadonlySet<string>;
 }

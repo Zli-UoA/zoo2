@@ -65,11 +65,19 @@ export function CallBar({ channels = [] }: CallBarProps) {
     setCamera,
     sendQuality,
     setRemoteVideoVisible,
+    setVideoDocument,
     receivePausedVideo,
   } = useCall();
   const [stageCollapsed, setStageCollapsed] = useState(false);
   const callScreen = useCallScreen();
   const restoreCallScreen = callScreen.restore;
+  // 別のウィンドウに出している間は、そのウィンドウが見えているかで、映像を止めてもらうかを決める
+  // （メインのタブを隠しても、別のウィンドウで見続けられる）
+  const popoutDocument = callScreen.popout?.document ?? null;
+  useEffect(() => {
+    setVideoDocument(popoutDocument);
+    return () => setVideoDocument(null);
+  }, [popoutDocument, setVideoDocument]);
   const router = useRouter({ warn: false });
 
   // 通話中だけ招待候補の名前が必要。起動時の全件 Shape は購読しない。
@@ -287,7 +295,14 @@ export function CallBar({ channels = [] }: CallBarProps) {
         on: !!localScreen,
         disabledReason: videoDisabledReason,
         supported: screenShareSupported,
-        onToggle: () => void toggleScreenShare(),
+        // 別のウィンドウで押したときは、メインのウィンドウには操作の許可がない（ポップアップの
+        // クリックは開いた側を活性にしない）ので、そのウィンドウで画面を選ぶ。Document
+        // Picture-in-Picture は開いた側にも許可が伝わるので、メインのウィンドウで選ぶ
+        onToggle: () => {
+          const win = callScreen.popout;
+          const mainActive = navigator.userActivation?.isActive ?? true;
+          void toggleScreenShare(win && !mainActive ? win.navigator.mediaDevices : undefined);
+        },
       }
     : undefined;
   const inviteMenu =

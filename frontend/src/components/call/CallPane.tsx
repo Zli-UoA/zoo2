@@ -209,8 +209,23 @@ export function CallPane({
 
       {/* 操作はすべて下にまとめる（見出しには、通話の画面を閉じるボタンだけを置く） */}
       <footer className="flex shrink-0 flex-wrap items-center justify-center gap-1.5 border-t px-4 py-3 [@container_callpane_(max-height:24rem)]:py-1.5">
+        {onPopOut ? (
+          // 低くて見出しを畳んでいる間は、見出しのボタン（別のウィンドウ・小さくする）を下端に出す
+          <span className="hidden [@container_callpane_(max-height:24rem)]:contents">
+            <Button
+              type="button"
+              variant="secondary"
+              size="icon-lg"
+              shape="circle"
+              aria-label={t("call.popOut")}
+              title={t("call.popOut")}
+              onClick={onPopOut}
+            >
+              <SquareArrowOutUpRightIcon />
+            </Button>
+          </span>
+        ) : null}
         {onMinimize ? (
-          // 低くて見出しを畳んでいる間は、「小さくする」を下端に出す
           <span className="hidden [@container_callpane_(max-height:24rem)]:contents">
             <Button
               type="button"

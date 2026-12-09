@@ -57,6 +57,7 @@ function videoDefaults() {
     setCamera: vi.fn(),
     sendQuality: null as SendQuality | null,
     setRemoteVideoVisible: vi.fn(),
+    setVideoDocument: vi.fn(),
     receivePausedVideo: new Set<string>() as ReadonlySet<string>,
   };
 }
@@ -865,11 +866,13 @@ describe("通話の画面", () => {
     try {
       renderShell("ch-1");
       const pane = await screen.findByRole("region", { name: "通話" });
-      await userEvent.click(within(pane).getByRole("button", { name: "別ウィンドウで開く" }));
+      await userEvent.click(within(pane).getAllByRole("button", { name: "別ウィンドウで開く" })[0]);
       expect(open).toHaveBeenCalledWith("about:blank", "zoo-call-window", expect.any(String));
       const popped = within(win.document.body);
       const windowPane = await popped.findByRole("region", { name: "通話" });
       expect(win.document.title).toBe("通話 - general");
+      // 映像を止めてもらうかは、別のウィンドウが見えているかで決める
+      expect(mockCallState.setVideoDocument).toHaveBeenLastCalledWith(win.document);
       // メインのウィンドウには、通話の画面を出さず、通話バーを残す
       expect(screen.queryByRole("region", { name: "通話" })).toBeNull();
       expect(screen.getByLabelText("通話の画面を開く")).toBeDefined();
@@ -879,12 +882,19 @@ describe("通話の画面", () => {
       await userEvent.click(within(windowPane).getByRole("button", { name: "その他の操作" }));
       const item = await popped.findByRole("button", { name: "オーディオデバイス" });
       expect(item.ownerDocument).toBe(win.document);
+      // 画面共有は、押したウィンドウで画面を選ぶ（メインのウィンドウには操作の許可がない）
+      const activation = vi.spyOn(navigator.userActivation, "isActive", "get");
+      activation.mockReturnValue(false);
+      await userEvent.click(within(windowPane).getByRole("button", { name: "画面を共有する" }));
+      expect(mockCallState.toggleScreenShare).toHaveBeenLastCalledWith(win.navigator.mediaDevices);
+      activation.mockRestore();
       // 戻すと、チャンネルの画面に通話の画面が戻る
       await userEvent.click(
         within(windowPane).getAllByRole("button", { name: "メインのウィンドウに戻す" })[0],
       );
       expect(await screen.findByRole("region", { name: "通話" })).toBeDefined();
       expect(popped.queryByRole("region", { name: "通話" })).toBeNull();
+      expect(mockCallState.setVideoDocument).toHaveBeenLastCalledWith(null);
     } finally {
       open.mockRestore();
       if (pip) Object.defineProperty(window, "documentPictureInPicture", pip);
@@ -906,7 +916,7 @@ describe("通話の画面", () => {
     try {
       renderShell("ch-1");
       const pane = await screen.findByRole("region", { name: "通話" });
-      await userEvent.click(within(pane).getByRole("button", { name: "別ウィンドウで開く" }));
+      await userEvent.click(within(pane).getAllByRole("button", { name: "別ウィンドウで開く" })[0]);
       await within(win.document.body).findByRole("region", { name: "通話" });
       await act(async () => win.dispatchEvent(new Event("pagehide")));
       expect(await screen.findByRole("region", { name: "通話" })).toBeDefined();
