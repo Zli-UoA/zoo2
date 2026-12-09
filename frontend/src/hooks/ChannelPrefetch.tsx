@@ -13,9 +13,10 @@ export const UNREAD_PREFETCH_COUNT = 3;
 
 function compareByLastRead(a: ChannelReadState, b: ChannelReadState): number {
   if (a.last_read_at === b.last_read_at) return a.channel_id.localeCompare(b.channel_id);
-  if (a.last_read_at === null) return -1;
-  if (b.last_read_at === null) return 1;
-  return parseUtcTimestamp(a.last_read_at).getTime() - parseUtcTimestamp(b.last_read_at).getTime();
+  // 直近まで読んでいたチャンネルが先。一度も読んでいないものは最後。
+  if (a.last_read_at === null) return 1;
+  if (b.last_read_at === null) return -1;
+  return parseUtcTimestamp(b.last_read_at).getTime() - parseUtcTimestamp(a.last_read_at).getTime();
 }
 
 function useDocumentVisible(): boolean {
@@ -66,7 +67,7 @@ export function ChannelPrefetcher({
 }
 
 /**
- * 通常画面: 表示中のチャンネルの初回同期が済んだ後に、古い順の上位の未読チャンネルを先読みする。
+ * 通常画面: 表示中のチャンネルの初回同期が済んだ後に、既読位置が新しい順の上位の未読チャンネルを先読みする。
  * `UnreadProvider` の外では何もしない。
  */
 export function UnreadChannelPrefetch({ activeChannelId }: { activeChannelId: string }) {
@@ -83,8 +84,8 @@ export function UnreadChannelPrefetch({ activeChannelId }: { activeChannelId: st
       .filter((channel) => !channel.is_private)
       .map((channel) => channel.id),
   );
-  // 共有の取得 (`/api/channel-read-states`) には `first_unread_at` が無いので、既読位置が古い順
-  // (一度も読んでいないものが先) で近似する。ID 順だと、最も古い未読が先読みから漏れる。
+  // 直近まで読んでいたチャンネルほど、続けて開かれやすい。共有の取得には `first_unread_at` が無いので、
+  // 既読位置が新しい順にする。
   const channelIds = [...unread.unreadStates]
     .sort(compareByLastRead)
     .map((state) => state.channel_id)

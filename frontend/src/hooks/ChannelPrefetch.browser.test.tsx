@@ -58,8 +58,8 @@ describe("channel prefetch", () => {
     expect(mocks.feed).toHaveBeenCalledWith("a", { pageSize: 50 });
   });
 
-  it("prefetches only a few of the oldest unread channels and skips the active one", () => {
-    // `first_unread_at` の無い軽量な取得なので、既読位置が古い順 (一度も読んでいない順が先) に先読みする。
+  it("prefetches only a few of the most recently read unread channels and skips the active one", () => {
+    // `first_unread_at` の無い軽量な取得なので、直近まで読んでいた (既読位置が新しい) 順に先読みし、一度も読んでいないものは最後にする。
     const lastRead: Record<string, string | null> = {
       active: "2026-01-01T00:00:00Z",
       u1: "2026-03-01T00:00:00Z",
@@ -75,7 +75,7 @@ describe("channel prefetch", () => {
     };
     mocks.channels = ["active", "u1", "u2", "u3", "u4"].map((id) => ({ id, is_private: false }));
     render(<UnreadChannelPrefetch activeChannelId="active" />);
-    expect(mocks.feed.mock.calls.map(([id]) => id)).toEqual(["u3", "u4", "u2"]);
+    expect(mocks.feed.mock.calls.map(([id]) => id)).toEqual(["u1", "u2", "u4"]);
   });
 
   it("waits for the channel list to sync before prefetching (cached rows may be stale)", () => {
