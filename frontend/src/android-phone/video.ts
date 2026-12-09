@@ -108,7 +108,10 @@ export class AndroidVideo {
     const run = this.queue.then(async () => {
       if (this.closed || generation !== this.generation)
         throw new Error("camera request cancelled");
-      if (this.camera && this.facing === facing && this.camera.readyState === "live") return;
+      if (this.camera && this.facing === facing && this.camera.readyState === "live") {
+        this.emit("camera_facing", { facing: this.facing });
+        return;
+      }
       // 向きの切り替えでは、要求した向きのカメラだけを受け入れる（別のカメラを黙って送り続けない）
       const switching = this.camera !== null && this.facing !== facing;
       // 多くの端末は 2 台のカメラを同時に開けないので、前のカメラを止めてから開く
@@ -120,7 +123,9 @@ export class AndroidVideo {
         throw new Error("camera request cancelled");
       }
       this.camera = track;
-      this.facing = facing;
+      // 初回は向きを優先するだけなので、端末が報告する実際の向きを使う（背面だけの端末など）。
+      // 鏡像の表示と、Kotlin の次の切り替えの向きをこれに合わせる
+      this.facing = facingOf(track) ?? facing;
       track.onended = () => {
         // 権限の取り消し・バックグラウンドでの停止など。状態をオフに戻す
         if (this.camera !== track) return;
@@ -132,6 +137,7 @@ export class AndroidVideo {
         throw new Error("camera replacement failed");
       }
       if (this.camera !== track) throw new Error("camera request cancelled");
+      this.emit("camera_facing", { facing: this.facing });
       this.watchQuality();
       this.render();
     });
@@ -385,7 +391,7 @@ async function openCamera(facing: CameraFacing, exact: boolean): Promise<MediaSt
   const track = stream.getVideoTracks()[0];
   if (!track) throw new DOMException("No camera track", "NotFoundError");
   // 向きを報告する端末で、別の向きのカメラが返ったら失敗にする
-  const actual = track.getSettings().facingMode;
+  const actual = facingOf(track);
   if (exact && actual && actual !== facing) {
     for (const t of stream.getTracks()) t.stop();
     throw new DOMException("Camera facing unavailable", "OverconstrainedError");
@@ -441,4 +447,10 @@ function makeTile(): Tile {
   caption.append(note, label);
   root.append(video, caption);
   return { root, video, label, note };
+}
+
+/** トラックが報告するカメラの向き。報告しない端末・前後以外（外付けなど）は undefined。 */
+function facingOf(track: MediaStreamTrack): CameraFacing | undefined {
+  const mode = track.getSettings().facingMode;
+  return mode === "user" || mode === "environment" ? mode : undefined;
 }

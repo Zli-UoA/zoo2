@@ -446,6 +446,11 @@ class PhoneControllerTest {
         f.controller.switchCamera(); runCurrent()
         assertEquals(obj("on" to true, "facing" to "environment"), f.payloads[f.commands.lastIndexOf("video.camera")])
         assertEquals("environment", f.controller.cameraFacing)
+        // エンジンが実際の向きを報告したら、次の切り替えはその反対を要求する（背面だけの端末など）
+        f.events.getValue("channel")("camera_facing", obj("facing" to "user"))
+        assertEquals("user", f.controller.cameraFacing)
+        f.controller.switchCamera(); runCurrent()
+        assertEquals(obj("on" to true, "facing" to "environment"), f.payloads[f.commands.lastIndexOf("video.camera")])
         f.events.getValue("channel")("video_tiles", obj("remote" to 1, "local" to true))
         assertEquals(1, f.controller.remoteVideoTiles)
         // SFU の部屋では映像を送らない

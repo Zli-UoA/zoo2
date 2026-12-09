@@ -128,6 +128,8 @@ class PhoneController(
     var cameraOn by mutableStateOf(false); private set
     /** 使うカメラ。"user"（前面）か "environment"（背面）。 */
     var cameraFacing by mutableStateOf("user"); private set
+    /** 直前のカメラの操作でエンジンが報告した向き（`camera_facing`）。 */
+    private var reportedFacing: String? = null
     var cameraBusy by mutableStateOf(false); private set
     /** カメラを開始・切り替えできなかった（権限の拒否を含む）。 */
     var cameraError by mutableStateOf(false); private set
@@ -435,6 +437,8 @@ class PhoneController(
                                 "video_tiles" -> remoteVideoTiles = (payload["remote"] as? JsonPrimitive)?.intOrNull?.coerceAtLeast(0) ?: 0
                                 // 権限の取り消し・SFU への切り替えなどで、エンジンがカメラを止めた
                                 "camera_ended" -> cameraStopped(next.target, session, epoch)
+                                // 実際に開いたカメラの向き（要求と違うことがある。次の切り替えはこの反対を要求する）
+                                "camera_facing" -> payload.text("facing").takeIf { it == "user" || it == "environment" }?.let { reportedFacing = it; cameraFacing = it }
                                 "signal" -> signal(next.target, session, epoch, payload)
                                 "sfu_request" -> sfuRequest(next.target, session, epoch, payload)
                             }
@@ -692,9 +696,10 @@ class PhoneController(
                         if (on) prepareCamera()
                         if (epoch != callEpoch) return@withLock
                         sent = true
+                        reportedFacing = null
                         engine.command("video.camera", obj("on" to on, "facing" to face))
                         if (epoch != callEpoch) return@withLock
-                        cameraFacing = face
+                        if (on && reportedFacing == null) cameraFacing = face
                         if (cameraOn != on) { cameraOn = on; sendVideoState(current.target, session, epoch) }
                     } catch (cancel: CancellationException) {
                         // 応答の 15 秒の制限（PhoneWebView）は CancellationException の派生。エンジンの処理は続いているので、失敗として扱う
