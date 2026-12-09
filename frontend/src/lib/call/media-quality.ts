@@ -201,6 +201,12 @@ export interface LinkReading {
   pending: boolean;
   /** A new loss report or a new RTT measurement came in (the bandwidth estimate does not count). */
   observed: boolean;
+  /**
+   * The grade is severe on evidence that is new in this poll: the loss, or an RTT whose measurement can
+   * be told apart as new. A candidate pair's RTT without `responsesReceived` stays the same over polls,
+   * so one slow measurement would count as several; the audio guard does not count it.
+   */
+  severeEvidence: boolean;
   rttRiseMs: number | null;
   cpuLimited: boolean;
 }
@@ -253,6 +259,8 @@ export function gradeLink(
     // A bad or severe grade is itself an observation (the bandwidth estimate, say), never pending
     pending: (grade === "good" || grade === "ok") && (lossPending || (rttPending && !lossFresh)),
     observed: lossFresh || rtt !== null,
+    severeEvidence:
+      (lossRatio ?? 0) >= LOSS_SEVERE || (next.rtts !== undefined && rise >= RTT_RISE_SEVERE_MS),
     rttRiseMs,
     cpuLimited: next.limitation === "cpu",
   };
@@ -348,7 +356,11 @@ export class LinkQuality {
   /** The audio guard's own hysteresis, on the same readings as the ladder. */
   private guard(reading: LinkReading) {
     this.sinceRelease++;
-    if (reading.grade === "severe") {
+    if (reading.grade === "severe" && !reading.severeEvidence) {
+      // Severe only on an RTT that cannot be told apart as new: not counted toward the guard (it may be
+      // the same measurement as before), but not good either
+      this.calmRun = 0;
+    } else if (reading.grade === "severe") {
       this.calmRun = 0;
       this.severeRun++;
       if (!this.audioOnly && this.severeRun >= GUARD_SAMPLES) {

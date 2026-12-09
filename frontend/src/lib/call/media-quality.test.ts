@@ -43,6 +43,8 @@ function feed(
         packetsSent: sent,
         reports: { rv: { seq: at, fractionLost: s.lost / 100 } },
         rttMs: s.rttMs ?? 50,
+        // Each poll brings a new RTT measurement
+        rtts: { rv: { seq: at, rttMs: s.rttMs ?? 50 } },
       }),
     );
     levels.push(q.level);
@@ -573,6 +575,29 @@ describe("RTT of stopped streams", () => {
     expect(q.audioOnly).toBe(false);
     q.push(at(10000, 4));
     expect(q.audioOnly).toBe(true);
+  });
+  it("does not guard on a candidate pair's RTT it cannot tell apart as new", () => {
+    // No responsesReceived: one slow measurement stays on the pair over three polls
+    const pair = (t: number, rtt: number) =>
+      sampleLink(
+        [
+          { id: "a", type: "outbound-rtp", kind: "audio", packetsSent: t / 20 },
+          {
+            id: "p",
+            type: "candidate-pair",
+            nominated: true,
+            state: "succeeded",
+            currentRoundTripTime: rtt / 1000,
+          },
+        ],
+        t,
+      );
+    const q = new LinkQuality();
+    q.push(pair(0, 50));
+    for (const t of [2000, 4000, 6000, 8000]) q.push(pair(t, 500));
+    expect(q.reading?.grade).toBe("severe");
+    expect(q.reading?.severeEvidence).toBe(false);
+    expect(q.audioOnly).toBe(false);
   });
   it("counts the candidate pair's RTT once per STUN response", () => {
     const pair = (t: number, responses: number, rtt: number) =>
