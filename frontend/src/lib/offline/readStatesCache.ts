@@ -93,6 +93,12 @@ export function saveReadStates(namespace: string, states: readonly CachedReadSta
           .slice(0, MAX_STATES),
       }),
     );
+    // 世代の確認と書き込みの間に、別のタブが世代を進めて削除を終えていることがある。localStorage の
+    // 操作は1つずつ不可分で、`clearReadStates` は世代を進めてから削除するので、書き込みの後に
+    // 世代をもう一度確認し、進んでいたら書いたものを取り消す (どの順序でも古い一覧は残らない)。
+    if (storedGeneration(namespace) !== generation) {
+      window.localStorage.removeItem(storageKey(namespace));
+    }
   } catch {
     // The server result remains usable when storage is blocked or full.
   }
