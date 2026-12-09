@@ -62,6 +62,7 @@ function useUnreadFeed() {
     userId: string;
     states: ChannelReadState[];
     fromCache?: boolean;
+    confirmedChange?: boolean;
   } | null>(() => {
     const cached = namespace && currentUserId ? loadReadStates(namespace) : null;
     return cached && currentUserId
@@ -152,13 +153,15 @@ function useUnreadFeed() {
       const states = current.states.map((state) =>
         state.channel_id === updated.channel_id ? { ...state, ...updated } : state,
       );
-      return { ...current, states };
+      // 控え由来の一覧でも、確定した既読の反映は保存する (再起動で未読に戻さない)。
+      return { ...current, states, confirmedChange: true };
     });
   }, []);
   // 既読の反映も含めて、確定した一覧を控える (更新関数は純粋にする)。ログアウトで消した後は
   // `saveReadStates` が止めているので、画面が残っていても書き戻さない。
   useEffect(() => {
-    if (!namespace || !data || data.fromCache || data.userId !== currentUserId) return;
+    if (!namespace || !data || data.userId !== currentUserId) return;
+    if (data.fromCache && !data.confirmedChange) return;
     saveReadStates(namespace, data.states);
   }, [namespace, data, currentUserId]);
 

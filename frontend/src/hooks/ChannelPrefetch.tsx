@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { useMessageFeed } from "./useRealtime";
+import { useActiveChannels, useMessageFeed } from "./useRealtime";
 import { useOptionalUnread, type ChannelReadState } from "./useUnread";
 import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
 import { parseUtcTimestamp } from "../lib/timestamps";
@@ -71,13 +71,21 @@ export function ChannelPrefetcher({
  */
 export function UnreadChannelPrefetch({ activeChannelId }: { activeChannelId: string }) {
   const unread = useOptionalUnread();
+  const channelsQuery = useActiveChannels();
   if (!unread) return null;
+  // 控えには閲覧権限を失ったチャンネルが残りうる。direct モードでは Shape が認可しないため、
+  // 公開と確認できたチャンネルだけを先読みする (未解決・非公開は先読みしない)。
+  const publicIds = new Set(
+    (channelsQuery.data ?? [])
+      .filter((channel) => !channel.is_private)
+      .map((channel) => channel.id),
+  );
   // 共有の取得 (`/api/channel-read-states`) には `first_unread_at` が無いので、既読位置が古い順
   // (一度も読んでいないものが先) で近似する。ID 順だと、最も古い未読が先読みから漏れる。
   const channelIds = [...unread.unreadStates]
     .sort(compareByLastRead)
     .map((state) => state.channel_id)
-    .filter((id) => id !== activeChannelId)
+    .filter((id) => id !== activeChannelId && publicIds.has(id))
     .slice(0, UNREAD_PREFETCH_COUNT);
   return <ChannelPrefetcher channelIds={channelIds} pageSize={MESSAGE_PAGE_SIZE} />;
 }

@@ -51,6 +51,7 @@ import {
 import {
   decideUnreadLoad,
   isUnreadCovered,
+  MAX_UNREAD_PAGES,
   resolveUnreadBoundaryId,
 } from "./messageUnreadBoundary";
 import { useLoadingTimeout } from "./useLoadingTimeout";
@@ -108,6 +109,8 @@ interface MessageListProps {
    * 二重に読み足さないようにする。
    */
   autoLoadToUnread?: boolean;
+  /** 親が読み足しを担うとき、その上限に達したことを位置決めへ伝える。 */
+  unreadLoadCapReached?: boolean;
   /** 上端付近で過去のメッセージを読み足す。 */
   onLoadOlder?: () => void;
   /** 端末より古いメッセージが、まだあるか (ページ単位で取る)。 */
@@ -250,6 +253,7 @@ export function MessageList({
   unreadBoundaryId,
   unreadBoundaryAt,
   autoLoadToUnread = true,
+  unreadLoadCapReached = false,
   onLoadOlder,
   hasOlder = true,
   isLoadingOlder = false,
@@ -307,6 +311,8 @@ export function MessageList({
   const [liveAnnouncement, setLiveAnnouncement] = useState("");
   // 既読位置が、最初に読み込んだ範囲より古いとき、読み足しが終わるまで未読の先頭へ移動するのを待つ。
   const unreadPagesRef = useRef(0);
+  if (unreadLoadCapReached)
+    unreadPagesRef.current = Math.max(unreadPagesRef.current, MAX_UNREAD_PAGES);
 
   // 既読位置が、いま読み込んでいる範囲より古いときは、既読位置を含むまで読み足す (未読の区切りを置くため)。
   // 未読が多すぎるときのために、読み足す回数には上限がある。

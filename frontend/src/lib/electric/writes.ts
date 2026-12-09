@@ -20,7 +20,12 @@ import type {
 } from "../api/types";
 import { reactionKey } from "../emoji/kitchen";
 import type { TxidMode } from "../config";
-import { changeMessageMatcher, syncTxid, type TxidSyncTarget } from "./txid";
+import {
+  anyChangeMessageMatcher,
+  changeMessageMatcher,
+  syncTxid,
+  type TxidSyncTarget,
+} from "./txid";
 import { THREADS_CHANGED, THREAD_REPLY_REDIRECTED, type ThreadReplyRedirect } from "./threads";
 import type {
   ChannelNotificationSettingRow,
@@ -491,8 +496,8 @@ export function createReactionActions({ client, txidMode, getCurrentUserId }: Wr
       mode: txidMode,
       txid,
       target,
-      match: changeMessageMatcher<MessageRow>(
-        "update",
+      match: anyChangeMessageMatcher<MessageRow>(
+        ["insert", "update"],
         (value) => value.id === row.message_id && hasReactionId(value, row),
       ),
     });

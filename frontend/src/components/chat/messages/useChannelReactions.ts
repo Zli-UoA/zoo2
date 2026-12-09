@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 
@@ -108,11 +108,33 @@ export function useChannelReactions({
     [legacy, reactionsQuery.data],
   );
 
+  // 旧行 (display_data なし) は useOptimisticDisplay が書き換えないので、ここで楽観変更を合成する。
+  const optimisticStore = optimisticReactionsFor(messagesCollection);
+  const optimisticVersion = useSyncExternalStore(
+    optimisticStore.subscribe,
+    optimisticStore.getVersion,
+    optimisticStore.getVersion,
+  );
+  const shownLegacyRows = useMemo(() => {
+    if (!legacy) return legacyRows;
+    const current = new Map<string, (typeof legacyRows)[number]>(
+      legacyRows.map((row) => [row.id, row]),
+    );
+    for (const { row, removed } of optimisticStore.changes()) {
+      if (messagesCollection.get(row.message_id)?.display_data) continue;
+      if (removed) current.delete(row.id);
+      else current.set(row.id, row as (typeof legacyRows)[number]);
+    }
+    return [...current.values()];
+    // optimisticVersion は変更の通知。
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [legacy, legacyRows, optimisticStore, optimisticVersion, messagesCollection]);
+
   const reactionGroups = useMemo<Map<string, ReactionGroup[]>>(() => {
     const names = Object.fromEntries(
       (users ?? []).map((user) => [user.id, reactionUserLabel(user)]),
     );
-    const groups = groupReactions(legacyRows, currentUserId);
+    const groups = groupReactions(shownLegacyRows, currentUserId);
     for (const groupList of groups.values()) {
       for (const reaction of groupList) {
         reaction.userNames = { ...reaction.userNames, ...names };
@@ -120,7 +142,7 @@ export function useChannelReactions({
       }
     }
     return groups;
-  }, [legacyRows, currentUserId, users, usersLoading]);
+  }, [shownLegacyRows, currentUserId, users, usersLoading]);
 
   const { catalog: kitchenCatalog } = useKitchenCatalog(
     legacyRows.some((row) => row.emoji.startsWith("kitchen:")) ||
@@ -210,7 +232,9 @@ export function useChannelReactions({
       const current = new Map<string, MessageReactionRow>();
       for (const row of messagesCollection.get(messageId)?.display_data?.reactions ?? [])
         current.set(row.id, row);
-      for (const row of legacyRows) if (row.message_id === messageId) current.set(row.id, row);
+      // display_data を持つ投稿は、それだけを正とする (旧 Shape の古い行を混ぜない)。
+      if (!messagesCollection.get(messageId)?.display_data)
+        for (const row of legacyRows) if (row.message_id === messageId) current.set(row.id, row);
       for (const { row, removed } of optimisticReactionsFor(messagesCollection).changes()) {
         if (row.message_id !== messageId) continue;
         if (removed) current.delete(row.id);

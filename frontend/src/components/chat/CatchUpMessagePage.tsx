@@ -160,11 +160,15 @@ export function CatchUpMessagePage({
   // Read far enough back that the oldest unread message is inside the loaded
   // range; `firstUnreadId` alone cannot tell us whether older rows are missing.
   const loadedPages = useRef(0);
+  const [loadCapReached, setLoadCapReached] = useState(false);
   useEffect(() => {
     const oldest = messages[0]?.created_at;
     if (!firstUnreadAt || !oldest) return;
     if (parseUtcTimestamp(oldest).getTime() <= parseUtcTimestamp(firstUnreadAt).getTime()) return;
-    if (loadedPages.current >= MAX_UNREAD_PAGES) return;
+    if (loadedPages.current >= MAX_UNREAD_PAGES) {
+      setLoadCapReached(true);
+      return;
+    }
     if (!feed.hasOlder || feed.isLoadingOlder || feed.isLoading) return;
     loadedPages.current += 1;
     void feed.loadOlder();
@@ -249,6 +253,7 @@ export function CatchUpMessagePage({
           isOffline={!isOnline}
           unreadBoundaryId={firstUnreadId}
           autoLoadToUnread={false}
+          unreadLoadCapReached={loadCapReached}
           unreadBoundaryAt={firstUnreadAt ? parseUtcTimestamp(firstUnreadAt).getTime() : null}
           hasOlder={feed.hasOlder}
           isLoadingOlder={feed.isLoadingOlder}
