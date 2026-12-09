@@ -111,9 +111,9 @@ export function useChannelReactions({
   // 旧行 (display_data なし) は useOptimisticDisplay が書き換えないので、ここで楽観変更を合成する。
   const optimisticStore = optimisticReactionsFor(messagesCollection);
   const optimisticVersion = useSyncExternalStore(
-    optimisticStore.subscribe,
-    optimisticStore.getVersion,
-    optimisticStore.getVersion,
+    (listener) => optimisticStore.subscribe(listener),
+    () => optimisticStore.getVersion(),
+    () => optimisticStore.getVersion(),
   );
   const shownLegacyRows = useMemo(() => {
     if (!legacy) return legacyRows;
