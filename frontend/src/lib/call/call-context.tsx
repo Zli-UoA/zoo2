@@ -347,6 +347,9 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const videoQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   // 押した操作から決まる、枠ごとの希望（オンかオフか）。キューの処理は、この希望に合わせる
   const wantVideoRef = useRef<Record<VideoSlot, boolean>>({ camera: false, screen: false });
+  // 選んだがまだ採用していない画面（キューが前の処理を待っている間）を捨てる関数。停止・退出・SFU への
+  // 切り替えですぐ止める（まだ選択中なら、選ばれた時点で止める）
+  const pendingScreenPicksRef = useRef(new Set<() => void>());
   // カメラの選択の連番（setCamera）。requested は最後に選んだもの、committed は表示と保存値に反映したもの。
   // 表示は、実際に送っているカメラ（またはオフのときの次に使うカメラ）に合わせる
   const cameraSelectSeqRef = useRef(0);
@@ -570,6 +573,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     pendingMicTrackRef.current?.stop();
     pendingMicTrackRef.current = null;
     // カメラと画面も止める（退出・切断・アンマウント・アカウント切替はすべてここを通る）
+    for (const discard of pendingScreenPicksRef.current) discard();
     for (const slot of VIDEO_SLOTS) {
       localVideoRef.current[slot]?.stop();
       localVideoRef.current[slot] = null;
@@ -1315,6 +1319,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const enterSfuMode = useCallback(() => {
     roomModeRef.current = "sfu";
     setRoomMode("sfu");
+    for (const discard of pendingScreenPicksRef.current) discard();
     for (const slot of VIDEO_SLOTS) {
       localVideoRef.current[slot]?.stop();
       localVideoRef.current[slot] = null;
@@ -1345,16 +1350,31 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       const want = !wantVideoRef.current[slot];
       wantVideoRef.current[slot] = want;
       // 止めた track は何も送らない。ピアからの取り外しとサーバーへの通知はキューで続ける
-      if (!want) localVideoRef.current[slot]?.stop();
+      if (!want) {
+        localVideoRef.current[slot]?.stop();
+        if (slot === "screen") for (const discard of pendingScreenPicksRef.current) discard();
+      }
       // 画面の選択は、クリックの処理の中で開く（キューを待つと、操作による許可が切れて開けない）。
-      // 採用はキューで行い、使わなかったら止める
+      // 採用はキューで行う。採用しないと決まったら（停止・退出を含む）、キューを待たずに止める
       const screenPick = slot === "screen" && want ? acquireScreen() : null;
-      screenPick?.catch(() => {});
-      const discardPick = () =>
-        void screenPick?.then(
-          (track) => track.stop(),
-          () => {},
+      let picked: MediaStreamTrack | null = null;
+      let dropped = false;
+      const discardPick = () => {
+        if (!screenPick || dropped) return;
+        dropped = true;
+        pendingScreenPicksRef.current.delete(discardPick);
+        picked?.stop();
+      };
+      if (screenPick) {
+        pendingScreenPicksRef.current.add(discardPick);
+        screenPick.then(
+          (track) => {
+            picked = track;
+            if (dropped) track.stop();
+          },
+          () => pendingScreenPicksRef.current.delete(discardPick),
         );
+      }
       const stale = () =>
         callGenerationRef.current !== gen ||
         sessionIdRef.current !== session ||
@@ -1406,8 +1426,14 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           return;
         }
         const track = "track" in acquired ? acquired.track : acquired;
-        if (stale() || !wantVideoRef.current[slot]) {
+        pendingScreenPicksRef.current.delete(discardPick);
+        if (dropped || stale() || !wantVideoRef.current[slot]) {
           track.stop();
+          return;
+        }
+        // 採用を待つ間に、ブラウザーの「共有を停止」などで止まっていた
+        if (track.readyState !== "live") {
+          if (wantVideoRef.current[slot] === want) wantVideoRef.current[slot] = false;
           return;
         }
         // ブラウザーの「共有を停止」やカメラの取り外しで止まったら、状態も戻す
@@ -1421,6 +1447,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         if (!(await setLocalVideo(slot, track))) {
           if (wantVideoRef.current[slot] === want) wantVideoRef.current[slot] = false;
           toast.error(t(slot === "camera" ? "call.cameraFailed" : "call.screenShareFailed"));
+          return;
+        }
+        // 送り始めるまでの間に止まった（ended の通知は、送信中と登録する前に来て無視されている）
+        if (track.readyState !== "live" && localVideoRef.current[slot] === track) {
+          if (wantVideoRef.current[slot] === want) wantVideoRef.current[slot] = false;
+          await setLocalVideo(slot, null);
           return;
         }
         if ("track" in acquired && acquired.fellBack) toast.warning(t("call.cameraFellBack"));

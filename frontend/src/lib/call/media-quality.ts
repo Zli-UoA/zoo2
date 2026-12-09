@@ -43,11 +43,12 @@ export interface LinkSample {
   bytesSent: number;
   /**
    * Each remote report's loss for its own report interval (`fractionLost`) and how many reports came
-   * in (`reportsReceived`), by remote stream id. The local `packetsSent` moves on its own clock while
+   * in (`reportsReceived`, or else the standard `roundTripTimeMeasurements`; `null` when the browser
+   * gives neither), by remote stream id. The local `packetsSent` moves on its own clock while
    * `packetsLost` only moves when a receiver report arrives, so comparing the two splits one interval's
-   * loss across polls. Empty where the browser gives neither.
+   * loss across polls. Empty where the browser gives no `fractionLost`.
    */
-  reports: Record<string, { count: number; fractionLost: number }>;
+  reports: Record<string, { count: number | null; fractionLost: number }>;
   /** Chromium and Safari. */
   limitation: "none" | "bandwidth" | "cpu" | "other" | null;
 }
@@ -73,12 +74,15 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
         packetsSent += sent;
         if (typeof s.packetsLost === "number") packetsLost += Math.max(0, s.packetsLost);
       }
-      if (
-        typeof s.id === "string" &&
-        typeof s.reportsReceived === "number" &&
-        typeof s.fractionLost === "number"
-      )
-        reports[s.id] = { count: s.reportsReceived, fractionLost: s.fractionLost };
+      if (typeof s.id === "string" && typeof s.fractionLost === "number") {
+        const count =
+          typeof s.reportsReceived === "number"
+            ? s.reportsReceived
+            : typeof s.roundTripTimeMeasurements === "number"
+              ? s.roundTripTimeMeasurements
+              : null;
+        reports[s.id] = { count, fractionLost: s.fractionLost };
+      }
       if (typeof s.roundTripTime === "number") {
         const ms = s.roundTripTime * 1000;
         remoteRttMs = remoteRttMs === null ? ms : Math.max(remoteRttMs, ms);
@@ -109,14 +113,20 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
 
 /**
  * The loss over the poll, from the reports that came in since the last one: their mean `fractionLost`.
- * A stream's first report is only a baseline. `undefined` when the browser gives no such reports.
+ * A stream's first report is only a baseline, and `null` means no new report came in. Where the browser
+ * does not count its reports, the latest report's `fractionLost` is used as it stands (it is the loss of
+ * that report's own interval, so reading it twice does not inflate it). `undefined` when the browser
+ * gives no `fractionLost` at all.
  */
 function reportedLoss(prev: LinkSample, next: LinkSample): number | null | undefined {
   const ids = Object.keys(next.reports);
   if (ids.length === 0) return undefined;
+  if (ids.some((id) => next.reports[id].count === null))
+    return ids.reduce((sum, id) => sum + next.reports[id].fractionLost, 0) / ids.length;
   const fresh = ids.filter((id) => {
     const before = prev.reports[id];
-    return before !== undefined && next.reports[id].count > before.count;
+    const count = next.reports[id].count;
+    return before?.count != null && count !== null && count > before.count;
   });
   if (fresh.length === 0) return null;
   return fresh.reduce((sum, id) => sum + next.reports[id].fractionLost, 0) / fresh.length;
@@ -127,6 +137,11 @@ export type LinkGrade = "good" | "ok" | "bad" | "severe";
 export interface LinkReading {
   grade: LinkGrade;
   lossRatio: number | null;
+  /**
+   * Enough was sent, but no new receiver report came in, so this poll says nothing about loss. The
+   * hysteresis keeps its runs as they are instead of counting the poll as good.
+   */
+  lossPending: boolean;
   rttRiseMs: number | null;
   cpuLimited: boolean;
 }
@@ -175,7 +190,13 @@ export function gradeLink(
     grade = "bad";
   else if (loss < LOSS_GOOD && rise < RTT_RISE_GOOD_MS) grade = "good";
   else grade = "ok";
-  return { grade, lossRatio, rttRiseMs, cpuLimited: next.limitation === "cpu" };
+  return {
+    grade,
+    lossRatio,
+    lossPending: sent >= 20 && fromReports === null,
+    rttRiseMs,
+    cpuLimited: next.limitation === "cpu",
+  };
 }
 
 export function lowerLevel(a: QualityLevel, b: QualityLevel): QualityLevel {
@@ -228,6 +249,9 @@ export class LinkQuality {
         if (this.level !== before && this.sinceUp <= FAILED_UP_WINDOW)
           this.upSamples = Math.min(MAX_UP_SAMPLES, this.upSamples * 2);
       }
+    } else if (reading.lossPending) {
+      // No new loss report and nothing else is bad: neither break a bad run nor extend a good one,
+      // so a link whose reports come slower than the polls still steps down on steady loss.
     } else {
       this.badRun = 0;
       this.goodRun = reading.grade === "good" ? this.goodRun + 1 : 0;

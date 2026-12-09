@@ -169,7 +169,58 @@ describe("gradeLink", () => {
   });
 });
 
+describe("sampleLink reports", () => {
+  const out = { id: "v", type: "outbound-rtp", kind: "video", packetsSent: 300 };
+  it("counts reports by reportsReceived, else by roundTripTimeMeasurements", () => {
+    const remote = { id: "rv", type: "remote-inbound-rtp", localId: "v", fractionLost: 0.02 };
+    expect(sampleLink([out, { ...remote, reportsReceived: 4 }], 1).reports).toEqual({
+      rv: { count: 4, fractionLost: 0.02 },
+    });
+    expect(sampleLink([out, { ...remote, roundTripTimeMeasurements: 3 }], 1).reports).toEqual({
+      rv: { count: 3, fractionLost: 0.02 },
+    });
+    expect(sampleLink([out, remote], 1).reports).toEqual({
+      rv: { count: null, fractionLost: 0.02 },
+    });
+  });
+  it("uses fractionLost as it stands, not the deltas, when the reports are not counted", () => {
+    const at = (t: number, sent: number, lost: number) =>
+      sampleLink(
+        [
+          { ...out, packetsSent: sent },
+          {
+            id: "rv",
+            type: "remote-inbound-rtp",
+            localId: "v",
+            packetsLost: lost,
+            fractionLost: 0.01,
+          },
+        ],
+        t,
+      );
+    // A late report moved packetsLost by 12 in one poll, but its own interval lost only 1%.
+    expect(gradeLink(at(0, 0, 0), at(2000, 100, 12), 50)).toMatchObject({
+      lossRatio: 0.01,
+      lossPending: false,
+    });
+  });
+});
+
 describe("LinkQuality", () => {
+  it("keeps a bad run across polls that bring no new report", () => {
+    const q = new LinkQuality();
+    // Reports every 4 seconds, polls every 2: each report says 6% loss.
+    const reportAt = (at: number, count: number) =>
+      sample({ at, packetsSent: at / 20, reports: { rv: { count, fractionLost: 0.06 } } });
+    const levels = [
+      reportAt(0, 1),
+      reportAt(2000, 2),
+      reportAt(4000, 2),
+      reportAt(6000, 3),
+      reportAt(8000, 3),
+    ].map((s) => (q.push(s), q.level));
+    expect(levels).toEqual(["high", "high", "high", "medium", "medium"]);
+  });
   it("steps down after two bad samples, not one", () => {
     const q = new LinkQuality();
     const { levels } = feed(q, [{ lost: 0 }, { lost: 6 }, { lost: 6 }]);
