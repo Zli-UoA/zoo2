@@ -50,8 +50,10 @@ const themedChannels = [
   { ...storyChannels[1], channel_name: "design-research", is_private: true },
   { ...storyChannels[2], channel_name: "design-system", is_private: false },
   { ...storyChannels[0], id: "private-unjoined", channel_name: "design-private", is_private: true },
+  { ...storyChannels[1], id: "unread-normal", channel_name: "platform" },
 ];
 const themeFolderName = "デザイン・リサーチとデザインシステムの作業共有";
+const themeFolderUnreadName = `${themeFolderName} · 未読`;
 const threadRoot = storyMessages.find((message) => message.id === "message-thread-root")!;
 const threadEntry = {
   id: threadRoot.id,
@@ -85,6 +87,13 @@ export const ThemeFolders: Story = {
   ],
   parameters: {
     a11y: { test: "error" },
+    collections: {
+      ...storyCollections,
+      channelUsers: [
+        ...storyChannelUsers,
+        { channel_id: "unread-normal", user_id: DEFAULT_CURRENT_USER_ID, joined_at: "2026-01-01" },
+      ],
+    },
     msw: {
       handlers: [
         http.get("*/api/workspace/theme-topics", () =>
@@ -108,6 +117,7 @@ export const ThemeFolders: Story = {
     const lastChannel = canvas.getByRole("link", { name: "design-system" });
     const thread = await canvas.findByRole("link", { name: /リリースノートの下書き/ });
     const general = canvas.getByRole("link", { name: "general" });
+    const regular = canvas.getByRole("link", { name: "platform" });
     const folderIcon = folder.querySelector(".lucide-folder")!;
     const connector = canvasElement.querySelector('[data-slot="theme-topic-connector"]')!;
     const normalSection = canvas.getByRole("button", { name: /^チャンネル$/ });
@@ -123,6 +133,11 @@ export const ThemeFolders: Story = {
     const iconBounds = folderIcon.getBoundingClientRect();
     const connectorBounds = connector.getBoundingClientRect();
     await expect(iconBounds.left).toBe(general.querySelector("svg")!.getBoundingClientRect().left);
+    await expect(canvas.getByText(themeFolderName).getBoundingClientRect().left).toBe(
+      canvas.getByText("platform").getBoundingClientRect().left,
+    );
+    await expect(getComputedStyle(folder).fontWeight).toBe(getComputedStyle(regular).fontWeight);
+    await expect(getComputedStyle(folder).color).toBe(getComputedStyle(regular).color);
     await expect(connectorBounds.left).toBe(iconBounds.left + iconBounds.width / 2);
     const childIcon = channel.querySelector("svg")!.getBoundingClientRect();
     await expect(childIcon.left - iconBounds.left).toBeCloseTo(iconBounds.width * 1.5);
@@ -150,8 +165,56 @@ export const ThemeFolders: Story = {
   }),
 };
 
+export const UnreadThemeFolders: Story = {
+  beforeEach: ThemeFolders.beforeEach,
+  args: ThemeFolders.args,
+  decorators: ThemeFolders.decorators,
+  parameters: {
+    ...ThemeFolders.parameters,
+    msw: {
+      handlers: [
+        ...ThemeFolders.parameters!.msw.handlers,
+        http.get("*/api/channel-read-states", () =>
+          HttpResponse.json(
+            [themedChannels[0].id, "unread-normal"].map((channel_id) => ({
+              channel_id,
+              last_read_at: null,
+              has_unread: true,
+            })),
+          ),
+        ),
+      ],
+    },
+  },
+  play: playForImplementation(async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    const folder = await canvas.findByRole("button", { name: themeFolderUnreadName });
+    const unread = canvas.getByRole("link", { name: /platform.*未読/ });
+    const child = canvas.getByRole("link", { name: /design-research.*未読/ });
+    const read = canvas.getByRole("link", { name: "design-system" });
+    const expectUnreadStyle = async () => {
+      await expect(getComputedStyle(folder).fontWeight).toBe(getComputedStyle(unread).fontWeight);
+      await waitFor(() =>
+        expect(getComputedStyle(folder).color).toBe(getComputedStyle(unread).color),
+      );
+      await expect(getComputedStyle(folder).fontWeight).not.toBe(getComputedStyle(read).fontWeight);
+    };
+    await expectUnreadStyle();
+    await userEvent.click(folder);
+    await expect(child).not.toBeVisible();
+    // ポインターを外して、既読・未読の通常時の配色を比べる。
+    await userEvent.unhover(folder);
+    await expectUnreadStyle();
+    await userEvent.keyboard("{Enter}");
+    await expect(child).toBeVisible();
+    await expect(
+      canvas.queryByRole("button", { name: /のチャンネル操作/ }),
+    ).not.toBeInTheDocument();
+  }),
+};
+
 export const MobileThemeFolders: Story = {
-  ...ThemeFolders,
+  ...UnreadThemeFolders,
   globals: { viewport: { value: "mobile" } },
 };
 
@@ -405,7 +468,9 @@ export const Pinned: Story = {
     await expect(canvas.queryAllByRole("link", { name: "old-announcements" })).toHaveLength(0);
 
     // 行メニューの「下へ移動」で PATCH が呼ばれ、返った並びを表示する。
-    await userEvent.click(await pinned.findByRole("button", { name: "design のチャンネル操作" }));
+    const link = pinned.getByRole("link", { name: "design" });
+    link.focus();
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
     await userEvent.click(await screen.findByRole("menuitem", { name: "下へ移動" }));
     await waitFor(() => expect(pinnedReorderRequests).toHaveLength(1));
     await expect(pinnedReorderRequests[0]).toMatchObject({

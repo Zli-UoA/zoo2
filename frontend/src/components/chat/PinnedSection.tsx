@@ -298,17 +298,12 @@ export function PinnedSection({
             const label = channel.is_dm
               ? (dmLabels.get(channel.id) ?? t("dms.untitled"))
               : channel.channel_name;
-            const menu = (
-              <ChannelPinMenu
-                channelId={channel.id}
-                itemLabel={label}
-                isDm={channel.is_dm}
-                canMoveUp={!busy && index > 0}
-                canMoveDown={!busy && index < pinnedChannels.length - 1}
-                onMoveUp={() => reorderTo(channel.id, index - 1)}
-                onMoveDown={() => reorderTo(channel.id, index + 1)}
-              />
-            );
+            const pinMoves = {
+              canMoveUp: !busy && index > 0,
+              canMoveDown: !busy && index < pinnedChannels.length - 1,
+              onMoveUp: () => reorderTo(channel.id, index - 1),
+              onMoveDown: () => reorderTo(channel.id, index + 1),
+            };
             const dragHandle = (
               <span
                 aria-hidden="true"
@@ -326,7 +321,7 @@ export function PinnedSection({
                 }}
               >
                 {dragHandle}
-                {menu}
+                <ChannelPinMenu channelId={channel.id} itemLabel={label} isDm {...pinMoves} />
               </div>
             );
             const dragProps = dragHandlers(channel.id);
@@ -376,7 +371,10 @@ export function PinnedSection({
                   active={active}
                   unread={unread}
                   onOpen={onOpen}
-                  actions={actions}
+                  pinMoves={pinMoves}
+                  onFocusCapture={() => {
+                    lastFocusedPinId.current = channel.id;
+                  }}
                   onKeyDown={(event) => handleKeyDown(channel.id, event)}
                   draggable={dragProps.draggable}
                   dragging={draggingId === channel.id}

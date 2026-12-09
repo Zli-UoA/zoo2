@@ -41,6 +41,7 @@ const fixture = vi.hoisted(() => ({
   membershipsLoading: false,
   syncError: false,
   activeCalls: new Map<string, number>(),
+  unreadChannelIds: new Set<string>(),
   pinChannel: vi.fn(),
   unpinChannel: vi.fn(),
   reorderPins: vi.fn(),
@@ -97,7 +98,7 @@ vi.mock("../../hooks/useRealtime", () => ({
 }));
 vi.mock("../../hooks/useUnread", () => ({
   READ_STATE_CHANGED: "zoo-read-state-changed",
-  useUnread: () => ({ unreadChannelIds: new Set() }),
+  useUnread: () => ({ unreadChannelIds: fixture.unreadChannelIds }),
 }));
 vi.mock("../../hooks/useChannelLeaveDates", () => ({ useChannelLeaveDates: () => new Map() }));
 vi.mock("../../lib/electric/collections-context", () => ({
@@ -178,6 +179,7 @@ beforeEach(() => {
   fixture.pinError = null;
   fixture.pinsLoading = false;
   fixture.activeCalls = new Map();
+  fixture.unreadChannelIds = new Set();
   fixture.pinChannel.mockReset().mockResolvedValue(undefined);
   fixture.unpinChannel.mockReset().mockResolvedValue(undefined);
   fixture.reorderPins.mockReset().mockResolvedValue(undefined);
@@ -583,10 +585,75 @@ it("shows pinned channels and unpins them from the row menu", async () => {
     </LocaleProvider>,
   );
   expect(await screen.findAllByRole("link", { name: "general" })).toHaveLength(2);
-  const menus = screen.getAllByRole("button", { name: "general のチャンネル操作" });
-  await userEvent.click(menus[0]!);
+  const links = screen.getAllByRole("link", { name: "general" });
+  fireEvent.contextMenu(links[0]!);
   await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留めを解除" }));
   expect(fixture.unpinChannel).toHaveBeenCalledWith("general");
+  expect(fixture.navigate).not.toHaveBeenCalled();
+});
+
+it("updates an unread folder while closed and preserves the unread labels on channel and DM links", async () => {
+  fixture.memberships = [
+    { user_id: "me", channel_id: "general" },
+    { user_id: "me", channel_id: "design" },
+    { user_id: "me", channel_id: dmChannel.id },
+  ];
+  fixture.pins = [pinRow("design", 0), pinRow(dmChannel.id, 1)];
+  fixture.unreadChannelIds = new Set(["design", dmChannel.id]);
+  fixture.get.mockImplementation(async (url: string) =>
+    url === "/api/workspace/theme-topics"
+      ? { topics: [{ prefix: "dev-", name: "開発" }] }
+      : { items: [], next_cursor: null },
+  );
+  const view = () => (
+    <LocaleProvider>
+      <ThemeTopicsProvider>
+        <ChannelSidebar
+          channels={[generalChannel, { ...designChannel, channel_name: "dev-api" }, dmChannel]}
+          loading={false}
+          error={false}
+        />
+      </ThemeTopicsProvider>
+    </LocaleProvider>
+  );
+  const { rerender } = render(view());
+  const folder = await screen.findByRole("button", { name: "開発 · 未読" });
+  expect(screen.getAllByRole("img", { name: "未読メッセージあり" })).toHaveLength(4);
+  for (const label of screen.getAllByRole("img", { name: "未読メッセージあり" })) {
+    expect(label.classList.contains("sr-only")).toBe(true);
+  }
+  expect(screen.queryByRole("button", { name: /のチャンネル操作/ })).toBeNull();
+  await userEvent.click(folder);
+  fixture.unreadChannelIds = new Set();
+  rerender(view());
+  expect(screen.getByRole("button", { name: "開発" })).toBe(folder);
+  expect(folder).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("img", { name: "未読メッセージあり" })).toBeNull();
+});
+
+it("opens the row context menu on touch hold and cancels it on a scroll gesture", async () => {
+  fixture.memberships = [{ user_id: "me", channel_id: "general" }];
+  render(
+    <LocaleProvider>
+      <ChannelSidebar channels={[generalChannel]} loading={false} error={false} />
+    </LocaleProvider>,
+  );
+  const link = await screen.findByRole("link", { name: "general" });
+  const position = { identifier: 0, target: link, clientX: 20, clientY: 80 };
+  const touch = new Touch(position);
+  fireEvent.touchStart(link, { touches: [touch] });
+  fireEvent.touchMove(link, { touches: [new Touch({ ...position, clientY: 120 })] });
+  // ジェスチャー中は、長押しの時間を過ぎてもメニューが出ない。
+  await expect(screen.findByRole("menu", {}, { timeout: 550 })).rejects.toThrow();
+  fireEvent.touchEnd(link, { touches: [] });
+
+  fireEvent.touchStart(link, { touches: [touch] });
+  expect(await screen.findByRole("menu")).toBeVisible();
+  fireEvent.touchEnd(link, { touches: [] });
+  fireEvent.click(link);
+  expect(fixture.navigate).not.toHaveBeenCalled();
+  await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留め" }));
+  expect(fixture.pinChannel).toHaveBeenCalledWith("general");
 });
 
 it("shows the thread tree under a pinned channel as well as in the channel list, but not under a pinned DM", async () => {
@@ -673,8 +740,8 @@ it("keeps focus in the regular list when the last pin disappears", async () => {
     </LocaleProvider>
   );
   const { rerender } = render(view());
-  const menus = await screen.findAllByRole("button", { name: "general のチャンネル操作" });
-  await userEvent.click(menus[0]!);
+  const links = await screen.findAllByRole("link", { name: "general" });
+  fireEvent.contextMenu(links[0]!);
   await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留めを解除" }));
   expect(fixture.unpinChannel).toHaveBeenCalledWith("general");
 
@@ -700,8 +767,8 @@ it("keeps focus in the regular list when a pin is removed while other pins remai
     </LocaleProvider>
   );
   const { rerender } = render(view());
-  const menus = await screen.findAllByRole("button", { name: "general のチャンネル操作" });
-  await userEvent.click(menus[0]!);
+  const links = await screen.findAllByRole("link", { name: "general" });
+  fireEvent.contextMenu(links[0]!);
   await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留めを解除" }));
   expect(fixture.unpinChannel).toHaveBeenCalledWith("general");
 
@@ -727,8 +794,8 @@ it("keeps focus when the sidebar rerenders before the focus frame runs", async (
     </LocaleProvider>
   );
   const { rerender } = render(view());
-  const menus = await screen.findAllByRole("button", { name: "general のチャンネル操作" });
-  await userEvent.click(menus[0]!);
+  const links = await screen.findAllByRole("link", { name: "general" });
+  fireEvent.contextMenu(links[0]!);
   await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留めを解除" }));
   expect(fixture.unpinChannel).toHaveBeenCalledWith("general");
 
@@ -766,8 +833,8 @@ it.each([
     await userEvent.click(heading);
     expect(heading.getAttribute("aria-expanded")).toBe("false");
 
-    const menus = screen.getAllByRole("button", { name: "general のチャンネル操作" });
-    await userEvent.click(menus[0]!);
+    const links = screen.getAllByRole("link", { name: "general" });
+    fireEvent.contextMenu(links[0]!);
     await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留めを解除" }));
     expect(fixture.unpinChannel).toHaveBeenCalledWith("general");
 
@@ -797,7 +864,7 @@ it("keeps focus on the pinned row menu while a failed unpin is pending", async (
       : { items: [], next_cursor: null },
   );
   // 解除は 200ms 待ってから失敗する。待っている間にメニューが閉じても、
-  // 行のメニューボタンへフォーカスが戻ることを確かめる。
+  // チャンネルのリンクへフォーカスが戻ることを確かめる。
   fixture.del.mockImplementation(
     () =>
       new Promise((_resolve, reject) => {
@@ -813,9 +880,9 @@ it("keeps focus on the pinned row menu while a failed unpin is pending", async (
     </LocaleProvider>,
   );
   const section = await screen.findByRole("region", { name: "ピン留め" });
-  const trigger = within(section).getByRole("button", { name: "general のチャンネル操作" });
+  const trigger = within(section).getByRole("link", { name: "general" });
   trigger.focus();
-  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
   const unpin = await screen.findByRole("menuitem", { name: "ピン留めを解除" });
   unpin.focus();
   await userEvent.keyboard("{Enter}");
@@ -868,9 +935,9 @@ it("keeps focus on the row menu while pinning from the regular list is pending",
       </actual.PinnedChannelsProvider>
     </LocaleProvider>,
   );
-  const trigger = await screen.findByRole("button", { name: "design のチャンネル操作" });
+  const trigger = await screen.findByRole("link", { name: "design" });
   trigger.focus();
-  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
   const pin = await screen.findByRole("menuitem", { name: "ピン留め" });
   pin.focus();
   await userEvent.keyboard("{Enter}");
@@ -881,9 +948,7 @@ it("keeps focus on the row menu while pinning from the regular list is pending",
   expect(document.activeElement).not.toBe(document.body);
 
   // 完了してピンの節に行が増えても、同じメニューボタンにフォーカスが残る。
-  await waitFor(() =>
-    expect(screen.getAllByRole("button", { name: "design のチャンネル操作" })).toHaveLength(2),
-  );
+  await waitFor(() => expect(screen.getAllByRole("link", { name: "design" })).toHaveLength(2));
   expect(document.activeElement).toBe(trigger);
 });
 
