@@ -66,6 +66,8 @@ final class CallStore {
     private(set) var roomMode = "mesh"
     private(set) var cameraOn = false
     private(set) var cameraFront = true
+    /// 要求した向きのカメラを開けずに前のカメラへ戻したら、その通話の間は切り替えを出さない（押すたびに映像が途切れるため。Android と同じ）。
+    private(set) var cameraSwitchFailed = false
     private(set) var changingCamera = false
     private(set) var cameraError: String?
     /// 映像の transceiver・送るカメラ・段階が変わるたびに増える（`videoTiles` の再計算用）。
@@ -383,7 +385,7 @@ final class CallStore {
     var videoAvailable: Bool { ready && roomMode != "sfu" && media?.videoAvailable == true }
 
     /// 切り替えのボタンを出すか。カメラがオンで、2 台以上あるときだけ（Android と同じ）。
-    var cameraSwitchable: Bool { videoAvailable && cameraOn && media?.cameraSwitchable == true }
+    var cameraSwitchable: Bool { videoAvailable && cameraOn && !cameraSwitchFailed && media?.cameraSwitchable == true }
 
     var videoTiles: [CallVideoTile] {
         _ = videoRevision
@@ -436,9 +438,18 @@ final class CallStore {
                 try await media.setCamera(true, front: front)
             } catch {
                 guard sessionID == session, !(error is CancellationError) else { return }
-                cameraError = switch error as? CallCameraError {
-                case .notFound: "カメラが見つかりませんでした。"
-                default: switching ? "カメラを切り替えられませんでした" : "カメラを開始できませんでした。"
+                guard switching else {
+                    cameraError = error as? CallCameraError == .notFound ? "カメラが見つかりませんでした。" : "カメラを開始できませんでした。"
+                    return
+                }
+                cameraError = "カメラを切り替えられませんでした"
+                cameraSwitchFailed = true
+                // 前のカメラへ戻す。戻せなければカメラを止める。
+                do {
+                    try await media.setCamera(true, front: cameraFront)
+                } catch {
+                    guard sessionID == session, !(error is CancellationError) else { return }
+                    stopCamera()
                 }
                 return
             }
@@ -636,7 +647,7 @@ final class CallStore {
         peerStates = [:]; diagnostics = []; iceServerKinds = []; heartbeatRetrying = false; retryChannel = nil
         lastHeartbeatAt = nil; heartbeatFailures = 0; microphoneState = nil
         cameraTask?.cancel(); cameraTask = nil
-        roomMode = "mesh"; cameraOn = false; cameraFront = true; changingCamera = false; cameraError = nil
+        roomMode = "mesh"; cameraOn = false; cameraFront = true; cameraSwitchFailed = false; changingCamera = false; cameraError = nil
         pendingVideoState = nil; sendingVideoState = false
         retryMuted = false; retrySpeaker = false
         inviting = false; cancellingInvitations = []; invitationError = nil; invitationNotice = nil

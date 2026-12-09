@@ -161,12 +161,15 @@ final class FakeCallMedia: CallMedia {
     var video = false
     var cameraCalls: [(on: Bool, front: Bool)] = []
     var cameraFailure: Error?
+    /// この向きのカメラだけ開けない。
+    var failingFront: Bool?
     var videoAvailable: Bool { video }
     var switchable = true
     var cameraSwitchable: Bool { switchable }
     func setCamera(_ on: Bool, front: Bool) async throws {
         cameraCalls.append((on, front))
         if on, let cameraFailure { throw cameraFailure }
+        if on, front == failingFront { throw CallCameraError.notFound }
     }
 }
 
@@ -270,6 +273,29 @@ struct CallStoreTests {
         while videoStates().count < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
         #expect(videoStates() == [.bool(true), .bool(false)])
         #expect(media.cameraCalls.last?.on == false)
+    }
+
+    @Test("要求した向きのカメラを開けなければ前のカメラへ戻し、その通話の間は切り替えを出さない")
+    func cameraSwitchFailure() async throws {
+        let client = FakeCallClient()
+        let media = FakeCallMedia()
+        media.video = true
+        media.failingFront = false
+        client.events = [.room(CallRoom(participants: [], max_participants: 6, ice_servers: [], mode: "mesh"))]
+        let store = CallStore(client: client, userID: "me", makeMedia: { media }, permission: { true }, cameraPermission: { true })
+        defer { store.shutdown() }
+        await withCheckedContinuation { done in client.delivered = { done.resume() }; store.start(channel: channel) }
+        store.toggleCamera()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !store.cameraOn || store.changingCamera, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(store.cameraSwitchable)
+        store.switchCamera()
+        while store.changingCamera, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(store.cameraOn && store.cameraFront)
+        #expect(store.cameraError == "カメラを切り替えられませんでした")
+        // 背面を試してから、前面に戻す。
+        #expect(media.cameraCalls.suffix(2).map { "\($0.on)-\($0.front)" } == ["true-false", "true-true"])
+        #expect(!store.cameraSwitchable)
     }
 
     @Test("カメラを使えない・SFU の部屋では映像を送らない")

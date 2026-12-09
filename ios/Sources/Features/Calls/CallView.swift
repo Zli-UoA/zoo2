@@ -210,7 +210,21 @@ struct CallView: View {
                 }
             }
             .navigationTitle("音声通話").navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { AppCloseButton { dismiss() } }
+                // 自分のタイルが小さくて右上のボタンを押しにくい画面でも切り替えられるよう、メニューにも置く（Android と同じ）。
+                if store.cameraSwitchable, !store.changingCamera {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            Button("前面と背面のカメラを切り替える", systemImage: "arrow.triangle.2.circlepath.camera") { store.switchCamera() }
+                                .accessibilityIdentifier("call-menu-camera-switch")
+                        } label: {
+                            Label("通話のメニュー", systemImage: "ellipsis.circle")
+                        }
+                        .accessibilityIdentifier("call-menu")
+                    }
+                }
+            }
             .sheet(item: $invitingChannel) { channel in
                 CallInviteView(store: store, workspace: workspace, channel: channel)
             }

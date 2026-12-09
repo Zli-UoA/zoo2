@@ -753,9 +753,11 @@ final class NativeCallMedia: NSObject, CallMedia {
                                screen: video.screen.receiver.track as? RTCVideoTrack)
     }
 
-    private static func cameraDevice(front: Bool) -> AVCaptureDevice? {
+    /// 要求した向きのカメラ。開始のときはなければ別のカメラで始め、切り替え（`exact`）のときは nil を返す。
+    private static func cameraDevice(front: Bool, exact: Bool) -> AVCaptureDevice? {
         let devices = RTCCameraVideoCapturer.captureDevices()
-        return devices.first { $0.position == (front ? .front : .back) } ?? devices.first
+        let requested = devices.first { $0.position == (front ? .front : .back) }
+        return exact ? requested : requested ?? devices.first
     }
 
     /// 640×360 以上でいちばん小さい形式。なければ最大の形式。
@@ -776,7 +778,7 @@ final class NativeCallMedia: NSObject, CallMedia {
         // 止めるときは待たずに送信を止める。
         guard on else { stopCamera(); return }
         guard videoEnabled, track != nil else { throw CallCameraError.unavailable }
-        guard let device = Self.cameraDevice(front: front), let format = Self.cameraFormat(device) else {
+        guard let device = Self.cameraDevice(front: front, exact: cameraOn), let format = Self.cameraFormat(device) else {
             throw CallCameraError.notFound
         }
         let source = cameraSource ?? factory.videoSource()
