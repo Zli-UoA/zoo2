@@ -2168,9 +2168,10 @@ async fn test_heartbeat_waits_for_a_join_and_does_not_revive_an_expired_session(
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(blocked, "heartbeat did not wait on the join's channel lock");
-    // 待っている間に期限が切れる。入室は、この人を期限切れと数えてコミットする
+    // 待っている間（heartbeat が始まったあと）に期限が切れる。入室は、この人を期限切れと数えてコミットする。
+    // 期限は今の時刻にする（過去にすると、heartbeat の開始時刻で期限を見る誤りでも 404 になって通ってしまう）。
     toasty::sql::statement(
-        "UPDATE call_presence SET expires_at = clock_timestamp() - interval '1 second'
+        "UPDATE call_presence SET expires_at = clock_timestamp()
          WHERE session_id = $1::uuid",
     )
     .bind(session.to_string())

@@ -1643,9 +1643,10 @@ async fn call_stream(
             }
         };
 
-    // SFU に切り替わる見込みで SFU の定員で数えたのに、mesh のままだった場合（見込みのあと、期限の切れかけた
-    // 映像の参加者の heartbeat がコミットされて在室に戻り、切り替えが保留になったなど）は、mesh の定員で
-    // 数え直す。超えていれば、この入室を取り消す（ロールバックで、挿入と参加の通知も無くなる）。
+    // SFU に切り替わる見込みで SFU の定員で数えたのに、mesh のままだった場合は、mesh の定員で数え直す。
+    // 超えていれば、この入室を取り消す（ロールバックで、挿入と参加の通知も無くなる）。見込みと切り替えは同じ
+    // 基準時刻で、チャンネル行のロックの下で判定する（在室の延長も lock_channel_for_presence で待つ）ので
+    // 通常は食い違わないが、食い違っても mesh の定員を超えないための備え。
     if switches_now && room_mode_now != RoomMode::Sfu {
         let mesh_capacity = crate::call_sfu::capacity(sfu, RoomMode::Mesh);
         let over = toasty::sql::query(format!(
