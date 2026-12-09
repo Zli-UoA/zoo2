@@ -1709,12 +1709,15 @@ async fn import(s: &AppState, job: &Job, lease: &Lease) -> Result<(), AppError> 
     if !archive.is_empty() {
         super::owner::archive_and_apply(&mut tx, &team, &archive).await?;
     }
-    exec(
+    // リースを持っているときだけ完了にする。アーカイブと所有者の変更 (ロック待ちが入る) の間にリースが切れて、
+    // ほかのワーカーがジョブを取り直していたら、チャンネルの変更ごとロールバックする (進捗の更新と同じ)
+    let completed = query(
         &mut tx,
         "UPDATE slack_import_jobs SET status=$3,processed_messages=$4::bigint,total_files=$5::bigint,\
          processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND status<>'pending'),\
          attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,available_at=now(),updated_at=now(),\
-         finished_at=CASE WHEN $3='completed' THEN now() END WHERE id=$1 AND lease_token=$2",
+         finished_at=CASE WHEN $3='completed' THEN now() END WHERE id=$1 AND lease_token=$2 \
+         RETURNING json_build_object('ok',true)::text",
         &[
             &job.id,
             &job.token,
@@ -1724,6 +1727,10 @@ async fn import(s: &AppState, job: &Job, lease: &Lease) -> Result<(), AppError> 
         ],
     )
     .await?;
+    if completed.is_empty() {
+        let _ = tx.rollback().await;
+        return Err(AppError::Conflict(LEASE_LOST.into()));
+    }
     tx.commit().await?;
     // ZIP はエクスポートとして残し、管理者が消すか新しい ZIP に置き換わるまで使う
     Ok(())

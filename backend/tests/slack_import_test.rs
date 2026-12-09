@@ -4897,6 +4897,165 @@ async fn test_slack_import_gives_archived_channels_to_their_slack_creator() -> a
     Ok(())
 }
 
+/// 完了時のアーカイブと所有者の変更 (作った人のロックを待つ) の間にリースを失ったら、ジョブを完了にできず、
+/// アーカイブ・作った人の参加・所有者の変更もコミットしない (ほかのワーカーが取り直したジョブを、古いワーカーが
+/// 進めない)
+#[tokio::test]
+async fn test_slack_import_does_not_commit_archive_owners_after_losing_the_lease()
+-> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    dotenvy::dotenv().ok();
+    dotenvy::from_filename("../.env").ok();
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    config.slack.import_bot_token = None;
+    let db = init_db_with_pool(&config.database_url, 4).await?;
+    let state = AppState::new(db.clone(), config.clone());
+    ensure_bucket_exists(&state.s3_client, &config.s3.bucket).await;
+    let app = create_router(state.clone());
+    let admin = create_user(&app, "slack_admin_arch_lease").await?;
+    sql(
+        &state,
+        "INSERT INTO user_role(user_id,role_id) VALUES($1,'role_admin') RETURNING json_build_object('ok',true)::text",
+        &[&admin],
+    )
+    .await?;
+    let team = format!("T{}", uuid::Uuid::new_v4().simple());
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let name = format!("arch-lease-{suffix}");
+    let zip = build_zip(&[
+        (
+            "users.json".into(),
+            json!([{"id":"U2","team_id":team,"name":"bob"}]),
+        ),
+        (
+            "channels.json".into(),
+            json!([{"id":"C1","name":name,"creator":"U2","is_archived":true,"members":[]}]),
+        ),
+        (
+            format!("{name}/2024-01-01.json"),
+            json!([{"ts": "1704070000.000100", "user": "U2", "text": "hello"}]),
+        ),
+    ]);
+    let export = upload(&state, &app, &admin, &zip).await?;
+    let (status, run) = start(
+        &app,
+        &admin,
+        export["id"].as_str().unwrap(),
+        json!([{"slack_channel_id":"C1","action":"create","name":name}]),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let job = run["id"].as_str().unwrap().to_string();
+    let bob = backend::slack::user_id(&team, "U2");
+
+    // ワーカーを別のタスクで回す。止める合図が来たら、その回で終わる
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker = {
+        let state = state.clone();
+        let stop = stop.clone();
+        tokio::spawn(async move {
+            for _ in 0..600 {
+                let ran = backend::slack::worker::run_once(&state).await;
+                if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    return ran.map(|_| ()).map_err(anyhow::Error::from);
+                }
+                if !ran? {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+            anyhow::bail!("the worker never stopped")
+        })
+    };
+
+    // 作った人 (bob) の users の行を持ち、完了時に作った人をまとめてロックする文 (`lock_members_batch`) が待つまで
+    // 待つ。ほかの文が待ったら、放してやり直す
+    let mut held = None;
+    for _ in 0..400 {
+        let status = sql(
+            &state,
+            "SELECT json_build_object('status',status,'bob',EXISTS(SELECT 1 FROM users WHERE id=$2))::text \
+             FROM slack_import_jobs WHERE id=$1",
+            &[&job, &bob],
+        )
+        .await?;
+        anyhow::ensure!(
+            status[0]["status"] != "completed" && status[0]["status"] != "failed",
+            "the import finished before the completion was held: {status:?}"
+        );
+        if status[0]["bob"] != true {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            continue;
+        }
+        // 取ったトランザクションを繰り返しの外へ持ち出すので、接続はテストの終わりまで残す
+        let holder_db: &'static mut toasty::Db = Box::leak(Box::new(state.db.clone()));
+        let mut holder = holder_db.transaction().await?;
+        let pid = query(
+            &mut holder,
+            "SELECT json_build_object('pid',pg_backend_pid(),\
+             'locked',(SELECT count(*) FROM (SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE) x))::text",
+            &[&bob],
+        )
+        .await?[0]["pid"]
+            .as_i64()
+            .unwrap();
+        let mut waiting = None;
+        for _ in 0..40 {
+            let blocked = sql(
+                &state,
+                "SELECT json_build_object('query',(SELECT query FROM pg_stat_activity \
+                 WHERE $1::integer=ANY(pg_blocking_pids(pid)) LIMIT 1))::text",
+                &[&pid.to_string()],
+            )
+            .await?;
+            if let Some(query) = blocked[0]["query"].as_str() {
+                waiting = Some(query.to_string());
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        if waiting
+            .as_deref()
+            .is_some_and(|query| query.contains("COLLATE \"C\" FOR NO KEY UPDATE"))
+        {
+            held = Some(holder);
+            break;
+        }
+        holder.commit().await?;
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let holder =
+        held.ok_or_else(|| anyhow::anyhow!("the completion never waited for the creator"))?;
+
+    // 待っている間に、ほかのワーカーがジョブを取り直した (リースが変わった) ことにする
+    sql(
+        &state,
+        "UPDATE slack_import_jobs SET lease_token=gen_random_uuid()::text WHERE id=$1 \
+         RETURNING json_build_object('ok',true)::text",
+        &[&job],
+    )
+    .await?;
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    holder.commit().await?;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(30), worker).await??;
+
+    let after = sql(
+        &state,
+        "SELECT json_build_object('status',(SELECT status FROM slack_import_jobs WHERE id=$3),\
+         'archived',archive_at IS NOT NULL,'owner',created_user_id,\
+         'member',EXISTS(SELECT 1 FROM channel_user WHERE channel_id=channels.id AND user_id=$2))::text \
+         FROM channels WHERE channel_name=$1",
+        &[&name, &bob, &job],
+    )
+    .await?;
+    assert_eq!(
+        after[0],
+        json!({"status": "importing", "archived": false, "owner": admin, "member": false}),
+        "a worker that lost its lease commits neither the completion nor the channel changes"
+    );
+    Ok(())
+}
+
 /// 取り込み先は、新しく作ったチャンネルも既存のチャンネルも「Slack から取り込んだ」印が付く。
 /// 新しく作るチャンネルは、指定があれば取り込みの完了時にアーカイブされる (既存のチャンネルはアーカイブしない)。
 #[tokio::test]
