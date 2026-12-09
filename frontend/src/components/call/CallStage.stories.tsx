@@ -44,6 +44,11 @@ function paintedTrack([label, hue, width = 640, height = 360]: Paint): {
 /** A tile whose track is painted while the story is shown (`paint`), instead of a real track. */
 type StoryTile = StageTile & { paint?: Paint };
 
+/** ぼかした背景の確認用のアバター（外部の画像を読まない）。 */
+const avatarDataUrl = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#f59e0b"/><circle cx="32" cy="26" r="12" fill="#fff7ed"/><rect x="14" y="42" width="36" height="22" rx="11" fill="#fff7ed"/></svg>',
+)}`;
+
 const alice: Omit<StageTile, "key" | "kind" | "track"> = { name: "Alice" };
 const bob: Omit<StageTile, "key" | "kind" | "track"> = { name: "Bob", isSpeaking: true };
 const carol: Omit<StageTile, "key" | "kind" | "track"> = { name: "Carol", isMuted: true };
@@ -164,23 +169,41 @@ export const QualityReduced: Story = {
   }),
 };
 
-/** 回線がとても悪く、音声を守るためにカメラと画面共有を止めているとき、そのことを出す。 */
+/**
+ * 回線がとても悪く、音声を守るためにカメラと画面共有を止めているとき。ぼかした背景にアバターを出し、
+ * 理由はホバーかキーボードのフォーカスで出す。
+ */
 export const QualityAudioOnly: Story = {
   args: {
     tiles: [
       {
         ...alice,
-        key: "as",
-        kind: "screen",
+        avatarUrl: avatarDataUrl,
+        key: "a",
+        kind: "camera",
+        isSelf: true,
         quality: "audio",
         track: null,
-        paint: ["Code", 160, 1280, 720],
+        paint: ["Alice", 200],
       },
-      { ...alice, key: "a", kind: "camera", isSelf: true, track: null, paint: ["Alice", 200] },
+      { ...bob, key: "b", kind: "camera", track: null, paint: ["Bob", 20] },
     ],
   },
   play: playForImplementation(async () => {
-    await expect(await screen.findByText(/音声を優先して映像を止めています/)).toBeVisible();
+    const note = /音声を優先して映像を止めています/;
+    const tooltip = () => document.querySelector('[data-slot="tooltip-content"]');
+    const trigger = await screen.findByRole("img", { name: note });
+    // 理由は常には出さない
+    await expect(tooltip()).toBeNull();
+    await userEvent.hover(trigger);
+    await waitFor(() => expect(tooltip()).toHaveTextContent(note));
+    await userEvent.unhover(trigger);
+    await waitFor(() => expect(tooltip()).toBeNull());
+    // キーボードでも読める
+    // タイルの前にほかのボタン（折りたたみなど）があるので、届くまで Tab で進む
+    for (let i = 0; i < 10 && document.activeElement !== trigger; i++) await userEvent.tab();
+    await expect(trigger).toHaveFocus();
+    await waitFor(() => expect(tooltip()).toHaveTextContent(note));
   }),
 };
 

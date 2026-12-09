@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import type { QualityLevel } from "../../lib/call/media-quality";
 import { cn } from "../../lib/utils";
 import { AppAvatar } from "../chat/AppIdentity";
+import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip";
 
 export interface VideoTileProps {
   name: string;
@@ -70,18 +71,20 @@ export function VideoTile({
   }, [track]);
 
   const label = kind === "screen" ? t("call.screenOf", { name }) : name;
-  const qualityNote =
-    quality === "audio"
-      ? // 音声の保護: この相手には映像を送らず、音声だけを送っている（media-quality.ts）
-        t("call.qualityAudioOnly")
-      : quality === "paused"
-        ? // 画面共有は止めずに、ごく低いコマ数で続ける（media-quality.ts）
-          t(kind === "screen" ? "call.qualityScreenPaused" : "call.qualityPaused")
-        : quality === "low"
-          ? t("call.qualityLow")
-          : quality === "medium"
-            ? t("call.qualityMedium")
-            : null;
+  // 音声の保護: 相手には映像を送らず、音声だけを送っている（media-quality.ts）。手元のプレビューは映るが、
+  // 相手に届いていないので、ぼかした背景にアバターを出し、理由はホバー・フォーカスで出す
+  const audioOnly = quality === "audio";
+  const showVideo = live && !audioOnly;
+  const qualityNote = audioOnly
+    ? null
+    : quality === "paused"
+      ? // 画面共有は止めずに、ごく低いコマ数で続ける（media-quality.ts）
+        t(kind === "screen" ? "call.qualityScreenPaused" : "call.qualityPaused")
+      : quality === "low"
+        ? t("call.qualityLow")
+        : quality === "medium"
+          ? t("call.qualityMedium")
+          : null;
 
   return (
     <figure
@@ -102,10 +105,44 @@ export function VideoTile({
           "size-full",
           kind === "screen" ? "object-contain" : "object-cover",
           isSelf && kind === "camera" ? "-scale-x-100" : "",
-          live ? "" : "invisible",
+          showVideo ? "" : "invisible",
         )}
       />
-      {live ? null : (
+      {audioOnly ? (
+        <div className="absolute inset-0 flex items-center justify-center">
+          {avatarUrl ? (
+            <img
+              src={avatarUrl}
+              alt=""
+              aria-hidden="true"
+              className="absolute inset-0 size-full scale-125 object-cover opacity-60 blur-2xl"
+            />
+          ) : null}
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span
+                  // キーボードでもフォーカスして理由を読めるようにする
+                  tabIndex={0}
+                  role="img"
+                  aria-label={t("call.qualityAudioOnly")}
+                  className="relative rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <AppAvatar label={name} src={avatarUrl} className="size-12" aria-hidden />
+                  <span className="absolute -right-1 -bottom-1 flex size-5 items-center justify-center rounded-full bg-background text-warning ring-1 ring-border">
+                    <WifiLowIcon className="size-3" aria-hidden="true" />
+                  </span>
+                </span>
+              }
+            />
+            <TooltipContent>{t("call.qualityAudioOnly")}</TooltipContent>
+          </Tooltip>
+          {/* 切り替わったことは、スクリーンリーダーにも知らせる */}
+          <p role="status" className="sr-only">
+            {t("call.qualityAudioOnly")}
+          </p>
+        </div>
+      ) : live ? null : (
         <div className="absolute inset-0 flex items-center justify-center">
           <AppAvatar label={name} src={avatarUrl} className="size-12" aria-hidden />
         </div>

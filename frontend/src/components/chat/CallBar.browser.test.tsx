@@ -496,9 +496,9 @@ describe("CallBar の映像", () => {
     mockCallState.sendQuality = "audio";
     mockCallState.participants = [{ ...self, is_video_on: true, is_screen_sharing: true }, bob];
     renderCallBar();
-    // 段階の表示は自分のタイルに 1 つだけ
+    // 段階の表示は自分のタイルに 1 つだけ。理由はアバターのホバー・フォーカスで出す
     expect(
-      screen.getAllByText("回線が不安定なため、音声を優先して映像を止めています"),
+      screen.getAllByRole("img", { name: "回線が不安定なため、音声を優先して映像を止めています" }),
     ).toHaveLength(1);
   });
 });
