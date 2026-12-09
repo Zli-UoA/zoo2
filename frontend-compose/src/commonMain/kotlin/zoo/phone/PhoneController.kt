@@ -128,6 +128,8 @@ class PhoneController(
     var cameraOn by mutableStateOf(false); private set
     /** 使うカメラ。"user"（前面）か "environment"（背面）。 */
     var cameraFacing by mutableStateOf("user"); private set
+    /** 前面・背面を切り替えられるか（エンジンが数えたカメラが 2 台以上）。分からないうちは true。 */
+    var cameraSwitchable by mutableStateOf(true); private set
     /** 直前のカメラの操作でエンジンが報告した向き（`camera_facing`）。 */
     private var reportedFacing: String? = null
     var cameraBusy by mutableStateOf(false); private set
@@ -439,6 +441,7 @@ class PhoneController(
                                 // 権限の取り消し・SFU への切り替えなどで、エンジンがカメラを止めた
                                 "camera_ended" -> cameraStopped(next.target, session, epoch)
                                 // 実際に開いたカメラの向き（要求と違うことがある。次の切り替えはこの反対を要求する）
+                                "camera_switchable" -> cameraSwitchable = payload.flag("switchable")
                                 "camera_facing" -> payload.text("facing").takeIf { it == "user" || it == "environment" }?.let { reportedFacing = it; cameraFacing = it }
                                 "signal" -> signal(next.target, session, epoch, payload)
                                 "sfu_request" -> sfuRequest(next.target, session, epoch, payload)
@@ -720,18 +723,24 @@ class PhoneController(
      */
     private suspend fun cameraFailed(engine: PhoneMedia, on: Boolean, sent: Boolean, channel: String, session: String, epoch: Int) {
         if (epoch != callEpoch) return
-        if (on) {
-            // 権限の拒否などでエンジンへ送る前に失敗したときは、取り消すものがない
-            if (sent) {
-                try { engine.command("video.camera", obj("on" to false)) }
-                catch (cancel: CancellationException) { if (cancel !is TimeoutCancellationException) throw cancel }
-                catch (_: Exception) {}
-            }
-            if (epoch != callEpoch) return
-            // SFU へ移ったために無効になった要求は、失敗として表示しない
-            if (!sfuRoom) cameraError = true
-        }
+        // 権限の拒否などでエンジンへ送る前に失敗したときは、取り消すものがない
+        val stopped = !sent || stopEngineCamera(engine)
+        if (epoch != callEpoch) return
+        // オフにできたか確かめられないときは、オンの表示のままにする（もう一度押してオフにできる。
+        // エンジンが止めれば camera_ended でオフになる）
+        if (!stopped && (cameraOn || !on)) return
+        // SFU へ移ったために無効になった要求は、失敗として表示しない
+        if (on && !sfuRoom) cameraError = true
         if (cameraOn) { cameraOn = false; sendVideoState(channel, session, epoch) }
+    }
+    /** エンジンのカメラを止める（開きかけの要求も無効にする）。2 回まで試し、止めた応答を受けたら true。 */
+    private suspend fun stopEngineCamera(engine: PhoneMedia): Boolean {
+        repeat(2) {
+            try { engine.command("video.camera", obj("on" to false)); return true }
+            catch (cancel: CancellationException) { if (cancel !is TimeoutCancellationException) throw cancel }
+            catch (_: Exception) {}
+        }
+        return false
     }
     fun toggleCamera() = setCamera(!cameraOn)
     fun switchCamera() { if (cameraOn) setCamera(true, if (cameraFacing == "user") "environment" else "user") }
@@ -853,7 +862,7 @@ class PhoneController(
         outgoingExpiry?.cancel(); outgoingExpiry = null; outgoingDeadlines.clear()
         outgoingInvites = emptyList(); roomCapacity = 0; inviteBusy = false; inviteError = false
         callStateJob?.cancel(); callStateJob = null; callStateSending = false; cameraPending = 0
-        videoAvailable = false; sfuRoom = false; cameraOn = false; cameraFacing = "user"; cameraBusy = false; cameraError = false; remoteVideoTiles = 0
+        videoAvailable = false; sfuRoom = false; cameraOn = false; cameraFacing = "user"; cameraSwitchable = true; cameraBusy = false; cameraError = false; remoteVideoTiles = 0
         dm?.close(); dm = null; sessionId = null; call = null; busy = false; audioProcessingFailed = false; audioProcessingUnconfirmed = false
         if (previous != null) telecom.ended(previous.id)
     }

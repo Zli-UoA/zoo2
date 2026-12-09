@@ -2178,4 +2178,6 @@ internal data class CallCamera(
     val enabled: Boolean,
     val error: Boolean = false,
     val disabledReason: String? = null,
+    /** 前面・背面を切り替えられる（カメラが 2 台以上）。false なら切り替えのボタンを出さない。 */
+    val switchable: Boolean = true,
 )

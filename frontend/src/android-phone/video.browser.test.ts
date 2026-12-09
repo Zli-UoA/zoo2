@@ -118,13 +118,18 @@ it("negotiates camera and screen transceivers with a compressed offer, like the 
   }
 });
 
-it("answers a video offer audio-only when this side has no video, like the web client", async () => {
-  // b は映像に対応していない（申告したが検査が通らなかった）。Web と同じく、映像の transceiver を採らずに答える
+it("declines a video offer when this side declared video but failed the runtime check", async () => {
+  // b は映像を申告した（video_capable）が、実行時の検査に通らず映像を使えない
   const { a, b, signals, close } = await pair(true, false, true, true);
   try {
     await vi.waitFor(() => expect(a.peerConnections()[0]?.[1].signalingState).toBe("stable"), {
       timeout: 10_000,
     });
+    // 映像の接続は残さず、オファー側が音声だけでオファーし直す
+    expect(signals.some((s) => s.from === "b" && s.signal.type === "video_declined")).toBe(true);
+    const offers = signals.filter((s) => s.from === "a" && s.signal.type === "offer");
+    expect(offers.at(-1)!.signal.z).toBeUndefined();
+    expect(a.videoPeers()).toHaveLength(0);
     const answer = signals.find((s) => s.signal.type === "answer")!.signal;
     expect(answer.z).toBeUndefined();
     expect(typeof answer.sdp).toBe("string");

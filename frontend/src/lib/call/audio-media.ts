@@ -536,6 +536,12 @@ export class AudioCallMedia {
           p = this.peer(id, attempts, recovering);
           p.candidates.push(...held);
         }
+        // 映像を申告したが実行時の検査（probeMeshVideo）に通らなかった端末に、映像付きのオファーが来た。
+        // 映像の接続を残さないよう、オファー側に音声だけで作り直してもらう
+        if (!this.videoEnabled && isVideoMids(s.mids) && !p.pc.remoteDescription) {
+          this.signal(id, { type: "video_declined" }, p.recovering);
+          return;
+        }
         const mids = this.videoEnabled && isVideoMids(s.mids) ? s.mids : null;
         let answer: RTCSessionDescriptionInit;
         if (mids && !p.pc.remoteDescription) {

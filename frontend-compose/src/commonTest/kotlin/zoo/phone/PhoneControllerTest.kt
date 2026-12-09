@@ -487,6 +487,18 @@ class PhoneControllerTest {
         f.cameraPermission = true
         f.controller.toggleCamera(); runCurrent()
         assertTrue(f.controller.cameraOn)
+        // カメラが 1 台だけなら、切り替えを出さない
+        assertTrue(f.controller.cameraSwitchable)
+        f.events.getValue("channel")("camera_switchable", obj("switchable" to false))
+        assertFalse(f.controller.cameraSwitchable)
+        // オフにできたか確かめられないときは、オンの表示のまま（もう一度押せる）
+        f.failingCommands.add("video.camera")
+        val stops = f.commands.count { it == "video.camera" }
+        f.controller.toggleCamera(); runCurrent()
+        assertTrue(f.controller.cameraOn)
+        assertFalse(f.controller.cameraError)
+        assertEquals(stops + 3, f.commands.count { it == "video.camera" })
+        f.failingCommands.remove("video.camera")
         // 権限の取り消しなどで、エンジンがカメラを止めた
         f.events.getValue("channel")("camera_ended", obj()); runCurrent()
         assertFalse(f.controller.cameraOn)

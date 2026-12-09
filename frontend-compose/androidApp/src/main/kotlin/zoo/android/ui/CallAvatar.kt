@@ -294,7 +294,7 @@ private fun CallControls(call: AndroidScreen.Call, colors: AndroidColors, dispat
                     description = if (camera.on) androidLabel("call.cameraOff", "カメラをオフにする") else androidLabel("call.cameraOn", "カメラをオンにする")) {
                     dispatch(AndroidUiAction.ToggleCamera)
                 }
-                if (camera.on) CallToggle(androidLabel("call.cameraSwitch", "切り替え"), UiIcon.CameraSwitch, false, colors,
+                if (camera.on && camera.switchable) CallToggle(androidLabel("call.cameraSwitch", "切り替え"), UiIcon.CameraSwitch, false, colors,
                     enabled = !camera.busy, description = androidLabel("call.cameraSwitchDescription", "前面と背面のカメラを切り替える"), switch = false) {
                     dispatch(AndroidUiAction.SwitchCamera)
                 }

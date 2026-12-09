@@ -117,9 +117,18 @@ export class AndroidVideo {
       }
       // 向きの切り替えでは、要求した向きのカメラだけを受け入れる（別のカメラを黙って送り続けない）
       const switching = this.camera !== null && this.facing !== facing;
+      const previous = this.facing;
       // 多くの端末は 2 台のカメラを同時に開けないので、前のカメラを止めてから開く
       this.stopCamera();
-      const track = await openCamera(facing, switching);
+      let track: MediaStreamTrack;
+      try {
+        track = await openCamera(facing, switching);
+      } catch (error) {
+        if (!switching || this.closed || generation !== this.generation) throw error;
+        // 切り替え先のカメラがない・開けない。前の向きのカメラを開き直して、相手への映像を続ける
+        track = await openCamera(previous, false);
+        this.emit("camera_switchable", { switchable: false });
+      }
       // 開いている間に止められた（オフ・SFU への切り替え・退出）なら、送らずに止める
       if (this.closed || generation !== this.generation) {
         track.stop();
@@ -141,11 +150,27 @@ export class AndroidVideo {
       }
       if (this.camera !== track) throw new Error("camera request cancelled");
       this.emit("camera_facing", { facing: this.facing });
+      void this.reportSwitchable();
       this.watchQuality();
       this.render();
     });
     this.queue = run.catch(() => {});
     return run;
+  }
+
+  /**
+   * 前面・背面を切り替えられるか（カメラが 2 台以上あるか）を Kotlin へ知らせる。カメラの許可のあとでないと
+   * 一覧が揃わないので、カメラを開いたあとに数える。数えられなければ知らせない（切り替えは出したまま）。
+   */
+  private async reportSwitchable() {
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      if (this.closed || !this.camera) return;
+      const cameras = devices.filter((d) => d.kind === "videoinput").length;
+      if (cameras > 0) this.emit("camera_switchable", { switchable: cameras > 1 });
+    } catch {
+      // 一覧を読めない WebView では、切り替えを出したままにする（失敗したら前のカメラに戻す）
+    }
   }
 
   /** 送っているカメラと、開きかけの要求をすべて止める（オフ・SFU への切り替え）。 */
