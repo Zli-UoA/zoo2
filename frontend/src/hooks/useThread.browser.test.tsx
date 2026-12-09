@@ -11,7 +11,10 @@ const users = createCollection(
 vi.mock("../lib/electric/collections-context", () => ({
   useCollections: () => ({ ...access, users }),
 }));
-vi.mock("../lib/emoji/workspace", () => ({ useWorkspaceEmojis: () => ({ emojis: {} }) }));
+vi.mock("../lib/emoji/workspace", () => ({
+  useWorkspaceEmojis: () => ({ emojis: {} }),
+  useUnknownEmojiReporter: () => () => {},
+}));
 
 it("does not access message or reaction collections while the thread is closed", async () => {
   const messages = createCollection(

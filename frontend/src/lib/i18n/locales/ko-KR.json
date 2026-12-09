@@ -1340,7 +1340,9 @@
     "aliases": "별칭(쉼표로 구분)",
     "uncategorized": "미분류",
     "serviceHint": "이모지 등록과 편집은 공용 관리 서비스에서 합니다.",
-    "manageService": "이모지 관리 서비스 열기"
+    "manageService": "이모지 관리 서비스 열기",
+    "sync": "이모지 동기화",
+    "syncing": "동기화 중…"
   },
   "appConsole": {
     "title": "App 관리",

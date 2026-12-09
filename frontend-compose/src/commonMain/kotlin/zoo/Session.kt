@@ -134,24 +134,118 @@ class Session(
     var workspaceEmojiError by mutableStateOf(false)
         private set
     private var workspaceEmojiChecked by mutableLongStateOf(0L)
+    private var workspaceEmojiEtag: String? = null
+    private var workspaceEmojiHydrated = false
+    private fun workspaceEmojiCacheKey() =
+        config.userId.takeIf { it.isNotEmpty() }?.let { "emoji-catalog:v1:${config.apiBaseUrl}:$it" }
+
+    /** 前回の一覧を端末から読み、起動直後でもすぐ表示する（取得済みなら上書きしない）。 */
+    private suspend fun hydrateWorkspaceEmojis() {
+        if (workspaceEmojiHydrated) return
+        workspaceEmojiHydrated = true
+        val key = workspaceEmojiCacheKey() ?: return
+        try {
+            val saved = json.parseToJsonElement(platform.readCache(key) ?: return) as? JsonObject ?: return
+            if (workspaceEmojiChecked != 0L) return
+            workspaceEmojis = saved["emojis"]?.rows() ?: return
+            workspaceEmojiEtag = (saved["etag"] as? JsonPrimitive)?.contentOrNull
+            workspaceEmojiChecked = (saved["checked"] as? JsonPrimitive)?.longOrNull ?: 0L
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // 壊れた保存は無視して、通常どおり取得する。
+        }
+    }
+
+    private suspend fun saveWorkspaceEmojis() {
+        val key = workspaceEmojiCacheKey() ?: return
+        try {
+            platform.writeCache(
+                key,
+                obj(
+                    "etag" to workspaceEmojiEtag,
+                    "checked" to workspaceEmojiChecked,
+                    "emojis" to JsonArray(workspaceEmojis),
+                ).toString(),
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // 保存できなくても、メモリのキャッシュで動く。
+        }
+    }
 
     fun workspaceEmojiCatalogIsFresh(): Boolean =
         workspaceEmojiCatalogIsFresh(kotlin.time.Clock.System.now().toEpochMilliseconds())
 
+    /** カスタム絵文字はほぼ変わらないので、セッション内では24時間保つ。手動の同期は force で行う。 */
+    private val WORKSPACE_EMOJI_FRESH_MS = 24 * 60 * 60 * 1000L
     internal fun workspaceEmojiCatalogIsFresh(now: Long): Boolean =
-        workspaceEmojiChecked != 0L && now - workspaceEmojiChecked < 60_000
+        workspaceEmojiChecked != 0L && now - workspaceEmojiChecked < WORKSPACE_EMOJI_FRESH_MS
+
+    private var emojiNamesFor: List<Row>? = null
+    private var emojiNames: Set<String> = emptySet()
+    private val emojiMisses = HashMap<String, String?>()
+    private var emojiMissAt = 0L
+
+    /**
+     * 表示データにあるのに一覧にない名前は、追加された可能性があるので再検証する。一覧が未取得なら何もしない。
+     * 同じETagのまま同じ名前では再試行せず、全体で最短5分間隔にする（進行中の取得にも重ねない）。
+     */
+    fun noteUnknownEmojis(names: Collection<String>) {
+        if (names.isEmpty() || workspaceEmojiChecked == 0L || workspaceEmojiLoading) return
+        if (emojiNamesFor !== workspaceEmojis) {
+            emojiNamesFor = workspaceEmojis
+            emojiNames = workspaceEmojis.flatMapTo(HashSet()) { emoji ->
+                listOf(emoji.text("name")) + emoji.array("aliases").mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            }
+        }
+        // 連合リアクション（`apub:`）はワークスペースの一覧にないので、再検証の理由にしない。
+        val unknown = names.map { it.trim(':') }.filter {
+            it.isNotBlank() && !it.startsWith("apub:") && it !in emojiNames && !(emojiMisses.containsKey(it) && emojiMisses[it] == workspaceEmojiEtag)
+        }
+        if (unknown.isEmpty()) return
+        val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
+        if (now - emojiMissAt < 5 * 60_000L) return
+        emojiMissAt = now
+        if (emojiMisses.size > 512) emojiMisses.clear()
+        val tried = workspaceEmojiEtag
+        unknown.forEach { emojiMisses[it] = tried }
+        scope.launch {
+            try { loadWorkspaceEmojis(force = true) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) {
+                // 失敗した再検証は確認済みにしない（5分後に同じ名前でやり直せる）。
+                unknown.forEach { if (emojiMisses[it] == tried) emojiMisses.remove(it) }
+            }
+        }
+    }
 
     private val workspaceEmojiMutex = kotlinx.coroutines.sync.Mutex()
-    suspend fun loadWorkspaceEmojis(force: Boolean = false) {
+    suspend fun loadWorkspaceEmojis(force: Boolean = false, sync: Boolean = false) {
         workspaceEmojiMutex.lock()
         try {
+            hydrateWorkspaceEmojis()
             val now = kotlin.time.Clock.System.now().toEpochMilliseconds()
-            if (!force && workspaceEmojiCatalogIsFresh(now)) return
+            if (!force && !sync && workspaceEmojiCatalogIsFresh(now)) return
             workspaceEmojiLoading = true
             workspaceEmojiError = false
             try {
-                workspaceEmojis = api.request("/api/emojis").rows()
+                // 同期は共有カタログの再検証も依頼する（バックエンドの60秒ゲートが最短間隔）。
+                if (sync) runCatching { api.request("/api/emojis/sync", "POST") }
+                var status = 0
+                var etag: String? = null
+                val body = api.request(
+                    "/api/emojis",
+                    ifNoneMatch = workspaceEmojiEtag,
+                    onResponse = { code, tag -> status = code; etag = tag },
+                )
+                if (status != 304) {
+                    workspaceEmojis = body.rows()
+                    workspaceEmojiEtag = etag
+                }
                 workspaceEmojiChecked = now
+                saveWorkspaceEmojis()
             } catch (e: CancellationException) {
                 workspaceEmojiChecked = 0L
                 throw e

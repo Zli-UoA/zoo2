@@ -11,7 +11,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -150,19 +153,27 @@ class IosParitySamplesTest {
             ChannelItem("encrypted", "暗号化連絡", isPrivate = true, encrypted = true),
             ChannelItem("folder-public-read", "展示-資料"),
             ChannelItem("folder-public-unread", "展示-準備", unread = true),
-            ChannelItem("folder-private-read", "展示-予算", isPrivate = true),
             ChannelItem("folder-private-unread", "展示-運営", unread = true, isPrivate = true),
+            ChannelItem("folder-private-read", "展示-予算", isPrivate = true),
         )
         var dark by mutableStateOf(false)
         val initiallyUnread = channels.filter { it.unread }.map { it.id }.toSet()
         val folderUnread = setOf("folder-public-unread", "folder-private-unread")
         var unread by mutableStateOf(initiallyUnread)
+        var conversationOpen by mutableStateOf(false)
+        val preferences = ui.activity.getSharedPreferences("preferences", Context.MODE_PRIVATE)
+        val folderState = ThemeTopicFolderState(preferences, "theme-topic-folder-read-test")
         ui.setContent {
-            val screen = AndroidScreen.Channels(
+            val screen = if (conversationOpen) AndroidScreen.Conversation(
+                "folder-private-unread", "展示-運営", "", messages, InputState(),
+            ) else AndroidScreen.Channels(
                 listOf(ChannelSection("参加中", channels.map { it.copy(unread = it.id in unread) })),
                 themeTopics = listOf(ThemeTopic("展示-", "展示企画")),
             )
-            AndroidScreens(screen, dark, true, dispatch = {}, language = "ja") { _, _ -> }
+            AndroidScreens(screen, dark, true, dispatch = { action ->
+                if (action == AndroidUiAction.OpenChannel("folder-private-unread")) conversationOpen = true
+                if (action == AndroidUiAction.Back) conversationOpen = false
+            }, language = "ja", themeTopicFolderState = folderState) { _, _ -> }
         }
         fun titleNode(title: String) = ui.onNodeWithText(title, useUnmergedTree = true)
         fun titleLayout(title: String) = mutableListOf<TextLayoutResult>().also { layouts ->
@@ -223,12 +234,23 @@ class IosParitySamplesTest {
             capture("channels-folder-read-$theme")
             ui.runOnIdle { unread = initiallyUnread }
             folder.performClick()
-            ui.onNodeWithText("展示-準備").assertDoesNotExist()
+            folder.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Expand))
+                .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.Collapse))
+            val firstUnread = ui.onNodeWithText("展示-準備").assertIsDisplayed()
+            val lastUnread = ui.onNodeWithText("展示-運営").assertIsDisplayed()
+            assertEquals(folder.getUnclippedBoundsInRoot().bottom, firstUnread.getUnclippedBoundsInRoot().top)
+            assertEquals(firstUnread.getUnclippedBoundsInRoot().bottom, lastUnread.getUnclippedBoundsInRoot().top)
+            ui.onNodeWithText("展示-資料").assertDoesNotExist()
+            ui.onNodeWithText("展示-予算").assertDoesNotExist()
             assertFolder(unread = true)
             capture("channels-folder-mixed-collapsed-$theme")
             ui.runOnIdle { unread = unread - "folder-public-unread" }
+            firstUnread.assertDoesNotExist()
+            assertEquals(folder.getUnclippedBoundsInRoot().bottom, lastUnread.getUnclippedBoundsInRoot().top)
             assertFolder(unread = true)
             ui.runOnIdle { unread = unread - "folder-private-unread" }
+            lastUnread.assertDoesNotExist()
+            folder.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Expand))
             assertFolder(unread = false)
             capture("channels-folder-read-collapsed-$theme")
 
@@ -236,12 +258,23 @@ class IosParitySamplesTest {
             ui.onNodeWithText("展示-準備").assertIsDisplayed().assert(SemanticsMatcher.keyNotDefined(status))
             assertFolder(unread = false)
         }
+        ui.runOnIdle { unread = setOf("folder-private-unread") }
+        folder.performSemanticsAction(SemanticsActions.Collapse)
+        ui.onNodeWithText("展示-運営").performClick()
+        val message = ui.onNodeWithText(messages.first().body)
+        message.assertIsDisplayed()
+        ui.runOnIdle { unread = emptySet() }
+        message.assertIsDisplayed()
+        ui.onNodeWithContentDescription("戻る").performClick()
+        folder.assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Expand))
+        ui.onNodeWithText("展示-運営").assertDoesNotExist()
     }
 
     private fun checkThemeFolder(captureSamples: Boolean) {
         val actions = mutableListOf<AndroidUiAction>()
         var dark by mutableStateOf(false)
         var fontScale by mutableStateOf(1f)
+        lateinit var requestKeyboardMode: () -> Unit
         val preferences = ui.activity.getSharedPreferences("preferences", Context.MODE_PRIVATE)
         val primaryKey = "https://zoo.example:alice:theme-topic-folders:v1"
         var folderState by mutableStateOf(ThemeTopicFolderState(preferences, primaryKey))
@@ -255,6 +288,8 @@ class IosParitySamplesTest {
         ))
         ui.setContent {
             val density = LocalDensity.current
+            val inputModeManager = LocalInputModeManager.current
+            requestKeyboardMode = { inputModeManager.requestInputMode(InputMode.Keyboard) }
             CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale)) {
                 AndroidScreens(screen.copy(themeTopics = listOf(ThemeTopic("開発-", folderName))), dark, true,
                     dispatch = { actions += it }, language = "ja", themeTopicFolderState = folderState) { _, _ -> }
@@ -278,36 +313,41 @@ class IosParitySamplesTest {
         assertFolderRowSize()
         if (captureSamples) capture("channels-theme-topics-light")
         ui.runOnIdle { dark = true }
-        folder().performClick()
-        ui.onNodeWithText("開発-api").assertDoesNotExist()
+        ui.runOnIdle { requestKeyboardMode() }
+        folder().performSemanticsAction(SemanticsActions.RequestFocus)
+        folder().assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        folder().assert(SemanticsMatcher.keyIsDefined(SemanticsActions.Expand))
+        ui.onNodeWithText("開発-api").assertIsDisplayed()
         ui.onNodeWithText("開発-design").assertDoesNotExist()
-        ui.onNodeWithText("リリース手順").assertDoesNotExist()
+        ui.onNodeWithText("リリース手順").assertIsDisplayed()
+        ui.onNodeWithText("コンポーネントの整理").assertDoesNotExist()
         general.assertIsDisplayed()
         assertFolderRowSize()
         if (captureSamples) capture("channels-theme-topics-collapsed-dark")
+        ui.onNodeWithText("開発-api").performClick()
+        ui.onNodeWithText("リリース手順").performClick()
+        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenChannel("dev"), AndroidUiAction.OpenChannelThread("dev", "t1")), actions) }
         ui.runOnIdle {
             folderName = "技術部の設計資料とリリースに向けた長いフォルダ名"
             folderState = ThemeTopicFolderState(preferences, primaryKey)
             fontScale = 1.8f
         }
         folder().assertIsDisplayed()
-        ui.onNodeWithText("開発-api").assertDoesNotExist()
+        ui.onNodeWithText("開発-api").assertIsDisplayed()
+        ui.onNodeWithText("開発-design").assertDoesNotExist()
         assertFolderRowSize()
         for (otherKey in listOf("https://zoo.example:bob", "https://other.example:alice")) {
             ui.runOnIdle { folderState = ThemeTopicFolderState(preferences, "$otherKey:theme-topic-folders:v1") }
-            ui.onNodeWithText("開発-api").assertIsDisplayed()
+            ui.onNodeWithText("開発-design").assertIsDisplayed()
         }
         ui.runOnIdle { folderState = ThemeTopicFolderState(preferences, primaryKey) }
-        ui.onNodeWithText("開発-api").assertDoesNotExist()
+        ui.onNodeWithText("開発-design").assertDoesNotExist()
         folder().performClick()
         ui.runOnIdle { folderState = ThemeTopicFolderState(preferences, primaryKey) }
         ui.onNodeWithText("開発-api").assertIsDisplayed()
         ui.onNodeWithText("開発-design").assertIsDisplayed()
         assertFolderRowSize()
         if (captureSamples) capture("channels-theme-topics-large-text-dark")
-        ui.onNodeWithText("開発-api").performClick()
-        ui.onNodeWithText("リリース手順").performClick()
-        ui.runOnIdle { assertEquals(listOf(AndroidUiAction.OpenChannel("dev"), AndroidUiAction.OpenChannelThread("dev", "t1")), actions) }
     }
 
     @Test

@@ -5,6 +5,7 @@ import { cn } from "cn";
 import { sidebarItemClassName } from "./sidebar-row-styles";
 
 export function CollapsibleSection({
+  id,
   title,
   icon,
   count,
@@ -17,11 +18,12 @@ export function CollapsibleSection({
   onOpenChange,
   ariaLabel,
 }: {
+  id?: string;
   title: string;
   icon: ReactNode;
   count?: ReactNode;
   actions?: ReactNode;
-  children: ReactNode;
+  children: ReactNode | ((open: boolean) => ReactNode);
   className?: string;
   triggerVariant?: "section" | "item";
   unread?: boolean;
@@ -34,6 +36,7 @@ export function CollapsibleSection({
   const contentId = useId();
   return (
     <section
+      id={id}
       className={className}
       aria-labelledby={ariaLabel ? undefined : headingId}
       aria-label={ariaLabel}
@@ -77,8 +80,8 @@ export function CollapsibleSection({
         </h2>
         {actions ? <div className="flex shrink-0 items-center gap-0.5">{actions}</div> : null}
       </div>
-      <div id={contentId} hidden={!open}>
-        {children}
+      <div id={contentId} hidden={!open && typeof children !== "function"}>
+        {typeof children === "function" ? children(open) : children}
       </div>
     </section>
   );

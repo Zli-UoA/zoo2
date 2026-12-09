@@ -4,6 +4,7 @@ mod compose_highlight;
 mod devices;
 mod devices_view;
 mod e2ee_chat;
+mod emoji_cache;
 pub mod encryption;
 mod global_search;
 mod links;
@@ -64,6 +65,9 @@ pub async fn run(
     );
     if let Some(e2ee) = e2ee {
         app.attach_encryption(e2ee);
+    }
+    if let Some(dir) = config::config_dir() {
+        app.restore_emoji_catalog(emoji_cache::path(&dir));
     }
 
     let mut terminal = ratatui::init();

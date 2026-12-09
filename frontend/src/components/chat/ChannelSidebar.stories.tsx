@@ -52,6 +52,16 @@ const themedChannels = [
   { ...storyChannels[0], id: "private-unjoined", channel_name: "design-private", is_private: true },
   { ...storyChannels[1], id: "unread-normal", channel_name: "platform" },
 ];
+const unreadProjectChannel = {
+  ...storyChannels[0],
+  id: "design-project",
+  channel_name: "design-project",
+};
+const readArchiveChannel = {
+  ...storyChannels[0],
+  id: "design-archive",
+  channel_name: "design-archive",
+};
 const themeFolderName = "デザイン・リサーチとデザインシステムの作業共有";
 const themeFolderUnreadName = `${themeFolderName} · 未読`;
 const threadRoot = storyMessages.find((message) => message.id === "message-thread-root")!;
@@ -153,30 +163,41 @@ export const ThemeFolders: Story = {
     await userEvent.click(folder);
     await expect(folder).toHaveAttribute("aria-expanded", "false");
     await expect(folder.querySelector(".lucide-chevron-right")).not.toBeInTheDocument();
-    await expect(connector).not.toBeVisible();
-    await expect(channel).not.toBeVisible();
-    await expect(lastChannel).not.toBeVisible();
-    await expect(thread).not.toBeVisible();
+    await expect(connector).not.toBeInTheDocument();
+    await expect(channel).not.toBeInTheDocument();
+    await expect(lastChannel).not.toBeInTheDocument();
+    await expect(thread).not.toBeInTheDocument();
     await expect(general).toBeVisible();
     await expectChannelRowSize();
     await expect(canvas.queryByRole("link", { name: "design-private" })).not.toBeInTheDocument();
     await userEvent.keyboard("{Enter}");
-    await expect(channel).toBeVisible();
+    await expect(canvas.getByRole("link", { name: "design-research" })).toBeVisible();
   }),
 };
 
 export const UnreadThemeFolders: Story = {
   beforeEach: ThemeFolders.beforeEach,
-  args: ThemeFolders.args,
+  args: { channels: [...ThemeFolders.args!.channels!, unreadProjectChannel, readArchiveChannel] },
   decorators: ThemeFolders.decorators,
   parameters: {
     ...ThemeFolders.parameters,
+    collections: {
+      ...ThemeFolders.parameters!.collections,
+      channelUsers: [
+        ...ThemeFolders.parameters!.collections.channelUsers,
+        ...[unreadProjectChannel, readArchiveChannel].map(({ id }) => ({
+          channel_id: id,
+          user_id: DEFAULT_CURRENT_USER_ID,
+          joined_at: "2026-01-01",
+        })),
+      ],
+    },
     msw: {
       handlers: [
         ...ThemeFolders.parameters!.msw.handlers,
         http.get("*/api/channel-read-states", () =>
           HttpResponse.json(
-            [themedChannels[0].id, "unread-normal"].map((channel_id) => ({
+            [themedChannels[0].id, unreadProjectChannel.id, "unread-normal"].map((channel_id) => ({
               channel_id,
               last_read_at: null,
               has_unread: true,
@@ -191,7 +212,11 @@ export const UnreadThemeFolders: Story = {
     const folder = await canvas.findByRole("button", { name: themeFolderUnreadName });
     const unread = canvas.getByRole("link", { name: /platform.*未読/ });
     const child = canvas.getByRole("link", { name: /design-research.*未読/ });
+    const lastChild = canvas.getByRole("link", { name: /design-project.*未読/ });
     const read = canvas.getByRole("link", { name: "design-system" });
+    const archive = canvas.getByRole("link", { name: "design-archive" });
+    const thread = await canvas.findByRole("link", { name: /リリースノートの下書き/ });
+    const childBounds = child.getBoundingClientRect();
     const expectUnreadStyle = async () => {
       await expect(getComputedStyle(folder).fontWeight).toBe(getComputedStyle(unread).fontWeight);
       await waitFor(() =>
@@ -200,16 +225,47 @@ export const UnreadThemeFolders: Story = {
       await expect(getComputedStyle(folder).fontWeight).not.toBe(getComputedStyle(read).fontWeight);
     };
     await expectUnreadStyle();
-    await userEvent.click(folder);
-    await expect(child).not.toBeVisible();
-    // ポインターを外して、既読・未読の通常時の配色を比べる。
-    await userEvent.unhover(folder);
-    await expectUnreadStyle();
-    await userEvent.keyboard("{Enter}");
+    folder.focus();
+    await userEvent.keyboard(" ");
+    await expect(folder).toHaveAttribute("aria-expanded", "false");
+    await expect(read).not.toBeInTheDocument();
+    await expect(archive).not.toBeInTheDocument();
     await expect(child).toBeVisible();
+    await expect(lastChild).toBeVisible();
+    await expect(thread).toBeVisible();
+    await expect(child.querySelector(".lucide-lock")).toBeVisible();
+    await expect(child.getBoundingClientRect().left).toBe(childBounds.left);
+    await expect(child.getBoundingClientRect().height).toBe(childBounds.height);
+    const connectors = canvasElement.querySelectorAll('[data-slot="theme-topic-connector"]');
+    await expect(connectors).toHaveLength(2);
+    const lastConnector = connectors[1];
+    const lastBounds = lastConnector.getBoundingClientRect();
+    const lastChildBounds = lastChild.getBoundingClientRect();
+    await expect(lastBounds.top).toBe(lastChildBounds.top);
+    await expect(lastBounds.height).toBe(lastChildBounds.height);
+    await expect(parseFloat(getComputedStyle(lastConnector, "::before").bottom)).toBe(
+      lastChildBounds.height / 2,
+    );
+    await expect(
+      child.compareDocumentPosition(lastChild) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await expectUnreadStyle();
+    await userEvent.tab();
+    await expect(child).toHaveFocus();
+    await userEvent.tab();
+    await expect(thread).toHaveFocus();
+    await userEvent.tab();
+    await expect(lastChild).toHaveFocus();
     await expect(
       canvas.queryByRole("button", { name: /のチャンネル操作/ }),
     ).not.toBeInTheDocument();
+    folder.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect(folder).toHaveAttribute("aria-expanded", "true");
+    await expect(canvas.getByRole("link", { name: "design-system" })).toBeVisible();
+    await expect(canvas.getByRole("link", { name: "design-archive" })).toBeVisible();
+    await userEvent.keyboard("{Enter}");
+    folder.blur();
   }),
 };
 

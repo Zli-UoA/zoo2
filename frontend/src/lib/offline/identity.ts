@@ -1,3 +1,4 @@
+import { clearEmojiCatalogs } from "../emoji/catalogStore";
 import type { AppConfig } from "../config";
 import { readStorageValue, writeStorageValue } from "../storage";
 
@@ -137,6 +138,7 @@ export function rememberOfflineUserId(userId: string): void {
 }
 
 export function forgetOfflineUserId(userId?: string | null): void {
+  void clearEmojiCatalogs();
   try {
     if (!userId || window.localStorage.getItem(OFFLINE_LAST_USER_KEY) === userId) {
       window.localStorage.removeItem(OFFLINE_LAST_USER_KEY);

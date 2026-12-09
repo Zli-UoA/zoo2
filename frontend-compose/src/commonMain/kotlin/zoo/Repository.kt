@@ -44,6 +44,10 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
          * 認証ヘッダーを得たあと、HTTP の要求を始める直前に呼ぶ。ここで投げると要求は送らない（送ったかどうかを呼び出し側が区別するため）。
          */
         beforeSend: (suspend () -> Unit)? = null,
+        /** 条件付きGET。`If-None-Match` を送り、304 は失敗にせず `JsonNull` で返す。 */
+        ifNoneMatch: String? = null,
+        /** 応答のステータスと ETag を受け取る。 */
+        onResponse: ((status: Int, etag: String?) -> Unit)? = null,
     ): JsonElement {
         val auth = platform.headers() + extraHeaders
         beforeSend?.invoke()
@@ -52,7 +56,10 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
                 val result =
                     http.request(endpoint(config.apiBaseUrl, path)) {
                         this.method = HttpMethod.parse(method)
-                        headers { auth.forEach { (key, value) -> append(key, value) } }
+                        headers {
+                            auth.forEach { (key, value) -> append(key, value) }
+                            if (ifNoneMatch != null) append("If-None-Match", ifNoneMatch)
+                        }
                         if (body != null) {
                             contentType(ContentType.Application.Json)
                             setBody(body.toString())
@@ -65,6 +72,8 @@ class ZooApi(val config: Config, val platform: Platform, private val http: HttpC
                 if (failure is Exception) throw failure
                 throw IllegalStateException("HTTP transport failed", failure)
             }
+        onResponse?.invoke(response.status.value, response.headers["ETag"])
+        if (response.status.value == 304 && ifNoneMatch != null) return JsonNull
         if (response.status.value !in 200..299)
             throw ApiException(
                 response.status.value,

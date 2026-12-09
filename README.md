@@ -40,7 +40,7 @@ Compose Multiplatform を使う [Android 版](docs/android.md) のビルド・�
 
 最終エクスポートの前に `EMOJI_WRITES_PAUSED=true` を全backendへ配備し、ローリング更新の完了と旧Podの終了を確認する。旧絵文字の登録・画像アップロード・削除だけが503となり、本文・リアクション・一覧・既存画像は現在のカタログで利用できる。未設定または`false`で解除し、誤った値では書き込みを再開しない。移行・照合の完了後に`EMOJI_SERVICE_URL`を設定する。設定後はpauseを解除しても旧管理APIへ戻らない。React・Android・desktop・TUIは既存のAPIエラー表示を使うため、この停止のためのクライアント更新は不要。
 
-60秒ごとにETagで再検証し、専用の `shared_emojis` 読み取り複製へ反映する。投稿・通知の表示用JOINと絵文字APIは同じ `display_workspace_emojis` ビューを使い、変更を表示再確認キューと `emoji.changed` へ反映する。管理・作成者の正本はサービスだけが持ち、旧登録データは変更しない。取得失敗・再起動後もDB内の最終成功複製を使用し、成功履歴がない場合は旧登録データへフォールバックする。`EMOJI_CACHE_FILE` はHTTPカタログの任意の追加キャッシュとして使える。マイグレーションをバックエンドより先に適用する。
+60秒ごとにETagで再検証し（クライアントへの `/api/emojis` は `ETag` 付きで、クライアントが24時間保持して再検証する。`docs/request-design.md` 参照）、専用の `shared_emojis` 読み取り複製へ反映する。投稿・通知の表示用JOINと絵文字APIは同じ `display_workspace_emojis` ビューを使い、変更を表示再確認キューと `emoji.changed` へ反映する。管理・作成者の正本はサービスだけが持ち、旧登録データは変更しない。取得失敗・再起動後もDB内の最終成功複製を使用し、成功履歴がない場合は旧登録データへフォールバックする。`EMOJI_CACHE_FILE` はHTTPカタログの任意の追加キャッシュとして使える。マイグレーションをバックエンドより先に適用する。
 
 移行時は管理操作を停止し、`scripts/export-custom-emojis.sql` で登録情報とAuthZの対応をJSON出力する。S3の `custom-emojis/` 配下を過去の未参照UUIDも含めてファイルとして取得し、`node scripts/export-emoji-manifest.mjs export/rows.json export/images export/manifest.json` でチェックサム付きmanifestを生成する。外部URLと複数のAuthZ対応は自動移行せず明示的に整理する。emojiリポジトリのimportツールで検証・インポートした後に参照先を切り替える。既存画像パスはサービスへリダイレクトするため、画像UUIDの対応も移行する。DBテーブルは後方互換のため保持し、切り替え後に別途撤去する。
 

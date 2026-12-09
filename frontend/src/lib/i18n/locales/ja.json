@@ -1340,7 +1340,9 @@
     "aliases": "エイリアス（カンマ区切り）",
     "uncategorized": "未分類",
     "serviceHint": "絵文字の登録・編集は共通の管理サービスで行います。",
-    "manageService": "絵文字管理サービスを開く"
+    "manageService": "絵文字管理サービスを開く",
+    "sync": "絵文字を同期",
+    "syncing": "同期中…"
   },
   "appConsole": {
     "title": "App 管理",

@@ -36,6 +36,8 @@ protocol ChatClient: InboxClient, CallClient, TypingClient, GlobalSearchClient {
     func addReaction(messageID: String, emoji: String) async throws -> MessageReaction
     func removeReaction(messageID: String, emoji: String) async throws
     func emojis() async throws -> [WorkspaceEmoji]
+    /// 一覧が `etag` から変わっていなければ `nil`（304）。
+    func emojiCatalog(ifNoneMatch etag: String?) async throws -> EmojiCatalogResponse?
     func emojiAccounts() async throws -> [EmojiAccount]
     func upload(_ attachment: DraftAttachment, channelID: String) async throws -> String
     /// 暗号化チャンネルの添付の暗号文を上げ、添付の ID を返す。
@@ -108,5 +110,12 @@ extension ChatClient {
 
     func directMessage(userIDs: [String]) async throws -> Channel {
         try await directMessage(userIDs: userIDs, encrypted: false)
+    }
+}
+
+extension ChatClient {
+    /// ETag を扱わない実装（プレビューなど）は、毎回全件を返す。
+    func emojiCatalog(ifNoneMatch etag: String?) async throws -> EmojiCatalogResponse? {
+        EmojiCatalogResponse(emojis: try await emojis(), etag: nil)
     }
 }

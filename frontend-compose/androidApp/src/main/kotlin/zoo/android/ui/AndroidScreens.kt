@@ -1042,10 +1042,12 @@ internal fun ColumnScope.ChannelPage(
                         is ChannelListEntry.Folder -> {
                             val folderKey = "theme-topic:${entry.topic.prefix}"
                             val folderOpen = themeTopicFolderState?.isOpen(entry.topic.prefix) ?: (folderKey !in collapsedSections)
+                            val unreadChannels = entry.channels.filter(ChannelItem::unread)
+                            val visibleChannels = if (folderOpen) entry.channels else unreadChannels
                             item(key = folderKey) {
                                 ChannelSectionHeader(entry.topic.name, colors, folderOpen, onCreateDm = null,
-                                    modifier = if (folderOpen) Modifier.channelFolderConnector(colors, ChannelFolderConnector.Folder) else Modifier,
-                                    icon = UiIcon.Folder, unread = entry.channels.any(ChannelItem::unread),
+                                    modifier = if (visibleChannels.isNotEmpty()) Modifier.channelFolderConnector(colors, ChannelFolderConnector.Folder) else Modifier,
+                                    icon = UiIcon.Folder, unread = unreadChannels.isNotEmpty(),
                                 ) {
                                     if (themeTopicFolderState != null) {
                                         themeTopicFolderState.setOpen(entry.topic.prefix, !folderOpen)
@@ -1054,8 +1056,8 @@ internal fun ColumnScope.ChannelPage(
                                     }
                                 }
                             }
-                            if (folderOpen) entry.channels.forEachIndexed { index, channel ->
-                                val connector = if (index == entry.channels.lastIndex) {
+                            visibleChannels.forEachIndexed { index, channel ->
+                                val connector = if (index == visibleChannels.lastIndex) {
                                     ChannelFolderConnector.LastChannel
                                 } else ChannelFolderConnector.Channel
                                 channelRows(channel, connector)
