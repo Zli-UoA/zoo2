@@ -709,6 +709,11 @@ async fn a_retried_row_waits_for_its_own_call_when_the_first_row_is_busy() -> an
     };
     let result = std::panic::AssertUnwindSafe(async {
         // 先頭の行を飛ばしても、再試行の行を新規の行の予算では処理しない。飛ばした行は短く延期される。
+        // 延期の確認は、最初の呼び出しの直前に記録した DB 時刻を基準にし、検査までの待ちに左右されない。
+        let before: String = client
+            .query_one("SELECT clock_timestamp()::text", &[])
+            .await?
+            .get(0);
         assert!(
             client
                 .query_one("SELECT refresh_next_display()", &[])
@@ -733,8 +738,8 @@ async fn a_retried_row_waits_for_its_own_call_when_the_first_row_is_busy() -> an
         assert!(
             client
                 .query_one(
-                    "SELECT retry_at>clock_timestamp() FROM display_refresh_queue WHERE target=$1",
-                    &[&busy]
+                    "SELECT retry_at>$2::text::timestamptz FROM display_refresh_queue WHERE target=$1",
+                    &[&busy, &before]
                 )
                 .await?
                 .get::<_, bool>(0),
