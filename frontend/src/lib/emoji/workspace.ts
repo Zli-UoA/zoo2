@@ -52,8 +52,8 @@ export async function resetWorkspaceEmojiCache(): Promise<void> {
   await clearEmojiCatalogs();
 }
 
-// ブラウザーテストの後始末から呼ぶための入口（テスト時だけ登録する）。
-if (import.meta.env.MODE === "test") {
+// ブラウザーテスト・Storybook の後始末から呼ぶための入口（本番では登録しない）。
+if (import.meta.env.MODE === "test" || import.meta.env.STORYBOOK) {
   (globalThis as { __zooResetEmojiCache?: () => Promise<void> }).__zooResetEmojiCache =
     resetWorkspaceEmojiCache;
 }
