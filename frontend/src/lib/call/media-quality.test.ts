@@ -576,28 +576,38 @@ describe("RTT of stopped streams", () => {
     q.push(at(10000, 4));
     expect(q.audioOnly).toBe(true);
   });
-  it("does not guard on a candidate pair's RTT it cannot tell apart as new", () => {
-    // No responsesReceived: one slow measurement stays on the pair over three polls
-    const pair = (t: number, rtt: number) =>
-      sampleLink(
-        [
-          { id: "a", type: "outbound-rtp", kind: "audio", packetsSent: t / 20 },
-          {
-            id: "p",
-            type: "candidate-pair",
-            nominated: true,
-            state: "succeeded",
-            currentRoundTripTime: rtt / 1000,
-          },
-        ],
-        t,
-      );
+  /** A candidate pair without `responsesReceived` (no remote report has an RTT). */
+  const bareP = (t: number, rtt: number) =>
+    sampleLink(
+      [
+        { id: "a", type: "outbound-rtp", kind: "audio", packetsSent: t / 20 },
+        {
+          id: "p",
+          type: "candidate-pair",
+          nominated: true,
+          state: "succeeded",
+          currentRoundTripTime: rtt / 1000,
+        },
+      ],
+      t,
+    );
+  it("does not count a candidate pair's RTT again while its value stays the same", () => {
+    // No responsesReceived: one slow measurement stays on the pair over four polls
     const q = new LinkQuality();
-    q.push(pair(0, 50));
-    for (const t of [2000, 4000, 6000, 8000]) q.push(pair(t, 500));
-    expect(q.reading?.grade).toBe("severe");
-    expect(q.reading?.severeEvidence).toBe(false);
+    q.push(bareP(0, 50));
+    for (const t of [2000, 4000, 6000, 8000]) q.push(bareP(t, 500));
+    expect(q.reading?.pending).toBe(true);
     expect(q.audioOnly).toBe(false);
+  });
+  it("guards on a candidate pair's RTT that keeps changing, without responsesReceived", () => {
+    const q = new LinkQuality();
+    q.push(bareP(0, 50));
+    q.push(bareP(2000, 500));
+    q.push(bareP(4000, 550));
+    expect(q.audioOnly).toBe(false);
+    q.push(bareP(6000, 600));
+    expect(q.reading?.severeEvidence).toBe(true);
+    expect(q.audioOnly).toBe(true);
   });
   it("counts the candidate pair's RTT once per STUN response", () => {
     const pair = (t: number, responses: number, rtt: number) =>
@@ -637,7 +647,7 @@ describe("RTT of stopped streams", () => {
       ],
       0,
     );
-    expect(s.rtts).toBeUndefined();
+    expect(s.rtts).toEqual({ "candidate-pair": { seq: 0, rttMs: 80, byValue: true } });
     expect(s.rttMs).toBe(80);
   });
 });

@@ -73,7 +73,7 @@ export interface LinkSample {
    * stream that stopped (a video sender set inactive) keeps its last RTT in the stats, so only the RTTs
    * measured since the last poll are judged. Absent in hand-made samples, which use `rttMs`.
    */
-  rtts?: Record<string, { seq: number; rttMs: number }>;
+  rtts?: Record<string, { seq: number; rttMs: number; byValue?: boolean }>;
   /** Chromium and Safari. */
   limitation: "none" | "bandwidth" | "cpu" | "other" | null;
 }
@@ -135,9 +135,14 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
       }
     }
   }
-  // Without a remote report's RTT, the candidate pair's, counted only when a new STUN response came in
-  if (Object.keys(rtts).length === 0 && pairRttMs !== null && pairSeq !== null)
-    rtts["candidate-pair"] = { seq: pairSeq, rttMs: pairRttMs };
+  // Without a remote report's RTT, the candidate pair's, counted only when a new STUN response came in.
+  // Without `responsesReceived`, a value that changed is taken as a new measurement (`byValue`); the
+  // same value repeated may be the same measurement and is not counted again
+  if (Object.keys(rtts).length === 0 && pairRttMs !== null)
+    rtts["candidate-pair"] =
+      pairSeq !== null
+        ? { seq: pairSeq, rttMs: pairRttMs }
+        : { seq: 0, rttMs: pairRttMs, byValue: true };
   return {
     at,
     packetsSent,
@@ -145,7 +150,7 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
     availableOutgoingBitrate: available,
     bytesSent,
     reports,
-    // Absent only when no RTT can be told apart as new: `rttMs` is then read on every poll
+    // Absent only when there is no RTT at all (and in hand-made samples, which use `rttMs`)
     ...(Object.keys(rtts).length > 0 ? { rtts } : {}),
     limitation,
   };
@@ -161,7 +166,8 @@ export function freshRtt(prev: LinkSample | null, next: LinkSample): number | nu
   let rtt: number | null = null;
   for (const [id, r] of Object.entries(next.rtts)) {
     const before = prev?.rtts?.[id];
-    if (before !== undefined && r.seq <= before.seq) continue;
+    if (before !== undefined && (r.byValue ? r.rttMs === before.rttMs : r.seq <= before.seq))
+      continue;
     rtt = rtt === null ? r.rttMs : Math.max(rtt, r.rttMs);
   }
   return rtt;
@@ -203,8 +209,7 @@ export interface LinkReading {
   observed: boolean;
   /**
    * The grade is severe on evidence that is new in this poll: the loss, or an RTT whose measurement can
-   * be told apart as new. A candidate pair's RTT without `responsesReceived` stays the same over polls,
-   * so one slow measurement would count as several; the audio guard does not count it.
+   * be told apart as new (hand-made samples with only `rttMs` cannot); the audio guard counts only these.
    */
   severeEvidence: boolean;
   rttRiseMs: number | null;
