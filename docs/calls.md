@@ -194,12 +194,12 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 
 回線が悪くても、少なくとも声は届くようにする。
 
-- **優先度**: mesh の音声の送信側は、`priority`・`networkPriority` を `high` にする（`rtc-audio.ts` の `applyAudioEncoding`。`addTrack` の直後と、つながったとき）。映像は既定の `low` のまま。Chrome 系では、帯域の割り当てで音声が映像より重く扱われ、`networkPriority` は対応する環境で DSCP の印に使われる。Firefox は `priority` を持たず、無視される。SFU は、Cloudflare では `addTransceiver` の `sendEncodings` で同じく `high` にする。LiveKit は SDK が音声を既定で `high` にする。
+- **優先度**: mesh の音声の送信側は、`priority`・`networkPriority` を `high` にする（`rtc-audio.ts` の `applyAudioEncoding`。`addTrack` の直後と、つながったとき）。送信側の設定は相手ごとに直列にかけ（同じ sender の `setParameters` が重なると、ブラウザーが後の呼び出しを拒否するため）、失敗したら次のポーリングでかけ直す。映像は既定の `low` のまま。Chrome 系では、同じ接続の帯域の割り当てで音声の重みが大きくなり、`networkPriority` は対応する環境で DSCP の印に使われる（実回線での効果は未計測）。Firefox は `priority` を持たず、無視される。SFU は、Cloudflare では `addTransceiver` の `sendEncodings` で同じく `high` にする。LiveKit は SDK が音声を既定で `high` にする。
 - **映像を止める**: 同じ読み取りで「とても悪い」（損失 10% 以上、または RTT の増加 400 ms 以上）が 3 回続いたら（約 6 秒）、その相手へのカメラと画面共有を止め（段階 `audio`、`active = false`）、音声だけを送る。段階を下げる（2 回）より 1 回多く待ち、短い悪化では映像を下げるだけにする。「悪い」（帯域の制限を含む）では止めない。新しい受信報告が届かないポーリングは、連続の数を保つ（段階と同じ）。
   - 相手ごとに判定する。回線の良い相手には映像を送り続ける。送っているトラックは止めないので、自分のプレビューは映ったまま。
   - 戻す: 「良い」が 5 回続いたら（約 10 秒）映像を戻す。「普通」では戻さない。保護の間は、映像を止めたので回線が良く見えるだけなので、段階は `paused` から上げない。戻すと `paused` から段階を上げ直す。戻してから 15 回（約 30 秒）以内にまた保護したら、次に戻すまでの回数を倍にする（上限 40 回）。良い判定が 40 回続いたら元の回数に戻す。
-  - 保護の間は、Opus の上限を `setParameters` の `maxBitrate` で 16,384 bps にする（Android の「音声ビットレート」と同じ値）。広帯域の声と FEC は収まる。戻したら上限を外し、ブラウザーの既定（Chrome 系で約 32 kbps）にする。SDP は書き換えない。
-  - 自分の映像のタイルに「回線が不安定なため、音声を優先して映像を止めています」と出す（段階の表示と同じく、自分のタイルに 1 つだけ）。音声だけの通話では、映像がないので出さない。テレメトリーは、映像を送受信する相手だけ、既存の `poor_quality`・`recovered` で送る。
+  - 保護の間は、Opus の上限を `setParameters` の `maxBitrate` で 16,384 bps にする（Android の「音声ビットレート」と同じ値）。声は保つが、損失が多いと Opus は FEC のために帯域を狭めることがあり、音質は下がりうる（実回線での音質は未計測）。戻したら上限を外し、ブラウザーの既定（Chrome 系で約 32 kbps）にする。SDP は書き換えない。
+  - 自分の映像のタイルに「回線が不安定なため、音声を優先して映像を止めています」と出す（段階の表示と同じく、自分のタイルに 1 つだけ）。音声だけの通話では、映像がないので出さない。テレメトリーは従来どおり、自分が映像を送っている間の、映像の相手の段階の変化だけを既存の `poor_quality`・`recovered` で送る（音声だけの通話では送らない）。
 - **Opus の既定**: in-band FEC（`useinbandfec=1`）は、どのブラウザーも既定でオファー・アンサーに入れるので、手を加えない（Chromium で確かめるブラウザーテストがある: `rtc-audio.browser.test.ts`。Chromium は `minptime=10;useinbandfec=1`。Firefox・Safari も既定で `useinbandfec=1` を出す）。`usedtx`・`maxaveragebitrate` は既定では入らない。
   - DTX は、mesh では有効にしない。API がなく SDP の書き換えが要り（mesh のシグナルの上限にも関わる）、無音の間の帯域を減らすだけで、損失への強さは上がらないため。SFU では、Cloudflare は SDP で、LiveKit は SDK で有効にしている（[通話の SFU](calls-sfu.md)）。
   - RED（音声の冗長送信）も mesh では使わない。損失には強くなるが音声の帯域がほぼ倍になり、混雑による損失では逆効果になるため。LiveKit では SDK の既定で使う。
