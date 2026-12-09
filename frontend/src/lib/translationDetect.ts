@@ -116,10 +116,11 @@ function codes(leads: number[], trails: number[], from = 0, to = 0xffff): number
 }
 
 /**
- * 表に入っていても、日中の手がかりにしない字（踊り字・しめ・同の字点・漢数字のゼロ）。日中どちらの文でも使う。
- * 「々」などは Big5 の拡張の範囲にもあり、表に入ると中国語の手がかりになってしまう（`佐々木部長`）。
+ * 表に入っていても、日中の手がかりにしない字。踊り字・しめ・同の字点・漢数字のゼロ（々〆仝〇）は日中どちらの文でも
+ * 使い、「々」などは Big5 の拡張の範囲にもあるので、表に入ると中国語の手がかりになってしまう（`佐々木部長`）。
+ * 德 は JIS X 0208 にないが、日本の人名に旧字体で出る（`德永課長不在`）。
  */
-const NEUTRAL_KANJI = new Set("々〆仝〇");
+const NEUTRAL_KANJI = new Set("々〆仝〇德");
 
 /** `encoding` で、2 バイトの符号を 1 字ずつ復号し、漢字だけを集める。 */
 function decodeKanji(encoding: string, codes: number[]): Set<string> {
@@ -186,13 +187,23 @@ export function kanjiSign(ch: string, t: CharsetTables): "ja" | "zh" | null {
 
 /**
  * 中国語の機能語。日本語の熟語にほとんど出ない字（你・們・嗎・呢 など）は 1 点、日本語の熟語にも多い字
- * （不・在・有・要・的・了 など。`担当者不在時連絡先`・`有給休暇申請`・`具体的`・`完了`）は 0.5 点とし、
- * 中国語の句読点（1 点）と合わせて `ZH_CUE_SCORE` 点以上のときだけ中国語の手がかりにする（同じ字は 1 回だけ
- * 数える。表を使えない環境でも使う）。
+ * （不・在・有・要・的・了・什・没 など。`担当者不在時連絡先`・`有給休暇申請`・`什器`・`日没`）は 0.5 点とし、
+ * 中国語の句読点（1 点）と合わせて `ZH_CUE_SCORE` 点以上で、1 点の機能語が 1 つ以上あるときだけ、中国語の
+ * 手がかりにする。0.5 点の字と句読点だけでは、何種類あっても決め手にしない（`担当者不在，要連絡`・
+ * `有給休暇取得不要`）。同じ字は 1 回だけ数える。表を使えない環境でも使う。
  */
-const ZH_FUNCTION_WORDS = new Set("你她們们這这嗎吗呢吧啊很沒没麼么什怎讓让");
-const ZH_COMMON_FUNCTION_WORDS = new Set("的了是我他那哪不在有也都就要個对對謝谢還给給过過");
+const ZH_FUNCTION_WORDS = new Set("你她們们這这嗎吗呢吧啊很沒麼么怎讓让");
+const ZH_COMMON_FUNCTION_WORDS = new Set("的了是我他那哪不在有也都就要個对對謝谢還给給过過什没");
 const ZH_CUE_SCORE = 2;
+/**
+ * 日本語では新字体で書く、繁体字の旧字体（會→会、經→経、說→説 など）。JIS X 0208 にもあるので表では
+ * 手がかりにならないが、日本語の文にはほとんど出ないので、1 字でも中国語の手がかりにする。日本語でも使う字
+ * （現・還・幾 など）と、人名に旧字体で出る字（邊・齋・廣・國・學・德・應・與・實・關 など）は入れない。
+ * かなが 1 字ある文では決め手にしない（`腹這い`）。
+ */
+const ZH_TRADITIONAL_FORMS = new Set(
+  "會經說點氣來對覺聯們這從寫處號聽讀錢歲樣體傳發變圖團斷擔據裡舊單收",
+);
 /**
  * 中国語の句読点。日本語でも横書きの `，` や `“”` を使うので、これだけでは決め手にしない。
  * `！`・`？`・`：` は数えない。
@@ -263,6 +274,8 @@ export function detectScript(text: string): DetectedScript | null {
   let zhFunctionWords = false;
   // 上のうち、日本語の熟語にも多い機能語（0.5 点）を除いた点数で `ZH_CUE_SCORE` 以上。
   let zhStrongFunctionWords = false;
+  // 日本語では新字体で書く旧字体がある（漢字が主の文でだけ使う）。
+  let zhTraditionalForm = false;
   if (kana < KANA_MIN && kanji.length > 0) {
     const t = charsetTables();
     const functionWords = new Set<string>();
@@ -272,6 +285,7 @@ export function detectScript(text: string): DetectedScript | null {
       const sign = t ? kanjiSign(ch, t) : null;
       if (sign === "ja") jaSign = true;
       else if (sign === "zh") zhSign = true;
+      if (ZH_TRADITIONAL_FORMS.has(ch)) zhTraditionalForm = true;
       if (functionWords.has(ch)) continue;
       functionWords.add(ch);
       if (ZH_FUNCTION_WORDS.has(ch)) {
@@ -279,7 +293,8 @@ export function detectScript(text: string): DetectedScript | null {
         strongScore += 1;
       } else if (ZH_COMMON_FUNCTION_WORDS.has(ch)) score += 0.5;
     }
-    zhFunctionWords = score >= ZH_CUE_SCORE;
+    // 1 点の機能語が 1 つ以上要る（0.5 点の字と句読点だけでは決めない）。
+    zhFunctionWords = score >= ZH_CUE_SCORE && strongScore > (zhPunctuation ? 1 : 0);
     zhStrongFunctionWords = strongScore >= ZH_CUE_SCORE;
   }
   if (hangul >= HANGUL_MIN && hangul / letters >= HANGUL_RATIO) return "ko";
@@ -294,11 +309,14 @@ export function detectScript(text: string): DetectedScript | null {
   // 日本語（`丸の内一丁目`）。日本語の熟語にも多い機能語（都・在・有・不 など）の点数だけでは覆さない
   // （`東京都内の在庫有無不明`、`不在時の個別連絡不要`）。
   if (kana === 1 && !zhSign && !zhStrongFunctionWords && latin / letters < LATIN_RATIO) return "ja";
+  // ラテン文字が主でかなが 1 字の文は、英文に日本語を 1 語混ぜたもの（`the の particle is hard`）か、英語の用語の
+  // 多い日本語（`PR#12を3件merge`）か見分けられないので、決めない。
+  if (kana === 1 && latinText) return null;
   if (han / letters >= HAN_RATIO) {
     // 漢字が主の文は、日本語か中国語の片方の手がかりだけがあるときに決める。どちらもない、または両方ある
     // （`東京都千代田区永田町`）ときは決めない。
     if (han < HAN_MIN) return null;
-    const zh = zhSign || zhFunctionWords;
+    const zh = zhSign || zhTraditionalForm || zhFunctionWords;
     if (jaSign && !zh) return "ja";
     if (zh && !jaSign) return "zh";
     return null;

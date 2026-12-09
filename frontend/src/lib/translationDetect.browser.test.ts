@@ -9,7 +9,7 @@ it("builds the character set tables in the browser and reports the time", () => 
   // 表を作る時間を PR に書くために出す（CI の合否は時間で決めない）。
   console.log(`charsetTables: ${elapsed.toFixed(1)} ms`);
   expect(tables?.jis.size).toBe(6355);
-  expect(tables?.gb2312.size).toBe(6762);
+  expect(tables?.gb2312.size).toBe(6761);
   // WHATWG の big5 は HKSCS も復号するが、表は Big5 の常用字・次常用字の範囲だけから作る。
   expect(tables?.big5.size).toBeGreaterThan(13000);
   expect(tables?.big5.size).toBeLessThan(13060);

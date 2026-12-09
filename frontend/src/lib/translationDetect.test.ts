@@ -35,9 +35,16 @@ describe("detectScript", () => {
     expect(detectScript("駅前広場集合")).toBe("ja");
     // GB2312 にだけある字（简体字）、Big5 にだけある字（繁体字）があれば中国語。
     expect(detectScript("服务器已经重启")).toBe("zh");
-    // 「歷」「鄉」は Big5 にだけある。「們」「這」「經」は JIS X 0208 にもあるので、手がかりにならない。
+    // 「歷」「鄉」は Big5 にだけある。
     expect(detectScript("經歷鄉鎮")).toBe("zh");
-    expect(detectScript("經濟發展報告")).toBeNull();
+    // 「經」「發」は JIS X 0208 にもあるが、日本語では新字体（経・発）で書く旧字体なので、中国語の手がかりにする。
+    expect(detectScript("經濟發展報告")).toBe("zh");
+    expect(detectScript("我們明天見")).toBe("zh");
+    expect(detectScript("我覺得還不錯")).toBe("zh");
+    expect(detectScript("有空的時候聯絡我")).toBe("zh");
+    expect(detectScript("收到，謝謝")).toBe("zh");
+    // 人名に出る旧字体（德・邊・齋 など）は手がかりにしない。
+    expect(detectScript("德永課長不在")).toBeNull();
     // 日本語と中国語の手がかりが両方ある（気 と 们）なら決めない。
     expect(detectScript("天気预报们说")).toBeNull();
     // 全角の「，」「“”」は日本語でも使うので、それだけでは中国語にしない（「！」「？」は数えない）。
@@ -55,8 +62,9 @@ describe("detectScript", () => {
   });
 
   it("does not take a few kana as Japanese", () => {
-    // ラテン文字が主なら、かな 1 字が混ざっていてもラテン文字。
-    expect(detectScript("the の particle is hard")).toBe("latin");
+    // ラテン文字が主でかなが 1 字なら、英文か、英語の用語の多い日本語か決めない。
+    expect(detectScript("the の particle is hard")).toBeNull();
+    expect(detectScript("PR#12を3件merge")).toBeNull();
     // かなが 2 字以上あれば、ラテン文字が多くても日本語。
     expect(detectScript("Docker image を rebuild して push した")).toBe("ja");
     // 中国語の字がある文に「の」が 1 字だけ混ざっても、中国語のまま。
@@ -86,6 +94,18 @@ describe("detectScript", () => {
     // かなが 1 字あれば、日本語の熟語にも多い機能語の点数だけでは中国語にしない。
     expect(detectScript("不在時の個別連絡不要")).toBe("ja");
     expect(detectScript("東京都内の在庫有無不明")).toBe("ja");
+    expect(detectScript("有給休暇は不要")).toBe("ja");
+    // 日本語の熟語にも多い機能語（0.5 点）と句読点だけでは、何種類あっても中国語にしない。
+    for (const text of [
+      "担当者不在，要連絡",
+      "有給休暇取得不要",
+      "本日不在，明日出社",
+      "“不要”“必要”分類",
+      "他社製品在庫有無要確認",
+      "什器備品在庫有無",
+      "日没時刻不在有無",
+    ])
+      expect(detectScript(text), text).not.toBe("zh");
   });
 
   it("does not count kana in kaomoji", () => {
@@ -205,8 +225,8 @@ describe("charsetTables", () => {
   it("builds the kanji of JIS X 0208, GB2312 and Big5", () => {
     const tables = charsetTables();
     expect(tables?.jis.size).toBe(6355);
-    // GB2312 の 6763 字から「〇」を除く（日中の手がかりにしない）。
-    expect(tables?.gb2312.size).toBe(6762);
+    // GB2312 の 6763 字から「仝」「德」を除く（日中の手がかりにしない。「〇」は漢字の範囲の外にある）。
+    expect(tables?.gb2312.size).toBe(6761);
     // Big5 の常用字 5401 字と次常用字 7652 字（重複の 2 字を含む）。HKSCS などの拡張は入れない。
     expect(tables?.big5.size).toBeGreaterThan(13000);
     expect(tables?.big5.size).toBeLessThan(13060);
