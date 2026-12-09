@@ -39,15 +39,13 @@ impl Registry {
             )));
         }
         for topic in &mut self.topics {
-            topic.prefix = topic.prefix.trim().to_owned();
             topic.name = topic.name.trim().to_owned();
-            // Check that at least one valid channel name can use this prefix.
             if topic.prefix.is_empty() || !prefixes.insert(topic.prefix.clone()) {
                 return Err(AppError::BadRequest(
                     "Theme topic prefixes must be nonempty and unique".into(),
                 ));
             }
-            crate::validation::validate_channel_name(&format!("{}-x", topic.prefix))?;
+            crate::validation::validate_channel_name_prefix(&topic.prefix)?;
             if topic.name.is_empty()
                 || topic.name.chars().count() > MAX_DISPLAY_NAME
                 || topic.name.chars().any(char::is_control)

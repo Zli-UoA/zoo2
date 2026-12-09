@@ -19,13 +19,21 @@ export function channelNameLength(value: string): number {
  * 違反があれば最初の理由を返し、問題なければ `null` を返す。
  */
 export function validateChannelName(name: string): ChannelNameError | null {
+  return validateChannelNamePart(name, true);
+}
+
+export function validateChannelNamePrefix(prefix: string): ChannelNameError | null {
+  return validateChannelNamePart(prefix, false);
+}
+
+function validateChannelNamePart(name: string, checkReserved: boolean): ChannelNameError | null {
   if (name.trim().length === 0) {
     return "empty";
   }
   if (channelNameLength(name) > MAX_CHANNEL_NAME_LENGTH) {
     return "tooLong";
   }
-  if (RESERVED_CHANNEL_NAMES.has(name)) {
+  if (checkReserved && RESERVED_CHANNEL_NAMES.has(name)) {
     return "reserved";
   }
   if (!CHANNEL_NAME_PATTERN.test(name)) {

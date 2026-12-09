@@ -1141,6 +1141,7 @@
     {
       "file": "src/components/layout/ThemeTopicsSettings.tsx",
       "story": "src/components/layout/ThemeTopicsSettings.stories.tsx",
+      "reason": "RegisterAndRename で z-・z_・z を同時に登録し、重複時の入力エラーと修正後の保存を確認する。",
       "checks": ["src/components/chat/ChannelSidebar.browser.test.tsx"]
     },
     {
@@ -1299,7 +1300,8 @@
       "reason": "ThemeFolders・MobileThemeFolders で長いフォルダ名、複数の直下チャンネル、スレッドを含むツリーを表示し、親子アイコンの段差と枝の終点、開閉前後のシェブロンの有無と行の寸法を確認する。開閉の復元とアカウント・接続先ごとの分離は ChannelSidebar.browser.test.tsx で検証する。",
       "checks": [
         "src/lib/electric/collections.persistence.test.ts",
-        "src/components/chat/ChannelSidebar.browser.test.tsx"
+        "src/components/chat/ChannelSidebar.browser.test.tsx",
+        "src/components/chat/themeTopicFolders.test.ts"
       ]
     },
     {

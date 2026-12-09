@@ -207,7 +207,7 @@ it("共有した登録からフォルダを開き、同じチャンネル ID へ
   let registryCalls = 0;
   fixture.get.mockImplementation(async (url: string) => {
     if (url !== path) return { items: [], next_cursor: null };
-    return ++registryCalls === 1 ? pending : { topics: [{ prefix: "dev", name: "開発" }] };
+    return ++registryCalls === 1 ? pending : { topics: [{ prefix: "dev-", name: "開発" }] };
   });
   function RegistryCount() {
     const registry = useThemeTopics();
@@ -230,7 +230,7 @@ it("共有した登録からフォルダを開き、同じチャンネル ID へ
   document.dispatchEvent(new Event("visibilitychange"));
   window.dispatchEvent(new Event("online"));
   expect(fixture.get.mock.calls.filter(([url]) => url === path)).toHaveLength(1);
-  resolveRegistry({ topics: [{ prefix: "dev", name: "更新前の設定" }] });
+  resolveRegistry({ topics: [{ prefix: "dev-", name: "更新前の設定" }] });
   await waitFor(() =>
     expect(fixture.get.mock.calls.filter(([url]) => url === path)).toHaveLength(2),
   );
@@ -252,7 +252,7 @@ it("共有した登録からフォルダを開き、同じチャンネル ID へ
       oldSignal = options?.signal;
       return previousAccount;
     }
-    return { topics: [{ prefix: "dev", name: "技術" }] };
+    return { topics: [{ prefix: "dev-", name: "技術" }] };
   });
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   document.dispatchEvent(new Event("visibilitychange"));
@@ -266,7 +266,7 @@ it("共有した登録からフォルダを開き、同じチャンネル ID へ
   await waitFor(() => expect(oldSignal?.aborted).toBe(true));
   expect(await screen.findByRole("button", { name: "技術" })).toBeVisible();
   await act(async () => {
-    resolveRegistry({ topics: [{ prefix: "dev", name: "古い設定" }] });
+    resolveRegistry({ topics: [{ prefix: "dev-", name: "古い設定" }] });
     await previousAccount;
   });
   expect(screen.queryByRole("button", { name: "古い設定" })).toBeNull();
@@ -275,7 +275,7 @@ it("共有した登録からフォルダを開き、同じチャンネル ID へ
 it("テーマトピックの開閉を接続先とアカウントごとに復元する", async () => {
   const apiBaseUrl = "https://theme-folders.example.test";
   const otherApiBaseUrl = "https://other-theme-folders.example.test";
-  const storageKey = themeTopicFolderStorageKey(apiBaseUrl, "me", "dev");
+  const storageKey = themeTopicFolderStorageKey(apiBaseUrl, "me", "dev-");
   localStorage.removeItem(storageKey);
   fixture.config = { apiBaseUrl };
   fixture.memberships = [
@@ -285,7 +285,7 @@ it("テーマトピックの開閉を接続先とアカウントごとに復元�
   let name = "開発";
   fixture.get.mockImplementation(async (path: string) =>
     path === "/api/workspace/theme-topics"
-      ? { topics: [{ prefix: "dev", name }] }
+      ? { topics: [{ prefix: "dev-", name }] }
       : { items: [], next_cursor: null },
   );
   const view = (showSidebar = true) => (
@@ -343,7 +343,7 @@ it("設定画面を開き直しても進行中のテーマトピック保存を�
   const pending = new Promise<{ topics: ThemeTopic[] }>((resolve) => {
     resolveSave = resolve;
   });
-  fixture.get.mockResolvedValue({ topics: [{ prefix: "design", name: "デザイン" }] });
+  fixture.get.mockResolvedValue({ topics: [{ prefix: "design-", name: "デザイン" }] });
   fixture.patch.mockReturnValue(pending);
   const view = (showSettings: boolean) => (
     <LocaleProvider>
@@ -358,7 +358,7 @@ it("設定画面を開き直しても進行中のテーマトピック保存を�
     path,
     expect.objectContaining({
       method: "PATCH",
-      body: { topics: [{ prefix: "design", name: "デザイン部" }] },
+      body: { topics: [{ prefix: "design-", name: "デザイン部" }] },
     }),
   );
 
@@ -367,7 +367,7 @@ it("設定画面を開き直しても進行中のテーマトピック保存を�
   const reopened = screen.getByRole("textbox", { name: "表示名" });
   expect(reopened).toBeDisabled();
   expect(screen.getByRole("button", { name: "保存中…" })).toBeDisabled();
-  await act(async () => resolveSave({ topics: [{ prefix: "design", name: "デザイン部" }] }));
+  await act(async () => resolveSave({ topics: [{ prefix: "design-", name: "デザイン部" }] }));
   expect(reopened).toBeEnabled();
   expect(reopened).toHaveValue("デザイン部");
   expect(fixture.patch).toHaveBeenCalledTimes(1);
