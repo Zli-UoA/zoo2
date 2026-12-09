@@ -205,6 +205,19 @@ fn unwrap_with(
     None
 }
 
+/// `base` から始まる `block` の各行の（文書全体での）開始位置と本文。
+fn line_starts(base: usize, block: &str) -> Vec<(usize, &str)> {
+    let mut from = base;
+    block
+        .split('\n')
+        .map(|line| {
+            let at = from;
+            from += len(line) + 1;
+            (at, line)
+        })
+        .collect()
+}
+
 /// 複数行にまたがる選択は、空でない行ごとに囲む。TUI は MFM を 1 行ずつ解析するので、全体を 1 組で
 /// 囲むと記号が本文に露出する。すべての行が囲まれていれば（行ごとに別の組でもよい）外す。
 fn wrap_each_line(
@@ -292,7 +305,7 @@ fn wrap_lines(
     }
     // 行を囲んでいる組。`**A** **B**` のように、中ですでに閉じている記号を含むものは、行全体を囲む
     // 組とはみなさない。インラインコードと閉じた `<plain>` の中の記号は、数えない。
-    let enclosing = |line: &str| -> Option<Pair> {
+    let enclosing = |line: &str, from: usize| -> Option<Pair> {
         pairs.iter().copied().find(|(open, close)| {
             if len(line) < len(open) + len(close)
                 || !line.starts_with(open)
@@ -304,7 +317,8 @@ fn wrap_lines(
             if *open == "`" {
                 return !inner.contains(open);
             }
-            let spans = protected_spans(line);
+            // 選択の外にある `` ` `` も数えるため、保護範囲は行全体から求める。
+            let spans = clipped_spans(value, from, from + len(line));
             let close_at = line.len() - close.len();
             !spans.iter().any(|&(s, e)| s <= close_at && close_at < e)
                 && outside_code(
@@ -326,6 +340,10 @@ fn wrap_lines(
     };
     // 選択が記号の途中から始まる・記号の手前で終わるときは、広げた行が記号で完結する場合に限り、
     // その記号まで広げる。
+    let last_from = |from: usize, to: usize| {
+        let block = text(&value[from..to]);
+        to - len(block.split('\n').next_back().unwrap_or_default())
+    };
     let first_line = |from: usize, to: usize| {
         let block = text(&value[from..to]);
         block.split('\n').next().unwrap_or_default().to_string()
@@ -340,7 +358,9 @@ fn wrap_lines(
     };
     // 片側のタグだけを選択に含めた `<s>…</s>` も外す（どの行も、それ自身では囲まれていないとき）。
     let whole = text(&value[start..end]);
-    if !whole.split('\n').any(|line| enclosing(line).is_some())
+    if !line_starts(start, &whole)
+        .iter()
+        .any(|&(from, line)| enclosing(line, from).is_some())
         && let Some(removed) = unwrap_split(value, start, end, pairs)
     {
         return removed;
@@ -349,7 +369,7 @@ fn wrap_lines(
         let n = len(open);
         if start >= n
             && value[start - n..start] == chars(open)[..]
-            && enclosing(&first_line(start - n, end)).is_some()
+            && enclosing(&first_line(start - n, end), start - n).is_some()
         {
             start -= n;
             break;
@@ -359,7 +379,7 @@ fn wrap_lines(
         let n = len(close);
         if value.len() >= end + n
             && value[end..end + n] == chars(close)[..]
-            && enclosing(&last_line(start, end + n)).is_some()
+            && enclosing(&last_line(start, end + n), last_from(start, end + n)).is_some()
         {
             end += n;
             break;
@@ -368,17 +388,21 @@ fn wrap_lines(
     let selected = text(&value[start..end]);
     let lines: Vec<&str> = selected.split('\n').collect();
     let target = |index: usize, line: &&str| !line.is_empty() && !in_code_block(index);
+    let froms: Vec<usize> = line_starts(start, &selected)
+        .iter()
+        .map(|&(from, _)| from)
+        .collect();
     let all_wrapped = lines
         .iter()
         .enumerate()
         .filter(|(index, line)| target(*index, line))
-        .all(|(_, line)| enclosing(line).is_some());
+        .all(|(index, line)| enclosing(line, froms[index]).is_some());
     // どの行も囲まれていなければ、選択全体の中か外にある 1 組（Web 版の `<s>…</s>` など）を外す。
     let none_wrapped = !lines
         .iter()
         .enumerate()
         .filter(|(index, line)| target(*index, line))
-        .any(|(_, line)| enclosing(line).is_some());
+        .any(|(index, line)| enclosing(line, froms[index]).is_some());
     if none_wrapped && let Some(removed) = unwrap(value, start, end, pairs) {
         return removed;
     }
@@ -392,7 +416,7 @@ fn wrap_lines(
             offset += len(line) + 1;
             (from, index, line)
         })
-        .map(|(from, index, line)| match enclosing(line) {
+        .map(|(from, index, line)| match enclosing(line, from) {
             _ if line.is_empty() => String::new(),
             _ if in_code_block(index) => line.to_string(),
             Some((open, close)) if all_wrapped => {
@@ -994,6 +1018,13 @@ mod tests {
             Format::InlineCode,
         );
         assert_eq!(second.value, fenced);
+    }
+
+    #[test]
+    fn multi_line_toggle_sees_code_that_crosses_the_selection() {
+        let text = "**a**\n**x `y**`";
+        // コード内の `**` は残り、2 行目は組で囲まれる（1 行目はすでに太字）。
+        assert_eq!(value(text, 0, 14, Format::Bold), "**a**\n****x `y****`");
     }
 
     #[test]

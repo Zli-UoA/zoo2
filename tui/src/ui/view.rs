@@ -1335,7 +1335,13 @@ fn format_bar_lines(width: usize, max_lines: usize) -> Vec<Line<'static>> {
     if spaced.len() <= max_lines {
         return spaced;
     }
-    keys(0)
+    let tight = keys(0);
+    if tight.len() <= max_lines {
+        return tight;
+    }
+    // 1 行しかないときは、括弧も省いて、キーの文字だけを並べる。
+    let letters: String = Format::ALL.iter().map(|format| format.key()).collect();
+    vec![Line::styled(letters, Style::new().fg(ACCENT))]
 }
 
 /// 入力欄の送り先 (タイムラインかスレッド) で入力中の人。
@@ -1866,6 +1872,13 @@ mod tests {
             assert!(text.contains(key));
         }
         assert!(tight.len() <= 2);
+        // 1 行しかなくても、キーの文字は全部見える。
+        let one = format_bar_lines(12, 1);
+        assert_eq!(one.len(), 1);
+        let text = one[0].to_string();
+        for key in ["b", "i", "s", "l", "q", "c", "k"] {
+            assert!(text.contains(key));
+        }
     }
 
     /// 入力欄の中の、`text` が始まるセル。
