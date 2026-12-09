@@ -2027,6 +2027,35 @@ async fn test_slack_owner_joins_the_creator_to_archived_public_channels() -> any
     Ok(())
 }
 
+/// `lock_members_batch` は、`lock_members` と同じロック (users の行と、メンバー単位の advisory lock) を全員分取る
+#[tokio::test]
+async fn test_lock_members_batch_takes_the_same_locks_as_lock_members() -> anyhow::Result<()> {
+    let _serial = SERIAL.lock().await;
+    let mut config = Config::from_env();
+    config.dev_auth_enabled = true;
+    let db = init_db_with_pool(&config.database_url, 3).await?;
+    let state = AppState::new(db, config);
+    let app = create_router(state.clone());
+    let a = create_user(&app, "batch_lock_a").await?;
+    let b = create_user(&app, "batch_lock_b").await?;
+
+    let mut db = state.db.clone();
+    let mut holder = db.transaction().await?;
+    backend::routes::e2ee_channels::lock_members_batch(&mut holder, &[&b, &a, &b]).await?;
+    for user in [&a, &b] {
+        let row = sql(
+            &state,
+            "SELECT json_build_object('row',(SELECT count(*) FROM (SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE SKIP LOCKED) x),\
+             'advisory',pg_try_advisory_xact_lock(3, hashtext($1)))::text",
+            &[user],
+        )
+        .await?;
+        assert_eq!(row[0], json!({"row": 0, "advisory": false}), "{user}");
+    }
+    holder.rollback().await?;
+    Ok(())
+}
+
 /// トランザクションの接続 (backend の pid) を返す
 async fn backend_pid(tx: &mut toasty::Transaction<'_>) -> anyhow::Result<i64> {
     Ok(query(

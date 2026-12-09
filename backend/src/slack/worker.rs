@@ -1699,15 +1699,15 @@ async fn import(s: &AppState, job: &Job, lease: &Lease) -> Result<(), AppError> 
     };
     // Slack でアーカイブ済みのチャンネルと、管理者がアーカイブを指定したチャンネルは、作った取り込み先も最後に
     // まとめてアーカイブする。途中でアーカイブすると、再開したときに取り込み先の確認 (`ensure_plaintext_allowed`) で止まるため。
-    for (_channel, channel_id, archive) in &targets {
-        if *archive {
-            exec(
-                &mut tx,
-                "UPDATE channels SET archive_at=CURRENT_TIMESTAMP WHERE id=$1 AND archive_at IS NULL",
-                &[channel_id],
-            )
-            .await?;
-        }
+    // アーカイブした公開チャンネルは、作った人を加えて所有者にする (`owner`)。上の所有者の確認はアーカイブの前なので、
+    // アーカイブと同じトランザクションで (ジョブの完了と一緒に) もう一度そろえる
+    let archive: Vec<&str> = targets
+        .iter()
+        .filter(|(_, _, archive)| *archive)
+        .map(|(_, channel_id, _)| channel_id.as_str())
+        .collect();
+    if !archive.is_empty() {
+        super::owner::archive_and_apply(&mut tx, &team, &archive).await?;
     }
     exec(
         &mut tx,
@@ -1725,21 +1725,6 @@ async fn import(s: &AppState, job: &Job, lease: &Lease) -> Result<(), AppError> 
     )
     .await?;
     tx.commit().await?;
-    // アーカイブ済みの公開チャンネルは、作った人をメンバーに加えて所有者にする (`owner`)。上の所有者の確認は
-    // アーカイブの前なので、アーカイブしたチャンネルがあればもう一度そろえる。ジョブは完了済みなので、失敗しても
-    // ジョブを失敗にせず、次の同期 (`sync::sync_channel` の始め) に任せる
-    if targets.iter().any(|(_, _, archive)| *archive) {
-        let result = async {
-            let mut tx = db.transaction().await?;
-            super::owner::apply(&mut tx, &team, "").await?;
-            tx.commit().await?;
-            Ok::<_, AppError>(())
-        }
-        .await;
-        if let Err(error) = result {
-            tracing::warn!(%team, %error, "Failed to set the owners of archived Slack channels");
-        }
-    }
     // ZIP はエクスポートとして残し、管理者が消すか新しい ZIP に置き換わるまで使う
     Ok(())
 }

@@ -51,15 +51,23 @@ pub async fn record_creator(
 /// `slack_channels` の行から始めて、チャンネル・参加・ほかの対応を 1 行ずつ主キーと索引で引くように、
 /// `OFFSET 0` で副問い合わせを結合に引き上げさせない (`channel_user` や `channels` の全体を順に読まない)
 /// アーカイブ済みの公開チャンネル (`c.joinable`) では、作った人がメンバーでなくても対象にする (`apply` が加える)。
-fn targets(slack_channel: &str) -> String {
+/// `archiving` は、これからアーカイブするチャンネルの ID (JSON の配列) のパラメータ番号。そのチャンネルも
+/// アーカイブ済みとして扱う
+fn targets(slack_channel: &str, archiving: Option<usize>) -> String {
     let scope = if slack_channel.is_empty() {
         "sc.team_id=$1"
     } else {
         "sc.team_id=$1 AND sc.slack_channel_id=$2"
     };
+    let archived = match archiving {
+        Some(n) => format!(
+            "(c.archive_at IS NOT NULL OR c.id IN (SELECT jsonb_array_elements_text(${n}::jsonb)))"
+        ),
+        None => "c.archive_at IS NOT NULL".to_string(),
+    };
     format!(
         "FROM slack_channels sc \
-         CROSS JOIN LATERAL (SELECT c.id,c.created_user_id,c.archive_at IS NOT NULL AND NOT c.is_private AS joinable \
+         CROSS JOIN LATERAL (SELECT c.id,c.created_user_id,{archived} AND NOT c.is_private AS joinable \
            FROM channels c WHERE c.id=sc.channel_id \
            AND c.slack_import_kind='created' AND NOT c.is_dm AND c.deleted_at IS NULL OFFSET 0) c \
          JOIN slack_users su ON su.team_id=sc.team_id AND su.slack_user_id=sc.creator_slack_user_id \
@@ -88,13 +96,45 @@ pub async fn apply(
     team: &str,
     slack_channel: &str,
 ) -> Result<i64, AppError> {
-    // 変えるものがなければ、全体の付け替えのロックを取らずに戻る。同期の終わりのたびに呼ぶので、
-    // 連携の付け替え (1 回で最大数秒ロックを持つ) を、そろっているチャンネルの同期で待たない
-    let targets = targets(slack_channel);
+    apply_with(tx, team, slack_channel, &[]).await
+}
+
+/// ZIP の取り込みの完了時に、`archive` のチャンネル (取り込みで作ったもの) をアーカイブし、同じトランザクションで
+/// ワークスペース全体の所有者をそろえる (アーカイブした公開チャンネルには、作った人を加える)。アーカイブと
+/// ジョブの完了と同じトランザクションにするので、途中で止まってもジョブごとやり直され、所有者の変更だけが
+/// 抜けることはない (差分同期が無効な環境でも)
+pub async fn archive_and_apply(
+    tx: &mut toasty::Transaction<'_>,
+    team: &str,
+    archive: &[&str],
+) -> Result<i64, AppError> {
+    apply_with(tx, team, "", archive).await
+}
+
+async fn apply_with(
+    tx: &mut toasty::Transaction<'_>,
+    team: &str,
+    slack_channel: &str,
+    archive: &[&str],
+) -> Result<i64, AppError> {
     let mut params = vec![team];
     if !slack_channel.is_empty() {
         params.push(slack_channel);
     }
+    let archive = serde_json::to_string(archive).map_err(|e| AppError::Internal(e.into()))?;
+    let archiving = (archive != "[]").then(|| {
+        params.push(&archive);
+        params.len()
+    });
+    let targets = targets(slack_channel, archiving);
+    let archive_sql = archiving.map(|n| {
+        format!(
+            "UPDATE channels SET archive_at=CURRENT_TIMESTAMP \
+             WHERE id = ANY(ARRAY(SELECT jsonb_array_elements_text(${n}::jsonb))) AND archive_at IS NULL"
+        )
+    });
+    // 変えるものがなければ、全体の付け替えのロックを取らずに戻る。同期の終わりのたびに呼ぶので、
+    // 連携の付け替え (1 回で最大数秒ロックを持つ) を、そろっているチャンネルの同期で待たない
     let needed = one(
         tx,
         &format!("SELECT json_build_object('needed',EXISTS(SELECT 1 {targets}))::text"),
@@ -102,12 +142,16 @@ pub async fn apply(
     )
     .await?;
     if needed["needed"] != true {
+        if let Some(sql) = &archive_sql {
+            exec(tx, sql, &params).await?;
+        }
         return Ok(0);
     }
     super::link::lock_links(tx).await?;
     super::worker::suppress_app_events(tx).await?;
     // メンバーに加える人は、チャンネルの行より先に、参加と同じロック (`users` の行とメンバー単位のロック) を取る
-    // (ロックの順: 全体の付け替え → users → メンバー単位 → チャンネルの行。`link::lock_moves` と同じ)
+    // (ロックの順: 全体の付け替え → users → メンバー単位 → チャンネルの行。`link::lock_moves` と同じ)。
+    // 人数によらず 2 回の往復で取る
     let joiners: Vec<String> = query(
         tx,
         &format!(
@@ -121,17 +165,21 @@ pub async fn apply(
     .filter_map(|row| row["id"].as_str().map(str::to_string))
     .collect();
     let joiner_refs: Vec<&str> = joiners.iter().map(String::as_str).collect();
-    crate::routes::e2ee_channels::lock_members(tx, &joiner_refs).await?;
+    crate::routes::e2ee_channels::lock_members_batch(tx, &joiner_refs).await?;
     // 退出 (`routes::channels` の退出。チャンネルの行を `FOR UPDATE` で取ってから所有者を確かめる) と直列にするため、
     // 先にチャンネルの行を取り、メンバーかどうかは取った後の別の文 (新しいスナップショット) で読み直す。1 つの
     // UPDATE の中では、行のロックを待った後も、副問い合わせは待つ前の (退出前の) 参加の行を見るため。
     // UPDATE は、ここで取った行だけにする (取った後で対象に入ったチャンネルは、行を取っていないので退出と
-    // 直列にならない。次の同期でそろえる)
+    // 直列にならない。次の同期でそろえる)。アーカイブするチャンネルの行も、同じ文で ID の順に取る。
+    // 行は主キーで引く (`= ANY(ARRAY(...))`。`IN` や `OR` だと、汎用の実行計画で channels 全体を読むことがある)
+    let also_archive = archiving
+        .map(|n| format!(" UNION SELECT jsonb_array_elements_text(${n}::jsonb)"))
+        .unwrap_or_default();
     let locked: Vec<String> = query(
         tx,
         &format!(
             "SELECT json_build_object('id',id)::text FROM channels \
-             WHERE id IN (SELECT c.id {targets}) ORDER BY id FOR NO KEY UPDATE"
+             WHERE id = ANY(ARRAY(SELECT c.id {targets}{also_archive})) ORDER BY id FOR NO KEY UPDATE"
         ),
         &params,
     )
@@ -139,6 +187,9 @@ pub async fn apply(
     .into_iter()
     .filter_map(|row| row["id"].as_str().map(str::to_string))
     .collect();
+    if let Some(sql) = &archive_sql {
+        exec(tx, sql, &params).await?;
+    }
     if locked.is_empty() {
         return Ok(0);
     }
@@ -176,4 +227,17 @@ pub async fn apply(
     )
     .await?;
     Ok(changed["changed"].as_i64().unwrap_or_default())
+}
+
+async fn exec(
+    tx: &mut toasty::Transaction<'_>,
+    sql: &str,
+    params: &[&str],
+) -> Result<(), AppError> {
+    let mut statement = toasty::sql::statement(sql);
+    for value in params {
+        statement = statement.bind(*value);
+    }
+    statement.exec(tx).await?;
+    Ok(())
 }
