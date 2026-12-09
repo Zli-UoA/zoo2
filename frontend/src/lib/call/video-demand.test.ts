@@ -63,21 +63,50 @@ describe("readVideoPause", () => {
 });
 
 describe("sampleReceive", () => {
-  it("sums packets of every inbound stream and frames of the video ones", () => {
-    expect(
-      sampleReceive([
-        { type: "inbound-rtp", kind: "audio", packetsReceived: 100, packetsLost: 2 },
-        {
-          type: "inbound-rtp",
-          kind: "video",
-          packetsReceived: 300,
-          packetsLost: 10,
-          framesDecoded: 90,
-          framesDropped: 5,
-        },
-        { type: "outbound-rtp", kind: "video", packetsSent: 999 },
-      ]),
-    ).toEqual({ packetsReceived: 400, packetsLost: 12, framesDecoded: 90, framesDropped: 5 });
+  const stats = [
+    { type: "inbound-rtp", kind: "audio", mid: "0", packetsReceived: 100, packetsLost: 2 },
+    {
+      type: "inbound-rtp",
+      kind: "video",
+      mid: "1",
+      trackIdentifier: "cam",
+      packetsReceived: 300,
+      packetsLost: 10,
+      framesDecoded: 90,
+      framesDropped: 5,
+    },
+    {
+      type: "inbound-rtp",
+      kind: "video",
+      mid: "2",
+      trackIdentifier: "screen",
+      packetsReceived: 200,
+      packetsLost: 0,
+      framesDecoded: 10,
+      framesDropped: 40,
+    },
+    { type: "outbound-rtp", kind: "video", packetsSent: 999 },
+  ];
+
+  it("sums packets of every inbound stream and frames of the camera only", () => {
+    expect(sampleReceive(stats, { mid: "1" })).toEqual({
+      packetsReceived: 600,
+      packetsLost: 12,
+      framesDecoded: 90,
+      framesDropped: 5,
+    });
+  });
+
+  it("finds the camera by its track when the stats carry no mid", () => {
+    const noMid = stats.map(({ mid: _mid, ...rest }) => rest);
+    expect(sampleReceive(noMid, { mid: "1", trackId: "cam" })).toMatchObject({
+      framesDecoded: 90,
+      framesDropped: 5,
+    });
+  });
+
+  it("counts no frames when the camera is not known", () => {
+    expect(sampleReceive(stats, {})).toMatchObject({ framesDecoded: 0, framesDropped: 0 });
   });
 });
 

@@ -47,6 +47,7 @@ import {
 } from "./media-quality";
 import {
   candidateForOtherGeneration,
+  sameDtlsSession,
   createIceRestartOffer,
   ICE_RESTART_REQUEST,
   IceRecovery,
@@ -1941,7 +1942,12 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               health = new ReceiveHealth();
               receiveHealthRef.current.set(sid, health);
             }
-            const paused = health.push(sampleReceive(items));
+            const paused = health.push(
+              sampleReceive(items, {
+                mid: entry.video.camera.mid,
+                trackId: entry.video.camera.receiver.track.id,
+              }),
+            );
             if (paused !== null) changed.push([sid, paused]);
           }),
         );
@@ -2647,20 +2653,22 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
               }
 
               // ICE restart は、同じ接続のまま応答する（トラック・transceiver・DTLS を保つ）。
-              // 自分がオファー側なのに届いたオファーも、iOS が同じ接続でつなぎ直しているもの。
-              // 作り直し（rebuild）や、それ以外のオファーは、今までどおり接続を作り直す。
+              // restart の印がなくても、相手の DTLS の指紋が今の接続と同じなら、相手は同じ接続でつなぎ直している
+              // （iOS はオファー側でも答え側でも、印を付けずに ICE restart する）。
+              // 作り直し（rebuild）や、指紋の違うオファーは、今までどおり接続を作り直す。
               if (
                 existingEntry &&
                 existingEntry.pc.signalingState === "stable" &&
                 existingEntry.pc.remoteDescription &&
                 signal.rebuild !== true &&
-                (signal.restart === true || mySessionId.localeCompare(fromSid) < 0)
+                (signal.restart === true || sameDtlsSession(existingEntry.pc, sdp))
               ) {
                 const entry = existingEntry;
+                let answerSignal: Record<string, unknown> | null = null;
                 try {
                   const answer = await answerAudioOffer(entry.pc, sdp, entry.pendingCandidates);
                   if (peersRef.current.get(fromSid) !== entry || !answer.sdp) return;
-                  const answerSignal = entry.video
+                  answerSignal = entry.video
                     ? { type: "answer", z: await packSdp(answer.sdp) }
                     : { type: "answer", sdp: answer.sdp };
                   lastHandledOffersRef.current.set(fromSid, {
@@ -2668,12 +2676,20 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
                     sdp,
                     answer: answerSignal,
                   });
-                  await sendSignalWithRetry(channelId, mySessionId, fromSid, answerSignal);
-                  return;
                 } catch (err) {
                   // 同じ接続では応答できない。下で接続を作り直して応答する
                   console.warn("Failed to answer an ICE restart in place; rebuilding", err);
                   if (callGenerationRef.current !== currentGen) return;
+                }
+                if (answerSignal) {
+                  // 送れなくても接続は壊さない。相手が同じオファーを送り直したら、保存したアンサーを再送する
+                  // （上の重複の扱い）。送り直されなければ、相手の IceRecovery が次の試行に進む
+                  try {
+                    await sendSignalWithRetry(channelId, mySessionId, fromSid, answerSignal);
+                  } catch (err) {
+                    console.error("Failed to send the answer to an ICE restart", err);
+                  }
+                  return;
                 }
               }
 

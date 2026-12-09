@@ -16,6 +16,7 @@ import {
   ICE_MAX_RESTARTS,
   ICE_RESTART_REQUEST,
   IceRecovery,
+  sameDtlsSession,
 } from "./ice-recovery";
 const QUALITY_SAMPLE_INTERVAL_MS = 3_000;
 /**
@@ -32,6 +33,11 @@ interface Peer {
   bitrateTimer?: number;
   answer?: { offer: string; sdp: string };
   recovery?: IceRecovery;
+  /**
+   * The pair connected once, or this connection replaces one that dropped. Its signals are then part of
+   * a reconnection: a failed send is retried by the next recovery attempt and does not end the call.
+   */
+  recovering?: boolean;
 }
 export class AudioCallMedia {
   private stream: MediaStream | null = null;
@@ -178,7 +184,7 @@ export class AudioCallMedia {
           if (!current()) return false;
           const offer = await createIceRestartOffer(peer.pc, { rollback: !canRebuild() });
           if (!offer?.sdp || !current()) return false;
-          this.signal(id, { type: "offer", sdp: offer.sdp, restart: true });
+          this.signal(id, { type: "offer", sdp: offer.sdp, restart: true }, true);
           return true;
         }),
       rebuild: () =>
@@ -188,10 +194,10 @@ export class AudioCallMedia {
           this.closePeer(peer);
           const next = this.peer(id, recovery.attemptCount);
           const offer = await createAudioOffer(next.pc);
-          this.signal(id, { type: "offer", sdp: offer.sdp, rebuild: true });
+          this.signal(id, { type: "offer", sdp: offer.sdp, rebuild: true }, true);
         }),
       request: async () => {
-        if (current()) this.signal(id, { type: ICE_RESTART_REQUEST });
+        if (current()) this.signal(id, { type: ICE_RESTART_REQUEST }, true);
       },
       giveUp: () => {
         if (current() && !this.options.keepRoomOpen) this.emit("failed");
@@ -207,7 +213,12 @@ export class AudioCallMedia {
     const pc = createAudioPeer(this.iceServers, this.relay);
     const audio = document.createElement("audio");
     audio.autoplay = false;
-    const peer: Peer = { pc, audio, candidates: this.early.get(id) ?? [] };
+    const peer: Peer = {
+      pc,
+      audio,
+      candidates: this.early.get(id) ?? [],
+      recovering: recoveryAttempts > 0,
+    };
     this.early.delete(id);
     this.peers.set(id, peer);
     this.hadRemote = true;
@@ -215,7 +226,11 @@ export class AudioCallMedia {
     const sender = track && pc.addTrack(track, this.stream);
     pc.onicecandidate = (event) => {
       if (event.candidate && !this.closed)
-        this.signal(id, { type: "candidate", candidate: event.candidate.toJSON() });
+        this.signal(
+          id,
+          { type: "candidate", candidate: event.candidate.toJSON() },
+          peer.recovering,
+        );
     };
     pc.ontrack = (event) => {
       audio.srcObject = event.streams[0] ?? new MediaStream([event.track]);
@@ -232,21 +247,34 @@ export class AudioCallMedia {
       if (this.closed || this.peers.get(id) !== peer) return;
       this.options.onPeerState?.(id, pc.connectionState);
       if (pc.connectionState === "connected") {
+        peer.recovering = true;
         if (sender && peer.bitrateTimer === undefined) this.adaptAudioBitrate(peer, sender);
         if (!this.connected) {
           this.connected = true;
           this.emit("connected");
         }
       }
-      // つなぎ直す間は失敗にしない（あきらめたときに giveUp が出す）
-      if (pc.connectionState === "failed" && !this.options.keepRoomOpen && !peer.recovery)
+      // ICE が切れた失敗は、つなぎ直す間は失敗にしない（あきらめたときに giveUp が出す）。
+      // ICE はつながったまま DTLS だけが失敗したときは ICE restart では戻らないので、今までどおり終える
+      const iceDown =
+        pc.iceConnectionState === "disconnected" || pc.iceConnectionState === "failed";
+      if (
+        pc.connectionState === "failed" &&
+        !this.options.keepRoomOpen &&
+        !(peer.recovery && iceDown)
+      )
         this.emit("failed");
     };
     if (this.options.iceRecovery) this.watchIce(id, peer, recoveryAttempts);
     return peer;
   }
-  private signal(id: string, signal: unknown) {
-    if (!this.closed) this.emit("signal", { target_session_id: id, signal });
+  /**
+   * `advisory`: a reconnection signal. The Android host does not end the call when it cannot send it
+   * (PhoneController.signal); the recovery's next attempt sends again, and giveUp decides the end.
+   */
+  private signal(id: string, signal: unknown, advisory = false) {
+    if (!this.closed)
+      this.emit("signal", { target_session_id: id, signal, ...(advisory && { advisory: true }) });
   }
   /** Read decoded, inbound audio levels without opening a second audio stream. */
   async remoteAudioLevel(userId?: string): Promise<number> {
@@ -334,13 +362,18 @@ export class AudioCallMedia {
       if (s.type === "offer" && typeof s.sdp === "string" && s.sdp) {
         let p = this.peer(id);
         if (p.answer?.offer === s.sdp) {
-          this.signal(id, { type: "answer", sdp: p.answer.sdp });
+          this.signal(id, { type: "answer", sdp: p.answer.sdp }, p.recovering);
           return;
         }
         // 自分のオファーが応答待ちなら、相手（iOS のつなぎ直し）のオファーは受けない。相手が取り下げる
         if (this.isOfferer(id) && p.pc.signalingState === "have-local-offer") return;
-        // 相手が接続を作り直した（別の DTLS）。こちらも作り直して応答する
-        if (flags.rebuild === true && p.pc.remoteDescription) {
+        // 相手が接続を作り直した（別の DTLS の指紋）。こちらも作り直して応答する。
+        // 指紋が同じなら、相手は同じ接続で ICE restart している（iOS は restart の印を付けない）
+        if (
+          p.pc.remoteDescription &&
+          (flags.rebuild === true ||
+            (this.options.iceRecovery === true && !sameDtlsSession(p.pc, s.sdp)))
+        ) {
           const attempts = p.recovery?.attemptCount ?? 0;
           // 新しい接続の候補がオファーより先に届いて、古い接続に保留されていることがある
           const held = p.candidates;
@@ -350,7 +383,7 @@ export class AudioCallMedia {
         }
         const answer = await answerAudioOffer(p.pc, s.sdp, p.candidates);
         p.answer = { offer: s.sdp, sdp: answer.sdp! };
-        this.signal(id, { type: "answer", sdp: answer.sdp });
+        this.signal(id, { type: "answer", sdp: answer.sdp }, p.recovering);
       } else if (s.type === "answer" && typeof s.sdp === "string" && s.sdp) {
         const p = this.peers.get(id);
         if (p?.pc.signalingState !== "have-local-offer") return;

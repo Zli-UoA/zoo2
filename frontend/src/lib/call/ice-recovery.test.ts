@@ -7,6 +7,7 @@ import {
   ICE_RESTART_TIMEOUT_MS,
   IceRecovery,
   type IceRecoveryTimers,
+  sameDtlsSession,
 } from "./ice-recovery";
 
 class FakePc extends EventTarget {
@@ -198,6 +199,37 @@ describe("IceRecovery", () => {
     expect(calls).toEqual(["restart"]);
   });
 
+  it("a request during the grace starts the restart at once", async () => {
+    const { pc, c, calls, recovery } = setup(true);
+    pc.set("disconnected");
+    await c.advance(ICE_DISCONNECT_GRACE_MS / 2);
+    recovery.requested();
+    await settle();
+    expect(calls).toEqual(["restart"]);
+  });
+
+  it("a request while a restart waits for its answer joins it instead of rebuilding early", async () => {
+    const { pc, c, calls, recovery } = setup(true);
+    pc.set("failed");
+    await settle();
+    expect(calls).toEqual(["restart"]);
+    // Both ends saw the drop: the far side's request arrives before the restart's answer.
+    pc.signalingState = "have-local-offer";
+    recovery.requested();
+    recovery.requested();
+    await settle();
+    expect(calls).toEqual(["restart"]);
+    // The answer arrives and the connection comes back within the wait.
+    pc.signalingState = "stable";
+    pc.set("connected");
+    await c.advance(ICE_RESTART_TIMEOUT_MS * 2);
+    expect(calls).toEqual(["restart"]);
+    // A later request (a new drop on the far side) is answered again.
+    recovery.requested();
+    await settle();
+    expect(calls).toEqual(["restart", "restart"]);
+  });
+
   it("gives up after maxAttempts", async () => {
     const giveUp = vi.fn();
     const { pc, c, calls } = setup(false, { maxAttempts: 2, giveUp });
@@ -248,5 +280,25 @@ describe("candidateForOtherGeneration", () => {
     expect(candidateForOtherGeneration(pc(null), { candidate: "c", usernameFragment: "x" })).toBe(
       false,
     );
+  });
+});
+
+describe("sameDtlsSession", () => {
+  const pc = (sdp: string | null) =>
+    ({ remoteDescription: sdp === null ? null : { sdp } }) as unknown as RTCPeerConnection;
+  const sdp = (fp: string, ufrag: string) =>
+    `v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=ice-ufrag:${ufrag}\r\na=fingerprint:sha-256 ${fp}\r\n`;
+
+  it("matches an ICE restart on the same connection (new ufrag, same certificate)", () => {
+    expect(sameDtlsSession(pc(sdp("AA:BB", "u1")), sdp("aa:bb", "u2"))).toBe(true);
+  });
+
+  it("tells a new connection (another certificate) apart", () => {
+    expect(sameDtlsSession(pc(sdp("AA:BB", "u1")), sdp("CC:DD", "u2"))).toBe(false);
+  });
+
+  it("is false without a remote description or fingerprints", () => {
+    expect(sameDtlsSession(pc(null), sdp("AA:BB", "u1"))).toBe(false);
+    expect(sameDtlsSession(pc("v=0\r\n"), "v=0\r\n")).toBe(false);
   });
 });

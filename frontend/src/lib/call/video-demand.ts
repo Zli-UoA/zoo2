@@ -63,7 +63,15 @@ export interface ReceiveSample {
   framesDropped: number;
 }
 
-export function sampleReceive(items: Record<string, unknown>[]): ReceiveSample {
+/**
+ * Loss counts every inbound stream of the connection (it is one link). Frames count only the camera
+ * (`camera`: its transceiver's mid and receiving track id), so a screen share dropping frames does not
+ * pause a camera that plays fine, and a smooth screen share does not hide a camera that does not.
+ */
+export function sampleReceive(
+  items: Record<string, unknown>[],
+  camera: { mid?: string | null; trackId?: string | null },
+): ReceiveSample {
   const out: ReceiveSample = {
     packetsReceived: 0,
     packetsLost: 0,
@@ -76,7 +84,11 @@ export function sampleReceive(items: Record<string, unknown>[]): ReceiveSample {
     // Audio counts too: while the camera is paused, its loss still tells how the link is doing.
     out.packetsReceived += num(s.packetsReceived);
     out.packetsLost += Math.max(0, num(s.packetsLost));
-    if (s.kind === "video") {
+    const isCamera =
+      s.kind === "video" &&
+      ((!!camera.mid && s.mid === camera.mid) ||
+        (!!camera.trackId && s.trackIdentifier === camera.trackId));
+    if (isCamera) {
       out.framesDecoded += num(s.framesDecoded);
       out.framesDropped += num(s.framesDropped);
     }

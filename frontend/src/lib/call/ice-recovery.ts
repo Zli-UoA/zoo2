@@ -65,6 +65,8 @@ function healthy(pc: RTCPeerConnection) {
 export class IceRecovery {
   private timer: unknown = null;
   private inFlight = false;
+  /** The timer waits for the result of an attempt already sent (not the grace before the first). */
+  private waiting = false;
   private disposed = false;
   private restarts = 0;
   private attempts: number;
@@ -76,7 +78,7 @@ export class IceRecovery {
     this.attempts = opts.attemptsSoFar ?? 0;
     opts.pc.addEventListener("iceconnectionstatechange", this.onChange);
     // A rebuilt connection may never reach `failed` (its offer can go unanswered): check it later anyway.
-    if (this.attempts > 0) this.schedule(this.backoff());
+    if (this.attempts > 0) this.wait();
   }
 
   /** Attempts so far; a rebuild hands this to the new connection's recovery. */
@@ -91,14 +93,22 @@ export class IceRecovery {
   private clearTimer() {
     if (this.timer !== null) this.timers.clear(this.timer);
     this.timer = null;
+    this.waiting = false;
   }
 
   private schedule(ms: number) {
     this.clearTimer();
     this.timer = this.timers.set(() => {
       this.timer = null;
+      this.waiting = false;
       void this.attempt();
     }, ms);
+  }
+
+  /** Gives the attempt just sent its time before the next one. */
+  private wait() {
+    this.schedule(this.backoff());
+    this.waiting = true;
   }
 
   /** Wait after the n-th failed attempt: the restart timeout, then doubling up to the cap. */
@@ -128,10 +138,12 @@ export class IceRecovery {
 
   /**
    * The answerer asked for a restart: it sees the connection down even when this side does not
-   * (one-way loss). Ignored while an attempt is running or waiting.
+   * (one-way loss). A request that arrives while an attempt is running or waiting for its answer is the
+   * far side seeing the same drop: it joins that attempt instead of cutting its wait short (which would
+   * rebuild the connection before the restart's answer had a chance to arrive).
    */
   requested() {
-    if (this.disposed || !this.opts.offerer || this.inFlight) return;
+    if (this.disposed || !this.opts.offerer || this.inFlight || this.waiting) return;
     this.clearTimer();
     void this.attempt(true);
   }
@@ -170,7 +182,7 @@ export class IceRecovery {
     } finally {
       this.inFlight = false;
     }
-    if (!this.disposed) this.schedule(this.backoff());
+    if (!this.disposed) this.wait();
   }
 
   dispose() {
@@ -227,4 +239,23 @@ export function candidateForOtherGeneration(
   if (!ufrag || !pc.remoteDescription) return false;
   const current = remoteUfrag(pc);
   return !!current && current !== ufrag;
+}
+
+function fingerprints(sdp: string): string {
+  return [...sdp.matchAll(/^a=fingerprint:(.+)$/gm)]
+    .map((m) => m[1].trim().toLowerCase())
+    .sort()
+    .join("\n");
+}
+
+/**
+ * Whether an offer comes from the same DTLS session as the connection's current remote description: an
+ * ICE restart (or another renegotiation) on the far side's existing connection, from either role. Each
+ * new RTCPeerConnection makes its own certificate, so a rebuilt connection has another fingerprint.
+ */
+export function sameDtlsSession(pc: RTCPeerConnection, offerSdp: string): boolean {
+  const current = pc.remoteDescription?.sdp;
+  if (!current) return false;
+  const known = fingerprints(current);
+  return known !== "" && known === fingerprints(offerSdp);
 }
