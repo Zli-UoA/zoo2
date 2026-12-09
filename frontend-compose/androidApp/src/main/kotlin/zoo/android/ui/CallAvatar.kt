@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.coerceAtLeast
+import androidx.compose.ui.unit.coerceAtMost
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -337,7 +338,9 @@ private fun VideoCallPage(
         // 操作と終了ボタンを重みのない下の組にして先に高さを取り、見出しと映像は残りの高さ（重み）に置く。
         // 操作は高さの半分（終了ボタンの分を除く）まで、見出しは 1/4 までにし、超えたらそれぞれをスクロールする
         val headerMax = maxHeight / 4
+        // 操作は高さの半分（終了ボタンの分を除く。小さくても 1 段分）まで。ただし終了ボタンと間隔の分は必ず残す
         val controlsMax = (maxHeight / 2 - AndroidControlSize.target).coerceAtLeast(AndroidControlSize.target)
+            .coerceAtMost((maxHeight - AndroidControlSize.target - 12.dp).coerceAtLeast(0.dp))
         Column(
             Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,

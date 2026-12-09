@@ -106,5 +106,8 @@ class CallVideoCaptureTest {
     @Test fun failedLight() = capture("failed", dark = false)
     @Config(qualifiers = "ja-rJP-w320dp-h640dp-xxhdpi")
     @Test fun video320Light() = capture("video", dark = false, suffix = "-320dp")
+    /** 低い画面（横向き・分割画面）と大きい文字でも、終了ボタンの高さが残る。 */
+    @Config(qualifiers = "ja-rJP-w640dp-h200dp-xxhdpi", fontScale = 1.5f)
+    @Test fun videoShortLargeTextLight() = capture("video", dark = false, suffix = "-short")
 
 }

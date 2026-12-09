@@ -74,7 +74,8 @@ export class AndroidVideo {
   /** オフ・SFU への切り替えで進める。開きかけのカメラは、取得後にこれが変わっていたら送らずに止める。 */
   private generation = 0;
   private closed = false;
-  private quality = new Map<string, LinkQuality>();
+  /** 相手ごとの回線の判定。接続を作り直したら数え直すよう、判定した接続も覚える。 */
+  private quality = new Map<string, { pc: RTCPeerConnection; link: LinkQuality }>();
   private applied = new Map<string, QualityLevel>();
   /** 送信の設定を拒まれた相手。次のポーリングで、段階が変わらなくてもかけ直す。 */
   private failed = new Set<string>();
@@ -200,7 +201,7 @@ export class AndroidVideo {
 
   private async encode(id: string, slot: VideoSlot, sender: RTCRtpSender) {
     // 音声の保護の間は `audio`（映像を止める。Web と同じ）
-    const level = this.quality.get(id)?.sendLevel ?? "high";
+    const level = this.qualityOf(id)?.sendLevel ?? "high";
     const count = this.encodingPeerCount();
     const encoding = encodingFor(slot, level, count, this.cpuLimited);
     try {
@@ -264,13 +265,14 @@ export class AndroidVideo {
             return;
           const items: Record<string, unknown>[] = [];
           report.forEach((v) => items.push(v as Record<string, unknown>));
-          let quality = this.quality.get(id);
-          if (!quality) this.quality.set(id, (quality = new LinkQuality()));
+          let entry = this.quality.get(id);
+          if (entry?.pc !== pc) this.quality.set(id, (entry = { pc, link: new LinkQuality() }));
+          const quality = entry.link;
           if (quality.push(sampleLink(items, now))) changed.push(id);
         }),
       );
       if (!current()) return;
-      if (peers.some((p) => this.quality.get(p.id)?.reading?.cpuLimited))
+      if (peers.some((p) => this.qualityOf(p.id)?.reading?.cpuLimited))
         this.cpuHoldUntil = now + CPU_HOLD_MS;
       const cpu = now < this.cpuHoldUntil;
       const count = this.encodingPeerCount();
@@ -302,6 +304,13 @@ export class AndroidVideo {
     } finally {
       this.inFlight = false;
     }
+  }
+
+  /** 今の接続について判定した回線（作り直した接続には、前の接続の判定を使わない）。 */
+  private qualityOf(id: string): LinkQuality | undefined {
+    const entry = this.quality.get(id);
+    const pc = this.media.videoPeers().find((p) => p.id === id)?.pc;
+    return entry && entry.pc === pc ? entry.link : undefined;
   }
 
   /**
