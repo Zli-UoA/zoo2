@@ -46,6 +46,8 @@ class PhoneControllerTest {
         var cameraTimeout = false
         /** カメラの開始をこれが完了するまで止め、完了したら取り消された開始として失敗させる（エンジンと同じ）。 */
         var cameraStartGate: CompletableDeferred<Unit>? = null
+        /** true なら、ゲートを開けたあとの開始は失敗せずに成功を返す（止める指示より先に開き終えた場合）。 */
+        var cameraStartLateSuccess = false
         /** カメラのオフをこれが完了するまで止める。 */
         var cameraStopGate: CompletableDeferred<Unit>? = null
         var sfuTimeout = false
@@ -102,7 +104,7 @@ class PhoneControllerTest {
                     if (method in failingCommands) error("$method failed")
                     if (method in hangingCommands) awaitCancellation()
                     if (method == "video.camera" && cameraTimeout && payload.flag("on")) withTimeout(15_000) { awaitCancellation() }
-                    if (method == "video.camera" && payload.flag("on")) cameraStartGate?.let { it.await(); error("camera request cancelled") }
+                    if (method == "video.camera" && payload.flag("on")) cameraStartGate?.let { it.await(); if (!cameraStartLateSuccess) error("camera request cancelled") }
                     if (method == "video.camera" && !payload.flag("on")) cameraStopGate?.await()
                     if (kind == "sip" && method == "rtc.start" && payload["room_state"]?.jsonObject?.text("offerer_session_id") == payload.text("session_id")) callback("signal", obj("signal" to obj("type" to "offer", "sdp" to "v=0")))
                     if (kind == "sip" && method == "rtc.event" && payload["data"]?.jsonObject?.get("signal")?.jsonObject?.text("type") == "offer") callback("signal", obj("signal" to obj("type" to "answer", "sdp" to "v=0")))
@@ -576,6 +578,16 @@ class PhoneControllerTest {
         assertFalse(f.controller.cameraOn)
         assertFalse(f.controller.cameraError)
         assertFalse(f.controller.cameraBusy)
+        // 取り消した開始の応答が遅れて成功しても、オンに戻さず、is_video_on=true も送らない
+        val late = CompletableDeferred<Unit>()
+        f.cameraStartGate = late; f.cameraStartLateSuccess = true
+        f.controller.toggleCamera(); runCurrent()
+        f.controller.toggleCamera(); runCurrent()
+        val posts = f.requests.count { it == "POST /api/channels/general/call/state" }
+        f.cameraStartGate = null; late.complete(Unit); runCurrent()
+        f.cameraStartLateSuccess = false
+        assertFalse(f.controller.cameraOn)
+        assertEquals(posts, f.requests.count { it == "POST /api/channels/general/call/state" })
         // 開始の途中で止めた要求が届かなければ、撮影が続いているかもしれないのでオンの表示にする（もう一度押せる）
         val gate2 = CompletableDeferred<Unit>()
         f.cameraStartGate = gate2

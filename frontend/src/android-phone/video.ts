@@ -245,6 +245,9 @@ export class AndroidVideo {
   private async tick() {
     if (this.inFlight || !this.camera) return;
     this.inFlight = true;
+    // 待つ間にカメラを止めて開き直した・接続を作り直したら、古い読み取りを今のカメラの履歴に書かない
+    const camera = this.camera;
+    const current = () => this.camera === camera;
     try {
       const peers = this.media.videoPeers().filter((p) => p.pc.connectionState === "connected");
       const now = performance.now();
@@ -257,6 +260,8 @@ export class AndroidVideo {
           } catch {
             return;
           }
+          if (!current() || !this.media.videoPeers().some((v) => v.id === id && v.pc === pc))
+            return;
           const items: Record<string, unknown>[] = [];
           report.forEach((v) => items.push(v as Record<string, unknown>));
           let quality = this.quality.get(id);
@@ -264,7 +269,7 @@ export class AndroidVideo {
           if (quality.push(sampleLink(items, now))) changed.push(id);
         }),
       );
-      if (!this.camera) return;
+      if (!current()) return;
       if (peers.some((p) => this.quality.get(p.id)?.reading?.cpuLimited))
         this.cpuHoldUntil = now + CPU_HOLD_MS;
       const cpu = now < this.cpuHoldUntil;
@@ -278,6 +283,7 @@ export class AndroidVideo {
       for (const id of changed) this.failed.delete(id);
       if (all) this.failed.clear();
       if (all || changed.length) await this.media.refreshVideoEncodings(all ? undefined : changed);
+      if (!current()) return;
       // 表示は、実際に設定できた段階のうち、いちばん低いもの
       // 受信側の依頼で止めている相手は、回線の段階の表示に含めない（Web と同じ）
       const worst = summarizeSendLevels(
@@ -363,7 +369,7 @@ export class AndroidVideo {
         wanted.push({
           key: `${id}:screen`,
           track: screen,
-          label: this.labels.screenOf.replace("{{name}}", p.name),
+          label: this.labels.screenOf.replace("{{name}}", () => p.name),
           screen: true,
           self: false,
           note: "",

@@ -516,6 +516,13 @@ export class AudioCallMedia {
           this.signal(id, p.answer.signal, p.recovering);
           return;
         }
+        // 映像を申告したが実行時の検査（probeMeshVideo）に通らなかった端末に、映像付きのオファーが来た。
+        // 映像の接続を残さないよう、オファー側に音声だけで作り直してもらう。今の接続には手を付けない
+        // （音声だけにしたあとで、再送された古い映像のオファーが届いても、音声の接続を閉じない）
+        if (!this.videoEnabled && isVideoMids(s.mids)) {
+          this.signal(id, { type: "video_declined" }, p.recovering);
+          return;
+        }
         // 自分のオファーが応答待ちなら、相手（iOS のつなぎ直し）のオファーは受けない。相手が取り下げる
         if (this.isOfferer(id) && p.pc.signalingState === "have-local-offer") return;
         // 2 つめ以降のオファー（iOS の印のない ICE restart も）は、つなぎ直し
@@ -535,12 +542,6 @@ export class AudioCallMedia {
           this.retirePeer(id);
           p = this.peer(id, attempts, recovering);
           p.candidates.push(...held);
-        }
-        // 映像を申告したが実行時の検査（probeMeshVideo）に通らなかった端末に、映像付きのオファーが来た。
-        // 映像の接続を残さないよう、オファー側に音声だけで作り直してもらう
-        if (!this.videoEnabled && isVideoMids(s.mids) && !p.pc.remoteDescription) {
-          this.signal(id, { type: "video_declined" }, p.recovering);
-          return;
         }
         const mids = this.videoEnabled && isVideoMids(s.mids) ? s.mids : null;
         let answer: RTCSessionDescriptionInit;

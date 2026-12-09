@@ -122,9 +122,17 @@ it("declines a video offer when this side declared video but failed the runtime 
   // b は映像を申告した（video_capable）が、実行時の検査に通らず映像を使えない
   const { a, b, signals, close } = await pair(true, false, true, true);
   try {
-    await vi.waitFor(() => expect(a.peerConnections()[0]?.[1].signalingState).toBe("stable"), {
-      timeout: 10_000,
-    });
+    // 作り直した接続は音声のオファーを設定する前も stable なので、音声のオファーとアンサーが届くのも待つ
+    await vi.waitFor(
+      () => {
+        const offers = signals.filter((s) => s.from === "a" && s.signal.type === "offer");
+        expect(offers.length).toBeGreaterThan(1);
+        expect(typeof offers.at(-1)!.signal.sdp).toBe("string");
+        expect(signals.some((s) => s.from === "b" && s.signal.type === "answer")).toBe(true);
+        expect(a.peerConnections()[0]?.[1].signalingState).toBe("stable");
+      },
+      { timeout: 10_000 },
+    );
     // 映像の接続は残さず、オファー側が音声だけでオファーし直す
     expect(signals.some((s) => s.from === "b" && s.signal.type === "video_declined")).toBe(true);
     const offers = signals.filter((s) => s.from === "a" && s.signal.type === "offer");
