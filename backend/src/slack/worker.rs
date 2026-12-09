@@ -1699,22 +1699,25 @@ async fn import(s: &AppState, job: &Job, lease: &Lease) -> Result<(), AppError> 
     };
     // Slack でアーカイブ済みのチャンネルと、管理者がアーカイブを指定したチャンネルは、作った取り込み先も最後に
     // まとめてアーカイブする。途中でアーカイブすると、再開したときに取り込み先の確認 (`ensure_plaintext_allowed`) で止まるため。
-    for (_channel, channel_id, archive) in &targets {
-        if *archive {
-            exec(
-                &mut tx,
-                "UPDATE channels SET archive_at=CURRENT_TIMESTAMP WHERE id=$1 AND archive_at IS NULL",
-                &[channel_id],
-            )
-            .await?;
-        }
+    // アーカイブした公開チャンネルは、作った人を加えて所有者にする (`owner`)。上の所有者の確認はアーカイブの前なので、
+    // アーカイブと同じトランザクションで (ジョブの完了と一緒に) もう一度そろえる
+    let archive: Vec<&str> = targets
+        .iter()
+        .filter(|(_, _, archive)| *archive)
+        .map(|(_, channel_id, _)| channel_id.as_str())
+        .collect();
+    if !archive.is_empty() {
+        super::owner::archive_and_apply(&mut tx, &team, &archive).await?;
     }
-    exec(
+    // リースを持っているときだけ完了にする。アーカイブと所有者の変更 (ロック待ちが入る) の間にリースが切れて、
+    // ほかのワーカーがジョブを取り直していたら、チャンネルの変更ごとロールバックする (進捗の更新と同じ)
+    let completed = query(
         &mut tx,
         "UPDATE slack_import_jobs SET status=$3,processed_messages=$4::bigint,total_files=$5::bigint,\
          processed_files=(SELECT count(*) FROM slack_files WHERE job_id=$1 AND status<>'pending'),\
          attempts=0,error=NULL,lease_until=NULL,lease_token=NULL,available_at=now(),updated_at=now(),\
-         finished_at=CASE WHEN $3='completed' THEN now() END WHERE id=$1 AND lease_token=$2",
+         finished_at=CASE WHEN $3='completed' THEN now() END WHERE id=$1 AND lease_token=$2 \
+         RETURNING json_build_object('ok',true)::text",
         &[
             &job.id,
             &job.token,
@@ -1724,6 +1727,10 @@ async fn import(s: &AppState, job: &Job, lease: &Lease) -> Result<(), AppError> 
         ],
     )
     .await?;
+    if completed.is_empty() {
+        let _ = tx.rollback().await;
+        return Err(AppError::Conflict(LEASE_LOST.into()));
+    }
     tx.commit().await?;
     // ZIP はエクスポートとして残し、管理者が消すか新しい ZIP に置き換わるまで使う
     Ok(())
