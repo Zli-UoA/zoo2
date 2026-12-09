@@ -260,9 +260,16 @@ describe("channel prefetch", () => {
     ];
     mocks.syncing = false;
     render(<UnreadChannelPrefetch activeChannelId="active" />);
-    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("dm", expect.anything()), {
-      timeout: 5000,
-    });
+    await vi.waitFor(
+      () =>
+        expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))].sort()).toEqual([
+          "dm",
+          "priv",
+          "pub",
+        ]),
+      { timeout: 5000 },
+    );
+  });
     expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))].sort()).toEqual([
       "dm",
       "priv",

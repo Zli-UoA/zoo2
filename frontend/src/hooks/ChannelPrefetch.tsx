@@ -261,8 +261,10 @@ export function ChannelPrefetcher({
 }) {
   const { isOnline, persistenceStatus } = useOfflineStatus();
   const visible = useDocumentVisible();
-  // 端末への保存 (OPFS) が使えないと、接続を閉じた5件目以降は取得した行が残らず、先読みが無駄になる。
-  // その環境では、購読を保つ先頭の分だけにする。
+  // 端末への保存 (OPFS) が使えない環境では、接続を閉じた5件目以降の先読みは、取得した行が OPFS に
+  // 残らず、通信の割にあとで使われにくい。通信を抑えるため、購読を保つ先頭の分だけにする。
+  // (通常画面の最新ページは `useMessageFeed` が IndexedDB の控えにも保存するが、別のページサイズの
+  // Catch Up の先読みは控えに保存されない。)
   const targetIds = useMemo(
     () => (persistenceStatus === "ready" ? channelIds : channelIds.slice(0, PREFETCH_KEEP_COUNT)),
     [channelIds, persistenceStatus],
