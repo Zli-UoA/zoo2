@@ -141,8 +141,9 @@ export async function refreshCatalog(
   while (state.request) {
     const inflight = state.request;
     await inflight.catch(() => {});
-    // 合流先が同期のPOSTを含むときだけ、同期要求を合流させる。
-    if (state.request && state.request !== inflight && state.requestSynced && options.sync) {
+    // 待つ間に始まった取得は、この呼び出しより後のものなので合流する。
+    // ただし同期は、同期のPOSTを含む取得にだけ合流できる。
+    if (state.request && state.request !== inflight && (!options.sync || state.requestSynced)) {
       return state.request;
     }
     if (state.request === inflight) break;
