@@ -61,8 +61,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let notice = encryption_notice(app, usize::from(frame.area().width), usize::from(room));
     let notice_height = notice.len() as u16;
     let [main, notice_area, composer, status] = Layout::vertical([
-        // 書式バーを開いているときは、全キーを見せるため、タイムラインを最小限（2 行）まで縮める。
-        Constraint::Min(if bar_lines.is_empty() { 5 } else { 2 }),
+        // 書式バーを開いているときは、全キーを見せるため、タイムラインを最小限（1 行）まで縮める。
+        Constraint::Min(if bar_lines.is_empty() { 5 } else { 1 }),
         Constraint::Length(notice_height),
         Constraint::Length(composer_height),
         Constraint::Length(1),
@@ -1242,10 +1242,10 @@ struct Cluster {
     w: usize,
 }
 
-/// 書式バーの行。画面の高さから、タイムライン（最小 2 行）・状態表示・入力欄の枠と本文を引いた残りに収める。
+/// 書式バーの行。画面の高さから、タイムライン（最小 1 行）・状態表示・入力欄の枠と本文を引いた残りに収める。
 fn bar_lines_for(app: &App, width: usize, frame_height: u16) -> Vec<Line<'static>> {
     let text_rows = app.composer.lines().len().clamp(1, 6);
-    let room = usize::from(frame_height).saturating_sub(2 + 1 + 2 + text_rows);
+    let room = usize::from(frame_height).saturating_sub(1 + 1 + 2 + text_rows);
     format_bar_lines(width, room.max(1))
 }
 
@@ -2041,18 +2041,24 @@ mod tests {
             KeyCode::Char('t'),
             KeyModifiers::CONTROL,
         )));
-        let mut terminal = Terminal::new(TestBackend::new(14, 9)).unwrap();
-        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
-        let buffer = terminal.backend().buffer();
-        let mut screen = String::new();
-        for y in 0..buffer.area.height {
-            for x in 0..buffer.area.width {
-                screen.push_str(buffer[(x, y)].symbol());
+        for height in [9, 6] {
+            let mut terminal = Terminal::new(TestBackend::new(14, height)).unwrap();
+            terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+            let buffer = terminal.backend().buffer();
+            let mut screen = String::new();
+            for y in 0..buffer.area.height {
+                for x in 0..buffer.area.width {
+                    screen.push_str(buffer[(x, y)].symbol());
+                }
+                screen.push('\n');
             }
-            screen.push('\n');
-        }
-        for key in ["[b]", "[i]", "[s]", "[l]", "[q]", "[c]", "[k]"] {
-            assert!(screen.contains(key), "{key} が見えない:\n{screen}");
+            if height == 9 {
+                for key in ["[b]", "[i]", "[s]", "[l]", "[q]", "[c]", "[k]"] {
+                    assert!(screen.contains(key), "{key} が見えない:\n{screen}");
+                }
+            } else {
+                assert!(screen.contains("bislqck"), "{screen}");
+            }
         }
     }
 
