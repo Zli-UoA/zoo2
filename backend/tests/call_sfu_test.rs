@@ -2673,6 +2673,20 @@ async fn sfu_switch_waits_while_video_is_on() -> anyhow::Result<()> {
     // 同じ。join と同じ順でロックを取るトランザクションの最中に update_state を出しても、デッドロックしない。
     let mut join_db = db.clone();
     let mut join_tx = join_db.transaction().await?;
+    let holder_pid = {
+        let rows = toasty::sql::query("SELECT pg_backend_pid()::text")
+            .exec(&mut join_tx)
+            .await?;
+        rows.into_iter()
+            .find_map(|row| match row {
+                toasty::stmt::Value::Record(rec) => match rec.fields.into_iter().next() {
+                    Some(toasty::stmt::Value::String(pid)) => Some(pid),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("pg_backend_pid")
+    };
     toasty::sql::query(
         "SELECT session_id::text FROM call_presence
          WHERE channel_id = $1 AND session_id = $2::uuid FOR UPDATE",
@@ -2698,8 +2712,29 @@ async fn sfu_switch_waits_while_video_is_on() -> anyhow::Result<()> {
             .await
         })
     };
-    // update_state が行ロックを待つところまで進めてから、join と同じく call_rooms を更新する。
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    // update_state が join の接続に止められている（行ロックを待っている）ことを確かめてから、join と同じく
+    // call_rooms を更新する。固定の待ち時間だと、update_state がまだ届いていないまま進み、ロックの順が
+    // 逆の実装でも通ってしまう。
+    let mut blocked = false;
+    for _ in 0..100 {
+        let rows = toasty::sql::query(
+            "SELECT count(*)::text FROM pg_stat_activity
+             WHERE datname = current_database() AND pid <> pg_backend_pid()
+               AND $1::int = ANY(pg_blocking_pids(pid)) AND query ILIKE '%call_presence%'",
+        )
+        .bind(holder_pid.clone())
+        .exec(&mut db)
+        .await?;
+        blocked = rows.into_iter().next().is_some_and(|row| {
+            matches!(row, toasty::stmt::Value::Record(r)
+                if matches!(r.fields.first(), Some(toasty::stmt::Value::String(s)) if s != "0"))
+        });
+        if blocked {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(blocked, "update_state did not wait on the join's row lock");
     toasty::sql::statement(
         "UPDATE call_rooms SET track_version = track_version + 1 WHERE channel_id = $1",
     )

@@ -1364,20 +1364,28 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           discardPick();
           return;
         }
-        if (!wantVideoRef.current[slot]) {
-          discardPick();
+        // 処理は、押した操作（want）のとおりに行う。オフの操作は外すだけで、取り直しはしない
+        // （オフ・オンと続けて押したとき、取り直しは後のオンの処理だけが行う）
+        if (!want) {
           if (localVideoRef.current[slot]) await setLocalVideo(slot, null);
           return;
         }
+        // オンの操作のあとでオフにした
+        if (!wantVideoRef.current[slot]) {
+          discardPick();
+          return;
+        }
         // オフの操作で止めた track は、キューがまだ外していなくても「無い」と扱い、取り直す
-        // （キューが別の取得を待つ間にオフ・オンを続けて押すと、止まった track が残るため）
         if (localVideoRef.current[slot]?.readyState === "live") {
           discardPick();
           return;
         }
         let acquired: AcquiredCamera | MediaStreamTrack;
         try {
-          acquired = screenPick ? await screenPick : await acquireCamera(cameraIdRef.current);
+          acquired =
+            slot === "screen"
+              ? await (screenPick ?? acquireScreen())
+              : await acquireCamera(cameraIdRef.current);
         } catch (err) {
           if (stale()) return;
           if (wantVideoRef.current[slot] === want) wantVideoRef.current[slot] = false;
