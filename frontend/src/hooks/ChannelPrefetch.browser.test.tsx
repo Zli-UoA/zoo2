@@ -270,12 +270,6 @@ describe("channel prefetch", () => {
       { timeout: 5000 },
     );
   });
-    expect([...new Set(mocks.feed.mock.calls.map(([id]) => id))].sort()).toEqual([
-      "dm",
-      "priv",
-      "pub",
-    ]);
-  });
 
   it("limits to the kept head when local persistence is unavailable", async () => {
     mocks.persistence = "unavailable";
