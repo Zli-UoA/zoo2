@@ -91,11 +91,25 @@ export function createChannelRetention({
    * (effect) が済むまで判定を遅らせ、参照と書き込み待ちを再確認する。
    */
   const release = (channelId: string) => {
+    const requestedAt = now();
     schedule(() => {
       if ((refs.get(channelId) ?? 0) > 0 || !cached().has(channelId)) return;
+      // 予約のあとに取得された (本表示の描画が済み、保持登録の effect を待っている) ものは、
+      // 閉じずに LRU へ任せる。
+      if ((lastUsed.get(channelId) ?? 0) > requestedAt) return;
       if (cleanup(channelId)) lastUsed.delete(channelId);
     }, RELEASE_DEFER_MS);
   };
 
-  return { retain, touch, evict, requestEvict, release };
+  /**
+   * 同期に失敗したコレクションを、すぐ捨てる。次に取得する側 (本表示) が、停止したインスタンスでなく
+   * 新しいもので初回同期をやり直せる。先読み自身の参照 (`ownRefs`) だけなら捨て、本表示も使っているとき
+   * (それを超える参照) と書き込み待ちのときは捨てない。
+   */
+  const discard = (channelId: string, ownRefs = 1) => {
+    if ((refs.get(channelId) ?? 0) > ownRefs || !cached().has(channelId)) return;
+    if (cleanup(channelId)) lastUsed.delete(channelId);
+  };
+
+  return { retain, touch, evict, requestEvict, release, discard };
 }

@@ -451,6 +451,8 @@ export interface CollectionsBundle {
   retainChannel: (channelId: string) => () => void;
   /** 参照が0のチャンネルのコレクションを、猶予を待たずに解放する (先読みの後始末)。 */
   releaseChannel: (channelId: string) => void;
+  /** 同期に失敗した先読みのコレクションを、本表示が使っていなければすぐ捨てる。 */
+  discardChannel: (channelId: string, ownRefs?: number) => void;
   /** `channel_id` 単位で生成しキャッシュした messages コレクションを返す。 */
   messages: (channelId: string) => MessagesCollection;
   /** `channel_id` 単位で生成しキャッシュした message_reactions コレクションを返す。 */
@@ -612,6 +614,7 @@ export function getCollections(
     },
     retainChannel: channelRetention.retain,
     releaseChannel: channelRetention.release,
+    discardChannel: channelRetention.discard,
     reactions: (channelId) => {
       channelRetention.touch(channelId);
       let collection = reactionCache.get(channelId);

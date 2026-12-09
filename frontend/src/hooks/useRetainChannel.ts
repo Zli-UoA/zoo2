@@ -24,3 +24,15 @@ export function useReleaseChannelOnUnmount(channelId: string): void {
   const collections = useCollections();
   useEffect(() => () => collections.releaseChannel?.(channelId), [collections, channelId]);
 }
+
+/** 先読みの同期に失敗したら、停止したコレクションを本表示へ渡さないよう、すぐ捨てる。 */
+export function useDiscardChannelOnFailure(
+  channelId: string,
+  failed: boolean,
+  ownRefs: number,
+): void {
+  const collections = useCollections();
+  useEffect(() => {
+    if (failed) collections.discardChannel?.(channelId, ownRefs);
+  }, [collections, channelId, failed]);
+}

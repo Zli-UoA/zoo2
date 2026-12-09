@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { useReleaseChannelOnUnmount } from "./useRetainChannel";
+import { useDiscardChannelOnFailure, useReleaseChannelOnUnmount } from "./useRetainChannel";
 import { useActiveChannels, useMessageFeed } from "./useRealtime";
 import { useOptionalUnread, type ChannelReadState } from "./useUnread";
 import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
@@ -65,9 +65,27 @@ function PrefetchChannel({
   useEffect(() => {
     if (settled) onDone(channelId, !failed);
   }, [settled, failed, channelId, onDone]);
+  useDiscardChannelOnFailure(channelId, failed, PREFETCH_OWN_REFS);
   // 先読みだけが使っていた接続は、購読を外したらすぐ閉じる (同時の接続数を積み上げない)。
   useReleaseChannelOnUnmount(channelId);
   return null;
+}
+
+/**
+ * 1 つの `PrefetchChannel` が持つ保持の参照数 (`useMessageFeed` と、そこから呼ぶ
+ * `useOptimisticDisplay` が、それぞれ `useRetainChannel` する)。これを超える参照は本表示のもの。
+ */
+const PREFETCH_OWN_REFS = 2;
+
+/**
+ * 先読みを済ませた記録 (ページサイズ + チャンネル)。画面の切替で `ChannelPrefetcher` が作り直されても、
+ * 端末へ保存済みの後ろの分を、短時間のうちに取り直さない。保持4件の購読は引き継がない。
+ */
+const WARMED_TTL_MS = 10 * 60 * 1000;
+const warmed = new Map<string, number>();
+const warmedKey = (pageSize: number, channelId: string) => `${pageSize}:${channelId}`;
+export function resetPrefetchRecords(): void {
+  warmed.clear();
 }
 
 /** 先読みを始める間隔。表示中の画面の取得と競合しないよう、1件ずつ空き時間に始める。 */
@@ -78,25 +96,40 @@ export const PREFETCH_STAGGER_MS = 400;
  * 終えたもの (`done`) は購読を外し、次を始める。開始済みは ID で持つので、対象が入れ替わっても
  * 続けて対象のものは維持され、新しく入ったものだけが間隔を空けて始まる。
  */
-function useStaggeredStart(channelIdList: readonly string[], enabled: boolean) {
+function useStaggeredStart(channelIdList: readonly string[], enabled: boolean, pageSize: number) {
   // 親の再描画で配列が作り直されても、中身が同じなら待機をやり直さない。
   const key = channelIdList.join("\n");
   // oxlint-disable-next-line react-hooks/exhaustive-deps
   const channelIds = useMemo(() => channelIdList, [key]);
-  const [started, setStarted] = useState<ReadonlySet<string>>(new Set());
-  const [done, setDone] = useState<ReadonlySet<string>>(new Set());
+  // 直前に先読みを済ませた後ろの分 (保存済み) は、作り直されても取り直さない。
+  const [initial] = useState<ReadonlySet<string>>(() => {
+    const at = Date.now();
+    return new Set(
+      channelIdList.filter(
+        (id, index) =>
+          index >= PREFETCH_KEEP_COUNT &&
+          at - (warmed.get(warmedKey(pageSize, id)) ?? 0) < WARMED_TTL_MS,
+      ),
+    );
+  });
+  const [started, setStarted] = useState<ReadonlySet<string>>(initial);
+  const [done, setDone] = useState<ReadonlySet<string>>(initial);
   // 同期に失敗したもの。本表示へ引き継がず解放する。
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
-  const markDone = useCallback((id: string, ok: boolean) => {
-    setDone((current) => (current.has(id) ? current : new Set(current).add(id)));
-    setFailed((current) => {
-      if (ok === !current.has(id)) return current;
-      const next = new Set(current);
-      if (ok) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+  const markDone = useCallback(
+    (id: string, ok: boolean) => {
+      if (ok) warmed.set(warmedKey(pageSize, id), Date.now());
+      setDone((current) => (current.has(id) ? current : new Set(current).add(id)));
+      setFailed((current) => {
+        if (ok === !current.has(id)) return current;
+        const next = new Set(current);
+        if (ok) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+    },
+    [pageSize],
+  );
   useEffect(() => {
     if (!enabled) {
       // 非表示・オフラインの間は購読が外れる。先頭の保持分と失敗したものは、復帰したとき
@@ -152,7 +185,7 @@ export function ChannelPrefetcher({
 }) {
   const { isOnline } = useOfflineStatus();
   const visible = useDocumentVisible();
-  const { active, markDone } = useStaggeredStart(channelIds, isOnline && visible);
+  const { active, markDone } = useStaggeredStart(channelIds, isOnline && visible, pageSize);
   if (!isOnline || !visible) return null;
   return (
     <>

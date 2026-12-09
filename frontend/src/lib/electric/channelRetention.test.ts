@@ -143,4 +143,14 @@ describe("createChannelRetention", () => {
     late();
     releaseUsed();
   });
+
+  it("discards a failed prefetch instance at once unless the real view also holds it", () => {
+    const t = setup();
+    t.open("prefetchOnly"); // 先読み自身の参照だけ
+    t.open("shared");
+    t.retention.retain("shared"); // 本表示も参照
+    t.retention.discard("prefetchOnly");
+    t.retention.discard("shared");
+    expect(t.cleaned).toEqual(["prefetchOnly"]);
+  });
 });

@@ -1,7 +1,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { ChannelPrefetcher, UnreadChannelPrefetch } from "./ChannelPrefetch";
+import { ChannelPrefetcher, resetPrefetchRecords, UnreadChannelPrefetch } from "./ChannelPrefetch";
 
 const mocks = vi.hoisted(() => ({
   feed: vi.fn(),
@@ -28,7 +28,10 @@ vi.mock("./useRealtime", () => ({
     };
   },
 }));
-vi.mock("./useRetainChannel", () => ({ useReleaseChannelOnUnmount: () => {} }));
+vi.mock("./useRetainChannel", () => ({
+  useReleaseChannelOnUnmount: () => {},
+  useDiscardChannelOnFailure: () => {},
+}));
 vi.mock("./useUnread", () => ({ useOptionalUnread: () => mocks.unread }));
 vi.mock("../lib/offline/offline-context", () => ({
   useOfflineStatus: () => ({ isOnline: mocks.online }),
@@ -42,6 +45,7 @@ function setVisibility(state: "visible" | "hidden") {
 describe("channel prefetch", () => {
   afterEach(() => {
     cleanup();
+    resetPrefetchRecords();
     mocks.feed.mockReset();
     mocks.online = true;
     mocks.unread = null;
@@ -113,6 +117,23 @@ describe("channel prefetch", () => {
       timeout: 5000,
     });
     expect(new Set(mocks.feed.mock.calls.map(([id]) => id)).size).toBeLessThanOrEqual(2);
+  });
+
+  it("does not refetch the saved tail again when the prefetcher is remounted soon after", async () => {
+    mocks.syncing = false;
+    const ids = ["a", "b", "c", "d", "e", "f"];
+    const first = render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    await vi.waitFor(() => expect(mocks.feed).toHaveBeenCalledWith("f", { pageSize: 50 }), {
+      timeout: 10000,
+    });
+    first.unmount();
+    mocks.feed.mockClear();
+    render(<ChannelPrefetcher channelIds={ids} pageSize={50} />);
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    // 5・6件目 (e・f) は保存済みなので取り直さない。
+    const refetched = new Set(mocks.feed.mock.calls.map(([id]) => id));
+    expect(refetched.has("e")).toBe(false);
+    expect(refetched.has("f")).toBe(false);
   });
 
   it("does not open connections while offline or hidden, and starts when it comes back", async () => {
