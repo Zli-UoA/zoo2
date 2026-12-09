@@ -1,3 +1,4 @@
+import { discardPendingTracks, pendingTrack } from "./pending-track";
 import {
   loadCallAudioProcessing,
   sameCallAudioProcessing,
@@ -576,7 +577,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
     pendingMicTrackRef.current?.stop();
     pendingMicTrackRef.current = null;
     // カメラと画面も止める（退出・切断・アンマウント・アカウント切替はすべてここを通る）
-    for (const discard of pendingScreenPicksRef.current) discard();
+    discardPendingTracks(pendingScreenPicksRef.current);
     for (const slot of VIDEO_SLOTS) {
       localVideoRef.current[slot]?.stop();
       localVideoRef.current[slot] = null;
@@ -1322,7 +1323,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
   const enterSfuMode = useCallback(() => {
     roomModeRef.current = "sfu";
     setRoomMode("sfu");
-    for (const discard of pendingScreenPicksRef.current) discard();
+    discardPendingTracks(pendingScreenPicksRef.current);
     for (const slot of VIDEO_SLOTS) {
       localVideoRef.current[slot]?.stop();
       localVideoRef.current[slot] = null;
@@ -1360,29 +1361,15 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
       // 止めた track は何も送らない。ピアからの取り外しとサーバーへの通知はキューで続ける
       if (!want) {
         localVideoRef.current[slot]?.stop();
-        if (slot === "screen") for (const discard of pendingScreenPicksRef.current) discard();
+        if (slot === "screen") discardPendingTracks(pendingScreenPicksRef.current);
       }
       // 画面の選択は、クリックの処理の中で開く（キューを待つと、操作による許可が切れて開けない）。
       // 採用はキューで行う。採用しないと決まったら（停止・退出を含む）、キューを待たずに止める
-      const screenPick = slot === "screen" && want ? acquireScreen() : null;
-      let picked: MediaStreamTrack | null = null;
-      let dropped = false;
-      const discardPick = () => {
-        if (!screenPick || dropped) return;
-        dropped = true;
-        pendingScreenPicksRef.current.delete(discardPick);
-        picked?.stop();
-      };
-      if (screenPick) {
-        pendingScreenPicksRef.current.add(discardPick);
-        screenPick.then(
-          (track) => {
-            picked = track;
-            if (dropped) track.stop();
-          },
-          () => pendingScreenPicksRef.current.delete(discardPick),
-        );
-      }
+      const screenPick =
+        slot === "screen" && want
+          ? pendingTrack(acquireScreen(), pendingScreenPicksRef.current)
+          : null;
+      const discardPick = () => screenPick?.discard();
       const stale = () =>
         callGenerationRef.current !== gen ||
         sessionIdRef.current !== session ||
@@ -1412,7 +1399,7 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
         try {
           acquired =
             slot === "screen"
-              ? await (screenPick ?? acquireScreen())
+              ? await (screenPick?.promise ?? acquireScreen())
               : await acquireCamera(cameraIdRef.current);
         } catch (err) {
           if (stale()) return;
@@ -1434,8 +1421,8 @@ export function CallProvider({ config: explicitConfig, children }: CallProviderP
           return;
         }
         const track = "track" in acquired ? acquired.track : acquired;
-        pendingScreenPicksRef.current.delete(discardPick);
-        if (dropped || stale() || !wantVideoRef.current[slot]) {
+        screenPick?.adopt();
+        if (screenPick?.dropped || stale() || !wantVideoRef.current[slot]) {
           track.stop();
           return;
         }

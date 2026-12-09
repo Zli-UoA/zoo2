@@ -12,7 +12,6 @@ import {
 function sample(over: Partial<LinkSample> & { at: number }): LinkSample {
   return {
     packetsSent: 0,
-    packetsLost: 0,
     rttMs: 50,
     availableOutgoingBitrate: null,
     bytesSent: 0,
@@ -22,7 +21,7 @@ function sample(over: Partial<LinkSample> & { at: number }): LinkSample {
   };
 }
 
-/** Feeds samples 2 seconds apart, each adding `sent` packets and `lost` losses. */
+/** Feeds samples 2 seconds apart, each sending 100 packets with a new report that lost `lost` of them. */
 function feed(
   q: LinkQuality,
   steps: { lost: number; rttMs?: number }[],
@@ -34,7 +33,14 @@ function feed(
     sent += 100;
     lost += s.lost;
     at += 2000;
-    q.push(sample({ at, packetsSent: sent, packetsLost: lost, rttMs: s.rttMs ?? 50 }));
+    q.push(
+      sample({
+        at,
+        packetsSent: sent,
+        reports: { rv: { seq: at, fractionLost: s.lost / 100 } },
+        rttMs: s.rttMs ?? 50,
+      }),
+    );
     levels.push(q.level);
   }
   return { levels, end: { sent, lost, at } };
@@ -66,7 +72,6 @@ describe("sampleLink", () => {
     );
     expect(s).toMatchObject({
       packetsSent: 400,
-      packetsLost: 6,
       rttMs: 60,
       availableOutgoingBitrate: 900_000,
       limitation: "bandwidth",
@@ -91,16 +96,21 @@ describe("sampleLink RTT", () => {
 });
 
 describe("gradeLink", () => {
-  const prev = sample({ at: 0, packetsSent: 0, packetsLost: 0 });
-  it("uses the loss between two samples, not the total", () => {
-    const next = sample({ at: 2000, packetsSent: 200, packetsLost: 10 });
-    expect(gradeLink(prev, next, 50)).toMatchObject({ grade: "bad", lossRatio: 10 / 200 });
+  const prev = sample({ at: 0, packetsSent: 0, reports: { rv: { seq: 0, fractionLost: 0 } } });
+  const reported = (fractionLost: number, packetsSent = 100) =>
+    sample({ at: 2000, packetsSent, reports: { rv: { seq: 1, fractionLost } } });
+  it("grades the loss of the new report", () => {
+    expect(gradeLink(prev, reported(0.1), 50)).toMatchObject({ grade: "severe", lossRatio: 0.1 });
+    expect(gradeLink(prev, reported(0.03), 50)).toMatchObject({ grade: "bad", lossRatio: 0.03 });
+    expect(gradeLink(prev, reported(0), 50)).toMatchObject({ grade: "good", lossRatio: 0 });
   });
-  it("counts the lost packets within the packets sent (10 of 100 is 10%)", () => {
-    const next = sample({ at: 2000, packetsSent: 100, packetsLost: 10 });
-    expect(gradeLink(prev, next, 50)).toMatchObject({ grade: "severe", lossRatio: 0.1 });
-    const three = sample({ at: 2000, packetsSent: 100, packetsLost: 3 });
-    expect(gradeLink(prev, three, 50)).toMatchObject({ grade: "bad", lossRatio: 0.03 });
+  it("leaves the loss unknown, not pending, when the browser gives no fractionLost", () => {
+    const bare = (at: number) => sample({ at, packetsSent: at / 20 });
+    expect(gradeLink(bare(0), bare(2000), 50)).toMatchObject({
+      grade: "good",
+      lossRatio: null,
+      lossPending: false,
+    });
   });
   it("judges RTT by its rise over the lowest RTT, so a far link is not always bad", () => {
     const next = sample({ at: 2000, packetsSent: 200, rttMs: 450 });
@@ -108,7 +118,7 @@ describe("gradeLink", () => {
     expect(gradeLink(prev, next, 40).grade).toBe("severe");
   });
   it("ignores loss when too few packets were sent", () => {
-    const next = sample({ at: 2000, packetsSent: 5, packetsLost: 5 });
+    const next = reported(0.5, 5);
     expect(gradeLink(prev, next, 50).lossRatio).toBeNull();
   });
   it("treats an estimate below the measured send rate as bad", () => {
@@ -149,12 +159,11 @@ describe("gradeLink", () => {
       reports: { rv: { seq: 1, fractionLost: 0.5 } },
     });
     // A stream's first report says nothing about this poll.
-    expect(gradeLink(prev, first, 50).lossRatio).toBeNull();
+    expect(gradeLink(sample({ at: 0 }), first, 50).lossRatio).toBeNull();
     // Two polls' loss arriving in one late report is that report's fraction, not all of it in one poll.
     const late = sample({
       at: 4000,
       packetsSent: 200,
-      packetsLost: 12,
       reports: { rv: { seq: 2, fractionLost: 0.06 } },
     });
     expect(gradeLink(first, late, 50)).toMatchObject({ lossRatio: 0.06, grade: "bad" });
@@ -162,7 +171,6 @@ describe("gradeLink", () => {
     const quiet = sample({
       at: 6000,
       packetsSent: 300,
-      packetsLost: 12,
       reports: { rv: { seq: 2, fractionLost: 0.06 } },
     });
     expect(gradeLink(late, quiet, 50).lossRatio).toBeNull();
@@ -178,12 +186,13 @@ describe("sampleLink reports", () => {
     fractionLost: 0.02,
     timestamp: 5000,
   };
-  it("tells new reports by reportsReceived, else roundTripTimeMeasurements, else timestamp", () => {
+  it("tells new reports by reportsReceived, else timestamp (not RTT measurements)", () => {
     expect(sampleLink([out, { ...remote, reportsReceived: 4 }], 1).reports).toEqual({
       rv: { seq: 4, fractionLost: 0.02 },
     });
+    // roundTripTimeMeasurements skips reports without a valid RTT, so it is not used.
     expect(sampleLink([out, { ...remote, roundTripTimeMeasurements: 3 }], 1).reports).toEqual({
-      rv: { seq: 3, fractionLost: 0.02 },
+      rv: { seq: 5000, fractionLost: 0.02 },
     });
     expect(sampleLink([out, remote], 1).reports).toEqual({ rv: { seq: 5000, fractionLost: 0.02 } });
   });

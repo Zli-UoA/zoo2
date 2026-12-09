@@ -35,7 +35,6 @@ const RTT_RISE_GOOD_MS = 75;
 export interface LinkSample {
   at: number;
   packetsSent: number;
-  packetsLost: number;
   rttMs: number | null;
   /** Chromium only. */
   availableOutgoingBitrate: number | null;
@@ -43,10 +42,11 @@ export interface LinkSample {
   bytesSent: number;
   /**
    * Each remote report's loss for its own report interval (`fractionLost`) and a value that grows with
-   * each new report (`seq`: `reportsReceived`, else the standard `roundTripTimeMeasurements`, else the
-   * time the report arrived, `timestamp`), by remote stream id. The local `packetsSent` moves on its own
-   * clock while `packetsLost` only moves when a receiver report arrives, so comparing the two splits one
-   * interval's loss across polls. Empty where the browser gives no `fractionLost`.
+   * each new report (`seq`: `reportsReceived`, else the time the report arrived, `timestamp`; not
+   * `roundTripTimeMeasurements`, which skips reports without a valid RTT), by remote stream id. The
+   * local `packetsSent` moves on its own clock while `packetsLost` only moves when a receiver report
+   * arrives, so comparing the two splits one interval's loss across polls; loss is read only from the
+   * reports. Empty where the browser gives no `fractionLost`.
    */
   reports: Record<string, { seq: number; fractionLost: number }>;
   /** Chromium and Safari. */
@@ -56,7 +56,6 @@ export interface LinkSample {
 /** Reads the totals of every RTP stream this connection sends (audio included, so a paused camera still measures). */
 export function sampleLink(items: Record<string, unknown>[], at: number): LinkSample {
   let packetsSent = 0;
-  let packetsLost = 0;
   let bytesSent = 0;
   // The remote reports' RTT is the one to judge; the candidate pair's is only a fallback.
   let remoteRttMs: number | null = null;
@@ -70,19 +69,14 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
     if (s.type === "remote-inbound-rtp") {
       const local = typeof s.localId === "string" ? byId.get(s.localId) : undefined;
       const sent = typeof local?.packetsSent === "number" ? local.packetsSent : null;
-      if (sent !== null) {
-        packetsSent += sent;
-        if (typeof s.packetsLost === "number") packetsLost += Math.max(0, s.packetsLost);
-      }
+      if (sent !== null) packetsSent += sent;
       if (typeof s.id === "string" && typeof s.fractionLost === "number") {
         const seq =
           typeof s.reportsReceived === "number"
             ? s.reportsReceived
-            : typeof s.roundTripTimeMeasurements === "number"
-              ? s.roundTripTimeMeasurements
-              : typeof s.timestamp === "number"
-                ? s.timestamp
-                : null;
+            : typeof s.timestamp === "number"
+              ? s.timestamp
+              : null;
         if (seq !== null) reports[s.id] = { seq, fractionLost: s.fractionLost };
       }
       if (typeof s.roundTripTime === "number") {
@@ -104,7 +98,6 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
   return {
     at,
     packetsSent,
-    packetsLost,
     rttMs: remoteRttMs ?? pairRttMs,
     availableOutgoingBitrate: available,
     bytesSent,
@@ -116,7 +109,7 @@ export function sampleLink(items: Record<string, unknown>[], at: number): LinkSa
 /**
  * The loss over the poll, from the reports that came in since the last one: their mean `fractionLost`.
  * A stream's first report is only a baseline, and `null` means no new report came in (a report is never
- * read twice). `undefined` when the browser gives no `fractionLost` at all.
+ * read twice). `undefined` when the browser gives no `fractionLost` at all (loss unknown).
  */
 function reportedLoss(prev: LinkSample, next: LinkSample): number | null | undefined {
   const ids = Object.keys(next.reports);
@@ -150,18 +143,11 @@ export function gradeLink(
   minRttMs: number | null,
 ): LinkReading {
   const sent = next.packetsSent - prev.packetsSent;
-  const lost = next.packetsLost - prev.packetsLost;
-  // Too few packets (a muted, paused link) says nothing about loss. Prefer each report's own interval
-  // (fractionLost); otherwise the deltas, where the packets sent include the lost ones.
+  // Too few packets (a muted, paused link) says nothing about loss. Loss is read only from each report's
+  // own interval (fractionLost); without it the loss stays unknown (the deltas of the local packets
+  // sent and the reported losses split one interval's loss across polls and overstate it).
   const fromReports = reportedLoss(prev, next);
-  const lossRatio =
-    sent < 20
-      ? null
-      : fromReports !== undefined
-        ? fromReports
-        : lost >= 0
-          ? Math.min(1, lost / sent)
-          : null;
+  const lossRatio = sent < 20 ? null : (fromReports ?? null);
   const rttRiseMs =
     next.rttMs !== null && minRttMs !== null ? Math.max(0, next.rttMs - minRttMs) : null;
   // The estimate follows what is actually sent, so compare it with the measured send rate, not the
