@@ -483,6 +483,58 @@ async fn deferred_metadata_expands_in_bounded_batches_without_repainting_sources
 }
 
 #[tokio::test]
+async fn one_refresh_call_projects_many_rows_in_a_single_transaction() -> anyhow::Result<()> {
+    let _guard = DISPLAY_TESTS.lock().await;
+    let config = Config::from_env();
+    let client = queue_client(&config.database_url).await?;
+    let others = queue_client(&config.database_url).await?;
+    let id = format!("onetx-{}", uuid::Uuid::new_v4().simple());
+    client.execute("INSERT INTO users(id,user_name,display_name,is_bot) VALUES($1::text,$1::text,'Before',false)", &[&id]).await?;
+    client.execute("INSERT INTO channels(id,channel_name,created_user_id,is_private) VALUES($1::text,$1::text,$1::text,false)", &[&id]).await?;
+    client
+        .batch_execute("BEGIN; SET LOCAL session_replication_role=replica")
+        .await?;
+    client.execute("INSERT INTO messages(id,user_id,channel_id,content) SELECT $1||i,$1,$1,'batch' FROM generate_series(1,20) i", &[&id]).await?;
+    client.batch_execute("COMMIT").await?;
+    client
+        .execute("UPDATE users SET display_name='After' WHERE id=$1", &[&id])
+        .await?;
+    isolate_queue(&others, &id).await?;
+    client
+        .query_one("SELECT expand_next_display_scope()", &[])
+        .await?;
+    let queued: i64 = client.query_one("SELECT count(*) FROM display_refresh_queue WHERE kind='message' AND starts_with(target,$1)", &[&id]).await?.get(0);
+    assert_eq!(queued, 20);
+    // 1回の SELECT (=1トランザクション) で複数行を確定する。行ごとに別の更新として配信しない。
+    // (xmin は plpgsql の例外ブロックの副トランザクションごとに変わるため、行の xmin では数えない。)
+    assert!(
+        client
+            .query_one("SELECT refresh_next_display()", &[])
+            .await?
+            .get::<_, bool>(0)
+    );
+    let row = client.query_one("SELECT count(*) FROM messages WHERE channel_id=$1 AND display_data<>'{}'::jsonb", &[&id]).await?;
+    let painted: i64 = row.get(0);
+    assert!(
+        painted > 1,
+        "one call must project several rows, got {painted}"
+    );
+    assert!(painted <= 32, "one call is bounded to 32 rows");
+    drain_queue(&client).await?;
+    let drift:i64=client.query_one("SELECT count(*) FROM messages m JOIN message_display v USING(id) WHERE m.channel_id=$1 AND m.display_data IS DISTINCT FROM v.display_data", &[&id]).await?.get(0);
+    assert_eq!(drift, 0);
+    client
+        .batch_execute("BEGIN; SET LOCAL session_replication_role=replica")
+        .await?;
+    client
+        .execute("DELETE FROM messages WHERE channel_id=$1", &[&id])
+        .await?;
+    client.batch_execute("COMMIT").await?;
+    others.batch_execute("COMMIT").await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_consumed_job_does_not_block_or_erase_a_new_generation() -> anyhow::Result<()> {
     let _guard = DISPLAY_TESTS.lock().await;
     let config = Config::from_env();

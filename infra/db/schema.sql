@@ -2839,9 +2839,14 @@ $$;
 -- One item per transaction: no workspace-wide gate and no multi-message lock
 -- order to invert with old backends. Busy rows are retried on a later pass.
 CREATE FUNCTION refresh_next_display() RETURNS boolean LANGUAGE plpgsql SET jit=off AS $$
-DECLARE job record;
+-- 1回の呼び出しで最大32行 (かつ最初の行から約50ms以内に始められる行) を1トランザクションで投影する。
+-- 表示名の変更などで同じ投稿者の全投稿を書き直すとき、行ごとに別トランザクションにすると、
+-- Electric が行ごとに別の更新として配信し、購読側の要求数が行数に比例して増える。
+-- ロックの保持は、この呼び出しの間に限る (呼び出し側の statement_timeout が上限)。
+DECLARE job record; started timestamptz := clock_timestamp(); processed integer := 0;
 BEGIN
   FOR job IN SELECT * FROM display_refresh_queue WHERE kind IN ('message','notification') AND retry_at<=statement_timestamp() ORDER BY retry_at,kind,target,generation LIMIT 32 FOR UPDATE SKIP LOCKED LOOP
+    EXIT WHEN processed>0 AND clock_timestamp()-started>interval '50 milliseconds';
     BEGIN
     IF job.kind='message' THEN
       IF EXISTS(SELECT 1 FROM messages WHERE id=job.target) THEN
@@ -2859,15 +2864,17 @@ BEGIN
       END IF;
     END IF;
     DELETE FROM display_refresh_queue WHERE kind=job.kind AND target=job.target AND generation=job.generation;
+    processed := processed+1;
     EXCEPTION WHEN query_canceled OR OTHERS THEN
       UPDATE display_refresh_queue SET attempts=attempts+1,
         retry_at=clock_timestamp()+LEAST(60,power(2,LEAST(job.attempts,6))) * interval '1 second'
         WHERE kind=job.kind AND target=job.target AND generation=job.generation;
       RAISE WARNING 'Display row %/% deferred (SQLSTATE %)',job.kind,job.target,SQLSTATE;
+      -- 時間切れの後に続けても同じ予算を使い切るため、ここまでの成果を確定して終える。
+      RETURN true;
     END;
-    RETURN true;
   END LOOP;
-  RETURN false;
+  RETURN processed>0;
 END;
 $$;
 
