@@ -225,6 +225,11 @@ Tauri 版（`desktop-tauri/`）は、ウィンドウが前面にないときだ�
 - 映像は、ピアごとにエンコードして送る。6 人の部屋で全員がカメラ（high）を送ると、1 人の上りは最大 5 × 400 kbps = 2 Mbps。画面共有は 1 本 1.5 Mbps。
 - TURN を中継した場合は、上の「費用」のとおり転送量に課金される。カメラ 400 kbps を 1 時間中継すると、片方向で約 180 MB。
 
+### カメラの取得
+
+- `acquireCamera`（`frontend/src/lib/call/rtc-video.ts`）は、`CAMERA_CONSTRAINTS` を詳しい順に試す（640×360・15fps（上限 30fps）→ 解像度だけ → 制約なし）。WebKit（Safari・macOS のデスクトップ版）は、カメラによって制約を `OverconstrainedError`（"Invalid constraint"）で拒み、許可を尋ねる前に失敗するため。緩めて試すのは `OverconstrainedError` のときだけで、許可の拒否などはそのまま知らせる。送信のフレームレートとビットレートは、送信側の設定（`maxFramerate`・`maxBitrate`）で抑える。
+- 選んだカメラ（`deviceId`）は、緩めた制約でも指定し続ける。保存したカメラがなければ、既定のカメラで開いて知らせる。
+
 ### デスクトップ版
 
 - リモートの UI（React）には、`PermissionKind::DisplayCapture` も許可する（`desktop-tauri/src-tauri/src/window.rs`）。wry がこの種類を出すのは WebKitGTK（Linux）だけ。
