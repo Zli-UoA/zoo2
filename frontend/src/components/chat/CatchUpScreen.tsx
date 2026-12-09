@@ -28,7 +28,7 @@ import { Button } from "../ui/button";
 import { Skeleton } from "../ui/skeleton";
 import { buildDmLabels } from "./dm";
 import { CATCHUP_PAGE_SIZE, CatchUpMessagePage } from "./CatchUpMessagePage";
-import { CATCHUP_PREFETCH_COUNT, ChannelPrefetcher } from "./ChannelPrefetch";
+import { CATCHUP_PREFETCH_COUNT, ChannelPrefetcher } from "../../hooks/ChannelPrefetch";
 
 /**
  * SlackモバイルのCatch up相当。未読の会話を古い順に1件ずつ出し、既読にするか

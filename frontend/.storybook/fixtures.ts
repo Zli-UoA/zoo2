@@ -209,6 +209,33 @@ export function createStoryCollections(input: StoryCollectionsInput = {}): Colle
       }
       return collection as unknown as ReturnType<CollectionsBundle["messages"]>;
     },
+    // Storybook には REST も Electric も無い。リアクションの追加・解除は、メッセージの
+    // display_data に直接反映する (本番は REST の応答が messages の変更として届く)。
+    reactionActions: {
+      add: async (row: MessageReactionRow) => {
+        for (const collection of messageCache.values()) {
+          const message = collection.get(row.message_id);
+          if (!message?.display_data) continue;
+          const { display_data } = message;
+          collection.update(row.message_id, (draft) => {
+            draft.display_data = { ...display_data, reactions: [...display_data.reactions, row] };
+          });
+        }
+      },
+      remove: async (row: MessageReactionRow) => {
+        for (const collection of messageCache.values()) {
+          const message = collection.get(row.message_id);
+          if (!message?.display_data) continue;
+          const { display_data } = message;
+          collection.update(row.message_id, (draft) => {
+            draft.display_data = {
+              ...display_data,
+              reactions: display_data.reactions.filter((reaction) => reaction.id !== row.id),
+            };
+          });
+        }
+      },
+    } as unknown as CollectionsBundle["reactionActions"],
     reactions: (channelId: string) => {
       let collection = reactionCache.get(channelId);
       if (!collection) {

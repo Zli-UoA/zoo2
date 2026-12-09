@@ -14,7 +14,7 @@ import { createConfiguredApiClient } from "../lib/api/client";
 import { useCollections } from "../lib/electric/collections-context";
 import { getAuthSessionGeneration } from "../lib/auth";
 import { getReadPositionsGeneration, readPositionsNamespace } from "../lib/offline/readPositions";
-import { loadReadStates, saveReadStates } from "../lib/offline/readStatesCache";
+import { loadReadStates, resumeReadStates, saveReadStates } from "../lib/offline/readStatesCache";
 import { useCurrentUser } from "./useCurrentUser";
 
 export const READ_STATE_CHANGED = "zoo-read-state-changed";
@@ -53,6 +53,10 @@ function useUnreadFeed() {
     () => (currentUserId ? readPositionsNamespace(config, currentUserId) : null),
     [config, currentUserId],
   );
+  // 新しいセッションの Provider では、ログアウトで止めた保存を再開する。
+  useMemo(() => {
+    if (namespace) resumeReadStates(namespace);
+  }, [namespace]);
   // 前回の一覧の控えで、起動直後からバッジを出す。ネットワークの応答で置き換わる。
   const [data, setData] = useState<{
     userId: string;
@@ -99,13 +103,13 @@ function useUnreadFeed() {
         const states = await client.get<ChannelReadState[]>("/api/channel-read-states");
         if (!active || request < applied) return;
         applied = request;
-        // ログアウト・アカウント切替をまたいだ応答は、控えに残さない。
+        // ログアウト・アカウント切替をまたいだ応答は、反映も保存もしない。
         if (
           namespace &&
-          generation === getReadPositionsGeneration(namespace) &&
-          authGeneration === getAuthSessionGeneration()
+          (generation !== getReadPositionsGeneration(namespace) ||
+            authGeneration !== getAuthSessionGeneration())
         ) {
-          saveReadStates(namespace, states);
+          return;
         }
         setData({ userId: currentUserId, states });
         setRevision(request);
@@ -142,20 +146,21 @@ function useUnreadFeed() {
   const refresh = useCallback(() => refreshRef.current(), []);
   // Use the server's response: a message that arrived after the read boundary
   // must remain unread instead of being cleared with a hard-coded value.
-  const applyRead = useCallback(
-    (updated: ChannelReadState) => {
-      setData((current) => {
-        if (!current) return current;
-        const states = current.states.map((state) =>
-          state.channel_id === updated.channel_id ? { ...state, ...updated } : state,
-        );
-        // 既読直後に再読み込みしても、古い未読バッジを出さない。
-        if (namespace) saveReadStates(namespace, states);
-        return { ...current, states };
-      });
-    },
-    [namespace],
-  );
+  const applyRead = useCallback((updated: ChannelReadState) => {
+    setData((current) => {
+      if (!current) return current;
+      const states = current.states.map((state) =>
+        state.channel_id === updated.channel_id ? { ...state, ...updated } : state,
+      );
+      return { ...current, states };
+    });
+  }, []);
+  // 既読の反映も含めて、確定した一覧を控える (更新関数は純粋にする)。ログアウトで消した後は
+  // `saveReadStates` が止めているので、画面が残っていても書き戻さない。
+  useEffect(() => {
+    if (!namespace || !data || data.fromCache || data.userId !== currentUserId) return;
+    saveReadStates(namespace, data.states);
+  }, [namespace, data, currentUserId]);
 
   const states = data?.userId === currentUserId ? data.states : [];
   const unreadStates = useMemo(() => unreadConversations(states), [states]);

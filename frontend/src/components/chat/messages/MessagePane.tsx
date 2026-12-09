@@ -66,7 +66,7 @@ import { ReactionPicker } from "./ReactionPicker";
 import { ThreadPane } from "./ThreadPane";
 import { ThreadPaneStatus } from "./ThreadPaneStatus";
 import { hasLegacyDisplayRows } from "../../../lib/electric/legacyDisplay";
-import { UnreadChannelPrefetch } from "../ChannelPrefetch";
+import { UnreadChannelPrefetch } from "../../../hooks/ChannelPrefetch";
 import { useChannelReactions } from "./useChannelReactions";
 import { EncryptionRecipientsNotice } from "./EncryptionRecipientsNotice";
 import { encryptedMentions } from "./mentions";
@@ -407,7 +407,7 @@ export function MessagePane({
   // 添付・リアクションの別 Shape は、display_data を持たない旧キャッシュ行があるときだけ購読する。
   const attachmentsQuery = useMessageAttachments(
     channelId,
-    hasLegacyDisplayRows(messagesCollection.base, displayRows),
+    hasLegacyDisplayRows(messagesCollection, displayRows),
   );
   const attachmentsByMessage = useMemo(
     () => groupAttachmentsByMessage(attachmentsQuery.data ?? []),
@@ -486,7 +486,7 @@ export function MessagePane({
     currentUserId,
     users: usersQuery.data,
     usersLoading: usersQuery.isLoading,
-    readOnly,
+    readOnly: readOnly || !canWrite,
     syncStopped: messagesQuery.isSyncError,
     rows: displayRows,
     isBlockedMessage: isBlockedReactionMessage,

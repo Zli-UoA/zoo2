@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vite-plus/test";
 import { clearReadPositions, readPositionsNamespace } from "../lib/offline/readPositions";
-import { loadReadStates, saveReadStates } from "../lib/offline/readStatesCache";
+import { loadReadStates, resumeReadStates, saveReadStates } from "../lib/offline/readStatesCache";
 import { READ_STATE_CHANGED, UnreadProvider, useUnread } from "./useUnread";
 
 const api = vi.hoisted(() => ({ get: vi.fn() }));
@@ -161,4 +161,26 @@ it("ignores a saved list for another account", () => {
   const other = readPositionsNamespace({ apiBaseUrl: "", devUserId: null }, "bob");
   saveReadStates(mine, [state("cached", "2026-01-01")]);
   expect(loadReadStates(other)).toBeNull();
+});
+
+it("does not re-save the list after logout cleared it, until a new session resumes", () => {
+  window.localStorage.clear();
+  const namespace = readPositionsNamespace({ apiBaseUrl: "", devUserId: null }, "carol");
+  clearReadPositions(namespace);
+  saveReadStates(namespace, [state("stale", "2026-01-01")]);
+  expect(loadReadStates(namespace)).toBeNull();
+  resumeReadStates(namespace);
+  saveReadStates(namespace, [state("fresh", "2026-01-01")]);
+  expect(loadReadStates(namespace)?.map((s) => s.channel_id)).toEqual(["fresh"]);
+});
+
+it("keeps unread rows first when trimming the saved list", () => {
+  window.localStorage.clear();
+  const namespace = readPositionsNamespace({ apiBaseUrl: "", devUserId: null }, "dave");
+  const read = Array.from({ length: 600 }, (_, i) => ({
+    ...state(`read-${i}`, null, 0),
+    has_unread: false,
+  }));
+  saveReadStates(namespace, [...read, state("only-unread", "2026-01-01")]);
+  expect(loadReadStates(namespace)?.some((s) => s.channel_id === "only-unread")).toBe(true);
 });

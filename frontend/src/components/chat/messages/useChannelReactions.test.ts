@@ -23,8 +23,13 @@ const mocks = vi.hoisted(() => ({
   add: vi.fn(),
   remove: vi.fn(),
   legacyEnabled: [] as boolean[],
+  optimisticIds: new Set<string>(),
+  listeners: new Set<() => void>(),
+  watch: false,
   collection: {
-    get: (id: string): Partial<MessageRow> | undefined => mocks.messagesMap.get(id),
+    subscribeChanges: undefined as undefined | ((cb: () => void) => { unsubscribe: () => void }),
+    get: (id: string): Partial<MessageRow> | undefined =>
+      mocks.messagesMap.get(id) ?? (mocks.optimisticIds.has(id) ? { id } : undefined),
     base: { get: (id: string): Partial<MessageRow> | undefined => mocks.messagesMap.get(id) },
     utils: {},
   },
@@ -129,6 +134,9 @@ afterEach(() => {
   mocks.add.mockReset();
   mocks.remove.mockReset();
   mocks.legacyEnabled = [];
+  mocks.optimisticIds.clear();
+  mocks.listeners.clear();
+  mocks.collection.subscribeChanges = undefined;
   vi.mocked(toast.error).mockReset();
 });
 
@@ -149,10 +157,18 @@ describe("useChannelReactions", () => {
   });
 
   it("送信直後の楽観行 (確定前で display_data なし) では Shape を購読しない", () => {
-    // base (サーバー確定済み) にはまだ無い。
+    // コレクションにはあるが、base (サーバー確定済み) にはまだ無い。
+    mocks.optimisticIds.add("optimistic");
     const hook = setup({ rows: [{ id: "optimistic" }] });
     expect(mocks.legacyEnabled.every((enabled) => !enabled)).toBe(true);
     expect(hook.current.canReact).toBe(true);
+  });
+
+  it("IndexedDB の控えから復元した行 (コレクションに無い) も旧行として Shape で補完する", () => {
+    mocks.reactionsData = [reaction("r1", "m1", "other", "👍")];
+    const hook = setup({ rows: [{ id: "m1" }] });
+    expect(mocks.legacyEnabled.at(-1)).toBe(true);
+    expect(hook.current.reactionGroups.get("m1")?.length).toBe(1);
   });
 
   it("確定済みで display_data のない旧キャッシュ行があるときだけ Shape にフォールバックする", () => {
@@ -239,6 +255,34 @@ describe("useChannelReactions", () => {
     expect(duringWrite).toEqual([
       expect.objectContaining({ removed: false, row: expect.objectContaining({ emoji: "👍" }) }),
     ]);
+    expect(store.hasPending()).toBe(false);
+  });
+
+  it("確定後も、新しい display_data が見えるまで楽観リアクションを残す (チップのちらつき防止)", async () => {
+    mocks.messagesMap.set("m1", message("m1", { display_data: display() }));
+    mocks.collection.subscribeChanges = (cb) => {
+      mocks.listeners.add(cb);
+      return { unsubscribe: () => mocks.listeners.delete(cb) };
+    };
+    mocks.add.mockResolvedValue(undefined);
+    const store = optimisticReactionsFor(mocks.collection);
+    const hook = setup();
+    let pending!: Promise<void>;
+    await act(async () => {
+      pending = hook.current.handleReaction("m1", "👍");
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // REST と同期待ちは済んだが、display_data にはまだ反映されていない。
+    expect(store.hasPending()).toBe(true);
+    await act(async () => {
+      mocks.messagesMap.set(
+        "m1",
+        message("m1", { display_data: display(reaction("r-new", "m1", "me", "👍")) }),
+      );
+      for (const listener of mocks.listeners) listener();
+      await pending;
+    });
     expect(store.hasPending()).toBe(false);
   });
 

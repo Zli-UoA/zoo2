@@ -21,9 +21,9 @@ import { useCollections } from "../../lib/electric/collections-context";
 import { hasLegacyDisplayRows } from "../../lib/electric/legacyDisplay";
 import { useChannelReactions } from "./messages/useChannelReactions";
 import type { FeedMessage } from "./messages/messageFormat";
+import { MAX_UNREAD_PAGES } from "./messages/messageUnreadBoundary";
 
 /** How many pages back we look for the unread divider before leaving it to scrolling. */
-const MAX_UNREAD_PAGES = 5;
 /** 未読の範囲を少ない往復で覆うため、通常の投稿一覧より大きいページを使う。 */
 export const CATCHUP_PAGE_SIZE = 150;
 
@@ -84,7 +84,7 @@ export function CatchUpMessagePage({
   });
   const attachmentsQuery = useMessageAttachments(
     channelId,
-    hasLegacyDisplayRows(messagesCollection.base, messages),
+    hasLegacyDisplayRows(messagesCollection, messages),
   );
   const attachments = useMemo(
     () => groupAttachmentsByMessage(attachmentsQuery.data ?? []),

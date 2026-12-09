@@ -20,6 +20,15 @@ const MAX_STATES = 500;
 /** これより古い控えは使わない。表示は応答で直ちに置き換わるが、古すぎる未読は誤解を招く。 */
 export const READ_STATES_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
+// ログアウト・アカウント切替で消した後、同じ画面に残ったポーリングや既読操作が前の利用者の
+// 一覧を保存し直さないよう、その名前空間への保存を止める。次の有効なセッション
+// (`UnreadProvider` の作り直し) で `resumeReadStates` により再開する。
+const blocked = new Set<string>();
+
+export function resumeReadStates(namespace: string): void {
+  blocked.delete(namespace);
+}
+
 function storageKey(namespace: string): string {
   return hashedDatabaseName(KEY_PREFIX, namespace);
 }
@@ -51,10 +60,17 @@ export function loadReadStates(namespace: string): CachedReadState[] | null {
 }
 
 export function saveReadStates(namespace: string, states: readonly CachedReadState[]): void {
+  if (blocked.has(namespace)) return;
   try {
     window.localStorage.setItem(
       storageKey(namespace),
-      JSON.stringify({ savedAt: Date.now(), states: states.slice(0, MAX_STATES) }),
+      JSON.stringify({
+        savedAt: Date.now(),
+        // 件数を絞るときも、バッジの根拠になる未読を優先して残す。
+        states: [...states]
+          .sort((a, b) => Number(b.has_unread) - Number(a.has_unread))
+          .slice(0, MAX_STATES),
+      }),
     );
   } catch {
     // The server result remains usable when storage is blocked or full.
@@ -62,6 +78,7 @@ export function saveReadStates(namespace: string, states: readonly CachedReadSta
 }
 
 export function clearReadStates(namespace: string): void {
+  blocked.add(namespace);
   try {
     window.localStorage.removeItem(storageKey(namespace));
   } catch {

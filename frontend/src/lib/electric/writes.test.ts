@@ -750,6 +750,13 @@ describe("reaction actions", () => {
     expect(matcher(messageUpdate([{ ...reaction, id: "someone-else", user_id: "peer" }]))).toBe(
       false,
     );
+    // 別の投稿の更新で確定扱いにしない。
+    expect(
+      matcher({
+        ...messageUpdate([reaction]),
+        value: { id: "m2", display_data: { reactions: [reaction] } },
+      }),
+    ).toBe(false);
   });
   it("waits for the txid on the messages collection", async () => {
     const { client, post } = makeClient();
@@ -794,6 +801,10 @@ describe("reaction actions", () => {
     const matcher = awaitMatch.mock.calls[0][0];
     expect(matcher(messageUpdate([]))).toBe(true);
     expect(matcher(messageUpdate([reaction]))).toBe(false);
+    // 別の投稿の更新 (自分の 👍 が無いだけ) で解除済みと判定しない。
+    expect(
+      matcher({ ...messageUpdate([]), value: { id: "m2", display_data: { reactions: [] } } }),
+    ).toBe(false);
   });
   it("rejects another person's removal and propagates HTTP errors for rollback", async () => {
     const { client, del, post } = makeClient();

@@ -452,6 +452,12 @@ export function createChannelNotificationSettingsWrites({
 
 type MessageSyncTarget = TxidSyncTarget<MessageRow>;
 
+/** 追加は、こちらが決めた id の行で照合する (同じ絵文字の過去の変更に一致させない)。 */
+function hasReactionId(value: MessageRow, row: MessageReactionRow): boolean {
+  return (value.display_data?.reactions ?? []).some((reaction) => reaction.id === row.id);
+}
+
+/** 解除は、同じユーザー・絵文字のリアクションが残っていないかで照合する。 */
 function hasReaction(value: MessageRow, row: MessageReactionRow): boolean {
   const key = reactionKey(row.emoji);
   return (value.display_data?.reactions ?? []).some(
@@ -485,7 +491,10 @@ export function createReactionActions({ client, txidMode, getCurrentUserId }: Wr
       mode: txidMode,
       txid,
       target,
-      match: changeMessageMatcher<MessageRow>("update", (value) => hasReaction(value, row)),
+      match: changeMessageMatcher<MessageRow>(
+        "update",
+        (value) => value.id === row.message_id && hasReactionId(value, row),
+      ),
     });
   }
   async function remove(row: MessageReactionRow, target: MessageSyncTarget): Promise<void> {
@@ -500,7 +509,7 @@ export function createReactionActions({ client, txidMode, getCurrentUserId }: Wr
       target,
       match: changeMessageMatcher<MessageRow>(
         "update",
-        (value) => !!value.display_data && !hasReaction(value, row),
+        (value) => value.id === row.message_id && !!value.display_data && !hasReaction(value, row),
       ),
     });
   }

@@ -6,15 +6,15 @@ import { ChannelPrefetcher, UnreadChannelPrefetch } from "./ChannelPrefetch";
 const mocks = vi.hoisted(() => ({
   feed: vi.fn(),
   online: true,
-  unread: null as { unreadStates: { channel_id: string }[] } | null,
+  unread: null as { unreadStates: { channel_id: string; last_read_at: string | null }[] } | null,
 }));
 
-vi.mock("../../hooks/useRealtime", () => ({
+vi.mock("./useRealtime", () => ({
   useMessageFeed: (channelId: string, options: { pageSize: number }) =>
     mocks.feed(channelId, options),
 }));
-vi.mock("../../hooks/useUnread", () => ({ useOptionalUnread: () => mocks.unread }));
-vi.mock("../../lib/offline/offline-context", () => ({
+vi.mock("./useUnread", () => ({ useOptionalUnread: () => mocks.unread }));
+vi.mock("../lib/offline/offline-context", () => ({
   useOfflineStatus: () => ({ isOnline: mocks.online }),
 }));
 
@@ -51,11 +51,22 @@ describe("channel prefetch", () => {
   });
 
   it("prefetches only a few of the oldest unread channels and skips the active one", () => {
+    // `first_unread_at` の無い軽量な取得なので、既読位置が古い順 (一度も読んでいない順が先) に先読みする。
+    const lastRead: Record<string, string | null> = {
+      active: "2026-01-01T00:00:00Z",
+      u1: "2026-03-01T00:00:00Z",
+      u2: "2026-02-01T00:00:00Z",
+      u3: null,
+      u4: "2025-12-01T00:00:00Z",
+    };
     mocks.unread = {
-      unreadStates: ["active", "u1", "u2", "u3", "u4"].map((channel_id) => ({ channel_id })),
+      unreadStates: ["active", "u1", "u2", "u3", "u4"].map((channel_id) => ({
+        channel_id,
+        last_read_at: lastRead[channel_id],
+      })),
     };
     render(<UnreadChannelPrefetch activeChannelId="active" />);
-    expect(mocks.feed.mock.calls.map(([id]) => id)).toEqual(["u1", "u2", "u3"]);
+    expect(mocks.feed.mock.calls.map(([id]) => id)).toEqual(["u3", "u4", "u2"]);
   });
 
   it("does nothing outside an UnreadProvider", () => {

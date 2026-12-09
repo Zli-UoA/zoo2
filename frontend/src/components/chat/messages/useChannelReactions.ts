@@ -19,6 +19,45 @@ import {
 import { localizeApiError } from "../../../lib/i18n/apiError";
 import { nowIso } from "../../../lib/time";
 
+/** 確定後、新しい display_data が見えるまで楽観表示を残す最大の時間。 */
+const VISIBLE_WAIT_MS = 2_000;
+
+/**
+ * `awaitTxId` の解決と、行がコレクションから見えるタイミング (永続化の書き込み後) は
+ * 前後し得る。楽観表示を先に外すと、チップが一瞬戻る・消えるため、変更が見えるまで待つ。
+ * 見えないまま `VISIBLE_WAIT_MS` を過ぎたら待つのをやめる。
+ */
+function waitUntilVisible(
+  collection: {
+    subscribeChanges?: (
+      callback: () => void,
+      options?: { includeInitialState?: boolean },
+    ) => { unsubscribe: () => void };
+  },
+  isVisible: () => boolean,
+): Promise<void> {
+  if (isVisible() || typeof collection.subscribeChanges !== "function") return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    let finished = false;
+    let handle: { unsubscribe: () => void } | null = null;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      handle?.unsubscribe();
+      resolve();
+    };
+    const timer = setTimeout(finish, VISIBLE_WAIT_MS);
+    handle = collection.subscribeChanges!(
+      () => {
+        if (isVisible()) finish();
+      },
+      { includeInitialState: false },
+    );
+    if (finished) handle.unsubscribe();
+  });
+}
+
 export interface ChannelReactionUser {
   id: string;
   display_name: string;
@@ -62,7 +101,7 @@ export function useChannelReactions({
   const messagesCollection = messages(channelId);
   // 表示用のリアクションは messages.display_data に同梱される。`message_reactions` の全履歴
   // Shape は、display_data を持たない旧キャッシュ行があるときだけ購読する。
-  const legacy = hasLegacyDisplayRows(messagesCollection.base, rows);
+  const legacy = hasLegacyDisplayRows(messagesCollection, rows);
   const reactionsQuery = useMessageReactions(channelId, legacy);
   const legacyRows = useMemo(
     () => (legacy ? (reactionsQuery.data ?? []) : []),
@@ -184,6 +223,15 @@ export function useChannelReactions({
     [currentUserId, messagesCollection, legacyRows],
   );
 
+  // 確定済みの display_data に、自分のリアクションがあるか (楽観変更は含めない)。
+  const hasOwn = useCallback(
+    (messageId: string, key: string) =>
+      (messagesCollection.get(messageId)?.display_data?.reactions ?? []).some(
+        (row) => row.user_id === currentUserId && reactionKey(row.emoji) === key,
+      ),
+    [messagesCollection, currentUserId],
+  );
+
   const handleReaction = useCallback(
     async (messageId: string, emoji: string) => {
       if (
@@ -210,6 +258,7 @@ export function useChannelReactions({
             const release = store.remove(own);
             try {
               await reactionActions.remove(own, messagesCollection.utils);
+              await waitUntilVisible(messagesCollection, () => !hasOwn(messageId, key));
             } finally {
               release();
             }
@@ -225,6 +274,13 @@ export function useChannelReactions({
           const release = store.add(row);
           try {
             await reactionActions.add(row, messagesCollection.utils);
+            await waitUntilVisible(messagesCollection, () =>
+              (messagesCollection.get(messageId)?.display_data?.reactions ?? []).some(
+                (reaction) =>
+                  reaction.id === row.id ||
+                  (reaction.user_id === row.user_id && reactionKey(reaction.emoji) === key),
+              ),
+            );
           } finally {
             release();
           }
@@ -241,6 +297,7 @@ export function useChannelReactions({
       reactionActions,
       executeWrite,
       ownReaction,
+      hasOwn,
     ],
   );
 

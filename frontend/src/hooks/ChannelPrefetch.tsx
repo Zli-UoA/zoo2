@@ -1,14 +1,22 @@
 import { useEffect, useState } from "react";
 
-import { useMessageFeed } from "../../hooks/useRealtime";
-import { useOptionalUnread } from "../../hooks/useUnread";
-import { MESSAGE_PAGE_SIZE } from "../../lib/electric/messageOrder";
-import { useOfflineStatus } from "../../lib/offline/offline-context";
+import { useMessageFeed } from "./useRealtime";
+import { useOptionalUnread, type ChannelReadState } from "./useUnread";
+import { MESSAGE_PAGE_SIZE } from "../lib/electric/messageOrder";
+import { parseUtcTimestamp } from "../lib/timestamps";
+import { useOfflineStatus } from "../lib/offline/offline-context";
 
 /** Catch Up で、表示中の次に先読みする未読会話の数。 */
 export const CATCHUP_PREFETCH_COUNT = 2;
 /** 通常画面で、表示中のチャンネルの同期後に先読みする未読チャンネルの数。 */
 export const UNREAD_PREFETCH_COUNT = 3;
+
+function compareByLastRead(a: ChannelReadState, b: ChannelReadState): number {
+  if (a.last_read_at === b.last_read_at) return a.channel_id.localeCompare(b.channel_id);
+  if (a.last_read_at === null) return -1;
+  if (b.last_read_at === null) return 1;
+  return parseUtcTimestamp(a.last_read_at).getTime() - parseUtcTimestamp(b.last_read_at).getTime();
+}
 
 function useDocumentVisible(): boolean {
   const [visible, setVisible] = useState(
@@ -64,7 +72,10 @@ export function ChannelPrefetcher({
 export function UnreadChannelPrefetch({ activeChannelId }: { activeChannelId: string }) {
   const unread = useOptionalUnread();
   if (!unread) return null;
-  const channelIds = unread.unreadStates
+  // 共有の取得 (`/api/channel-read-states`) には `first_unread_at` が無いので、既読位置が古い順
+  // (一度も読んでいないものが先) で近似する。ID 順だと、最も古い未読が先読みから漏れる。
+  const channelIds = [...unread.unreadStates]
+    .sort(compareByLastRead)
     .map((state) => state.channel_id)
     .filter((id) => id !== activeChannelId)
     .slice(0, UNREAD_PREFETCH_COUNT);
