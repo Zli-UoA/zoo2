@@ -53,6 +53,23 @@ struct ReactionAPITests {
         #expect(emoji.imageURL?.absoluteString == "https://api.test.invalid/api/emoji-images/zoo?size=64")
     }
 
+    @Test("スタンプ一覧は ETag で再検証し、304 なら再取得しない")
+    func revalidatesCatalogWithEtag() async throws {
+        let harness = try ChatHarness()
+        defer { harness.close() }
+        harness.stub { _ in
+            (200, ["ETag": "\"v1\""], Data(#"[{"name":"zoo","category":"","aliases":[],"url":"/api/emoji-images/zoo"}]"#.utf8))
+        }
+        let fresh = try #require(try await harness.client.emojiCatalog(ifNoneMatch: nil))
+        #expect(fresh.etag == "\"v1\"")
+        #expect(fresh.emojis.map(\.name) == ["zoo"])
+        harness.stub { request in
+            #expect(request.value(forHTTPHeaderField: "If-None-Match") == "\"v1\"")
+            return (304, [:], Data())
+        }
+        #expect(try await harness.client.emojiCatalog(ifNoneMatch: "\"v1\"") == nil)
+    }
+
     @Test("アカウントスタンプの専用名簿を読み、画像なしや相対画像にも対応する")
     func fetchesAccountDirectory() async throws {
         let harness = try ChatHarness()

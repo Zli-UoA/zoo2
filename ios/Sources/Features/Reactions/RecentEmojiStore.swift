@@ -30,3 +30,40 @@ final class RecentEmojiStore {
             .prefix(limit))
     }
 }
+
+
+/// 取得済みのスタンプ一覧と ETag を端末に保存し、起動直後でも一覧を表示できるようにする。
+/// 接続先とユーザーごとに分け、保存・読み出しの失敗は無視してメモリだけで動作を続ける。
+struct EmojiCatalogSnapshot: Codable, Sendable {
+    var emojis: [WorkspaceEmoji]
+    var etag: String?
+    var checkedAt: Date
+}
+
+struct EmojiCatalogStore {
+    private let defaults: UserDefaults?
+    private let key: String
+    /// 大きすぎる一覧は UserDefaults に置かない。
+    private static let maxBytes = 1_000_000
+
+    init(server: String, userID: String, defaults: UserDefaults? = .standard) {
+        self.defaults = defaults
+        let scope = server.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "\n" + userID.lowercased()
+        key = "emoji-catalog.v1." + Data(scope.utf8).base64EncodedString()
+    }
+
+    func load() -> EmojiCatalogSnapshot? {
+        defaults?.data(forKey: key).flatMap { try? JSONDecoder().decode(EmojiCatalogSnapshot.self, from: $0) }
+    }
+
+    func save(_ snapshot: EmojiCatalogSnapshot) {
+        guard let data = try? JSONEncoder().encode(snapshot), data.count <= Self.maxBytes else { return }
+        defaults?.set(data, forKey: key)
+    }
+}
+
+/// `If-None-Match` で変更がなければ `nil`（304）を返す取得結果。
+struct EmojiCatalogResponse: Sendable {
+    let emojis: [WorkspaceEmoji]
+    let etag: String?
+}

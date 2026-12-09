@@ -33,6 +33,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/emoji-shortcodes", get(emoji_shortcodes))
         .route("/api/emoji-accounts", get(emoji_accounts))
         .route("/api/emojis", get(emojis).post(put_emoji))
+        .route("/api/emojis/sync", post(sync_emojis))
         .route(
             "/api/emojis/upload",
             get(upload_named_emoji)
@@ -583,18 +584,67 @@ async fn emoji_service(_user: crate::auth::AuthUser) -> Result<Json<Value>, AppE
     ))
 }
 
-async fn emojis(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
-    a.require("emoji:read")?;
+/// 一覧本文とそのsha256のETag。ブラウザーのHTTPキャッシュ（max-age）は使わず、再検証だけを安くする。
+async fn emoji_catalog(s: &AppState) -> Result<(String, String), AppError> {
     let mut db = s.db.clone();
     let mut tx = db.transaction().await?;
-    Ok(Json(json!(
+    let body = json!(
         query(
             &mut tx,
             "SELECT row_to_json(e)::text FROM display_workspace_emojis e ORDER BY name",
             &[]
         )
         .await?
-    )))
+    )
+    .to_string();
+    let etag = format!(
+        "\"{}\"",
+        openssl::sha::sha256(body.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    Ok((body, etag))
+}
+fn etag_matches(headers: &axum::http::HeaderMap, etag: &str) -> bool {
+    headers
+        .get_all(axum::http::header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|v| {
+            let v = v.trim();
+            v == "*" || v.strip_prefix("W/").unwrap_or(v) == etag
+        })
+}
+async fn emojis(
+    State(s): State<AppState>,
+    a: Actor,
+    headers: axum::http::HeaderMap,
+) -> Result<axum::response::Response, AppError> {
+    use axum::{http::header, response::IntoResponse};
+    a.require("emoji:read")?;
+    let (body, etag) = emoji_catalog(&s).await?;
+    let cache = [
+        (header::ETAG, etag.clone()),
+        (header::CACHE_CONTROL, "private, no-cache".to_owned()),
+    ];
+    if etag_matches(&headers, &etag) {
+        return Ok((axum::http::StatusCode::NOT_MODIFIED, cache).into_response());
+    }
+    Ok((
+        cache,
+        [(header::CONTENT_TYPE, "application/json".to_owned())],
+        body,
+    )
+        .into_response())
+}
+/// 共有カタログを今すぐ再検証する。既存の60秒ゲートが最短間隔になり、現在のETagを返す。
+async fn sync_emojis(State(s): State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {
+    a.require("emoji:read")?;
+    crate::emoji_service::sync(&s).await?;
+    let (_, etag) = emoji_catalog(&s).await?;
+    Ok(Json(json!({ "etag": etag })))
 }
 // Static upload routes must retain GET/DELETE for the valid shortcode `upload`.
 async fn upload_named_emoji(s: State<AppState>, a: Actor) -> Result<Json<Value>, AppError> {

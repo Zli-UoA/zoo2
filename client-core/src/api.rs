@@ -229,6 +229,23 @@ struct NewMessage<'a> {
     attachment_ids: Option<Vec<String>>,
 }
 
+fn emoji_names(rows: &[Value]) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    for row in rows {
+        if let Some(name) = row["name"].as_str() {
+            names.insert(name.to_owned());
+        }
+        if let Some(aliases) = row["aliases"].as_array() {
+            for alias in aliases {
+                if let Some(name) = alias.as_str() {
+                    names.insert(name.to_owned());
+                }
+            }
+        }
+    }
+    names
+}
+
 impl ApiClient {
     pub fn new(http: reqwest::Client, base_url: &str, credentials: Credentials) -> Self {
         Self {
@@ -353,21 +370,52 @@ impl ApiClient {
             .ok()
             .and_then(|value| serde_json::from_value(value["shortcodes"].clone()).ok())
             .unwrap_or_default();
-        let mut names = std::collections::HashSet::new();
-        for row in custom? {
-            if let Some(name) = row["name"].as_str() {
-                names.insert(name.to_owned());
-            }
-            if let Some(aliases) = row["aliases"].as_array() {
-                for alias in aliases {
-                    if let Some(name) = alias.as_str() {
-                        names.insert(name.to_owned());
-                    }
-                }
-            }
-        }
-        Ok((shortcodes, names))
+        Ok((shortcodes, emoji_names(&custom?)))
     }
+    /// カスタム絵文字の一覧が前回（`etag`）から変わったときだけ、標準ショートコードと合わせて返す。
+    /// 変更がなければ `None`（304）。一覧は変わらない前提で、呼び出し側が長い間隔で呼ぶ。
+    pub async fn emoji_catalog_if_changed(
+        &self,
+        etag: Option<&str>,
+    ) -> Result<
+        Option<(
+            std::collections::HashMap<String, String>,
+            std::collections::HashSet<String>,
+            Option<String>,
+        )>,
+    > {
+        let mut request = self
+            .http
+            .get(format!("{}/api/emojis", self.base_url))
+            .header(reqwest::header::ACCEPT, "application/json")
+            .timeout(std::time::Duration::from_secs(10));
+        if let Some(etag) = etag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
+        let response = self.credentials.apply(request).await?.send().await?;
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(None);
+        }
+        let response = error_for_status(response).await?;
+        let etag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let custom: Vec<Value> = response.json().await?;
+        let standard = self.get::<Value>("/api/emoji-shortcodes").await.ok();
+        let shortcodes = standard
+            .and_then(|value| serde_json::from_value(value["shortcodes"].clone()).ok())
+            .unwrap_or_default();
+        Ok(Some((shortcodes, emoji_names(&custom), etag)))
+    }
+
+    /// 共有カタログの再検証を依頼する（`POST /api/emojis/sync`）。
+    pub async fn sync_emojis(&self) -> Result<()> {
+        self.send(Method::POST, "/api/emojis/sync", None).await?;
+        Ok(())
+    }
+
     /// Administrator settings for newly created accounts.
     pub async fn default_channels(&self) -> Result<Value> {
         self.get("/api/workspace/default-channels").await

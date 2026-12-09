@@ -298,6 +298,13 @@ pub async fn initialize(state: &AppState) -> Result<(), AppError> {
         }
     }
 }
+/// 利用者の同期操作。refreshの60秒ゲートを最短間隔とし、共有カタログがなければ何もしない。
+pub async fn sync(state: &AppState) -> Result<(), AppError> {
+    if let (Some(origin), Some(rows)) = (service_url()?, refresh_shared().await?) {
+        project_catalog(state, Some(&origin), &rows).await?;
+    }
+    Ok(())
+}
 pub async fn worker(state: AppState) {
     if !matches!(service_url(), Ok(Some(_))) {
         return;

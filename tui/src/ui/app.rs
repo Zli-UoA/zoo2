@@ -35,6 +35,7 @@ use crate::{
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
 /// 暗号化したメッセージを、本文の代わりに出すところ（スレッドの一覧など）。
+const EMOJI_CATALOG_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const ENCRYPTED_PLACEHOLDER: &str = "🔒 暗号化されたメッセージ";
 /// `on_tick` の間隔。`ui::run` の interval と合わせる。
 pub const TICK: Duration = Duration::from_millis(500);
@@ -125,6 +126,11 @@ pub enum AppEvent {
     },
     ReadStatesPollFinished,
     EmojiPollFinished,
+    /// カスタム絵文字の確認が終わった。`etag` は次回の `If-None-Match` に使う。
+    EmojiCatalogChecked {
+        etag: Option<String>,
+        ok: bool,
+    },
     TypingPollFinished,
     /// GitHub Releases に新しい版がある。
     UpdateAvailable(String),
@@ -350,6 +356,10 @@ pub struct App {
     terminal_active: bool,
     read_poll: PollGate,
     emoji_poll: PollGate,
+    /// カスタム絵文字は変わらない前提で、24時間に1回だけ ETag で再検証する（失敗時は1分後）。
+    emoji_catalog_next: Option<Instant>,
+    emoji_catalog_running: bool,
+    emoji_etag: Option<String>,
     typing_poll: PollGate,
     /// 本文のアプリ内リンクの、リンク先の取得。
     pub links: LinkedCache,
@@ -459,6 +469,9 @@ impl App {
             terminal_active: true,
             read_poll: PollGate::new(Duration::from_secs(10), Duration::from_secs(10)),
             emoji_poll: PollGate::new(Duration::from_secs(60), Duration::from_secs(60)),
+            emoji_catalog_next: None,
+            emoji_catalog_running: false,
+            emoji_etag: None,
             typing_poll: PollGate::new(Duration::from_millis(1500), Duration::from_secs(5)),
             decryptions: Decryptions::default(),
             recipients: HashMap::new(),
@@ -1048,6 +1061,20 @@ impl App {
             }
             AppEvent::ReadStatesPollFinished => self.read_poll.finish(Instant::now(), true),
             AppEvent::EmojiPollFinished => self.emoji_poll.finish(Instant::now(), true),
+            AppEvent::EmojiCatalogChecked { etag, ok } => {
+                self.emoji_catalog_running = false;
+                if ok {
+                    self.emoji_etag = etag.or(self.emoji_etag.take());
+                }
+                self.emoji_catalog_next = Some(
+                    Instant::now()
+                        + if ok {
+                            EMOJI_CATALOG_INTERVAL
+                        } else {
+                            Duration::from_secs(60)
+                        },
+                );
+            }
             AppEvent::PinsVersion(version) => self.pin_version = version,
             AppEvent::TypingPollFinished => self.typing_poll.finish(
                 Instant::now(),
@@ -1173,12 +1200,10 @@ impl App {
             tokio::spawn(async move {
                 let profiles = api.account_profiles().await.unwrap_or_default();
                 let _ = tx.send(AppEvent::AccountProfiles(profiles));
-                if let Ok((shortcodes, custom)) = api.emoji_catalog().await {
-                    let _ = tx.send(AppEvent::EmojiCatalog { shortcodes, custom });
-                }
                 let _ = tx.send(AppEvent::EmojiPollFinished);
             });
         }
+        self.poll_emoji_catalog(false);
         if self
             .notice
             .as_ref()
@@ -1598,6 +1623,39 @@ impl App {
         });
     }
 
+    /// カスタム絵文字の一覧を、ETag で再検証する。`force` は手動の同期（Y）で、共有カタログの
+    /// 再検証も依頼し、期限を待たない。進行中の取得には重ねない。
+    fn poll_emoji_catalog(&mut self, force: bool) {
+        let due = self
+            .emoji_catalog_next
+            .is_none_or(|next| Instant::now() >= next);
+        if self.emoji_catalog_running || !(force || (self.terminal_active && due)) {
+            return;
+        }
+        self.emoji_catalog_running = true;
+        let api = self.api.clone();
+        let tx = self.app_tx.clone();
+        let etag = self.emoji_etag.clone();
+        tokio::spawn(async move {
+            if force && api.sync_emojis().await.is_err() {
+                let _ = tx.send(AppEvent::EmojiCatalogChecked {
+                    etag: None,
+                    ok: false,
+                });
+                return;
+            }
+            let (etag, ok) = match api.emoji_catalog_if_changed(etag.as_deref()).await {
+                Ok(Some((shortcodes, custom, etag))) => {
+                    let _ = tx.send(AppEvent::EmojiCatalog { shortcodes, custom });
+                    (etag, true)
+                }
+                Ok(None) => (None, true),
+                Err(_) => (None, false),
+            };
+            let _ = tx.send(AppEvent::EmojiCatalogChecked { etag, ok });
+        });
+    }
+
     pub fn on_terminal_event(&mut self, event: Event) {
         if matches!(event, Event::FocusLost | Event::FocusGained) {
             self.terminal_active = matches!(event, Event::FocusGained);
@@ -1759,6 +1817,10 @@ impl App {
             KeyCode::Char('J') => self.join_or_leave(true),
             KeyCode::Char('L') => self.join_or_leave(false),
             KeyCode::Char('N') => self.cycle_notification_level(),
+            KeyCode::Char('Y') => {
+                self.poll_emoji_catalog(true);
+                self.notify("絵文字を同期しています");
+            }
             KeyCode::Char('/') => self.mode = Mode::Search(String::new()),
             KeyCode::Char('S') => self.mode = Mode::GlobalSearch,
             KeyCode::Char('R') => self.restore_failed_draft(),

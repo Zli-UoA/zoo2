@@ -78,6 +78,7 @@ pub fn create_router(state: AppState) -> Router {
             header::AUTHORIZATION,
             header::CONTENT_TYPE,
             header::ACCEPT,
+            header::IF_NONE_MATCH,
             HeaderName::from_static("x-dev-user"),
             HeaderName::from_static(e2ee_reauth::REAUTH_HEADER),
             HeaderName::from_static("x-zoo-backup-proof"),
@@ -85,6 +86,7 @@ pub fn create_router(state: AppState) -> Router {
             HeaderName::from_static("tracestate"),
         ])
         .expose_headers([
+            header::ETAG,
             HeaderName::from_static("electric-handle"),
             HeaderName::from_static("electric-offset"),
             HeaderName::from_static("electric-schema"),

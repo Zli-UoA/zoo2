@@ -100,7 +100,7 @@ SSEは未確定バッチの64MiBまたは10,000イベント超過でフォール
 | 送信・返信 | `POST /api/messages` |
 | 編集・削除 | `PATCH /api/messages/{id}`、`DELETE /api/messages/{id}` |
 | スタンプの追加・取り消し | `POST /api/messages/{id}/reactions`、`DELETE /api/messages/{id}/reactions?emoji=...` |
-| ワークスペースのスタンプ一覧 | `GET /api/emojis` |
+| ワークスペースのスタンプ一覧 | `GET /api/emojis`（ETag・`If-None-Match`。端末に保存し24時間は再取得しない） |
 | アカウントスタンプの名簿 | `GET /api/emoji-accounts` |
 | 既読 | `POST /api/channels/{id}/read-state` |
 | チャンネル・DM の作成 | `POST /api/channels`、`POST /api/dms` |

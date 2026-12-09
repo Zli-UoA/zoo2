@@ -1313,7 +1313,9 @@
     "aliases": "별명(반점으로 구분)",
     "uncategorized": "미분류",
     "serviceHint": "그림글자 등록과 편집은 공용 관리봉사에서 합니다.",
-    "manageService": "그림글자 관리봉사 열기"
+    "manageService": "그림글자 관리봉사 열기",
+    "sync": "그림글자 동기화",
+    "syncing": "동기화중…"
   },
   "appConsole": {
     "title": "App 관리",

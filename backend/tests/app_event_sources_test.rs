@@ -2711,6 +2711,38 @@ async fn custom_emoji_storage_metadata_aliases_and_permissions() -> anyhow::Resu
 }
 
 #[tokio::test]
+async fn emoji_catalog_supports_etag_revalidation_and_sync() -> anyhow::Result<()> {
+    let f = fixture().await?;
+    let get = |if_none_match: Option<String>| {
+        let mut r = Request::builder()
+            .method("GET")
+            .uri("/api/emojis")
+            .header("x-dev-user", &f.owner);
+        if let Some(value) = if_none_match {
+            r = r.header("if-none-match", value);
+        }
+        let app = f.app.clone();
+        async move { app.oneshot(r.body(Body::empty()).unwrap()).await.unwrap() }
+    };
+    let first = get(None).await;
+    assert_eq!(first.status(), StatusCode::OK);
+    assert_eq!(first.headers()["cache-control"], "private, no-cache");
+    let etag = first.headers()["etag"].to_str()?.to_owned();
+    // 弱いETagと複数値でも一致し、本文なしの304になる。
+    for header in [etag.clone(), format!("\"other\", W/{etag}"), "*".into()] {
+        let cached = get(Some(header)).await;
+        assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
+        assert_eq!(cached.headers()["etag"], etag.as_str());
+    }
+    let changed = get(Some("\"stale\"".into())).await;
+    assert_eq!(changed.status(), StatusCode::OK);
+    // 同期は現在のETagを返し、共有カタログがない環境でも成功する。
+    let synced = ok(&f.app, "POST", "/api/emojis/sync", &f.owner, Value::Null).await;
+    assert_eq!(synced["etag"], etag.as_str());
+    Ok(())
+}
+
+#[tokio::test]
 async fn upload_shortcode_remains_readable_and_removable() -> anyhow::Result<()> {
     let f = fixture().await?;
     backend::storage::ensure_bucket_exists(&f.state.s3_client, &f.state.config.s3.bucket).await;

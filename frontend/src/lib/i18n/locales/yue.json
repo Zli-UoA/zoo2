@@ -1313,7 +1313,9 @@
     "aliases": "別名（逗號分隔）",
     "uncategorized": "未分類",
     "serviceHint": "喺共用管理服務新增同編輯表情。",
-    "manageService": "開啟表情管理服務"
+    "manageService": "開啟表情管理服務",
+    "sync": "同步表情",
+    "syncing": "同步緊…"
   },
   "appConsole": {
     "title": "App 管理",

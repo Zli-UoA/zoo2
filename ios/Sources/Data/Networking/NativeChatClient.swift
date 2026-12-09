@@ -360,6 +360,17 @@ struct NativeChatClient: ChatClient {
         return catalog.map { $0.resolved(relativeTo: serverURL) }
     }
 
+    func emojiCatalog(ifNoneMatch etag: String?) async throws -> EmojiCatalogResponse? {
+        var request = try await api.request("api/emojis")
+        if let etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
+        let (data, response) = try await api.transport.send(request)
+        if etag != nil, response.statusCode == 304 { return nil }
+        try HTTPTransport.check(data, response)
+        let catalog = try JSONDecoder().decode([WorkspaceEmoji].self, from: data)
+        return EmojiCatalogResponse(emojis: catalog.map { $0.resolved(relativeTo: serverURL) },
+                                    etag: response.value(forHTTPHeaderField: "ETag"))
+    }
+
     func emojiAccounts() async throws -> [EmojiAccount] {
         struct Directory: Decodable { let accounts: [EmojiAccount] }
         let directory: Directory = try await api.get("api/emoji-accounts")
