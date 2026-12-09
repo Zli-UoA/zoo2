@@ -889,6 +889,56 @@ it("keeps focus in the regular list when a pin is removed while other pins remai
   });
 });
 
+it.each([
+  { remainingPins: "none", pins: [] },
+  { remainingPins: "other", pins: [pinRow("design", 1)] },
+])(
+  "focuses the closed theme folder after unpinning a read channel (remaining pins: $remainingPins)",
+  async ({ pins: remainingPins }) => {
+    const apiBaseUrl = "https://pin-focus.example.test";
+    fixture.config = { apiBaseUrl };
+    localStorage.removeItem(themeTopicFolderStorageKey(apiBaseUrl, "me", "dev-"));
+    fixture.memberships = [
+      { user_id: "me", channel_id: "general" },
+      { user_id: "me", channel_id: "design" },
+    ];
+    fixture.pins = [pinRow("general", 0), ...remainingPins];
+    fixture.get.mockImplementation(async (path: string) =>
+      path === "/api/workspace/theme-topics"
+        ? { topics: [{ prefix: "dev-", name: "開発" }] }
+        : { items: [], next_cursor: null },
+    );
+    const view = () => (
+      <LocaleProvider>
+        <ThemeTopicsProvider>
+          <ChannelSidebar
+            channels={[{ ...generalChannel, channel_name: "dev-api" }, designChannel]}
+            loading={false}
+            error={false}
+          />
+        </ThemeTopicsProvider>
+      </LocaleProvider>
+    );
+    const { rerender } = render(view());
+    const folder = await screen.findByRole("button", { name: "開発" });
+    await userEvent.click(folder);
+    expect(folder).toHaveAttribute("aria-expanded", "false");
+    const pinned = screen.getByRole("region", { name: "ピン留め" });
+    within(pinned).getByRole("link", { name: "dev-api" }).focus();
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    await userEvent.click(await screen.findByRole("menuitem", { name: "ピン留めを解除" }));
+    expect(fixture.unpinChannel).toHaveBeenCalledWith("general");
+
+    fixture.pins = remainingPins;
+    rerender(view());
+    await waitFor(() => expect(folder).toHaveFocus());
+    expect(screen.queryByRole("link", { name: "dev-api" })).toBeNull();
+    await userEvent.keyboard("{Enter}");
+    expect(folder).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("link", { name: "dev-api" })).toBeVisible();
+  },
+);
+
 it("keeps focus when the sidebar rerenders before the focus frame runs", async () => {
   fixture.memberships = [
     { user_id: "me", channel_id: "general" },

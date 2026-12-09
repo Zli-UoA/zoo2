@@ -1330,7 +1330,7 @@
     {
       "file": "src/components/chat/ChannelSidebar.tsx",
       "story": "src/components/chat/ChannelSidebar.stories.tsx",
-      "reason": "ThemeFolders で既読のみのフォルダを開閉し、親子アイコンの段差と行の寸法を確認する。UnreadThemeFolders・MobileThemeFolders で折りたたみ中の未読の強調、複数未読の順序と枝の終点、スレッドとキーボード操作を確認する。最後の未読の既読化、開閉の復元とアカウント・接続先ごとの分離は ChannelSidebar.browser.test.tsx で検証する。",
+      "reason": "ThemeFolders で既読のみのフォルダを開閉し、親子アイコンの段差と行の寸法を確認する。UnreadThemeFolders・MobileThemeFolders で折りたたみ中の未読の強調、複数未読の順序と枝の終点、スレッドとキーボード操作を確認する。最後の未読の既読化、開閉の復元、アカウント・接続先ごとの分離、ピン留め解除後のフォーカス復帰は ChannelSidebar.browser.test.tsx で検証する。",
       "checks": [
         "src/lib/electric/collections.persistence.test.ts",
         "src/components/chat/ChannelSidebar.browser.test.tsx",

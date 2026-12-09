@@ -5,6 +5,7 @@ import { cn } from "cn";
 import { sidebarItemClassName } from "./sidebar-row-styles";
 
 export function CollapsibleSection({
+  id,
   title,
   icon,
   count,
@@ -17,6 +18,7 @@ export function CollapsibleSection({
   onOpenChange,
   ariaLabel,
 }: {
+  id?: string;
   title: string;
   icon: ReactNode;
   count?: ReactNode;
@@ -34,6 +36,7 @@ export function CollapsibleSection({
   const contentId = useId();
   return (
     <section
+      id={id}
       className={className}
       aria-labelledby={ariaLabel ? undefined : headingId}
       aria-label={ariaLabel}

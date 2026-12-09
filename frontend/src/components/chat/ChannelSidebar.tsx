@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next";
 import { useLiveQuery } from "@tanstack/react-db";
 import { cn } from "cn";
 import { FolderIcon, HashIcon, PlusIcon, SearchIcon } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useId, useMemo, useState } from "react";
 
 import { useThreadIndex } from "../../hooks/useThreadIndex";
 import { useUnread } from "../../hooks/useUnread";
@@ -98,6 +98,13 @@ export function ChannelSidebar({
     () => themeTopicFolders(sidebarChannels, topics ?? []),
     [sidebarChannels, topics],
   );
+  const folderIdPrefix = useId();
+  const getChannelFolder = (channelId: string) => {
+    const index = entries.findIndex(
+      (entry) => "topic" in entry && entry.channels.some((channel) => channel.id === channelId),
+    );
+    return index === -1 ? null : document.getElementById(`${folderIdPrefix}-${index}`);
+  };
   const joinChannel = useCallback(
     async (channelId: string) => {
       if (!currentUserId) {
@@ -182,6 +189,7 @@ export function ChannelSidebar({
           unreadChannelIds={unreadChannelIds}
           threads={threadIndex.threads}
           onObserveThread={threadIndex.observeThread}
+          getChannelFolder={getChannelFolder}
           onOpen={() => shell.showChat()}
           loading={sidebarLoading}
         />
@@ -235,7 +243,7 @@ export function ChannelSidebar({
                 </Button>
               </div>
             ) : (
-              entries.map((entry) => {
+              entries.map((entry, index) => {
                 if ("channel" in entry) return renderChannel(entry.channel);
                 const unreadChannels = entry.channels.filter((channel) =>
                   unreadChannelIds.has(channel.id),
@@ -249,6 +257,7 @@ export function ChannelSidebar({
                 return (
                   <CollapsibleSection
                     key={folderKey}
+                    id={`${folderIdPrefix}-${index}`}
                     title={entry.topic.name}
                     triggerVariant="item"
                     unread={unread}
