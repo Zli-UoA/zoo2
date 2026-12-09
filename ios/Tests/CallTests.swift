@@ -158,6 +158,14 @@ final class FakeCallMedia: CallMedia {
     func speaker(_ enabled: Bool) throws {}
     func diagnostics() async -> [CallPeerDiagnostics] { [] }
     func close() { closed = true; signal = nil }
+    var video = false
+    var cameraCalls: [(on: Bool, front: Bool)] = []
+    var cameraFailure: Error?
+    var videoAvailable: Bool { video }
+    func setCamera(_ on: Bool, front: Bool) async throws {
+        cameraCalls.append((on, front))
+        if on, let cameraFailure { throw cameraFailure }
+    }
 }
 
 @MainActor @Suite("通話のライフサイクル", .timeLimit(.minutes(1)))
@@ -224,6 +232,67 @@ struct CallStoreTests {
         deadline = ContinuousClock.now.advanced(by: .seconds(10))
         while !store.ready, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
         #expect(store.ready)
+    }
+
+    @Test("カメラのオン・オフを送信の差し替えで行い、is_video_on を送る")
+    func cameraToggle() async throws {
+        let client = FakeCallClient()
+        let media = FakeCallMedia()
+        media.video = true
+        client.events = [.room(CallRoom(participants: [], max_participants: 6, ice_servers: [], mode: "mesh"))]
+        let store = CallStore(client: client, userID: "me", makeMedia: { media }, permission: { true }, cameraPermission: { true })
+        defer { store.shutdown() }
+        await withCheckedContinuation { done in client.delivered = { done.resume() }; store.start(channel: channel) }
+        #expect(store.videoAvailable)
+        func videoStates() -> [JSONValue] {
+            client.commandBodies.filter { $0.0 == "state" }.compactMap { $0.1["is_video_on"] }
+        }
+        store.toggleCamera()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while videoStates().isEmpty, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(store.cameraOn)
+        #expect(media.cameraCalls.first.map { $0.on && $0.front } == true)
+        #expect(videoStates() == [.bool(true)])
+        store.switchCamera()
+        while store.changingCamera, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(!store.cameraFront)
+        #expect(media.cameraCalls.last.map { $0.on && !$0.front } == true)
+        store.toggleCamera()
+        #expect(!store.cameraOn)
+        while videoStates().count < 2, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(videoStates() == [.bool(true), .bool(false)])
+        #expect(media.cameraCalls.last?.on == false)
+    }
+
+    @Test("カメラを使えない・SFU の部屋では映像を送らない")
+    func cameraUnavailable() async throws {
+        let client = FakeCallClient()
+        let media = FakeCallMedia()
+        media.video = true
+        client.events = [.room(CallRoom(participants: [], max_participants: 6, ice_servers: [], mode: "sfu"))]
+        let store = CallStore(client: client, userID: "me", makeMedia: { media }, permission: { true }, cameraPermission: { false })
+        defer { store.shutdown() }
+        await withCheckedContinuation { done in client.delivered = { done.resume() }; store.start(channel: channel) }
+        #expect(!store.videoAvailable)
+        store.toggleCamera()
+        #expect(!store.changingCamera && media.cameraCalls.isEmpty)
+        #expect(store.videoTiles.isEmpty)
+    }
+
+    @Test("カメラの使用を拒否されたら、送らずに理由を出す")
+    func cameraDenied() async throws {
+        let client = FakeCallClient()
+        let media = FakeCallMedia()
+        media.video = true
+        client.events = [.room(CallRoom(participants: [], max_participants: 6, ice_servers: []))]
+        let store = CallStore(client: client, userID: "me", makeMedia: { media }, permission: { true }, cameraPermission: { false })
+        defer { store.shutdown() }
+        await withCheckedContinuation { done in client.delivered = { done.resume() }; store.start(channel: channel) }
+        store.toggleCamera()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while store.changingCamera, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(!store.cameraOn && media.cameraCalls.isEmpty)
+        #expect(store.cameraError != nil)
     }
 
     @Test("入室と音声接続を区別し、一部の相手だけ未接続でも通話中にしない")

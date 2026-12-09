@@ -168,19 +168,26 @@ struct NativeCallMediaTests {
         var releasedCollision = false
         var dropsFirstRestartAnswer = false
         var droppedRestartAnswer = false
+        let video: (first: Bool, second: Bool)
+        /// 最初の映像付きオファーの z を、展開できない値に差し替えて届ける。
+        var corruptsFirstVideoOffer = false
 
-        init(restart: Bool, simultaneous: Bool = false) {
+        init(restart: Bool, simultaneous: Bool = false, video: (first: Bool, second: Bool) = (false, false)) {
+            self.video = video
             first = NativeCallMedia(connectionTimeout: .seconds(restart ? 2 : 10), restartTimeout: .seconds(3))
             second = NativeCallMedia(connectionTimeout: .seconds(simultaneous ? 2 : 10), restartTimeout: .seconds(3))
             releaseCandidates = !restart
             self.simultaneous = simultaneous
             first.systemAudio = true
             second.systemAudio = true
+            first.videoEnabled = video.first
+            second.videoEnabled = video.second
         }
 
         func start(candidatesBeforeOffer: [CallSignal.Candidate] = []) async throws {
-            let participants = [firstID, secondID].map {
-                CallParticipant(session_id: $0, user_id: $0, user_name: "テスト", display_name: "テスト", is_muted: false)
+            let participants = [(firstID, video.first), (secondID, video.second)].map {
+                CallParticipant(session_id: $0.0, user_id: $0.0, user_name: "テスト", display_name: "テスト", is_muted: false,
+                                video_capable: $0.1)
             }
             let room = CallRoom(participants: participants, max_participants: 6, ice_servers: [])
             first.onPeerState = { [weak self] _, state in self?.states[true] = state }
@@ -236,6 +243,11 @@ struct NativeCallMediaTests {
                 if signal.type == "candidate" { return }
             }
             if signal.type == "candidate", !releaseCandidates { return }
+            var signal = signal
+            if corruptsFirstVideoOffer, fromFirst, signal.type == "offer", signal.z != nil {
+                corruptsFirstVideoOffer = false
+                signal.z = "bm90LWRlZmxhdGU="
+            }
             try await (fromFirst ? second : first).handle(.signal(fromFirst ? firstID : secondID, signal))
         }
 
@@ -276,6 +288,56 @@ struct NativeCallMediaTests {
         #expect(next.first?.stats.outboundKbps != nil)
         pair.first.mute(true)
         #expect(pair.first.microphoneState == "disabled")
+    }
+
+    @Test("双方が映像に対応していれば、圧縮した SDP と mids で映像の transceiver を対応付けて接続する")
+    func videoNegotiation() async throws {
+        let pair = Pair(restart: false, video: (true, true))
+        defer { pair.close() }
+        try await pair.start()
+        try await pair.waitForConnection()
+        let offer = try #require(pair.emittedSignals.first { $0.0 && $0.1.type == "offer" }?.1)
+        #expect(offer.sdp == nil && offer.z != nil)
+        let mids = try #require(offer.mids)
+        #expect(mids.isValid)
+        let answer = try #require(pair.emittedSignals.first { !$0.0 && $0.1.type == "answer" }?.1)
+        #expect(answer.sdp == nil && answer.z != nil && answer.mids == nil)
+        // 圧縮した SDP はシグナルの上限に収まり、VP8 だけを使う。
+        let sdp = try #require(offer.z.flatMap(CallSdpPacking.unpack))
+        #expect(sdp.components(separatedBy: "m=video").count == 3)
+        #expect(sdp.contains("VP8/90000") && !sdp.contains("H264/90000"))
+        #expect(try offer.json() != .null)
+        let firstVideo = try #require(pair.first.remoteVideo(peerID: pair.secondID))
+        let secondVideo = try #require(pair.second.remoteVideo(peerID: pair.firstID))
+        #expect(firstVideo.camera != nil && firstVideo.screen != nil)
+        #expect(secondVideo.camera != nil && secondVideo.screen != nil)
+        #expect(pair.first.localCamera == nil)
+    }
+
+    @Test("相手が映像に対応していなければ、音声だけでオファーする")
+    func audioOnlyPeer() async throws {
+        let pair = Pair(restart: false, video: (true, false))
+        defer { pair.close() }
+        try await pair.start()
+        try await pair.waitForConnection()
+        let offer = try #require(pair.emittedSignals.first { $0.0 && $0.1.type == "offer" }?.1)
+        #expect(offer.sdp != nil && offer.z == nil && offer.mids == nil)
+        #expect(pair.first.remoteVideo(peerID: pair.secondID) == nil)
+        #expect(pair.second.remoteVideo(peerID: pair.firstID) == nil)
+    }
+
+    @Test("映像付きのオファーを展開できない相手は video_declined を返し、音声だけでつなぎ直す")
+    func declinedVideo() async throws {
+        let pair = Pair(restart: false, video: (true, true))
+        pair.corruptsFirstVideoOffer = true
+        defer { pair.close() }
+        try await pair.start()
+        try await pair.waitForConnection()
+        #expect(pair.emittedSignals.contains { !$0.0 && $0.1.type == "video_declined" })
+        let offers = pair.emittedSignals.filter { $0.0 && $0.1.type == "offer" }.map(\.1)
+        #expect(offers.count == 2)
+        #expect(offers.last?.sdp != nil && offers.last?.z == nil)
+        #expect(pair.first.remoteVideo(peerID: pair.secondID) == nil)
     }
 
     @Test("相手のSDPと一致しないICE候補が届いても接続でき、通話を続けられる")

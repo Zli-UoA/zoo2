@@ -1,5 +1,6 @@
 import AVFAudio
 import SwiftUI
+@preconcurrency import WebRTC
 
 struct CallCountLabel: View {
     let count: Int
@@ -126,6 +127,15 @@ struct CallView: View {
         NavigationStack {
             AppForm {
                 if let channel = store.channel {
+                    let tiles = store.videoTiles
+                    if !tiles.isEmpty {
+                        // 映像があるときは、映像の面を上に広く取る（Android と同じ）。
+                        Section {
+                            CallVideoStage(tiles: tiles, mirrorsOwn: store.cameraFront)
+                                .containerRelativeFrame(.vertical) { length, _ in length * 0.5 }
+                                .listRowInsets(EdgeInsets())
+                        }
+                    }
                     Section {
                         Label(workspace.name(for: channel), systemImage: "headphones").font(.headline)
                         Text(store.connectionStatus).accessibilityIdentifier("call-connection-status")
@@ -170,6 +180,20 @@ struct CallView: View {
                             .disabled(!store.ready || store.changingMute).accessibilityIdentifier("call-mute")
                         Button(store.speakerEnabled ? "スピーカーをオフ" : "スピーカーをオン", systemImage: "speaker.wave.2") { store.toggleSpeaker() }
                             .disabled(!store.ready)
+                        if store.channel != nil, store.ready, store.roomMode == "sfu" || store.videoAvailable {
+                            Button(store.cameraOn || store.changingCamera ? "カメラをオフにする" : "カメラをオンにする",
+                                   systemImage: store.cameraOn ? "video.slash" : "video") { store.toggleCamera() }
+                                .disabled(!store.videoAvailable).accessibilityIdentifier("call-camera")
+                            Button("前面と背面のカメラを切り替える", systemImage: "arrow.triangle.2.circlepath.camera") { store.switchCamera() }
+                                .disabled(!store.videoAvailable || !store.cameraOn || store.changingCamera)
+                                .accessibilityIdentifier("call-camera-switch")
+                            if store.roomMode == "sfu" {
+                                Text("大人数の通話では映像を使えません").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let error = store.cameraError {
+                                Text(error).font(.caption).foregroundStyle(.red).accessibilityIdentifier("call-camera-error")
+                            }
+                        }
                         Button("通話を終了", systemImage: "phone.down.fill", role: .destructive) { store.finish(); dismiss() }
                             .accessibilityIdentifier("call-end")
                     }
@@ -188,6 +212,94 @@ struct CallView: View {
             }
             .onChange(of: store.ready) { _, ready in if !ready { invitingChannel = nil } }
         }
+    }
+}
+
+/// 映像タイルを並べる。1 枚なら 1 列、4 枚までなら 2 列、それより多ければ 3 列。
+private struct CallVideoStage: View {
+    let tiles: [CallVideoTile]
+    let mirrorsOwn: Bool
+
+    var body: some View {
+        GeometryReader { proxy in
+            let columns = tiles.count <= 1 ? 1 : tiles.count <= 4 ? 2 : 3
+            let rows = max(1, (tiles.count + columns - 1) / columns)
+            let spacing: CGFloat = 4
+            let width = (proxy.size.width - spacing * CGFloat(columns - 1)) / CGFloat(columns)
+            let height = (proxy.size.height - spacing * CGFloat(rows - 1)) / CGFloat(rows)
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(width), spacing: spacing), count: columns), spacing: spacing) {
+                ForEach(tiles) { tile in
+                    CallVideoTileView(tile: tile, mirrored: tile.kind == .own && mirrorsOwn)
+                        .frame(width: width, height: height)
+                }
+            }
+        }
+        .background(.black)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("映像")
+        .accessibilityIdentifier("call-video-stage")
+    }
+}
+
+private struct CallVideoTileView: View {
+    let tile: CallVideoTile
+    let mirrored: Bool
+
+    var body: some View {
+        CallVideoRenderer(track: tile.track, fit: tile.kind == .screen)
+            .scaleEffect(x: mirrored ? -1 : 1, y: 1)
+            .background(.black)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 2) {
+                    if let note = tile.note {
+                        Text(note).font(.caption2).accessibilityIdentifier("call-video-quality")
+                    }
+                    Text(tile.name).font(.caption.weight(.semibold)).lineLimit(1)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6).padding(.vertical, 3)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                .padding(4)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("call-video-\(tile.id)")
+    }
+}
+
+/// WebRTC の映像を Metal で描く。トラックが変わったら描画先を付け替える。
+private struct CallVideoRenderer: UIViewRepresentable {
+    let track: RTCVideoTrack
+    let fit: Bool
+
+    final class Coordinator {
+        var track: RTCVideoTrack?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> RTCMTLVideoView {
+        let view = RTCMTLVideoView(frame: .zero)
+        view.videoContentMode = fit ? .scaleAspectFit : .scaleAspectFill
+        view.clipsToBounds = true
+        track.add(view)
+        context.coordinator.track = track
+        return view
+    }
+
+    func updateUIView(_ view: RTCMTLVideoView, context: Context) {
+        view.videoContentMode = fit ? .scaleAspectFit : .scaleAspectFill
+        // receiver.track は読むたびに別のインスタンスを返すので、isEqual で比べる。
+        // 外すときは、付けたときのインスタンスで外す（インスタンスごとに描画先を持つため）。
+        guard context.coordinator.track != track else { return }
+        context.coordinator.track?.remove(view)
+        track.add(view)
+        context.coordinator.track = track
+    }
+
+    static func dismantleUIView(_ view: RTCMTLVideoView, coordinator: Coordinator) {
+        coordinator.track?.remove(view)
+        coordinator.track = nil
     }
 }
 
