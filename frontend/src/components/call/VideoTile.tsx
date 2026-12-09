@@ -51,11 +51,15 @@ function useVisibility(
     const el = ref.current;
     if (!enabled || !el) return;
     const report = (visible: boolean) => callbackRef.current?.(visible);
-    if (typeof IntersectionObserver === "undefined") {
+    // タイルを描いているウィンドウ（別のウィンドウに出しているときは、そのウィンドウ）の観測器で
+    // 見る。メインのウィンドウの観測器では、別のウィンドウのタイルは交差しないと判定される
+    const view = (el.ownerDocument.defaultView ?? window) as Window & typeof globalThis;
+    const Observer = view.IntersectionObserver;
+    if (typeof Observer === "undefined") {
       report(true);
       return () => report(false);
     }
-    const observer = new IntersectionObserver((entries) => {
+    const observer = new Observer((entries) => {
       const last = entries[entries.length - 1];
       if (last) report(last.isIntersecting);
     });

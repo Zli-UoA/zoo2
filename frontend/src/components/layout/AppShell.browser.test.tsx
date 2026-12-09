@@ -79,6 +79,23 @@ vi.mock("../chat/ChannelMembersDialog", () => ({
     ) : null,
 }));
 vi.mock("../offline/OfflineBanner", () => ({ OfflineBanner: () => null }));
+const desktop = vi.hoisted(() => ({
+  channelIds: [] as (string | null)[],
+  callScreen: {} as { open?: boolean; chatOpen?: boolean },
+}));
+vi.mock("../desktop/DesktopBridge", () => ({
+  DesktopBridge: ({ channelId }: { channelId: string | null }) => {
+    desktop.channelIds.push(channelId);
+    return null;
+  },
+}));
+vi.mock("../call/call-screen-context", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../call/call-screen-context")>();
+  return {
+    ...actual,
+    useCallScreen: () => ({ ...actual.useCallScreen(), ...desktop.callScreen }),
+  };
+});
 vi.mock("./LeftRail", () => ({
   LeftRail: () => <button>Rail action</button>,
 }));
@@ -154,6 +171,8 @@ function setup(entries: string[]) {
 }
 
 beforeEach(() => {
+  desktop.channelIds = [];
+  desktop.callScreen = {};
   auth.state = { currentUserId: "user-1", isLoading: false, isAdmin: false, error: null };
   localStorage.setItem("zoo:onboarding:v1:user-1", "done");
 });
@@ -312,4 +331,28 @@ it("waits for the initial account before mounting inputs and preserves them duri
   });
   expect(screen.getByRole("textbox", { name: "Draft" })).toBe(draft);
   expect(draft).toHaveValue("Keep this draft");
+});
+
+describe("desktop notifications", () => {
+  const channelId = "123e4567-e89b-12d3-a456-426614174000";
+
+  it("reports the open channel as viewed", async () => {
+    setup([`/channels/${channelId}`]);
+    await screen.findByText(`channel:${channelId}`);
+    expect(desktop.channelIds.at(-1)).toBe(channelId);
+  });
+
+  it("does not treat the channel as viewed while the call screen hides its chat", async () => {
+    desktop.callScreen = { open: true, chatOpen: false };
+    setup([`/channels/${channelId}`]);
+    await screen.findByText(`channel:${channelId}`);
+    expect(desktop.channelIds.at(-1)).toBeNull();
+  });
+
+  it("treats the channel as viewed again once the chat is shown beside the call", async () => {
+    desktop.callScreen = { open: true, chatOpen: true };
+    setup([`/channels/${channelId}`]);
+    await screen.findByText(`channel:${channelId}`);
+    expect(desktop.channelIds.at(-1)).toBe(channelId);
+  });
 });

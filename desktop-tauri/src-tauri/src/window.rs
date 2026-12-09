@@ -249,7 +249,7 @@ pub fn create_main(app: &App, core: &Arc<Core>) -> tauri::Result<()> {
     let nav_core = core.clone();
     let popup_handle = app.handle().clone();
     let popup_core = core.clone();
-    let perm_core = core.clone();
+    let perm_core = Arc::clone(core);
     let page_core = core.clone();
     #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     let window = {
@@ -329,17 +329,18 @@ pub const CALL_WINDOW: &str = "call-window";
 /// (b) の Web の画面を読み込んでいないとき (同梱の画面) は作らない。
 fn create_call_window(
     app: &AppHandle,
-    core: &Core,
+    core: &Arc<Core>,
     features: tauri::webview::NewWindowFeatures,
 ) -> Option<tauri::WebviewWindow> {
-    let main = app.get_webview_window(MAIN)?;
-    if !main.url().is_ok_and(|url| classify(&url, core) == Origin::Remote) {
+    if !remote_main(app, core) {
         return None;
     }
     // 開き直したときは、前のウィンドウを閉じてから作る (ラベルは 1 つだけ)
     if let Some(old) = app.get_webview_window(CALL_WINDOW) {
         let _ = old.destroy();
     }
+    let perm_app = app.clone();
+    let perm_core = Arc::clone(core);
     let blank: Url = "about:blank".parse().ok()?;
     let window = WebviewWindowBuilder::new(app, CALL_WINDOW, WebviewUrl::External(blank))
         .window_features(features)
@@ -351,11 +352,27 @@ fn create_call_window(
         })
         .on_navigation(|url| url.as_str() == "about:blank")
         .on_new_window(|_, _| NewWindowResponse::Deny)
+        // このウィンドウで押した画面共有は、このウィンドウで画面を選ぶ (Web は、押したウィンドウの
+        // getDisplayMedia を使う)。許すのは画面共有だけで、マイクとカメラはメインの画面で取る。
+        // 画面共有の許可を wry が尋ねてくるのは WebKitGTK だけ (メインの画面と同じ)。
+        .on_permission_request(move |_webview, kind| match kind {
+            PermissionKind::DisplayCapture if remote_main(&perm_app, &perm_core) => {
+                PermissionResponse::Allow
+            }
+            _ => PermissionResponse::Default,
+        })
         .build()
         .ok()?;
     #[cfg(target_os = "linux")]
     enable_webrtc(&window);
     Some(window)
+}
+
+/// メインの画面が (b) の Web の画面を読み込んでいるか。
+fn remote_main(app: &AppHandle, core: &Core) -> bool {
+    app.get_webview_window(MAIN)
+        .and_then(|main| main.url().ok())
+        .is_some_and(|url| classify(&url, core) == Origin::Remote)
 }
 
 /// WebKitGTK は WebRTC と getUserMedia が既定で無効なので、通話のために有効にする。

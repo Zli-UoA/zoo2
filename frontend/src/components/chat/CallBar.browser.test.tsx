@@ -903,6 +903,53 @@ describe("通話の画面", () => {
     }
   });
 
+  it("別のウィンドウのタイルは、そのウィンドウで見えているかを確かめる", async () => {
+    mockCallState = {
+      ...mockCallState,
+      participants: [self, { ...bob, is_video_on: true }],
+      remoteVideos: new Map([[bob.session_id, { camera: canvasTrack(), screen: null }]]),
+    };
+    const frame = document.createElement("iframe");
+    // 別のウィンドウと同じ大きさにする（既定の 300×150 では、タイルが表示域の外に出る）
+    frame.style.cssText = "position: fixed; inset: 0; width: 480px; height: 400px";
+    document.body.append(frame);
+    const win = frame.contentWindow as Window & typeof globalThis;
+    // メインのウィンドウの観測器では、独立したウィンドウのタイルは交差しない
+    const observed: Document[] = [];
+    const Real = win.IntersectionObserver;
+    win.IntersectionObserver = class extends Real {
+      observe(target: Element) {
+        observed.push(target.ownerDocument);
+        super.observe(target);
+      }
+    };
+    const open = vi.spyOn(window, "open").mockReturnValue(win);
+    const pip = Object.getOwnPropertyDescriptor(window, "documentPictureInPicture");
+    Object.defineProperty(window, "documentPictureInPicture", {
+      value: undefined,
+      configurable: true,
+    });
+    try {
+      renderShell("ch-1");
+      const pane = await screen.findByRole("region", { name: "通話" });
+      await userEvent.click(within(pane).getAllByRole("button", { name: "別ウィンドウで開く" })[0]);
+      await within(win.document.body).findByRole("figure", { name: "Bob" });
+      await waitFor(() => expect(observed).toContain(win.document));
+      await waitFor(() =>
+        expect(mockCallState.setRemoteVideoVisible).toHaveBeenLastCalledWith(
+          bob.session_id,
+          "camera",
+          true,
+        ),
+      );
+    } finally {
+      open.mockRestore();
+      if (pip) Object.defineProperty(window, "documentPictureInPicture", pip);
+      else delete (window as { documentPictureInPicture?: unknown }).documentPictureInPicture;
+      frame.remove();
+    }
+  });
+
   it("別のウィンドウを閉じたら、メインのウィンドウに戻す", async () => {
     const frame = document.createElement("iframe");
     document.body.append(frame);

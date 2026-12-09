@@ -180,7 +180,11 @@ function AppShellContent({ children }: { children: ReactNode }) {
 
   return (
     <SearchPreferencesProvider>
-      <DesktopBridge channelId={selectedChannelId ?? null} />
+      {/* 通話の画面がチャットを格納している間は、本文が見えないので、表示中のチャンネルとして
+          扱わない（そのチャンネルの通知を止めない） */}
+      <DesktopBridge
+        channelId={callScreen.open && !callScreen.chatOpen ? null : (selectedChannelId ?? null)}
+      />
       <AppBadgeBridge />
       <PwaProvider>
         <ShellContext.Provider value={value}>
