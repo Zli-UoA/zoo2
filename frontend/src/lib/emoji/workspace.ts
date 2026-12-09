@@ -71,25 +71,33 @@ function catalogState(config: AppConfig): CatalogState {
       created.listeners.forEach((notify) => notify());
     }
   });
-  if (typeof BroadcastChannel !== "undefined") {
-    created.channel = new BroadcastChannel(CHANNEL);
-    created.channel.onmessage = (event) => {
-      // 他タブの更新・同期に追従する。自分は通知せず、ETagが同じなら304で終わる。
-      if (event.data === key) {
-        void refreshCatalog(config, createConfiguredApiClient(config), { force: true });
-      }
-    };
-  }
-  // 設定画面などピッカーが開いていないときの編集も失わず、次に使う部品が再検証する。
-  window.addEventListener("workspace-emojis-changed", () => {
+  // 編集を知らせる。一覧を使う部品がなくても期限を切り（保存済みの一覧も）、他タブにも伝える。
+  const markStale = (announce: boolean) => {
     created.stale = true;
+    void writeEmojiCatalog(created.key, {
+      emojis: created.emojis,
+      etag: created.etag,
+      checkedAt: 0,
+    });
+    if (announce) created.channel?.postMessage(created.key);
     if (created.listeners.size > 0 || created.request) {
       void refreshCatalog(config, createConfiguredApiClient(config), {
         force: true,
-        broadcast: true,
+        broadcast: announce,
       }).catch(() => {});
     }
-  });
+  };
+  if (typeof BroadcastChannel !== "undefined") {
+    created.channel = new BroadcastChannel(CHANNEL);
+    // 他タブの編集・同期に追従する（自分は通知を返さない）。
+    created.channel.onmessage = (event) => {
+      if (event.data === key) markStale(false);
+    };
+  }
+  // サーバー側の描画（window なし）では購読しない。
+  if (typeof window !== "undefined") {
+    window.addEventListener("workspace-emojis-changed", () => markStale(true));
+  }
   states.set(config, created);
   return created;
 }
@@ -163,9 +171,15 @@ export async function refreshCatalog(
  * 一覧が未取得なら何もしない。同じETagのまま同じ名前では再試行せず、全体で最短5分間隔にする。
  */
 export function noteUnknownEmoji(config: AppConfig, name: string): void {
-  const state = states.get(config);
   // 連合リアクション（`apub:`）はワークスペースの一覧にない。
-  if (!state || state.checkedAt === 0 || name.startsWith("apub:")) return;
+  if (name.startsWith("apub:")) return;
+  const state = catalogState(config);
+  // 保存済みの一覧の復元を待ってから照合する（起動直後の表示で見落とさない）。
+  void state.hydrated.then(() => noteUnknownAfterHydration(config, state, name));
+}
+
+function noteUnknownAfterHydration(config: AppConfig, state: CatalogState, name: string): void {
+  if (state.checkedAt === 0) return;
   if (state.emojis.some((emoji) => emoji.name === name || emoji.aliases?.includes(name))) return;
   if (state.request || (state.misses.has(name) && state.misses.get(name) === state.etag)) return;
   if (Date.now() - state.lastMissAt < EMOJI_MISS_INTERVAL_MS) return;

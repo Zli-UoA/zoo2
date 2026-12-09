@@ -130,6 +130,9 @@ pub enum AppEvent {
     /// カスタム絵文字の確認が終わった。`etag` は次回の `If-None-Match` に使う。
     EmojiCatalogChecked {
         etag: Option<String>,
+        /// カスタム一覧の確認に成功した。標準辞書が失敗しても、一覧とETagは保存する。
+        custom_ok: bool,
+        /// カスタム一覧と標準辞書の両方に成功した。失敗なら1分後に再試行する。
         ok: bool,
     },
     TypingPollFinished,
@@ -1080,9 +1083,13 @@ impl App {
             }
             AppEvent::ReadStatesPollFinished => self.read_poll.finish(Instant::now(), true),
             AppEvent::EmojiPollFinished => self.emoji_poll.finish(Instant::now(), true),
-            AppEvent::EmojiCatalogChecked { etag, ok } => {
+            AppEvent::EmojiCatalogChecked {
+                etag,
+                custom_ok,
+                ok,
+            } => {
                 self.emoji_catalog_running = false;
-                if ok {
+                if custom_ok {
                     self.emoji_etag = etag.or(self.emoji_etag.take());
                     self.emoji_checked_at = jiff::Timestamp::now().as_second();
                     self.save_emoji_catalog();
@@ -1696,6 +1703,7 @@ impl App {
             if force && api.sync_emojis().await.is_err() {
                 let _ = tx.send(AppEvent::EmojiCatalogChecked {
                     etag: None,
+                    custom_ok: false,
                     ok: false,
                 });
                 return;
@@ -1703,7 +1711,8 @@ impl App {
             // カスタム一覧のETagが同じでも、標準辞書は独立して取り直す（失敗は1分後に再試行）。
             let custom = api.emoji_names_if_changed(etag.as_deref()).await;
             let shortcodes = api.emoji_shortcodes().await;
-            let ok = custom.is_ok() && shortcodes.is_ok();
+            let custom_ok = custom.is_ok();
+            let ok = custom_ok && shortcodes.is_ok();
             let (names, etag) = match custom {
                 Ok(Some((names, etag))) => (Some(names), etag),
                 _ => (None, None),
@@ -1712,7 +1721,11 @@ impl App {
                 shortcodes: shortcodes.ok(),
                 custom: names,
             });
-            let _ = tx.send(AppEvent::EmojiCatalogChecked { etag, ok });
+            let _ = tx.send(AppEvent::EmojiCatalogChecked {
+                etag,
+                custom_ok,
+                ok,
+            });
         });
     }
 
